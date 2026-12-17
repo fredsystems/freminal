@@ -457,6 +457,40 @@ variable-length; no text-under-cursor colour exists in the foreground pass.
   commit); whether indexed extras colours follow later OSC 4 changes. Record as R103.9+.
 - **Stop:** if an answer contradicts R103.1–R103.8.
 
+**Done (2026-12-17).** Read the spec (`docs/multiple-cursors-protocol.rst`, kitty master)
+and kitty's observable behaviour (`screen.c` `screen_multi_cursor`, `vt-parser.c`
+`_parse_multi_cursors`, the changelog and commit history). None contradicts R103.1–R103.8.
+
+- **R103.9 — A type-0 position is captured at set time.** The spec: type 0 "refers to the
+  position of the main cursor"; kitty stores the main cursor's cell (clamped to the
+  screen) as a fixed cell when the sequence is processed. Later cursor movement does not
+  move the extra.
+- **R103.10 — One `WHICH` per sequence; several groups may follow it.** The first parameter
+  is the shape or `30`/`40`; every following top-level parameter (with its colon
+  sub-parameters) is one group, applied in order. So `30` and `40` cannot share a sequence.
+  For `30`/`40` each group sets the same colour in turn and the last valid one wins.
+- **R103.11 — Malformed input is applied group by group, as kitty does.** An unknown shape
+  (anything but 0, 1, 2, 3, 29, 30, 40, 100, 101) ignores the whole sequence; within a known
+  shape an unknown coordinate type ignores that group only; a colour group with an unknown
+  space, `2` with fewer than three components or `5` with no index changes nothing. A shape
+  with no groups (`CSI > 1 SP q`) does nothing. Non-numeric parameter bytes fail the whole
+  CSI, as for any other sequence.
+- **R103.12 — No other reply form exists.** The `-1` seen in a kitty commit was a draft
+  encoding withdrawn before release ("Dont use negative numbers in multi cursor protocol");
+  the only replies are the support list, `100` and `101`. kitty's own `100` reply lists
+  one type-2 point per cell; freminal's coalesced type-4 rows (R103.8) carry the same set
+  (differs from kitty, by ruling).
+- **R103.13 — Indexed extras colours follow later OSC 4 changes.** kitty keeps the index and
+  resolves it when drawing; the `101` reply reports `5:N`. freminal resolves at
+  snapshot-build time, so the snapshot cache must also be invalidated by a palette change,
+  not only by the extras generation (103.4).
+- **R103.14 — A rectangle partly outside the screen is clipped to the intersection, including
+  a `0` top or left** (the spec's "only the intersection of the rectangle with the screen
+  must be considered"; kitty skips such a rectangle entirely through unsigned underflow --
+  differs from kitty, spec first). A point with a `0` or missing coordinate is outside the
+  screen and ignored, as both agree. A rectangle whose bottom is above its top, or right left
+  of its left, is empty.
+
 ### 103.2 — Types and parser
 
 - **Scope:** `freminal-common/src/buffer_states/multi_cursor.rs` (new) and its `mod`
