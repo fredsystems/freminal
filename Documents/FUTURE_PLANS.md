@@ -479,7 +479,7 @@ The project website at `freminal.com` (separate repository, self-hosted containe
 data freminal publishes with each release and nightly, plus the static update feed
 `https://freminal.com/v1/latest.json`. Re-planned and activated on 2026-12-14.
 
-**Status:** Planned (activated 2026-12-14); its freminal-side phases ship in v0.13.2.
+**Status:** Complete (2026-12-17); its freminal-side phases shipped in v0.13.2.
 
 ---
 

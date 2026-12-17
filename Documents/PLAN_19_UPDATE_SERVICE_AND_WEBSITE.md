@@ -1,13 +1,13 @@
 # PLAN 19 — freminal.com: Website and Update Feed
 
-**Status:** In progress. Activated on 2026-12-14, after Task 182 (the changelog) and Task 183
-(the escape-sequence data) merged; breakdown signed off (PR #638). Merged on 2026-12-14:
-Phase A (#640), Phase C (#641), 19.C18 (#643), and in `fredsystems/freminal-website` Phases D
-(#1), E (#3), F (#4, with the commit fix #6) and the fixture refresh (#5); 19.G1 is done.
-19.F3 is done (2026-12-15): `nightly-20261215`'s bundle was synced, committed by the App and
-deployed. The freminal side ships in v0.13.2; per R19.23 the website phases do not gate that
-release, so this task stays In progress until 19.G2–19.G4 (hosting, launch, post-launch check)
-and 19.22 (the README) are done.
+**Status:** Complete (2026-12-17). Activated on 2026-12-14, after Task 182 (the changelog) and
+Task 183 (the escape-sequence data) merged; breakdown signed off (PR #638). Merged on
+2026-12-14: Phase A (#640), Phase C (#641), 19.C18 (#643), and in `fredsystems/freminal-website`
+Phases D (#1), E (#3), F (#4, with the commit fix #6) and the fixture refresh (#5). 19.F3 was
+done on 2026-12-15: `nightly-20261215`'s bundle was synced, committed by the App and deployed.
+The freminal side shipped in v0.13.2. 19.G1–19.G4 (the App, hosting, launch and the
+post-launch check) were done by the maintainer, and `freminal.com` is live; 19.22 (the slimmed
+README) closed the task.
 
 **Supersedes** the earlier version of this plan (a Cloudflare Worker with a KV cache at
 `updates.freminal.dev`, plus an Astro and Tailwind site on Cloudflare Pages at
