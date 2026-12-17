@@ -5,7 +5,8 @@ analysis, reference specs and cross-milestone design decisions live in the overv
 `PLAN_VERSION_130.md`. This document holds the v0.13.2 tasks only.
 
 **Status:** Complete; released as v0.13.2 on 2026-12-15 (PR #645, tag `v0.13.2`). Task 19 (the
-website) continues outside this release, per R19.23. Activation 1 (this document's first PR) is Tasks 160–169 and 171–173:
+website) continued outside this release, per R19.23, and completed on 2026-12-17 when
+`freminal.com` went live. Activation 1 (this document's first PR) is Tasks 160–169 and 171–173:
 160–164 were activated and decomposed on 2026-12-10, 165 was added the same day, and
 follow-ons 166–169 and 171–173 came out of the work. Activation 1 merged into `main` on
 2026-12-13 via PR #622 (`49698003`), after the R12 manual pass and the PR review.
@@ -29,7 +30,7 @@ reference data and the website bundle.
 
 | #   | Task                                 | Milestone | Scope | Status      | Depends on             |
 | --- | ------------------------------------ | --------- | ----- | ----------- | ---------------------- |
-| 19  | Website & Update Feed (freminal.com) | v0.13.2   | XL    | In progress | 182, 183               |
+| 19  | Website & Update Feed (freminal.com) | v0.13.2   | XL    | Complete    | 182, 183               |
 | 97  | Dynamic Tab Width & Overflow         | v0.13.2   | S     | Complete    | v0.8.0 (71.1)          |
 | 160 | Freminal-Owned Clipboard             | v0.13.2   | L     | Complete    | 156 (hybrid clipboard) |
 | 161 | PRIMARY Selection                    | v0.13.2   | M     | Complete    | 160                    |

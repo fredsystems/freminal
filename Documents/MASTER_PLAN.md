@@ -113,7 +113,7 @@ were dropped during the post-v0.9.0 roadmap review. See the "Dropped Tasks" sect
 rationale.
 
 See `FUTURE_PLANS.md` for deferred items (B.1, B.2, B.3, B.7, B.8 have now been absorbed
-into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks 18, 19). A.2
+into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 18; Task 19 is complete). A.2
 (Split Panes) was subsumed by Task 58. Task 56 (Session Restore) was subsumed by Task 61.
 
 ---
@@ -150,7 +150,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Tasks
 | 16  | Github Action for building and releasing    | `PLAN_16_GITHUB_ACTIONS.md`                   | Complete    | None                          |
 | 17  | Update readme                               | `PLAN_17_UPDATE_README.md`                    | Complete    | None                          |
 | 18  | Client-Side Update Mechanism                | `PLAN_18_UPDATE_MECHANISM.md`                 | Pending     | Tasks 2, 3, 16                |
-| 19  | Website & Update Feed (freminal.com)        | `PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md`       | In progress | Tasks 182, 183; separate repo |
+| 19  | Website & Update Feed (freminal.com)        | `PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md`       | Complete    | Tasks 182, 183; separate repo |
 | 20  | DEC Private Mode Coverage                   | `PLAN_20_DEC_MODE_COVERAGE.md`                | Complete    | None                          |
 | 21  | Tab Stop Correctness                        | `PLAN_21_TAB_STOPS.md`                        | Complete    | None                          |
 | 22  | vttest Integration Test Suite               | `PLAN_22_VTTEST_INTEGRATION.md`               | Complete    | None                          |
@@ -831,7 +831,7 @@ Update this section as tasks complete:
 | 16   | 2026-03-16 | 2026-03-16 | All 4 subtasks complete on tasks/15-16-17                                                          |
 | 17   | 2026-03-16 | 2026-03-16 | All 3 subtasks complete on tasks/15-16-17                                                          |
 | 18   |            |            |                                                                                                    |
-| 19   | 2026-12-14 |            |                                                                                                    |
+| 19   | 2026-12-14 | 2026-12-17 | Phases A, C (freminal), D–F (website repo), G (maintainer), 19.22 README; freminal.com live        |
 | 20   | 2026-03-17 | 2026-03-17 | All 12 subtasks on task-20/dec-mode-coverage                                                       |
 | 21   | 2026-03-31 | 2026-03-31 | All 6 subtasks on task-21/tab-stops                                                                |
 | 22   | 2026-04-04 | 2026-04-04 | Phase B complete — 248 tests, 7 bugs fixed, compliance report written                              |
@@ -970,5 +970,5 @@ Update this section as tasks complete:
 - `Documents/PLAN_VERSION_190.md` — v0.19.0 "AI Assist — Generative" (stub, Task 87b)
 - `Documents/PLAN_VERSION_200.md` — v0.20.0 "Event Hook API" (stub, Task 84)
 - `Documents/PLAN_18_UPDATE_MECHANISM.md` — Client-side update mechanism (pending)
-- `Documents/PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md` — Website and update feed at freminal.com (activated 2026-12-14; phases A–G decomposed)
+- `Documents/PLAN_19_UPDATE_SERVICE_AND_WEBSITE.md` — Website and update feed at freminal.com (complete 2026-12-17)
 - `config_example.toml` — Current config format
