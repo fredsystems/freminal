@@ -203,6 +203,14 @@ design says) (differs from xterm).
 - **Tests:** dispatch matrix rows replacing the "unhandled" pins; parse of bare, single,
   multiple, unknown and duplicate modes.
 
+**Done (2026-12-17).** `TerminalOutput::SaveModes` / `RestoreModes` carry an
+`XtModeSelection` (`freminal-common/src/buffer_states/xtsave.rs`): `SideEffectFree` for the
+bare form, else the listed modes as `SavedModeKey`s, one per save-slot value (codes sharing a
+value in xterm map to one key), ignored codes and duplicates dropped, so a list never holds
+more than the number of keys. Parser in `csi_commands/xtsave.rs` via `push_split_mode_params`;
+`?` routes `s` and `r`; the matrix has 54 routed keys. The handler ignores both outputs until
+141.3.
+
 ### 141.3 — Save and restore across the three owners
 
 - **Scope:** `freminal-terminal-emulator/src/state/internal.rs`, a new

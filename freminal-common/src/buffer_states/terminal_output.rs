@@ -9,6 +9,7 @@ use crate::{
         mode::Mode,
         osc::AnsiOscType,
         window_manipulation::WindowManipulation,
+        xtsave::XtModeSelection,
         xtsmgraphics::{GraphicsAttributeAction, GraphicsAttributeItem},
     },
     cursor::CursorVisualStyle,
@@ -214,6 +215,10 @@ pub enum TerminalOutput {
     CharsetUTF8,
     SaveCursor,
     RestoreCursor,
+    /// XTSAVE (`CSI ? Pm s`): save the selected modes into the one save slot.
+    SaveModes(XtModeSelection),
+    /// XTRESTORE (`CSI ? Pm r`): restore the selected modes from the save slot.
+    RestoreModes(XtModeSelection),
     CursorToLowerLeftCorner,
     ResetDevice,
     /// DECSTR — Soft Terminal Reset (`CSI ! p`).
@@ -391,6 +396,8 @@ impl std::fmt::Display for TerminalOutput {
             Self::CharsetUTF8 => write!(f, "CharsetUTF8"),
             Self::SaveCursor => write!(f, "SaveCursor"),
             Self::RestoreCursor => write!(f, "RestoreCursor"),
+            Self::SaveModes(selection) => write!(f, "SaveModes({selection})"),
+            Self::RestoreModes(selection) => write!(f, "RestoreModes({selection})"),
             Self::CursorToLowerLeftCorner => write!(f, "CursorToLowerLeftCorner"),
             Self::ResetDevice => write!(f, "ResetDevice"),
             Self::SoftReset => write!(f, "SoftReset"),
@@ -474,6 +481,14 @@ mod tests {
     fn display_cursor_control_variants() {
         assert_eq!(TerminalOutput::SaveCursor.to_string(), "SaveCursor");
         assert_eq!(TerminalOutput::RestoreCursor.to_string(), "RestoreCursor");
+        assert_eq!(
+            TerminalOutput::SaveModes(XtModeSelection::SideEffectFree).to_string(),
+            "SaveModes(SideEffectFree)"
+        );
+        assert_eq!(
+            TerminalOutput::RestoreModes(XtModeSelection::Listed(Vec::new())).to_string(),
+            "RestoreModes([])"
+        );
         assert_eq!(
             TerminalOutput::CursorToLowerLeftCorner.to_string(),
             "CursorToLowerLeftCorner"
