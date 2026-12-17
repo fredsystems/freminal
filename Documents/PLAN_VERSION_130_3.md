@@ -490,6 +490,58 @@ and kitty's observable behaviour (`screen.c` `screen_multi_cursor`, `vt-parser.c
   differs from kitty, spec first). A point with a `0` or missing coordinate is outside the
   screen and ignored, as both agree. A rectangle whose bottom is above its top, or right left
   of its left, is empty.
+- **R103.15 — RIS and DECSTR also return the colour pair to unset.** The spec says only
+  "remove all extra cursors"; kitty's reset zeroes the colour pair with them. An ED 2/3/22
+  or a screen switch removes the cursors and keeps the colours (kitty).
+- **R103.16 — Coordinates are screen coordinates.** `1,1` is the top-left cell of the screen
+  whatever DECOM, DECSTBM or DECSLRM say (the spec's single coordinate system; kitty).
+- **R103.17 — No scrolling or editing control moves or clears the extras** other than the
+  clears the spec names. The spec names IND and RI; kitty touches the extras nowhere else, so
+  LF, SU, SD, IL, DL, ICH, DCH, ED 0/1 and EL leave them as they are.
+
+**103.1b — Requirement map (scope addition, maintainer 2026-12-17).** Every normative
+statement on the page (raw `docs/multiple-cursors-protocol.rst` on kitty master and the
+published `sw.kovidgoyal.net/kitty/multiple-cursors-protocol/`, identical text; the
+`/kitty/multiple-cursors/` URL is a 404), mapped to where it is met. Requirements not
+covered by the original breakdown were added to the subtask named.
+
+| #   | Requirement (section)                                                                | Where                                 |
+| --- | ------------------------------------------------------------------------------------ | ------------------------------------- |
+| 1   | `CSI > SHAPE ; TYPE:COORDS ... SP q` grammar (Quickstart)                            | 103.2                                 |
+| 2   | Shapes 0, 1, 2, 3, 29; `30`, `40`, `100` (Quickstart)                                | 103.2, 103.3                          |
+| 3   | Both Quickstart examples and the `1;2:3:4;4:5:6:7:8` example behave as described     | 103.2 tests, 103.3 tests (added)      |
+| 4   | Type 0 is the main cursor's position, no coordinates                                 | R103.9, 103.2, 103.3                  |
+| 5   | Type 2 `y:x` pairs, origin 1,1, any number, each a new location                      | 103.2, 103.3, R103.16                 |
+| 6   | Type 4 `top:left:bottom:right`, inclusive; no numbers = full screen; any number      | 103.2, 103.3, R103.1                  |
+| 7   | Groups repeat, separated by `;`, each applied                                        | R103.10, 103.2                        |
+| 8   | Cells outside the screen ignored; rectangles clipped to the intersection             | 103.3, R103.14                        |
+| 9   | Odd type-2 trailer and type-4 remainder of 1-3 ignored                               | 103.2, R103.1                         |
+| 10  | Support query `CSI > SP q` replies `CSI > 1;2;3;29;30;40;100;101 SP q`               | 103.3                                 |
+| 11  | Replies in FIFO order; support query works when followed by DA1                      | 103.3 (DA1 ordering test)             |
+| 12  | Clearing a cell by shape 0; `CSI > 0;4 SP q` clears all                              | 103.2, 103.3                          |
+| 13  | One shared colour pair (`30` text, `40` cursor)                                      | 103.3                                 |
+| 14  | Colour spaces 0 unset, 1 special, 2 sRGB, 5 indexed                                  | 103.2, R103.2                         |
+| 15  | `40` special: block extra drawn reverse video; `30` ignored                          | 103.6                                 |
+| 16  | `30` special with `40` not special: cell foreground becomes its background           | 103.6                                 |
+| 17  | Unset: exactly the main cursor's colours, even when the main cursor is reverse video | 103.5, 103.6 (test added)             |
+| 18  | Contrast adjustment for special is permitted, not required                           | not taken (no adjustment)             |
+| 19  | `CSI > 100 SP q`: one reply listing shape:type:coords blocks; empty when none        | 103.3, R103.8                         |
+| 20  | `CSI > 101 SP q`: one reply `101;30:CS:...;40:CS:...`                                | 103.3                                 |
+| 21  | Extras share the main cursor's colour, opacity and blink state                       | 103.5, R103.5                         |
+| 22  | Main cursor visibility (DECTCEM) does not affect the extras                          | 103.4, 103.5                          |
+| 23  | Visibility and shape set only by this protocol                                       | 103.3; see note                       |
+| 24  | ED 2, 3 and 22 remove all extras                                                     | 103.3 (2, 3), 103.7 (22)              |
+| 25  | Reset removes all extras                                                             | 103.3, R103.3, R103.15                |
+| 26  | Switching between main and alternate screens removes all extras                      | 103.3                                 |
+| 27  | IND and RI leave extras exactly where they are                                       | 103.3, R103.17 (tests widened)        |
+| 28  | Footnotes [anim], [rv]: describe kitty features, not requirements                    | none                                  |
+| 29  | Footnote [bidi]: extras at the visual column of a reordered line                     | not applicable (no bidi reordering)   |
+
+Note on row 23: R103.4 (hidden while scrolled back) and R103.5 (an inactive pane's extras
+take the main cursor's hollow, steady or hidden appearance) are maintainer rulings on how
+the extras are *drawn* in GUI states the protocol does not describe; they do not change
+the protocol state, which only this protocol sets. kitty instead draws the extras on their
+screen rows when scrolled back (differs from kitty, by ruling R103.4).
 
 ### 103.2 — Types and parser
 
@@ -516,7 +568,11 @@ and kitty's observable behaviour (`screen.c` `screen_multi_cursor`, `vt-parser.c
   ED 2, ED 3, RIS, DECSTR and an alternate-screen switch clear; re-entering the same screen
   does not; resize drops out-of-range cells and keeps the rest; IND/RI and LF scrolling
   leave them in place; replies byte-exact, with S8C1T, and ordered before a following DA1;
-  the support reply lists `1;2;3;29;30;40;100;101`.
+  the support reply lists `1;2;3;29;30;40;100;101`. Added by 103.1b: the spec's examples
+  produce the cells it describes; RIS and DECSTR reset the colour pair, ED 2/3 and a screen
+  switch keep it (R103.15); coordinates ignore DECOM and margins (R103.16); SU, SD, IL, DL,
+  ED 0/1 and EL leave the extras (R103.17); a type-0 extra stays put when the cursor moves
+  (R103.9).
 
 ### 103.4 — Snapshot transport
 
@@ -551,7 +607,9 @@ and kitty's observable behaviour (`screen.c` `screen_multi_cursor`, `vt-parser.c
   video and ignores `30`; `30` special with a non-special `40` sets the cell foreground to
   its background; unset uses exactly the main cursor's colours.
 - **Tests:** each of the four cases per spec, on the pixel harness where it runs (Linux,
-  `gl-pixel` shell) and as instance-colour assertions elsewhere.
+  `gl-pixel` shell) and as instance-colour assertions elsewhere. Added by 103.1b: with the
+  pair unset, an extra on a cell whose colours differ from the main cursor's cell uses the
+  main cursor's colours, not its own cell's.
 - **Benchmark:** the foreground-pass row, before and after.
 
 ### 103.7 — `CSI 22 J` clears the extras (after Task 141 merges)
