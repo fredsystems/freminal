@@ -3,17 +3,19 @@ mnemonic = "ED"
 name = "Erase in Display"
 syntax = "CSI Ps J"
 status = "done"
-summary = "Erases part of the display: 0 to the end, 1 from the start, 2 the whole screen, or 3 the screen plus scrollback."
+summary = "Erases part of the display: 0 to the end, 1 from the start, 2 the whole screen, or 3 the screen plus scrollback, or 22 moves the screen into scrollback."
 description = '''
 Erased cells take only the current background colour (BCE).
+
+`CSI 22 J` is a kitty extension that first moves the screen into the scrollback; see [move screen to scrollback](/docs/vt/csi-move-to-scrollback/).
 '''
 example = 'printf "\e[2J"'
 internal_notes = '''
 COVERAGE: "0 -> end, 1 -> begin, 2 -> all, 3 -> scrollback; erased cells
 take only the current background colour (BCE, Task 48; background-only
 since Task 140.2)". `csi_commands/ed.rs`: `EraseDisplayMode` has variants
-`CursorToEnd` (0), `StartToCursor` (1), `All` (2), `AllWithScrollback` (3);
-no variant exists for kitty's `CSI 22 J` extension (see that entry).
+`CursorToEnd` (0), `StartToCursor` (1), `All` (2), `AllWithScrollback` (3)
+and `ScreenToScrollback` (22, kitty's extension; see that entry).
 '''
 
 [[reference]]

@@ -2,22 +2,34 @@ family = "csi"
 mnemonic = "XTSAVE"
 name = "Save DEC Private Mode Values"
 syntax = "CSI ? Pm s"
-status = "missing"
-summary = "Not supported; freminal does not recognise this sequence, so no mode values are ever saved for later restoring."
-description = "In xterm, this saves the listed DEC private modes' current values for later restoring; the bare `CSI ? s` form, with no parameters, is included."
-internal_notes = """
-Status confirmed per the 183.10 audit (R183.10: unrouted CSI is `missing`).
-`question()` routes only `h l n u S`; final byte `s` falls to `_ => None`
-(csi_dispatch.rs:210), and `warn_unhandled` logs and drops it
-(csi_dispatch.rs:102-105). No arm is specific to this sequence, so `stub`
-does not apply. Before the dispatch table existed, it was misrouted to
-DECSLRM and failed as Invalid.
-"""
+status = "done"
+summary = "Saves the current values of the listed modes, or of kitty's set of side-effect-free modes when none are listed, for XTRESTORE."
+description = '''
+With a list of DEC private modes, `CSI ? Pm s` saves each listed mode's value, following xterm. There is one saved value per mode, shared by every screen, and a later save of the same mode replaces it.
+
+- Codes that share one value in xterm share it here: the mouse tracking codes (`?9`, `?1000`, `?1002`, `?1003`), the mouse encoding codes (`?1005`, `?1006`, `?1016`) and the alternate screen codes (`?47`, `?1047`, `?1049`) each save one value between them.
+- `?1048` saves the cursor, as DECSC does.
+- `?3` is saved only while 80/132 column switching is allowed (`?40`).
+- Codes freminal does not implement, `?2` and `?8` (which xterm ignores), and modes outside xterm's and kitty's sets (`?2026`, `?2027`, `?7727`) are ignored.
+- `?2004` keeps one saved value, where xterm keeps a stack of them.
+
+With no modes listed, kitty's extension saves every mode that has no side effects: LNM, IRM, DECARM, bracketed paste (`?2004`), focus reporting (`?1004`), colour-scheme reports (`?2031`), in-band resize reports (`?2048`), DECCKM, DECTCEM, DECAWM, the mouse tracking level, the mouse encoding and DECSCNM. DECOM and DECCOLM are left out because restoring them moves the cursor or resizes the screen. `?5522` is left out because freminal does not implement it.
+
+The saved values survive a full reset (RIS) and a soft reset (DECSTR).
+'''
+example = 'printf "\e[?s\e[?25l"; sleep 1; printf "\e[?r"'
+internal_notes = '''
+`csi_commands/xtsave.rs` parses the list into `XtModeSelection` (`freminal-common/src/buffer_states/xtsave.rs`);
+`SavedModes` (`terminal_handler/saved_modes.rs`) on `TerminalState` holds one `Mode` per `SavedModeKey`,
+and `TerminalHandler::mode_to_save` reads each value from `TerminalModes`, the handler or the `Buffer`.
+The xterm behaviours come from `savemodes()` in `charproc.c` (xterm 414). The `?1048` arm replays DECSC
+without the `?1046` gate xterm applies; this is a known deviation.
+'''
 
 [[reference]]
 source = "xterm-ctlseqs"
 anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-s.1D19"
 
-[gap]
-importance = "low"
-planned = "v0.13.3"
+[[reference]]
+source = "kitty-misc-protocol"
+anchor = "simple-save-restore-of-all-terminal-modes"

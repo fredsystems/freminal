@@ -291,6 +291,13 @@ fixed. Encoder, decision and wiring tests (`app_impl::mouse_leave_tests`).
   `changelog.d/` fragment, then `cargo xtask vt check` and `cargo xtask lint-markdown`.
 - **What:** `freminal-escape-sequence-docs`, `freminal-user-docs`, `freminal-changelog`.
 
+**Done (2026-12-18).** The five `docs/vt` entries are `done` (`csi-ed` gains Ps=22), COVERAGE
+and GAPS regenerated; `docs/kitty-protocols.md` lists the three as supported (OSC 7501 and the
+kitten DCS still not); `KITTY_PROTOCOL_REFERENCE.md` gains a "Miscellaneous protocol
+extensions" section with the differences (the `?1048`/`?1046` one goes when 141.C1 lands);
+fragment `changelog.d/misc-protocol-save-restore-leave.toml`. `vt check`, `lint-markdown`,
+`changelog check` and `site-data` pass.
+
 ### 141.7 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `141.CN` entry.

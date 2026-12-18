@@ -26,15 +26,11 @@ Every sequence freminal does not fully support, most important first, then in th
 | `CSI > flags u`                               | Kitty Keyboard: Push Flags                                  | csi       | partial | low         | —       |
 | `CSI ? u`                                     | Kitty Keyboard: Query Flags                                 | csi       | partial | low         | —       |
 | `CSI = flags ; mode u`                        | Kitty Keyboard: Set Flags                                   | csi       | partial | low         | —       |
-| `CSI < 288 ; x ; y M`                         | Mouse Leave Report (SGR-pixel)                              | csi       | missing | low         | v0.13.3 |
-| `CSI 22 J`                                    | Move Screen to Scrollback                                   | csi       | missing | low         | v0.13.3 |
 | `CSI Ps SP @`                                 | SL — Scroll Left                                            | csi       | missing | low         | —       |
 | `CSI > Ps ; Pv m`                             | XTMODKEYS — Set Key Modifier Options                        | csi       | partial | low         | —       |
 | `CSI Ps # Q`                                  | XTPOPCOLORS — Pop Colours From Stack                        | csi       | missing | low         | v0.13.4 |
 | `CSI Ps # P`                                  | XTPUSHCOLORS — Push Colours Onto Stack                      | csi       | missing | low         | v0.13.4 |
 | `CSI # R`                                     | XTREPORTCOLORS — Report Colour Stack                        | csi       | missing | low         | v0.13.4 |
-| `CSI ? Pm r`                                  | XTRESTORE — Restore DEC Private Mode Values                 | csi       | missing | low         | v0.13.3 |
-| `CSI ? Pm s`                                  | XTSAVE — Save DEC Private Mode Values                       | csi       | missing | low         | v0.13.3 |
 | `CSI 51 m`                                    | Framed                                                      | sgr       | stub    | low         | —       |
 | `CSI 52 m`                                    | Encircled                                                   | sgr       | stub    | low         | —       |
 | `CSI 53 m`                                    | Overlined                                                   | sgr       | stub    | low         | —       |

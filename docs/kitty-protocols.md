@@ -108,15 +108,23 @@ Each screen keeps a stack of up to 16 shapes. The shape applies only over termin
 
 ## Miscellaneous extensions
 
-Kitty groups a few small extensions together. Freminal supports one of them:
+Kitty groups a few small extensions together. Freminal supports these:
 
 - Independent bold-off and faint-off (`CSI 221 m` and `CSI 222 m`) work. See [bold off](/docs/vt/sgr-221/) and [faint off](/docs/vt/sgr-222/).
+- Saving and restoring modes works. `CSI ? Pm s` and `CSI ? Pm r` save and restore the modes you list, as xterm does. With no list, `CSI ? s` and `CSI ? r` save and restore the modes that have no side effects: line feed and insert modes, key auto-repeat, bracketed paste, focus, colour-scheme and resize reports, cursor keys, cursor visibility, autowrap, mouse tracking and encoding, and reverse video. A program can save them, change them for a while and put them back:
+
+  ```sh
+  printf '\e[?s'
+  printf '\e[?1000h\e[?25l'
+  printf '\e[?r'
+  ```
+
+  The saved values survive a reset of the terminal. Freminal keeps a single saved value for bracketed paste, where xterm keeps a stack. See [XTSAVE](/docs/vt/csi-xtsave/) and [XTRESTORE](/docs/vt/csi-xtrestore/).
+- Moving the screen into scrollback works. `CSI 22 J` pushes everything on the screen, text and images, into the scrollback and leaves a blank screen, so a program can clear the screen without losing what was on it. On the alternate screen, which has no scrollback, it is the same as `CSI 2 J`. See [move screen to scrollback](/docs/vt/csi-move-to-scrollback/).
+- The mouse-leave report works. A program that asked for SGR-pixel mouse reporting (`?1016`) is told when the pointer leaves its pane, either by leaving the window or by moving to another pane or to the tab bar. It is not sent when the window only loses focus, or while a mouse button is held. See [mouse leave](/docs/vt/csi-mouse-leave/).
 
 Freminal does not support the others:
 
-- Moving the screen into scrollback with `CSI 22 J`. The sequence is rejected as an invalid erase. See [move screen to scrollback](/docs/vt/csi-move-to-scrollback/).
-- Saving and restoring DEC private modes (`CSI ? Pm s` and `CSI ? Pm r`), including the bare form kitty uses with no mode list. See [XTSAVE](/docs/vt/csi-xtsave/) and [XTRESTORE](/docs/vt/csi-xtrestore/).
-- The mouse-leave report for SGR-pixel mouse reporting. Programs are not told when the mouse pointer leaves the window, whatever mouse mode they enable. See [mouse leave](/docs/vt/csi-mouse-leave/).
 - Kitty's private DCS wrapper for remote control (`kitten @`) and related kitten plumbing such as `kitten ssh`. The wrapper is consumed silently. See [kitten transport](/docs/vt/dcs-kitty-kitten/).
 - The [program-status protocol](https://sw.kovidgoyal.net/kitty/misc-protocol/#reporting-the-status-of-a-program) (OSC 7501). It has no reference entry; freminal's OSC handling does not recognise number 7501, so the sequence is dropped like any other unknown OSC.
 

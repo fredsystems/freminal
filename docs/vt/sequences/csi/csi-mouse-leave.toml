@@ -1,23 +1,29 @@
 family = "csi"
 name = "Mouse Leave Report (SGR-pixel)"
 syntax = "CSI < 288 ; x ; y M"
-status = "missing"
-summary = "Not supported; freminal never emits this report, regardless of mouse mode."
-description = "In xterm, this reports that the pointer has left the terminal surface, under SGR-pixel mouse encoding."
-internal_notes = """
-Re-audited per 183.10: this is a reply freminal would emit, not an incoming
-CSI freminal dispatches, so the R183.10 unrouted-CSI-dispatch rule does not
-apply here. `missing` is still correct: not generated at all, no code path
-emits this report on a window leave or a pane-to-pane focus transition. The
-cited reference is SGR Mouse Pixel-Mode (`?1016`), the encoding mode this
-report rides on; xterm's own description of the leave report sits alongside
-it in the same control-sequence family.
-"""
+status = "done"
+summary = "Tells a program using SGR-pixel mouse reporting (`?1016`) that the pointer left its pane or the window."
+description = '''
+This is a kitty extension. It is a motion report whose first number has bit 256 set, so it is `288` (256 plus the motion bit 32) plus the modifier bits for Shift (4), Alt (8) and Ctrl (16). No button bits are set; `x` and `y` are the pane's last pointer position in pixels, written as any SGR-pixel motion report writes them, and the final byte is `M`. Programs should ignore everything but the leave bit.
+
+The report is sent to a pane whose program enabled SGR-pixel encoding (`?1016`), whichever mouse tracking mode it uses, when:
+
+- the pointer leaves the freminal window; or
+- the pointer moves from that pane to another pane, or to something that is not a pane, such as the tab bar or a split border.
+
+The pane's own line-marker gutter and scrollbar count as part of the pane. Nothing is sent when the window merely loses keyboard focus, while a mouse button is held down (a drag), when the pointer enters a pane, or under any other mouse encoding.
+'''
+internal_notes = '''
+`encode_sgr_pixel_leave` (`freminal/src/gui/mouse.rs`) builds the bytes with S8C1T-aware framing.
+`PointerHover` (`freminal/src/gui/panes/pointer_hover.rs`) tracks the pane under the pointer per window
+from geometry published by the last frame (`PublishedFrameState::pane_at`) and sends through
+`send_generated_report`. This is a report freminal generates, not a CSI it dispatches.
+'''
+
+[[reference]]
+source = "kitty-misc-protocol"
+anchor = "reporting-when-the-mouse-leaves-the-window"
 
 [[reference]]
 source = "xterm-ctlseqs"
 anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-Pm-h:Ps-=-1-0-1-6.1F7F"
-
-[gap]
-importance = "low"
-planned = "v0.13.3"
