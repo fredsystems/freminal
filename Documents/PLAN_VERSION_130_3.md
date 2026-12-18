@@ -979,6 +979,10 @@ Added and activated on 2026-12-18 from the kitty re-audit. Branch
   DECST8C; other `CSI ? Ps W` stay unhandled.
 - **Tests:** custom stops replaced by the default set; the matrix row; other parameters
   unhandled.
+- **Done (2026-12-18).** `TerminalOutput::ResetTabStops`, `Buffer::reset_tab_stops`;
+  routed in `question()` only for exactly one parameter of value 5 (`?05W` included),
+  everything else unrouted. Resets the stops of the screen in use (each screen keeps its
+  own stops, as before). No terminfo or XTGETTCAP change: no capability describes it.
 
 ### 188.3 — RIS leaves the alternate screen (conformance test)
 

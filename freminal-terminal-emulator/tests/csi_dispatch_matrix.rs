@@ -274,10 +274,16 @@ fn intermediate_routes() -> Vec<Route> {
     ]
 }
 
-/// Keys with a private-marker prefix (`?`, `>`, `<`, `=`) (15 keys).
+/// Keys with a private-marker prefix (`?`, `>`, `<`, `=`) (16 keys).
 fn private_prefix_routes() -> Vec<Route> {
+    let mut all = question_prefix_routes();
+    all.extend(other_prefix_routes());
+    all
+}
+
+/// Keys with the `?` prefix (7 keys).
+fn question_prefix_routes() -> Vec<Route> {
     vec![
-        // `?` prefix.
         route(
             Some(b'?'),
             b"",
@@ -318,11 +324,24 @@ fn private_prefix_routes() -> Vec<Route> {
         ),
         route(
             Some(b'?'),
+            b"",
+            b'W',
+            b"5",
+            vec![TerminalOutput::ResetTabStops],
+        ),
+        route(
+            Some(b'?'),
             b"$",
             b'p',
             b"25",
             vec![TerminalOutput::Mode(Mode::Dectem(Dectcem::Query))],
         ),
+    ]
+}
+
+/// Keys with the `>`, `<` and `=` prefixes (9 keys).
+fn other_prefix_routes() -> Vec<Route> {
+    vec![
         // `>` prefix.
         route(
             Some(b'>'),
@@ -461,10 +480,10 @@ fn matrix_prefix_x_intermediate_x_final() {
         }
     }
 
-    // 34 plain + 3 intermediate + 6 `?` + 6 `>` + 1 `<` + 2 `=` = 52 keys.
-    assert_eq!(routes.len(), 52, "routed table size drifted");
+    // 34 plain + 3 intermediate + 7 `?` + 6 `>` + 1 `<` + 2 `=` = 53 keys.
+    assert_eq!(routes.len(), 53, "routed table size drifted");
     assert_eq!(
-        routed_seen, 52,
+        routed_seen, 53,
         "a routed key was not reached by the matrix"
     );
     assert!(unrouted_count > 10_000, "matrix did not cover enough keys");
@@ -501,6 +520,34 @@ fn csi_s_with_parameters_is_decslrm() {
         }]
     );
     assert_eq!(outcome, ParserOutcome::Finished);
+}
+
+#[test]
+fn csi_question_w_with_a_single_parameter_of_value_five_is_decst8c() {
+    // Leading zeros do not change a decimal parameter's value.
+    for body in [&b"?5W"[..], b"?05W", b"?005W"] {
+        let (output, outcome) = parse(body);
+        assert_eq!(output, [TerminalOutput::ResetTabStops], "body {body:?}");
+        assert_eq!(outcome, ParserOutcome::Finished, "body {body:?}");
+    }
+}
+
+#[test]
+fn csi_question_w_other_parameters_are_unhandled() {
+    for body in [
+        &b"?W"[..],
+        b"?0W",
+        b"?4W",
+        b"?55W",
+        b"?5;5W",
+        b"?5:1W",
+        b"?99999999999999999999W",
+        b"5W",
+    ] {
+        let (output, outcome) = parse(body);
+        assert_eq!(output, [], "body {body:?}");
+        assert_eq!(outcome, ParserOutcome::Finished, "body {body:?}");
+    }
 }
 
 // ── Regression: each misroute the final-byte-only dispatch produced ──────────

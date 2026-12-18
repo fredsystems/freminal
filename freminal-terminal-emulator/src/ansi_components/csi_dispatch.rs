@@ -23,7 +23,7 @@
 //! | none   | `$`          | `p` (DECRQM, ANSI)                                                  |
 //! | none   | `!`          | `p` (DECSTR)                                                        |
 //! | none   | SP           | `q` (DECSCUSR)                                                      |
-//! | `?`    | none         | `h l n u S`                                                         |
+//! | `?`    | none         | `h l n u S`, and `W` only as `CSI ? 5 W` (DECST8C)                  |
 //! | `?`    | `$`          | `p` (DECRQM, private)                                               |
 //! | `>`    | none         | `c q m u t T`                                                       |
 //! | `<`    | none         | `u`                                                                 |
@@ -58,7 +58,7 @@ use super::csi_commands::{
     xtversion::ansi_parser_inner_csi_finished_xtversion,
 };
 use super::csi_key::{CsiIntermediate, CsiKey, CsiPrefix};
-use crate::ansi::ParserOutcome;
+use crate::ansi::{ParserOutcome, split_params_into_semicolon_delimited_usize};
 
 /// Log a syntactically valid CSI sequence that has no route.
 ///
@@ -207,9 +207,29 @@ fn question(
         }
         // XTSMGRAPHICS.
         b'S' => ansi_parser_inner_csi_finished_xtsmgraphics(params, output),
+        // DECST8C: exactly `CSI ? 5 W`. Any other parameter string (none, 0,
+        // extra or sub-parameters) is recognised and unhandled, and `params`
+        // still carries the `?` marker.
+        b'W' if is_single_param_five(params) => {
+            output.push(TerminalOutput::ResetTabStops);
+            ParserOutcome::Finished
+        }
         _ => return None,
     };
     Some(outcome)
+}
+
+/// Whether a `?`-prefixed parameter string is exactly one parameter whose
+/// decimal value is 5 (`5`, `05`, `005`, ...). No parameter, extra
+/// parameters, sub-parameters and values too large to parse are all `false`.
+fn is_single_param_five(params: &[u8]) -> bool {
+    let Some(body) = params.strip_prefix(b"?") else {
+        return false;
+    };
+    matches!(
+        split_params_into_semicolon_delimited_usize(body).as_deref(),
+        Ok([Some(5)])
+    )
 }
 
 /// `CSI > Ps ... <final>`.

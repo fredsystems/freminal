@@ -250,6 +250,9 @@ pub enum TerminalOutput {
     HorizontalTabSet,
     /// CSI Ps g — TBC (Tab Clear): Ps=0 clear at current column, Ps=3 clear all
     TabClear(TabClearMode),
+    /// CSI ? 5 W — DECST8C (Set Tab at Every 8 Columns): discard all custom tab
+    /// stops and restore the default set, one every 8 columns.
+    ResetTabStops,
     /// CSI Ps I — CHT (Cursor Forward Tabulation): advance cursor by Ps tab stops
     CursorForwardTab(usize),
     /// CSI Ps Z — CBT (Cursor Backward Tabulation): move cursor back by Ps tab stops
@@ -413,6 +416,7 @@ impl std::fmt::Display for TerminalOutput {
             Self::NextLine => write!(f, "NextLine"),
             Self::HorizontalTabSet => write!(f, "HorizontalTabSet"),
             Self::TabClear(mode) => write!(f, "TabClear({mode:?})"),
+            Self::ResetTabStops => write!(f, "ResetTabStops"),
             Self::CursorForwardTab(n) => write!(f, "CursorForwardTab({n})"),
             Self::CursorBackwardTab(n) => write!(f, "CursorBackwardTab({n})"),
             Self::RepeatCharacter(n) => write!(f, "RepeatCharacter({n})"),

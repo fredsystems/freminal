@@ -1559,6 +1559,7 @@ impl TerminalHandler {
             TerminalOutput::HorizontalTabSet => {
                 self.buffer.set_tab_stop();
             }
+            TerminalOutput::ResetTabStops => self.buffer.reset_tab_stops(),
             TerminalOutput::TabClear(mode) => match mode {
                 TabClearMode::CurrentColumn => self.buffer.clear_tab_stop_at_cursor(),
                 TabClearMode::AllCharacter | TabClearMode::All => self.buffer.clear_all_tab_stops(),
@@ -4371,6 +4372,25 @@ mod tests {
             5,
             "Should tab to custom stop at 5"
         );
+    }
+
+    #[test]
+    fn reset_tab_stops_replaces_custom_stops_with_defaults() {
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.process_outputs(&[TerminalOutput::TabClear(TabClearMode::AllCharacter)]);
+        for col in [5, 11] {
+            handler.handle_cursor_pos(Some(col + 1), Some(1));
+            handler.process_outputs(&[TerminalOutput::HorizontalTabSet]);
+        }
+        handler.process_outputs(&[TerminalOutput::ResetTabStops]);
+
+        let mut visited = Vec::new();
+        handler.handle_cursor_pos(Some(1), Some(1));
+        for _ in 0..10 {
+            handler.handle_tab();
+            visited.push(handler.buffer().cursor().pos.x);
+        }
+        assert_eq!(visited, [8, 16, 24, 32, 40, 48, 56, 64, 72, 79]);
     }
 
     #[test]
