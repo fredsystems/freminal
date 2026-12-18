@@ -31,7 +31,7 @@ use crossbeam_channel::Sender;
 use freminal_common::buffer_states::modes::mouse::MouseTrack;
 use freminal_terminal_emulator::{io::InputEvent, snapshot::TerminalSnapshot};
 
-use crate::gui::mouse::{PreviousMouseState, handle_pointer_moved};
+use crate::gui::mouse::{FreminalMousePosition, PreviousMouseState, handle_pointer_moved};
 use crate::gui::published_frame_state::PanePointerReportInputs;
 use crate::gui::view_state::ViewState;
 
@@ -58,6 +58,33 @@ fn has_valid_report_geometry(inputs: &PanePointerReportInputs) -> bool {
         && inputs.cell_size.y > 0.0
         && inputs.pixels_per_point.is_finite()
         && inputs.pixels_per_point > 0.0
+}
+
+/// The pointer position `pos` as the pane's program is told positions: cell
+/// and physical-pixel coordinates from the pane's terminal origin, computed
+/// exactly as [`maybe_send_immediate_motion_report`] computes them.
+///
+/// `None` when the published geometry is unusable (see
+/// [`has_valid_report_geometry`]).
+pub(in crate::gui) fn pointer_position_in_pane(
+    report_inputs: &PanePointerReportInputs,
+    pos: egui::Pos2,
+) -> Option<FreminalMousePosition> {
+    if !has_valid_report_geometry(report_inputs) {
+        return None;
+    }
+    Some(encode_egui_mouse_pos(
+        pos,
+        (report_inputs.cell_size.x, report_inputs.cell_size.y),
+        report_inputs.terminal_rect.min,
+        report_inputs.pixels_per_point,
+    ))
+}
+
+/// Send an already-framed mouse report the GUI generated outside a motion
+/// report (the mouse-leave report) to the pane's PTY consumer thread, raw.
+pub(in crate::gui) fn send_generated_report(bytes: Vec<u8>, input_tx: &Sender<InputEvent>) {
+    send_mouse_report(bytes, input_tx);
 }
 
 /// Decide whether to send an immediate PTY motion report for

@@ -272,6 +272,17 @@ not a speed-up. New row `bench_erase_display_to_scrollback`: 200x50 at the cap 2
   to the hovered pane only; pane A to pane B sends to A only; to the tab bar sends; focus
   loss sends nothing; held button sends nothing; any other encoding sends nothing.
 
+**Done (2026-12-18).** `encode_sgr_pixel_leave` (`gui/mouse.rs`) writes `CSI < 288+mods ; x ; y M`
+with the SGR-pixel motion encoder's coordinates and S8C1T framing. `PointerHover`
+(`gui/panes/pointer_hover.rs`, on `PerWindowState`) records the pane under the pointer,
+resolved out of frame by `PublishedFrameState::pane_at` from published geometry (terminal
+rect, plus gutter strip and scrollbar, which count as the pane, as kitty's padding counts as
+the window). `on_pointer_moved` sends the leave on a pane change or a move onto chrome;
+`on_pointer_presence_lost` sends it on `LeftWindow` only, before the held-button reset. No
+send while a button is held, to an ended pane, or for any encoding but `?1016`; no tracking
+check. Review sent back one finding (the pane's own gutter counted as outside the pane),
+fixed. Encoder, decision and wiring tests (`app_impl::mouse_leave_tests`).
+
 ### 141.6 — Documentation
 
 - **Scope:** `docs/vt/sequences/csi/` (`csi-xtsave`, `csi-xtrestore`,
