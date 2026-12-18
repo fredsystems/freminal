@@ -966,6 +966,15 @@ transmission gets the uniform failure reply with no open attempted, because its 
 `KITTY_PROTOCOL_REFERENCE.md` and the changelog fragment. macOS and FreeBSD behaviour is
 unchanged.
 
+**187.C2 — The feature query still reported `t=s` on OpenBSD.** Surface:
+`format_feature_query_reply_body` (`freminal-common/src/buffer_states/kitty_graphics.rs`)
+reports `t=s` whenever `[security]` allows host media. Impact: after R187.1 that answer is
+untruthful on OpenBSD (`freminal-kitty-protocol-work`: capability answers are truthful).
+Scope of fix: the `t=s` arm answers nothing on OpenBSD; the policy test expects that there.
+Verification: the `freminal-common` feature-query tests and lib-and-test clippy with the
+OpenBSD `cfg` temporarily aliased to `linux`. Scheduling: this task, after 187.2. **Done
+(2026-12-18).**
+
 ### 187.2 — Fix and regression tests
 
 - **Scope:** `freminal-terminal-emulator/src/terminal_handler/graphics_kitty.rs` (the open,
