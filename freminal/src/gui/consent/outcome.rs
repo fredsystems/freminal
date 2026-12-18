@@ -43,6 +43,8 @@ impl FreminalGui {
         window_id: freminal_windowing::WindowId,
         handle: &freminal_windowing::WindowHandle<'_>,
     ) {
+        // When ForceClose removes a close prompt at the head, the next prompt
+        // is drawn in this same frame and reads this frame's keys.
         let forced = forced_close_outcome(win);
         let shown = win.consent.show(ui.ctx());
         for outcome in [forced, shown] {
@@ -339,6 +341,10 @@ mod tests {
         let (teardown, _) = apply(&mut gui, &mut win, &confirmed_close(CloseScope::Pane));
 
         assert_eq!(teardown, SettingsTeardown::NotNeeded);
+        assert_eq!(
+            win.follow_up,
+            crate::gui::follow_up_frame::FollowUpFrame::Needed
+        );
         // Each tab holds one pane, so closing the focused pane closes its tab.
         assert_eq!(win.tabs.tab_count(), 1);
         assert_eq!(win.tabs.active_tab().id, TabId::offset(1));
@@ -351,6 +357,10 @@ mod tests {
         let (teardown, _) = apply(&mut gui, &mut win, &confirmed_close(CloseScope::Tab(1)));
 
         assert_eq!(teardown, SettingsTeardown::NotNeeded);
+        assert_eq!(
+            win.follow_up,
+            crate::gui::follow_up_frame::FollowUpFrame::Needed
+        );
         let ids: Vec<_> = win.tabs.iter().map(|tab| tab.id).collect();
         assert_eq!(ids, vec![TabId::first(), TabId::offset(2)]);
     }

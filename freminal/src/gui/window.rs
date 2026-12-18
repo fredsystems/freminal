@@ -523,9 +523,11 @@ pub(super) struct PerWindowState {
     /// The consent prompts for this window, one shown at a time, first in
     /// first out.
     ///
-    /// The broadcast prompt is opened by the `ToggleBroadcastInput` dispatch
-    /// when `[tabs] confirm_broadcast` is set and broadcast is being turned
-    /// on.
+    /// Holds the broadcast prompt (opened by the `ToggleBroadcastInput`
+    /// dispatch when `[tabs] confirm_broadcast` is set and broadcast is being
+    /// turned on), the close prompt (opened by the guarded pane, tab and
+    /// window closes), and the paste prompt (opened by `guarded_paste_text`
+    /// when the paste guard flags a payload).
     pub(super) consent: super::consent::ConsentQueue,
 
     /// Set by the `ForceClose` key action; consumed in `update()` where the

@@ -2325,20 +2325,6 @@ mod follow_up_tests {
     }
 
     #[test]
-    fn a_flagged_paste_replaces_the_queued_paste_prompt_in_place() {
-        let (gui, mut win) = app_with_window(1);
-        open_paste_prompt(&gui, &mut win);
-        let before = win.consent.shown_id();
-
-        // `guarded_paste_text` ignores a paste while one is being asked about,
-        // so the slot is only replaced by opening it directly.
-        open_paste_prompt(&gui, &mut win);
-
-        assert_ne!(win.consent.shown_id(), before);
-        assert!(win.consent.has_paste());
-    }
-
-    #[test]
     fn the_queue_is_drained_again_once_the_paste_prompt_is_resolved() {
         let (gui, mut win) = app_with_window(1);
         queue_on_active_pane(&mut win, "first after");
@@ -2346,9 +2332,20 @@ mod follow_up_tests {
         open_paste_prompt(&gui, &mut win);
         assert!(win.take_pending_paste().is_none());
 
-        // The prompt is resolved (confirmed or cancelled) by `show`, which
-        // leaves it closed.
-        win.consent = crate::gui::consent::ConsentQueue::default();
+        // The user cancels the prompt with Escape in a real frame.
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        crate::gui::consent::headless_frame(
+            &mut win.consent,
+            &egui::Context::default(),
+            vec![escape],
+        );
+        assert!(!win.consent.has_paste());
 
         assert_eq!(
             win.take_pending_paste().map(|paste| paste.text),

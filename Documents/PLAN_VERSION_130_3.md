@@ -486,6 +486,21 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   unchanged; the edit flag is now `PasteEditMode`). Only a queued paste prompt holds back
   pending pastes, as only the paste dialog did before. The "Edit and Paste" click is covered
   through `start_editing` (no widget handle headless).
+- **133.C2 — FIFO changes two close-guard behaviours (needs a maintainer ruling).**
+  *Surface:* `consent/mod.rs` (`open_in_slot`, `take_close`), `consent/outcome.rs`
+  (`forced_close_outcome`). *Impact:* (1) a window close vetoed while a paste or broadcast
+  prompt is on screen queues behind it, so the close click shows nothing new until that
+  prompt is answered (before, the close dialog appeared at once beside it); (2) the
+  `ForceClose` key confirms a queued close prompt the user cannot see yet (before, the
+  dialog was always visible). R133.1 (behaviour exactly as before) and R133.2 (one prompt
+  at a time, FIFO) conflict here. *Options:* a close prompt jumps to the head of the queue,
+  and `ForceClose` acts only on a shown close prompt; or record both as accepted changes under
+  R133.1. *Verification:* queue-order and `ForceClose` tests for whichever is chosen.
+  *Scheduling:* fixed with 133.5, after the ruling.
+- **133.C3 — Stale reference to `broadcast_guard.rs`.** *Surface:*
+  `Documents/DECOUPLING_FRAMEWORK.md` (~line 459) names the removed file. *Impact:* a reader
+  is sent to a file that no longer exists. *Fix:* point it at `gui/consent/`. *Verification:*
+  `rg broadcast_guard Documents/` finds only plan history. *Scheduling:* 133.6.
 
 ### 133.5 — Protocol consent wire
 

@@ -400,6 +400,26 @@ impl ConsentQueue {
     }
 }
 
+/// Run one headless frame of `queue` with `events` as input.
+#[cfg(test)]
+pub(in crate::gui) fn headless_frame(
+    queue: &mut ConsentQueue,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> ConsentOutcome {
+    let raw = egui::RawInput {
+        events,
+        ..egui::RawInput::default()
+    };
+    let mut outcome = ConsentOutcome::Idle;
+    let mut full_output = ctx.run_ui(raw, |ui| {
+        outcome = queue.show(ui.ctx());
+    });
+    // No painter here: defuse the `TexturesDelta` drop-bomb.
+    full_output.textures_delta.clear();
+    outcome
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,23 +437,12 @@ mod tests {
         ConsentRequest::Broadcast(prompt(tab))
     }
 
-    /// Run one headless frame of the queue with `events` as input.
     fn frame(
         queue: &mut ConsentQueue,
         ctx: &egui::Context,
         events: Vec<egui::Event>,
     ) -> ConsentOutcome {
-        let raw = egui::RawInput {
-            events,
-            ..egui::RawInput::default()
-        };
-        let mut outcome = ConsentOutcome::Idle;
-        let mut full_output = ctx.run_ui(raw, |ui| {
-            outcome = queue.show(ui.ctx());
-        });
-        // No painter here: defuse the `TexturesDelta` drop-bomb.
-        full_output.textures_delta.clear();
-        outcome
+        headless_frame(queue, ctx, events)
     }
 
     fn key(key: egui::Key) -> egui::Event {
