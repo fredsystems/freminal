@@ -2720,6 +2720,15 @@ impl freminal_windowing::App for FreminalGui {
                 all_deferred_actions.push(freminal_common::keybindings::KeyAction::SaveLayout);
             }
 
+            // Layout picker.  A floating overlay, so it is available whether
+            // or not the menu bar is shown.
+            let picker_outcome = win.layout_picker.show(
+                ctx,
+                &self.discovered_layouts,
+                self.layout_library_dir.as_deref(),
+            );
+            self.handle_layout_picker_outcome(picker_outcome);
+
             // Smart paste guard confirm dialog.  Shown whenever a
             // flagged paste is pending for this window.  On confirm, the
             // resolved (possibly edited) payload is sent to the active pane;
@@ -2901,6 +2910,7 @@ impl freminal_windowing::App for FreminalGui {
                 || self.welcome.is_open()
                 || win.renaming_tab.is_some()
                 || win.paste_dialog.is_open()
+                || win.layout_picker.is_open()
                 || win.broadcast_dialog.is_open()
                 || win.close_dialog.is_open();
 
@@ -5058,6 +5068,7 @@ impl FreminalGui {
             about: self.about_window_open,
             welcome: self.welcome.is_open(),
             paste_dialog: win.paste_dialog.is_open(),
+            layout_picker: win.layout_picker.is_open(),
             broadcast_dialog: win.broadcast_dialog.is_open(),
             close_dialog: win.close_dialog.is_open(),
             save_layout_prompt: self.pending_save_layout.is_some(),
@@ -5585,6 +5596,7 @@ impl FreminalGui {
             tab_strip_start: 0,
             pending_menu_actions: Vec::new(),
             paste_dialog: super::paste_guard::PasteDialog::default(),
+            layout_picker: super::layout_picker::LayoutPicker::default(),
             clipboard_reads: super::clipboard_reads::ClipboardReads::default(),
             broadcast_dialog: super::broadcast_guard::BroadcastConfirmDialog::default(),
             close_dialog: super::close_guard::CloseGuardDialog::default(),
@@ -7023,6 +7035,29 @@ mod tab_label_damage_tests {
         gui.windows
             .remove(&WindowId::for_test(1))
             .expect("window 1 exists")
+    }
+
+    #[test]
+    fn the_layout_picker_opening_and_closing_is_a_dismissible_presence_transition() {
+        let (gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = window(1);
+
+        let closed = gui.sample_dismissible_presence(&win);
+        assert!(!closed.layout_picker);
+
+        win.layout_picker.open();
+        let open = gui.sample_dismissible_presence(&win);
+        assert!(open.layout_picker);
+        assert!(chrome_damage::dismissible_presence_transitioned(
+            closed, open
+        ));
+
+        win.layout_picker.close();
+        let closed_again = gui.sample_dismissible_presence(&win);
+        assert!(chrome_damage::dismissible_presence_transitioned(
+            open,
+            closed_again
+        ));
     }
 
     /// One frame's snapshot work as `update()` does it: take the spare,

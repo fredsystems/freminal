@@ -948,13 +948,14 @@ impl super::FreminalGui {
             | KeyAction::ScrollToTop
             | KeyAction::ScrollToBottom
             | KeyAction::ScrollLineUp
-            | KeyAction::ScrollLineDown
-            | KeyAction::LoadLayout => {
+            | KeyAction::ScrollLineDown => {
                 trace!(
                     "Unexpected deferred key action (should be handled at input layer): {action:?}"
                 );
                 return;
             }
+            // Opening an open picker resets its filter and selection.
+            KeyAction::LoadLayout => win.layout_picker.open(),
             KeyAction::SaveLayout => {
                 // The name is provided by the inline prompt in the Layouts menu
                 // via `pending_save_layout`.  Take it now; fall back to empty
@@ -2162,7 +2163,6 @@ mod follow_up_tests {
             KeyAction::ScrollToBottom,
             KeyAction::ScrollLineUp,
             KeyAction::ScrollLineDown,
-            KeyAction::LoadLayout,
         ] {
             assert_eq!(
                 follow_up_after(&mut gui, &mut win, action),
@@ -2170,6 +2170,22 @@ mod follow_up_tests {
                 "{action:?}"
             );
         }
+    }
+
+    #[test]
+    fn load_layout_opens_the_picker_in_the_dispatching_window_and_requests_a_frame() {
+        let (mut gui, mut win) = app_with_window(1);
+        assert!(!win.layout_picker.is_open());
+
+        assert_eq!(
+            follow_up_after(&mut gui, &mut win, KeyAction::LoadLayout),
+            FollowUpFrame::Needed
+        );
+        assert!(win.layout_picker.is_open());
+
+        // Dispatching again while open keeps it open.
+        gui.apply_deferred_action(KeyAction::LoadLayout, &mut win, window_id());
+        assert!(win.layout_picker.is_open());
     }
 
     #[test]

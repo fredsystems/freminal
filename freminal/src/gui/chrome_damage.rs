@@ -76,7 +76,7 @@ pub struct ChromeSignals {
     /// (`ui_overlay_open` in `app_impl.rs`, itself `any_menu_open ||
     /// pending_save_layout.is_some() || about_window_open ||
     /// welcome.is_open() || renaming_tab.is_some() || paste_dialog.is_open()
-    /// || broadcast_dialog.is_open() || close_dialog.is_open()`).
+    /// || layout_picker.is_open() || broadcast_dialog.is_open() || close_dialog.is_open()`).
     pub any_overlay_open: bool,
     /// Theme, profile, or background-opacity change (`style_cache` miss).
     pub style_changed: bool,
@@ -279,6 +279,8 @@ pub struct DismissiblePresence {
     pub welcome: bool,
     /// The smart-paste-guard confirmation dialog (`PerWindowState::paste_dialog`).
     pub paste_dialog: bool,
+    /// The layout picker (`PerWindowState::layout_picker`).
+    pub layout_picker: bool,
     /// The broadcast-input confirmation dialog (`PerWindowState::broadcast_dialog`).
     pub broadcast_dialog: bool,
     /// The close-on-running-command guard dialog (`PerWindowState::close_dialog`).
@@ -1370,6 +1372,13 @@ mod tests {
                 "paste_dialog",
                 DismissiblePresence {
                     paste_dialog: true,
+                    ..base
+                },
+            ),
+            (
+                "layout_picker",
+                DismissiblePresence {
+                    layout_picker: true,
                     ..base
                 },
             ),

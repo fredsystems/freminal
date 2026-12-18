@@ -751,6 +751,10 @@ from five GUI sites and creates the directory as a side effect, which is how
   presence transitions.
 - **Coordination:** Task 133 also changes `ui_overlay_open` and `DismissiblePresence`;
   whichever merges second rebases and resolves.
+- **Done (2026-12-18).** `layout_picker.rs` holds `LayoutPicker` (an `Option` of its state,
+  no bool) on `PerWindowState`; `LoadLayout` opens it and costs a frame; a choice goes
+  through `queue_layout_load`. Registered in `ui_overlay_open` and `DismissiblePresence`.
+  Twenty new tests, six of them headless egui frames.
 
 ### 185.4 — Documentation
 

@@ -520,6 +520,14 @@ pub(super) struct PerWindowState {
     /// every frame while open, and resolved when the user confirms or cancels.
     pub(super) paste_dialog: super::paste_guard::PasteDialog,
 
+    /// The layout picker for this window.
+    ///
+    /// Opened by `KeyAction::LoadLayout`, rendered every frame while open as a
+    /// floating overlay (so it works with the menu bar hidden), and resolved
+    /// when the user loads a layout or dismisses it. A chosen layout replaces
+    /// this window's tabs.
+    pub(super) layout_picker: super::layout_picker::LayoutPicker,
+
     /// The clipboard reads this window asked the windowing layer for and has
     /// not been answered: OSC 52 queries, and pastes requested through the
     /// binding map (`KeyAction::Paste` / `PasteUnsafe`, the Edit menu) with the
