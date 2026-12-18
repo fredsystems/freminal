@@ -104,6 +104,8 @@ mod pointer_shape_stack;
 mod pty_writer;
 mod reports;
 mod reset;
+mod saved_modes;
+pub(crate) use saved_modes::SavedModes;
 mod screen_scoped;
 mod scroll_ops;
 pub use scroll_ops::PtyResizeSend;

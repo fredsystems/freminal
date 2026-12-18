@@ -225,6 +225,15 @@ more than the number of keys. Parser in `csi_commands/xtsave.rs` via `push_split
   it lists; restore without save per R141.2c; `?3`/`?6` per 141.1; RIS/DECSTR per 141.1;
   the saved value survives an alternate-screen switch (one global slot).
 
+**Done (2026-12-18).** `SavedModes` (`terminal_handler/saved_modes.rs`) holds one `Mode` per
+`SavedModeKey` on `TerminalState`; `TerminalHandler::mode_to_save` reads each key from its
+owner. `sync_mode_flags` handles both outputs: a restore replays the saved `Mode` (or its
+DECRST value if never saved, R141.2c) through the handler and `sync_mode_flags`, so side
+effects match setting the mode (`?2048` report, `?6` home, `?3` resize). `?1048` replays DECSC
+/ DECRC; `?3` is saved only with `?40` on; RIS and DECSTR keep the slot. Also fixes the
+misplaced module doc from 141.2. 28 integration tests (`tests/xtsave_xtrestore.rs`). Found
+141.C1.
+
 ### 141.4 — `CSI 22 J`
 
 - **Scope:** `csi_commands/ed.rs`, `terminal_output.rs`, `terminal_handler/edit_ops.rs`,
@@ -262,6 +271,18 @@ more than the number of keys. Parser in `csi_commands/xtsave.rs` via `push_split
 ### 141.7 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `141.CN` entry.
+
+### Cleanup entries
+
+- **141.C1 — `?1048` ignores `?1046`.** Surface: 141.3 (implementer report). `handle_save_cursor`
+  runs `CSI ? 1048 h/l` whatever `?1046` (allow the alternate screen) says, unlike the
+  alternate-screen arms; xterm saves and restores the cursor for `?1048` only when switching
+  is allowed (141.1, R141.2a). Impact: with `?1046` off, `?1048` (and an XTSAVE/XTRESTORE list
+  naming it) still moves the cursor. Scope: the `SaveCursor1048` arm in
+  `terminal_handler/mod.rs`. Approach: gate it on `allow_alt_screen` as the `?47`/`?1047`/`?1049`
+  arms are gated. Verification: a test that `?1046l` then `?1048h`, move, `?1048l` leaves the
+  cursor where it moved, and the existing `?1048` tests still pass. Scheduling: this task,
+  after 141.6 and before 141.7.
 
 ## Task 103 — Multiple Cursors (stub, v0.13.3; previous breakdown superseded)
 
