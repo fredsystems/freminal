@@ -147,6 +147,8 @@ fn handle_conemu_sub_command(
                 return;
             };
             let Some(path) = decode_utf8(path_bytes, raw_params) else {
+                // An undecodable report is dropped without touching the stored
+                // directory, as OSC 7's undecodable text is.
                 return;
             };
             output.push(TerminalOutput::OscResponse(

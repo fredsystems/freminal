@@ -41,8 +41,8 @@ pub enum Osc7Rejection {
     /// directory on another computer.
     #[error("URI names a host other than this machine")]
     ForeignHost,
-    /// The percent-decoded path is not valid UTF-8, is not absolute, or
-    /// contains a control character (including NUL).
+    /// The reported path (percent-decoded for OSC 7) is not valid UTF-8, is
+    /// not absolute, or contains a control character (including NUL).
     #[error("path is not a valid absolute path")]
     InvalidPath,
 }

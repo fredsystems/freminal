@@ -945,6 +945,10 @@ Added and activated on 2026-12-18 from the kitty re-audit. Branch
 - **R188.2 — `9;9` goes through the OSC 7 sink with the same trust:** a local, absolute,
   native-style path only. A bare path has no host, so it is treated as local; anything
   else is rejected with the same payload-free logging as OSC 7.
+- **R188.3 — DECST8C follows VT510 and kitty (2026-12-18, resolving 188.C1).** Only
+  `CSI ? 5 W`, with exactly that one parameter, resets the tab stops. xterm also resets
+  for an empty or `0` first parameter, ignores further parameters, and does so only at
+  VT level 5 and above; freminal deliberately does not follow it.
 
 ### 188.1 — OSC 9 sub-commands
 
@@ -981,8 +985,9 @@ Added and activated on 2026-12-18 from the kitty re-audit. Branch
   unhandled.
 - **Done (2026-12-18).** `TerminalOutput::ResetTabStops`, `Buffer::reset_tab_stops`;
   routed in `question()` only for exactly one parameter of value 5 (`?05W` included),
-  everything else unrouted. Resets the stops of the screen in use (each screen keeps its
-  own stops, as before). No terminfo or XTGETTCAP change: no capability describes it.
+  everything else unrouted. Tab stops are one table shared by both screens (as in
+  xterm), so the reset applies to both; corrected in 188.5, which pins it with tests.
+  No terminfo or XTGETTCAP change: no capability describes it.
 
 ### 188.3 — RIS leaves the alternate screen (conformance test)
 
@@ -1006,3 +1011,26 @@ Added and activated on 2026-12-18 from the kitty re-audit. Branch
 ### 188.5 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `188.CN` entry.
+
+- **Done (2026-12-18).** No blocking findings. R1 (xterm DECST8C parameter rule) → 188.C1, resolved
+  by R188.3.
+  R2–R8 fixed in the 188.5 commit: alternate/primary DECST8C and end-to-end byte tests,
+  `InvalidPath` doc, non-UTF-8 `9;9` comment, changelog split (new `added` fragment for
+  `9;9`), named cross-references in `osc-9`, router row wording.
+
+### 188.C1 — DECST8C parameter rule differs from xterm
+
+- **Surface:** 188.5 review (R1), against 188.2 (`17c7f7c2`).
+- **Impact:** xterm (`charproc.c`, `CASE_DECST8C`) resets tab stops when the first
+  parameter is 5, default or 0, ignores further parameters, and only at VT level 5 and
+  above. freminal follows R188's contract and kitty: exactly one parameter of value 5. A
+  program sending `CSI ? W` gets a reset in xterm and nothing in freminal or kitty.
+- **Scope of fix:** `is_single_param_five` in `csi_dispatch.rs`, the matrix tests, and
+  `csi-decst8c.toml`, only if the maintainer prefers xterm's rule.
+- **Approach:** maintainer decision; the divergence is recorded in the entry's
+  `internal_notes`. No code change unless xterm's rule is chosen.
+- **Verification:** matrix tests updated to the chosen rule.
+- **Scheduling:** decided at the orchestrator's review of this task's PR (#650), before
+  merge; if xterm's rule is chosen it lands as a follow-up commit on this branch.
+- **Resolved (2026-12-18) by R188.3.** Maintainer kept the VT510/kitty rule; no code
+  change. The xterm difference is recorded in `csi-decst8c.toml`'s `internal_notes`.

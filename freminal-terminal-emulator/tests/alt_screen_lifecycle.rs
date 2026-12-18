@@ -1138,3 +1138,120 @@ fn auto_detected_primary_url_survives_an_alternate_round_trip() {
     rig.feed(&AltMode::M47.leave());
     assert_eq!(snapshot_urls(&rig.snap()), before);
 }
+
+// ---------------------------------------------------------------------------
+// Tab stops: DECST8C and the table shared by both screens
+// ---------------------------------------------------------------------------
+
+/// Every column HT visits from column 0, in order, until it stops moving.
+fn tab_walk(rig: &mut Rig) -> Vec<usize> {
+    rig.feed("\r");
+    let mut visited = Vec::new();
+    let mut last = cursor(&rig.snap()).0;
+    for _ in 0..200 {
+        rig.feed("\t");
+        let x = cursor(&rig.snap()).0;
+        if x == last {
+            break;
+        }
+        visited.push(x);
+        last = x;
+    }
+    visited
+}
+
+/// Clear every stop, then set one at each given 0-based column with HTS.
+fn set_only_tab_stops(rig: &mut Rig, columns: &[usize]) {
+    rig.feed("\x1b[3g");
+    for col in columns {
+        rig.feed(&format!("\x1b[1;{}H\x1bH", col + 1));
+    }
+}
+
+/// The columns of the default stops (every 8th) for a `width`-column screen,
+/// followed by the last column, where HT stops when no stop remains.
+fn default_walk(width: usize) -> Vec<usize> {
+    let mut walk: Vec<usize> = (8..width).step_by(8).collect();
+    walk.push(width - 1);
+    walk
+}
+
+#[test]
+fn decst8c_resets_custom_stops_to_every_eight_columns() {
+    let mut rig = Rig::new();
+    let width = rig.snap().term_width;
+    rig.feed("\x1b[3g\x1b[?5W");
+    assert_eq!(tab_walk(&mut rig), default_walk(width));
+
+    set_only_tab_stops(&mut rig, &[3, 11]);
+    assert_eq!(
+        tab_walk(&mut rig),
+        [3, 11, width - 1],
+        "sanity: custom stops"
+    );
+    rig.feed("\x1b[?5W");
+    assert_eq!(tab_walk(&mut rig), default_walk(width));
+}
+
+#[test]
+fn decst8c_with_a_cleared_table_gives_the_first_default_stop_at_column_eight() {
+    let mut rig = Rig::new();
+    rig.feed("\x1b[3g\x1b[?5W\r\t");
+    assert_eq!(cursor(&rig.snap()).0, 8);
+}
+
+#[test]
+fn other_decst8c_parameters_leave_cleared_stops_cleared() {
+    let mut rig = Rig::new();
+    let width = rig.snap().term_width;
+    rig.feed("\x1b[3g\x1b[?4W\r\t");
+    assert_eq!(cursor(&rig.snap()).0, width - 1, "HT with no stops");
+}
+
+#[test]
+fn tab_stops_are_one_table_shared_by_both_screens() {
+    // The stops belong to the terminal, not to a screen: they are not part of
+    // the parked screen state, so a stop set on the primary is seen on the
+    // alternate and the other way round.
+    let mut rig = Rig::new();
+    let width = rig.snap().term_width;
+    set_only_tab_stops(&mut rig, &[3, 11]);
+
+    rig.feed(&AltMode::M1049.enter());
+    assert_eq!(
+        tab_walk(&mut rig),
+        [3, 11, width - 1],
+        "seen on the alternate"
+    );
+    set_only_tab_stops(&mut rig, &[5]);
+    rig.feed(&AltMode::M1049.leave());
+    assert_eq!(tab_walk(&mut rig), [5, width - 1], "seen on the primary");
+}
+
+#[test]
+fn decst8c_on_the_alternate_resets_the_shared_stops() {
+    let mut rig = Rig::new();
+    let width = rig.snap().term_width;
+    set_only_tab_stops(&mut rig, &[3, 11]);
+
+    rig.feed(&AltMode::M1049.enter());
+    rig.feed("\x1b[?5W");
+    assert_eq!(tab_walk(&mut rig), default_walk(width), "alternate reset");
+    rig.feed(&AltMode::M1049.leave());
+    assert_eq!(
+        tab_walk(&mut rig),
+        default_walk(width),
+        "the shared table stays reset on the primary"
+    );
+}
+
+#[test]
+fn decst8c_on_the_alternate_resets_alternate_custom_stops() {
+    let mut rig = Rig::new();
+    let width = rig.snap().term_width;
+    rig.feed(&AltMode::M1049.enter());
+    set_only_tab_stops(&mut rig, &[5]);
+    assert_eq!(tab_walk(&mut rig), [5, width - 1], "sanity: custom stop");
+    rig.feed("\x1b[?5W\r\t");
+    assert_eq!(cursor(&rig.snap()).0, 8);
+}

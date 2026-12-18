@@ -6,12 +6,21 @@ status = "done"
 summary = "Resets the tab stops to one every 8 columns, starting at column 9."
 description = '''
 Only a single parameter of 5 is accepted (leading zeros are allowed); any other
-parameter list is ignored. The change applies to the screen in use.
+parameter list is ignored. The tab stops are shared by the primary and
+alternate screens, so the reset applies to both.
 '''
 example = 'printf "\e[?5W"'
 internal_notes = '''
 Detected by `is_single_param_five` in `ansi_components/csi_dispatch.rs` and
 applied by `reset_tab_stops` in `freminal-buffer/src/buffer/tabs.rs`.
+
+freminal follows VT510 and kitty: only `CSI ? 5 W` with exactly that one
+parameter resets the tab stops. xterm (charproc.c, CASE_DECST8C) also resets for
+an empty or 0 first parameter, ignores further parameters, and does so only at
+VT level 5 and above; this difference is deliberate.
+
+Tab stops are one table shared by the primary and alternate screens (they are
+not part of the parked screen state), so the reset applies to both.
 '''
 
 [[reference]]
