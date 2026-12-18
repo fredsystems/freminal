@@ -1380,8 +1380,6 @@ enum ShmUnlinkDecision {
     Unlink,
     /// The object belongs to a different user: leave it alone.
     SkipForeignOwner,
-    /// The owner could not be determined (`fstat` failed): leave it alone.
-    SkipUnknownOwner,
 }
 
 /// Decide whether a `t=s` object may be unlinked after it was read.
@@ -1399,18 +1397,156 @@ enum ShmUnlinkDecision {
 /// object that the terminal merely has read permission on. The object is
 /// unlinked only when its owner (`fstat` `st_uid` of the opened
 /// descriptor) is the terminal's effective uid. The read itself is not
-/// affected by this decision.
+/// affected by this decision. It is only ever asked about a genuine
+/// shared-memory object: anything else (a FIFO, a directory) is refused by
+/// [`open_kitty_shm_object`] before it is read or unlinked.
 ///
 /// `shm_unlink` takes a name, not a descriptor, so a swap of the name
 /// between the open and the unlink cannot be excluded entirely; the check
 /// narrows the window to objects the terminal's own user owns.
 #[cfg(unix)]
-const fn shm_unlink_decision(owner_uid: Option<u32>, euid: u32) -> ShmUnlinkDecision {
-    match owner_uid {
-        Some(uid) if uid == euid => ShmUnlinkDecision::Unlink,
-        Some(_) => ShmUnlinkDecision::SkipForeignOwner,
-        None => ShmUnlinkDecision::SkipUnknownOwner,
+const fn shm_unlink_decision(owner_uid: u32, euid: u32) -> ShmUnlinkDecision {
+    if owner_uid == euid {
+        ShmUnlinkDecision::Unlink
+    } else {
+        ShmUnlinkDecision::SkipForeignOwner
     }
+}
+
+/// Why a POSIX `t=s` shared-memory object was not opened for reading.
+#[cfg(unix)]
+#[derive(Debug, thiserror::Error)]
+enum KittyShmOpenError {
+    /// `shm_open` failed (most often: there is no object of that name).
+    #[cfg(not(target_os = "openbsd"))]
+    #[error("shared memory object could not be opened: {0}")]
+    Open(nix::errno::Errno),
+    /// `fstat` on the opened descriptor failed, so what it refers to is
+    /// unknown.
+    #[cfg(not(target_os = "openbsd"))]
+    #[error("shared memory object could not be inspected: {0}")]
+    Inspect(std::io::Error),
+    /// The name resolved to something that is not a shared-memory object,
+    /// such as a FIFO or a directory planted in the shared-memory directory.
+    #[cfg(not(target_os = "openbsd"))]
+    #[error("shared memory name does not refer to a shared memory object")]
+    NotSharedMemory,
+    /// `t=s` is never read on this platform (see [`open_kitty_shm_object`]).
+    #[cfg(target_os = "openbsd")]
+    #[error("shared memory transmission is not supported on this platform")]
+    Unsupported,
+}
+
+#[cfg(unix)]
+impl KittyShmOpenError {
+    /// The detailed error for this failure; the medium's uniform reply is
+    /// applied on top of it (see [`medium_error_reply`]).
+    const fn reply(&self) -> KittyGraphicsError {
+        match self {
+            #[cfg(not(target_os = "openbsd"))]
+            Self::Open(_) => KittyGraphicsError::ShmObjectNotFound,
+            #[cfg(not(target_os = "openbsd"))]
+            Self::Inspect(_) | Self::NotSharedMemory => KittyGraphicsError::HostMediumUnreadable,
+            #[cfg(target_os = "openbsd")]
+            Self::Unsupported => KittyGraphicsError::HostMediumUnreadable,
+        }
+    }
+}
+
+/// The `shm_open` flags for reading a `t=s` object.
+///
+/// The C libraries of the `linux` (glibc, musl), `netbsd` and `dragonfly`
+/// targets implement `shm_open` as an `open(2)` of a path in a
+/// world-writable directory (`/dev/shm`, `/var/shm`, `/var/run/shm`) and
+/// pass the caller's flags through, so another program can plant a FIFO
+/// under the name the sender chose. Opening a FIFO read-only blocks until a
+/// writer appears, which would stall the PTY thread forever; `O_NONBLOCK`
+/// makes that open return at once (POSIX `open`: with `O_NONBLOCK` set, "an
+/// `open()` for reading-only shall return without delay"), and
+/// [`is_shm_object`] then refuses it. `O_NONBLOCK` has no effect
+/// on reading a regular file.
+///
+/// An unknown platform gets `O_NONBLOCK` too: if its `shm_open` rejects the
+/// flag, `t=s` fails cleanly instead of risking the hang.
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd"))
+))]
+fn kitty_shm_open_flags() -> nix::fcntl::OFlag {
+    nix::fcntl::OFlag::O_RDONLY | nix::fcntl::OFlag::O_NONBLOCK
+}
+
+/// The `shm_open` flags for reading a `t=s` object (macOS and FreeBSD).
+///
+/// Both keep shared-memory names in a kernel table, not in a filesystem, so
+/// `shm_open` can only ever return a shared-memory object and there is no
+/// FIFO to block on. FreeBSD's `shm_open2` rejects `O_NONBLOCK` with
+/// `EINVAL` (`kern_shm_open2` in `sys/kern/uipc_shm.c`), so it is not added.
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+const fn kitty_shm_open_flags() -> nix::fcntl::OFlag {
+    nix::fcntl::OFlag::O_RDONLY
+}
+
+/// Whether `meta` (from `fstat` on an opened `t=s` descriptor) describes a
+/// genuine shared-memory object.
+///
+/// Where `shm_open` opens a path, a genuine object is a regular file; a FIFO,
+/// directory or device under the name is refused. FreeBSD reports its
+/// kernel objects as regular files too (`shm_stat` sets `S_IFREG`).
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "openbsd"))))]
+fn is_shm_object(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_file()
+}
+
+/// Whether `meta` describes a genuine shared-memory object (macOS).
+///
+/// XNU's `shm_open` can only return a POSIX shared-memory descriptor (the
+/// names live in the kernel's `pshm` cache, not a filesystem), and its
+/// `pshm_stat` reports only the permission bits in `st_mode`, with no file
+/// type, so a regular-file check would refuse every genuine object.
+#[cfg(target_os = "macos")]
+const fn is_shm_object(_meta: &std::fs::Metadata) -> bool {
+    true
+}
+
+/// Open the `t=s` object `name` for reading and confirm it is a genuine
+/// shared-memory object, returning it with its `fstat` metadata.
+///
+/// The open cannot block (see [`kitty_shm_open_flags`]) and the type check
+/// is made on the opened descriptor, so it cannot be raced. Nothing is read
+/// from, or unlinked for, an object this refuses.
+#[cfg(all(unix, not(target_os = "openbsd")))]
+fn open_kitty_shm_object(
+    name: &str,
+) -> Result<(std::fs::File, std::fs::Metadata), KittyShmOpenError> {
+    use nix::sys::mman::shm_open;
+    use nix::sys::stat::Mode;
+
+    let fd =
+        shm_open(name, kitty_shm_open_flags(), Mode::empty()).map_err(KittyShmOpenError::Open)?;
+    let file = std::fs::File::from(fd);
+    let meta = file.metadata().map_err(KittyShmOpenError::Inspect)?;
+    if is_shm_object(&meta) {
+        Ok((file, meta))
+    } else {
+        Err(KittyShmOpenError::NotSharedMemory)
+    }
+}
+
+/// `t=s` on OpenBSD: always refused, without opening anything.
+///
+/// OpenBSD's libc implements `shm_open` as an `open(2)` of
+/// `/tmp/<sha256 of the name>.shm` (`lib/libc/gen/shm_open.c`). That path is
+/// predictable and `/tmp` is world-writable, so another program can
+/// pre-create it as a FIFO, and opening a FIFO read-only blocks until a
+/// writer appears, stalling the PTY thread forever. libc's own regular-file
+/// check runs only after that open returns, and it rejects `O_NONBLOCK` with
+/// `EINVAL`, so there is no way to open the object without risking the hang.
+#[cfg(target_os = "openbsd")]
+const fn open_kitty_shm_object(
+    _name: &str,
+) -> Result<(std::fs::File, std::fs::Metadata), KittyShmOpenError> {
+    Err(KittyShmOpenError::Unsupported)
 }
 
 /// Why reading the contents of a POSIX `t=s` shared-memory object failed.
@@ -2596,7 +2732,10 @@ impl TerminalHandler {
     /// with or without a leading slash and with interior slashes allowed, as
     /// the spec requires. An empty name, a NUL byte, a `..` path component or
     /// a name over the platform maximum (see [`shm_name_is_safe`]) is refused
-    /// before any `shm_open` call is attempted.
+    /// before any `shm_open` call is attempted. The open never blocks, and a
+    /// name that resolves to anything but a shared-memory object (a FIFO, a
+    /// directory) is refused without being read or unlinked; on OpenBSD
+    /// `t=s` is always refused (see [`open_kitty_shm_object`]).
     #[cfg(unix)]
     fn read_kitty_shared_memory(
         &self,
@@ -2605,9 +2744,7 @@ impl TerminalHandler {
         quiet: u8,
         window: FileWindow,
     ) -> Option<Vec<u8>> {
-        use nix::fcntl::OFlag;
-        use nix::sys::mman::{shm_open, shm_unlink};
-        use nix::sys::stat::Mode;
+        use nix::sys::mman::shm_unlink;
         use nix::unistd::geteuid;
         use std::os::unix::fs::MetadataExt;
 
@@ -2632,25 +2769,18 @@ impl TerminalHandler {
             return None;
         }
 
-        let fd = match shm_open(name, OFlag::O_RDONLY, Mode::empty()) {
-            Ok(fd) => fd,
+        let (file, meta) = match open_kitty_shm_object(name) {
+            Ok(opened) => opened,
             Err(e) => {
-                tracing::warn!("Kitty graphics: shared memory object not found: {e}");
-                log_shm_name("shared memory object not found", name);
-                self.send_kitty_medium_error(
-                    KittyTransmission::SharedMemory,
-                    id,
-                    quiet,
-                    KittyGraphicsError::ShmObjectNotFound,
-                );
+                tracing::warn!("Kitty graphics: shared memory object not read: {e}");
+                log_shm_name("shared memory object not read", name);
+                self.send_kitty_medium_error(KittyTransmission::SharedMemory, id, quiet, e.reply());
                 return None;
             }
         };
 
-        let file = std::fs::File::from(fd);
-        let meta = file.metadata().ok();
-        let decision = shm_unlink_decision(meta.as_ref().map(MetadataExt::uid), geteuid().as_raw());
-        let object_len = meta.as_ref().map(MetadataExt::size);
+        let decision = shm_unlink_decision(meta.uid(), geteuid().as_raw());
+        let object_len = Some(meta.size());
 
         let result = match read_kitty_shm_object(&file, object_len, window) {
             Ok(bytes) => Some(bytes),
@@ -2674,7 +2804,7 @@ impl TerminalHandler {
                     log_shm_name("failed to unlink shared memory object", name);
                 }
             }
-            ShmUnlinkDecision::SkipForeignOwner | ShmUnlinkDecision::SkipUnknownOwner => {
+            ShmUnlinkDecision::SkipForeignOwner => {
                 tracing::debug!("Kitty graphics: not unlinking shared memory object: {decision:?}");
                 log_shm_name("not unlinking shared memory object", name);
             }
@@ -4613,6 +4743,8 @@ mod tests {
         KittyShmError, MAX_KITTY_DATA_BYTES, ShmUnlinkDecision, read_kitty_shm_range,
         shm_unlink_decision,
     };
+    #[cfg(target_os = "linux")]
+    use super::{KittyShmOpenError, open_kitty_shm_object};
     use freminal_common::{
         buffer_states::{
             format_tag::FormatTag,
@@ -11145,26 +11277,226 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn shm_unlink_decision_table() {
+        assert_eq!(shm_unlink_decision(1000, 1000), ShmUnlinkDecision::Unlink);
+        assert_eq!(shm_unlink_decision(0, 0), ShmUnlinkDecision::Unlink);
         assert_eq!(
-            shm_unlink_decision(Some(1000), 1000),
-            ShmUnlinkDecision::Unlink
-        );
-        assert_eq!(shm_unlink_decision(Some(0), 0), ShmUnlinkDecision::Unlink);
-        assert_eq!(
-            shm_unlink_decision(Some(0), 1000),
+            shm_unlink_decision(0, 1000),
             ShmUnlinkDecision::SkipForeignOwner
         );
         assert_eq!(
-            shm_unlink_decision(Some(1001), 1000),
+            shm_unlink_decision(1001, 1000),
             ShmUnlinkDecision::SkipForeignOwner
         );
-        assert_eq!(
-            shm_unlink_decision(None, 1000),
-            ShmUnlinkDecision::SkipUnknownOwner
+    }
+
+    /// Removes a test fixture planted in `/dev/shm` (a FIFO or a directory)
+    /// when dropped, ignoring errors.
+    #[cfg(target_os = "linux")]
+    struct PlantedShmPath(std::path::PathBuf);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for PlantedShmPath {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+
+    /// The `/dev/shm` path glibc and musl map the shm name `name` to.
+    #[cfg(target_os = "linux")]
+    fn dev_shm_path(name: &str) -> std::path::PathBuf {
+        std::path::Path::new("/dev/shm").join(name.trim_start_matches('/'))
+    }
+
+    /// What a `t=s` transmission run by [`transmit_t_s_with_watchdog`] left
+    /// behind: whether an image was stored, and the replies sent.
+    #[cfg(target_os = "linux")]
+    struct TsOutcome {
+        stored: bool,
+        replies: Vec<String>,
+    }
+
+    /// Transmit `t=s` naming `name` (image 31) on a fresh handler, on a
+    /// separate thread, and fail the test if it does not return within a
+    /// few seconds.
+    ///
+    /// The bound is a hang detector, not a timing assertion: a regression
+    /// that blocks in `open` would otherwise hang the whole test run. On
+    /// timeout the planted FIFO at `fifo` (if any) is opened for writing,
+    /// which releases the blocked reader, before the test fails.
+    #[cfg(target_os = "linux")]
+    fn transmit_t_s_with_watchdog(name: &str, fifo: Option<&std::path::Path>) -> TsOutcome {
+        const WATCHDOG: std::time::Duration = std::time::Duration::from_secs(10);
+
+        let payload = name.as_bytes().to_vec();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let (mut handler, rx) = kitty_handler_allowing_files();
+            let mut control = limit_control(KittyFormat::Rgba);
+            control.transmission = Some(KittyTransmission::SharedMemory);
+            control.src_width = Some(1);
+            control.src_height = Some(1);
+            handler.handle_kitty_graphics(KittyGraphicsCommand { control, payload });
+            let outcome = TsOutcome {
+                stored: handler.buffer().image_store().get(31).is_some(),
+                replies: drain_pty_text(&rx),
+            };
+            let _ = done_tx.send(outcome);
+        });
+
+        match done_rx.recv_timeout(WATCHDOG) {
+            Ok(outcome) => {
+                worker.join().expect("t=s worker thread");
+                outcome
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if let Some(fifo) = fifo {
+                    use nix::fcntl::OFlag;
+                    use std::os::unix::fs::OpenOptionsExt as _;
+                    let _ = std::fs::OpenOptions::new()
+                        .write(true)
+                        .custom_flags(OFlag::O_NONBLOCK.bits())
+                        .open(fifo);
+                }
+                panic!("t=s did not return within {WATCHDOG:?}: the open blocked");
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(()) => panic!("t=s worker ended without an outcome"),
+            },
+        }
+    }
+
+    /// A FIFO planted under the shm name is refused at once with the uniform
+    /// reply, and is neither read nor unlinked. Before the fix the read-only
+    /// open blocked the PTY thread forever (no writer), and a FIFO the user
+    /// owned was then unlinked.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn t_s_naming_a_fifo_is_refused_without_blocking_or_unlinking() {
+        use std::os::unix::fs::FileTypeExt as _;
+
+        let name = unique_shm_name();
+        let path = dev_shm_path(&name);
+        nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).expect("mkfifo in /dev/shm");
+        let _cleanup = PlantedShmPath(path.clone());
+
+        let outcome = transmit_t_s_with_watchdog(&name, Some(&path));
+
+        assert!(!outcome.stored, "nothing may be stored from a FIFO");
+        assert_eq!(outcome.replies.len(), 1, "replies: {:?}", outcome.replies);
+        assert!(
+            outcome.replies[0].contains(KITTY_FILE_ERROR_RESPONSE),
+            "unexpected reply: {:?}",
+            outcome.replies[0]
         );
-        assert_eq!(
-            shm_unlink_decision(None, 0),
-            ShmUnlinkDecision::SkipUnknownOwner
+        let kind = std::fs::symlink_metadata(&path)
+            .expect("the FIFO must not be unlinked")
+            .file_type();
+        assert!(kind.is_fifo(), "the FIFO must be left as it was");
+    }
+
+    /// A directory under the shm name opens read-only without blocking, but is
+    /// not a shared-memory object: refused with the uniform reply and left in
+    /// place.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn t_s_naming_a_directory_is_refused_and_left_in_place() {
+        let name = unique_shm_name();
+        let path = dev_shm_path(&name);
+        std::fs::create_dir(&path).expect("mkdir in /dev/shm");
+        let _cleanup = PlantedShmPath(path.clone());
+
+        let outcome = transmit_t_s_with_watchdog(&name, None);
+
+        assert!(!outcome.stored);
+        assert_eq!(outcome.replies.len(), 1, "replies: {:?}", outcome.replies);
+        assert!(
+            outcome.replies[0].contains(KITTY_FILE_ERROR_RESPONSE),
+            "unexpected reply: {:?}",
+            outcome.replies[0]
+        );
+        assert!(path.is_dir(), "the directory must be left in place");
+    }
+
+    /// The open itself refuses a FIFO and a directory, and accepts a genuine
+    /// object; the FIFO case is bounded by the same watchdog.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn open_kitty_shm_object_accepts_only_shm_objects() {
+        let fifo_name = unique_shm_name();
+        let fifo = dev_shm_path(&fifo_name);
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).expect("mkfifo in /dev/shm");
+        let _fifo_cleanup = PlantedShmPath(fifo.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let opener = std::thread::spawn(move || {
+            let _ = tx.send(matches!(
+                open_kitty_shm_object(&fifo_name),
+                Err(KittyShmOpenError::NotSharedMemory)
+            ));
+        });
+        let refused = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap_or_else(|_| {
+                use nix::fcntl::OFlag;
+                use std::os::unix::fs::OpenOptionsExt as _;
+                let _ = std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(OFlag::O_NONBLOCK.bits())
+                    .open(&fifo);
+                panic!("opening a FIFO as a t=s object blocked");
+            });
+        opener.join().expect("opener thread");
+        assert!(refused, "a FIFO is not a shared-memory object");
+
+        let dir_name = unique_shm_name();
+        let dir = dev_shm_path(&dir_name);
+        std::fs::create_dir(&dir).expect("mkdir in /dev/shm");
+        let _dir_cleanup = PlantedShmPath(dir);
+        assert!(matches!(
+            open_kitty_shm_object(&dir_name),
+            Err(KittyShmOpenError::NotSharedMemory)
+        ));
+
+        assert!(matches!(
+            open_kitty_shm_object(&unique_shm_name()),
+            Err(KittyShmOpenError::Open(nix::errno::Errno::ENOENT))
+        ));
+
+        let genuine = create_test_shm_object(&[1, 2, 3, 4]);
+        let _genuine_cleanup = ShmGuard(genuine.clone());
+        let (_file, meta) = open_kitty_shm_object(&genuine).expect("a genuine object opens");
+        assert_eq!(meta.len(), 4);
+    }
+
+    /// OpenBSD: `t=s` is refused with the uniform reply without opening the
+    /// object, which is left in place.
+    #[test]
+    #[cfg(target_os = "openbsd")]
+    fn t_s_is_refused_on_openbsd_without_opening() {
+        let pixels = vec![0u8, 255, 0, 255];
+        let name = create_test_shm_object(&pixels);
+        let _cleanup = ShmGuard(name.clone());
+
+        let (mut handler, rx) = kitty_handler_allowing_files();
+        let mut control = limit_control(KittyFormat::Rgba);
+        control.transmission = Some(KittyTransmission::SharedMemory);
+        control.src_width = Some(1);
+        control.src_height = Some(1);
+        handler.handle_kitty_graphics(KittyGraphicsCommand {
+            control,
+            payload: name.clone().into_bytes(),
+        });
+
+        assert_file_refused(&handler, &rx, 31);
+        assert!(
+            nix::sys::mman::shm_open(
+                name.as_str(),
+                nix::fcntl::OFlag::O_RDONLY,
+                nix::sys::stat::Mode::empty()
+            )
+            .is_ok(),
+            "a refused t=s must not unlink the object"
         );
     }
 
@@ -11174,7 +11506,7 @@ mod tests {
     /// because the test process owns it. The transmission is compressed, so
     /// no pixel-size cap shortens the read.
     #[test]
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "openbsd")))]
     fn kitty_shared_memory_oversize_object_rejected_with_efbig() {
         use freminal_common::buffer_states::kitty_graphics::{
             KittyAction, KittyCompression, KittyControlData, KittyFormat, KittyTransmission,
@@ -11292,7 +11624,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "openbsd")))]
     fn kitty_shared_memory_transmission_round_trip() {
         use freminal_common::buffer_states::kitty_graphics::{
             KittyAction, KittyControlData, KittyFormat, KittyTransmission,
@@ -11357,7 +11689,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "openbsd")))]
     fn kitty_shared_memory_transmission_with_offset() {
         use freminal_common::buffer_states::kitty_graphics::{
             KittyAction, KittyControlData, KittyFormat, KittyTransmission,
@@ -18725,7 +19057,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "openbsd"))))]
     fn shm_transmission_accepts_a_name_without_a_leading_slash() {
         let pixels = vec![0u8, 255, 0, 255];
         let slashed = create_test_shm_object(&pixels);

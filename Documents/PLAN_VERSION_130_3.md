@@ -956,8 +956,15 @@ on OpenBSD. Impact: with the `[security]` gate on, a FIFO at `/tmp/<sha256(name)
 hangs the pane's PTY thread. Scope of fix: one of (a) compute the path and open it with
 `O_NONBLOCK | O_NOFOLLOW` ourselves (new SHA-256 dependency, tied to libc's private
 scheme), (b) refuse `t=s` on OpenBSD with the uniform failure reply, (c) accept and
-document. Verification: a FIFO test on OpenBSD (no CI runner). Scheduling: awaiting the
-maintainer's choice; 187.2 for the other platforms is ready to proceed.
+document. Verification: a FIFO test on OpenBSD (no CI runner). Scheduling: resolved by
+R187.1 (option b), implemented in 187.2.
+
+**R187.1 — OpenBSD refuses `t=s` (maintainer, 2026-12-18).** On OpenBSD every `t=s`
+transmission gets the uniform failure reply with no open attempted, because its libc
+`shm_open` uses a predictable `/tmp` path that can be pre-created as a FIFO and rejects
+`O_NONBLOCK`. The reason is stated in a source comment and documented in
+`KITTY_PROTOCOL_REFERENCE.md` and the changelog fragment. macOS and FreeBSD behaviour is
+unchanged.
 
 ### 187.2 — Fix and regression tests
 
@@ -969,6 +976,18 @@ maintainer's choice; 187.2 for the other platforms is ready to proceed.
   watchdog thread in the test, so a regression fails rather than hangs) and is not
   unlinked; a directory or other non-regular object likewise; existing `t=s` tests stay
   green.
+- **Done (2026-12-18).** `open_kitty_shm_object` opens with `O_NONBLOCK` everywhere except
+  macOS and FreeBSD (kernel namespaces; FreeBSD rejects the flag), refuses anything that
+  is not a regular file before it is read or unlinked (macOS: no type check, `pshm_stat`
+  has none), and on OpenBSD refuses without opening (R187.1). `shm_unlink_decision` now
+  takes the owner uid directly (an unreadable `fstat` is refused earlier). Regression
+  vehicle: unit tests only (FIFO, directory, and the open itself), each FIFO case bounded
+  by a 10 s watchdog thread that releases the blocked reader and fails; with the fix
+  reverted both FIFO tests fail at the watchdog. No fuzz reproducer: the fuzz targets run
+  without a planted filesystem fixture, and a FIFO fixture would hang the fuzzer. The
+  OpenBSD, FreeBSD and macOS `cfg` branches were checked with lib clippy by temporarily
+  aliasing each to `linux` (no target toolchains for them); the conformance suite's
+  `shared_memory` module is excluded on OpenBSD.
 
 ### 187.3 — Documentation
 
