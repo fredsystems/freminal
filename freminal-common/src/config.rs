@@ -745,7 +745,8 @@ pub struct SecurityConfig {
     /// host over `ssh` or untrusted `cat` output -- can make the terminal read
     /// (and, for `t=t` temporary files and `t=s` shared memory, remove) a path
     /// of its choosing, and can probe the reply to learn whether it succeeded.
-    /// Direct transmission (`t=d`) is unaffected.
+    /// Direct transmission (`t=d`) is unaffected. On OpenBSD, `t=s` is always
+    /// refused.
     pub allow_kitty_file_transfer: bool,
 
     /// Allow applications to change the window through XTWINOPS escape

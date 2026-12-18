@@ -1,0 +1,10 @@
+kind = "security"
+area = "graphics"
+summary = "A named pipe planted under a kitty graphics shared-memory name could freeze a pane, or be deleted if the user owned it."
+details = """
+Only affected setups with `[security] allow_kitty_file_transfer = true`. Shared-memory images
+are now opened without waiting, and anything that is not a shared-memory object is refused and
+left in place. On OpenBSD, shared-memory transmission is now always refused: the system's
+shared-memory call cannot be made safe against this, so send images directly or as files
+instead.
+"""

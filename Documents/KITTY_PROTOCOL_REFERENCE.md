@@ -1616,6 +1616,20 @@ Reads from a file or shared-memory object:
   macOS, 260 on Windows). The object is read with positioned reads, never `mmap`,
   so a truncated object cannot raise SIGBUS, and is unlinked afterwards (whatever
   the read's outcome) only if its owner is the terminal's effective uid.
+- The open never blocks and only a genuine shared-memory object is read. Where
+  `shm_open` opens a path in a world-writable directory (Linux glibc and musl,
+  NetBSD, DragonFly BSD) it is called with `O_NONBLOCK`, and the opened
+  descriptor must be a regular file (`fstat`); a FIFO, directory or device
+  planted under the name gets the uniform `EBADF` reply and is neither read nor
+  unlinked. macOS and FreeBSD keep names in a kernel table, so no FIFO can be
+  found there: FreeBSD rejects `O_NONBLOCK` and is opened as before (its objects
+  report as regular files), and macOS is unchanged (XNU's `fstat` reports no file
+  type for a shared-memory object).
+- **OpenBSD refuses `t=s`.** Its libc `shm_open` opens the predictable path
+  `/tmp/<sha256 of the name>.shm`, which another program can pre-create as a
+  FIFO, and rejects `O_NONBLOCK`, so the open could block forever. Every `t=s`
+  transmission there gets the uniform `EBADF` reply without anything being
+  opened, and a feature query never reports `t=s`.
 
 Security (upstream spec): refuse device/socket/special files; may refuse
 `/proc`, `/sys`, `/dev`. freminal: the path must be absolute UTF-8; it is
@@ -2082,6 +2096,9 @@ results only (kitty 0.51.1 and master).
   kitty and the spec's "understood" reading report them unconditionally.
 - **A `..` shared-memory name component is rejected.** The spec and kitty accept
   it; no legitimate name form needs one.
+- **No `t=s` on OpenBSD.** The spec allows shared memory on every POSIX system;
+  freminal refuses it on OpenBSD, where `shm_open` cannot avoid blocking on a
+  FIFO planted at its predictable `/tmp` path (see "Transmission media (`t=`)").
 - **Index 254 is ANSI blue** (palette entry 4 of the pane's active palette,
   following theme and OSC 4). The spec names the colour used to highlight URLs on
   mouse hover; freminal has no such colour.
