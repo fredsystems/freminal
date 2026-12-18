@@ -46,6 +46,7 @@ use freminal_common::{
             rl_bracket::RlBracket,
             s8c1t::S8c1t,
         },
+        multi_cursor::ExtraCursors,
         pointer_shape::PointerShape,
         progress::ProgressReport,
         row_number::RowNumber,
@@ -459,6 +460,17 @@ pub struct TerminalSnapshot {
     /// The row fields are logical [`RowNumber`]s; see [`Self::row_base`].
     pub command_blocks: Arc<[CommandBlock]>,
 
+    /// The kitty multiple-cursors extras, with their colour pair resolved
+    /// through the current palette.
+    ///
+    /// Positions are screen coordinates in the same system as
+    /// [`Self::cursor_pos`]. They are not affected by [`Self::show_cursor`]
+    /// (DECTCEM hides only the main cursor), and the runs are empty while the
+    /// view is scrolled back, since the extras mark live screen cells. The
+    /// `Arc` is shared between snapshots until the extras or their resolved
+    /// colours change, so the GUI may detect a change with `Arc::ptr_eq`.
+    pub extra_cursors: Arc<ExtraCursors>,
+
     /// The active color theme palette.
     ///
     /// Carried in the snapshot so the GUI can render with the user's chosen
@@ -713,6 +725,7 @@ impl TerminalSnapshot {
             last_exit_code: None,
             prompt_rows: Arc::from([]),
             command_blocks: Arc::from(Vec::<CommandBlock>::new()),
+            extra_cursors: Arc::new(ExtraCursors::empty()),
             theme: &freminal_common::themes::CATPPUCCIN_MOCHA,
             resolved_colors: Arc::new(ResolvedColors::resolve(
                 &freminal_common::themes::CATPPUCCIN_MOCHA,

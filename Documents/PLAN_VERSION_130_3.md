@@ -613,6 +613,12 @@ unit tests and 26 integration tests (`tests/multi_cursor.rs`) observe state thro
 - **Tests:** unchanged generation reuses the `Arc` (`Arc::ptr_eq`); DECTCEM off still
   carries the extras; scrolled back carries none; indexed colour resolves through OSC 4.
 
+**Done (2026-12-18).** `TerminalSnapshot::extra_cursors: Arc<ExtraCursors>` (runs plus the
+resolved colour pair, types in `freminal-common`), cached on the extras generation, the
+resolved-colour `Arc` identity (so an OSC 4 change rebuilds, R103.13) and a typed
+live/scrolled-back key. Five tests in `interface.rs`. The `build_snapshot` before/after
+comparison could not be confirmed (load average ~100 from parallel lanes): see 103.C1.
+
 ### 103.5 — Draw the extras
 
 - **Scope:** `freminal/src/gui/renderer/vertex.rs` (cursor quads),
@@ -664,6 +670,19 @@ unit tests and 26 integration tests (`tests/multi_cursor.rs`) observe state thro
 ### 103.9 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `103.CN` entry.
+
+### 103.C1 — Confirm the snapshot and render benchmarks on a quiet machine
+
+- **Surface:** 103.4 (and 103.5/103.6 if they hit the same condition). The baseline
+  `before_103_4` (`bench_build_snapshot`, `freminal-terminal-emulator/benches/buffer_benches.rs`)
+  was captured on the clean tree, but the after-run was taken at load average ~100 and its
+  deltas contradict each other (-58 % to +326 %), so the 15 % gate is unchecked.
+- **Impact:** an undetected `build_snapshot` regression on every frame.
+- **Fix:** re-run `bench_build_snapshot` and `bench_flood_pipeline` against the baseline (or
+  rebuild the baseline at `b9e0ae79` in a scratch tree) once PSI `some avg10` is under 2;
+  interleave passes per `performance-benchmarks`; record the numbers here.
+- **Verification:** every row within 15 %, or the regression explained and fixed.
+- **Scheduling:** this task, before 103.9.
 
 ---
 

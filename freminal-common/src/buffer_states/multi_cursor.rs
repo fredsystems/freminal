@@ -122,6 +122,63 @@ pub enum ExtraCursorColor {
     Indexed(u8),
 }
 
+/// One horizontal run of extra cursors of one shape.
+///
+/// Rows and columns are 0-based screen coordinates, the same system as the
+/// main cursor's position; both ends of the run are inclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExtraCursorRun {
+    /// Screen row.
+    pub row: usize,
+    /// First column of the run.
+    pub left: usize,
+    /// Last column of the run.
+    pub right: usize,
+    /// The shape every cell of the run has.
+    pub shape: ExtraCursorShape,
+}
+
+/// A colour of the shared pair after the palette has been applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolvedExtraCursorColor {
+    /// Use the main cursor's colours.
+    Unset,
+    /// The protocol's special colour space: reverse video for the cursor, the
+    /// cell background for the text.
+    Special,
+    /// A concrete colour: an sRGB value, or a palette entry already looked up.
+    Rgb(u8, u8, u8),
+}
+
+/// The extra cursors of a snapshot with their colour pair resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtraCursors {
+    /// The runs, row by row and left to right.
+    pub runs: Box<[ExtraCursorRun]>,
+    /// Colour of the text under an extra cursor.
+    pub text: ResolvedExtraCursorColor,
+    /// Colour of the extra cursor itself.
+    pub cursor: ResolvedExtraCursorColor,
+}
+
+impl ExtraCursors {
+    /// No extra cursors and both colours unset.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            runs: Box::new([]),
+            text: ResolvedExtraCursorColor::Unset,
+            cursor: ResolvedExtraCursorColor::Unset,
+        }
+    }
+
+    /// Whether there is no extra cursor to draw.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+    }
+}
+
 /// Which colour of the shared pair a colour request sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtraCursorColorTarget {

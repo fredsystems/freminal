@@ -29,27 +29,14 @@
 use std::fmt::Write;
 
 use freminal_common::buffer_states::multi_cursor::{
-    CursorTarget, ExtraCursorColor, ExtraCursorColorTarget, ExtraCursorShape, MultiCursorAction,
-    MultiCursorCommand, MultiCursorQuery,
+    CursorTarget, ExtraCursorColor, ExtraCursorColorTarget, ExtraCursorRun, ExtraCursorShape,
+    MultiCursorAction, MultiCursorCommand, MultiCursorQuery,
 };
 
 use super::TerminalHandler;
 
 /// The body of the support reply: the shapes, colours and queries understood.
 const SUPPORT_REPLY: &str = ">1;2;3;29;30;40;100;101 q";
-
-/// One horizontal run of extra cursors of one shape, 0-based and inclusive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ExtraCursorRun {
-    /// Screen row.
-    pub row: usize,
-    /// First column of the run.
-    pub left: usize,
-    /// Last column of the run.
-    pub right: usize,
-    /// The shape every cell of the run has.
-    pub shape: ExtraCursorShape,
-}
 
 /// The extra cursors, their shared colour pair and a change counter.
 #[derive(Debug, Clone)]
@@ -422,6 +409,18 @@ impl TerminalHandler {
     #[must_use]
     pub const fn multi_cursor_generation(&self) -> u64 {
         self.multi_cursor.generation()
+    }
+
+    /// The extra cursors as runs, row by row and left to right.
+    #[must_use]
+    pub fn multi_cursor_runs(&self) -> Box<[ExtraCursorRun]> {
+        self.multi_cursor.runs().collect()
+    }
+
+    /// The extra cursors' colour pair: the text colour, then the cursor colour.
+    #[must_use]
+    pub const fn multi_cursor_colors(&self) -> (ExtraCursorColor, ExtraCursorColor) {
+        self.multi_cursor.colors()
     }
 }
 
