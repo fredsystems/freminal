@@ -4,7 +4,7 @@
 
 Make freminal **1:1 compliant with every current, stable kitty terminal protocol
 extension**, using <https://sw.kovidgoyal.net/kitty/protocol-extensions/> as the authoritative
-source (kitty 0.49.2, 2026-10-01). That covers both the protocols freminal already claims to
+source (kitty 0.49.2, 2026-10-01; re-audited against kitty 0.51.1 on 2026-12-18). That covers both the protocols freminal already claims to
 support and the ones it does not yet implement.
 
 The version was **re-activated and re-scoped on 2026-10-08**. The previous plan
@@ -22,13 +22,13 @@ milestones that ship as point releases. This document is the overview: goal, tas
 reference specs, the compliance audit, the common-work analysis and the design decisions that
 span milestones. Each milestone's tasks live in their own document:
 
-| Milestone | Codename                                   | Tasks                       | Plan document                                         | Status      |
-| --------- | ------------------------------------------ | --------------------------- | ----------------------------------------------------- | ----------- |
-| v0.13.0   | Foundations, Safety & Small Conformance    | 126–132, 138–140, 147–151   | `PLAN_VERSION_130_0.md` and `PLAN_VERSION_130_0_b.md` | Complete    |
-| v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159            | `PLAN_VERSION_130_1.md`                               | Complete    |
-| v0.13.2   | Clipboard, Changelog & Website             | 19, 97, 160–179, 182–184    | `PLAN_VERSION_130_2.md`                               | Complete    |
-| v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 102–104, 133, 141, 146, 185 | `PLAN_VERSION_130_3.md`                               | In progress |
-| v0.13.4   | Drag & Drop                                | 105, 142–145, 180, 181      | `PLAN_VERSION_130_4.md`                               | Planned     |
+| Milestone | Codename                                   | Tasks                           | Plan document                                         | Status      |
+| --------- | ------------------------------------------ | ------------------------------- | ----------------------------------------------------- | ----------- |
+| v0.13.0   | Foundations, Safety & Small Conformance    | 126–132, 138–140, 147–151       | `PLAN_VERSION_130_0.md` and `PLAN_VERSION_130_0_b.md` | Complete    |
+| v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159                | `PLAN_VERSION_130_1.md`                               | Complete    |
+| v0.13.2   | Clipboard, Changelog & Website             | 19, 97, 160–179, 182–184        | `PLAN_VERSION_130_2.md`                               | Complete    |
+| v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 102–104, 133, 141, 146, 185–188 | `PLAN_VERSION_130_3.md`                               | In progress |
+| v0.13.4   | Drag & Drop                                | 105, 142–145, 180, 181, 189–192 | `PLAN_VERSION_130_4.md`                               | Planned     |
 
 **Tiered decomposition.** Per `plan-decomposition`, a task carries a full subtask breakdown
 only once its milestone is activated. Every v0.13.0 task was decomposed and is complete.
@@ -86,6 +86,13 @@ re-decomposed at activation.
 | 102 | Kitty File Transfer (OSC 5113)              | v0.13.3   | XL    | Planned     | 129, 130, 133                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | v0.13.3   | XL    | Planned     | 129, 130, 133                      |
 | 105 | Kitty Drag & Drop (OSC 72)                  | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
+| 186 | Kitty Program Status (OSC 7501)             | v0.13.3   | M     | In progress | 129, 130, 131, 72                  |
+| 187 | Graphics `t=s` Non-Blocking Open            | v0.13.3   | S     | In progress | 135, 148                           |
+| 188 | Kitty 0.51 Terminal Controls                | v0.13.3   | S     | In progress | 76, 21                             |
+| 189 | Kitty Keyboard: Lock-State Bits             | v0.13.4   | S     | Stub        | 137; winit lock state              |
+| 190 | Kitty 1.0 Input Protocols                   | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
+| 191 | Kitty 1.0 Text and Rendering                | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
+| 192 | Kitty 1.0 Small Additions                   | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks
@@ -121,7 +128,7 @@ Each such choice is recorded as a design decision; none is made silently.
 Every escape-sequence change triggers the dual-document update
 (`ESCAPE_SEQUENCE_COVERAGE.md` + `ESCAPE_SEQUENCE_GAPS.md`) per
 `freminal-escape-sequence-docs`. `KITTY_PROTOCOL_REFERENCE.md` is refreshed to the kitty
-0.49.2 baseline by each protocol task as it lands.
+0.51.1 baseline (0.49.2 before the 2026-12-18 re-audit) by each protocol task as it lands.
 
 ---
 
@@ -154,23 +161,23 @@ claims to verify, not as evidence.
 
 ### Claimed versus actual
 
-| Protocol              | Freminal docs claimed                               | Actual (code)                                                                                                                                                                                                                                        | Task          |
-| --------------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
-| Underlines            | Complete                                            | Mostly compliant. SGR 21 means bold-off where kitty means double underline; `4:N>5` clears instead of clamping; underline geometry untested and unclamped; default colour wrong under SGR 7 + DECSCNM                                                | 140           |
-| Graphics              | "Fully implemented", "graphics surface is complete" | ~30 deviations, 5 high. Replies to id-less commands; `t=t` deletes arbitrary files; text and erase destroy image tiles; placing an image pre-clears others below; no negative-z layering; cursor-after-placement rule wrong                          | 126, 135, 136 |
-| Keyboard              | "Substantially compliant, remainder tracked"        | Encoder machinery sound, but the GUI layer feeding it is not. Alt/Super never applied to text keys; modified Enter dropped; Enter/Tab/BS/Esc carry no modifiers; key identity from typed text; flag-4 shifted-key rule violated; F13–F35 unreachable | 137           |
-| Desktop notifications | Done, incl. reports and `p=?` handshake             | ~~Buttons reported 0-based; chunk metadata clobbered by defaults; `a=report` disables focus; close report lost after activation; no update-in-place; `p=close` doesn't close~~ (all closed by Task 138); ~~`p=?` answered after DA1~~ (fixed by 130) | 138           |
-| Pointer shapes        | Undocumented                                        | Plain set works. Push, pop and query (and `=`) all reset the shape to default instead; a query gets no reply; no stack                                                                                                                               | 139           |
-| Clipboard (OSC 5522)  | Not mentioned                                       | Entirely missing; payloads would be warn-logged by the unknown-OSC path                                                                                                                                                                              | 146           |
-| Color control         | Not mentioned                                       | OSC 21 and colour stack missing. OSC 10/11 "set" never reaches rendering. `CSI # P` deletes characters. `parse_color_spec` panics on non-ASCII input                                                                                                 | 126, 132, 144 |
-| DECCARA / DECSACE     | Not mentioned                                       | Missing. `CSI … $ r` routes to DECSTBM; `CSI * x` writes an unsolicited DECREQTPARM reply                                                                                                                                                            | 128, 143      |
-| Unscroll              | Not mentioned                                       | `CSI Ps + T` silently executes as SD                                                                                                                                                                                                                 | 128, 142      |
-| Misc protocol         | Not mentioned                                       | XTSAVE/XTRESTORE, SGR 221/222, mouse-leave report and `CSI 22 J` all missing                                                                                                                                                                         | 140, 141      |
-| Multiple cursors      | Planned (Task 103)                                  | Missing, and **colliding**: `CSI > 0;4 SP q` (clear all) currently makes freminal write an XTVERSION reply into the app's stdin                                                                                                                      | 126, 103      |
-| Text sizing           | Planned; OSC 66 "collides with Contour ColorScheme" | No collision exists: Contour does not use OSC 66 (its colour-scheme notification is `CSI ? 996 n` / `?2031`). The OSC 66 handler is a warn-logging no-op that is not load-bearing                                                                    | 104           |
-| File transfer         | Planned (Task 102)                                  | Missing; every chunk would be warn-logged; the plan's wire keys were wrong (`quiet=`, `compression=`, `bypass=` are really `q=`, `zip=`, `pw=`)                                                                                                      | 102           |
-| Drag and drop         | Deferred (spec unstable)                            | Spec now stable; blocked locally by winit 0.30's DnD API                                                                                                                                                                                             | 105           |
-| Shell integration     | Not assessed                                        | Kitty-format OSC 133 dropped by design (`freminal=1` gate); `kitty-shell-cwd://` OSC 7 rejected with a warn every prompt                                                                                                                             | 145           |
+| Protocol              | Freminal docs claimed                               | Actual (code)                                                                                                                                                                                                                                                                                                                 | Task               |
+| --------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| Underlines            | Complete                                            | Mostly compliant. SGR 21 means bold-off where kitty means double underline; `4:N>5` clears instead of clamping; underline geometry untested and unclamped; default colour wrong under SGR 7 + DECSCNM                                                                                                                         | 140                |
+| Graphics              | "Fully implemented", "graphics surface is complete" | ~30 deviations, 5 high. Replies to id-less commands; `t=t` deletes arbitrary files; text and erase destroy image tiles; placing an image pre-clears others below; no negative-z layering; cursor-after-placement rule wrong. Re-audit (2026-12-18): `t=s` open blocks on a FIFO                                               | 126, 135, 136, 187 |
+| Keyboard              | "Substantially compliant, remainder tracked"        | Encoder machinery sound, but the GUI layer feeding it is not. Alt/Super never applied to text keys; modified Enter dropped; Enter/Tab/BS/Esc carry no modifiers; key identity from typed text; flag-4 shifted-key rule violated; F13–F35 unreachable. Re-audit (2026-12-18): lock-state bits unowned                          | 137, 189           |
+| Desktop notifications | Done, incl. reports and `p=?` handshake             | ~~Buttons reported 0-based; chunk metadata clobbered by defaults; `a=report` disables focus; close report lost after activation; no update-in-place; `p=close` doesn't close~~ (all closed by Task 138); ~~`p=?` answered after DA1~~ (fixed by 130). Re-audit (2026-12-18): ConEmu OSC 9 sub-commands shown as notifications | 138, 188           |
+| Pointer shapes        | Undocumented                                        | Plain set works. Push, pop and query (and `=`) all reset the shape to default instead; a query gets no reply; no stack                                                                                                                                                                                                        | 139                |
+| Clipboard (OSC 5522)  | Not mentioned                                       | Entirely missing; payloads would be warn-logged by the unknown-OSC path                                                                                                                                                                                                                                                       | 146                |
+| Color control         | Not mentioned                                       | OSC 21 and colour stack missing. OSC 10/11 "set" never reaches rendering. `CSI # P` deletes characters. `parse_color_spec` panics on non-ASCII input                                                                                                                                                                          | 126, 132, 144      |
+| DECCARA / DECSACE     | Not mentioned                                       | Missing. `CSI … $ r` routes to DECSTBM; `CSI * x` writes an unsolicited DECREQTPARM reply                                                                                                                                                                                                                                     | 128, 143           |
+| Unscroll              | Not mentioned                                       | `CSI Ps + T` silently executes as SD                                                                                                                                                                                                                                                                                          | 128, 142           |
+| Misc protocol         | Not mentioned                                       | XTSAVE/XTRESTORE, SGR 221/222, mouse-leave report and `CSI 22 J` all missing. Re-audit (2026-12-18): Program Status (OSC 7501, kitty 0.51.0) missing                                                                                                                                                                          | 140, 141, 186      |
+| Multiple cursors      | Planned (Task 103)                                  | Missing, and **colliding**: `CSI > 0;4 SP q` (clear all) currently makes freminal write an XTVERSION reply into the app's stdin                                                                                                                                                                                               | 126, 103           |
+| Text sizing           | Planned; OSC 66 "collides with Contour ColorScheme" | No collision exists: Contour does not use OSC 66 (its colour-scheme notification is `CSI ? 996 n` / `?2031`). The OSC 66 handler is a warn-logging no-op that is not load-bearing                                                                                                                                             | 104                |
+| File transfer         | Planned (Task 102)                                  | Missing; every chunk would be warn-logged; the plan's wire keys were wrong (`quiet=`, `compression=`, `bypass=` are really `q=`, `zip=`, `pw=`)                                                                                                                                                                               | 102                |
+| Drag and drop         | Deferred (spec unstable)                            | Spec now stable; blocked locally by winit 0.30's DnD API                                                                                                                                                                                                                                                                      | 105                |
+| Shell integration     | Not assessed                                        | Kitty-format OSC 133 dropped by design (`freminal=1` gate); `kitty-shell-cwd://` OSC 7 rejected with a warn every prompt                                                                                                                                                                                                      | 145                |
 
 ### Out of scope (with rationale)
 

@@ -9,20 +9,25 @@ analysis, reference specs and cross-milestone design decisions live in the overv
 The kitty drag-and-drop protocol (OSC 72), blocked locally by winit's drag-and-drop API.
 Tasks 142–145 (unscroll, DECCARA/DECSACE, colour control and the colour stack, kitty
 shell-integration compatibility), 180 (tab groups) and 181 (shell prompt after Reset
-Terminal) moved here from v0.13.2 on 2026-12-14, when v0.13.2 was re-scoped. Every task is
-an enriched stub, decomposed at activation.
+Terminal) moved here from v0.13.2 on 2026-12-14, when v0.13.2 was re-scoped. Task 189 and the
+kitty 1.0 watch (Tasks 190–192, TENTATIVE) were added on 2026-12-18 from the kitty re-audit.
+Every task is an enriched stub, decomposed at activation.
 
 ## Tasks
 
-| #   | Task                                  | Milestone | Scope | Status  | Depends on                         |
-| --- | ------------------------------------- | --------- | ----- | ------- | ---------------------------------- |
-| 142 | Unscroll (`CSI Ps + T`)               | v0.13.4   | M     | Planned | 128                                |
-| 143 | DECCARA / DECSACE                     | v0.13.4   | M     | Planned | 128, 140                           |
-| 144 | Color Control (OSC 21) & Colour Stack | v0.13.4   | L     | Planned | 128, 129, 130, 132                 |
-| 145 | Kitty Shell-Integration Compatibility | v0.13.4   | M     | Planned | 129; maintainer decision           |
-| 180 | Tab Groups and Tab Bar Revamp         | v0.13.4   | L     | Stub    | 97                                 |
-| 181 | Shell Prompt After Reset Terminal     | v0.13.4   | S     | Stub    | 170                                |
-| 105 | Kitty Drag & Drop (OSC 72)            | v0.13.4   | XL    | Planned | 102, 133; windowing DnD capability |
+| #   | Task                                  | Milestone | Scope | Status    | Depends on                         |
+| --- | ------------------------------------- | --------- | ----- | --------- | ---------------------------------- |
+| 142 | Unscroll (`CSI Ps + T`)               | v0.13.4   | M     | Planned   | 128                                |
+| 143 | DECCARA / DECSACE                     | v0.13.4   | M     | Planned   | 128, 140                           |
+| 144 | Color Control (OSC 21) & Colour Stack | v0.13.4   | L     | Planned   | 128, 129, 130, 132                 |
+| 145 | Kitty Shell-Integration Compatibility | v0.13.4   | M     | Planned   | 129; maintainer decision           |
+| 180 | Tab Groups and Tab Bar Revamp         | v0.13.4   | L     | Stub      | 97                                 |
+| 181 | Shell Prompt After Reset Terminal     | v0.13.4   | S     | Stub      | 170                                |
+| 105 | Kitty Drag & Drop (OSC 72)            | v0.13.4   | XL    | Planned   | 102, 133; windowing DnD capability |
+| 189 | Kitty Keyboard: Lock-State Bits       | v0.13.4   | S     | Stub      | 137; winit lock state              |
+| 190 | Kitty 1.0 Input Protocols             | v0.13.4   | L     | Tentative | kitty 1.0; 128–130, 141            |
+| 191 | Kitty 1.0 Text and Rendering          | v0.13.4   | XL    | Tentative | kitty 1.0; 104                     |
+| 192 | Kitty 1.0 Small Additions             | v0.13.4   | M     | Tentative | kitty 1.0; 105, 135                |
 
 ---
 
@@ -56,6 +61,13 @@ That is an architecture decision, made at activation.
   during remote directory traversal. HMAC-SHA256 the machine-id.
 - The consent overlay follows `freminal-modal-input-suppression`.
 - Dual-doc update on implementation.
+
+**Re-audit additions (2026-12-18, kitty 0.51.1).**
+
+- 0.50: padded base64 must be accepted.
+- 0.51: the MIME list is sent only on the first move event.
+- 0.49.0 security fix: refuse identically named symlink and directory entries.
+- Unreleased (kitty 1.0, Task 192): the `T=` and `o=` keys and the `T=1` advertisement.
 
 ---
 
@@ -143,6 +155,13 @@ default-background cells and outside the grid. kitty's exception list,
 OSC 21 `transparent_background_colorN`), is added here, on top of 136.16's per-cell base fill.
 Re-check the R18 note above against 136.16's per-cell fill before deciding on `blend_func`.
 
+**Re-audit additions (2026-12-18).**
+
+- The spec table names `transparent_background_color1..7`, which settles the 1..7 versus
+  1..8 question.
+- kitty master reworked OSC 10–19, 21 and 110–119 for correctness; re-read the spec at
+  activation.
+
 ## Task 145 — Kitty Shell-Integration Compatibility (stub, v0.13.4; decision-gated)
 
 **Goal.** Accept the shell-integration escape codes that kitty's own scripts, fish 3.8+ and
@@ -162,6 +181,9 @@ nushell emit.
 that pin the drop, so it needs maintainer approval before decomposition. The OSC 7 scheme fix
 and the silent consumption of `133;k;…` are independent and decision-free; they may be pulled
 forward into v0.13.0 as cleanup.
+
+**Re-audit additions (2026-12-18).** OSC 9;9 is a second working-directory path (Task 188
+routes it through the OSC 7 sink); reuse that sink here rather than adding another.
 
 ## Task 180 — Tab groups and tab bar visual revamp (stub, v0.13.4)
 
@@ -234,3 +256,59 @@ know; the prompt only reappears after the next command finishes. WezTerm's
 - Choose the mechanism; it must not inject input the user did not type, and must keep the
   reset itself a plain RIS in stream order.
 - Tests for whatever the PTY or shell-integration side does, and the docs.
+
+---
+
+## Task 189 — Kitty Keyboard: Lock-State Bits (stub, v0.13.4; blocked on winit)
+
+**Goal.** Give the kitty keyboard protocol's `caps_lock` and `num_lock` modifier bits (and
+the lock keys' own events) an owner. Added on 2026-12-18 from the kitty re-audit: it is a
+documented deviation of Task 137 (`KITTY_PROTOCOL_REFERENCE.md`), not a regression, but no
+task tracked it.
+
+**Finding.** winit exposes no lock state, so freminal never sets the bits. ISO_LEVEL5_SHIFT
+and MEDIA_REVERSE remain undeliverable and stay documented as such.
+
+**Blocked on** winit's lock-state support (upstream PR #4244). Track it; activate when it
+ships in a winit release freminal can take (`freminal-egui-upgrade` governs the windowing
+stack's pins).
+
+**Open questions (decide at activation).**
+
+- Whether a platform fallback (for example xkb state on Linux) is worth it before winit
+  ships. It may need `unsafe`, which needs explicit maintainer approval.
+
+---
+
+## Kitty 1.0 watch (TENTATIVE; gated on kitty tagging 1.0)
+
+kitty's master branch (changelog section `1.0.0 [future]`, 2026-12) adds protocols and
+protocol changes that are in no tagged release. The v0.13.x goal is "current, stable", so
+these are recorded here as TENTATIVE stubs (maintainer, 2026-12-18) and activated only when
+kitty tags 1.0. At that point each spec is re-read in full: master text may still change.
+Changes to protocols that already have a task are recorded on that task's stub, marked
+"unreleased".
+
+### Task 190 — Kitty 1.0 Input Protocols (stub, TENTATIVE)
+
+- Detailed mouse events (mode `?5523`), keyboard flag `0b100000` (event serials, a fourth
+  `CSI u` field), the open-url protocol, and smooth scrolling (`OSC 2254` regions).
+- They share event serials, so they are built together.
+- If `?5523` ships, it joins the bare XTSAVE set (R141.1).
+- Depends on Tasks 128, 129, 130, 141.
+
+### Task 191 — Kitty 1.0 Text and Rendering (stub, TENTATIVE)
+
+- Bidi: BDSM (`CSI 8 h`), `?2501`, SCP (`CSI Ps ; Ps SP k`). Large.
+- The glyph protocol (a third-party proposal; TENTATIVE twice over).
+- Text-sizing partial draw (`x`/`y`/`c`/`r` keys) folds into Task 104 if it is still open.
+- If `?2501` ships, it joins the bare XTSAVE set (R141.1).
+
+### Task 192 — Kitty 1.0 Small Additions (stub, TENTATIVE)
+
+- OSC 5524 (XDG activation tokens): on Wayland it needs a winit activation request;
+  elsewhere it replies unsupported.
+- Graphics `a=r` (read with a token): the terminal decides who gets a token, so freminal can
+  truthfully issue none and answer `EPERM`.
+- The drag-and-drop `T=` (symlink target type, advertised as `T=1` in the `t=q` reply) and
+  `o=` (action on drag finished) keys fold into Task 105.
