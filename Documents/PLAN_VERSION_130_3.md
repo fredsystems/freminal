@@ -7,7 +7,9 @@ analysis, reference specs and cross-milestone design decisions live in the overv
 **Status:** In progress. Activated on 2026-12-17 for Tasks 141, 103, 133 and 185, each its
 own branch and pull request against `main` (maintainer, 2026-12-17; no integration
 branch). Task 103 follows Task 141, whose `CSI 22 J` it hooks. Tasks 104, 102 and 146 stay enriched
-stubs until activated.
+stubs until activated. Tasks 186 (OSC 7501), 187 (graphics `t=s` fix) and 188 (kitty
+0.51 terminal controls) were added and activated on 2026-12-18 from a re-audit of every
+kitty protocol page against kitty 0.51.1 (maintainer: complete kitty conformance).
 
 The shared consent prompt and the three large new protocols that need it or the width work:
 text sizing (OSC 66), file transfer (OSC 5113) and the kitty clipboard (OSC 5522). Tasks 141
@@ -17,15 +19,18 @@ when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`
 
 ## Tasks
 
-| #   | Task                           | Milestone | Scope | Status      | Depends on              |
-| --- | ------------------------------ | --------- | ----- | ----------- | ----------------------- |
-| 141 | Misc Protocol Extensions       | v0.13.3   | M     | In progress | 128, 131                |
-| 103 | Multiple Cursors               | v0.13.3   | L     | In progress | 127, 128, 131, 132, 141 |
-| 133 | Shared Consent Prompt          | v0.13.3   | M     | In progress | None                    |
-| 104 | Kitty Text Sizing (OSC 66)     | v0.13.3   | XL    | Planned     | 129, 134, 103           |
-| 102 | Kitty File Transfer (OSC 5113) | v0.13.3   | XL    | Planned     | 129, 130, 133           |
-| 146 | Kitty Clipboard (OSC 5522)     | v0.13.3   | XL    | Planned     | 129, 130, 133           |
-| 185 | Layout Picker                  | v0.13.3   | S     | In progress | 184                     |
+| #   | Task                             | Milestone | Scope | Status      | Depends on              |
+| --- | -------------------------------- | --------- | ----- | ----------- | ----------------------- |
+| 141 | Misc Protocol Extensions         | v0.13.3   | M     | In progress | 128, 131                |
+| 103 | Multiple Cursors                 | v0.13.3   | L     | In progress | 127, 128, 131, 132, 141 |
+| 133 | Shared Consent Prompt            | v0.13.3   | M     | In progress | None                    |
+| 104 | Kitty Text Sizing (OSC 66)       | v0.13.3   | XL    | Planned     | 129, 134, 103           |
+| 102 | Kitty File Transfer (OSC 5113)   | v0.13.3   | XL    | Planned     | 129, 130, 133           |
+| 146 | Kitty Clipboard (OSC 5522)       | v0.13.3   | XL    | Planned     | 129, 130, 133           |
+| 185 | Layout Picker                    | v0.13.3   | S     | In progress | 184                     |
+| 186 | Kitty Program Status (OSC 7501)  | v0.13.3   | M     | In progress | 129, 130, 131, 72       |
+| 187 | Graphics `t=s` Non-Blocking Open | v0.13.3   | S     | In progress | 135, 148                |
+| 188 | Kitty 0.51 Terminal Controls     | v0.13.3   | S     | In progress | 76, 21                  |
 
 ---
 
@@ -550,6 +555,15 @@ sizing.
 - The over-4096-byte payload policy.
 - REP exclusion (kitty does not update `last_graphic_char`).
 
+**Re-audit additions (2026-12-18, kitty 0.51.1).**
+
+- Follow the released 0.51.1 text. Master (unreleased 1.0) changes the IL/DL rule for
+  multi-line characters partly scrolled off the bottom and adds partial-draw keys
+  (`x`/`y`/`c`/`r`), spacing-mark widening and fractional-scale fill; record any divergence
+  as a decision, and take the 1.0 additions only once released (Task 191).
+- freminal's Unicode 17 tables match the release; master's Unicode 18 move is a watch item
+  under `freminal-unicode-tables`, not to be taken ahead of kitty's release.
+
 ## Task 102 — Kitty File Transfer (OSC 5113) (stub, v0.13.3; previous breakdown superseded)
 
 **Goal.** Implement the full file-transfer protocol in both directions:
@@ -609,6 +623,13 @@ sizing.
   serialise.
 - Whether RIS aborts in-flight transfers (kitty: no).
 
+**Re-audit additions (2026-12-18, kitty 0.51.1).**
+
+- `pw` is a `base64_string` on the wire.
+- 0.51.1 security fix: a malicious remote must not write outside the destination through
+  symlinks it sent earlier in the same session, in either direction. Treat as a
+  requirement.
+
 ## Task 146 — Kitty Clipboard (OSC 5522) (stub, v0.13.3)
 
 **Goal.** Implement OSC 5522:
@@ -646,6 +667,11 @@ DECRQM `?5522` correctly reports 0 (unsupported).
 
 - Which clipboard backend crate(s) to use.
 - The config surface under `[security]` (prompt/allow/deny).
+
+**Re-audit additions (2026-12-18; unreleased kitty fixes, treated as requirements).**
+
+- A write must not be lost if permission is granted before all its chunks have arrived.
+- The program name shown in the permission prompt must not be program-controlled.
 
 ## Task 185 — Layout Picker (stub, v0.13.3)
 
@@ -731,3 +757,243 @@ from five GUI sites and creates the directory as a side effect, which is how
 ### 185.5 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `185.CN` entry.
+
+## Task 186 — Kitty Program Status Protocol (OSC 7501) (v0.13.3)
+
+**Goal.** Implement the Program Status Protocol, revision 0.4 (2026-10-10), which kitty
+supports from 0.51.0 and documents in its misc-protocol page ("Reporting the status of a
+program"). Added and activated on 2026-12-18 from the kitty re-audit (maintainer: complete
+kitty conformance). Branch `task-186/program-status`, one PR against `main`.
+
+**Spec surface (summary; the spec is authoritative).**
+
+- `OSC 7501 ; key=value(:key=value)* ST` reports; `OSC 7501 ; ? ST` queries. Keys
+  `[a-z]+`, values `[A-Za-z0-9_.,+/=-]*`; whitespace stripped; malformed pairs skipped,
+  unknown keys ignored, last duplicate wins.
+- `state` is required (`idle`, `working`, `blocked`, `done`, `error`, `clear`); a missing
+  or unknown state ignores the report. `kind` (`permission`/`question`/`auth`, with
+  `blocked` only), `progress` (0–100, with `working`/`blocked`), `app`
+  (`[A-Za-z0-9_.+-]{1,32}`, inherited from the nearest ancestor), `title` and `msg` (base64
+  UTF-8, no C0/DEL/C1), `id` (`/`-separated segments, 32 each, 8 levels, 128 total; malformed
+  ignores the report, no fallback to root).
+- A report replaces its record wholly; a report breaking any limit or carrying bad base64
+  or control characters is discarded whole, before any record is touched. Limits: 4096-byte
+  sequence, 16-byte key, `msg` 2732 encoded / 2048 decoded, `title` 256 / 192, 256 records
+  with least-recently-updated eviction.
+- `clear` removes the addressed record and its descendants (all records with no `id`).
+  `working` and `blocked` drop on process exit and on the next OSC 133 A; `done` and `error`
+  survive both. RIS removes every record; DECSTR and alternate-screen switches do not.
+- The query reply is `OSC 7501 ; ? ST` (optionally with `states=`/`kinds=` lists) and never
+  echoes report content.
+
+**Rulings (maintainer, 2026-12-18).**
+
+- **R186.1 — Presentation is a tab badge plus a tooltip.** Each tab shows a badge for its
+  active pane's most urgent record (working with progress when given, blocked, done,
+  error), in the bell dot's slot. Hovering shows app, title and message, sanitised (bidi
+  overrides and invisible formatting characters disarmed, never markup). `done` and `error`
+  stop showing when the user switches to the tab or types in that pane. No desktop
+  notifications in this task.
+- **R186.2 — OSC 9;4 stays separate.** Its existing progress display is unchanged and it is
+  not mapped onto the root record.
+
+**Design (orchestrator, within the rulings and the spec).**
+
+- Spec limits as named constants (`freminal-trust-boundary`), including the spec's 128-byte
+  `id` (not kitty's 263). The sequence cap is enforced at the OSC layer (a new `OscLimit`
+  for 7501), so an over-long body is consumed without being buffered past 4096 bytes.
+- Parsing reuses `freminal_common::key_value::tokenize` (colon separator) with per-pair
+  validation on top; `title` and `msg` decode with the one-shot
+  `freminal_common::base64::decode` (padding optional, interior padding rejected, as
+  `osc_notify_99::decode_base64_utf8` already uses), never the chunk-stream decoder.
+- Records live on the handler (terminal-scoped, not `ScreenScoped`), classified in
+  `reset.rs` as Hard-only. Process exit is observed on the PTY thread.
+- OSC 133 A: the spec drops `working`/`blocked` on the next OSC 133 A, from any emitter.
+  freminal discards untagged OSC 133 at parse (the `freminal=1` gate), so the parser
+  reports a bare "prompt start seen" signal for this one consumer, tagged or not. It can
+  only remove records, so it needs no trust; every other OSC 133 consumer keeps the gate.
+  (Revised 2026-12-18 from the PR #650 review; it was trusted-A only.)
+- The GUI reads a snapshot field (`Arc`, rebuilt only when the record set changes): level
+  state, not a window command. The badge joins `TabBadges` so the existing tab-bar damage
+  path (`diff_tab_snapshots`) covers it (`freminal-damage-model`).
+- "Most urgent" order: error, blocked, working, done, idle.
+
+### 186.1 — Parse and validate
+
+- **Scope:** `freminal-common/src/buffer_states/` (record types), `freminal-common/src/buffer_states/osc.rs`
+  (`OscTarget`), `freminal-terminal-emulator/src/ansi_components/osc.rs` (dispatch,
+  `OscLimit`), a new parser module beside `osc_notify.rs`, tests.
+- **Tests:** every limit at and over its boundary; malformed pairs skipped; unknown keys
+  ignored; duplicate keys; bad base64 (including interior padding such as `YQ==Yg==`) and
+  control characters discard the whole report;
+  malformed `id`; missing and unknown `state`; `kind`/`progress` honoured only with their
+  states; the 4096-byte cap; the query parses.
+
+### 186.2 — Records, lifetime and the query reply
+
+- **Scope:** a new `terminal_handler/program_status.rs`, `terminal_handler/osc.rs` (the
+  OSC 7501 arm, and the hook that consumes the untagged prompt-start signal),
+  `ansi_components/osc.rs` (`handle_osc_ftcs`: emit the bare prompt-start signal for every
+  OSC 133 A, tagged or not, without changing what the `freminal=1` gate passes to other
+  consumers), `reset.rs`, the PTY consumer's child-exit path (`freminal/src/gui/pty.rs`),
+  tests (`tests/` integration file).
+- **What:** replace-on-report, `clear` with descendants, `app` inheritance, LRU eviction at
+  256, the lifetime rules, RIS clears and DECSTR keeps, the query reply through the handler
+  reply path (FIFO before DA1, S8C1T-aware; `freminal-reply-path`).
+- **Tests:** each lifetime rule; eviction order; descendant clearing; inheritance; RIS vs
+  DECSTR; alternate screen leaves records; reply bytes, with S8C1T, before a following DA1;
+  the reply never contains report content; an untagged (foreign) OSC 133 A drops `working`
+  and `blocked` but changes nothing else freminal does with OSC 133.
+
+### 186.3 — Snapshot transport
+
+- **Scope:** `snapshot.rs`, `interface.rs` (`build_snapshot`, generation cache), tests.
+- **Tests:** unchanged generation reuses the `Arc`; a report changes it.
+
+### 186.4 — Tab badge and tooltip
+
+- **Scope:** `freminal/src/gui/chrome_damage.rs` (`TabBadges`, `badges_of`, `still_shows`,
+  `refill`), `freminal/src/gui/menu.rs` (badge drawing, tooltip), the acknowledgement of
+  `done`/`error` on tab switch and on input to the pane, the sanitiser, tests.
+- **What:** R186.1. The tooltip follows `freminal-cursor-affordances` for hover. Sanitising
+  is a pure, tested function.
+- **Tests:** badge choice per state set; acknowledgement rules; tooltip text sanitised (bidi
+  overrides, zero-width and other invisible formatting characters); a badge change damages
+  the tab bar only.
+
+### 186.5 — Documentation
+
+- **Scope:** `docs/vt/sequences/osc/osc-7501.toml` (new) and `docs/vt/sources.toml` (the
+  Program Status spec), `docs/kitty-protocols.md`, `Documents/KITTY_PROTOCOL_REFERENCE.md`, a
+  `changelog.d/` fragment, `cargo xtask vt check`, `cargo xtask lint-markdown`.
+
+### 186.6 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `186.CN` entry.
+
+## Task 187 — Graphics `t=s`: no blocking open, regular objects only (v0.13.3)
+
+**Goal.** Fix a defect in completed Tasks 135/148 found by the 2026-12-18 kitty re-audit.
+Added and activated on 2026-12-18 (maintainer: fix now, own PR; any advisory is decided
+separately). Branch `task-187/shm-nonblocking`, one PR against `main`.
+
+**Finding.** `read_kitty_shared_memory` (unix, `terminal_handler/graphics_kitty.rs`) calls
+`shm_open(name, O_RDONLY)` with no `O_NONBLOCK` and never checks that the object is a
+regular file before reading it or deciding to `shm_unlink` it. `/dev/shm` is
+world-writable, so a program can `mkfifo /dev/shm/x` and send a `t=s` command whose payload
+is the base64-encoded name (`ESC _ G a=T,f=24,s=1,v=1,t=s;eA== ESC \`, where `eA==` is `x`):
+the open blocks the pane's PTY thread forever (no writer), and a FIFO the user owns would be
+unlinked. kitty
+fixed the same bug in its 1.0 development branch. The `t=f` and `t=t` paths already open
+`O_NONBLOCK | O_NOFOLLOW` and require `is_file()` (`open_regular_kitty_file`,
+`require_regular_file`, `FileIdentity`). Reachable only with
+`[security] allow_kitty_file_transfer = true` (default off). Windows (`OpenFileMappingW`)
+names kernel objects, not paths, and has no equivalent hazard.
+
+**Design.**
+
+- Linux and the BSDs: the open must not block and the object must be a regular file before
+  any read or unlink; refusal uses the existing uniform `t=s` failure reply
+  (`freminal-trust-boundary`). Whether `O_NONBLOCK` passes through `shm_open` on every
+  supported libc, or the open goes through `openat` on the shm directory instead, is
+  established in 187.1 from the libc sources and documentation, not assumed.
+- macOS: XNU shared-memory objects live in their own namespace (not a filesystem path, and
+  not `S_IFREG` under `fstat`), so the check there is "is a shm object", established in
+  187.1 the same way. If macOS has no reachable hazard, say so in a comment and leave its
+  behaviour unchanged.
+
+### 187.1 — Establish the safe open per platform (read-only)
+
+- **Scope:** no code. glibc and musl `shm_open` (flag handling), the BSDs' `shm_open(2)`,
+  XNU's `pshm_open`, and `nix`'s wrapper.
+- **What:** for each supported unix platform, the call sequence that cannot block on a FIFO
+  and the file-type check that identifies a genuine shm object. Record under this subtask.
+- **Stop:** if no non-blocking open exists on a supported platform without new `unsafe`.
+
+### 187.2 — Fix and regression tests
+
+- **Scope:** `freminal-terminal-emulator/src/terminal_handler/graphics_kitty.rs` (the open,
+  the type check, the unlink decision), its tests, `fuzz/regressions/terminal_state_host_media/`
+  if a hermetic reproducer is possible (a FIFO fixture would hang the fuzzer, so the
+  regression vehicle may be a unit test only; say which and why).
+- **Tests:** a FIFO at the shm name returns the failure reply promptly (bounded by a
+  watchdog thread in the test, so a regression fails rather than hangs) and is not
+  unlinked; a directory or other non-regular object likewise; existing `t=s` tests stay
+  green.
+
+### 187.3 — Documentation
+
+- **Scope:** `Documents/KITTY_PROTOCOL_REFERENCE.md` (the `t=s` notes), a `changelog.d/`
+  fragment (a security fix users can notice), `cargo xtask lint-markdown`.
+
+### 187.4 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `187.CN` entry.
+
+## Task 188 — Kitty 0.51 Terminal Controls (v0.13.3)
+
+**Goal.** The terminal controls kitty 0.51.0/0.51.1 changed that sit on no protocol page.
+Added and activated on 2026-12-18 from the kitty re-audit. Branch
+`task-188/kitty-051-controls`, one PR against `main`.
+
+**Findings (recon 2026-12-18).**
+
+- **OSC 9:** `handle_osc_notify_9` (`ansi_components/osc_notify.rs`) special-cases only a
+  valid `4;` progress report; every other body, including a malformed `9;4` and ConEmu's
+  `9;9;<cwd>`, becomes a desktop notification. kitty 0.51 treats `9;9` as a working-directory
+  report like OSC 7 and does not show ConEmu sub-commands as notifications; kitty has long
+  discarded OSC 9 bodies starting `4;`.
+- **DECST8C (`CSI ? 5 W`):** unhandled (`question()` has no `W` arm). Tab stops are
+  `Buffer.tab_stops`; `default_tab_stops` is private to the buffer module.
+- **RIS and the alternate screen:** already correct. `Buffer::full_reset` returns to the
+  primary screen and discards both parked stores (tests in `screen_switch_tests.rs`). Only a
+  conformance test through the full emulator remains.
+
+**Rulings (maintainer, 2026-12-18).**
+
+- **R188.1 — ConEmu sub-commands are never notifications.** An OSC 9 body that begins
+  with a ConEmu sub-command number (`1;`–`12;`, or the bare number) is never shown as a
+  notification, valid or not. `9;4` stays progress when valid and is discarded when
+  malformed. `9;9` is a working-directory report. The others are ignored.
+- **R188.2 — `9;9` goes through the OSC 7 sink with the same trust:** a local, absolute,
+  native-style path only. A bare path has no host, so it is treated as local; anything
+  else is rejected with the same payload-free logging as OSC 7.
+
+### 188.1 — OSC 9 sub-commands
+
+- **Scope:** `ansi_components/osc_notify.rs`, `freminal-terminal-emulator/src/shell_integration.rs`
+  (or the terminal crate's equivalent: a bare-path validator beside `parse_osc7_uri`),
+  `terminal_handler/osc.rs` (the CWD sink), tests.
+- **Tests:** each sub-command number with and without arguments produces no notification;
+  valid `9;4` still produces progress; malformed `9;4;99` produces nothing; `9;9;/abs/path`
+  sets the working directory; relative, non-native or control-character paths are
+  rejected; ordinary OSC 9 text that does not start with a sub-command number still
+  notifies (including text like `12ab`).
+
+### 188.2 — DECST8C
+
+- **Scope:** `csi_dispatch.rs` (`question()` arm, module table), `terminal_output.rs`
+  (variant, `Display`), `freminal-buffer` (a public reset-tab-stops method),
+  `terminal_handler/mod.rs`, `tests/csi_dispatch_matrix.rs`.
+- **What:** reset tab stops to every 8 columns, as xterm's ctlseqs describes ("Reset tab
+  stops to start with column 9, every 8 columns (DECST8C), VT510"). Only `Ps = 5` is
+  DECST8C; other `CSI ? Ps W` stay unhandled.
+- **Tests:** custom stops replaced by the default set; the matrix row; other parameters
+  unhandled.
+
+### 188.3 — RIS leaves the alternate screen (conformance test)
+
+- **Scope:** an integration test under `freminal-terminal-emulator/tests/`.
+- **Tests:** enter `?1049`, write, RIS: the primary screen is shown, blank, and re-entering
+  `?1049` shows a blank alternate screen.
+
+### 188.4 — Documentation
+
+- **Scope:** `docs/vt/sequences/osc/osc-9.toml` (sub-commands), `osc-9-4.toml` (malformed
+  bodies), a new `csi`/DECST8C entry, `docs/vt/sources.toml` (the ConEmu escape-code page),
+  `docs/kitty-protocols.md` if it lists these, a `changelog.d/` fragment,
+  `cargo xtask vt check`, `cargo xtask lint-markdown`.
+
+### 188.5 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `188.CN` entry.
