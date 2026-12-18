@@ -919,6 +919,60 @@ fn ris_drops_the_parked_alternate_so_a_later_47_entry_is_blank() {
     assert_eq!(text(&alt), "", "RIS dropped the parked alternate contents");
 }
 
+// Reference behaviour: xterm RIS, and kitty 0.51.0 ("A hard reset (RIS) now
+// clears the alternate screen as well").
+#[test]
+fn ris_from_1049_returns_to_a_blank_primary_and_a_blank_alternate() {
+    let mut rig = Rig::new();
+    rig.feed("PRIMARY");
+    rig.feed(&AltMode::M1049.enter());
+    rig.feed("\x1b[5;5HALT");
+    let _ = rig.snap();
+
+    rig.feed("\x1bc");
+    let primary = rig.snap();
+    assert_eq!(
+        primary.active_screen,
+        BufferType::Primary,
+        "RIS leaves the alternate screen"
+    );
+    assert_eq!(text(&primary), "", "RIS clears the primary");
+    assert_eq!(cursor(&primary), (0, 0), "RIS homes the cursor");
+
+    rig.feed(&AltMode::M1049.enter());
+    let alt = rig.snap();
+    assert_eq!(alt.active_screen, BufferType::Alternate);
+    assert_eq!(text(&alt), "", "the alternate is blank after RIS");
+}
+
+#[test]
+fn ris_discards_the_alternate_store_for_every_mode_entered_before_it() {
+    for mode in AltMode::ALL {
+        let mut rig = Rig::new();
+        rig.feed("PRIMARY");
+        rig.feed(&mode.enter());
+        rig.feed("\x1b[5;5HALT");
+        let _ = rig.snap();
+
+        rig.feed("\x1bc");
+        // ?47 does not clear on entry, so blank text here means the store
+        // itself was discarded.
+        rig.feed(&AltMode::M47.enter());
+        let alt = rig.snap();
+        assert_eq!(alt.active_screen, BufferType::Alternate, "{mode:?}");
+        assert_eq!(text(&alt), "", "{mode:?}: alternate store survived RIS");
+
+        rig.feed(&AltMode::M1049.leave());
+        let primary = rig.snap();
+        assert_eq!(primary.active_screen, BufferType::Primary, "{mode:?}");
+        assert_eq!(
+            text(&primary),
+            "",
+            "{mode:?}: pre-RIS primary text came back"
+        );
+    }
+}
+
 #[test]
 fn ris_from_the_alternate_drops_the_alternate_image_and_both_kitty_stacks() {
     let mut rig = Rig::new();

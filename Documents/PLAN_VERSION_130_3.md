@@ -989,6 +989,9 @@ Added and activated on 2026-12-18 from the kitty re-audit. Branch
 - **Scope:** an integration test under `freminal-terminal-emulator/tests/`.
 - **Tests:** enter `?1049`, write, RIS: the primary screen is shown, blank, and re-entering
   `?1049` shows a blank alternate screen.
+- **Done (2026-12-18).** Two tests in `alt_screen_lifecycle.rs`; the second re-enters with
+  `?47` (no clear on entry) for each mode, proving the alternate store itself is dropped.
+  Both passed against the existing code, as the recon predicted.
 
 ### 188.4 — Documentation
 
