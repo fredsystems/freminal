@@ -1818,6 +1818,10 @@ pub struct PaneRenderCache {
     /// Held for one extra frame so the click that dismisses a modal, or
     /// releases a divider, does not reach the terminal on the frame the
     /// cause goes away.
+    ///
+    /// A pane that was in a background tab keeps the value from the last
+    /// frame it was shown, so its first frame back may hold input back for
+    /// one frame, the same as its pointer and normal key input.
     previous_live_suppression: InputSuppression,
     /// Whether terminal input was held back on the most recent frame `show`
     /// ran, as `show` decided it (including the one-frame tail).

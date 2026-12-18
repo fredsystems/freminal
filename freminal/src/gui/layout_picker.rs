@@ -24,6 +24,7 @@ use egui::{Align2, Color32, Frame, Key};
 use freminal_common::layout::LayoutSummary;
 
 use super::FreminalGui;
+use super::chrome_damage::{MenuDropdown, TabBarPopup};
 use super::hover_cursor::HoverAffordance;
 use super::window::PerWindowState;
 
@@ -233,7 +234,6 @@ impl LayoutPicker {
         let keys = ctx.input_mut(take_picker_keys);
 
         egui::Window::new("Load Layout")
-            .id(window_id())
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
@@ -306,11 +306,23 @@ impl LayoutPicker {
 impl FreminalGui {
     /// Draw `win`'s layout picker for this frame and act on its outcome.
     ///
-    /// While any other dialog is open the picker is not drawn: it stays open
-    /// and returns when that dialog closes, so it neither takes the other
-    /// dialog's Enter and Escape nor fights it for focus.
-    pub(super) fn show_layout_picker(&mut self, ctx: &egui::Context, win: &mut PerWindowState) {
-        if self.modal_other_than_layout_picker_open(win) {
+    /// The picker yields to anything else that owns the keyboard: while a
+    /// menu dropdown or the tab bar's popup is open (`menu`, `tab_popup`, as
+    /// drawn earlier this frame), or any other dialog is open, it is not
+    /// drawn. It stays open and returns when that closes, so it neither
+    /// takes the other element's Enter, Escape and arrows nor fights it for
+    /// focus.
+    pub(super) fn show_layout_picker(
+        &mut self,
+        ctx: &egui::Context,
+        win: &mut PerWindowState,
+        menu: MenuDropdown,
+        tab_popup: TabBarPopup,
+    ) {
+        if self.modal_other_than_layout_picker_open(win)
+            || menu == MenuDropdown::Open
+            || tab_popup == TabBarPopup::Open
+        {
             return;
         }
         let outcome = win.layout_picker.show(
@@ -331,11 +343,6 @@ impl FreminalGui {
             LayoutPickerOutcome::Idle | LayoutPickerOutcome::Closed => {}
         }
     }
-}
-
-/// The picker window's id, fixed so a test can find where it was placed.
-fn window_id() -> egui::Id {
-    egui::Id::unique("layout_picker_window")
 }
 
 /// The one-line hint shown when the library has no layouts.
@@ -598,7 +605,9 @@ mod tests {
         for _ in 0..3 {
             frame_with_events(&ctx, &mut picker, layouts, Vec::new());
         }
-        let rect = ctx.memory(|m| m.area_rect(window_id()))?;
+        // `egui::Window::new` keys its area on `Id::unique(title.text())`, and
+        // `text()` is an `Option`, hence the `Some`.
+        let rect = ctx.memory(|m| m.area_rect(egui::Id::unique(Some("Load Layout"))))?;
         let mut ys: Vec<f32> = (0u8..60)
             .map(|i| f32::from(i).mul_add(4.0, rect.top() + 4.0))
             .take_while(|y| *y < rect.bottom())
@@ -695,7 +704,12 @@ mod tests {
         };
         let mut enter_left_for_others = false;
         let output = ctx.run_ui(raw, |ui| {
-            gui.show_layout_picker(ui.ctx(), &mut win);
+            gui.show_layout_picker(
+                ui.ctx(),
+                &mut win,
+                MenuDropdown::Closed,
+                TabBarPopup::Closed,
+            );
             enter_left_for_others = ui.ctx().input(|i| i.key_pressed(Key::Enter));
         });
         output.drop_without_applying_deltas();
@@ -713,10 +727,48 @@ mod tests {
             events: vec![key_event(Key::Enter, Modifiers::NONE)],
             ..Default::default()
         };
-        let output = ctx.run_ui(raw, |ui| gui.show_layout_picker(ui.ctx(), &mut win));
+        let output = ctx.run_ui(raw, |ui| {
+            gui.show_layout_picker(
+                ui.ctx(),
+                &mut win,
+                MenuDropdown::Closed,
+                TabBarPopup::Closed,
+            );
+        });
         output.drop_without_applying_deltas();
         assert!(gui.pending_load_layout.is_some());
         assert!(!win.layout_picker.is_open());
+    }
+
+    #[test]
+    fn the_picker_yields_to_an_open_menu_or_tab_bar_popup() {
+        let (mut gui, _panes, dir) = gui_with_layout_library(&Config::default(), &[1]);
+        let _ = gui.welcome.dismiss();
+        gui.discovered_layouts = vec![library_file(dir.path())];
+        let mut win = gui
+            .windows
+            .remove(&freminal_windowing::WindowId::for_test(1))
+            .expect("window 1 exists");
+        win.layout_picker.open();
+        let ctx = egui::Context::default();
+
+        for (menu, tab_popup) in [
+            (MenuDropdown::Open, TabBarPopup::Closed),
+            (MenuDropdown::Closed, TabBarPopup::Open),
+        ] {
+            let raw = egui::RawInput {
+                events: vec![key_event(Key::Escape, Modifiers::NONE)],
+                ..Default::default()
+            };
+            let mut escape_left_for_the_menu = false;
+            let output = ctx.run_ui(raw, |ui| {
+                gui.show_layout_picker(ui.ctx(), &mut win, menu, tab_popup);
+                escape_left_for_the_menu = ui.ctx().input(|i| i.key_pressed(Key::Escape));
+            });
+            output.drop_without_applying_deltas();
+            assert!(escape_left_for_the_menu, "{menu:?} {tab_popup:?}");
+            assert!(win.layout_picker.is_open());
+        }
     }
 
     #[test]

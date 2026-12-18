@@ -33,6 +33,7 @@ use super::shaping::TextRun;
 use super::tabs::{Tab, TabId, TabManager};
 use super::terminal::FreminalTerminalWidget;
 use super::terminal::input::PaneFocus;
+use super::terminal::widget::InputSuppression;
 use super::view_state::ViewState;
 use super::{FreminalGui, StartupState};
 
@@ -498,13 +499,53 @@ impl ShowHarness {
         events: Vec<egui::Event>,
         pane_focus: PaneFocus,
     ) {
+        self.show_pass(snap, events, pane_focus, InputSuppression::Accepting);
+    }
+
+    /// [`Self::show_frame`] with `live` saying whether an overlay owns input
+    /// this frame, as the window tells `show` through `ui_overlay_open`.
+    pub(super) fn show_frame_with_overlay(
+        &mut self,
+        snap: &TerminalSnapshot,
+        live: InputSuppression,
+    ) {
+        self.show_pass(snap, Vec::new(), PaneFocus::Active, live);
+    }
+
+    /// Deliver `pending` raw keys the way the window does after `show`: held
+    /// back or sent according to the harness pane's suppression as the last
+    /// frame decided it.
+    pub(super) fn deliver_raw_keys(
+        &self,
+        snap: &TerminalSnapshot,
+        pending: &mut Vec<freminal_windowing::RawKeyEvent>,
+    ) {
+        let suppression = self.cache.raw_key_suppression(&self.view_state);
+        super::terminal::input::deliver_pending_raw_keys(
+            pending,
+            suppression,
+            &self.input_tx,
+            snap,
+            &[],
+            freminal_common::config::MacosOptionAsAlt::None,
+            &mut super::panes::PaneLife::Running,
+        );
+    }
+
+    fn show_pass(
+        &mut self,
+        snap: &TerminalSnapshot,
+        events: Vec<egui::Event>,
+        pane_focus: PaneFocus,
+        live: InputSuppression,
+    ) {
         let raw_input = egui::RawInput {
             screen_rect: Some(self.screen_rect),
             events,
             ..egui::RawInput::default()
         };
         // Named so the call below does not pass bare `true` / `false`.
-        let ui_overlay_open = false;
+        let ui_overlay_open = live == InputSuppression::Suppressed;
         let border_drag_active = false;
         let is_echo_off = false;
         let is_active_pane = matches!(pane_focus, PaneFocus::Active);

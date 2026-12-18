@@ -777,6 +777,12 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `185.C
   row-click test, which also widened rows to the full list width). The one pre-existing gap
   it found is 185.C1.
 
+A second `reviewer` pass over the fixes (R7–R11) found nothing blocking. Fixed: R7
+(`deliver_pending_raw_keys`, tested through `ShowHarness` with the real `show()`), R8 (all
+seven dialogs in the modal-predicate test), R9 (the picker also yields to an open menu
+dropdown or tab-bar popup), R10 (the background-tab latch is documented), R11 (the test finds
+the picker window by its title-derived id; the fixed id is gone).
+
 ### Task 185 cleanup entries
 
 - **185.C1 — Queued raw keys can reach the terminal on the frame a dialog closes.**

@@ -2721,11 +2721,9 @@ impl freminal_windowing::App for FreminalGui {
             }
 
             // Layout picker.  A floating overlay, so it is available whether
-            // or not the menu bar is shown.
-            // While another dialog is up the picker is not drawn (it stays
-            // open and returns when that dialog closes), so it neither takes
-            // that dialog's Enter and Escape nor fights it for focus.
-            self.show_layout_picker(ctx, &mut win);
+            // or not the menu bar is shown.  It yields to every other dialog,
+            // menu and popup (see `show_layout_picker`).
+            self.show_layout_picker(ctx, &mut win, drawn_menu_dropdown, drawn_tab_bar_popup);
 
             // Smart paste guard confirm dialog.  Shown whenever a
             // flagged paste is pending for this window.  On confirm, the
@@ -3532,28 +3530,23 @@ impl freminal_windowing::App for FreminalGui {
                     // reading it keeps the drain and the widget on one
                     // definition, including the trailing frame after a dialog
                     // closes.
-                    if pane.render_cache.raw_key_suppression(&pane.view_state)
-                        == crate::gui::terminal::widget::InputSuppression::Suppressed
-                    {
-                        // An overlay (rename/paste/close/broadcast dialog,
-                        // menu, welcome/about window, save-layout, or a
-                        // per-pane search/history/context menu) owns keyboard
-                        // input this frame or just released it, and a
-                        // pane-border drag in progress or just ended is the
-                        // same case. Drop the queued raw keys instead of
-                        // forwarding them to the PTY, so intercepted keys
-                        // cannot bypass the overlay or leak during a resize.
-                        win.pending_raw_keys.clear();
-                    } else {
-                        crate::gui::terminal::input::drain_pending_raw_keys(
-                            &mut win.pending_raw_keys,
-                            &pane.input_tx,
-                            &pane_snap,
-                            &key_broadcast_targets,
-                            self.config.keyboard.macos_option_as_alt,
-                            &mut pane.life,
-                        );
-                    }
+                    // An overlay (rename/paste/close/broadcast dialog, menu,
+                    // welcome/about window, save-layout, or a per-pane
+                    // search/history/context menu) owning the keyboard this
+                    // frame or having just released it, and a pane-border
+                    // drag in progress or just ended, hold the keys back: they
+                    // are dropped instead of forwarded to the PTY, so
+                    // intercepted keys cannot bypass the overlay or leak
+                    // during a resize.
+                    crate::gui::terminal::input::deliver_pending_raw_keys(
+                        &mut win.pending_raw_keys,
+                        pane.render_cache.raw_key_suppression(&pane.view_state),
+                        &pane.input_tx,
+                        &pane_snap,
+                        &key_broadcast_targets,
+                        self.config.keyboard.macos_option_as_alt,
+                        &mut pane.life,
+                    );
                 }
 
                 // ── Command history palette overlay (Ctrl+Shift+M) ───
@@ -7070,26 +7063,63 @@ mod tab_label_damage_tests {
         assert!(!gui.modal_other_than_layout_picker_open(&win));
     }
 
+    /// Assert that a dialog other than the picker, named `what`, raises both
+    /// modal predicates.
+    fn assert_modal(gui: &crate::gui::FreminalGui, win: &PerWindowState, what: &str) {
+        assert!(
+            gui.modal_other_than_layout_picker_open(win),
+            "{what} raises the other-modal predicate"
+        );
+        assert!(gui.modal_open(win), "{what} raises modal_open");
+    }
+
     #[test]
     fn each_other_modal_raises_both_modal_predicates() {
         let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
         let _ = gui.welcome.dismiss();
-        let win = window(1);
+        let mut win = window(1);
+        assert!(!gui.modal_other_than_layout_picker_open(&win));
 
         gui.pending_save_layout = Some(String::new());
-        assert!(gui.modal_other_than_layout_picker_open(&win));
-        assert!(gui.modal_open(&win));
+        assert_modal(&gui, &win, "the save-layout prompt");
         gui.pending_save_layout = None;
 
         gui.about_window_open = true;
-        assert!(gui.modal_other_than_layout_picker_open(&win));
-        assert!(gui.modal_open(&win));
+        assert_modal(&gui, &win, "the about window");
         gui.about_window_open = false;
 
-        let mut renaming = window(1);
-        renaming.renaming_tab = Some(renaming.tabs.active_tab().id);
-        assert!(gui.modal_other_than_layout_picker_open(&renaming));
-        assert!(gui.modal_open(&renaming));
+        gui.welcome.open();
+        assert_modal(&gui, &win, "the welcome overlay");
+        let _ = gui.welcome.dismiss();
+
+        win.renaming_tab = Some(win.tabs.active_tab().id);
+        assert_modal(&gui, &win, "the tab rename editor");
+        win.renaming_tab = None;
+
+        let analysis = gui.paste_guard.analyze("a\nb", &gui.config.paste_guard);
+        let tab = win.tabs.active_tab();
+        let target = crate::gui::paste_guard::PasteTarget {
+            tab_id: tab.id,
+            pane_id: tab.active_pane,
+        };
+        win.paste_dialog.open("a\nb".to_owned(), analysis, target);
+        assert_modal(&gui, &win, "the paste dialog");
+        win.paste_dialog = crate::gui::paste_guard::PasteDialog::default();
+
+        let tab_id = win.tabs.active_tab().id;
+        win.broadcast_dialog.open(tab_id, 2);
+        assert_modal(&gui, &win, "the broadcast dialog");
+        win.broadcast_dialog = crate::gui::broadcast_guard::BroadcastConfirmDialog::default();
+
+        win.close_dialog
+            .open(crate::gui::close_guard::PendingClose {
+                scope: crate::gui::close_guard::CloseScope::Pane,
+                running: Vec::new(),
+            });
+        assert_modal(&gui, &win, "the close dialog");
+        win.close_dialog = crate::gui::close_guard::CloseGuardDialog::default();
+
+        assert!(!gui.modal_other_than_layout_picker_open(&win));
     }
 
     #[test]
