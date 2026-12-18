@@ -536,6 +536,20 @@ covered by the original breakdown were added to the subtask named.
 | 27  | IND and RI leave extras exactly where they are                                       | 103.3, R103.17 (tests widened)        |
 | 28  | Footnotes [anim], [rv]: describe kitty features, not requirements                    | none                                  |
 | 29  | Footnote [bidi]: extras at the visual column of a reordered line                     | not applicable (no bidi reordering)   |
+| 30  | Special is decided by the colour space alone, never by a colour value (changelog)    | 103.2 (typed), 103.6 (test added)     |
+| 31  | Special block extra on SGR 2 text: dimmed fg as cursor colour, undimmed text (log)   | 103.6 (added)                         |
+
+Rows 30 and 31 come from kitty's 0.49.2 changelog ("Fix reverse-video extra cursors to use
+the color type encoded by the multiple-cursors protocol"; "Make reverse-video cursors
+follow dimmed text colors while keeping text under block cursors legible"), not from the
+spec text. Described behaviour (clean room): an extra is drawn reverse video only when `40`
+was set with colour space `1`; an sRGB or indexed `40` whose value happens to equal the
+special code is an ordinary colour. A reverse-video block extra on an SGR 2 (faint) cell
+takes the cell's *effective*, dimmed foreground as its cursor colour, and the text under it
+is drawn in the cell's background colour without the faint dimming, so it stays readable
+against the dimmed block. freminal applies the same no-dimming rule to the `30` special
+case (text in the cell's background colour over an ordinary-coloured extra), for the same
+legibility reason; the spec and kitty's changelog are silent there.
 
 Note on row 23: R103.4 (hidden while scrolled back) and R103.5 (an inactive pane's extras
 take the main cursor's hollow, steady or hidden appearance) are maintainer rulings on how
@@ -611,12 +625,18 @@ until 103.3.
 - **Scope:** `freminal/src/gui/renderer/vertex.rs` (`build_foreground_instances`,
   `FgRenderOptions`), the colour plumbing from 103.4, and tests.
 - **What:** `30` recolours text under extras; `40` special draws a block extra in reverse
-  video and ignores `30`; `30` special with a non-special `40` sets the cell foreground to
+  video and ignores `30` (a beam or underline extra takes the cell's effective foreground
+  as its colour and leaves the text alone, the spec's "cursor color becomes the foreground
+  color of the cell"); `30` special with a non-special `40` sets the cell foreground to
   its background; unset uses exactly the main cursor's colours.
 - **Tests:** each of the four cases per spec, on the pixel harness where it runs (Linux,
   `gl-pixel` shell) and as instance-colour assertions elsewhere. Added by 103.1b: with the
   pair unset, an extra on a cell whose colours differ from the main cursor's cell uses the
-  main cursor's colours, not its own cell's.
+  main cursor's colours, not its own cell's. Added by 103.1b (kitty 0.49.2 changelog, rows 30-31): `40`
+  as `2:0:0:1` or `5:1` is an ordinary colour, never special; a special block extra on a
+  faint cell uses the dimmed foreground as its quad colour and draws the text in the cell's
+  background colour undimmed; `30` special text over an ordinary extra is likewise
+  undimmed.
 - **Benchmark:** the foreground-pass row, before and after.
 
 ### 103.7 — `CSI 22 J` clears the extras (after Task 141 merges)
