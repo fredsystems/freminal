@@ -93,6 +93,7 @@ mod input_reporting_reset;
 pub use input_reporting_reset::InputReportingReset;
 mod kitty_keyboard_stack;
 mod kitty_placement_size;
+mod multi_cursor;
 mod notify_99;
 mod osc;
 pub(crate) use osc::CommandBlockClosure;
@@ -475,6 +476,9 @@ pub struct TerminalHandler {
     /// See [`notify_99::PendingOsc99`] and
     /// [`TerminalHandler::reassemble_osc99`].
     pub(in crate::terminal_handler) pending_osc99: notify_99::PendingOsc99,
+    /// Extra cursors of the kitty multiple-cursors protocol and their shared
+    /// colour pair. Not screen-scoped: a screen switch removes the cursors.
+    multi_cursor: multi_cursor::MultiCursorState,
 }
 
 impl TerminalHandler {
@@ -537,6 +541,7 @@ impl TerminalHandler {
             s8c1t_mode: S8c1t::SevenBit,
             kitty_keyboard_stack: ScreenScoped::default(),
             pending_osc99: notify_99::PendingOsc99::default(),
+            multi_cursor: multi_cursor::MultiCursorState::default(),
         }
     }
 
@@ -1758,6 +1763,7 @@ impl TerminalHandler {
                         self.pre_deccolm_width = Some(self.buffer.terminal_width());
                     }
                     self.buffer.set_column_mode(132);
+                    self.refit_multi_cursor();
                     self.record_reflow_remap();
                     self.send_pty_resize(132);
                 }
@@ -1770,6 +1776,7 @@ impl TerminalHandler {
                     // preceding CSI?3h).
                     let restore_width = self.pre_deccolm_width.take().unwrap_or(80);
                     self.buffer.set_column_mode(restore_width);
+                    self.refit_multi_cursor();
                     self.record_reflow_remap();
                     self.send_pty_resize(restore_width);
                 }
@@ -2156,6 +2163,7 @@ impl TerminalHandler {
             TerminalOutput::SoftReset => {
                 self.soft_reset();
             }
+            TerminalOutput::MultiCursor(command) => self.handle_multi_cursor(command),
             TerminalOutput::MemoryLock => {
                 tracing::debug!("HP ESC l (memory lock) intentionally ignored");
             }
@@ -2232,12 +2240,7 @@ impl TerminalHandler {
             //   variants added in future will not cause a compile error or
             //   panic here.  Any variant that needs buffer-level handling must
             //   be added as an explicit arm above.
-            // `MultiCursor` — TODO(103.3): apply the command to the extra-cursor
-            //   state; until then it is ignored here as well.
-            TerminalOutput::Invalid
-            | TerminalOutput::Skipped
-            | TerminalOutput::MultiCursor(_)
-            | _ => {}
+            TerminalOutput::Invalid | TerminalOutput::Skipped | _ => {}
         }
     }
 }

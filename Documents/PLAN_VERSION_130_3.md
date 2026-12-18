@@ -595,6 +595,15 @@ until 103.3.
   ED 0/1 and EL leave the extras (R103.17); a type-0 extra stays put when the cursor moves
   (R103.9).
 
+**Done (2026-12-18).** `terminal_handler/multi_cursor.rs`: a dense row-major shape grid of
+the screen's size, allocated on the first set and freed when empty (a coordinate group is a
+slice fill, so a 64 KiB request of full-screen targets costs the order of as many ED 2s),
+the colour pair and a generation bumped only on a real change. ED 2/3 and an actual screen
+switch clear the cells; RIS and DECSTR also unset the colours; resize and DECCOLM drop
+cells off the new screen. The `100` reply walks the same `runs()` iterator 103.4 uses. 14
+unit tests and 26 integration tests (`tests/multi_cursor.rs`) observe state through the
+`100`/`101` replies.
+
 ### 103.4 — Snapshot transport
 
 - **Scope:** `freminal-terminal-emulator/src/snapshot.rs` (field, `empty()`),

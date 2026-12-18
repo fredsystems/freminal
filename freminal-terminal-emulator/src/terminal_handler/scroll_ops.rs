@@ -163,8 +163,9 @@ impl TerminalHandler {
     /// screen ([`Self::clear_alternate_screen`]).
     ///
     /// A switch that actually changes the active screen also ends the live
-    /// OSC 8 hyperlink (see [`Self::end_screen_scoped_state`]); an idempotent
-    /// request (already on the target screen) does not.
+    /// OSC 8 hyperlink and removes the extra cursors (see
+    /// [`Self::end_screen_scoped_state`]); an idempotent request (already on the
+    /// target screen) does neither.
     pub(super) fn handle_alternate_screen(&mut self, mode: AltScreenMode, action: AltScreenAction) {
         let kind_before = self.buffer.kind();
         self.apply_alternate_screen(mode, action);
@@ -179,9 +180,13 @@ impl TerminalHandler {
     ///   `active_hyperlink_id`) and Ghostty (`switchScreen` ends it) both end
     ///   the link on a screen switch, so text printed on the new screen is not
     ///   silently linked to a URL opened on the other one.
+    /// * The extra cursors of the multiple-cursors protocol: the spec removes
+    ///   them on a switch between the main and alternate screens. Their shared
+    ///   colour pair is kept.
     fn end_screen_scoped_state(&mut self) {
         self.current_format.url = None;
         self.buffer.set_format(self.current_format.clone());
+        self.clear_multi_cursor_cells();
     }
 
     /// Perform the mode-specific part of an alternate-screen transition.
@@ -364,6 +369,8 @@ impl TerminalHandler {
         // The buffer does not track the view; the caller translates it from
         // the row numbers (see above), so the offset it returns is not used.
         let _new_offset = self.buffer.set_size(width, height, 0);
+        // Extra cursors outside the new screen are dropped; the rest stay.
+        self.refit_multi_cursor();
         // A width change reflows the buffer, and any resize may drop blank
         // rows from its end; each leaves its row translation behind, which
         // goes into the reflow log for consumers outside the emulator that
