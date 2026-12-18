@@ -8787,6 +8787,14 @@ mod mouse_leave_tests {
     }
 
     #[test]
+    fn the_leave_onto_chrome_carries_the_modifiers_of_the_motion_onto_it() {
+        let mut f = fixture();
+        f.move_to(IN_A);
+        f.move_to_with(IN_TAB_BAR, egui::Modifiers::SHIFT);
+        assert_eq!(f.sent().0, vec![b"\x1b[<292;11;31M".to_vec()]);
+    }
+
+    #[test]
     fn the_leave_follows_the_pane_s_s8c1t_mode() {
         let mut f = fixture();
         let mut snap = snapshot(&MouseEncoding::SgrPixels);

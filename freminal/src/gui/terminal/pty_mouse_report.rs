@@ -81,12 +81,6 @@ pub(in crate::gui) fn pointer_position_in_pane(
     ))
 }
 
-/// Send an already-framed mouse report the GUI generated outside a motion
-/// report (the mouse-leave report) to the pane's PTY consumer thread, raw.
-pub(in crate::gui) fn send_generated_report(bytes: Vec<u8>, input_tx: &Sender<InputEvent>) {
-    send_mouse_report(bytes, input_tx);
-}
-
 /// Decide whether to send an immediate PTY motion report for
 /// this pointer position, and send it if so.
 ///

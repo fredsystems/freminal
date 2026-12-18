@@ -1246,7 +1246,9 @@ ESC [ ? Pm ; ... r restore the listed DEC private modes (xterm XTRESTORE)
   sending it would, so side effects run again: `?6` homes the cursor, `?3` resizes
   the screen, `?2048` sends a size report.
 - **A mode that was never saved restores to its reset value**, as in xterm, whose
-  slot starts zeroed.
+  slot starts zeroed. This holds in both forms, including kitty's bare form, so a bare
+  `CSI ? r` with no earlier save hides the cursor, turns autowrap off and turns key
+  auto-repeat off (and resets every other mode in the bare set).
 
 ### Reporting when the mouse leaves the window
 
@@ -1266,6 +1268,10 @@ modifiers, as for any mouse report. Receivers are told to ignore everything else
   pointer leaves the OS window, and when the pointer moves out of the pane into another
   pane or onto chrome such as the tab bar or a split border. The pane's gutter and
   scrollbar count as the pane.
+- **Where it is decided.** Leave reports follow the pointer's position over the panes
+  the last frame drew, so they are sent even while a modal overlay (Settings, search) is
+  open over the panes. A pane that stops being shown while hovered (a tab switch, the
+  zoom of another pane, a move to another window) gets no leave report.
 - **When it is not.** Not on focus loss, not while a button is held (a drag or grab owns
   the pointer), not when the pointer enters a pane, and not for any other encoding.
 - **Contents.** No button bits: the report is only sent with no button held, so the first
@@ -1284,8 +1290,12 @@ ESC [ 22 J
   scrollback and the screen is left as `CSI 2 J` leaves it (blank, with the current
   background colour; the cursor does not move). It does so whatever the margins
   (DECSTBM, DECLRMM) are. The rows are pushed as a line feed at the bottom of the screen
-  pushes them, so images and command blocks move into the scrollback with their rows
-  and the scrollback limit evicts the oldest rows.
+  pushes them, so command blocks move into the scrollback with their rows and the
+  scrollback limit evicts the oldest rows.
+- Image placements follow ED 2's rule for the screen: a placement that reaches below the
+  old screen's last row is dropped, as ED 2 drops placements that reach the screen. Only
+  placements wholly on the old screen (or above it) move into the scrollback with their
+  rows.
 - On the alternate screen, which has no scrollback, it is exactly `CSI 2 J`.
 - The GUI's scroll position is not touched.
 - The multiple-cursors protocol lists 22 among the erase values that clear extra

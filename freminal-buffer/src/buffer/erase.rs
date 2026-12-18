@@ -263,6 +263,11 @@ impl Buffer {
     /// scrollback limit evicts the oldest rows as it does for output. The new
     /// screen is then cleared with the erase tag, exactly as ED 2 clears it.
     ///
+    /// Image placements follow ED 2's rule for the screen: one that reaches
+    /// below the old screen's last row, onto the new screen, is dropped (with
+    /// its image, if nothing else uses it). Only placements wholly on the old
+    /// screen, or above it, move into the scrollback.
+    ///
     /// The cursor keeps its screen position (ED 2 does not move it), so its
     /// row index moves down with the screen. On the alternate screen, which
     /// has no scrollback, this is ED 2.
@@ -290,10 +295,11 @@ impl Buffer {
         // returned scroll offset is always 0.
         let _ = self.enforce_scrollback_limit(0);
 
-        // The ED 2 tail on the new screen. The old screen's placements end
-        // above its first row, so they and their images survive; command
-        // blocks are not dropped, since none is anchored on the new rows and
-        // those on the old rows are now scrollback.
+        // The ED 2 tail on the new screen. Placements wholly on the old screen
+        // end above the new screen's first row, so they and their images
+        // survive; one reaching below the old screen is dropped, as ED 2
+        // drops it. Command blocks are not dropped, since none is anchored on
+        // the new rows and those on the old rows are now scrollback.
         let visible_start = self.visible_window_start(0);
         let visible_end = visible_start + self.height;
         self.drop_placements_from(self.rows.number_of(visible_start));

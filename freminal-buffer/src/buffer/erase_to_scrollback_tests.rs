@@ -316,3 +316,46 @@ fn alternate_screen_is_plain_ed2() {
     assert_eq!(buf.rows().len(), len, "no rows are pushed");
     assert_screen_blank(&buf);
 }
+
+#[test]
+fn a_zero_scrollback_limit_evicts_every_old_row_and_frees_their_images() {
+    let mut buf = written(0, 2);
+    let id = place(&mut buf, 2, 2);
+    assert_eq!(buf.placements().iter().count(), 1);
+    assert!(buf.image_store().contains(id));
+
+    buf.erase_display_to_scrollback();
+
+    assert_eq!(buf.rows().len(), HEIGHT, "only the new screen is retained");
+    assert_screen_blank(&buf);
+    assert!(
+        all_text(&buf).iter().all(String::is_empty),
+        "no old text is left anywhere"
+    );
+    assert_eq!(buf.placements().iter().count(), 0, "the placement is gone");
+    assert!(
+        !buf.image_store().contains(id),
+        "its image is freed, not leaked"
+    );
+}
+
+#[test]
+fn decsc_then_scroll_to_scrollback_then_decrc_restores_the_screen_position() {
+    for (scrollback, lines) in [(50, 6), (4, 12), (0, 6), (50, 1)] {
+        let mut buf = written(scrollback, lines);
+        buf.set_cursor_pos(Some(5), Some(2));
+        let saved = (buf.cursor.pos.x, buf.cursor_screen_y());
+        buf.save_cursor();
+
+        buf.erase_display_to_scrollback();
+        buf.set_cursor_pos(Some(0), Some(0));
+        buf.restore_cursor();
+
+        assert_eq!(
+            (buf.cursor.pos.x, buf.cursor_screen_y()),
+            saved,
+            "scrollback {scrollback}, {lines} lines"
+        );
+        assert!(buf.cursor.pos.y < buf.rows().len(), "the cursor row exists");
+    }
+}

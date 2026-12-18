@@ -119,9 +119,9 @@ Kitty groups a few small extensions together. Freminal supports these:
   printf '\e[?r'
   ```
 
-  The saved values survive a reset of the terminal. Freminal keeps a single saved value for bracketed paste, where xterm keeps a stack. See [XTSAVE](/docs/vt/csi-xtsave/) and [XTRESTORE](/docs/vt/csi-xtrestore/).
-- Moving the screen into scrollback works. `CSI 22 J` pushes everything on the screen, text and images, into the scrollback and leaves a blank screen, so a program can clear the screen without losing what was on it. On the alternate screen, which has no scrollback, it is the same as `CSI 2 J`. See [move screen to scrollback](/docs/vt/csi-move-to-scrollback/).
-- The mouse-leave report works. A program that asked for SGR-pixel mouse reporting (`?1016`) is told when the pointer leaves its pane, either by leaving the window or by moving to another pane or to the tab bar. It is not sent when the window only loses focus, or while a mouse button is held. See [mouse leave](/docs/vt/csi-mouse-leave/).
+  Restoring a mode that was never saved sets it to its reset value, so a bare `CSI ? r` with no earlier save hides the cursor and turns autowrap and key auto-repeat off. The saved values survive a reset of the terminal. Freminal keeps a single saved value for bracketed paste, where xterm keeps a stack. See [XTSAVE](/docs/vt/csi-xtsave/) and [XTRESTORE](/docs/vt/csi-xtrestore/).
+- Moving the screen into scrollback works. `CSI 22 J` pushes everything on the screen, text and images, into the scrollback and leaves a blank screen (an image reaching below the last line of the screen is dropped, as `CSI 2 J` drops it), so a program can clear the screen without losing what was on it. On the alternate screen, which has no scrollback, it is the same as `CSI 2 J`. See [move screen to scrollback](/docs/vt/csi-move-to-scrollback/).
+- The mouse-leave report works. A program that asked for SGR-pixel mouse reporting (`?1016`) is told when the pointer leaves its pane, either by leaving the window or by moving to another pane or to the tab bar. It is not sent when the window only loses focus, or while a mouse button is held. It is sent even while a dialog such as Settings is open over the panes, and not when a pane stops being shown (a tab switch, for example). See [mouse leave](/docs/vt/csi-mouse-leave/).
 
 Freminal does not support the others:
 

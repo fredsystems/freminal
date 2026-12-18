@@ -414,27 +414,50 @@ impl PublishedFrameState {
     ///
     /// A pane's area is its terminal rect plus the parts of the pane drawn
     /// outside it: the command-block gutter strip and the scrollbar.
-    /// Panes do not overlap, so at most one pane's area contains `pos`.
+    /// Terminal rects do not overlap, but a margin can reach into a
+    /// neighbouring pane's terminal rect (the scrollbar's hit rect extends
+    /// past the pane's right edge). A pane whose terminal rect holds `pos`
+    /// therefore always wins, and margins are consulted only when none does.
+    /// Two margins holding the same position is not expected; if it happens
+    /// the pane whose terminal rect starts leftmost, then topmost, is chosen,
+    /// so the answer never depends on map iteration order.
     pub(super) fn pane_at(&self, pos: egui::Pos2) -> Option<PaneAreaHit> {
-        self.pane_pointer.iter().find_map(|(pane_id, publication)| {
-            let inputs = publication.report_inputs()?;
-            let part = if inputs.terminal_rect.contains(pos) {
-                PaneAreaPart::Terminal
-            } else if inputs.scrollbar_hit_rect.is_some_and(|r| r.contains(pos))
-                || publication
-                    .hover_targets()
-                    .and_then(PaneHoverTargets::gutter_strip)
-                    .is_some_and(|strip| super::geometry_interop::rect_to_egui(strip).contains(pos))
-            {
-                PaneAreaPart::Margin
-            } else {
-                return None;
-            };
-            Some(PaneAreaHit {
-                pane_id: *pane_id,
-                inputs,
-                part,
-            })
+        let published = || {
+            self.pane_pointer
+                .iter()
+                .filter_map(|(pane_id, publication)| {
+                    publication
+                        .report_inputs()
+                        .map(|inputs| (*pane_id, publication, inputs))
+                })
+        };
+        let (pane_id, inputs, part) = published()
+            .find(|(_, _, inputs)| inputs.terminal_rect.contains(pos))
+            .map(|(pane_id, _, inputs)| (pane_id, inputs, PaneAreaPart::Terminal))
+            .or_else(|| {
+                published()
+                    .filter(|(_, publication, inputs)| {
+                        inputs.scrollbar_hit_rect.is_some_and(|r| r.contains(pos))
+                            || publication
+                                .hover_targets()
+                                .and_then(PaneHoverTargets::gutter_strip)
+                                .is_some_and(|strip| {
+                                    super::geometry_interop::rect_to_egui(strip).contains(pos)
+                                })
+                    })
+                    .min_by(|(_, _, a), (_, _, b)| {
+                        a.terminal_rect
+                            .min
+                            .x
+                            .total_cmp(&b.terminal_rect.min.x)
+                            .then(a.terminal_rect.min.y.total_cmp(&b.terminal_rect.min.y))
+                    })
+                    .map(|(pane_id, _, inputs)| (pane_id, inputs, PaneAreaPart::Margin))
+            })?;
+        Some(PaneAreaHit {
+            pane_id,
+            inputs,
+            part,
         })
     }
 
@@ -1021,6 +1044,86 @@ mod tests {
         assert_eq!(part(95.0), Some(PaneAreaPart::Margin), "scrollbar");
         assert_eq!(part(50.0), Some(PaneAreaPart::Terminal));
         assert_eq!(state.pane_at(egui::pos2(5.0, 10.0)), None, "above the pane");
+    }
+
+    #[test]
+    fn pane_at_prefers_a_terminal_rect_over_another_panes_overlapping_margin() {
+        let mut id_gen = PaneIdGenerator::new(0);
+        let pane_a = id_gen.next_id();
+        let pane_b = id_gen.next_id();
+        // A's scrollbar hit rect reaches 10 points into B's terminal rect.
+        let mut inputs_a = report_inputs_clean();
+        inputs_a.terminal_rect =
+            egui::Rect::from_min_max(egui::pos2(0.0, 30.0), egui::pos2(50.0, 100.0));
+        inputs_a.scrollbar_hit_rect = Some(egui::Rect::from_min_max(
+            egui::pos2(45.0, 30.0),
+            egui::pos2(60.0, 100.0),
+        ));
+        let mut inputs_b = report_inputs_clean();
+        inputs_b.terminal_rect =
+            egui::Rect::from_min_max(egui::pos2(50.0, 30.0), egui::pos2(100.0, 100.0));
+
+        for b_first in [false, true] {
+            let mut state = PublishedFrameState::new();
+            if b_first {
+                state.publish_pane_pointer_report_inputs(pane_b, inputs_b);
+                state.publish_pane_pointer_report_inputs(pane_a, inputs_a);
+            } else {
+                state.publish_pane_pointer_report_inputs(pane_a, inputs_a);
+                state.publish_pane_pointer_report_inputs(pane_b, inputs_b);
+            }
+            assert_eq!(
+                state.pane_at(egui::pos2(55.0, 60.0)),
+                Some(PaneAreaHit {
+                    pane_id: pane_b,
+                    inputs: inputs_b,
+                    part: PaneAreaPart::Terminal,
+                }),
+                "b_first = {b_first}"
+            );
+            // Still in A's scrollbar, outside B's terminal rect.
+            assert_eq!(
+                state.pane_at(egui::pos2(47.0, 60.0)).map(|hit| hit.pane_id),
+                Some(pane_a)
+            );
+        }
+    }
+
+    #[test]
+    fn pane_at_resolves_two_overlapping_margins_to_the_leftmost_pane() {
+        let mut id_gen = PaneIdGenerator::new(0);
+        let pane_a = id_gen.next_id();
+        let pane_b = id_gen.next_id();
+        let mut inputs_a = report_inputs_clean();
+        inputs_a.terminal_rect =
+            egui::Rect::from_min_max(egui::pos2(0.0, 30.0), egui::pos2(40.0, 100.0));
+        inputs_a.scrollbar_hit_rect = Some(egui::Rect::from_min_max(
+            egui::pos2(40.0, 30.0),
+            egui::pos2(60.0, 100.0),
+        ));
+        let mut inputs_b = report_inputs_clean();
+        inputs_b.terminal_rect =
+            egui::Rect::from_min_max(egui::pos2(70.0, 30.0), egui::pos2(100.0, 100.0));
+        inputs_b.scrollbar_hit_rect = Some(egui::Rect::from_min_max(
+            egui::pos2(50.0, 30.0),
+            egui::pos2(70.0, 100.0),
+        ));
+
+        for b_first in [false, true] {
+            let mut state = PublishedFrameState::new();
+            if b_first {
+                state.publish_pane_pointer_report_inputs(pane_b, inputs_b);
+                state.publish_pane_pointer_report_inputs(pane_a, inputs_a);
+            } else {
+                state.publish_pane_pointer_report_inputs(pane_a, inputs_a);
+                state.publish_pane_pointer_report_inputs(pane_b, inputs_b);
+            }
+            assert_eq!(
+                state.pane_at(egui::pos2(55.0, 60.0)).map(|hit| hit.pane_id),
+                Some(pane_a),
+                "b_first = {b_first}"
+            );
+        }
     }
 
     // ── `pane_hover_targets` ────────────────────────────────

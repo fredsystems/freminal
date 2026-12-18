@@ -302,6 +302,26 @@ fragment `changelog.d/misc-protocol-save-restore-leave.toml`. `vt check`, `lint-
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `141.CN` entry.
 
+**Done (2026-12-18).** Reviewer found no blocking issue. Fixed: R1 `pane_at` prefers a
+terminal rect over another pane's overlapping margin, deterministically; R2 a leave onto
+chrome carries that motion's modifiers; R3 tmux-passthrough XTSAVE/XTRESTORE tests; R4
+`CSI 22 J` tests at scrollback limit 0 and DECSC/DECRC across it (the saved cursor is
+screen-relative, no bug); R9 wrapper removed. Documented: R5 a never-saved mode restores to
+its reset value in the bare form too (maintainer confirmation requested, see 141.C2); R6 no
+leave for a pane hidden while hovered; R7 leaves are sent under modal overlays; R8 a placement
+reaching below the old screen is dropped as ED 2 drops it. R4's "GUI scroll offset untouched"
+needs no test: the PTY side cannot reach `ViewState`.
+
+- **141.C2 — bare `CSI ? r` with nothing saved.** Surface: 141.7 review R5. The bare form
+  restores never-saved modes to their reset values (R141.2c applied to kitty's bare form by
+  the 141.1 "Consequences"), so a defensive `CSI ? r` hides the cursor and turns autowrap and
+  auto-repeat off. The kitty page is silent; xterm has no bare form. Impact: only programs
+  that restore without saving. Scope: `terminal_handler/saved_modes.rs` (`mode_to_restore`)
+  if the maintainer wants never-saved bare-form keys skipped instead. Verification: the
+  existing `restoring_without_a_save_applies_reset_values` test flips. Scheduling: a
+  maintainer decision at this task's merge review; if changed, a follow-up commit on this
+  branch before merge, else close as documented behaviour.
+
 ### Cleanup entries
 
 - **141.C1 — `?1048` ignores `?1046`.** Surface: 141.3 (implementer report). `handle_save_cursor`

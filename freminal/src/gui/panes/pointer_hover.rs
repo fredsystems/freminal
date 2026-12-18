@@ -29,7 +29,8 @@ use freminal_terminal_emulator::{io::InputEvent, snapshot::TerminalSnapshot};
 use super::{PaneId, PaneLife};
 use crate::gui::mouse::{FreminalMousePosition, PointerButtonHold, encode_sgr_pixel_leave};
 use crate::gui::published_frame_state::PaneAreaPart;
-use crate::gui::terminal::pty_mouse_report::{pointer_position_in_pane, send_generated_report};
+use crate::gui::terminal::input::send_mouse_report;
+use crate::gui::terminal::pty_mouse_report::pointer_position_in_pane;
 use crate::gui::window::PerWindowState;
 
 /// The pane the pointer is over and where in it, as of the last motion.
@@ -65,12 +66,14 @@ impl PointerHover {
     ///
     /// A leave is owed to the pane the pointer was over when the pointer is now
     /// over a different pane or over none, and no button is held. The returned
-    /// hover carries the pane's last position and the modifiers of this motion.
-    /// A motion that stays in one pane, or enters a pane from none, owes
-    /// nothing. The record always follows the pointer, held button or not.
+    /// hover carries the pane's last position and `modifiers`, the modifiers
+    /// of this motion, whether or not the motion landed on a pane. A motion
+    /// that stays in one pane, or enters a pane from none, owes nothing. The
+    /// record always follows the pointer, held button or not.
     pub(in crate::gui) fn pointer_moved(
         &mut self,
         now: Option<PaneHover>,
+        modifiers: egui::Modifiers,
         hold: PointerButtonHold,
     ) -> Option<PaneHover> {
         let previous = std::mem::replace(&mut self.current, now);
@@ -80,13 +83,15 @@ impl PointerHover {
             return None;
         }
         Some(PaneHover {
-            modifiers: now.map_or(previous.modifiers, |hover| hover.modifiers),
+            modifiers,
             ..previous
         })
     }
 
     /// Record that the pointer left the OS window and return the hover to send
-    /// a leave report for, if there is one (none while a button is held).
+    /// a leave report for, if there is one (none while a button is held). The
+    /// report carries the modifiers of the last motion over the pane, the
+    /// last known, since a window leave brings no modifiers of its own.
     pub(in crate::gui) const fn left_window(
         &mut self,
         hold: PointerButtonHold,
@@ -113,7 +118,7 @@ pub(in crate::gui) fn send_leave_report(
     if !life.accepts_reports() || !matches!(snap.mouse_encoding, MouseEncoding::SgrPixels) {
         return;
     }
-    send_generated_report(
+    send_mouse_report(
         encode_sgr_pixel_leave(hover.modifiers, &hover.position, snap.s8c1t),
         input_tx,
     );
@@ -167,7 +172,7 @@ pub(in crate::gui) fn track_pointer_motion(
         })
     });
     let hold = hold_of(win);
-    if let Some(left) = win.pointer_hover.pointer_moved(now, hold) {
+    if let Some(left) = win.pointer_hover.pointer_moved(now, modifiers, hold) {
         deliver_leave(win, &left);
     }
 }
@@ -202,53 +207,49 @@ mod tests {
 
     // ── The decision ──────────────────────────────────────────────────
 
+    const NONE: egui::Modifiers = egui::Modifiers::NONE;
+
+    /// Feed a motion over `now` carrying `now`'s own modifiers.
+    fn moved(
+        state: &mut PointerHover,
+        now: PaneHover,
+        hold: PointerButtonHold,
+    ) -> Option<PaneHover> {
+        state.pointer_moved(Some(now), now.modifiers, hold)
+    }
+
     #[test]
     fn entering_a_pane_owes_nothing() {
         let mut state = PointerHover::default();
-        let entered = hover(pane(1), 5, egui::Modifiers::NONE);
-        assert_eq!(
-            state.pointer_moved(Some(entered), PointerButtonHold::NotHeld),
-            None
-        );
+        let entered = hover(pane(1), 5, NONE);
+        assert_eq!(moved(&mut state, entered, PointerButtonHold::NotHeld), None);
     }
 
     #[test]
     fn staying_in_a_pane_owes_nothing_and_updates_the_position() {
         let a = pane(1);
         let mut state = PointerHover::default();
-        state.pointer_moved(
-            Some(hover(a, 5, egui::Modifiers::NONE)),
-            PointerButtonHold::NotHeld,
-        );
+        moved(&mut state, hover(a, 5, NONE), PointerButtonHold::NotHeld);
         assert_eq!(
-            state.pointer_moved(
-                Some(hover(a, 9, egui::Modifiers::NONE)),
-                PointerButtonHold::NotHeld
-            ),
+            moved(&mut state, hover(a, 9, NONE), PointerButtonHold::NotHeld),
             None
         );
         // The leave that follows names the updated position.
         let left = state.left_window(PointerButtonHold::NotHeld);
-        assert_eq!(left, Some(hover(a, 9, egui::Modifiers::NONE)));
+        assert_eq!(left, Some(hover(a, 9, NONE)));
     }
 
     #[test]
     fn moving_from_pane_a_to_pane_b_owes_a_only() {
         let (a, b) = (pane(1), pane(2));
         let mut state = PointerHover::default();
-        state.pointer_moved(
-            Some(hover(a, 5, egui::Modifiers::NONE)),
-            PointerButtonHold::NotHeld,
-        );
-        let left = state.pointer_moved(
-            Some(hover(b, 1, egui::Modifiers::NONE)),
-            PointerButtonHold::NotHeld,
-        );
-        assert_eq!(left, Some(hover(a, 5, egui::Modifiers::NONE)));
+        moved(&mut state, hover(a, 5, NONE), PointerButtonHold::NotHeld);
+        let left = moved(&mut state, hover(b, 1, NONE), PointerButtonHold::NotHeld);
+        assert_eq!(left, Some(hover(a, 5, NONE)));
         // B is now the hovered pane and owes nothing until left.
         assert_eq!(
             state.left_window(PointerButtonHold::NotHeld),
-            Some(hover(b, 1, egui::Modifiers::NONE))
+            Some(hover(b, 1, NONE))
         );
     }
 
@@ -256,13 +257,10 @@ mod tests {
     fn moving_onto_chrome_owes_the_pane_left() {
         let a = pane(1);
         let mut state = PointerHover::default();
-        state.pointer_moved(
-            Some(hover(a, 5, egui::Modifiers::NONE)),
-            PointerButtonHold::NotHeld,
-        );
+        moved(&mut state, hover(a, 5, NONE), PointerButtonHold::NotHeld);
         assert_eq!(
-            state.pointer_moved(None, PointerButtonHold::NotHeld),
-            Some(hover(a, 5, egui::Modifiers::NONE))
+            state.pointer_moved(None, NONE, PointerButtonHold::NotHeld),
+            Some(hover(a, 5, NONE))
         );
         // Over chrome nothing is hovered, so leaving the window owes nothing.
         assert_eq!(state.left_window(PointerButtonHold::NotHeld), None);
@@ -272,25 +270,33 @@ mod tests {
     fn the_leave_carries_the_modifiers_of_the_motion_that_left() {
         let (a, b) = (pane(1), pane(2));
         let mut state = PointerHover::default();
-        state.pointer_moved(
-            Some(hover(a, 5, egui::Modifiers::NONE)),
+        moved(&mut state, hover(a, 5, NONE), PointerButtonHold::NotHeld);
+        let left = moved(
+            &mut state,
+            hover(b, 1, egui::Modifiers::SHIFT),
             PointerButtonHold::NotHeld,
-        );
-        let left = state
-            .pointer_moved(
-                Some(hover(b, 1, egui::Modifiers::SHIFT)),
-                PointerButtonHold::NotHeld,
-            )
-            .map(|h| h.modifiers);
+        )
+        .map(|h| h.modifiers);
         assert_eq!(left, Some(egui::Modifiers::SHIFT));
+    }
+
+    #[test]
+    fn moving_onto_chrome_carries_the_modifiers_of_that_motion() {
+        let a = pane(1);
+        let mut state = PointerHover::default();
+        // Over the pane without Shift, then onto chrome with Shift down.
+        moved(&mut state, hover(a, 5, NONE), PointerButtonHold::NotHeld);
+        let left = state.pointer_moved(None, egui::Modifiers::SHIFT, PointerButtonHold::NotHeld);
+        assert_eq!(left, Some(hover(a, 5, egui::Modifiers::SHIFT)));
     }
 
     #[test]
     fn leaving_the_window_owes_the_hovered_pane_once() {
         let a = pane(1);
         let mut state = PointerHover::default();
-        state.pointer_moved(
-            Some(hover(a, 5, egui::Modifiers::CTRL)),
+        moved(
+            &mut state,
+            hover(a, 5, egui::Modifiers::CTRL),
             PointerButtonHold::NotHeld,
         );
         assert_eq!(
@@ -304,21 +310,15 @@ mod tests {
     fn a_held_button_owes_nothing_on_a_pane_change() {
         let (a, b) = (pane(1), pane(2));
         let mut state = PointerHover::default();
-        state.pointer_moved(
-            Some(hover(a, 5, egui::Modifiers::NONE)),
-            PointerButtonHold::NotHeld,
-        );
+        moved(&mut state, hover(a, 5, NONE), PointerButtonHold::NotHeld);
         assert_eq!(
-            state.pointer_moved(
-                Some(hover(b, 1, egui::Modifiers::NONE)),
-                PointerButtonHold::Held
-            ),
+            moved(&mut state, hover(b, 1, NONE), PointerButtonHold::Held),
             None
         );
         // The record followed the pointer, so B is owed the leave later.
         assert_eq!(
-            state.pointer_moved(None, PointerButtonHold::NotHeld),
-            Some(hover(b, 1, egui::Modifiers::NONE))
+            state.pointer_moved(None, NONE, PointerButtonHold::NotHeld),
+            Some(hover(b, 1, NONE))
         );
     }
 
@@ -326,10 +326,7 @@ mod tests {
     fn a_held_button_owes_nothing_on_a_window_leave() {
         let a = pane(1);
         let mut state = PointerHover::default();
-        state.pointer_moved(
-            Some(hover(a, 5, egui::Modifiers::NONE)),
-            PointerButtonHold::NotHeld,
-        );
+        moved(&mut state, hover(a, 5, NONE), PointerButtonHold::NotHeld);
         assert_eq!(state.left_window(PointerButtonHold::Held), None);
         assert_eq!(state.left_window(PointerButtonHold::NotHeld), None);
     }

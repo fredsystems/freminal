@@ -639,3 +639,52 @@ fn unknown_and_ignored_codes_in_a_list_change_nothing() {
     rig.feed(b"\x1b[?2;8;4;9999;2026r");
     assert_eq!(rig.status("?2004"), 2);
 }
+
+// ── tmux passthrough ───────────────────────────────────────────────────────
+
+/// Wrap `inner` in one `ESC P tmux; ... ESC \` envelope, doubling every ESC in
+/// it as tmux does.
+fn tmux_wrap(inner: &[u8]) -> Vec<u8> {
+    let mut wrapped = b"\x1bPtmux;".to_vec();
+    for &byte in inner {
+        wrapped.push(byte);
+        if byte == 0x1b {
+            wrapped.push(0x1b);
+        }
+    }
+    wrapped.extend_from_slice(b"\x1b\\");
+    wrapped
+}
+
+#[test]
+fn xtsave_and_xtrestore_work_through_tmux_passthrough() {
+    let mut rig = Rig::new();
+    rig.feed(b"\x1b[?25h\x1b[?2004h");
+    rig.feed(&tmux_wrap(b"\x1b[?25;2004s"));
+    rig.feed(b"\x1b[?25l\x1b[?2004l");
+    assert_eq!(rig.status("?25"), 2);
+    assert_eq!(rig.status("?2004"), 2);
+    rig.feed(&tmux_wrap(b"\x1b[?25;2004r"));
+    assert_eq!(rig.status("?25"), 1, "restored through passthrough");
+    assert_eq!(rig.status("?2004"), 1, "restored through passthrough");
+}
+
+#[test]
+fn the_bare_forms_work_through_tmux_passthrough() {
+    let mut rig = Rig::new();
+    rig.feed(b"\x1b[?2004h");
+    rig.feed(&tmux_wrap(SAVE));
+    rig.feed(b"\x1b[?2004l");
+    rig.feed(&tmux_wrap(RESTORE));
+    assert_eq!(rig.status("?2004"), 1);
+}
+
+#[test]
+fn a_save_made_through_passthrough_is_restored_outside_it() {
+    let mut rig = Rig::new();
+    rig.feed(b"\x1b[?2004h");
+    rig.feed(&tmux_wrap(b"\x1b[?2004s"));
+    rig.feed(b"\x1b[?2004l");
+    rig.feed(b"\x1b[?2004r");
+    assert_eq!(rig.status("?2004"), 1, "one slot, however it was reached");
+}

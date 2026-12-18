@@ -11,13 +11,13 @@ The report is sent to a pane whose program enabled SGR-pixel encoding (`?1016`),
 - the pointer leaves the freminal window; or
 - the pointer moves from that pane to another pane, or to something that is not a pane, such as the tab bar or a split border.
 
-The pane's own line-marker gutter and scrollbar count as part of the pane. Nothing is sent when the window merely loses keyboard focus, while a mouse button is held down (a drag), when the pointer enters a pane, or under any other mouse encoding.
+The pane's own line-marker gutter and scrollbar count as part of the pane. Nothing is sent when the window merely loses keyboard focus, while a mouse button is held down (a drag), when the pointer enters a pane, or under any other mouse encoding. A pane that stops being shown while the pointer is over it (a tab switch, zooming another pane, moving the pane to another window) gets no leave report. Leave reports follow the pointer's position, so they are sent even while a dialog such as Settings or search is open over the panes.
 '''
 internal_notes = '''
 `encode_sgr_pixel_leave` (`freminal/src/gui/mouse.rs`) builds the bytes with S8C1T-aware framing.
 `PointerHover` (`freminal/src/gui/panes/pointer_hover.rs`) tracks the pane under the pointer per window
 from geometry published by the last frame (`PublishedFrameState::pane_at`) and sends through
-`send_generated_report`. This is a report freminal generates, not a CSI it dispatches.
+`send_mouse_report`. This is a report freminal generates, not a CSI it dispatches.
 '''
 
 [[reference]]
