@@ -1,0 +1,7 @@
+kind = "fixed"
+area = "notifications"
+summary = "ConEmu OSC 9 sub-commands, such as progress and working-directory reports, no longer show up as notifications."
+details = """
+A malformed progress report is discarded, and `OSC 9 ; 9 ; path` now reports the working
+directory the way OSC 7 does. Text like `12ab` is still a notification.
+"""

@@ -999,6 +999,9 @@ Added and activated on 2026-12-18 from the kitty re-audit. Branch
   bodies), a new `csi`/DECST8C entry, `docs/vt/sources.toml` (the ConEmu escape-code page),
   `docs/kitty-protocols.md` if it lists these, a `changelog.d/` fragment,
   `cargo xtask vt check`, `cargo xtask lint-markdown`.
+- **Done (2026-12-18).** New `osc-9-9` and `csi-decst8c` entries; `osc-9`, `osc-9-4` and
+  `esc-ris` updated; source `conemu-ansi-escape-codes` (anchor `ConEmu_specific_OSC`
+  verified); two fragments. `docs/kitty-protocols.md` lists none of these, unchanged.
 
 ### 188.5 — Review
 

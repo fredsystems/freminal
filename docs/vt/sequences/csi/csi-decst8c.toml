@@ -1,0 +1,23 @@
+family = "csi"
+mnemonic = "DECST8C"
+name = "Set Tab at Every 8 Columns"
+syntax = "CSI ? 5 W"
+status = "done"
+summary = "Resets the tab stops to one every 8 columns, starting at column 9."
+description = '''
+Only a single parameter of 5 is accepted (leading zeros are allowed); any other
+parameter list is ignored. The change applies to the screen in use.
+'''
+example = 'printf "\e[?5W"'
+internal_notes = '''
+Detected by `is_single_param_five` in `ansi_components/csi_dispatch.rs` and
+applied by `reset_tab_stops` in `freminal-buffer/src/buffer/tabs.rs`.
+'''
+
+[[reference]]
+source = "vt510"
+page = "DECST8C.html"
+
+[[reference]]
+source = "xterm-ctlseqs"
+anchor = "h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-?-5-W.1C75"
