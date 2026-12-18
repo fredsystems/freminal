@@ -10,7 +10,9 @@
 //!
 //! - [`parse_osc7_uri`] — validate and parse `file://hostname/path` URIs
 //!   emitted by OSC 7
-//! - [`Osc7Rejection`] — why an OSC 7 URI was refused
+//! - [`parse_conemu_cwd`] — validate the plain path of a `ConEmu` `OSC 9;9`
+//!   working-directory report with the same trust as OSC 7
+//! - [`Osc7Rejection`] — why an OSC 7 URI (or `OSC 9;9` path) was refused
 //! - [`Osc7PathStyle`] — which path syntax the decoded URI path must follow
 //! - [`local_hostname`] — the machine's own hostname, resolved once
 //! - [`percent_decode`] — strict URL percent-decode of a string
@@ -199,6 +201,51 @@ fn parse_osc7_uri_styled(
                 Err(Osc7Rejection::InvalidPath)
             }
         }
+    }
+}
+
+/// Validate the path of a `ConEmu` working-directory report (`OSC 9;9;<path>`)
+/// using the running platform's path syntax, and return it.
+///
+/// See [`parse_conemu_cwd_styled`] for the rules.
+///
+/// # Errors
+///
+/// Returns [`Osc7Rejection::InvalidPath`] when the path is not an acceptable
+/// absolute local path.
+pub(super) fn parse_conemu_cwd(path: &str) -> Result<String, Osc7Rejection> {
+    parse_conemu_cwd_styled(path, Osc7PathStyle::native())
+}
+
+/// Validate a `ConEmu` working-directory path with an explicit
+/// [`Osc7PathStyle`].
+///
+/// The report carries a plain path, not a URI, so it is never percent-decoded
+/// and has no host: it is treated as local. `ConEmu` documents the argument
+/// quoted (`ESC ] 9 ; 9 ; "cwd" ST`), so one enclosing pair of `"` is
+/// stripped. The result must be non-empty and free of control characters
+/// (NUL, C0 and C1). With [`Osc7PathStyle::Posix`] it must start with `/`;
+/// with [`Osc7PathStyle::Windows`] it must be a local drive path (`C:\x` or
+/// `C:/x`), so UNC, device, drive-relative and relative paths are refused.
+/// Every refusal is [`Osc7Rejection::InvalidPath`], the same trust OSC 7 gives.
+fn parse_conemu_cwd_styled(path: &str, style: Osc7PathStyle) -> Result<String, Osc7Rejection> {
+    // A lone `"` strips its prefix to `""`, which has no suffix to strip, so
+    // it is left whole.
+    let path = path
+        .strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .unwrap_or(path);
+    if path.is_empty() || path.chars().any(char::is_control) {
+        return Err(Osc7Rejection::InvalidPath);
+    }
+    let accepted = match style {
+        Osc7PathStyle::Posix => path.starts_with('/'),
+        Osc7PathStyle::Windows => classify_windows_path(path) == WindowsPathKind::LocalDrive,
+    };
+    if accepted {
+        Ok(path.to_owned())
+    } else {
+        Err(Osc7Rejection::InvalidPath)
     }
 }
 
@@ -420,6 +467,152 @@ mod tests {
             Osc7PathStyle::Posix
         };
         assert_eq!(Osc7PathStyle::native(), expected);
+    }
+
+    #[test]
+    fn parse_conemu_cwd_posix_style_table() {
+        let bad = Err(Osc7Rejection::InvalidPath);
+        let cases: &[(&str, Result<&str, Osc7Rejection>)] = &[
+            ("/home/user", Ok("/home/user")),
+            ("/", Ok("/")),
+            ("\"/home/user\"", Ok("/home/user")),
+            ("/a b/c", Ok("/a b/c")),
+            // No percent-decoding: it is a plain path, not a URI.
+            ("/a%20b", Ok("/a%20b")),
+            ("/a%00b", Ok("/a%00b")),
+            // Only one enclosing pair is stripped.
+            ("\"\"/x\"\"", Err(Osc7Rejection::InvalidPath)),
+            ("relative/path", bad),
+            ("./x", bad),
+            ("\"relative\"", bad),
+            ("", bad),
+            ("\"\"", bad),
+            ("\"", bad),
+            ("/a\0b", bad),
+            ("/a\x1bb", bad),
+            ("/a\nb", bad),
+            ("/a\u{0085}b", bad),
+            ("\"/a\0b\"", bad),
+            ("C:\\Users\\x", bad),
+            ("C:/Users/x", bad),
+            ("\\\\host\\share", bad),
+        ];
+        for (path, expected) in cases {
+            assert_eq!(
+                parse_conemu_cwd_styled(path, Osc7PathStyle::Posix),
+                expected.map(str::to_owned),
+                "path={path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_conemu_cwd_windows_style_table() {
+        let bad = Err(Osc7Rejection::InvalidPath);
+        let cases: &[(&str, Result<&str, Osc7Rejection>)] = &[
+            ("C:\\Users\\x", Ok("C:\\Users\\x")),
+            ("C:/Users/x", Ok("C:/Users/x")),
+            ("\"C:\\Users\\x\"", Ok("C:\\Users\\x")),
+            ("d:\\", Ok("d:\\")),
+            ("\\\\host\\share", bad),
+            ("\\\\?\\C:\\x", bad),
+            ("\\\\.\\COM1", bad),
+            ("C:x", bad),
+            ("C:", bad),
+            ("\\Users\\x", bad),
+            ("relative\\path", bad),
+            ("/home/user", bad),
+            ("//host/share", bad),
+            ("", bad),
+            ("\"\"", bad),
+            ("\"", bad),
+            ("C:\\a\0b", bad),
+            ("C:\\a\x1bb", bad),
+            ("C:\\a\u{0085}b", bad),
+        ];
+        for (path, expected) in cases {
+            assert_eq!(
+                parse_conemu_cwd_styled(path, Osc7PathStyle::Windows),
+                expected.map(str::to_owned),
+                "path={path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_conemu_cwd_uses_the_native_path_style() {
+        let (_, expected) = sample_osc7("/project");
+        assert_eq!(parse_conemu_cwd(&expected), Ok(expected.clone()));
+        let quoted = format!("\"{expected}\"");
+        assert_eq!(parse_conemu_cwd(&quoted), Ok(expected));
+    }
+
+    #[test]
+    fn handle_osc_conemu_working_directory_sets_cwd() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (_, expected) = sample_osc7("/a");
+        handler.handle_osc(&AnsiOscType::ConEmuWorkingDirectory(expected.clone()));
+        assert_eq!(handler.current_working_directory(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn handle_osc_conemu_working_directory_strips_quotes() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (_, expected) = sample_osc7("/a");
+        handler.handle_osc(&AnsiOscType::ConEmuWorkingDirectory(format!(
+            "\"{expected}\""
+        )));
+        assert_eq!(handler.current_working_directory(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn handle_osc_conemu_working_directory_invalid_clears_cwd() {
+        let (_, good) = sample_osc7("/a");
+        for bad in ["", "relative/path", "/x\0y", "\\\\host\\share"] {
+            let mut handler = TerminalHandler::new(80, 24);
+            handler.handle_osc(&AnsiOscType::ConEmuWorkingDirectory(good.clone()));
+            assert!(handler.current_working_directory().is_some());
+            handler.handle_osc(&AnsiOscType::ConEmuWorkingDirectory(bad.to_owned()));
+            assert_eq!(handler.current_working_directory(), None, "bad={bad:?}");
+        }
+    }
+
+    #[test]
+    fn conemu_working_directory_bytes_set_cwd_end_to_end() {
+        use crate::ansi::FreminalAnsiParser;
+
+        let mut handler = TerminalHandler::new(80, 24);
+        let (_, path) = sample_osc7("/e2e");
+        let bytes = format!("\x1b]9;9;{path}\x1b\\");
+        let outputs = FreminalAnsiParser::new().push(bytes.as_bytes());
+        handler.process_outputs(&outputs);
+        assert_eq!(handler.current_working_directory(), Some(path.as_str()));
+        let commands = handler.take_window_commands();
+        assert!(matches!(commands.as_slice(), []), "got: {commands:?}");
+    }
+
+    #[test]
+    fn conemu_sub_command_bytes_produce_no_notification_end_to_end() {
+        use crate::ansi::FreminalAnsiParser;
+        use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+
+        let mut handler = TerminalHandler::new(80, 24);
+        let outputs = FreminalAnsiParser::new().push(b"\x1b]9;2;hello\x07");
+        handler.process_outputs(&outputs);
+        let commands = handler.take_window_commands();
+        assert!(matches!(commands.as_slice(), []), "got: {commands:?}");
+
+        // Ordinary OSC 9 text still notifies.
+        let outputs = FreminalAnsiParser::new().push(b"\x1b]9;hello\x07");
+        handler.process_outputs(&outputs);
+        let commands = handler.take_window_commands();
+        assert!(
+            matches!(
+                commands.as_slice(),
+                [WindowManipulation::Notification { .. }]
+            ),
+            "got: {commands:?}"
+        );
     }
 
     #[test]

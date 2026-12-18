@@ -61,6 +61,37 @@ const fn kitty_parse_error_kind(err: &KittyParseError) -> &'static str {
 }
 
 impl TerminalHandler {
+    /// Store or clear the application-reported working directory.
+    ///
+    /// An accepted report replaces the stored directory. A rejected one clears
+    /// it so the GUI falls back to the shell process's real directory. The
+    /// rejection reason is a static, payload-free description and is safe at
+    /// warn; the raw report stays at debug.
+    fn apply_reported_cwd(
+        &mut self,
+        label: &'static str,
+        parsed: Result<String, shell_integration::Osc7Rejection>,
+        raw: &str,
+    ) {
+        match parsed {
+            Ok(cwd) => {
+                tracing::debug!(
+                    "{label}: CWD set to {:?}",
+                    lossy_sequence_for_log_bounded(cwd.as_bytes())
+                );
+                self.current_working_directory = Some(cwd);
+            }
+            Err(reason) => {
+                self.current_working_directory = None;
+                tracing::warn!("{label}: report rejected: {reason}");
+                tracing::debug!(
+                    "{label}: report rejected ({reason}): {}",
+                    lossy_sequence_for_log_bounded(raw.as_bytes())
+                );
+            }
+        }
+    }
+
     /// Handle an APC (Application Program Command) sequence.
     ///
     /// Attempts to parse the data as a Kitty graphics command (`_G...`).
@@ -141,26 +172,14 @@ impl TerminalHandler {
                 // OSC 7 is unauthenticated, so the URI is validated before
                 // it is trusted. A rejected URI clears the stored cwd so the
                 // GUI falls back to the shell process's real directory.
-                match shell_integration::parse_osc7_uri(value, shell_integration::local_hostname())
-                {
-                    Ok(cwd) => {
-                        tracing::debug!(
-                            "OSC 7: CWD set to {:?}",
-                            lossy_sequence_for_log_bounded(cwd.as_bytes())
-                        );
-                        self.current_working_directory = Some(cwd);
-                    }
-                    Err(reason) => {
-                        self.current_working_directory = None;
-                        // `reason` is a static, payload-free description, so
-                        // it is safe at warn; the raw URI stays at debug.
-                        tracing::warn!("OSC 7: URI rejected: {reason}");
-                        tracing::debug!(
-                            "OSC 7: URI rejected ({reason}): {}",
-                            lossy_sequence_for_log_bounded(value.as_bytes())
-                        );
-                    }
-                }
+                let parsed =
+                    shell_integration::parse_osc7_uri(value, shell_integration::local_hostname());
+                self.apply_reported_cwd("OSC 7", parsed, value);
+            }
+            // OSC 9;9 — ConEmu working-directory report. A plain path with no
+            // host, held to the same trust as OSC 7.
+            AnsiOscType::ConEmuWorkingDirectory(path) => {
+                self.apply_reported_cwd("OSC 9;9", shell_integration::parse_conemu_cwd(path), path);
             }
             AnsiOscType::ShellInfoHistFile(path) => {
                 tracing::debug!(

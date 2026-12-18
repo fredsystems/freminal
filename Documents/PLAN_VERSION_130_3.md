@@ -956,6 +956,18 @@ Added and activated on 2026-12-18 from the kitty re-audit. Branch
   sets the working directory; relative, non-native or control-character paths are
   rejected; ordinary OSC 9 text that does not start with a sub-command number still
   notifies (including text like `12ab`).
+- **Source re-read (2026-12-18).** kitty's 0.51.0 changelog names only two items here:
+  `9;9` as a CWD report and RIS clearing the alternate screen; DECST8C is not in the
+  0.51.x changelog (kitty handles `CSI ? 5 W` with exactly one parameter, which 188.2
+  matches). kitty's behaviour, used as tie-breaker: a sub-command is a number `1`–`12`
+  without leading zero followed by `;` or the end of the body (`0;`, `01;`, `13;`, `12ab`
+  still notify), and a `9;9` path wrapped in one pair of double quotes is unquoted.
+  ConEmu's page documents the argument quoted (`ESC ] 9 ; 9 ; "cwd" ST`), so freminal
+  strips one enclosing pair too. No further requirement found.
+- **Done (2026-12-18).** New `AnsiOscType::ConEmuWorkingDirectory`; `parse_conemu_cwd`
+  beside `parse_osc7_uri` (no percent-decoding, Windows via `classify_windows_path`
+  `LocalDrive`); both CWD arms share `apply_reported_cwd`, so a rejected `9;9` clears the
+  stored CWD exactly like OSC 7. `9;` with an empty path is rejected; bare `9` ignored.
 
 ### 188.2 — DECST8C
 
