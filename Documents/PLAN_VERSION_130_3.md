@@ -897,6 +897,68 @@ names kernel objects, not paths, and has no equivalent hazard.
   and the file-type check that identifies a genuine shm object. Record under this subtask.
 - **Stop:** if no non-blocking open exists on a supported platform without new `unsafe`.
 
+**Findings (2026-12-18).** `nix` 0.32 `shm_open` passes `OFlag` bits to `libc::shm_open`
+unchanged (`src/sys/mman.rs`), so each libc's own flag handling decides.
+
+| Platform  | Namespace                      | `O_NONBLOCK` via `shm_open` | Genuine object |
+| --------- | ------------------------------ | --------------------------- | -------------- |
+| glibc     | `/dev/shm/<name>` (tmpfs)      | passed through              | `S_ISREG`      |
+| musl      | `/dev/shm/<name>` (tmpfs)      | always added by musl        | `S_ISREG`      |
+| NetBSD    | `/var/shm/.shmobj_<name>`      | passed through              | `S_ISREG`      |
+| DragonFly | `/var/run/shm/<name>` or /tmp  | passed through              | `S_ISREG`      |
+| FreeBSD   | kernel table, not a filesystem | refused (`EINVAL`)          | always shm     |
+| OpenBSD   | `/tmp/<sha256(name)>.shm`      | refused (`EINVAL`)          | `S_ISREG`      |
+| macOS     | kernel table, not a filesystem | not needed                  | always shm     |
+
+- **glibc** (`rt/shm_open.c`): `oflag |= O_NOFOLLOW | O_CLOEXEC` then
+  `__open64_nocancel(dirname.name, oflag, mode)`; the name is mapped by `__shm_get_name`
+  (`posix/shm-directory.c`: leading `/` stripped, interior `/` refused). Caller flags reach
+  `open(2)`, so `O_NONBLOCK` makes a FIFO open return at once (`open(2)`: `O_RDONLY |
+  O_NONBLOCK` on a FIFO succeeds without a writer). Hazard: yes, fix: pass `O_NONBLOCK`,
+  then `fstat` and require `S_ISREG` before reading or unlinking.
+- **musl** (`src/mman/shm_open.c`): `open(name, flag|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK, mode)`.
+  musl never blocks; the type check is still missing, so a FIFO the user owns is unlinked.
+  Fix: the `S_ISREG` check (passing `O_NONBLOCK` is a no-op).
+- **NetBSD** (`lib/librt/shm.c`): `open(path, oflag | O_CLOEXEC | O_NOFOLLOW, mode)` under
+  the sticky, world-writable `/var/shm`. Same as glibc.
+- **DragonFly** (`lib/libc/gen/posixshm.c`): `_openat(dfd, path, flags, mode)` with the
+  caller's flags, then its own `fstat`/`S_ISREG` check, which runs only after the open has
+  returned, so a FIFO still blocks it. Fix: pass `O_NONBLOCK`; the type check is redundant
+  but harmless.
+- **FreeBSD** (`lib/libc/sys/shm_open.c` calls `shm_open2(2)`; `sys/kern/uipc_shm.c`
+  `kern_shm_open2`): flags outside `O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC |
+  O_CLOFORK` fail with `EINVAL`, so `O_NONBLOCK` would break every legitimate `t=s`. The
+  names live in the kernel's shm dictionary, never the filesystem, so no FIFO can be found;
+  `shm_stat` reports `S_IFREG | mode`. No hazard; flags unchanged, the `S_ISREG` check holds.
+- **macOS** (XNU `bsd/kern/posix_shm.c`): names live in the kernel's `pshm` cache, not a
+  filesystem; `shm_open` can only return a `DTYPE_PSXSHM` descriptor. `pshm_stat` sets
+  `st_mode = pinfo->pshm_mode` (permission bits only, no `S_IFREG`), so an `S_ISREG` check
+  would refuse every genuine object. No hazard; behaviour unchanged.
+- **OpenBSD** (`lib/libc/gen/shm_open.c`): flags outside `O_ACCMODE | O_CREAT | O_EXCL |
+  O_TRUNC | O_CLOEXEC | O_CLOFORK | O_NOFOLLOW` fail with `EINVAL`. The object is
+  `open("/tmp/<sha256(name)>.shm", flags | O_CLOEXEC | O_NOFOLLOW)`; libc's own
+  `S_ISREG` and owner checks run after that open returns. `/tmp` is world-writable and the
+  path is computable, so a FIFO there blocks the open, and **no non-blocking `shm_open`
+  exists**. A non-blocking open would mean re-implementing libc's private path scheme
+  (SHA-256 of the name: a new dependency for `freminal-terminal-emulator`) or refusing `t=s`
+  on OpenBSD (a behaviour change for legitimate objects). Both need a maintainer decision:
+  **stopped here** (`187.C1`).
+- **Other sender-supplied opens:** none. The only production opens of sender-named objects
+  in `freminal-terminal-emulator` are `t=f`/`t=t` (already `O_NONBLOCK | O_NOFOLLOW` with
+  `require_regular_file`) and this `t=s` path.
+- **Exposure (for the advisory decision):** `t=s` reading landed in `eb66d9d9` (first
+  tag containing it locally: `v0.11.2`); not reachable by default since `v0.13.0`, where `[security] allow_kitty_file_transfer`
+  gates it, default off). v0.11.2 and v0.12.0 are reachable by any program that can write
+  to the terminal on a Linux, NetBSD or DragonFly host with a world-writable shm directory.
+
+**187.C1 — OpenBSD has no non-blocking `shm_open`.** Surface: `read_kitty_shared_memory`
+on OpenBSD. Impact: with the `[security]` gate on, a FIFO at `/tmp/<sha256(name)>.shm`
+hangs the pane's PTY thread. Scope of fix: one of (a) compute the path and open it with
+`O_NONBLOCK | O_NOFOLLOW` ourselves (new SHA-256 dependency, tied to libc's private
+scheme), (b) refuse `t=s` on OpenBSD with the uniform failure reply, (c) accept and
+document. Verification: a FIFO test on OpenBSD (no CI runner). Scheduling: awaiting the
+maintainer's choice; 187.2 for the other platforms is ready to proceed.
+
 ### 187.2 — Fix and regression tests
 
 - **Scope:** `freminal-terminal-emulator/src/terminal_handler/graphics_kitty.rs` (the open,
