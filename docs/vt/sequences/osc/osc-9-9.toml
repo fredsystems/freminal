@@ -1,0 +1,27 @@
+family = "osc"
+name = "Report Current Working Directory (ConEmu)"
+syntax = "OSC 9 ; 9 ; path ST"
+status = "done"
+summary = "Tells freminal the shell's current working directory, the ConEmu way."
+concepts = ["osc-parsing"]
+description = '''
+The path may be wrapped in one pair of double quotes, which are removed. It is
+used as written, with no percent-decoding, and must be non-empty, free of
+control characters and absolute: a POSIX path starting with `/`, or on Windows
+a local drive path such as `C:\x` or `C:/x`. UNC, device and relative paths are
+refused. A report that fails these checks clears the stored directory instead
+of setting it, as OSC 7 does.
+
+New tabs, splits and saved layouts use this directory only when it still
+exists on disk.
+'''
+example = '''printf '\e]9;9;"%s"\e\\' "$PWD"'''
+internal_notes = '''
+Recognised in `ansi_components/osc_notify.rs` and validated by
+`parse_conemu_cwd` in `terminal_handler/shell_integration.rs`; the result is
+stored in the same current-working-directory field OSC 7 writes.
+'''
+
+[[reference]]
+source = "conemu-ansi-escape-codes"
+anchor = "ConEmu_specific_OSC"

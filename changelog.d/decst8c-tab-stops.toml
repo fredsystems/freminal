@@ -1,0 +1,3 @@
+kind = "added"
+area = "terminal"
+summary = "`CSI ? 5 W` (DECST8C) resets the tab stops to every 8 columns."

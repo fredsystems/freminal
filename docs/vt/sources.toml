@@ -178,6 +178,12 @@ kind = "de-facto"
 url = "https://ghostty.org/docs/vt/osc/conemu"
 
 [[source]]
+id = "conemu-ansi-escape-codes"
+title = "ConEmu: ANSI X3.64 and Xterm 256 colors (escape codes)"
+kind = "de-facto"
+url = "https://conemu.github.io/en/AnsiEscapeCodes.html"
+
+[[source]]
 id = "semantic-prompts"
 title = "Semantic prompts (OSC 133) proposal, Per Bothner"
 kind = "de-facto"

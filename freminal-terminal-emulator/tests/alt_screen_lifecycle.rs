@@ -919,6 +919,60 @@ fn ris_drops_the_parked_alternate_so_a_later_47_entry_is_blank() {
     assert_eq!(text(&alt), "", "RIS dropped the parked alternate contents");
 }
 
+// Reference behaviour: xterm RIS, and kitty 0.51.0 ("A hard reset (RIS) now
+// clears the alternate screen as well").
+#[test]
+fn ris_from_1049_returns_to_a_blank_primary_and_a_blank_alternate() {
+    let mut rig = Rig::new();
+    rig.feed("PRIMARY");
+    rig.feed(&AltMode::M1049.enter());
+    rig.feed("\x1b[5;5HALT");
+    let _ = rig.snap();
+
+    rig.feed("\x1bc");
+    let primary = rig.snap();
+    assert_eq!(
+        primary.active_screen,
+        BufferType::Primary,
+        "RIS leaves the alternate screen"
+    );
+    assert_eq!(text(&primary), "", "RIS clears the primary");
+    assert_eq!(cursor(&primary), (0, 0), "RIS homes the cursor");
+
+    rig.feed(&AltMode::M1049.enter());
+    let alt = rig.snap();
+    assert_eq!(alt.active_screen, BufferType::Alternate);
+    assert_eq!(text(&alt), "", "the alternate is blank after RIS");
+}
+
+#[test]
+fn ris_discards_the_alternate_store_for_every_mode_entered_before_it() {
+    for mode in AltMode::ALL {
+        let mut rig = Rig::new();
+        rig.feed("PRIMARY");
+        rig.feed(&mode.enter());
+        rig.feed("\x1b[5;5HALT");
+        let _ = rig.snap();
+
+        rig.feed("\x1bc");
+        // ?47 does not clear on entry, so blank text here means the store
+        // itself was discarded.
+        rig.feed(&AltMode::M47.enter());
+        let alt = rig.snap();
+        assert_eq!(alt.active_screen, BufferType::Alternate, "{mode:?}");
+        assert_eq!(text(&alt), "", "{mode:?}: alternate store survived RIS");
+
+        rig.feed(&AltMode::M1049.leave());
+        let primary = rig.snap();
+        assert_eq!(primary.active_screen, BufferType::Primary, "{mode:?}");
+        assert_eq!(
+            text(&primary),
+            "",
+            "{mode:?}: pre-RIS primary text came back"
+        );
+    }
+}
+
 #[test]
 fn ris_from_the_alternate_drops_the_alternate_image_and_both_kitty_stacks() {
     let mut rig = Rig::new();
@@ -1083,4 +1137,121 @@ fn auto_detected_primary_url_survives_an_alternate_round_trip() {
     assert!(!rig.snap().has_urls);
     rig.feed(&AltMode::M47.leave());
     assert_eq!(snapshot_urls(&rig.snap()), before);
+}
+
+// ---------------------------------------------------------------------------
+// Tab stops: DECST8C and the table shared by both screens
+// ---------------------------------------------------------------------------
+
+/// Every column HT visits from column 0, in order, until it stops moving.
+fn tab_walk(rig: &mut Rig) -> Vec<usize> {
+    rig.feed("\r");
+    let mut visited = Vec::new();
+    let mut last = cursor(&rig.snap()).0;
+    for _ in 0..200 {
+        rig.feed("\t");
+        let x = cursor(&rig.snap()).0;
+        if x == last {
+            break;
+        }
+        visited.push(x);
+        last = x;
+    }
+    visited
+}
+
+/// Clear every stop, then set one at each given 0-based column with HTS.
+fn set_only_tab_stops(rig: &mut Rig, columns: &[usize]) {
+    rig.feed("\x1b[3g");
+    for col in columns {
+        rig.feed(&format!("\x1b[1;{}H\x1bH", col + 1));
+    }
+}
+
+/// The columns of the default stops (every 8th) for a `width`-column screen,
+/// followed by the last column, where HT stops when no stop remains.
+fn default_walk(width: usize) -> Vec<usize> {
+    let mut walk: Vec<usize> = (8..width).step_by(8).collect();
+    walk.push(width - 1);
+    walk
+}
+
+#[test]
+fn decst8c_resets_custom_stops_to_every_eight_columns() {
+    let mut rig = Rig::new();
+    let width = rig.snap().term_width;
+    rig.feed("\x1b[3g\x1b[?5W");
+    assert_eq!(tab_walk(&mut rig), default_walk(width));
+
+    set_only_tab_stops(&mut rig, &[3, 11]);
+    assert_eq!(
+        tab_walk(&mut rig),
+        [3, 11, width - 1],
+        "sanity: custom stops"
+    );
+    rig.feed("\x1b[?5W");
+    assert_eq!(tab_walk(&mut rig), default_walk(width));
+}
+
+#[test]
+fn decst8c_with_a_cleared_table_gives_the_first_default_stop_at_column_eight() {
+    let mut rig = Rig::new();
+    rig.feed("\x1b[3g\x1b[?5W\r\t");
+    assert_eq!(cursor(&rig.snap()).0, 8);
+}
+
+#[test]
+fn other_decst8c_parameters_leave_cleared_stops_cleared() {
+    let mut rig = Rig::new();
+    let width = rig.snap().term_width;
+    rig.feed("\x1b[3g\x1b[?4W\r\t");
+    assert_eq!(cursor(&rig.snap()).0, width - 1, "HT with no stops");
+}
+
+#[test]
+fn tab_stops_are_one_table_shared_by_both_screens() {
+    // The stops belong to the terminal, not to a screen: they are not part of
+    // the parked screen state, so a stop set on the primary is seen on the
+    // alternate and the other way round.
+    let mut rig = Rig::new();
+    let width = rig.snap().term_width;
+    set_only_tab_stops(&mut rig, &[3, 11]);
+
+    rig.feed(&AltMode::M1049.enter());
+    assert_eq!(
+        tab_walk(&mut rig),
+        [3, 11, width - 1],
+        "seen on the alternate"
+    );
+    set_only_tab_stops(&mut rig, &[5]);
+    rig.feed(&AltMode::M1049.leave());
+    assert_eq!(tab_walk(&mut rig), [5, width - 1], "seen on the primary");
+}
+
+#[test]
+fn decst8c_on_the_alternate_resets_the_shared_stops() {
+    let mut rig = Rig::new();
+    let width = rig.snap().term_width;
+    set_only_tab_stops(&mut rig, &[3, 11]);
+
+    rig.feed(&AltMode::M1049.enter());
+    rig.feed("\x1b[?5W");
+    assert_eq!(tab_walk(&mut rig), default_walk(width), "alternate reset");
+    rig.feed(&AltMode::M1049.leave());
+    assert_eq!(
+        tab_walk(&mut rig),
+        default_walk(width),
+        "the shared table stays reset on the primary"
+    );
+}
+
+#[test]
+fn decst8c_on_the_alternate_resets_alternate_custom_stops() {
+    let mut rig = Rig::new();
+    let width = rig.snap().term_width;
+    rig.feed(&AltMode::M1049.enter());
+    set_only_tab_stops(&mut rig, &[5]);
+    assert_eq!(tab_walk(&mut rig), [5, width - 1], "sanity: custom stop");
+    rig.feed("\x1b[?5W\r\t");
+    assert_eq!(cursor(&rig.snap()).0, 8);
 }

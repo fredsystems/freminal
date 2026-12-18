@@ -56,6 +56,14 @@ impl Buffer {
         self.tab_stops.iter_mut().for_each(|s| *s = false);
     }
 
+    /// Reset the tab stops to the default set: one every 8 columns starting
+    /// at column 9, i.e. column index 8, 16, 24, and so on (DECST8C —
+    /// `CSI ? 5 W`). Every custom stop is discarded and every cleared default
+    /// stop is restored, for the buffer's current width.
+    pub fn reset_tab_stops(&mut self) {
+        self.tab_stops = Self::default_tab_stops(self.width);
+    }
+
     /// Move cursor backward to the Ps-th previous tab stop (CBT — CSI Z).
     ///
     /// If there is no previous tab stop, moves to column 0.
@@ -226,6 +234,35 @@ mod tests {
         let mut buf = stranded(99);
         buf.tab_forward(usize::MAX);
         assert_eq!(buf.cursor.pos.x, 27);
+    }
+
+    #[test]
+    fn reset_tab_stops_restores_exactly_the_default_set() {
+        let mut buf = Buffer::new(40, 5);
+        // Custom stops at odd columns, default stops cleared.
+        buf.clear_all_tab_stops();
+        for col in [3, 11, 25] {
+            buf.cursor.pos.x = col;
+            buf.set_tab_stop();
+        }
+        buf.reset_tab_stops();
+        let expected: Vec<bool> = (0..40).map(|c| c != 0 && c % 8 == 0).collect();
+        assert_eq!(buf.tab_stops, expected);
+    }
+
+    #[test]
+    fn reset_tab_stops_restores_cleared_defaults() {
+        let mut buf = Buffer::new(80, 5);
+        buf.clear_all_tab_stops();
+        buf.reset_tab_stops();
+        assert_eq!(forward_from_origin_on(&mut buf, 1), 8);
+    }
+
+    /// Tab forward `count` stops on `buf` from column 0.
+    fn forward_from_origin_on(buf: &mut Buffer, count: usize) -> usize {
+        buf.cursor.pos.x = 0;
+        buf.tab_forward(count);
+        buf.cursor.pos.x
     }
 
     #[test]

@@ -1080,6 +1080,10 @@ Added and activated on 2026-12-18 from the kitty re-audit. Branch
 - **R188.2 — `9;9` goes through the OSC 7 sink with the same trust:** a local, absolute,
   native-style path only. A bare path has no host, so it is treated as local; anything
   else is rejected with the same payload-free logging as OSC 7.
+- **R188.3 — DECST8C follows VT510 and kitty (2026-12-18, resolving 188.C1).** Only
+  `CSI ? 5 W`, with exactly that one parameter, resets the tab stops. xterm also resets
+  for an empty or `0` first parameter, ignores further parameters, and does so only at
+  VT level 5 and above; freminal deliberately does not follow it.
 
 ### 188.1 — OSC 9 sub-commands
 
@@ -1091,6 +1095,18 @@ Added and activated on 2026-12-18 from the kitty re-audit. Branch
   sets the working directory; relative, non-native or control-character paths are
   rejected; ordinary OSC 9 text that does not start with a sub-command number still
   notifies (including text like `12ab`).
+- **Source re-read (2026-12-18).** kitty's 0.51.0 changelog names only two items here:
+  `9;9` as a CWD report and RIS clearing the alternate screen; DECST8C is not in the
+  0.51.x changelog (kitty handles `CSI ? 5 W` with exactly one parameter, which 188.2
+  matches). kitty's behaviour, used as tie-breaker: a sub-command is a number `1`–`12`
+  without leading zero followed by `;` or the end of the body (`0;`, `01;`, `13;`, `12ab`
+  still notify), and a `9;9` path wrapped in one pair of double quotes is unquoted.
+  ConEmu's page documents the argument quoted (`ESC ] 9 ; 9 ; "cwd" ST`), so freminal
+  strips one enclosing pair too. No further requirement found.
+- **Done (2026-12-18).** New `AnsiOscType::ConEmuWorkingDirectory`; `parse_conemu_cwd`
+  beside `parse_osc7_uri` (no percent-decoding, Windows via `classify_windows_path`
+  `LocalDrive`); both CWD arms share `apply_reported_cwd`, so a rejected `9;9` clears the
+  stored CWD exactly like OSC 7. `9;` with an empty path is rejected; bare `9` ignored.
 
 ### 188.2 — DECST8C
 
@@ -1102,12 +1118,20 @@ Added and activated on 2026-12-18 from the kitty re-audit. Branch
   DECST8C; other `CSI ? Ps W` stay unhandled.
 - **Tests:** custom stops replaced by the default set; the matrix row; other parameters
   unhandled.
+- **Done (2026-12-18).** `TerminalOutput::ResetTabStops`, `Buffer::reset_tab_stops`;
+  routed in `question()` only for exactly one parameter of value 5 (`?05W` included),
+  everything else unrouted. Tab stops are one table shared by both screens (as in
+  xterm), so the reset applies to both; corrected in 188.5, which pins it with tests.
+  No terminfo or XTGETTCAP change: no capability describes it.
 
 ### 188.3 — RIS leaves the alternate screen (conformance test)
 
 - **Scope:** an integration test under `freminal-terminal-emulator/tests/`.
 - **Tests:** enter `?1049`, write, RIS: the primary screen is shown, blank, and re-entering
   `?1049` shows a blank alternate screen.
+- **Done (2026-12-18).** Two tests in `alt_screen_lifecycle.rs`; the second re-enters with
+  `?47` (no clear on entry) for each mode, proving the alternate store itself is dropped.
+  Both passed against the existing code, as the recon predicted.
 
 ### 188.4 — Documentation
 
@@ -1115,7 +1139,33 @@ Added and activated on 2026-12-18 from the kitty re-audit. Branch
   bodies), a new `csi`/DECST8C entry, `docs/vt/sources.toml` (the ConEmu escape-code page),
   `docs/kitty-protocols.md` if it lists these, a `changelog.d/` fragment,
   `cargo xtask vt check`, `cargo xtask lint-markdown`.
+- **Done (2026-12-18).** New `osc-9-9` and `csi-decst8c` entries; `osc-9`, `osc-9-4` and
+  `esc-ris` updated; source `conemu-ansi-escape-codes` (anchor `ConEmu_specific_OSC`
+  verified); two fragments. `docs/kitty-protocols.md` lists none of these, unchanged.
 
 ### 188.5 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `188.CN` entry.
+
+- **Done (2026-12-18).** No blocking findings. R1 (xterm DECST8C parameter rule) → 188.C1, resolved
+  by R188.3.
+  R2–R8 fixed in the 188.5 commit: alternate/primary DECST8C and end-to-end byte tests,
+  `InvalidPath` doc, non-UTF-8 `9;9` comment, changelog split (new `added` fragment for
+  `9;9`), named cross-references in `osc-9`, router row wording.
+
+### 188.C1 — DECST8C parameter rule differs from xterm
+
+- **Surface:** 188.5 review (R1), against 188.2 (`17c7f7c2`).
+- **Impact:** xterm (`charproc.c`, `CASE_DECST8C`) resets tab stops when the first
+  parameter is 5, default or 0, ignores further parameters, and only at VT level 5 and
+  above. freminal follows R188's contract and kitty: exactly one parameter of value 5. A
+  program sending `CSI ? W` gets a reset in xterm and nothing in freminal or kitty.
+- **Scope of fix:** `is_single_param_five` in `csi_dispatch.rs`, the matrix tests, and
+  `csi-decst8c.toml`, only if the maintainer prefers xterm's rule.
+- **Approach:** maintainer decision; the divergence is recorded in the entry's
+  `internal_notes`. No code change unless xterm's rule is chosen.
+- **Verification:** matrix tests updated to the chosen rule.
+- **Scheduling:** decided at the orchestrator's review of this task's PR (#650), before
+  merge; if xterm's rule is chosen it lands as a follow-up commit on this branch.
+- **Resolved (2026-12-18) by R188.3.** Maintainer kept the VT510/kitty rule; no code
+  change. The xterm difference is recorded in `csi-decst8c.toml`'s `internal_notes`.
