@@ -762,6 +762,9 @@ from five GUI sites and creates the directory as a side effect, which is how
   `freminal-common/src/keybindings.rs` (the `LoadLayout` doc comment, exported by
   `site-data`), `docs/layouts.md`, a `changelog.d/` fragment, `cargo xtask site-data` still
   generating, `cargo xtask lint-markdown`.
+- **Done (2026-12-18).** `load_layout` documented in `config_example.toml`, its doc comment
+  and `docs/layouts.md` (example key `Ctrl+Alt+O`, free of defaults); `changelog.d/layout-picker.toml`.
+  `site-data` generates (21 files); `lint-markdown` clean.
 
 ### 185.5 — Review
 

@@ -1,6 +1,6 @@
 ---
 title: Layouts
-description: Save your windows, tabs and split panes as a TOML layout, write one by hand with variables, and load it from the command line, the Layouts menu or at startup.
+description: Save your windows, tabs and split panes as a TOML layout, write one by hand with variables, and load it from the command line, the Layouts menu, the layout picker or at startup.
 order: 30
 ---
 
@@ -203,6 +203,22 @@ file's full path, when its name without `.toml` would itself read as a path).
 To open a layout from a running window, use the **Layouts** menu and click its name. The layout
 replaces the current window's tabs and panes, with no confirmation, and any extra windows in the
 layout open as new windows. There is no way to add a layout's tabs next to your existing ones.
+
+You can also open the layout picker from the keyboard, which works even when the menu bar is
+hidden. It has no default key. To bind one, add it to `config.toml`; see
+[the keybindings reference](/docs/keybindings/):
+
+```toml
+[keybindings]
+load_layout = "Ctrl+Alt+O"
+```
+
+The picker is a centred window titled **Load Layout** that lists the same layouts as the Layouts
+menu, with each layout's description beside its name. Type to filter the list by name, press Up
+and Down to move the highlight, and press Enter or click a layout to load it. Escape closes the
+picker without loading anything. If you have no layouts yet, the picker tells you which folder to
+put them in. Loading from the picker works like the menu: it replaces the current window's tabs
+and panes with no confirmation.
 
 Layouts run what they contain: `command`, `shell` and `env` take effect as soon as the layout
 loads, with no prompt. Read a layout you did not write before you open it, and keep the layouts

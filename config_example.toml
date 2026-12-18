@@ -816,9 +816,9 @@ limit = 10000
 #     toggle_recording = "Ctrl+Shift+R"      (start/stop FREC v2 session recording)
 #
 #   Layouts:
-#     load_layout    = (no default)         (currently has no effect when bound:
-#                                            there is no layout picker yet; load
-#                                            a named layout from the Layouts menu)
+#     load_layout    = (no default)         (open the layout picker: filter the
+#                                            list, Up/Down and Enter to load a
+#                                            layout, Escape to close)
 #
 #   Configuration:
 #     reload_config  = (no default)         (re-read config.toml from disk and
