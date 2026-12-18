@@ -514,12 +514,6 @@ pub(super) struct PerWindowState {
     /// processing each frame.
     pub(super) pending_menu_actions: Vec<freminal_common::keybindings::KeyAction>,
 
-    /// Smart paste guard confirmation dialog for this window.
-    ///
-    /// Opened by `guarded_paste_text` when the analyzer flags a payload, rendered
-    /// every frame while open, and resolved when the user confirms or cancels.
-    pub(super) paste_dialog: super::paste_guard::PasteDialog,
-
     /// The clipboard reads this window asked the windowing layer for and has
     /// not been answered: OSC 52 queries, and pastes requested through the
     /// binding map (`KeyAction::Paste` / `PasteUnsafe`, the Edit menu) with the

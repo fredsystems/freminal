@@ -237,18 +237,19 @@ impl PerWindowState {
     ///
     /// Only the active pane's queue is read: a pane that is not active keeps
     /// its pastes until the user returns to it. Nothing is taken while the
-    /// paste confirm dialog is open: the paste being confirmed owns the dialog,
+    /// paste prompt is queued: the paste being confirmed owns the prompt,
     /// and a queued one waits behind it (in order, whatever its guard mode)
-    /// instead of being dropped. A caller drains by calling this until it
-    /// returns `None`; handling a flagged paste opens the dialog, which ends the
-    /// drain until the user resolves it, and the frame that resolves it runs the
-    /// drain again after the dialog was shown.
+    /// instead of being dropped. Other consent prompts do not hold pastes
+    /// back. A caller drains by calling this until it returns `None`; handling
+    /// a flagged paste opens the prompt, which ends the drain until the user
+    /// resolves it, and the frame that resolves it runs the drain again after
+    /// the prompt was shown.
     ///
-    /// A taken paste opens the confirm dialog or reaches the PTY after the
-    /// dialog was drawn, so it requests a follow-up frame; no paste requests
-    /// nothing, so a dialog left open does not repaint on its own.
+    /// A taken paste opens the paste prompt or reaches the PTY after the
+    /// prompt was drawn, so it requests a follow-up frame; no paste requests
+    /// nothing, so a prompt left open does not repaint on its own.
     pub(super) fn take_pending_paste(&mut self) -> Option<super::view_state::PendingPaste> {
-        if self.paste_dialog.is_open() {
+        if self.consent.has_paste() {
             return None;
         }
         let pending = self
@@ -1066,9 +1067,10 @@ impl super::FreminalGui {
     ///
     /// Used for every paste the windowing layer injects with the guard
     /// enforced. A `Safe` analysis sends straight to the active pane; anything
-    /// flagged opens the confirm dialog.
+    /// flagged opens the paste prompt. A paste arriving while a paste prompt
+    /// is queued is ignored.
     pub(super) fn guarded_paste_text(&self, win: &mut PerWindowState, text: String) {
-        if win.paste_dialog.is_open() {
+        if win.consent.has_paste() {
             return;
         }
         if text.is_empty() {
@@ -1080,16 +1082,17 @@ impl super::FreminalGui {
         if analysis.is_safe() {
             Self::send_paste_to_active_pane(win, text);
         } else {
-            // Capture the destination pane *now*, before the confirm dialog
+            // Capture the destination pane *now*, before the paste prompt
             // opens. With focus-follows-mouse enabled the user moving the
-            // cursor onto the dialog's buttons changes the active pane, so we
+            // cursor onto the prompt's buttons changes the active pane, so we
             // must remember where the paste was headed.
             let tab = win.tabs.active_tab();
             let target = super::paste_guard::PasteTarget {
                 tab_id: tab.id,
                 pane_id: tab.active_pane,
             };
-            win.paste_dialog.open(text, analysis, target);
+            win.consent
+                .open_paste(super::consent::PastePrompt::new(text, analysis, target));
         }
     }
 
@@ -1098,7 +1101,7 @@ impl super::FreminalGui {
     ///
     /// Each destination wraps the payload for bracketed paste from its own
     /// snapshot. Used both for the `Safe` fast path and when the user confirms
-    /// a flagged paste via the dialog. A send failure (dead PTY) is logged, not
+    /// a flagged paste via the prompt. A send failure (dead PTY) is logged, not
     /// fatal.
     ///
     /// A paste for a held pane's ended program is not sent: it marks the pane
@@ -1120,10 +1123,10 @@ impl super::FreminalGui {
     /// pane's tab when that tab has broadcast input on at send time.
     ///
     /// Used to resolve a confirmed flagged paste: the target
-    /// is captured when the dialog opens so that focus moving to the dialog
+    /// is captured when the prompt opens so that focus moving to the prompt
     /// buttons (e.g. under focus-follows-mouse) cannot redirect the paste to
     /// the wrong pane. If the target pane no longer exists (it
-    /// was closed while the dialog was open) the paste is dropped with a log.
+    /// was closed while the prompt was open) the paste is dropped with a log.
     pub(super) fn send_paste_to_target(
         win: &mut PerWindowState,
         target: super::paste_guard::PasteTarget,
@@ -1684,7 +1687,7 @@ mod tests {
 
             f.gui.guarded_paste_text(&mut f.win, SAFE.to_owned());
 
-            assert!(!f.win.paste_dialog.is_open());
+            assert!(!f.win.consent.has_paste());
             assert_eq!(f.tab_received(), ls_per_pane());
             assert_eq!(
                 received(&f.other_tab.1),
@@ -1800,16 +1803,16 @@ mod tests {
         }
 
         #[test]
-        fn a_flagged_paste_opens_one_dialog_and_sends_nothing_until_confirmed() {
+        fn a_flagged_paste_opens_one_prompt_and_sends_nothing_until_confirmed() {
             let mut f = Fixture::new();
             f.set_broadcast(0);
 
             f.gui.guarded_paste_text(&mut f.win, FLAGGED.to_owned());
 
-            assert!(f.win.paste_dialog.is_open());
+            assert!(f.win.consent.has_paste());
             assert_eq!(f.tab_received(), nothing_received());
 
-            // A second paste while the dialog is open is ignored, not queued.
+            // A second paste while the prompt is open is ignored, not queued.
             f.gui.guarded_paste_text(&mut f.win, SAFE.to_owned());
             assert_eq!(f.tab_received(), nothing_received());
             assert_eq!(received(&f.other_tab.1), Vec::<Vec<u8>>::new());
@@ -2224,15 +2227,20 @@ mod follow_up_tests {
             .map_or(0, |pane| pane.view_state.pending_pastes.len())
     }
 
-    /// Open the paste confirm dialog on `win` for the active pane.
-    fn open_paste_dialog(gui: &FreminalGui, win: &mut PerWindowState) {
+    /// Open the paste prompt on `win` for the active pane.
+    fn open_paste_prompt(gui: &FreminalGui, win: &mut PerWindowState) {
         let analysis = gui.paste_guard.analyze("a\nb", &gui.config.paste_guard);
         let tab = win.tabs.active_tab();
         let target = crate::gui::paste_guard::PasteTarget {
             tab_id: tab.id,
             pane_id: tab.active_pane,
         };
-        win.paste_dialog.open("a\nb".to_owned(), analysis, target);
+        win.consent
+            .open_paste(crate::gui::consent::PastePrompt::new(
+                "a\nb".to_owned(),
+                analysis,
+                target,
+            ));
     }
 
     #[test]
@@ -2266,32 +2274,81 @@ mod follow_up_tests {
     }
 
     #[test]
-    fn nothing_is_taken_while_the_paste_dialog_is_open_and_the_queue_is_kept() {
+    fn nothing_is_taken_while_the_paste_prompt_is_open_and_the_queue_is_kept() {
         let (gui, mut win) = app_with_window(1);
         queue_on_active_pane(&mut win, "waits");
         queue_on_active_pane(&mut win, "also waits");
-        open_paste_dialog(&gui, &mut win);
+        open_paste_prompt(&gui, &mut win);
 
         assert!(win.take_pending_paste().is_none());
         assert_eq!(queued_on_active_pane(&mut win), 2, "none was dropped");
         assert_eq!(
             win.follow_up,
             FollowUpFrame::NotNeeded,
-            "an open dialog must not turn into a repaint every frame"
+            "an open prompt must not turn into a repaint every frame"
         );
     }
 
     #[test]
-    fn the_queue_is_drained_again_once_the_paste_dialog_is_resolved() {
+    fn a_broadcast_or_close_prompt_does_not_hold_back_queued_pastes() {
+        let (_gui, mut win) = app_with_window(1);
+        win.consent
+            .open_broadcast(crate::gui::consent::BroadcastPrompt {
+                tab_id: win.tabs.active_tab().id,
+                pane_count: 1,
+            });
+        win.consent.open_close(crate::gui::consent::ClosePrompt {
+            scope: crate::gui::close_guard::CloseScope::Window,
+            running: Vec::new(),
+        });
+        queue_on_active_pane(&mut win, "goes through");
+
+        assert_eq!(
+            win.take_pending_paste().map(|paste| paste.text),
+            Some("goes through".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_paste_prompt_behind_other_prompts_still_holds_back_queued_pastes() {
+        let (gui, mut win) = app_with_window(1);
+        win.consent
+            .open_broadcast(crate::gui::consent::BroadcastPrompt {
+                tab_id: win.tabs.active_tab().id,
+                pane_count: 1,
+            });
+        open_paste_prompt(&gui, &mut win);
+        queue_on_active_pane(&mut win, "waits");
+
+        assert!(win.take_pending_paste().is_none());
+        assert_eq!(queued_on_active_pane(&mut win), 1);
+    }
+
+    #[test]
+    fn a_flagged_paste_replaces_the_queued_paste_prompt_in_place() {
+        let (gui, mut win) = app_with_window(1);
+        open_paste_prompt(&gui, &mut win);
+        let before = win.consent.shown_id();
+
+        // `guarded_paste_text` ignores a paste while one is being asked about,
+        // so the slot is only replaced by opening it directly.
+        open_paste_prompt(&gui, &mut win);
+
+        assert_ne!(win.consent.shown_id(), before);
+        assert!(win.consent.has_paste());
+    }
+
+    #[test]
+    fn the_queue_is_drained_again_once_the_paste_prompt_is_resolved() {
         let (gui, mut win) = app_with_window(1);
         queue_on_active_pane(&mut win, "first after");
         queue_on_active_pane(&mut win, "second after");
-        open_paste_dialog(&gui, &mut win);
+        open_paste_prompt(&gui, &mut win);
         assert!(win.take_pending_paste().is_none());
 
-        // The dialog is resolved (confirmed or cancelled) by its `show`, which
+        // The prompt is resolved (confirmed or cancelled) by `show`, which
         // leaves it closed.
-        win.paste_dialog = crate::gui::paste_guard::PasteDialog::default();
+        win.consent = crate::gui::consent::ConsentQueue::default();
 
         assert_eq!(
             win.take_pending_paste().map(|paste| paste.text),

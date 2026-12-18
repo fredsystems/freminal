@@ -481,6 +481,11 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   `send_paste_to_target`), `settings_dispatch.rs` (the sample paste), `app_impl.rs`, tests.
 - **Tests:** the existing paste-guard tests, moved; edit mode keeps focus; queued pastes
   wait behind the prompt; Cancel raises the `PasteBlocked` toast.
+- **Done (2026-12-18).** `paste_guard.rs` keeps the analyser; `consent/paste.rs` holds the
+  prompt (texts, widths, gaps, the non-resolving "Edit and Paste" button and `Cmd/Ctrl+Enter`
+  unchanged; the edit flag is now `PasteEditMode`). Only a queued paste prompt holds back
+  pending pastes, as only the paste dialog did before. The "Edit and Paste" click is covered
+  through `start_editing` (no widget handle headless).
 
 ### 133.5 — Protocol consent wire
 

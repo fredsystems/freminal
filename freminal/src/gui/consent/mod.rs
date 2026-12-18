@@ -8,7 +8,8 @@
 //! [`ConsentOutcome`] so the caller applies it.
 //!
 //! The shell here owns everything the prompts share: the centred window, the
-//! Cancel-then-confirm button row, an optional footer under it, and the keys.
+//! Cancel-then-confirm button row (with optional extra buttons that change the
+//! prompt without resolving it), an optional footer under it, and the keys.
 //! `Escape` always cancels; the confirm chord is each request's own
 //! ([`ConfirmChord`]). A button click wins over a key pressed in the same
 //! frame.
@@ -22,11 +23,13 @@
 mod broadcast;
 mod close;
 mod outcome;
+mod paste;
 
 use std::collections::VecDeque;
 
 pub(in crate::gui) use broadcast::BroadcastPrompt;
 pub(in crate::gui) use close::ClosePrompt;
+pub(in crate::gui) use paste::PastePrompt;
 
 /// Identity of one queued prompt.
 ///
@@ -53,6 +56,8 @@ pub(in crate::gui) enum ConsentRequest {
     /// Confirm a close that would end a running command or discard unsaved
     /// settings.
     Close(ClosePrompt),
+    /// Confirm pasting a payload the paste guard flagged.
+    Paste(PastePrompt),
 }
 
 /// Which slot a request occupies. A request kind with one slot replaces the
@@ -63,6 +68,8 @@ enum RequestKind {
     Broadcast,
     /// A [`ConsentRequest::Close`].
     Close,
+    /// A [`ConsentRequest::Paste`].
+    Paste,
 }
 
 impl ConsentRequest {
@@ -71,6 +78,7 @@ impl ConsentRequest {
         match self {
             Self::Broadcast(_) => RequestKind::Broadcast,
             Self::Close(_) => RequestKind::Close,
+            Self::Paste(_) => RequestKind::Paste,
         }
     }
 
@@ -79,6 +87,7 @@ impl ConsentRequest {
         match self {
             Self::Broadcast(_) => broadcast::TITLE,
             Self::Close(prompt) => prompt.title(),
+            Self::Paste(_) => paste::TITLE,
         }
     }
 
@@ -87,6 +96,7 @@ impl ConsentRequest {
         match self {
             Self::Broadcast(_) => broadcast::MAX_WIDTH,
             Self::Close(_) => close::MAX_WIDTH,
+            Self::Paste(_) => paste::MAX_WIDTH,
         }
     }
 
@@ -95,6 +105,7 @@ impl ConsentRequest {
         match self {
             Self::Broadcast(_) => broadcast::CONFIRM_LABEL,
             Self::Close(_) => close::CONFIRM_LABEL,
+            Self::Paste(_) => paste::CONFIRM_LABEL,
         }
     }
 
@@ -103,21 +114,40 @@ impl ConsentRequest {
         match self {
             Self::Broadcast(_) => ConfirmChord::Enter,
             Self::Close(_) => ConfirmChord::CtrlEnter,
+            Self::Paste(_) => ConfirmChord::CommandEnter,
+        }
+    }
+
+    /// The vertical gap between the body and the button row.
+    const fn button_gap(&self) -> f32 {
+        match self {
+            Self::Broadcast(_) | Self::Close(_) => 12.0,
+            Self::Paste(_) => 8.0,
         }
     }
 
     /// Draw the prompt's body above the button row.
-    fn body(&self, ui: &mut egui::Ui) {
+    fn body(&mut self, ui: &mut egui::Ui) {
         match self {
             Self::Broadcast(prompt) => prompt.body(ui),
             Self::Close(prompt) => prompt.body(ui),
+            Self::Paste(prompt) => prompt.body(ui),
+        }
+    }
+
+    /// Draw the prompt's own buttons after the confirm button. They change
+    /// the prompt's state but never resolve it.
+    fn extra_buttons(&mut self, ui: &mut egui::Ui) {
+        match self {
+            Self::Broadcast(_) | Self::Close(_) => {}
+            Self::Paste(prompt) => prompt.extra_button(ui),
         }
     }
 
     /// Draw the prompt's footer below the button row, if it has one.
     fn footer(&self, ui: &mut egui::Ui) {
         match self {
-            Self::Broadcast(_) => {}
+            Self::Broadcast(_) | Self::Paste(_) => {}
             Self::Close(_) => ClosePrompt::footer(ui),
         }
     }
@@ -131,6 +161,9 @@ enum ConfirmChord {
     Enter,
     /// `Enter` with `Ctrl` held.
     CtrlEnter,
+    /// `Enter` with the platform's command modifier held (`Cmd` on macOS,
+    /// `Ctrl` elsewhere).
+    CommandEnter,
 }
 
 impl ConfirmChord {
@@ -138,13 +171,8 @@ impl ConfirmChord {
     fn state(self, ctx: &egui::Context) -> KeyPress {
         match self {
             Self::Enter => key_state(ctx, egui::Key::Enter),
-            Self::CtrlEnter => {
-                if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) {
-                    KeyPress::Pressed
-                } else {
-                    KeyPress::Absent
-                }
-            }
+            Self::CtrlEnter => modified_enter(ctx, |m| m.ctrl),
+            Self::CommandEnter => modified_enter(ctx, |m| m.command),
         }
     }
 }
@@ -161,6 +189,16 @@ enum KeyPress {
 /// Read whether `key` was pressed this frame.
 fn key_state(ctx: &egui::Context, key: egui::Key) -> KeyPress {
     if ctx.input(|i| i.key_pressed(key)) {
+        KeyPress::Pressed
+    } else {
+        KeyPress::Absent
+    }
+}
+
+/// Read whether `Enter` was pressed this frame with the modifiers `held`
+/// accepts.
+fn modified_enter(ctx: &egui::Context, held: impl Fn(egui::Modifiers) -> bool) -> KeyPress {
+    if ctx.input(|i| held(i.modifiers) && i.key_pressed(egui::Key::Enter)) {
         KeyPress::Pressed
     } else {
         KeyPress::Absent
@@ -247,6 +285,24 @@ impl ConsentQueue {
         self.open_in_slot(ConsentRequest::Close(prompt));
     }
 
+    /// Ask for confirmation before pasting a flagged payload.
+    ///
+    /// The paste prompt has one slot, like the others. A `Safe` analysis never
+    /// opens it.
+    pub(in crate::gui) fn open_paste(&mut self, prompt: Option<PastePrompt>) {
+        if let Some(prompt) = prompt {
+            self.open_in_slot(ConsentRequest::Paste(prompt));
+        }
+    }
+
+    /// Whether a paste prompt is queued. Pastes wait while one is; other
+    /// prompts do not hold them back.
+    pub(in crate::gui) fn has_paste(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.request.kind() == RequestKind::Paste)
+    }
+
     /// Remove the queued close prompt, wherever it stands in the queue, and
     /// return its request. `None` when no close prompt is queued.
     pub(in crate::gui) fn take_close(&mut self) -> Option<ConsentRequest> {
@@ -299,7 +355,7 @@ impl ConsentQueue {
     /// before this returns, and the next prompt (if any) is drawn from the
     /// following frame on.
     pub(in crate::gui) fn show(&mut self, ctx: &egui::Context) -> ConsentOutcome {
-        let Some(head) = self.entries.front() else {
+        let Some(head) = self.entries.front_mut() else {
             return ConsentOutcome::Idle;
         };
 
@@ -307,21 +363,26 @@ impl ConsentQueue {
         let confirm_chord = head.request.confirm_chord().state(ctx);
 
         let mut button = None;
-        egui::Window::new(head.request.title())
+        let title = head.request.title();
+        let max_width = head.request.max_width();
+        let gap = head.request.button_gap();
+        let confirm_label = head.request.confirm_label();
+        egui::Window::new(title)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.set_max_width(head.request.max_width());
+                ui.set_max_width(max_width);
                 head.request.body(ui);
-                ui.add_space(12.0);
+                ui.add_space(gap);
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
                         button = Some(Decision::Cancel);
                     }
-                    if ui.button(head.request.confirm_label()).clicked() {
+                    if ui.button(confirm_label).clicked() {
                         button = Some(Decision::Confirm);
                     }
+                    head.request.extra_buttons(ui);
                 });
                 head.request.footer(ui);
             });
@@ -662,5 +723,185 @@ mod tests {
         );
         assert_eq!(queue.entries.len(), 1);
         assert_eq!(queue.take_close(), None);
+    }
+
+    fn paste_prompt(text: &str) -> PastePrompt {
+        let analysis = crate::gui::paste_guard::PasteAnalysis::Multiline {
+            line_count: 2,
+            byte_count: text.len(),
+        };
+        let target = crate::gui::paste_guard::PasteTarget {
+            tab_id: TabId::first(),
+            pane_id: crate::gui::panes::PaneId::first(),
+        };
+        PastePrompt::new(text.to_owned(), analysis, target)
+            .unwrap_or_else(|| panic!("a flagged analysis makes a prompt"))
+    }
+
+    fn paste_request(text: &str) -> ConsentRequest {
+        ConsentRequest::Paste(paste_prompt(text))
+    }
+
+    /// A queue holding one paste prompt, already in edit mode with `edited` in
+    /// the editor.
+    fn editing_queue(original: &str, edited: &str) -> ConsentQueue {
+        let mut prompt = paste_prompt(original);
+        prompt.start_editing();
+        prompt.set_edit_buffer_for_test(edited);
+        let mut queue = ConsentQueue::default();
+        queue.open_paste(Some(prompt));
+        queue
+    }
+
+    fn command_enter_frame(queue: &mut ConsentQueue, ctx: &egui::Context) -> ConsentOutcome {
+        frame(
+            queue,
+            ctx,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+            ],
+        )
+    }
+
+    #[test]
+    fn command_enter_confirms_a_paste_prompt_with_the_original_payload() {
+        let mut queue = ConsentQueue::default();
+        queue.open_paste(Some(paste_prompt("a\nb")));
+
+        let ctx = egui::Context::default();
+        let outcome = command_enter_frame(&mut queue, &ctx);
+
+        assert_eq!(outcome, ConsentOutcome::Confirmed(paste_request("a\nb")));
+        assert!(!queue.has_paste());
+    }
+
+    #[test]
+    fn command_enter_in_edit_mode_confirms_the_edited_buffer() {
+        let mut queue = editing_queue("orig", "edited");
+
+        let ctx = egui::Context::default();
+        let outcome = command_enter_frame(&mut queue, &ctx);
+
+        let ConsentOutcome::Confirmed(ConsentRequest::Paste(prompt)) = outcome else {
+            panic!("expected a confirmed paste, got {outcome:?}");
+        };
+        assert_eq!(prompt.confirmed_payload(), "edited");
+    }
+
+    #[test]
+    fn plain_enter_does_not_confirm_a_paste_prompt() {
+        let mut queue = ConsentQueue::default();
+        queue.open_paste(Some(paste_prompt("a\nb")));
+
+        let ctx = egui::Context::default();
+        let outcome = frame(&mut queue, &ctx, vec![key(egui::Key::Enter)]);
+
+        assert_eq!(outcome, ConsentOutcome::Idle);
+        assert!(queue.has_paste());
+    }
+
+    #[test]
+    fn escape_cancels_a_paste_prompt() {
+        let mut queue = ConsentQueue::default();
+        queue.open_paste(Some(paste_prompt("a\nb")));
+
+        let ctx = egui::Context::default();
+        let outcome = frame(&mut queue, &ctx, vec![key(egui::Key::Escape)]);
+
+        assert_eq!(outcome, ConsentOutcome::Cancelled(paste_request("a\nb")));
+        assert!(!queue.has_paste());
+    }
+
+    #[test]
+    fn the_paste_editor_holds_focus_in_edit_mode() {
+        let mut queue = editing_queue("orig", "edited");
+
+        let ctx = egui::Context::default();
+        frame(&mut queue, &ctx, Vec::new());
+        frame(&mut queue, &ctx, Vec::new());
+
+        assert!(
+            ctx.memory(egui::Memory::focused).is_some(),
+            "the editor takes focus and keeps it"
+        );
+        assert!(queue.has_paste(), "entering edit mode does not resolve");
+    }
+
+    #[test]
+    fn the_paste_preview_takes_no_focus() {
+        let mut queue = ConsentQueue::default();
+        queue.open_paste(Some(paste_prompt("orig")));
+
+        let ctx = egui::Context::default();
+        frame(&mut queue, &ctx, Vec::new());
+        frame(&mut queue, &ctx, Vec::new());
+
+        assert!(ctx.memory(egui::Memory::focused).is_none());
+    }
+
+    #[test]
+    fn entering_edit_mode_leaves_the_prompt_queued_under_its_id() {
+        let mut queue = ConsentQueue::default();
+        queue.open_paste(Some(paste_prompt("orig")));
+        let id = queue.shown_id();
+
+        if let Some(ConsentRequest::Paste(prompt)) =
+            queue.entries.front_mut().map(|entry| &mut entry.request)
+        {
+            prompt.start_editing();
+        }
+
+        assert_eq!(queue.shown_id(), id);
+        assert!(queue.has_paste());
+    }
+
+    #[test]
+    fn a_safe_analysis_opens_no_paste_prompt() {
+        let target = crate::gui::paste_guard::PasteTarget {
+            tab_id: TabId::first(),
+            pane_id: crate::gui::panes::PaneId::first(),
+        };
+        let mut queue = ConsentQueue::default();
+        queue.open_paste(PastePrompt::new(
+            "ok".to_owned(),
+            crate::gui::paste_guard::PasteAnalysis::Safe,
+            target,
+        ));
+        assert!(!queue.is_open());
+    }
+
+    #[test]
+    fn reopening_paste_replaces_it_in_place_under_a_new_id() {
+        let mut queue = ConsentQueue::default();
+        queue.open_paste(Some(paste_prompt("one")));
+        queue.open_broadcast(prompt(1));
+        let before = queue.shown_id();
+
+        queue.open_paste(Some(paste_prompt("two")));
+
+        assert_eq!(queue.entries.len(), 2);
+        assert_ne!(queue.shown_id(), before);
+        assert_eq!(
+            queue.entries.front().map(|entry| entry.request.clone()),
+            Some(paste_request("two"))
+        );
+    }
+
+    #[test]
+    fn only_a_paste_prompt_counts_as_a_queued_paste() {
+        let mut queue = ConsentQueue::default();
+        queue.open_broadcast(prompt(1));
+        queue.open_close(close_prompt(CloseScope::Pane));
+        assert!(!queue.has_paste());
+
+        queue.open_paste(Some(paste_prompt("x")));
+        assert!(queue.has_paste());
     }
 }

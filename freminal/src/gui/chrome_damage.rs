@@ -76,8 +76,7 @@ pub struct ChromeSignals {
     /// Any menu/dropdown, modal/dialog, or tab-rename editor open
     /// (`ui_overlay_open` in `app_impl.rs`, itself `any_menu_open ||
     /// pending_save_layout.is_some() || about_window_open ||
-    /// welcome.is_open() || renaming_tab.is_some() || paste_dialog.is_open()
-    /// || consent.is_open()`).
+    /// welcome.is_open() || renaming_tab.is_some() || consent.is_open()`).
     pub any_overlay_open: bool,
     /// Theme, profile, or background-opacity change (`style_cache` miss).
     pub style_changed: bool,
@@ -278,8 +277,6 @@ pub struct DismissiblePresence {
     pub about: bool,
     /// The first-run welcome overlay (`FreminalGui::welcome`).
     pub welcome: bool,
-    /// The smart-paste-guard confirmation dialog (`PerWindowState::paste_dialog`).
-    pub paste_dialog: bool,
     /// The consent prompt on screen, if any (`PerWindowState::consent`). It
     /// carries the prompt's id so a prompt replaced by its successor in one
     /// frame still counts as a presence transition.
@@ -1366,13 +1363,6 @@ mod tests {
                 "welcome",
                 DismissiblePresence {
                     welcome: true,
-                    ..base
-                },
-            ),
-            (
-                "paste_dialog",
-                DismissiblePresence {
-                    paste_dialog: true,
                     ..base
                 },
             ),

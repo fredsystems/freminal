@@ -532,7 +532,8 @@ mod tests {
     fn queued_close(gui: &mut super::super::FreminalGui) -> Option<ClosePrompt> {
         match gui.windows.get_mut(&window())?.consent.take_close()? {
             super::super::consent::ConsentRequest::Close(prompt) => Some(prompt),
-            super::super::consent::ConsentRequest::Broadcast(_) => None,
+            super::super::consent::ConsentRequest::Broadcast(_)
+            | super::super::consent::ConsentRequest::Paste(_) => None,
         }
     }
 

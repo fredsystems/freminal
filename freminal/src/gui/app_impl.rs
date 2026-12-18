@@ -2720,34 +2720,10 @@ impl freminal_windowing::App for FreminalGui {
                 all_deferred_actions.push(freminal_common::keybindings::KeyAction::SaveLayout);
             }
 
-            // Smart paste guard confirm dialog.  Shown whenever a
-            // flagged paste is pending for this window.  On confirm, the
-            // resolved (possibly edited) payload is sent to the active pane;
-            // on cancel the paste is discarded.
-            match win.paste_dialog.show(ctx) {
-                super::paste_guard::PasteDialogOutcome::Paste { payload, target } => {
-                    // Route to the pane captured when the dialog opened, not
-                    // the currently-active pane: focus-follows-mouse can change
-                    // the active pane when the cursor moves onto the dialog
-                    // buttons.
-                    Self::send_paste_to_target(&mut win, target, payload);
-                }
-                super::paste_guard::PasteDialogOutcome::Cancelled => {
-                    self.route_freminal_toast(
-                        freminal_common::config::FreminalToastCategory::PasteBlocked,
-                        crate::gui::toast::ToastKind::Warning,
-                        "Paste blocked",
-                        None,
-                        crate::gui::toast::ToastPlacement::WINDOW_CENTERED,
-                    );
-                }
-                super::paste_guard::PasteDialogOutcome::Idle => {}
-            }
-
-            // Consent prompts (broadcast-input confirm, close guard).  The
-            // head of the window's queue is shown and a resolved prompt is
-            // applied here; a pending ForceClose key action resolves a
-            // queued close prompt as Force Close.
+            // Consent prompts (broadcast-input confirm, close guard, smart
+            // paste guard).  The head of the window's queue is shown and a
+            // resolved prompt is applied here; a pending ForceClose key
+            // action resolves a queued close prompt as Force Close.
             self.run_consent_prompts(&mut win, ui, window_id, handle);
 
             // Floating "About Freminal" dialog.  Shown whenever the user
@@ -2825,7 +2801,6 @@ impl freminal_windowing::App for FreminalGui {
                 || self.about_window_open
                 || self.welcome.is_open()
                 || win.renaming_tab.is_some()
-                || win.paste_dialog.is_open()
                 || win.consent.is_open();
 
             // ── Pane border drag-to-resize ───────────────────────────
@@ -4192,9 +4167,9 @@ impl freminal_windowing::App for FreminalGui {
             // `Paste` / `PasteUnsafe` asked for, whose read finished in
             // `on_clipboard_text`. Use the already-read text; do not re-read
             // the clipboard here. Each paste carries the guard mode it is to
-            // run under. A flagged paste opens the confirm dialog, and
-            // `take_pending_paste` yields nothing while it is open, so the
-            // rest wait queued; this drain runs after the dialog is shown, so
+            // run under. A flagged paste opens the paste prompt, and
+            // `take_pending_paste` yields nothing while it is queued, so the
+            // rest wait queued; this drain runs after the prompt is shown, so
             // the frame that resolves it resumes here.
             while let Some(pending) = win.take_pending_paste() {
                 match pending.guard_mode {
@@ -4981,7 +4956,6 @@ impl FreminalGui {
         chrome_damage::DismissiblePresence {
             about: self.about_window_open,
             welcome: self.welcome.is_open(),
-            paste_dialog: win.paste_dialog.is_open(),
             consent_prompt: win.consent.shown_id(),
             save_layout_prompt: self.pending_save_layout.is_some(),
             any_toast: self
@@ -5507,7 +5481,6 @@ impl FreminalGui {
             cancelled_press: super::tab_drag::CancelledPress::default(),
             tab_strip_start: 0,
             pending_menu_actions: Vec::new(),
-            paste_dialog: super::paste_guard::PasteDialog::default(),
             clipboard_reads: super::clipboard_reads::ClipboardReads::default(),
             consent: super::consent::ConsentQueue::default(),
             pending_force_close: false,

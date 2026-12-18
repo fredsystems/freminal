@@ -65,7 +65,24 @@ impl FreminalGui {
         window_id: freminal_windowing::WindowId,
     ) -> SettingsTeardown {
         match outcome {
+            ConsentOutcome::Cancelled(ConsentRequest::Paste(_)) => {
+                self.route_freminal_toast(
+                    freminal_common::config::FreminalToastCategory::PasteBlocked,
+                    crate::gui::toast::ToastKind::Warning,
+                    "Paste blocked",
+                    None,
+                    crate::gui::toast::ToastPlacement::WINDOW_CENTERED,
+                );
+                SettingsTeardown::NotNeeded
+            }
             ConsentOutcome::Idle | ConsentOutcome::Cancelled(_) => SettingsTeardown::NotNeeded,
+            ConsentOutcome::Confirmed(ConsentRequest::Paste(prompt)) => {
+                // Route to the pane captured when the prompt opened, not the
+                // currently-active pane: focus-follows-mouse can change the
+                // active pane when the cursor moves onto the prompt buttons.
+                Self::send_paste_to_target(win, prompt.target(), prompt.confirmed_payload());
+                SettingsTeardown::NotNeeded
+            }
             ConsentOutcome::Confirmed(ConsentRequest::Broadcast(prompt)) => {
                 self.enable_confirmed_broadcast(win, *prompt);
                 SettingsTeardown::NotNeeded
@@ -409,5 +426,83 @@ mod tests {
         assert_eq!(forced_close_outcome(&mut win), ConsentOutcome::Idle);
 
         assert!(win.consent.is_open());
+    }
+
+    /// An app with one single-pane window; the pane's input receiver is returned.
+    fn app_with_one_pane() -> (
+        FreminalGui,
+        PerWindowState,
+        crate::gui::paste_guard::PasteTarget,
+        crossbeam_channel::Receiver<freminal_terminal_emulator::io::InputEvent>,
+    ) {
+        let (mut gui, mut panes) = gui_with_windows(&Config::default(), &[1]);
+        let (pane_id, rx) = panes.remove(0).remove(0);
+        let win = gui
+            .windows
+            .remove(&window_id())
+            .unwrap_or_else(|| panic!("window 1 exists"));
+        let target = crate::gui::paste_guard::PasteTarget {
+            tab_id: TabId::first(),
+            pane_id,
+        };
+        (gui, win, target, rx)
+    }
+
+    fn flagged_prompt(
+        text: &str,
+        target: crate::gui::paste_guard::PasteTarget,
+    ) -> crate::gui::consent::PastePrompt {
+        let analysis = crate::gui::paste_guard::PasteAnalysis::Multiline {
+            line_count: 2,
+            byte_count: text.len(),
+        };
+        crate::gui::consent::PastePrompt::new(text.to_owned(), analysis, target)
+            .unwrap_or_else(|| panic!("flagged"))
+    }
+
+    fn sent_text(
+        rx: &crossbeam_channel::Receiver<freminal_terminal_emulator::io::InputEvent>,
+    ) -> String {
+        rx.try_iter()
+            .filter_map(|event| match event {
+                freminal_terminal_emulator::io::InputEvent::Key(bytes) => {
+                    Some(String::from_utf8_lossy(&bytes).into_owned())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_confirmed_paste_reaches_its_target_pane() {
+        let (mut gui, mut win, target, rx) = app_with_one_pane();
+
+        apply(
+            &mut gui,
+            &mut win,
+            &ConsentOutcome::Confirmed(ConsentRequest::Paste(flagged_prompt("a\nb", target))),
+        );
+
+        assert!(sent_text(&rx).contains("a\nb"));
+    }
+
+    #[test]
+    fn a_cancelled_paste_sends_nothing_and_raises_the_paste_blocked_toast() {
+        let (mut gui, mut win, target, rx) = app_with_one_pane();
+        assert_eq!(gui.toasts.borrow().len(), 0, "setup: no toast yet");
+
+        apply(
+            &mut gui,
+            &mut win,
+            &ConsentOutcome::Cancelled(ConsentRequest::Paste(flagged_prompt("a\nb", target))),
+        );
+
+        assert_eq!(sent_text(&rx), "");
+        assert_eq!(gui.toasts.borrow().len(), 1, "one Paste blocked toast");
+        assert_eq!(
+            gui.toasts.borrow().last_kind(),
+            Some(crate::gui::toast::ToastKind::Warning),
+            "the Paste blocked toast is a warning"
+        );
     }
 }
