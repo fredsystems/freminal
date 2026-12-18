@@ -247,6 +247,18 @@ misplaced module doc from 141.2. 28 integration tests (`tests/xtsave_xtrestore.r
 - **Benchmark:** the buffer and parser rows `freminal-bench-table` names for ED, before
   and after (`performance-benchmarks`).
 
+**Done (2026-12-18).** `EraseDisplayMode::ScreenToScrollback` / `TerminalOutput::ClearDisplayToScrollback`;
+`Buffer::erase_display_to_scrollback` pushes `height` rows as LF at the bottom does (margins
+ignored), keeps the cursor's screen position, lets the scrollback limit evict, then runs the
+ED 2 tail on the new screen; placements, images and command blocks on the old screen survive
+as scrollback. The alternate screen runs ED 2. 11 buffer tests, 3 parser tests, a matrix test,
+3 handler tests (`tests/ed_screen_to_scrollback.rs`). Benchmarks: the existing ED rows cover
+code this change does not touch (`erase_display` and the ED 0/1 paths are unchanged; the
+parser gains one match arm); against the pre-change baseline every row was faster in both
+confirming runs, but the machine was at load 55–77, so the numbers only show no regression,
+not a speed-up. New row `bench_erase_display_to_scrollback`: 200x50 at the cap 27–33 µs,
+80x24 at the cap 8.4–8.6 µs, 80x24 with room 11.7–12.0 µs.
+
 ### 141.5 — Mouse-leave report
 
 - **Scope:** `freminal/src/gui/app_impl.rs` (`on_pointer_presence_lost`),

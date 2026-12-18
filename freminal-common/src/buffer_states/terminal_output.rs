@@ -137,6 +137,11 @@ pub enum TerminalOutput {
     ClearDisplayfromStartofDisplaytoCursor,
     ClearScrollbackandDisplay,
     ClearDisplay,
+    /// `CSI 22 J`: push the visible screen into the scrollback, then leave the
+    /// screen as `ClearDisplay` does (kitty's misc protocol, "Scrolling the
+    /// screen into the scrollback"). On the alternate screen, which has no
+    /// scrollback, it is `ClearDisplay`.
+    ClearDisplayToScrollback,
     CarriageReturn,
     ClearLineForwards,
     ClearLineBackwards,
@@ -327,6 +332,7 @@ impl std::fmt::Display for TerminalOutput {
             Self::ClearScrollbackandDisplay => write!(f, "ClearAll"),
             Self::ClearDisplayfromStartofDisplaytoCursor => write!(f, "ClearBackwards"),
             Self::ClearDisplay => write!(f, "ClearDisplay"),
+            Self::ClearDisplayToScrollback => write!(f, "ClearDisplayToScrollback"),
             Self::CarriageReturn => write!(f, "CarriageReturn"),
             Self::ClearLineForwards => write!(f, "ClearLineForwards"),
             Self::ClearLineBackwards => write!(f, "ClearLineBackwards"),

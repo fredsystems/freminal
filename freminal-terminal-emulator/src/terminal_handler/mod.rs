@@ -1499,6 +1499,9 @@ impl TerminalHandler {
             TerminalOutput::ClearDisplay => {
                 self.handle_erase_in_display(EraseDisplayMode::All);
             }
+            TerminalOutput::ClearDisplayToScrollback => {
+                self.handle_erase_in_display(EraseDisplayMode::ScreenToScrollback);
+            }
             TerminalOutput::ClearScrollbackandDisplay => {
                 self.handle_erase_in_display(EraseDisplayMode::AllWithScrollback);
             }

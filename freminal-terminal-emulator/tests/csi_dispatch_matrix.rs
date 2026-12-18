@@ -527,6 +527,18 @@ fn routed_table_has_no_duplicate_keys() {
 }
 
 #[test]
+fn csi_22_j_is_ed_to_scrollback_not_invalid() {
+    // `J` is one routed key; its parameter picks the output, and 22 is kitty's
+    // push-the-screen-into-the-scrollback form.
+    let (output, outcome) = parse(b"22J");
+    assert_eq!(output, [TerminalOutput::ClearDisplayToScrollback]);
+    assert_eq!(outcome, ParserOutcome::Finished);
+
+    let (output, _) = parse(b"21J");
+    assert_eq!(output, [TerminalOutput::Invalid]);
+}
+
+#[test]
 fn csi_s_with_parameters_is_decslrm() {
     // The one routed key with two handlers: `CSI s` is SCOSC, `CSI Pl ; Pr s`
     // is DECSLRM.
