@@ -622,19 +622,28 @@ mod tests {
     }
 
     #[test]
-    fn gt_prefix_with_intermediate_q_emits_nothing() {
-        // `>`-prefixed + intermediate is not XTVERSION and not DECSCUSR; it is
-        // recognised (kitty multiple-cursors) but unimplemented, so
-        // the parser must emit no output at all.
-        for seq in [&b">0;4 q"[..], b"> q", b">100 q", b">1;2:3:4 q", b">0;4$q"] {
-            let mut parser = AnsiCsiParser::new();
-            let mut output = Vec::new();
-            let mut last = ParserOutcome::Continue;
-            for &b in seq {
-                last = parser.ansiparser_inner_csi(b, &mut output);
-            }
-            assert_eq!(last, ParserOutcome::Finished, "seq {seq:?}");
-            assert_eq!(output, [], "seq {seq:?} must emit nothing");
+    fn gt_prefix_with_a_non_space_intermediate_q_emits_nothing() {
+        // `>`-prefixed + a `$` intermediate is neither XTVERSION, DECSCUSR nor
+        // kitty multiple cursors (which needs a space), so it is recognised and
+        // unhandled: the parser must emit no output at all.
+        let mut parser = AnsiCsiParser::new();
+        let mut output = Vec::new();
+        let mut last = ParserOutcome::Continue;
+        for &b in b">0;4$q" {
+            last = parser.ansiparser_inner_csi(b, &mut output);
+        }
+        assert_eq!(last, ParserOutcome::Finished);
+        assert_eq!(output, []);
+    }
+
+    #[test]
+    fn gt_prefix_with_space_q_is_multiple_cursors_not_xtversion() {
+        for seq in [&b">0;4 q"[..], b"> q", b">100 q", b">1;2:3:4 q"] {
+            let output = parse_csi_sequence(seq);
+            assert!(
+                matches!(output.as_slice(), [TerminalOutput::MultiCursor(_)]),
+                "seq {seq:?} gave {output:?}"
+            );
         }
     }
 

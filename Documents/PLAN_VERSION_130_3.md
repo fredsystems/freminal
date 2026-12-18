@@ -556,6 +556,13 @@ screen rows when scrolled back (differs from kitty, by ruling R103.4).
   unknown shape or type; empty and malformed groups per 103.1; `CSI > SP q`, `> 100 SP q`
   and `> 101 SP q` parse as queries; `CSI > 0;4 SP q` no longer reaches XTVERSION.
 
+**Done (2026-12-18).** Types in `buffer_states/multi_cursor.rs`; parser in
+`csi_commands/multi_cursor.rs` behind a `(Greater, Space)` dispatch arm. Coordinates are
+kept as written (a missing number is `0`) for the handler to clip; `MAX_MULTI_CURSOR_TARGETS`
+(half the CSI cap) bounds the target list; colour groups read a fixed four-value array. An
+empty colour value is `0`, as an empty coordinate is. The handler ignores the new variant
+until 103.3.
+
 ### 103.3 — Handler state, clears and replies
 
 - **Scope:** `terminal_handler/multi_cursor.rs` (new), `terminal_handler/mod.rs` (one

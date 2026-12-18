@@ -2232,7 +2232,12 @@ impl TerminalHandler {
             //   variants added in future will not cause a compile error or
             //   panic here.  Any variant that needs buffer-level handling must
             //   be added as an explicit arm above.
-            TerminalOutput::Invalid | TerminalOutput::Skipped | _ => {}
+            // `MultiCursor` — TODO(103.3): apply the command to the extra-cursor
+            //   state; until then it is ignored here as well.
+            TerminalOutput::Invalid
+            | TerminalOutput::Skipped
+            | TerminalOutput::MultiCursor(_)
+            | _ => {}
         }
     }
 }
