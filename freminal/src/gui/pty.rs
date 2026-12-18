@@ -1782,6 +1782,9 @@ fn spawn_pty_consumer_thread(
             // Helper closure: a held pane's child has ended.  Show how it
             // ended, locally, publish that, and tell the GUI to keep the pane.
             let hold_pane = |emulator: &mut TerminalEmulator, status: ChildExitStatus| {
+                // Whatever the child reported as running or blocked has ended
+                // with it; `done` and `error` records stay for the user.
+                emulator.note_child_exited();
                 emulator.handle_incoming_data(&held_exit_bytes(status));
                 post_event(
                     emulator,

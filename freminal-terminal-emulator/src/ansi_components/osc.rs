@@ -8,12 +8,15 @@ use crate::ansi_components::tracer::{
     escape_sequence_for_log_bounded, lossy_sequence_for_log_bounded,
 };
 use crate::error::AnsiParseError;
-use freminal_common::buffer_states::ftcs::{is_known_ftcs_marker, parse_ftcs_params};
+use freminal_common::buffer_states::ftcs::{
+    MAX_FTCS_ITEMS, is_known_ftcs_marker, parse_ftcs_params,
+};
 use freminal_common::buffer_states::osc::{AnsiOscToken, AnsiOscType, OscTarget, UrlResponse};
 use freminal_common::buffer_states::program_status::{
     MAX_PROGRAM_STATUS_SEQUENCE_BYTES, PROGRAM_STATUS_FRAMING_BYTES,
 };
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
+use freminal_common::key_value::{KeyValueItem, KeyValueSeparator, tokenize};
 
 use super::osc_clipboard::{MAX_OSC52_WRITE_BYTES, handle_osc_clipboard};
 use super::osc_colors::{
@@ -549,6 +552,17 @@ fn handle_osc_url(raw_params: &[u8], output: &mut Vec<TerminalOutput>) -> Parser
     ParserOutcome::Finished
 }
 
+/// Whether the first item of an FTCS `body` is the bare marker `A`
+/// (`OSC 133 ; A`), however many parameters follow and whether or not the
+/// `freminal=1` tag is among them. Counted like the FTCS parser counts: empty
+/// items are skipped and the marker is the first remaining item.
+fn is_bare_prompt_start(body: &[u8]) -> bool {
+    matches!(
+        tokenize(body, KeyValueSeparator::Semicolon, MAX_FTCS_ITEMS).next(),
+        Some(Ok(KeyValueItem::Bare(b"A")))
+    )
+}
+
 /// Handle OSC 133 (FTCS) from the raw body.
 ///
 /// The FTCS items are everything after the first `;` of `raw_params` (the body
@@ -560,6 +574,14 @@ fn handle_osc_ftcs(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
         .position(|b| *b == b';')
         .and_then(|sep| raw_params.get(sep + 1..))
         .unwrap_or_default();
+
+    // A prompt start from any emitter ends in-flight program-status records.
+    // The signal is pushed first and carries nothing; the tagged-marker gate
+    // below is untouched, so every other OSC 133 consumer still sees only
+    // `freminal=1` markers.
+    if is_bare_prompt_start(body) {
+        output.push(TerminalOutput::OscResponse(AnsiOscType::PromptStartSeen));
+    }
 
     if let Some(marker) = parse_ftcs_params(body) {
         output.push(TerminalOutput::OscResponse(AnsiOscType::Ftcs(marker)));
@@ -1046,11 +1068,48 @@ mod tests {
     fn osc133_ftcs_prompt_start() {
         // OSC 133 ; A ; freminal=1 ; fid=t1 BEL — FTCS prompt start (freminal format)
         let output = feed_osc(b"133;A;freminal=1;fid=t1\x07");
-        assert_eq!(output.len(), 1);
+        assert_eq!(output.len(), 2);
+        assert_eq!(output[0], prompt_start_seen());
         assert!(matches!(
-            &output[0],
+            &output[1],
             TerminalOutput::OscResponse(AnsiOscType::Ftcs(_))
         ));
+    }
+
+    /// The signal an `OSC 133 ; A` from any emitter pushes ahead of whatever
+    /// the tagged-marker gate pushes.
+    fn prompt_start_seen() -> TerminalOutput {
+        TerminalOutput::OscResponse(AnsiOscType::PromptStartSeen)
+    }
+
+    #[test]
+    fn osc133_prompt_start_signal_only_for_the_bare_a_marker() {
+        for seq in [
+            &b"133;A\x07"[..],
+            b"133;A;aid=1\x07",
+            b"133;;A\x07",
+            b"133;A;freminal=1;fid=x\x07",
+        ] {
+            assert_eq!(feed_osc(seq).first(), Some(&prompt_start_seen()), "{seq:?}");
+        }
+        for seq in [
+            &b"133;B\x07"[..],
+            b"133;C\x07",
+            b"133;D;0\x07",
+            b"133;P;k=i\x07",
+            b"133;Z\x07",
+            b"133;AB\x07",
+            b"133;a\x07",
+            b"133;x;A\x07",
+            b"133;A=1\x07",
+            b"133;B;freminal=1;fid=x\x07",
+            b"133\x07",
+        ] {
+            assert!(
+                !feed_osc(seq).contains(&prompt_start_seen()),
+                "{seq:?} must not signal a prompt start"
+            );
+        }
     }
 
     #[test]
@@ -1090,9 +1149,10 @@ mod tests {
     fn osc133_ftcs_plain_marker_silently_consumed() {
         // OSC 133 ; A BEL — plain marker without freminal=1 is silently dropped
         let output = feed_osc(b"133;A\x07");
-        assert!(
-            output.is_empty(),
-            "plain marker without freminal=1 must produce no output"
+        assert_eq!(
+            output,
+            [prompt_start_seen()],
+            "plain marker without freminal=1 produces only the prompt-start signal, no FTCS marker"
         );
     }
 
@@ -1100,9 +1160,10 @@ mod tests {
     fn osc133_ftcs_foreign_marker_silently_consumed() {
         // OSC 133 ; A ; aid=12345 BEL — WezTerm-style marker is silently dropped
         let output = feed_osc(b"133;A;aid=12345\x07");
-        assert!(
-            output.is_empty(),
-            "foreign marker without freminal=1 must produce no output"
+        assert_eq!(
+            output,
+            [prompt_start_seen()],
+            "foreign marker without freminal=1 produces only the prompt-start signal, no FTCS marker"
         );
     }
 
@@ -1670,8 +1731,13 @@ mod tests {
     // ── OSC 133 parsed from the raw body ────────────────────────────────────
 
     fn ftcs_marker(output: &[TerminalOutput]) -> &FtcsMarker {
+        // A prompt start also pushes the prompt-start signal ahead of it.
         match output {
-            [TerminalOutput::OscResponse(AnsiOscType::Ftcs(marker))] => marker,
+            [TerminalOutput::OscResponse(AnsiOscType::Ftcs(marker))]
+            | [
+                TerminalOutput::OscResponse(AnsiOscType::PromptStartSeen),
+                TerminalOutput::OscResponse(AnsiOscType::Ftcs(marker)),
+            ] => marker,
             other => panic!("expected a single FTCS marker, got {other:?}"),
         }
     }
@@ -1693,7 +1759,11 @@ mod tests {
     fn osc133_non_utf8_fid_is_dropped_without_invalid() {
         let (output, outcome) = feed_osc_with_outcome(b"133;A;freminal=1;fid=\xe9\x07");
         assert_no_invalid(&output, &outcome);
-        assert_eq!(output, []);
+        assert_eq!(
+            output,
+            [prompt_start_seen()],
+            "no FTCS marker, only the signal"
+        );
     }
 
     #[test]

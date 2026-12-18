@@ -557,6 +557,16 @@ impl TerminalEmulator {
         self.pty_io.as_ref().map(|io| io.child_exit_rx.clone())
     }
 
+    /// Tell the emulator its child process has exited.
+    ///
+    /// Drops the program-status records that describe a running or blocked
+    /// program (`working`, `blocked`); `idle`, `done` and `error` stay. Called
+    /// by the PTY consumer on the thread that owns the emulator, once it
+    /// learns the child ended.
+    pub fn note_child_exited(&mut self) {
+        self.internal.handler.note_child_exited();
+    }
+
     /// Extract text from the full buffer for a selection range.
     ///
     /// Rows are stable logical [`RowNumber`]s and columns are 0-indexed.

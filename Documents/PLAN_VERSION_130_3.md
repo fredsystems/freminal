@@ -907,6 +907,13 @@ PS26 has nothing to limit while no record causes a notification or sound (R186.1
   the reply never contains report content; an untagged (foreign) OSC 133 A drops `working`
   and `blocked` but changes nothing else freminal does with OSC 133.
 
+**Done (2026-12-18).** `ProgramStatusRecords` on the handler (clock per report, generation per
+change), `AnsiOscType::PromptStartSeen` pushed for any bare `133;A` ahead of the unchanged
+tagged-marker gate, `TerminalEmulator::note_child_exited` called from `hold_pane`, RIS clears
+(`reset_in_flight_transfers` extracted to keep `reset` under the line limit). `effective_app`
+skips ancestors without a record or `app`. The `hold_pane` call is tested in 186.3, once the
+snapshot carries the records. 14899 tests.
+
 ### 186.3 — Snapshot transport
 
 - **Scope:** `snapshot.rs`, `interface.rs` (`build_snapshot`, generation cache), tests.

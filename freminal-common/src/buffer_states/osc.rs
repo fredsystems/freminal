@@ -356,6 +356,13 @@ pub enum AnsiOscType {
     /// OSC 7501 — a validated Program Status Protocol report or query. A
     /// sequence the parser rejects produces nothing.
     ProgramStatus(ProgramStatusCommand),
+    /// An `OSC 133 ; A` was seen, from any emitter, tagged or not.
+    ///
+    /// Untrusted and carrying nothing: the shell-integration gate still drops
+    /// an untagged marker for every other purpose. Only the program-status
+    /// records consume it, and the one thing it can do there is remove
+    /// `working` and `blocked` records, so it needs no trust.
+    PromptStartSeen,
 }
 
 /// Which OSC sequence produced a one-way text notification, so the GUI can
@@ -425,6 +432,7 @@ impl std::fmt::Display for AnsiOscType {
             Self::Progress(update) => write!(f, "Progress({update:?})"),
             Self::ConEmuWorkingDirectory(path) => write!(f, "ConEmuWorkingDirectory({path:?})"),
             Self::ProgramStatus(command) => write!(f, "ProgramStatus({command})"),
+            Self::PromptStartSeen => write!(f, "PromptStartSeen"),
         }
     }
 }
@@ -1189,6 +1197,11 @@ mod tests {
             AnsiOscType::ProgramStatus(ProgramStatusCommand::Query).to_string(),
             "ProgramStatus(Query)"
         );
+    }
+
+    #[test]
+    fn display_ansi_osc_prompt_start_seen() {
+        assert_eq!(AnsiOscType::PromptStartSeen.to_string(), "PromptStartSeen");
     }
 
     #[test]
