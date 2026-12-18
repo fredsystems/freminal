@@ -831,9 +831,12 @@ kitty conformance). Branch `task-186/program-status`, one PR against `main`.
 
 ### 186.2 — Records, lifetime and the query reply
 
-- **Scope:** a new `terminal_handler/program_status.rs`, `terminal_handler/osc.rs` (the arm
-  and the trusted OSC 133 A hook), `reset.rs`, the PTY consumer's child-exit path
-  (`io/pty.rs`), tests (`tests/` integration file).
+- **Scope:** a new `terminal_handler/program_status.rs`, `terminal_handler/osc.rs` (the
+  OSC 7501 arm, and the hook that consumes the untagged prompt-start signal),
+  `ansi_components/osc.rs` (`handle_osc_ftcs`: emit the bare prompt-start signal for every
+  OSC 133 A, tagged or not, without changing what the `freminal=1` gate passes to other
+  consumers), `reset.rs`, the PTY consumer's child-exit path (`freminal/src/gui/pty.rs`),
+  tests (`tests/` integration file).
 - **What:** replace-on-report, `clear` with descendants, `app` inheritance, LRU eviction at
   256, the lifetime rules, RIS clears and DECSTR keeps, the query reply through the handler
   reply path (FIFO before DA1, S8C1T-aware; `freminal-reply-path`).
