@@ -770,6 +770,25 @@ from five GUI sites and creates the directory as a side effect, which is how
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `185.CN` entry.
 
+- **Done (2026-12-18).** No blocking findings. Fixed: R1 (the picker is not drawn while
+  another dialog is open), R2 (`modal_open` / `modal_other_than_layout_picker_open`, tested),
+  R3 (a misplaced test doc line), R4 (a dead match arm), R5 (keys in press order, only
+  unmodified presses taken, applied after the filter takes the frame's text), R6 (a headless
+  row-click test, which also widened rows to the full list width). The one pre-existing gap
+  it found is 185.C1.
+
+### Task 185 cleanup entries
+
+- **185.C1 — Queued raw keys can reach the terminal on the frame a dialog closes.**
+  - **Surfaced:** the 185.5 review (pre-existing; every dialog shares it).
+  - **Impact:** the drain of `pending_raw_keys` in `app_impl.rs` is gated on
+    `ui_overlay_open`, which is already false on the frame a dialog closes itself, while the
+    terminal widget also holds input back for one trailing frame
+    (`overlay_was_open_last_frame`). A keypad or media key queued on that frame reaches the PTY.
+  - **Fix:** gate the drain on the same trailing suppression the widget uses.
+  - **Verification:** a test that a raw key queued on the closing frame is dropped.
+  - **Scheduling:** this task, after the 185.5 review fixes.
+
 ## Task 186 — Kitty Program Status Protocol (OSC 7501) (v0.13.3)
 
 **Goal.** Implement the Program Status Protocol, revision 0.4 (2026-10-10), which kitty

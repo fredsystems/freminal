@@ -2722,12 +2722,10 @@ impl freminal_windowing::App for FreminalGui {
 
             // Layout picker.  A floating overlay, so it is available whether
             // or not the menu bar is shown.
-            let picker_outcome = win.layout_picker.show(
-                ctx,
-                &self.discovered_layouts,
-                self.layout_library_dir.as_deref(),
-            );
-            self.handle_layout_picker_outcome(picker_outcome);
+            // While another dialog is up the picker is not drawn (it stays
+            // open and returns when that dialog closes), so it neither takes
+            // that dialog's Enter and Escape nor fights it for focus.
+            self.show_layout_picker(ctx, &mut win);
 
             // Smart paste guard confirm dialog.  Shown whenever a
             // flagged paste is pending for this window.  On confirm, the
@@ -2905,14 +2903,9 @@ impl freminal_windowing::App for FreminalGui {
                 // not reach the terminal. It also forces every frame of the
                 // drag to present in full.
                 || drawn_tab_bar_drag == chrome_damage::TabBarDragState::Dragging
-                || self.pending_save_layout.is_some()
-                || self.about_window_open
-                || self.welcome.is_open()
-                || win.renaming_tab.is_some()
-                || win.paste_dialog.is_open()
-                || win.layout_picker.is_open()
-                || win.broadcast_dialog.is_open()
-                || win.close_dialog.is_open();
+                // Every dialog and in-window text editor, the tab rename
+                // included, takes the keyboard from the terminal.
+                || self.modal_open(&win);
 
             // ── Pane border drag-to-resize ───────────────────────────
             //
@@ -5051,6 +5044,29 @@ impl FreminalGui {
         );
     }
 
+    /// Whether any dialog or in-window text editor other than the layout
+    /// picker is open: the Save Layout prompt, About, Welcome, the tab rename
+    /// editor, and the paste, broadcast and close dialogs.
+    ///
+    /// The picker yields to these (it is not drawn while one is open), so the
+    /// two never contend for Enter, Escape or focus.
+    pub(super) const fn modal_other_than_layout_picker_open(&self, win: &PerWindowState) -> bool {
+        self.pending_save_layout.is_some()
+            || self.about_window_open
+            || self.welcome.is_open()
+            || win.renaming_tab.is_some()
+            || win.paste_dialog.is_open()
+            || win.broadcast_dialog.is_open()
+            || win.close_dialog.is_open()
+    }
+
+    /// Whether any dialog or in-window text editor is open, the layout picker
+    /// included. While true the terminal must release keyboard focus and
+    /// ignore input (`ui_overlay_open`).
+    const fn modal_open(&self, win: &PerWindowState) -> bool {
+        self.modal_other_than_layout_picker_open(win) || win.layout_picker.is_open()
+    }
+
     /// Sample the presence of every dismissible chrome element.
     ///
     /// Called twice per `update()` for the window being rendered — once as
@@ -7035,6 +7051,41 @@ mod tab_label_damage_tests {
         gui.windows
             .remove(&WindowId::for_test(1))
             .expect("window 1 exists")
+    }
+
+    #[test]
+    fn the_layout_picker_raises_modal_open_but_not_the_other_modal_predicate() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        // A first run opens the welcome overlay; it is a modal of its own.
+        let _ = gui.welcome.dismiss();
+        let mut win = window(1);
+        assert!(!gui.modal_open(&win));
+
+        win.layout_picker.open();
+        assert!(gui.modal_open(&win));
+        assert!(!gui.modal_other_than_layout_picker_open(&win));
+    }
+
+    #[test]
+    fn each_other_modal_raises_both_modal_predicates() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let _ = gui.welcome.dismiss();
+        let win = window(1);
+
+        gui.pending_save_layout = Some(String::new());
+        assert!(gui.modal_other_than_layout_picker_open(&win));
+        assert!(gui.modal_open(&win));
+        gui.pending_save_layout = None;
+
+        gui.about_window_open = true;
+        assert!(gui.modal_other_than_layout_picker_open(&win));
+        assert!(gui.modal_open(&win));
+        gui.about_window_open = false;
+
+        let mut renaming = window(1);
+        renaming.renaming_tab = Some(renaming.tabs.active_tab().id);
+        assert!(gui.modal_other_than_layout_picker_open(&renaming));
+        assert!(gui.modal_open(&renaming));
     }
 
     #[test]

@@ -963,7 +963,6 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(InputEvent::Key(b)) if b == b"ls\n"));
     }
 
-    /// `atomic_write` creates the destination with the given contents.
     /// A library entry for the file at `path`, named `name`.
     fn summary(path: std::path::PathBuf, name: &str) -> freminal_common::layout::LayoutSummary {
         freminal_common::layout::LayoutSummary {
@@ -1017,6 +1016,7 @@ mod tests {
         );
     }
 
+    /// `atomic_write` creates the destination with the given contents.
     #[test]
     fn atomic_write_creates_file() {
         let dir = tempfile::TempDir::new().expect("tempdir");

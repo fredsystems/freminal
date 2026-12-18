@@ -20,11 +20,12 @@
 
 use std::path::Path;
 
-use egui::{Align2, Color32, Frame, Key, Modifiers};
+use egui::{Align2, Color32, Frame, Key};
 use freminal_common::layout::LayoutSummary;
 
 use super::FreminalGui;
 use super::hover_cursor::HoverAffordance;
+use super::window::PerWindowState;
 
 /// What the picker asks of its owner after a frame.
 #[derive(Debug, Clone)]
@@ -90,23 +91,28 @@ pub(super) fn filter_layouts(layouts: &[LayoutSummary], query: &str) -> Vec<usiz
         .collect()
 }
 
-/// The selection after `key` moves it one row up or down in a list of `len`
-/// rows, wrapping at both ends. Other keys keep it. An empty list selects
-/// row 0.
-fn step_selection(selected: usize, len: usize, key: PickerKey) -> usize {
+/// A one-row move of the selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Up,
+    Down,
+}
+
+/// The selection after moving one row in a list of `len` rows, wrapping at
+/// both ends. An empty list selects row 0.
+const fn step_selection(selected: usize, len: usize, step: Step) -> usize {
     if len == 0 {
         return 0;
     }
-    match key {
-        PickerKey::Up => {
+    match step {
+        Step::Up => {
             if selected == 0 || selected >= len {
                 len - 1
             } else {
                 selected - 1
             }
         }
-        PickerKey::Down => (selected + 1) % len,
-        PickerKey::Enter | PickerKey::Escape => selected.min(len - 1),
+        Step::Down => (selected + 1) % len,
     }
 }
 
@@ -117,16 +123,12 @@ fn clamp_selection(selected: usize, len: usize) -> usize {
 }
 
 /// What `key` does with `selected` highlighted in a filtered list of `len`.
-pub(super) fn key_effect(key: PickerKey, selected: usize, len: usize) -> KeyEffect {
+pub(super) const fn key_effect(key: PickerKey, selected: usize, len: usize) -> KeyEffect {
     match key {
         PickerKey::Escape => KeyEffect::Close,
-        PickerKey::Up | PickerKey::Down => {
-            if len == 0 {
-                KeyEffect::None
-            } else {
-                KeyEffect::Select(step_selection(selected, len, key))
-            }
-        }
+        PickerKey::Up | PickerKey::Down if len == 0 => KeyEffect::None,
+        PickerKey::Up => KeyEffect::Select(step_selection(selected, len, Step::Up)),
+        PickerKey::Down => KeyEffect::Select(step_selection(selected, len, Step::Down)),
         PickerKey::Enter => {
             if selected < len {
                 KeyEffect::Load(selected)
@@ -135,6 +137,55 @@ pub(super) fn key_effect(key: PickerKey, selected: usize, len: usize) -> KeyEffe
             }
         }
     }
+}
+
+/// Play `keys`, in press order, against a list of `len` rows with `selected`
+/// highlighted. Returns the resulting selection and the decision that ended
+/// the sequence (a load or a close), or [`KeyEffect::None`] if none did. Keys
+/// after the deciding one are dropped.
+fn resolve_keys(keys: &[PickerKey], mut selected: usize, len: usize) -> (usize, KeyEffect) {
+    for &key in keys {
+        match key_effect(key, selected, len) {
+            KeyEffect::None => {}
+            KeyEffect::Select(row) => selected = row,
+            decisive @ (KeyEffect::Load(_) | KeyEffect::Close) => return (selected, decisive),
+        }
+    }
+    (selected, KeyEffect::None)
+}
+
+/// The picker key `key` stands for, if any.
+const fn picker_key(key: Key) -> Option<PickerKey> {
+    match key {
+        Key::ArrowUp => Some(PickerKey::Up),
+        Key::ArrowDown => Some(PickerKey::Down),
+        Key::Enter => Some(PickerKey::Enter),
+        Key::Escape => Some(PickerKey::Escape),
+        _ => None,
+    }
+}
+
+/// Remove the picker's key presses from this frame's input and return them in
+/// press order. Only presses with no modifiers at all are taken, so
+/// Shift+Enter and the like stay with whoever else wants them.
+fn take_picker_keys(input: &mut egui::InputState) -> Vec<PickerKey> {
+    let mut taken = Vec::new();
+    input.events.retain(|event| {
+        if let egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = event
+            && modifiers.is_none()
+            && let Some(picker_key) = picker_key(*key)
+        {
+            taken.push(picker_key);
+            return false;
+        }
+        true
+    });
+    taken
 }
 
 impl LayoutPicker {
@@ -175,30 +226,14 @@ impl LayoutPicker {
 
         let mut outcome = LayoutPickerOutcome::Idle;
 
-        // Consume before the filter field is added so Enter and the arrows do
-        // not also act on the TextEdit.
-        for (egui_key, key) in [
-            (Key::ArrowUp, PickerKey::Up),
-            (Key::ArrowDown, PickerKey::Down),
-            (Key::Enter, PickerKey::Enter),
-            (Key::Escape, PickerKey::Escape),
-        ] {
-            if !ctx.input_mut(|i| i.consume_key(Modifiers::NONE, egui_key)) {
-                continue;
-            }
-            match key_effect(key, state.selected, filtered.len()) {
-                KeyEffect::None => {}
-                KeyEffect::Select(row) => state.selected = row,
-                KeyEffect::Load(row) => {
-                    if let Some(layout) = filtered.get(row).and_then(|&i| layouts.get(i)) {
-                        outcome = LayoutPickerOutcome::Load(layout.clone());
-                    }
-                }
-                KeyEffect::Close => outcome = LayoutPickerOutcome::Closed,
-            }
-        }
+        // Take the keys before the filter field is added so Enter and the
+        // arrows do not also act on the TextEdit. They are applied after the
+        // field has taken this frame's typed text, so they act on the list the
+        // user is looking at.
+        let keys = ctx.input_mut(take_picker_keys);
 
         egui::Window::new("Load Layout")
+            .id(window_id())
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
@@ -219,11 +254,20 @@ impl LayoutPicker {
                 if !response.has_focus() {
                     response.request_focus();
                 }
-                if response.changed() {
-                    // The filter just changed: re-derive the rows so the
-                    // list drawn below matches the text above it.
-                    filtered = filter_layouts(layouts, &state.query);
-                    state.selected = clamp_selection(state.selected, filtered.len());
+                // Re-derive the rows from the text as it stands now, so the
+                // keys and the list drawn below agree with the field above.
+                filtered = filter_layouts(layouts, &state.query);
+                state.selected = clamp_selection(state.selected, filtered.len());
+                let (selected, decision) = resolve_keys(&keys, state.selected, filtered.len());
+                state.selected = selected;
+                match decision {
+                    KeyEffect::Load(row) => {
+                        if let Some(layout) = filtered.get(row).and_then(|&i| layouts.get(i)) {
+                            outcome = LayoutPickerOutcome::Load(layout.clone());
+                        }
+                    }
+                    KeyEffect::Close => outcome = LayoutPickerOutcome::Closed,
+                    KeyEffect::None | KeyEffect::Select(_) => {}
                 }
 
                 ui.separator();
@@ -260,6 +304,23 @@ impl LayoutPicker {
 }
 
 impl FreminalGui {
+    /// Draw `win`'s layout picker for this frame and act on its outcome.
+    ///
+    /// While any other dialog is open the picker is not drawn: it stays open
+    /// and returns when that dialog closes, so it neither takes the other
+    /// dialog's Enter and Escape nor fights it for focus.
+    pub(super) fn show_layout_picker(&mut self, ctx: &egui::Context, win: &mut PerWindowState) {
+        if self.modal_other_than_layout_picker_open(win) {
+            return;
+        }
+        let outcome = win.layout_picker.show(
+            ctx,
+            &self.discovered_layouts,
+            self.layout_library_dir.as_deref(),
+        );
+        self.handle_layout_picker_outcome(outcome);
+    }
+
     /// Act on what the layout picker decided this frame: a chosen layout is
     /// queued to replace the updating window's tabs, exactly as the Layouts
     /// menu does it. The picker has already closed itself for a choice or a
@@ -270,6 +331,11 @@ impl FreminalGui {
             LayoutPickerOutcome::Idle | LayoutPickerOutcome::Closed => {}
         }
     }
+}
+
+/// The picker window's id, fixed so a test can find where it was placed.
+fn window_id() -> egui::Id {
+    egui::Id::unique("layout_picker_window")
 }
 
 /// The one-line hint shown when the library has no layouts.
@@ -292,6 +358,9 @@ fn layout_row(ui: &mut egui::Ui, layout: &LayoutSummary, selected: bool) -> egui
         .fill(fill)
         .inner_margin(egui::Margin::symmetric(4, 2))
         .show(ui, |ui| {
+            // Span the list so the whole row, not just its text, is the
+            // click target and the selection highlight.
+            ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(&layout.name).truncate());
                 if let Some(description) = &layout.description {
@@ -307,6 +376,8 @@ fn layout_row(ui: &mut egui::Ui, layout: &LayoutSummary, selected: bool) -> egui
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+
+    use egui::Modifiers;
 
     use super::*;
     use crate::gui::test_support::gui_with_layout_library;
@@ -343,11 +414,11 @@ mod tests {
 
     #[test]
     fn selection_wraps_at_both_ends() {
-        assert_eq!(step_selection(0, 3, PickerKey::Down), 1);
-        assert_eq!(step_selection(2, 3, PickerKey::Down), 0);
-        assert_eq!(step_selection(1, 3, PickerKey::Up), 0);
-        assert_eq!(step_selection(0, 3, PickerKey::Up), 2);
-        assert_eq!(step_selection(0, 0, PickerKey::Down), 0);
+        assert_eq!(step_selection(0, 3, Step::Down), 1);
+        assert_eq!(step_selection(2, 3, Step::Down), 0);
+        assert_eq!(step_selection(1, 3, Step::Up), 0);
+        assert_eq!(step_selection(0, 3, Step::Up), 2);
+        assert_eq!(step_selection(0, 0, Step::Down), 0);
     }
 
     #[test]
@@ -395,24 +466,19 @@ mod tests {
         assert!(!picker.is_open());
     }
 
-    /// Run one headless frame with `key` pressed and return the outcome.
-    fn frame_with_key(
+    /// Run one headless frame in `ctx` with `events` delivered and return the
+    /// outcome.
+    fn frame_with_events(
+        ctx: &egui::Context,
         picker: &mut LayoutPicker,
         layouts: &[LayoutSummary],
-        key: Option<Key>,
+        events: Vec<egui::Event>,
     ) -> LayoutPickerOutcome {
-        let ctx = egui::Context::default();
-        let events = key
-            .map(|key| egui::Event::Key {
-                key,
-                physical_key: Some(key),
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            })
-            .into_iter()
-            .collect();
         let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
             events,
             ..Default::default()
         };
@@ -422,6 +488,139 @@ mod tests {
         });
         output.drop_without_applying_deltas();
         outcome
+    }
+
+    fn key_event(key: Key, modifiers: Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    /// Run one headless frame with `key` pressed and return the outcome.
+    fn frame_with_key(
+        picker: &mut LayoutPicker,
+        layouts: &[LayoutSummary],
+        key: Option<Key>,
+    ) -> LayoutPickerOutcome {
+        let events = key
+            .map(|key| key_event(key, Modifiers::NONE))
+            .into_iter()
+            .collect();
+        frame_with_events(&egui::Context::default(), picker, layouts, events)
+    }
+
+    #[test]
+    fn typed_text_narrows_the_list_before_enter_picks_from_it() {
+        let mut picker = LayoutPicker::default();
+        picker.open();
+        let layouts = library();
+        // The filter field takes focus on the first frame, so typing starts on
+        // the second.
+        let ctx = egui::Context::default();
+        frame_with_events(&ctx, &mut picker, &layouts, Vec::new());
+        let outcome = frame_with_events(
+            &ctx,
+            &mut picker,
+            &layouts,
+            vec![
+                egui::Event::Text("ops".to_owned()),
+                key_event(Key::Enter, Modifiers::NONE),
+            ],
+        );
+        // "ops" matches Ops (row 1) and devops (row 2); the highlight is the
+        // first of the narrowed list, not the first of the full one.
+        assert!(matches!(outcome, LayoutPickerOutcome::Load(l) if l.name == "Ops"));
+    }
+
+    #[test]
+    fn keys_apply_in_press_order() {
+        let mut picker = LayoutPicker::default();
+        picker.open();
+        let layouts = library();
+        // Down then Up lands back on the first row; Up then Down would land
+        // on the second.
+        let outcome = frame_with_events(
+            &egui::Context::default(),
+            &mut picker,
+            &layouts,
+            vec![
+                key_event(Key::ArrowDown, Modifiers::NONE),
+                key_event(Key::ArrowUp, Modifiers::NONE),
+                key_event(Key::Enter, Modifiers::NONE),
+            ],
+        );
+        assert!(matches!(outcome, LayoutPickerOutcome::Load(l) if l.name == "Dev"));
+    }
+
+    #[test]
+    fn a_modified_enter_is_not_taken() {
+        let mut picker = LayoutPicker::default();
+        picker.open();
+        let outcome = frame_with_events(
+            &egui::Context::default(),
+            &mut picker,
+            &library(),
+            vec![key_event(Key::Enter, Modifiers::SHIFT)],
+        );
+        assert!(matches!(outcome, LayoutPickerOutcome::Idle));
+        assert!(picker.is_open());
+    }
+
+    /// Click at `pos` in `ctx`: move, press and release on separate frames.
+    fn click_at(
+        ctx: &egui::Context,
+        picker: &mut LayoutPicker,
+        layouts: &[LayoutSummary],
+        pos: egui::Pos2,
+    ) -> LayoutPickerOutcome {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame_with_events(ctx, picker, layouts, vec![egui::Event::PointerMoved(pos)]);
+        frame_with_events(ctx, picker, layouts, vec![button(true)]);
+        frame_with_events(ctx, picker, layouts, vec![button(false)])
+    }
+
+    /// Scan down (or up) the picker's window, clicking until a click loads a
+    /// layout, and return what it loaded. The rows' rectangles are not
+    /// exposed, so the click position is found by sweeping the window.
+    fn click_sweep(layouts: &[LayoutSummary], from_bottom: bool) -> Option<String> {
+        let ctx = egui::Context::default();
+        let mut picker = LayoutPicker::default();
+        picker.open();
+        for _ in 0..3 {
+            frame_with_events(&ctx, &mut picker, layouts, Vec::new());
+        }
+        let rect = ctx.memory(|m| m.area_rect(window_id()))?;
+        let mut ys: Vec<f32> = (0u8..60)
+            .map(|i| f32::from(i).mul_add(4.0, rect.top() + 4.0))
+            .take_while(|y| *y < rect.bottom())
+            .collect();
+        if from_bottom {
+            ys.reverse();
+        }
+        for y in ys {
+            let pos = egui::pos2(rect.left() + 40.0, y);
+            if let LayoutPickerOutcome::Load(layout) = click_at(&ctx, &mut picker, layouts, pos) {
+                assert!(!picker.is_open());
+                return Some(layout.name);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn clicking_a_row_loads_that_layout() {
+        let layouts = library();
+        assert_eq!(click_sweep(&layouts, false).as_deref(), Some("Dev"));
+        assert_eq!(click_sweep(&layouts, true).as_deref(), Some("devops"));
     }
 
     fn library_file(dir: &Path) -> LayoutSummary {
@@ -475,6 +674,49 @@ mod tests {
 
         assert!(!picker.is_open());
         assert!(gui.pending_load_layout.is_some());
+    }
+
+    #[test]
+    fn the_picker_is_not_drawn_and_takes_no_keys_while_another_modal_is_open() {
+        let (mut gui, _panes, dir) = gui_with_layout_library(&Config::default(), &[1]);
+        let _ = gui.welcome.dismiss();
+        gui.discovered_layouts = vec![library_file(dir.path())];
+        let mut win = gui
+            .windows
+            .remove(&freminal_windowing::WindowId::for_test(1))
+            .expect("window 1 exists");
+        win.layout_picker.open();
+        gui.pending_save_layout = Some(String::new());
+
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            events: vec![key_event(Key::Enter, Modifiers::NONE)],
+            ..Default::default()
+        };
+        let mut enter_left_for_others = false;
+        let output = ctx.run_ui(raw, |ui| {
+            gui.show_layout_picker(ui.ctx(), &mut win);
+            enter_left_for_others = ui.ctx().input(|i| i.key_pressed(Key::Enter));
+        });
+        output.drop_without_applying_deltas();
+
+        assert!(
+            enter_left_for_others,
+            "the picker consumed the other modal's Enter"
+        );
+        assert!(win.layout_picker.is_open());
+        assert!(gui.pending_load_layout.is_none());
+
+        // With the other modal gone the same Enter loads.
+        gui.pending_save_layout = None;
+        let raw = egui::RawInput {
+            events: vec![key_event(Key::Enter, Modifiers::NONE)],
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw, |ui| gui.show_layout_picker(ui.ctx(), &mut win));
+        output.drop_without_applying_deltas();
+        assert!(gui.pending_load_layout.is_some());
+        assert!(!win.layout_picker.is_open());
     }
 
     #[test]
