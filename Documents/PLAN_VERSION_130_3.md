@@ -924,7 +924,10 @@ unchanged (`src/sys/mman.rs`), so each libc's own flag handling decides.
 - **DragonFly** (`lib/libc/gen/posixshm.c`): `_openat(dfd, path, flags, mode)` with the
   caller's flags, then its own `fstat`/`S_ISREG` check, which runs only after the open has
   returned, so a FIFO still blocks it. Fix: pass `O_NONBLOCK`; the type check is redundant
-  but harmless.
+  but harmless. DragonFly adds no `O_NOFOLLOW` (freminal passes it, 187.4), and on
+  `ENOENT` it creates the name's missing intermediate directories (`mkintermediatedirs`)
+  whatever the flags, so a `t=s` naming `a/b` that does not exist leaves a directory `a`
+  behind (`187.C3`).
 - **FreeBSD** (`lib/libc/sys/shm_open.c` calls `shm_open2(2)`; `sys/kern/uipc_shm.c`
   `kern_shm_open2`): flags outside `O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC |
   O_CLOFORK` fail with `EINVAL`, so `O_NONBLOCK` would break every legitimate `t=s`. The
@@ -1011,6 +1014,30 @@ OpenBSD `cfg` temporarily aliased to `linux`. Scheduling: this task, after 187.2
 ### 187.4 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `187.CN` entry.
+
+**Done (2026-12-18).** Reviewed `4f0617b2..304eebe4`: nothing blocking; the 187.1
+platform findings were re-checked against the upstream sources. Dispositions, all fixed
+in the 187.4 commit:
+
+- **R1 (should-fix):** the user docs did not mention the OpenBSD refusal. Added to
+  `docs/kitty-protocols.md`, the `allow_kitty_file_transfer` doc comment and
+  `config_example.toml`.
+- **R2 (should-fix):** the directory test also passed with the fix reverted (the read
+  fails anyway). It and the FIFO test now assert the type check's own warn line.
+- **R3 (nit):** DragonFly's `shm_open` adds no `O_NOFOLLOW`; freminal now passes it. Its
+  directory-creation side effect is `187.C3`.
+- **R4 (nit):** the watchdog was duplicated; now one `with_fifo_watchdog` helper.
+- **R5 (nit):** `O_NOCTTY` added, so a planted terminal device cannot become the
+  controlling terminal whatever the libc.
+
+**187.C3 — DragonFly's `shm_open` creates directories on `ENOENT`.** Surface:
+`open_kitty_shm_object` on DragonFly (libc `mkintermediatedirs`). Impact: with the
+`[security]` gate on, a `t=s` naming a missing `a/b` creates `/var/run/shm/a` (libc
+behaviour, before and after this task); nothing is read or deleted. Scope of fix: refusing
+names with an interior `/` on DragonFly would break the spec's `app-group-id/name` form, so
+no code change. Approach: documented here and in the 187.1 findings. Verification: none
+possible (no DragonFly runner). Scheduling: closed as documented in this task; raised in
+the final report for the maintainer, who may reopen it as a code change.
 
 ## Task 188 — Kitty 0.51 Terminal Controls (v0.13.3)
 

@@ -1466,14 +1466,20 @@ impl KittyShmOpenError {
 /// [`is_shm_object`] then refuses it. `O_NONBLOCK` has no effect
 /// on reading a regular file.
 ///
-/// An unknown platform gets `O_NONBLOCK` too: if its `shm_open` rejects the
-/// flag, `t=s` fails cleanly instead of risking the hang.
+/// `O_NOFOLLOW` (which the glibc, musl and `netbsd` libraries add anyway, but
+/// the `dragonfly` one does not) keeps a symlink planted under the name from redirecting the open, and
+/// `O_NOCTTY` keeps a planted terminal device from becoming the controlling
+/// terminal; either is refused by [`is_shm_object`] in any case.
+///
+/// An unknown platform gets these flags too: if its `shm_open` rejects one,
+/// `t=s` fails cleanly instead of risking the hang.
 #[cfg(all(
     unix,
     not(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd"))
 ))]
 fn kitty_shm_open_flags() -> nix::fcntl::OFlag {
-    nix::fcntl::OFlag::O_RDONLY | nix::fcntl::OFlag::O_NONBLOCK
+    use nix::fcntl::OFlag;
+    OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW | OFlag::O_NOCTTY
 }
 
 /// The `shm_open` flags for reading a `t=s` object (macOS and FreeBSD).
@@ -11309,45 +11315,38 @@ mod tests {
     }
 
     /// What a `t=s` transmission run by [`transmit_t_s_with_watchdog`] left
-    /// behind: whether an image was stored, and the replies sent.
+    /// behind: whether an image was stored, the replies sent, and the text of
+    /// every warn-level log line.
     #[cfg(target_os = "linux")]
     struct TsOutcome {
         stored: bool,
         replies: Vec<String>,
+        warnings: Vec<String>,
     }
 
-    /// Transmit `t=s` naming `name` (image 31) on a fresh handler, on a
-    /// separate thread, and fail the test if it does not return within a
-    /// few seconds.
+    /// Run `work` on a separate thread and return its result, failing the
+    /// test if it does not finish within a few seconds.
     ///
     /// The bound is a hang detector, not a timing assertion: a regression
-    /// that blocks in `open` would otherwise hang the whole test run. On
-    /// timeout the planted FIFO at `fifo` (if any) is opened for writing,
-    /// which releases the blocked reader, before the test fails.
+    /// that blocks in `open` on a FIFO would otherwise hang the whole test
+    /// run. On timeout the planted FIFO at `fifo` (if any) is opened for
+    /// writing, which releases the blocked reader, before the test fails.
     #[cfg(target_os = "linux")]
-    fn transmit_t_s_with_watchdog(name: &str, fifo: Option<&std::path::Path>) -> TsOutcome {
+    fn with_fifo_watchdog<T: Send + 'static>(
+        fifo: Option<&std::path::Path>,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
         const WATCHDOG: std::time::Duration = std::time::Duration::from_secs(10);
 
-        let payload = name.as_bytes().to_vec();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            let (mut handler, rx) = kitty_handler_allowing_files();
-            let mut control = limit_control(KittyFormat::Rgba);
-            control.transmission = Some(KittyTransmission::SharedMemory);
-            control.src_width = Some(1);
-            control.src_height = Some(1);
-            handler.handle_kitty_graphics(KittyGraphicsCommand { control, payload });
-            let outcome = TsOutcome {
-                stored: handler.buffer().image_store().get(31).is_some(),
-                replies: drain_pty_text(&rx),
-            };
-            let _ = done_tx.send(outcome);
+            let _ = done_tx.send(work());
         });
 
         match done_rx.recv_timeout(WATCHDOG) {
-            Ok(outcome) => {
-                worker.join().expect("t=s worker thread");
-                outcome
+            Ok(result) => {
+                worker.join().expect("watchdog worker thread");
+                result
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(fifo) = fifo {
@@ -11358,13 +11357,50 @@ mod tests {
                         .custom_flags(OFlag::O_NONBLOCK.bits())
                         .open(fifo);
                 }
-                panic!("t=s did not return within {WATCHDOG:?}: the open blocked");
+                panic!("did not return within {WATCHDOG:?}: the open blocked");
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
                 Err(panic) => std::panic::resume_unwind(panic),
-                Ok(()) => panic!("t=s worker ended without an outcome"),
+                Ok(()) => panic!("watchdog worker ended without a result"),
             },
         }
+    }
+
+    /// Transmit `t=s` naming `name` (image 31) on a fresh handler, under
+    /// [`with_fifo_watchdog`].
+    #[cfg(target_os = "linux")]
+    fn transmit_t_s_with_watchdog(name: &str, fifo: Option<&std::path::Path>) -> TsOutcome {
+        use crate::log_capture::{capture, warnings};
+
+        let payload = name.as_bytes().to_vec();
+        with_fifo_watchdog(fifo, move || {
+            let (mut handler, rx) = kitty_handler_allowing_files();
+            let mut control = limit_control(KittyFormat::Rgba);
+            control.transmission = Some(KittyTransmission::SharedMemory);
+            control.src_width = Some(1);
+            control.src_height = Some(1);
+            let events = capture(|| {
+                handler.handle_kitty_graphics(KittyGraphicsCommand { control, payload });
+            });
+            TsOutcome {
+                stored: handler.buffer().image_store().get(31).is_some(),
+                replies: drain_pty_text(&rx),
+                warnings: warnings(&events)
+                    .into_iter()
+                    .map(|(_, text)| text.clone())
+                    .collect(),
+            }
+        })
+    }
+
+    /// Whether `outcome` logged the refusal of a name that is not a
+    /// shared-memory object (a line only the type check emits).
+    #[cfg(target_os = "linux")]
+    fn refused_as_not_shared_memory(outcome: &TsOutcome) -> bool {
+        outcome
+            .warnings
+            .iter()
+            .any(|text| text.contains("does not refer to a shared memory object"))
     }
 
     /// A FIFO planted under the shm name is refused at once with the uniform
@@ -11394,11 +11430,16 @@ mod tests {
             .expect("the FIFO must not be unlinked")
             .file_type();
         assert!(kind.is_fifo(), "the FIFO must be left as it was");
+        assert!(
+            refused_as_not_shared_memory(&outcome),
+            "the type check must refuse it: {:?}",
+            outcome.warnings
+        );
     }
 
     /// A directory under the shm name opens read-only without blocking, but is
-    /// not a shared-memory object: refused with the uniform reply and left in
-    /// place.
+    /// not a shared-memory object: refused by the type check (not merely by a
+    /// failing read, which would send the same reply) and left in place.
     #[test]
     #[cfg(target_os = "linux")]
     fn t_s_naming_a_directory_is_refused_and_left_in_place() {
@@ -11416,6 +11457,11 @@ mod tests {
             "unexpected reply: {:?}",
             outcome.replies[0]
         );
+        assert!(
+            refused_as_not_shared_memory(&outcome),
+            "the type check must refuse it: {:?}",
+            outcome.warnings
+        );
         assert!(path.is_dir(), "the directory must be left in place");
     }
 
@@ -11428,25 +11474,12 @@ mod tests {
         let fifo = dev_shm_path(&fifo_name);
         nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).expect("mkfifo in /dev/shm");
         let _fifo_cleanup = PlantedShmPath(fifo.clone());
-        let (tx, rx) = std::sync::mpsc::channel();
-        let opener = std::thread::spawn(move || {
-            let _ = tx.send(matches!(
+        let refused = with_fifo_watchdog(Some(&fifo), move || {
+            matches!(
                 open_kitty_shm_object(&fifo_name),
                 Err(KittyShmOpenError::NotSharedMemory)
-            ));
+            )
         });
-        let refused = rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .unwrap_or_else(|_| {
-                use nix::fcntl::OFlag;
-                use std::os::unix::fs::OpenOptionsExt as _;
-                let _ = std::fs::OpenOptions::new()
-                    .write(true)
-                    .custom_flags(OFlag::O_NONBLOCK.bits())
-                    .open(&fifo);
-                panic!("opening a FIFO as a t=s object blocked");
-            });
-        opener.join().expect("opener thread");
         assert!(refused, "a FIFO is not a shared-memory object");
 
         let dir_name = unique_shm_name();

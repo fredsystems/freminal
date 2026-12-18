@@ -47,7 +47,7 @@ Reading an image from a file or shared memory on your machine is off by default,
 allow_kitty_file_transfer = true
 ```
 
-While it is off, a program that asks for a file read gets a generic failure reply and nothing is read, deleted or probed. See [configuration](configuration.md) for how config files work, and the [config reference](/docs/config/) for the option.
+While it is off, a program that asks for a file read gets a generic failure reply and nothing is read, deleted or probed. On OpenBSD, reading from shared memory is always refused, even with this setting on, because the system's shared-memory call can be made to hang the terminal; send images directly or as files there. See [configuration](configuration.md) for how config files work, and the [config reference](/docs/config/) for the option.
 
 ## Keyboard
 
