@@ -788,6 +788,9 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `185.C
   - **Fix:** gate the drain on the same trailing suppression the widget uses.
   - **Verification:** a test that a raw key queued on the closing frame is dropped.
   - **Scheduling:** this task, after the 185.5 review fixes.
+  - **Done (2026-12-18).** `show()` records its decision as `InputSuppression` on the pane's
+    render cache, and the drain reads it (`raw_key_suppression`). The two bool latches became
+    one `previous_live_suppression`. The latch tests now call the production method.
 
 ## Task 186 — Kitty Program Status Protocol (OSC 7501) (v0.13.3)
 

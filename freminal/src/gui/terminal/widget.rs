@@ -1811,17 +1811,22 @@ pub struct PaneRenderCache {
     pub(super) previous_text_blink_slow_visible: bool,
     /// Text blink fast-visibility from the most recently rendered frame.
     pub(super) previous_text_blink_fast_visible: bool,
-    /// Whether a UI overlay (modal dialog or dropdown menu) was open on the
-    /// previous frame.
-    pub(super) overlay_was_open_last_frame: bool,
-    /// Whether a pane-border drag-to-resize was active on the previous
-    /// frame. Mirrors `overlay_was_open_last_frame`'s one-frame release tail
-    /// but tracks a distinct cause: the release-click that ends a divider
-    /// drag must not leak through to the terminal on the same frame
-    /// `border_drag_active` goes false. Kept separate
-    /// from `overlay_was_open_last_frame` so each latch tracks only its own
-    /// cause.
-    pub(super) border_drag_was_active_last_frame: bool,
+    /// What held terminal input back on the previous frame, before its
+    /// one-frame tail: an open overlay (modal dialog or dropdown menu) or an
+    /// active pane-border drag-to-resize.
+    ///
+    /// Held for one extra frame so the click that dismisses a modal, or
+    /// releases a divider, does not reach the terminal on the frame the
+    /// cause goes away.
+    previous_live_suppression: InputSuppression,
+    /// Whether terminal input was held back on the most recent frame `show`
+    /// ran, as `show` decided it (including the one-frame tail).
+    ///
+    /// Written only by [`Self::advance_input_suppression`]. The raw-key drain
+    /// runs after `show`, by which point the latch above already describes
+    /// the current frame, so it reads this instead of recomputing the
+    /// decision.
+    input_suppression: InputSuppression,
     /// Fingerprint of the search-highlight state from the most recently
     /// rendered frame (see `SearchState::render_epoch`).
     pub(super) previous_search_epoch: u64,
@@ -2016,7 +2021,53 @@ pub struct PaneRenderCache {
     pub(super) previous_progress: Option<(ProgressState, u8)>,
 }
 
+/// Whether terminal input is held back for a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::gui) enum InputSuppression {
+    /// Something other than the terminal owns input this frame, or did on the
+    /// previous frame and its dismissing click is still settling.
+    Suppressed,
+    /// Input goes to the terminal.
+    Accepting,
+}
+
 impl PaneRenderCache {
+    /// Decide whether terminal input is held back this frame, record it, and
+    /// advance the one-frame release tail.
+    ///
+    /// `live` is whether an overlay is open or a pane-border drag is active
+    /// right now. Input is held back while it is, and for one further frame
+    /// after it ends, so the click that dismisses a modal or releases a
+    /// divider does not reach the terminal.
+    const fn advance_input_suppression(&mut self, live: InputSuppression) -> InputSuppression {
+        self.input_suppression = match (live, self.previous_live_suppression) {
+            (InputSuppression::Accepting, InputSuppression::Accepting) => {
+                InputSuppression::Accepting
+            }
+            _ => InputSuppression::Suppressed,
+        };
+        self.previous_live_suppression = live;
+        self.input_suppression
+    }
+
+    /// Whether queued raw keys must be dropped rather than sent: the pane's
+    /// input suppression as `show` decided it this frame, or one of the pane's
+    /// own overlays (search, command history, context menu) owning the
+    /// keyboard.
+    pub(in crate::gui) const fn raw_key_suppression(
+        &self,
+        view_state: &ViewState,
+    ) -> InputSuppression {
+        if view_state.search_state.is_open
+            || view_state.command_history.is_open
+            || view_state.context_menu_pos.is_some()
+        {
+            InputSuppression::Suppressed
+        } else {
+            self.input_suppression
+        }
+    }
+
     /// Create a new cache with default initial values.
     #[must_use]
     pub fn new() -> Self {
@@ -2043,8 +2094,8 @@ impl PaneRenderCache {
             previous_selection_screen_rows: None,
             previous_text_blink_slow_visible: true,
             previous_text_blink_fast_visible: true,
-            overlay_was_open_last_frame: false,
-            border_drag_was_active_last_frame: false,
+            previous_live_suppression: InputSuppression::Accepting,
+            input_suppression: InputSuppression::Accepting,
             previous_search_epoch: 0,
             previous_hover_cell: None,
             previous_command_block_hover_rows: None,
@@ -3454,12 +3505,13 @@ impl FreminalTerminalWidget {
         // a pane-border drag-to-resize ends. This prevents the dismiss-click
         // (Cancel / X / click-away) or the drag-release-click from leaking
         // through to the terminal as a pointer event.
-        let suppress_input = ui_overlay_open
-            || border_drag_active
-            || cache.overlay_was_open_last_frame
-            || cache.border_drag_was_active_last_frame;
-        cache.overlay_was_open_last_frame = ui_overlay_open;
-        cache.border_drag_was_active_last_frame = border_drag_active;
+        let live_suppression = if ui_overlay_open || border_drag_active {
+            InputSuppression::Suppressed
+        } else {
+            InputSuppression::Accepting
+        };
+        let suppress_input =
+            cache.advance_input_suppression(live_suppression) == InputSuppression::Suppressed;
 
         // Claim the full available space.
         let available = ui.available_size();
@@ -9957,83 +10009,67 @@ mod input_suppressors_tests {
 
 #[cfg(test)]
 mod overlay_suppress_input_tests {
-    /// Test the one-frame suppression state machine for overlay dismiss.
-    ///
-    /// The `suppress_input` flag is computed as:
-    ///   `ui_overlay_open || self.overlay_was_open_last_frame`
-    /// and `overlay_was_open_last_frame` is then set to `ui_overlay_open`.
-    ///
-    /// This test verifies the state machine transitions without requiring a
-    /// full egui context by exercising the boolean logic directly.
-    #[test]
-    fn suppress_input_state_machine() {
-        // Simulates `overlay_was_open_last_frame` field on the widget.
-        let mut overlay_was_open_last_frame = false;
+    use super::{InputSuppression, PaneRenderCache};
+    use crate::gui::view_state::ViewState;
 
-        // Helper: compute suppress_input for one "frame" and update the
-        // tracking field.  Returns the suppress_input value for that frame.
-        let mut frame = |overlay_is_open: bool| -> bool {
-            let suppress = overlay_is_open || overlay_was_open_last_frame;
-            overlay_was_open_last_frame = overlay_is_open;
-            suppress
-        };
+    const LIVE: InputSuppression = InputSuppression::Suppressed;
+    const IDLE: InputSuppression = InputSuppression::Accepting;
 
-        // Frame 1: overlay not open, never was → input NOT suppressed.
-        assert!(!frame(false), "frame 1: no overlay → no suppression");
-
-        // Frame 2: overlay opens → input suppressed.
-        assert!(frame(true), "frame 2: overlay open → suppressed");
-
-        // Frame 3: overlay still open → input suppressed.
-        assert!(frame(true), "frame 3: overlay still open → suppressed");
-
-        // Frame 4: overlay closes (dismiss click) → input STILL suppressed
-        // because overlay_was_open_last_frame is true.
-        assert!(frame(false), "frame 4: dismiss frame → still suppressed");
-
-        // Frame 5: overlay closed, was closed last frame → input allowed.
-        assert!(!frame(false), "frame 5: fully closed → input allowed");
-
-        // Frame 6: verify stable — stays unsuppressed.
-        assert!(!frame(false), "frame 6: stable → input allowed");
+    /// A frame's suppression as `show` decides it (`live` is whether an
+    /// overlay is open or a border drag is active), for a pane with no
+    /// overlay of its own.
+    fn frame(cache: &mut PaneRenderCache, live: InputSuppression) -> InputSuppression {
+        cache.advance_input_suppression(live);
+        cache.raw_key_suppression(&ViewState::new())
     }
 
-    /// Verify that `overlay_was_open_last_frame` starts `false` on a fresh
-    /// widget, matching the initializer in `FreminalTerminalWidget::new()`.
+    #[test]
+    fn raw_keys_are_held_back_on_the_frame_a_dialog_closes_and_flow_after() {
+        let mut cache = PaneRenderCache::new();
+        assert_eq!(frame(&mut cache, IDLE), InputSuppression::Accepting);
+        assert_eq!(frame(&mut cache, LIVE), InputSuppression::Suppressed);
+        // The frame the dialog closes itself: the overlay is already gone,
+        // but the dismissing click is still settling.
+        assert_eq!(frame(&mut cache, IDLE), InputSuppression::Suppressed);
+        assert_eq!(frame(&mut cache, IDLE), InputSuppression::Accepting);
+    }
+
+    #[test]
+    fn raw_keys_are_held_back_on_the_frame_a_border_drag_ends() {
+        let mut cache = PaneRenderCache::new();
+        assert_eq!(frame(&mut cache, LIVE), InputSuppression::Suppressed);
+        assert_eq!(frame(&mut cache, LIVE), InputSuppression::Suppressed);
+        assert_eq!(frame(&mut cache, IDLE), InputSuppression::Suppressed);
+        assert_eq!(frame(&mut cache, IDLE), InputSuppression::Accepting);
+    }
+
+    #[test]
+    fn a_pane_overlay_holds_raw_keys_back_whatever_the_frame_decided() {
+        let mut cache = PaneRenderCache::new();
+        cache.advance_input_suppression(IDLE);
+        let mut view_state = ViewState::new();
+        view_state.search_state.is_open = true;
+        assert_eq!(
+            cache.raw_key_suppression(&view_state),
+            InputSuppression::Suppressed
+        );
+    }
+
+    /// A fresh cache does not suppress input.
     #[test]
     fn initial_state_does_not_suppress() {
-        // Simulates the initial state of the field after construction.
-        let overlay_was_open_last_frame = false;
-        let overlay_is_open = false;
-        let suppress = overlay_is_open || overlay_was_open_last_frame;
-        assert!(!suppress, "fresh widget should not suppress input");
+        let mut cache = PaneRenderCache::new();
+        assert_eq!(frame(&mut cache, IDLE), InputSuppression::Accepting);
     }
 
-    /// A pane-border drag-to-resize must suppress terminal
-    /// input the same way a modal/menu overlay does. The `suppress_input`
-    /// flag is computed as:
-    ///   `ui_overlay_open || border_drag_active || self.overlay_was_open_last_frame`
-    /// Verify that `border_drag_active` alone (no overlay open, no
-    /// one-frame latch active) is sufficient to suppress input.
+    /// A live suppression cause alone (no tail from an earlier frame) is
+    /// enough to hold input back.
     #[test]
-    fn border_drag_active_suppresses_input() {
-        let ui_overlay_open = false;
-        let overlay_was_open_last_frame = false;
-
-        let border_drag_active = true;
-        let suppress = ui_overlay_open || border_drag_active || overlay_was_open_last_frame;
-        assert!(
-            suppress,
-            "border_drag_active alone must suppress input, matching the \
-             ui_overlay_open || border_drag_active || overlay_was_open_last_frame \
-             computation in FreminalTerminalWidget::show"
-        );
-
-        let border_drag_active = false;
-        let suppress = ui_overlay_open || border_drag_active || overlay_was_open_last_frame;
-        assert!(
-            !suppress,
-            "with everything else false, no border drag must NOT suppress input"
+    fn a_live_cause_alone_suppresses_input() {
+        let mut cache = PaneRenderCache::new();
+        assert_eq!(
+            cache.advance_input_suppression(LIVE),
+            InputSuppression::Suppressed
         );
     }
 
@@ -10106,60 +10142,6 @@ mod overlay_suppress_input_tests {
         assert!(!cleared.is_selecting);
         assert_eq!(cleared.anchor, None);
         assert_eq!(cleared.end, None);
-    }
-
-    /// The release-click that ends a pane-border drag
-    /// must not leak through to the terminal on the same frame
-    /// `border_drag_active` goes false, mirroring the existing overlay
-    /// one-frame release tail. `suppress_input` is computed as:
-    ///   `ui_overlay_open || border_drag_active
-    ///       || overlay_was_open_last_frame || border_drag_was_active_last_frame`
-    /// and `border_drag_was_active_last_frame` is then set to
-    /// `border_drag_active`, kept as its own latch separate from
-    /// `overlay_was_open_last_frame`.
-    #[test]
-    fn border_drag_one_frame_release_tail() {
-        let mut overlay_was_open_last_frame = false;
-        let mut border_drag_was_active_last_frame = false;
-
-        let mut frame = |ui_overlay_open: bool, border_drag_active: bool| -> bool {
-            let suppress = ui_overlay_open
-                || border_drag_active
-                || overlay_was_open_last_frame
-                || border_drag_was_active_last_frame;
-            overlay_was_open_last_frame = ui_overlay_open;
-            border_drag_was_active_last_frame = border_drag_active;
-            suppress
-        };
-
-        // Frame 1: no overlay, no drag → input NOT suppressed.
-        assert!(!frame(false, false), "frame 1: idle → no suppression");
-
-        // Frame 2: drag starts → input suppressed.
-        assert!(frame(false, true), "frame 2: drag active → suppressed");
-
-        // Frame 3: drag still in progress → input suppressed.
-        assert!(
-            frame(false, true),
-            "frame 3: drag still active → suppressed"
-        );
-
-        // Frame 4: drag ends (release click lands this frame) → input
-        // STILL suppressed because `border_drag_was_active_last_frame` is
-        // true, exactly mirroring the overlay dismiss-click tail.
-        assert!(
-            frame(false, false),
-            "frame 4: drag-release frame → still suppressed"
-        );
-
-        // Frame 5: drag ended last frame, no overlay → input allowed again.
-        assert!(
-            !frame(false, false),
-            "frame 5: fully settled → input allowed"
-        );
-
-        // Frame 6: verify stable — stays unsuppressed.
-        assert!(!frame(false, false), "frame 6: stable → input allowed");
     }
 }
 
@@ -11402,7 +11384,7 @@ mod show_frame_tests {
         select_lines_20_to_22(harness, snap);
         harness.follow_reflow(snap);
         harness.view_state.selection.is_selecting = true;
-        harness.cache.overlay_was_open_last_frame = true;
+        harness.cache.previous_live_suppression = InputSuppression::Suppressed;
     }
 
     /// A drag interrupted by an overlay keeps its range, and that settled
@@ -11432,7 +11414,7 @@ mod show_frame_tests {
 
         // The overlay is still up: the pane is suppressed again, and the
         // kept selection is not published a second time.
-        harness.cache.overlay_was_open_last_frame = true;
+        harness.cache.previous_live_suppression = InputSuppression::Suppressed;
         harness.show_frame(&snap, Vec::new());
         assert_eq!(extractions_sent(&harness), 0);
     }
@@ -11488,7 +11470,7 @@ mod show_frame_tests {
         harness.show_frame(&snap, Vec::new());
         assert!(harness.view_state.override_presses.is_active());
 
-        harness.cache.overlay_was_open_last_frame = true;
+        harness.cache.previous_live_suppression = InputSuppression::Suppressed;
         harness.show_frame(&snap, Vec::new());
         assert!(!harness.view_state.override_presses.is_active());
     }

@@ -3526,18 +3526,22 @@ impl freminal_windowing::App for FreminalGui {
                     // handed via `border_drag_active` must also apply here,
                     // or queued raw keys leak keypad/media keys to the PTY
                     // mid-resize.
-                    let pane_input_suppressed = pane.view_state.search_state.is_open
-                        || pane.view_state.command_history.is_open
-                        || pane.view_state.context_menu_pos.is_some();
-                    if ui_overlay_open || pane_input_suppressed || border_drag_active {
+                    //
+                    // `show()` has already advanced the one-frame release
+                    // tails, so the cache holds its decision for this frame;
+                    // reading it keeps the drain and the widget on one
+                    // definition, including the trailing frame after a dialog
+                    // closes.
+                    if pane.render_cache.raw_key_suppression(&pane.view_state)
+                        == crate::gui::terminal::widget::InputSuppression::Suppressed
+                    {
                         // An overlay (rename/paste/close/broadcast dialog,
                         // menu, welcome/about window, save-layout, or a
                         // per-pane search/history/context menu) owns keyboard
-                        // input this frame — the same gate that suppresses
-                        // normal terminal input. A pane-border drag-to-resize
-                        // in progress is the same case: the divider owns
-                        // input this frame. Drop the queued raw keys instead
-                        // of forwarding them to the PTY, so intercepted keys
+                        // input this frame or just released it, and a
+                        // pane-border drag in progress or just ended is the
+                        // same case. Drop the queued raw keys instead of
+                        // forwarding them to the PTY, so intercepted keys
                         // cannot bypass the overlay or leak during a resize.
                         win.pending_raw_keys.clear();
                     } else {

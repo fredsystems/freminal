@@ -206,12 +206,11 @@ pub(super) fn resend_scroll_window(
 /// cannot bypass the overlay/resize and reach the PTY. See the drain call
 /// site in `app_impl.rs`.
 ///
-/// Unlike the pointer-input suppression in `widget.rs`, the border-drag
-/// gate here needs no one-frame release tail: a raw key is only ever queued
-/// because it was physically pressed, and ending a drag does not synthesize
-/// a key event (whereas a drag-release *does* synthesize a spurious pointer
-/// click, which is why that path carries a tail). Gating on the
-/// current-frame `border_drag_active` is therefore sufficient.
+/// The caller asks the pane's render cache
+/// (`PaneRenderCache::raw_key_suppression`), which carries the decision `show()`
+/// made this frame, so the one-frame tail after an overlay closes or a
+/// border drag ends holds raw keys back exactly as it holds back the pane's
+/// other input.
 ///
 /// ## Focus-synthesized keys
 ///
