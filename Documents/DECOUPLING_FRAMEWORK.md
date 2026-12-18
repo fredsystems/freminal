@@ -454,9 +454,7 @@ chrome is desirable, not a compromise.
 | Command-history palette        | `command_history.rs`    | HOT    | yes              |
 | Settings (approx. 20 tabs)     | `settings.rs`           | AUX    | yes              |
 | Keybinding recorder            | `settings.rs`           | AUX    | yes              |
-| Paste guard                    | `paste_guard.rs`        | AUX    | yes (multiline)  |
-| Close guard                    | `close_guard.rs`        | AUX    | no               |
-| Broadcast guard                | `broadcast_guard.rs`    | AUX    | no               |
+| Paste, close, broadcast guards | `gui/consent/`          | AUX    | yes (multiline)  |
 | About, Welcome, Save Layout    | `menu.rs`, `welcome.rs` | AUX    | yes (name field) |
 
 Keeping AUX on egui reduces the bespoke text-input requirement from nine

@@ -637,6 +637,10 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   names the three guards as the registration examples, and `cargo xtask lint-markdown`.
 - **Changelog:** none if behaviour is unchanged (`no-changelog` label); a fragment if the
   review finds a visible difference that is kept.
+- **Done (2026-12-18).** `DESIGN_DECISIONS.md` "Shared Consent Prompt (Task 133)"; the
+  modal-input skill names the single `win.consent` registration; 133.C3 fixed in
+  `DECOUPLING_FRAMEWORK.md`. Fragment `changelog.d/one-confirmation-at-a-time.toml`: prompts
+  now show one at a time and a close confirmation comes to the front (R133.2, R133.3).
 
 ### 133.7 — Review
 
