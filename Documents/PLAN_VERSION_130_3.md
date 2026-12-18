@@ -635,6 +635,18 @@ comparison could not be confirmed (load average ~100 from parallel lanes): see 1
 - **Benchmark:** the render rows `freminal-bench-table` names (cursor-only frame and full
   frame), before and after, with zero and with many extras.
 
+**Done (2026-12-18).** Extras ride in the cursor tail of `deco_verts` after the main cursor
+(both builders agree; zero extras is byte-identical). `frame_dirty/extra_cursors.rs` maps
+runs through the fold/row map (unmapped rows dropped), applies the row's DECDWL scale, and
+owns the baseline (`Arc` identity, follow-main appearance, one rect per drawn run) and the
+BOUNDABLE-NOW damage; no new `Full` trigger. `ExtraCursorAppearances` resolves each shape
+from the main cursor's inputs minus its visibility: DECTCEM **and the echo-off hide** count
+as main-cursor visibility (map row 22), so neither hides the extras. The blink wake in
+`app_impl.rs` also fires for blinking extras while the main cursor is hidden (found in
+review, fixed here). `Special` draws in the main cursor's colour until 103.6. New bench
+group `instanced_bg_extras`; comparisons unconfirmed under load (103.C1). Code landed in
+`20625387`; this note follows it.
+
 ### 103.6 — Text under the extras
 
 - **Scope:** `freminal/src/gui/renderer/vertex.rs` (`build_foreground_instances`,
@@ -673,7 +685,8 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `103.C
 
 ### 103.C1 — Confirm the snapshot and render benchmarks on a quiet machine
 
-- **Surface:** 103.4 (and 103.5/103.6 if they hit the same condition). The baseline
+- **Surface:** 103.4 and 103.5 (103.6 if it hits the same condition). 103.5's baseline is
+  `before_103_5` (`render_loop_bench`, cursor-only and full-frame rows). The baseline
   `before_103_4` (`bench_build_snapshot`, `freminal-terminal-emulator/benches/buffer_benches.rs`)
   was captured on the clean tree, but the after-run was taken at load average ~100 and its
   deltas contradict each other (-58 % to +326 %), so the 15 % gate is unchecked.
