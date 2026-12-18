@@ -1002,6 +1002,11 @@ OpenBSD `cfg` temporarily aliased to `linux`. Scheduling: this task, after 187.2
 
 - **Scope:** `Documents/KITTY_PROTOCOL_REFERENCE.md` (the `t=s` notes), a `changelog.d/`
   fragment (a security fix users can notice), `cargo xtask lint-markdown`.
+- **Done (2026-12-18).** The reference's transmission-media section states the
+  non-blocking open, the regular-file check per platform and the OpenBSD refusal (R187.1),
+  and the deviations list gains "No `t=s` on OpenBSD". Fragment
+  `changelog.d/kitty-shm-fifo.toml` (`security`, `graphics`); `lint-markdown` and
+  `changelog check` clean.
 
 ### 187.4 — Review
 
