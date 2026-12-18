@@ -255,6 +255,13 @@ impl TerminalHandler {
             // behind the same support gate as every other OSC 99 chunk.
             AnsiOscType::Notify99Rejected(rejected) => self.handle_osc99_rejected(rejected),
 
+            // OSC 7501 — Program Status. TODO(186.2): store the records and
+            // answer the query; until then a validated sequence is only
+            // logged (the command's Display carries no free text).
+            AnsiOscType::ProgramStatus(command) => {
+                tracing::debug!("OSC 7501: {command}");
+            }
+
             AnsiOscType::NoOp => {}
         }
     }

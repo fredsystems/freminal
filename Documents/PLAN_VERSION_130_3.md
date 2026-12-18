@@ -829,6 +829,68 @@ kitty conformance). Branch `task-186/program-status`, one PR against `main`.
   malformed `id`; missing and unknown `state`; `kind`/`progress` honoured only with their
   states; the 4096-byte cap; the query parses.
 
+**Done (2026-12-18).** Types in `freminal-common/src/buffer_states/program_status.rs`,
+parser `ansi_components/osc_program_status.rs`, `OscLimit::{Unclassified, ProgramStatus}`
+(4092-byte body; every OSC classified once, on first passing the smallest cap). Title and
+msg decode with the one-shot `base64::decode` (`YQ==Yg==` discards). 14857 tests.
+
+**Requirement map (spec rev 0.4, read in full 2026-12-18).** Every normative statement and
+the subtask that owns it:
+
+| #    | Requirement                                                                     | Subtask      |
+| ---- | ------------------------------------------------------------------------------- | ------------ |
+| PS1  | `OSC 7501 ; pairs ST`, `:`-separated, key `[a-z]+`, value set, whitespace trim  | 186.1        |
+| PS2  | Malformed pair (no `=`, empty key, byte outside value set) skipped              | 186.1        |
+| PS3  | Unknown keys MUST be ignored                                                    | 186.1        |
+| PS4  | Last duplicate wins                                                             | 186.1        |
+| PS5  | `msg`/`title` base64 UTF-8, padding optional, MUST refuse C0/DEL/C1             | 186.1        |
+| PS6  | Discard whole on a limit, bad base64 or control char; check before any store    | 186.1, 186.2 |
+| PS7  | Limits: sequence 4096, key 16, msg 2732/2048, title 256/192, app 32, id 128/32/8 | 186.1        |
+| PS8  | `id` grammar; malformed id ignores the report, no root fallback                 | 186.1        |
+| PS9  | One record per id; no `id` is the root record; root and children coexist        | 186.2        |
+| PS10 | A report replaces its record completely                                         | 186.2        |
+| PS11 | Parent/child used for clearing and `app` inheritance (MUST)                     | 186.2, 186.3 |
+| PS12 | Alternate-screen switch no effect; RIS removes all; DECSTR keeps                | 186.2        |
+| PS13 | `state` required; missing or unknown ignores the report                         | 186.1        |
+| PS14 | `clear` removes the record and descendants; no `id` removes all                 | 186.2        |
+| PS15 | Process exit and OSC 133 A MUST drop working/blocked; done/error survive        | 186.2        |
+| PS16 | No heartbeat; MUST NOT require re-sending                                       | 186.2        |
+| PS17 | `kind` with `blocked` only; unknown value is absent                             | 186.1        |
+| PS18 | `progress` 0-100 with working/blocked only; anything else absent (indeterminate) | 186.1        |
+| PS19 | `app` `[A-Za-z0-9_.+-]{1,32}`, else absent; inherits from nearest ancestor      | 186.1, 186.3 |
+| PS20 | `?` MUST be answered with `?` (lists optional)                                  | 186.2        |
+| PS21 | Reply contains nothing from any report; records cannot be read back             | 186.2        |
+| PS22 | 256 records (at least 64), least-recently-updated evicted                       | 186.2        |
+| PS23 | `msg`/`title` never markup; SHOULD disarm bidi and invisible formatting         | 186.4        |
+| PS24 | What is shown SHOULD say which terminal it came from                            | 186.4        |
+| PS25 | Terminal decides when done/error stop showing                                   | 186.4        |
+| PS26 | SHOULD rate-limit effects outside the terminal                                  | n/a (R186.1) |
+| PS27 | MAY map OSC 9;4 onto the root record                                            | not (R186.2) |
+
+PS24 is met by placement: the badge and tooltip sit on the tab that holds the reporting pane.
+PS26 has nothing to limit while no record causes a notification or sound (R186.1).
+
+**Decisions where the spec leaves room (task lead, 2026-12-18; spec first, no kitty code).**
+
+- **D1 Limits before grammar.** A key over 16 bytes, or an `id`, `app`, `msg` or `title` value
+  over its encoded limit, discards the report even when the pair would otherwise be
+  malformed or unknown (a limit is a hard cap; discarding is the safe direction).
+- **D2 Every occurrence is checked.** Duplicated keys are each checked for limits, base64 and
+  control characters, not only the winning one ("check every pair").
+- **D3 A bad `id` never falls back to root.** An `id` pair whose value has a byte outside the
+  value set is treated as a malformed id (report ignored), not as a skipped pair, because
+  skipping it would address the root record, which the spec forbids. `id=` (empty) is
+  malformed for the same reason.
+- **D4 Empty `msg=` / `title=`** decode to nothing and are stored as absent.
+- **D5 Sequence cap.** The OSC layer caps the stored body (number, `;` and pairs) at 4092
+  bytes: 4096 less the 4 bytes of `ESC ]` and `ESC \`. A lower limit is permitted.
+- **D6 Query** is a body of exactly `?` after whitespace trim; anything else is a report.
+- **D7 Reply** is the bare `?` (no lists), which the spec defines as exactly the five states
+  and three kinds freminal accepts.
+- **D8 `idle` is kept** on process exit and on a new prompt (the spec makes dropping optional).
+- **D9 Prompt start** is any OSC 133 A, tagged or not (see the Design block's revised OSC
+  133 A item); every other OSC 133 consumer keeps the `freminal=1` gate.
+
 ### 186.2 — Records, lifetime and the query reply
 
 - **Scope:** a new `terminal_handler/program_status.rs`, `terminal_handler/osc.rs` (the
