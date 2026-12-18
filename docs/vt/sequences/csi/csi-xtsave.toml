@@ -8,7 +8,7 @@ description = '''
 With a list of DEC private modes, `CSI ? Pm s` saves each listed mode's value, following xterm. There is one saved value per mode, shared by every screen, and a later save of the same mode replaces it.
 
 - Codes that share one value in xterm share it here: the mouse tracking codes (`?9`, `?1000`, `?1002`, `?1003`), the mouse encoding codes (`?1005`, `?1006`, `?1016`) and the alternate screen codes (`?47`, `?1047`, `?1049`) each save one value between them.
-- `?1048` saves the cursor, as DECSC does.
+- `?1048` saves the cursor, as DECSC does, but only while `?1046` allows the alternate screen.
 - `?3` is saved only while 80/132 column switching is allowed (`?40`).
 - Codes freminal does not implement, `?2` and `?8` (which xterm ignores), and modes outside xterm's and kitty's sets (`?2026`, `?2027`, `?7727`) are ignored.
 - `?2004` keeps one saved value, where xterm keeps a stack of them.
@@ -22,8 +22,8 @@ internal_notes = '''
 `csi_commands/xtsave.rs` parses the list into `XtModeSelection` (`freminal-common/src/buffer_states/xtsave.rs`);
 `SavedModes` (`terminal_handler/saved_modes.rs`) on `TerminalState` holds one `Mode` per `SavedModeKey`,
 and `TerminalHandler::mode_to_save` reads each value from `TerminalModes`, the handler or the `Buffer`.
-The xterm behaviours come from `savemodes()` in `charproc.c` (xterm 414). The `?1048` arm replays DECSC
-without the `?1046` gate xterm applies; this is a known deviation.
+The xterm behaviours come from `savemodes()` in `charproc.c` (xterm 414). The `?1048` arm replays DECSC,
+which the handler runs only while `?1046` allows the alternate screen, as xterm does.
 '''
 
 [[reference]]

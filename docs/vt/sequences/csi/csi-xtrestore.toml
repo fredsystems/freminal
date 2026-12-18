@@ -5,7 +5,7 @@ syntax = "CSI ? Pm r"
 status = "done"
 summary = "Restores the listed modes to the values XTSAVE stored, or kitty's set of side-effect-free modes when none are listed."
 description = '''
-`CSI ? Pm r` puts back what `CSI ? Pm s` saved, mode by mode, by setting or resetting each listed mode exactly as the program would have. Every side effect of setting the mode runs again: restoring `?6` homes the cursor, restoring `?3` resizes the screen, restoring `?2048` sends a size report and restoring `?1048` restores the cursor as DECRC does.
+`CSI ? Pm r` puts back what `CSI ? Pm s` saved, mode by mode, by setting or resetting each listed mode exactly as the program would have. Every side effect of setting the mode runs again: restoring `?6` homes the cursor, restoring `?3` resizes the screen, restoring `?2048` sends a size report and restoring `?1048` restores the cursor as DECRC does (only while `?1046` allows the alternate screen).
 
 A mode that was never saved is restored to its reset value, as in xterm. The same codes are honoured and ignored as for [XTSAVE](/docs/vt/csi-xtsave/), and with no modes listed kitty's set of side-effect-free modes is restored. Restoring an alternate screen code switches screens without clearing, as `?47` does.
 '''

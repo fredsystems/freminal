@@ -312,7 +312,9 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `141.C
   `terminal_handler/mod.rs`. Approach: gate it on `allow_alt_screen` as the `?47`/`?1047`/`?1049`
   arms are gated. Verification: a test that `?1046l` then `?1048h`, move, `?1048l` leaves the
   cursor where it moved, and the existing `?1048` tests still pass. Scheduling: this task,
-  after 141.6 and before 141.7.
+  after 141.6 and before 141.7. **Done (2026-12-18):** both arms gated on `allow_alt_screen`;
+  three tests in `tests/xtsave_xtrestore.rs`; the documented difference removed; fragment
+  `changelog.d/save-cursor-1048-follows-1046.toml`.
 
 ## Task 103 — Multiple Cursors (stub, v0.13.3; previous breakdown superseded)
 

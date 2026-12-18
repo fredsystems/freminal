@@ -1640,8 +1640,16 @@ impl TerminalHandler {
                         AltScreenAction::Leave,
                     );
                 }
-                Mode::SaveCursor1048(SaveCursor1048::Save) => self.handle_save_cursor(),
-                Mode::SaveCursor1048(SaveCursor1048::Restore) => self.handle_restore_cursor(),
+                Mode::SaveCursor1048(SaveCursor1048::Save)
+                    if self.allow_alt_screen == AllowAltScreen::Allow =>
+                {
+                    self.handle_save_cursor();
+                }
+                Mode::SaveCursor1048(SaveCursor1048::Restore)
+                    if self.allow_alt_screen == AllowAltScreen::Allow =>
+                {
+                    self.handle_restore_cursor();
+                }
                 // Query variants: report current mode state via DECRPM response
                 Mode::Dectem(Dectcem::Query) => {
                     let current = &self.show_cursor;
@@ -1927,12 +1935,14 @@ impl TerminalHandler {
                 // noise from the catch-all.
                 // GraphemeClustering Set/Reset are also silently accepted
                 // here — Freminal does grapheme clustering unconditionally.
-                // XtExtscrn/AltScreen47 Alternate/Primary without allow_alt_screen
+                // XtExtscrn/AltScreen47 Alternate/Primary and SaveCursor1048
+                // Save/Restore without allow_alt_screen
                 // permission, and Deccolm Column132/Column80 without
                 // allow_column_mode_switch permission, are also silently ignored.
                 Mode::XtExtscrn(XtExtscrn::Alternate | XtExtscrn::Primary)
                 | Mode::AltScreen47(AltScreen47::Alternate | AltScreen47::Primary)
                 | Mode::AltScreen1047(AltScreen1047::Alternate | AltScreen1047::Primary)
+                | Mode::SaveCursor1048(SaveCursor1048::Save | SaveCursor1048::Restore)
                 | Mode::Deccolm(Deccolm::Column132 | Deccolm::Column80)
                 | Mode::Decckm(_)
                 | Mode::BracketedPaste(_)

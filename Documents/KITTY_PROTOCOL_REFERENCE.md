@@ -1297,9 +1297,9 @@ ESC [ 22 J
    bits for bracketed paste; freminal has one global slot, as for every other mode.
 2. **`?5522` is not in the bare set.** Kitty's list names it; freminal does not
    implement it, and DECRQM reports it as not recognised.
-3. **`?1048` does not yet follow `?1046`** (differs from xterm). xterm saves and restores
-   the cursor for `?1048` only while the alternate screen is allowed (`?1046`). freminal
-   does it whatever `?1046` says, for XTSAVE and XTRESTORE as for `CSI ? 1048 h` and `l`.
+
+`?1048` is saved and restored only while `?1046` allows the alternate screen, as in xterm,
+for XTSAVE and XTRESTORE as for `CSI ? 1048 h` and `l`.
 
 Not covered by this section: the other sections on upstream master that are not on the
 published page, namely "Requesting XDG activation tokens" (OSC 5524), "Detailed

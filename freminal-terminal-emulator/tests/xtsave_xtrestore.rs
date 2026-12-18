@@ -484,6 +484,45 @@ fn the_cursor_is_saved_and_restored_as_decsc_and_decrc() {
 }
 
 #[test]
+fn the_cursor_list_form_is_ignored_while_the_alternate_screen_is_disallowed() {
+    let mut rig = Rig::new();
+    rig.feed(b"\x1b[?1046l");
+    rig.feed(b"\x1b[5;7H");
+    rig.feed(b"\x1b[?1048s");
+    assert!(
+        !rig.state.handler.has_saved_cursor(),
+        "?1046l stops XTSAVE from saving the cursor"
+    );
+    rig.feed(b"\x1b[12;20H");
+    rig.feed(b"\x1b[?1048r");
+    assert_eq!(rig.cursor(), (19, 11), "XTRESTORE does not move the cursor");
+}
+
+#[test]
+fn the_cursor_modes_are_ignored_while_the_alternate_screen_is_disallowed() {
+    let mut rig = Rig::new();
+    rig.feed(b"\x1b[?1046l");
+    rig.feed(b"\x1b[5;7H\x1b[?1048h");
+    rig.feed(b"\x1b[12;20H");
+    rig.feed(b"\x1b[?1048l");
+    assert_eq!(
+        rig.cursor(),
+        (19, 11),
+        "?1048 does nothing while ?1046 is reset"
+    );
+}
+
+#[test]
+fn the_cursor_modes_work_again_when_the_alternate_screen_is_allowed() {
+    let mut rig = Rig::new();
+    rig.feed(b"\x1b[?1046l\x1b[?1046h");
+    rig.feed(b"\x1b[5;7H\x1b[?1048h");
+    rig.feed(b"\x1b[12;20H");
+    rig.feed(b"\x1b[?1048l");
+    assert_eq!(rig.cursor(), (6, 4));
+}
+
+#[test]
 fn the_cursor_is_not_in_the_bare_form() {
     let mut rig = Rig::new();
     rig.feed(b"\x1b[5;7H");
