@@ -400,6 +400,10 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   the owning window, over whatever tab is active. The prompt names the tab and pane it is
   for; an unfocused window requests OS attention. One prompt at a time, the rest queued
   FIFO. When a pane closes, its pending requests are dropped and answered as denied.
+- **R133.3 (maintainer, 2026-12-18) — A close prompt jumps the queue.** When a close prompt
+  is opened it goes to the head of the queue and is shown at once; the prompt it displaces
+  waits behind it and keeps its state, including the paste editor's text. `ForceClose` acts
+  only on a close prompt that is currently shown; it never confirms a queued one.
 
 **Design (orchestrator, within the rulings).**
 
@@ -496,7 +500,9 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   at a time, FIFO) conflict here. *Options:* a close prompt jumps to the head of the queue,
   and `ForceClose` acts only on a shown close prompt; or record both as accepted changes under
   R133.1. *Verification:* queue-order and `ForceClose` tests for whichever is chosen.
-  *Scheduling:* fixed with 133.5, after the ruling.
+  *Scheduling:* fixed with 133.5, after the ruling. **Resolved by R133.3 (2026-12-18):** a
+  close prompt is opened at the head of the queue and the prompt it displaces keeps its
+  state; `ForceClose` confirms only a shown close prompt. Implemented ahead of 133.5.
 - **133.C3 — Stale reference to `broadcast_guard.rs`.** *Surface:*
   `Documents/DECOUPLING_FRAMEWORK.md` (~line 459) names the removed file. *Impact:* a reader
   is sent to a file that no longer exists. *Fix:* point it at `gui/consent/`. *Verification:*

@@ -21,15 +21,16 @@ pub(in crate::gui) enum SettingsTeardown {
 
 /// The outcome of a `ForceClose` key action for `win`.
 ///
-/// The flag is consumed every frame. A queued close prompt is removed
-/// wherever it stands (another prompt may be on screen ahead of it) and
-/// returned as confirmed; with none queued the key does nothing.
+/// The flag is consumed every frame. A close prompt that is on screen is
+/// removed and returned as confirmed; when the shown prompt is anything else
+/// the key does nothing, since a prompt the user cannot see is never answered
+/// by a key.
 pub(in crate::gui) fn forced_close_outcome(win: &mut PerWindowState) -> ConsentOutcome {
     if !std::mem::take(&mut win.pending_force_close) {
         return ConsentOutcome::Idle;
     }
     win.consent
-        .take_close()
+        .take_shown_close()
         .map_or(ConsentOutcome::Idle, ConsentOutcome::Confirmed)
 }
 
@@ -43,8 +44,8 @@ impl FreminalGui {
         window_id: freminal_windowing::WindowId,
         handle: &freminal_windowing::WindowHandle<'_>,
     ) {
-        // When ForceClose removes a close prompt at the head, the next prompt
-        // is drawn in this same frame and reads this frame's keys.
+        // When ForceClose removes the shown close prompt, the next prompt is
+        // drawn in this same frame and reads this frame's keys.
         let forced = forced_close_outcome(win);
         let shown = win.consent.show(ui.ctx());
         for outcome in [forced, shown] {
@@ -399,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn force_close_resolves_a_close_prompt_behind_another_prompt() {
+    fn force_close_confirms_the_shown_close_prompt() {
         let (_gui, mut win) = app_with_two_tabs();
         win.consent.open_broadcast(prompt_for(1));
         win.consent.open_close(close_prompt(CloseScope::Window));
@@ -413,7 +414,11 @@ mod tests {
         );
         assert!(!win.pending_force_close, "the flag is consumed");
         assert!(win.consent.is_open(), "the broadcast prompt stays");
-        assert_eq!(win.consent.take_close(), None, "the close prompt is gone");
+        assert_eq!(
+            win.consent.take_shown_close(),
+            None,
+            "the close prompt is gone"
+        );
     }
 
     #[test]

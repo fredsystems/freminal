@@ -531,7 +531,7 @@ pub(super) struct PerWindowState {
     pub(super) consent: super::consent::ConsentQueue,
 
     /// Set by the `ForceClose` key action; consumed in `update()` where the
-    /// consent prompts are resolved.  Resolves a queued close prompt as
+    /// consent prompts are resolved.  Resolves the shown close prompt as
     /// "Force Close" without the user reaching for the mouse or Ctrl+Enter.
     pub(super) pending_force_close: bool,
 

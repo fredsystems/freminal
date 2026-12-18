@@ -528,13 +528,45 @@ mod tests {
         freminal_windowing::WindowId::for_test(1)
     }
 
-    /// The close prompt queued on the window, if any.
+    /// The close prompt shown on the window, if any.
     fn queued_close(gui: &mut super::super::FreminalGui) -> Option<ClosePrompt> {
-        match gui.windows.get_mut(&window())?.consent.take_close()? {
+        match gui.windows.get_mut(&window())?.consent.take_shown_close()? {
             super::super::consent::ConsentRequest::Close(prompt) => Some(prompt),
             super::super::consent::ConsentRequest::Broadcast(_)
             | super::super::consent::ConsentRequest::Paste(_) => None,
         }
+    }
+
+    #[test]
+    fn a_vetoed_close_while_a_paste_prompt_is_shown_shows_the_close_prompt() {
+        let mut gui = app_guarding_unknown_panes(GuardAppQuit::On);
+        let target = super::super::paste_guard::PasteTarget {
+            tab_id: TabId::first(),
+            pane_id: PaneId::first(),
+        };
+        let analysis = super::super::paste_guard::PasteAnalysis::Multiline {
+            line_count: 2,
+            byte_count: 3,
+        };
+        if let Some(win) = gui.windows.get_mut(&window()) {
+            win.consent
+                .open_paste(super::super::consent::PastePrompt::new(
+                    "a\nb".to_owned(),
+                    analysis,
+                    target,
+                ));
+        }
+
+        assert_eq!(
+            gui.guard_window_close(window(), WindowCloseOrigin::Window),
+            WindowCloseGuard::Vetoed
+        );
+
+        assert_eq!(
+            queued_close(&mut gui).map(|prompt| prompt.scope),
+            Some(CloseScope::Window),
+            "the close prompt is the one shown"
+        );
     }
 
     #[test]

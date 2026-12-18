@@ -659,8 +659,9 @@ impl super::FreminalGui {
             }
             KeyAction::NewTab => self.spawn_new_tab(win),
             KeyAction::ForceClose => {
-                // Resolve a queued close prompt as Force Close. No-op when
-                // none is queued (handled where the flag is drained).
+                // Resolve the close prompt as Force Close when it is the one
+                // on screen. No-op otherwise (handled where the flag is
+                // drained).
                 win.pending_force_close = true;
             }
             KeyAction::CloseTab => {

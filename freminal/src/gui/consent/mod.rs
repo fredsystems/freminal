@@ -280,9 +280,20 @@ impl ConsentQueue {
 
     /// Ask for confirmation before closing a pane, tab or window.
     ///
-    /// The close prompt has one slot, like the broadcast prompt.
+    /// A close is urgent and cannot wait behind a question about something
+    /// else, so the close prompt jumps the queue: it goes to the head under a
+    /// new id and is shown at once. A close prompt already queued is dropped
+    /// (there is one slot), and every other prompt keeps its place, id and
+    /// state, so the one it displaces, a half-edited paste for example, is
+    /// still as the user left it when the close prompt is resolved.
     pub(in crate::gui) fn open_close(&mut self, prompt: ClosePrompt) {
-        self.open_in_slot(ConsentRequest::Close(prompt));
+        self.entries
+            .retain(|entry| entry.request.kind() != RequestKind::Close);
+        let id = self.allocate_id();
+        self.entries.push_front(ConsentEntry {
+            id,
+            request: ConsentRequest::Close(prompt),
+        });
     }
 
     /// Ask for confirmation before pasting a flagged payload.
@@ -303,14 +314,18 @@ impl ConsentQueue {
             .any(|entry| entry.request.kind() == RequestKind::Paste)
     }
 
-    /// Remove the queued close prompt, wherever it stands in the queue, and
-    /// return its request. `None` when no close prompt is queued.
-    pub(in crate::gui) fn take_close(&mut self) -> Option<ConsentRequest> {
-        let index = self
+    /// Remove the close prompt and return its request, but only while it is
+    /// the one on screen. `None` when the head is not a close prompt: a close
+    /// prompt that is not shown is never answered by a key.
+    pub(in crate::gui) fn take_shown_close(&mut self) -> Option<ConsentRequest> {
+        let shown_is_close = self
             .entries
-            .iter()
-            .position(|entry| entry.request.kind() == RequestKind::Close)?;
-        self.entries.remove(index).map(|entry| entry.request)
+            .front()
+            .is_some_and(|entry| entry.request.kind() == RequestKind::Close);
+        if !shown_is_close {
+            return None;
+        }
+        self.entries.pop_front().map(|entry| entry.request)
     }
 
     /// Queue `request`, or replace the queued request of the same kind where
@@ -703,35 +718,95 @@ mod tests {
     }
 
     #[test]
-    fn reopening_close_replaces_it_in_place_under_a_new_id() {
+    fn reopening_close_leaves_one_close_prompt_at_the_head_under_a_new_id() {
         let mut queue = ConsentQueue::default();
         queue.open_close(close_prompt(CloseScope::Pane));
         queue.open_broadcast(prompt(1));
+        queue.open_close(close_prompt(CloseScope::Tab(1)));
         let before = queue.shown_id();
 
         queue.open_close(close_prompt(CloseScope::Window));
 
-        assert_eq!(queue.entries.len(), 2, "the slot is replaced, not appended");
+        assert_eq!(queue.entries.len(), 2, "one close prompt and the broadcast");
         assert_ne!(queue.shown_id(), before, "a replacement is a new prompt");
         assert_eq!(
             queue.entries.front().map(|entry| entry.request.clone()),
-            Some(ConsentRequest::Close(close_prompt(CloseScope::Window))),
-            "it keeps its place at the head"
+            Some(ConsentRequest::Close(close_prompt(CloseScope::Window)))
+        );
+        assert_eq!(
+            queue.entries.back().map(|entry| entry.request.clone()),
+            Some(request(1))
         );
     }
 
     #[test]
-    fn take_close_removes_only_the_close_prompt() {
+    fn a_close_prompt_opened_over_a_broadcast_prompt_is_shown_first() {
+        let mut queue = ConsentQueue::default();
+        queue.open_broadcast(prompt(1));
+        let broadcast_id = queue.shown_id();
+
+        queue.open_close(close_prompt(CloseScope::Window));
+
+        assert_ne!(queue.shown_id(), broadcast_id, "the close prompt is shown");
+        let ctx = egui::Context::default();
+        assert_eq!(
+            frame(&mut queue, &ctx, vec![key(egui::Key::Escape)]),
+            ConsentOutcome::Cancelled(ConsentRequest::Close(close_prompt(CloseScope::Window)))
+        );
+        assert_eq!(
+            queue.shown_id(),
+            broadcast_id,
+            "the broadcast prompt follows"
+        );
+    }
+
+    #[test]
+    fn a_displaced_paste_editor_is_intact_when_the_close_prompt_is_resolved() {
+        let mut queue = editing_queue("orig", "edited");
+        queue.open_close(close_prompt(CloseScope::Window));
+        let ctx = egui::Context::default();
+
+        assert_eq!(
+            frame(&mut queue, &ctx, vec![key(egui::Key::Escape)]),
+            ConsentOutcome::Cancelled(ConsentRequest::Close(close_prompt(CloseScope::Window)))
+        );
+
+        let outcome = command_enter_frame(&mut queue, &ctx);
+        let ConsentOutcome::Confirmed(ConsentRequest::Paste(prompt)) = outcome else {
+            panic!("expected the paste prompt to confirm, got {outcome:?}");
+        };
+        assert_eq!(prompt.confirmed_payload(), "edited");
+    }
+
+    #[test]
+    fn a_shown_close_prompt_is_taken() {
         let mut queue = ConsentQueue::default();
         queue.open_broadcast(prompt(1));
         queue.open_close(close_prompt(CloseScope::Pane));
 
         assert_eq!(
-            queue.take_close(),
+            queue.take_shown_close(),
             Some(ConsentRequest::Close(close_prompt(CloseScope::Pane)))
         );
         assert_eq!(queue.entries.len(), 1);
-        assert_eq!(queue.take_close(), None);
+        assert_eq!(queue.take_shown_close(), None);
+    }
+
+    #[test]
+    fn a_close_prompt_that_is_not_shown_is_not_taken() {
+        let mut queue = ConsentQueue::default();
+        queue.open_broadcast(prompt(1));
+        let id = queue.allocate_id();
+        queue.entries.push_back(ConsentEntry {
+            id,
+            request: ConsentRequest::Close(close_prompt(CloseScope::Pane)),
+        });
+        let before: Vec<_> = queue.entries.iter().cloned().collect();
+
+        assert_eq!(queue.take_shown_close(), None);
+
+        let after: Vec<_> = queue.entries.iter().cloned().collect();
+        assert_eq!(after, before, "the queue is unchanged");
     }
 
     fn paste_prompt(text: &str) -> PastePrompt {
