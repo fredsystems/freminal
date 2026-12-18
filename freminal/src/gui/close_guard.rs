@@ -2,7 +2,7 @@
 //!
 //! When the user attempts to close a pane, tab, or window — or quit the
 //! application — while a shell in the affected scope has a running foreground
-//! command (per OSC 133 markers), a confirmation dialog lists what is running
+//! command (per OSC 133 markers), a confirmation prompt lists what is running
 //! and lets the user cancel or force-close.
 //!
 //! This module provides:
@@ -11,9 +11,11 @@
 //!   [`panes_with_running_commands`], [`unknown_command_panes`]) that read the
 //!   latest [`TerminalSnapshot`] via the pane's `ArcSwap` without locking or
 //!   mutating emulator state.
-//! - The [`RunningCommandInfo`] descriptor surfaced to the dialog.
-//! - The [`CloseGuardDialog`] modal and the [`PendingClose`] intent
-//!   carried while the dialog is open.
+//! - The [`RunningCommandInfo`] descriptor surfaced to the prompt.
+//! - The [`CloseScope`] naming what a prompt guards, and the guarded close
+//!   entry points that open the window's
+//!   [`ClosePrompt`](super::consent::ClosePrompt) on its consent queue. The
+//!   prompt itself, and applying its answer, live in `consent`.
 //!
 //! "Running" means a [`CommandStatus::Running`] block that has additionally
 //! received its `OSC 133 C` (output-start) marker — i.e. a command actually
@@ -26,6 +28,7 @@ use std::time::{Duration, SystemTime};
 use freminal_common::buffer_states::command_block::{CommandBlock, CommandStatus};
 use freminal_windowing::App as _;
 
+use super::consent::ClosePrompt;
 use super::panes::{Pane, PaneId};
 use super::tabs::TabId;
 
@@ -36,7 +39,7 @@ pub(in crate::gui) struct RunningCommandInfo {
     pub pane_id: PaneId,
     /// The tab the pane lives in (for display).
     pub tab_id: TabId,
-    /// Display name of the tab (for the dialog list).
+    /// Display name of the tab (for the prompt's list).
     pub tab_name: String,
     /// A human label for the running command. Freminal's OSC 133 markers do
     /// not carry the command text, so this is the pane title when set (often
@@ -62,7 +65,7 @@ pub(in crate::gui) enum WindowCloseOrigin {
 pub(in crate::gui) enum WindowCloseGuard {
     /// Nothing stops the close.
     Proceed,
-    /// A running command was found; the confirmation dialog is open and the
+    /// A running command was found; the confirmation prompt is open and the
     /// close must not happen yet.
     Vetoed,
 }
@@ -159,7 +162,7 @@ pub(in crate::gui) fn gather_tab_running(
     out
 }
 
-/// What close action a [`CloseGuardDialog`] is currently guarding.
+/// What close action a close prompt is guarding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::gui) enum CloseScope {
     /// Close the focused pane.
@@ -173,181 +176,6 @@ pub(in crate::gui) enum CloseScope {
     /// unsaved config edits rather than a running foreground command, and
     /// resolving it also tears down the settings OS window.
     WindowUnsavedSettings,
-}
-
-/// A close action suspended while the guard dialog is open.
-#[derive(Debug, Clone)]
-pub(in crate::gui) struct PendingClose {
-    /// The scope being closed.
-    pub scope: CloseScope,
-    /// Panes (and their commands) blocking the close, for the dialog list.
-    pub running: Vec<RunningCommandInfo>,
-}
-
-/// The result of rendering the close-guard dialog for one frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::gui) enum CloseDialogOutcome {
-    /// Closed, or open and awaiting a decision. Nothing to do.
-    Idle,
-    /// The user cancelled. The close must NOT proceed.
-    Cancelled,
-    /// The user chose "Force Close". The close should proceed.
-    ForceClose,
-}
-
-/// The close-guard confirmation modal.
-///
-/// Lives on `PerWindowState`, mirroring the paste-guard / broadcast-guard
-/// dialogs. Registered in `ui_overlay_open` so its keys do not leak to the
-/// terminal; rendered every frame via [`CloseGuardDialog::show`].
-#[derive(Debug, Default)]
-pub(in crate::gui) struct CloseGuardDialog {
-    pending: Option<PendingClose>,
-}
-
-impl CloseGuardDialog {
-    /// Open the dialog for a suspended close.
-    pub(in crate::gui) fn open(&mut self, pending: PendingClose) {
-        self.pending = Some(pending);
-    }
-
-    /// Whether the dialog is currently open.
-    pub(in crate::gui) const fn is_open(&self) -> bool {
-        self.pending.is_some()
-    }
-
-    /// The scope being guarded, if open.
-    pub(in crate::gui) fn scope(&self) -> Option<CloseScope> {
-        self.pending.as_ref().map(|p| p.scope)
-    }
-
-    /// Close the dialog immediately, as if the user chose Force Close. Used by
-    /// the `ForceClose` key action; the caller performs the actual close based
-    /// on the [`scope`](Self::scope) it captured before calling this.
-    pub(in crate::gui) fn force_close_now(&mut self) {
-        self.pending = None;
-    }
-
-    /// Render the dialog for one frame and return the outcome. On a resolved
-    /// outcome (`Cancelled` / `ForceClose`) the dialog closes itself.
-    ///
-    /// `Escape` cancels; `Ctrl+Enter` force-closes (a deliberately awkward
-    /// chord so it is not pressed by reflex).
-    pub(in crate::gui) fn show(&mut self, ctx: &egui::Context) -> CloseDialogOutcome {
-        let Some(pending) = self.pending.as_ref() else {
-            return CloseDialogOutcome::Idle;
-        };
-
-        let mut outcome = CloseDialogOutcome::Idle;
-
-        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let force = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter));
-
-        let banner = close_dialog_banner(pending.scope, pending.running.len());
-        let title = close_dialog_title(pending.scope);
-
-        egui::Window::new(title)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_max_width(480.0);
-                ui.label(egui::RichText::new(banner).strong());
-                ui.add_space(8.0);
-
-                egui::ScrollArea::vertical()
-                    .max_height(180.0)
-                    .show(ui, |ui| {
-                        for info in &pending.running {
-                            ui.label(format_running_entry(info));
-                        }
-                    });
-
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        outcome = CloseDialogOutcome::Cancelled;
-                    }
-                    if ui.button("Force Close").clicked() {
-                        outcome = CloseDialogOutcome::ForceClose;
-                    }
-                });
-                ui.add_space(4.0);
-                ui.colored_label(
-                    ui.visuals().weak_text_color(),
-                    "Esc to cancel · Ctrl+Enter to force close",
-                );
-            });
-
-        if outcome == CloseDialogOutcome::Idle {
-            if escape {
-                outcome = CloseDialogOutcome::Cancelled;
-            } else if force {
-                outcome = CloseDialogOutcome::ForceClose;
-            }
-        }
-
-        if outcome != CloseDialogOutcome::Idle {
-            self.pending = None;
-        }
-
-        outcome
-    }
-}
-
-/// The window title for the close-guard dialog, specific to `scope`.
-const fn close_dialog_title(scope: CloseScope) -> &'static str {
-    match scope {
-        CloseScope::WindowUnsavedSettings => "Close — Unsaved Settings",
-        CloseScope::Pane | CloseScope::Tab(_) | CloseScope::Window => "Close — Running Commands",
-    }
-}
-
-/// The banner message for the close-guard dialog, specific to `scope`.
-///
-/// `running_count` is only meaningful for the running-command scopes
-/// (`Pane` / `Tab` / `Window`); `WindowUnsavedSettings` ignores it — that
-/// guard has nothing to list, just the unsaved-edits warning.
-fn close_dialog_banner(scope: CloseScope, running_count: usize) -> String {
-    if scope == CloseScope::WindowUnsavedSettings {
-        return "Settings has unsaved changes. Closing this window will discard them.".to_owned();
-    }
-    format!(
-        "{running_count} pane{} {} a running command. Close anyway?",
-        if running_count == 1 { "" } else { "s" },
-        if running_count == 1 { "has" } else { "have" },
-    )
-}
-
-/// Format one running-command entry for the dialog list:
-/// `"<tab name> · <command> (<elapsed>)"`.
-fn format_running_entry(info: &RunningCommandInfo) -> String {
-    let elapsed = info
-        .elapsed
-        .map_or_else(|| "running".to_owned(), format_elapsed);
-    format!("{} · {} ({elapsed})", info.tab_name, info.command)
-}
-
-/// Format a duration as a compact `"3s"` / `"2m15s"` / `"1h3m"` label.
-fn format_elapsed(d: Duration) -> String {
-    let secs = d.as_secs();
-    if secs < 60 {
-        return format!("{secs}s");
-    }
-    if secs < 3600 {
-        let (m, s) = (secs / 60, secs % 60);
-        return if s == 0 {
-            format!("{m}m")
-        } else {
-            format!("{m}m{s}s")
-        };
-    }
-    let (h, m) = (secs / 3600, (secs % 3600) / 60);
-    if m == 0 {
-        format!("{h}h")
-    } else {
-        format!("{h}h{m}m")
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -439,7 +267,7 @@ impl super::FreminalGui {
     }
 
     /// Close the focused pane, guarding on running commands.  When a running
-    /// command is present, opens the confirmation dialog and suspends the
+    /// command is present, opens the confirmation prompt and suspends the
     /// close; otherwise closes immediately.
     pub(in crate::gui) fn guarded_close_pane(
         &self,
@@ -450,7 +278,7 @@ impl super::FreminalGui {
         if running.is_empty() {
             Self::close_focused_pane(ui, win);
         } else {
-            win.close_dialog.open(PendingClose {
+            win.consent.open_close(ClosePrompt {
                 scope: CloseScope::Pane,
                 running,
             });
@@ -467,7 +295,7 @@ impl super::FreminalGui {
         if running.is_empty() {
             win.close_tab(index);
         } else {
-            win.close_dialog.open(PendingClose {
+            win.consent.open_close(ClosePrompt {
                 scope: CloseScope::Tab(index),
                 running,
             });
@@ -491,8 +319,8 @@ impl super::FreminalGui {
     /// Quit All is the application quit that option governs. Every other
     /// close, the single-window Quit included (it closes only its own
     /// window), is a window close and stays guarded. When the guard finds a
-    /// running command it opens the window's confirmation dialog and vetoes
-    /// the close; the dialog's Force Close re-issues it.
+    /// running command it opens the window's confirmation prompt and vetoes
+    /// the close; the prompt's Force Close re-issues it.
     pub(in crate::gui) fn guard_window_close(
         &mut self,
         window_id: freminal_windowing::WindowId,
@@ -512,7 +340,7 @@ impl super::FreminalGui {
             return WindowCloseGuard::Proceed;
         }
         if let Some(win) = self.windows.get_mut(&window_id) {
-            win.close_dialog.open(PendingClose {
+            win.consent.open_close(ClosePrompt {
                 scope: CloseScope::Window,
                 running,
             });
@@ -542,8 +370,8 @@ impl super::FreminalGui {
     /// Every *other* open window (including an open Settings window) is
     /// closed here, synchronously, through the same `on_close_requested`
     /// guard a normal OS close uses — a running foreground command or
-    /// unsaved settings edit still opens its confirmation dialog instead of
-    /// being silently discarded. A vetoed window's dialog needs a repaint to
+    /// unsaved settings edit still opens its confirmation prompt instead of
+    /// being silently discarded. A vetoed window's prompt needs a repaint to
     /// appear, since this is not that window's own render pass.
     ///
     /// `current_window` itself is asked to close via
@@ -575,8 +403,8 @@ impl super::FreminalGui {
             } else {
                 tracing::debug!("QuitAll: window {wid:?} vetoed its close; repainting it");
                 // Vetoed: `on_close_requested` opened that window's own
-                // close-guard (or unsaved-settings) dialog in place. Wake it
-                // so the dialog actually renders.
+                // close-guard (or unsaved-settings) prompt in place. Wake it
+                // so the prompt actually renders.
                 handle.request_repaint(wid);
             }
         }
@@ -680,87 +508,6 @@ mod tests {
         assert!(running_elapsed(&[], SystemTime::now()).is_none());
     }
 
-    fn info(tab_name: &str, command: &str, elapsed: Option<Duration>) -> RunningCommandInfo {
-        RunningCommandInfo {
-            pane_id: PaneId::first(),
-            tab_id: TabId::first(),
-            tab_name: tab_name.to_owned(),
-            command: command.to_owned(),
-            elapsed,
-        }
-    }
-
-    #[test]
-    fn format_elapsed_compact_units() {
-        assert_eq!(format_elapsed(Duration::from_secs(3)), "3s");
-        assert_eq!(format_elapsed(Duration::from_secs(59)), "59s");
-        assert_eq!(format_elapsed(Duration::from_mins(1)), "1m");
-        assert_eq!(format_elapsed(Duration::from_secs(135)), "2m15s");
-        assert_eq!(format_elapsed(Duration::from_hours(1)), "1h");
-        assert_eq!(format_elapsed(Duration::from_mins(63)), "1h3m");
-    }
-
-    #[test]
-    fn format_running_entry_includes_tab_command_and_elapsed() {
-        let entry = format_running_entry(&info("Work", "vim", Some(Duration::from_secs(5))));
-        assert_eq!(entry, "Work · vim (5s)");
-    }
-
-    #[test]
-    fn format_running_entry_missing_elapsed_reads_running() {
-        let entry = format_running_entry(&info("T", "<unknown command>", None));
-        assert_eq!(entry, "T · <unknown command> (running)");
-    }
-
-    #[test]
-    fn close_dialog_banner_running_commands_pluralizes() {
-        assert_eq!(
-            close_dialog_banner(CloseScope::Window, 1),
-            "1 pane has a running command. Close anyway?"
-        );
-        assert_eq!(
-            close_dialog_banner(CloseScope::Tab(0), 3),
-            "3 panes have a running command. Close anyway?"
-        );
-    }
-
-    #[test]
-    fn close_dialog_banner_unsaved_settings_ignores_running_count() {
-        assert_eq!(
-            close_dialog_banner(CloseScope::WindowUnsavedSettings, 0),
-            "Settings has unsaved changes. Closing this window will discard them."
-        );
-    }
-
-    #[test]
-    fn close_dialog_title_distinguishes_settings_from_running_commands() {
-        assert_eq!(
-            close_dialog_title(CloseScope::WindowUnsavedSettings),
-            "Close — Unsaved Settings"
-        );
-        assert_eq!(
-            close_dialog_title(CloseScope::Window),
-            "Close — Running Commands"
-        );
-        assert_eq!(
-            close_dialog_title(CloseScope::Pane),
-            "Close — Running Commands"
-        );
-    }
-
-    #[test]
-    fn dialog_open_and_scope() {
-        let mut dialog = CloseGuardDialog::default();
-        assert!(!dialog.is_open());
-        assert!(dialog.scope().is_none());
-        dialog.open(PendingClose {
-            scope: CloseScope::Tab(2),
-            running: vec![info("T", "cmd", None)],
-        });
-        assert!(dialog.is_open());
-        assert_eq!(dialog.scope(), Some(CloseScope::Tab(2)));
-    }
-
     /// An app with one window whose only pane has never seen an OSC 133
     /// marker, and a close guard that counts such a pane as running.
     fn app_guarding_unknown_panes(guard_app_quit: GuardAppQuit) -> super::super::FreminalGui {
@@ -781,8 +528,12 @@ mod tests {
         freminal_windowing::WindowId::for_test(1)
     }
 
-    fn dialog_open(gui: &super::super::FreminalGui) -> bool {
-        gui.windows[&window()].close_dialog.is_open()
+    /// The close prompt queued on the window, if any.
+    fn queued_close(gui: &mut super::super::FreminalGui) -> Option<ClosePrompt> {
+        match gui.windows.get_mut(&window())?.consent.take_close()? {
+            super::super::consent::ConsentRequest::Close(prompt) => Some(prompt),
+            super::super::consent::ConsentRequest::Broadcast(_) => None,
+        }
     }
 
     #[test]
@@ -792,7 +543,7 @@ mod tests {
             gui.guard_window_close(window(), WindowCloseOrigin::QuitAll),
             WindowCloseGuard::Proceed
         );
-        assert!(!dialog_open(&gui));
+        assert!(queued_close(&mut gui).is_none());
     }
 
     #[test]
@@ -802,7 +553,10 @@ mod tests {
             gui.guard_window_close(window(), WindowCloseOrigin::QuitAll),
             WindowCloseGuard::Vetoed
         );
-        assert!(dialog_open(&gui));
+        assert_eq!(
+            queued_close(&mut gui).map(|prompt| prompt.scope),
+            Some(CloseScope::Window)
+        );
     }
 
     #[test]
@@ -814,7 +568,11 @@ mod tests {
                 WindowCloseGuard::Vetoed,
                 "{setting:?}"
             );
-            assert!(dialog_open(&gui), "{setting:?}");
+            assert_eq!(
+                queued_close(&mut gui).map(|prompt| prompt.scope),
+                Some(CloseScope::Window),
+                "{setting:?}"
+            );
         }
     }
 
@@ -859,6 +617,10 @@ mod tests {
             !close_through_on_close_requested(&mut gui),
             "the close is vetoed"
         );
-        assert!(dialog_open(&gui), "the confirmation dialog is open");
+        assert_eq!(
+            queued_close(&mut gui).map(|prompt| prompt.scope),
+            Some(CloseScope::Window),
+            "the confirmation prompt is queued"
+        );
     }
 }

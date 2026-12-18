@@ -8,9 +8,10 @@
 //! [`ConsentOutcome`] so the caller applies it.
 //!
 //! The shell here owns everything the prompts share: the centred window, the
-//! Cancel-then-confirm button row, and the keys. `Escape` always cancels; the
-//! confirm chord is each request's own ([`ConfirmChord`]). A button click
-//! wins over a key pressed in the same frame.
+//! Cancel-then-confirm button row, an optional footer under it, and the keys.
+//! `Escape` always cancels; the confirm chord is each request's own
+//! ([`ConfirmChord`]). A button click wins over a key pressed in the same
+//! frame.
 //!
 //! Like every modal on the terminal surface the queue must be registered in
 //! `ui_overlay_open` (see `app_impl.rs`) so Escape, Enter and clicks do not
@@ -19,11 +20,13 @@
 //! chrome.
 
 mod broadcast;
+mod close;
 mod outcome;
 
 use std::collections::VecDeque;
 
 pub(in crate::gui) use broadcast::BroadcastPrompt;
+pub(in crate::gui) use close::ClosePrompt;
 
 /// Identity of one queued prompt.
 ///
@@ -47,13 +50,35 @@ impl ConsentPromptId {
 pub(in crate::gui) enum ConsentRequest {
     /// Confirm enabling broadcast input on a tab.
     Broadcast(BroadcastPrompt),
+    /// Confirm a close that would end a running command or discard unsaved
+    /// settings.
+    Close(ClosePrompt),
+}
+
+/// Which slot a request occupies. A request kind with one slot replaces the
+/// queued request of the same kind instead of queuing a second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestKind {
+    /// A [`ConsentRequest::Broadcast`].
+    Broadcast,
+    /// A [`ConsentRequest::Close`].
+    Close,
 }
 
 impl ConsentRequest {
+    /// The slot this request occupies.
+    const fn kind(&self) -> RequestKind {
+        match self {
+            Self::Broadcast(_) => RequestKind::Broadcast,
+            Self::Close(_) => RequestKind::Close,
+        }
+    }
+
     /// The window title.
     const fn title(&self) -> &'static str {
         match self {
             Self::Broadcast(_) => broadcast::TITLE,
+            Self::Close(prompt) => prompt.title(),
         }
     }
 
@@ -61,6 +86,7 @@ impl ConsentRequest {
     const fn max_width(&self) -> f32 {
         match self {
             Self::Broadcast(_) => broadcast::MAX_WIDTH,
+            Self::Close(_) => close::MAX_WIDTH,
         }
     }
 
@@ -68,6 +94,7 @@ impl ConsentRequest {
     const fn confirm_label(&self) -> &'static str {
         match self {
             Self::Broadcast(_) => broadcast::CONFIRM_LABEL,
+            Self::Close(_) => close::CONFIRM_LABEL,
         }
     }
 
@@ -75,6 +102,7 @@ impl ConsentRequest {
     const fn confirm_chord(&self) -> ConfirmChord {
         match self {
             Self::Broadcast(_) => ConfirmChord::Enter,
+            Self::Close(_) => ConfirmChord::CtrlEnter,
         }
     }
 
@@ -82,6 +110,15 @@ impl ConsentRequest {
     fn body(&self, ui: &mut egui::Ui) {
         match self {
             Self::Broadcast(prompt) => prompt.body(ui),
+            Self::Close(prompt) => prompt.body(ui),
+        }
+    }
+
+    /// Draw the prompt's footer below the button row, if it has one.
+    fn footer(&self, ui: &mut egui::Ui) {
+        match self {
+            Self::Broadcast(_) => {}
+            Self::Close(_) => ClosePrompt::footer(ui),
         }
     }
 }
@@ -92,6 +129,8 @@ impl ConsentRequest {
 enum ConfirmChord {
     /// Plain `Enter`, with no modifier check.
     Enter,
+    /// `Enter` with `Ctrl` held.
+    CtrlEnter,
 }
 
 impl ConfirmChord {
@@ -99,6 +138,13 @@ impl ConfirmChord {
     fn state(self, ctx: &egui::Context) -> KeyPress {
         match self {
             Self::Enter => key_state(ctx, egui::Key::Enter),
+            Self::CtrlEnter => {
+                if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) {
+                    KeyPress::Pressed
+                } else {
+                    KeyPress::Absent
+                }
+            }
         }
     }
 }
@@ -191,17 +237,40 @@ impl ConsentQueue {
     /// The broadcast prompt has one slot: opening it while one is already
     /// queued replaces that request where it stands, under a new id.
     pub(in crate::gui) fn open_broadcast(&mut self, prompt: BroadcastPrompt) {
-        let request = ConsentRequest::Broadcast(prompt);
+        self.open_in_slot(ConsentRequest::Broadcast(prompt));
+    }
+
+    /// Ask for confirmation before closing a pane, tab or window.
+    ///
+    /// The close prompt has one slot, like the broadcast prompt.
+    pub(in crate::gui) fn open_close(&mut self, prompt: ClosePrompt) {
+        self.open_in_slot(ConsentRequest::Close(prompt));
+    }
+
+    /// Remove the queued close prompt, wherever it stands in the queue, and
+    /// return its request. `None` when no close prompt is queued.
+    pub(in crate::gui) fn take_close(&mut self) -> Option<ConsentRequest> {
+        let index = self
+            .entries
+            .iter()
+            .position(|entry| entry.request.kind() == RequestKind::Close)?;
+        self.entries.remove(index).map(|entry| entry.request)
+    }
+
+    /// Queue `request`, or replace the queued request of the same kind where
+    /// it stands, under a new id.
+    fn open_in_slot(&mut self, request: ConsentRequest) {
+        let kind = request.kind();
         if self
             .entries
             .iter()
-            .any(|entry| matches!(entry.request, ConsentRequest::Broadcast(_)))
+            .any(|entry| entry.request.kind() == kind)
         {
             let id = self.allocate_id();
             if let Some(entry) = self
                 .entries
                 .iter_mut()
-                .find(|entry| matches!(entry.request, ConsentRequest::Broadcast(_)))
+                .find(|entry| entry.request.kind() == kind)
             {
                 *entry = ConsentEntry { id, request };
             }
@@ -254,6 +323,7 @@ impl ConsentQueue {
                         button = Some(Decision::Confirm);
                     }
                 });
+                head.request.footer(ui);
             });
 
         let Some(decision) = resolve(button, escape, confirm_chord) else {
@@ -272,6 +342,7 @@ impl ConsentQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::close_guard::CloseScope;
     use crate::gui::tabs::TabId;
 
     fn prompt(tab: u64) -> BroadcastPrompt {
@@ -493,5 +564,103 @@ mod tests {
 
         assert_eq!(outcome, ConsentOutcome::Cancelled(request(5)));
         assert!(!queue.is_open());
+    }
+
+    fn close_prompt(scope: CloseScope) -> ClosePrompt {
+        ClosePrompt {
+            scope,
+            running: Vec::new(),
+        }
+    }
+
+    fn ctrl_enter() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL,
+        }
+    }
+
+    #[test]
+    fn ctrl_enter_confirms_a_close_prompt() {
+        let mut queue = ConsentQueue::default();
+        queue.open_close(close_prompt(CloseScope::Window));
+
+        let ctx = egui::Context::default();
+        let outcome = frame(
+            &mut queue,
+            &ctx,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::CTRL),
+                ctrl_enter(),
+            ],
+        );
+
+        assert_eq!(
+            outcome,
+            ConsentOutcome::Confirmed(ConsentRequest::Close(close_prompt(CloseScope::Window)))
+        );
+        assert!(!queue.is_open());
+    }
+
+    #[test]
+    fn plain_enter_does_not_confirm_a_close_prompt() {
+        let mut queue = ConsentQueue::default();
+        queue.open_close(close_prompt(CloseScope::Window));
+
+        let ctx = egui::Context::default();
+        let outcome = frame(&mut queue, &ctx, vec![key(egui::Key::Enter)]);
+
+        assert_eq!(outcome, ConsentOutcome::Idle);
+        assert!(queue.is_open());
+    }
+
+    #[test]
+    fn escape_cancels_a_close_prompt() {
+        let mut queue = ConsentQueue::default();
+        queue.open_close(close_prompt(CloseScope::Tab(2)));
+
+        let ctx = egui::Context::default();
+        let outcome = frame(&mut queue, &ctx, vec![key(egui::Key::Escape)]);
+
+        assert_eq!(
+            outcome,
+            ConsentOutcome::Cancelled(ConsentRequest::Close(close_prompt(CloseScope::Tab(2))))
+        );
+        assert!(!queue.is_open());
+    }
+
+    #[test]
+    fn reopening_close_replaces_it_in_place_under_a_new_id() {
+        let mut queue = ConsentQueue::default();
+        queue.open_close(close_prompt(CloseScope::Pane));
+        queue.open_broadcast(prompt(1));
+        let before = queue.shown_id();
+
+        queue.open_close(close_prompt(CloseScope::Window));
+
+        assert_eq!(queue.entries.len(), 2, "the slot is replaced, not appended");
+        assert_ne!(queue.shown_id(), before, "a replacement is a new prompt");
+        assert_eq!(
+            queue.entries.front().map(|entry| entry.request.clone()),
+            Some(ConsentRequest::Close(close_prompt(CloseScope::Window))),
+            "it keeps its place at the head"
+        );
+    }
+
+    #[test]
+    fn take_close_removes_only_the_close_prompt() {
+        let mut queue = ConsentQueue::default();
+        queue.open_broadcast(prompt(1));
+        queue.open_close(close_prompt(CloseScope::Pane));
+
+        assert_eq!(
+            queue.take_close(),
+            Some(ConsentRequest::Close(close_prompt(CloseScope::Pane)))
+        );
+        assert_eq!(queue.entries.len(), 1);
+        assert_eq!(queue.take_close(), None);
     }
 }

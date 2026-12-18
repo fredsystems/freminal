@@ -461,6 +461,19 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   `force_close_windows`), tests.
 - **Tests:** the existing close-guard tests (`close_guard.rs` window-level tests), moved;
   every `CloseScope`; the `ForceClose` key path.
+- **Done (2026-12-18).** `close_guard.rs` keeps detection and the guarded entry points;
+  `consent/close.rs` holds the prompt (texts, hint footer and `Ctrl+Enter` unchanged),
+  `consent/outcome.rs` applies each scope. `ForceClose` takes the close prompt wherever it
+  stands in the queue. The settings-discard teardown is split so everything but the
+  handle-bound half is tested headless (see 133.C1).
+- **133.C1 — Settings-discard teardown has no test.** *Surface:*
+  `consent/outcome.rs` `finish_settings_discard` (ending the settings session and closing the
+  Settings OS window), moved verbatim from `app_impl.rs`, where it was also untested. *Impact:*
+  a regression in that teardown would not be caught. *Fix:* drive it through a
+  `WindowHandle` test seam, if one can be built without widening windowing's API.
+  *Verification:* a test that a confirmed `WindowUnsavedSettings` close ends the session and
+  closes the Settings window. *Scheduling:* assessed in 133.7's review; if no seam exists
+  without a windowing API change, it moves to `FUTURE_PLANS.md` with that reason.
 
 ### 133.4 — Paste guard onto the component
 

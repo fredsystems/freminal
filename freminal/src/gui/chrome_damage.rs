@@ -77,7 +77,7 @@ pub struct ChromeSignals {
     /// (`ui_overlay_open` in `app_impl.rs`, itself `any_menu_open ||
     /// pending_save_layout.is_some() || about_window_open ||
     /// welcome.is_open() || renaming_tab.is_some() || paste_dialog.is_open()
-    /// || consent.is_open() || close_dialog.is_open()`).
+    /// || consent.is_open()`).
     pub any_overlay_open: bool,
     /// Theme, profile, or background-opacity change (`style_cache` miss).
     pub style_changed: bool,
@@ -284,8 +284,6 @@ pub struct DismissiblePresence {
     /// carries the prompt's id so a prompt replaced by its successor in one
     /// frame still counts as a presence transition.
     pub consent_prompt: Option<ConsentPromptId>,
-    /// The close-on-running-command guard dialog (`PerWindowState::close_dialog`).
-    pub close_dialog: bool,
     /// The floating "Save Layout" name-entry prompt (`FreminalGui::pending_save_layout`).
     pub save_layout_prompt: bool,
     /// Whether the shared toast stack is non-empty (`FreminalGui::toasts`).
@@ -1382,13 +1380,6 @@ mod tests {
                 "consent_prompt",
                 DismissiblePresence {
                     consent_prompt: Some(ConsentPromptId::for_test(0)),
-                    ..base
-                },
-            ),
-            (
-                "close_dialog",
-                DismissiblePresence {
-                    close_dialog: true,
                     ..base
                 },
             ),

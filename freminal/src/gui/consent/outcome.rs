@@ -2,24 +2,138 @@
 
 use super::{BroadcastPrompt, ConsentOutcome, ConsentRequest};
 use crate::gui::FreminalGui;
+use crate::gui::close_guard::CloseScope;
 use crate::gui::window::PerWindowState;
 
+/// Whether the Settings OS window still has to be torn down after a confirmed
+/// close that discarded unsaved settings edits.
+///
+/// That teardown needs the windowing handle, which only the frame has, so
+/// [`FreminalGui::apply_consent_outcome`] does everything else and reports
+/// here what is left for [`FreminalGui::finish_settings_discard`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::gui) enum SettingsTeardown {
+    /// The Settings window must be closed and its session ended.
+    Needed,
+    /// Nothing is left to do.
+    NotNeeded,
+}
+
+/// The outcome of a `ForceClose` key action for `win`.
+///
+/// The flag is consumed every frame. A queued close prompt is removed
+/// wherever it stands (another prompt may be on screen ahead of it) and
+/// returned as confirmed; with none queued the key does nothing.
+pub(in crate::gui) fn forced_close_outcome(win: &mut PerWindowState) -> ConsentOutcome {
+    if !std::mem::take(&mut win.pending_force_close) {
+        return ConsentOutcome::Idle;
+    }
+    win.consent
+        .take_close()
+        .map_or(ConsentOutcome::Idle, ConsentOutcome::Confirmed)
+}
+
 impl FreminalGui {
+    /// Show the window's consent prompts for one frame and apply what the user
+    /// decided, including a `ForceClose` key action.
+    pub(in crate::gui) fn run_consent_prompts(
+        &mut self,
+        win: &mut PerWindowState,
+        ui: &egui::Ui,
+        window_id: freminal_windowing::WindowId,
+        handle: &freminal_windowing::WindowHandle<'_>,
+    ) {
+        let forced = forced_close_outcome(win);
+        let shown = win.consent.show(ui.ctx());
+        for outcome in [forced, shown] {
+            if self.apply_consent_outcome(&outcome, win, ui, window_id) == SettingsTeardown::Needed
+            {
+                self.finish_settings_discard(ui.ctx(), handle);
+            }
+        }
+    }
+
     /// Apply what the user decided about a consent prompt.
     ///
     /// `Idle` and every cancellation change nothing: a declined prompt leaves
     /// the state it asked about as it was.
     pub(in crate::gui) fn apply_consent_outcome(
-        &self,
+        &mut self,
         outcome: &ConsentOutcome,
         win: &mut PerWindowState,
-    ) {
+        ui: &egui::Ui,
+        window_id: freminal_windowing::WindowId,
+    ) -> SettingsTeardown {
         match outcome {
-            ConsentOutcome::Idle | ConsentOutcome::Cancelled(_) => {}
+            ConsentOutcome::Idle | ConsentOutcome::Cancelled(_) => SettingsTeardown::NotNeeded,
             ConsentOutcome::Confirmed(ConsentRequest::Broadcast(prompt)) => {
                 self.enable_confirmed_broadcast(win, *prompt);
+                SettingsTeardown::NotNeeded
+            }
+            ConsentOutcome::Confirmed(ConsentRequest::Close(prompt)) => {
+                self.perform_confirmed_close(prompt.scope, win, ui, window_id)
             }
         }
+    }
+
+    /// Carry out the close the user confirmed, with the guard bypassed.
+    fn perform_confirmed_close(
+        &mut self,
+        scope: CloseScope,
+        win: &mut PerWindowState,
+        ui: &egui::Ui,
+        window_id: freminal_windowing::WindowId,
+    ) -> SettingsTeardown {
+        match scope {
+            CloseScope::Pane => {
+                Self::close_focused_pane(ui, win);
+                // The pane layout above was computed before the
+                // pane closed; the next frame lays out the rest.
+                win.follow_up.request();
+            }
+            CloseScope::Tab(index) => {
+                win.close_tab(index);
+                win.follow_up.request();
+            }
+            CloseScope::Window => {
+                // Mark this window as user-confirmed so the
+                // on_close_requested guard lets the resulting
+                // ViewportCommand::Close through without re-prompting.
+                self.force_close_windows.insert(window_id);
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            CloseScope::WindowUnsavedSettings => {
+                // User chose to discard the unsaved settings edits.
+                // Clearing `settings_owner` here (rather than a separate
+                // "confirmed" flag) is what makes the retry's
+                // `on_close_requested` call see `is_owner == false` and skip
+                // the guard without re-prompting.
+                self.settings_modal.is_open = false;
+                self.settings_owner = None;
+                return SettingsTeardown::Needed;
+            }
+        }
+        SettingsTeardown::NotNeeded
+    }
+
+    /// Close the Settings OS window directly and re-issue this window's close,
+    /// after a confirmed close discarded unsaved settings edits.
+    ///
+    /// `handle` is available in the frame, unlike in `on_close_requested`.
+    fn finish_settings_discard(
+        &mut self,
+        ctx: &egui::Context,
+        handle: &freminal_windowing::WindowHandle<'_>,
+    ) {
+        // The Settings window is closed directly here,
+        // so its self-close branch never runs: end the
+        // session now, or the discarded previews stay
+        // live and written into `self.config`.
+        self.end_settings_session(handle);
+        if let Some(sid) = self.settings_window_id.take() {
+            handle.close_window(sid);
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     /// Turn broadcast input on for the tab a confirmed prompt named.
@@ -45,23 +159,56 @@ impl FreminalGui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::close_guard::RunningCommandInfo;
+    use crate::gui::consent::ClosePrompt;
+    use crate::gui::panes::PaneId;
     use crate::gui::tabs::TabId;
     use crate::gui::test_support::gui_with_windows;
     use freminal_common::config::Config;
     use freminal_windowing::WindowId;
 
-    /// An app and its one window, which holds two tabs (ids 0 and 1) with tab 0
-    /// active.
-    fn app_with_two_tabs() -> (FreminalGui, PerWindowState) {
-        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[2]);
+    fn window_id() -> WindowId {
+        WindowId::for_test(1)
+    }
+
+    /// An app and its one window, which holds `tabs` tabs (ids 0, 1, ...) with
+    /// tab 0 active.
+    fn app_with_tabs(tabs: u64) -> (FreminalGui, PerWindowState) {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[tabs]);
         let mut win = gui
             .windows
-            .remove(&WindowId::for_test(1))
+            .remove(&window_id())
             .unwrap_or_else(|| panic!("window 1 exists"));
         if let Err(e) = win.tabs.switch_to(0) {
             panic!("switch to tab 0: {e}");
         }
         (gui, win)
+    }
+
+    fn app_with_two_tabs() -> (FreminalGui, PerWindowState) {
+        app_with_tabs(2)
+    }
+
+    /// Apply `outcome` inside one headless frame. Returns what the apply
+    /// reported and the viewport commands the frame sent.
+    fn apply(
+        gui: &mut FreminalGui,
+        win: &mut PerWindowState,
+        outcome: &ConsentOutcome,
+    ) -> (SettingsTeardown, Vec<egui::ViewportCommand>) {
+        let ctx = egui::Context::default();
+        let mut teardown = SettingsTeardown::NotNeeded;
+        let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            teardown = gui.apply_consent_outcome(outcome, win, ui, window_id());
+        });
+        // No painter here: defuse the `TexturesDelta` drop-bomb.
+        full_output.textures_delta.clear();
+        let commands = full_output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.commands.clone())
+            .unwrap_or_default();
+        (teardown, commands)
     }
 
     fn broadcast_flags(win: &PerWindowState) -> Vec<bool> {
@@ -75,18 +222,36 @@ mod tests {
         }
     }
 
+    fn close_prompt(scope: CloseScope) -> ClosePrompt {
+        ClosePrompt {
+            scope,
+            running: vec![RunningCommandInfo {
+                pane_id: PaneId::first(),
+                tab_id: TabId::first(),
+                tab_name: "T".to_owned(),
+                command: "cmd".to_owned(),
+                elapsed: None,
+            }],
+        }
+    }
+
+    fn confirmed_close(scope: CloseScope) -> ConsentOutcome {
+        ConsentOutcome::Confirmed(ConsentRequest::Close(close_prompt(scope)))
+    }
+
     #[test]
     fn a_confirmed_prompt_enables_broadcast_on_the_tab_it_names() {
-        let (gui, mut win) = app_with_two_tabs();
+        let (mut gui, mut win) = app_with_two_tabs();
         assert_eq!(
             win.tabs.active_tab().id,
             TabId::first(),
             "setup: tab 0 active"
         );
 
-        gui.apply_consent_outcome(
-            &ConsentOutcome::Confirmed(ConsentRequest::Broadcast(prompt_for(1))),
+        apply(
+            &mut gui,
             &mut win,
+            &ConsentOutcome::Confirmed(ConsentRequest::Broadcast(prompt_for(1))),
         );
 
         assert_eq!(
@@ -98,11 +263,12 @@ mod tests {
 
     #[test]
     fn a_cancelled_prompt_changes_nothing() {
-        let (gui, mut win) = app_with_two_tabs();
+        let (mut gui, mut win) = app_with_two_tabs();
 
-        gui.apply_consent_outcome(
-            &ConsentOutcome::Cancelled(ConsentRequest::Broadcast(prompt_for(1))),
+        apply(
+            &mut gui,
             &mut win,
+            &ConsentOutcome::Cancelled(ConsentRequest::Broadcast(prompt_for(1))),
         );
 
         assert_eq!(broadcast_flags(&win), vec![false, false]);
@@ -110,20 +276,138 @@ mod tests {
 
     #[test]
     fn an_idle_outcome_changes_nothing() {
-        let (gui, mut win) = app_with_two_tabs();
-        gui.apply_consent_outcome(&ConsentOutcome::Idle, &mut win);
+        let (mut gui, mut win) = app_with_two_tabs();
+        apply(&mut gui, &mut win, &ConsentOutcome::Idle);
         assert_eq!(broadcast_flags(&win), vec![false, false]);
     }
 
     #[test]
     fn a_confirmed_prompt_for_a_closed_tab_changes_nothing() {
-        let (gui, mut win) = app_with_two_tabs();
+        let (mut gui, mut win) = app_with_two_tabs();
 
-        gui.apply_consent_outcome(
-            &ConsentOutcome::Confirmed(ConsentRequest::Broadcast(prompt_for(7))),
+        apply(
+            &mut gui,
             &mut win,
+            &ConsentOutcome::Confirmed(ConsentRequest::Broadcast(prompt_for(7))),
         );
 
         assert_eq!(broadcast_flags(&win), vec![false, false]);
+    }
+
+    #[test]
+    fn a_cancelled_close_changes_nothing() {
+        let (mut gui, mut win) = app_with_two_tabs();
+        for scope in [
+            CloseScope::Pane,
+            CloseScope::Tab(1),
+            CloseScope::Window,
+            CloseScope::WindowUnsavedSettings,
+        ] {
+            let outcome = ConsentOutcome::Cancelled(ConsentRequest::Close(close_prompt(scope)));
+            let (teardown, commands) = apply(&mut gui, &mut win, &outcome);
+            assert_eq!(teardown, SettingsTeardown::NotNeeded, "{scope:?}");
+            assert!(
+                !commands.contains(&egui::ViewportCommand::Close),
+                "{scope:?}"
+            );
+        }
+        assert_eq!(win.tabs.tab_count(), 2);
+        assert!(gui.force_close_windows.is_empty());
+    }
+
+    #[test]
+    fn a_confirmed_pane_close_closes_the_focused_pane_and_owes_a_frame() {
+        let (mut gui, mut win) = app_with_two_tabs();
+
+        let (teardown, _) = apply(&mut gui, &mut win, &confirmed_close(CloseScope::Pane));
+
+        assert_eq!(teardown, SettingsTeardown::NotNeeded);
+        // Each tab holds one pane, so closing the focused pane closes its tab.
+        assert_eq!(win.tabs.tab_count(), 1);
+        assert_eq!(win.tabs.active_tab().id, TabId::offset(1));
+    }
+
+    #[test]
+    fn a_confirmed_tab_close_closes_the_tab_at_its_index() {
+        let (mut gui, mut win) = app_with_tabs(3);
+
+        let (teardown, _) = apply(&mut gui, &mut win, &confirmed_close(CloseScope::Tab(1)));
+
+        assert_eq!(teardown, SettingsTeardown::NotNeeded);
+        let ids: Vec<_> = win.tabs.iter().map(|tab| tab.id).collect();
+        assert_eq!(ids, vec![TabId::first(), TabId::offset(2)]);
+    }
+
+    #[test]
+    fn a_confirmed_window_close_marks_the_window_and_closes_it() {
+        let (mut gui, mut win) = app_with_two_tabs();
+
+        let (teardown, commands) = apply(&mut gui, &mut win, &confirmed_close(CloseScope::Window));
+
+        assert_eq!(teardown, SettingsTeardown::NotNeeded);
+        assert!(gui.force_close_windows.contains(&window_id()));
+        assert!(commands.contains(&egui::ViewportCommand::Close));
+        assert_eq!(win.tabs.tab_count(), 2, "the tabs are untouched");
+    }
+
+    #[test]
+    fn a_confirmed_unsaved_settings_close_clears_the_owner_and_asks_for_teardown() {
+        let (mut gui, mut win) = app_with_two_tabs();
+        gui.settings_modal.is_open = true;
+        gui.settings_owner = Some(window_id());
+
+        let (teardown, commands) = apply(
+            &mut gui,
+            &mut win,
+            &confirmed_close(CloseScope::WindowUnsavedSettings),
+        );
+
+        assert_eq!(teardown, SettingsTeardown::Needed);
+        assert!(!gui.settings_modal.is_open);
+        assert_eq!(gui.settings_owner, None);
+        assert!(
+            !commands.contains(&egui::ViewportCommand::Close),
+            "the close is re-issued by the teardown, which needs a window handle"
+        );
+    }
+
+    #[test]
+    fn force_close_resolves_a_close_prompt_behind_another_prompt() {
+        let (_gui, mut win) = app_with_two_tabs();
+        win.consent.open_broadcast(prompt_for(1));
+        win.consent.open_close(close_prompt(CloseScope::Window));
+        win.pending_force_close = true;
+
+        let outcome = forced_close_outcome(&mut win);
+
+        assert_eq!(
+            outcome,
+            ConsentOutcome::Confirmed(ConsentRequest::Close(close_prompt(CloseScope::Window)))
+        );
+        assert!(!win.pending_force_close, "the flag is consumed");
+        assert!(win.consent.is_open(), "the broadcast prompt stays");
+        assert_eq!(win.consent.take_close(), None, "the close prompt is gone");
+    }
+
+    #[test]
+    fn force_close_without_a_close_prompt_does_nothing_and_still_clears_the_flag() {
+        let (_gui, mut win) = app_with_two_tabs();
+        win.consent.open_broadcast(prompt_for(1));
+        win.pending_force_close = true;
+
+        assert_eq!(forced_close_outcome(&mut win), ConsentOutcome::Idle);
+
+        assert!(!win.pending_force_close);
+        assert!(win.consent.is_open());
+    }
+
+    #[test]
+    fn a_close_prompt_without_the_force_close_key_is_left_alone() {
+        let (_gui, mut win) = app_with_two_tabs();
+        win.consent.open_close(close_prompt(CloseScope::Window));
+
+        assert_eq!(forced_close_outcome(&mut win), ConsentOutcome::Idle);
+
+        assert!(win.consent.is_open());
     }
 }

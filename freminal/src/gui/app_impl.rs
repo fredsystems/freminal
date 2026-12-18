@@ -1377,7 +1377,7 @@ impl freminal_windowing::App for FreminalGui {
             }
             SettingsOwnerCloseDecision::VetoWithPrompt => {
                 if let Some(win) = self.windows.get_mut(&window_id) {
-                    win.close_dialog.open(super::close_guard::PendingClose {
+                    win.consent.open_close(super::consent::ClosePrompt {
                         scope: super::close_guard::CloseScope::WindowUnsavedSettings,
                         running: Vec::new(),
                     });
@@ -2744,71 +2744,11 @@ impl freminal_windowing::App for FreminalGui {
                 super::paste_guard::PasteDialogOutcome::Idle => {}
             }
 
-            // Consent prompts (broadcast-input confirm).  The head of the
-            // window's queue is shown; a resolved prompt is applied here.
-            let consent_outcome = win.consent.show(ctx);
-            self.apply_consent_outcome(&consent_outcome, &mut win);
-
-            // Close-on-running-command guard dialog.  Shown while a
-            // pane / tab / window close is suspended pending confirmation.  On
-            // Force Close the original close is executed with the guard
-            // bypassed; on Cancel the close is abandoned.
-            // A pending ForceClose key action resolves an open close-guard
-            // dialog as Force Close; harmless no-op when nothing is open.
-            let force_close_requested = std::mem::take(&mut win.pending_force_close);
-            if let Some(scope) = win.close_dialog.scope() {
-                let outcome = if force_close_requested {
-                    win.close_dialog.force_close_now();
-                    super::close_guard::CloseDialogOutcome::ForceClose
-                } else {
-                    win.close_dialog.show(ctx)
-                };
-                match outcome {
-                    super::close_guard::CloseDialogOutcome::ForceClose => match scope {
-                        super::close_guard::CloseScope::Pane => {
-                            Self::close_focused_pane(ui, &mut win);
-                            // The pane layout above was computed before the
-                            // pane closed; the next frame lays out the rest.
-                            win.follow_up.request();
-                        }
-                        super::close_guard::CloseScope::Tab(index) => {
-                            win.close_tab(index);
-                            win.follow_up.request();
-                        }
-                        super::close_guard::CloseScope::Window => {
-                            // Mark this window as user-confirmed so the
-                            // on_close_requested guard lets the resulting
-                            // ViewportCommand::Close through without re-prompting.
-                            self.force_close_windows.insert(window_id);
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        super::close_guard::CloseScope::WindowUnsavedSettings => {
-                            // User chose to discard the unsaved settings
-                            // edits. Close the settings OS window directly —
-                            // `handle` is available right here, unlike in
-                            // `on_close_requested` — then re-issue this
-                            // window's close. Clearing `settings_owner` here
-                            // (rather than a separate "confirmed" flag) is
-                            // what makes the retry's `on_close_requested`
-                            // call see `is_owner == false` and skip the
-                            // guard without re-prompting.
-                            self.settings_modal.is_open = false;
-                            self.settings_owner = None;
-                            // The Settings window is closed directly here,
-                            // so its self-close branch never runs: end the
-                            // session now, or the discarded previews stay
-                            // live and written into `self.config`.
-                            self.end_settings_session(handle);
-                            if let Some(sid) = self.settings_window_id.take() {
-                                handle.close_window(sid);
-                            }
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    },
-                    super::close_guard::CloseDialogOutcome::Cancelled
-                    | super::close_guard::CloseDialogOutcome::Idle => {}
-                }
-            }
+            // Consent prompts (broadcast-input confirm, close guard).  The
+            // head of the window's queue is shown and a resolved prompt is
+            // applied here; a pending ForceClose key action resolves a
+            // queued close prompt as Force Close.
+            self.run_consent_prompts(&mut win, ui, window_id, handle);
 
             // Floating "About Freminal" dialog.  Shown whenever the user
             // clicked "About Freminal" in the Help menu.  Self-dismissing
@@ -2886,8 +2826,7 @@ impl freminal_windowing::App for FreminalGui {
                 || self.welcome.is_open()
                 || win.renaming_tab.is_some()
                 || win.paste_dialog.is_open()
-                || win.consent.is_open()
-                || win.close_dialog.is_open();
+                || win.consent.is_open();
 
             // ── Pane border drag-to-resize ───────────────────────────
             //
@@ -5044,7 +4983,6 @@ impl FreminalGui {
             welcome: self.welcome.is_open(),
             paste_dialog: win.paste_dialog.is_open(),
             consent_prompt: win.consent.shown_id(),
-            close_dialog: win.close_dialog.is_open(),
             save_layout_prompt: self.pending_save_layout.is_some(),
             any_toast: self
                 .toasts
@@ -5572,7 +5510,6 @@ impl FreminalGui {
             paste_dialog: super::paste_guard::PasteDialog::default(),
             clipboard_reads: super::clipboard_reads::ClipboardReads::default(),
             consent: super::consent::ConsentQueue::default(),
-            close_dialog: super::close_guard::CloseGuardDialog::default(),
             pending_force_close: false,
             pending_raw_keys: Vec::new(),
             pending_key_records: Vec::new(),

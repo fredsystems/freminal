@@ -534,15 +534,8 @@ pub(super) struct PerWindowState {
     /// on.
     pub(super) consent: super::consent::ConsentQueue,
 
-    /// Close-on-running-command confirmation dialog for this window.
-    ///
-    /// Opened by a guarded pane / tab / window close when the affected scope
-    /// contains a running foreground command, rendered every frame while open,
-    /// and resolved to Cancel or Force Close.
-    pub(super) close_dialog: super::close_guard::CloseGuardDialog,
-
     /// Set by the `ForceClose` key action; consumed in `update()` where the
-    /// close dialog is resolved.  Resolves an open close-guard dialog as
+    /// consent prompts are resolved.  Resolves a queued close prompt as
     /// "Force Close" without the user reaching for the mouse or Ctrl+Enter.
     pub(super) pending_force_close: bool,
 
