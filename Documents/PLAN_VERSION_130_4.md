@@ -65,7 +65,8 @@ That is an architecture decision, made at activation.
 **Re-audit additions (2026-12-18, kitty 0.51.1).**
 
 - 0.50: padded base64 must be accepted.
-- 0.51: the MIME list is sent only on the first move event.
+- 0.51: a move event (`t=m`) carries the MIME list on the first move and afterwards only
+  when the list changes; the drop event (`t=M`) must carry the full list (mandatory).
 - 0.49.0 security fix: refuse identically named symlink and directory entries.
 - Unreleased (kitty 1.0, Task 192): the `T=` and `o=` keys and the `T=1` advertisement.
 
@@ -157,8 +158,10 @@ Re-check the R18 note above against 136.16's per-cell fill before deciding on `b
 
 **Re-audit additions (2026-12-18).**
 
-- The spec table names `transparent_background_color1..7`, which settles the 1..7 versus
-  1..8 question.
+- The spec table names `transparent_background_color1..7`, but kitty 0.51.1's
+  implementation accepts `1..8` (`kitty/window.py`, the OSC 21 key parser). The question is
+  not settled by the table: spec and reference implementation disagree, so record the
+  choice as a decision at activation (accepting 8 keeps parity with kitty).
 - kitty master reworked OSC 10–19, 21 and 110–119 for correctness; re-read the spec at
   activation.
 

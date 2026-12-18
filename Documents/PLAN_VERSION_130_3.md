@@ -803,10 +803,16 @@ kitty conformance). Branch `task-186/program-status`, one PR against `main`.
   `id` (not kitty's 263). The sequence cap is enforced at the OSC layer (a new `OscLimit`
   for 7501), so an over-long body is consumed without being buffered past 4096 bytes.
 - Parsing reuses `freminal_common::key_value::tokenize` (colon separator) with per-pair
-  validation on top; base64 through the existing OSC 99 decoder.
+  validation on top; `title` and `msg` decode with the one-shot
+  `freminal_common::base64::decode` (padding optional, interior padding rejected, as
+  `osc_notify_99::decode_base64_utf8` already uses), never the chunk-stream decoder.
 - Records live on the handler (terminal-scoped, not `ScreenScoped`), classified in
-  `reset.rs` as Hard-only. OSC 133 A means a trusted A (freminal's integration gate, as
-  every other 133 consumer); process exit is observed on the PTY thread.
+  `reset.rs` as Hard-only. Process exit is observed on the PTY thread.
+- OSC 133 A: the spec drops `working`/`blocked` on the next OSC 133 A, from any emitter.
+  freminal discards untagged OSC 133 at parse (the `freminal=1` gate), so the parser
+  reports a bare "prompt start seen" signal for this one consumer, tagged or not. It can
+  only remove records, so it needs no trust; every other OSC 133 consumer keeps the gate.
+  (Revised 2026-12-18 from the PR #650 review; it was trusted-A only.)
 - The GUI reads a snapshot field (`Arc`, rebuilt only when the record set changes): level
   state, not a window command. The badge joins `TabBadges` so the existing tab-bar damage
   path (`diff_tab_snapshots`) covers it (`freminal-damage-model`).
@@ -818,7 +824,8 @@ kitty conformance). Branch `task-186/program-status`, one PR against `main`.
   (`OscTarget`), `freminal-terminal-emulator/src/ansi_components/osc.rs` (dispatch,
   `OscLimit`), a new parser module beside `osc_notify.rs`, tests.
 - **Tests:** every limit at and over its boundary; malformed pairs skipped; unknown keys
-  ignored; duplicate keys; bad base64 and control characters discard the whole report;
+  ignored; duplicate keys; bad base64 (including interior padding such as `YQ==Yg==`) and
+  control characters discard the whole report;
   malformed `id`; missing and unknown `state`; `kind`/`progress` honoured only with their
   states; the 4096-byte cap; the query parses.
 
@@ -832,7 +839,8 @@ kitty conformance). Branch `task-186/program-status`, one PR against `main`.
   reply path (FIFO before DA1, S8C1T-aware; `freminal-reply-path`).
 - **Tests:** each lifetime rule; eviction order; descendant clearing; inheritance; RIS vs
   DECSTR; alternate screen leaves records; reply bytes, with S8C1T, before a following DA1;
-  the reply never contains report content.
+  the reply never contains report content; an untagged (foreign) OSC 133 A drops `working`
+  and `blocked` but changes nothing else freminal does with OSC 133.
 
 ### 186.3 — Snapshot transport
 
@@ -869,8 +877,10 @@ separately). Branch `task-187/shm-nonblocking`, one PR against `main`.
 **Finding.** `read_kitty_shared_memory` (unix, `terminal_handler/graphics_kitty.rs`) calls
 `shm_open(name, O_RDONLY)` with no `O_NONBLOCK` and never checks that the object is a
 regular file before reading it or deciding to `shm_unlink` it. `/dev/shm` is
-world-writable, so a program can `mkfifo /dev/shm/x` and send `t=s;x`: the open blocks the
-pane's PTY thread forever (no writer), and a FIFO the user owns would be unlinked. kitty
+world-writable, so a program can `mkfifo /dev/shm/x` and send a `t=s` command whose payload
+is the base64-encoded name (`ESC _ G a=T,f=24,s=1,v=1,t=s;eA== ESC \`, where `eA==` is `x`):
+the open blocks the pane's PTY thread forever (no writer), and a FIFO the user owns would be
+unlinked. kitty
 fixed the same bug in its 1.0 development branch. The `t=f` and `t=t` paths already open
 `O_NONBLOCK | O_NOFOLLOW` and require `is_file()` (`open_regular_kitty_file`,
 `require_regular_file`, `FileIdentity`). Reachable only with
