@@ -539,6 +539,21 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   queued requests; budget rejection over the cap; an unknown id is ignored; the session
   button appears only when the request allows it and sends `AllowedForSession`; a withdrawal
   removes a queued or shown prompt and sends nothing, with no toast; request caps hold.
+- **Done (2026-12-18).** Types in `window_manipulation.rs` (`ConsentId`, `ConsentProtocol`,
+  `ClaimedText` with its caps, `SessionChoice`, `ConsentDecision`), the `RequestConsent` /
+  `WithdrawConsent` variants (Report class), `InputEvent::Consent` and the emulator's
+  awaited-id set (`await_consent`, for Tasks 102 and 146 to fill). GUI side in
+  `consent/protocol.rs` and `consent/wire.rs`; a request dropped by the budget is answered
+  `Denied` on the PTY thread. The frame path's queueing shares the drain the frameless tests
+  drive; button clicks are covered through `resolve`.
+- **133.C4 — A withdrawal dropped by the budget leaves a stale prompt.** *Surface:*
+  `gui/pty.rs` admission of `WithdrawConsent` (R133.5 puts it under the Report cap).
+  *Impact:* with the Report cap full, a withdrawal is dropped, the prompt stays, and the
+  user's later answer is ignored by the emulator (logged); nothing unsafe is allowed.
+  *Fix:* the emitting task re-sends the withdrawal when the budget frees, or withdrawals
+  bypass the count (needs a ruling against R133.5). *Verification:* a test that a withdrawal
+  dropped at the cap still removes the prompt. *Scheduling:* Task 102, the first task that
+  emits requests and withdrawals.
 - **Recon corrections (2026-12-17).** `WindowCommandBudget`, `payload_bytes` and the
   Report/Viewport classifier in `post_event` live in `freminal/src/gui/pty.rs`, not in
   `freminal-terminal-emulator/src/io/pty.rs`; a consent request is reply-producing, so it

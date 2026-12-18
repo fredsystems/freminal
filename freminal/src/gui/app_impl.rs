@@ -2607,6 +2607,12 @@ impl freminal_windowing::App for FreminalGui {
             win.clipboard_reads
                 .queue_osc52_queries(&mut window_manipulation_events.osc52_events);
             super::clipboard_reads::request_queued(&mut win, window_id, handle);
+            // Protocol consent requests join this window's prompt queue, over
+            // whatever tab is active.
+            self.queue_consent_events(
+                &mut win,
+                std::mem::take(&mut window_manipulation_events.consent),
+            );
             self.route_window_manipulation_events(
                 WindowFocus::from_bool(window_focused),
                 window_manipulation_events,
@@ -5206,6 +5212,10 @@ impl FreminalGui {
                 // frame.
                 win.clipboard_reads
                     .queue_osc52_queries(&mut events.osc52_events);
+                // Queued, not answered: the prompt waits for a window that
+                // shows it, and the drain already asked the OS for attention
+                // if the window lacks focus.
+                self.queue_consent_events(&mut win, std::mem::take(&mut events.consent));
                 self.route_window_manipulation_events(window_focus, events, || {
                     system_notifications(self)
                 });
@@ -5227,6 +5237,10 @@ impl FreminalGui {
 
             win.hidden_sizing.release_finished(&win.tabs, now);
         }
+
+        // A pane that closed takes its pending requests with it, answered by
+        // nobody: the emulator that asked is gone.
+        win.consent.drop_closed_pane_prompts();
 
         // Before the window goes back into the map, so the wake skips it.
         self.wake_toast_displays(host);

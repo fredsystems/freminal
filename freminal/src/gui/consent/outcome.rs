@@ -1,5 +1,7 @@
 //! Applying a resolved consent prompt.
 
+use freminal_common::buffer_states::window_manipulation::ConsentDecision;
+
 use super::{BroadcastPrompt, ConsentOutcome, ConsentRequest};
 use crate::gui::FreminalGui;
 use crate::gui::close_guard::CloseScope;
@@ -46,6 +48,7 @@ impl FreminalGui {
     ) {
         // When ForceClose removes the shown close prompt, the next prompt is
         // drawn in this same frame and reads this frame's keys.
+        win.consent.drop_closed_pane_prompts();
         let forced = forced_close_outcome(win);
         let shown = win.consent.show(ui.ctx());
         for outcome in [forced, shown] {
@@ -78,7 +81,22 @@ impl FreminalGui {
                 );
                 SettingsTeardown::NotNeeded
             }
-            ConsentOutcome::Idle | ConsentOutcome::Cancelled(_) => SettingsTeardown::NotNeeded,
+            ConsentOutcome::Cancelled(ConsentRequest::Protocol(prompt)) => {
+                prompt.answer(ConsentDecision::Denied);
+                SettingsTeardown::NotNeeded
+            }
+            ConsentOutcome::Confirmed(ConsentRequest::Protocol(prompt)) => {
+                prompt.answer(ConsentDecision::Allowed);
+                SettingsTeardown::NotNeeded
+            }
+            ConsentOutcome::ConfirmedForSession(ConsentRequest::Protocol(prompt)) => {
+                prompt.answer(ConsentDecision::AllowedForSession);
+                SettingsTeardown::NotNeeded
+            }
+            // Only a protocol prompt offers "allow for this session".
+            ConsentOutcome::ConfirmedForSession(_)
+            | ConsentOutcome::Idle
+            | ConsentOutcome::Cancelled(_) => SettingsTeardown::NotNeeded,
             ConsentOutcome::Confirmed(ConsentRequest::Paste(prompt)) => {
                 // Route to the pane captured when the prompt opened, not the
                 // currently-active pane: focus-follows-mouse can change the

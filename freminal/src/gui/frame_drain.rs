@@ -48,6 +48,7 @@ use freminal_terminal_emulator::recording::RecordingSwap;
 use freminal_windowing::WindowId;
 use tracing::{error, trace};
 
+use super::consent::ConsentOrigin;
 use super::osc99::{
     Osc99Origin, Osc99PaneContext, Osc99PaneState, Osc99Request, PaneActivity, TabActivity,
     WindowMinimized, ZoomOcclusion,
@@ -376,6 +377,9 @@ pub(super) struct WindowManipulationEvents {
     /// permitted clipboard queries still to be answered, which the caller
     /// hands to the window's clipboard reads.
     pub(super) osc52_events: rendering::Osc52Events,
+    /// Protocol consent requests and withdrawals collected from every pane
+    /// this frame, in arrival order, for the caller to queue in the window.
+    pub(super) consent: Vec<super::consent::ConsentWireEvent>,
 }
 
 /// The [`Osc99PaneState`] of `pane_id` within one tab, for the `o=` check.
@@ -472,6 +476,7 @@ pub(super) fn drain_window_manipulation_commands(
         osc_notifications: Vec::new(),
         osc99_requests: Vec::new(),
         osc52_events: rendering::Osc52Events::default(),
+        consent: Vec::new(),
     };
 
     for (idx, tab) in tabs.iter_mut().enumerate() {
@@ -530,10 +535,15 @@ pub(super) fn drain_window_manipulation_commands(
                         is_only_pane,
                         window_ops: rendering::WindowOpsPolicy::from_security(&config.security),
                         osc99,
+                        consent_origin: ConsentOrigin {
+                            tab_id: tab.id,
+                            pane_id: pane.id,
+                        },
                     },
                     &mut events.osc_notifications,
                     &mut events.osc99_requests,
                     &mut events.osc52_events,
+                    &mut events.consent,
                 );
                 if shell_set {
                     tab_shell_set_title = true;

@@ -179,6 +179,20 @@ pub enum InputEvent {
     /// even after the child has ended, and it changes nothing visible, so it
     /// requests no repaint.
     ReflowApplied(ReflowGeneration),
+    /// The user's answer to a protocol consent request the emulator made
+    /// ([`WindowManipulation::RequestConsent`]), keyed by the request's id.
+    ///
+    /// Sent on the requesting pane's channel only. The PTY thread hands it to
+    /// the emulator, which ignores (and logs) an id it is not waiting for. It
+    /// changes nothing visible, so it requests no repaint.
+    ///
+    /// [`WindowManipulation::RequestConsent`]: freminal_common::buffer_states::window_manipulation::WindowManipulation::RequestConsent
+    Consent {
+        /// The id of the request being answered.
+        id: freminal_common::buffer_states::window_manipulation::ConsentId,
+        /// What the user decided.
+        decision: freminal_common::buffer_states::window_manipulation::ConsentDecision,
+    },
 }
 
 /// The full buffer as one `TChar` corpus, tagged with the rows it was cut from.

@@ -85,6 +85,242 @@ impl ResizeExtent {
     }
 }
 
+/// Most requested paths a file-transfer consent request carries; the rest are
+/// counted in [`RequestedPaths::overflow`], not carried.
+pub const MAX_CONSENT_PATHS: usize = 16;
+
+/// Most bytes of one requested path a consent request carries.
+pub const MAX_CONSENT_PATH_BYTES: usize = 256;
+
+/// Most bytes of the program-supplied name a clipboard consent request carries.
+pub const MAX_CONSENT_NAME_BYTES: usize = 128;
+
+/// Identity of one consent request, allocated by the emulator that asks.
+///
+/// Ids are per emulator, so two panes may ask with the same id; the GUI keys a
+/// request by the pane it came from as well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ConsentId(u64);
+
+impl ConsentId {
+    /// The id with raw value `value`.
+    #[must_use]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    /// The raw value.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// Whether the prompt may offer to allow the same kind of request for the
+/// rest of the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionChoice {
+    /// The prompt offers "allow for this session".
+    Offered,
+    /// The prompt offers only allow and deny.
+    NotOffered,
+}
+
+/// Text a program supplied, shown to the user as the program's claim: control
+/// characters are removed and the length is capped when it is built, so
+/// nothing later has to remember to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedText(String);
+
+impl ClaimedText {
+    /// A requested path: sanitised and capped at [`MAX_CONSENT_PATH_BYTES`].
+    #[must_use]
+    pub fn path(raw: &str) -> Self {
+        Self::capped(raw, MAX_CONSENT_PATH_BYTES)
+    }
+
+    /// A program-supplied name: sanitised and capped at
+    /// [`MAX_CONSENT_NAME_BYTES`].
+    #[must_use]
+    pub fn name(raw: &str) -> Self {
+        Self::capped(raw, MAX_CONSENT_NAME_BYTES)
+    }
+
+    fn capped(raw: &str, max_bytes: usize) -> Self {
+        let mut text = String::new();
+        for c in raw.chars().filter(|c| !c.is_control()) {
+            if text.len().saturating_add(c.len_utf8()) > max_bytes {
+                break;
+            }
+            text.push(c);
+        }
+        Self(text)
+    }
+
+    /// The text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The paths a receive-direction file-transfer request names, capped in count
+/// and in bytes per path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestedPaths {
+    paths: Vec<ClaimedText>,
+    overflow: usize,
+}
+
+impl RequestedPaths {
+    /// The first [`MAX_CONSENT_PATHS`] of `paths`, each capped; the rest are
+    /// counted, not carried.
+    #[must_use]
+    pub fn new<I, S>(paths: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut kept = Vec::new();
+        let mut overflow = 0_usize;
+        for path in paths {
+            if kept.len() < MAX_CONSENT_PATHS {
+                kept.push(ClaimedText::path(path.as_ref()));
+            } else {
+                overflow = overflow.saturating_add(1);
+            }
+        }
+        Self {
+            paths: kept,
+            overflow,
+        }
+    }
+
+    /// The carried paths.
+    #[must_use]
+    pub fn paths(&self) -> &[ClaimedText] {
+        &self.paths
+    }
+
+    /// How many requested paths were not carried.
+    #[must_use]
+    pub const fn overflow(&self) -> usize {
+        self.overflow
+    }
+}
+
+/// Which way a file-transfer session moves data, as the terminal sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferDirection {
+    /// The program sends files to this computer. The prompt opens before any
+    /// file is named, so none are carried.
+    Send,
+    /// The program asks to read these files from this computer.
+    Receive(RequestedPaths),
+}
+
+/// What a clipboard request does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardOperation {
+    /// The program reads the clipboard.
+    Read,
+    /// The program writes the clipboard.
+    Write,
+}
+
+/// Which selection a clipboard request targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardLocation {
+    /// The regular clipboard.
+    Clipboard,
+    /// The primary selection.
+    Primary,
+}
+
+/// What a protocol consent request asks permission for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConsentProtocol {
+    /// A file-transfer session.
+    FileTransfer {
+        /// Which way data moves.
+        direction: TransferDirection,
+    },
+    /// A clipboard read or write.
+    Clipboard {
+        /// Read or write.
+        operation: ClipboardOperation,
+        /// Which selection.
+        location: ClipboardLocation,
+        /// The program-supplied name, if it gave one.
+        name: Option<ClaimedText>,
+    },
+}
+
+impl ConsentProtocol {
+    /// A send-direction file-transfer request.
+    #[must_use]
+    pub const fn file_send() -> Self {
+        Self::FileTransfer {
+            direction: TransferDirection::Send,
+        }
+    }
+
+    /// A receive-direction file-transfer request for `paths`.
+    #[must_use]
+    pub fn file_receive<I, S>(paths: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        Self::FileTransfer {
+            direction: TransferDirection::Receive(RequestedPaths::new(paths)),
+        }
+    }
+
+    /// A clipboard request; `name` is sanitised and capped.
+    #[must_use]
+    pub fn clipboard(
+        operation: ClipboardOperation,
+        location: ClipboardLocation,
+        name: Option<&str>,
+    ) -> Self {
+        Self::Clipboard {
+            operation,
+            location,
+            name: name.map(ClaimedText::name),
+        }
+    }
+
+    /// Heap bytes the request holds while queued: its path and name text.
+    #[must_use]
+    pub fn payload_bytes(&self) -> usize {
+        match self {
+            Self::FileTransfer {
+                direction: TransferDirection::Send,
+            } => 0,
+            Self::FileTransfer {
+                direction: TransferDirection::Receive(paths),
+            } => paths
+                .paths()
+                .iter()
+                .fold(0_usize, |sum, path| sum.saturating_add(path.as_str().len())),
+            Self::Clipboard { name, .. } => name.as_ref().map_or(0, |name| name.as_str().len()),
+        }
+    }
+}
+
+/// How the user answered a protocol consent request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsentDecision {
+    /// Allow this request.
+    Allowed,
+    /// Allow this request and, as the request offered, the same kind for the
+    /// rest of the session. The emulator owns any allow-list.
+    AllowedForSession,
+    /// Refuse.
+    Denied,
+}
+
 /// Errors produced when converting a raw `(Ps1, Ps2, Ps3)` XTWINOPS parameter
 /// triple into a [`WindowManipulation`].
 #[derive(Debug, Error, Eq, PartialEq, Clone)]
@@ -277,6 +513,24 @@ pub enum WindowManipulation {
         /// The icon image bytes (`p=icon`, base64-decoded). Never empty.
         data: Vec<u8>,
     },
+    /// A program asks the user's permission for a protocol action (a file
+    /// transfer or a clipboard access).
+    ///
+    /// The GUI queues a prompt in the window that owns the pane and answers
+    /// with an `InputEvent` decision carrying the same id. Replies are
+    /// produced from it, so it travels in the Report class.
+    RequestConsent {
+        /// The emulator's id for this request.
+        id: ConsentId,
+        /// What is being asked.
+        protocol: ConsentProtocol,
+        /// Whether the prompt may offer "allow for this session".
+        session: SessionChoice,
+    },
+    /// The program no longer needs the answer to request `id` (it cancelled,
+    /// or a newer request replaced it). The GUI removes the prompt, queued or
+    /// shown, without answering it and without a toast.
+    WithdrawConsent(ConsentId),
 }
 
 impl TryFrom<(usize, usize, usize)> for WindowManipulation {
@@ -541,5 +795,98 @@ mod tests {
         assert!(!TitleStackTarget::IconName.includes_window_title());
         assert!(!TitleStackTarget::WindowTitle.includes_icon_name());
         assert!(TitleStackTarget::WindowTitle.includes_window_title());
+    }
+
+    #[test]
+    fn a_path_exactly_at_the_cap_is_kept_whole() {
+        let raw = "p".repeat(MAX_CONSENT_PATH_BYTES);
+        assert_eq!(ClaimedText::path(&raw).as_str(), raw);
+    }
+
+    #[test]
+    fn a_path_one_byte_over_the_cap_is_cut() {
+        let raw = "p".repeat(MAX_CONSENT_PATH_BYTES + 1);
+        assert_eq!(
+            ClaimedText::path(&raw).as_str().len(),
+            MAX_CONSENT_PATH_BYTES
+        );
+    }
+
+    #[test]
+    fn a_cut_never_splits_a_character() {
+        // Two-byte characters: a cap of an odd number of bytes cannot end
+        // inside one.
+        let raw = "é".repeat(MAX_CONSENT_NAME_BYTES);
+        let name = ClaimedText::name(&raw);
+        assert!(name.as_str().len() <= MAX_CONSENT_NAME_BYTES);
+        assert!(name.as_str().chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn a_name_exactly_at_the_cap_is_kept_and_one_over_is_cut() {
+        let at = "n".repeat(MAX_CONSENT_NAME_BYTES);
+        assert_eq!(ClaimedText::name(&at).as_str(), at);
+        let over = "n".repeat(MAX_CONSENT_NAME_BYTES + 1);
+        assert_eq!(
+            ClaimedText::name(&over).as_str().len(),
+            MAX_CONSENT_NAME_BYTES
+        );
+    }
+
+    #[test]
+    fn control_characters_are_removed_from_claimed_text() {
+        assert_eq!(
+            ClaimedText::name("a\x1b[31mb\nc\u{9b}d").as_str(),
+            "a[31mbcd"
+        );
+    }
+
+    #[test]
+    fn paths_exactly_at_the_count_cap_have_no_overflow() {
+        let paths: Vec<String> = (0..MAX_CONSENT_PATHS).map(|n| format!("/f{n}")).collect();
+        let requested = RequestedPaths::new(&paths);
+        assert_eq!(requested.paths().len(), MAX_CONSENT_PATHS);
+        assert_eq!(requested.overflow(), 0);
+    }
+
+    #[test]
+    fn paths_over_the_count_cap_are_counted_not_carried() {
+        let paths: Vec<String> = (0..MAX_CONSENT_PATHS + 3)
+            .map(|n| format!("/f{n}"))
+            .collect();
+        let requested = RequestedPaths::new(&paths);
+        assert_eq!(requested.paths().len(), MAX_CONSENT_PATHS);
+        assert_eq!(requested.overflow(), 3);
+        assert_eq!(requested.paths()[0].as_str(), "/f0");
+    }
+
+    #[test]
+    fn a_send_request_carries_no_paths_and_counts_no_bytes() {
+        assert_eq!(ConsentProtocol::file_send().payload_bytes(), 0);
+    }
+
+    #[test]
+    fn payload_bytes_counts_carried_paths_and_the_name() {
+        assert_eq!(
+            ConsentProtocol::file_receive(["ab", "cde"]).payload_bytes(),
+            5
+        );
+        let clipboard = ConsentProtocol::clipboard(
+            ClipboardOperation::Write,
+            ClipboardLocation::Primary,
+            Some("abcd"),
+        );
+        assert_eq!(clipboard.payload_bytes(), 4);
+        let unnamed = ConsentProtocol::clipboard(
+            ClipboardOperation::Read,
+            ClipboardLocation::Clipboard,
+            None,
+        );
+        assert_eq!(unnamed.payload_bytes(), 0);
+    }
+
+    #[test]
+    fn a_consent_id_round_trips() {
+        assert_eq!(ConsentId::new(7).get(), 7);
     }
 }

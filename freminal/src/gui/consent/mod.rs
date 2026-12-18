@@ -24,12 +24,22 @@ mod broadcast;
 mod close;
 mod outcome;
 mod paste;
+mod protocol;
+mod wire;
 
 use std::collections::VecDeque;
+
+use freminal_common::buffer_states::window_manipulation::ConsentId;
+
+use crate::gui::panes::PaneId;
 
 pub(in crate::gui) use broadcast::BroadcastPrompt;
 pub(in crate::gui) use close::ClosePrompt;
 pub(in crate::gui) use paste::PastePrompt;
+pub(in crate::gui) use protocol::{
+    ConsentArrival, ConsentOrigin, PaneName, ProtocolPrompt, ReplyPath,
+};
+pub(in crate::gui) use wire::ConsentWireEvent;
 
 /// Identity of one queued prompt.
 ///
@@ -58,6 +68,10 @@ pub(in crate::gui) enum ConsentRequest {
     Close(ClosePrompt),
     /// Confirm pasting a payload the paste guard flagged.
     Paste(PastePrompt),
+    /// Ask permission for a protocol action a program in a pane requested.
+    /// Unlike the other prompts these queue first in, first out: each is a
+    /// separate question from a separate request.
+    Protocol(ProtocolPrompt),
 }
 
 /// Which slot a request occupies. A request kind with one slot replaces the
@@ -70,6 +84,8 @@ enum RequestKind {
     Close,
     /// A [`ConsentRequest::Paste`].
     Paste,
+    /// A [`ConsentRequest::Protocol`].
+    Protocol,
 }
 
 impl ConsentRequest {
@@ -79,6 +95,7 @@ impl ConsentRequest {
             Self::Broadcast(_) => RequestKind::Broadcast,
             Self::Close(_) => RequestKind::Close,
             Self::Paste(_) => RequestKind::Paste,
+            Self::Protocol(_) => RequestKind::Protocol,
         }
     }
 
@@ -88,6 +105,7 @@ impl ConsentRequest {
             Self::Broadcast(_) => broadcast::TITLE,
             Self::Close(prompt) => prompt.title(),
             Self::Paste(_) => paste::TITLE,
+            Self::Protocol(prompt) => prompt.title(),
         }
     }
 
@@ -97,6 +115,7 @@ impl ConsentRequest {
             Self::Broadcast(_) => broadcast::MAX_WIDTH,
             Self::Close(_) => close::MAX_WIDTH,
             Self::Paste(_) => paste::MAX_WIDTH,
+            Self::Protocol(_) => protocol::MAX_WIDTH,
         }
     }
 
@@ -106,6 +125,7 @@ impl ConsentRequest {
             Self::Broadcast(_) => broadcast::CONFIRM_LABEL,
             Self::Close(_) => close::CONFIRM_LABEL,
             Self::Paste(_) => paste::CONFIRM_LABEL,
+            Self::Protocol(_) => protocol::CONFIRM_LABEL,
         }
     }
 
@@ -113,7 +133,7 @@ impl ConsentRequest {
     const fn confirm_chord(&self) -> ConfirmChord {
         match self {
             Self::Broadcast(_) => ConfirmChord::Enter,
-            Self::Close(_) => ConfirmChord::CtrlEnter,
+            Self::Close(_) | Self::Protocol(_) => ConfirmChord::CtrlEnter,
             Self::Paste(_) => ConfirmChord::CommandEnter,
         }
     }
@@ -121,7 +141,7 @@ impl ConsentRequest {
     /// The vertical gap between the body and the button row.
     const fn button_gap(&self) -> f32 {
         match self {
-            Self::Broadcast(_) | Self::Close(_) => 12.0,
+            Self::Broadcast(_) | Self::Close(_) | Self::Protocol(_) => 12.0,
             Self::Paste(_) => 8.0,
         }
     }
@@ -132,15 +152,29 @@ impl ConsentRequest {
             Self::Broadcast(prompt) => prompt.body(ui),
             Self::Close(prompt) => prompt.body(ui),
             Self::Paste(prompt) => prompt.body(ui),
+            Self::Protocol(prompt) => prompt.body(ui),
         }
     }
 
-    /// Draw the prompt's own buttons after the confirm button. They change
-    /// the prompt's state but never resolve it.
-    fn extra_buttons(&mut self, ui: &mut egui::Ui) {
+    /// The label of the cancel button.
+    const fn cancel_label(&self) -> &'static str {
         match self {
-            Self::Broadcast(_) | Self::Close(_) => {}
-            Self::Paste(prompt) => prompt.extra_button(ui),
+            Self::Broadcast(_) | Self::Close(_) | Self::Paste(_) => "Cancel",
+            Self::Protocol(_) => protocol::CANCEL_LABEL,
+        }
+    }
+
+    /// Draw the prompt's own buttons after the confirm button. They either
+    /// change the prompt's state and leave it open (`None`) or resolve it with
+    /// a decision of their own.
+    fn extra_buttons(&mut self, ui: &mut egui::Ui) -> Option<Decision> {
+        match self {
+            Self::Broadcast(_) | Self::Close(_) => None,
+            Self::Paste(prompt) => {
+                prompt.extra_button(ui);
+                None
+            }
+            Self::Protocol(prompt) => prompt.session_button(ui),
         }
     }
 
@@ -149,6 +183,7 @@ impl ConsentRequest {
         match self {
             Self::Broadcast(_) | Self::Paste(_) => {}
             Self::Close(_) => ClosePrompt::footer(ui),
+            Self::Protocol(_) => ProtocolPrompt::footer(ui),
         }
     }
 }
@@ -210,6 +245,9 @@ fn modified_enter(ctx: &egui::Context, held: impl Fn(egui::Modifiers) -> bool) -
 enum Decision {
     /// The user agreed.
     Confirm,
+    /// The user agreed, and asked that the same kind of request be allowed for
+    /// the rest of the session. Only a prompt that offers it can produce it.
+    ConfirmForSession,
     /// The user declined.
     Cancel,
 }
@@ -240,6 +278,9 @@ pub(in crate::gui) enum ConsentOutcome {
     Idle,
     /// The user agreed to the carried request, which has left the queue.
     Confirmed(ConsentRequest),
+    /// The user agreed and chose "allow for this session"; the carried request
+    /// has left the queue.
+    ConfirmedForSession(ConsentRequest),
     /// The user declined the carried request, which has left the queue.
     Cancelled(ConsentRequest),
 }
@@ -314,6 +355,34 @@ impl ConsentQueue {
             .any(|entry| entry.request.kind() == RequestKind::Paste)
     }
 
+    /// Queue a protocol request behind every prompt already waiting. Several
+    /// may be queued, from different panes or the same one.
+    pub(in crate::gui) fn open_protocol(&mut self, prompt: ProtocolPrompt) {
+        self.append(ConsentRequest::Protocol(prompt));
+    }
+
+    /// Remove the protocol prompt request `id` of `pane` asked, queued or
+    /// shown, without answering it. Nothing happens when there is none.
+    pub(in crate::gui) fn withdraw_protocol(&mut self, pane: PaneId, id: ConsentId) {
+        self.entries.retain(|entry| match &entry.request {
+            ConsentRequest::Protocol(prompt) => !prompt.is_for(pane, id),
+            ConsentRequest::Broadcast(_) | ConsentRequest::Close(_) | ConsentRequest::Paste(_) => {
+                true
+            }
+        });
+    }
+
+    /// Drop every protocol prompt whose pane has closed, answering none: the
+    /// emulator that asked is gone with its pane.
+    pub(in crate::gui) fn drop_closed_pane_prompts(&mut self) {
+        self.entries.retain(|entry| match &entry.request {
+            ConsentRequest::Protocol(prompt) => prompt.pane_is_alive(),
+            ConsentRequest::Broadcast(_) | ConsentRequest::Close(_) | ConsentRequest::Paste(_) => {
+                true
+            }
+        });
+    }
+
     /// Remove the close prompt and return its request, but only while it is
     /// the one on screen. `None` when the head is not a close prompt: a close
     /// prompt that is not shown is never answered by a key.
@@ -382,6 +451,7 @@ impl ConsentQueue {
         let max_width = head.request.max_width();
         let gap = head.request.button_gap();
         let confirm_label = head.request.confirm_label();
+        let cancel_label = head.request.cancel_label();
         egui::Window::new(title)
             .collapsible(false)
             .resizable(false)
@@ -391,13 +461,15 @@ impl ConsentQueue {
                 head.request.body(ui);
                 ui.add_space(gap);
                 ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(cancel_label).clicked() {
                         button = Some(Decision::Cancel);
                     }
                     if ui.button(confirm_label).clicked() {
                         button = Some(Decision::Confirm);
                     }
-                    head.request.extra_buttons(ui);
+                    if let Some(decision) = head.request.extra_buttons(ui) {
+                        button = Some(decision);
+                    }
                 });
                 head.request.footer(ui);
             });
@@ -410,6 +482,7 @@ impl ConsentQueue {
         };
         match decision {
             Decision::Confirm => ConsentOutcome::Confirmed(entry.request),
+            Decision::ConfirmForSession => ConsentOutcome::ConfirmedForSession(entry.request),
             Decision::Cancel => ConsentOutcome::Cancelled(entry.request),
         }
     }
@@ -987,5 +1060,236 @@ mod tests {
 
         queue.open_paste(Some(paste_prompt("x")));
         assert!(queue.has_paste());
+    }
+
+    fn protocol_prompt(
+        session: freminal_common::buffer_states::window_manipulation::SessionChoice,
+        id: u64,
+    ) -> (
+        ProtocolPrompt,
+        std::sync::Arc<crossbeam_channel::Sender<freminal_terminal_emulator::io::InputEvent>>,
+        crossbeam_channel::Receiver<freminal_terminal_emulator::io::InputEvent>,
+    ) {
+        use freminal_common::buffer_states::window_manipulation::ClaimedText;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let tx = std::sync::Arc::new(tx);
+        let arrival = ConsentArrival {
+            origin: ConsentOrigin::first_for_test(),
+            reply: ReplyPath::new(&tx),
+            id: ConsentId::new(id),
+            protocol:
+                freminal_common::buffer_states::window_manipulation::ConsentProtocol::file_send(),
+            session,
+        };
+        let prompt = ProtocolPrompt::new(arrival, ClaimedText::name("T"), PaneName::Position(1));
+        (prompt, tx, rx)
+    }
+
+    fn not_offered() -> freminal_common::buffer_states::window_manipulation::SessionChoice {
+        freminal_common::buffer_states::window_manipulation::SessionChoice::NotOffered
+    }
+
+    fn offered() -> freminal_common::buffer_states::window_manipulation::SessionChoice {
+        freminal_common::buffer_states::window_manipulation::SessionChoice::Offered
+    }
+
+    /// Every piece of text one headless frame draws.
+    fn drawn_text(queue: &mut ConsentQueue) -> String {
+        fn collect(shape: &egui::Shape, out: &mut String) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    out.push_str(text.galley.text());
+                    out.push('\n');
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut last = Vec::new();
+        // A window is laid out invisibly on its first frame; read the second.
+        for _ in 0..2 {
+            let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                queue.show(ui.ctx());
+            });
+            full_output.textures_delta.clear();
+            last = full_output.shapes;
+        }
+        let mut out = String::new();
+        for clipped in &last {
+            collect(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn escape_denies_a_protocol_prompt() {
+        let (prompt, _tx, _rx) = protocol_prompt(not_offered(), 1);
+        let mut queue = ConsentQueue::default();
+        queue.open_protocol(prompt.clone());
+
+        let ctx = egui::Context::default();
+        let outcome = frame(&mut queue, &ctx, vec![key(egui::Key::Escape)]);
+
+        assert_eq!(
+            outcome,
+            ConsentOutcome::Cancelled(ConsentRequest::Protocol(prompt))
+        );
+    }
+
+    #[test]
+    fn ctrl_enter_allows_a_protocol_prompt() {
+        let (prompt, _tx, _rx) = protocol_prompt(not_offered(), 1);
+        let mut queue = ConsentQueue::default();
+        queue.open_protocol(prompt.clone());
+
+        let ctx = egui::Context::default();
+        let outcome = frame(
+            &mut queue,
+            &ctx,
+            vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::CTRL),
+                ctrl_enter(),
+            ],
+        );
+
+        assert_eq!(
+            outcome,
+            ConsentOutcome::Confirmed(ConsentRequest::Protocol(prompt))
+        );
+    }
+
+    #[test]
+    fn plain_enter_does_nothing_to_a_protocol_prompt() {
+        let (prompt, _tx, _rx) = protocol_prompt(offered(), 1);
+        let mut queue = ConsentQueue::default();
+        queue.open_protocol(prompt);
+
+        let ctx = egui::Context::default();
+        let outcome = frame(&mut queue, &ctx, vec![key(egui::Key::Enter)]);
+
+        assert_eq!(outcome, ConsentOutcome::Idle);
+        assert!(queue.is_open());
+    }
+
+    #[test]
+    fn the_session_button_is_drawn_only_when_the_request_offers_it() {
+        let (offered_prompt, _tx1, _rx1) = protocol_prompt(offered(), 1);
+        let mut with = ConsentQueue::default();
+        with.open_protocol(offered_prompt);
+        let (plain_prompt, _tx2, _rx2) = protocol_prompt(not_offered(), 2);
+        let mut without = ConsentQueue::default();
+        without.open_protocol(plain_prompt);
+
+        let with_text = drawn_text(&mut with);
+        let without_text = drawn_text(&mut without);
+
+        assert!(with_text.contains("Allow for this session"), "{with_text}");
+        assert!(without_text.contains("Deny"), "{without_text}");
+        assert!(without_text.contains("Allow"), "{without_text}");
+        assert!(
+            !without_text.contains("Allow for this session"),
+            "{without_text}"
+        );
+    }
+
+    #[test]
+    fn a_session_click_resolves_as_confirmed_for_the_session() {
+        assert_eq!(
+            resolve(
+                Some(Decision::ConfirmForSession),
+                KeyPress::Absent,
+                KeyPress::Absent
+            ),
+            Some(Decision::ConfirmForSession)
+        );
+        assert_eq!(
+            resolve(
+                Some(Decision::ConfirmForSession),
+                KeyPress::Pressed,
+                KeyPress::Pressed
+            ),
+            Some(Decision::ConfirmForSession),
+            "a button beats the keys"
+        );
+    }
+
+    #[test]
+    fn protocol_prompts_queue_first_in_first_out_and_never_replace_each_other() {
+        let (first, _t1, _r1) = protocol_prompt(not_offered(), 1);
+        let (second, _t2, _r2) = protocol_prompt(not_offered(), 2);
+        let mut queue = ConsentQueue::default();
+        queue.open_protocol(first.clone());
+        queue.open_protocol(second.clone());
+        assert_eq!(queue.entries.len(), 2);
+
+        let ctx = egui::Context::default();
+        assert_eq!(
+            frame(&mut queue, &ctx, vec![key(egui::Key::Escape)]),
+            ConsentOutcome::Cancelled(ConsentRequest::Protocol(first))
+        );
+        assert_eq!(
+            frame(&mut queue, &ctx, vec![key(egui::Key::Escape)]),
+            ConsentOutcome::Cancelled(ConsentRequest::Protocol(second))
+        );
+    }
+
+    #[test]
+    fn a_close_prompt_jumps_ahead_of_protocol_prompts_which_keep_their_order() {
+        let (first, _t1, _r1) = protocol_prompt(not_offered(), 1);
+        let (second, _t2, _r2) = protocol_prompt(not_offered(), 2);
+        let mut queue = ConsentQueue::default();
+        queue.open_protocol(first.clone());
+        queue.open_protocol(second.clone());
+
+        queue.open_close(close_prompt(CloseScope::Window));
+
+        let ctx = egui::Context::default();
+        let order: Vec<_> = (0..3)
+            .map(|_| frame(&mut queue, &ctx, vec![key(egui::Key::Escape)]))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                ConsentOutcome::Cancelled(ConsentRequest::Close(close_prompt(CloseScope::Window))),
+                ConsentOutcome::Cancelled(ConsentRequest::Protocol(first)),
+                ConsentOutcome::Cancelled(ConsentRequest::Protocol(second)),
+            ]
+        );
+    }
+
+    #[test]
+    fn withdrawing_matches_the_pane_and_the_id() {
+        let (prompt, _tx, _rx) = protocol_prompt(not_offered(), 4);
+        let mut queue = ConsentQueue::default();
+        queue.open_protocol(prompt);
+        let other_pane = crate::gui::panes::PaneIdGenerator::new(7).next_id();
+
+        queue.withdraw_protocol(other_pane, ConsentId::new(4));
+        queue.withdraw_protocol(crate::gui::panes::PaneId::first(), ConsentId::new(5));
+        assert_eq!(queue.entries.len(), 1, "neither matches");
+
+        queue.withdraw_protocol(crate::gui::panes::PaneId::first(), ConsentId::new(4));
+        assert!(!queue.is_open());
+    }
+
+    #[test]
+    fn a_closed_panes_prompts_are_dropped_and_the_others_stay() {
+        let (kept, _keep_tx, _keep_rx) = protocol_prompt(not_offered(), 1);
+        let (gone, gone_tx, gone_rx) = protocol_prompt(not_offered(), 2);
+        let mut queue = ConsentQueue::default();
+        queue.open_broadcast(prompt(1));
+        queue.open_protocol(gone);
+        queue.open_protocol(kept);
+        drop(gone_tx);
+
+        queue.drop_closed_pane_prompts();
+
+        assert_eq!(queue.entries.len(), 2);
+        assert!(gone_rx.try_recv().is_err(), "nothing was sent");
     }
 }

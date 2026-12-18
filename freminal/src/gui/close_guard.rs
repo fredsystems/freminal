@@ -533,7 +533,8 @@ mod tests {
         match gui.windows.get_mut(&window())?.consent.take_shown_close()? {
             super::super::consent::ConsentRequest::Close(prompt) => Some(prompt),
             super::super::consent::ConsentRequest::Broadcast(_)
-            | super::super::consent::ConsentRequest::Paste(_) => None,
+            | super::super::consent::ConsentRequest::Paste(_)
+            | super::super::consent::ConsentRequest::Protocol(_) => None,
         }
     }
 
