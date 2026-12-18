@@ -50,7 +50,7 @@ use super::settings_dispatch::option_as_alt_for;
 use super::tabs::{Tab, TabManager};
 use super::terminal::cursor_appearance::{
     CursorAppearance, CursorAppearanceInputs, CursorFocus, CursorVisibility, EchoState,
-    cursor_focus, resolve_cursor_appearance,
+    ExtraCursorAppearances, cursor_focus, resolve_cursor_appearance,
 };
 use super::terminal::input::{BroadcastTarget, PaneFocus, broadcast_targets};
 use super::terminal::middle_click::MiddleClickPasteRequest;
@@ -213,6 +213,26 @@ fn cursor_wants_blink_wake(inputs: &CursorAppearanceInputs) -> bool {
     cursor_blink_wants_repaint(&resolve_cursor_appearance(inputs), inputs.focus)
 }
 
+/// Whether any extra cursor of `snapshot` needs the periodic blink wake.
+///
+/// Resolved through [`ExtraCursorAppearances`], which ignores the main
+/// cursor's DECTCEM and echo-off state, so a blinking extra keeps blinking
+/// while the main cursor is hidden. A pane without extras never wants one.
+fn extra_cursors_want_blink_wake(
+    snapshot: &TerminalSnapshot,
+    inputs: &CursorAppearanceInputs,
+) -> bool {
+    if snapshot.extra_cursors.runs.is_empty() {
+        return false;
+    }
+    let appearances = ExtraCursorAppearances::resolve(inputs);
+    snapshot
+        .extra_cursors
+        .runs
+        .iter()
+        .any(|run| cursor_blink_wants_repaint(appearances.of(run.shape), inputs.focus))
+}
+
 /// How often a focused, visible, blink-style cursor needs a frame.
 const CURSOR_BLINK_WAKE_PERIOD: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -265,7 +285,8 @@ fn pane_repaint_need(
     pane: PaneFocus,
 ) -> PaneRepaintNeed {
     let is_new_snapshot = render_cache.observe_row_epochs(&snapshot.row_epochs);
-    let cursor_blinks = cursor_wants_blink_wake(cursor);
+    let cursor_blinks =
+        cursor_wants_blink_wake(cursor) || extra_cursors_want_blink_wake(snapshot, cursor);
 
     let delay = if snapshot.has_blinking_text {
         Some(view_state::TEXT_BLINK_TICK_DURATION)
@@ -6658,6 +6679,66 @@ mod pane_repaint_need_tests {
             &cursor_for(snapshot, EchoState::Normal, PaneFocus::Active),
             PaneFocus::Active,
         )
+    }
+
+    /// A snapshot with one extra cursor of `shape`, DECTCEM off.
+    fn hidden_main_with_extra(
+        style: CursorVisualStyle,
+        shape: Option<freminal_common::buffer_states::multi_cursor::ExtraCursorShape>,
+    ) -> TerminalSnapshot {
+        use freminal_common::buffer_states::multi_cursor::{
+            ExtraCursorRun, ExtraCursors, ResolvedExtraCursorColor,
+        };
+        let mut drawn = snapshot(&[1, 2], style);
+        drawn.show_cursor = false;
+        if let Some(shape) = shape {
+            drawn.extra_cursors = Arc::new(ExtraCursors {
+                runs: Box::new([ExtraCursorRun {
+                    row: 0,
+                    left: 0,
+                    right: 0,
+                    shape,
+                }]),
+                text: ResolvedExtraCursorColor::Unset,
+                cursor: ResolvedExtraCursorColor::Unset,
+            });
+        }
+        drawn
+    }
+
+    /// A blinking extra keeps the blink wake alive while DECTCEM hides the
+    /// main cursor; without extras the same pane asks for nothing.
+    #[test]
+    fn a_blinking_extra_wakes_the_pane_while_the_main_cursor_is_hidden() {
+        use freminal_common::buffer_states::multi_cursor::ExtraCursorShape;
+
+        let mut cache = PaneRenderCache::new();
+        let with_extra = hidden_main_with_extra(
+            CursorVisualStyle::BlockCursorBlink,
+            Some(ExtraCursorShape::FollowMain),
+        );
+        assert_eq!(
+            need(&mut cache, &with_extra).delay,
+            Some(CURSOR_BLINK_WAKE_PERIOD)
+        );
+
+        let mut cache = PaneRenderCache::new();
+        let without = hidden_main_with_extra(CursorVisualStyle::BlockCursorBlink, None);
+        assert_eq!(need(&mut cache, &without).delay, None);
+    }
+
+    /// An extra blinks exactly when the main style does, so a steady main
+    /// style asks for no wake even with extras present.
+    #[test]
+    fn steady_extras_do_not_wake_the_pane() {
+        use freminal_common::buffer_states::multi_cursor::ExtraCursorShape;
+
+        let mut cache = PaneRenderCache::new();
+        let steady = hidden_main_with_extra(
+            CursorVisualStyle::BlockCursorSteady,
+            Some(ExtraCursorShape::Block),
+        );
+        assert_eq!(need(&mut cache, &steady).delay, None);
     }
 
     #[test]

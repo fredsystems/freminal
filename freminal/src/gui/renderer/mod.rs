@@ -97,8 +97,8 @@ pub use toast_pass::{ToastQuad, ToastRenderer};
 pub use toast_text_pass::{ToastTextMetrics, ToastTextRenderer, ToastTextRun};
 pub use vertex::{
     BackgroundFrame, CURSOR_QUAD_FLOATS, CursorBlinkPhase, CursorDrawParams, CursorVertRange,
-    FgRenderOptions, MatchHighlight, build_background_instances, build_cursor_verts_only,
-    build_foreground_instances,
+    ExtraCursorDraw, FgRenderOptions, MatchHighlight, build_background_instances,
+    build_cursor_verts_only, build_foreground_instances, cursor_appearance_is_drawn,
 };
 
 /// Per-window GL state for the fully-owned toast overlay.

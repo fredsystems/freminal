@@ -239,6 +239,7 @@ impl DirtyFrame {
             CursorFrameInputs {
                 blink: CursorBlinkPhase::from_blink_on(true),
                 appearance: solid_cursor(),
+                extra_follow_appearance: solid_cursor(),
                 focus: CursorFocus::Focused,
                 trail_enabled: false,
                 trail_duration: Duration::from_secs(10),
@@ -305,6 +306,7 @@ mod tests {
             CursorFrameInputs {
                 blink: CursorBlinkPhase::from_blink_on(true),
                 appearance: solid_cursor(),
+                extra_follow_appearance: solid_cursor(),
                 focus: CursorFocus::Focused,
                 trail_enabled: false,
                 trail_duration: Duration::from_secs(10),

@@ -18,6 +18,7 @@
 //! `cursor_blink_is_visible`; this module only decides *what* to draw, not
 //! *when* it is in the visible half of a blink cycle.
 
+use freminal_common::buffer_states::multi_cursor::ExtraCursorShape;
 use freminal_common::config::UnfocusedCursorStyle;
 use freminal_common::cursor::CursorVisualStyle;
 
@@ -161,6 +162,114 @@ pub fn resolve_cursor_appearance(inputs: &CursorAppearanceInputs) -> CursorAppea
             }
             UnfocusedCursorStyle::Hidden => CursorAppearance::Hidden,
         },
+    }
+}
+
+/// Whether a DECSCUSR style blinks.
+const fn style_blinks(style: &CursorVisualStyle) -> BlinkState {
+    match style {
+        CursorVisualStyle::BlockCursorBlink
+        | CursorVisualStyle::UnderlineCursorBlink
+        | CursorVisualStyle::VerticalLineCursorBlink => BlinkState::Blinking,
+        CursorVisualStyle::BlockCursorSteady
+        | CursorVisualStyle::UnderlineCursorSteady
+        | CursorVisualStyle::VerticalLineCursorSteady => BlinkState::Steady,
+    }
+}
+
+/// Whether a DECSCUSR style is in its blinking or its steady form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlinkState {
+    /// The style blinks.
+    Blinking,
+    /// The style is steady.
+    Steady,
+}
+
+/// The DECSCUSR style an extra cursor of `shape` is drawn with while the main
+/// cursor has style `main`: the shape's own glyph with the main cursor's blink
+/// state, or the main style itself for [`ExtraCursorShape::FollowMain`].
+fn extra_cursor_style(shape: ExtraCursorShape, main: &CursorVisualStyle) -> CursorVisualStyle {
+    let blink = style_blinks(main);
+    match (shape, blink) {
+        (ExtraCursorShape::FollowMain, _) => main.clone(),
+        (ExtraCursorShape::Block, BlinkState::Blinking) => CursorVisualStyle::BlockCursorBlink,
+        (ExtraCursorShape::Block, BlinkState::Steady) => CursorVisualStyle::BlockCursorSteady,
+        (ExtraCursorShape::Beam, BlinkState::Blinking) => {
+            CursorVisualStyle::VerticalLineCursorBlink
+        }
+        (ExtraCursorShape::Beam, BlinkState::Steady) => CursorVisualStyle::VerticalLineCursorSteady,
+        (ExtraCursorShape::Underline, BlinkState::Blinking) => {
+            CursorVisualStyle::UnderlineCursorBlink
+        }
+        (ExtraCursorShape::Underline, BlinkState::Steady) => {
+            CursorVisualStyle::UnderlineCursorSteady
+        }
+    }
+}
+
+/// How each shape of extra cursor is drawn this frame.
+///
+/// The extras share the main cursor's blink state and focus treatment, but the
+/// protocol says the main cursor's visibility does not affect them: DECTCEM
+/// and echo-off hide only the main cursor. So the inputs are the main cursor's
+/// own except that the visibility pair is dropped. Every shape is resolved once
+/// per frame and looked up per run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtraCursorAppearances {
+    /// The appearance of a block extra.
+    block: CursorAppearance,
+    /// The appearance of a beam extra.
+    beam: CursorAppearance,
+    /// The appearance of an underline extra.
+    underline: CursorAppearance,
+    /// The appearance of a follow-main extra: the main cursor's own style,
+    /// resolved every frame so a later DECSCUSR changes it.
+    follow: CursorAppearance,
+}
+
+impl ExtraCursorAppearances {
+    /// Resolve every shape from the main cursor's inputs.
+    ///
+    /// `main.snapshot_visible` and `main.echo` are ignored: they describe the
+    /// main cursor's visibility only.
+    #[must_use]
+    pub fn resolve(main: &CursorAppearanceInputs) -> Self {
+        let resolve_shape = |shape| {
+            resolve_cursor_appearance(&CursorAppearanceInputs {
+                snapshot_visible: CursorVisibility::Shown,
+                echo: EchoState::Normal,
+                focus: main.focus,
+                style: extra_cursor_style(shape, &main.style),
+                unfocused_style: main.unfocused_style,
+            })
+        };
+        Self {
+            block: resolve_shape(ExtraCursorShape::Block),
+            beam: resolve_shape(ExtraCursorShape::Beam),
+            underline: resolve_shape(ExtraCursorShape::Underline),
+            follow: resolve_shape(ExtraCursorShape::FollowMain),
+        }
+    }
+
+    /// The appearance of an extra cursor of `shape`.
+    #[must_use]
+    pub const fn of(&self, shape: ExtraCursorShape) -> &CursorAppearance {
+        match shape {
+            ExtraCursorShape::Block => &self.block,
+            ExtraCursorShape::Beam => &self.beam,
+            ExtraCursorShape::Underline => &self.underline,
+            ExtraCursorShape::FollowMain => &self.follow,
+        }
+    }
+
+    /// The follow-main appearance. It is a function of the main style, the
+    /// focus and the unfocused preference, and the other three shapes are
+    /// functions of the same inputs plus only the shape, so a change to any
+    /// input changes this value: it is what change detection compares.
+    #[must_use]
+    pub const fn follow_main(&self) -> &CursorAppearance {
+        &self.follow
     }
 }
 
@@ -314,6 +423,175 @@ mod tests {
         assert_eq!(
             cursor_focus(PaneFocus::Inactive, WindowFocus::Unfocused),
             CursorFocus::UnfocusedWindow
+        );
+    }
+
+    fn main_inputs(
+        visibility: CursorVisibility,
+        echo: EchoState,
+        focus: CursorFocus,
+        style: CursorVisualStyle,
+        unfocused_style: UnfocusedCursorStyle,
+    ) -> CursorAppearanceInputs {
+        CursorAppearanceInputs {
+            snapshot_visible: visibility,
+            echo,
+            focus,
+            style,
+            unfocused_style,
+        }
+    }
+
+    const ALL_SHAPES: [ExtraCursorShape; 4] = [
+        ExtraCursorShape::Block,
+        ExtraCursorShape::Beam,
+        ExtraCursorShape::Underline,
+        ExtraCursorShape::FollowMain,
+    ];
+
+    #[test]
+    fn extras_ignore_the_main_cursors_visibility() {
+        // DECTCEM hidden and echo-off both hide only the main cursor.
+        for visibility in ALL_VISIBILITY {
+            for echo in ALL_ECHO {
+                let inputs = main_inputs(
+                    visibility,
+                    echo,
+                    CursorFocus::Focused,
+                    CursorVisualStyle::BlockCursorBlink,
+                    UnfocusedCursorStyle::Hollow,
+                );
+                let appearances = ExtraCursorAppearances::resolve(&inputs);
+                for shape in ALL_SHAPES {
+                    assert!(
+                        matches!(appearances.of(shape), CursorAppearance::Solid(_)),
+                        "{shape:?} with {visibility:?} / {echo:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn focused_extras_take_their_shape_with_the_main_blink_state() {
+        let blinking = ExtraCursorAppearances::resolve(&main_inputs(
+            CursorVisibility::Shown,
+            EchoState::Normal,
+            CursorFocus::Focused,
+            CursorVisualStyle::UnderlineCursorBlink,
+            UnfocusedCursorStyle::Hollow,
+        ));
+        assert_eq!(
+            blinking.of(ExtraCursorShape::Block),
+            &CursorAppearance::Solid(CursorVisualStyle::BlockCursorBlink)
+        );
+        assert_eq!(
+            blinking.of(ExtraCursorShape::Beam),
+            &CursorAppearance::Solid(CursorVisualStyle::VerticalLineCursorBlink)
+        );
+        assert_eq!(
+            blinking.of(ExtraCursorShape::Underline),
+            &CursorAppearance::Solid(CursorVisualStyle::UnderlineCursorBlink)
+        );
+
+        let steady = ExtraCursorAppearances::resolve(&main_inputs(
+            CursorVisibility::Shown,
+            EchoState::Normal,
+            CursorFocus::Focused,
+            CursorVisualStyle::BlockCursorSteady,
+            UnfocusedCursorStyle::Hollow,
+        ));
+        assert_eq!(
+            steady.of(ExtraCursorShape::Beam),
+            &CursorAppearance::Solid(CursorVisualStyle::VerticalLineCursorSteady)
+        );
+        assert_eq!(
+            steady.of(ExtraCursorShape::Underline),
+            &CursorAppearance::Solid(CursorVisualStyle::UnderlineCursorSteady)
+        );
+    }
+
+    #[test]
+    fn follow_main_extras_track_the_main_style_exactly() {
+        for style in ALL_STYLES {
+            let appearances = ExtraCursorAppearances::resolve(&main_inputs(
+                CursorVisibility::Shown,
+                EchoState::Normal,
+                CursorFocus::Focused,
+                style.clone(),
+                UnfocusedCursorStyle::Hollow,
+            ));
+            assert_eq!(
+                appearances.of(ExtraCursorShape::FollowMain),
+                &CursorAppearance::Solid(style)
+            );
+            assert_eq!(
+                appearances.follow_main(),
+                appearances.of(ExtraCursorShape::FollowMain)
+            );
+        }
+    }
+
+    #[test]
+    fn unfocused_extras_follow_the_unfocused_preference() {
+        for focus in [CursorFocus::InactivePane, CursorFocus::UnfocusedWindow] {
+            let hollow = ExtraCursorAppearances::resolve(&main_inputs(
+                CursorVisibility::Shown,
+                EchoState::Normal,
+                focus,
+                CursorVisualStyle::BlockCursorBlink,
+                UnfocusedCursorStyle::Hollow,
+            ));
+            let hidden = ExtraCursorAppearances::resolve(&main_inputs(
+                CursorVisibility::Shown,
+                EchoState::Normal,
+                focus,
+                CursorVisualStyle::BlockCursorBlink,
+                UnfocusedCursorStyle::Hidden,
+            ));
+            let unchanged = ExtraCursorAppearances::resolve(&main_inputs(
+                CursorVisibility::Shown,
+                EchoState::Normal,
+                focus,
+                CursorVisualStyle::BlockCursorBlink,
+                UnfocusedCursorStyle::Unchanged,
+            ));
+            for shape in ALL_SHAPES {
+                assert_eq!(hollow.of(shape), &CursorAppearance::Hollow, "{shape:?}");
+                assert_eq!(hidden.of(shape), &CursorAppearance::Hidden, "{shape:?}");
+            }
+            // The steady counterpart of each shape.
+            assert_eq!(
+                unchanged.of(ExtraCursorShape::Beam),
+                &CursorAppearance::Solid(CursorVisualStyle::VerticalLineCursorSteady)
+            );
+            assert_eq!(
+                unchanged.of(ExtraCursorShape::FollowMain),
+                &CursorAppearance::Solid(CursorVisualStyle::BlockCursorSteady)
+            );
+        }
+    }
+
+    #[test]
+    fn a_main_style_change_changes_the_follow_main_appearance() {
+        // Change detection compares this value, so it must move with the style
+        // even while the main cursor itself is hidden by DECTCEM.
+        let resolve = |style| {
+            ExtraCursorAppearances::resolve(&main_inputs(
+                CursorVisibility::Hidden,
+                EchoState::Normal,
+                CursorFocus::Focused,
+                style,
+                UnfocusedCursorStyle::Hollow,
+            ))
+        };
+        assert_ne!(
+            resolve(CursorVisualStyle::BlockCursorSteady).follow_main(),
+            resolve(CursorVisualStyle::VerticalLineCursorSteady).follow_main()
+        );
+        assert_ne!(
+            resolve(CursorVisualStyle::BlockCursorSteady).follow_main(),
+            resolve(CursorVisualStyle::BlockCursorBlink).follow_main()
         );
     }
 }

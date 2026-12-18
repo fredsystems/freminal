@@ -260,6 +260,24 @@ impl CursorBlinkPhase {
     }
 }
 
+/// Whether a cursor with `appearance` puts any geometry on screen in `phase`.
+///
+/// The single gate the quad builder applies, exposed so the code that decides
+/// which extra cursors to draw (and which pixels they damage) cannot disagree
+/// with the builder: hidden draws nothing, a hollow box ignores the phase, and
+/// a solid style is gated by its own blink state.
+#[must_use]
+pub const fn cursor_appearance_is_drawn(
+    appearance: &CursorAppearance,
+    phase: CursorBlinkPhase,
+) -> bool {
+    match appearance {
+        CursorAppearance::Hidden => false,
+        CursorAppearance::Hollow => true,
+        CursorAppearance::Solid(style) => cursor_blink_is_visible(style, phase),
+    }
+}
+
 /// Returns whether the cursor should be visible given its style and blink phase.
 const fn cursor_blink_is_visible(style: &CursorVisualStyle, phase: CursorBlinkPhase) -> bool {
     match style {
@@ -294,6 +312,54 @@ pub struct CursorDrawParams {
     pub x_scale: f32,
     /// Current blink phase; only consulted by solid blinking styles.
     pub blink_on: CursorBlinkPhase,
+    /// The extra cursors (kitty multiple-cursors protocol) drawn after the
+    /// main one, in run order. Empty when there are none, in which case the
+    /// output is exactly the main cursor's.
+    pub extras: Vec<ExtraCursorDraw>,
+}
+
+/// One horizontal run of extra cursors that share a shape, colour and row.
+///
+/// Extras sit on whole cells: unlike the main cursor they do not glide, so the
+/// position is an integer column and row held as floats. A run of `cells`
+/// cells draws one cursor per cell (a hollow cursor is four quads per cell), so
+/// the quad count is a function of the cell count alone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtraCursorDraw {
+    /// What to draw on every cell of the run. Never [`CursorAppearance::Hidden`]
+    /// and never a solid style in its blink-off phase: the builder of this
+    /// value omits such runs.
+    pub appearance: CursorAppearance,
+    /// Screen row of the run.
+    pub row: f32,
+    /// Column of the run's first cell.
+    pub col: f32,
+    /// Number of cells in the run (at least one).
+    pub cells: usize,
+    /// RGBA colour of every cursor of the run.
+    pub color: [f32; 4],
+    /// Horizontal scale of the run's row (`2.0` on DECDWL/DECDHL rows).
+    pub x_scale: f32,
+    /// Blink phase the run is drawn in.
+    pub blink_on: CursorBlinkPhase,
+}
+
+impl ExtraCursorDraw {
+    /// Pixel position of the run's top-left corner relative to the terminal
+    /// viewport, and its width in pixels, for the given cell size.
+    ///
+    /// The same formula as [`CursorDrawParams::pixel_origin`] (the x position
+    /// scaled by the row's x scale), so the pixels drawn and the pixels the
+    /// damage rect names cannot drift apart.
+    #[must_use]
+    pub fn pixel_extent(&self, cell_width: u32, cell_height: u32) -> (f32, f32, f32) {
+        let cw = gl_f32_u32(cell_width) * self.x_scale;
+        (
+            self.col * cw,
+            self.row * gl_f32_u32(cell_height),
+            gl_f32(self.cells) * cw,
+        )
+    }
 }
 
 impl CursorDrawParams {
@@ -338,22 +404,70 @@ pub struct CursorVertRange {
 ///   (see [`push_hollow_cursor_quads`]) and ignores the blink phase.
 ///
 /// The pixel origin is `(col * cell_width * x_scale, row * cell_height)`.
+///
+/// The extra cursors follow the main one, in run order and left to right
+/// within a run; with none, the output is the main cursor's alone.
 fn push_cursor_quads(
     params: &CursorDrawParams,
     cell_width: u32,
     cell_height: u32,
     out: &mut Vec<f32>,
 ) {
-    let cell_w = gl_f32_u32(cell_width);
     let ch = gl_f32_u32(cell_height);
     let (cx, cy) = params.pixel_origin(cell_width, cell_height);
-    let cw = cell_w * params.x_scale;
-    let color = params.color;
+    let cw = gl_f32_u32(cell_width) * params.x_scale;
+    push_cursor_cell(
+        CursorLook {
+            appearance: &params.appearance,
+            blink_on: params.blink_on,
+            color: params.color,
+        },
+        (cx, cy, cw, ch),
+        out,
+    );
 
-    match &params.appearance {
+    for run in &params.extras {
+        let (run_x, run_y, _) = run.pixel_extent(cell_width, cell_height);
+        let cell_w = gl_f32_u32(cell_width) * run.x_scale;
+        let look = CursorLook {
+            appearance: &run.appearance,
+            blink_on: run.blink_on,
+            color: run.color,
+        };
+        for cell in 0..run.cells {
+            push_cursor_cell(
+                look,
+                (gl_f32(cell).mul_add(cell_w, run_x), run_y, cell_w, ch),
+                out,
+            );
+        }
+    }
+}
+
+/// How one cursor cell looks: what to draw, in which blink phase, in which
+/// colour. The position and size are passed beside it.
+#[derive(Clone, Copy)]
+struct CursorLook<'a> {
+    /// The appearance to draw.
+    appearance: &'a CursorAppearance,
+    /// The blink phase it is drawn in.
+    blink_on: CursorBlinkPhase,
+    /// RGBA colour.
+    color: [f32; 4],
+}
+
+/// Append the quads of one cursor cell at `(cx, cy)` of size `(cw, ch)` pixels.
+fn push_cursor_cell(
+    look: CursorLook<'_>,
+    (cx, cy, cw, ch): (f32, f32, f32, f32),
+    out: &mut Vec<f32>,
+) {
+    let color = look.color;
+
+    match look.appearance {
         CursorAppearance::Hidden => {}
         CursorAppearance::Solid(style) => {
-            if !cursor_blink_is_visible(style, params.blink_on) {
+            if !cursor_blink_is_visible(style, look.blink_on) {
                 return;
             }
             match style {
@@ -1589,6 +1703,7 @@ mod tests {
             color: cursor_f(&themes::CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::Off,
+            extras: Vec::new(),
         }
     }
 
@@ -1606,6 +1721,7 @@ mod tests {
             color: cursor_f(&themes::CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on,
+            extras: Vec::new(),
         }
     }
 
@@ -3722,6 +3838,7 @@ mod tests {
             color: cursor_f(&themes::CATPPUCCIN_MOCHA, None),
             x_scale,
             blink_on,
+            extras: Vec::new(),
         }
     }
 
@@ -3912,6 +4029,7 @@ mod tests {
                 color: [0.1, 0.2, 0.3, 1.0],
                 x_scale: scale,
                 blink_on: CursorBlinkPhase::On,
+                extras: Vec::new(),
             };
             let verts = build_cursor_verts_only(cell_w, cell_h, &params);
             assert_eq!(verts.len(), 4 * CURSOR_QUAD_FLOATS);
@@ -3978,6 +4096,7 @@ mod tests {
                 color: [1.0, 0.0, 0.0, 1.0],
                 x_scale: 1.0,
                 blink_on: CursorBlinkPhase::On,
+                extras: Vec::new(),
             };
             let verts = build_cursor_verts_only(cell_w, cell_h, &params);
             assert_eq!(
@@ -4051,6 +4170,285 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// The colour floats of quad `index` of a cursor buffer (its first
+    /// vertex's `r, g, b, a`).
+    fn quad_color(verts: &[f32], index: usize) -> [f32; 4] {
+        let at = index * CURSOR_QUAD_FLOATS + 2;
+        [verts[at], verts[at + 1], verts[at + 2], verts[at + 3]]
+    }
+
+    /// An extra run of `cells` cells at the integer cell `(col, row)`.
+    fn extra_run(
+        appearance: CursorAppearance,
+        (col, row): (f32, f32),
+        cells: usize,
+        color: [f32; 4],
+    ) -> ExtraCursorDraw {
+        ExtraCursorDraw {
+            appearance,
+            row,
+            col,
+            cells,
+            color,
+            x_scale: 1.0,
+            blink_on: CursorBlinkPhase::On,
+        }
+    }
+
+    const EXTRA_RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+
+    /// The main cursor, steady block at the cell origin of `(2, 3)`.
+    fn main_block() -> CursorDrawParams {
+        CursorDrawParams {
+            appearance: CursorAppearance::Solid(CursorVisualStyle::BlockCursorSteady),
+            col: 2.0,
+            row: 3.0,
+            color: [0.0, 0.0, 1.0, 1.0],
+            x_scale: 1.0,
+            blink_on: CursorBlinkPhase::On,
+            extras: Vec::new(),
+        }
+    }
+
+    /// Each shape of extra puts its own quad on every cell of its run, after
+    /// the main cursor's, in the extra's colour; a hollow one puts four.
+    #[test]
+    fn extras_draw_their_shape_on_every_cell_after_the_main_cursor() {
+        // Cell 8x16: bar_w = max(0.8, 1.0) = 1.0, bar_h = max(1.6, 2.0) = 2.0.
+        let cases = [
+            (
+                CursorAppearance::Solid(CursorVisualStyle::BlockCursorSteady),
+                1,
+                [
+                    (40.0, 16.0, 48.0, 32.0),
+                    (48.0, 16.0, 56.0, 32.0),
+                    (56.0, 16.0, 64.0, 32.0),
+                ],
+            ),
+            (
+                CursorAppearance::Solid(CursorVisualStyle::VerticalLineCursorSteady),
+                1,
+                [
+                    (40.0, 16.0, 41.0, 32.0),
+                    (48.0, 16.0, 49.0, 32.0),
+                    (56.0, 16.0, 57.0, 32.0),
+                ],
+            ),
+            (
+                CursorAppearance::Solid(CursorVisualStyle::UnderlineCursorSteady),
+                1,
+                [
+                    (40.0, 30.0, 48.0, 32.0),
+                    (48.0, 30.0, 56.0, 32.0),
+                    (56.0, 30.0, 64.0, 32.0),
+                ],
+            ),
+        ];
+        for (appearance, quads_per_cell, expected) in cases {
+            let mut params = main_block();
+            params.extras = vec![extra_run(appearance.clone(), (5.0, 1.0), 3, EXTRA_RED)];
+            let verts = build_cursor_verts_only(8, 16, &params);
+            let rects = quad_rects(&verts);
+
+            assert_eq!(rects.len(), 1 + 3 * quads_per_cell, "{appearance:?}");
+            // The main cursor comes first, in its own colour.
+            assert_eq!(rects[0], (16.0, 48.0, 24.0, 64.0), "{appearance:?}");
+            assert_eq!(quad_color(&verts, 0), [0.0, 0.0, 1.0, 1.0]);
+            for (cell, want) in expected.iter().enumerate() {
+                assert_eq!(rects[1 + cell], *want, "{appearance:?} cell {cell}");
+                assert_eq!(quad_color(&verts, 1 + cell), EXTRA_RED);
+            }
+        }
+
+        let mut params = main_block();
+        params.extras = vec![extra_run(
+            CursorAppearance::Hollow,
+            (5.0, 1.0),
+            2,
+            EXTRA_RED,
+        )];
+        let verts = build_cursor_verts_only(8, 16, &params);
+        assert_eq!(
+            verts.len(),
+            CURSOR_QUAD_FLOATS + 2 * 4 * CURSOR_QUAD_FLOATS,
+            "a hollow extra is four quads per cell"
+        );
+        let rects = quad_rects(&verts);
+        // Every hollow quad stays inside its own cell, cell by cell.
+        for (cell, quads) in rects[1..].chunks(4).enumerate() {
+            let left = 8.0f32.mul_add(f32::from(u8::try_from(cell).unwrap_or(0)), 40.0);
+            for r in quads {
+                assert!(r.0 >= left && r.2 <= left + 8.0 && r.1 >= 16.0 && r.3 <= 32.0);
+            }
+        }
+    }
+
+    /// A solid blinking extra is gated by the blink phase its run carries, a
+    /// steady or hollow one never is.
+    #[test]
+    fn a_blink_off_phase_hides_solid_blinking_extras_only() {
+        let draws = |appearance: CursorAppearance, phase| {
+            let mut params = main_block();
+            params.appearance = CursorAppearance::Hidden;
+            let mut run = extra_run(appearance, (5.0, 1.0), 2, EXTRA_RED);
+            run.blink_on = phase;
+            params.extras = vec![run];
+            build_cursor_verts_only(8, 16, &params).len()
+        };
+        let blinking = CursorAppearance::Solid(CursorVisualStyle::BlockCursorBlink);
+        assert_eq!(
+            draws(blinking.clone(), CursorBlinkPhase::On),
+            2 * CURSOR_QUAD_FLOATS
+        );
+        assert_eq!(draws(blinking, CursorBlinkPhase::Off), 0);
+        let steady = CursorAppearance::Solid(CursorVisualStyle::BlockCursorSteady);
+        assert_eq!(draws(steady, CursorBlinkPhase::Off), 2 * CURSOR_QUAD_FLOATS);
+        assert_eq!(
+            draws(CursorAppearance::Hollow, CursorBlinkPhase::Off),
+            2 * 4 * CURSOR_QUAD_FLOATS
+        );
+        assert_eq!(draws(CursorAppearance::Hidden, CursorBlinkPhase::On), 0);
+    }
+
+    /// A hidden main cursor does not hide the extras.
+    #[test]
+    fn extras_draw_while_the_main_cursor_is_hidden() {
+        let mut params = main_block();
+        params.appearance = CursorAppearance::Hidden;
+        params.extras = vec![extra_run(
+            CursorAppearance::Solid(CursorVisualStyle::BlockCursorSteady),
+            (0.0, 0.0),
+            1,
+            EXTRA_RED,
+        )];
+        let verts = build_cursor_verts_only(8, 16, &params);
+        assert_eq!(quad_rects(&verts), vec![(0.0, 0.0, 8.0, 16.0)]);
+    }
+
+    /// On a double-width row an extra's cells are twice as wide and start at
+    /// twice the column offset, as the main cursor's do.
+    #[test]
+    fn extras_on_a_double_width_row_use_that_rows_x_scale() {
+        let mut params = main_block();
+        params.appearance = CursorAppearance::Hidden;
+        let mut run = extra_run(
+            CursorAppearance::Solid(CursorVisualStyle::BlockCursorSteady),
+            (3.0, 2.0),
+            2,
+            EXTRA_RED,
+        );
+        run.x_scale = 2.0;
+        params.extras = vec![run];
+        let rects = quad_rects(&build_cursor_verts_only(8, 16, &params));
+        assert_eq!(
+            rects,
+            vec![(48.0, 32.0, 64.0, 48.0), (64.0, 32.0, 80.0, 48.0)]
+        );
+    }
+
+    /// `pixel_extent` is where the first cell is drawn and how wide the run
+    /// is: the damage rect is derived from it.
+    #[test]
+    fn an_extra_runs_pixel_extent_matches_the_quads_it_draws() {
+        for scale in [1.0_f32, 2.0] {
+            let mut run = extra_run(
+                CursorAppearance::Solid(CursorVisualStyle::BlockCursorSteady),
+                (4.0, 6.0),
+                3,
+                EXTRA_RED,
+            );
+            run.x_scale = scale;
+            let (x, y, width) = run.pixel_extent(8, 16);
+            let mut params = main_block();
+            params.appearance = CursorAppearance::Hidden;
+            params.extras = vec![run];
+            let rects = quad_rects(&build_cursor_verts_only(8, 16, &params));
+            assert_eq!(rects.len(), 3);
+            assert_eq!(rects[0].0.to_bits(), x.to_bits(), "x at scale {scale}");
+            assert_eq!(rects[0].1.to_bits(), y.to_bits(), "y at scale {scale}");
+            assert_eq!(rects[2].2.to_bits(), (x + width).to_bits(), "right edge");
+        }
+    }
+
+    /// With no extras the output is the main cursor's alone, byte for byte,
+    /// and adding extras only appends.
+    #[test]
+    fn extras_only_append_to_the_main_cursors_output() {
+        let alone = build_cursor_verts_only(8, 16, &main_block());
+        let mut params = main_block();
+        params.extras = vec![extra_run(
+            CursorAppearance::Hollow,
+            (9.0, 9.0),
+            2,
+            EXTRA_RED,
+        )];
+        let with = build_cursor_verts_only(8, 16, &params);
+        assert!(with.len() > alone.len());
+        let a: Vec<u32> = alone.iter().map(|f| f.to_bits()).collect();
+        let b: Vec<u32> = with[..alone.len()].iter().map(|f| f.to_bits()).collect();
+        assert_eq!(a, b, "the main cursor's floats are untouched");
+    }
+
+    /// The full-rebuild and cursor-only builders agree with extras present,
+    /// and the range they report covers the main cursor and every extra.
+    #[test]
+    fn builders_agree_and_the_range_covers_the_extras() {
+        let line = make_line(3, 8.0, default_colors(), FontDecorationFlags::empty());
+        for appearance in [
+            CursorAppearance::Hidden,
+            CursorAppearance::Hollow,
+            CursorAppearance::Solid(CursorVisualStyle::BlockCursorSteady),
+        ] {
+            let mut params = fractional_params(appearance.clone(), 1.0, CursorBlinkPhase::On);
+            params.extras = vec![
+                extra_run(
+                    CursorAppearance::Solid(CursorVisualStyle::UnderlineCursorSteady),
+                    (1.0, 1.0),
+                    4,
+                    EXTRA_RED,
+                ),
+                extra_run(
+                    CursorAppearance::Hollow,
+                    (0.0, 5.0),
+                    2,
+                    [0.0, 1.0, 0.0, 1.0],
+                ),
+            ];
+            let only = build_cursor_verts_only(8, 16, &params);
+
+            let mut instances = Vec::new();
+            let mut deco = Vec::new();
+            let range = build_background_instances(
+                &BackgroundFrame {
+                    shaped_lines: std::slice::from_ref(&line),
+                    cell_width: 8,
+                    cell_height: 16,
+                    ascent: 14.0,
+                    underline_offset: 13.0,
+                    strikeout_offset: 8.0,
+                    stroke_size: 1.0,
+                    cursor: &params,
+                    selection: Some((0, 0, 2, 0)),
+                    selection_shape: SelectionShape::Linear,
+                    match_highlights: &[],
+                    command_block_hover_rows: None,
+                    term_width_cols: 0,
+                    colors: &mocha_colors(),
+                    screen_inversion: ScreenInversion::Normal,
+                },
+                &mut instances,
+                &mut deco,
+            );
+
+            assert_eq!(range.start, CURSOR_QUAD_FLOATS, "after the selection quad");
+            assert_eq!(range.len, only.len(), "{appearance:?}");
+            assert_eq!(range.start + range.len, deco.len());
+            let a: Vec<u32> = deco[range.start..].iter().map(|f| f.to_bits()).collect();
+            let b: Vec<u32> = only.iter().map(|f| f.to_bits()).collect();
+            assert_eq!(a, b, "builders disagree for {appearance:?}");
         }
     }
 

@@ -33,6 +33,9 @@ use super::widget::{
 
 #[doc(hidden)]
 pub mod dirty_bench;
+pub(super) mod extra_cursors;
+
+use extra_cursors::extra_cursors_changed;
 
 /// Per-`*_changed` dirty-tracking observations computed once per frame by
 /// [`evaluate_frame_dirty_state`].
@@ -659,6 +662,12 @@ pub(super) struct CursorFrameInputs {
     /// the function when the cursor row is not on screen, and returned in
     /// [`DirtyTrackingOutcome`].
     pub(super) appearance: CursorAppearance,
+    /// How an extra cursor that follows the main cursor's shape is drawn this
+    /// frame (`ExtraCursorAppearances::follow_main`). Unlike `appearance` it
+    /// ignores the main cursor's visibility, so it changes with the main style
+    /// and the focus even while the main cursor is hidden; it is what tells
+    /// the extras apart from one frame to the next besides their own runs.
+    pub(super) extra_follow_appearance: CursorAppearance,
     /// The combined pane/window focus. Only a [`CursorFocus::Focused`] cursor
     /// animates its trail; any other focus snaps the cursor to its target.
     pub(super) focus: CursorFocus,
@@ -714,6 +723,7 @@ pub(super) fn evaluate_frame_dirty_state(
     let CursorFrameInputs {
         blink: raw_cursor_blink,
         appearance: mut cursor_appearance,
+        extra_follow_appearance,
         focus: cursor_focus,
         trail_enabled: cursor_trail,
         trail_duration: cursor_trail_duration,
@@ -1237,7 +1247,18 @@ pub(super) fn evaluate_frame_dirty_state(
     // An appearance change covers a visibility change AND a focus-driven
     // shape change (solid <-> hollow) whose visibility and position are
     // constant: without it the stale quad would be presented.
+    //
+    // The extra cursors live in the same tail of the decoration buffer, so a
+    // change to them takes the same path: their runs or colours (a new
+    // snapshot allocation), or how they are drawn (focus, the main style).
+    // Damage classification (`freminal-damage-model`): BOUNDABLE-NOW, the old
+    // and new runs' extents are both known where the damage is built.
     let cursor_state_changed = cursor_blink_phase != cache.previous_cursor_blink_phase
+        || extra_cursors_changed(
+            &snap.extra_cursors,
+            &extra_follow_appearance,
+            &cache.previous_extra_cursors,
+        )
         || snap.cursor_pos != cache.previous_cursor_pos
         || cursor_appearance != cache.previous_cursor_appearance
         || snap.cursor_color_override != cache.previous_cursor_color_override
@@ -1390,6 +1411,7 @@ mod evaluate_frame_dirty_state_tests {
     //! wrong is a visible rendering bug (a stale frame or a needless full
     //! rebuild every frame), not just a wrong test assertion.
     use super::super::widget::new_render_state;
+    use super::extra_cursors::ExtraCursorBaseline;
     use super::*;
     use crate::gui::renderer::{CursorVertRange, WindowPostRenderer};
     use crate::gui::terminal::cursor_appearance::{
@@ -1618,6 +1640,7 @@ mod evaluate_frame_dirty_state_tests {
             },
             CursorFrameInputs {
                 blink: CursorBlinkPhase::from_blink_on(cursor_blink_on),
+                extra_follow_appearance: cursor_appearance.clone(),
                 appearance: cursor_appearance,
                 focus,
                 trail_enabled,
@@ -2055,6 +2078,76 @@ mod evaluate_frame_dirty_state_tests {
         let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
 
         assert_eq!(outcome.rebuild, VertexRebuild::CursorOnly);
+    }
+
+    /// One extra cursor on the first cell, as a snapshot allocation.
+    fn one_extra_cursor() -> Arc<freminal_common::buffer_states::multi_cursor::ExtraCursors> {
+        use freminal_common::buffer_states::multi_cursor::{
+            ExtraCursorRun, ExtraCursorShape, ExtraCursors, ResolvedExtraCursorColor,
+        };
+        Arc::new(ExtraCursors {
+            runs: Box::new([ExtraCursorRun {
+                row: 0,
+                left: 0,
+                right: 0,
+                shape: ExtraCursorShape::Block,
+            }]),
+            text: ResolvedExtraCursorColor::Unset,
+            cursor: ResolvedExtraCursorColor::Unset,
+        })
+    }
+
+    /// Setting, moving or clearing the extra cursors with nothing else changed
+    /// is a cursor-only frame: the extras live in the cursor tail.
+    #[test]
+    fn a_change_to_the_extra_cursors_alone_takes_the_cursor_only_path() {
+        let render_state = render_state_with_deco_verts(true);
+        let mut view_state = ViewState::new();
+
+        // None before, one now.
+        let mut snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        snap.extra_cursors = one_extra_cursor();
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+        assert!(outcome.cursor_state_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::CursorOnly);
+
+        // One before, a different allocation now (the runs moved).
+        let mut cache = settled_cache(&snap, true, solid());
+        cache.previous_extra_cursors = ExtraCursorBaseline {
+            cursors: Arc::clone(&snap.extra_cursors),
+            appearance: solid(),
+            quads: Vec::new(),
+        };
+        let unchanged = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+        assert!(!unchanged.cursor_state_changed);
+        assert_ne!(unchanged.rebuild, VertexRebuild::CursorOnly);
+        snap.extra_cursors = one_extra_cursor();
+        let moved = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+        assert_eq!(moved.rebuild, VertexRebuild::CursorOnly);
+
+        // One before, none now.
+        snap.extra_cursors =
+            Arc::new(freminal_common::buffer_states::multi_cursor::ExtraCursors::empty());
+        let cleared = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+        assert_eq!(cleared.rebuild, VertexRebuild::CursorOnly);
+    }
+
+    /// With no extras before or now, a fresh empty allocation (the snapshot
+    /// replaces it whenever the extras are cleared) costs no frame.
+    #[test]
+    fn a_fresh_empty_extra_cursor_allocation_is_not_a_change() {
+        let mut snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        snap.extra_cursors =
+            Arc::new(freminal_common::buffer_states::multi_cursor::ExtraCursors::empty());
+        let render_state = render_state_with_deco_verts(true);
+        let mut view_state = ViewState::new();
+
+        let outcome = call(&snap, &mut view_state, &cache, &render_state, true, solid());
+
+        assert!(!outcome.cursor_state_changed);
+        assert_ne!(outcome.rebuild, VertexRebuild::CursorOnly);
     }
 
     /// A built-but-empty render state must not veto the bounded path either.
@@ -4945,6 +5038,7 @@ mod evaluate_frame_dirty_state_tests {
             color: [1.0, 1.0, 1.0, 1.0],
             x_scale,
             blink_on: CursorBlinkPhase::On,
+            extras: Vec::new(),
         }
     }
 
@@ -5234,6 +5328,7 @@ mod evaluate_frame_dirty_state_tests {
             color: [1.0, 1.0, 1.0, 1.0],
             x_scale: outcome.cursor_x_scale,
             blink_on: outcome.cursor_blink_phase,
+            extras: Vec::new(),
         };
         CursorQuadRect::of(&params, 10, 20)
     }
