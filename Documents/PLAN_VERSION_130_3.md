@@ -2101,7 +2101,9 @@ listed below.
     would need shared mutable state with its boxed source.
   - *Fix:* typed access to an owner's own source (`PacedSource: Any`, downcast).
   - *Verification:* a test that an owner appends to its running source and the order holds.
-  - *Scheduling:* Phase 0.
+  - *Scheduling:* Phase 0. **Done (2026-12-19):** `PacedSource: Any + Send` and
+    `TerminalHandler::paced_source_mut::<S>(owner)`. Added work follows a staged chunk, and the
+    next pump picks it up.
 - **102.C4 — Protocol status replies use the droppable queue (review S13).**
   - *Surface:* the reply design of 102.8, 102.11 and 146.12 (only streamed data is paced).
   - *Impact:* the specs require `PROGRESS` after each data packet, and the client "must wait for

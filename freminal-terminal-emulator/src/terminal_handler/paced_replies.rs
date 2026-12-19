@@ -27,6 +27,10 @@
 //! owner that needs a status reply to follow its data must emit it through its
 //! own source rather than as an ordinary reply.
 //!
+//! An owner can reach its running source again
+//! ([`TerminalHandler::paced_source_mut`]) to add work, such as the next file
+//! to stream or a closing status; see [`PacedSource`] for the ordering.
+//!
 //! Several owners are served round-robin, one chunk each per turn, so a long
 //! transfer cannot starve another.
 
@@ -88,7 +92,14 @@ pub enum PacedStep {
 }
 
 /// A producer of reply chunks for one owner.
-pub trait PacedSource: Send {
+///
+/// A source is `Any` so its owner can reach it again with
+/// [`PacedReplies::source_mut`] and add work while it runs. Work added that way
+/// is produced after everything the source has already produced: a chunk
+/// already staged on a full queue stays first, so order within the owner holds.
+/// A source that returned [`PacedStep::Waiting`] is asked again on the next
+/// pump, which is when it picks the new work up; adding work pumps nothing.
+pub trait PacedSource: std::any::Any + Send {
     /// Produce the next chunk into `out`, which is empty on entry.
     ///
     /// Text written to `out` is discarded unless the result is
@@ -197,6 +208,15 @@ impl PacedReplies {
         if self.entries.is_empty() {
             self.retry = None;
         }
+    }
+
+    /// `owner`'s running source as type `S`, to add work to it.
+    ///
+    /// `None` when the owner has no source, or its source is not an `S`.
+    pub fn source_mut<S: PacedSource>(&mut self, owner: PacedOwner) -> Option<&mut S> {
+        let entry = self.entries.iter_mut().find(|entry| entry.owner == owner)?;
+        let source: &mut dyn std::any::Any = &mut *entry.source;
+        source.downcast_mut::<S>()
     }
 
     /// Whether no source is running.
@@ -334,6 +354,16 @@ impl TerminalHandler {
     /// Stop `owner`'s source and drop any chunk it had staged.
     pub fn cancel_paced_replies(&mut self, owner: PacedOwner) {
         self.paced_replies.cancel(owner);
+    }
+
+    /// `owner`'s running source as type `S`, to add work to it.
+    ///
+    /// Work added is emitted after everything the source has already produced,
+    /// and is picked up by the next [`Self::pump_paced_replies`]; nothing is
+    /// pumped here. `None` when the owner has no source, or its source is not
+    /// an `S`.
+    pub fn paced_source_mut<S: PacedSource>(&mut self, owner: PacedOwner) -> Option<&mut S> {
+        self.paced_replies.source_mut::<S>(owner)
     }
 
     /// Write as many paced chunks as the reply queue has room for.
@@ -958,6 +988,94 @@ mod tests {
         assert!(handler.paced_replies.is_empty());
         assert_eq!(handler.time_until_paced_retry(), None);
         assert_eq!(handler.dropped_replies(), 0);
+    }
+
+    /// A source an owner can append to while it runs.
+    #[derive(Default)]
+    struct Queue {
+        items: VecDeque<String>,
+    }
+
+    impl PacedSource for Queue {
+        fn next_chunk(&mut self, out: &mut String) -> PacedStep {
+            self.items.pop_front().map_or(PacedStep::Waiting, |item| {
+                out.push_str(&item);
+                PacedStep::Emitted
+            })
+        }
+    }
+
+    fn push(handler: &mut TerminalHandler, who: PacedOwner, item: &str) {
+        handler
+            .paced_source_mut::<Queue>(who)
+            .expect("a running queue")
+            .items
+            .push_back(item.to_owned());
+    }
+
+    #[test]
+    fn work_added_to_a_running_source_follows_what_it_already_produced() {
+        let mut wire = Wire::unbounded();
+        let mut queue = Queue::default();
+        queue.items.push_back("a".into());
+        let _ = wire.handler.start_paced_replies(owner(1), Box::new(queue));
+
+        // The source has emitted "a" and is now waiting.
+        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Idle);
+        push(&mut wire.handler, owner(1), "b");
+        push(&mut wire.handler, owner(1), "c");
+        assert_eq!(wire.rx.len(), 1, "adding work pumps nothing");
+        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Idle);
+
+        let bodies: Vec<String> = wire.drain().iter().map(|b| body_of(b)).collect();
+        assert_eq!(bodies, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn work_added_while_a_chunk_is_staged_comes_after_the_staged_chunk() {
+        let mut wire = Wire::bounded(2);
+        let mut queue = Queue::default();
+        for item in ["0", "1", "2"] {
+            queue.items.push_back(item.into());
+        }
+        let _ = wire.handler.start_paced_replies(owner(1), Box::new(queue));
+
+        // "0" and "1" fit; "2" is staged.
+        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Blocked);
+        push(&mut wire.handler, owner(1), "3");
+
+        let mut bodies: Vec<String> = Vec::new();
+        for _ in 0..4 {
+            bodies.extend(wire.drain().iter().map(|b| body_of(b)));
+            let _ = wire.handler.pump_paced_replies();
+        }
+        bodies.extend(wire.drain().iter().map(|b| body_of(b)));
+        assert_eq!(bodies, ["0", "1", "2", "3"]);
+        assert_eq!(wire.handler.dropped_replies(), 0);
+    }
+
+    #[test]
+    fn source_mut_is_none_without_a_source_or_for_another_type() {
+        let mut wire = Wire::unbounded();
+        assert!(wire.handler.paced_source_mut::<Queue>(owner(1)).is_none());
+
+        let _ = wire
+            .handler
+            .start_paced_replies(owner(1), Box::new(AlwaysWaiting));
+        let _ = wire
+            .handler
+            .start_paced_replies(owner(2), Box::new(Queue::default()));
+        assert!(
+            wire.handler.paced_source_mut::<Queue>(owner(1)).is_none(),
+            "owner 1 runs a different type"
+        );
+        assert!(wire.handler.paced_source_mut::<Queue>(owner(2)).is_some());
+        assert!(
+            wire.handler
+                .paced_source_mut::<AlwaysWaiting>(owner(2))
+                .is_none()
+        );
+        assert!(wire.handler.paced_source_mut::<Queue>(owner(3)).is_none());
     }
 
     #[test]
