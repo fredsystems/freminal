@@ -25,9 +25,6 @@
 //! the terminator, so `raw_params` contains only the printable
 //! `1338;HISTFILE=<path>` bytes.
 
-use crate::ansi_components::tracer::{
-    escape_sequence_for_log_bounded, lossy_sequence_for_log_bounded,
-};
 use freminal_common::buffer_states::osc::AnsiOscType;
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
 use std::path::PathBuf;
@@ -45,8 +42,8 @@ pub(super) fn handle_osc_shell_info(raw_params: &[u8], output: &mut Vec<Terminal
     let Some(first_semi) = raw_params.iter().position(|&b| b == b';') else {
         tracing::warn!("OSC 1338: missing sub-command");
         tracing::debug!(
-            "OSC 1338: missing sub-command: recent='{}'",
-            lossy_sequence_for_log_bounded(raw_params)
+            "OSC 1338: missing sub-command; sequence length {} bytes",
+            raw_params.len()
         );
         return;
     };
@@ -65,8 +62,8 @@ pub(super) fn handle_osc_shell_info(raw_params: &[u8], output: &mut Vec<Terminal
     // error.
     tracing::warn!("OSC 1338: unrecognised sub-command (ignored)");
     tracing::debug!(
-        "OSC 1338: unrecognised sub-command (ignored); raw sequence: \"{}\"",
-        escape_sequence_for_log_bounded(raw_params)
+        "OSC 1338: unrecognised sub-command (ignored); sequence length {} bytes",
+        raw_params.len()
     );
 }
 
@@ -76,8 +73,8 @@ fn handle_shell_info_histfile(value: &[u8], raw_params: &[u8], output: &mut Vec<
     if value.is_empty() {
         tracing::warn!("OSC 1338 HISTFILE=: empty path");
         tracing::debug!(
-            "OSC 1338 HISTFILE=: empty path: recent='{}'",
-            lossy_sequence_for_log_bounded(raw_params)
+            "OSC 1338 HISTFILE=: empty path; sequence length {} bytes",
+            raw_params.len()
         );
         return;
     }
@@ -91,8 +88,8 @@ fn handle_shell_info_histfile(value: &[u8], raw_params: &[u8], output: &mut Vec<
     let Ok(s) = std::str::from_utf8(value) else {
         tracing::warn!("OSC 1338 HISTFILE=: non-UTF-8 path");
         tracing::debug!(
-            "OSC 1338 HISTFILE=: non-UTF-8 path: recent='{}'",
-            lossy_sequence_for_log_bounded(raw_params)
+            "OSC 1338 HISTFILE=: non-UTF-8 path; sequence length {} bytes",
+            raw_params.len()
         );
         return;
     };

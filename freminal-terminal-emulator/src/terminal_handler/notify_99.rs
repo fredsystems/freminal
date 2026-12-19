@@ -178,6 +178,30 @@ pub(in crate::terminal_handler) enum Osc99Reject {
     },
 }
 
+/// A payload-free description of why a chunk's accumulator refused it.
+///
+/// A base64 failure's `Display` names the offending input byte, which is
+/// sender-supplied content, so the log carries this static kind instead.
+const fn chunk_error_kind(err: &ChunkError) -> &'static str {
+    match err {
+        ChunkError::ChunkTooLarge { .. } => "chunk exceeds the per-chunk limit",
+        ChunkError::TotalTooLarge { .. } => "payload exceeds the total limit",
+        ChunkError::Base64(_) => "invalid base64 stream",
+    }
+}
+
+/// A payload-free description of why a chunk made the handler abandon its
+/// notification; see [`chunk_error_kind`].
+const fn reject_kind(err: &Osc99Reject) -> &'static str {
+    match err {
+        Osc99Reject::Chunk(inner) => chunk_error_kind(inner),
+        Osc99Reject::TooManyIconNames { .. } => "too many icon names",
+        Osc99Reject::TooManyNotificationTypes { .. } => "too many notification types",
+        Osc99Reject::TooManyActionEdits { .. } => "too many action edits",
+        Osc99Reject::PendingBudget { .. } => "pending budget exceeded",
+    }
+}
+
 /// The four payload byte strings of a notification once every chunk has been
 /// concatenated and decoded.
 struct FinishedPayloads {
@@ -1318,14 +1342,22 @@ impl TerminalHandler {
         if done && !self.pending_osc99.contains(key) {
             let mut entry = PendingNotification::default();
             if let Err(err) = entry.accept(chunk) {
-                tracing::debug!("OSC 99: dropping notification {}: {err}", log_key(key));
+                tracing::debug!(
+                    "OSC 99: dropping notification {}: {}",
+                    log_key(key),
+                    reject_kind(&err)
+                );
                 return None;
             }
             let meta = entry.meta.take()?;
             return match entry.finish_payloads() {
                 Ok(payloads) => self.finalize_osc99(payloads, meta),
                 Err(err) => {
-                    tracing::debug!("OSC 99: dropping notification {}: {err}", log_key(key));
+                    tracing::debug!(
+                        "OSC 99: dropping notification {}: {}",
+                        log_key(key),
+                        chunk_error_kind(&err)
+                    );
                     None
                 }
             };
@@ -1335,7 +1367,11 @@ impl TerminalHandler {
         // in-flight notification rather than keeping a partial one.
         if let Err(err) = self.pending_osc99.accept(key, chunk) {
             self.abandon_notification(key, chunk_state);
-            tracing::debug!("OSC 99: dropping notification {}: {err}", log_key(key));
+            tracing::debug!(
+                "OSC 99: dropping notification {}: {}",
+                log_key(key),
+                reject_kind(&err)
+            );
             return None;
         }
 
@@ -1351,7 +1387,11 @@ impl TerminalHandler {
         match entry.finish_payloads() {
             Ok(payloads) => self.finalize_osc99(payloads, meta),
             Err(err) => {
-                tracing::debug!("OSC 99: dropping notification {}: {err}", log_key(key));
+                tracing::debug!(
+                    "OSC 99: dropping notification {}: {}",
+                    log_key(key),
+                    chunk_error_kind(&err)
+                );
                 None
             }
         }

@@ -3,9 +3,6 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use crate::ansi_components::tracer::{
-    escape_sequence_for_log_bounded, lossy_sequence_for_log_bounded,
-};
 use freminal_common::buffer_states::osc::{AnsiOscType, ITerm2InlineImageData, ImageDimension};
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
 use freminal_common::key_value::{KeyValueItem, KeyValueSeparator, tokenize};
@@ -40,8 +37,8 @@ pub(super) fn handle_osc_iterm2(raw_params: &[u8], output: &mut Vec<TerminalOutp
     let Some(first_semi) = raw_params.iter().position(|&b| b == b';') else {
         tracing::warn!("OSC 1337: missing sub-command");
         tracing::debug!(
-            "OSC 1337: missing sub-command: recent='{}'",
-            lossy_sequence_for_log_bounded(raw_params)
+            "OSC 1337: missing sub-command; sequence length {} bytes",
+            raw_params.len()
         );
         return;
     };
@@ -75,8 +72,8 @@ pub(super) fn handle_osc_iterm2(raw_params: &[u8], output: &mut Vec<TerminalOutp
     // Not a recognised sub-command — silently consume, like xterm/VTE.
     tracing::warn!("OSC 1337: unrecognised sub-command");
     tracing::debug!(
-        "OSC 1337: unrecognised sub-command; raw sequence: \"{}\"",
-        escape_sequence_for_log_bounded(raw_params)
+        "OSC 1337: unrecognised sub-command; sequence length {} bytes",
+        raw_params.len()
     );
     output.push(TerminalOutput::OscResponse(AnsiOscType::ITerm2Unknown));
 }
@@ -137,9 +134,9 @@ fn parse_iterm2_file_args(args_str: &str) -> ITerm2InlineImageData {
                 _ => {
                     tracing::warn!("OSC 1337 File args: unknown arg ignored");
                     tracing::debug!(
-                        "OSC 1337 File args: unknown arg: {}={}",
-                        lossy_sequence_for_log_bounded(key.as_bytes()),
-                        lossy_sequence_for_log_bounded(value.as_bytes())
+                        "OSC 1337 File args: unknown arg: key {} bytes, value {} bytes",
+                        key.len(),
+                        value.len()
                     );
                 }
             }
@@ -165,8 +162,8 @@ fn handle_osc_iterm2_file(after_file: &[u8], raw_params: &[u8], output: &mut Vec
     let Some(colon_pos) = after_file.iter().position(|&b| b == b':') else {
         tracing::warn!("OSC 1337 File=: missing ':' separator");
         tracing::debug!(
-            "OSC 1337 File=: missing ':' separator: recent='{}'",
-            lossy_sequence_for_log_bounded(raw_params)
+            "OSC 1337 File=: missing ':' separator; sequence length {} bytes",
+            raw_params.len()
         );
         return;
     };
@@ -187,19 +184,17 @@ fn handle_osc_iterm2_file(after_file: &[u8], raw_params: &[u8], output: &mut Vec
         return;
     };
 
-    let data = match freminal_common::base64::decode(b64_str.as_bytes()) {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            tracing::warn!(
-                "OSC 1337 File=: base64 decode failed ({} bytes)",
-                b64_bytes.len()
-            );
-            tracing::debug!(
-                "OSC 1337 File=: base64 decode failed: {e}: recent='{}'",
-                lossy_sequence_for_log_bounded(raw_params)
-            );
-            return;
-        }
+    let Ok(data) = freminal_common::base64::decode(b64_str.as_bytes()) else {
+        // The decode error names the offending byte, so only lengths are logged.
+        tracing::warn!(
+            "OSC 1337 File=: base64 decode failed ({} bytes)",
+            b64_bytes.len()
+        );
+        tracing::debug!(
+            "OSC 1337 File=: base64 decode failed; sequence length {} bytes",
+            raw_params.len()
+        );
+        return;
     };
 
     if data.is_empty() {
@@ -230,8 +225,8 @@ fn handle_osc_iterm2_multipart_begin(
     if args_str.is_empty() {
         tracing::warn!("OSC 1337 MultipartFile=: empty args");
         tracing::debug!(
-            "OSC 1337 MultipartFile=: empty args: recent='{}'",
-            lossy_sequence_for_log_bounded(raw_params)
+            "OSC 1337 MultipartFile=: empty args; sequence length {} bytes",
+            raw_params.len()
         );
         return;
     }
@@ -254,19 +249,17 @@ fn handle_osc_iterm2_file_part(
         return;
     };
 
-    let data = match freminal_common::base64::decode(b64_str.as_bytes()) {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            tracing::warn!(
-                "OSC 1337 FilePart=: base64 decode failed ({} bytes)",
-                after_part.len()
-            );
-            tracing::debug!(
-                "OSC 1337 FilePart=: base64 decode failed: {e}: recent='{}'",
-                lossy_sequence_for_log_bounded(raw_params)
-            );
-            return;
-        }
+    let Ok(data) = freminal_common::base64::decode(b64_str.as_bytes()) else {
+        // The decode error names the offending byte, so only lengths are logged.
+        tracing::warn!(
+            "OSC 1337 FilePart=: base64 decode failed ({} bytes)",
+            after_part.len()
+        );
+        tracing::debug!(
+            "OSC 1337 FilePart=: base64 decode failed; sequence length {} bytes",
+            raw_params.len()
+        );
+        return;
     };
 
     output.push(TerminalOutput::OscResponse(AnsiOscType::ITerm2FilePart(

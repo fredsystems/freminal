@@ -4261,13 +4261,17 @@ mod tests {
         [same_push, next_push]
     }
 
-    /// No diagnostic that renders the trace holds content, and one holds the
-    /// redaction label.
+    /// No log of any level holds content, and a diagnostic that renders the
+    /// trace holds the redaction label.
     ///
-    /// Only the parser's own diagnostics are checked: they print the whole
-    /// trace, which is what this guards. The per-target handlers log what they
-    /// were handed separately, and are not the trace.
+    /// Every captured log is checked for the marker, not only the parser's
+    /// trace diagnostics: a per-target handler that logged what it was handed
+    /// would leak it just the same.
     fn assert_content_redacted(context: &str, logs: &[String], label: &str) {
+        assert!(
+            logs.iter().all(|m| !m.contains("SECRET")),
+            "{context}: {logs:?}"
+        );
         let trace_logs: Vec<&String> = logs
             .iter()
             .filter(|m| m.contains("Invalid ANSI sequence"))
@@ -4275,10 +4279,6 @@ mod tests {
         assert!(
             !trace_logs.is_empty(),
             "{context}: no trace logged: {logs:?}"
-        );
-        assert!(
-            trace_logs.iter().all(|m| !m.contains("SECRET")),
-            "{context}: {trace_logs:?}"
         );
         assert!(
             trace_logs

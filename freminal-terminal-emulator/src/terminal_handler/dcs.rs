@@ -17,10 +17,7 @@
 use freminal_common::{buffer_states::modes::s8c1t::S8c1t, cursor::CursorVisualStyle};
 
 use super::TerminalHandler;
-use crate::ansi_components::{
-    dcs::undouble_esc,
-    tracer::{escape_sequence_for_log_bounded, lossy_sequence_for_log_bounded},
-};
+use crate::ansi_components::dcs::undouble_esc;
 
 /// Most capability names answered for one XTGETTCAP request; extra names are
 /// ignored.
@@ -38,6 +35,33 @@ pub const MAX_XTGETTCAP_NAMES: usize = 64;
 /// capability freminal answers has a name anywhere near this long, so the echo
 /// of an unknown name is bounded to this size.
 pub const MAX_XTGETTCAP_NAME_HEX_LEN: usize = 128;
+
+/// The longest selector or capability name that is logged as text.
+const MAX_LOGGED_SELECTOR_BYTES: usize = 32;
+
+/// The non-alphanumeric bytes of the DECRQSS selectors freminal answers
+/// (`m`, `r`, `SP q` and `" p`): the space and the double quote.
+const DECRQSS_SELECTOR_BYTES: &[u8] = b" \"";
+
+/// A DECRQSS selector or an XTGETTCAP capability name, as a log may show it.
+///
+/// Both come from the program, which can put any bytes in them, so a log may
+/// repeat one only when it looks like the identifier it claims to be: one to
+/// [`MAX_LOGGED_SELECTOR_BYTES`] bytes, each ASCII alphanumeric or one of
+/// `_ . -` or `extra` (the bytes the selectors answered by that query use).
+/// Anything else is reported by its length alone, so a body cannot reach the
+/// log by being sent as a "name".
+fn selector_for_log(bytes: &[u8], extra: &[u8]) -> String {
+    let looks_like_name = (1..=MAX_LOGGED_SELECTOR_BYTES).contains(&bytes.len())
+        && bytes.iter().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-') || extra.contains(b)
+        });
+    if looks_like_name {
+        String::from_utf8_lossy(bytes).into_owned()
+    } else {
+        format!("<{} bytes>", bytes.len())
+    }
+}
 
 impl TerminalHandler {
     /// Handle a DCS (Device Control String) sequence.
@@ -58,7 +82,9 @@ impl TerminalHandler {
     /// carrying its length only. Other unknown or unsupported DCS
     /// sub-commands are logged at warn level, without any payload bytes.
     pub fn handle_device_control_string(&mut self, dcs: &[u8]) {
-        tracing::debug!("DCS received: \"{}\"", escape_sequence_for_log_bounded(dcs));
+        // Only the length is logged: apart from the DECRQSS and XTGETTCAP
+        // selectors, a DCS body is program content.
+        tracing::debug!("DCS received ({} bytes)", dcs.len());
         // Strip leading 'P' and trailing ESC '\' to get inner content.
         let inner = Self::strip_dcs_envelope(dcs);
 
@@ -118,10 +144,6 @@ impl TerminalHandler {
             tracing::warn!(
                 "DCS tmux passthrough: inner sequence does not start with ESC ({} bytes)",
                 inner.len()
-            );
-            tracing::debug!(
-                "DCS tmux passthrough: inner sequence: \"{}\"",
-                escape_sequence_for_log_bounded(&inner)
             );
             return;
         }
@@ -187,8 +209,8 @@ impl TerminalHandler {
                 self.write_dcs_response("0$r");
                 tracing::warn!("DECRQSS: unrecognized setting query ({} bytes)", pt.len());
                 tracing::debug!(
-                    "DECRQSS: unrecognized setting query: \"{}\"",
-                    escape_sequence_for_log_bounded(pt)
+                    "DECRQSS: unrecognized setting query: {}",
+                    selector_for_log(pt, DECRQSS_SELECTOR_BYTES)
                 );
             }
         }
@@ -209,9 +231,15 @@ impl TerminalHandler {
     /// into itself.  A well-formed hex name that is merely unknown is safe to
     /// echo, since hex digits cannot carry a control.
     fn handle_xtgettcap(&self, hex_payload: &[u8]) {
+        // Counts only: a capability name is logged, if at all, once it has
+        // decoded (see the unknown-capability line below).
         tracing::debug!(
-            "XTGETTCAP query: \"{}\"",
-            escape_sequence_for_log_bounded(hex_payload)
+            "XTGETTCAP query: {} name(s), {} bytes",
+            hex_payload
+                .split(|&b| b == b';')
+                .filter(|name| !name.is_empty())
+                .count(),
+            hex_payload.len()
         );
         let payload_str = String::from_utf8_lossy(hex_payload);
 
@@ -241,10 +269,8 @@ impl TerminalHandler {
 
             let Some(cap_name) = Self::hex_decode(hex_name) else {
                 tracing::warn!("XTGETTCAP: invalid hex encoding in capability name");
-                tracing::debug!(
-                    "XTGETTCAP: invalid hex encoding: {}",
-                    lossy_sequence_for_log_bounded(hex_name.as_bytes())
-                );
+                // Not a decodable name, so by definition not one to echo.
+                tracing::debug!("XTGETTCAP: invalid hex encoding ({} bytes)", hex_name.len());
                 if Self::is_well_formed_hex(hex_name) {
                     // Valid hex that does not decode to text: hex digits only,
                     // so the echo cannot carry a control byte.
@@ -270,7 +296,7 @@ impl TerminalHandler {
             } else {
                 tracing::debug!(
                     "XTGETTCAP: unknown capability: {}",
-                    lossy_sequence_for_log_bounded(cap_name.as_bytes())
+                    selector_for_log(cap_name.as_bytes(), b"")
                 );
                 self.write_dcs_response(&format!("0+r{hex_name}"));
             }
@@ -1807,6 +1833,71 @@ mod tests {
                 "{level} line leaked payload: {text}"
             );
         }
+    }
+
+    /// Whether any captured log holds `needle`.
+    fn logs_hold(events: &[Captured], needle: &str) -> bool {
+        events.iter().any(|(_, text)| text.contains(needle))
+    }
+
+    #[test]
+    fn an_invalid_hex_capability_name_is_logged_by_length_only() {
+        // `SECRET` is not hex, so the name cannot be decoded.
+        let events = feed_and_capture(b"\x1bP+qSECRET!SECRET\x1b\\");
+        assert!(logs_hold(&events, "invalid hex encoding"), "{events:?}");
+        assert!(!logs_hold(&events, "SECRET"), "{events:?}");
+    }
+
+    #[test]
+    fn an_unknown_decrqss_selector_outside_the_selector_bytes_is_logged_by_length_only() {
+        let events = feed_and_capture(b"\x1bP$qSECRET;SECRET\x1b\\");
+        assert!(
+            logs_hold(&events, "unrecognized setting query: <13 bytes>"),
+            "{events:?}"
+        );
+        assert!(!logs_hold(&events, "SECRET"), "{events:?}");
+    }
+
+    #[test]
+    fn a_plain_unknown_decrqss_selector_is_still_logged() {
+        let events = feed_and_capture(b"\x1bP$qZz\x1b\\");
+        assert!(
+            logs_hold(&events, "unrecognized setting query: Zz"),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn an_overlong_unknown_capability_name_is_logged_by_length_only() {
+        let name = "A".repeat(40);
+        let hex = TerminalHandler::hex_encode(&name);
+        let events = feed_and_capture(format!("\x1bP+q{hex}\x1b\\").as_bytes());
+        assert!(
+            logs_hold(&events, "unknown capability: <40 bytes>"),
+            "{events:?}"
+        );
+        assert!(!logs_hold(&events, &name), "{events:?}");
+        assert!(!logs_hold(&events, &hex), "{events:?}");
+    }
+
+    #[test]
+    fn a_secret_unknown_capability_name_with_odd_bytes_is_logged_by_length_only() {
+        let name = "SECRET;SECRET";
+        let hex = TerminalHandler::hex_encode(name);
+        let events = feed_and_capture(format!("\x1bP+q{hex}\x1b\\").as_bytes());
+        assert!(
+            logs_hold(&events, "unknown capability: <13 bytes>"),
+            "{events:?}"
+        );
+        assert!(!logs_hold(&events, "SECRET"), "{events:?}");
+        assert!(!logs_hold(&events, &hex), "{events:?}");
+    }
+
+    #[test]
+    fn a_normal_unknown_capability_name_is_still_logged() {
+        let hex = TerminalHandler::hex_encode("Zz");
+        let events = feed_and_capture(format!("\x1bP+q{hex}\x1b\\").as_bytes());
+        assert!(logs_hold(&events, "unknown capability: Zz"), "{events:?}");
     }
 
     #[test]

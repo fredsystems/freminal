@@ -11,9 +11,6 @@
 
 use std::sync::Arc;
 
-use crate::ansi_components::tracer::{
-    escape_sequence_for_log_bounded, lossy_sequence_for_log_bounded,
-};
 use freminal_common::buffer_states::{
     ftcs::{FtcsMarker, FtcsState},
     kitty_graphics::{KittyParseError, parse_kitty_graphics},
@@ -60,13 +57,25 @@ const fn kitty_parse_error_kind(err: &KittyParseError) -> &'static str {
     }
 }
 
+/// The single-letter name of an OSC 133 marker, without its `fid`.
+const fn ftcs_marker_letter(marker: &FtcsMarker) -> char {
+    match marker {
+        FtcsMarker::PromptStart { .. } => 'A',
+        FtcsMarker::CommandStart { .. } => 'B',
+        FtcsMarker::OutputStart { .. } => 'C',
+        FtcsMarker::CommandFinished { .. } => 'D',
+        FtcsMarker::PromptProperty(_) => 'P',
+    }
+}
+
 impl TerminalHandler {
     /// Store or clear the application-reported working directory.
     ///
     /// An accepted report replaces the stored directory. A rejected one clears
     /// it so the GUI falls back to the shell process's real directory. The
-    /// rejection reason is a static, payload-free description and is safe at
-    /// warn; the raw report stays at debug.
+    /// rejection reason is a static, payload-free description. The reported
+    /// path itself is never logged, whether accepted or rejected: it is
+    /// program-supplied text, so only its length is.
     fn apply_reported_cwd(
         &mut self,
         label: &'static str,
@@ -75,18 +84,15 @@ impl TerminalHandler {
     ) {
         match parsed {
             Ok(cwd) => {
-                tracing::debug!(
-                    "{label}: CWD set to {:?}",
-                    lossy_sequence_for_log_bounded(cwd.as_bytes())
-                );
+                tracing::debug!("{label}: CWD set ({} bytes)", cwd.len());
                 self.current_working_directory = Some(cwd);
             }
             Err(reason) => {
                 self.current_working_directory = None;
                 tracing::warn!("{label}: report rejected: {reason}");
                 tracing::debug!(
-                    "{label}: report rejected ({reason}): {}",
-                    lossy_sequence_for_log_bounded(raw.as_bytes())
+                    "{label}: report rejected ({reason}); report length {} bytes",
+                    raw.len()
                 );
             }
         }
@@ -104,17 +110,11 @@ impl TerminalHandler {
                     "APC received (not Kitty graphics, ignored): {} bytes",
                     apc.len()
                 );
-                tracing::debug!(
-                    "APC received (not Kitty graphics, ignored); raw sequence: \"{}\"",
-                    escape_sequence_for_log_bounded(apc)
-                );
             }
             Err(e) => {
+                // The error's `Display` embeds text from the sequence, so only
+                // the static kind is logged.
                 tracing::warn!("Kitty graphics parse error: {}", kitty_parse_error_kind(&e));
-                tracing::debug!(
-                    "Kitty graphics parse error: {}",
-                    lossy_sequence_for_log_bounded(e.to_string().as_bytes())
-                );
             }
         }
     }
@@ -182,10 +182,7 @@ impl TerminalHandler {
                 self.apply_reported_cwd("OSC 9;9", shell_integration::parse_conemu_cwd(path), path);
             }
             AnsiOscType::ShellInfoHistFile(path) => {
-                tracing::debug!(
-                    "OSC 1338: HISTFILE set to {:?}",
-                    lossy_sequence_for_log_bounded(path.to_string_lossy().as_bytes())
-                );
+                tracing::debug!("OSC 1338: HISTFILE set ({} bytes)", path.as_os_str().len());
                 self.shell_histfile = Some(path.clone());
             }
             AnsiOscType::Ftcs(marker) => {
@@ -287,10 +284,10 @@ impl TerminalHandler {
                     .push(WindowManipulation::QueryClipboard(selection.to_owned()));
             }
             ClipboardRead::Denied => {
-                // `selection` is application-supplied: escape and bound it.
+                // `selection` is application-supplied, so only its length is logged.
                 tracing::debug!(
-                    "OSC 52 query for selection '{}' blocked by security config",
-                    escape_sequence_for_log_bounded(selection.as_bytes())
+                    "OSC 52 query (selection of {} bytes) blocked by security config",
+                    selection.len()
                 );
                 self.write_gui_reply(&GuiReply::Clipboard {
                     selection: selection.to_owned(),
@@ -327,10 +324,9 @@ impl TerminalHandler {
     /// *does* reach this function — where it is handled as an informational
     /// no-op (see the `PromptProperty` arm below).
     pub(super) fn handle_osc_ftcs(&mut self, marker: &FtcsMarker) {
-        tracing::debug!(
-            "OSC 133 FTCS marker: {}",
-            lossy_sequence_for_log_bounded(marker.to_string().as_bytes())
-        );
+        // The marker's `fid` is program-supplied text, so only the marker
+        // letter is logged.
+        tracing::debug!("OSC 133 FTCS marker: {}", ftcs_marker_letter(marker));
         match marker {
             FtcsMarker::PromptStart { fid } => {
                 self.ftcs_state = FtcsState::InPrompt;

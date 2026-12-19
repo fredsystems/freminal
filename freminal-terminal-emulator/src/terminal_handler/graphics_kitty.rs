@@ -53,7 +53,6 @@ use super::kitty_placement_size::{
 use super::placement_evictions::log_placement_evictions;
 use super::{KittyImageState, KittyTransfer};
 use crate::ansi_components::apc::MAX_APC_BYTES;
-use crate::ansi_components::tracer::lossy_sequence_for_log_bounded;
 
 /// Default gap (ms) kitty applies to a newly-created animation frame when
 /// `z=` is absent or `0`. The root frame's default gap is `0` (gapless,
@@ -467,8 +466,7 @@ fn open_regular_kitty_file_for_delete(
         Ok(file) => file,
         Err(e) if delete_open_refusal_allows_plain_read(&e) => {
             tracing::debug!(
-                "Kitty graphics: not deleting {}: open with delete access refused ({e}); reading without deletion",
-                canonical.display()
+                "Kitty graphics: not deleting the file: open with delete access refused ({e}); reading without deletion"
             );
             return Ok(KittyDeleteOpen::ReadOnly(open_regular_kitty_file(
                 canonical,
@@ -677,10 +675,7 @@ fn read_vetted_kitty_file(
     if fate == KittyFileFate::Delete
         && let Err(e) = mark_handle_for_deletion(&file)
     {
-        tracing::debug!(
-            "Kitty graphics: failed to mark {} for deletion: {e}",
-            canonical.display()
-        );
+        tracing::debug!("Kitty graphics: failed to mark the file for deletion: {e}");
     }
     drop(file);
 
@@ -1123,15 +1118,15 @@ const fn chunked_transfer_quiet(first: u8, last: u8) -> u8 {
     if last == 0 { first } else { last }
 }
 
-/// Log a shared-memory object name at debug level, bounded.
+/// Log the length of a shared-memory object name at debug level.
 ///
-/// The name is sender-supplied, so it must never appear in a warn-level line;
-/// the warn carries the failure, and this adjacent debug carries the name.
+/// The name is sender-supplied, and it names an object on the host, so it never
+/// appears in a log at any level; the length is the most that is recorded.
 #[cfg(any(unix, windows))]
-fn log_shm_name(context: &str, name: &str) {
+fn log_shm_object_len(context: &str, name: &str) {
     tracing::debug!(
-        "Kitty graphics: {context}: object {:?}",
-        lossy_sequence_for_log_bounded(name.as_bytes())
+        "Kitty graphics: {context}: object name of {} bytes",
+        name.len()
     );
 }
 
@@ -2688,30 +2683,24 @@ impl TerminalHandler {
             }
         };
 
+        // The path is sender-supplied and names a file on the host, so no log
+        // line below carries it.
         tracing::debug!(
-            "Kitty graphics: read {} bytes from file: {} (delete_after={delete_after})",
+            "Kitty graphics: read {} bytes from file (delete_after={delete_after})",
             loaded.data.len(),
-            loaded.canonical.display(),
         );
 
         if delete_after {
             if loaded.fate == KittyFileFate::Delete {
                 if let Err(e) = delete_kitty_temp_file(&loaded) {
                     // Not fatal -- we still have the data.
-                    tracing::debug!(
-                        "Kitty graphics: failed to delete temp file {}: {e}",
-                        loaded.canonical.display()
-                    );
+                    tracing::debug!("Kitty graphics: failed to delete temp file: {e}");
                 } else {
-                    tracing::debug!(
-                        "Kitty graphics: deleted temp file {}",
-                        loaded.canonical.display()
-                    );
+                    tracing::debug!("Kitty graphics: deleted temp file");
                 }
             } else {
                 tracing::debug!(
-                    "Kitty graphics: not deleting {}: not a tty-graphics-protocol file in a temporary directory, or deletion was not possible",
-                    loaded.canonical.display()
+                    "Kitty graphics: not deleting the file: not a tty-graphics-protocol file in a temporary directory, or deletion was not possible"
                 );
             }
         }
@@ -2770,7 +2759,7 @@ impl TerminalHandler {
 
         if !shm_name_is_safe(name) {
             tracing::warn!("Kitty graphics: refusing shared memory object name");
-            log_shm_name("refusing shared memory object name", name);
+            log_shm_object_len("refusing shared memory object name", name);
             self.send_kitty_error(id, quiet, KittyGraphicsError::HostMediumUnreadable);
             return None;
         }
@@ -2779,7 +2768,7 @@ impl TerminalHandler {
             Ok(opened) => opened,
             Err(e) => {
                 tracing::warn!("Kitty graphics: shared memory object not read: {e}");
-                log_shm_name("shared memory object not read", name);
+                log_shm_object_len("shared memory object not read", name);
                 self.send_kitty_medium_error(KittyTransmission::SharedMemory, id, quiet, e.reply());
                 return None;
             }
@@ -2792,7 +2781,7 @@ impl TerminalHandler {
             Ok(bytes) => Some(bytes),
             Err(e) => {
                 tracing::warn!("Kitty graphics: failed to read shared memory object: {e}");
-                log_shm_name("failed to read shared memory object", name);
+                log_shm_object_len("failed to read shared memory object", name);
                 self.send_kitty_medium_error(KittyTransmission::SharedMemory, id, quiet, e.reply());
                 None
             }
@@ -2807,12 +2796,12 @@ impl TerminalHandler {
             ShmUnlinkDecision::Unlink => {
                 if let Err(e) = shm_unlink(name) {
                     tracing::warn!("Kitty graphics: failed to unlink shared memory object: {e}");
-                    log_shm_name("failed to unlink shared memory object", name);
+                    log_shm_object_len("failed to unlink shared memory object", name);
                 }
             }
             ShmUnlinkDecision::SkipForeignOwner => {
                 tracing::debug!("Kitty graphics: not unlinking shared memory object: {decision:?}");
-                log_shm_name("not unlinking shared memory object", name);
+                log_shm_object_len("not unlinking shared memory object", name);
             }
         }
 
@@ -2871,7 +2860,7 @@ impl TerminalHandler {
 
         if !shm_name_is_safe(name) {
             tracing::warn!("Kitty graphics: refusing shared memory object name");
-            log_shm_name("refusing shared memory object name", name);
+            log_shm_object_len("refusing shared memory object name", name);
             self.send_kitty_error(id, quiet, KittyGraphicsError::HostMediumUnreadable);
             return None;
         }
@@ -2883,7 +2872,7 @@ impl TerminalHandler {
             tracing::warn!(
                 "Kitty graphics: shared memory read on Windows requires an explicit S= size"
             );
-            log_shm_name(
+            log_shm_object_len(
                 "shared memory read on Windows requires an explicit S= size",
                 name,
             );
@@ -2908,7 +2897,7 @@ impl TerminalHandler {
                 tracing::warn!(
                     "Kitty graphics: shared memory read refused: {e} (offset={offset}, data_size={data_size})"
                 );
-                log_shm_name("shared memory read refused", name);
+                log_shm_object_len("shared memory read refused", name);
                 self.send_kitty_medium_error(KittyTransmission::SharedMemory, id, quiet, e.reply());
                 return None;
             }
@@ -2921,7 +2910,7 @@ impl TerminalHandler {
         let handle = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, wide.as_ptr()) };
         if handle.is_null() {
             tracing::warn!("Kitty graphics: shared memory object not found");
-            log_shm_name("shared memory object not found", name);
+            log_shm_object_len("shared memory object not found", name);
             self.send_kitty_medium_error(
                 KittyTransmission::SharedMemory,
                 id,
@@ -2945,7 +2934,7 @@ impl TerminalHandler {
         let base = unsafe { MapViewOfFile(handle, FILE_MAP_READ, 0, 0, map_len) };
         if base.is_null() {
             tracing::warn!("Kitty graphics: failed to map shared memory object");
-            log_shm_name("failed to map shared memory object", name);
+            log_shm_object_len("failed to map shared memory object", name);
             self.send_kitty_error(id, quiet, KittyGraphicsError::HostMediumUnreadable);
             // SAFETY: `handle` was returned by the successful
             // `OpenFileMappingW` call above and has not been closed yet.
