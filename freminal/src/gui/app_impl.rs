@@ -4980,8 +4980,10 @@ impl FreminalGui {
     /// picker is open: the Save Layout prompt, About, Welcome, the tab rename
     /// editor, and a consent prompt (paste, broadcast, close or protocol).
     ///
-    /// The picker yields to these (it is not drawn while one is open), so the
-    /// two never contend for Enter, Escape or focus.
+    /// The picker yields to these (it is not drawn while one is open). A
+    /// pane's search bar and command-history palette are not listed: they are
+    /// per-pane overlays the terminal widget gates itself, and the picker
+    /// yields to them separately (`FreminalGui::picker_cover`).
     pub(super) fn modal_other_than_layout_picker_open(&self, win: &PerWindowState) -> bool {
         self.pending_save_layout.is_some()
             || self.about_window_open

@@ -334,11 +334,13 @@ impl LayoutPicker {
 }
 
 impl FreminalGui {
-    /// Sample whether another dialog or editor covers the picker. Call it
-    /// before any of them draws this frame and pass the result to
-    /// [`Self::show_layout_picker`].
+    /// Sample whether anything else that takes the keyboard covers the
+    /// picker: another dialog or editor (see
+    /// [`Self::modal_other_than_layout_picker_open`]) or a pane's search bar
+    /// or command-history palette. Call it before any of them draws this
+    /// frame and pass the result to [`Self::show_layout_picker`].
     pub(super) fn picker_cover(&self, win: &PerWindowState) -> PickerCover {
-        if self.modal_other_than_layout_picker_open(win) {
+        if self.modal_other_than_layout_picker_open(win) || pane_overlay_open(win) {
             PickerCover::Covered
         } else {
             PickerCover::Clear
@@ -347,14 +349,20 @@ impl FreminalGui {
 
     /// Draw `win`'s layout picker for this frame and act on its outcome.
     ///
-    /// The picker yields to anything else that owns the keyboard: while a
-    /// menu dropdown or the tab bar's popup is open (`menu`, `tab_popup`, as
-    /// drawn earlier this frame), or any other dialog is open (`cover`, as it
-    /// stood before this frame's dialogs drew, and the live state too, for
-    /// one that opened since), it is not
-    /// drawn. It stays open and returns when that closes, so it neither
-    /// takes the other element's Enter, Escape and arrows nor fights it for
-    /// focus.
+    /// The picker yields to everything else that takes the keyboard or
+    /// focus. It is not drawn while any of these holds, and stays open,
+    /// returning once they are gone:
+    ///
+    /// - a menu dropdown or the tab bar's popup is open (`menu`, `tab_popup`,
+    ///   as drawn earlier this frame);
+    /// - `cover` is `Covered`: a dialog, editor, search bar or command-history
+    ///   palette was open when the frame began, which keeps the picker hidden
+    ///   for the frame that closes it so it cannot take the same Escape;
+    /// - one of those opened since (the live state is checked too).
+    ///
+    /// Search bars and the palette are per-pane overlays that the terminal
+    /// widget gates itself rather than through `ui_overlay_open`, so they are
+    /// not part of [`Self::modal_other_than_layout_picker_open`].
     pub(super) fn show_layout_picker(
         &mut self,
         ctx: &egui::Context,
@@ -365,6 +373,7 @@ impl FreminalGui {
     ) {
         if cover == PickerCover::Covered
             || self.modal_other_than_layout_picker_open(win)
+            || pane_overlay_open(win)
             || menu == MenuDropdown::Open
             || tab_popup == TabBarPopup::Open
         {
@@ -388,6 +397,21 @@ impl FreminalGui {
             LayoutPickerOutcome::Idle | LayoutPickerOutcome::Closed => {}
         }
     }
+}
+
+/// Whether a pane of the active tab has its search bar or command-history
+/// palette open. Each draws a text field that pulls focus every frame, and
+/// every pane of the tab draws its own, so any one of them counts.
+fn pane_overlay_open(win: &PerWindowState) -> bool {
+    win.tabs
+        .active_tab()
+        .pane_tree
+        .iter_panes()
+        .is_ok_and(|panes| {
+            panes.iter().any(|pane| {
+                pane.view_state.search_state.is_open || pane.view_state.command_history.is_open
+            })
+        })
 }
 
 /// The one-line hint shown when the library has no layouts.
@@ -968,6 +992,210 @@ mod tests {
             !viewport.contains_rect(row),
             "the list stays where the user left it"
         );
+    }
+
+    /// A one-layout app with the picker open in its window.
+    fn picker_open_window() -> (FreminalGui, PerWindowState, tempfile::TempDir) {
+        let (mut gui, _panes, dir) = gui_with_layout_library(&Config::default(), &[1]);
+        let _ = gui.welcome.dismiss();
+        gui.discovered_layouts = vec![library_file(dir.path())];
+        let mut win = gui
+            .windows
+            .remove(&freminal_windowing::WindowId::for_test(1))
+            .expect("window 1 exists");
+        win.layout_picker.open();
+        (gui, win, dir)
+    }
+
+    fn active_view_state(win: &mut PerWindowState) -> &mut crate::gui::view_state::ViewState {
+        &mut win
+            .tabs
+            .active_tab_mut()
+            .active_pane_mut()
+            .expect("the active tab has an active pane")
+            .view_state
+    }
+
+    /// One frame with `Enter` pressed, as `update()` runs it: sample the
+    /// cover, then draw the picker. Returns whether the Enter was left for
+    /// whoever else wanted it.
+    fn enter_frame(ctx: &egui::Context, gui: &mut FreminalGui, win: &mut PerWindowState) -> bool {
+        let raw = egui::RawInput {
+            events: vec![key_event(Key::Enter, Modifiers::NONE)],
+            ..Default::default()
+        };
+        let mut left_for_others = false;
+        let output = ctx.run_ui(raw, |ui| {
+            let cover = gui.picker_cover(win);
+            gui.show_layout_picker(
+                ui.ctx(),
+                win,
+                cover,
+                MenuDropdown::Closed,
+                TabBarPopup::Closed,
+            );
+            left_for_others = ui.ctx().input(|i| i.key_pressed(Key::Enter));
+        });
+        output.drop_without_applying_deltas();
+        left_for_others
+    }
+
+    #[test]
+    fn the_picker_yields_to_an_open_search_bar() {
+        let (mut gui, mut win, _dir) = picker_open_window();
+        active_view_state(&mut win).search_state.is_open = true;
+        assert_eq!(gui.picker_cover(&win), PickerCover::Covered);
+
+        let ctx = egui::Context::default();
+        assert!(enter_frame(&ctx, &mut gui, &mut win), "Enter was taken");
+        assert!(win.layout_picker.is_open());
+        assert!(gui.pending_load_layout.is_none());
+
+        // Once the search bar closes the picker is drawn again.
+        active_view_state(&mut win).search_state.is_open = false;
+        assert!(!enter_frame(&ctx, &mut gui, &mut win));
+        assert!(gui.pending_load_layout.is_some());
+    }
+
+    /// A window of two tabs whose active tab (the second) is split into two
+    /// panes. Returns the app, the window, the id of the pane that is not
+    /// active, and the temporary library.
+    fn split_window() -> (
+        FreminalGui,
+        PerWindowState,
+        crate::gui::panes::PaneId,
+        tempfile::TempDir,
+    ) {
+        let (mut gui, _panes, dir) = gui_with_layout_library(&Config::default(), &[2]);
+        let _ = gui.welcome.dismiss();
+        gui.discovered_layouts = vec![library_file(dir.path())];
+        let mut win = gui
+            .windows
+            .remove(&freminal_windowing::WindowId::for_test(1))
+            .expect("window 1 exists");
+        let other_id = crate::gui::panes::PaneIdGenerator::new(100).next_id();
+        let (other_pane, _rx) = crate::gui::test_support::pane_with_input_rx(
+            other_id,
+            freminal_terminal_emulator::snapshot::TerminalSnapshot::empty(),
+        );
+        let active = win.tabs.active_tab_mut();
+        let target = active.active_pane;
+        active
+            .pane_tree
+            .split_with_id(
+                target,
+                crate::gui::panes::SplitDirection::Horizontal,
+                other_pane,
+            )
+            .expect("the split succeeds");
+        assert_ne!(active.active_pane, other_id, "the new pane is not active");
+        win.layout_picker.open();
+        (gui, win, other_id, dir)
+    }
+
+    #[test]
+    fn a_search_bar_on_a_pane_that_is_not_active_still_covers_the_picker() {
+        let (mut gui, mut win, other_id, _dir) = split_window();
+        win.tabs
+            .active_tab_mut()
+            .pane_tree
+            .find_mut(other_id)
+            .expect("the other pane exists")
+            .view_state
+            .search_state
+            .is_open = true;
+        assert_eq!(gui.picker_cover(&win), PickerCover::Covered);
+
+        let ctx = egui::Context::default();
+        assert!(enter_frame(&ctx, &mut gui, &mut win), "Enter was taken");
+        assert!(win.layout_picker.is_open());
+        assert!(gui.pending_load_layout.is_none());
+    }
+
+    #[test]
+    fn a_search_bar_in_a_tab_that_is_not_active_does_not_cover_the_picker() {
+        let (mut gui, mut win, _other_id, _dir) = split_window();
+        let hidden = win
+            .tabs
+            .iter_mut()
+            .next()
+            .expect("the first tab exists")
+            .active_pane_mut()
+            .expect("the first tab has an active pane");
+        hidden.view_state.search_state.is_open = true;
+        assert_eq!(gui.picker_cover(&win), PickerCover::Clear);
+
+        let ctx = egui::Context::default();
+        assert!(!enter_frame(&ctx, &mut gui, &mut win), "the picker took it");
+        assert!(gui.pending_load_layout.is_some());
+    }
+
+    #[test]
+    fn the_picker_yields_to_an_open_command_history_palette() {
+        let (mut gui, mut win, _dir) = picker_open_window();
+        active_view_state(&mut win).command_history.open();
+        assert_eq!(gui.picker_cover(&win), PickerCover::Covered);
+
+        let ctx = egui::Context::default();
+        assert!(enter_frame(&ctx, &mut gui, &mut win), "Enter was taken");
+        assert!(win.layout_picker.is_open());
+        assert!(gui.pending_load_layout.is_none());
+
+        active_view_state(&mut win).command_history.close();
+        assert!(!enter_frame(&ctx, &mut gui, &mut win));
+        assert!(gui.pending_load_layout.is_some());
+    }
+
+    #[test]
+    fn a_search_bar_opened_mid_frame_hides_the_picker_that_frame() {
+        let (mut gui, mut win, _dir) = picker_open_window();
+        // The cover was sampled before the search bar opened (a menu click
+        // later in the frame), so only the live check can hide the picker.
+        assert_eq!(gui.picker_cover(&win), PickerCover::Clear);
+        active_view_state(&mut win).search_state.is_open = true;
+
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            events: vec![key_event(Key::Enter, Modifiers::NONE)],
+            ..Default::default()
+        };
+        let mut left_for_others = false;
+        let output = ctx.run_ui(raw, |ui| {
+            gui.show_layout_picker(
+                ui.ctx(),
+                &mut win,
+                PickerCover::Clear,
+                MenuDropdown::Closed,
+                TabBarPopup::Closed,
+            );
+            left_for_others = ui.ctx().input(|i| i.key_pressed(Key::Enter));
+        });
+        output.drop_without_applying_deltas();
+        assert!(left_for_others);
+        assert!(win.layout_picker.is_open());
+    }
+
+    #[test]
+    fn a_picker_opened_while_search_is_open_stays_hidden_until_search_closes() {
+        let (mut gui, mut win, _dir) = picker_open_window();
+        win.layout_picker.close();
+        active_view_state(&mut win).search_state.is_open = true;
+
+        gui.apply_deferred_action(
+            freminal_common::keybindings::KeyAction::LoadLayout,
+            &mut win,
+            freminal_windowing::WindowId::for_test(1),
+        );
+        assert!(win.layout_picker.is_open());
+
+        let ctx = egui::Context::default();
+        assert!(enter_frame(&ctx, &mut gui, &mut win), "hidden while open");
+        assert!(win.layout_picker.is_open());
+        assert!(gui.pending_load_layout.is_none());
+
+        active_view_state(&mut win).search_state.is_open = false;
+        assert!(!enter_frame(&ctx, &mut gui, &mut win), "drawn again");
+        assert!(gui.pending_load_layout.is_some());
     }
 
     #[test]

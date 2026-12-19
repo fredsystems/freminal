@@ -1150,6 +1150,16 @@ the picker window by its title-derived id; the fixed id is gone).
   full-present trigger is documented as boundable with work. Up/Down scroll the highlighted
   row into view. `layout_row` takes `LayoutRowSelection`, not a bool. Four new tests.
 
+### 185.7 — Yield to search and the history palette
+
+- **Done (2026-12-18).** PR #653 review, round 2. Edit → Find can open search under an open
+  picker, and `load_layout` can open the picker while search is open, so the two text fields
+  could fight for focus. `picker_cover` and the live re-check now also treat a search bar or
+  command-history palette open on any pane of the active tab as covering the picker. No other
+  self-focusing widget was missing. The doc comments state what the picker yields to. Six new
+  tests, two with a split tab. The merge of Task 133's consent queue was reviewed: one
+  `consent.is_open()` term replaces the three old dialogs in both predicates.
+
 ### Task 185 cleanup entries
 
 - **185.C1 — Queued raw keys can reach the terminal on the frame a dialog closes.**
