@@ -15,8 +15,8 @@ use std::sync::{Arc, Weak};
 
 use crossbeam_channel::Sender;
 use freminal_common::buffer_states::consent::{
-    ClaimedText, ClipboardLocation, ClipboardOperation, ConsentDecision, ConsentId,
-    ConsentProtocol, SessionChoice, TransferDirection,
+    ClaimedText, ClipboardLocation, ClipboardOperation, ConsentAnswer, ConsentDecision, ConsentId,
+    ConsentNotAsked, ConsentProtocol, SessionChoice, TransferDirection,
 };
 use freminal_terminal_emulator::io::InputEvent;
 
@@ -158,9 +158,19 @@ impl ProtocolPrompt {
 
     /// Send the user's `decision` to the pane that asked, and to no other.
     pub(in crate::gui) fn answer(&self, decision: ConsentDecision) {
+        self.send(ConsentAnswer::Decided(decision));
+    }
+
+    /// Tell the pane that asked, and no other, that no prompt was shown for
+    /// `reason`. This is not the user's `Denied`.
+    pub(in crate::gui) fn refuse(&self, reason: ConsentNotAsked) {
+        self.send(ConsentAnswer::NotAsked(reason));
+    }
+
+    fn send(&self, answer: ConsentAnswer) {
         self.arrival.reply.send(InputEvent::Consent {
             id: self.arrival.id,
-            decision,
+            answer,
         });
     }
 
@@ -443,7 +453,7 @@ mod tests {
         assert!(matches!(
             rx.try_recv(),
             Ok(InputEvent::Consent {
-                decision: ConsentDecision::AllowedForSession,
+                answer: ConsentAnswer::Decided(ConsentDecision::AllowedForSession),
                 ..
             })
         ));
@@ -453,6 +463,25 @@ mod tests {
             other_rx.try_recv().is_ok(),
             "the other channel does receive its own answer"
         );
+    }
+
+    #[test]
+    fn a_refusal_is_sent_as_not_asked_and_not_as_a_denial() {
+        let (tx, rx) = channel();
+        let p = ProtocolPrompt::new(
+            arrival_on(ConsentProtocol::file_send(), &tx, 1),
+            names("T", "P"),
+        );
+
+        p.refuse(ConsentNotAsked::PromptQueueFull);
+
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(InputEvent::Consent {
+                answer: ConsentAnswer::NotAsked(ConsentNotAsked::PromptQueueFull),
+                ..
+            })
+        ));
     }
 
     #[test]

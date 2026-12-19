@@ -6,8 +6,9 @@ summary = "Not implemented: transferring files between the terminal and the host
 concepts = ["osc-parsing"]
 description = '''
 Kitty's protocol for sending and receiving files (including binary-delta
-transfers) over the TTY. Chunks are currently warn-logged by the
-unknown-OSC path.
+transfers) over the TTY. Freminal recognises the sequence and caps each
+packet at 16 KiB, but ignores it: nothing is transferred and no reply is
+sent.
 '''
 
 [[reference]]

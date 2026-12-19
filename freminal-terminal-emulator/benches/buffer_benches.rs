@@ -1658,6 +1658,108 @@ fn bench_kitty_place(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// bench_paced_replies
+//
+// The paced reply stream (large replies written to the child without ever
+// being dropped), measured at two points:
+//
+// - `pump_idle`: one pump of a handler with no source. The PTY consumer calls
+//   the pump on every pass of its loop, so this is the cost every pane pays
+//   whether or not a transfer is running.
+// - `drain_64_chunks`: one source emitting 64 bodies of about 5.5 KiB (a
+//   4096-byte file chunk after base64, plus keys) into an unbounded reply
+//   channel, pumped to completion. Each run gets a fresh handler, channel and
+//   source in setup, so the timed region is the pump alone and no run starts
+//   behind another run's queued replies.
+// ---------------------------------------------------------------
+fn bench_paced_replies(c: &mut Criterion) {
+    use freminal_common::pty_write::PtyWrite;
+    use freminal_terminal_emulator::terminal_handler::{
+        PacedProgress, PacedSource, PacedStep, ProtocolOwner, PumpTrigger, SessionKey,
+        TerminalHandler,
+    };
+    use std::collections::VecDeque;
+
+    const CHUNKS: usize = 64;
+    const BODY_BYTES: usize = 5_500;
+
+    struct Bodies(VecDeque<String>);
+
+    impl PacedSource for Bodies {
+        fn next_chunk(&mut self, out: &mut String) -> PacedStep {
+            self.0.pop_front().map_or(PacedStep::Done, |body| {
+                out.push_str(&body);
+                PacedStep::Emitted
+            })
+        }
+    }
+
+    let mut group = c.benchmark_group("bench_paced_replies");
+
+    group.bench_function("pump_idle", |b| {
+        let mut handler = TerminalHandler::new(80, 24);
+        b.iter(|| std::hint::black_box(handler.pump_paced_replies(PumpTrigger::Activity)));
+    });
+
+    group.throughput(Throughput::Bytes(
+        u64::try_from(CHUNKS * BODY_BYTES).unwrap(),
+    ));
+    group.bench_function("drain_64_chunks", |b| {
+        /// One timed run's inputs. The receiver lives as long as the handler,
+        /// so the channel is open for the pump and dropped with the fixture,
+        /// outside timing.
+        struct Fixture {
+            handler: TerminalHandler,
+            rx: crossbeam_channel::Receiver<PtyWrite>,
+            source: Option<Bodies>,
+        }
+
+        let bodies: VecDeque<String> = (0..CHUNKS)
+            .map(|i| format!("5113;i={i};{}", "A".repeat(BODY_BYTES)))
+            .collect();
+        let owner = ProtocolOwner::FileTransfer(SessionKey::new(1));
+        // A fresh handler and channel per run: replies queued by one run must
+        // not eat the paced ceiling of the next.
+        let fixture = || {
+            let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+            let mut handler = TerminalHandler::new(80, 24);
+            handler.set_write_tx(tx);
+            Fixture {
+                handler,
+                rx,
+                source: Some(Bodies(bodies.clone())),
+            }
+        };
+
+        // One pump, outside timing, to confirm the whole run is written.
+        {
+            let mut check = fixture();
+            let source = check.source.take().unwrap();
+            let _ = check.handler.start_paced_replies(owner, Box::new(source));
+            assert_eq!(
+                check.handler.pump_paced_replies(PumpTrigger::Activity),
+                PacedProgress::Idle
+            );
+            assert_eq!(check.rx.try_iter().count(), CHUNKS);
+        }
+
+        // Each input holds about 350 KiB of bodies, so batches stay small.
+        b.iter_batched_ref(
+            fixture,
+            |run| {
+                if let Some(source) = run.source.take() {
+                    let _ = run.handler.start_paced_replies(owner, Box::new(source));
+                }
+                std::hint::black_box(run.handler.pump_paced_replies(PumpTrigger::Activity))
+            },
+            BatchSize::LargeInput,
+        );
+    });
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // bench_insert_text_over_images
 //
 // The cost of writing ordinary text onto a screen that carries images:
@@ -2163,6 +2265,114 @@ fn report_emulator_memory(label: &str, state: &str, emulator: &TerminalEmulator)
 }
 
 // ---------------------------------------------------------------
+// bench_reply_path
+//
+// The PTY reply path: queries in the output stream answered by the handler on
+// the PTY thread (`write_csi_response` / `write_osc_response` ->
+// `write_bytes_to_pty` -> bounded `try_send` with the `reply_budget` byte
+// counter), wired as the real PTY path wires it.
+//
+// - `queries_mixed_4096`: about 4 KiB of ordinary lines interleaved with DA1,
+//   DSR (status and cursor position) and an OSC 10 colour query.
+// - `text_only_4096`: the same lines without queries, the control.
+//
+// Each iteration gets a fresh state bound to its own empty bounded channel and
+// a zero byte counter, so no reply is dropped; the fixture is built in setup
+// and the timed region is `handle_incoming_data` alone.
+// ---------------------------------------------------------------
+
+/// About 4 KiB of output: lines of text, each optionally followed by a block of
+/// queries the handler answers.
+fn reply_path_payload(kind: ReplyPayload) -> Vec<u8> {
+    let line = b"Hello, world! This is a plain ASCII line with no escapes.\r\n";
+    let queries: &[u8] = b"\x1b[c\x1b[6n\x1b[5n\x1b]10;?\x1b\\";
+    let mut out = Vec::with_capacity(4096 + queries.len());
+    while out.len() < 4096 {
+        out.extend_from_slice(line);
+        if kind == ReplyPayload::QueriesMixed {
+            out.extend_from_slice(queries);
+        }
+    }
+    out
+}
+
+/// Whether the `bench_reply_path` payload carries queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplyPayload {
+    /// Lines of text, each followed by a block of queries the handler answers.
+    QueriesMixed,
+    /// The same lines with no queries.
+    TextOnly,
+}
+
+fn bench_reply_path(c: &mut Criterion) {
+    use freminal_common::pty_write::PtyWrite;
+    use freminal_terminal_emulator::interface::REPLY_QUEUE_CAPACITY;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    /// A state wired to a bounded reply channel and byte counter, as the real
+    /// PTY path wires its handler.
+    fn fixture() -> (
+        TerminalState,
+        crossbeam_channel::Receiver<PtyWrite>,
+        Arc<AtomicUsize>,
+    ) {
+        let (tx, rx) = crossbeam_channel::bounded(REPLY_QUEUE_CAPACITY);
+        let queued = Arc::new(AtomicUsize::new(0));
+        let mut state = TerminalState::new(tx, None);
+        state.handler.set_reply_budget(Arc::clone(&queued));
+        (state, rx, queued)
+    }
+
+    let mut group = c.benchmark_group("bench_reply_path");
+
+    for (id, kind) in [
+        ("queries_mixed_4096", ReplyPayload::QueriesMixed),
+        ("text_only_4096", ReplyPayload::TextOnly),
+    ] {
+        let payload = reply_path_payload(kind);
+
+        // Outside timing: queries are answered, nothing is dropped, and the
+        // byte counter saw the replies.
+        {
+            let (mut state, rx, queued) = fixture();
+            state.handle_incoming_data(&payload);
+            assert_eq!(state.handler.dropped_replies(), 0);
+            match kind {
+                ReplyPayload::QueriesMixed => {
+                    assert!(!rx.is_empty(), "queries must be answered");
+                    assert!(queued.load(Ordering::Relaxed) > 0);
+                }
+                ReplyPayload::TextOnly => {
+                    assert_eq!(rx.len(), 0, "text alone must not be answered");
+                }
+            }
+        }
+
+        group.throughput(Throughput::Bytes(
+            u64::try_from(payload.len()).unwrap_or(u64::MAX),
+        ));
+        group.bench_function(id, |b| {
+            // By reference: the state, receiver and queued replies are dropped
+            // by the harness after the timed region.
+            b.iter_batched_ref(
+                fixture,
+                |(state, rx, queued)| {
+                    state.handle_incoming_data(&payload);
+                    std::hint::black_box((&*state, &*rx, &*queued));
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // Criterion bootstrap
 // ---------------------------------------------------------------
 criterion_group!(
@@ -2188,6 +2398,8 @@ criterion_group!(
         bench_build_snapshot_command_blocks,
         bench_build_snapshot_images,
         bench_kitty_place,
+        bench_paced_replies,
+        bench_reply_path,
         bench_insert_text_over_images,
         bench_sustained_output_at_capacity,
         bench_flood_pipeline,

@@ -99,13 +99,17 @@ fn reset_shell_integration_state(
     *running_command_fid = None;
 }
 
-/// The buffer half of DECSTR.  Resets origin mode, the scroll region and the
+/// The buffer half of DECSTR.  Resets auto-wrap, origin mode, the scroll region and the
 /// left/right margins, and records "home, default charset" as the DECSC state
 /// of the **active** screen only, all without moving the live cursor.
 ///
 /// Every step that touches DECOM or a margin homes the cursor as a side
 /// effect, so the live position is captured first and restored last.
 fn soft_reset_buffer(buffer: &mut Buffer, saved_decsc: &mut ScreenScoped<Option<SavedDecscState>>) {
+    // DECAWM -> on: xterm's own resource default, and what kitty, Ghostty and
+    // WezTerm do, against the literal VT510 Table 5-9.
+    buffer.set_wrap(Decawm::AutoWrap);
+
     let live_pos = buffer.cursor_screen_pos();
 
     // DECOM -> Absolute (off).  `Buffer::set_decom` homes the cursor; that
@@ -198,6 +202,8 @@ impl TerminalHandler {
             pending_osc99,
             program_status,
             multi_cursor,
+            consent_requests: _, // not screen state; a reset must not orphan a shown prompt: survives both
+            paced_replies: _, // a transfer is not screen state; a reset must not truncate one: survives both
         } = self;
 
         // ── Reset by both kinds ──────────────────────────────────────────
@@ -246,9 +252,6 @@ impl TerminalHandler {
                 reset_parser_modes(vt52_mode, vt52_saved_charset, vt52_saved_modes, s8c1t_mode);
             }
             ResetKind::Soft => {
-                // DECAWM -> on: xterm's own resource default, and what kitty,
-                // Ghostty and WezTerm do, against the literal VT510 Table 5-9.
-                buffer.set_wrap(Decawm::AutoWrap);
                 soft_reset_buffer(buffer, saved_decsc);
                 // Soft keeps (today's behaviour, no table row): the REP
                 // character, FTCS state, the running command's `fid` (the
@@ -402,6 +405,42 @@ mod tests {
             .reassemble_osc99(&tail)
             .expect("the kept transfer finalizes");
         assert_eq!(finalized.title, "head-tail");
+    }
+
+    #[test]
+    fn both_resets_leave_a_pending_consent_request_pending() {
+        use crate::terminal_handler::{ConsentReceipt, ProtocolOwner, SessionKey};
+        use freminal_common::buffer_states::{
+            consent::{ConsentAnswer, ConsentDecision, ConsentProtocol, SessionChoice},
+            window_manipulation::WindowManipulation,
+        };
+
+        for kind in [ResetKind::Hard, ResetKind::Soft] {
+            let mut handler = TerminalHandler::new(80, 24);
+            let owner = ProtocolOwner::FileTransfer(SessionKey::new(3));
+            let id = handler
+                .request_consent(
+                    ConsentProtocol::file_send(),
+                    SessionChoice::NotOffered,
+                    owner,
+                )
+                .expect("a request is accepted");
+            assert!(matches!(
+                handler.take_window_commands().as_slice(),
+                [WindowManipulation::RequestConsent { .. }]
+            ));
+
+            handler.reset(kind);
+
+            assert_eq!(
+                handler.deliver_consent(id, ConsentAnswer::Decided(ConsentDecision::Allowed)),
+                ConsentReceipt::Delivered {
+                    owner,
+                    decision: ConsentDecision::Allowed
+                },
+                "{kind:?} must not orphan a prompt the GUI is showing"
+            );
+        }
     }
 
     #[test]

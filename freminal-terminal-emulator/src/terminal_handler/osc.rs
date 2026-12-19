@@ -255,6 +255,30 @@ impl TerminalHandler {
             // OSC 7501 — Program Status: apply a validated report, or answer
             // the query with the bare `?`.
             AnsiOscType::ProgramStatus(command) => self.handle_program_status(command),
+            // OSC 5113 / OSC 5522 — recognised and size-capped, not yet
+            // implemented. Ignored, with the body's length and nothing of its
+            // content (a path, file data or clipboard data may be in it).
+            AnsiOscType::KittyFileTransferRaw(body) => {
+                tracing::debug!(
+                    "OSC 5113 (kitty file transfer) ignored: body length {}",
+                    body.len()
+                );
+            }
+            AnsiOscType::KittyClipboardRaw(body) => {
+                tracing::debug!(
+                    "OSC 5522 (kitty clipboard) ignored: body length {}",
+                    body.len()
+                );
+            }
+            // A kitty file-transfer or clipboard packet that went over its cap
+            // and was dropped. Ignored for now; the protocol handlers act on
+            // it so a transfer or write is not completed from what remains.
+            AnsiOscType::KittyFileTransferOversize => {
+                tracing::debug!("OSC 5113 (kitty file transfer): packet over the cap");
+            }
+            AnsiOscType::KittyClipboardOversize => {
+                tracing::debug!("OSC 5522 (kitty clipboard): packet over the cap");
+            }
             // An OSC 133 A from any emitter. It carries nothing and can only
             // remove in-flight program-status records; this is its one
             // consumer, and the tagged `PromptStart` arm below must not also
@@ -1741,6 +1765,64 @@ mod tests {
     fn osc_7_unparsable_uri_warn_omits_payload() {
         let events = feed_and_capture(b"\x1b]7;SECRETPAYLOAD\x07");
         assert_warns_without(&events, "SECRETPAYLOAD");
+    }
+
+    #[test]
+    fn kitty_file_transfer_and_clipboard_are_ignored_without_logging_the_body() {
+        for (number, name) in [("5113", "kitty file transfer"), ("5522", "kitty clipboard")] {
+            let seq = format!("\x1b]{number};id=SECRETMARK;SECRETMARK\x07");
+            let events = feed_and_capture(seq.as_bytes());
+            assert!(
+                events.iter().all(|(_, text)| !text.contains("SECRETMARK")),
+                "a log line leaked the body for {number}: {events:?}"
+            );
+            assert!(
+                warnings(&events).is_empty(),
+                "OSC {number} must not warn: {events:?}"
+            );
+            // The handler's own line names the protocol and the length only.
+            assert!(
+                events.iter().any(|(_, text)| {
+                    text.contains(&format!("OSC {number} ({name}) ignored: body length "))
+                }),
+                "no ignore line for {number}: {events:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn kitty_file_transfer_and_clipboard_over_their_cap_warn_without_the_body() {
+        use crate::ansi_components::osc::{
+            MAX_OSC_FILE_TRANSFER_BYTES, MAX_OSC_KITTY_CLIPBOARD_BYTES,
+        };
+        for (number, cap) in [
+            ("5113", MAX_OSC_FILE_TRANSFER_BYTES),
+            ("5522", MAX_OSC_KITTY_CLIPBOARD_BYTES),
+        ] {
+            let mut seq = format!("\x1b]{number};SECRETMARK").into_bytes();
+            seq.resize(seq.len() + cap, b'x');
+            seq.push(0x07);
+            let events = feed_and_capture(&seq);
+            assert!(
+                events.iter().all(|(_, text)| !text.contains("SECRETMARK")),
+                "a log line leaked the body for {number}: {events:?}"
+            );
+            let warns = warnings(&events);
+            assert_eq!(warns.len(), 1, "got: {events:?}");
+            assert!(warns[0].1.contains(&format!("{cap}-byte cap")), "{warns:?}");
+            assert!(
+                events.iter().all(|(_, text)| !text.contains("ignored")),
+                "an over-cap packet must not be dispatched: {events:?}"
+            );
+            // The handler is told once that a packet was lost.
+            let reports = events
+                .iter()
+                .filter(|(_, text)| {
+                    text.contains(&format!("OSC {number} (")) && text.contains("over the cap")
+                })
+                .count();
+            assert_eq!(reports, 1, "got: {events:?}");
+        }
     }
 
     #[test]

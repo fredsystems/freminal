@@ -148,6 +148,10 @@ pub enum OscTarget {
     /// OSC 7501 — the Program Status Protocol: a program reports whether it is
     /// idle, working, blocked on the user, done or failed.
     ProgramStatus,
+    /// OSC 5113 — kitty file transfer.
+    KittyFileTransfer,
+    /// OSC 5522 — kitty clipboard.
+    KittyClipboard,
 }
 
 // A list of command we may need to handle. I'm sure there is more.
@@ -200,6 +204,8 @@ impl From<&AnsiOscToken> for OscTarget {
             AnsiOscToken::OscValue(1337) => Self::ITerm2,
             AnsiOscToken::OscValue(1338) => Self::ShellInfo,
             AnsiOscToken::OscValue(777) => Self::Notify777,
+            AnsiOscToken::OscValue(5113) => Self::KittyFileTransfer,
+            AnsiOscToken::OscValue(5522) => Self::KittyClipboard,
             AnsiOscToken::OscValue(7501) => Self::ProgramStatus,
             _ => Self::Unknown,
         }
@@ -262,6 +268,53 @@ impl UrlResponse {
             .map(str::to_owned);
 
         Some(Self::Url(Url { id, url }))
+    }
+}
+
+/// The body of an OSC sequence that is carried unparsed.
+///
+/// The body is terminal output and may hold paths, file contents or clipboard
+/// data, so neither `Debug` nor `Display` shows it: both give its length only.
+/// Any log or trace that formats a value holding one stays payload-free.
+#[derive(Eq, PartialEq, Clone)]
+pub struct OscRawBody(Vec<u8>);
+
+impl OscRawBody {
+    /// Wrap `body`, the OSC body exactly as received (number included,
+    /// terminator removed).
+    #[must_use]
+    pub fn new(body: &[u8]) -> Self {
+        Self(body.to_vec())
+    }
+
+    /// The body bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The body length, in bytes.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether the body is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::fmt::Debug for OscRawBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "OscRawBody({} bytes)", self.0.len())
+    }
+}
+
+impl std::fmt::Display for OscRawBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} bytes", self.0.len())
     }
 }
 
@@ -363,6 +416,20 @@ pub enum AnsiOscType {
     /// records consume it, and the one thing it can do there is remove
     /// `working` and `blocked` records, so it needs no trust.
     PromptStartSeen,
+    /// OSC 5113 — a kitty file-transfer packet, carried unparsed and ignored
+    /// by the handler until the protocol is implemented.
+    KittyFileTransferRaw(OscRawBody),
+    /// OSC 5522 — a kitty clipboard packet, carried unparsed and ignored by
+    /// the handler until the protocol is implemented.
+    KittyClipboardRaw(OscRawBody),
+    /// An OSC 5113 packet went over its cap and was dropped. Carries nothing:
+    /// it tells the protocol that a packet was lost, so a transfer is not
+    /// completed from the packets that remain.
+    KittyFileTransferOversize,
+    /// An OSC 5522 packet went over its cap and was dropped. Carries nothing:
+    /// it tells the protocol that a packet was lost, so a write is not
+    /// completed from the packets that remain.
+    KittyClipboardOversize,
 }
 
 /// Which OSC sequence produced a one-way text notification, so the GUI can
@@ -433,6 +500,10 @@ impl std::fmt::Display for AnsiOscType {
             Self::ConEmuWorkingDirectory(path) => write!(f, "ConEmuWorkingDirectory({path:?})"),
             Self::ProgramStatus(command) => write!(f, "ProgramStatus({command})"),
             Self::PromptStartSeen => write!(f, "PromptStartSeen"),
+            Self::KittyFileTransferRaw(body) => write!(f, "KittyFileTransferRaw({body})"),
+            Self::KittyClipboardRaw(body) => write!(f, "KittyClipboardRaw({body})"),
+            Self::KittyFileTransferOversize => write!(f, "KittyFileTransferOversize"),
+            Self::KittyClipboardOversize => write!(f, "KittyClipboardOversize"),
         }
     }
 }
@@ -1196,6 +1267,63 @@ mod tests {
         assert_eq!(
             AnsiOscType::ProgramStatus(ProgramStatusCommand::Query).to_string(),
             "ProgramStatus(Query)"
+        );
+    }
+
+    #[test]
+    fn osc_target_from_token_kitty_file_transfer_and_clipboard() {
+        assert_eq!(
+            OscTarget::from(&AnsiOscToken::OscValue(5113)),
+            OscTarget::KittyFileTransfer
+        );
+        assert_eq!(
+            OscTarget::from(&AnsiOscToken::OscValue(5522)),
+            OscTarget::KittyClipboard
+        );
+        for neighbour in [5112, 5114, 5521, 5523] {
+            assert_eq!(
+                OscTarget::from(&AnsiOscToken::OscValue(neighbour)),
+                OscTarget::Unknown
+            );
+        }
+    }
+
+    #[test]
+    fn raw_kitty_bodies_show_their_length_and_never_their_bytes() {
+        let body = OscRawBody::new(b"5113;SECRETMARK");
+        let file = AnsiOscType::KittyFileTransferRaw(body.clone());
+        let clipboard = AnsiOscType::KittyClipboardRaw(body.clone());
+        assert_eq!(file.to_string(), "KittyFileTransferRaw(15 bytes)");
+        assert_eq!(clipboard.to_string(), "KittyClipboardRaw(15 bytes)");
+        for shown in [
+            format!("{file:?}"),
+            format!("{clipboard:?}"),
+            format!("{body:?}"),
+            format!("{body}"),
+            format!("{file:#?}"),
+        ] {
+            assert!(!shown.contains("SECRET"), "got: {shown}");
+            assert!(!shown.contains("5113"), "got: {shown}");
+            assert!(shown.contains("15 bytes"), "got: {shown}");
+        }
+        assert_eq!(body.as_bytes(), b"5113;SECRETMARK");
+        assert_eq!(body.len(), 15);
+        assert!(!body.is_empty());
+    }
+
+    #[test]
+    fn oversize_variants_display_and_debug_carry_no_body() {
+        assert_eq!(
+            AnsiOscType::KittyFileTransferOversize.to_string(),
+            "KittyFileTransferOversize"
+        );
+        assert_eq!(
+            AnsiOscType::KittyClipboardOversize.to_string(),
+            "KittyClipboardOversize"
+        );
+        assert_eq!(
+            format!("{:?}", AnsiOscType::KittyClipboardOversize),
+            "KittyClipboardOversize"
         );
     }
 

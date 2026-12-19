@@ -3,7 +3,7 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
@@ -132,7 +132,7 @@ use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite, SelectionShape};
 use crate::reflow_log::{ReflowGeneration, ReflowSince};
 use crate::snapshot::{ProgramStatusEntry, TerminalSnapshot};
 use crate::state::{TerminalSections, internal::TerminalState};
-use crate::terminal_handler::PtyResizeSend;
+use crate::terminal_handler::{ConsentReceipt, PacedProgress, PtyResizeSend, PumpTrigger};
 use crossbeam_channel::{Receiver, unbounded};
 use freminal_buffer::buffer::{CommandBlocksGeneration, MappedCell};
 use freminal_buffer::image_store::InlineImage;
@@ -140,7 +140,7 @@ use freminal_buffer::placement_store::{PlaceholderRun, PlacementsGeneration, Res
 
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::command_block::CommandBlock;
-use freminal_common::buffer_states::consent::{ConsentDecision, ConsentId};
+use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentId};
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::modes::{
     alternate_scroll::AlternateScroll, application_escape_key::ApplicationEscapeKey,
@@ -304,16 +304,6 @@ impl DeferredChangeFlags {
     }
 }
 
-/// What the emulator made of a consent decision from the GUI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConsentReceipt {
-    /// The emulator was waiting for this request; here is the answer, and the
-    /// request is no longer awaited.
-    Awaited(ConsentDecision),
-    /// The emulator was not waiting for this id; the decision was ignored.
-    NotAwaited,
-}
-
 pub struct TerminalEmulator {
     pub internal: TerminalState,
     /// PTY I/O layer (holds the terminfo `TempDir` and child-exit receiver).
@@ -327,10 +317,6 @@ pub struct TerminalEmulator {
     /// `TerminalSnapshot`, so the clean path (no dirty rows) hands them
     /// directly into the snapshot with a refcount bump — no Vec allocation.
     previous_visible_snap: VisibleSnap,
-    /// The consent requests this emulator has asked the GUI about and not yet
-    /// had answered or withdrawn. A decision for an id outside this set is
-    /// ignored.
-    awaited_consents: HashSet<ConsentId>,
     /// The `Arc<[CommandBlock]>` handed to the last snapshot, with the buffer's
     /// command-block generation it was built from.
     ///
@@ -460,7 +446,6 @@ impl TerminalEmulator {
             pty_io: None,
             write_tx,
             previous_visible_snap: None,
-            awaited_consents: HashSet::new(),
             command_blocks_cache: None,
             program_status_cache: None,
             extra_cursors_cache: None,
@@ -501,7 +486,6 @@ impl TerminalEmulator {
             pty_io: None,
             write_tx,
             previous_visible_snap: None,
-            awaited_consents: HashSet::new(),
             command_blocks_cache: None,
             program_status_cache: None,
             extra_cursors_cache: None,
@@ -620,7 +604,6 @@ impl TerminalEmulator {
             pty_io: Some(io),
             write_tx,
             previous_visible_snap: None,
-            awaited_consents: HashSet::new(),
             command_blocks_cache: None,
             program_status_cache: None,
             extra_cursors_cache: None,
@@ -734,27 +717,18 @@ impl TerminalEmulator {
         }
     }
 
-    /// Record that request `id` has been sent to the GUI and its answer is
-    /// awaited.
-    pub fn await_consent(&mut self, id: ConsentId) {
-        self.awaited_consents.insert(id);
-    }
-
-    /// The GUI answered request `id` with `decision`.
+    /// The GUI settled request `id` with `answer`: the user's decision, or the
+    /// reason no prompt was shown.
     ///
-    /// An id the emulator is not waiting for (never asked, already answered,
-    /// withdrawn, or replaced) is ignored and logged, without the decision.
-    pub fn receive_consent_decision(
+    /// The handler's registry routes the answer to the request's owner and
+    /// returns it in the receipt. An id that is not pending (never asked,
+    /// already answered, or withdrawn) is ignored.
+    pub fn receive_consent_answer(
         &mut self,
         id: ConsentId,
-        decision: ConsentDecision,
+        answer: ConsentAnswer,
     ) -> ConsentReceipt {
-        if self.awaited_consents.remove(&id) {
-            ConsentReceipt::Awaited(decision)
-        } else {
-            tracing::debug!("consent decision for a request that is not awaited; ignored");
-            ConsentReceipt::NotAwaited
-        }
+        self.internal.handler.deliver_consent(id, answer)
     }
 
     /// The GUI has translated its row anchors through every reflow up to and
@@ -955,6 +929,31 @@ impl TerminalEmulator {
     /// Silently dropped when the handler has no write channel.
     pub fn write_gui_reply(&self, reply: &GuiReply) {
         self.internal.handler.write_gui_reply(reply);
+    }
+
+    /// Write as many chunks of the paced reply streams as the reply queue has
+    /// room for.
+    ///
+    /// Call after every batch of input and PTY reads
+    /// ([`PumpTrigger::Activity`]), and again when
+    /// [`Self::time_until_paced_retry`] elapses ([`PumpTrigger::Timer`]); only
+    /// the latter backs the retry delay off. Costs nothing when no stream is
+    /// running.
+    pub fn pump_paced_replies(&mut self, trigger: PumpTrigger) -> PacedProgress {
+        self.internal.handler.pump_paced_replies(trigger)
+    }
+
+    /// Time until [`Self::pump_paced_replies`] should run again without any
+    /// new input, so the PTY consumer can arm its idle deadline for it.
+    ///
+    /// `Some(ZERO)` after a pump that yielded at its per-pump bound, so the
+    /// consumer services anything else that is ready and pumps again at once;
+    /// `Some(delay)` while a chunk is staged on a full reply queue; `None`
+    /// otherwise: an emulator with no streams, or whose streams all wait for
+    /// input, asks for no wake.
+    #[must_use]
+    pub const fn time_until_paced_retry(&self) -> Option<Duration> {
+        self.internal.handler.time_until_paced_retry()
     }
 
     /// Return a shared handle to the atomic flag that tracks whether the PTY
@@ -2255,47 +2254,81 @@ mod tests {
 
     // ── consent decisions ──────────────────────────────────────────────────────
 
+    fn ask_consent(
+        emu: &mut TerminalEmulator,
+        owner: crate::terminal_handler::ProtocolOwner,
+    ) -> freminal_common::buffer_states::consent::ConsentId {
+        use freminal_common::buffer_states::consent::{ConsentProtocol, SessionChoice};
+        emu.internal
+            .handler
+            .request_consent(
+                ConsentProtocol::file_send(),
+                SessionChoice::NotOffered,
+                owner,
+            )
+            .expect("a request is accepted")
+    }
+
     #[test]
-    fn a_decision_for_an_awaited_request_is_received_once() {
-        use freminal_common::buffer_states::consent::{ConsentDecision, ConsentId};
+    fn a_decision_for_a_pending_request_is_routed_to_its_owner_once() {
+        use crate::terminal_handler::{ProtocolOwner, SessionKey};
+        use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision};
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
-        emu.await_consent(ConsentId::new(1));
+        let owner = ProtocolOwner::FileTransfer(SessionKey::new(4));
+        let id = ask_consent(&mut emu, owner);
 
         assert_eq!(
-            emu.receive_consent_decision(ConsentId::new(1), ConsentDecision::AllowedForSession),
-            ConsentReceipt::Awaited(ConsentDecision::AllowedForSession)
+            emu.receive_consent_answer(
+                id,
+                ConsentAnswer::Decided(ConsentDecision::AllowedForSession)
+            ),
+            ConsentReceipt::Delivered {
+                owner,
+                decision: ConsentDecision::AllowedForSession
+            }
         );
         assert_eq!(
-            emu.receive_consent_decision(ConsentId::new(1), ConsentDecision::Allowed),
-            ConsentReceipt::NotAwaited,
+            emu.receive_consent_answer(id, ConsentAnswer::Decided(ConsentDecision::Allowed)),
+            ConsentReceipt::Ignored,
             "an answer is accepted once"
         );
     }
 
     #[test]
-    fn a_decision_for_an_id_not_awaited_is_ignored() {
-        use freminal_common::buffer_states::consent::{ConsentDecision, ConsentId};
+    fn a_decision_for_an_id_not_pending_is_ignored() {
+        use crate::terminal_handler::{ProtocolOwner, SessionKey};
+        use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision, ConsentId};
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
-        emu.await_consent(ConsentId::new(1));
+        let owner = ProtocolOwner::FileTransfer(SessionKey::new(4));
+        let id = ask_consent(&mut emu, owner);
 
         assert_eq!(
-            emu.receive_consent_decision(ConsentId::new(2), ConsentDecision::Allowed),
-            ConsentReceipt::NotAwaited
+            emu.receive_consent_answer(
+                ConsentId::new(99),
+                ConsentAnswer::Decided(ConsentDecision::Allowed)
+            ),
+            ConsentReceipt::Ignored
         );
         assert_eq!(
-            emu.receive_consent_decision(ConsentId::new(1), ConsentDecision::Denied),
-            ConsentReceipt::Awaited(ConsentDecision::Denied),
-            "the awaited request is unaffected"
+            emu.receive_consent_answer(id, ConsentAnswer::Decided(ConsentDecision::Denied)),
+            ConsentReceipt::Delivered {
+                owner,
+                decision: ConsentDecision::Denied
+            },
+            "the pending request is unaffected"
         );
     }
 
     #[test]
-    fn with_nothing_awaited_every_decision_is_ignored() {
-        use freminal_common::buffer_states::consent::{ConsentDecision, ConsentId};
+    fn with_nothing_pending_every_decision_is_ignored() {
+        use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision, ConsentId};
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
         assert_eq!(
-            emu.receive_consent_decision(ConsentId::new(0), ConsentDecision::Allowed),
-            ConsentReceipt::NotAwaited
+            emu.receive_consent_answer(
+                ConsentId::new(0),
+                ConsentAnswer::Decided(ConsentDecision::Allowed)
+            ),
+            ConsentReceipt::Ignored
         );
     }
 
