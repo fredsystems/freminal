@@ -123,6 +123,8 @@ let
           allow_clipboard_read
           allow_clipboard_write
           allow_kitty_file_transfer
+          kitty_file_transfer
+          kitty_file_transfer_password
           allow_window_ops
           password_indicator
           ;
@@ -753,6 +755,40 @@ in
             remove) a path of its choosing and probe the reply to learn whether
             it succeeded. Direct transmission (t=d) is unaffected.
             Null uses the default (false).
+          '';
+        };
+
+        kitty_file_transfer = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "off"
+              "ask"
+            ]
+          );
+          default = null;
+          description = ''
+            Whether programs may copy files to or from this machine with the
+            kitty file-transfer protocol (OSC 5113). "off" refuses every
+            transfer without asking; "ask" asks before each transfer and
+            performs it only if you agree. Separate from
+            allow_kitty_file_transfer, which only governs the graphics
+            protocol's file and shared-memory image transmission.
+            Null uses the default ("off").
+          '';
+        };
+
+        kitty_file_transfer_password = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = ''
+            A password that lets a file transfer skip the confirmation prompt
+            when the program supplies the same password. It has an effect only
+            when kitty_file_transfer is "ask". WARNING: the value is written
+            into config.toml, which Nix places in the world-readable Nix
+            store, so any local user can read it. Do not reuse a password that
+            matters elsewhere, and prefer leaving this null and editing the
+            config file by hand.
+            Null leaves it unset (every transfer asks).
           '';
         };
 

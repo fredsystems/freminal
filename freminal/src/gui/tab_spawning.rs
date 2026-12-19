@@ -115,6 +115,7 @@ impl FreminalGui {
                     &self.config,
                     self.osc99_daemon.get(),
                 ),
+                file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
                 color_scheme: win.color_scheme(self.config.theme.mode),
             },
             &win.repaint_handle,
@@ -235,6 +236,7 @@ impl FreminalGui {
                     &self.config,
                     self.osc99_daemon.get(),
                 ),
+                file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
                 color_scheme: win.color_scheme(self.config.theme.mode),
             },
             &win.repaint_handle,
@@ -349,6 +351,7 @@ impl FreminalGui {
                 &self.config,
                 self.osc99_daemon.get(),
             ),
+            file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
             color_scheme: theme.color_scheme,
         }
     }

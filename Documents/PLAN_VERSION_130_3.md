@@ -2512,6 +2512,16 @@ listed below.
   - A config change reaches a running pane.
   - The password never appears in `Debug` output or in any log line.
   - `cargo xtask site-data` still generates.
+- **Done (2026-12-19).** `[security] kitty_file_transfer` (`KittyFileTransferPolicy`, `off` /
+  `ask`) and `kitty_file_transfer_password` (`FileTransferPassword`, redacted `Debug`, an empty
+  string loads as unset), with the guard test, `config_example.toml`, a Settings selector and a
+  masked field, and the home-manager options (`nixos-module.nix` has no `[security]` keys).
+  `HostCapabilities::file_transfer` (`FileTransferPolicy::{Refused, Ask}`) carries the policy.
+  The password reaches the PTY thread at spawn (`PtyTabInitialState`) and on every config apply
+  (`InputEvent::FileTransferBypassChange`, sent from `broadcast_config_host_capabilities`, which
+  serves both Apply and reload). The handler keeps it through RIS and DECSTR; `reset()`'s
+  saved-cursor lines moved into `clear_saved_cursors` to stay under `too_many_lines`. Callgrind:
+  every ordinary path within ±0.3% Ir of base.
 
 ### 102.8 — Session lifecycle, consent, cancel and quiet
 

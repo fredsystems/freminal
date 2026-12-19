@@ -137,6 +137,13 @@ fn soft_reset_buffer(buffer: &mut Buffer, saved_decsc: &mut ScreenScoped<Option<
     buffer.set_format(FormatTag::default());
 }
 
+/// Forget the DECSC state saved on both screens (RIS).
+fn clear_saved_cursors(saved_decsc: &mut ScreenScoped<Option<SavedDecscState>>) {
+    for slot in saved_decsc.both_mut() {
+        *slot = None;
+    }
+}
+
 impl TerminalHandler {
     /// Reset the handler per the reset table.  See the module documentation.
     ///
@@ -176,6 +183,7 @@ impl TerminalHandler {
             pre_deccolm_width,
             reflow_log: _, // consumers' anchor history: `full_reset` invalidates it, soft keeps it
             host_capabilities: _, // host facts (config + platform), not terminal state: survives both
+            file_transfer_password: _, // configuration, not terminal state: survives both
             term_name: _,         // the spawned child's TERM, not terminal state: survives both
             pointer_shape_stack,
             progress,
@@ -230,9 +238,7 @@ impl TerminalHandler {
         match kind {
             ResetKind::Hard => {
                 buffer.full_reset();
-                for slot in saved_decsc.both_mut() {
-                    *slot = None;
-                }
+                clear_saved_cursors(saved_decsc);
                 *last_graphic_char = None;
                 reset_shell_integration_state(ftcs_state, last_exit_code, running_command_fid);
                 *allow_column_mode_switch = AllowColumnModeSwitch::AllowColumnModeSwitch;

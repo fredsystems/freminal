@@ -10,8 +10,8 @@ use super::osc99::Osc99Filter;
 use super::visual_preview::{PreviewTrigger, VisualPreview};
 use egui::{self, ComboBox, DragValue, FontFamily, Panel, Slider, Ui};
 use freminal_common::config::{
-    self, BackgroundImageMode, Config, CursorShapeConfig, GutterPosition, TabBarPosition,
-    TabTitlePolicy, ThemeMode, UnfocusedCursorStyle,
+    self, BackgroundImageMode, Config, CursorShapeConfig, FileTransferPassword, GutterPosition,
+    TabBarPosition, TabTitlePolicy, ThemeMode, UnfocusedCursorStyle,
 };
 use freminal_common::keybindings::{BindingMap, KeyAction, KeyCombo};
 use freminal_common::term_name::{TermPlatform, validate_term_name};
@@ -314,6 +314,15 @@ pub struct SettingsModal {
     /// invalid, ready to display. Refreshed alongside the text.
     osc99_filters_errors: Vec<String>,
 
+    /// The text box behind `[security] kitty_file_transfer_password`, exactly
+    /// as typed (an empty box means no password). Kept apart from the draft's
+    /// `Option` because an empty box and an unset password are the same
+    /// value, and the box must be able to hold the empty string while the
+    /// user retypes. [`Self::show_file_transfer_password_field`] re-derives it
+    /// whenever the draft stops matching it (open, reload, reset). Never
+    /// logged.
+    file_transfer_password_text: String,
+
     /// Set by `show_security_tab` when the user clicks "Test Paste".  Consumed
     /// by `show` / `show_standalone` which return it as
     /// `SettingsAction::TestPaste` so the app can open the confirm dialog with
@@ -344,6 +353,7 @@ impl SettingsModal {
             pending_test_notification: false,
             osc99_filters_text: String::new(),
             osc99_filters_errors: Vec::new(),
+            file_transfer_password_text: String::new(),
             pending_test_paste: false,
         }
     }
@@ -2140,6 +2150,86 @@ impl SettingsModal {
         );
     }
 
+    /// Render the kitty file-transfer (OSC 5113) policy selector and the
+    /// masked bypass-password field beneath it.
+    fn show_file_transfer_setting(&mut self, ui: &mut Ui) {
+        ui.label("Kitty File Transfer (OSC 5113):");
+        ui.add_space(2.0);
+        ComboBox::from_id_salt("security_kitty_file_transfer")
+            .selected_text(kitty_file_transfer_policy_label(
+                self.draft.security.kitty_file_transfer,
+            ))
+            .show_ui(ui, |ui| {
+                for policy in [
+                    config::KittyFileTransferPolicy::Off,
+                    config::KittyFileTransferPolicy::Ask,
+                ] {
+                    ui.selectable_value(
+                        &mut self.draft.security.kitty_file_transfer,
+                        policy,
+                        kitty_file_transfer_policy_label(policy),
+                    )
+                    .clickable();
+                }
+            })
+            .response
+            .on_hover_text(
+                "Whether programs may copy files to or from this machine with \
+                 the kitty file-transfer protocol. \"Never\" refuses every \
+                 transfer without asking; \"Ask first\" asks before each \
+                 transfer and performs it only if you agree. Separate from \
+                 the graphics file transmission option above.",
+            )
+            .clickable();
+        ui.add_space(4.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "A transfer reads or writes files chosen by whatever is writing \
+             to the terminal, including a remote host over ssh.",
+        );
+
+        ui.add_space(8.0);
+        self.show_file_transfer_password_field(ui);
+    }
+
+    /// Render the masked `[security] kitty_file_transfer_password` field. An
+    /// empty field means no password.
+    fn show_file_transfer_password_field(&mut self, ui: &mut Ui) {
+        // The draft changed under the text box (Settings opened, config
+        // reloaded, defaults restored): show the draft's password.
+        if FileTransferPassword::new(self.file_transfer_password_text.clone())
+            != self.draft.security.kitty_file_transfer_password
+        {
+            self.file_transfer_password_text = self
+                .draft
+                .security
+                .kitty_file_transfer_password
+                .as_ref()
+                .map(|password| password.expose().to_owned())
+                .unwrap_or_default();
+        }
+
+        ui.horizontal(|ui| {
+            ui.label("Transfer password:");
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.file_transfer_password_text)
+                    .password(true)
+                    .desired_width(200.0),
+            );
+            if response.changed() {
+                self.draft.security.kitty_file_transfer_password =
+                    FileTransferPassword::new(self.file_transfer_password_text.clone());
+            }
+        });
+        ui.add_space(4.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "Lets a transfer that supplies this password skip the prompt. \
+             Works only with \"Ask first\". Leave empty for no password. It \
+             is stored in plain text in config.toml.",
+        );
+    }
+
     /// Render the "OSC 99 filters" editor: a multi-line box with one
     /// `[notifications] osc99_filters` rule per line, and the rules that
     /// cannot be compiled listed beneath it.
@@ -2406,6 +2496,10 @@ impl SettingsModal {
              This is a potential security risk if untrusted programs run \
              inside the terminal.",
         );
+
+        ui.add_space(12.0);
+
+        self.show_file_transfer_setting(ui);
 
         ui.add_space(12.0);
 
@@ -3354,6 +3448,13 @@ const fn clipboard_write_policy_label(policy: config::ClipboardWritePolicy) -> &
     }
 }
 
+const fn kitty_file_transfer_policy_label(policy: config::KittyFileTransferPolicy) -> &'static str {
+    match policy {
+        config::KittyFileTransferPolicy::Off => "Never",
+        config::KittyFileTransferPolicy::Ask => "Ask first",
+    }
+}
+
 const fn freminal_toast_routing_label(routing: config::FreminalToastRouting) -> &'static str {
     match routing {
         config::FreminalToastRouting::Toast => "Toast",
@@ -3718,6 +3819,18 @@ mod tests {
         assert_eq!(
             clipboard_write_policy_label(config::ClipboardWritePolicy::Off),
             "Never"
+        );
+    }
+
+    #[test]
+    fn kitty_file_transfer_policy_label_covers_every_variant() {
+        assert_eq!(
+            kitty_file_transfer_policy_label(config::KittyFileTransferPolicy::Off),
+            "Never"
+        );
+        assert_eq!(
+            kitty_file_transfer_policy_label(config::KittyFileTransferPolicy::Ask),
+            "Ask first"
         );
     }
 

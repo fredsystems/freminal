@@ -171,7 +171,8 @@ fn send_clipboard_reply(clipboard_tx: &crossbeam_channel::Sender<String>, text: 
 /// - `NoRepaint`: `Key`, `FocusChange` (child-fd writes only, no emulator state
 ///   change — the echo arrives later via `pty_read_rx`, which requests its own
 ///   repaint); `HostCapabilitiesChange` (updates a handler field no snapshot
-///   carries); `Reply` (a GUI-originated reply serialised to the child fd; no
+///   carries); `FileTransferBypassChange` (likewise a handler field no
+///   snapshot carries); `Reply` (a GUI-originated reply serialised to the child fd; no
 ///   emulator state change); `ColorSchemeUpdate` (updates a mode field no
 ///   snapshot carries, and may write a report to the child fd);
 ///   `ReflowApplied` (prunes the reflow log, which nothing on screen depends
@@ -205,6 +206,8 @@ enum InputOutcome {
 ///   which requests its own repaint.
 /// - `HostCapabilitiesChange`: updates a handler field that no snapshot
 ///   carries; it only changes how later protocol queries are answered.
+/// - `FileTransferBypassChange`: stores the file-transfer bypass password in a
+///   handler field no snapshot carries.
 /// - `Reply`: a GUI-originated reply written to the child fd; no emulator
 ///   state change, nothing for the GUI to render.
 /// - `Consent`: the user's answer to a protocol request; emulator bookkeeping
@@ -229,6 +232,7 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         InputEvent::Key(_)
         | InputEvent::FocusChange(_)
         | InputEvent::HostCapabilitiesChange(_)
+        | InputEvent::FileTransferBypassChange(_)
         | InputEvent::Reply(_)
         | InputEvent::ColorSchemeUpdate(_)
         | InputEvent::Consent { .. }
@@ -704,6 +708,7 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
         InputEvent::Key(_)
         | InputEvent::FocusChange(_)
         | InputEvent::HostCapabilitiesChange(_)
+        | InputEvent::FileTransferBypassChange(_)
         | InputEvent::Reply(_)
         | InputEvent::ReflowApplied(_)
         | InputEvent::ThemeChange(_)
@@ -1469,6 +1474,11 @@ pub struct PtyTabInitialState {
     /// `host_capabilities::host_capabilities`
     /// (`InputEvent::HostCapabilitiesChange` is the live-apply equivalent).
     pub host_capabilities: freminal_common::host_capabilities::HostCapabilities,
+    /// The password that lets a file transfer skip its confirmation prompt,
+    /// from `[security] kitty_file_transfer_password`
+    /// (`InputEvent::FileTransferBypassChange` is the live-apply equivalent).
+    /// Kept apart from [`Self::host_capabilities`], which is `Copy` and logged.
+    pub file_transfer_password: Option<freminal_common::config::FileTransferPassword>,
     /// The effective colour scheme (`InputEvent::ColorSchemeUpdate` is the
     /// live-apply equivalent).
     pub color_scheme: ColorScheme,
@@ -1498,6 +1508,8 @@ fn apply_initial_state(handler: &mut TerminalHandler, initial_state: PtyTabIniti
     // Seed the host-dependent capability facts (config + platform) the PTY
     // thread cannot derive by itself.
     handler.set_host_capabilities(initial_state.host_capabilities);
+
+    handler.set_file_transfer_password(initial_state.file_transfer_password);
 }
 
 /// Per-pane configuration forwarded to the PTY child process.
@@ -2143,6 +2155,12 @@ fn spawn_pty_consumer_thread(
                         InputEvent::HostCapabilitiesChange(caps) => {
                             emulator.internal.handler.set_host_capabilities(caps);
                         }
+                        InputEvent::FileTransferBypassChange(password) => {
+                            emulator
+                                .internal
+                                .handler
+                                .set_file_transfer_password(password);
+                        }
                         InputEvent::Reply(reply) => {
                             // Child-fd write only, framed by the handler in the
                             // application's S8C1T mode. Deliberately not recorded
@@ -2602,6 +2620,7 @@ mod tests {
     use freminal_common::buffer_states::program_status::ReportedState;
     use freminal_common::buffer_states::progress::ProgressUpdate;
     use freminal_common::buffer_states::row_number::RowNumber;
+    use freminal_common::config::FileTransferPassword;
     use freminal_common::host_capabilities::{
         HostCapabilities, Osc99ActivationReport, Osc99AutoExpiry, Osc99BodySupport,
         Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport, Osc99IconSupport,
@@ -2836,10 +2855,18 @@ mod tests {
                 auto_detect_urls: seeded_auto_detect_urls,
                 cursor_style: CursorVisualStyle::VerticalLineCursorBlink,
                 host_capabilities: seeded_host_capabilities,
+                file_transfer_password: FileTransferPassword::new("seed-pw".to_owned()),
                 color_scheme: ColorScheme::Light,
             },
         );
 
+        assert_eq!(
+            handler
+                .file_transfer_password()
+                .map(FileTransferPassword::expose),
+            Some("seed-pw"),
+            "the spawn seed reaches the handler"
+        );
         assert_eq!(handler.theme(), &DRACULA);
         assert_eq!(
             handler.buffer_mut().auto_detect_urls(),
@@ -2869,6 +2896,13 @@ mod tests {
             "RIS must restore the configured cursor style, not the compiled default"
         );
         assert_eq!(handler.host_capabilities(), seeded_host_capabilities);
+        assert_eq!(
+            handler
+                .file_transfer_password()
+                .map(FileTransferPassword::expose),
+            Some("seed-pw"),
+            "RIS keeps the configured password"
+        );
     }
 
     /// Table test locking the repaint classification for EVERY
@@ -2893,6 +2927,10 @@ mod tests {
         // carries.
         assert!(!input_event_needs_repaint(
             &InputEvent::HostCapabilitiesChange(HostCapabilities::default())
+        ));
+        // FileTransferBypassChange stores a handler field no snapshot carries.
+        assert!(!input_event_needs_repaint(
+            &InputEvent::FileTransferBypassChange(None)
         ));
         // Reply is a child-fd write only.
         assert!(!input_event_needs_repaint(&InputEvent::Reply(
@@ -5611,6 +5649,7 @@ mod tests {
                 auto_detect_urls: false,
                 cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
                 host_capabilities: HostCapabilities::default(),
+                file_transfer_password: None,
                 color_scheme: ColorScheme::Dark,
             },
             &Arc::new(OnceLock::new()),

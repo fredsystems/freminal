@@ -61,6 +61,7 @@ use freminal_common::{
         window_manipulation::WindowManipulation,
     },
     colors::{ColorPalette, DynamicColorSlot, ResolvedColors},
+    config::FileTransferPassword,
     cursor::CursorVisualStyle,
     host_capabilities::{HostCapabilities, Osc99Support},
     pty_write::{FreminalTerminalSize, PtyWrite},
@@ -340,6 +341,11 @@ pub struct TerminalHandler {
     /// Host-dependent capability facts (configuration and platform) the GUI
     /// supplies; see [`HostCapabilities`]. Default is everything unsupported.
     host_capabilities: HostCapabilities,
+    /// The password that lets a file transfer skip its confirmation prompt
+    /// (`[security] kitty_file_transfer_password`), supplied by the GUI.
+    /// Configuration, not terminal state, so a reset keeps it. Its `Debug`
+    /// output is redacted; it is never logged.
+    file_transfer_password: Option<FileTransferPassword>,
     /// The `TERM` the pane's child was given; XTGETTCAP `TN` reports it so the two cannot
     /// desync. Set once at spawn; default is the platform default.
     term_name: TermName,
@@ -584,6 +590,7 @@ impl TerminalHandler {
             pre_deccolm_width: None,
             reflow_log: Arc::default(),
             host_capabilities: HostCapabilities::default(),
+            file_transfer_password: None,
             term_name: TermName::default(),
             pointer_shape_stack: ScreenScoped::default(),
             progress: ProgressReport::default(),
@@ -679,6 +686,22 @@ impl TerminalHandler {
             self.pending_osc99.clear();
         }
         self.host_capabilities = host_capabilities;
+    }
+
+    /// Set the file-transfer bypass password (`None` clears it).
+    ///
+    /// Called with the GUI's value at pane spawn and again whenever a config
+    /// change alters it. Not touched by a terminal reset: it is configuration,
+    /// not terminal state. The value is never logged.
+    pub fn set_file_transfer_password(&mut self, password: Option<FileTransferPassword>) {
+        self.file_transfer_password = password;
+    }
+
+    /// The file-transfer bypass password, if one is configured. For the
+    /// bypass check only: never log it or put it in a reply.
+    #[must_use]
+    pub const fn file_transfer_password(&self) -> Option<&FileTransferPassword> {
+        self.file_transfer_password.as_ref()
     }
 
     /// The `TERM` the pane's child was given, as reported by XTGETTCAP `TN`.
@@ -4632,6 +4655,31 @@ mod tests {
         };
         handler.set_host_capabilities(caps);
         assert_eq!(handler.host_capabilities(), caps);
+    }
+
+    #[test]
+    fn file_transfer_password_is_set_cleared_and_survives_resets() {
+        let mut handler = TerminalHandler::new(80, 24);
+        assert!(handler.file_transfer_password().is_none());
+
+        handler.set_file_transfer_password(FileTransferPassword::new("pw".to_owned()));
+        assert_eq!(
+            handler
+                .file_transfer_password()
+                .map(FileTransferPassword::expose),
+            Some("pw")
+        );
+
+        handler.soft_reset();
+        assert!(
+            handler.file_transfer_password().is_some(),
+            "DECSTR keeps it"
+        );
+        handler.full_reset();
+        assert!(handler.file_transfer_password().is_some(), "RIS keeps it");
+
+        handler.set_file_transfer_password(None);
+        assert!(handler.file_transfer_password().is_none());
     }
 
     #[test]
