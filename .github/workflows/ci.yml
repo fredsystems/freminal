@@ -70,6 +70,11 @@ jobs:
           use-flakehub: false
           use-gha-cache: false
 
+      # The cargo hooks build the workspace with the Nix toolchain; without
+      # this every run starts cold.
+      - name: Cache cargo build output
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
       # `.#ci`, not the default shell: `default` carries the interactive-only
       # tools (cargo-bundle compiled from source, the Windows cross toolchain,
       # Mesa), which cost most of this job and are used by no hook. The hooks
