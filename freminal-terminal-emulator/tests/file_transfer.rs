@@ -13,9 +13,12 @@
 //! bytes the writer thread would receive. Parsing of the wire format is
 //! covered where the parser lives.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use crossbeam_channel::{Receiver, bounded};
@@ -62,6 +65,9 @@ struct Rig {
     state: TerminalState,
     rx: Receiver<PtyWrite>,
     queued: Arc<AtomicUsize>,
+    /// Stands in for the user's home directory, so no test writes to the
+    /// real one.
+    home: tempfile::TempDir,
 }
 
 impl Rig {
@@ -74,7 +80,37 @@ impl Rig {
             file_transfer: policy,
             ..HostCapabilities::default()
         });
-        Self { state, rx, queued }
+        let home = freminal_common::test_temp::tempdir()
+            .unwrap_or_else(|error| panic!("temporary home: {error}"));
+        state.handler.set_file_transfer_home(home.path());
+        Self {
+            state,
+            rx,
+            queued,
+            home,
+        }
+    }
+
+    /// The directory standing in for home.
+    fn home(&self) -> &Path {
+        self.home.path()
+    }
+
+    /// A send session `id` at quiet level `q`, accepted by the user, with its
+    /// `OK` already read.
+    fn accepted(id: &str, q: u8) -> Self {
+        let mut rig = Self::asking();
+        rig.accept(id, q);
+        rig
+    }
+
+    /// Start send session `id` at quiet level `q`, let the user agree, and
+    /// read the `OK`.
+    fn accept(&mut self, id: &str, q: u8) {
+        self.feed(&send(id, q));
+        let ids = self.requested_ids();
+        self.answer(ids[0], ConsentDecision::Allowed);
+        let _ = self.replies();
     }
 
     /// File transfer on, with the real queue capacity.
@@ -611,16 +647,13 @@ fn finish_ends_an_accepted_session_without_a_reply() {
 }
 
 #[test]
-fn data_commands_for_an_accepted_session_and_client_status_are_ignored() {
+fn a_client_status_for_an_accepted_session_is_ignored() {
     let mut rig = Rig::asking();
     rig.feed(&send("s1", 0));
     let ids = rig.requested_ids();
     rig.answer(ids[0], ConsentDecision::Allowed);
     assert_eq!(rig.statuses(), ["OK"]);
 
-    rig.feed("ac=file;id=s1;fid=f1;n=Zm9v");
-    rig.feed("ac=data;id=s1;fid=f1;d=AQID");
-    rig.feed("ac=end_data;id=s1;fid=f1");
     rig.feed(&format!("ac=status;id=s1;st={}", b64("OK")));
 
     assert_silent(&mut rig, "");
@@ -1199,4 +1232,835 @@ fn a_session_started_after_turning_the_policy_back_on_works() {
     rig.feed(&send("s1", 0));
 
     assert_eq!(rig.requested_ids().len(), 1, "the id is free again");
+}
+
+// ── receiving files (the send direction) ────────────────────────────────────
+
+/// The exact bytes of a 7-bit-framed `status` reply.
+fn status_bytes(id: &str, fid: Option<&str>, st: &str, sz: Option<u64>) -> Vec<u8> {
+    let fid = fid.map(|fid| format!(";fid={fid}")).unwrap_or_default();
+    let sz = sz.map(|sz| format!(";sz={sz}")).unwrap_or_default();
+    format!("\x1b]5113;ac=status;id={id}{fid};st={}{sz}\x1b\\", b64(st)).into_bytes()
+}
+
+/// A `file` command with extra keys.
+fn file_with(id: &str, fid: &str, path: &str, extra: &str) -> String {
+    format!("{};{extra}", file(id, fid, path))
+}
+
+fn data_cmd(action: &str, id: &str, fid: &str, bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        format!("ac={action};id={id};fid={fid}")
+    } else {
+        format!(
+            "ac={action};id={id};fid={fid};d={}",
+            base64::encode_unpadded(bytes)
+        )
+    }
+}
+
+fn data(id: &str, fid: &str, bytes: &[u8]) -> String {
+    data_cmd("data", id, fid, bytes)
+}
+
+fn end_data(id: &str, fid: &str, bytes: &[u8]) -> String {
+    data_cmd("end_data", id, fid, bytes)
+}
+
+/// Send `bytes` as 4096-byte `data` packets and a final `end_data`.
+fn stream(rig: &mut Rig, id: &str, fid: &str, bytes: &[u8]) {
+    let chunks: Vec<&[u8]> = if bytes.is_empty() {
+        vec![bytes]
+    } else {
+        bytes.chunks(4096).collect()
+    };
+    for (n, chunk) in chunks.iter().enumerate() {
+        if n + 1 == chunks.len() {
+            rig.feed(&end_data(id, fid, chunk));
+        } else {
+            rig.feed(&data(id, fid, chunk));
+        }
+    }
+}
+
+fn entries(dir: &Path) -> Vec<String> {
+    let listing = std::fs::read_dir(dir).unwrap_or_else(|error| panic!("read directory: {error}"));
+    let mut names: Vec<String> = listing
+        .map(|entry| {
+            entry
+                .unwrap_or_else(|error| panic!("directory entry: {error}"))
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+fn zlib(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder
+        .write_all(bytes)
+        .unwrap_or_else(|error| panic!("compress: {error}"));
+    encoder
+        .finish()
+        .unwrap_or_else(|error| panic!("finish compression: {error}"))
+}
+
+fn staged_names(dir: &Path) -> Vec<String> {
+    entries(dir)
+        .into_iter()
+        .filter(|name| name.starts_with(".freminal-ft-"))
+        .collect()
+}
+
+#[test]
+fn a_regular_file_symlink_and_hard_link_each_reply_started_and_a_link_creates_nothing() {
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file("s1", "f1", "a.txt"));
+    rig.feed(&file_with("s1", "f2", "sym", "ft=symlink"));
+    rig.feed(&file_with("s1", "f3", "hard", "ft=link"));
+
+    assert_eq!(
+        rig.replies(),
+        vec![
+            status_bytes("s1", Some("f1"), "STARTED", None),
+            status_bytes("s1", Some("f2"), "STARTED", None),
+            status_bytes("s1", Some("f3"), "STARTED", None),
+        ]
+    );
+    assert_eq!(
+        staged_names(rig.home()),
+        Vec::<String>::new(),
+        "no temporary file exists before data arrives"
+    );
+    assert!(!rig.home().join("a.txt").exists());
+    for name in ["sym", "hard"] {
+        assert!(std::fs::symlink_metadata(rig.home().join(name)).is_err());
+    }
+}
+
+#[test]
+fn a_link_collects_its_target_and_replies_ok_with_its_length() {
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file_with("s1", "f1", "sym", "ft=symlink"));
+    rig.feed(&end_data("s1", "f1", b"path:target"));
+
+    assert_eq!(
+        rig.replies(),
+        vec![
+            status_bytes("s1", Some("f1"), "STARTED", None),
+            status_bytes("s1", Some("f1"), "OK", Some(11)),
+        ]
+    );
+    rig.feed("ac=finish;id=s1");
+    assert_silent(&mut rig, "");
+    assert!(std::fs::symlink_metadata(rig.home().join("sym")).is_err());
+}
+
+#[test]
+fn a_directory_replies_ok_and_is_created_with_its_parents() {
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file_with("s1", "d1", "a/b/c", "ft=directory"));
+    rig.feed(&file_with("s1", "d2", "a/b/c", "ft=directory"));
+
+    assert_eq!(
+        rig.replies(),
+        vec![
+            status_bytes("s1", Some("d1"), "OK", None),
+            status_bytes("s1", Some("d2"), "OK", None),
+        ],
+        "an existing directory is fine"
+    );
+    assert!(rig.home().join("a").join("b").join("c").is_dir());
+}
+
+#[test]
+fn data_before_started_or_for_an_unknown_or_failed_file_is_discarded() {
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&data("s1", "nope", b"abc"));
+    rig.feed(&end_data("s1", "nope", b"abc"));
+    rig.feed("ac=data;id=s1;d=YWJj");
+    assert_silent(&mut rig, "no file was started");
+
+    rig.feed(&file("s1", "bad", "../escape"));
+    assert_eq!(
+        rig.replies(),
+        vec![status_bytes(
+            "s1",
+            Some("bad"),
+            "EPERM:Path not allowed",
+            None
+        )]
+    );
+    rig.feed(&data("s1", "bad", b"abc"));
+    rig.feed(&end_data("s1", "bad", b"abc"));
+    assert_silent(&mut rig, "a failed file ignores the rest");
+
+    rig.feed(&file_with("s1", "dir", "d", "ft=directory"));
+    let _ = rig.replies();
+    rig.feed(&data("s1", "dir", b"abc"));
+    assert_silent(&mut rig, "a directory takes no data");
+    assert_eq!(staged_names(rig.home()), Vec::<String>::new());
+}
+
+#[test]
+fn progress_follows_each_data_packet_and_ok_the_last_with_the_total() {
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file("s1", "f1", "out.txt"));
+    rig.feed(&data("s1", "f1", b"abcd"));
+    rig.feed(&data("s1", "f1", b""));
+    rig.feed(&data("s1", "f1", b"efg"));
+    rig.feed(&end_data("s1", "f1", b"hi"));
+
+    assert_eq!(
+        rig.replies(),
+        vec![
+            status_bytes("s1", Some("f1"), "STARTED", None),
+            status_bytes("s1", Some("f1"), "PROGRESS", Some(4)),
+            status_bytes("s1", Some("f1"), "PROGRESS", Some(4)),
+            status_bytes("s1", Some("f1"), "PROGRESS", Some(7)),
+            status_bytes("s1", Some("f1"), "OK", Some(9)),
+        ]
+    );
+    assert!(
+        !rig.home().join("out.txt").exists(),
+        "nothing is in place before finish"
+    );
+
+    rig.feed("ac=finish;id=s1");
+    assert_silent(&mut rig, "finish replies nothing on success");
+    assert_eq!(
+        std::fs::read(rig.home().join("out.txt")).expect("read"),
+        b"abcdefghi"
+    );
+    assert_eq!(
+        entries(rig.home()),
+        ["out.txt"],
+        "no temporary file is left"
+    );
+}
+
+#[test]
+fn a_file_with_no_data_is_created_empty() {
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file("s1", "f1", "empty"));
+    rig.feed(&end_data("s1", "f1", b""));
+    assert_eq!(
+        rig.replies(),
+        vec![
+            status_bytes("s1", Some("f1"), "STARTED", None),
+            status_bytes("s1", Some("f1"), "OK", Some(0)),
+        ]
+    );
+    rig.feed("ac=finish;id=s1");
+    assert_eq!(std::fs::read(rig.home().join("empty")).expect("read"), b"");
+}
+
+#[test]
+fn finish_without_end_data_leaves_nothing_behind() {
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file("s1", "f1", "partial"));
+    rig.feed(&data("s1", "f1", b"abc"));
+    let _ = rig.replies();
+    assert_eq!(staged_names(rig.home()).len(), 1);
+
+    rig.feed("ac=finish;id=s1");
+
+    assert_silent(&mut rig, "");
+    assert_eq!(entries(rig.home()), Vec::<String>::new());
+}
+
+#[test]
+fn cancel_policy_off_and_a_restarted_id_delete_staged_files() {
+    // Cancel.
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file("s1", "f1", "a"));
+    rig.feed(&data("s1", "f1", b"abc"));
+    rig.feed(&file("s1", "f2", "b"));
+    rig.feed(&end_data("s1", "f2", b"xyz"));
+    let _ = rig.replies();
+    assert_eq!(staged_names(rig.home()).len(), 2);
+    rig.feed("ac=cancel;id=s1");
+    assert_eq!(rig.statuses(), ["CANCELED"]);
+    assert_eq!(entries(rig.home()), Vec::<String>::new());
+
+    // The policy is turned off.
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file("s1", "f1", "a"));
+    rig.feed(&data("s1", "f1", b"abc"));
+    let _ = rig.replies();
+    assert_eq!(staged_names(rig.home()).len(), 1);
+    rig.set_policy(FileTransferPolicy::Refused);
+    assert_eq!(rig.statuses(), [DISABLED]);
+    assert_eq!(entries(rig.home()), Vec::<String>::new());
+
+    // The id is started again while the session is live.
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file("s1", "f1", "a"));
+    rig.feed(&data("s1", "f1", b"abc"));
+    let _ = rig.replies();
+    assert_eq!(staged_names(rig.home()).len(), 1);
+    rig.feed(&send("s1", 0));
+    assert_eq!(entries(rig.home()), Vec::<String>::new());
+}
+
+#[test]
+fn an_invalid_data_packet_fails_the_file_and_ignores_the_rest_of_it() {
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file("s1", "f1", "a"));
+    rig.feed("ac=data;id=s1;fid=f1;d=!!!!");
+    assert_eq!(
+        rig.replies(),
+        vec![
+            status_bytes("s1", Some("f1"), "STARTED", None),
+            status_bytes("s1", Some("f1"), "EINVAL:Invalid data", None),
+        ]
+    );
+    assert_eq!(
+        staged_names(rig.home()),
+        Vec::<String>::new(),
+        "the temporary is gone"
+    );
+    rig.feed(&data("s1", "f1", b"abc"));
+    rig.feed(&end_data("s1", "f1", b"abc"));
+    rig.feed("ac=finish;id=s1");
+    assert_silent(&mut rig, "");
+    assert_eq!(entries(rig.home()), Vec::<String>::new());
+}
+
+#[test]
+fn a_data_packet_over_four_thousand_ninety_six_bytes_fails_the_file() {
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file("s1", "f1", "a"));
+    rig.feed(&data("s1", "f1", &vec![0_u8; 4096]));
+    rig.feed(&data("s1", "f1", &vec![0_u8; 4097]));
+    assert_eq!(
+        rig.replies(),
+        vec![
+            status_bytes("s1", Some("f1"), "STARTED", None),
+            status_bytes("s1", Some("f1"), "PROGRESS", Some(4096)),
+            status_bytes("s1", Some("f1"), "EINVAL:Invalid data", None),
+        ]
+    );
+}
+
+#[test]
+fn a_zlib_file_is_inflated_and_written() {
+    let original: Vec<u8> = b"hello zlib world\n".repeat(2000);
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file_with("s1", "f1", "z.txt", "zip=zlib"));
+    stream(&mut rig, "s1", "f1", &zlib(&original));
+
+    let replies = rig.replies();
+    assert_eq!(replies[0], status_bytes("s1", Some("f1"), "STARTED", None));
+    assert_eq!(
+        replies.last().expect("a reply"),
+        &status_bytes(
+            "s1",
+            Some("f1"),
+            "OK",
+            Some(u64::try_from(original.len()).expect("small"))
+        )
+    );
+    rig.feed("ac=finish;id=s1");
+    assert_eq!(
+        std::fs::read(rig.home().join("z.txt")).expect("read"),
+        original
+    );
+}
+
+#[test]
+fn a_zlib_bomb_is_written_in_full_through_bounded_steps() {
+    const INFLATED: usize = 16 * 1024 * 1024;
+    let compressed = zlib(&vec![0_u8; INFLATED]);
+    assert!(
+        compressed.len() < INFLATED / 500,
+        "the input is a real bomb: {} bytes",
+        compressed.len()
+    );
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file_with("s1", "f1", "bomb", "zip=zlib"));
+    stream(&mut rig, "s1", "f1", &compressed);
+
+    let replies = rig.replies();
+    assert_eq!(
+        replies.last().expect("a reply"),
+        &status_bytes(
+            "s1",
+            Some("f1"),
+            "OK",
+            Some(u64::try_from(INFLATED).expect("small"))
+        )
+    );
+    rig.feed("ac=finish;id=s1");
+    let metadata = std::fs::metadata(rig.home().join("bomb")).expect("metadata");
+    assert_eq!(metadata.len(), u64::try_from(INFLATED).expect("small"));
+}
+
+#[test]
+fn a_truncated_or_corrupt_zlib_stream_fails_the_file_at_end_data() {
+    let compressed = zlib(&vec![5_u8; 50_000]);
+
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file_with("s1", "f1", "t", "zip=zlib"));
+    rig.feed(&end_data("s1", "f1", &compressed[..compressed.len() - 4]));
+    assert_eq!(
+        rig.replies().last().expect("a reply"),
+        &status_bytes("s1", Some("f1"), "EINVAL:Invalid data", None)
+    );
+    rig.feed("ac=finish;id=s1");
+    assert_eq!(entries(rig.home()), Vec::<String>::new());
+
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file_with("s1", "f1", "t", "zip=zlib"));
+    rig.feed(&data("s1", "f1", b"this is not zlib data"));
+    assert_eq!(
+        rig.replies().last().expect("a reply"),
+        &status_bytes("s1", Some("f1"), "EINVAL:Invalid data", None)
+    );
+}
+
+#[test]
+fn an_existing_file_is_replaced_when_the_new_one_is_finished() {
+    let mut rig = Rig::accepted("s1", 0);
+    std::fs::write(rig.home().join("old.txt"), b"old content").expect("seed");
+    rig.feed(&file("s1", "f1", "old.txt"));
+    rig.feed(&end_data("s1", "f1", b"new"));
+    let _ = rig.replies();
+    assert_eq!(
+        std::fs::read(rig.home().join("old.txt")).expect("read"),
+        b"old content",
+        "the old file stays until finish"
+    );
+
+    rig.feed("ac=finish;id=s1");
+
+    assert_eq!(
+        std::fs::read(rig.home().join("old.txt")).expect("read"),
+        b"new"
+    );
+    assert_eq!(entries(rig.home()), ["old.txt"]);
+}
+
+#[test]
+fn a_destination_that_is_a_directory_is_refused() {
+    let mut rig = Rig::accepted("s1", 0);
+    std::fs::create_dir(rig.home().join("dir")).expect("seed");
+    rig.feed(&file("s1", "f1", "dir"));
+    assert_eq!(
+        rig.replies(),
+        vec![status_bytes(
+            "s1",
+            Some("f1"),
+            "EISDIR:Cannot replace a directory with a file",
+            None
+        )]
+    );
+}
+
+#[test]
+fn paths_outside_home_are_refused_and_create_nothing() {
+    let mut rig = Rig::accepted("s1", 0);
+    for (n, name) in [
+        "../escape",
+        "~/../escape",
+        "a/../../escape",
+        "/etc/freminal-test",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        rig.feed(&file("s1", &format!("f{n}"), name));
+        assert_eq!(
+            rig.replies(),
+            vec![status_bytes(
+                "s1",
+                Some(&format!("f{n}")),
+                "EPERM:Path not allowed",
+                None
+            )],
+            "{name}"
+        );
+    }
+    assert_eq!(entries(rig.home()), Vec::<String>::new());
+    assert!(!Path::new("/etc/freminal-test").exists());
+}
+
+#[test]
+fn a_missing_or_malformed_name_is_invalid() {
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed("ac=file;id=s1;fid=f1");
+    rig.feed("ac=file;id=s1;fid=f2;n=!!!!");
+    assert_eq!(
+        rig.replies(),
+        vec![
+            status_bytes("s1", Some("f1"), "EINVAL:Invalid file name", None),
+            status_bytes("s1", Some("f2"), "EINVAL:Invalid file name", None),
+        ]
+    );
+}
+
+#[test]
+fn a_file_command_without_a_file_id_is_ignored() {
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&format!("ac=file;id=s1;n={}", b64("a")));
+    assert_silent(&mut rig, "there is no fid to answer for");
+    assert_eq!(entries(rig.home()), Vec::<String>::new());
+}
+
+#[test]
+fn a_duplicate_file_id_fails_the_new_file_and_keeps_the_first() {
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file("s1", "f1", "first"));
+    rig.feed(&file("s1", "f1", "second"));
+    assert_eq!(
+        rig.replies(),
+        vec![
+            status_bytes("s1", Some("f1"), "STARTED", None),
+            status_bytes("s1", Some("f1"), "EINVAL:Duplicate file id", None),
+        ]
+    );
+    rig.feed(&end_data("s1", "f1", b"data"));
+    rig.feed("ac=finish;id=s1");
+    assert_eq!(entries(rig.home()), ["first"]);
+    assert_eq!(
+        std::fs::read(rig.home().join("first")).expect("read"),
+        b"data"
+    );
+}
+
+#[test]
+fn the_ten_thousandth_file_is_accepted_and_the_next_is_refused() {
+    // No descriptor is held before data, so regular files reach the limit.
+    let mut rig = Rig::accepted("s1", 1);
+    for n in 0..10_000 {
+        rig.feed(&file("s1", &format!("f{n}"), &format!("d{n}")));
+    }
+    assert_silent(&mut rig, "q=1 hides the acknowledgements");
+
+    rig.feed(&file("s1", "over", "over"));
+    assert_eq!(
+        rig.replies(),
+        vec![status_bytes(
+            "s1",
+            Some("over"),
+            "EINVAL:Too many files",
+            None
+        )]
+    );
+
+    // Data for the last accepted file still lands; the refused one is unknown.
+    rig.feed(&end_data("s1", "f9999", b"last"));
+    rig.feed(&end_data("s1", "over", b"never"));
+    rig.feed("ac=finish;id=s1");
+    assert_eq!(
+        std::fs::read(rig.home().join("d9999")).expect("read"),
+        b"last"
+    );
+    assert!(!rig.home().join("over").exists());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn started_files_hold_no_descriptors_until_their_data_arrives() {
+    let mut rig = Rig::accepted("s1", 1);
+    for n in 0..300 {
+        rig.feed(&file("s1", &format!("f{n}"), &format!("d{n}")));
+    }
+    let home = std::fs::canonicalize(rig.home()).expect("canonical home");
+    let held = || {
+        std::fs::read_dir("/proc/self/fd")
+            .expect("fd directory")
+            .filter_map(Result::ok)
+            .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+            .filter(|target| target.starts_with(&home))
+            .count()
+    };
+    assert_eq!(held(), 0);
+
+    rig.feed(&data("s1", "f0", b"abc"));
+    assert_eq!(held(), 1, "data opens exactly one file");
+    rig.feed(&end_data("s1", "f0", b"def"));
+    assert_eq!(held(), 0, "a finished file holds none");
+}
+
+#[test]
+fn at_most_sixteen_files_may_be_open_at_once_and_the_seventeenth_fails_alone() {
+    let mut rig = Rig::accepted("s1", 0);
+    for n in 0..17 {
+        rig.feed(&file("s1", &format!("f{n}"), &format!("d{n}")));
+    }
+    let _ = rig.replies();
+    for n in 0..16 {
+        rig.feed(&data("s1", &format!("f{n}"), b"x"));
+    }
+    let _ = rig.replies();
+    assert_eq!(staged_names(rig.home()).len(), 16);
+
+    rig.feed(&data("s1", "f16", b"x"));
+    assert_eq!(
+        rig.replies(),
+        vec![status_bytes(
+            "s1",
+            Some("f16"),
+            "EINVAL:Too many files",
+            None
+        )]
+    );
+    assert_eq!(staged_names(rig.home()).len(), 16);
+
+    // The others carry on, and one finishing makes room only for new files.
+    rig.feed(&end_data("s1", "f0", b"y"));
+    assert_eq!(
+        rig.replies(),
+        vec![status_bytes("s1", Some("f0"), "OK", Some(2))]
+    );
+    rig.feed(&data("s1", "f16", b"x"));
+    assert_silent(&mut rig, "the failed file stays failed");
+}
+
+#[test]
+fn quiet_levels_hide_acknowledgements_and_quiet_two_hides_errors_too() {
+    for q in 0..=2_u8 {
+        let mut rig = Rig::accepted("s1", q);
+        rig.feed(&file("s1", "f1", "a"));
+        rig.feed(&data("s1", "f1", b"abc"));
+        rig.feed(&end_data("s1", "f1", b"d"));
+        rig.feed(&file_with("s1", "d1", "dir", "ft=directory"));
+        rig.feed(&file("s1", "bad", "../x"));
+        let expected: Vec<Vec<u8>> = match q {
+            0 => vec![
+                status_bytes("s1", Some("f1"), "STARTED", None),
+                status_bytes("s1", Some("f1"), "PROGRESS", Some(3)),
+                status_bytes("s1", Some("f1"), "OK", Some(4)),
+                status_bytes("s1", Some("d1"), "OK", None),
+                status_bytes("s1", Some("bad"), "EPERM:Path not allowed", None),
+            ],
+            1 => vec![status_bytes(
+                "s1",
+                Some("bad"),
+                "EPERM:Path not allowed",
+                None,
+            )],
+            _ => Vec::new(),
+        };
+        assert_eq!(rig.replies(), expected, "q={q}");
+    }
+}
+
+/// An `OSC 5113` packet that is over the size cap.
+fn oversize_packet() -> Vec<u8> {
+    let mut packet = b"\x1b]5113;ac=data;id=s1;fid=f1;d=".to_vec();
+    packet.extend(std::iter::repeat_n(b'A', 20_000));
+    packet.extend_from_slice(b"\x1b\\");
+    packet
+}
+
+#[test]
+fn an_over_cap_packet_fails_every_open_file_and_nothing_else() {
+    let mut rig = Rig::accepted("s1", 0);
+    rig.accept("s2", 0);
+    rig.feed(&file("s1", "open", "open"));
+    rig.feed(&file("s1", "done", "done"));
+    rig.feed(&end_data("s1", "done", b"ok"));
+    rig.feed(&file_with("s1", "dir", "dir", "ft=directory"));
+    rig.feed(&file("s2", "open2", "open2"));
+    // A receive session and a send session still waiting for the user are not
+    // writing files.
+    rig.feed(&receive("r1", "1", 0));
+    rig.feed(&file("r1", "rf", "/some/path"));
+    rig.feed(&send("s3", 0));
+    let _ = rig.requested_ids();
+    let _ = rig.replies();
+
+    rig.feed_bytes(&oversize_packet());
+
+    let mut got = rig.replies();
+    got.sort();
+    let mut expected = vec![
+        status_bytes("s1", Some("open"), "EINVAL:Packet too large", None),
+        status_bytes("s2", Some("open2"), "EINVAL:Packet too large", None),
+    ];
+    expected.sort();
+    assert_eq!(got, expected);
+
+    // The failed file ignores the rest, and the finished one still lands.
+    rig.feed(&end_data("s1", "open", b"late"));
+    assert_silent(&mut rig, "");
+    rig.feed("ac=finish;id=s1");
+    assert_eq!(entries(rig.home()), ["dir", "done"]);
+
+    // The receive session and the waiting send session are still live.
+    rig.feed("ac=cancel;id=r1");
+    rig.feed("ac=cancel;id=s3");
+    assert_eq!(rig.statuses(), ["CANCELED", "CANCELED"]);
+}
+
+#[test]
+fn a_cut_short_packet_fails_open_files_with_packet_lost() {
+    for cut in [0x18_u8, 0x1a] {
+        let mut rig = Rig::accepted("s1", 0);
+        rig.feed(&file("s1", "f1", "a"));
+        let _ = rig.replies();
+
+        let mut packet = b"\x1b]5113;ac=data;id=s1;fid=f1;d=AAAA".to_vec();
+        packet.push(cut);
+        rig.feed_bytes(&packet);
+
+        assert_eq!(
+            rig.replies(),
+            vec![status_bytes("s1", Some("f1"), "EINVAL:Packet lost", None)],
+            "cut by {cut:#x}"
+        );
+        rig.feed(&end_data("s1", "f1", b"x"));
+        assert_silent(&mut rig, "the file is failed");
+        rig.feed("ac=finish;id=s1");
+        assert_eq!(entries(rig.home()), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn two_files_naming_one_destination_end_with_the_later_ones_content() {
+    // A fresh table is hashed afresh each time, so repeat to rule out luck.
+    for _ in 0..20 {
+        let mut rig = Rig::accepted("s1", 0);
+        rig.feed(&file("s1", "zeta", "same.txt"));
+        rig.feed(&file("s1", "alpha", "same.txt"));
+        rig.feed(&end_data("s1", "zeta", b"first"));
+        rig.feed(&end_data("s1", "alpha", b"second"));
+        let _ = rig.replies();
+
+        rig.feed("ac=finish;id=s1");
+
+        assert_eq!(
+            std::fs::read(rig.home().join("same.txt")).expect("read"),
+            b"second",
+            "the file whose `file` command came last wins"
+        );
+    }
+}
+
+#[test]
+fn the_later_file_wins_whichever_order_their_data_finishes() {
+    for _ in 0..20 {
+        let mut rig = Rig::accepted("s1", 0);
+        rig.feed(&file("s1", "a", "same.txt"));
+        rig.feed(&file("s1", "b", "same.txt"));
+        rig.feed(&end_data("s1", "b", b"from b"));
+        rig.feed(&end_data("s1", "a", b"from a"));
+        let _ = rig.replies();
+        rig.feed("ac=finish;id=s1");
+        assert_eq!(
+            std::fs::read(rig.home().join("same.txt")).expect("read"),
+            b"from b"
+        );
+    }
+}
+
+#[test]
+fn a_lost_packet_replies_for_open_files_in_the_order_they_were_started() {
+    for _ in 0..20 {
+        let mut rig = Rig::accepted("s1", 0);
+        for (fid, name) in [("zeta", "a"), ("alpha", "b"), ("mid", "c"), ("beta", "d")] {
+            rig.feed(&file("s1", fid, name));
+        }
+        // One finishes, so it is not open; the rest are.
+        rig.feed(&end_data("s1", "mid", b"done"));
+        let _ = rig.replies();
+
+        rig.feed_bytes(&oversize_packet());
+
+        assert_eq!(
+            rig.replies(),
+            vec![
+                status_bytes("s1", Some("zeta"), "EINVAL:Packet too large", None),
+                status_bytes("s1", Some("alpha"), "EINVAL:Packet too large", None),
+                status_bytes("s1", Some("beta"), "EINVAL:Packet too large", None),
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_lost_packet_with_no_open_file_or_no_session_says_nothing() {
+    let mut rig = Rig::asking();
+    rig.feed_bytes(&oversize_packet());
+    assert_silent(&mut rig, "no session");
+
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file("s1", "f1", "a"));
+    rig.feed(&end_data("s1", "f1", b"done"));
+    let _ = rig.replies();
+    rig.feed_bytes(&oversize_packet());
+    assert_silent(&mut rig, "the only file is finished");
+    rig.feed("ac=finish;id=s1");
+    assert_eq!(entries(rig.home()), ["a"]);
+}
+
+#[test]
+fn a_lost_packet_fails_an_open_file_even_at_quiet_two_without_telling_the_client() {
+    let mut rig = Rig::accepted("s1", 2);
+    rig.feed(&file("s1", "f1", "a"));
+    rig.feed_bytes(&oversize_packet());
+    assert_silent(&mut rig, "q=2 hides errors");
+    rig.feed(&end_data("s1", "f1", b"x"));
+    rig.feed("ac=finish;id=s1");
+    assert_eq!(entries(rig.home()), Vec::<String>::new());
+}
+
+#[test]
+fn a_file_reply_carries_no_path_or_name() {
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file("s1", "f1", "secret-name.txt"));
+    rig.feed(&end_data("s1", "f1", b"abc"));
+    rig.feed(&file("s1", "f2", "../secret-escape"));
+    let text: String = rig
+        .replies()
+        .iter()
+        .map(|raw| String::from_utf8_lossy(raw).into_owned())
+        .collect();
+    assert!(!text.contains("secret"));
+    let home = rig.home().to_string_lossy().into_owned();
+    assert!(!text.contains(&home));
+}
+
+#[test]
+fn nothing_from_a_transfer_reaches_a_log_line() {
+    let mut rig = Rig::accepted("s1", 0);
+    let events = log_capture::capture(|| {
+        rig.feed(&file("s1", "FIDSECRET", "NAMESECRET.txt"));
+        rig.feed(&data("s1", "FIDSECRET", b"DATASECRET"));
+        rig.feed(&file_with("s1", "LINKSECRET", "LINKNAME", "ft=symlink"));
+        rig.feed(&end_data("s1", "LINKSECRET", b"path:TARGETSECRET"));
+        rig.feed(&file("s1", "BADSECRET", "../ESCAPESECRET"));
+        rig.feed(&file_with("s1", "ZSECRET", "ZNAME", "zip=zlib"));
+        rig.feed(&data("s1", "ZSECRET", b"not zlib SECRETDATA"));
+        rig.feed("ac=finish;id=s1");
+    });
+    assert_ne!(events.len(), 0);
+    for (_, text) in &events {
+        for secret in [
+            "FIDSECRET",
+            "NAMESECRET",
+            "DATASECRET",
+            "LINKSECRET",
+            "LINKNAME",
+            "TARGETSECRET",
+            "BADSECRET",
+            "ESCAPESECRET",
+            "ZSECRET",
+            "ZNAME",
+            "SECRETDATA",
+        ] {
+            assert!(!text.contains(secret), "{secret} in log line {text:?}");
+        }
+        assert!(
+            !text.contains(&rig.home().to_string_lossy().into_owned()),
+            "the home path in {text:?}"
+        );
+    }
+    assert!(log_capture::warnings(&events).is_empty(), "{events:?}");
 }

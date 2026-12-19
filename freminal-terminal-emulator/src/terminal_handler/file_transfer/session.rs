@@ -20,7 +20,11 @@ use freminal_common::buffer_states::{
     file_transfer::{FtAction, FtCommand, FtName, FtQuiet, FtReply, SafeString},
 };
 
-use super::FT_IDLE_EXPIRY;
+use super::{
+    FT_IDLE_EXPIRY,
+    fs_write::DestinationRoot,
+    send::{SendTransfer, resolve_root},
+};
 use crate::terminal_handler::{PacedSource, PacedStep, SessionKey};
 
 /// Which way the files move, named from the terminal's side.
@@ -61,11 +65,14 @@ pub enum SessionState {
         /// The paths a receive session asked for; empty for a send session.
         specs: Vec<FtReceiveSpec>,
     },
-    /// The user agreed and the session was told `OK`.
+    /// A receive session the user agreed to, and which was told `OK`.
     Accepted {
-        /// The paths a receive session asked for; empty for a send session.
+        /// The paths the session asked for.
         specs: Vec<FtReceiveSpec>,
     },
+    /// A send session the user agreed to, and which was told `OK`: the files
+    /// it is receiving.
+    Sending(SendTransfer),
 }
 
 /// Whether the user is asked before the session is accepted.
@@ -105,6 +112,9 @@ pub enum SessionStep {
     Stay,
     /// A receive session has every path it announced: ask the user.
     SpecsComplete,
+    /// A command for the files a send session is receiving: the handler
+    /// applies it to them.
+    SendCommand,
     /// The command broke the protocol: answer with an error and end the
     /// session.
     Violation,
@@ -151,10 +161,19 @@ impl Session {
     ///
     /// Before the user has agreed, a send session drops on any command and a
     /// receive session accepts only the `file` commands it announced; anything
-    /// else is a violation. Once accepted, the data, signature and listing
-    /// actions are not handled yet and are logged and ignored.
+    /// else is a violation. Once a send session is accepted its file commands
+    /// go to the handler; for an accepted receive session the data, signature
+    /// and listing actions are not handled yet and are logged and ignored.
     pub fn on_command(&mut self, command: &FtCommand) -> SessionStep {
         match (&mut self.state, self.direction) {
+            (SessionState::Sending(_), _) => match command.action {
+                FtAction::File | FtAction::Data | FtAction::EndData | FtAction::Finish => {
+                    SessionStep::SendCommand
+                }
+                FtAction::Send | FtAction::Receive | FtAction::Cancel | FtAction::Status => {
+                    SessionStep::Stay
+                }
+            },
             (SessionState::Accepted { .. }, _) => match command.action {
                 FtAction::Finish => SessionStep::Abandon,
                 FtAction::File | FtAction::Data | FtAction::EndData => {
@@ -199,6 +218,7 @@ impl Session {
             SessionState::CollectingSpecs { specs, .. }
             | SessionState::AwaitingConsent { specs, .. }
             | SessionState::Accepted { specs } => std::mem::take(specs),
+            SessionState::Sending(_) => Vec::new(),
         }
     }
 
@@ -208,10 +228,16 @@ impl Session {
         matches!(self.state, SessionState::AwaitingConsent { .. })
     }
 
-    /// The user agreed: the session moves to [`SessionState::Accepted`].
-    pub fn accept(&mut self) {
-        let specs = self.take_specs();
-        self.state = SessionState::Accepted { specs };
+    /// The user agreed: the session moves to [`SessionState::Accepted`], or,
+    /// for a send session, starts receiving files below `fixed_root` (or home,
+    /// when there is none).
+    pub fn accept(&mut self, fixed_root: Option<&DestinationRoot>) {
+        self.state = match self.direction {
+            FtDirection::Send => SessionState::Sending(SendTransfer::new(resolve_root(fixed_root))),
+            FtDirection::Receive => SessionState::Accepted {
+                specs: self.take_specs(),
+            },
+        };
     }
 }
 

@@ -28,14 +28,8 @@
 //! carries (an id, a name, data, the bypass password) is ever logged.
 
 mod bypass;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "TODO(102.11): nothing in a session calls the write helpers yet"
-    )
-)]
 mod fs_write;
+mod send;
 mod session;
 
 #[cfg(test)]
@@ -55,6 +49,8 @@ use freminal_common::{
     config::FileTransferPassword,
     host_capabilities::FileTransferPolicy,
 };
+use fs_write::DestinationRoot;
+use send::{SendStep, resolve_root};
 use session::{FtDirection, PromptRule, Session, SessionReplies, SessionState, SessionStep};
 
 use super::{
@@ -207,6 +203,8 @@ pub struct FileTransfers {
     sessions: Vec<Session>,
     /// The key the next session gets. Keys are never reused.
     next_key: u64,
+    /// A directory standing in for home, set only by tests; `None` otherwise.
+    fixed_root: Option<DestinationRoot>,
 }
 
 impl FileTransfers {
@@ -341,7 +339,9 @@ impl FileTransfers {
             }
             (FtDirection::Send, PromptRule::Bypassed) => {
                 ctx.reply(key, command.quiet, status_reply(id, FtStatus::Ok));
-                SessionState::Accepted { specs: Vec::new() }
+                SessionState::Sending(send::SendTransfer::new(resolve_root(
+                    self.fixed_root.as_ref(),
+                )))
             }
             (FtDirection::Receive, _) => SessionState::CollectingSpecs {
                 expected,
@@ -444,6 +444,7 @@ impl FileTransfers {
         match session.on_command(command) {
             SessionStep::Stay => {}
             SessionStep::SpecsComplete => self.ask_for_receive(ctx, pos),
+            SessionStep::SendCommand => self.apply_send(ctx, pos, command),
             SessionStep::Violation => {
                 let session = self.sessions.remove(pos);
                 ctx.reply(
@@ -460,13 +461,48 @@ impl FileTransfers {
         }
     }
 
+    /// Apply a `file`, `data`, `end_data` or `finish` command to the files a
+    /// send session is receiving, and end the session if it was a `finish`.
+    fn apply_send(&mut self, ctx: &mut FtCtx<'_>, pos: usize, command: &FtCommand) {
+        let Some(session) = self.sessions.get_mut(pos) else {
+            return;
+        };
+        let SessionState::Sending(transfer) = &mut session.state else {
+            return;
+        };
+        let mut replies = Vec::new();
+        let step = transfer.apply(&session.id, command, &mut replies);
+        for reply in replies {
+            ctx.reply(session.key, session.quiet, reply);
+        }
+        if step == SendStep::End {
+            let session = self.sessions.remove(pos);
+            ctx.end_session(&session);
+        }
+    }
+
+    /// A packet of an open file was lost: every send session fails the files
+    /// it is still receiving with `error`.
+    fn fail_open_files(&mut self, ctx: &mut FtCtx<'_>, error: FtError) {
+        for session in &mut self.sessions {
+            let SessionState::Sending(transfer) = &mut session.state else {
+                continue;
+            };
+            let mut replies = Vec::new();
+            transfer.fail_open(&session.id, error, &mut replies);
+            for reply in replies {
+                ctx.reply(session.key, session.quiet, reply);
+            }
+        }
+    }
+
     /// A receive session has every path it announced: ask the user.
     fn ask_for_receive(&mut self, ctx: &mut FtCtx<'_>, pos: usize) {
         let Some(session) = self.sessions.get_mut(pos) else {
             return;
         };
         if session.prompt == PromptRule::Bypassed {
-            session.accept();
+            session.accept(self.fixed_root.as_ref());
             ctx.reply(
                 session.key,
                 session.quiet,
@@ -503,7 +539,7 @@ impl FileTransfers {
         }
         match outcome {
             ConsentOutcome::Allowed => {
-                session.accept();
+                session.accept(self.fixed_root.as_ref());
                 ctx.reply(
                     session.key,
                     session.quiet,
@@ -552,6 +588,34 @@ impl TerminalHandler {
         };
         self.file_transfers.handle_command(&mut ctx, env, command);
         self.pump_paced_replies(PumpTrigger::Activity);
+    }
+
+    /// An OSC 5113 packet was dropped before it reached a session (it was over
+    /// the size cap, or cut short by CAN or SUB). Whose it was is unknown, so
+    /// every send session fails the files it is still receiving with `error`:
+    /// what is left of them would otherwise complete short.
+    pub(super) fn fail_open_file_transfers(&mut self, error: FtError) {
+        if self.file_transfers.is_empty() {
+            return;
+        }
+        let mut ctx = FtCtx {
+            consent: &mut self.consent_requests,
+            window_commands: &mut self.window_commands,
+            paced: &mut self.paced_replies,
+        };
+        self.file_transfers.fail_open_files(&mut ctx, error);
+        self.pump_paced_replies(PumpTrigger::Activity);
+    }
+
+    /// Make `home` stand in for the user's home directory in file-transfer
+    /// sessions accepted from now on. For tests: the environment's home is
+    /// never touched, and `set_var` is not available to change it.
+    ///
+    /// `home` must be an absolute path to an existing directory; otherwise the
+    /// environment's home is used as before.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn set_file_transfer_home(&mut self, home: &std::path::Path) {
+        self.file_transfers.fixed_root = DestinationRoot::new(home);
     }
 
     /// Whether any file-transfer session is live. A length check, so the idle

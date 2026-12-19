@@ -402,14 +402,22 @@ impl StagedFile {
         Ok(total)
     }
 
+    /// This file with its writes going to `replacement` instead of the
+    /// temporary file, which is still deleted on drop. Lets a test make
+    /// writes fail the way a full disk does.
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn with_file_replaced(self, replacement: std::fs::File) -> Self {
+        let (_original, path) = self.temp.into_parts();
+        Self {
+            temp: NamedTempFile::from_parts(replacement, path),
+            target: self.target,
+            written: self.written,
+        }
+    }
+
     /// The bytes written so far.
     pub const fn written(&self) -> u64 {
         self.written
-    }
-
-    /// The open temporary file, for metadata set through the handle.
-    pub fn file(&self) -> &std::fs::File {
-        self.temp.as_file()
     }
 
     /// Flush and close the handle, keeping only the path. A transfer with many
@@ -851,7 +859,7 @@ mod tests {
         assert_eq!(staged.write_all(b"abc"), Ok(3));
         assert_eq!(staged.write_all(b"de"), Ok(5));
         assert_eq!(staged.written(), 5);
-        assert_eq!(staged.file().metadata().expect("metadata").len(), 5);
+        assert_eq!(staged.temp.as_file().metadata().expect("metadata").len(), 5);
     }
 
     #[test]
@@ -922,7 +930,8 @@ mod tests {
         let (_dir, root) = fresh_root();
         let staged = stage(&root, "f", b"x");
         let mode = staged
-            .file()
+            .temp
+            .as_file()
             .metadata()
             .expect("metadata")
             .permissions()
@@ -937,7 +946,7 @@ mod tests {
 
         let (_dir, root) = fresh_root();
         let staged = stage(&root, "f", b"x");
-        let staged_inode = staged.file().metadata().expect("metadata").ino();
+        let staged_inode = staged.temp.as_file().metadata().expect("metadata").ino();
         let target = staged.target.clone();
         staged
             .finish_data()

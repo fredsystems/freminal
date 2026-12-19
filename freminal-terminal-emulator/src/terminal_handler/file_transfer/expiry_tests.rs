@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, unbounded};
 use freminal_common::{
     buffer_states::{
-        file_transfer::{FtAction, FtCommand, SafeString},
+        consent::{ConsentAnswer, ConsentDecision},
+        file_transfer::{FtAction, FtCommand, FtName, SafeString},
         window_manipulation::WindowManipulation,
     },
     host_capabilities::{FileTransferPolicy, HostCapabilities},
@@ -169,6 +170,38 @@ fn the_pump_keeps_a_fresh_session() {
     handler.pump_paced_replies(PumpTrigger::Activity);
 
     assert_eq!(sessions(&handler), 1);
+}
+
+#[test]
+fn an_expired_send_session_deletes_the_files_it_was_staging() {
+    let (mut handler, _rx) = handler();
+    let home = freminal_common::test_temp::tempdir().expect("temporary home");
+    handler.set_file_transfer_home(home.path());
+    let start = Instant::now();
+    handler.handle_file_transfer_at(&command(FtAction::Send, "s1"), start);
+    let consent = handler
+        .window_commands
+        .iter()
+        .find_map(|command| match command {
+            WindowManipulation::RequestConsent { id, .. } => Some(*id),
+            _ => None,
+        })
+        .expect("the user was asked");
+    let _ = handler.deliver_consent(consent, ConsentAnswer::Decided(ConsentDecision::Allowed));
+    let mut file = command(FtAction::File, "s1");
+    file.file_id = SafeString::new("f1");
+    file.name = FtName::from_text("a.txt".to_owned());
+    handler.handle_file_transfer_at(&file, start);
+    let mut data = command(FtAction::Data, "s1");
+    data.file_id = SafeString::new("f1");
+    handler.handle_file_transfer_at(&data, start);
+    let staged = || std::fs::read_dir(home.path()).expect("read home").count();
+    assert_eq!(staged(), 1, "a temporary file is being written");
+
+    handler.expire_file_transfers_at(start + FT_IDLE_EXPIRY + ONE_SECOND);
+
+    assert_eq!(sessions(&handler), 0);
+    assert_eq!(staged(), 0, "the temporary file went with the session");
 }
 
 fn id(text: &str) -> SafeString {

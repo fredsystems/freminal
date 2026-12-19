@@ -2651,6 +2651,28 @@ listed below.
   - A write error ignores the rest of that file.
   - A zlib file, and a zlib bomb inflated in bounded steps without unbounded memory.
   - Overwriting an existing file.
+- **Done (2026-12-19).** `file_transfer/send.rs`: an accepted send session is
+  `SessionState::Sending(SendTransfer)`. Each `file` command is resolved and confined, and its
+  parent is prepared. A directory is created and acknowledged `OK`. A regular file, symlink or
+  hard link replies `STARTED`. Data for an unknown or failed fid is dropped. Every data packet
+  replies `PROGRESS` with the cumulative size, and `end_data` replies `OK` with the total. zlib
+  is inflated in fixed 64 KiB steps (`FT_INFLATE_STEP`); a stream that has not ended at
+  `end_data`, or trailing bytes, is `EINVAL`. `finish` renames the finished files in the order
+  their `file` commands arrived, so a later file to the same destination wins; staged but
+  unfinished files are dropped. The 10,000-file cap is enforced. 102.C6 and 102.C10 (handler half)
+  are done: an oversized packet fails every open file with `EINVAL:Packet too large`, a cut
+  packet with `EINVAL:Packet lost`. Receive sessions are unaffected. Link targets are only
+  collected here; creating them is 102.12. Tests inject HOME through `set_file_transfer_home`
+  (test-utils).
+  - **R102.36 — Staging is lazy, and at most 16 files are open at once.** The temporary file is
+    created on a file's first data packet, not at `STARTED`. The kitten announces every file
+    before sending any data, so holding a descriptor from `STARTED` would let a 10,000-file
+    transfer exhaust the descriptors the GUI process shares. A session may hold
+    `MAX_FT_OPEN_STAGED_PER_SESSION = 16` staged files open at once; a data packet that would
+    open a 17th fails that file with `EINVAL:Too many files`. This differs from kitty, which has
+    no such cap; the kitten sends one file's data at a time, so it never reaches it.
+  - Callgrind against `a16fc390`: every ordinary path is within ±0.02%, except `reply` (−0.02%).
+    `pump_idle` and `pump_idle_emu` are unchanged from 102.9.
 
 ### 102.12 — Send direction: commit, links and metadata
 

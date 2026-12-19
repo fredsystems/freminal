@@ -12,6 +12,7 @@
 use std::sync::Arc;
 
 use freminal_common::buffer_states::{
+    file_transfer::FtError,
     ftcs::{FtcsMarker, FtcsState},
     kitty_graphics::{KittyParseError, parse_kitty_graphics},
     osc::{AnsiOscType, UrlResponse},
@@ -265,6 +266,7 @@ impl TerminalHandler {
             }
             AnsiOscType::KittyFileTransferCancelled => {
                 tracing::debug!("OSC 5113 (kitty file transfer): packet cancelled");
+                self.fail_open_file_transfers(FtError::PacketLost);
             }
             AnsiOscType::KittyClipboardCancelled => {
                 tracing::debug!("OSC 5522 (kitty clipboard): packet cancelled");
@@ -280,6 +282,7 @@ impl TerminalHandler {
             // it so a transfer or write is not completed from what remains.
             AnsiOscType::KittyFileTransferOversize => {
                 tracing::debug!("OSC 5113 (kitty file transfer): packet over the cap");
+                self.fail_open_file_transfers(FtError::PacketTooLarge);
             }
             AnsiOscType::KittyClipboardOversize => {
                 tracing::debug!("OSC 5522 (kitty clipboard): packet over the cap");
