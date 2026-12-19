@@ -143,7 +143,8 @@ const fn write_status(result: Result<(), ClipboardError>) -> KittyClipboardStatu
 /// same 64 MiB the write side accepts.
 const MAX_READ_BYTES: usize = 64 * 1024 * 1024;
 
-/// Most types one read request may name.
+/// Most distinct usable types one read request is read for; the rest are left
+/// out, as a type that is not on the selection is.
 const MAX_READ_TYPES: usize = 64;
 
 /// Most names a listing answer carries.
@@ -385,10 +386,9 @@ impl<T: Copy + Eq> KittyReads<T> {
     /// Start every queued read.
     ///
     /// A read whose pane has closed is dropped without starting anything. A
-    /// second read from a pane that has one in flight is answered `EBUSY`, a
-    /// selection that does not exist here `ENOSYS`, and a request naming more
-    /// than [`MAX_READ_TYPES`] types `EFBIG`, each at once. Does nothing, and
-    /// allocates nothing, when no read is queued.
+    /// second read from a pane that has one in flight is answered `EBUSY` and a
+    /// selection that does not exist here `ENOSYS`, each at once. Does nothing,
+    /// and allocates nothing, when no read is queued.
     pub(super) fn apply_queued(&mut self, starter: &mut impl ReadStarter<T>) {
         let queued = std::mem::take(&mut self.queued);
         for request in queued {
@@ -435,15 +435,6 @@ impl<T: Copy + Eq> KittyReads<T> {
         let work = match request {
             KittyClipboardReadRequest::List => PendingWork::List(starter.list(kind)),
             KittyClipboardReadRequest::Types(names) => {
-                if names.len() > MAX_READ_TYPES {
-                    debug!("kitty clipboard read names more types than the cap, refused");
-                    answer_read(
-                        &reply,
-                        tag,
-                        KittyClipboardReadOutcome::Error(KittyClipboardStatus::Efbig),
-                    );
-                    return;
-                }
                 let slots = start_types(&names, kind, mime_support, starter);
                 if slots.is_empty() {
                     answer_read(&reply, tag, KittyClipboardReadOutcome::Types(Vec::new()));
@@ -501,7 +492,8 @@ impl<T: Copy + Eq> KittyReads<T> {
 /// A name that repeats is read once. A name that is not valid UTF-8 or not a
 /// valid MIME name is left out, and so is a type a text-only selection cannot
 /// carry (anything but a spelling of plain text); a text spelling is read as
-/// text there.
+/// text there. Only the first [`MAX_READ_TYPES`] usable names are read; the
+/// rest are left out.
 fn start_types<T>(
     names: &[ClipboardBytes],
     kind: SelectionKind,
@@ -522,6 +514,10 @@ fn start_types<T>(
             debug!("kitty clipboard read: a type name is not a valid MIME name, left out");
             continue;
         };
+        if slots.len() >= MAX_READ_TYPES {
+            debug!("kitty clipboard read: a type past the cap left out");
+            break;
+        }
         let token = match mime_support {
             MimeSupport::AnyMime => starter.mime(kind, mime),
             MimeSupport::TextOnly if mime.is_text_plain_spelling() => starter.text(kind),
@@ -1388,31 +1384,19 @@ mod tests {
     }
 
     #[test]
-    fn a_request_naming_more_types_than_the_cap_is_efbig_and_the_cap_itself_is_allowed() {
+    fn a_request_naming_more_types_than_the_cap_reads_the_first_ones_only() {
         let many: Vec<String> = (0..=MAX_READ_TYPES).map(|n| format!("x/{n}")).collect();
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
 
         let (tx, rx) = channel();
         let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
         start_read(&mut reads, &mut starter, &tx, "f", names(&many));
-        assert_eq!(starter.started, vec![]);
         assert_eq!(
-            only_reply(&rx),
-            data_reply(
-                "f",
-                KittyClipboardReadOutcome::Error(KittyClipboardStatus::Efbig)
-            )
+            starter.started.len(),
+            MAX_READ_TYPES,
+            "the first {MAX_READ_TYPES} are read and the one past the cap is left out"
         );
-
-        start_read(
-            &mut reads,
-            &mut starter,
-            &tx,
-            "ok",
-            names(&many[..MAX_READ_TYPES]),
-        );
-        assert_eq!(starter.started.len(), MAX_READ_TYPES);
-        assert!(rx.try_recv().is_err());
+        assert!(rx.try_recv().is_err(), "nothing is refused");
     }
 
     #[test]

@@ -728,7 +728,7 @@ impl TerminalEmulator {
         id: ConsentId,
         answer: ConsentAnswer,
     ) -> ConsentReceipt {
-        self.internal.handler.deliver_consent(id, answer)
+        self.internal.deliver_consent(id, answer)
     }
 
     /// The GUI has translated its row anchors through every reflow up to and
@@ -927,8 +927,8 @@ impl TerminalEmulator {
     ///
     /// The handler frames the reply in the application's current S8C1T mode.
     /// Silently dropped when the handler has no write channel.
-    pub fn write_gui_reply(&self, reply: &GuiReply) {
-        self.internal.handler.write_gui_reply(reply);
+    pub fn write_gui_reply(&mut self, reply: &GuiReply) {
+        self.internal.handler.handle_gui_reply(reply);
     }
 
     /// Write as many chunks of the paced reply streams as the reply queue has
@@ -2225,7 +2225,7 @@ mod tests {
 
     #[test]
     fn write_gui_reply_delivers_framed_bytes_on_write_channel() {
-        let (emu, rx) = TerminalEmulator::new_headless(None);
+        let (mut emu, rx) = TerminalEmulator::new_headless(None);
         emu.write_gui_reply(&GuiReply::WindowPosition { x: 10, y: 20 });
         match rx.try_recv() {
             Ok(PtyWrite::Write(bytes)) => assert_eq!(bytes, b"\x1b[3;10;20t".to_vec()),
@@ -2291,6 +2291,43 @@ mod tests {
             emu.receive_consent_answer(id, ConsentAnswer::Decided(ConsentDecision::Allowed)),
             ConsentReceipt::Ignored,
             "an answer is accepted once"
+        );
+    }
+
+    #[test]
+    fn an_allowed_kitty_clipboard_read_reaches_the_gui_queue_without_more_output() {
+        use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision};
+        use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+        use freminal_common::config::KittyClipboardReadPolicy;
+        use freminal_common::host_capabilities::{HostCapabilities, KittyClipboardSupport};
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.internal
+            .handler
+            .set_host_capabilities(HostCapabilities {
+                kitty_clipboard: KittyClipboardSupport {
+                    read_policy: KittyClipboardReadPolicy::Ask,
+                    ..KittyClipboardSupport::CONSERVATIVE
+                },
+                ..HostCapabilities::default()
+            });
+        // `dGV4dC9wbGFpbg==` is "text/plain".
+        emu.handle_incoming_data(b"\x1b]5522;type=read;dGV4dC9wbGFpbg==\x1b\\");
+        let id = std::mem::take(&mut emu.internal.window_commands)
+            .into_iter()
+            .find_map(|command| match command {
+                WindowManipulation::RequestConsent { id, .. } => Some(id),
+                _ => None,
+            })
+            .expect("the read asks the user");
+
+        let _ = emu.receive_consent_answer(id, ConsentAnswer::Decided(ConsentDecision::Allowed));
+
+        assert!(
+            emu.internal
+                .window_commands
+                .iter()
+                .any(|command| matches!(command, WindowManipulation::ReadClipboardContent { .. })),
+            "the permitted read is queued for the GUI at once"
         );
     }
 

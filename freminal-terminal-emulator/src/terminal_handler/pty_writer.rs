@@ -363,11 +363,11 @@ impl TerminalHandler {
             GuiReply::KittyClipboardWrite { tag, status } => {
                 self.answer_kitty_clipboard_write(tag.as_ref(), *status);
             }
-            // The read answer is framed into packets by the read state machine;
-            // until that consumes it, only its shape is logged, never a name
-            // or any bytes.
+            // A read answer is not one reply but a paced stream of packets, run
+            // by the read state machine, which needs `&mut self`:
+            // `handle_gui_reply` routes it there. Written here it is not sent.
             GuiReply::KittyClipboardData { outcome, .. } => {
-                tracing::debug!(?outcome, "kitty clipboard read answer received");
+                tracing::debug!(?outcome, "kitty clipboard read answer not written raw");
             }
         }
     }

@@ -225,6 +225,7 @@ impl TerminalHandler {
             consent_requests: _, // not screen state; a reset must not orphan a shown prompt: survives both
             paced_replies: _, // a transfer is not screen state; a reset must not truncate one: survives both
             kitty_clipboard_write,
+            kitty_clipboard_reads: _, // a read in flight and its allow-list are not screen state: survive both
         } = self;
 
         // ── Reset by both kinds ──────────────────────────────────────────
@@ -275,21 +276,19 @@ impl TerminalHandler {
                 *sixel_shared_palette = None;
                 reset_parser_modes(vt52_mode, vt52_saved_charset, vt52_saved_modes, s8c1t_mode);
             }
-            ResetKind::Soft => {
-                soft_reset_buffer(buffer, saved_decsc);
-                // Soft keeps (today's behaviour, no table row): the REP
-                // character, FTCS state, the running command's `fid` (the
-                // shell's command is still running), the colour overrides, ?40, the
-                // sixel and S8C1T/DECANM state (and with it the pre-VT52
-                // charset and modes, which leaving VT52 mode restores; DECSTR
-                // is a CSI sequence, which VT52 mode never dispatches, so no
-                // save is held when it arrives), ?7727, ?2048, OSC 99
-                // accumulators, in-flight image transfers and placements.
-                // It also keeps every program-status record: the Program
-                // Status Protocol's "Records and ids" section says RIS removes them
-                // and DECSTR does not, because the records describe programs
-                // the terminal is hosting, not modes DECSTR resets.
-            }
+            // Soft keeps (today's behaviour, no table row): the REP
+            // character, FTCS state, the running command's `fid` (the
+            // shell's command is still running), the colour overrides, ?40, the
+            // sixel and S8C1T/DECANM state (and with it the pre-VT52
+            // charset and modes, which leaving VT52 mode restores; DECSTR
+            // is a CSI sequence, which VT52 mode never dispatches, so no
+            // save is held when it arrives), ?7727, ?2048, OSC 99
+            // accumulators, in-flight image transfers and placements.
+            // It also keeps every program-status record: the Program
+            // Status Protocol's "Records and ids" section says RIS removes them
+            // and DECSTR does not, because the records describe programs
+            // the terminal is hosting, not modes DECSTR resets.
+            ResetKind::Soft => soft_reset_buffer(buffer, saved_decsc),
         }
     }
 }

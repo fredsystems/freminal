@@ -26,6 +26,8 @@ flate2.workspace = true
 freminal-buffer = { path = "../freminal-buffer" }
 rmp-serde.workspace = true
 serde.workspace = true
+sha2.workspace = true
+subtle.workspace = true
 freminal-common = { path = "../freminal-common" }
 image.workspace = true
 portable-pty = { path = "../portable-pty" }

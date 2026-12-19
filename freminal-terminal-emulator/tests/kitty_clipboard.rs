@@ -12,18 +12,29 @@
 //! once. The expected bytes are literal on purpose: a helper that built them
 //! would repeat the production logic and could not catch a regression in it.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use crossbeam_channel::Receiver;
-use freminal_common::base64::encode;
+use freminal_common::base64::{decode, encode};
+use freminal_common::buffer_states::consent::{
+    ClipboardLocation as ConsentLocation, ClipboardOperation, ConsentAnswer, ConsentDecision,
+    ConsentId, ConsentNotAsked, ConsentProtocol, SessionChoice,
+};
 use freminal_common::buffer_states::kitty_clipboard::{ClipboardLocation, RequestTag};
-use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+use freminal_common::buffer_states::window_manipulation::{
+    KittyClipboardReadRequest, WindowManipulation,
+};
+use freminal_common::config::KittyClipboardReadPolicy;
 use freminal_common::host_capabilities::{
     ClipboardMimeSupport, HostCapabilities, KittyClipboardSupport, PrimarySelection,
 };
 use freminal_common::pty_write::PtyWrite;
-use freminal_terminal_emulator::io::{GuiReply, KittyClipboardStatus};
+use freminal_terminal_emulator::io::{GuiReply, KittyClipboardReadOutcome, KittyClipboardStatus};
 use freminal_terminal_emulator::state::internal::TerminalState;
 use freminal_terminal_emulator::terminal_handler::{
-    MAX_KITTY_CLIPBOARD_WRITE_BYTES, MAX_KITTY_CLIPBOARD_WRITE_TYPES,
+    ConsentReceipt, KITTY_CLIPBOARD_DATA_CHUNK_BYTES, MAX_KITTY_CLIPBOARD_READ_TYPES,
+    MAX_KITTY_CLIPBOARD_WRITE_BYTES, MAX_KITTY_CLIPBOARD_WRITE_TYPES, PacedProgress, PumpTrigger,
 };
 
 /// A host whose clipboard carries any type and has PRIMARY.
@@ -813,4 +824,874 @@ fn nothing_of_a_write_is_shown_by_debug() {
     let shown = format!("{:?}", rig.writes());
     assert!(!shown.contains("SECRET"), "got {shown}");
     assert!(!shown.contains("text/plain"), "got {shown}");
+}
+
+// ── Reads ───────────────────────────────────────────────────────────────────
+//
+// A read is answered in stages: the PTY thread checks the policy and asks the
+// user, the GUI reads the selection, and the PTY thread streams the answer. The
+// tests play the other two parts: they answer the consent request and send the
+// `GuiReply` the GUI would. Expected bytes are literal, with base64 worked out
+// by hand.
+
+/// A host that lets reads be offered to the user.
+const ASKING: KittyClipboardSupport = KittyClipboardSupport {
+    read_policy: KittyClipboardReadPolicy::Ask,
+    ..ANY_MIME_WITH_PRIMARY
+};
+
+/// A host whose user has switched reads off.
+const REFUSING: KittyClipboardSupport = ANY_MIME_WITH_PRIMARY;
+
+/// A host with reads on and no PRIMARY selection.
+const ASKING_WITHOUT_PRIMARY: KittyClipboardSupport = KittyClipboardSupport {
+    primary: PrimarySelection::Unavailable,
+    ..ASKING
+};
+
+/// The request for `names`, with `meta` (for example `:id=r1`) after the type.
+fn read_of(meta: &str, names: &[&str]) -> Vec<u8> {
+    osc(&format!(
+        "type=read{meta};{}",
+        encode(names.join(" ").as_bytes())
+    ))
+}
+
+/// `:name=` and `:pw=` metadata, base64 encoded as the protocol requires.
+fn credentials(name: &str, pw: &str) -> String {
+    format!(
+        ":name={}:pw={}",
+        encode(name.as_bytes()),
+        encode(pw.as_bytes())
+    )
+}
+
+/// A read answer packet, 7-bit framed. `rest` follows `type=read:status=`.
+fn read_reply(rest: &str) -> Vec<u8> {
+    format!("\x1b]5522;type=read:status={rest}\x1b\\").into_bytes()
+}
+
+fn joined(parts: &[Vec<u8>]) -> Vec<u8> {
+    parts.concat()
+}
+
+/// What the GUI answers a read of `types` with.
+fn data_reply(id: &str, types: &[(&str, &[u8])]) -> GuiReply {
+    GuiReply::KittyClipboardData {
+        tag: RequestTag::sanitise(id.as_bytes()),
+        outcome: KittyClipboardReadOutcome::Types(
+            types
+                .iter()
+                .map(|(name, bytes)| ((*name).to_owned(), Arc::from(*bytes)))
+                .collect(),
+        ),
+    }
+}
+
+fn listing_reply(id: &str, names: &[&str]) -> GuiReply {
+    GuiReply::KittyClipboardData {
+        tag: RequestTag::sanitise(id.as_bytes()),
+        outcome: KittyClipboardReadOutcome::List(names.iter().map(|n| (*n).to_owned()).collect()),
+    }
+}
+
+/// What a drained list of window commands holds that a read cares about.
+struct ReadCommands {
+    consents: Vec<(ConsentId, ConsentProtocol, SessionChoice)>,
+    reads: Vec<(Option<String>, ClipboardLocation, KittyClipboardReadRequest)>,
+}
+
+impl ReadCommands {
+    /// Whether neither a prompt nor a read was queued.
+    const fn is_quiet(&self) -> bool {
+        self.consents.is_empty() && self.reads.is_empty()
+    }
+}
+
+impl Rig {
+    fn read_commands(&mut self) -> ReadCommands {
+        let mut seen = ReadCommands {
+            consents: Vec::new(),
+            reads: Vec::new(),
+        };
+        for command in std::mem::take(&mut self.state.window_commands) {
+            match command {
+                WindowManipulation::RequestConsent {
+                    id,
+                    protocol,
+                    session,
+                } => seen.consents.push((id, protocol, session)),
+                WindowManipulation::ReadClipboardContent {
+                    tag,
+                    location,
+                    request,
+                } => seen
+                    .reads
+                    .push((tag.map(|t| t.as_str().to_owned()), location, request)),
+                _ => {}
+            }
+        }
+        seen
+    }
+
+    fn answer_consent(&mut self, id: ConsentId, decision: ConsentDecision) -> ConsentReceipt {
+        self.state
+            .deliver_consent(id, ConsentAnswer::Decided(decision))
+    }
+
+    fn gui_answers(&mut self, reply: &GuiReply) {
+        self.state.handler.handle_gui_reply(reply);
+    }
+}
+
+/// The names a read request carries.
+fn names_of(request: &KittyClipboardReadRequest) -> Vec<String> {
+    match request {
+        KittyClipboardReadRequest::Types(names) => names
+            .iter()
+            .map(|n| String::from_utf8_lossy(n.as_slice()).into_owned())
+            .collect(),
+        KittyClipboardReadRequest::List => panic!("expected a read of types"),
+    }
+}
+
+/// Run a read of `text/plain` with `meta` through consent, answering with
+/// `decision`, and return the consent request that was asked.
+fn ask_and_answer(
+    rig: &mut Rig,
+    meta: &str,
+    decision: ConsentDecision,
+) -> (ConsentProtocol, SessionChoice) {
+    rig.feed(&read_of(meta, &["text/plain"]));
+    let seen = rig.read_commands();
+    let [(id, protocol, session)] = seen.consents.as_slice() else {
+        panic!("one consent request, got {}", seen.consents.len());
+    };
+    let (id, protocol, session) = (*id, protocol.clone(), *session);
+    assert!(seen.reads.is_empty(), "nothing is read before the answer");
+    let _ = rig.answer_consent(id, decision);
+    (protocol, session)
+}
+
+#[test]
+fn a_listing_is_served_with_no_prompt_and_streamed_after_the_gui_answers() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&osc("type=read:id=l1;."));
+    let seen = rig.read_commands();
+    assert!(seen.consents.is_empty(), "a listing never prompts");
+    assert_eq!(
+        seen.reads,
+        vec![(
+            Some("l1".to_owned()),
+            ClipboardLocation::Clipboard,
+            KittyClipboardReadRequest::List
+        )]
+    );
+    assert_eq!(rig.out(), b"", "nothing is sent until the GUI answers");
+
+    rig.gui_answers(&listing_reply("l1", &["text/plain", "image/png"]));
+    assert_eq!(
+        rig.out(),
+        joined(&[
+            read_reply("OK:id=l1"),
+            read_reply("DATA:id=l1:mime=Lg==;dGV4dC9wbGFpbiBpbWFnZS9wbmcK"),
+            read_reply("DONE:id=l1"),
+        ])
+    );
+}
+
+#[test]
+fn the_base64_form_of_the_dot_is_a_listing_too() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&osc("type=read;Lg=="));
+    let seen = rig.read_commands();
+    assert!(matches!(seen.consents.as_slice(), []));
+    assert_eq!(seen.reads.len(), 1);
+    assert_eq!(seen.reads[0].2, KittyClipboardReadRequest::List);
+}
+
+#[test]
+fn an_empty_listing_is_ok_then_done() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&osc("type=read;."));
+    let _ = rig.read_commands();
+    rig.gui_answers(&listing_reply("", &[]));
+    assert_eq!(rig.out(), joined(&[read_reply("OK"), read_reply("DONE")]));
+}
+
+#[test]
+fn a_long_listing_is_chunked_at_4096_raw_bytes() {
+    let names: Vec<String> = (0..600).map(|n| format!("application/x-t{n:04}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&osc("type=read:id=big;."));
+    let _ = rig.read_commands();
+    rig.gui_answers(&listing_reply("big", &refs));
+
+    let out = String::from_utf8(rig.out()).expect("ASCII");
+    let mut text = Vec::new();
+    let mut data_packets = 0;
+    for packet in out.split("\x1b\\").filter(|p| !p.is_empty()) {
+        let Some((head, payload)) = packet.rsplit_once(';') else {
+            continue;
+        };
+        if head.contains("status=DATA") {
+            data_packets += 1;
+            assert!(head.contains(":mime=Lg=="), "{head}");
+            let raw = decode(payload.as_bytes()).expect("base64");
+            assert!(raw.len() <= KITTY_CLIPBOARD_DATA_CHUNK_BYTES);
+            text.extend(raw);
+        }
+    }
+    assert!(data_packets >= 2, "{data_packets}");
+    let mut expected = names.join(" ");
+    expected.push('\n');
+    assert_eq!(text, expected.into_bytes());
+}
+
+#[test]
+fn a_read_asks_first_and_an_allow_streams_the_data_in_order() {
+    let mut rig = Rig::new(ASKING);
+    let (protocol, session) = ask_and_answer(&mut rig, ":id=r1", ConsentDecision::Allowed);
+    assert_eq!(
+        protocol,
+        ConsentProtocol::clipboard(ClipboardOperation::Read, ConsentLocation::Clipboard, None)
+    );
+    assert_eq!(session, SessionChoice::NotOffered);
+
+    let seen = rig.read_commands();
+    assert_eq!(
+        seen.reads,
+        vec![(
+            Some("r1".to_owned()),
+            ClipboardLocation::Clipboard,
+            KittyClipboardReadRequest::Types(vec![
+                freminal_common::buffer_states::kitty_clipboard::ClipboardBytes::new(
+                    b"text/plain".to_vec()
+                )
+            ])
+        )]
+    );
+    assert_eq!(rig.out(), b"");
+
+    rig.gui_answers(&data_reply(
+        "r1",
+        &[("text/plain", b"hello"), ("image/png", b"ab")],
+    ));
+    assert_eq!(
+        rig.out(),
+        joined(&[
+            read_reply("OK:id=r1"),
+            read_reply("DATA:id=r1:mime=dGV4dC9wbGFpbg==;aGVsbG8="),
+            read_reply("DATA:id=r1:mime=aW1hZ2UvcG5n;YWI="),
+            read_reply("DONE:id=r1"),
+        ])
+    );
+}
+
+#[test]
+fn a_denied_read_is_eperm_and_nothing_is_read() {
+    let mut rig = Rig::new(ASKING);
+    let _ = ask_and_answer(&mut rig, ":id=d1", ConsentDecision::Denied);
+    assert_eq!(rig.out(), read_reply("EPERM:id=d1"));
+    assert!(rig.read_commands().is_quiet());
+}
+
+#[test]
+fn a_request_nobody_could_be_asked_about_is_ebusy_not_eperm() {
+    for reason in [
+        ConsentNotAsked::ReportBudgetFull,
+        ConsentNotAsked::PromptQueueFull,
+    ] {
+        let mut rig = Rig::new(ASKING);
+        rig.feed(&read_of(":id=n1", &["text/plain"]));
+        let seen = rig.read_commands();
+        let id = seen.consents[0].0;
+        let receipt = rig
+            .state
+            .deliver_consent(id, ConsentAnswer::NotAsked(reason));
+        assert!(matches!(receipt, ConsentReceipt::NotAsked { .. }));
+        assert_eq!(rig.out(), read_reply("EBUSY:id=n1"), "{reason:?}");
+        assert!(rig.read_commands().is_quiet());
+    }
+}
+
+#[test]
+fn the_prompt_shows_the_claimed_name_sanitised_and_never_decides_the_requester() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&read_of(
+        &format!(":name={}", encode("my\u{1b}[31mapp\u{202e}".as_bytes())),
+        &["text/plain"],
+    ));
+    let seen = rig.read_commands();
+    assert_eq!(
+        seen.consents[0].1,
+        ConsentProtocol::clipboard(
+            ClipboardOperation::Read,
+            ConsentLocation::Clipboard,
+            Some("my[31mapp")
+        )
+    );
+    assert_eq!(seen.consents[0].2, SessionChoice::NotOffered);
+}
+
+#[test]
+fn a_primary_read_asks_about_primary_and_answers_loc_on_ok_only() {
+    let mut rig = Rig::new(ASKING);
+    let (protocol, _) = ask_and_answer(&mut rig, ":id=p1:loc=primary", ConsentDecision::Allowed);
+    assert_eq!(
+        protocol,
+        ConsentProtocol::clipboard(ClipboardOperation::Read, ConsentLocation::Primary, None)
+    );
+    let seen = rig.read_commands();
+    assert_eq!(seen.reads[0].1, ClipboardLocation::Primary);
+    rig.gui_answers(&data_reply("p1", &[("text/plain", b"x")]));
+    assert_eq!(
+        rig.out(),
+        joined(&[
+            read_reply("OK:loc=primary:id=p1"),
+            read_reply("DATA:id=p1:mime=dGV4dC9wbGFpbg==;eA=="),
+            read_reply("DONE:id=p1"),
+        ])
+    );
+}
+
+#[test]
+fn a_session_allow_skips_the_prompt_for_the_next_read_with_the_same_password() {
+    let mut rig = Rig::new(ASKING);
+    let meta = format!(":id=s1{}", credentials("app", "hunter2"));
+    let (_, session) = ask_and_answer(&mut rig, &meta, ConsentDecision::AllowedForSession);
+    assert_eq!(
+        session,
+        SessionChoice::Offered,
+        "pw and name offer a session"
+    );
+    assert_eq!(
+        rig.read_commands().reads.len(),
+        1,
+        "the first read goes ahead"
+    );
+    rig.gui_answers(&data_reply("s1", &[("text/plain", b"one")]));
+    let _ = rig.out();
+
+    rig.feed(&read_of(
+        &format!(":id=s2{}", credentials("app", "hunter2")),
+        &["text/plain"],
+    ));
+    let seen = rig.read_commands();
+    assert!(seen.consents.is_empty(), "no prompt the second time");
+    assert_eq!(seen.reads.len(), 1);
+    rig.gui_answers(&data_reply("s2", &[("text/plain", b"two")]));
+    let out = rig.out();
+    assert!(out.starts_with(&read_reply("OK:id=s2")), "{out:?}");
+}
+
+#[test]
+fn an_allow_for_one_session_read_does_not_cover_another_password_a_missing_name_or_a_missing_pw() {
+    let mut rig = Rig::new(ASKING);
+    let meta = format!(":id=s1{}", credentials("app", "hunter2"));
+    let _ = ask_and_answer(&mut rig, &meta, ConsentDecision::AllowedForSession);
+    let _ = rig.read_commands();
+    rig.gui_answers(&data_reply("s1", &[("text/plain", b"one")]));
+    let _ = rig.out();
+
+    let other_password = credentials("app", "hunter3");
+    let pw_without_name = format!(":pw={}", encode(b"hunter2"));
+    let name_without_pw = format!(":name={}", encode(b"app"));
+    for (what, meta) in [
+        ("another password", other_password),
+        ("pw without name", pw_without_name),
+        ("name without pw", name_without_pw),
+    ] {
+        rig.feed(&read_of(&meta, &["text/plain"]));
+        let seen = rig.read_commands();
+        assert_eq!(seen.consents.len(), 1, "{what} prompts");
+        assert!(seen.reads.is_empty(), "{what}");
+        let _ = rig.answer_consent(seen.consents[0].0, ConsentDecision::Denied);
+        assert_eq!(rig.out(), read_reply("EPERM"), "{what}");
+    }
+}
+
+#[test]
+fn a_password_without_a_name_prompts_with_no_session_choice() {
+    let mut rig = Rig::new(ASKING);
+    let meta = format!(":pw={}", encode(b"hunter2"));
+    let (_, session) = ask_and_answer(&mut rig, &meta, ConsentDecision::Allowed);
+    assert_eq!(session, SessionChoice::NotOffered);
+}
+
+#[test]
+fn an_empty_password_is_no_password() {
+    let mut rig = Rig::new(ASKING);
+    let meta = credentials("app", "");
+    let (_, session) = ask_and_answer(&mut rig, &meta, ConsentDecision::AllowedForSession);
+    assert_eq!(session, SessionChoice::NotOffered);
+    let _ = rig.read_commands();
+    rig.gui_answers(&data_reply("", &[]));
+    let _ = rig.out();
+    rig.feed(&read_of(&meta, &["text/plain"]));
+    assert_eq!(rig.read_commands().consents.len(), 1, "still prompts");
+}
+
+#[test]
+fn an_allow_without_a_session_offer_stores_nothing() {
+    let mut rig = Rig::new(ASKING);
+    // `AllowedForSession` arrives although none was offered (no password).
+    let _ = ask_and_answer(&mut rig, "", ConsentDecision::AllowedForSession);
+    let _ = rig.read_commands();
+    rig.gui_answers(&data_reply("", &[]));
+    let _ = rig.out();
+    rig.feed(&read_of("", &["text/plain"]));
+    assert_eq!(rig.read_commands().consents.len(), 1);
+}
+
+#[test]
+fn the_allow_list_survives_ris_and_decstr() {
+    for (what, reset) in [("RIS", &b"\x1bc"[..]), ("DECSTR", &b"\x1b[!p"[..])] {
+        let mut rig = Rig::new(ASKING);
+        let meta = format!(":id=a1{}", credentials("app", "hunter2"));
+        let _ = ask_and_answer(&mut rig, &meta, ConsentDecision::AllowedForSession);
+        let _ = rig.read_commands();
+        rig.gui_answers(&data_reply("a1", &[("text/plain", b"x")]));
+        let _ = rig.out();
+
+        rig.feed(reset);
+        let _ = rig.out();
+        rig.feed(&read_of(&meta, &["text/plain"]));
+        let seen = rig.read_commands();
+        assert!(seen.consents.is_empty(), "{what}: no prompt");
+        assert_eq!(seen.reads.len(), 1, "{what}");
+    }
+}
+
+#[test]
+fn a_reset_leaves_a_read_in_flight_alone() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&read_of(":id=f1", &["text/plain"]));
+    let id = rig.read_commands().consents[0].0;
+    rig.feed(b"\x1bc");
+    let _ = rig.answer_consent(id, ConsentDecision::Allowed);
+    assert_eq!(rig.read_commands().reads.len(), 1, "the read carries on");
+    rig.feed(b"\x1b[!p");
+    rig.gui_answers(&data_reply("f1", &[("text/plain", b"x")]));
+    let out = rig.out();
+    assert!(out.starts_with(&read_reply("OK:id=f1")), "{out:?}");
+}
+
+#[test]
+fn a_second_read_is_ebusy_while_a_prompt_is_open_while_the_gui_has_one_and_while_streaming() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&read_of(":id=first", &["text/plain"]));
+    let id = rig.read_commands().consents[0].0;
+
+    rig.feed(&read_of(":id=second", &["text/plain"]));
+    assert_eq!(rig.out(), read_reply("EBUSY:id=second"), "while asking");
+    assert!(rig.read_commands().consents.is_empty(), "no second prompt");
+
+    let _ = rig.answer_consent(id, ConsentDecision::Allowed);
+    assert_eq!(rig.read_commands().reads.len(), 1);
+    rig.feed(&osc("type=read:id=third;."));
+    assert_eq!(rig.out(), read_reply("EBUSY:id=third"), "with the GUI");
+    assert!(rig.read_commands().is_quiet());
+
+    rig.gui_answers(&data_reply("first", &[("text/plain", b"x")]));
+    let out = rig.out();
+    assert!(out.starts_with(&read_reply("OK:id=first")), "{out:?}");
+    // Streamed to the end in one pump: the read is no longer in flight.
+    rig.feed(&osc("type=read:id=fourth;."));
+    assert_eq!(rig.read_commands().reads.len(), 1, "free again after DONE");
+}
+
+#[test]
+fn a_second_read_is_ebusy_while_the_first_is_still_being_streamed() {
+    let (tx, rx) = crossbeam_channel::bounded::<PtyWrite>(2048);
+    let queued = Arc::new(AtomicUsize::new(0));
+    let mut state = TerminalState::new(tx, None);
+    state.handler.set_reply_budget(Arc::clone(&queued));
+    state.handler.set_host_capabilities(HostCapabilities {
+        kitty_clipboard: ASKING,
+        ..HostCapabilities::default()
+    });
+    state.handle_incoming_data(&osc("type=read:id=big;."));
+    state.window_commands.clear();
+    // 2 MiB of listing text is far more than one pump queues.
+    let names: Vec<String> = (0..60_000)
+        .map(|n| format!("application/x-type-{n:06}"))
+        .collect();
+    let reply = GuiReply::KittyClipboardData {
+        tag: RequestTag::sanitise(b"big"),
+        outcome: KittyClipboardReadOutcome::List(names),
+    };
+    state.handler.handle_gui_reply(&reply);
+    assert_ne!(
+        state.handler.pump_paced_replies(PumpTrigger::Timer),
+        PacedProgress::Idle,
+        "the stream is not finished"
+    );
+
+    while rx.try_recv().is_ok() {}
+    queued.store(0, Ordering::Relaxed);
+    state.handle_incoming_data(&osc("type=read:id=late;."));
+    let mut seen = Vec::new();
+    while let Ok(PtyWrite::Write(bytes)) = rx.try_recv() {
+        seen.extend(bytes);
+    }
+    let text = String::from_utf8_lossy(&seen);
+    assert!(text.contains("status=EBUSY:id=late"), "{text:.200}");
+}
+
+#[test]
+fn a_dropped_read_command_is_answered_ebusy_and_frees_the_pane() {
+    // The PTY thread answers a read the GUI never saw (over its report budget)
+    // with this reply.
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&osc("type=read:id=x1;."));
+    let _ = rig.read_commands();
+    rig.gui_answers(&GuiReply::KittyClipboardData {
+        tag: RequestTag::sanitise(b"x1"),
+        outcome: KittyClipboardReadOutcome::Error(KittyClipboardStatus::Ebusy),
+    });
+    assert_eq!(rig.out(), read_reply("EBUSY:id=x1"));
+    rig.feed(&osc("type=read;."));
+    assert_eq!(rig.read_commands().reads.len(), 1);
+}
+
+#[test]
+fn a_gui_error_is_one_status_packet() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&osc("type=read:id=e1;."));
+    let _ = rig.read_commands();
+    rig.gui_answers(&GuiReply::KittyClipboardData {
+        tag: RequestTag::sanitise(b"e1"),
+        outcome: KittyClipboardReadOutcome::Error(KittyClipboardStatus::Enosys),
+    });
+    assert_eq!(rig.out(), read_reply("ENOSYS:id=e1"));
+}
+
+#[test]
+fn a_gui_answer_with_no_read_waiting_is_ignored() {
+    let mut rig = Rig::new(ASKING);
+    rig.gui_answers(&data_reply("zz", &[("text/plain", b"x")]));
+    assert_eq!(rig.out(), b"");
+}
+
+#[test]
+fn an_invalid_read_is_ignored_with_no_reply_and_no_command() {
+    let bare_item = osc("type=read:oops;.");
+    let bad_name = osc(&format!("type=read:name=!!!;{}", encode(b"text/plain")));
+    let bad_pw = osc(&format!("type=read:pw=!!!;{}", encode(b"text/plain")));
+    for (what, packet) in [
+        ("no payload", osc("type=read")),
+        ("an empty payload", osc("type=read;")),
+        ("a payload that is not base64", osc("type=read;!!!")),
+        ("only spaces", read_of("", &["   "])),
+        ("bad base64 in name", bad_name),
+        ("bad base64 in pw", bad_pw),
+        ("a bare metadata item", bare_item),
+    ] {
+        let mut rig = Rig::new(ASKING);
+        rig.feed(&packet);
+        assert_eq!(rig.out(), b"", "{what}");
+        let seen = rig.read_commands();
+        assert!(seen.consents.is_empty() && seen.reads.is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn an_invalid_read_is_ignored_even_while_another_is_in_flight() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&read_of(":id=first", &["text/plain"]));
+    let _ = rig.read_commands();
+    rig.feed(&osc("type=read:id=bad;"));
+    assert_eq!(rig.out(), b"", "not EBUSY");
+}
+
+#[test]
+fn reads_are_refused_with_eperm_when_the_policy_is_off_listing_included() {
+    for (what, packet) in [
+        ("a read", read_of(":id=o1", &["text/plain"])),
+        ("a listing", osc("type=read:id=o1;.")),
+    ] {
+        let mut rig = Rig::new(REFUSING);
+        rig.feed(&packet);
+        assert_eq!(rig.out(), read_reply("EPERM:id=o1"), "{what}");
+        let seen = rig.read_commands();
+        assert!(seen.consents.is_empty() && seen.reads.is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn a_policy_switched_off_while_the_prompt_is_open_refuses_the_read() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&read_of(":id=w1", &["text/plain"]));
+    let id = rig.read_commands().consents[0].0;
+    rig.state.handler.set_host_capabilities(HostCapabilities {
+        kitty_clipboard: REFUSING,
+        ..HostCapabilities::default()
+    });
+    let _ = rig.answer_consent(id, ConsentDecision::Allowed);
+    assert_eq!(rig.out(), read_reply("EPERM:id=w1"));
+    assert!(rig.read_commands().reads.is_empty(), "nothing was read");
+}
+
+#[test]
+fn an_unavailable_primary_is_enosys_for_a_read_and_for_a_listing() {
+    for (what, packet) in [
+        ("a read", read_of(":id=n1:loc=primary", &["text/plain"])),
+        ("a listing", osc("type=read:id=n1:loc=primary;.")),
+    ] {
+        let mut rig = Rig::new(ASKING_WITHOUT_PRIMARY);
+        rig.feed(&packet);
+        assert_eq!(rig.out(), read_reply("ENOSYS:id=n1"), "{what}");
+        let seen = rig.read_commands();
+        assert!(seen.consents.is_empty() && seen.reads.is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn the_clipboard_still_reads_when_primary_is_unavailable() {
+    let mut rig = Rig::new(ASKING_WITHOUT_PRIMARY);
+    rig.feed(&osc("type=read;."));
+    assert_eq!(rig.read_commands().reads.len(), 1);
+}
+
+#[test]
+fn more_than_the_type_cap_keeps_the_first_names_and_asks_once() {
+    let names: Vec<String> = (0..MAX_KITTY_CLIPBOARD_READ_TYPES + 6)
+        .map(|n| format!("x/{n}"))
+        .collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&read_of(":id=m1", &refs));
+    let id = rig.read_commands().consents[0].0;
+    let _ = rig.answer_consent(id, ConsentDecision::Allowed);
+    let seen = rig.read_commands();
+    assert_eq!(
+        names_of(&seen.reads[0].2),
+        names[..MAX_KITTY_CLIPBOARD_READ_TYPES].to_vec()
+    );
+    assert_eq!(rig.out(), b"", "no EFBIG: a read has no such code");
+}
+
+#[test]
+fn duplicate_and_unusable_names_are_left_out_of_the_request() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&read_of(
+        ":id=u1",
+        &["text/plain", "text/plain", "bad\u{1}name", "image/png"],
+    ));
+    let id = rig.read_commands().consents[0].0;
+    let _ = rig.answer_consent(id, ConsentDecision::Allowed);
+    let seen = rig.read_commands();
+    assert_eq!(names_of(&seen.reads[0].2), ["text/plain", "image/png"]);
+}
+
+#[test]
+fn a_read_of_only_unusable_names_is_ok_then_done_without_a_prompt() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&read_of(":id=z1", &["bad\u{1}name"]));
+    let seen = rig.read_commands();
+    assert!(seen.consents.is_empty() && seen.reads.is_empty());
+    assert_eq!(
+        rig.out(),
+        joined(&[read_reply("OK:id=z1"), read_reply("DONE:id=z1")])
+    );
+}
+
+#[test]
+fn a_type_the_gui_could_not_read_is_simply_absent() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&read_of(":id=o2", &["text/plain", "image/png"]));
+    let id = rig.read_commands().consents[0].0;
+    let _ = rig.answer_consent(id, ConsentDecision::Allowed);
+    let _ = rig.read_commands();
+    rig.gui_answers(&data_reply("o2", &[("image/png", b"ab")]));
+    assert_eq!(
+        rig.out(),
+        joined(&[
+            read_reply("OK:id=o2"),
+            read_reply("DATA:id=o2:mime=aW1hZ2UvcG5n;YWI="),
+            read_reply("DONE:id=o2"),
+        ])
+    );
+    rig.feed(&read_of(":id=o3", &["text/plain"]));
+    let id = rig.read_commands().consents[0].0;
+    let _ = rig.answer_consent(id, ConsentDecision::Allowed);
+    let _ = rig.read_commands();
+    rig.gui_answers(&data_reply("o3", &[]));
+    assert_eq!(
+        rig.out(),
+        joined(&[read_reply("OK:id=o3"), read_reply("DONE:id=o3")]),
+        "none available"
+    );
+}
+
+#[test]
+fn data_chunks_are_at_most_4096_raw_bytes_each_padded() {
+    let total = KITTY_CLIPBOARD_DATA_CHUNK_BYTES * 2 + 1;
+    let data = vec![b'x'; total];
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&read_of(":id=c1", &["text/plain"]));
+    let id = rig.read_commands().consents[0].0;
+    let _ = rig.answer_consent(id, ConsentDecision::Allowed);
+    let _ = rig.read_commands();
+    rig.gui_answers(&data_reply("c1", &[("text/plain", &data)]));
+
+    let out = String::from_utf8(rig.out()).expect("ASCII");
+    let lens: Vec<usize> = out
+        .split("\x1b\\")
+        .filter(|p| p.contains("status=DATA"))
+        .map(|p| p.rsplit_once(';').expect("a payload").1.len())
+        .collect();
+    // 4096 raw bytes is 5464 characters with padding; one byte is `eA==`.
+    assert_eq!(lens, vec![5464, 5464, 4]);
+}
+
+#[test]
+fn a_multi_megabyte_read_is_paced_under_a_stalled_writer_and_nothing_is_dropped() {
+    const TOTAL: usize = 3 * 1024 * 1024 + 17;
+    let data: Vec<u8> = (0..TOTAL)
+        .map(|n| u8::try_from(n % 251).unwrap_or(0))
+        .collect();
+
+    let (tx, rx) = crossbeam_channel::bounded::<PtyWrite>(1024);
+    let queued = Arc::new(AtomicUsize::new(0));
+    let mut state = TerminalState::new(tx, None);
+    state.handler.set_reply_budget(Arc::clone(&queued));
+    state.handler.set_host_capabilities(HostCapabilities {
+        kitty_clipboard: ASKING,
+        ..HostCapabilities::default()
+    });
+    state.handle_incoming_data(&read_of(":id=big", &["application/octet-stream"]));
+    let id = std::mem::take(&mut state.window_commands)
+        .into_iter()
+        .find_map(|c| match c {
+            WindowManipulation::RequestConsent { id, .. } => Some(id),
+            _ => None,
+        })
+        .expect("a consent request");
+    let _ = state.deliver_consent(id, ConsentAnswer::Decided(ConsentDecision::Allowed));
+    state.window_commands.clear();
+    state.handler.handle_gui_reply(&data_reply(
+        "big",
+        &[("application/octet-stream", data.as_slice())],
+    ));
+
+    // The writer is stalled: nothing drains. The stream must stop, not drop.
+    let mut progress = PacedProgress::Yielded;
+    for _ in 0..10_000 {
+        progress = state.handler.pump_paced_replies(PumpTrigger::Timer);
+        if progress != PacedProgress::Yielded {
+            break;
+        }
+    }
+    assert_eq!(progress, PacedProgress::Blocked, "the queue is full");
+    let stalled = queued.load(Ordering::Relaxed);
+    assert!(stalled > 0 && stalled < TOTAL, "{stalled} bytes are queued");
+    assert_eq!(state.handler.dropped_replies(), 0);
+
+    // The writer wakes up and drains as the pump retries.
+    let mut wire = Vec::new();
+    for _ in 0..100_000 {
+        while let Ok(PtyWrite::Write(bytes)) = rx.try_recv() {
+            queued.fetch_sub(bytes.len(), Ordering::Relaxed);
+            wire.extend(bytes);
+        }
+        if state.handler.pump_paced_replies(PumpTrigger::Timer) == PacedProgress::Idle {
+            break;
+        }
+    }
+    while let Ok(PtyWrite::Write(bytes)) = rx.try_recv() {
+        wire.extend(bytes);
+    }
+    assert_eq!(state.handler.dropped_replies(), 0, "nothing was dropped");
+
+    let text = String::from_utf8(wire).expect("ASCII");
+    let packets: Vec<&str> = text
+        .split("\x1b\\")
+        .filter(|p| !p.is_empty())
+        .map(|p| p.strip_prefix("\x1b]5522;").expect("an OSC 5522 packet"))
+        .collect();
+    assert_eq!(packets.first(), Some(&"type=read:status=OK:id=big"));
+    assert_eq!(packets.last(), Some(&"type=read:status=DONE:id=big"));
+    let mut received = Vec::new();
+    let mut chunks = 0;
+    for packet in &packets[1..packets.len() - 1] {
+        let (head, payload) = packet.rsplit_once(';').expect("a payload");
+        assert!(
+            head.starts_with("type=read:status=DATA:id=big:mime="),
+            "{head}"
+        );
+        let raw = decode(payload.as_bytes()).expect("base64");
+        assert!(raw.len() <= KITTY_CLIPBOARD_DATA_CHUNK_BYTES);
+        received.extend(raw);
+        chunks += 1;
+    }
+    assert_eq!(chunks, TOTAL.div_ceil(KITTY_CLIPBOARD_DATA_CHUNK_BYTES));
+    assert!(received == data, "every byte arrived, in order");
+}
+
+#[test]
+fn an_error_reply_precedes_a_following_da1_reply_in_the_same_read_batch() {
+    let mut rig = Rig::new(REFUSING);
+    let mut input = osc("type=read:id=q1;.");
+    input.extend_from_slice(b"\x1b[c");
+    rig.feed(&input);
+    let out = rig.out();
+    let reply = read_reply("EPERM:id=q1");
+    assert!(out.starts_with(&reply), "got {out:?}");
+    assert!(out.len() > reply.len(), "the DA1 reply follows");
+}
+
+#[test]
+fn a_read_with_nothing_to_disclose_is_streamed_before_a_following_da1_reply() {
+    let mut rig = Rig::new(ASKING);
+    let mut input = read_of(":id=q2", &["bad\u{1}name"]);
+    input.extend_from_slice(b"\x1b[c");
+    rig.feed(&input);
+    let out = rig.out();
+    let first = joined(&[read_reply("OK:id=q2"), read_reply("DONE:id=q2")]);
+    assert!(out.starts_with(&first), "got {out:?}");
+    assert!(out.len() > first.len(), "the DA1 reply follows");
+}
+
+#[test]
+fn read_replies_are_s8c1t_framed() {
+    let mut rig = Rig::new(REFUSING);
+    rig.feed(b"\x1b G");
+    rig.feed(&osc("type=read:id=s9;."));
+    let mut expected = vec![0x9d];
+    expected.extend_from_slice(b"5522;type=read:status=EPERM:id=s9");
+    expected.push(0x9c);
+    assert_eq!(rig.out(), expected);
+}
+
+#[test]
+fn the_id_is_sanitised_in_read_replies() {
+    let mut rig = Rig::new(REFUSING);
+    rig.feed(&osc("type=read:id=a b!c\u{a0}d;."));
+    assert_eq!(rig.out(), read_reply("EPERM:id=abcd"));
+}
+
+#[test]
+fn a_read_leaves_a_write_in_flight_alone() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&osc("type=write"));
+    rig.feed(&wdata("text/plain", &encode(b"a")));
+    rig.feed(&osc("type=read;."));
+    assert_eq!(rig.read_commands().reads.len(), 1);
+    rig.feed(&end());
+    assert_eq!(single_write(&rig.writes()).entries, text(b"a"));
+}
+
+#[test]
+fn nothing_of_a_read_request_is_shown_by_debug() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&read_of(
+        &credentials("NAMESECRET", "PWSECRET"),
+        &["secret/type"],
+    ));
+    let commands = std::mem::take(&mut rig.state.window_commands);
+    let shown = format!("{commands:?} {:?}", rig.state.handler);
+    assert!(!shown.contains("PWSECRET"), "got {shown:.300}");
 }

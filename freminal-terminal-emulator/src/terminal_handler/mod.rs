@@ -96,9 +96,15 @@ mod input_reporting_reset;
 pub use input_reporting_reset::InputReportingReset;
 mod kitty_clipboard;
 use kitty_clipboard::KittyClipboardWrite;
+mod kitty_clipboard_read;
 pub use kitty_clipboard::{
     MAX_KITTY_CLIPBOARD_MIME_BYTES, MAX_KITTY_CLIPBOARD_WRITE_BYTES,
     MAX_KITTY_CLIPBOARD_WRITE_TYPES, is_text_plain_spelling,
+};
+use kitty_clipboard_read::KittyClipboardReads;
+pub use kitty_clipboard_read::{
+    KITTY_CLIPBOARD_DATA_CHUNK_BYTES, MAX_KITTY_CLIPBOARD_ALLOWED_PASSWORDS,
+    MAX_KITTY_CLIPBOARD_READ_TYPES,
 };
 mod kitty_keyboard_stack;
 mod kitty_placement_size;
@@ -524,6 +530,13 @@ pub struct TerminalHandler {
     /// without an answer, as it does the other in-flight transfers; DECSTR
     /// keeps it, as it keeps them.
     kitty_clipboard_write: KittyClipboardWrite,
+    /// The kitty clipboard read (`OSC 5522`) in flight, if any, and the
+    /// passwords the user allowed for the rest of the pane's life.
+    ///
+    /// Terminal-scoped and not reset: RIS and DECSTR leave a read running, as
+    /// they leave the consent request and paced stream it rests on, and the
+    /// allow-list is never cleared by a reset or persisted.
+    kitty_clipboard_reads: KittyClipboardReads,
 }
 
 impl TerminalHandler {
@@ -558,7 +571,23 @@ impl TerminalHandler {
     /// The receipt names the owner and the answer; an id that is not
     /// pending (unknown, already answered or withdrawn) is ignored.
     pub fn deliver_consent(&mut self, id: ConsentId, answer: ConsentAnswer) -> ConsentReceipt {
-        self.consent_requests.deliver(id, answer)
+        let receipt = self.consent_requests.deliver(id, answer);
+        // A kitty clipboard read carries on, or is refused, as soon as its
+        // answer arrives; the receipt is returned either way.
+        match receipt {
+            ConsentReceipt::Delivered {
+                owner: ProtocolOwner::KittyClipboard(key),
+                decision,
+            } => self.settle_kitty_clipboard_consent(key, ConsentAnswer::Decided(decision)),
+            ConsentReceipt::NotAsked {
+                owner: ProtocolOwner::KittyClipboard(key),
+                reason,
+            } => self.settle_kitty_clipboard_consent(key, ConsentAnswer::NotAsked(reason)),
+            ConsentReceipt::Delivered { .. }
+            | ConsentReceipt::NotAsked { .. }
+            | ConsentReceipt::Ignored => {}
+        }
+        receipt
     }
 
     /// Create a new terminal handler with the specified dimensions
@@ -625,6 +654,7 @@ impl TerminalHandler {
             consent_requests: ConsentRequests::new(),
             paced_replies: PacedReplies::new(),
             kitty_clipboard_write: KittyClipboardWrite::default(),
+            kitty_clipboard_reads: KittyClipboardReads::default(),
         }
     }
 

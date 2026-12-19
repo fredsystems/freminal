@@ -1,0 +1,6 @@
+kind = "added"
+area = "clipboard"
+summary = "Programs can read and write the clipboard in any data type with kitty's clipboard protocol, and every read asks you first."
+details = """
+Programs write several data types at once (text, images, any MIME type) and read them back with `OSC 5522`, from the clipboard or the PRIMARY selection where the platform has one. Listing the types the clipboard holds needs no prompt; reading their contents always asks, and the prompt names the tab and pane that asked. A program that gives a password and a name can be allowed for the rest of the pane's life, and the next request with that password is answered without a prompt; the password is never stored, only a digest. Set `[security] kitty_clipboard_read = "off"` to refuse every read, the listing included. Writes follow `[security] allow_clipboard_write`.
+"""

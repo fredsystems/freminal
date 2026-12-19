@@ -810,6 +810,24 @@ impl TerminalState {
         self.vt52_saved_input_modes = None;
     }
 
+    /// Route the settled consent request `id` to its owner, and move the
+    /// window commands the owner queued in answer (a permitted kitty clipboard
+    /// read goes to the GUI) to the shared queue the GUI drains.
+    ///
+    /// The handler's own queue is otherwise emptied only after incoming data,
+    /// so without this a command queued by an answer would wait for the next
+    /// byte of output.
+    pub fn deliver_consent(
+        &mut self,
+        id: freminal_common::buffer_states::consent::ConsentId,
+        answer: freminal_common::buffer_states::consent::ConsentAnswer,
+    ) -> crate::terminal_handler::ConsentReceipt {
+        let receipt = self.handler.deliver_consent(id, answer);
+        self.window_commands
+            .extend(self.handler.take_window_commands());
+        receipt
+    }
+
     /// Process one chunk of raw PTY bytes through the full terminal pipeline.
     ///
     /// ## Pipeline stages

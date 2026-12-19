@@ -3432,6 +3432,42 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - A multi-megabyte read is paced under a stalled writer with nothing dropped.
   - `EBUSY`.
   - An invalid read is ignored.
+- **Done (2026-12-19).** The read half lives in `terminal_handler/kitty_clipboard_read.rs` (the
+  write half stays in `kitty_clipboard.rs`).
+  - **On arrival**, in order: an invalid read is ignored; a second read in flight gets `EBUSY`;
+    `kitty_clipboard_read = "off"` gets `EPERM` for reads and the `.` listing alike (task-lead
+    decision); PRIMARY on a host without it gets `ENOSYS`. These replies are written in stream
+    order.
+  - **Consent:** `.` never prompts. A types read prompts through Task 133's prompt (`name` only
+    on the claimed line) unless the session allow-list matches. The session choice is offered
+    only when a non-empty `pw` and `name` are both present. `Denied` → `EPERM`; `NotAsked` or a
+    full registry → `EBUSY`; `AllowedForSession` stores SHA-256(`pw`), compared with `subtle`,
+    at most 64 entries (oldest forgotten), kept across RIS and DECSTR. The policy is checked
+    again after consent, before the read goes to the GUI.
+  - **Emission:** a paced `ReadReplySource`: `OK` (`:loc=primary` for PRIMARY), `DATA` chunks of
+    at most 4096 raw bytes each padded, one type at a time, `DONE`; the listing as `mime=Lg==`
+    with a trailing `\n`. Every packet echoes `id`. A zero-length type gets one empty `DATA`. A
+    request whose names are all unusable is answered `OK`, `DONE` without a prompt. `Lg==` is
+    accepted as a listing as well as `.`.
+  - **Over 64 types:** the first 64 distinct usable names are kept and the rest omitted (CR4 has
+    no `EFBIG` for reads); 146.13's GUI `EFBIG` path is replaced by the same rule.
+  - **Reset:** an in-flight read, like every paced stream and consent request, survives RIS and
+    DECSTR (Phase 0's rule that a reset does not truncate a stream).
+  - **DA1:** a reply the PTY thread writes itself (errors) is ordered before a following DA1. A
+    read the GUI answers (the listing or an allowed read) can arrive after it, as OSC 52 queries
+    do; ordering it would mean holding DA1, which changes an existing reply. 146.19 records it.
+  - **Fixed on the way:** a command the consent owner queued after an answer stayed in the
+    handler's queue until the next PTY output; `TerminalState::deliver_consent` now moves it at
+    once (test in `interface.rs`).
+  - **New dependency:** `subtle` `=2.6.1` (BSD-3-Clause); `sha2` was already a workspace
+    dependency. Changelog fragment `changelog.d/kitty-clipboard.toml`.
+  - **Outside the listed scope:** `interface.rs`, `state/internal.rs`, `terminal_handler/mod.rs`,
+    `reset.rs`, `pty_writer.rs`, `gui/kitty_clipboard.rs`, `Cargo.toml`/`Cargo.lock`,
+    `fuzz/Cargo.lock`.
+  - **Verification:** `cargo xtask test` (16,042), clippy, `check-windows`, `check-macos`,
+    `cargo deny check`, machete, changelog check, fuzz-replay; the pacing test 5× (no threads or
+    timers). Callgrind against 146.13: `pty_read` +0.26%, `osc_prompts` +0.08%, the rest within
+    ±0.02%.
 
 ### 146.15 — Paste-events mode (conditional on Q146.2)
 

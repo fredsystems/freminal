@@ -3,7 +3,8 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! The write half of the kitty clipboard protocol (`OSC 5522`).
+//! The write half of the kitty clipboard protocol (`OSC 5522`); the read half
+//! is in `kitty_clipboard_read`.
 //!
 //! Specification: <https://sw.kovidgoyal.net/kitty/clipboard/>. A write is
 //! several packets: `type=write` opens it, `type=wdata:mime=<type>` packets
@@ -150,7 +151,7 @@ pub(super) fn write_answer_body(tag: Option<&RequestTag>, status: KittyClipboard
 
 /// A MIME type name from a packet: non-empty, at most
 /// [`MAX_KITTY_CLIPBOARD_MIME_BYTES`], printable ASCII with no space.
-fn mime_name(bytes: &ClipboardBytes) -> Option<String> {
+pub(super) fn mime_name(bytes: &ClipboardBytes) -> Option<String> {
     let raw = bytes.as_slice();
     if raw.is_empty()
         || raw.len() > MAX_KITTY_CLIPBOARD_MIME_BYTES
@@ -311,7 +312,7 @@ impl TerminalHandler {
 
     /// Act on one parsed `OSC 5522` packet.
     ///
-    /// Reads are not handled here yet; a read packet leaves a write in flight
+    /// A read packet is handed to the read half and leaves a write in flight
     /// alone, except that a bare metadata item aborts it like any other packet.
     pub(super) fn handle_kitty_clipboard(&mut self, parse: &KittyClipboardParse) {
         match parse {
@@ -334,8 +335,10 @@ impl TerminalHandler {
                 PacketType::Wdata | PacketType::Walias => {
                     self.abort_kitty_clipboard_write(WriteError::Invalid);
                 }
-                // Reads are not handled yet; an unreadable one is ignored.
-                PacketType::Read => {}
+                // An unreadable read is ignored, with no reply.
+                PacketType::Read => {
+                    tracing::debug!("OSC 5522 read with unreadable base64 ignored");
+                }
             },
         }
     }
@@ -358,7 +361,12 @@ impl TerminalHandler {
             PacketType::Wdata => self.kitty_clipboard_wdata(packet),
             PacketType::Walias => self.kitty_clipboard_walias(packet),
             PacketType::Read => {
-                tracing::debug!("OSC 5522 read packet ignored: reads are not handled here");
+                // A read packet with a bare metadata item is dropped silently.
+                if packet.metadata == MetadataItems::BareItemDropped {
+                    tracing::debug!("OSC 5522 read with a bare metadata item ignored");
+                } else {
+                    self.handle_kitty_clipboard_read(packet);
+                }
             }
         }
     }
