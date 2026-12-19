@@ -413,6 +413,14 @@ impl Pane {
     /// this for the tab's active pane.
     pub fn mark_seen(&mut self) {
         self.bell_active = false;
+        self.acknowledge_program_status();
+    }
+
+    /// Record that the user is looking at this pane: the `done` and `error`
+    /// program-status records it holds so far stop badging its tab. Used on
+    /// its own where a pane becomes the visible tab's active pane, which says
+    /// nothing about the bell.
+    pub fn acknowledge_program_status(&mut self) {
         self.view_state
             .program_status_ack
             .acknowledge(&self.arc_swap.load().program_status);

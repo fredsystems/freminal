@@ -84,8 +84,14 @@ pub(super) fn focus_pane_in_tabs(tabs: &mut TabManager, pane: PaneId) -> PaneFoc
         }
     }
 
-    if switched && let Some(new_pane) = tab.pane_tree.find_mut(pane) {
-        new_pane.mark_seen();
+    // The tab is the visible one now, so the pane the user lands on is seen
+    // whether or not the tab changed; only a tab switch clears its bell.
+    if let Some(new_pane) = tab.pane_tree.find_mut(pane) {
+        if switched {
+            new_pane.mark_seen();
+        } else {
+            new_pane.acknowledge_program_status();
+        }
     }
 
     PaneFocusOutcome::Focused
@@ -232,6 +238,10 @@ impl PerWindowState {
         {
             error!("Failed to send FocusChange(true) to pane {pane}: {e}");
         }
+        // The active tab is the one in view, so the pane focused is seen.
+        if let Some(new_pane) = tab.pane_tree.find_mut(pane) {
+            new_pane.acknowledge_program_status();
+        }
         self.follow_up.request();
     }
 
@@ -326,6 +336,10 @@ impl super::FreminalGui {
                         error!("Failed to send FocusChange(true) to pane {new_id}: {e}");
                     }
                     tab.active_pane = new_id;
+                    // The pane left in view is the one the user now sees.
+                    if let Some(new_pane) = tab.pane_tree.find_mut(new_id) {
+                        new_pane.acknowledge_program_status();
+                    }
                 }
             }
             Err(super::panes::PaneError::CannotCloseLastPane) => {
@@ -1347,12 +1361,26 @@ mod tests {
 
     #[test]
     fn focus_pane_in_tabs_unzooms_and_sends_the_focus_pair() {
-        // A split cannot be built headlessly, so the tab's bookkeeping is
-        // pointed at a different pane than the one being focused: `active_pane`
-        // names a missing pane (so no `FocusChange(false)` is deliverable) and
-        // the zoom names another pane.
+        // A real split of tab 0: the zoomed, active pane is the new one, and
+        // focusing the first pane must unzoom and hand focus over.
         let (mut tabs, id0, rx0, _id1, _rx1) = two_tabs_with_input_rx();
-        let other = crate::gui::panes::PaneIdGenerator::new(200).next_id();
+        let mut ids = crate::gui::panes::PaneIdGenerator::new(200);
+        let mut split_rx = None;
+        let other = tabs
+            .active_tab_mut()
+            .pane_tree
+            .split(
+                id0,
+                crate::gui::panes::SplitDirection::Vertical,
+                &mut ids,
+                |id| {
+                    let (pane, rx) = crate::gui::app_impl::window_bench::detached_pane(id);
+                    split_rx = Some(rx);
+                    pane
+                },
+            )
+            .expect("the pane splits");
+        let other_rx = split_rx.expect("the split built its pane");
         {
             let tab = tabs.active_tab_mut();
             tab.zoomed_pane = Some(other);
@@ -1370,6 +1398,11 @@ mod tests {
             other => panic!("expected FocusChange(true), got {other:?}"),
         }
         assert!(rx0.try_recv().is_err(), "exactly one focus event");
+        match other_rx.try_recv() {
+            Ok(InputEvent::FocusChange(false)) => {}
+            other => panic!("expected FocusChange(false), got {other:?}"),
+        }
+        assert!(other_rx.try_recv().is_err(), "exactly one focus event");
     }
 
     #[test]
@@ -1952,7 +1985,7 @@ mod follow_up_tests {
 
     use super::{PaneFocusOutcome, PendingClosePane, focus_pane_in_tabs};
     use crate::gui::follow_up_frame::FollowUpFrame;
-    use crate::gui::panes::PaneIdGenerator;
+    use crate::gui::panes::{PaneId, PaneIdGenerator};
     use crate::gui::tabs::{Tab, TabManager};
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::view_state::PendingPaste;
@@ -2300,6 +2333,136 @@ mod follow_up_tests {
         assert_eq!(badges_of_tabs(&win.tabs), vec![Some(Error), None]);
     }
 
+    /// Split the active tab's pane and give both panes an unacknowledged
+    /// `error`. Returns `(first, second)`, the first still being active.
+    fn split_active_tab_with_errors(win: &mut PerWindowState) -> (PaneId, PaneId) {
+        use crate::gui::panes::SplitDirection;
+        use crate::gui::test_support::{publish_program_status, status_entry};
+        use freminal_common::buffer_states::program_status::ReportedState;
+
+        let first = win.tabs.active_tab().active_pane;
+        let mut ids = PaneIdGenerator::new(500);
+        let second = win
+            .tabs
+            .active_tab_mut()
+            .pane_tree
+            .split(first, SplitDirection::Vertical, &mut ids, |id| {
+                crate::gui::app_impl::window_bench::detached_pane(id).0
+            })
+            .expect("the pane splits");
+        for id in [first, second] {
+            let pane = win
+                .tabs
+                .active_tab()
+                .pane_tree
+                .find(id)
+                .expect("the pane is in the tree");
+            publish_program_status(pane, vec![status_entry(ReportedState::Error, 4)]);
+        }
+        (first, second)
+    }
+
+    /// Whether `pane` in `tab` still has an unacknowledged `error` showing.
+    fn pane_shows_error(tab: &Tab, pane: PaneId) -> bool {
+        let pane = tab.pane_tree.find(pane).expect("the pane is in the tree");
+        crate::gui::program_status_badge::shown_badge(
+            &pane.arc_swap.load().program_status,
+            pane.view_state.program_status_ack,
+        )
+        .is_some()
+    }
+
+    #[test]
+    fn focusing_another_pane_of_the_visible_tab_acknowledges_that_pane() {
+        let (_gui, mut win) = app_with_window(1);
+        let (first, second) = split_active_tab_with_errors(&mut win);
+
+        // Directional focus and focus by click both end here.
+        win.focus_pane_in_active_tab(second);
+
+        let tab = win.tabs.active_tab();
+        assert!(!pane_shows_error(tab, second), "the focused pane is seen");
+        assert!(pane_shows_error(tab, first), "the pane left is not");
+    }
+
+    #[test]
+    fn focus_pane_in_tabs_within_the_active_tab_acknowledges_but_keeps_the_bell() {
+        let (_gui, mut win) = app_with_window(1);
+        let (first, second) = split_active_tab_with_errors(&mut win);
+        if let Some(pane) = win.tabs.active_tab_mut().pane_tree.find_mut(second) {
+            pane.bell_active = true;
+        }
+
+        assert_eq!(
+            focus_pane_in_tabs(&mut win.tabs, second),
+            PaneFocusOutcome::Focused
+        );
+
+        let tab = win.tabs.active_tab();
+        assert!(!pane_shows_error(tab, second));
+        assert!(pane_shows_error(tab, first));
+        assert!(
+            tab.pane_tree
+                .find(second)
+                .is_some_and(|pane| pane.bell_active),
+            "no tab switch, so the bell rule is unchanged"
+        );
+    }
+
+    #[test]
+    fn closing_the_focused_pane_acknowledges_the_pane_left_in_view() {
+        let (_gui, mut win) = app_with_window(1);
+        let (first, second) = split_active_tab_with_errors(&mut win);
+        win.tabs.active_tab_mut().active_pane = second;
+
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            FreminalGui::close_focused_pane(ui, &mut win);
+        });
+        output.drop_without_applying_deltas();
+
+        let tab = win.tabs.active_tab();
+        assert_eq!(tab.active_pane, first);
+        assert!(!pane_shows_error(tab, first));
+    }
+
+    #[test]
+    fn a_dying_active_pane_acknowledges_the_survivor_only_in_the_visible_tab() {
+        use crate::gui::frame_drain::{DeadPaneOutcome, process_dead_panes};
+
+        for visible in [true, false] {
+            let (_gui, mut win) = app_with_window(2);
+            // Tab 1 holds the split and the dying pane; tab 0 is the other.
+            win.tabs.switch_to(1).expect("tab 1 exists");
+            let (first, second) = split_active_tab_with_errors(&mut win);
+            win.tabs.active_tab_mut().active_pane = second;
+            if let Some(pane) = win.tabs.active_tab_mut().pane_tree.find_mut(second) {
+                pane.life = crate::gui::panes::PaneLife::CloseRequested;
+            }
+            if !visible {
+                win.tabs.switch_to(0).expect("tab 0 exists");
+            }
+
+            let outcome = process_dead_panes(
+                &mut win,
+                &freminal_terminal_emulator::recording::empty_recording_swap(),
+            );
+
+            assert_eq!(outcome, DeadPaneOutcome::Continue, "visible {visible}");
+            let tab = win
+                .tabs
+                .iter()
+                .nth(1)
+                .expect("the split tab is still there");
+            assert_eq!(tab.active_pane, first, "visible {visible}");
+            assert_eq!(
+                pane_shows_error(tab, first),
+                !visible,
+                "the survivor is acknowledged only when its tab is in view"
+            );
+        }
+    }
+
     #[test]
     fn a_report_after_the_switch_shows_again() {
         use crate::gui::test_support::{publish_program_status, status_entry};
@@ -2484,10 +2647,26 @@ mod follow_up_tests {
         );
         assert!(rx.try_recv().is_err(), "no focus event for no change");
 
-        // A split cannot be built headlessly, so the pane being focused is
-        // one the tree does not hold: the bookkeeping still switches and the
-        // pane that loses focus is told.
-        let other = PaneIdGenerator::new(300).next_id();
+        // Focus a real second pane: the pane that loses focus is told, and
+        // the one that gains it too.
+        let mut ids = PaneIdGenerator::new(300);
+        let mut split_rx = None;
+        let other = win
+            .tabs
+            .active_tab_mut()
+            .pane_tree
+            .split(
+                *current,
+                crate::gui::panes::SplitDirection::Vertical,
+                &mut ids,
+                |id| {
+                    let (pane, rx) = crate::gui::app_impl::window_bench::detached_pane(id);
+                    split_rx = Some(rx);
+                    pane
+                },
+            )
+            .expect("the pane splits");
+        let other_rx = split_rx.expect("the split built its pane");
         win.focus_pane_in_active_tab(other);
 
         assert_eq!(win.follow_up, FollowUpFrame::Needed);
@@ -2495,6 +2674,10 @@ mod follow_up_tests {
         match rx.try_recv() {
             Ok(InputEvent::FocusChange(false)) => {}
             other => panic!("expected FocusChange(false), got {other:?}"),
+        }
+        match other_rx.try_recv() {
+            Ok(InputEvent::FocusChange(true)) => {}
+            other => panic!("expected FocusChange(true), got {other:?}"),
         }
     }
 }

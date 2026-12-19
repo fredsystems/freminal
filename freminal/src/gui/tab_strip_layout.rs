@@ -45,8 +45,8 @@ pub(super) const TAB_MIN_WIDTH: f32 = 125.0;
 pub(super) const TAB_MAX_WIDTH: f32 = 245.0;
 
 /// Widest the overflow menu is ever drawn, in egui points (the whole entry:
-/// padding, bell icon, program-status badge icon and name). Scaled with the display, untouched by terminal
-/// zoom.
+/// padding, bell icon, program-status badge icon and name). Scaled with the
+/// display, untouched by terminal zoom.
 ///
 /// The menu is as wide as its widest entry, between [`TAB_MAX_WIDTH`] and this,
 /// and never wider than the window. Chosen so an entry holds about 64 average

@@ -1533,8 +1533,9 @@ impl super::FreminalGui {
     /// Draw a tab's status icons ahead of its label, in the order broadcast,
     /// lock, bell, program-status badge. They are bundled icon glyphs,
     /// palette-tinted, in the monospace family so they resolve from the
-    /// bundled Nerd Font rather than the proportional UI font. `marks` is the tab's echo state, bell
-    /// dot and badge. Returns the badge's response, for its tooltip.
+    /// bundled Nerd Font rather than the proportional UI font. `marks` is the
+    /// tab's echo state, bell dot and badge. Returns the badge's response, for
+    /// its tooltip.
     ///
     /// The badge sits in the bell's slot, after the bell when both are
     /// present, and is drawn on the active tab too.

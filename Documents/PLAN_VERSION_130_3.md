@@ -966,6 +966,31 @@ clean; `site-data` still generates.
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `186.CN` entry.
 
+**Done (2026-12-18).** No blocking findings. Dispositions, all fixed in the review-fix
+commit:
+
+- **R1** The sanitiser also removes U+2028/U+2029 and the Hangul fillers (U+115F, U+1160,
+  U+3164, U+FFA0), in a list separate from the UCD `Cf` table.
+- **R2** A pane that becomes the active pane of the visible tab (focus by click or direction,
+  closing a pane, a pane dying) is acknowledged, the pane-level counterpart of switching to
+  the tab (task-lead reading of R186.1; maintainer to confirm).
+- **R3** A 7501 number padded with leading zeros was classified `Default` at the OSC layer and
+  escaped the 4092-byte cap; the handler re-checks the cap.
+- **R4** A broadcast test renamed to what it checks.
+- **R5** The raw-key drain acknowledges only when it sent a key (`RawKeyDrain`).
+- **R6** Paste does not count as typing (literal to R186.1); documented in the reference.
+- **R7** A comment explains why an identical re-report still bumps the generation.
+- **R8, R9** Doc comments re-wrapped.
+
+**186.C1 — Stale "split cannot be built headlessly" test comments.** Surface: 186.6 review
+fixes (R2 tests build real splits with `pane_tree.split`). Impact: two `actions.rs` tests work
+around a limitation that does not exist, and `frame_drain.rs` claims `process_dead_panes` is
+not unit-tested. Fix: rewrite the two tests on real splits, correct the comments. Verify: the
+suite. Scheduled: this task, before the final report. **Done (2026-12-18)**, in the same
+commit as R1-R9: both tests use real splits and now also assert the focus pair the old setup
+could not deliver; the `frame_drain.rs` comment names where `process_dead_panes` is tested.
+14948 tests.
+
 ## Task 187 — Graphics `t=s`: no blocking open, regular objects only (v0.13.3)
 
 **Goal.** Fix a defect in completed Tasks 135/148 found by the 2026-12-18 kitty re-audit.

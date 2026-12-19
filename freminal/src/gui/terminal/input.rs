@@ -244,9 +244,9 @@ pub fn drain_pending_raw_keys(
     key_broadcast_targets: &[BroadcastTarget],
     option_policy: MacosOptionAsAlt,
     pane_life: &mut PaneLife,
-) {
+) -> RawKeyDrain {
     if pending.is_empty() {
-        return;
+        return RawKeyDrain::NothingSent;
     }
     let mut sender = KeySender {
         modes: encode_modes_for_pane(snap, *pane_life),
@@ -256,6 +256,7 @@ pub fn drain_pending_raw_keys(
         repeat_characters: snap.repeat_keys,
         pane_life,
     };
+    let mut drain = RawKeyDrain::NothingSent;
     for event in pending.drain(..) {
         let record = event.record;
         // winit generates a press at focus-in for each key already held.
@@ -269,10 +270,22 @@ pub fn drain_pending_raw_keys(
         }
         if let Some(key_event) =
             build_key_event(&record, record.sides, HostPlatform::CURRENT, option_policy)
+            && sender.send(&key_event, None) == KeyOutcome::Sent
         {
-            let _ = sender.send(&key_event, None);
+            drain = RawKeyDrain::Sent;
         }
     }
+    drain
+}
+
+/// What [`drain_pending_raw_keys`] did for the pane itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RawKeyDrain {
+    /// At least one key was sent to the pane's PTY.
+    Sent,
+    /// No key reached the pane: none was queued, or each was skipped, encoded
+    /// to nothing or closed a held pane. A broadcast copy does not count.
+    NothingSent,
 }
 
 /// The per-side held-modifier state that should carry across a focus change.
@@ -7152,6 +7165,44 @@ mod held_pane_input_tests {
     }
 
     #[test]
+    fn the_raw_key_drain_reports_only_keys_that_reached_the_pane() {
+        let snap = snapshot(MouseTrack::XtMseBtn);
+        let drain = |events, life: &mut PaneLife| {
+            let (tx, _rx) = crossbeam_channel::unbounded();
+            let mut pending = events;
+            drain_pending_raw_keys(&mut pending, &tx, &snap, &[], MacosOptionAsAlt::None, life)
+        };
+
+        assert_eq!(
+            drain(Vec::new(), &mut PaneLife::Running),
+            RawKeyDrain::NothingSent
+        );
+        assert_eq!(
+            drain(
+                vec![numlock_on_key(KeyCode::Numpad1, "1")],
+                &mut PaneLife::Running
+            ),
+            RawKeyDrain::Sent
+        );
+        // A key that closes a held pane is not typing into the program.
+        assert_eq!(
+            drain(
+                vec![numlock_on_key(KeyCode::Numpad1, "1")],
+                &mut PaneLife::Held
+            ),
+            RawKeyDrain::NothingSent
+        );
+        // A release that encodes to nothing under these modes sends nothing.
+        assert_eq!(
+            drain(
+                vec![released(numlock_on_key(KeyCode::Numpad1, "1"))],
+                &mut PaneLife::Running
+            ),
+            RawKeyDrain::NothingSent
+        );
+    }
+
+    #[test]
     fn a_raw_key_closes_a_held_pane_and_sends_nothing() {
         let snap = snapshot(MouseTrack::XtMseBtn);
         let mut life = PaneLife::Held;
@@ -8389,11 +8440,14 @@ mod program_status_ack_tests {
     }
 
     #[test]
-    fn a_broadcast_copy_acknowledges_the_recipient_not_at_all() {
-        // The recipient's own view state is never handed to the typing path,
-        // so it cannot be acknowledged; its records are left as published.
+    fn typing_with_broadcast_on_acknowledges_the_typed_into_pane_and_delivers_the_copy() {
+        // The typed-into pane is acknowledged and the copy is delivered. The
+        // recipient's view state is not an input of the typing path, so what
+        // the recipient shows is decided by its own acknowledgement, which
+        // nothing here advances.
         let typed_into = snapshot_with_error();
-        let recipient_snapshot = Arc::new(arc_swap::ArcSwap::from_pointee(snapshot_with_error()));
+        let recipient_snapshot =
+            Arc::new(arc_swap::ArcSwap::from_pointee(TerminalSnapshot::empty()));
         let (recipient_tx, recipient_rx) = crossbeam_channel::unbounded();
         let targets = [super::super::key_input::BroadcastTarget {
             input_tx: recipient_tx,
@@ -8409,14 +8463,6 @@ mod program_status_ack_tests {
 
         assert_eq!(badge, None, "the pane typed into is acknowledged");
         assert_eq!(recipient_rx.try_iter().count(), 1, "the copy was delivered");
-        assert_eq!(
-            shown_badge(
-                &recipient_snapshot.load().program_status,
-                crate::gui::program_status_badge::ProgramStatusAck::default()
-            ),
-            Some(ProgramStatusBadge::Error),
-            "the recipient still shows its error"
-        );
     }
 
     #[test]

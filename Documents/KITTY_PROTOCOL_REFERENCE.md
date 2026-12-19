@@ -2675,7 +2675,11 @@ Every limit discards the whole report, before any stored record is touched.
   tag. It can only remove records, so it needs no trust; every other OSC 133
   consumer keeps the tag requirement.
 - **The sequence cap is enforced in the OSC layer**, so an over-long body is
-  consumed without being buffered past the cap.
+  consumed without being buffered past the cap. The handler checks it again, so a
+  number padded with leading zeros cannot carry a body past it.
+- **Paste does not count as typing.** Only keys sent to the pane acknowledge its
+  `done` and `error` records; pasted text, mouse reports and broadcast copies
+  delivered to other panes do not.
 
 ### Presentation
 
@@ -2687,10 +2691,12 @@ The specification leaves presentation to the terminal.
   badge carries its percentage when given.
 - Hovering the badge shows the state (and what a blocked program waits for), then
   the app, title and message. The text is drawn as plain text, never as markup, with
-  bidirectional overrides and every other invisible formatting character removed.
+  bidirectional overrides, line and paragraph separators, the invisible Hangul
+  fillers and every other invisible formatting character removed.
   The badge sits on the tab that holds the reporting pane, which says where it came from.
-- `done` and `error` stop showing when the user switches to the tab or types in that
-  pane; a record reported again shows again. `working` and `blocked` always show
+- `done` and `error` stop showing when the user switches to the tab, moves focus to
+  that pane (directional focus, a click, or the pane left in view after one closes
+  or dies), or types in that pane; a record reported again shows again. `working` and `blocked` always show
   while they exist.
 - No desktop notification, toast or sound is produced, so there is nothing to
   rate-limit.
@@ -2703,7 +2709,7 @@ The specification leaves presentation to the terminal.
    bytes, the most its segment limits allow.
 2. **`idle` survives a new prompt.** kitty drops `working`, `blocked` and `idle`
    there. The specification permits either.
-3. **`done` and `error` clear on switching to the tab or typing in the pane.**
+3. **`done` and `error` clear on switching to the tab, focusing the pane or typing in it.**
    kitty clears them when the window gains focus or a key is pressed in it.
 4. **Presentation is a tab badge and tooltip.** There is no title-template field,
    no entry in a remote-control listing and no watcher hook.

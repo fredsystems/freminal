@@ -179,11 +179,24 @@ const FORMAT_CHARACTERS: &[(char, char)] = &[
     ('\u{E0020}', '\u{E007F}'),
 ];
 
+/// Characters outside general category `Cf` that are removed as well, because
+/// they draw as nothing or break the single-line text a tooltip line is:
+///
+/// - U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR (`Zl`, `Zp`) start a
+///   new line, and U+2029 is a bidirectional paragraph break.
+/// - U+115F HANGUL CHOSEONG FILLER, U+1160 HANGUL JUNGSEONG FILLER, U+3164
+///   HANGUL FILLER and U+FFA0 HALFWIDTH HANGUL FILLER (`Lo`) are invisible
+///   letters, which let text pose as empty or as something it is not.
+const OTHER_INVISIBLE_CHARACTERS: &[char] = &[
+    '\u{115F}', '\u{1160}', '\u{2028}', '\u{2029}', '\u{3164}', '\u{FFA0}',
+];
+
 /// Whether `c` is removed from displayed program text: a control character
-/// (which the parser already refuses, so this is defensive) or a format
-/// character.
+/// (which the parser already refuses, so this is defensive), a format
+/// character or one of [`OTHER_INVISIBLE_CHARACTERS`].
 fn is_removed(c: char) -> bool {
     c.is_control()
+        || OTHER_INVISIBLE_CHARACTERS.contains(&c)
         || FORMAT_CHARACTERS
             .binary_search_by(|&(low, high)| {
                 if high < c {
@@ -482,6 +495,29 @@ mod tests {
     }
 
     #[test]
+    fn line_and_paragraph_separators_and_hangul_fillers_are_removed() {
+        for c in [
+            '\u{2028}', '\u{2029}', '\u{115F}', '\u{1160}', '\u{3164}', '\u{FFA0}',
+        ] {
+            assert_eq!(
+                sanitize_for_display(&format!("a{c}b")),
+                "ab",
+                "U+{:04X}",
+                u32::from(c)
+            );
+        }
+        // Letters beside the fillers are kept.
+        assert_eq!(
+            sanitize_for_display("\u{1161}\u{3163}\u{FFA1}"),
+            "\u{1161}\u{3163}\u{FFA1}"
+        );
+        // Text made only of a filler is empty, so the tooltip leaves it out.
+        let mut spoof = entry(ReportedState::Done, 1);
+        spoof.title = Some("\u{3164}".to_owned());
+        assert_eq!(tooltip_text(&spoof, ProgramStatusBadge::Done), "Done");
+    }
+
+    #[test]
     fn control_characters_are_removed_defensively() {
         assert_eq!(
             sanitize_for_display("a\u{0}b\u{7}c\u{1b}d\u{7f}e\u{85}f\n"),
@@ -499,7 +535,6 @@ mod tests {
             "e\u{301} combining mark",
             "emoji \u{1F600} and \u{1F468}\u{1F3FD} skin tone",
             "<b>not markup</b> & [link](x)",
-            "\u{2028}line separator is not a format character",
         ] {
             assert_eq!(sanitize_for_display(text), text);
         }

@@ -30,7 +30,7 @@ primary and alternate screen leave them alone.
 The most urgent record of each tab's active pane is shown as a badge on the tab
 (error, then blocked, then working, then done), with a tooltip holding the app,
 title and message as plain text. A `done` or `error` badge goes away when you
-switch to the tab or type in that pane. Nothing is shown outside the freminal
+switch to the tab, move focus to that pane, or type in it. Nothing is shown outside the freminal
 window, and the separate `OSC 9 ; 4` progress bar is unaffected.
 '''
 internal_notes = '''

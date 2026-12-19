@@ -37,6 +37,7 @@
 //! described by [`ProgramStatusRejection`], whose text never contains the
 //! report's content, so it is safe to log.
 
+use super::osc::MAX_OSC_PROGRAM_STATUS_BYTES;
 use freminal_common::base64;
 use freminal_common::buffer_states::osc::AnsiOscType;
 use freminal_common::buffer_states::program_status::{
@@ -396,6 +397,16 @@ fn parse_with_item_cap(
 /// sequence that is rejected, or that has no body, pushes nothing and leaves a
 /// `debug!` line holding the reason and the body length, never the content.
 pub(super) fn handle_osc_program_status(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
+    // The OSC layer enforces this cap only for sequences it classified as 7501
+    // from the start. A number written with leading zeros reaches here as 7501
+    // after being held under a larger cap, so the cap is checked again.
+    if raw_params.len() > MAX_OSC_PROGRAM_STATUS_BYTES {
+        tracing::debug!(
+            "OSC 7501: sequence over the size cap ignored: sequence length {}",
+            raw_params.len()
+        );
+        return;
+    }
     let Some(body) = raw_params
         .iter()
         .position(|&b| b == b';')
@@ -1292,6 +1303,27 @@ mod tests {
             bytes.extend_from_slice(terminator);
             assert_eq!(feed(&bytes), std::slice::from_ref(&expected));
         }
+    }
+
+    #[test]
+    fn a_number_padded_with_zeros_past_the_cap_is_not_dispatched() {
+        let mut padded = b"\x1b]".to_vec();
+        padded.extend(std::iter::repeat_n(b'0', MAX_OSC_PROGRAM_STATUS_BYTES + 1));
+        padded.extend_from_slice(b"7501;state=idle\x1b\\");
+        assert_eq!(feed(&padded), Vec::new());
+    }
+
+    #[test]
+    fn a_body_exactly_at_the_cap_is_still_dispatched() {
+        // The stored body is the number, `;` and the pairs: 4092 bytes.
+        let mut body = b"7501;state=idle:zz=".to_vec();
+        let fill = MAX_OSC_PROGRAM_STATUS_BYTES - body.len();
+        body.extend(std::iter::repeat_n(b'a', fill));
+        assert_eq!(body.len(), MAX_OSC_PROGRAM_STATUS_BYTES);
+        let mut bytes = b"\x1b]".to_vec();
+        bytes.extend_from_slice(&body);
+        bytes.extend_from_slice(b"\x1b\\");
+        assert_eq!(feed(&bytes).len(), 1);
     }
 
     #[test]

@@ -3538,12 +3538,7 @@ impl freminal_windowing::App for FreminalGui {
                         // cannot bypass the overlay or leak during a resize.
                         win.pending_raw_keys.clear();
                     } else {
-                        // Keys typed into the pane count as the user seeing
-                        // what its program reported.
-                        pane.view_state
-                            .program_status_ack
-                            .acknowledge(&pane_snap.program_status);
-                        crate::gui::terminal::input::drain_pending_raw_keys(
+                        let drained = crate::gui::terminal::input::drain_pending_raw_keys(
                             &mut win.pending_raw_keys,
                             &pane.input_tx,
                             &pane_snap,
@@ -3551,6 +3546,14 @@ impl freminal_windowing::App for FreminalGui {
                             self.config.keyboard.macos_option_as_alt,
                             &mut pane.life,
                         );
+                        // Keys typed into the pane count as the user seeing
+                        // what its program reported; keys that never reached
+                        // it do not.
+                        if drained == crate::gui::terminal::input::RawKeyDrain::Sent {
+                            pane.view_state
+                                .program_status_ack
+                                .acknowledge(&pane_snap.program_status);
+                        }
                     }
                 }
 

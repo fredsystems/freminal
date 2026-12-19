@@ -192,6 +192,11 @@ impl ProgramStatusRecords {
                     }
                     self.records.push(record);
                 }
+                // Bumped even when the report repeats the record's content:
+                // `updated` changed, and the GUI needs the new snapshot to
+                // badge a re-reported done or error again after the user saw
+                // the first one. A hidden pane's wake per report is paced to
+                // the display and adds no terminal damage.
                 self.generation = self.generation.wrapping_add(1);
             }
             ProgramStatusReport::Clear { id: Some(id) } => {
