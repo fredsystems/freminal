@@ -18,13 +18,12 @@ use arc_swap::ArcSwap;
 use crossbeam_channel::{Receiver, RecvError, Sender, TryRecvError, unbounded};
 use freminal_common::args::Args;
 use freminal_common::buffer_states::command_block::CommandBlock;
+use freminal_common::buffer_states::consent::{ConsentDecision, ConsentId};
 use freminal_common::buffer_states::modes::sync_updates::SynchronizedUpdates;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::buffer_states::progress::ProgressReport;
 use freminal_common::buffer_states::row_number::RowNumber;
-use freminal_common::buffer_states::window_manipulation::{
-    ConsentDecision, ConsentId, WindowManipulation,
-};
+use freminal_common::buffer_states::window_manipulation::WindowManipulation;
 use freminal_common::config::ShellIntegrationConfig;
 use freminal_common::pty_write::FreminalTerminalSize;
 use freminal_common::send_or_log;
@@ -1009,10 +1008,6 @@ pub(crate) fn payload_bytes(manipulation: &WindowManipulation) -> usize {
     }
 }
 
-/// Which budget class `cmd` is counted against.
-///
-/// Commands the GUI answers through `input_tx` are Reports; everything else is
-/// a Viewport command.
 /// The consent request to refuse when `cmd` is dropped over budget. Only a
 /// request has an emulator waiting on its answer; a dropped withdrawal or any
 /// other command implies nothing to refuse.
@@ -1023,6 +1018,10 @@ const fn consent_to_refuse(cmd: &WindowCommand) -> Option<ConsentId> {
     }
 }
 
+/// Which budget class `cmd` is counted against.
+///
+/// Commands the GUI answers through `input_tx` are Reports; everything else is
+/// a Viewport command.
 const fn classify_window_command(cmd: WindowManipulation) -> WindowCommand {
     match &cmd {
         WindowManipulation::ReportWindowState
@@ -1212,6 +1211,24 @@ fn note_dropped_command(dropped: &AtomicU64, class: CommandClass) {
         );
     } else {
         tracing::debug!("{label} window command dropped at the outstanding cap (#{total})");
+    }
+}
+
+/// Handle a window command dropped over the outstanding cap: count it, and
+/// refuse it when it is a consent request.
+///
+/// A dropped consent request never reaches the GUI, so no prompt will ever
+/// answer it; the emulator that is waiting is told `Denied`, the same answer a
+/// user's Deny gives. The request's contents are not logged.
+fn refuse_dropped_command(
+    emulator: &mut TerminalEmulator,
+    wc: &WindowCommand,
+    dropped: &AtomicU64,
+) {
+    note_dropped_command(dropped, CommandClass::of(wc));
+    if let Some(id) = consent_to_refuse(wc) {
+        tracing::debug!("consent request dropped over budget; refusing");
+        emulator.receive_consent_decision(id, ConsentDecision::Denied);
     }
 }
 
@@ -1762,21 +1779,11 @@ fn spawn_pty_consumer_thread(
                     // send then fails the pane is gone and the count no longer
                     // matters.
                     if window_cmd_budget.admit(&wc) == CommandAdmission::Dropped {
-                        match CommandClass::of(&wc) {
-                            CommandClass::Report => {
-                                note_dropped_command(&dropped_reports, CommandClass::Report);
-                            }
-                            CommandClass::Viewport => {
-                                note_dropped_command(&dropped_viewport, CommandClass::Viewport);
-                            }
-                        }
-                        // A dropped consent request never reaches the GUI, so
-                        // no prompt will ever answer it: refuse it here, the
-                        // same way a user's Deny does.
-                        if let Some(id) = consent_to_refuse(&wc) {
-                            tracing::debug!("consent request dropped over budget; refusing");
-                            emulator.receive_consent_decision(id, ConsentDecision::Denied);
-                        }
+                        let counter = match CommandClass::of(&wc) {
+                            CommandClass::Report => &dropped_reports,
+                            CommandClass::Viewport => &dropped_viewport,
+                        };
+                        refuse_dropped_command(emulator, &wc, counter);
                         continue;
                     }
                     send_or_log!(window_cmd_tx, wc, "Failed to send window command to GUI");
@@ -3874,9 +3881,7 @@ mod tests {
     }
 
     fn consent_request(id: u64) -> WindowManipulation {
-        use freminal_common::buffer_states::window_manipulation::{
-            ConsentId, ConsentProtocol, SessionChoice,
-        };
+        use freminal_common::buffer_states::consent::{ConsentId, ConsentProtocol, SessionChoice};
         WindowManipulation::RequestConsent {
             id: ConsentId::new(id),
             protocol: ConsentProtocol::file_receive(["/some/path"]),
@@ -3886,7 +3891,7 @@ mod tests {
 
     #[test]
     fn a_dropped_consent_request_yields_its_id_to_refuse() {
-        use freminal_common::buffer_states::window_manipulation::ConsentId;
+        use freminal_common::buffer_states::consent::ConsentId;
         assert_eq!(
             consent_to_refuse(&WindowCommand::Report(consent_request(42))),
             Some(ConsentId::new(42))
@@ -3894,8 +3899,35 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_consent_request_is_refused_and_no_longer_awaited() {
+        use freminal_common::buffer_states::consent::ConsentId;
+        use freminal_terminal_emulator::interface::ConsentReceipt;
+        let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
+        emulator.await_consent(ConsentId::new(5));
+        emulator.await_consent(ConsentId::new(6));
+        let dropped = AtomicU64::new(0);
+
+        refuse_dropped_command(
+            &mut emulator,
+            &WindowCommand::Report(consent_request(5)),
+            &dropped,
+        );
+
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            emulator.receive_consent_decision(ConsentId::new(5), ConsentDecision::Allowed),
+            ConsentReceipt::NotAwaited
+        );
+        assert_eq!(
+            emulator.receive_consent_decision(ConsentId::new(6), ConsentDecision::Allowed),
+            ConsentReceipt::Awaited(ConsentDecision::Allowed),
+            "another request is untouched"
+        );
+    }
+
+    #[test]
     fn a_dropped_withdrawal_or_other_command_yields_nothing_to_refuse() {
-        use freminal_common::buffer_states::window_manipulation::ConsentId;
+        use freminal_common::buffer_states::consent::ConsentId;
         assert_eq!(
             consent_to_refuse(&WindowCommand::Report(WindowManipulation::WithdrawConsent(
                 ConsentId::new(1)
@@ -3910,7 +3942,7 @@ mod tests {
 
     #[test]
     fn consent_requests_and_withdrawals_are_reports() {
-        use freminal_common::buffer_states::window_manipulation::ConsentId;
+        use freminal_common::buffer_states::consent::ConsentId;
         assert!(matches!(
             classify_window_command(consent_request(1)),
             WindowCommand::Report(_)
@@ -3927,7 +3959,7 @@ mod tests {
 
     #[test]
     fn a_consent_request_counts_its_path_and_name_bytes() {
-        use freminal_common::buffer_states::window_manipulation::{
+        use freminal_common::buffer_states::consent::{
             ClipboardLocation, ClipboardOperation, ConsentId, ConsentProtocol, SessionChoice,
         };
         assert_eq!(payload_bytes(&consent_request(1)), "/some/path".len());
@@ -3966,7 +3998,7 @@ mod tests {
         // A withdrawal is admitted the same way, so it is refused at the cap too.
         assert_eq!(
             budget.admit(&WindowCommand::Report(WindowManipulation::WithdrawConsent(
-                freminal_common::buffer_states::window_manipulation::ConsentId::new(1)
+                freminal_common::buffer_states::consent::ConsentId::new(1)
             ))),
             CommandAdmission::Dropped
         );

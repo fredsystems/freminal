@@ -189,9 +189,9 @@ pub enum InputEvent {
     /// [`WindowManipulation::RequestConsent`]: freminal_common::buffer_states::window_manipulation::WindowManipulation::RequestConsent
     Consent {
         /// The id of the request being answered.
-        id: freminal_common::buffer_states::window_manipulation::ConsentId,
+        id: freminal_common::buffer_states::consent::ConsentId,
         /// What the user decided.
-        decision: freminal_common::buffer_states::window_manipulation::ConsentDecision,
+        decision: freminal_common::buffer_states::consent::ConsentDecision,
     },
 }
 

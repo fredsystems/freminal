@@ -492,6 +492,8 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   *Verification:* a test that a confirmed `WindowUnsavedSettings` close ends the session and
   closes the Settings window. *Scheduling:* assessed in 133.7's review; if no seam exists
   without a windowing API change, it moves to `FUTURE_PLANS.md` with that reason.
+  **Assessed in 133.7 (2026-12-18):** no seam exists without a windowing API change
+  (`WindowHandle` borrows a winit `EventLoopProxy`); moved to `FUTURE_PLANS.md` B.23.
 
 ### 133.4 — Paste guard onto the component
 
@@ -645,6 +647,16 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
 ### 133.7 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `133.CN` entry.
+
+- **Done (2026-12-18).** First pass (133.1–133.4): R1/R2 became 133.C2 (ruled R133.3), R3–R7
+  fixed. Final pass over the branch: R1 protocol prompts ignore key repeat and start disarmed
+  (Allow disabled, `Ctrl+Enter` ignored) until shown for 0.5 s with Enter and Escape released
+  (`consent/arming.rs`; Escape and Deny always work); R2 at most eight queued protocol prompts
+  per pane, more answered `Denied`; R3 the heading names tab and pane by position, program-set
+  titles go on a separate "not checked" line, and `ClaimedText` strips bidi, zero-width and
+  BOM characters; R4 doc comments; R5 two tests made able to fail (`refuse_dropped_command`
+  extracted); R6 consent types moved to `freminal-common/src/buffer_states/consent.rs`.
+  133.C1 moved to `FUTURE_PLANS.md` B.23.
 
 ## Task 104 — Kitty Text Sizing (OSC 66) (stub, v0.13.3; previous breakdown superseded)
 

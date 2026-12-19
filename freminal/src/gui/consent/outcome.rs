@@ -1,6 +1,6 @@
 //! Applying a resolved consent prompt.
 
-use freminal_common::buffer_states::window_manipulation::ConsentDecision;
+use freminal_common::buffer_states::consent::ConsentDecision;
 
 use super::{BroadcastPrompt, ConsentOutcome, ConsentRequest};
 use crate::gui::FreminalGui;

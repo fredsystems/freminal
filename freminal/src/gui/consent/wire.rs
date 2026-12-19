@@ -5,9 +5,9 @@
 //! mutably, so it only collects; [`FreminalGui::queue_consent_events`] turns
 //! the events into queued prompts (or removals) once the borrow has ended.
 
-use freminal_common::buffer_states::window_manipulation::{ClaimedText, ConsentId};
+use freminal_common::buffer_states::consent::{ClaimedText, ConsentId};
 
-use super::{ConsentArrival, ConsentOrigin, PaneName, ProtocolPrompt};
+use super::{ConsentArrival, ConsentOrigin, PromptNames, ProtocolPrompt};
 use crate::gui::FreminalGui;
 use crate::gui::window::PerWindowState;
 
@@ -51,30 +51,34 @@ impl FreminalGui {
         }
     }
 
-    /// The prompt for `arrival`, naming its tab by display name and its pane by
-    /// title, or by position in the tab when it has no title. `None` when the
-    /// tab or pane no longer exists.
+    /// The prompt for `arrival`, naming its tab and pane by position, with
+    /// their titles kept apart as the programs' claims. `None` when the tab or
+    /// pane no longer exists.
     fn protocol_prompt(
         &self,
         win: &PerWindowState,
         arrival: ConsentArrival,
     ) -> Option<ProtocolPrompt> {
-        let tab = win.tabs.iter().find(|t| t.id == arrival.origin.tab_id)?;
+        let tab_index = win
+            .tabs
+            .iter()
+            .position(|t| t.id == arrival.origin.tab_id)?;
+        let tab = win.tabs.iter().nth(tab_index)?;
         let panes = tab.pane_tree.iter_panes().ok()?;
-        let position = panes
+        let pane_index = panes
             .iter()
             .position(|pane| pane.id == arrival.origin.pane_id)?;
-        let pane = panes.get(position)?;
-        let pane_name = if pane.title.trim().is_empty() {
-            PaneName::Position(position.saturating_add(1))
-        } else {
-            PaneName::Titled(ClaimedText::name(&pane.title))
+        let pane = panes.get(pane_index)?;
+        let names = PromptNames {
+            tab_position: tab_index.saturating_add(1),
+            pane_position: pane_index.saturating_add(1),
+            tab_title: ClaimedText::name(&tab.display_name(
+                self.config.tab_title.policy,
+                &self.config.tab_title.separator,
+            )),
+            pane_title: ClaimedText::name(&pane.title),
         };
-        let tab_name = ClaimedText::name(&tab.display_name(
-            self.config.tab_title.policy,
-            &self.config.tab_title.separator,
-        ));
-        Some(ProtocolPrompt::new(arrival, tab_name, pane_name))
+        Some(ProtocolPrompt::new(arrival, names))
     }
 }
 
@@ -83,10 +87,11 @@ mod tests {
     use std::time::Instant;
 
     use crossbeam_channel::Receiver;
-    use freminal_common::buffer_states::window_manipulation::{
+    use freminal_common::buffer_states::consent::{
         ClipboardLocation, ClipboardOperation, ConsentDecision, ConsentId, ConsentProtocol,
-        SessionChoice, WindowManipulation,
+        SessionChoice,
     };
+    use freminal_common::buffer_states::window_manipulation::WindowManipulation;
     use freminal_common::config::Config;
     use freminal_notify::PlainSink;
     use freminal_terminal_emulator::io::{InputEvent, WindowCommand};
@@ -172,6 +177,19 @@ mod tests {
             .collect()
     }
 
+    /// The titles lines of the protocol prompts queued in window `n`.
+    fn titles_lines(gui: &FreminalGui, n: u64) -> Vec<Option<String>> {
+        gui.windows[&window(n)]
+            .consent
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.request {
+                ConsentRequest::Protocol(prompt) => Some(prompt.titles_line()),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn queued(gui: &FreminalGui, n: u64) -> usize {
         gui.windows[&window(n)].consent.entries.len()
     }
@@ -186,6 +204,10 @@ mod tests {
 
         pass(&mut gui, 1, None, &RecordingSink::default());
 
+        assert_eq!(
+            headings(&gui, 1),
+            vec!["A program in tab 2, pane 1 wants to send files to this computer.".to_owned()]
+        );
         let tab_name = {
             let win = &gui.windows[&window(1)];
             let tab = win.tabs.iter().nth(1).expect("tab 1");
@@ -193,10 +215,10 @@ mod tests {
                 .into_owned()
         };
         assert_eq!(
-            headings(&gui, 1),
-            vec![format!(
-                "A program in tab \"{tab_name}\", pane \"vim\" wants to send files to this computer."
-            )]
+            titles_lines(&gui, 1),
+            vec![Some(format!(
+                "Tab \"{tab_name}\", pane \"vim\" (titles set by programs, not checked)"
+            ))]
         );
     }
 
@@ -379,8 +401,21 @@ mod tests {
             .unwrap_or_else(|| panic!("window {n} exists"));
         let ctx = egui::Context::default();
         let mut outcome = super::super::ConsentOutcome::Idle;
+        // The prompt appears at time zero and is armed a second later, when
+        // the user's keys arrive.
+        let mut full_output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(0.0),
+                ..egui::RawInput::default()
+            },
+            |ui| {
+                win.consent.show(ui.ctx());
+            },
+        );
+        full_output.textures_delta.clear();
         let raw = egui::RawInput {
             events,
+            time: Some(1.0),
             ..egui::RawInput::default()
         };
         let mut full_output = ctx.run_ui(raw, |ui| {
@@ -482,6 +517,28 @@ mod tests {
         assert_eq!(
             decisions(&panes[0][0].input),
             vec![(4, ConsentDecision::AllowedForSession)]
+        );
+    }
+
+    #[test]
+    fn a_pane_that_asks_over_the_queue_cap_is_denied_and_the_rest_are_queued() {
+        use crate::gui::consent::MAX_QUEUED_CONSENT_PER_PANE;
+        let (mut gui, panes) = app(&[1]);
+        for id in 0..=MAX_QUEUED_CONSENT_PER_PANE {
+            panes[0][0]
+                .feed
+                .send(file_request(u64::try_from(id).unwrap_or(0)));
+        }
+
+        pass(&mut gui, 1, None, &RecordingSink::default());
+
+        assert_eq!(queued(&gui, 1), MAX_QUEUED_CONSENT_PER_PANE);
+        assert_eq!(
+            decisions(&panes[0][0].input),
+            vec![(
+                u64::try_from(MAX_QUEUED_CONSENT_PER_PANE).unwrap_or(0),
+                ConsentDecision::Denied
+            )]
         );
     }
 }

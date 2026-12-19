@@ -3041,6 +3041,15 @@ close, Cmd/Ctrl+Enter for paste, plain Enter for broadcast. Protocol prompts
 never allow on plain Enter: they can appear while the user is typing in another
 pane, and a stray Enter must not grant access. They allow on Ctrl+Enter only.
 
+A protocol prompt also starts disarmed. A program can replace the prompt under a
+keypress or click, and a held key auto-repeats into whatever appears next, so
+the Allow buttons are disabled and Ctrl+Enter is ignored until the prompt has
+been on screen for half a second and neither Enter nor Escape is being held
+over from before. Key auto-repeat is ignored for protocol prompts, so one held
+key answers at most one. Deny stays available throughout, and Escape denies
+even while disarmed (a first press only, never a repeat), because refusing is
+always safe. The guard prompts keep their immediate, repeat-counting keys.
+
 ### Close jumps the queue
 
 Each guard has one slot: opening it again replaces its queued prompt where it
@@ -3053,10 +3062,13 @@ being shown can be forced closed.
 
 Protocol requests queue first in, first out. A request is queued in the window
 that owns the pane, whichever tab is active, and the prompt names the tab and
-pane (the pane's position when it has no title). An unfocused window asks the
+pane by position. Their titles, which programs can set, appear on a separate
+line labelled as the programs' claim, never inside the heading. An unfocused window asks the
 OS for attention. A window that gets no frames keeps the request queued. A
 request whose pane has closed is dropped unanswered, because the emulator that
-asked is gone.
+asked is gone. A pane may have at most eight protocol prompts queued; a request
+over that is denied on the spot and never queued, so a program cannot bury the
+queue.
 
 The decision is three-valued: allowed, allowed for the session, denied. Whether
 "allow for this session" is offered is the request's choice, so the button
@@ -3079,8 +3091,9 @@ same path as a user's Deny.
 
 ### Claimed text
 
-Everything a program supplies (paths, a name) is untrusted. It is stripped of
-control characters and capped at construction, with named caps and boundary
+Everything a program supplies (paths, a name, a title) is untrusted. It is
+stripped of control and format characters (bidirectional controls, zero-width
+characters, the byte-order mark) and capped at construction, with named caps and boundary
 tests, and shown as the program's claim. Paths are capped in number with an
 overflow count, and a send request carries no paths at all.
 

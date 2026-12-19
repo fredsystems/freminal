@@ -20,6 +20,7 @@
 //! `DismissiblePresence` so a prompt appearing or vanishing repaints the
 //! chrome.
 
+mod arming;
 mod broadcast;
 mod close;
 mod outcome;
@@ -29,7 +30,7 @@ mod wire;
 
 use std::collections::VecDeque;
 
-use freminal_common::buffer_states::window_manipulation::ConsentId;
+use freminal_common::buffer_states::consent::{ConsentDecision, ConsentId};
 
 use crate::gui::panes::PaneId;
 
@@ -37,9 +38,16 @@ pub(in crate::gui) use broadcast::BroadcastPrompt;
 pub(in crate::gui) use close::ClosePrompt;
 pub(in crate::gui) use paste::PastePrompt;
 pub(in crate::gui) use protocol::{
-    ConsentArrival, ConsentOrigin, PaneName, ProtocolPrompt, ReplyPath,
+    ConsentArrival, ConsentOrigin, PromptNames, ProtocolPrompt, ReplyPath,
 };
+
+use arming::{Arming, ArmingClock, KeysHeld};
 pub(in crate::gui) use wire::ConsentWireEvent;
+
+/// Most protocol prompts one pane may have queued, the shown one included.
+/// More are denied unqueued: the queue is the user's attention, and a program
+/// that asks again and again must not be able to bury every other prompt.
+pub(in crate::gui) const MAX_QUEUED_CONSENT_PER_PANE: usize = 8;
 
 /// Identity of one queued prompt.
 ///
@@ -156,6 +164,15 @@ impl ConsentRequest {
         }
     }
 
+    /// Whether a held key's auto-repeat counts as a press. A protocol prompt
+    /// ignores it: one held key must not answer a run of prompts.
+    const fn key_repeat(&self) -> KeyRepeat {
+        match self {
+            Self::Broadcast(_) | Self::Close(_) | Self::Paste(_) => KeyRepeat::Counted,
+            Self::Protocol(_) => KeyRepeat::Ignored,
+        }
+    }
+
     /// The label of the cancel button.
     const fn cancel_label(&self) -> &'static str {
         match self {
@@ -167,14 +184,14 @@ impl ConsentRequest {
     /// Draw the prompt's own buttons after the confirm button. They either
     /// change the prompt's state and leave it open (`None`) or resolve it with
     /// a decision of their own.
-    fn extra_buttons(&mut self, ui: &mut egui::Ui) -> Option<Decision> {
+    fn extra_buttons(&mut self, ui: &mut egui::Ui, arming: Arming) -> Option<Decision> {
         match self {
             Self::Broadcast(_) | Self::Close(_) => None,
             Self::Paste(prompt) => {
                 prompt.extra_button(ui);
                 None
             }
-            Self::Protocol(prompt) => prompt.session_button(ui),
+            Self::Protocol(prompt) => prompt.session_button(ui, arming),
         }
     }
 
@@ -203,11 +220,11 @@ enum ConfirmChord {
 
 impl ConfirmChord {
     /// Whether this chord was pressed this frame.
-    fn state(self, ctx: &egui::Context) -> KeyPress {
+    fn state(self, ctx: &egui::Context, repeat: KeyRepeat) -> KeyPress {
         match self {
-            Self::Enter => key_state(ctx, egui::Key::Enter),
-            Self::CtrlEnter => modified_enter(ctx, |m| m.ctrl),
-            Self::CommandEnter => modified_enter(ctx, |m| m.command),
+            Self::Enter => key_state(ctx, egui::Key::Enter, repeat),
+            Self::CtrlEnter => modified_enter(ctx, |m| m.ctrl, repeat),
+            Self::CommandEnter => modified_enter(ctx, |m| m.command, repeat),
         }
     }
 }
@@ -221,9 +238,28 @@ enum KeyPress {
     Absent,
 }
 
+/// Whether the auto-repeat of a held key counts as a press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyRepeat {
+    /// A repeat is a press, as for any key held in a dialog.
+    Counted,
+    /// Only the first event of a held key is a press, so one held key answers
+    /// one prompt.
+    Ignored,
+}
+
 /// Read whether `key` was pressed this frame.
-fn key_state(ctx: &egui::Context, key: egui::Key) -> KeyPress {
-    if ctx.input(|i| i.key_pressed(key)) {
+fn key_state(ctx: &egui::Context, key: egui::Key, repeat: KeyRepeat) -> KeyPress {
+    let pressed = ctx.input(|i| match repeat {
+        KeyRepeat::Counted => i.key_pressed(key),
+        KeyRepeat::Ignored => i.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key
+            )
+        }),
+    });
+    if pressed {
         KeyPress::Pressed
     } else {
         KeyPress::Absent
@@ -232,11 +268,31 @@ fn key_state(ctx: &egui::Context, key: egui::Key) -> KeyPress {
 
 /// Read whether `Enter` was pressed this frame with the modifiers `held`
 /// accepts.
-fn modified_enter(ctx: &egui::Context, held: impl Fn(egui::Modifiers) -> bool) -> KeyPress {
-    if ctx.input(|i| held(i.modifiers) && i.key_pressed(egui::Key::Enter)) {
-        KeyPress::Pressed
+fn modified_enter(
+    ctx: &egui::Context,
+    held: impl Fn(egui::Modifiers) -> bool,
+    repeat: KeyRepeat,
+) -> KeyPress {
+    if ctx.input(|i| held(i.modifiers)) {
+        key_state(ctx, egui::Key::Enter, repeat)
     } else {
         KeyPress::Absent
+    }
+}
+
+/// Whether `Enter` or `Escape` was already down before this frame: down now,
+/// and not pressed fresh this frame.
+fn held_over_keys(ctx: &egui::Context) -> KeysHeld {
+    let held = [egui::Key::Enter, egui::Key::Escape]
+        .into_iter()
+        .any(|key| {
+            ctx.input(|i| i.key_down(key))
+                && key_state(ctx, key, KeyRepeat::Ignored) == KeyPress::Absent
+        });
+    if held {
+        KeysHeld::Held
+    } else {
+        KeysHeld::Released
     }
 }
 
@@ -296,6 +352,8 @@ struct ConsentEntry {
 #[derive(Debug, Default)]
 pub(in crate::gui) struct ConsentQueue {
     entries: VecDeque<ConsentEntry>,
+    /// When the shown protocol prompt first appeared.
+    arming: ArmingClock,
     /// The raw value of the next [`ConsentPromptId`].
     next_id: u64,
 }
@@ -357,8 +415,31 @@ impl ConsentQueue {
 
     /// Queue a protocol request behind every prompt already waiting. Several
     /// may be queued, from different panes or the same one.
+    ///
+    /// A pane may have at most [`MAX_QUEUED_CONSENT_PER_PANE`] prompts queued
+    /// (the shown one included). A request over that is denied at once, on its
+    /// own reply path, and never queued, so a program cannot grow the queue
+    /// without bound.
     pub(in crate::gui) fn open_protocol(&mut self, prompt: ProtocolPrompt) {
+        if self.protocol_prompts_of(prompt.pane()) >= MAX_QUEUED_CONSENT_PER_PANE {
+            tracing::debug!("consent request over the per-pane queue cap; denying");
+            prompt.answer(ConsentDecision::Denied);
+            return;
+        }
         self.append(ConsentRequest::Protocol(prompt));
+    }
+
+    /// How many protocol prompts `pane` has queued.
+    fn protocol_prompts_of(&self, pane: PaneId) -> usize {
+        self.entries
+            .iter()
+            .filter(|entry| match &entry.request {
+                ConsentRequest::Protocol(prompt) => prompt.pane() == pane,
+                ConsentRequest::Broadcast(_)
+                | ConsentRequest::Close(_)
+                | ConsentRequest::Paste(_) => false,
+            })
+            .count()
     }
 
     /// Remove the protocol prompt request `id` of `pane` asked, queued or
@@ -443,8 +524,32 @@ impl ConsentQueue {
             return ConsentOutcome::Idle;
         };
 
-        let escape = key_state(ctx, egui::Key::Escape);
-        let confirm_chord = head.request.confirm_chord().state(ctx);
+        let repeat = head.request.key_repeat();
+        let escape = key_state(ctx, egui::Key::Escape, repeat);
+        let mut confirm_chord = head.request.confirm_chord().state(ctx, repeat);
+        // Only a protocol prompt waits to be armed; the guards answer at once.
+        let arming = match head.request.kind() {
+            RequestKind::Protocol => {
+                let shown_for = self.arming.shown_for(head.id, ctx.input(|i| i.time));
+                let arming = arming::arming(shown_for, held_over_keys(ctx));
+                if arming == Arming::Disarmed {
+                    // Wake when the delay ends so the buttons enable without
+                    // input. A held key wakes the frame when it is released.
+                    let wait = arming::delay_remaining(shown_for);
+                    if wait > 0.0 {
+                        ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+                    }
+                }
+                arming
+            }
+            RequestKind::Broadcast | RequestKind::Close | RequestKind::Paste => {
+                self.arming.clear();
+                Arming::Armed
+            }
+        };
+        if arming == Arming::Disarmed {
+            confirm_chord = KeyPress::Absent;
+        }
 
         let mut button = None;
         let title = head.request.title();
@@ -464,10 +569,11 @@ impl ConsentQueue {
                     if ui.button(cancel_label).clicked() {
                         button = Some(Decision::Cancel);
                     }
-                    if ui.button(confirm_label).clicked() {
+                    let confirm = egui::Button::new(confirm_label);
+                    if ui.add_enabled(arming == Arming::Armed, confirm).clicked() {
                         button = Some(Decision::Confirm);
                     }
-                    if let Some(decision) = head.request.extra_buttons(ui) {
+                    if let Some(decision) = head.request.extra_buttons(ui, arming) {
                         button = Some(decision);
                     }
                 });
@@ -495,8 +601,21 @@ pub(in crate::gui) fn headless_frame(
     ctx: &egui::Context,
     events: Vec<egui::Event>,
 ) -> ConsentOutcome {
+    headless_frame_at(queue, ctx, events, None)
+}
+
+/// Run one headless frame at `time` seconds (the frame's own clock when
+/// `None`), with `events` as input.
+#[cfg(test)]
+pub(in crate::gui) fn headless_frame_at(
+    queue: &mut ConsentQueue,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    time: Option<f64>,
+) -> ConsentOutcome {
     let raw = egui::RawInput {
         events,
+        time,
         ..egui::RawInput::default()
     };
     let mut outcome = ConsentOutcome::Idle;
@@ -1063,34 +1182,53 @@ mod tests {
     }
 
     fn protocol_prompt(
-        session: freminal_common::buffer_states::window_manipulation::SessionChoice,
+        session: freminal_common::buffer_states::consent::SessionChoice,
         id: u64,
     ) -> (
         ProtocolPrompt,
         std::sync::Arc<crossbeam_channel::Sender<freminal_terminal_emulator::io::InputEvent>>,
         crossbeam_channel::Receiver<freminal_terminal_emulator::io::InputEvent>,
     ) {
-        use freminal_common::buffer_states::window_manipulation::ClaimedText;
+        protocol_prompt_of(ConsentOrigin::first_for_test(), session, id)
+    }
+
+    fn protocol_prompt_of(
+        origin: ConsentOrigin,
+        session: freminal_common::buffer_states::consent::SessionChoice,
+        id: u64,
+    ) -> (
+        ProtocolPrompt,
+        std::sync::Arc<crossbeam_channel::Sender<freminal_terminal_emulator::io::InputEvent>>,
+        crossbeam_channel::Receiver<freminal_terminal_emulator::io::InputEvent>,
+    ) {
+        use freminal_common::buffer_states::consent::ClaimedText;
         let (tx, rx) = crossbeam_channel::unbounded();
         let tx = std::sync::Arc::new(tx);
         let arrival = ConsentArrival {
-            origin: ConsentOrigin::first_for_test(),
+            origin,
             reply: ReplyPath::new(&tx),
             id: ConsentId::new(id),
-            protocol:
-                freminal_common::buffer_states::window_manipulation::ConsentProtocol::file_send(),
+            protocol: freminal_common::buffer_states::consent::ConsentProtocol::file_send(),
             session,
         };
-        let prompt = ProtocolPrompt::new(arrival, ClaimedText::name("T"), PaneName::Position(1));
+        let prompt = ProtocolPrompt::new(
+            arrival,
+            PromptNames {
+                tab_position: 1,
+                pane_position: 1,
+                tab_title: ClaimedText::name("T"),
+                pane_title: ClaimedText::name("P"),
+            },
+        );
         (prompt, tx, rx)
     }
 
-    fn not_offered() -> freminal_common::buffer_states::window_manipulation::SessionChoice {
-        freminal_common::buffer_states::window_manipulation::SessionChoice::NotOffered
+    fn not_offered() -> freminal_common::buffer_states::consent::SessionChoice {
+        freminal_common::buffer_states::consent::SessionChoice::NotOffered
     }
 
-    fn offered() -> freminal_common::buffer_states::window_manipulation::SessionChoice {
-        freminal_common::buffer_states::window_manipulation::SessionChoice::Offered
+    fn offered() -> freminal_common::buffer_states::consent::SessionChoice {
+        freminal_common::buffer_states::consent::SessionChoice::Offered
     }
 
     /// Every piece of text one headless frame draws.
@@ -1141,26 +1279,268 @@ mod tests {
         );
     }
 
+    /// A key released and pressed again, which egui sees as a fresh press even
+    /// when the key was already down from an earlier frame.
+    fn tap(pressed: egui::Key) -> Vec<egui::Event> {
+        vec![
+            egui::Event::Key {
+                key: pressed,
+                physical_key: Some(pressed),
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            key(pressed),
+        ]
+    }
+
+    fn ctrl_enter_events(repeat: bool) -> Vec<egui::Event> {
+        vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::CTRL),
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: Some(egui::Key::Enter),
+                pressed: true,
+                repeat,
+                modifiers: egui::Modifiers::CTRL,
+            },
+        ]
+    }
+
+    /// Show `queue`'s protocol prompt for the first time at `t = 0`.
+    fn show_first(queue: &mut ConsentQueue, ctx: &egui::Context) {
+        assert_eq!(
+            headless_frame_at(queue, ctx, Vec::new(), Some(0.0)),
+            ConsentOutcome::Idle
+        );
+    }
+
+    /// A time after the arming delay.
+    const ARMED_AT: f64 = arming::ARM_DELAY_SECS + 0.5;
+
     #[test]
-    fn ctrl_enter_allows_a_protocol_prompt() {
+    fn ctrl_enter_allows_a_protocol_prompt_once_it_is_armed() {
         let (prompt, _tx, _rx) = protocol_prompt(not_offered(), 1);
         let mut queue = ConsentQueue::default();
         queue.open_protocol(prompt.clone());
 
         let ctx = egui::Context::default();
-        let outcome = frame(
-            &mut queue,
-            &ctx,
-            vec![
-                egui::Event::ModifiersChanged(egui::Modifiers::CTRL),
-                ctrl_enter(),
-            ],
-        );
+        show_first(&mut queue, &ctx);
+        let outcome = headless_frame_at(&mut queue, &ctx, ctrl_enter_events(false), Some(ARMED_AT));
 
         assert_eq!(
             outcome,
             ConsentOutcome::Confirmed(ConsentRequest::Protocol(prompt))
         );
+    }
+
+    #[test]
+    fn a_protocol_prompt_shown_less_than_the_delay_ago_ignores_ctrl_enter() {
+        let (prompt, _tx, _rx) = protocol_prompt(not_offered(), 1);
+        let mut queue = ConsentQueue::default();
+        queue.open_protocol(prompt);
+
+        let ctx = egui::Context::default();
+        show_first(&mut queue, &ctx);
+        let early = arming::ARM_DELAY_SECS - 0.1;
+        let outcome = headless_frame_at(&mut queue, &ctx, ctrl_enter_events(false), Some(early));
+
+        assert_eq!(outcome, ConsentOutcome::Idle);
+        assert!(queue.is_open());
+    }
+
+    #[test]
+    fn escape_denies_a_protocol_prompt_even_before_it_is_armed() {
+        let (prompt, _tx, _rx) = protocol_prompt(not_offered(), 1);
+        let mut queue = ConsentQueue::default();
+        queue.open_protocol(prompt.clone());
+
+        let ctx = egui::Context::default();
+        show_first(&mut queue, &ctx);
+        let outcome = headless_frame_at(&mut queue, &ctx, vec![key(egui::Key::Escape)], Some(0.01));
+
+        assert_eq!(
+            outcome,
+            ConsentOutcome::Cancelled(ConsentRequest::Protocol(prompt))
+        );
+    }
+
+    #[test]
+    fn a_held_keys_repeats_do_not_answer_a_protocol_prompt() {
+        let (prompt, _tx, _rx) = protocol_prompt(not_offered(), 1);
+        let mut queue = ConsentQueue::default();
+        queue.open_protocol(prompt);
+
+        let ctx = egui::Context::default();
+        show_first(&mut queue, &ctx);
+        // The key goes down while the prompt is still disarmed...
+        let early = arming::ARM_DELAY_SECS - 0.1;
+        headless_frame_at(&mut queue, &ctx, ctrl_enter_events(false), Some(early));
+        // ...and its auto-repeat arrives after the delay.
+        let outcome = headless_frame_at(&mut queue, &ctx, ctrl_enter_events(true), Some(ARMED_AT));
+
+        assert_eq!(outcome, ConsentOutcome::Idle);
+        assert!(queue.is_open());
+    }
+
+    #[test]
+    fn a_held_escapes_repeats_do_not_deny_the_next_protocol_prompt() {
+        let (first, _t1, _r1) = protocol_prompt(not_offered(), 1);
+        let (second, _t2, _r2) = protocol_prompt(not_offered(), 2);
+        let mut queue = ConsentQueue::default();
+        queue.open_protocol(first.clone());
+        queue.open_protocol(second);
+
+        let ctx = egui::Context::default();
+        assert_eq!(
+            headless_frame_at(&mut queue, &ctx, vec![key(egui::Key::Escape)], Some(0.0)),
+            ConsentOutcome::Cancelled(ConsentRequest::Protocol(first))
+        );
+        let repeat = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert_eq!(
+            headless_frame_at(&mut queue, &ctx, vec![repeat], Some(0.03)),
+            ConsentOutcome::Idle
+        );
+        assert!(queue.is_open(), "the second prompt is still waiting");
+    }
+
+    #[test]
+    fn a_replacement_prompt_is_disarmed_again() {
+        let (first, _t1, _r1) = protocol_prompt(not_offered(), 1);
+        let mut queue = ConsentQueue::default();
+        queue.open_protocol(first);
+        let ctx = egui::Context::default();
+        show_first(&mut queue, &ctx);
+        // Armed by now; the program withdraws that request and asks again.
+        assert_eq!(
+            headless_frame_at(&mut queue, &ctx, Vec::new(), Some(ARMED_AT)),
+            ConsentOutcome::Idle
+        );
+        queue.withdraw_protocol(PaneId::first(), ConsentId::new(1));
+        let (second, _t2, _r2) = protocol_prompt(not_offered(), 2);
+        queue.open_protocol(second);
+
+        let outcome = headless_frame_at(
+            &mut queue,
+            &ctx,
+            ctrl_enter_events(false),
+            Some(ARMED_AT + 0.01),
+        );
+
+        assert_eq!(outcome, ConsentOutcome::Idle, "the new prompt is not armed");
+        assert!(queue.is_open());
+    }
+
+    #[test]
+    fn a_key_held_over_from_before_the_frame_is_seen_as_held() {
+        let ctx = egui::Context::default();
+        let held = std::cell::Cell::new(KeysHeld::Released);
+        let run = |events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| held.set(held_over_keys(ui.ctx())));
+            out.textures_delta.clear();
+        };
+
+        run(vec![key(egui::Key::Enter)]);
+        assert_eq!(
+            held.get(),
+            KeysHeld::Released,
+            "a fresh press is not held over"
+        );
+
+        run(Vec::new());
+        assert_eq!(held.get(), KeysHeld::Held, "still down a frame later");
+
+        run(vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(held.get(), KeysHeld::Released);
+    }
+
+    fn pane_origin(n: u64) -> ConsentOrigin {
+        ConsentOrigin {
+            tab_id: crate::gui::tabs::TabId::first(),
+            pane_id: crate::gui::panes::PaneIdGenerator::new(n).next_id(),
+        }
+    }
+
+    #[test]
+    fn a_pane_may_queue_up_to_the_cap_and_no_more() {
+        let mut queue = ConsentQueue::default();
+        let mut kept = Vec::new();
+        for id in 0..MAX_QUEUED_CONSENT_PER_PANE {
+            let (prompt, tx, rx) = protocol_prompt_of(
+                pane_origin(3),
+                not_offered(),
+                u64::try_from(id).unwrap_or(0),
+            );
+            queue.open_protocol(prompt);
+            kept.push((tx, rx));
+        }
+        assert_eq!(
+            queue.entries.len(),
+            MAX_QUEUED_CONSENT_PER_PANE,
+            "at the cap"
+        );
+        assert!(
+            kept.iter().all(|(_, rx)| rx.try_recv().is_err()),
+            "none at the cap is answered"
+        );
+
+        let (over, _tx, rx) = protocol_prompt_of(pane_origin(3), not_offered(), 99);
+        queue.open_protocol(over);
+
+        assert_eq!(
+            queue.entries.len(),
+            MAX_QUEUED_CONSENT_PER_PANE,
+            "not queued"
+        );
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(freminal_terminal_emulator::io::InputEvent::Consent {
+                decision: ConsentDecision::Denied,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn another_panes_prompts_are_not_counted_against_a_full_pane() {
+        let mut queue = ConsentQueue::default();
+        let mut kept = Vec::new();
+        for id in 0..MAX_QUEUED_CONSENT_PER_PANE {
+            let made = protocol_prompt_of(
+                pane_origin(3),
+                not_offered(),
+                u64::try_from(id).unwrap_or(0),
+            );
+            queue.open_protocol(made.0.clone());
+            kept.push(made);
+        }
+
+        assert_eq!(
+            kept.len(),
+            MAX_QUEUED_CONSENT_PER_PANE,
+            "senders stay alive"
+        );
+        let (other, _tx, rx) = protocol_prompt_of(pane_origin(4), not_offered(), 1);
+        queue.open_protocol(other);
+
+        assert_eq!(queue.entries.len(), MAX_QUEUED_CONSENT_PER_PANE + 1);
+        assert!(rx.try_recv().is_err(), "the other pane is not denied");
     }
 
     #[test]
@@ -1233,7 +1613,7 @@ mod tests {
             ConsentOutcome::Cancelled(ConsentRequest::Protocol(first))
         );
         assert_eq!(
-            frame(&mut queue, &ctx, vec![key(egui::Key::Escape)]),
+            frame(&mut queue, &ctx, tap(egui::Key::Escape)),
             ConsentOutcome::Cancelled(ConsentRequest::Protocol(second))
         );
     }
@@ -1250,7 +1630,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         let order: Vec<_> = (0..3)
-            .map(|_| frame(&mut queue, &ctx, vec![key(egui::Key::Escape)]))
+            .map(|_| frame(&mut queue, &ctx, tap(egui::Key::Escape)))
             .collect();
         assert_eq!(
             order,

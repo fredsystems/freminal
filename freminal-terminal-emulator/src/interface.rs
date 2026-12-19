@@ -89,6 +89,7 @@ use freminal_buffer::placement_store::{PlaceholderRun, PlacementsGeneration, Res
 
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::command_block::CommandBlock;
+use freminal_common::buffer_states::consent::{ConsentDecision, ConsentId};
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::modes::{
     alternate_scroll::AlternateScroll, application_escape_key::ApplicationEscapeKey,
@@ -97,7 +98,6 @@ use freminal_common::buffer_states::modes::{
     rl_bracket::RlBracket, s8c1t::S8c1t,
 };
 use freminal_common::buffer_states::row_number::RowNumber;
-use freminal_common::buffer_states::window_manipulation::{ConsentDecision, ConsentId};
 
 use freminal_common::{args::Args, buffer_states::tchar::TChar, send_or_log};
 
@@ -2097,7 +2097,7 @@ mod tests {
 
     #[test]
     fn a_decision_for_an_awaited_request_is_received_once() {
-        use freminal_common::buffer_states::window_manipulation::{ConsentDecision, ConsentId};
+        use freminal_common::buffer_states::consent::{ConsentDecision, ConsentId};
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
         emu.await_consent(ConsentId::new(1));
 
@@ -2114,7 +2114,7 @@ mod tests {
 
     #[test]
     fn a_decision_for_an_id_not_awaited_is_ignored() {
-        use freminal_common::buffer_states::window_manipulation::{ConsentDecision, ConsentId};
+        use freminal_common::buffer_states::consent::{ConsentDecision, ConsentId};
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
         emu.await_consent(ConsentId::new(1));
 
@@ -2131,7 +2131,7 @@ mod tests {
 
     #[test]
     fn with_nothing_awaited_every_decision_is_ignored() {
-        use freminal_common::buffer_states::window_manipulation::{ConsentDecision, ConsentId};
+        use freminal_common::buffer_states::consent::{ConsentDecision, ConsentId};
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
         assert_eq!(
             emu.receive_consent_decision(ConsentId::new(0), ConsentDecision::Allowed),
