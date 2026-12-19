@@ -59,7 +59,8 @@ plus Task 19's freminal-side phases: Tasks 141 and 103 moved to v0.13.3, and 142
 - Tasks 141, 103, 133 and 185 were decomposed on 2026-12-17.
 - Tasks 186–188 were decomposed on 2026-12-18.
 - Tasks 102, 104 and 146 were decomposed on 2026-12-18 (maintainer: decomposed, not started).
-  They stay `Planned` until work starts.
+  The maintainer accepted every recommendation and started 102 (Phase 0) and 104 on
+  2026-12-19; 146 starts once 102's Phase 0 merges.
 
 Every version not yet activated (v0.14.0 onward) is an
 **enriched stub**: goal, task summary, and every durable design decision captured, but **no subtask
@@ -220,9 +221,9 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 99  | Kitty Desktop Notifications (OSC 99)        | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | v0.9.0 (Task 76)              |
 | 100 | Kitty Graphics Protocol Completion          | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | Task 13                       |
 | 101 | Kitty Keyboard Compliance (encoding-only)   | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | Task 35                       |
-| 102 | Kitty File Transfer (OSC 5113)              | `PLAN_VERSION_130_3.md` (Task 102)            | Planned     | Tasks 129, 130, 133           |
+| 102 | Kitty File Transfer (OSC 5113)              | `PLAN_VERSION_130_3.md` (Task 102)            | In progress | Tasks 129, 130, 133           |
 | 103 | Multiple Cursors (CSI)                      | `PLAN_VERSION_130_3.md` (Task 103)            | Complete    | Tasks 127, 128, 131, 132, 141 |
-| 104 | Kitty Text Sizing (OSC 66)                  | `PLAN_VERSION_130_3.md` (Task 104)            | Planned     | Tasks 103, 129, 134           |
+| 104 | Kitty Text Sizing (OSC 66)                  | `PLAN_VERSION_130_3.md` (Task 104)            | In progress | Tasks 103, 129, 134           |
 | 105 | Kitty Drag & Drop (OSC 72)                  | `PLAN_VERSION_130_4.md` (Task 105)            | Planned     | Tasks 102, 133; winit DnD     |
 | 106 | Pre-0.9.0 Bug Closure (Release Gate)        | See `DESIGN_DECISIONS.md`                     | Complete    | v0.9.0 features               |
 | 107 | Build Version Embedding                     | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
@@ -965,6 +966,8 @@ Update this section as tasks complete:
 | 186  | 2026-12-18 | 2026-12-19 | Activated 2026-12-18; merged via PR #655 (`c48f6180`)                                              |
 | 187  | 2026-12-18 | 2026-12-19 | Activated 2026-12-18; merged via PR #651 (`539ab419`)                                              |
 | 188  | 2026-12-18 | 2026-12-19 | Activated 2026-12-18; merged via PR #652 (`ed19eb19`)                                              |
+| 104  | 2026-12-19 |            | Decomposed 2026-12-18; started 2026-12-19; own PR against main                                     |
+| 102  | 2026-12-19 |            | Decomposed 2026-12-18; Phase 0 started 2026-12-19; own PRs against main                            |
 
 ---
 
