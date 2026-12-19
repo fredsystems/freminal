@@ -124,6 +124,7 @@ pub(super) fn text_run(text: &str, widths: &[usize]) -> TextRun {
         text: text.to_string(),
         char_widths: widths.to_vec(),
         blink: BlinkState::None,
+        block: None,
     }
 }
 

@@ -1,0 +1,356 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! Text sizing blocks in the shaping pipeline.
+//!
+//! A block is cells the terminal drew at a multiple of the base font size.
+//! Its text is shaped as one run of its own (never merged with the text
+//! around it), the run carries the block's sizing, and the glyphs are placed
+//! and sized for that sizing: positions follow the exact factor
+//! `s × n / d`, and the rasterisation size is that factor times the base size
+//! rounded to a whole pixel size (see [`scaled_size_px`]).
+//!
+//! Every row a block covers gets a run for its slice, built from the span's
+//! text: a lower row's own cell holds only a space, but the span carries the
+//! block text. The runs of one block's rows differ only in `dy`, which is not
+//! part of the run cache key, so the first row shapes the text and the rest
+//! are cache hits that clone the template. A renderer draws a row's slice by
+//! shifting the glyphs up by `dy` cell heights and clipping to that row.
+
+use conv2::{ApproxFrom, RoundToNearest};
+
+use freminal_common::buffer_states::{
+    cluster_table::ClusterLookup,
+    format_tag::FormatTag,
+    multicell_span::MulticellSpan,
+    tchar::TChar,
+    text_sizing::TextSizing,
+    unicode_cells::{CodepointWidth, codepoint_width},
+};
+
+use super::placement::{TemplateGlyph, build_shaped_run_from_template};
+use super::{ShapedRun, TagCursor, TextRun, segment_line};
+use crate::gui::font_manager::{FontManager, GlyphStyle};
+
+/// Where one row's slice of a block sits, and how the block is sized.
+///
+/// Carried by the [`TextRun`] a block row's text becomes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockPlacement {
+    /// The block's sizing.
+    pub sizing: TextSizing,
+    /// The columns the block covers on this row: the scale times the width.
+    pub columns: u8,
+    /// Which row of the block this is, counted from the block's top row.
+    pub dy: u8,
+}
+
+/// The sizing a shaped block run carries for the renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShapedBlock {
+    /// Where the row sits in the block, and how the block is sized.
+    pub placement: BlockPlacement,
+    /// The size to rasterise the run's glyphs at, in whole pixels: the base
+    /// size scaled by the block's sizing ([`scaled_size_px`]). Pass it as
+    /// `GlyphKey::size_px`.
+    pub size_px: u16,
+    /// The width of the block's text at the block's own scale, in unscaled
+    /// columns: the sum of the code points' natural widths. Text wider than
+    /// the block's `columns / scale` does not fit and is shrunk by the
+    /// renderer.
+    pub natural_columns: usize,
+}
+
+/// The factor a block's glyph positions and size follow: `s × n / d`, with
+/// the fraction only when it is a proper one (`n < d`).
+///
+/// Evaluated left to right in `f32`, the order [`scaled_size_px`] uses.
+#[must_use]
+pub fn scale_factor(sizing: TextSizing) -> f32 {
+    let (numerator, denominator) = fraction_terms(sizing);
+    f32::from(sizing.scale.get()) * numerator / denominator
+}
+
+/// The numerator and denominator of the sizing's fraction as `f32`, or
+/// `(1, 1)` when it has none or it is not a proper fraction (`n < d` fails).
+fn fraction_terms(sizing: TextSizing) -> (f32, f32) {
+    match sizing.fractional {
+        Some(fraction) if fraction.numerator() < fraction.denominator() => (
+            f32::from(fraction.numerator()),
+            f32::from(fraction.denominator()),
+        ),
+        _ => (1.0, 1.0),
+    }
+}
+
+/// The pixel size to rasterise a block's glyphs at.
+///
+/// `max(1, round(base_ppem × s × n / d))`, where `s` is the integer scale and
+/// `n / d` applies only when it is a proper fraction (`n < d`, as the
+/// protocol says). The product is evaluated left to right in `f32` and
+/// rounded to the nearest whole pixel, halves up (the value is positive), the
+/// rounding the unscaled path uses for the base size, so a block at `s = 1`
+/// with no fraction rasterises at exactly the size ordinary text does.
+/// A value past `u16::MAX` saturates; a non-finite or tiny one becomes 1.
+#[must_use]
+pub fn scaled_size_px(base_ppem: f32, sizing: TextSizing) -> u16 {
+    let (numerator, denominator) = fraction_terms(sizing);
+    let scaled = base_ppem * f32::from(sizing.scale.get()) * numerator / denominator;
+    // `f32::max` returns the other operand for NaN, so a NaN also becomes 1.
+    <u16 as ApproxFrom<f32, RoundToNearest>>::approx_from(scaled.max(1.0)).unwrap_or(u16::MAX)
+}
+
+/// One line of a visible window, as the segmenter reads it.
+pub(super) struct LineCells<'a, C: ClusterLookup> {
+    /// The line's characters.
+    pub chars: &'a [TChar],
+    /// The column span of each entry of `chars`.
+    pub widths: &'a [u8],
+    /// The window's format tags.
+    pub tags: &'a [FormatTag],
+    /// Resolves the cluster ids `chars` refers to.
+    pub clusters: &'a C,
+    /// The position of the line's first character in the window's flat
+    /// arrays, which is how a tag is found for it.
+    pub global_offset: usize,
+}
+
+/// The runs of a line that holds text sizing blocks: ordinary runs between
+/// the blocks, and one run per block slice.
+///
+/// `blocks` are the line's slices in column order. Each slice's `col` names
+/// the cell holding the block (a block row is one entry of `cells.chars`,
+/// with the block's column count as its width). A slice that does not start
+/// at a cell boundary of this line is skipped: the line and the spans then
+/// describe different windows, and the cell stays ordinary text.
+///
+/// Marked cold: a window with blocks is the exception, and the hint keeps the
+/// optimiser from weighing this call against the ordinary per-cell loop it
+/// sits beside in `shape_visible` (without it that loop stops inlining its
+/// per-cell helpers).
+#[cold]
+#[inline(never)]
+pub(super) fn segment_line_with_blocks<C: ClusterLookup>(
+    cells: &LineCells<'_, C>,
+    term_width: usize,
+    font_manager: &mut FontManager,
+    blocks: &[MulticellSpan],
+) -> Vec<TextRun> {
+    let span_at = |i: usize| cells.widths.get(i).copied().map_or(1, usize::from);
+    let mut runs = Vec::new();
+    let mut piece_start = 0;
+    let mut piece_col = 0;
+    let mut index = 0;
+    let mut col = 0;
+
+    for block in blocks {
+        while index < cells.chars.len() && col < block.col {
+            col += span_at(index);
+            index += 1;
+        }
+        if index >= cells.chars.len() || col != block.col {
+            continue;
+        }
+        push_piece(
+            &mut runs,
+            cells,
+            piece_start..index,
+            piece_col,
+            term_width,
+            font_manager,
+        );
+        let position = cells.global_offset + index;
+        let tag = TagCursor::seek(cells.tags, position).tag_at(position);
+        runs.push(block_run(block, tag, cells.clusters, font_manager));
+        col += span_at(index);
+        index += 1;
+        piece_start = index;
+        piece_col = col;
+    }
+    push_piece(
+        &mut runs,
+        cells,
+        piece_start..cells.chars.len(),
+        piece_col,
+        term_width,
+        font_manager,
+    );
+    runs
+}
+
+/// Segment the ordinary cells `range` of a line into runs and append them,
+/// moved to the column `start_col` the range starts at.
+fn push_piece<C: ClusterLookup>(
+    runs: &mut Vec<TextRun>,
+    cells: &LineCells<'_, C>,
+    range: std::ops::Range<usize>,
+    start_col: usize,
+    term_width: usize,
+    font_manager: &mut FontManager,
+) {
+    let (Some(chars), Some(widths)) = (
+        cells.chars.get(range.clone()),
+        cells.widths.get(range.clone()),
+    ) else {
+        return;
+    };
+    if chars.is_empty() {
+        return;
+    }
+    let piece = segment_line(
+        chars,
+        widths,
+        cells.tags,
+        cells.clusters,
+        cells.global_offset + range.start,
+        term_width,
+        font_manager,
+    );
+    runs.extend(piece.into_iter().map(|mut run| {
+        run.col_start += start_col;
+        run
+    }));
+}
+
+/// The run for one row's slice of a block: the block's text, formatted by the
+/// tag of the cell that holds it, resolved to the face of its first code
+/// point.
+fn block_run(
+    block: &MulticellSpan,
+    tag: &FormatTag,
+    clusters: &impl ClusterLookup,
+    font_manager: &mut FontManager,
+) -> TextRun {
+    let text = std::str::from_utf8(block.text.as_bytes_with(clusters))
+        .ok()
+        .filter(|text| !text.is_empty())
+        .unwrap_or("\u{FFFD}");
+    // The cell's width sits on its first code point and zero on the rest,
+    // as in every run; a first code point of zero width still takes a column
+    // so the block's text has an origin.
+    let char_widths: Vec<usize> = text
+        .chars()
+        .enumerate()
+        .map(|(i, ch)| {
+            let width = match codepoint_width(ch) {
+                CodepointWidth::Zero => 0,
+                CodepointWidth::One => 1,
+                CodepointWidth::Two => 2,
+            };
+            if i == 0 { width.max(1) } else { width }
+        })
+        .collect();
+    let style = GlyphStyle::from_format(&tag.font_weight, tag.font_decorations);
+    let first = text.chars().next().unwrap_or('\u{FFFD}');
+    let (face_id, _) = font_manager.resolve_glyph(first, style);
+    TextRun {
+        col_start: block.col,
+        col_count: usize::from(block.columns),
+        face_id,
+        style,
+        font_weight: tag.font_weight,
+        font_decorations: tag.font_decorations,
+        colors: tag.colors,
+        url: tag.url.clone(),
+        text: text.to_owned(),
+        char_widths,
+        blink: tag.blink,
+        block: Some(BlockPlacement {
+            sizing: block.sizing,
+            columns: block.columns,
+            dy: block.dy,
+        }),
+    }
+}
+
+/// Rebase a block run's template to the block's size and position.
+///
+/// Glyph offsets from the block's origin follow the exact factor
+/// `s × n / d`; the origin itself stays at the block's own column on the
+/// unscaled grid. The font's em-relative offsets (a mark over its base) use
+/// the scaled size. The result carries a [`ShapedBlock`] so the renderer can
+/// rasterise at [`ShapedBlock::size_px`].
+pub(super) fn shaped_block_run(
+    run: &TextRun,
+    block: BlockPlacement,
+    template: &[TemplateGlyph],
+    cell_width: f32,
+    base_ppem: f32,
+) -> ShapedRun {
+    let factor = scale_factor(block.sizing);
+    let mut shaped =
+        build_shaped_run_from_template(run, template, cell_width * factor, base_ppem * factor);
+    // The rebase multiplied the run's start column by the scaled cell width
+    // too; the block's origin is on the unscaled grid.
+    let origin_shift = f32::approx_from(run.col_start).unwrap_or(0.0) * cell_width * (1.0 - factor);
+    for glyph in &mut shaped.glyphs {
+        glyph.x_px += origin_shift;
+    }
+    shaped.block = Some(ShapedBlock {
+        placement: block,
+        size_px: scaled_size_px(base_ppem, block.sizing),
+        natural_columns: run.char_widths.iter().sum(),
+    });
+    shaped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use freminal_common::buffer_states::text_sizing::{FractionalScale, TextScale};
+
+    fn sizing(scale: u8, fraction: Option<(u8, u8)>) -> TextSizing {
+        TextSizing {
+            scale: TextScale::clamped(u32::from(scale)),
+            fractional: fraction.and_then(|(n, d)| FractionalScale::new(n, d)),
+            ..TextSizing::default()
+        }
+    }
+
+    #[test]
+    fn unscaled_text_rasterises_at_the_base_size() {
+        for base in [8.0_f32, 12.0, 13.4, 13.5, 16.5, 31.9] {
+            assert_eq!(
+                scaled_size_px(base, sizing(1, None)),
+                <u16 as ApproxFrom<f32, RoundToNearest>>::approx_from(base).unwrap_or(0),
+                "base {base}"
+            );
+        }
+    }
+
+    #[test]
+    fn integer_scale_multiplies_the_base_size() {
+        assert_eq!(scaled_size_px(16.0, sizing(2, None)), 32);
+        assert_eq!(scaled_size_px(16.0, sizing(7, None)), 112);
+        assert_eq!(scaled_size_px(13.4, sizing(3, None)), 40);
+    }
+
+    #[test]
+    fn a_proper_fraction_scales_the_size() {
+        assert_eq!(scaled_size_px(16.0, sizing(1, Some((1, 2)))), 8);
+        assert_eq!(scaled_size_px(16.0, sizing(3, Some((2, 3)))), 32);
+        assert_eq!(scaled_size_px(15.0, sizing(1, Some((1, 2)))), 8, "7.5 up");
+    }
+
+    #[test]
+    fn halves_round_up_and_the_size_is_at_least_one_pixel() {
+        assert_eq!(scaled_size_px(2.5, sizing(1, None)), 3);
+        assert_eq!(scaled_size_px(4.0, sizing(1, Some((1, 15)))), 1);
+        assert_eq!(scaled_size_px(0.0, sizing(1, None)), 1);
+        assert_eq!(scaled_size_px(f32::NAN, sizing(1, None)), 1);
+    }
+
+    #[test]
+    fn a_huge_size_saturates() {
+        assert_eq!(scaled_size_px(1.0e9, sizing(7, None)), u16::MAX);
+    }
+
+    #[test]
+    fn the_factor_is_scale_times_fraction() {
+        assert!((scale_factor(sizing(1, None)) - 1.0).abs() < f32::EPSILON);
+        assert!((scale_factor(sizing(3, None)) - 3.0).abs() < f32::EPSILON);
+        assert!((scale_factor(sizing(2, Some((1, 4)))) - 0.5).abs() < f32::EPSILON);
+    }
+}

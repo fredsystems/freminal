@@ -1805,6 +1805,7 @@ mod tests {
                 colors,
                 url: None,
                 blink: BlinkState::None,
+                block: None,
             }],
             line_width: LineWidth::Normal,
         })
@@ -2158,6 +2159,7 @@ mod tests {
                 colors: StateColors::default().with_background_color(run.background),
                 url: None,
                 blink: BlinkState::None,
+                block: None,
             });
             col_start += run.cells;
         }
@@ -2341,6 +2343,7 @@ mod tests {
                     colors,
                     url: None,
                     blink: BlinkState::None,
+                    block: None,
                 },
                 ShapedRun {
                     glyphs: vec![ShapedGlyph {
@@ -2359,6 +2362,7 @@ mod tests {
                     colors,
                     url: None,
                     blink: BlinkState::None,
+                    block: None,
                 },
             ],
             line_width: LineWidth::Normal,
@@ -2410,6 +2414,7 @@ mod tests {
                     colors: colors_red,
                     url: None,
                     blink: BlinkState::None,
+                    block: None,
                 },
                 ShapedRun {
                     glyphs: vec![ShapedGlyph {
@@ -2428,6 +2433,7 @@ mod tests {
                     colors: colors_blue,
                     url: None,
                     blink: BlinkState::None,
+                    block: None,
                 },
             ],
             line_width: LineWidth::Normal,
@@ -5036,6 +5042,7 @@ mod tests {
                 colors,
                 url: None,
                 blink: BlinkState::None,
+                block: None,
             }],
             line_width: lw,
         })

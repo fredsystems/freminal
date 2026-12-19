@@ -556,6 +556,7 @@ mod decoration_geometry {
                 colors,
                 url: None,
                 blink: BlinkState::None,
+                block: None,
             });
             col_start += cells;
         }
@@ -1002,6 +1003,7 @@ mod decoration_geometry {
                 colors: default_colors(),
                 url: None,
                 blink: BlinkState::None,
+                block: None,
             }],
             line_width: lw,
         })

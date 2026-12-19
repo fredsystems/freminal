@@ -453,35 +453,68 @@ impl GlyphAtlas {
         let padded_w = gw + 1;
         let padded_h = gh + 1;
 
-        // Try to find an existing shelf with enough room.
-        let shelf_idx = self.find_shelf(padded_w, padded_h);
-
-        let shelf_idx = shelf_idx.or_else(|| {
-            // No shelf fits — try to create a new one.
-            self.create_shelf(padded_h)
-        });
-
-        let shelf_idx = match shelf_idx {
-            Some(idx) => idx,
-            None => {
-                // Atlas is full — try eviction then grow.
-                if self.try_evict_and_retry(padded_w, padded_h) {
-                    // Retry after eviction.
-                    self.find_shelf(padded_w, padded_h)
-                        .or_else(|| self.create_shelf(padded_h))?
-                } else if self.try_grow() {
-                    // Retry after growing.
-                    self.find_shelf(padded_w, padded_h)
-                        .or_else(|| self.create_shelf(padded_h))?
-                } else {
-                    // Cannot fit this glyph.
-                    return None;
-                }
-            }
-        };
+        let shelf_idx = self.shelf_for(padded_w, padded_h)?;
 
         // Place the glyph in the shelf.
         Some(self.place_in_shelf(shelf_idx, key, glyph))
+    }
+
+    /// A shelf that can take a glyph of the given padded size, making room
+    /// for it when there is none.
+    ///
+    /// Returns `None` only when the glyph is larger than the biggest atlas
+    /// allowed (`max_size` in either dimension); a glyph that fits that
+    /// texture is always placed.
+    ///
+    /// Room is made in this order, stopping at the first step that works:
+    ///
+    /// 1. A shelf with room, or a new shelf below the last one.
+    /// 2. Eviction of the least recently used shelf that is tall enough. A
+    ///    shelf keeps its height when evicted, so evicting one shorter than the
+    ///    glyph frees nothing for it. This is what a full atlas does for an
+    ///    ordinary glyph: it recycles a shelf and never grows.
+    /// 3. With no shelf tall enough (or the glyph wider than the atlas):
+    ///    growth, one doubling at a time up to `max_size`, which keeps every
+    ///    cached glyph.
+    /// 4. At the maximum size with no shelf tall enough: [`Self::clear`] the
+    ///    atlas and start over, because the vertical space is spent on shelves
+    ///    that are all too short. Glyphs already handed out this frame then
+    ///    sample cleared pixels until the next frame re-rasterises them.
+    fn shelf_for(&mut self, padded_w: u32, padded_h: u32) -> Option<usize> {
+        if let Some(idx) = self.fit_shelf(padded_w, padded_h) {
+            return Some(idx);
+        }
+        if padded_w > self.max_size || padded_h > self.max_size {
+            return None;
+        }
+        if padded_w <= self.size
+            && let Some(idx) = self.lru_shelf_at_least(padded_h)
+        {
+            self.evict_shelf(idx);
+            return self.fit_shelf(padded_w, padded_h);
+        }
+        while self.try_grow() {
+            if let Some(idx) = self.fit_shelf(padded_w, padded_h) {
+                return Some(idx);
+            }
+        }
+        if let Some(idx) = self.lru_shelf_at_least(padded_h) {
+            self.evict_shelf(idx);
+            return self.fit_shelf(padded_w, padded_h);
+        }
+        self.clear();
+        self.fit_shelf(padded_w, padded_h)
+    }
+
+    /// An existing shelf with room for a glyph of the padded size, or a new
+    /// shelf below the last one. `None` when the glyph is wider than the
+    /// atlas: no shelf, new or old, can hold it.
+    fn fit_shelf(&mut self, padded_w: u32, padded_h: u32) -> Option<usize> {
+        if padded_w > self.size {
+            return None;
+        }
+        self.find_shelf(padded_w, padded_h)
+            .or_else(|| self.create_shelf(padded_h))
     }
 
     /// Insert a zero-size entry (for space characters, etc.).
@@ -623,24 +656,7 @@ impl GlyphAtlas {
         let padded_w = gw + 1;
         let padded_h = gh + 1;
 
-        let shelf_idx = self
-            .find_shelf(padded_w, padded_h)
-            .or_else(|| self.create_shelf(padded_h));
-
-        let shelf_idx = match shelf_idx {
-            Some(idx) => idx,
-            None => {
-                if self.try_evict_and_retry(padded_w, padded_h) {
-                    self.find_shelf(padded_w, padded_h)
-                        .or_else(|| self.create_shelf(padded_h))?
-                } else if self.try_grow() {
-                    self.find_shelf(padded_w, padded_h)
-                        .or_else(|| self.create_shelf(padded_h))?
-                } else {
-                    return None;
-                }
-            }
-        };
+        let shelf_idx = self.shelf_for(padded_w, padded_h)?;
 
         Some(self.pack_glyph(shelf_idx, glyph))
     }
@@ -666,27 +682,15 @@ impl GlyphAtlas {
     //  LRU eviction
     // -----------------------------------------------------------------------
 
-    /// Try to evict the least-recently-used shelf and return whether any
-    /// space was freed.
-    fn try_evict_and_retry(&mut self, _needed_w: u32, _needed_h: u32) -> bool {
-        if self.shelves.is_empty() {
-            return false;
-        }
-
-        // Find the LRU shelf.
-        let lru_idx = self
-            .shelves
+    /// The least recently used shelf whose height is at least `padded_h`, or
+    /// `None` when every shelf is shorter.
+    fn lru_shelf_at_least(&self, padded_h: u32) -> Option<usize> {
+        self.shelves
             .iter()
             .enumerate()
-            .min_by_key(|(_, s)| s.last_used)
-            .map(|(idx, _)| idx);
-
-        let Some(lru_idx) = lru_idx else {
-            return false;
-        };
-
-        self.evict_shelf(lru_idx);
-        true
+            .filter(|(_, shelf)| shelf.height >= padded_h)
+            .min_by_key(|(_, shelf)| shelf.last_used)
+            .map(|(idx, _)| idx)
     }
 
     /// Evict all glyphs from a shelf, freeing its horizontal space.
@@ -1003,7 +1007,6 @@ mod tests {
         let style = super::super::font_manager::GlyphStyle::new(false, false);
 
         // Insert glyphs until the atlas grows.
-        let initial_size = atlas.size();
         let mut inserted = Vec::new();
 
         for ch in 'A'..='Z' {
@@ -1018,18 +1021,26 @@ mod tests {
             }
         }
 
-        // If the atlas grew, verify old entries are still valid.
-        if atlas.size() > initial_size {
-            for key in &inserted {
-                let entry = atlas.get(key);
-                assert!(entry.is_some(), "entry should still exist after growth");
-                let entry = entry.unwrap();
-                // UV values should be within [0, 1].
-                assert!(entry.uv_rect[0] >= 0.0 && entry.uv_rect[0] <= 1.0);
-                assert!(entry.uv_rect[1] >= 0.0 && entry.uv_rect[1] <= 1.0);
-                assert!(entry.uv_rect[2] >= 0.0 && entry.uv_rect[2] <= 1.0);
-                assert!(entry.uv_rect[3] >= 0.0 && entry.uv_rect[3] <= 1.0);
-            }
+        // Keep only the keys that survived the shelf recycling above.
+        inserted.retain(|key| atlas.get(key).is_some());
+        assert_ne!(inserted, Vec::new(), "some glyphs survived the recycling");
+
+        // A glyph taller than the whole atlas forces growth.
+        let before = atlas.size();
+        let tall = test_key(5000);
+        assert!(
+            atlas
+                .insert_rasterized(tall, &mask_glyph(8, before))
+                .is_some()
+        );
+        assert!(atlas.size() > before, "the atlas grew");
+
+        for key in &inserted {
+            let entry = atlas
+                .get(key)
+                .expect("entry should still exist after growth");
+            // UV values should be within [0, 1].
+            assert!(entry.uv_rect.iter().all(|&c| (0.0..=1.0).contains(&c)));
         }
     }
 
@@ -1273,6 +1284,171 @@ mod tests {
             !atlas.procedural_entries.contains_key(&'\u{2588}'),
             "evicted shelf must purge its procedural entries"
         );
+    }
+
+    /// A synthetic mask glyph of the given size, for tests that exercise
+    /// packing without a font.
+    fn mask_glyph(width: u32, height: u32) -> RasterizedGlyph {
+        let pixels = usize_from_u32(width) * usize_from_u32(height) * 4;
+        RasterizedGlyph {
+            data: vec![255; pixels],
+            width,
+            height,
+            bearing_x: 0,
+            bearing_y: i32::try_from(height).unwrap_or(0),
+            is_color: false,
+        }
+    }
+
+    /// Fill a 64-pixel atlas with seven 9-pixel shelves (63 of its 64 rows),
+    /// one 40-pixel-wide glyph each, so no shelf has room for another glyph of
+    /// that width and no vertical space is left for a tall one.
+    fn atlas_full_of_short_shelves(initial: u32, max: u32) -> GlyphAtlas {
+        let mut atlas = GlyphAtlas::new(initial, max);
+        for glyph_id in 0..7 {
+            atlas
+                .insert_rasterized(test_key(glyph_id), &mask_glyph(40, 8))
+                .expect("a short glyph packs while there is room");
+        }
+        assert_eq!(atlas.shelves.len(), 7);
+        atlas
+    }
+
+    #[test]
+    fn glyph_taller_than_every_shelf_is_placed_at_maximum_size() {
+        let mut atlas = atlas_full_of_short_shelves(64, 64);
+
+        let tall = test_key(100);
+        let entry = atlas
+            .insert_rasterized(tall, &mask_glyph(10, 20))
+            .expect("a glyph that fits the maximum atlas is always placed")
+            .clone();
+
+        assert_eq!(entry.height, 20);
+        assert!(atlas.get(&tall).is_some(), "the placement is cached");
+    }
+
+    #[test]
+    fn procedural_glyph_taller_than_every_shelf_is_placed_at_maximum_size() {
+        let mut atlas = atlas_full_of_short_shelves(64, 64);
+
+        let entry = atlas
+            .get_or_insert_procedural('\u{2588}', 10, 20, 15)
+            .expect("a glyph that fits the maximum atlas is always placed");
+
+        assert_eq!(entry.height, 20);
+    }
+
+    #[test]
+    fn glyph_taller_than_every_shelf_grows_the_atlas_when_no_shelf_is_tall_enough() {
+        let mut atlas = atlas_full_of_short_shelves(64, 256);
+
+        let tall = test_key(100);
+        assert!(atlas.insert_rasterized(tall, &mask_glyph(10, 20)).is_some());
+
+        assert!(atlas.size() > 64, "growth made the room");
+        for glyph_id in 0..7 {
+            assert!(
+                atlas.get(&test_key(glyph_id)).is_some(),
+                "growth keeps every cached glyph"
+            );
+        }
+    }
+
+    #[test]
+    fn full_atlas_of_ordinary_shelves_evicts_and_does_not_grow() {
+        let mut atlas = atlas_full_of_short_shelves(64, 256);
+
+        assert!(
+            atlas
+                .insert_rasterized(test_key(100), &mask_glyph(40, 8))
+                .is_some()
+        );
+
+        assert_eq!(atlas.size(), 64, "an ordinary glyph recycles a shelf");
+        assert_eq!(atlas.shelves.len(), 7);
+        assert_eq!(
+            (0..7)
+                .filter(|&id| atlas.entries.contains_key(&test_key(id)))
+                .count(),
+            6,
+            "exactly one shelf was evicted"
+        );
+    }
+
+    #[test]
+    fn glyph_larger_than_the_maximum_atlas_is_refused() {
+        let mut atlas = GlyphAtlas::new(32, 64);
+
+        assert!(
+            atlas
+                .insert_rasterized(test_key(1), &mask_glyph(10, 64))
+                .is_none(),
+            "64 rows plus the padding row exceed a 64-pixel atlas"
+        );
+        assert!(
+            atlas
+                .insert_rasterized(test_key(2), &mask_glyph(64, 10))
+                .is_none()
+        );
+        assert_eq!(atlas.size(), 32, "a hopeless glyph does not grow the atlas");
+    }
+
+    #[test]
+    fn glyph_wider_than_the_atlas_grows_it() {
+        let mut atlas = GlyphAtlas::new(32, 256);
+
+        assert!(
+            atlas
+                .insert_rasterized(test_key(1), &mask_glyph(100, 10))
+                .is_some()
+        );
+        assert!(atlas.size() >= 128);
+    }
+
+    #[test]
+    fn eviction_still_serves_a_glyph_that_fits_the_oldest_shelf() {
+        let mut atlas = atlas_full_of_short_shelves(64, 64);
+
+        // Touch every shelf but the first, so shelf 0 is the least recently
+        // used and evicting it is enough for a glyph of its height.
+        for glyph_id in 1..7 {
+            assert!(atlas.get(&test_key(glyph_id)).is_some());
+        }
+        assert!(
+            atlas
+                .insert_rasterized(test_key(100), &mask_glyph(40, 8))
+                .is_some()
+        );
+
+        assert!(atlas.get(&test_key(0)).is_none(), "the oldest shelf went");
+        for glyph_id in 1..7 {
+            assert!(
+                atlas.get(&test_key(glyph_id)).is_some(),
+                "no other shelf is evicted for a glyph that fits one"
+            );
+        }
+    }
+
+    #[test]
+    fn a_seven_times_glyph_fits_the_default_atlas() {
+        let mut fm = test_font_manager();
+        let mut atlas = GlyphAtlas::default();
+        let style = super::super::font_manager::GlyphStyle::new(false, false);
+        let (face_id, glyph_id) = fm.resolve_glyph('W', style);
+
+        // Seven times a 32-pixel base size.
+        let key = GlyphKey {
+            glyph_id,
+            face_id,
+            size_px: 224,
+        };
+        let entry = atlas
+            .rasterize_and_insert(key, &fm)
+            .expect("a 7x glyph fits the default atlas")
+            .clone();
+
+        assert!(entry.height > 100, "the glyph really is large");
     }
 
     #[test]

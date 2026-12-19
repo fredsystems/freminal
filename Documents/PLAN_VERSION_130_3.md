@@ -1982,6 +1982,32 @@ measurement harness where the bench table names them.
   - A font-size change invalidates.
 - **Benchmark:** `shaping_*`, `bench_shape_partial_dirty` and `bench_shape_scroll_by_one_line`,
   before and after.
+- **Done (2026-12-19).** The new `shaping/block_runs.rs` holds block segmentation, placement and
+  the pixel size.
+  - A block's text is one run carrying its `TextSizing`. Every row of a block gets a run from
+    the span's text with the same run key, so rows 2 to `s` are run-cache hits; 104.13 offsets
+    each row by `-dy` cell heights and clips it.
+  - The run key, the line hash and `LineKey` include the sizing. Spans reach shaping through
+    `VisibleRowKeys::with_multicells`; `widget.rs` passes them in 104.13, so production output
+    is unchanged until then.
+  - Pixel size is `max(1, round_half_up(ppem × s × n / d))`, with `n/d` only when `n < d`.
+    Glyph positions use the exact factor. A font change re-sizes blocks, because sizes come
+    from `rasterization_ppem()` and the shaping cache clears.
+  - **104.C1 done:** the atlas finds or creates a shelf, then evicts the least recently used
+    shelf that is tall enough, then grows, and at maximum size evicts or clears. Ordinary
+    glyphs never grow the atlas (the plan's "grow first" order would have raised memory on the
+    ordinary path). A glyph wider than the atlas is no longer packed past its edge.
+  - **Scope widened (task lead):** `shaping/placement.rs` (the run builder) and test-fixture
+    literals in `test_support.rs`, `renderer/vertex.rs` and `renderer/decorations.rs`, because
+    `TextRun` and `ShapedRun` gained a field.
+  - The block paths are `#[cold]`. Without that, the ordinary scroll row was +8.6 % Ir.
+  - Tests: 14 shaping, 4 row-key, 8 atlas, plus the rounding table; break-checks failed 1 to 3
+    tests each.
+  - **Gate.** Exact Ir (`/tmp/opencode/irdrvgui`) against `b087bf37`: cold shape −0.7 %, with
+    ligatures −0.3 %, partial dirty +0.4 %, scroll by one line −1.3 %, atlas fill and evict
+    −0.15 %; all within 1.3 % of main. Criterion (base `bad96124` against new, ASLR off, PSI 0.3
+    to 1.1): scroll +0.7 % / −0.1 %; `ligatures_off` and partial dirty within noise over three
+    50-sample passes.
 
 ### 104.13 — Draw the blocks
 
@@ -2187,6 +2213,15 @@ becomes a scheduled `104.CN` entry.
   classifies 66 as the default. Scheduling: before 104.11. **Done (2026-12-19).**
   `padded_osc_66_keeps_the_text_sizing_cap` and
   `osc_66_split_across_writes_keeps_the_text_sizing_cap`. The behaviour was already correct.
+- **104.C7 — Block spans are dropped when the row keys do not match the line count.** Surface:
+  104.12. `VisibleRowKeys` falls back to `none()` when `row_keys.len() != line_count`, and
+  `none()` ignores spans, so a frame in that state draws blocks as plain spaces. Impact: blocks
+  missing for a frame, or permanently if a path always hits the fallback. Scope:
+  `freminal/src/gui/terminal/widget.rs` (where keys and spans are passed) and
+  `shaping/row_keys.rs`. Approach: in 104.13, find when the fallback fires on real frames; make
+  the spans independent of the row keys (or carry their own line index) so the fallback costs
+  cache reuse, not blocks. Verification: a test that shapes a window whose row keys fall back
+  and still gets the block runs. Scheduling: 104.13.
 
 ## Task 102 — Kitty File Transfer (OSC 5113) (v0.13.3; decomposed 2026-12-18, not started)
 
