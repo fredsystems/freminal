@@ -57,6 +57,8 @@ pub mod tchar;
 pub mod terminal_output;
 /// `TerminalSections` — a scrollback/visible pair of slices.
 pub mod terminal_sections;
+/// Typed values of the kitty text sizing protocol (OSC 66).
+pub mod text_sizing;
 /// Unicode width tables and the cell-level Unicode decisions built on them.
 pub mod unicode_cells;
 /// Unicode virtual placement helpers for the Kitty graphics protocol.

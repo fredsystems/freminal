@@ -26,6 +26,8 @@ use super::osc_notify::{handle_osc_notify_9, handle_osc_notify_99, handle_osc_no
 use super::osc_pointer_shape::handle_osc_pointer_shape;
 use super::osc_program_status::handle_osc_program_status;
 use super::osc_shell_info::handle_osc_shell_info;
+pub use super::osc_text_sizing::MAX_OSC_TEXT_SIZING_BYTES;
+use super::osc_text_sizing::handle_osc_text_sizing;
 
 /// Default maximum size of an OSC sequence, in bytes.
 ///
@@ -108,9 +110,11 @@ enum OscLimit {
     Large,
     /// [`MAX_OSC_PROGRAM_STATUS_BYTES`]: the OSC number is 7501.
     ProgramStatus,
+    /// [`MAX_OSC_TEXT_SIZING_BYTES`]: the OSC number is 66.
+    TextSizing,
     /// The body is already past [`MAX_OSC_PROGRAM_STATUS_BYTES`] and its OSC
     /// number is still unfinished (no `;` yet), but it could still turn out to
-    /// be 52, 1337 or 7501. The body is a compact form of the number (see
+    /// be 52, 66, 1337 or 7501. The body is a compact form of the number (see
     /// [`canonical_selector`]) and the bytes dropped to make it compact are
     /// counted in `dropped`. The cap is chosen when the number completes.
     Pending,
@@ -130,6 +134,7 @@ impl OscLimit {
             Self::Default => MAX_OSC_BYTES,
             Self::Clipboard => MAX_OSC_CLIPBOARD_BYTES,
             Self::Large => MAX_OSC_LARGE_BYTES,
+            Self::TextSizing => MAX_OSC_TEXT_SIZING_BYTES,
         }
     }
 
@@ -144,6 +149,7 @@ impl OscLimit {
         let number = params.split(|b| *b == b';').next().unwrap_or_default();
         match parse_param_as::<AnsiOscToken>(number) {
             Ok(Some(AnsiOscToken::OscValue(52))) => Self::Clipboard,
+            Ok(Some(AnsiOscToken::OscValue(66))) => Self::TextSizing,
             Ok(Some(AnsiOscToken::OscValue(1337))) => Self::Large,
             Ok(Some(AnsiOscToken::OscValue(7501))) => Self::ProgramStatus,
             _ => Self::Default,
@@ -159,7 +165,7 @@ impl OscLimit {
 /// leading zeros. So the form is the digits without the `+` and without
 /// redundant leading zeros (`0` for zero). `None` when `number` is not `+`
 /// optional and digits, or its value is over `u16::MAX`: it can then never
-/// become 52, 1337 or 7501.
+/// become 52, 66, 1337 or 7501.
 fn canonical_selector(number: &[u8]) -> Option<Vec<u8>> {
     let digits = number.strip_prefix(b"+").unwrap_or(number);
     if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
@@ -529,8 +535,11 @@ impl AnsiOscParser {
                 }
                 self.classify_past_smallest_cap();
             }
-            OscLimit::Default | OscLimit::Clipboard | OscLimit::Large | OscLimit::ProgramStatus => {
-            }
+            OscLimit::Default
+            | OscLimit::Clipboard
+            | OscLimit::Large
+            | OscLimit::ProgramStatus
+            | OscLimit::TextSizing => {}
         }
 
         if self.limit == OscLimit::Pending || counted(self) <= self.limit.max_bytes() {
@@ -969,12 +978,10 @@ fn dispatch_osc_target(
             handle_osc_notify_99(raw_params, output);
             ParserOutcome::Finished
         }
-        // Known-but-unimplemented OSC target.  A recognised sequence sent by
-        // common programs (zsh) that Freminal cannot meaningfully act on
-        // (color-scheme notifications).  Logged at warn with the full raw
-        // sequence so the unhandled surface can be audited.
-        OscTarget::ColorSchemeNotification => {
-            warn_unimplemented_osc(osc_target, raw_params);
+        // OSC 66 — kitty text sizing. Parsed from the raw bytes: the text
+        // after the metadata may contain `;`.
+        OscTarget::TextSizing => {
+            handle_osc_text_sizing(raw_params, output);
             ParserOutcome::Finished
         }
         OscTarget::Unknown => {
@@ -982,16 +989,6 @@ fn dispatch_osc_target(
             ParserOutcome::Finished
         }
     }
-}
-
-/// Warn about a recognised-but-unimplemented OSC target, with the body's
-/// length and none of its content so the unhandled surface can be audited.
-fn warn_unimplemented_osc(osc_target: &OscTarget, raw_params: &[u8]) {
-    tracing::warn!("Recognised but unimplemented OSC (silently consumed): target={osc_target:?}");
-    tracing::debug!(
-        "Recognised but unimplemented OSC; body length {}",
-        raw_params.len()
-    );
 }
 
 /// Unknown OSC sequences are silently consumed (like xterm/VTE). The warn
@@ -1057,8 +1054,8 @@ fn split_params_into_semicolon_delimited_tokens(
 mod tests {
     use super::{
         AnsiOscParser, AnsiOscParserState, MAX_OSC_BYTES, MAX_OSC_CLIPBOARD_BYTES,
-        MAX_OSC_LARGE_BYTES, MAX_OSC_PROGRAM_STATUS_BYTES, MAX_TITLE_BYTES, OscLimit,
-        OscTraceLabel,
+        MAX_OSC_LARGE_BYTES, MAX_OSC_PROGRAM_STATUS_BYTES, MAX_OSC_TEXT_SIZING_BYTES,
+        MAX_TITLE_BYTES, OscLimit, OscTraceLabel,
     };
     use crate::ansi::{FreminalAnsiParser, ParserOutcome};
     use crate::ansi_components::osc_clipboard::MAX_OSC52_WRITE_BYTES;
@@ -1296,8 +1293,9 @@ mod tests {
     }
 
     #[test]
-    fn osc66_color_scheme_notification_silently_consumed() {
-        // OSC 66 — ColorSchemeNotification — known but unimplemented
+    fn osc66_legacy_colour_scheme_body_draws_nothing() {
+        // `66;dark` was once a colour-scheme notification. Under text sizing it
+        // is a lone metadata item with no text field, so it produces nothing.
         let output = feed_osc(b"66;dark\x07");
         assert_eq!(output, []);
     }
@@ -2632,6 +2630,111 @@ mod tests {
         for body in [&b"75010;x"[..], b"750;x", b"7501x;x", b"17501;x"] {
             assert_eq!(OscLimit::for_body(body), OscLimit::Default, "{body:?}");
         }
+    }
+
+    // ── OSC 66 cap ──────────────────────────────────────────────────────────
+
+    /// The most a valid metadata field holds, every key set.
+    const WIDEST_TEXT_SIZING_METADATA: &str = "s=7:w=7:n=14:d=15:v=2:h=2";
+
+    /// The whole parser's output for `ESC ] 66 ; metadata ; <text_len bytes> BEL`.
+    fn text_sizing_through_parser(metadata: &str, text_len: usize) -> Vec<TerminalOutput> {
+        let mut bytes = format!("\x1b]66;{metadata};").into_bytes();
+        bytes.extend(std::iter::repeat_n(b'a', text_len));
+        bytes.push(0x07);
+        FreminalAnsiParser::new().push(&bytes)
+    }
+
+    #[test]
+    fn osc_limit_for_text_sizing_numbers() {
+        for body in [&b"66;s=2;x"[..], b"066;s=2;x", b"+66;x", b"66"] {
+            assert_eq!(OscLimit::for_body(body), OscLimit::TextSizing, "{body:?}");
+        }
+        for body in [&b"660;x"[..], b"6;x", b"166;x", b"66x;x"] {
+            assert_eq!(OscLimit::for_body(body), OscLimit::Default, "{body:?}");
+        }
+        assert_eq!(OscLimit::TextSizing.max_bytes(), MAX_OSC_TEXT_SIZING_BYTES);
+    }
+
+    #[test]
+    fn text_sizing_cap_is_its_selector_metadata_and_text() {
+        assert_eq!(MAX_OSC_TEXT_SIZING_BYTES, 4 + 256 + 4096);
+        // The cap is past the smallest cap, so classification is exercised.
+        const {
+            assert!(MAX_OSC_TEXT_SIZING_BYTES > MAX_OSC_PROGRAM_STATUS_BYTES);
+            assert!(MAX_OSC_TEXT_SIZING_BYTES < MAX_OSC_BYTES);
+        }
+    }
+
+    #[test]
+    fn text_sizing_text_at_its_cap_with_widest_metadata_is_accepted() {
+        let output = text_sizing_through_parser(WIDEST_TEXT_SIZING_METADATA, 4096);
+        let [TerminalOutput::OscResponse(AnsiOscType::TextSizing(sizing, text))] =
+            output.as_slice()
+        else {
+            panic!("expected one text sizing response, got {output:?}");
+        };
+        assert_eq!(text.len(), 4096);
+        assert_eq!(sizing.scale.get(), 7);
+        assert_eq!(sizing.width.get(), 7);
+    }
+
+    #[test]
+    fn text_sizing_text_one_past_its_cap_is_ignored() {
+        let output = text_sizing_through_parser(WIDEST_TEXT_SIZING_METADATA, 4097);
+        assert_eq!(output, []);
+    }
+
+    #[test]
+    fn text_sizing_body_at_the_osc_cap_is_accepted_and_one_past_is_dropped() {
+        // Metadata padded with leading zeros to its own cap, text at its cap:
+        // the body is exactly `MAX_OSC_TEXT_SIZING_BYTES`.
+        let metadata = format!("s={}2", "0".repeat(256 - 3));
+        let output = text_sizing_through_parser(&metadata, 4096);
+        assert!(
+            matches!(
+                output.as_slice(),
+                [TerminalOutput::OscResponse(AnsiOscType::TextSizing(..))]
+            ),
+            "{output:?}"
+        );
+
+        let mut body = format!("66;{metadata};").into_bytes();
+        body.resize(MAX_OSC_TEXT_SIZING_BYTES + 1, b'a');
+        let mut parser = AnsiOscParser::new();
+        let mut output = Vec::new();
+        for &b in &body {
+            parser.ansiparser_inner_osc(b, &mut output);
+        }
+        // Over the cap: the body is released, never buffered further.
+        assert!(matches!(parser.state, AnsiOscParserState::Overflow { .. }));
+        assert_eq!(parser.params.len(), 0);
+        parser.ansiparser_inner_osc(0x07, &mut output);
+        assert_eq!(output, []);
+    }
+
+    #[test]
+    fn text_sizing_text_with_a_c1_control_is_ignored_through_the_parser() {
+        // U+0085 is `C2 85`; C0 controls never reach the text because the OSC
+        // layer strips them, but a C1 control is ordinary body bytes.
+        let output = FreminalAnsiParser::new().push("\x1b]66;;a\u{85}b\x07".as_bytes());
+        assert_eq!(output, []);
+        let output = FreminalAnsiParser::new().push("\x1b]66;;a\u{a0}b\x07".as_bytes());
+        assert!(matches!(
+            output.as_slice(),
+            [TerminalOutput::OscResponse(AnsiOscType::TextSizing(..))]
+        ));
+    }
+
+    #[test]
+    fn text_sizing_is_not_a_structural_osc_number() {
+        // The trace redacts the body of OSC 66.
+        let mut parser = AnsiOscParser::new();
+        let mut output = Vec::new();
+        for &b in b"66;s=2;SECRETPAYLOAD\x07" {
+            parser.ansiparser_inner_osc(b, &mut output);
+        }
+        assert_eq!(parser.trace_redaction(), Some(OscTraceLabel::Number(66)));
     }
 
     // ── OSC 7501 cap ────────────────────────────────────────────────────────

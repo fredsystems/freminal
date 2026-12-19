@@ -1563,6 +1563,14 @@ is recorded as "(differs from kitty)".
   - `66;dark` produces no cells.
   - A log-capture test that no OSC 66 text reaches any log line (replacing
     `unimplemented_osc_warn_omits_payload`'s OSC 66 use).
+- **Done (2026-12-19).** `TextSizingText`'s `Debug` prints the length only; the parser lives in
+  `osc_text_sizing.rs` (`MAX_TEXT_SIZING_KEYS = 16`, `MAX_OSC_TEXT_SIZING_BYTES = 4356`).
+  `warn_unimplemented_osc` had no other caller and is deleted, with
+  `unimplemented_osc_warn_omits_payload`; `osc_66_text_reaches_no_log_line` replaces it. Note: the
+  OSC layer already strips C0 and DEL bytes from every OSC body, so through the byte stream only a
+  C1 control reaches the text check (and drops the sequence); C0 and DEL are tested on the parser
+  function. Parser benchmarks (`bench_parse_osc_heavy`, `bench_parse_plain_text`, four
+  interleaved passes against the base): every row within −5 % to −0.3 %.
 
 ### 104.4 — Cell model
 

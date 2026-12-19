@@ -261,6 +261,16 @@ impl TerminalHandler {
             // act on it.
             AnsiOscType::PromptStartSeen => self.program_status.on_prompt_start(),
 
+            // OSC 66 — kitty text sizing. Recognised and validated, but nothing
+            // draws it yet, so it changes no cell and moves no cursor. The text
+            // is stream content: the log line carries lengths only.
+            AnsiOscType::TextSizing(_, text) => {
+                tracing::debug!(
+                    "OSC 66 text sizing sequence not drawn: text length {}",
+                    text.len()
+                );
+            }
+
             AnsiOscType::NoOp => {}
         }
     }
@@ -1660,10 +1670,54 @@ mod tests {
     }
 
     #[test]
-    fn unimplemented_osc_warn_omits_payload() {
-        // OSC 66 (colour-scheme notification) is recognised but unimplemented.
-        let events = feed_and_capture(b"\x1b]66;SECRETPAYLOAD\x07");
-        assert_warns_without(&events, "SECRETPAYLOAD");
+    fn osc_66_text_reaches_no_log_line() {
+        // A valid sequence, one the parser refuses for each reason, and the
+        // legacy body: none may put the text or the metadata in a log line.
+        for seq in [
+            &b"\x1b]66;s=2:w=3;SECRETPAYLOAD\x07"[..],
+            b"\x1b]66;;SECRETPAYLOAD\x1b\\",
+            b"\x1b]66;s=2;SECRET;PAYLOAD\x07",
+            b"\x1b]66;SECRETPAYLOAD=1;text\x07",
+            b"\x1b]66;s=SECRETPAYLOAD;text\x07",
+            b"\x1b]66;SECRETPAYLOAD\x07",
+            b"\x1b]66;;SECRETPAYLOAD\xc2\x85\x07",
+            b"\x1b]66;;SECRETPAYLOAD\xff\x07",
+        ] {
+            let events = feed_and_capture(seq);
+            assert!(
+                events
+                    .iter()
+                    .all(|(_, text)| !text.contains("SECRETPAYLOAD") && !text.contains("SECRET")),
+                "a log line leaked OSC 66 content for {seq:?}: {events:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn osc_66_logs_a_length_for_an_accepted_sequence() {
+        let events = feed_and_capture(b"\x1b]66;s=2;SECRETPAYLOAD\x07");
+        assert!(
+            events
+                .iter()
+                .any(|(_, text)| text.contains("OSC 66") && text.contains("13")),
+            "expected a length-only debug line, got: {events:?}"
+        );
+    }
+
+    #[test]
+    fn osc_66_changes_no_cell_and_does_not_move_the_cursor() {
+        let mut state = TerminalState::default();
+        state.handle_incoming_data(b"ab");
+        let before = state.handler.cursor_pos();
+        for seq in [
+            &b"\x1b]66;dark\x07"[..],
+            b"\x1b]66;s=2;hello\x07",
+            b"\x1b]66;w=2;hello\x07",
+            b"\x1b]66;;hello\x07",
+        ] {
+            state.handle_incoming_data(seq);
+        }
+        assert_eq!(state.handler.cursor_pos(), before);
     }
 
     #[test]

@@ -17,5 +17,6 @@ pub mod osc_notify;
 pub mod osc_pointer_shape;
 pub mod osc_program_status;
 pub mod osc_shell_info;
+pub mod osc_text_sizing;
 pub mod standard;
 pub mod tracer;
