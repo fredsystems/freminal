@@ -845,7 +845,7 @@ the subtask that owns it:
 | PS4  | Last duplicate wins                                                             | 186.1        |
 | PS5  | `msg`/`title` base64 UTF-8, padding optional, MUST refuse C0/DEL/C1             | 186.1        |
 | PS6  | Discard whole on a limit, bad base64 or control char; check before any store    | 186.1, 186.2 |
-| PS7  | Limits: sequence 4096, key 16, msg 2732/2048, title 256/192, app 32, id 128/32/8 | 186.1        |
+| PS7  | Limits: seq 4096, key 16, msg 2732/2048, title 256/192, app 32, id 128/32/8     | 186.1        |
 | PS8  | `id` grammar; malformed id ignores the report, no root fallback                 | 186.1        |
 | PS9  | One record per id; no `id` is the root record; root and children coexist        | 186.2        |
 | PS10 | A report replaces its record completely                                         | 186.2        |
@@ -856,7 +856,7 @@ the subtask that owns it:
 | PS15 | Process exit and OSC 133 A MUST drop working/blocked; done/error survive        | 186.2        |
 | PS16 | No heartbeat; MUST NOT require re-sending                                       | 186.2        |
 | PS17 | `kind` with `blocked` only; unknown value is absent                             | 186.1        |
-| PS18 | `progress` 0-100 with working/blocked only; anything else absent (indeterminate) | 186.1        |
+| PS18 | `progress` 0-100 with working/blocked only; else absent (indeterminate)         | 186.1        |
 | PS19 | `app` `[A-Za-z0-9_.+-]{1,32}`, else absent; inherits from nearest ancestor      | 186.1, 186.3 |
 | PS20 | `?` MUST be answered with `?` (lists optional)                                  | 186.2        |
 | PS21 | Reply contains nothing from any report; records cannot be read back             | 186.2        |

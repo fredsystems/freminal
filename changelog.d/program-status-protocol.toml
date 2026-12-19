@@ -1,0 +1,10 @@
+kind = "added"
+area = "tabs-and-panes"
+summary = "Programs can report their status (working, blocked, done, failed) with kitty's program-status protocol, and each tab shows it."
+details = """
+A tab shows a badge for the most urgent status its active pane's programs have reported, with a
+tooltip holding the program name, title and message. A finished or failed badge goes away when you
+switch to the tab or type in that pane, and a working or blocked one goes away when the shell
+exits or starts a new prompt. Nothing is shown outside the freminal window, and the separate
+`OSC 9;4` progress bar is unchanged.
+"""

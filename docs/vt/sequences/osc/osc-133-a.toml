@@ -12,6 +12,11 @@ silently dropped so that another shell integration running at the same
 time (WezTerm, Starship, iTerm2, Kitty) does not create duplicate command
 blocks. See the freminal shell-integration scripts for how `fid` is
 generated.
+
+The one exception to that rule: any `OSC 133 ; A`, tagged or not, also tells
+the program-status feature that a new prompt has started, which removes
+`working` and `blocked` program-status records (see `OSC 7501`). It creates no
+command block and changes nothing else.
 '''
 
 [[reference]]

@@ -1,6 +1,12 @@
 # Kitty Protocol Reference (freminal implementation notes)
 
-Last updated: 2026-12-07 — Task 137 — the "Keyboard protocol compliance" section is
+Last updated: 2026-12-18 — Task 186 — new "Program status (OSC 7501)" section, checked
+against the Program Status Protocol revision 0.4 and kitty 0.51.1: the envelope, the
+limits (the specification's 128-byte `id`, not kitty's 263), the lifetime rules, the
+choices where the specification leaves room, the tab badge and tooltip, and the five
+deliberate differences from kitty. No other section changed.
+
+Earlier: 2026-12-07 — Task 137 — the "Keyboard protocol compliance" section is
 rewritten to the shipped encoder (checked against kitty 0.51.1): the current state, the list
 of places where the spec is silent and freminal follows kitty, and the deliberate differences
 (flag 4 alone, legacy Ctrl+Shift, pure text under flags 8 and 16, `?1036`). No other section
@@ -177,6 +183,7 @@ achievable and verifiable.
 | Graphics protocol                       | v0.13.1   | 135, 136 (conformance and placement; 13, 100 shipped) | Filled in; conformant                                 |
 | Keyboard protocol                       | v0.13.1   | 137 (conformance; 35, 101, 114 shipped)               | Filled in                                             |
 | Unicode width and cell splitting        | v0.13.1   | 134 (text-sizing spec, algorithm part)                | Filled in; conformant                                 |
+| Program status (OSC 7501)               | v0.13.3   | 186                                                   | Filled in; conformant                                 |
 | Multiple cursors (CSI)                  | v0.13.2   | 103                                                   | Stub                                                  |
 | Misc protocol extensions                | v0.13.2   | 141                                                   | Not covered                                           |
 | Unscroll (`CSI Ps + T`)                 | v0.13.2   | 142                                                   | Not covered                                           |
@@ -2576,6 +2583,154 @@ listed under "Documented differences from kitty (text cells)" below.
   width.
 - **Parser.** `FreminalAnsiParser::ansi_parser_inner_empty`
   (`freminal-terminal-emulator/src/ansi.rs`) ignores the unassigned C0 bytes.
+
+---
+
+## Program status (OSC 7501)
+
+Reference for Task 186. A program reports whether it is idle, working, blocked on
+the user, done or failed, and the terminal keeps a current record per `id`. The
+protocol shares state and leaves presentation to the terminal.
+
+**Baseline: Program Status Protocol revision 0.4 (2026-10-10), as kitty 0.51.1
+documents and supports it** ("Reporting the status of a program" on the
+miscellaneous-protocol page; supported since kitty 0.51.0). Upstream authority:
+
+- <https://www.superlogical.com/rex/docs/build/program-status> (the specification)
+- <https://sw.kovidgoyal.net/kitty/misc-protocol/#reporting-the-status-of-a-program>
+
+Checked against both on 2026-12-18. freminal conforms to the specification. The
+specification is authoritative; where it leaves room, the choices below were made
+from the specification alone, and kitty's page was used only to name the places
+freminal differs.
+
+### Envelope (OSC 7501)
+
+```text
+ESC ] 7501 ; key=value : key=value ... ST     report
+ESC ] 7501 ; ? ST                             feature detection
+```
+
+- `ST` is `ESC \` or BEL. A bare ESC ends the string too, as for the other
+  freminal OSC parsers.
+- Keys match `[a-z]+`; values match `[A-Za-z0-9_.,+/=-]*`. Whitespace around keys
+  and values is removed. A pair with no `=`, an empty key or a byte outside the value
+  set is skipped and the rest of the report applies. Unknown keys are ignored. The
+  last duplicate wins.
+- `state` is required: `idle`, `working`, `blocked`, `done`, `error` or `clear`. A
+  missing or unknown state ignores the whole report.
+- `kind` (`permission`, `question`, `auth`) counts only with `blocked`. `progress`
+  (an integer 0 to 100) counts only with `working` or `blocked`; anything else is
+  absent, which means indeterminate. `app` is `[A-Za-z0-9_.+-]{1,32}`, else absent,
+  and a record without one takes it from its nearest ancestor that has one.
+- `title` and `msg` are standard base64 of UTF-8, padding optional (interior
+  padding such as `YQ==Yg==` is rejected). Decoded text with a C0, DEL or C1
+  control character discards the report.
+- `id` is `segment ("/" segment)*`, each segment `[A-Za-z0-9_.+-]{1,32}`. A report
+  with no `id` addresses the root record.
+
+### Limits (program status)
+
+Every limit discards the whole report, before any stored record is touched.
+
+| Item                  | Limit                                                           |
+| --------------------- | --------------------------------------------------------------- |
+| Whole sequence        | 4096 bytes (the OSC layer stores a 4092-byte body)              |
+| Key                   | 16 bytes                                                        |
+| `msg`                 | 2732 bytes encoded, 2048 decoded                                |
+| `title`               | 256 bytes encoded, 192 decoded                                  |
+| `app`                 | 32 bytes                                                        |
+| `id`                  | 128 bytes in all (differs from kitty), 32 per segment, 8 levels |
+| Records per terminal  | 256, the least recently updated one evicted                     |
+
+### Records and lifetime
+
+- A report replaces its record completely. Root and child records coexist. `clear`
+  removes the addressed record and every record beneath it, or every record when it
+  names no `id`.
+- Records belong to the terminal, not to a screen: switching between the primary
+  and alternate screen leaves them alone. RIS removes every record; DECSTR keeps them.
+- `working` and `blocked` are dropped when the child process exits and when any
+  `OSC 133 ; A` arrives. `idle`, `done` and `error` survive both. Nothing expires on
+  a timer and no program has to repeat a report.
+- `OSC 7501 ; ? ST` is answered with `OSC 7501 ; ? ST` and no lists, which the
+  specification defines as exactly the five states and three kinds freminal accepts.
+  The reply is written in stream order, before a following DA1 reply, and never
+  contains anything a program reported. Records cannot be read back.
+
+### Choices where the specification leaves room
+
+- **Limits come before grammar.** A key over 16 bytes, or an `id`, `app`, `msg` or
+  `title` value over its encoded limit, discards the report even when the pair
+  would otherwise be skipped as malformed or unknown.
+- **Every occurrence is checked.** Each copy of a duplicated key is checked for
+  limits, base64 and control characters, not only the one that wins.
+- **A bad `id` never falls back to the root record.** An `id` value with a byte
+  outside the segment set, or an empty `id=`, ignores the report.
+- **Empty `msg=` or `title=`** decode to nothing and are stored as absent.
+- **The query is exactly `?`** after whitespace removal; any other body is a report.
+- **`idle` is kept** on process exit and on a new prompt (the specification makes
+  dropping it optional).
+- **A prompt start is any `OSC 133 ; A`**, with or without freminal's `freminal=1`
+  tag. It can only remove records, so it needs no trust; every other OSC 133
+  consumer keeps the tag requirement.
+- **The sequence cap is enforced in the OSC layer**, so an over-long body is
+  consumed without being buffered past the cap.
+
+### Presentation
+
+The specification leaves presentation to the terminal.
+
+- Each tab shows a badge for the most urgent record of its active pane, in the slot
+  of the bell dot, on every tab (including background tabs) and in the overflow
+  menu. The order is error, blocked, working, done; `idle` shows nothing. A working
+  badge carries its percentage when given.
+- Hovering the badge shows the state (and what a blocked program waits for), then
+  the app, title and message. The text is drawn as plain text, never as markup, with
+  bidirectional overrides and every other invisible formatting character removed.
+  The badge sits on the tab that holds the reporting pane, which says where it came from.
+- `done` and `error` stop showing when the user switches to the tab or types in that
+  pane; a record reported again shows again. `working` and `blocked` always show
+  while they exist.
+- No desktop notification, toast or sound is produced, so there is nothing to
+  rate-limit.
+- `OSC 9 ; 4` stays a separate progress display and is not mapped onto the root
+  record (the specification allows either).
+
+### Documented differences from kitty (program status)
+
+1. **The `id` limit is the specification's 128 bytes.** kitty accepts up to 263
+   bytes, the most its segment limits allow.
+2. **`idle` survives a new prompt.** kitty drops `working`, `blocked` and `idle`
+   there. The specification permits either.
+3. **`done` and `error` clear on switching to the tab or typing in the pane.**
+   kitty clears them when the window gains focus or a key is pressed in it.
+4. **Presentation is a tab badge and tooltip.** There is no title-template field,
+   no entry in a remote-control listing and no watcher hook.
+5. **A prompt start is any `OSC 133 ; A`.** kitty needs its shell integration for
+   the same effect; freminal's own tagged markers are not required, but the sequence
+   still has to be emitted by something.
+
+### Where it lives (program status)
+
+- **Types and limits:** `freminal-common/src/buffer_states/program_status.rs`
+  (`ProgramStatusId`, `ProgramStatusApp`, `ReportedState`, `ProgramStatusReport`,
+  the named limit constants).
+- **Parser:** `freminal-terminal-emulator/src/ansi_components/osc_program_status.rs`,
+  with the body cap in the OSC layer (`OscLimit::ProgramStatus`).
+- **Records and reply:** `freminal-terminal-emulator/src/terminal_handler/program_status.rs`.
+  Records are held on the handler, classified hard-reset-only in `reset.rs`. The
+  process-exit path is `TerminalEmulator::note_child_exited`, called from the held-pane
+  handling in `freminal/src/gui/pty.rs`, and the prompt-start signal is
+  `AnsiOscType::PromptStartSeen`, pushed ahead of the `freminal=1` gate in
+  `ansi_components/osc.rs`.
+- **Snapshot:** `TerminalSnapshot::program_status` is an `Arc<[ProgramStatusEntry]>`
+  rebuilt only when the records' generation changes; a hidden pane's output wakes the
+  GUI when that generation changes, since the badge is drawn on background tabs.
+- **GUI:** `freminal/src/gui/program_status_badge.rs` (badge choice, acknowledgement,
+  sanitiser, tooltip text); `TabBadges::program_status` in
+  `freminal/src/gui/chrome_damage.rs` so a badge change damages the tab bar only;
+  drawing in `freminal/src/gui/menu.rs`.
 
 ---
 
