@@ -895,10 +895,16 @@ pub enum KeyAction {
     ToggleBroadcastInput,
 
     // -- Layout actions ---------------------------------------------------
-    /// Load a layout through a layout picker.
+    /// Open the layout picker to load a saved layout.
     ///
-    /// No picker exists yet, so a key bound to this action currently has no
-    /// effect; named layouts are loaded from the Layouts menu.
+    /// The picker lists the same layouts as the Layouts menu, and works
+    /// whether or not the menu bar is shown. Type to filter by name, use
+    /// Up/Down to move the highlight, and press Enter or click a layout to
+    /// load it. Escape closes the picker without loading anything. Loading
+    /// replaces the window's tabs and panes, as choosing a layout from the
+    /// Layouts menu does.
+    ///
+    /// No default binding.
     LoadLayout,
     /// Save the current session topology as a layout file.
     SaveLayout,

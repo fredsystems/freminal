@@ -165,6 +165,36 @@ pub(super) fn resend_scroll_window(
     );
 }
 
+/// Send the queued raw keys, or drop them while terminal input is held back.
+///
+/// `suppression` is the pane's decision for this frame
+/// (`PaneRenderCache::raw_key_suppression`), which includes the one-frame tail
+/// after an overlay closes or a border drag ends. A held-back key is
+/// discarded, not kept for later: it was pressed while something else owned
+/// the keyboard, and replaying it afterwards would type it into the terminal
+/// out of context.
+pub(in crate::gui) fn deliver_pending_raw_keys(
+    pending: &mut Vec<freminal_windowing::RawKeyEvent>,
+    suppression: super::widget::InputSuppression,
+    input_tx: &Sender<InputEvent>,
+    snap: &TerminalSnapshot,
+    key_broadcast_targets: &[BroadcastTarget],
+    option_policy: MacosOptionAsAlt,
+    pane_life: &mut PaneLife,
+) {
+    match suppression {
+        super::widget::InputSuppression::Suppressed => pending.clear(),
+        super::widget::InputSuppression::Accepting => drain_pending_raw_keys(
+            pending,
+            input_tx,
+            snap,
+            key_broadcast_targets,
+            option_policy,
+            pane_life,
+        ),
+    }
+}
+
 /// Drain queued raw key events for the active pane, describing each as a
 /// [`KeyEvent`](freminal_terminal_emulator::input::KeyEvent) with
 /// [`build_key_event`] and sending it through the same [`KeySender`] as the
@@ -206,12 +236,11 @@ pub(super) fn resend_scroll_window(
 /// cannot bypass the overlay/resize and reach the PTY. See the drain call
 /// site in `app_impl.rs`.
 ///
-/// Unlike the pointer-input suppression in `widget.rs`, the border-drag
-/// gate here needs no one-frame release tail: a raw key is only ever queued
-/// because it was physically pressed, and ending a drag does not synthesize
-/// a key event (whereas a drag-release *does* synthesize a spurious pointer
-/// click, which is why that path carries a tail). Gating on the
-/// current-frame `border_drag_active` is therefore sufficient.
+/// The caller asks the pane's render cache
+/// (`PaneRenderCache::raw_key_suppression`), which carries the decision `show()`
+/// made this frame, so the one-frame tail after an overlay closes or a
+/// border drag ends holds raw keys back exactly as it holds back the pane's
+/// other input.
 ///
 /// ## Focus-synthesized keys
 ///
@@ -3108,6 +3137,60 @@ mod raw_key_tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A media key queued as the window queues it.
+    fn queued_media_key() -> Vec<freminal_windowing::RawKeyEvent> {
+        vec![system_key(
+            KeyCode::MediaPlayPause,
+            NamedKey::MediaPlayPause,
+        )]
+    }
+
+    /// The key messages on the harness pane's input channel.
+    fn keys_sent(harness: &crate::gui::test_support::ShowHarness) -> Vec<Vec<u8>> {
+        harness
+            .input_rx
+            .try_iter()
+            .filter_map(|event| match event {
+                InputEvent::Key(bytes) => Some(bytes),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_raw_key_queued_on_the_frame_a_dialog_closes_is_dropped_and_the_next_is_sent() {
+        use crate::gui::terminal::widget::InputSuppression;
+        let mut harness = crate::gui::test_support::ShowHarness::new();
+        let snap = harness.feed(b"");
+
+        // A dialog is open, then closes itself: `ui_overlay_open` is false on
+        // the next frame while the widget still holds input back.
+        harness.show_frame_with_overlay(&snap, InputSuppression::Suppressed);
+        harness.show_frame_with_overlay(&snap, InputSuppression::Accepting);
+        let mut pending = queued_media_key();
+        harness.deliver_raw_keys(&snap, &mut pending);
+        assert!(pending.is_empty(), "the queue is cleared");
+        assert!(keys_sent(&harness).is_empty(), "nothing reaches the PTY");
+
+        // The frame after, input flows again.
+        harness.show_frame_with_overlay(&snap, InputSuppression::Accepting);
+        let mut pending = queued_media_key();
+        harness.deliver_raw_keys(&snap, &mut pending);
+        assert_eq!(keys_sent(&harness), vec![b"\x1b[57430u".to_vec()]);
+    }
+
+    #[test]
+    fn a_raw_key_queued_while_a_dialog_is_open_is_dropped() {
+        use crate::gui::terminal::widget::InputSuppression;
+        let mut harness = crate::gui::test_support::ShowHarness::new();
+        let snap = harness.feed(b"");
+        harness.show_frame_with_overlay(&snap, InputSuppression::Suppressed);
+        let mut pending = queued_media_key();
+        harness.deliver_raw_keys(&snap, &mut pending);
+        assert_eq!(pending.len(), 0);
+        assert_eq!(keys_sent(&harness).len(), 0);
     }
 
     fn held(side: ModifierSide) -> SideModifiers {

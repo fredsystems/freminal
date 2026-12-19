@@ -88,9 +88,12 @@ pub(super) fn startup_source<'a>(
 pub(super) const SESSION_AUTOSAVE_INTERVAL: std::time::Duration = std::time::Duration::from_mins(1);
 
 impl FreminalGui {
-    /// Return the path used for auto-save/restore of the last session.
-    pub(super) fn last_session_path() -> Option<std::path::PathBuf> {
-        freminal_common::config::layout_library_dir().map(|d| d.join("last_session.toml"))
+    /// Return the path used for auto-save/restore of the last session: a
+    /// file in the layout library directory, `None` when there is none.
+    pub(super) fn last_session_path(&self) -> Option<std::path::PathBuf> {
+        self.layout_library_dir
+            .as_deref()
+            .map(|d| d.join("last_session.toml"))
     }
 
     /// Write the current ephemeral UI window state (currently just the
@@ -188,7 +191,7 @@ impl FreminalGui {
             return;
         }
 
-        let Some(path) = Self::last_session_path() else {
+        let Some(path) = self.last_session_path() else {
             error!("maybe_auto_save_session: cannot determine layout library path");
             return;
         };
@@ -301,10 +304,10 @@ impl FreminalGui {
     /// Resolve the path of a `--layout` or `startup.layout` name-or-path
     /// string against the layout library directory. See
     /// [`freminal_common::layout::resolve_layout_reference`].
-    pub(super) fn resolve_startup_layout_path(name_or_path: &str) -> std::path::PathBuf {
+    pub(super) fn resolve_startup_layout_path(&self, name_or_path: &str) -> std::path::PathBuf {
         freminal_common::layout::resolve_layout_reference(
             name_or_path,
-            freminal_common::config::layout_library_dir().as_deref(),
+            self.layout_library_dir.as_deref(),
         )
     }
 
@@ -316,7 +319,7 @@ impl FreminalGui {
     /// moment `apply_layout` runs.  Callers use this to gate whether to
     /// spawn a default PTY at all for the first window.
     pub(super) fn will_layout_or_restore_apply(&self) -> bool {
-        let saved_session = Self::saved_session_path();
+        let saved_session = self.saved_session_path();
         !matches!(
             startup_source(&self.args, &self.config.startup, saved_session.as_deref()),
             StartupSource::DefaultPane
@@ -324,8 +327,8 @@ impl FreminalGui {
     }
 
     /// The saved session file's path, when the file exists.
-    pub(super) fn saved_session_path() -> Option<std::path::PathBuf> {
-        Self::last_session_path().filter(|p| p.exists())
+    pub(super) fn saved_session_path(&self) -> Option<std::path::PathBuf> {
+        self.last_session_path().filter(|p| p.exists())
     }
 
     /// The directory the first window's default tab starts in, or `None` for
@@ -383,7 +386,7 @@ mod tests {
     use freminal_common::config::{Config, StartupConfig};
 
     use super::{StartupSource, session_autosave_applies, startup_source};
-    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::test_support::{gui_with_layout_library, gui_with_windows};
 
     fn restoring_config() -> Config {
         let mut config = Config::default();
@@ -655,6 +658,61 @@ name = "Two"
         config.startup.layout = Some("dev".to_owned());
         let (gui, _) = gui_with_windows(&config, &[]);
         assert!(gui.will_layout_or_restore_apply());
+    }
+
+    #[test]
+    fn the_session_file_lives_in_the_injected_layout_library() {
+        let (gui, _, dir) = gui_with_layout_library(&restoring_config(), &[]);
+        assert_eq!(
+            gui.last_session_path(),
+            Some(dir.path().join("last_session.toml"))
+        );
+        // No file yet: nothing to restore.
+        assert_eq!(gui.saved_session_path(), None);
+        assert!(!gui.will_layout_or_restore_apply());
+    }
+
+    #[test]
+    fn a_saved_session_in_the_injected_library_is_restored() {
+        let (gui, _, dir) = gui_with_layout_library(&restoring_config(), &[]);
+        let session = dir.path().join("last_session.toml");
+        std::fs::write(&session, "").expect("write the session file");
+        assert_eq!(gui.saved_session_path(), Some(session));
+        assert!(gui.will_layout_or_restore_apply());
+    }
+
+    #[test]
+    fn without_a_layout_library_no_session_is_saved_or_restored() {
+        let (mut gui, _) = gui_with_windows(&restoring_config(), &[1]);
+        assert_eq!(gui.last_session_path(), None);
+        assert_eq!(gui.saved_session_path(), None);
+        assert!(!gui.will_layout_or_restore_apply());
+        // Auto-save has nowhere to write, so it records no fingerprint.
+        gui.maybe_auto_save_session(None);
+        assert_eq!(gui.last_session_fingerprint, None);
+    }
+
+    #[test]
+    fn auto_save_writes_the_session_into_the_injected_library() {
+        let (mut gui, _, dir) = gui_with_layout_library(&restoring_config(), &[1]);
+        gui.maybe_auto_save_session(None);
+        let session = dir.path().join("last_session.toml");
+        assert!(session.is_file(), "the session is saved in the library");
+        assert!(gui.last_session_fingerprint.is_some());
+    }
+
+    #[test]
+    fn a_startup_layout_name_resolves_in_the_injected_library() {
+        let (gui, _, dir) = gui_with_layout_library(&Config::default(), &[]);
+        let dev = dir.path().join("dev.toml");
+        std::fs::write(&dev, "[layout]\nname = \"Dev\"\n").expect("write the layout");
+        assert_eq!(gui.resolve_startup_layout_path("dev"), dev);
+        // Without a library a bare name stays a bare path.
+        let (gui, _) = gui_with_windows(&Config::default(), &[]);
+        assert_eq!(
+            gui.resolve_startup_layout_path("dev"),
+            std::path::PathBuf::from("dev")
+        );
     }
 
     #[test]
