@@ -1870,6 +1870,26 @@ measurement harness where the bench table names them.
   - A block whose rows keep their columns survives a width change.
   - A block whose line rewraps is erased.
   - Behaviour on the alternate screen.
+- **Done (2026-12-19).** The resize-time helpers live in the new `buffer/multicell/resize.rs`
+  (`multicell.rs` became a directory module).
+  - In a width-changing reflow (scrollback included), a block survives only if every cell keeps
+    its column, its rows land on consecutive new rows in order, and it fits. Otherwise it is
+    erased on every row, to default blanks (reflow never erases with the current background).
+  - On any resize of either screen, a block larger than the new screen in either dimension is
+    erased wherever it is. Compressed rows are decompressed only where a block sits.
+  - On the alternate screen, a width shrink erases blocks crossing or beyond the new edge, and
+    a height shrink erases a block split by the dropped rows. The parked screens go through the
+    same path. A primary height change is a scroll and keeps blocks.
+  - Lines whose rows are all `Absent` take the old code path. `ReflowRemap` is unchanged:
+    blocks are cell content, not anchors.
+  - **Bug found and fixed:** `row_is_blank_by_content` counted a block of spaces as blank
+    padding, so a resize could drop its rows. A row holding a block cell is now never blank.
+  - Tests: 25 buffer and 3 end-to-end; break-checks failed 1 to 4 tests each.
+  - **Gate.** Exact Ir against `fd47371b`: reflow ASCII +0.04 %, CJK +0.29 %, emoji +0.30 %,
+    combining +0.05 %; compaction, insert and snapshot 0.00 %. Against the base, emoji reflow is
+    +2.79 %, the `CellRole` residual 104.C5 explains. Criterion `buffer_resize` and
+    `reflow_full_depth` (3 passes, ASLR off) were too noisy to read: PSI went from 1.2 to 8.6, and
+    base rows were bimodal (`reflow_width_mixed` read 9.7 M and 17.0 M ns). 104.15 re-checks them.
 
 ### 104.10 — Copy, search and URL text
 

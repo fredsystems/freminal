@@ -1072,6 +1072,9 @@ impl Buffer {
     }
 }
 
+mod resize;
+pub(in crate::buffer) use resize::{ScreenLimit, erase_unsound_blocks, moved_block_cells};
+
 #[cfg(test)]
 mod tests {
     use freminal_common::buffer_states::{
@@ -1083,11 +1086,11 @@ mod tests {
     use super::*;
     use crate::{buffer::AttachOutcome, cell::Cell, compact_row::CompactRow};
 
-    fn sizing() -> TextSizing {
+    pub(super) fn sizing() -> TextSizing {
         TextSizing::default()
     }
 
-    fn block(c: u8, width: u8) -> MulticellBlock {
+    pub(super) fn block(c: u8, width: u8) -> MulticellBlock {
         MulticellBlock {
             text: TChar::Ascii(c),
             width,
@@ -1395,7 +1398,7 @@ mod tests {
         assert_eq!(kept, 3);
     }
 
-    fn scaled(scale: u8) -> TextSizing {
+    pub(super) fn scaled(scale: u8) -> TextSizing {
         TextSizing {
             scale: TextScale::new(scale).unwrap(),
             ..TextSizing::default()
@@ -1404,7 +1407,7 @@ mod tests {
 
     /// Every row's mark must be at least what its cells need: a mark that is
     /// too low would let an editing control tear a block.
-    fn assert_marks_cover_cells(buf: &Buffer) {
+    pub(super) fn assert_marks_cover_cells(buf: &Buffer) {
         for (index, row) in buf.rows.iter().enumerate() {
             assert!(
                 row.blocks() >= RowBlocks::of_cells(row.cells()),
@@ -1581,7 +1584,7 @@ mod tests {
     }
 
     /// The geometry of every block cell on the rows, in order.
-    fn geometries(buf: &Buffer) -> Vec<MulticellGeometry> {
+    pub(super) fn geometries(buf: &Buffer) -> Vec<MulticellGeometry> {
         buf.rows
             .iter()
             .flat_map(|row| row.cells().iter().filter_map(Cell::multicell))

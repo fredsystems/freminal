@@ -1058,6 +1058,25 @@ impl Row {
         }
     }
 
+    /// Blank the cells in `range` (cut at the end of the row) with `tag`.
+    ///
+    /// Used where a stretch of one block's cells must go whatever columns the
+    /// block's other rows are in, such as after a reflow has split the stretch
+    /// from its block.
+    pub fn blank_cells(&mut self, range: Range<usize>, tag: &FormatTag) {
+        self.ensure_live();
+        let cells = self.cells_vec_mut();
+        let end = range.end.min(cells.len());
+        let start = range.start.min(end);
+        if start == end {
+            return;
+        }
+        for cell in &mut cells[start..end] {
+            *cell = Cell::blank_with_tag(tag.clone());
+        }
+        self.dirty = true;
+    }
+
     /// Give the block cell at `start`, the left edge of one row of a block, the
     /// new `text`. `row_geometry` is the geometry that cell must still carry; a
     /// cell that no longer carries it is left alone. Returns whether the cell

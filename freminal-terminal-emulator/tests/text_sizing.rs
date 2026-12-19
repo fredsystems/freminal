@@ -1766,3 +1766,30 @@ fn sd_of_the_whole_screen_erases_the_screen_rows_of_a_block_in_the_scrollback() 
     assert_eq!(screen_block_cells(&state), 0);
     assert_eq!(block_cells_scrolled_back(&state, 1, 0), 2);
 }
+
+// --- Resizing ---------------------------------------------------------------
+
+#[test]
+fn a_block_keeps_its_columns_through_a_wider_and_a_narrower_screen() {
+    let mut state = with_tall_block_at(1, 9, "");
+    let cells = screen_block_cells(&state);
+    assert_eq!(cells, 4);
+    state.set_win_size(30, 6, 8, 16);
+    assert_eq!(screen_block_cells(&state), cells);
+    state.set_win_size(10, 6, 8, 16);
+    assert_eq!(screen_block_cells(&state), cells);
+}
+
+#[test]
+fn a_block_the_new_width_cuts_is_erased_from_the_screen() {
+    let mut state = with_tall_block_at(1, 9, "");
+    state.set_win_size(9, 6, 8, 16);
+    assert_eq!(screen_block_cells(&state), 0);
+}
+
+#[test]
+fn a_block_taller_than_the_new_screen_is_erased() {
+    let mut state = with_tall_block_at(1, 9, "");
+    state.set_win_size(20, 1, 8, 16);
+    assert_eq!(screen_block_cells(&state), 0);
+}

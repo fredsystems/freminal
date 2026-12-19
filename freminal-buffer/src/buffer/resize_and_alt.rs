@@ -23,6 +23,7 @@ use crate::row::{Row, RowBlocks, RowJoin, RowOrigin};
 
 use super::command_block_log::CommandBlockLog;
 use super::cursor::SavedCursorPin;
+use super::multicell::{ScreenLimit, erase_unsound_blocks, moved_block_cells};
 use super::reflow_remap::{OldRowMeta, ReflowRemap};
 use super::{Buffer, ParkedScreen, RowStore};
 use crate::image_store::ImageStore;
@@ -50,13 +51,16 @@ struct LeftRightMargins {
 /// stored cells is blank. A row compressed into a block is not read.
 ///
 /// A coloured blank (background colour erase) is not blank: the colour is
-/// content.
+/// content, and neither is a cell of a text sizing block.
 fn row_is_blank_by_content(row: &Row) -> bool {
     !row.is_evicted()
-        && row
-            .characters()
-            .iter()
-            .all(|cell| *cell.tchar() == b' ' && cell.tag().is_visually_default())
+        && row.characters().iter().all(|cell| {
+            *cell.tchar() == b' ' && cell.tag().is_visually_default()
+        })
+        // A block of spaces is content: dropping its row would tear it. The
+        // row's mark is read first, so an ordinary row pays one comparison.
+        && (row.blocks() == RowBlocks::Absent
+            || row.characters().iter().all(|cell| cell.multicell().is_none()))
 }
 
 impl Buffer {
@@ -212,6 +216,9 @@ impl Buffer {
         // row at the new width.  Without this, nvim (and any full-screen
         // TUI on the alternate screen) renders with stale row data after a
         // resize, causing gaps, uncolored cells, and mispositioned content.
+        // Before the clip below cuts a block at the new right edge.
+        self.erase_blocks_that_do_not_fit(ScreenLimit::new(new_width, new_height));
+
         if width_changed {
             self.clip_rows_to_width(new_width);
         }
@@ -609,6 +616,11 @@ impl Buffer {
         // command-block / prompt / placement row numbers after reflow.
         let mut line_new_starts: Vec<usize> = Vec::with_capacity(old_row_meta.len());
 
+        // The cells of blocks that landed in another column than they had, over
+        // every line that holds a block.
+        let mut moved_block_cells_found: Vec<(usize, usize)> = Vec::new();
+        let mut any_block_line = false;
+
         for (line_idx, line) in logical_lines.into_iter().enumerate() {
             // Determine origin for the first row of this logical line.
             let first_origin = line.first().map_or(RowOrigin::HardBreak, |r| r.origin);
@@ -642,8 +654,18 @@ impl Buffer {
                 .next()
                 .map(Row::into_cells)
                 .unwrap_or_default();
-            for row in old_rows_of_line {
-                flat_cells.extend(row.into_cells());
+            // Where each old row began in the line's cells, kept only for a line
+            // that holds blocks: a block must stay in the columns it had.
+            let mut old_row_starts: Vec<usize> = Vec::new();
+            if line_blocks == RowBlocks::Absent {
+                for row in old_rows_of_line {
+                    flat_cells.extend(row.into_cells());
+                }
+            } else {
+                for row in old_rows_of_line {
+                    old_row_starts.push(flat_cells.len());
+                    flat_cells.extend(row.into_cells());
+                }
             }
 
             if flat_cells.is_empty() {
@@ -749,6 +771,16 @@ impl Buffer {
                 new_rows.push(new_row(origin, join, cur_cells));
             }
 
+            if line_blocks != RowBlocks::Absent {
+                any_block_line = true;
+                moved_block_cells(
+                    &new_rows[line_start_idx..],
+                    line_start_idx,
+                    &old_row_starts,
+                    &mut moved_block_cells_found,
+                );
+            }
+
             // If this logical line contains the cursor, map the old cursor
             // position to the correct new row and column.
             if is_cursor_line {
@@ -790,6 +822,18 @@ impl Buffer {
         // `replace_all` numbers the new rows from the old `next_number()`, so
         // every pre-reflow row number is below the new base until the remap
         // below translates it.
+        // A block survives only whole, in the columns it had, on consecutive rows
+        // and small enough for the screen; any other is blanked, in history too.
+        if any_block_line {
+            erase_unsound_blocks(
+                &mut new_rows,
+                &moved_block_cells_found,
+                ScreenLimit {
+                    width: new_width,
+                    height: self.height,
+                },
+            );
+        }
         let new_row_cells: Vec<usize> = new_rows.iter().map(|r| r.characters().len()).collect();
         self.rows.replace_all(new_rows);
         // The row cache was just replaced wholesale with
@@ -990,6 +1034,9 @@ impl Buffer {
                 // scroll_region_top/bottom directly without an offset).
                 let excess = self.rows.len().saturating_sub(new_height);
                 if excess > 0 {
+                    // A block that straddles the cut loses its top rows with them,
+                    // so it goes whole.
+                    self.erase_blocks_continuing_into_row(excess);
                     // The alternate screen never accumulates scrollback and
                     // so never compresses anything; the store evicts the
                     // (all-`None`) block map in lockstep regardless.
