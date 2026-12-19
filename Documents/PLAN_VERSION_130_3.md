@@ -1683,6 +1683,32 @@ measurement harness where the bench table names them.
   - VS16, VS15 and SARA AM leave explicit-width cells alone.
   - REP after OSC 66 repeats the earlier character.
   - IRM.
+- **Done (2026-12-19).** `Buffer::insert_multicells` lives in the new `buffer/multicell.rs`, and
+  the handler in `terminal_handler/text_sizing.rs`.
+  - Rules 2 and 3 apply inside `Row::cleanup_wide_overwrite`, the one choke point every overwritten
+    cell passes. That covers ordinary text, blocks and wide continuations. Rule 2 erases to the
+    erase tag (current background); rule 3 keeps each cell's own tag. Trailing-blank trimming no
+    longer drops block cells.
+  - The scale gate is `Segmenter::segment_scaled`, so 104.6 feeds the scale in.
+  - A mark that would attach to a block is dropped until rule 1 (`TODO(104.6)` in `attach.rs`).
+  - 104.C2 is done: `cells_vec_mut` and `ensure_live` are `#[inline]`, and decompaction is a cold
+    out-of-line function. The insert loop also takes one borrow of the cell vector and skips the
+    clean-up call for narrow cells.
+  - Tests: 26 end-to-end (`tests/text_sizing.rs`), 11 buffer and 3 segmenter. Break-checks made the
+    attach-guard, staging-gate and rules 2/3 tests fail.
+  - **Gate:** the fixed-work harness against the base, in instructions: ASCII insert +0.47 %, CJK
+    insert −1.43 %, overwrite −15.6 %. Criterion (minimum of 4–6 interleaved passes):
+
+    | Row                                                              | Delta            |
+    | ---------------------------------------------------------------- | ---------------- |
+    | `buffer_insert_chunks` (5 corpora), `buffer_insert_large_line`   | +0.1 % to +2.7 % |
+    | `bench_cursor_ops/cup_then_data_24x80`                           | +2.8 %           |
+    | `bench_lf_heavy`, `bench_lf_heavy_bce`                           | −0.6 %, −4.2 %   |
+    | `bench_visible_flatten/visible_200x50`                           | −0.3 %           |
+    | `bench_handle_incoming_data` (5 corpora)                         | −4.0 % to −0.2 % |
+    | `bench_parse_cup_writes`, `bench_parse_bursty`                   | −0.4 %, −0.3 %   |
+    | `bench_insert_text_over_images/full_screen_8_placements`         | +0.1 %           |
+    | `flood_pipeline/seq_batch1`, `seq_batch64` (6 passes)            | +2.5 %, +0.7 %   |
 
 ### 104.6 — Multi-row blocks
 

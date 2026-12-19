@@ -35,6 +35,7 @@ use compression::BlockSlot;
 pub(in crate::buffer) use flatten::MergeCache;
 pub use flatten::{ArcFlattenResult, AutoUrlRange, RowCacheEntry};
 pub use images::{ImagePlacementMode, PlaceImageRequest, PlaceImageResult, PlacementCursor};
+pub use multicell::MulticellBlock;
 pub use reflow_remap::{MappedCell, ReflowRemap};
 use row_store::RowStore;
 
@@ -83,6 +84,7 @@ mod image_tall_placement_tests;
 mod images;
 mod lifecycle;
 mod lines;
+mod multicell;
 #[cfg(test)]
 mod placeholder_runs_tests;
 mod placement_rescale;

@@ -114,6 +114,7 @@ mod scroll_ops;
 pub use scroll_ops::PtyResizeSend;
 mod sgr;
 mod shell_integration;
+mod text_sizing;
 mod vt52_saved_modes;
 use vt52_saved_modes::Vt52SavedModes;
 mod window_ops;

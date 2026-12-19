@@ -23,6 +23,7 @@ use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete, UnicodeSegmentati
 use super::cell_width::{CellWidth, WidthSource};
 use super::cluster_table::{self, ClusterTable};
 use super::tchar::TChar;
+use super::text_sizing::TextScale;
 
 mod tables;
 
@@ -342,15 +343,31 @@ struct Working<'a> {
     text: Cow<'a, str>,
     width: CellWidth,
     source: WidthSource,
+    /// The text sizing scale of the cell; 1 for ordinary text.
+    scale: TextScale,
 }
 
 impl<'a> Working<'a> {
     /// A new natural-width cell holding `text`, whose first code point is `c`.
-    fn new_cluster(c: char, text: &'a str) -> Self {
+    fn new_cluster(c: char, text: &'a str, scale: TextScale) -> Self {
         Self {
             text: Cow::Borrowed(text),
             width: initial_width(c),
             source: WidthSource::Natural,
+            scale,
+        }
+    }
+
+    /// Whether appending `c` may change this cell's width.
+    ///
+    /// The text sizing protocol leaves a cell with an explicit width alone, and
+    /// lets a variation selector 16 or a spacing mark that widens (SARA AM,
+    /// LAO AM) resize a cell only at scale 1. VARIATION SELECTOR-15 narrows at
+    /// any scale: the protocol gates it on an explicit width alone.
+    const fn width_effects_apply(&self, c: char) -> bool {
+        match self.source {
+            WidthSource::Explicit => false,
+            WidthSource::Natural => c == VS15 || self.scale.get() == TextScale::MIN,
         }
     }
 
@@ -365,7 +382,7 @@ impl<'a> Working<'a> {
             if self.text.len().saturating_add(c.len_utf8()) > MAX_CELL_BYTES {
                 return;
             }
-            if self.source == WidthSource::Natural
+            if self.width_effects_apply(c)
                 && let Some(width) = self.width_after(c)
             {
                 self.width = width;
@@ -401,7 +418,7 @@ impl<'a> Run<'a> {
     }
 
     /// Place `c`, whose text slice in the input is `text`.
-    fn step(&mut self, c: char, text: &'a str, policy: Policy) {
+    fn step(&mut self, c: char, text: &'a str, policy: Policy, scale: TextScale) {
         let terminal = policy == Policy::Terminal;
         if terminal && is_discarded(c) {
             return;
@@ -417,7 +434,7 @@ impl<'a> Run<'a> {
         } else if zero_width() {
             return;
         }
-        self.clusters.push(Working::new_cluster(c, text));
+        self.clusters.push(Working::new_cluster(c, text, scale));
     }
 }
 
@@ -430,12 +447,20 @@ fn ascii_tail_start(chars: &str) -> usize {
 }
 
 /// Assemble `chars` into cells following `policy`, starting after `prev`.
-fn assemble<'a>(prev: Option<PrevCell<'a>>, chars: &'a str, policy: Policy) -> Run<'a> {
+///
+/// `scale` is the text sizing scale of `prev` and of every new cell.
+fn assemble<'a>(
+    prev: Option<PrevCell<'a>>,
+    chars: &'a str,
+    policy: Policy,
+    scale: TextScale,
+) -> Run<'a> {
     let mut run = Run {
         prev: prev.filter(|p| !p.text.is_empty()).map(|p| Working {
             text: Cow::Borrowed(p.text),
             width: p.width,
             source: p.source,
+            scale,
         }),
         clusters: Vec::new(),
         ascii_rest: "",
@@ -447,7 +472,7 @@ fn assemble<'a>(prev: Option<PrevCell<'a>>, chars: &'a str, policy: Policy) -> R
     let (head, tail) = chars.split_at_checked(tail_start).unwrap_or((chars, ""));
     for (index, c) in head.char_indices() {
         if let Some(text) = head.get(index..index + c.len_utf8()) {
-            run.step(c, text, policy);
+            run.step(c, text, policy, scale);
         }
     }
     // The tail is printable ASCII, which never attaches to a cell ending in
@@ -458,7 +483,7 @@ fn assemble<'a>(prev: Option<PrevCell<'a>>, chars: &'a str, policy: Policy) -> R
         && let Some(first) = tail.chars().next()
         && let Some((text, remainder)) = tail.split_at_checked(first.len_utf8())
     {
-        run.step(first, text, policy);
+        run.step(first, text, policy, scale);
         remainder
     } else {
         tail
@@ -506,7 +531,24 @@ impl Segmenter {
     /// table yields U+FFFD for that cell.
     #[must_use]
     pub fn segment(prev: Option<PrevCell<'_>>, chars: &str, table: &mut ClusterTable) -> Segmented {
-        let run = assemble(prev, chars, Policy::Terminal);
+        Self::segment_scaled(prev, TextScale::default(), chars, table)
+    }
+
+    /// Like [`Segmenter::segment`], for text of the text sizing scale `scale`
+    /// (and a `prev` of that scale).
+    ///
+    /// At a scale above 1 a variation selector 16 and a spacing mark that
+    /// widens (SARA AM, LAO AM) leave a cell's width alone, as they do for a
+    /// cell with an explicit width. VARIATION SELECTOR-15 still narrows a
+    /// natural-width cell: the protocol gates it on an explicit width alone.
+    #[must_use]
+    pub fn segment_scaled(
+        prev: Option<PrevCell<'_>>,
+        scale: TextScale,
+        chars: &str,
+        table: &mut ClusterTable,
+    ) -> Segmented {
+        let run = assemble(prev, chars, Policy::Terminal, scale);
         let attach = run.prev.and_then(|cell| match cell.text {
             Cow::Owned(text) => Some(Attach {
                 text: TChar::from_cluster(&text, table),
@@ -541,7 +583,7 @@ impl Segmenter {
 #[doc(hidden)]
 #[must_use]
 pub fn segment_boundaries_uax29_only(text: &str) -> Vec<usize> {
-    let run = assemble(None, text, Policy::Uax29Only);
+    let run = assemble(None, text, Policy::Uax29Only, TextScale::default());
     let mut offset = 0usize;
     run.clusters
         .iter()
@@ -1208,6 +1250,52 @@ mod tests {
         assert_eq!(
             attached(&out, &table),
             Some(cell("\u{0E01}\u{0E33}", Double))
+        );
+    }
+
+    /// Segment `s` as text of scale `scale`.
+    fn segment_at_scale(
+        prev: Option<PrevCell<'_>>,
+        scale: u8,
+        s: &str,
+    ) -> (Segmented, ClusterTable) {
+        let mut table = ClusterTable::new();
+        let scale = TextScale::new(scale).unwrap();
+        let out = Segmenter::segment_scaled(prev, scale, s, &mut table);
+        (out, table)
+    }
+
+    #[test]
+    fn scale_above_one_ignores_vs16_and_sara_am_but_keeps_the_text() {
+        let (out, table) = segment_at_scale(None, 2, "\u{2764}\u{FE0F}");
+        assert_eq!(cells(&out, &table), vec![cell("\u{2764}\u{FE0F}", Single)]);
+        let (out, table) = segment_at_scale(None, 3, "\u{0E01}\u{0E33}");
+        assert_eq!(cells(&out, &table), vec![cell("\u{0E01}\u{0E33}", Single)]);
+        let (out, table) = segment_at_scale(Some(natural("\u{2764}", Single)), 2, "\u{FE0F}");
+        assert_eq!(
+            attached(&out, &table),
+            Some(cell("\u{2764}\u{FE0F}", Single))
+        );
+    }
+
+    #[test]
+    fn scale_one_still_applies_vs16_and_sara_am() {
+        let (out, table) = segment_at_scale(None, 1, "\u{2764}\u{FE0F}");
+        assert_eq!(cells(&out, &table), vec![cell("\u{2764}\u{FE0F}", Double)]);
+        let (out, table) = segment_at_scale(None, 1, "\u{0E01}\u{0E33}");
+        assert_eq!(cells(&out, &table), vec![cell("\u{0E01}\u{0E33}", Double)]);
+    }
+
+    #[test]
+    fn scale_above_one_still_narrows_with_vs15() {
+        // The protocol gates VS15 on an explicit width only.
+        let (out, table) = segment_at_scale(None, 4, "\u{1F600}\u{FE0E}");
+        assert_eq!(cells(&out, &table), vec![cell("\u{1F600}\u{FE0E}", Single)]);
+        let (out, table) = segment_at_scale(Some(explicit("\u{1F600}", Double)), 4, "\u{FE0E}");
+        assert_eq!(
+            attached(&out, &table),
+            Some(cell("\u{1F600}\u{FE0E}", Double)),
+            "an explicit width wins at every scale"
         );
     }
 

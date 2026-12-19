@@ -206,6 +206,13 @@ impl Buffer {
         if target.is_continuation() {
             return AttachOutcome::Ignored;
         }
+        // A code point that joins a text sizing block must append to the
+        // block's text on every row and keep its width; until that is built,
+        // the mark is dropped and no block cell changes.
+        // TODO(104.6): rule 1 -- attach to the block instead of ignoring.
+        if target.multicell().is_some() {
+            return AttachOutcome::Ignored;
+        }
         let current = if target.is_head() {
             CellWidth::Double
         } else {

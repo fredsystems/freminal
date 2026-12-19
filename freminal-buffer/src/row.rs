@@ -7,8 +7,10 @@ use std::cell::OnceCell;
 
 use freminal_common::buffer_states::{
     cell_width::{CellWidth, WidthSource},
+    cursor::StateColors,
     format_tag::FormatTag,
     tchar::TChar,
+    text_sizing::MulticellGeometry,
     unicode_cells::Cluster,
 };
 
@@ -162,15 +164,28 @@ pub struct Row {
 
 /// Pop trailing blank cells to maintain the sparse-row invariant.
 ///
-/// A cell is a trimmable blank when it is a space and `is_blank_tag` accepts
-/// its tag.
+/// A cell is a trimmable blank when it is a space that belongs to no text sizing
+/// block and `is_blank_tag` accepts its tag. A block's cells (all but the first
+/// hold a space) are never blank: dropping one would tear the block.
 fn trim_trailing_blanks(cells: &mut Vec<Cell>, is_blank_tag: impl Fn(&FormatTag) -> bool) {
     while let Some(last) = cells.last() {
-        if last.tchar() == &TChar::Space && is_blank_tag(last.tag()) {
+        if last.tchar() == &TChar::Space && last.multicell().is_none() && is_blank_tag(last.tag()) {
             cells.pop();
         } else {
             break;
         }
+    }
+}
+
+/// The tag of a blank made by erasing while `tag` is the current format: only
+/// the background colour of `tag` is kept, so the blank is visually default
+/// with a default background.
+///
+/// This is the same tag `Buffer::erase_tag` builds for ECH, EL and ED.
+fn erase_blank_tag(tag: &FormatTag) -> FormatTag {
+    FormatTag {
+        colors: StateColors::default().with_background_color(tag.colors.background_color),
+        ..FormatTag::default()
     }
 }
 
@@ -230,6 +245,7 @@ impl Row {
     ///
     /// This is the mutation seam every cell-mutating method calls first:
     /// compact rows are never mutated in place.
+    #[inline]
     pub fn ensure_live(&mut self) {
         let _ = self.cells_vec_mut();
     }
@@ -238,12 +254,37 @@ impl Row {
     /// to the backing `Vec<Cell>`. Every cell-mutating method in this file
     /// funnels through this (directly, or via [`Row::ensure_live`] /
     /// [`Row::cells_mut`]).
+    ///
+    /// This is the accessor the text insert path runs for every cell it
+    /// writes, so it stays tiny and `#[inline]`: the decompaction is a call to
+    /// a separate out-of-line function. Whether the compiler inlines the
+    /// accessor must not depend on how large decompaction is.
+    #[inline]
     fn cells_vec_mut(&mut self) -> &mut Vec<Cell> {
         debug_assert!(
             !self.evicted_to_block,
             "mutable read of a row whose content is evicted to a compressed block; \
              call Buffer::ensure_decompressed first"
         );
+        if matches!(self.storage, RowStorage::Compact { .. }) {
+            self.decompact_in_place();
+        }
+        match &mut self.storage {
+            RowStorage::Live(cells) => cells,
+            RowStorage::Compact { .. } => {
+                // Structurally unreachable: the branch above just converted
+                // storage to `Live` whenever it was `Compact`.
+                unreachable!("storage must be Live after the decompaction branch above")
+            }
+        }
+    }
+
+    /// Turn `Compact` storage into `Live` storage. Kept out of line so that
+    /// [`Row::cells_vec_mut`] stays small enough to be inlined into every
+    /// insert loop.
+    #[cold]
+    #[inline(never)]
+    fn decompact_in_place(&mut self) {
         if let RowStorage::Compact {
             compact,
             decompacted,
@@ -256,14 +297,6 @@ impl Row {
                 .take()
                 .unwrap_or_else(|| Self::take_cells(compact.to_row()));
             self.storage = RowStorage::Live(cells);
-        }
-        match &mut self.storage {
-            RowStorage::Live(cells) => cells,
-            RowStorage::Compact { .. } => {
-                // Structurally unreachable: the branch above just converted
-                // storage to `Live` whenever it was `Compact`.
-                unreachable!("storage must be Live after the decompaction branch above")
-            }
         }
     }
 
@@ -644,50 +677,67 @@ impl Row {
         self.dirty = true;
     }
 
-    /// Clean up when overwriting wide cells:
+    /// Clean up when overwriting the cell at `col`, whose replacement is drawn
+    /// with `tag`:
     /// - If overwriting a continuation, clear the head + all its continuations.
     /// - If overwriting a head, clear its continuations.
-    fn cleanup_wide_overwrite(&mut self, col: usize) {
+    /// - If overwriting a cell of a text sizing block, blank the whole block
+    ///   (see [`Row::blank_block_around`]); `tag` supplies the background of the
+    ///   erase when the block's top-left cell is the one written.
+    ///
+    /// Every cell the text insert path overwrites goes through here, so this is
+    /// the one place a write learns what it lands on.
+    fn cleanup_wide_overwrite(&mut self, col: usize, tag: &FormatTag) {
         self.dirty = true;
         self.ensure_live();
-        let cells = self.cells_vec_mut();
-        if col >= cells.len() {
+        Self::cleanup_wide_overwrite_in(self.cells_vec_mut(), col, tag);
+    }
+
+    /// [`Row::cleanup_wide_overwrite`] on the row's live cells.
+    fn cleanup_wide_overwrite_in(cells: &mut [Cell], col: usize, tag: &FormatTag) {
+        let Some(role) = cells.get(col).map(Cell::role) else {
             return;
-        }
+        };
 
-        // Overwriting a continuation: clean up head + all continuations.
-        if cells[col].is_continuation() {
-            if col == 0 {
-                // Invariant violation; nothing to the left
-                return;
-            }
-            // find head to the left
-            let mut head = col - 1;
-            while head > 0 && !cells[head].is_head() {
-                head -= 1;
-            }
-            if !cells[head].is_head() {
-                return;
-            }
+        match role {
+            CellRole::Narrow => {}
+            // Overwriting a continuation: clean up head + all continuations.
+            CellRole::WideContinuation => {
+                if col == 0 {
+                    // Invariant violation; nothing to the left
+                    return;
+                }
+                // find head to the left
+                let mut head = col - 1;
+                while head > 0 && !cells[head].is_head() {
+                    head -= 1;
+                }
+                if !cells[head].is_head() {
+                    return;
+                }
 
-            // clear head + all following continuations
-            let mut idx = head;
-            while idx < cells.len() && cells[idx].is_continuation() || idx == head {
-                cells[idx] = Cell::blank_with_tag(FormatTag::default());
-                idx += 1;
-                if idx >= cells.len() {
-                    break;
+                // clear head + all following continuations
+                let mut idx = head;
+                while idx < cells.len() && cells[idx].is_continuation() || idx == head {
+                    cells[idx] = Cell::blank_with_tag(FormatTag::default());
+                    idx += 1;
+                    if idx >= cells.len() {
+                        break;
+                    }
                 }
             }
-            return;
-        }
-
-        // Overwriting a head: clear trailing continuations
-        if cells[col].is_head() {
-            let mut idx = col + 1;
-            while idx < cells.len() && cells[idx].is_continuation() {
-                cells[idx] = Cell::blank_with_tag(FormatTag::default());
-                idx += 1;
+            // Overwriting a head: clear trailing continuations
+            CellRole::WideHead => {
+                let mut idx = col + 1;
+                while idx < cells.len() && cells[idx].is_continuation() {
+                    cells[idx] = Cell::blank_with_tag(FormatTag::default());
+                    idx += 1;
+                }
+            }
+            CellRole::Multicell(geometry) => {
+                let erased = geometry.dx() == 0;
+                let erase_tag = erased.then(|| erase_blank_tag(tag));
+                Self::blank_block_around(cells, col, geometry, erase_tag.as_ref());
             }
         }
     }
@@ -725,6 +775,120 @@ impl Row {
         true
     }
 
+    /// Blank the block that the cell at `at` (carrying `geometry`) belongs to:
+    /// every one of its cells that is still a block cell on this row. A blank
+    /// takes `erase_tag` when given, otherwise the tag its cell had.
+    fn blank_block_around(
+        cells: &mut [Cell],
+        at: usize,
+        geometry: MulticellGeometry,
+        erase_tag: Option<&FormatTag>,
+    ) {
+        let start = at.saturating_sub(usize::from(geometry.dx()));
+        let end = start.saturating_add(geometry.columns()).min(cells.len());
+        let Some(block) = cells.get_mut(start..end) else {
+            return;
+        };
+        for cell in block {
+            if cell.multicell().is_none() {
+                continue;
+            }
+            let tag = erase_tag.map_or_else(|| cell.tag().clone(), Clone::clone);
+            *cell = Cell::blank_with_tag(tag);
+        }
+    }
+
+    /// Blank the blocks that opening `n` columns at `col` (ICH, within
+    /// `[col, right_limit)`) would tear: a block the insertion point falls
+    /// inside, and a block of which only part is pushed past `right_limit`.
+    /// Each blank takes `erase_tag`. A block pushed out whole is left to the
+    /// shift.
+    pub fn blank_multicells_split_by_insert(
+        &mut self,
+        col: usize,
+        n: usize,
+        right_limit: usize,
+        erase_tag: &FormatTag,
+    ) {
+        self.ensure_live();
+        let limit = right_limit.min(self.width);
+        // The row is about to change for the insertion that follows.
+        self.dirty = true;
+        let cells = self.cells_vec_mut();
+
+        // The insertion point inside a block: its cell at `col` is not the
+        // block's left edge.
+        if let Some(geometry) = cells.get(col).and_then(Cell::multicell)
+            && geometry.dx() > 0
+        {
+            Self::blank_block_around(cells, col, geometry, Some(erase_tag));
+        }
+
+        // A block with a cell shifted out and a cell kept. A cell at or past
+        // `limit - n` is shifted out; a block that starts there is gone whole.
+        let first_lost = col.max(limit.saturating_sub(n));
+        let keep_before = limit.saturating_sub(n);
+        for i in first_lost..limit.min(cells.len()) {
+            let Some(geometry) = cells[i].multicell() else {
+                continue;
+            };
+            let start = i.saturating_sub(usize::from(geometry.dx()));
+            if start < keep_before {
+                Self::blank_block_around(cells, i, geometry, Some(erase_tag));
+            }
+        }
+    }
+
+    /// Write one single-row text sizing block at `col`.
+    ///
+    /// `origin` is the geometry of the block's left cell. Every column the
+    /// block covers gets a block cell with the geometry of its own offset, the
+    /// first holding `text` and the others a space, all with `tag` and `source`.
+    /// Whatever occupied the columns is overwritten, and a wide character that
+    /// is only partly covered is erased whole. Gaps before `col` are padded with
+    /// default blanks. Returns `false`, changing nothing, when the block does not
+    /// fit in the row's width or `origin` is not a single-row block.
+    pub fn place_multicell_block(
+        &mut self,
+        col: usize,
+        text: TChar,
+        origin: MulticellGeometry,
+        tag: &FormatTag,
+        source: WidthSource,
+    ) -> bool {
+        let columns = origin.columns();
+        if origin.rows() != 1 || columns == 0 || col.saturating_add(columns) > self.width {
+            return false;
+        }
+        let Some(geometries) = (0..columns)
+            .map(|dx| {
+                u8::try_from(dx)
+                    .ok()
+                    .and_then(|dx| origin.with_offset(dx, 0))
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+
+        self.ensure_live();
+        self.dirty = true;
+        let end = col + columns;
+        if self.cells_vec_mut().len() < end {
+            self.cells_vec_mut()
+                .resize(end, Cell::blank_with_tag(FormatTag::default()));
+        }
+        for at in col..end {
+            self.cleanup_wide_overwrite(at, tag);
+        }
+        let cells = self.cells_vec_mut();
+        for (offset, geometry) in geometries.into_iter().enumerate() {
+            let value = if offset == 0 { text } else { TChar::Space };
+            cells[col + offset] = Cell::new_multicell(value, tag.clone(), geometry, source);
+        }
+        true
+    }
+
     /// Write a double-width cell at `col`: a head holding `text` with
     /// `head_tag` and `source`, then a continuation filler at `col + 1` carrying
     /// `continuation_tag`.
@@ -751,8 +915,8 @@ impl Row {
             self.cells_vec_mut()
                 .resize(col + 2, Cell::blank_with_tag(FormatTag::default()));
         }
-        self.cleanup_wide_overwrite(col);
-        self.cleanup_wide_overwrite(col + 1);
+        self.cleanup_wide_overwrite(col, &head_tag);
+        self.cleanup_wide_overwrite(col + 1, &head_tag);
         let cells = self.cells_vec_mut();
         cells[col] = Cell::new(text, head_tag, CellWidth::Double, source);
         cells[col + 1] = Cell::from_parts(
@@ -884,6 +1048,9 @@ impl Row {
             }
         }
         let want = (col + columns).min(limit);
+        // The one borrow of the cell vector for the whole walk: it is taken
+        // once, so no per-cell re-check of the storage kind is paid.
+        let width = self.width;
         let cells = self.cells_vec_mut();
         let additional = want.saturating_sub(cells.len());
         cells.reserve(additional);
@@ -916,8 +1083,8 @@ impl Row {
             // A gap before `col`, a wide head with its continuation, and an
             // overwrite all take the general path below.
             // -----------------------------------------------------------
-            if w == 1 && col == self.cells_vec_mut().len() {
-                self.cells_vec_mut().push(Cell::new(
+            if w == 1 && col == cells.len() {
+                cells.push(Cell::new(
                     cluster.text,
                     tag.clone(),
                     cluster.width,
@@ -932,33 +1099,36 @@ impl Row {
             // These cells were never explicitly written to, so they must
             // carry the default format rather than the incoming text's tag.
             // -----------------------------------------------------------
-            if col > self.cells_vec_mut().len() {
-                let pad = col - self.cells_vec_mut().len();
+            if col > cells.len() {
+                let pad = col - cells.len();
                 for _ in 0..pad {
-                    self.cells_vec_mut()
-                        .push(Cell::blank_with_tag(FormatTag::default()));
+                    cells.push(Cell::blank_with_tag(FormatTag::default()));
                 }
             }
 
             // -----------------------------------------------------------
-            // If we're overwriting, clean up any wide-glyph debris.
+            // If we're overwriting, clean up any wide-glyph debris and any
+            // text sizing block. A narrow cell, by far the common one, needs
+            // no clean-up, so the call is skipped for it.
             // -----------------------------------------------------------
-            if col < self.cells_vec_mut().len() {
-                self.cleanup_wide_overwrite(col);
+            if cells
+                .get(col)
+                .is_some_and(|cell| !matches!(cell.role(), CellRole::Narrow))
+            {
+                Self::cleanup_wide_overwrite_in(cells, col, tag);
             }
 
             // -----------------------------------------------------------
             // Ensure we have enough storage for head + continuations,
             // but never grow beyond self.width.
             // -----------------------------------------------------------
-            let target_len = (col + w).min(self.width);
-            if self.cells_vec_mut().len() < target_len {
-                self.cells_vec_mut()
-                    .resize(target_len, Cell::blank_with_tag(FormatTag::default()));
+            let target_len = (col + w).min(width);
+            if cells.len() < target_len {
+                cells.resize(target_len, Cell::blank_with_tag(FormatTag::default()));
             }
 
             // After resize, col must be within bounds; double-check defensively.
-            if col >= self.cells_vec_mut().len() {
+            if col >= cells.len() {
                 return InsertResponse::Leftover {
                     leftover_start: i,
                     final_col: col,
@@ -968,7 +1138,7 @@ impl Row {
             // -----------------------------------------------------------
             // Insert head cell
             // -----------------------------------------------------------
-            self.cells_vec_mut()[col] = Cell::new(
+            cells[col] = Cell::new(
                 cluster.text,
                 tag.clone(),
                 cluster.width,
@@ -980,16 +1150,22 @@ impl Row {
             // -----------------------------------------------------------
             for offset in 1..w {
                 let idx = col + offset;
-                if idx >= self.width || idx >= self.cells_vec_mut().len() {
+                if idx >= width || idx >= cells.len() {
                     break;
                 }
-                self.cells_vec_mut()[idx] = Cell::wide_continuation();
+                // A block that starts under the second column of a wide glyph
+                // is erased whole, as it is under the first.
+                if let Some(geometry) = cells[idx].multicell() {
+                    let erase_tag = (geometry.dx() == 0).then(|| erase_blank_tag(tag));
+                    Self::blank_block_around(cells, idx, geometry, erase_tag.as_ref());
+                }
+                cells[idx] = Cell::wide_continuation();
             }
 
             // Move column forward by glyph width, but never beyond width
             col += w;
-            if col > self.width {
-                col = self.width;
+            if col > width {
+                col = width;
             }
         }
 
@@ -1418,7 +1594,7 @@ impl Row {
         }
 
         // Clean up any wide character at this position.
-        self.cleanup_wide_overwrite(col);
+        self.cleanup_wide_overwrite(col, &tag);
 
         self.cells_vec_mut()[col] = Cell::blank_with_tag(tag);
     }

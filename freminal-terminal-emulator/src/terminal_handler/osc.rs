@@ -261,15 +261,8 @@ impl TerminalHandler {
             // act on it.
             AnsiOscType::PromptStartSeen => self.program_status.on_prompt_start(),
 
-            // OSC 66 — kitty text sizing. Recognised and validated, but nothing
-            // draws it yet, so it changes no cell and moves no cursor. The text
-            // is stream content: the log line carries lengths only.
-            AnsiOscType::TextSizing(_, text) => {
-                tracing::debug!(
-                    "OSC 66 text sizing sequence not drawn: text length {}",
-                    text.len()
-                );
-            }
+            // OSC 66 — kitty text sizing.
+            AnsiOscType::TextSizing(sizing, text) => self.handle_text_sizing(*sizing, text),
 
             AnsiOscType::NoOp => {}
         }
@@ -1705,16 +1698,11 @@ mod tests {
     }
 
     #[test]
-    fn osc_66_changes_no_cell_and_does_not_move_the_cursor() {
+    fn osc_66_that_is_malformed_or_scaled_changes_no_cell_and_does_not_move_the_cursor() {
         let mut state = TerminalState::default();
         state.handle_incoming_data(b"ab");
         let before = state.handler.cursor_pos();
-        for seq in [
-            &b"\x1b]66;dark\x07"[..],
-            b"\x1b]66;s=2;hello\x07",
-            b"\x1b]66;w=2;hello\x07",
-            b"\x1b]66;;hello\x07",
-        ] {
+        for seq in [&b"\x1b]66;dark\x07"[..], b"\x1b]66;s=2;hello\x07"] {
             state.handle_incoming_data(seq);
         }
         assert_eq!(state.handler.cursor_pos(), before);
