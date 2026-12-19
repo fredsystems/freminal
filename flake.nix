@@ -696,7 +696,8 @@
 
               # Lean shell for CI lint/test gates.  Omits devOnlyTools so CI
               # never builds cargo-bundle from source, and gets no Windows
-              # cross-check env/toolchain.  Used by nightly.yml.
+              # cross-check env/toolchain.  Used by ci.yml (build-and-check)
+              # and nightly.yml.
               ci = mkFreminalShell [ ] { };
 
               # Lean shell for the pixel harness: the `ci`
