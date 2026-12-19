@@ -258,11 +258,20 @@ impl TerminalHandler {
             // OSC 5113 / OSC 5522 — recognised and size-capped, not yet
             // implemented. Ignored, with the body's length and nothing of its
             // content (a path, file data or clipboard data may be in it).
-            AnsiOscType::KittyFileTransferRaw(body) => {
+            AnsiOscType::KittyFileTransfer(command) => {
                 tracing::debug!(
-                    "OSC 5113 (kitty file transfer) ignored: body length {}",
-                    body.len()
+                    "OSC 5113 (kitty file transfer) ignored: action {:?}",
+                    command.action
                 );
+            }
+            AnsiOscType::KittyFileTransferMalformed => {
+                tracing::debug!("OSC 5113 (kitty file transfer) ignored: malformed command");
+            }
+            AnsiOscType::KittyFileTransferCancelled => {
+                tracing::debug!("OSC 5113 (kitty file transfer): packet cancelled");
+            }
+            AnsiOscType::KittyClipboardCancelled => {
+                tracing::debug!("OSC 5522 (kitty clipboard): packet cancelled");
             }
             AnsiOscType::KittyClipboardRaw(body) => {
                 tracing::debug!(
@@ -1769,23 +1778,42 @@ mod tests {
 
     #[test]
     fn kitty_file_transfer_and_clipboard_are_ignored_without_logging_the_body() {
-        for (number, name) in [("5113", "kitty file transfer"), ("5522", "kitty clipboard")] {
-            let seq = format!("\x1b]{number};id=SECRETMARK;SECRETMARK\x07");
+        // Each case: the sequence, and what the handler's own line says. The
+        // line names the protocol and a kind or length, never the body.
+        for (seq, expected) in [
+            (
+                "\x1b]5113;ac=send;id=SECRETMARK;n=U0VDUkVUTUFSSw\x07",
+                "OSC 5113 (kitty file transfer) ignored: action Send",
+            ),
+            (
+                "\x1b]5113;SECRETMARK\x07",
+                "OSC 5113 (kitty file transfer) ignored: malformed command",
+            ),
+            (
+                "\x1b]5113;ac=send;id=SECRETMARK\x18",
+                "OSC 5113 (kitty file transfer): packet cancelled",
+            ),
+            (
+                "\x1b]5522;id=SECRETMARK;SECRETMARK\x07",
+                "OSC 5522 (kitty clipboard) ignored: body length ",
+            ),
+            (
+                "\x1b]5522;id=SECRETMARK\x1a",
+                "OSC 5522 (kitty clipboard): packet cancelled",
+            ),
+        ] {
             let events = feed_and_capture(seq.as_bytes());
             assert!(
                 events.iter().all(|(_, text)| !text.contains("SECRETMARK")),
-                "a log line leaked the body for {number}: {events:?}"
+                "a log line leaked the body for {seq:?}: {events:?}"
             );
             assert!(
                 warnings(&events).is_empty(),
-                "OSC {number} must not warn: {events:?}"
+                "{seq:?} must not warn: {events:?}"
             );
-            // The handler's own line names the protocol and the length only.
             assert!(
-                events.iter().any(|(_, text)| {
-                    text.contains(&format!("OSC {number} ({name}) ignored: body length "))
-                }),
-                "no ignore line for {number}: {events:?}"
+                events.iter().any(|(_, text)| text.contains(expected)),
+                "no ignore line {expected:?}: {events:?}"
             );
         }
     }

@@ -23,6 +23,7 @@ use super::osc_colors::{
     handle_osc_dynamic_colors, handle_osc_palette_color, handle_osc_reset_dynamic_color,
     handle_osc_reset_palette,
 };
+use super::osc_file_transfer::parse_file_transfer;
 use super::osc_iterm2::handle_osc_iterm2;
 use super::osc_notify::{handle_osc_notify_9, handle_osc_notify_99, handle_osc_notify_777};
 use super::osc_pointer_shape::handle_osc_pointer_shape;
@@ -290,7 +291,8 @@ pub(crate) enum AnsiOscParserState {
     Params,
     Finished,
     /// CAN or SUB cancelled the sequence (ECMA-48 / DEC VT500). It produces no
-    /// output, and the bytes that follow are ordinary data.
+    /// output (except for a kitty file-transfer or clipboard packet, which is
+    /// reported as lost), and the bytes that follow are ordinary data.
     Cancelled,
     /// The body went over its cap; the buffer was released and only what
     /// terminator detection needs is kept.
@@ -681,6 +683,24 @@ impl AnsiOscParser {
         output.push(TerminalOutput::OscResponse(oversize));
     }
 
+    /// Report an OSC 5113 or OSC 5522 packet cancelled by CAN or SUB, once.
+    /// The protocols concatenate packets, so a lost one must not pass
+    /// silently, whether it was within its cap or had already gone over it
+    /// (the overflow report is not made as well: a cancelled sequence never
+    /// reaches its terminator). The output carries no body. Every other number
+    /// emits nothing.
+    ///
+    /// The number is the one recorded when the cancel released the body, so a
+    /// number that never finished (a padded one still pending) is not reported.
+    fn push_cancelled(&self, output: &mut Vec<TerminalOutput>) {
+        let cancelled = match self.number {
+            OscNumberState::Known(5113) => AnsiOscType::KittyFileTransferCancelled,
+            OscNumberState::Known(5522) => AnsiOscType::KittyClipboardCancelled,
+            _ => return,
+        };
+        output.push(TerminalOutput::OscResponse(cancelled));
+    }
+
     /// Parse the OSC sequence
     ///
     /// # Errors
@@ -718,7 +738,13 @@ impl AnsiOscParser {
             // An overflowed or cancelled sequence emits nothing; report exactly
             // what `push` decided (`Continue`, or `Finished` / `FinishedAtEsc`
             // on its end).
-            AnsiOscParserState::Overflow { .. } | AnsiOscParserState::Cancelled => push_result,
+            AnsiOscParserState::Overflow { .. } => push_result,
+            // A cancelled sequence emits nothing, except that a cancelled
+            // kitty packet is reported (see `push_cancelled`).
+            AnsiOscParserState::Cancelled => {
+                self.push_cancelled(output);
+                push_result
+            }
             // The end of an overflowed sequence: nothing, except that a
             // dropped kitty packet is reported (see `push_oversize`).
             AnsiOscParserState::OverflowFinished => {
@@ -1014,15 +1040,25 @@ fn dispatch_osc_target(
             handle_osc_program_status(raw_params, output);
             ParserOutcome::Finished
         }
-        // OSC 5113 / OSC 5522 — kitty file transfer and clipboard. Recognised
-        // and capped, but not implemented: the body travels unparsed and the
-        // handler ignores it.
+        // OSC 5113 — kitty file transfer. The body after `5113;` is parsed
+        // into a command; one that is not a command is reported as malformed,
+        // with no body.
         OscTarget::KittyFileTransfer => {
+            let body = raw_params
+                .iter()
+                .position(|b| *b == b';')
+                .and_then(|sep| raw_params.get(sep + 1..))
+                .unwrap_or_default();
             output.push(TerminalOutput::OscResponse(
-                AnsiOscType::KittyFileTransferRaw(OscRawBody::new(raw_params)),
+                parse_file_transfer(body)
+                    .map_or(AnsiOscType::KittyFileTransferMalformed, |command| {
+                        AnsiOscType::KittyFileTransfer(Box::new(command))
+                    }),
             ));
             ParserOutcome::Finished
         }
+        // OSC 5522 — kitty clipboard. Recognised and capped, but not
+        // implemented: the body travels unparsed and the handler ignores it.
         OscTarget::KittyClipboard => {
             output.push(TerminalOutput::OscResponse(AnsiOscType::KittyClipboardRaw(
                 OscRawBody::new(raw_params),
@@ -1136,6 +1172,7 @@ mod tests {
     };
     use crate::ansi::{FreminalAnsiParser, ParserOutcome};
     use crate::ansi_components::osc_clipboard::MAX_OSC52_WRITE_BYTES;
+    use freminal_common::buffer_states::file_transfer::{FtAction, SafeString};
     use freminal_common::buffer_states::ftcs::FtcsMarker;
     use freminal_common::buffer_states::modes::s8c1t::S8c1t;
     use freminal_common::buffer_states::osc::{AnsiOscType, OscRawBody, OscTarget, UrlResponse};
@@ -2884,21 +2921,27 @@ mod tests {
 
     // ── OSC 5113 and OSC 5522 caps ──────────────────────────────────────────
 
-    /// Builds the raw-body output a number dispatches to.
-    type RawVariant = fn(OscRawBody) -> AnsiOscType;
+    /// Builds the output a number dispatches a filler body to. A 5113 filler
+    /// holds no `key=value` item, so it is a malformed command; a 5522 body
+    /// travels unparsed.
+    type RawVariant = fn(&[u8]) -> AnsiOscType;
+
+    fn malformed_file_transfer(_body: &[u8]) -> AnsiOscType {
+        AnsiOscType::KittyFileTransferMalformed
+    }
+
+    fn raw_clipboard(body: &[u8]) -> AnsiOscType {
+        AnsiOscType::KittyClipboardRaw(OscRawBody::new(body))
+    }
 
     /// For each number: its introducer, its cap, and the output it makes.
     const KITTY_RAW_CASES: [(&[u8], usize, RawVariant); 2] = [
         (
             b"5113;",
             MAX_OSC_FILE_TRANSFER_BYTES,
-            AnsiOscType::KittyFileTransferRaw,
+            malformed_file_transfer,
         ),
-        (
-            b"5522;",
-            MAX_OSC_KITTY_CLIPBOARD_BYTES,
-            AnsiOscType::KittyClipboardRaw,
-        ),
+        (b"5522;", MAX_OSC_KITTY_CLIPBOARD_BYTES, raw_clipboard),
     ];
 
     #[test]
@@ -2949,7 +2992,7 @@ mod tests {
                 assert_eq!(outcome, ParserOutcome::Finished, "{prefix:?}");
                 assert_eq!(
                     output,
-                    [TerminalOutput::OscResponse(raw(OscRawBody::new(&body)))],
+                    [TerminalOutput::OscResponse(raw(&body))],
                     "{prefix:?}"
                 );
             }
@@ -2990,7 +3033,7 @@ mod tests {
             assert_eq!(
                 FreminalAnsiParser::new().push(&bytes),
                 vec![
-                    TerminalOutput::OscResponse(raw(OscRawBody::new(&at))),
+                    TerminalOutput::OscResponse(raw(&at)),
                     TerminalOutput::Data(b"hello".to_vec())
                 ],
                 "{prefix:?}"
@@ -3118,10 +3161,7 @@ mod tests {
             let events = crate::log_capture::capture(|| {
                 output = feed_osc_with_outcome(&payload).0;
             });
-            assert_eq!(
-                output,
-                [TerminalOutput::OscResponse(raw(OscRawBody::new(&body)))]
-            );
+            assert_eq!(output, [TerminalOutput::OscResponse(raw(&body))]);
             assert!(
                 events
                     .iter()
@@ -3297,7 +3337,7 @@ mod tests {
                 FreminalAnsiParser::new().push(&bytes),
                 vec![
                     oversize_output(prefix),
-                    TerminalOutput::OscResponse(raw(OscRawBody::new(&next))),
+                    TerminalOutput::OscResponse(raw(&next)),
                     TerminalOutput::Data(b"tail".to_vec()),
                 ],
                 "{prefix:?}"
@@ -3326,6 +3366,281 @@ mod tests {
         }
     }
 
+    // ── OSC 5113 dispatch and cancelled kitty packets ───────────────────────
+
+    /// The body-free output a packet of the number `prefix` opens with that
+    /// was cancelled makes.
+    fn cancelled_output(prefix: &[u8]) -> TerminalOutput {
+        TerminalOutput::OscResponse(if prefix.starts_with(b"5113") {
+            AnsiOscType::KittyFileTransferCancelled
+        } else {
+            AnsiOscType::KittyClipboardCancelled
+        })
+    }
+
+    #[test]
+    fn a_file_transfer_command_is_dispatched_as_a_parsed_command() {
+        let output = FreminalAnsiParser::new().push(b"\x1b]5113;ac=send;id=test;sz=3\x1b\\tail");
+        let [
+            TerminalOutput::OscResponse(AnsiOscType::KittyFileTransfer(command)),
+            TerminalOutput::Data(tail),
+        ] = output.as_slice()
+        else {
+            panic!("unexpected output: {output:?}");
+        };
+        assert_eq!(command.action, FtAction::Send);
+        assert_eq!(command.id.as_ref().map(SafeString::as_str), Some("test"));
+        assert_eq!(command.size, Some(3));
+        assert_eq!(tail, b"tail");
+
+        // The spec's example, ended by BEL.
+        let output = FreminalAnsiParser::new()
+            .push(b"\x1b]5113;ac=send;id=test;n=c29tZWZpbGU=;sz=3;d=AQID\x07");
+        assert!(
+            matches!(
+                output.as_slice(),
+                [TerminalOutput::OscResponse(AnsiOscType::KittyFileTransfer(
+                    _
+                ))]
+            ),
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn a_file_transfer_body_that_is_not_a_command_is_malformed() {
+        for body in [
+            &b"5113;"[..],
+            b"5113",
+            b"5113;garbage",
+            b"5113;id=x",
+            b"5113;ac=bogus",
+            b"5113;ac=send;zip=gzip",
+        ] {
+            let mut payload = body.to_vec();
+            payload.push(0x07);
+            let (output, outcome) = feed_osc_with_outcome(&payload);
+            assert_eq!(outcome, ParserOutcome::Finished, "{body:?}");
+            assert_eq!(
+                output,
+                [TerminalOutput::OscResponse(
+                    AnsiOscType::KittyFileTransferMalformed
+                )],
+                "{body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_transfer_command_with_too_many_keys_is_malformed() {
+        let mut body = b"5113;ac=send".to_vec();
+        for index in 0..freminal_common::buffer_states::file_transfer::MAX_FT_KEYS {
+            body.extend_from_slice(format!(";k{index}=v").as_bytes());
+        }
+        body.push(0x07);
+        let (output, _) = feed_osc_with_outcome(&body);
+        assert_eq!(
+            output,
+            [TerminalOutput::OscResponse(
+                AnsiOscType::KittyFileTransferMalformed
+            )]
+        );
+    }
+
+    #[test]
+    fn a_cancelled_kitty_packet_within_its_cap_reports_once_and_leaves_data() {
+        for (prefix, _, _) in KITTY_RAW_CASES {
+            for cancel in [0x18_u8, 0x1a] {
+                let mut bytes = b"\x1b]".to_vec();
+                bytes.extend_from_slice(prefix);
+                bytes.extend_from_slice(b"ac=send;id=SECRETMARK");
+                bytes.push(cancel);
+                bytes.extend_from_slice(b"hello");
+                assert_eq!(
+                    FreminalAnsiParser::new().push(&bytes),
+                    vec![
+                        cancelled_output(prefix),
+                        TerminalOutput::Data(b"hello".to_vec())
+                    ],
+                    "{prefix:?} 0x{cancel:02x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_cancelled_kitty_packet_at_its_cap_reports_once() {
+        for (prefix, cap, _) in KITTY_RAW_CASES {
+            for cancel in [0x18_u8, 0x1a] {
+                let mut bytes = b"\x1b]".to_vec();
+                bytes.extend(body_of_len(prefix, cap));
+                bytes.push(cancel);
+                bytes.extend_from_slice(b"hello");
+                assert_eq!(
+                    FreminalAnsiParser::new().push(&bytes),
+                    vec![
+                        cancelled_output(prefix),
+                        TerminalOutput::Data(b"hello".to_vec())
+                    ],
+                    "{prefix:?} 0x{cancel:02x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_cancelled_kitty_packet_over_its_cap_reports_cancelled_not_oversize() {
+        for (prefix, cap, _) in KITTY_RAW_CASES {
+            for over_by in [1, 10, 4 * cap] {
+                for cancel in [0x18_u8, 0x1a] {
+                    let mut bytes = b"\x1b]".to_vec();
+                    bytes.extend(body_of_len(prefix, cap + over_by));
+                    bytes.push(cancel);
+                    bytes.extend_from_slice(b"hello");
+                    assert_eq!(
+                        FreminalAnsiParser::new().push(&bytes),
+                        vec![
+                            cancelled_output(prefix),
+                            TerminalOutput::Data(b"hello".to_vec())
+                        ],
+                        "{prefix:?} +{over_by} 0x{cancel:02x}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_cancelled_padded_kitty_packet_reports_once() {
+        // The number is padded past the smallest cap before its `;` arrives.
+        for (prefix, cap, _) in KITTY_RAW_CASES {
+            for cancel in [0x18_u8, 0x1a] {
+                let introducer = padded(b"", 5000, prefix);
+                for len in [introducer.len() + 100, cap + 100] {
+                    let mut parser = AnsiOscParser::new();
+                    let mut output = Vec::new();
+                    let mut body = introducer.clone();
+                    body.resize(len, b'x');
+                    for &b in &body {
+                        parser.ansiparser_inner_osc(b, &mut output);
+                    }
+                    assert_eq!(output, [], "nothing before the cancel");
+                    assert_eq!(
+                        parser.ansiparser_inner_osc(cancel, &mut output),
+                        ParserOutcome::Finished
+                    );
+                    assert_eq!(output, [cancelled_output(prefix)], "{prefix:?} {len}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_cancelled_kitty_packet_reports_through_the_parser_directly() {
+        for (prefix, _, _) in KITTY_RAW_CASES {
+            for cancel in [0x18_u8, 0x1a] {
+                let mut parser = AnsiOscParser::new();
+                let mut output = Vec::new();
+                for &b in prefix {
+                    parser.ansiparser_inner_osc(b, &mut output);
+                }
+                assert_eq!(
+                    parser.ansiparser_inner_osc(cancel, &mut output),
+                    ParserOutcome::Finished
+                );
+                assert_eq!(parser.state, AnsiOscParserState::Cancelled);
+                assert_eq!(output, [cancelled_output(prefix)]);
+                assert_eq!(parser.params.capacity(), 0);
+                assert!(matches!(parser.push(b'x'), ParserOutcome::Invalid(_)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_cancelled_packet_of_another_number_still_yields_nothing() {
+        for prefix in [
+            &b"2;"[..],
+            b"52;c;",
+            b"1337;File=inline=1:",
+            b"7501;state=idle",
+            b"51130;",
+            b"5114;",
+            b"5112;",
+            b"05;",
+        ] {
+            for len in [prefix.len() + 8, MAX_OSC_BYTES + 10] {
+                for cancel in [0x18_u8, 0x1a] {
+                    let mut bytes = body_of_len(prefix, len);
+                    bytes.push(cancel);
+                    let mut parser = AnsiOscParser::new();
+                    let mut output = Vec::new();
+                    for &b in &bytes {
+                        parser.ansiparser_inner_osc(b, &mut output);
+                    }
+                    assert_eq!(output, [], "{prefix:?} {len} 0x{cancel:02x}");
+                }
+            }
+        }
+        // A number that never finished is not reported either.
+        for cancel in [0x18_u8, 0x1a] {
+            let mut bytes = padded(b"", MAX_OSC_PROGRAM_STATUS_BYTES + 10, b"5113");
+            bytes.push(cancel);
+            let mut parser = AnsiOscParser::new();
+            let mut output = Vec::new();
+            for &b in &bytes {
+                parser.ansiparser_inner_osc(b, &mut output);
+            }
+            assert_eq!(output, [], "0x{cancel:02x}");
+        }
+    }
+
+    #[test]
+    fn the_packet_after_a_cancelled_kitty_packet_is_parsed_normally() {
+        for (prefix, cap, raw) in KITTY_RAW_CASES {
+            let mut bytes = b"\x1b]".to_vec();
+            bytes.extend(body_of_len(prefix, cap + 1));
+            bytes.extend_from_slice(b"\x18\x1b]");
+            let next = body_of_len(prefix, 64);
+            bytes.extend_from_slice(&next);
+            bytes.extend_from_slice(b"\x07tail");
+            assert_eq!(
+                FreminalAnsiParser::new().push(&bytes),
+                vec![
+                    cancelled_output(prefix),
+                    TerminalOutput::OscResponse(raw(&next)),
+                    TerminalOutput::Data(b"tail".to_vec()),
+                ],
+                "{prefix:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cancelled_kitty_packet_carries_no_body_byte() {
+        for (prefix, cap, _) in KITTY_RAW_CASES {
+            for len in [32, cap + 1] {
+                let mut body = prefix.to_vec();
+                body.extend_from_slice(b"SECRETMARK");
+                body.resize(len, b'x');
+                body.push(0x18);
+                let mut output = Vec::new();
+                let events = crate::log_capture::capture(|| {
+                    let mut parser = AnsiOscParser::new();
+                    for &b in &body {
+                        parser.ansiparser_inner_osc(b, &mut output);
+                    }
+                });
+                assert_eq!(output, [cancelled_output(prefix)]);
+                assert!(
+                    events.iter().all(|(_, text)| !text.contains("SECRETMARK")),
+                    "{prefix:?} {len}: {events:?}"
+                );
+                let shown = format!("{output:?}");
+                assert!(!shown.contains("SECRETMARK"), "{shown}");
+            }
+        }
+    }
+
     /// Whether a body is expected to survive its cap.
     enum OverflowExpected {
         Dropped,
@@ -3338,7 +3653,7 @@ mod tests {
             output,
             TerminalOutput::OscResponse(response)
                 if std::mem::discriminant(response)
-                    == std::mem::discriminant(&raw(OscRawBody::new(b"")))
+                    == std::mem::discriminant(&raw(b""))
         )
     }
 

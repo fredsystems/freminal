@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use crate::buffer_states::{
+    file_transfer::FtCommand,
     ftcs::FtcsMarker,
     osc_color::{DynamicColorOp, PaletteColorOp, PaletteReset},
     pointer_shape::PointerShapeOp,
@@ -416,9 +417,21 @@ pub enum AnsiOscType {
     /// records consume it, and the one thing it can do there is remove
     /// `working` and `blocked` records, so it needs no trust.
     PromptStartSeen,
-    /// OSC 5113 — a kitty file-transfer packet, carried unparsed and ignored
-    /// by the handler until the protocol is implemented.
-    KittyFileTransferRaw(OscRawBody),
+    /// OSC 5113 — a kitty file-transfer command, parsed and validated.
+    KittyFileTransfer(Box<FtCommand>),
+    /// An OSC 5113 packet within its cap that is not a command: no recognised
+    /// action, more keys than allowed, or no keys at all. Carries nothing.
+    KittyFileTransferMalformed,
+    /// An OSC 5113 packet was cancelled by CAN or SUB before its terminator,
+    /// whether or not it had gone over its cap. Carries nothing: it tells the
+    /// protocol that a packet was lost, so a transfer is not completed from the
+    /// packets that remain.
+    KittyFileTransferCancelled,
+    /// An OSC 5522 packet was cancelled by CAN or SUB before its terminator,
+    /// whether or not it had gone over its cap. Carries nothing: it tells the
+    /// protocol that a packet was lost, so a write is not completed from the
+    /// packets that remain.
+    KittyClipboardCancelled,
     /// OSC 5522 — a kitty clipboard packet, carried unparsed and ignored by
     /// the handler until the protocol is implemented.
     KittyClipboardRaw(OscRawBody),
@@ -500,7 +513,12 @@ impl std::fmt::Display for AnsiOscType {
             Self::ConEmuWorkingDirectory(path) => write!(f, "ConEmuWorkingDirectory({path:?})"),
             Self::ProgramStatus(command) => write!(f, "ProgramStatus({command})"),
             Self::PromptStartSeen => write!(f, "PromptStartSeen"),
-            Self::KittyFileTransferRaw(body) => write!(f, "KittyFileTransferRaw({body})"),
+            Self::KittyFileTransfer(command) => {
+                write!(f, "KittyFileTransfer({:?})", command.action)
+            }
+            Self::KittyFileTransferMalformed => write!(f, "KittyFileTransferMalformed"),
+            Self::KittyFileTransferCancelled => write!(f, "KittyFileTransferCancelled"),
+            Self::KittyClipboardCancelled => write!(f, "KittyClipboardCancelled"),
             Self::KittyClipboardRaw(body) => write!(f, "KittyClipboardRaw({body})"),
             Self::KittyFileTransferOversize => write!(f, "KittyFileTransferOversize"),
             Self::KittyClipboardOversize => write!(f, "KittyClipboardOversize"),
@@ -1291,16 +1309,13 @@ mod tests {
     #[test]
     fn raw_kitty_bodies_show_their_length_and_never_their_bytes() {
         let body = OscRawBody::new(b"5113;SECRETMARK");
-        let file = AnsiOscType::KittyFileTransferRaw(body.clone());
         let clipboard = AnsiOscType::KittyClipboardRaw(body.clone());
-        assert_eq!(file.to_string(), "KittyFileTransferRaw(15 bytes)");
         assert_eq!(clipboard.to_string(), "KittyClipboardRaw(15 bytes)");
         for shown in [
-            format!("{file:?}"),
             format!("{clipboard:?}"),
             format!("{body:?}"),
             format!("{body}"),
-            format!("{file:#?}"),
+            format!("{clipboard:#?}"),
         ] {
             assert!(!shown.contains("SECRET"), "got: {shown}");
             assert!(!shown.contains("5113"), "got: {shown}");
@@ -1309,6 +1324,40 @@ mod tests {
         assert_eq!(body.as_bytes(), b"5113;SECRETMARK");
         assert_eq!(body.len(), 15);
         assert!(!body.is_empty());
+    }
+
+    #[test]
+    fn file_transfer_variants_display_and_debug_carry_no_payload() {
+        use crate::buffer_states::file_transfer::{FtAction, FtData, FtName, FtSecret, SafeString};
+        let mut command = FtCommand::new(FtAction::Send);
+        command.id = SafeString::new("idmark");
+        command.bypass = FtSecret::new("PASSWORDMARK".to_owned());
+        command.name = FtName::Valid("PATHMARK".to_owned());
+        command.data = FtData::Bytes(b"DATAMARK".to_vec());
+        let file = AnsiOscType::KittyFileTransfer(Box::new(command));
+        assert_eq!(file.to_string(), "KittyFileTransfer(Send)");
+        for shown in [format!("{file:?}"), format!("{file:#?}"), file.to_string()] {
+            for secret in ["PASSWORDMARK", "PATHMARK", "DATAMARK", "idmark"] {
+                assert!(!shown.contains(secret), "{shown}");
+            }
+        }
+        for (variant, text) in [
+            (
+                AnsiOscType::KittyFileTransferMalformed,
+                "KittyFileTransferMalformed",
+            ),
+            (
+                AnsiOscType::KittyFileTransferCancelled,
+                "KittyFileTransferCancelled",
+            ),
+            (
+                AnsiOscType::KittyClipboardCancelled,
+                "KittyClipboardCancelled",
+            ),
+        ] {
+            assert_eq!(variant.to_string(), text);
+            assert_eq!(format!("{variant:?}"), text);
+        }
     }
 
     #[test]

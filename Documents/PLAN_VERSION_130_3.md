@@ -2479,6 +2479,18 @@ listed below.
   - Unknown and invalid keys.
   - A round trip of every `FtReply` shape.
   - The fuzz target runs in `fuzz-replay`.
+- **Done (2026-12-19).** `buffer_states/file_transfer.rs` holds the caps (`MAX_FT_*`), the
+  enums, `SafeString`, `FtName` / `FtData` (each with an `Invalid` arm so the handler can answer
+  `EINVAL`), `FtSecret` (redacting `Debug`, `expose()` only), `FtQuiet::allows(FtReplyClass)`
+  (R102.21), `FtError` with the fixed texts of R102.13 and R102.34, and `FtReply` (`Status`,
+  `ListingEntry`, `ListingDone`, `Data`) serialised unpadded with only the R102.12 keys.
+  `osc_file_transfer.rs` parses the body: spaces trimmed, empty values skipped, last duplicate
+  wins, a bad `ac`/`zip`/`ft`/`tt` makes it `KittyFileTransferMalformed`. `parse_file_transfer`
+  is `pub` because the fuzz crate calls it. 102.C10's parser half is done for both numbers:
+  `KittyFileTransferCancelled` and `KittyClipboardCancelled` are emitted once for a CAN/SUB-cut
+  packet, in the cap or over it. New fuzz target `file_transfer_wire` (12 seeds); its
+  `nightly-plan.txt` entry is 102.19's. Callgrind against `a16fc390`: `osc` +0.03% Ir, every
+  other ordinary path identical.
 
 ### 102.7 — Configuration and capability wiring
 
