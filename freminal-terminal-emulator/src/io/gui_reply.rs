@@ -16,6 +16,9 @@
 //! The bodies the serialiser produces are byte-identical to the GUI's former
 //! hand-formatted strings, minus their 7-bit framing.
 
+use std::fmt;
+use std::sync::Arc;
+
 use freminal_common::buffer_states::kitty_clipboard::RequestTag;
 
 /// Whether the window is minimized, as reported in answer to the `CSI 11 t`
@@ -76,6 +79,39 @@ impl KittyClipboardStatus {
             Self::Eio => "EIO",
             Self::Efbig => "EFBIG",
             Self::Ebusy => "EBUSY",
+        }
+    }
+}
+
+/// One MIME type of a finished kitty clipboard read: its name and its bytes.
+pub type KittyClipboardTypeData = (String, Arc<[u8]>);
+
+/// How a kitty clipboard read (`OSC 5522`, `type=read`) ended.
+///
+/// The bytes are clipboard content, so `Debug` shows counts only.
+#[derive(Clone, PartialEq, Eq)]
+pub enum KittyClipboardReadOutcome {
+    /// The bytes of the types that were read, in the order they were asked
+    /// for. A type that is not on the selection, or was too large to read, is
+    /// not here, so this can be empty.
+    Types(Vec<KittyClipboardTypeData>),
+    /// The MIME types the selection holds.
+    List(Vec<String>),
+    /// The read failed; the status is the error code to answer with.
+    Error(KittyClipboardStatus),
+}
+
+impl fmt::Debug for KittyClipboardReadOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Types(types) => {
+                let bytes = types
+                    .iter()
+                    .fold(0_usize, |sum, (_, data)| sum.saturating_add(data.len()));
+                write!(f, "Types(<{} types, {bytes} bytes>)", types.len())
+            }
+            Self::List(names) => write!(f, "List(<{} types>)", names.len()),
+            Self::Error(status) => f.debug_tuple("Error").field(status).finish(),
         }
     }
 }
@@ -147,4 +183,52 @@ pub enum GuiReply {
         /// How the write ended.
         status: KittyClipboardStatus,
     },
+    /// Kitty clipboard read answer: the data, the listing or the error the
+    /// read ended with.
+    KittyClipboardData {
+        /// The read's `id`, echoed when it had one.
+        tag: Option<RequestTag>,
+        /// How the read ended.
+        outcome: KittyClipboardReadOutcome,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_outcome_debug_shows_counts_and_never_content_or_names() {
+        let types = KittyClipboardReadOutcome::Types(vec![
+            ("secret/name".to_owned(), Arc::from(&b"hunter2"[..])),
+            ("other/name".to_owned(), Arc::from(&b"abc"[..])),
+        ]);
+        let shown = format!("{types:?}");
+        assert_eq!(shown, "Types(<2 types, 10 bytes>)");
+
+        let list = KittyClipboardReadOutcome::List(vec!["secret/name".to_owned()]);
+        assert_eq!(format!("{list:?}"), "List(<1 types>)");
+
+        let reply = GuiReply::KittyClipboardData {
+            tag: RequestTag::sanitise(b"zzq9"),
+            outcome: types,
+        };
+        let shown = format!("{reply:?}");
+        assert!(
+            !shown.contains("hunter2") && !shown.contains("secret"),
+            "{shown}"
+        );
+        assert!(!shown.contains("zzq9"), "{shown}");
+    }
+
+    #[test]
+    fn an_error_outcome_names_its_status() {
+        assert_eq!(
+            format!(
+                "{:?}",
+                KittyClipboardReadOutcome::Error(KittyClipboardStatus::Enosys)
+            ),
+            "Error(Enosys)"
+        );
+    }
 }

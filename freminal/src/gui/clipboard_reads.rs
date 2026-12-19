@@ -25,6 +25,10 @@
 //! paste: [`begin_middle_click_paste`] focuses the pane that was clicked and
 //! records its read, under the enforced guard, like any other paste.
 //!
+//! A kitty clipboard read (`OSC 5522`) asks for several reads at once and is
+//! answered once, so its tokens are routed to the aggregation in
+//! [`super::kitty_clipboard`] rather than recorded here.
+//!
 //! The record belongs to the window the read was made for, so closing the
 //! window drops what was waiting for it. The windowing layer answers every
 //! request exactly once, which is what keeps a record from waiting for ever.
@@ -46,7 +50,7 @@ use freminal_windowing::{
 use tracing::debug;
 
 use super::FreminalGui;
-use super::kitty_clipboard::KittyWrites;
+use super::kitty_clipboard::{KittyReads, KittyWrites, ReadStarter};
 use super::panes::PaneId;
 use super::rendering::{Osc52Events, Osc52ToastEvent, send_gui_reply};
 use super::view_state::{PasteGuardMode, PendingPaste};
@@ -302,6 +306,11 @@ pub(super) struct ClipboardReads {
     /// Kitty clipboard writes (`OSC 5522`): the ones waiting to be started and
     /// the ones started and not yet answered.
     kitty_writes: KittyWrites<WriteToken>,
+    /// Kitty clipboard reads (`OSC 5522`): the ones waiting to be started and
+    /// the ones started and not yet fully answered. Their tokens come from the
+    /// same windowing-layer allocator as the reads above, so they never
+    /// collide with them.
+    kitty_reads: KittyReads<ReadToken>,
 }
 
 impl ClipboardReads {
@@ -312,6 +321,7 @@ impl ClipboardReads {
         self.queued.append(&mut events.queries);
         self.queued_writes.append(&mut events.writes);
         self.kitty_writes.queue(&mut events.kitty_writes);
+        self.kitty_reads.queue(&mut events.kitty_reads);
     }
 
     /// Take the writes [`Self::queue_osc52_queries`] collected.
@@ -420,6 +430,12 @@ pub(super) fn complete_clipboard_read(
     outcome: ReadOutcome,
     security: &SecurityConfig,
 ) -> ReadCompletion {
+    // A read a kitty clipboard request started is answered by the request's
+    // own aggregation, not by one of the purposes below.
+    if win.clipboard_reads.kitty_reads.owns(token) {
+        win.clipboard_reads.kitty_reads.finish(token, outcome);
+        return ReadCompletion::NothingToShow;
+    }
     match win.clipboard_reads.finish(token) {
         None => {
             debug!("clipboard read finished that this window did not ask for");
@@ -556,8 +572,40 @@ pub(super) fn request_queued(
         |kind, content| handle.set_clipboard_content(window_id, kind, content),
     );
     win.clipboard_reads
+        .kitty_reads
+        .apply_queued(&mut HandleStarter { window_id, handle });
+    win.clipboard_reads
         .request_queued(|kind| handle.request_clipboard_text(window_id, kind));
     toasts
+}
+
+/// The windowing layer, as kitty clipboard reads start their reads on it.
+struct HandleStarter<'a, 'h> {
+    window_id: WindowId,
+    handle: &'a WindowHandle<'h>,
+}
+
+impl ReadStarter<ReadToken> for HandleStarter<'_, '_> {
+    fn support(&self, kind: SelectionKind) -> (SelectionAvailability, MimeSupport) {
+        (
+            self.handle.clipboard_supports(kind),
+            self.handle.clipboard_mime_support(kind),
+        )
+    }
+
+    fn list(&mut self, kind: SelectionKind) -> ReadToken {
+        self.handle
+            .request_clipboard_mime_list(self.window_id, kind)
+    }
+
+    fn text(&mut self, kind: SelectionKind) -> ReadToken {
+        self.handle.request_clipboard_text(self.window_id, kind)
+    }
+
+    fn mime(&mut self, kind: SelectionKind, mime: MimeType) -> ReadToken {
+        self.handle
+            .request_clipboard_mime(self.window_id, kind, mime)
+    }
 }
 
 #[cfg(test)]
@@ -615,6 +663,7 @@ mod tests {
             queries,
             writes: Vec::new(),
             kitty_writes: Vec::new(),
+            kitty_reads: Vec::new(),
         }
     }
 
@@ -994,6 +1043,149 @@ mod tests {
         );
     }
 
+    // ── kitty clipboard reads ────────────────────────────────────────────
+
+    /// A windowing layer that hands out the tokens 200, 201, ... for reads of
+    /// anything, as the real one does from one allocator.
+    struct NumberingStarter(u64);
+
+    impl ReadStarter<ReadToken> for NumberingStarter {
+        fn support(&self, _kind: SelectionKind) -> (SelectionAvailability, MimeSupport) {
+            (SelectionAvailability::Available, MimeSupport::AnyMime)
+        }
+
+        fn list(&mut self, _kind: SelectionKind) -> ReadToken {
+            self.next()
+        }
+
+        fn text(&mut self, _kind: SelectionKind) -> ReadToken {
+            self.next()
+        }
+
+        fn mime(&mut self, _kind: SelectionKind, _mime: MimeType) -> ReadToken {
+            self.next()
+        }
+    }
+
+    impl NumberingStarter {
+        fn next(&mut self) -> ReadToken {
+            let token = ReadToken(self.0);
+            self.0 += 1;
+            token
+        }
+    }
+
+    fn kitty_read_on(
+        win: &mut PerWindowState,
+        tx: &Arc<Sender<InputEvent>>,
+        request: freminal_common::buffer_states::window_manipulation::KittyClipboardReadRequest,
+    ) {
+        use freminal_common::buffer_states::kitty_clipboard::ClipboardLocation;
+        let mut events = collected(Vec::new());
+        events
+            .kitty_reads
+            .push(super::super::kitty_clipboard::KittyReadRequest::new(
+                tx,
+                None,
+                ClipboardLocation::Clipboard,
+                request,
+            ));
+        win.clipboard_reads.queue_osc52_queries(&mut events);
+        win.clipboard_reads
+            .kitty_reads
+            .apply_queued(&mut NumberingStarter(200));
+    }
+
+    #[test]
+    fn a_kitty_read_token_is_routed_to_its_aggregation_and_answers_once_complete() {
+        use freminal_common::buffer_states::kitty_clipboard::ClipboardBytes;
+        use freminal_common::buffer_states::window_manipulation::KittyClipboardReadRequest;
+        use freminal_terminal_emulator::io::KittyClipboardReadOutcome;
+
+        let mut win = window();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let tx = Arc::new(tx);
+        kitty_read_on(
+            &mut win,
+            &tx,
+            KittyClipboardReadRequest::Types(vec![
+                ClipboardBytes::new(b"text/plain".to_vec()),
+                ClipboardBytes::new(b"image/png".to_vec()),
+            ]),
+        );
+        assert_eq!(
+            win.clipboard_reads.awaiting_len(),
+            0,
+            "not a recorded purpose"
+        );
+
+        let first = complete(
+            &mut win,
+            ReadToken(201),
+            ReadOutcome::Bytes(Arc::from(&b"png"[..])),
+        );
+        assert_eq!(first, ReadCompletion::NothingToShow);
+        assert!(rx.try_recv().is_err(), "one type is still outstanding");
+        complete(
+            &mut win,
+            ReadToken(200),
+            ReadOutcome::Bytes(Arc::from(&b"txt"[..])),
+        );
+
+        assert_eq!(
+            only_reply(&rx),
+            GuiReply::KittyClipboardData {
+                tag: None,
+                outcome: KittyClipboardReadOutcome::Types(vec![
+                    ("text/plain".to_owned(), Arc::from(&b"txt"[..])),
+                    ("image/png".to_owned(), Arc::from(&b"png"[..])),
+                ]),
+            }
+        );
+    }
+
+    #[test]
+    fn a_kitty_read_answer_for_a_pane_that_closed_in_between_goes_nowhere() {
+        use freminal_common::buffer_states::window_manipulation::KittyClipboardReadRequest;
+
+        let mut win = window();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let tx = Arc::new(tx);
+        kitty_read_on(&mut win, &tx, KittyClipboardReadRequest::List);
+        drop(tx);
+
+        let completion = complete(&mut win, ReadToken(200), ReadOutcome::Empty);
+        assert_eq!(completion, ReadCompletion::NothingToShow);
+        assert!(rx.try_recv().is_err(), "nothing was sent");
+        assert!(!win.clipboard_reads.kitty_reads.owns(ReadToken(200)));
+    }
+
+    #[test]
+    fn a_kitty_read_does_not_disturb_an_osc52_query_waiting_beside_it() {
+        use freminal_common::buffer_states::window_manipulation::KittyClipboardReadRequest;
+
+        let mut win = window();
+        let (_tx_q, rx_q, query) = query_on_new_channel(Osc52Location::Clipboard);
+        win.clipboard_reads
+            .queue_osc52_queries(&mut collected(vec![query]));
+        win.clipboard_reads.request_queued(tokens());
+
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let tx = Arc::new(tx);
+        kitty_read_on(&mut win, &tx, KittyClipboardReadRequest::List);
+
+        complete(&mut win, ReadToken(100), text("clip"));
+        assert_eq!(
+            only_reply(&rx_q),
+            GuiReply::Clipboard {
+                selection: "c".to_owned(),
+                base64_payload: encode(b"clip"),
+            }
+        );
+        assert!(rx.try_recv().is_err(), "the kitty read is still waiting");
+        assert!(win.clipboard_reads.kitty_reads.owns(ReadToken(200)));
+    }
+
     // ── OSC 52 writes ────────────────────────────────────────────────────
 
     const AVAILABLE: SelectionAvailability = SelectionAvailability::Available;
@@ -1014,6 +1206,7 @@ mod tests {
             queries: Vec::new(),
             writes: vec![first.clone(), second.clone()],
             kitty_writes: Vec::new(),
+            kitty_reads: Vec::new(),
         };
         reads.queue_osc52_queries(&mut events);
         assert!(events.writes.is_empty(), "the events no longer hold them");

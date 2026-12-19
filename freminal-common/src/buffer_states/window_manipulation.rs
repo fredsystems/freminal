@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 use thiserror::Error;
 
 use super::consent::{ConsentId, ConsentProtocol, SessionChoice};
-use super::kitty_clipboard::{ClipboardLocation, RequestTag};
+use super::kitty_clipboard::{ClipboardBytes, ClipboardLocation, RequestTag};
 use super::osc99_notification::{Notification99Data, Osc99ControlKind};
 
 /// Category of a desktop/in-app notification.
@@ -217,6 +217,17 @@ impl std::fmt::Debug for KittyClipboardWriteData {
     }
 }
 
+/// What a kitty clipboard read (`OSC 5522`, `type=read`) asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KittyClipboardReadRequest {
+    /// The MIME types the selection holds (a `.` request).
+    List,
+    /// The bytes of these MIME types, in the order they were asked for. The
+    /// names are decoded as received, so they may not be valid names; the
+    /// reader validates each and leaves out the ones it cannot use.
+    Types(Vec<ClipboardBytes>),
+}
+
 /// The locations the `Pc` parameter of an OSC 52 sequence names, once every
 /// character freminal cannot honour has been dropped and duplicates collapsed.
 ///
@@ -416,6 +427,20 @@ pub enum WindowManipulation {
         location: ClipboardLocation,
         /// The data and aliases offered.
         data: KittyClipboardWriteData,
+    },
+    /// A kitty clipboard read (`OSC 5522`, `type=read`) the program is allowed
+    /// to make: the selection to read and what to read from it.
+    ///
+    /// The GUI performs the read or the listing and answers it with one
+    /// `GuiReply::KittyClipboardData` echoing `tag`, so it travels in the
+    /// Report class.
+    ReadClipboardContent {
+        /// The request's `id`, echoed in the reply.
+        tag: Option<RequestTag>,
+        /// The selection to read.
+        location: ClipboardLocation,
+        /// A listing, or the types to read.
+        request: KittyClipboardReadRequest,
     },
     /// OSC 52 clipboard query that policy permits: the locations asked about.
     /// The GUI reads each and responds, once per location, with

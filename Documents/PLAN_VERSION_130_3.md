@@ -3387,6 +3387,28 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - A closed pane drops the result (its `Weak` reply path).
 - **Tests:** listing; one type and several types; a type over the cap is omitted; an unavailable
   location gives `ENOSYS`; a closed pane gets no send.
+- **Done (2026-12-19).** `WindowManipulation::ReadClipboardContent { tag, location, request:
+  KittyClipboardReadRequest::{List, Types} }` (built directly by tests until 146.14 emits it);
+  the aggregation `KittyReads` in `freminal/src/gui/kitty_clipboard.rs`, routed by
+  `clipboard_reads.rs`; `GuiReply::KittyClipboardData { tag, outcome:
+  KittyClipboardReadOutcome::{Types, List, Error} }` (length-only `Debug`; the PTY arm only logs
+  until 146.14).
+  - **Decisions:**
+    - Types are de-duplicated and answered in request order. Absent, invalid, per-type
+      `TooLarge`, and (on `TextOnly`) non-text types are omitted.
+    - The 64 MiB read cap is also a total per read: a type that would take the sum past it is
+      omitted, and later types still get their turn.
+    - More than 64 requested types is `EFBIG` (as on the write side).
+    - A listing is not cut at 64; the GUI's defensive `MAX_LISTED_NAMES` (1024, the largest
+      backend bound) is the only limit for the Wayland guest's foreign offer, which is
+      unbounded: 146.C6.
+    - One read per pane at the GUI; a second is `EBUSY`. An unavailable location is `ENOSYS`; a
+      closed pane gets nothing.
+    - The GUI does not re-check `kitty_clipboard_read`; 146.14 checks it again before emitting.
+  - **Outside the listed scope:** `gui/kitty_clipboard.rs`, `window_manipulation.rs`, `io/mod.rs`,
+    `pty_writer.rs`, `pty.rs`, `fuzz/fuzz_targets/gui_reply.rs`.
+  - **Verification:** `cargo xtask test` (15,980), clippy, `check-windows`, `check-macos`,
+    machete, fuzz-replay. Not on a callgrind-measured path.
 
 ### 146.14 — Read path, PTY side: consent, allow-list and emission
 
@@ -3541,6 +3563,15 @@ a scheduled `146.CN` entry.
     and 146.C3 (a GitHub-hosted macOS runner has a login session and a general pasteboard).
   - *Verification:* the job runs the test and it passes.
   - *Scheduling:* this task, with 146.C1 and 146.C3, before 146.21.
+- **146.C6 — the Wayland guest records a foreign offer's MIME names without a bound.**
+  - *Surface:* 146.5 (`freminal-clipboard/src/wayland/`, the offer's recorded names, listed by
+    `formats()` through `fold_for_listing`); found in 146.13's review.
+  - *Impact:* another Wayland client can offer any number of names; each is stored for the
+    offer's life and listed. The GUI cuts the listing at 1024, but the memory is unbounded.
+  - *Fix:* stop recording names past a named bound (1024, the other backends' listing bound),
+    payload-free debug with the count.
+  - *Verification:* a unit test at the bound and one past; `test-wayland`.
+  - *Scheduling:* this task, right after 146.13.
 
 ## Task 185 — Layout Picker (stub, v0.13.3)
 

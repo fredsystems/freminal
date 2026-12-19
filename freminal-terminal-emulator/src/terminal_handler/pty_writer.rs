@@ -363,6 +363,12 @@ impl TerminalHandler {
             GuiReply::KittyClipboardWrite { tag, status } => {
                 self.answer_kitty_clipboard_write(tag.as_ref(), *status);
             }
+            // The read answer is framed into packets by the read state machine;
+            // until that consumes it, only its shape is logged, never a name
+            // or any bytes.
+            GuiReply::KittyClipboardData { outcome, .. } => {
+                tracing::debug!(?outcome, "kitty clipboard read answer received");
+            }
         }
     }
 }
@@ -963,6 +969,17 @@ mod tests {
         assert_eq!(super::osc99_reply_id(Some("\u{1b}")), "0");
         assert_eq!(super::osc99_reply_id(Some("x1")), "x1");
         assert_eq!(super::osc99_reply_id(None), "0");
+    }
+
+    #[test]
+    fn a_kitty_clipboard_read_answer_writes_nothing_until_the_read_state_machine_frames_it() {
+        use crate::io::KittyClipboardReadOutcome;
+        let (handler, rx) = handler_with_rx(S8c1t::SevenBit);
+        handler.write_gui_reply(&GuiReply::KittyClipboardData {
+            tag: None,
+            outcome: KittyClipboardReadOutcome::Error(crate::io::KittyClipboardStatus::Ebusy),
+        });
+        assert!(rx.try_recv().is_err(), "the answer is not written raw");
     }
 
     #[test]

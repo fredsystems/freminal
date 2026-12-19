@@ -31,8 +31,8 @@ use freminal_common::send_or_log;
 use freminal_common::term_name::TermName;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::{
-    ChildExitStatus, GuiReply, InputEvent, KittyClipboardStatus, PaneProgram, PaneSpawnEnv,
-    PtyRead, SearchCorpus, SudoTerminfo, TermProgramEnv, WindowCommand,
+    ChildExitStatus, GuiReply, InputEvent, KittyClipboardReadOutcome, KittyClipboardStatus,
+    PaneProgram, PaneSpawnEnv, PtyRead, SearchCorpus, SudoTerminfo, TermProgramEnv, WindowCommand,
 };
 use freminal_terminal_emulator::recording::{
     EventPayload, PtyEchoState, RecordingSwap, redact_input_for_echo,
@@ -1167,6 +1167,10 @@ const fn classify_window_command(cmd: WindowManipulation) -> WindowCommand {
         // A kitty clipboard write is answered the same way; it is a Report
         // with a class of its own (see `CommandClass::KittyClipboardWrite`).
         | WindowManipulation::SetClipboardContent { .. }
+        // A kitty clipboard read is answered through `input_tx` too, so it
+        // is an ordinary Report. At most one read per pane is in flight (the
+        // handler answers a second `EBUSY`), so it needs no class of its own.
+        | WindowManipulation::ReadClipboardContent { .. }
         | WindowManipulation::RequestConsent { .. }
         | WindowManipulation::WithdrawConsent(_) => {
             WindowCommand::Report(cmd)
@@ -1435,10 +1439,10 @@ fn note_dropped_command(dropped: &AtomicU64, class: CommandClass) {
 }
 
 /// Handle a window command dropped over the outstanding cap: count it, and
-/// refuse it when it is a consent request or a kitty clipboard write.
+/// refuse it when it is a consent request or a kitty clipboard write or read.
 ///
-/// A dropped write is answered `EBUSY` straight away: it never reaches the
-/// GUI, so nothing else would tell the program.
+/// A dropped write or read is answered `EBUSY` straight away: it never reaches
+/// the GUI, so nothing else would tell the program.
 ///
 /// A dropped consent request never reaches the GUI, so no prompt will ever
 /// answer it; the emulator that is waiting is told no one was asked
@@ -1454,6 +1458,15 @@ fn refuse_dropped_command(
         emulator.write_gui_reply(&GuiReply::KittyClipboardWrite {
             tag: tag.clone(),
             status: KittyClipboardStatus::Ebusy,
+        });
+        return None;
+    }
+    // A dropped read never reaches the GUI either, so the program is told the
+    // terminal is busy rather than left waiting for an answer.
+    if let WindowCommand::Report(WindowManipulation::ReadClipboardContent { tag, .. }) = wc {
+        emulator.write_gui_reply(&GuiReply::KittyClipboardData {
+            tag: tag.clone(),
+            outcome: KittyClipboardReadOutcome::Error(KittyClipboardStatus::Ebusy),
         });
         return None;
     }
@@ -4348,6 +4361,20 @@ mod tests {
             CommandClass::of(&viewport_command()),
             CommandClass::Viewport
         );
+    }
+
+    #[test]
+    fn a_kitty_clipboard_read_is_an_ordinary_report() {
+        use freminal_common::buffer_states::kitty_clipboard::ClipboardLocation;
+        use freminal_common::buffer_states::window_manipulation::KittyClipboardReadRequest;
+        let read = classify_window_command(WindowManipulation::ReadClipboardContent {
+            tag: None,
+            location: ClipboardLocation::Clipboard,
+            request: KittyClipboardReadRequest::List,
+        });
+        assert!(matches!(read, WindowCommand::Report(_)));
+        assert_eq!(CommandClass::of(&read), CommandClass::Report);
+        assert_eq!(WindowCommandBudget::counted_bytes(&read), 0);
     }
 
     #[test]

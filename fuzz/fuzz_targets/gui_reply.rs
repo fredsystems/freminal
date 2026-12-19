@@ -33,19 +33,22 @@
 
 #![no_main]
 
+use std::sync::Arc;
+
 use freminal_common::buffer_states::kitty_clipboard::RequestTag;
 use freminal_common::buffer_states::modes::s8c1t::S8c1t;
 use freminal_common::pty_write::PtyWrite;
 use freminal_fuzz::check_reply_text;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::{
-    GuiReply, KittyClipboardStatus, Osc99CloseTracking, WindowStateReport,
+    GuiReply, KittyClipboardReadOutcome, KittyClipboardStatus, Osc99CloseTracking,
+    WindowStateReport,
 };
 use libfuzzer_sys::fuzz_target;
 
 /// How many `GuiReply` variants the first input byte chooses between: the
 /// number of arms of [`variant_index`].
-const VARIANT_COUNT: u8 = 11;
+const VARIANT_COUNT: u8 = 12;
 
 /// The index `build_reply` gives each variant. The match has no wildcard, so a
 /// new `GuiReply` variant stops this target compiling until it is given an
@@ -63,6 +66,7 @@ const fn variant_index(reply: &GuiReply) -> u8 {
         GuiReply::Osc99Closed { .. } => 8,
         GuiReply::Osc99Alive { .. } => 9,
         GuiReply::KittyClipboardWrite { .. } => 10,
+        GuiReply::KittyClipboardData { .. } => 11,
     }
 }
 
@@ -117,7 +121,7 @@ fn build_reply(variant: u8, x: usize, y: usize, pieces: &[&[u8]]) -> GuiReply {
             request_id: optional(0),
             live_ids: (1..pieces.len()).map(text).collect(),
         },
-        _ => GuiReply::KittyClipboardWrite {
+        10 => GuiReply::KittyClipboardWrite {
             tag: pieces.first().and_then(|piece| RequestTag::sanitise(piece)),
             status: [
                 KittyClipboardStatus::Done,
@@ -128,6 +132,21 @@ fn build_reply(variant: u8, x: usize, y: usize, pieces: &[&[u8]]) -> GuiReply {
                 KittyClipboardStatus::Efbig,
                 KittyClipboardStatus::Ebusy,
             ][x % 7],
+        },
+        _ => GuiReply::KittyClipboardData {
+            tag: pieces.first().and_then(|piece| RequestTag::sanitise(piece)),
+            outcome: match x % 3 {
+                0 => KittyClipboardReadOutcome::Types(
+                    (1..pieces.len())
+                        .map(|index| {
+                            let bytes: &[u8] = pieces.get(index).copied().unwrap_or_default();
+                            (text(index), Arc::from(bytes))
+                        })
+                        .collect(),
+                ),
+                1 => KittyClipboardReadOutcome::List((1..pieces.len()).map(text).collect()),
+                _ => KittyClipboardReadOutcome::Error(KittyClipboardStatus::Enosys),
+            },
         },
     }
 }

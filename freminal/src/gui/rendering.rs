@@ -22,7 +22,7 @@ use freminal_terminal_emulator::io::{
 use crate::gui::chrome_style;
 use crate::gui::clipboard_reads::{Osc52Query, Osc52Write};
 use crate::gui::consent::{ConsentArrival, ConsentOrigin, ConsentWireEvent, ReplyPath};
-use crate::gui::kitty_clipboard::{KittyWriteRequest, admit_write};
+use crate::gui::kitty_clipboard::{KittyReadRequest, KittyWriteRequest, admit_write};
 use crate::gui::notifications::{NotificationRequest, Osc99Control};
 use crate::gui::osc99::{
     Osc99ControlRequest, Osc99DisplayRequest, Osc99IconPrime, Osc99PaneContext, Osc99Request,
@@ -224,6 +224,7 @@ const fn is_mutating_window_op(op: &WindowManipulation) -> bool {
         | WindowManipulation::RestoreWindowTitleFromStack(_)
         | WindowManipulation::SetClipboard(_, _)
         | WindowManipulation::SetClipboardContent { .. }
+        | WindowManipulation::ReadClipboardContent { .. }
         | WindowManipulation::QueryClipboard(_)
         | WindowManipulation::ClipboardReadDenied
         | WindowManipulation::Bell
@@ -455,6 +456,9 @@ pub(super) struct Osc52Events {
     /// Permitted kitty clipboard writes (`OSC 5522`), waiting for the same
     /// caller for the same reason.
     pub(super) kitty_writes: Vec<KittyWriteRequest>,
+    /// Kitty clipboard reads (`OSC 5522`) the PTY thread allowed, waiting for
+    /// the same caller for the same reason.
+    pub(super) kitty_reads: Vec<KittyReadRequest>,
 }
 
 /// Maps an [`Osc52ToastEvent`] to the `(title, detail)` pair used for the
@@ -901,6 +905,20 @@ pub(super) fn handle_window_manipulation(
                 }
             }
 
+            // Kitty clipboard read (OSC 5522) the PTY thread allowed after
+            // its own policy and consent checks. The read or listing is
+            // asynchronous and needs a window handle, so it is queued and
+            // answered, once, when every type has arrived.
+            WindowManipulation::ReadClipboardContent {
+                tag,
+                location,
+                request,
+            } => {
+                osc52_events
+                    .kitty_reads
+                    .push(KittyReadRequest::new(reply_tx, tag, location, request));
+            }
+
             // OSC 52 clipboard query the PTY thread found permitted: read the
             // system clipboard. The read is asynchronous, so the query is
             // queued and answered when the text arrives.
@@ -1140,6 +1158,8 @@ mod window_manipulation_reply_tests {
         osc52_writes: Vec<Osc52Write>,
         /// The kitty clipboard writes left to start.
         kitty_writes: Vec<crate::gui::kitty_clipboard::KittyWriteRequest>,
+        /// The kitty clipboard reads left to start.
+        kitty_reads: Vec<crate::gui::kitty_clipboard::KittyReadRequest>,
         /// Every OSC 99 request, in arrival order.
         osc99: Vec<Osc99Request>,
         /// The pane's only strong sender; dropping it models the pane closing.
@@ -1291,6 +1311,7 @@ mod window_manipulation_reply_tests {
             osc52_queries: osc52_events.queries,
             osc52_writes: osc52_events.writes,
             kitty_writes: osc52_events.kitty_writes,
+            kitty_reads: osc52_events.kitty_reads,
             osc99: osc99_requests,
             pane_handle: reply_tx,
         }
@@ -1681,6 +1702,22 @@ mod window_manipulation_reply_tests {
                 "{label}: an OSC 5522 write is not an OSC 52 write"
             );
         }
+    }
+
+    #[test]
+    fn a_kitty_clipboard_read_is_queued_for_a_caller_with_a_handle_and_not_answered_early() {
+        use freminal_common::buffer_states::kitty_clipboard::ClipboardLocation;
+        use freminal_common::buffer_states::window_manipulation::KittyClipboardReadRequest;
+
+        let drained = drain_commands(vec![WindowManipulation::ReadClipboardContent {
+            tag: None,
+            location: ClipboardLocation::Primary,
+            request: KittyClipboardReadRequest::List,
+        }]);
+        assert_eq!(drained.kitty_reads.len(), 1);
+        assert_eq!(drained.replies, vec![]);
+        assert!(drained.kitty_writes.is_empty());
+        assert!(drained.osc52_queries.is_empty(), "not an OSC 52 query");
     }
 
     #[test]

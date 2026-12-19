@@ -24,17 +24,33 @@
 //! reply is held as a `Weak` pane handle, so a write still waiting does not
 //! keep a closed pane's PTY thread alive, and a closed pane gets nothing. No
 //! log line carries the content, a name or the `id`.
+//!
+//! A read (`ReadClipboardContent`, sent after the PTY thread's own policy and
+//! consent checks) is the same shape the other way round. [`KittyReads`] holds
+//! it until a caller with a window handle starts it: a listing is one
+//! windowing-layer read, and a read of types is one per distinct usable name.
+//! The answer to each comes back by token, and the one `GuiReply` is sent when
+//! the last has. A type that is not on the selection, cannot be read or is
+//! over the read limit is left out of the answer, and so is any type that
+//! would take the answer past [`MAX_READ_BYTES`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::{Arc, Weak};
 
 use crossbeam_channel::Sender;
-use freminal_common::buffer_states::kitty_clipboard::{ClipboardLocation, RequestTag};
-use freminal_common::buffer_states::window_manipulation::KittyClipboardWriteData;
-use freminal_terminal_emulator::io::{GuiReply, InputEvent, KittyClipboardStatus};
+use freminal_common::buffer_states::kitty_clipboard::{
+    ClipboardBytes, ClipboardLocation, RequestTag,
+};
+use freminal_common::buffer_states::window_manipulation::{
+    KittyClipboardReadRequest, KittyClipboardWriteData,
+};
+use freminal_terminal_emulator::io::{
+    GuiReply, InputEvent, KittyClipboardReadOutcome, KittyClipboardStatus,
+};
 use freminal_windowing::{
-    ClipboardContent, ClipboardError, MimeType, SelectionAvailability, SelectionKind,
+    ClipboardContent, ClipboardError, MimeSupport, MimeType, ReadOutcome, SelectionAvailability,
+    SelectionKind,
 };
 use tracing::debug;
 
@@ -123,6 +139,405 @@ const fn write_status(result: Result<(), ClipboardError>) -> KittyClipboardStatu
     }
 }
 
+/// Most bytes of type data one read answer carries, summed over its types. The
+/// same 64 MiB the write side accepts.
+const MAX_READ_BYTES: usize = 64 * 1024 * 1024;
+
+/// Most types one read request may name.
+const MAX_READ_TYPES: usize = 64;
+
+/// Most names a listing answer carries.
+///
+/// Defence in depth, not the listing's real bound: the macOS and Windows
+/// backends already look at no more than 1024 formats and X11 at 256 targets,
+/// but a Wayland offer is passed through as the compositor sent it. This is
+/// the largest of the backend bounds, so it never cuts a listing a backend
+/// would have produced.
+const MAX_LISTED_NAMES: usize = 1024;
+
+/// A read the PTY thread allowed, waiting to be started by a caller that has a
+/// window handle.
+#[derive(Debug)]
+pub(super) struct KittyReadRequest {
+    /// The pane's reply channel; see the module documentation for why it is a
+    /// `Weak`.
+    reply: Weak<Sender<InputEvent>>,
+    /// The request's `id`, echoed in the answer.
+    tag: Option<RequestTag>,
+    /// The selection to read.
+    kind: SelectionKind,
+    /// A listing, or the types to read.
+    request: KittyClipboardReadRequest,
+}
+
+impl KittyReadRequest {
+    pub(super) fn new(
+        reply_tx: &Arc<Sender<InputEvent>>,
+        tag: Option<RequestTag>,
+        location: ClipboardLocation,
+        request: KittyClipboardReadRequest,
+    ) -> Self {
+        Self {
+            reply: Arc::downgrade(reply_tx),
+            tag,
+            kind: selection_kind(location),
+            request,
+        }
+    }
+}
+
+/// What a read needs from the windowing layer. `T` is the token each request
+/// returns; tests supply their own implementation.
+pub(super) trait ReadStarter<T> {
+    /// Whether the selection exists on this host, and the formats it carries.
+    fn support(&self, kind: SelectionKind) -> (SelectionAvailability, MimeSupport);
+    /// Start a read of the formats the selection holds.
+    fn list(&mut self, kind: SelectionKind) -> T;
+    /// Start a read of the selection's text.
+    fn text(&mut self, kind: SelectionKind) -> T;
+    /// Start a read of one format of the selection.
+    fn mime(&mut self, kind: SelectionKind, mime: MimeType) -> T;
+}
+
+/// Where one type of a read stands.
+#[derive(Debug)]
+enum TypeState<T> {
+    /// Asked for; the answer is the one `T` will carry.
+    Waiting(T),
+    /// Answered: its bytes, or `None` when it is to be left out of the reply.
+    Answered(Option<Arc<[u8]>>),
+}
+
+/// One type a read asked for.
+#[derive(Debug)]
+struct TypeSlot<T> {
+    name: String,
+    state: TypeState<T>,
+}
+
+/// What a started read is waiting for.
+#[derive(Debug)]
+enum PendingWork<T> {
+    /// The listing, answered by the token.
+    List(T),
+    /// The types, each answered by its own token.
+    Types(Vec<TypeSlot<T>>),
+}
+
+/// A started read and where its answer goes.
+#[derive(Debug)]
+struct PendingRead<T> {
+    reply: Weak<Sender<InputEvent>>,
+    tag: Option<RequestTag>,
+    work: PendingWork<T>,
+}
+
+impl<T: Copy + Eq> PendingRead<T> {
+    /// Whether this read is waiting for the answer to `token`.
+    fn waits_for(&self, token: T) -> bool {
+        match &self.work {
+            PendingWork::List(waiting) => *waiting == token,
+            PendingWork::Types(slots) => slots
+                .iter()
+                .any(|slot| matches!(slot.state, TypeState::Waiting(waiting) if waiting == token)),
+        }
+    }
+}
+
+/// Send the read answer `outcome` for the read tagged `tag` to a pane that may
+/// have closed.
+fn answer_read(
+    reply: &Weak<Sender<InputEvent>>,
+    tag: Option<RequestTag>,
+    outcome: KittyClipboardReadOutcome,
+) {
+    let Some(reply_tx) = reply.upgrade() else {
+        debug!("kitty clipboard read answered after its pane closed, reply dropped");
+        return;
+    };
+    send_gui_reply(&reply_tx, GuiReply::KittyClipboardData { tag, outcome });
+}
+
+/// The bytes a finished read of one type contributes, or `None` to leave the
+/// type out of the answer. Nothing here logs content or a name: only what kind
+/// of outcome it was.
+fn type_bytes(outcome: ReadOutcome) -> Option<Arc<[u8]>> {
+    match outcome {
+        ReadOutcome::Bytes(bytes) => Some(bytes),
+        ReadOutcome::Text(text) if !text.is_empty() => Some(Arc::from(text.into_bytes())),
+        ReadOutcome::Text(_) | ReadOutcome::Empty => {
+            debug!("kitty clipboard read: a type is not on the selection, left out");
+            None
+        }
+        ReadOutcome::Unsupported | ReadOutcome::MimeList(_) => {
+            debug!("kitty clipboard read: a type could not be read here, left out");
+            None
+        }
+        ReadOutcome::Failed(ClipboardError::TooLarge) => {
+            debug!("kitty clipboard read: a type is over the read limit, left out");
+            None
+        }
+        ReadOutcome::Failed(error) => {
+            debug!(%error, "kitty clipboard read: a type failed to read, left out");
+            None
+        }
+    }
+}
+
+/// The answer to a finished listing.
+///
+/// The listing is cut at [`MAX_LISTED_NAMES`] names.
+fn list_outcome(outcome: ReadOutcome) -> KittyClipboardReadOutcome {
+    match outcome {
+        ReadOutcome::MimeList(types) => {
+            if types.len() > MAX_LISTED_NAMES {
+                debug!(
+                    "kitty clipboard listing of {} types cut to {MAX_LISTED_NAMES}",
+                    types.len()
+                );
+            }
+            KittyClipboardReadOutcome::List(
+                types
+                    .iter()
+                    .take(MAX_LISTED_NAMES)
+                    .map(|mime| mime.as_str().to_owned())
+                    .collect(),
+            )
+        }
+        ReadOutcome::Empty => KittyClipboardReadOutcome::List(Vec::new()),
+        ReadOutcome::Unsupported | ReadOutcome::Failed(ClipboardError::Unsupported) => {
+            KittyClipboardReadOutcome::Error(KittyClipboardStatus::Enosys)
+        }
+        ReadOutcome::Failed(error) => {
+            debug!(%error, "kitty clipboard listing failed");
+            KittyClipboardReadOutcome::Error(KittyClipboardStatus::Eio)
+        }
+        ReadOutcome::Text(_) | ReadOutcome::Bytes(_) => {
+            debug!("kitty clipboard listing answered with data, not a list");
+            KittyClipboardReadOutcome::Error(KittyClipboardStatus::Eio)
+        }
+    }
+}
+
+/// The answer to a read whose every type has been answered: the types that
+/// have bytes, in the order they were asked for, until the answer would pass
+/// [`MAX_READ_BYTES`]. A type that would pass it is left out, and the types
+/// after it still get their turn.
+fn types_outcome<T>(slots: Vec<TypeSlot<T>>) -> KittyClipboardReadOutcome {
+    let mut total = 0_usize;
+    let mut types = Vec::new();
+    for slot in slots {
+        let TypeState::Answered(Some(bytes)) = slot.state else {
+            continue;
+        };
+        let Some(next) = total
+            .checked_add(bytes.len())
+            .filter(|n| *n <= MAX_READ_BYTES)
+        else {
+            debug!("kitty clipboard read: a type would pass the answer cap, left out");
+            continue;
+        };
+        total = next;
+        types.push((slot.name, bytes));
+    }
+    KittyClipboardReadOutcome::Types(types)
+}
+
+/// One window's kitty clipboard reads: the ones waiting to be started, and the
+/// ones started and not yet answered.
+///
+/// A read of several types is several windowing-layer reads, one per type; the
+/// answer is sent once, when the last of them has come back. A pane has at
+/// most one read in flight: a second one is answered `EBUSY`.
+///
+/// `T` is the token the windowing layer gives each started read. It is generic
+/// only so tests can supply their own; the GUI uses the windowing layer's
+/// `ReadToken`.
+#[derive(Debug)]
+pub(super) struct KittyReads<T> {
+    /// Reads the drain collected, started by the next caller with a handle.
+    queued: Vec<KittyReadRequest>,
+    /// Started reads, waiting for the tokens they hold.
+    pending: Vec<PendingRead<T>>,
+}
+
+impl<T> Default for KittyReads<T> {
+    fn default() -> Self {
+        Self {
+            queued: Vec::new(),
+            pending: Vec::new(),
+        }
+    }
+}
+
+impl<T: Copy + Eq> KittyReads<T> {
+    /// Take the reads a drain collected.
+    pub(super) fn queue(&mut self, reads: &mut Vec<KittyReadRequest>) {
+        self.queued.append(reads);
+    }
+
+    /// Whether `token` belongs to a read this window started and has not
+    /// finished.
+    pub(super) fn owns(&self, token: T) -> bool {
+        self.pending.iter().any(|read| read.waits_for(token))
+    }
+
+    /// Start every queued read.
+    ///
+    /// A read whose pane has closed is dropped without starting anything. A
+    /// second read from a pane that has one in flight is answered `EBUSY`, a
+    /// selection that does not exist here `ENOSYS`, and a request naming more
+    /// than [`MAX_READ_TYPES`] types `EFBIG`, each at once. Does nothing, and
+    /// allocates nothing, when no read is queued.
+    pub(super) fn apply_queued(&mut self, starter: &mut impl ReadStarter<T>) {
+        let queued = std::mem::take(&mut self.queued);
+        for request in queued {
+            if request.reply.strong_count() == 0 {
+                debug!("kitty clipboard read for a pane that has closed dropped");
+                continue;
+            }
+            if self
+                .pending
+                .iter()
+                .any(|read| Weak::ptr_eq(&read.reply, &request.reply))
+            {
+                debug!("kitty clipboard read while another from the pane is pending refused");
+                answer_read(
+                    &request.reply,
+                    request.tag,
+                    KittyClipboardReadOutcome::Error(KittyClipboardStatus::Ebusy),
+                );
+                continue;
+            }
+            self.start(request, starter);
+        }
+    }
+
+    /// Start one admitted read, or answer it at once when there is nothing to
+    /// wait for.
+    fn start(&mut self, request: KittyReadRequest, starter: &mut impl ReadStarter<T>) {
+        let KittyReadRequest {
+            reply,
+            tag,
+            kind,
+            request,
+        } = request;
+        let (availability, mime_support) = starter.support(kind);
+        if availability == SelectionAvailability::Unavailable {
+            debug!("kitty clipboard read of an unavailable selection refused");
+            answer_read(
+                &reply,
+                tag,
+                KittyClipboardReadOutcome::Error(KittyClipboardStatus::Enosys),
+            );
+            return;
+        }
+        let work = match request {
+            KittyClipboardReadRequest::List => PendingWork::List(starter.list(kind)),
+            KittyClipboardReadRequest::Types(names) => {
+                if names.len() > MAX_READ_TYPES {
+                    debug!("kitty clipboard read names more types than the cap, refused");
+                    answer_read(
+                        &reply,
+                        tag,
+                        KittyClipboardReadOutcome::Error(KittyClipboardStatus::Efbig),
+                    );
+                    return;
+                }
+                let slots = start_types(&names, kind, mime_support, starter);
+                if slots.is_empty() {
+                    answer_read(&reply, tag, KittyClipboardReadOutcome::Types(Vec::new()));
+                    return;
+                }
+                PendingWork::Types(slots)
+            }
+        };
+        self.pending.push(PendingRead { reply, tag, work });
+    }
+
+    /// Record the answer `outcome` to the read `token` started and, when it was
+    /// the last one its read waited for, send the read's answer. A token this
+    /// window did not start is ignored.
+    pub(super) fn finish(&mut self, token: T, outcome: ReadOutcome) {
+        let Some(index) = self.pending.iter().position(|read| read.waits_for(token)) else {
+            debug!("clipboard read finished that no kitty read was waiting for");
+            return;
+        };
+        let Some(read) = self.pending.get_mut(index) else {
+            return;
+        };
+        if let PendingWork::Types(slots) = &mut read.work {
+            if let Some(slot) = slots
+                .iter_mut()
+                .find(|slot| matches!(slot.state, TypeState::Waiting(waiting) if waiting == token))
+            {
+                slot.state = TypeState::Answered(type_bytes(outcome));
+            }
+            let all_answered = slots
+                .iter()
+                .all(|slot| matches!(slot.state, TypeState::Answered(_)));
+            if all_answered {
+                let PendingRead { reply, tag, work } = self.pending.remove(index);
+                if let PendingWork::Types(slots) = work {
+                    answer_read(&reply, tag, types_outcome(slots));
+                }
+            }
+            return;
+        }
+        let read = self.pending.remove(index);
+        answer_read(&read.reply, read.tag, list_outcome(outcome));
+    }
+
+    /// The reads started and not yet answered.
+    #[cfg(test)]
+    const fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+}
+
+/// Start a windowing-layer read for each distinct usable name in `names`, in
+/// the order asked for.
+///
+/// A name that repeats is read once. A name that is not valid UTF-8 or not a
+/// valid MIME name is left out, and so is a type a text-only selection cannot
+/// carry (anything but a spelling of plain text); a text spelling is read as
+/// text there.
+fn start_types<T>(
+    names: &[ClipboardBytes],
+    kind: SelectionKind,
+    mime_support: MimeSupport,
+    starter: &mut impl ReadStarter<T>,
+) -> Vec<TypeSlot<T>> {
+    let mut seen = HashSet::new();
+    let mut slots = Vec::new();
+    for raw in names {
+        let Some(name) = std::str::from_utf8(raw.as_slice()).ok() else {
+            debug!("kitty clipboard read: a type name is not UTF-8, left out");
+            continue;
+        };
+        if !seen.insert(name) {
+            continue;
+        }
+        let Ok(mime) = MimeType::new(name) else {
+            debug!("kitty clipboard read: a type name is not a valid MIME name, left out");
+            continue;
+        };
+        let token = match mime_support {
+            MimeSupport::AnyMime => starter.mime(kind, mime),
+            MimeSupport::TextOnly if mime.is_text_plain_spelling() => starter.text(kind),
+            MimeSupport::TextOnly => {
+                debug!("kitty clipboard read: a non-text type on a text-only selection left out");
+                continue;
+            }
+        };
+        slots.push(TypeSlot {
+            name: name.to_owned(),
+            state: TypeState::Waiting(token),
+        });
+    }
+    slots
+}
+
 /// One window's kitty clipboard writes: the ones waiting to be started, and the
 /// ones started and not yet answered.
 ///
@@ -209,8 +624,10 @@ impl<T: Copy + Eq + Hash> KittyWrites<T> {
 #[cfg(test)]
 mod tests {
     use crossbeam_channel::Receiver;
+    use freminal_terminal_emulator::io::KittyClipboardTypeData;
     use freminal_terminal_emulator::terminal_handler::{
-        MAX_KITTY_CLIPBOARD_MIME_BYTES, is_text_plain_spelling,
+        MAX_KITTY_CLIPBOARD_MIME_BYTES, MAX_KITTY_CLIPBOARD_WRITE_BYTES,
+        MAX_KITTY_CLIPBOARD_WRITE_TYPES, is_text_plain_spelling,
     };
 
     use super::*;
@@ -445,6 +862,748 @@ mod tests {
         let mut writes = KittyWrites::<u32>::default();
         writes.apply_queued(available, |_, _| panic!("nothing is queued"));
         assert_eq!(writes.awaiting_len(), 0);
+    }
+
+    // ── reads ────────────────────────────────────────────────────────────
+
+    /// What a fake windowing layer was asked to read.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Started {
+        List(SelectionKind),
+        Text(SelectionKind),
+        Mime(SelectionKind, String),
+    }
+
+    /// A windowing layer that records the reads it is asked for and numbers
+    /// them 1, 2, ...
+    struct FakeStarter {
+        primary: SelectionAvailability,
+        mime: MimeSupport,
+        started: Vec<Started>,
+    }
+
+    impl FakeStarter {
+        const fn any_mime() -> Self {
+            Self {
+                primary: SelectionAvailability::Available,
+                mime: MimeSupport::AnyMime,
+                started: Vec::new(),
+            }
+        }
+
+        const fn text_only() -> Self {
+            Self {
+                primary: SelectionAvailability::Available,
+                mime: MimeSupport::TextOnly,
+                started: Vec::new(),
+            }
+        }
+
+        fn record(&mut self, started: Started) -> u32 {
+            self.started.push(started);
+            u32::try_from(self.started.len()).unwrap_or(u32::MAX)
+        }
+    }
+
+    impl ReadStarter<u32> for FakeStarter {
+        fn support(&self, kind: SelectionKind) -> (SelectionAvailability, MimeSupport) {
+            let availability = match kind {
+                SelectionKind::Primary => self.primary,
+                SelectionKind::Clipboard => SelectionAvailability::Available,
+            };
+            (availability, self.mime)
+        }
+
+        fn list(&mut self, kind: SelectionKind) -> u32 {
+            self.record(Started::List(kind))
+        }
+
+        fn text(&mut self, kind: SelectionKind) -> u32 {
+            self.record(Started::Text(kind))
+        }
+
+        fn mime(&mut self, kind: SelectionKind, mime: MimeType) -> u32 {
+            self.record(Started::Mime(kind, mime.as_str().to_owned()))
+        }
+    }
+
+    fn names(types: &[&str]) -> KittyClipboardReadRequest {
+        KittyClipboardReadRequest::Types(
+            types
+                .iter()
+                .map(|name| ClipboardBytes::new(name.as_bytes().to_vec()))
+                .collect(),
+        )
+    }
+
+    fn read(
+        tx: &Arc<Sender<InputEvent>>,
+        id: &str,
+        location: ClipboardLocation,
+        request: KittyClipboardReadRequest,
+    ) -> KittyReadRequest {
+        KittyReadRequest::new(tx, RequestTag::sanitise(id.as_bytes()), location, request)
+    }
+
+    /// Queue `request` on the clipboard and start it.
+    fn start_read(
+        reads: &mut KittyReads<u32>,
+        starter: &mut FakeStarter,
+        tx: &Arc<Sender<InputEvent>>,
+        id: &str,
+        request: KittyClipboardReadRequest,
+    ) {
+        reads.queue(&mut vec![read(
+            tx,
+            id,
+            ClipboardLocation::Clipboard,
+            request,
+        )]);
+        reads.apply_queued(starter);
+    }
+
+    fn data_reply(id: &str, outcome: KittyClipboardReadOutcome) -> GuiReply {
+        GuiReply::KittyClipboardData {
+            tag: RequestTag::sanitise(id.as_bytes()),
+            outcome,
+        }
+    }
+
+    fn bytes(content: &[u8]) -> ReadOutcome {
+        ReadOutcome::Bytes(Arc::from(content))
+    }
+
+    fn typed(name: &str, content: &[u8]) -> KittyClipboardTypeData {
+        (name.to_owned(), Arc::from(content))
+    }
+
+    fn mime_list(types: &[&str]) -> ReadOutcome {
+        ReadOutcome::MimeList(
+            types
+                .iter()
+                .map(|name| MimeType::new(name).unwrap_or_else(|e| panic!("{name}: {e:?}")))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn the_read_limits_are_the_write_limits() {
+        assert_eq!(MAX_READ_BYTES, MAX_KITTY_CLIPBOARD_WRITE_BYTES);
+        assert_eq!(MAX_READ_TYPES, MAX_KITTY_CLIPBOARD_WRITE_TYPES);
+    }
+
+    #[test]
+    fn a_listing_is_one_list_read_answered_with_the_names() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        start_read(
+            &mut reads,
+            &mut starter,
+            &tx,
+            "l",
+            KittyClipboardReadRequest::List,
+        );
+        assert_eq!(starter.started, [Started::List(SelectionKind::Clipboard)]);
+        assert!(reads.owns(1));
+        assert!(rx.try_recv().is_err(), "nothing is sent before the answer");
+
+        reads.finish(1, mime_list(&["text/plain", "image/png"]));
+        assert_eq!(
+            only_reply(&rx),
+            data_reply(
+                "l",
+                KittyClipboardReadOutcome::List(vec![
+                    "text/plain".to_owned(),
+                    "image/png".to_owned()
+                ])
+            )
+        );
+        assert_eq!(reads.pending_len(), 0);
+        assert!(!reads.owns(1));
+    }
+
+    /// The listing a finished read of `count` types answers with.
+    fn listing_of(count: usize) -> Vec<String> {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        start_read(
+            &mut reads,
+            &mut starter,
+            &tx,
+            "l",
+            KittyClipboardReadRequest::List,
+        );
+        let many: Vec<String> = (0..count).map(|n| format!("x/{n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        reads.finish(1, mime_list(&many));
+        let GuiReply::KittyClipboardData {
+            outcome: KittyClipboardReadOutcome::List(listed),
+            ..
+        } = only_reply(&rx)
+        else {
+            panic!("expected a listing");
+        };
+        listed
+    }
+
+    #[test]
+    fn a_listing_is_not_cut_at_the_request_cap() {
+        let listed = listing_of(MAX_READ_TYPES + 5);
+        assert_eq!(listed.len(), MAX_READ_TYPES + 5);
+        assert_eq!(listed[0], "x/0");
+    }
+
+    #[test]
+    fn a_listing_at_the_defensive_bound_is_whole_and_one_past_it_is_cut() {
+        assert_eq!(listing_of(MAX_LISTED_NAMES).len(), MAX_LISTED_NAMES);
+        let past = listing_of(MAX_LISTED_NAMES + 1);
+        assert_eq!(past.len(), MAX_LISTED_NAMES);
+        assert_eq!(past.last().map(String::as_str), Some("x/1023"));
+    }
+
+    #[test]
+    fn an_empty_selection_lists_nothing() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        start_read(
+            &mut reads,
+            &mut starter,
+            &tx,
+            "e",
+            KittyClipboardReadRequest::List,
+        );
+        reads.finish(1, ReadOutcome::Empty);
+        assert_eq!(
+            only_reply(&rx),
+            data_reply("e", KittyClipboardReadOutcome::List(Vec::new()))
+        );
+    }
+
+    #[test]
+    fn a_failed_listing_is_enosys_when_unsupported_and_eio_otherwise() {
+        for (outcome, status) in [
+            (ReadOutcome::Unsupported, KittyClipboardStatus::Enosys),
+            (
+                ReadOutcome::Failed(ClipboardError::Unsupported),
+                KittyClipboardStatus::Enosys,
+            ),
+            (
+                ReadOutcome::Failed(ClipboardError::TimedOut),
+                KittyClipboardStatus::Eio,
+            ),
+            (bytes(b"x"), KittyClipboardStatus::Eio),
+        ] {
+            let (tx, rx) = channel();
+            let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+            start_read(
+                &mut reads,
+                &mut starter,
+                &tx,
+                "l",
+                KittyClipboardReadRequest::List,
+            );
+            reads.finish(1, outcome);
+            assert_eq!(
+                only_reply(&rx),
+                data_reply("l", KittyClipboardReadOutcome::Error(status))
+            );
+        }
+    }
+
+    #[test]
+    fn one_type_is_read_and_answered_with_its_bytes_under_the_name_asked_for() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        start_read(&mut reads, &mut starter, &tx, "r", names(&["image/png"]));
+        assert_eq!(
+            starter.started,
+            [Started::Mime(
+                SelectionKind::Clipboard,
+                "image/png".to_owned()
+            )]
+        );
+        reads.finish(1, bytes(b"\x89PNG"));
+        assert_eq!(
+            only_reply(&rx),
+            data_reply(
+                "r",
+                KittyClipboardReadOutcome::Types(vec![typed("image/png", b"\x89PNG")])
+            )
+        );
+    }
+
+    #[test]
+    fn several_types_are_answered_once_in_request_order_whatever_order_they_arrive_in() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        start_read(
+            &mut reads,
+            &mut starter,
+            &tx,
+            "r",
+            names(&["text/html", "text/plain", "image/png"]),
+        );
+        assert_eq!(starter.started.len(), 3);
+
+        reads.finish(3, bytes(b"png"));
+        reads.finish(1, bytes(b"<b>"));
+        assert!(rx.try_recv().is_err(), "one type is still outstanding");
+        assert!(reads.owns(2));
+        reads.finish(2, bytes(b"plain"));
+
+        assert_eq!(
+            only_reply(&rx),
+            data_reply(
+                "r",
+                KittyClipboardReadOutcome::Types(vec![
+                    typed("text/html", b"<b>"),
+                    typed("text/plain", b"plain"),
+                    typed("image/png", b"png"),
+                ])
+            )
+        );
+        assert_eq!(reads.pending_len(), 0);
+    }
+
+    #[test]
+    fn a_type_asked_for_twice_is_read_once() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        start_read(
+            &mut reads,
+            &mut starter,
+            &tx,
+            "d",
+            names(&["text/plain", "image/png", "text/plain"]),
+        );
+        assert_eq!(starter.started.len(), 2);
+        reads.finish(1, bytes(b"a"));
+        reads.finish(2, bytes(b"b"));
+        assert_eq!(
+            only_reply(&rx),
+            data_reply(
+                "d",
+                KittyClipboardReadOutcome::Types(vec![
+                    typed("text/plain", b"a"),
+                    typed("image/png", b"b"),
+                ])
+            )
+        );
+    }
+
+    #[test]
+    fn a_type_that_is_not_there_is_left_out_and_the_read_still_answers() {
+        for absent in [
+            ReadOutcome::Empty,
+            ReadOutcome::Unsupported,
+            ReadOutcome::Failed(ClipboardError::TimedOut),
+            ReadOutcome::Failed(ClipboardError::Unavailable),
+            ReadOutcome::Text(String::new()),
+        ] {
+            let (tx, rx) = channel();
+            let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+            start_read(
+                &mut reads,
+                &mut starter,
+                &tx,
+                "a",
+                names(&["text/plain", "image/png"]),
+            );
+            reads.finish(1, absent);
+            reads.finish(2, bytes(b"png"));
+            assert_eq!(
+                only_reply(&rx),
+                data_reply(
+                    "a",
+                    KittyClipboardReadOutcome::Types(vec![typed("image/png", b"png")])
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn with_no_type_available_the_answer_is_an_empty_set_of_types() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        start_read(&mut reads, &mut starter, &tx, "n", names(&["text/plain"]));
+        reads.finish(1, ReadOutcome::Empty);
+        assert_eq!(
+            only_reply(&rx),
+            data_reply("n", KittyClipboardReadOutcome::Types(Vec::new()))
+        );
+    }
+
+    #[test]
+    fn a_type_over_the_backends_read_limit_is_left_out_and_the_others_kept() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        start_read(
+            &mut reads,
+            &mut starter,
+            &tx,
+            "b",
+            names(&["image/png", "text/plain"]),
+        );
+        reads.finish(1, ReadOutcome::Failed(ClipboardError::TooLarge));
+        reads.finish(2, bytes(b"small"));
+        assert_eq!(
+            only_reply(&rx),
+            data_reply(
+                "b",
+                KittyClipboardReadOutcome::Types(vec![typed("text/plain", b"small")])
+            )
+        );
+    }
+
+    #[test]
+    fn a_type_that_would_pass_the_total_cap_is_left_out_and_later_types_still_fit() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        start_read(
+            &mut reads,
+            &mut starter,
+            &tx,
+            "t",
+            names(&["a/first", "a/second", "a/third"]),
+        );
+        let big = vec![0_u8; MAX_READ_BYTES / 2 + 1];
+        let half = vec![1_u8; MAX_READ_BYTES / 2];
+        reads.finish(1, bytes(&big));
+        reads.finish(2, bytes(&half));
+        reads.finish(3, bytes(b"x"));
+
+        let GuiReply::KittyClipboardData {
+            outcome: KittyClipboardReadOutcome::Types(types),
+            ..
+        } = only_reply(&rx)
+        else {
+            panic!("expected types");
+        };
+        let kept: Vec<&str> = types.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(kept, ["a/first", "a/third"]);
+    }
+
+    #[test]
+    fn a_total_of_exactly_the_cap_is_kept() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        start_read(&mut reads, &mut starter, &tx, "t", names(&["a/x", "a/y"]));
+        reads.finish(1, bytes(&vec![0_u8; MAX_READ_BYTES / 2]));
+        reads.finish(2, bytes(&vec![1_u8; MAX_READ_BYTES / 2]));
+        let GuiReply::KittyClipboardData {
+            outcome: KittyClipboardReadOutcome::Types(types),
+            ..
+        } = only_reply(&rx)
+        else {
+            panic!("expected types");
+        };
+        assert_eq!(types.len(), 2);
+    }
+
+    #[test]
+    fn a_text_only_selection_reads_a_text_spelling_as_text_and_leaves_other_types_out() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::text_only());
+        start_read(
+            &mut reads,
+            &mut starter,
+            &tx,
+            "x",
+            names(&["image/png", "TEXT", "text/plain"]),
+        );
+        assert_eq!(
+            starter.started,
+            [
+                Started::Text(SelectionKind::Clipboard),
+                Started::Text(SelectionKind::Clipboard)
+            ],
+            "the image is not asked for"
+        );
+        reads.finish(1, ReadOutcome::Text("hello".to_owned()));
+        reads.finish(2, ReadOutcome::Text("hello".to_owned()));
+        assert_eq!(
+            only_reply(&rx),
+            data_reply(
+                "x",
+                KittyClipboardReadOutcome::Types(vec![
+                    typed("TEXT", b"hello"),
+                    typed("text/plain", b"hello"),
+                ])
+            )
+        );
+    }
+
+    #[test]
+    fn a_text_only_read_of_only_non_text_answers_at_once_with_no_types() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::text_only());
+        start_read(&mut reads, &mut starter, &tx, "x", names(&["image/png"]));
+        assert_eq!(starter.started, vec![]);
+        assert_eq!(
+            only_reply(&rx),
+            data_reply("x", KittyClipboardReadOutcome::Types(Vec::new()))
+        );
+        assert_eq!(reads.pending_len(), 0);
+    }
+
+    #[test]
+    fn names_that_are_not_usable_are_left_out_without_a_read() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        let request = KittyClipboardReadRequest::Types(vec![
+            ClipboardBytes::new(vec![0xff, 0xfe]),
+            ClipboardBytes::new(b"bad name".to_vec()),
+            ClipboardBytes::new(Vec::new()),
+            ClipboardBytes::new(vec![b'a'; MAX_KITTY_CLIPBOARD_MIME_BYTES + 1]),
+            ClipboardBytes::new(b"text/plain".to_vec()),
+        ]);
+        start_read(&mut reads, &mut starter, &tx, "u", request);
+        assert_eq!(
+            starter.started,
+            [Started::Mime(
+                SelectionKind::Clipboard,
+                "text/plain".to_owned()
+            )]
+        );
+        reads.finish(1, bytes(b"ok"));
+        assert_eq!(
+            only_reply(&rx),
+            data_reply(
+                "u",
+                KittyClipboardReadOutcome::Types(vec![typed("text/plain", b"ok")])
+            )
+        );
+    }
+
+    #[test]
+    fn a_request_naming_nothing_usable_is_answered_at_once_with_no_types() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        start_read(&mut reads, &mut starter, &tx, "z", names(&[]));
+        assert_eq!(starter.started, vec![]);
+        assert_eq!(
+            only_reply(&rx),
+            data_reply("z", KittyClipboardReadOutcome::Types(Vec::new()))
+        );
+    }
+
+    #[test]
+    fn a_request_naming_more_types_than_the_cap_is_efbig_and_the_cap_itself_is_allowed() {
+        let many: Vec<String> = (0..=MAX_READ_TYPES).map(|n| format!("x/{n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        start_read(&mut reads, &mut starter, &tx, "f", names(&many));
+        assert_eq!(starter.started, vec![]);
+        assert_eq!(
+            only_reply(&rx),
+            data_reply(
+                "f",
+                KittyClipboardReadOutcome::Error(KittyClipboardStatus::Efbig)
+            )
+        );
+
+        start_read(
+            &mut reads,
+            &mut starter,
+            &tx,
+            "ok",
+            names(&many[..MAX_READ_TYPES]),
+        );
+        assert_eq!(starter.started.len(), MAX_READ_TYPES);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn an_unavailable_selection_is_enosys_for_a_read_and_for_a_listing() {
+        for request in [KittyClipboardReadRequest::List, names(&["text/plain"])] {
+            let (tx, rx) = channel();
+            let mut reads = KittyReads::<u32>::default();
+            let mut starter = FakeStarter {
+                primary: SelectionAvailability::Unavailable,
+                ..FakeStarter::any_mime()
+            };
+            reads.queue(&mut vec![read(
+                &tx,
+                "p",
+                ClipboardLocation::Primary,
+                request,
+            )]);
+            reads.apply_queued(&mut starter);
+            assert_eq!(starter.started, vec![]);
+            assert_eq!(
+                only_reply(&rx),
+                data_reply(
+                    "p",
+                    KittyClipboardReadOutcome::Error(KittyClipboardStatus::Enosys)
+                )
+            );
+            assert_eq!(reads.pending_len(), 0);
+        }
+    }
+
+    #[test]
+    fn a_read_reads_the_selection_its_location_is() {
+        let (tx, _rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        reads.queue(&mut vec![read(
+            &tx,
+            "p",
+            ClipboardLocation::Primary,
+            KittyClipboardReadRequest::List,
+        )]);
+        reads.apply_queued(&mut starter);
+        assert_eq!(starter.started, [Started::List(SelectionKind::Primary)]);
+    }
+
+    #[test]
+    fn a_pane_closed_before_its_read_starts_gets_nothing_and_nothing_is_read() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        reads.queue(&mut vec![read(
+            &tx,
+            "c",
+            ClipboardLocation::Clipboard,
+            names(&["text/plain"]),
+        )]);
+        drop(tx);
+        reads.apply_queued(&mut starter);
+        assert_eq!(starter.started, vec![]);
+        assert_eq!(reads.pending_len(), 0);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_pane_closed_while_its_read_is_pending_gets_no_send_and_does_not_hold_its_channel() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        start_read(&mut reads, &mut starter, &tx, "c", names(&["a/x", "a/y"]));
+        assert_eq!(Arc::strong_count(&tx), 1, "the read holds a Weak only");
+        drop(tx);
+
+        reads.finish(1, bytes(b"x"));
+        reads.finish(2, bytes(b"y"));
+        assert!(rx.try_recv().is_err(), "no sender is left to send");
+        assert_eq!(reads.pending_len(), 0, "the aggregate is dropped");
+    }
+
+    #[test]
+    fn a_second_read_from_a_pane_with_one_pending_is_ebusy_and_the_first_still_answers() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        start_read(&mut reads, &mut starter, &tx, "one", names(&["text/plain"]));
+        start_read(&mut reads, &mut starter, &tx, "two", names(&["text/plain"]));
+        assert_eq!(starter.started.len(), 1, "the second starts nothing");
+        assert_eq!(
+            only_reply(&rx),
+            data_reply(
+                "two",
+                KittyClipboardReadOutcome::Error(KittyClipboardStatus::Ebusy)
+            )
+        );
+
+        reads.finish(1, bytes(b"first"));
+        assert_eq!(
+            only_reply(&rx),
+            data_reply(
+                "one",
+                KittyClipboardReadOutcome::Types(vec![typed("text/plain", b"first")])
+            )
+        );
+
+        start_read(
+            &mut reads,
+            &mut starter,
+            &tx,
+            "three",
+            names(&["text/plain"]),
+        );
+        assert_eq!(starter.started.len(), 2, "the pane may read again");
+    }
+
+    #[test]
+    fn two_reads_queued_together_from_one_pane_admit_the_first_only() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        reads.queue(&mut vec![
+            read(
+                &tx,
+                "a",
+                ClipboardLocation::Clipboard,
+                KittyClipboardReadRequest::List,
+            ),
+            read(
+                &tx,
+                "b",
+                ClipboardLocation::Clipboard,
+                KittyClipboardReadRequest::List,
+            ),
+        ]);
+        reads.apply_queued(&mut starter);
+        assert_eq!(starter.started.len(), 1);
+        assert_eq!(
+            only_reply(&rx),
+            data_reply(
+                "b",
+                KittyClipboardReadOutcome::Error(KittyClipboardStatus::Ebusy)
+            )
+        );
+    }
+
+    #[test]
+    fn reads_from_different_panes_are_answered_each_on_its_own_pane() {
+        let (tx_a, rx_a) = channel();
+        let (tx_b, rx_b) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        start_read(&mut reads, &mut starter, &tx_a, "a", names(&["text/plain"]));
+        start_read(&mut reads, &mut starter, &tx_b, "b", names(&["text/plain"]));
+        assert_eq!(starter.started.len(), 2);
+
+        reads.finish(2, bytes(b"for b"));
+        assert_eq!(
+            only_reply(&rx_b),
+            data_reply(
+                "b",
+                KittyClipboardReadOutcome::Types(vec![typed("text/plain", b"for b")])
+            )
+        );
+        assert!(rx_a.try_recv().is_err());
+        reads.finish(1, bytes(b"for a"));
+        assert_eq!(
+            only_reply(&rx_a),
+            data_reply(
+                "a",
+                KittyClipboardReadOutcome::Types(vec![typed("text/plain", b"for a")])
+            )
+        );
+    }
+
+    #[test]
+    fn an_unknown_or_repeated_read_token_is_ignored() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        start_read(&mut reads, &mut starter, &tx, "k", names(&["text/plain"]));
+        assert!(!reads.owns(99));
+        reads.finish(99, bytes(b"stray"));
+        assert!(rx.try_recv().is_err());
+        reads.finish(1, bytes(b"x"));
+        reads.finish(1, bytes(b"again"));
+        assert_eq!(
+            only_reply(&rx),
+            data_reply(
+                "k",
+                KittyClipboardReadOutcome::Types(vec![typed("text/plain", b"x")])
+            )
+        );
+    }
+
+    #[test]
+    fn nothing_queued_reads_nothing() {
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        reads.apply_queued(&mut starter);
+        assert_eq!(starter.started, vec![]);
+        assert_eq!(reads.pending_len(), 0);
     }
 
     // ── the status ───────────────────────────────────────────────────────
