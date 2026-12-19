@@ -3568,10 +3568,16 @@ a scheduled `146.CN` entry.
     `formats()` through `fold_for_listing`); found in 146.13's review.
   - *Impact:* another Wayland client can offer any number of names; each is stored for the
     offer's life and listed. The GUI cuts the listing at 1024, but the memory is unbounded.
-  - *Fix:* stop recording names past a named bound (1024, the other backends' listing bound),
-    payload-free debug with the count.
+  - *Fix:* the names are stored by smithay-client-toolkit's data offer, not by freminal, so that
+    storage stays as in every Wayland client. freminal's copies (`CurrentOffer::mime_types`,
+    taken on every paste plan, MIME read and listing) stop at a named bound (1024, the other
+    backends' listing bound), with a payload-free debug of the count.
   - *Verification:* a unit test at the bound and one past; `test-wayland`.
   - *Scheduling:* this task, right after 146.13.
+  - **Done (2026-12-19):** `MAX_OFFER_NAMES` (1024) and the pure `bounded_names` in
+    `wayland/offer.rs`; `CurrentOffer::mime_types` copies at most that many (the first ones).
+    Unit test at the bound and one past; `cargo xtask test`, clippy, `check-windows`,
+    `check-macos`, `test-wayland`.
 
 ## Task 185 — Layout Picker (stub, v0.13.3)
 

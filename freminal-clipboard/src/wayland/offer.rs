@@ -199,12 +199,34 @@ pub enum CurrentOffer {
     Primary(PrimarySelectionOffer),
 }
 
+/// The most MIME names freminal copies out of one foreign offer.
+///
+/// Another client can offer any number of names, and every copy is held while
+/// a paste plan, a read or a listing runs. The cut keeps the first names, the
+/// same bound the other backends put on their listings (1024), so a text type
+/// offered only after that many other names is not seen. The names smithay's
+/// data offer stores are not freminal's to bound.
+pub const MAX_OFFER_NAMES: usize = 1024;
+
+/// The first [`MAX_OFFER_NAMES`] of `names`, copied. A longer offer is noted
+/// in the debug log by its count; the names themselves are not logged.
+fn bounded_names(names: &[String]) -> Vec<String> {
+    if names.len() > MAX_OFFER_NAMES {
+        tracing::debug!(
+            count = names.len(),
+            kept = MAX_OFFER_NAMES,
+            "guest clipboard offer names cut at the bound"
+        );
+    }
+    names.iter().take(MAX_OFFER_NAMES).cloned().collect()
+}
+
 impl CurrentOffer {
-    /// The MIME types the offer carries.
+    /// The MIME types the offer carries, at most [`MAX_OFFER_NAMES`] of them.
     pub fn mime_types(&self) -> Vec<String> {
         match self {
-            Self::Clipboard(offer) => offer.with_mime_types(<[String]>::to_vec),
-            Self::Primary(offer) => offer.with_mime_types(<[String]>::to_vec),
+            Self::Clipboard(offer) => offer.with_mime_types(bounded_names),
+            Self::Primary(offer) => offer.with_mime_types(bounded_names),
         }
     }
 
@@ -573,6 +595,20 @@ mod tests {
         assert_eq!(choose_mime(&[]), None);
         // Matching is exact, as the compositor's is.
         assert_eq!(choose_mime(&mimes(&["utf8_string", "TEXT/PLAIN"])), None);
+    }
+
+    // -- offer name bound --------------------------------------------------
+
+    #[test]
+    fn an_offer_of_the_bound_is_copied_whole_and_one_more_is_cut() {
+        let names =
+            |count: usize| -> Vec<String> { (0..count).map(|n| format!("x/{n}")).collect() };
+        assert_eq!(MAX_OFFER_NAMES, 1024);
+        let at = names(MAX_OFFER_NAMES);
+        assert_eq!(bounded_names(&at), at);
+        let past = names(MAX_OFFER_NAMES + 1);
+        assert_eq!(bounded_names(&past), at, "the first names are kept");
+        assert_eq!(bounded_names(&names(0)), Vec::<String>::new());
     }
 
     // -- paste planning ----------------------------------------------------
