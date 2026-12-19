@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn swap_cmin_replaces_live_with_fresh_and_removes_old() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let plan = plan_cmin(dir.path(), "t");
         fs::create_dir_all(&plan.live).unwrap();
         fs::create_dir_all(&plan.fresh).unwrap();
@@ -213,7 +213,7 @@ mod tests {
 
     #[test]
     fn swap_cmin_refuses_to_overwrite_an_existing_old_dir() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let plan = plan_cmin(dir.path(), "t");
         for d in [&plan.live, &plan.fresh, &plan.old] {
             fs::create_dir_all(d).unwrap();
@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn swap_cmin_restores_original_when_install_fails() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let plan = plan_cmin(dir.path(), "t");
         fs::create_dir_all(&plan.live).unwrap();
         fs::write(plan.live.join("keep"), b"k").unwrap();
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn swap_cmin_succeeds_when_only_the_old_dir_cannot_be_deleted() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let plan = plan_cmin(dir.path(), "t");
         let locked = plan.live.join("locked");
         fs::create_dir_all(&locked).unwrap();
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn count_files_counts_only_regular_files() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         assert_eq!(count_files(dir.path()).unwrap(), 0);
         fs::write(dir.path().join("a"), b"x").unwrap();
         fs::write(dir.path().join("b"), b"x").unwrap();

@@ -2376,6 +2376,14 @@ impl freminal_windowing::App for FreminalGui {
         // chrome-gate (`is_chrome_interactive_at`).
         let mut head_rects: Vec<egui::Rect> = Vec::new();
 
+        // Whether another dialog or editor covers the layout picker, sampled
+        // before any of them draws: they clear their own state while they
+        // draw (Escape closes the Save Layout prompt and the tab rename
+        // editor in the frame it is pressed), and the picker must not take
+        // that same Escape. The menu dropdown and the tab bar popup report
+        // `Open` on the frame they close, so they need no sample.
+        let picker_cover = self.picker_cover(&win);
+
         // Menu bar at the top of the window.
         let menu_bar_hidden = self.menu_bar_visibility() == MenuBarVisibility::Hidden;
         let any_menu_open = if menu_bar_hidden {
@@ -2726,6 +2734,17 @@ impl freminal_windowing::App for FreminalGui {
                 all_deferred_actions.push(freminal_common::keybindings::KeyAction::SaveLayout);
             }
 
+            // Layout picker.  A floating overlay, so it is available whether
+            // or not the menu bar is shown.  It yields to every other dialog,
+            // menu and popup (see `show_layout_picker`).
+            self.show_layout_picker(
+                ctx,
+                &mut win,
+                picker_cover,
+                drawn_menu_dropdown,
+                drawn_tab_bar_popup,
+            );
+
             // Consent prompts (broadcast-input confirm, close guard, smart
             // paste guard).  The head of the window's queue is shown and a
             // resolved prompt is applied here; a pending ForceClose key
@@ -2803,11 +2822,13 @@ impl freminal_windowing::App for FreminalGui {
                 // not reach the terminal. It also forces every frame of the
                 // drag to present in full.
                 || drawn_tab_bar_drag == chrome_damage::TabBarDragState::Dragging
-                || self.pending_save_layout.is_some()
-                || self.about_window_open
-                || self.welcome.is_open()
-                || win.renaming_tab.is_some()
-                || win.consent.is_open();
+                // Every dialog and in-window text editor, the tab rename
+                // included, takes the keyboard from the terminal. The layout
+                // picker is one: its window extent (old and new, from egui's
+                // area rect) is knowable but not wired into chrome damage, so
+                // it is boundable with work and falls back to a full present
+                // through `ChromeSignals::any_overlay_open`.
+                || self.modal_open(&win);
 
             // ── Pane border drag-to-resize ───────────────────────────
             //
@@ -3428,37 +3449,35 @@ impl freminal_windowing::App for FreminalGui {
                     // handed via `border_drag_active` must also apply here,
                     // or queued raw keys leak keypad/media keys to the PTY
                     // mid-resize.
-                    let pane_input_suppressed = pane.view_state.search_state.is_open
-                        || pane.view_state.command_history.is_open
-                        || pane.view_state.context_menu_pos.is_some();
-                    if ui_overlay_open || pane_input_suppressed || border_drag_active {
-                        // An overlay (rename/paste/close/broadcast dialog,
-                        // menu, welcome/about window, save-layout, or a
-                        // per-pane search/history/context menu) owns keyboard
-                        // input this frame — the same gate that suppresses
-                        // normal terminal input. A pane-border drag-to-resize
-                        // in progress is the same case: the divider owns
-                        // input this frame. Drop the queued raw keys instead
-                        // of forwarding them to the PTY, so intercepted keys
-                        // cannot bypass the overlay or leak during a resize.
-                        win.pending_raw_keys.clear();
-                    } else {
-                        let drained = crate::gui::terminal::input::drain_pending_raw_keys(
-                            &mut win.pending_raw_keys,
-                            &pane.input_tx,
-                            &pane_snap,
-                            &key_broadcast_targets,
-                            self.config.keyboard.macos_option_as_alt,
-                            &mut pane.life,
-                        );
-                        // Keys typed into the pane count as the user seeing
-                        // what its program reported; keys that never reached
-                        // it do not.
-                        if drained == crate::gui::terminal::input::RawKeyDrain::Sent {
-                            pane.view_state
-                                .program_status_ack
-                                .acknowledge(&pane_snap.program_status);
-                        }
+                    //
+                    // `show()` has already advanced the one-frame release
+                    // tails, so the cache holds its decision for this frame;
+                    // reading it keeps the drain and the widget on one
+                    // definition, including the trailing frame after a dialog
+                    // closes.
+                    // An overlay (rename/paste/close/broadcast dialog, menu,
+                    // welcome/about window, save-layout, or a per-pane
+                    // search/history/context menu) owning the keyboard this
+                    // frame or having just released it, and a pane-border
+                    // drag in progress or just ended, hold the keys back: they
+                    // are dropped instead of forwarded to the PTY, so
+                    // intercepted keys cannot bypass the overlay or leak
+                    // during a resize.
+                    let drained = crate::gui::terminal::input::deliver_pending_raw_keys(
+                        &mut win.pending_raw_keys,
+                        pane.render_cache.raw_key_suppression(&pane.view_state),
+                        &pane.input_tx,
+                        &pane_snap,
+                        &key_broadcast_targets,
+                        self.config.keyboard.macos_option_as_alt,
+                        &mut pane.life,
+                    );
+                    // Keys typed into the pane count as the user seeing what
+                    // its program reported; keys that never reached it do not.
+                    if drained == crate::gui::terminal::input::RawKeyDrain::Sent {
+                        pane.view_state
+                            .program_status_ack
+                            .acknowledge(&pane_snap.program_status);
                     }
                 }
 
@@ -4964,6 +4983,29 @@ impl FreminalGui {
         );
     }
 
+    /// Whether any dialog or in-window text editor other than the layout
+    /// picker is open: the Save Layout prompt, About, Welcome, the tab rename
+    /// editor, and a consent prompt (paste, broadcast, close or protocol).
+    ///
+    /// The picker yields to these (it is not drawn while one is open). A
+    /// pane's search bar and command-history palette are not listed: they are
+    /// per-pane overlays the terminal widget gates itself, and the picker
+    /// yields to them separately (`FreminalGui::picker_cover`).
+    pub(super) fn modal_other_than_layout_picker_open(&self, win: &PerWindowState) -> bool {
+        self.pending_save_layout.is_some()
+            || self.about_window_open
+            || self.welcome.is_open()
+            || win.renaming_tab.is_some()
+            || win.consent.is_open()
+    }
+
+    /// Whether any dialog or in-window text editor is open, the layout picker
+    /// included. While true the terminal must release keyboard focus and
+    /// ignore input (`ui_overlay_open`).
+    fn modal_open(&self, win: &PerWindowState) -> bool {
+        self.modal_other_than_layout_picker_open(win) || win.layout_picker.is_open()
+    }
+
     /// Sample the presence of every dismissible chrome element.
     ///
     /// Called twice per `update()` for the window being rendered — once as
@@ -4981,6 +5023,7 @@ impl FreminalGui {
             about: self.about_window_open,
             welcome: self.welcome.is_open(),
             consent_prompt: win.consent.shown_id(),
+            layout_picker: win.layout_picker.is_open(),
             save_layout_prompt: self.pending_save_layout.is_some(),
             any_toast: self
                 .toasts
@@ -5514,6 +5557,7 @@ impl FreminalGui {
             cancelled_press: super::tab_drag::CancelledPress::default(),
             tab_strip_start: 0,
             pending_menu_actions: Vec::new(),
+            layout_picker: super::layout_picker::LayoutPicker::default(),
             clipboard_reads: super::clipboard_reads::ClipboardReads::default(),
             consent: super::consent::ConsentQueue::default(),
             pending_force_close: false,
@@ -5650,7 +5694,7 @@ impl FreminalGui {
     /// fails.  On failure, pushes an error toast so the caller can fall
     /// back to a default PTY.
     fn resolve_startup_layout_or_session(&self) -> Option<freminal_common::layout::ResolvedLayout> {
-        let saved_session = Self::saved_session_path();
+        let saved_session = self.saved_session_path();
         match startup_source(&self.args, &self.config.startup, saved_session.as_deref()) {
             StartupSource::ExplicitLayout { name, positionals } => {
                 self.resolve_startup_layout(name, positionals)
@@ -5672,7 +5716,7 @@ impl FreminalGui {
         name_or_path: &str,
         positionals: &[String],
     ) -> Option<freminal_common::layout::ResolvedLayout> {
-        let path = Self::resolve_startup_layout_path(name_or_path);
+        let path = self.resolve_startup_layout_path(name_or_path);
         let var_map = self.args.layout_var_map();
         match freminal_common::layout::Layout::from_file(&path) {
             Ok(layout) => match layout.apply_variables(positionals, &var_map).resolve() {
@@ -6951,6 +6995,85 @@ mod tab_label_damage_tests {
         gui.windows
             .remove(&WindowId::for_test(1))
             .expect("window 1 exists")
+    }
+
+    #[test]
+    fn the_layout_picker_raises_modal_open_but_not_the_other_modal_predicate() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        // A first run opens the welcome overlay; it is a modal of its own.
+        let _ = gui.welcome.dismiss();
+        let mut win = window(1);
+        assert!(!gui.modal_open(&win));
+
+        win.layout_picker.open();
+        assert!(gui.modal_open(&win));
+        assert!(!gui.modal_other_than_layout_picker_open(&win));
+    }
+
+    /// Assert that a dialog other than the picker, named `what`, raises both
+    /// modal predicates.
+    fn assert_modal(gui: &crate::gui::FreminalGui, win: &PerWindowState, what: &str) {
+        assert!(
+            gui.modal_other_than_layout_picker_open(win),
+            "{what} raises the other-modal predicate"
+        );
+        assert!(gui.modal_open(win), "{what} raises modal_open");
+    }
+
+    #[test]
+    fn each_other_modal_raises_both_modal_predicates() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let _ = gui.welcome.dismiss();
+        let mut win = window(1);
+        assert!(!gui.modal_other_than_layout_picker_open(&win));
+
+        gui.pending_save_layout = Some(String::new());
+        assert_modal(&gui, &win, "the save-layout prompt");
+        gui.pending_save_layout = None;
+
+        gui.about_window_open = true;
+        assert_modal(&gui, &win, "the about window");
+        gui.about_window_open = false;
+
+        gui.welcome.open();
+        assert_modal(&gui, &win, "the welcome overlay");
+        let _ = gui.welcome.dismiss();
+
+        win.renaming_tab = Some(win.tabs.active_tab().id);
+        assert_modal(&gui, &win, "the tab rename editor");
+        win.renaming_tab = None;
+
+        win.consent.open_close(crate::gui::consent::ClosePrompt {
+            scope: crate::gui::close_guard::CloseScope::Pane,
+            running: Vec::new(),
+        });
+        assert_modal(&gui, &win, "a consent prompt");
+        win.consent = crate::gui::consent::ConsentQueue::default();
+
+        assert!(!gui.modal_other_than_layout_picker_open(&win));
+    }
+
+    #[test]
+    fn the_layout_picker_opening_and_closing_is_a_dismissible_presence_transition() {
+        let (gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = window(1);
+
+        let closed = gui.sample_dismissible_presence(&win);
+        assert!(!closed.layout_picker);
+
+        win.layout_picker.open();
+        let open = gui.sample_dismissible_presence(&win);
+        assert!(open.layout_picker);
+        assert!(chrome_damage::dismissible_presence_transitioned(
+            closed, open
+        ));
+
+        win.layout_picker.close();
+        let closed_again = gui.sample_dismissible_presence(&win);
+        assert!(chrome_damage::dismissible_presence_transitioned(
+            open,
+            closed_again
+        ));
     }
 
     /// One frame's snapshot work as `update()` does it: take the spare,

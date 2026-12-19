@@ -419,28 +419,7 @@ impl super::FreminalGui {
             let layouts = self.discovered_layouts.clone();
             for summary in &layouts {
                 if ui.button(&summary.name).clicked() {
-                    match freminal_common::layout::Layout::from_file(&summary.path).and_then(|l| {
-                        l.apply_variables(&[], &std::collections::HashMap::new())
-                            .resolve()
-                    }) {
-                        Ok(resolved) => {
-                            self.pending_load_layout = Some(resolved);
-                            self.route_freminal_toast(
-                                freminal_common::config::FreminalToastCategory::Layout,
-                                crate::gui::toast::ToastKind::Info,
-                                "Layout loaded",
-                                Some(summary.name.clone()),
-                                crate::gui::toast::ToastPlacement::WINDOW_CENTERED,
-                            );
-                        }
-                        Err(e) => {
-                            tracing::error!("Failed to load layout '{}': {e}", summary.name);
-                            self.push_error_toast(
-                                "Failed to load layout",
-                                Some(format!("{}: {e}", summary.name)),
-                            );
-                        }
-                    }
+                    self.queue_layout_load(summary);
                     ui.close();
                 }
             }

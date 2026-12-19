@@ -482,7 +482,7 @@ mod tests {
 
     #[test]
     fn an_icon_in_a_theme_tree_exists_case_insensitively() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = freminal_common::test_temp::tempdir()?;
         touch(dir.path(), "hicolor/48x48/apps/foo.png")?;
         touch(dir.path(), "hicolor/scalable/apps/Scal.svg")?;
         touch(dir.path(), "hicolor/48x48/apps/readme.txt")?;
@@ -498,7 +498,7 @@ mod tests {
 
     #[test]
     fn a_desktop_file_resolves_by_stem_and_by_name() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = freminal_common::test_temp::tempdir()?;
         fs::write(
             dir.path().join("myapp.desktop"),
             "[Desktop Entry]\nType=Application\nName=My App\nName[de]=Meine App\nIcon=myicon\n\
@@ -517,7 +517,7 @@ mod tests {
 
     #[test]
     fn a_desktop_file_without_an_icon_resolves_nothing() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = freminal_common::test_temp::tempdir()?;
         fs::write(
             dir.path().join("noicon.desktop"),
             "[Desktop Entry]\nName=No Icon\n",
@@ -531,8 +531,8 @@ mod tests {
 
     #[test]
     fn the_first_root_wins_a_desktop_entry() -> TestResult {
-        let first = tempfile::tempdir()?;
-        let second = tempfile::tempdir()?;
+        let first = freminal_common::test_temp::tempdir()?;
+        let second = freminal_common::test_temp::tempdir()?;
         fs::write(
             first.path().join("app.desktop"),
             "[Desktop Entry]\nName=App\nIcon=from-first\n",
@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn the_scan_respects_the_depth_bound() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = freminal_common::test_temp::tempdir()?;
         // Six components below the root: found.
         touch(dir.path(), "d1/d2/d3/d4/d5/shallow.png")?;
         // Eight components below the root: not found.
@@ -566,7 +566,7 @@ mod tests {
 
     #[test]
     fn a_symlink_loop_does_not_hang_the_scan() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = freminal_common::test_temp::tempdir()?;
         touch(dir.path(), "a/x.png")?;
         std::os::unix::fs::symlink(dir.path().join("a"), dir.path().join("a/loop"))?;
         std::os::unix::fs::symlink(dir.path(), dir.path().join("a/up"))?;
@@ -578,8 +578,8 @@ mod tests {
 
     #[test]
     fn a_symlinked_directory_and_file_are_followed() -> TestResult {
-        let store = tempfile::tempdir()?;
-        let profile = tempfile::tempdir()?;
+        let store = freminal_common::test_temp::tempdir()?;
+        let profile = freminal_common::test_temp::tempdir()?;
         touch(store.path(), "theme/apps/linked.png")?;
         touch(store.path(), "single.png")?;
         std::os::unix::fs::symlink(store.path().join("theme"), profile.path().join("theme"))?;
@@ -687,7 +687,7 @@ mod tests {
 
     #[test]
     fn the_matched_icon_is_the_on_disk_stem_in_its_original_case() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = freminal_common::test_temp::tempdir()?;
         touch(dir.path(), "hicolor/48x48/apps/MixedCase.png")?;
         let lookup = lookup_over(dir.path(), dir.path());
 
@@ -704,8 +704,8 @@ mod tests {
 
     #[test]
     fn the_first_root_wins_an_icon_stem() -> TestResult {
-        let first = tempfile::tempdir()?;
-        let second = tempfile::tempdir()?;
+        let first = freminal_common::test_temp::tempdir()?;
+        let second = freminal_common::test_temp::tempdir()?;
         touch(first.path(), "Icon.png")?;
         touch(second.path(), "icon.png")?;
         let lookup = XdgIconLookup::with_roots_sync(
@@ -721,7 +721,7 @@ mod tests {
 
     #[test]
     fn a_lookup_whose_scan_has_not_finished_matches_nothing() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = freminal_common::test_temp::tempdir()?;
         touch(dir.path(), "Found.png")?;
         let lookup =
             XdgIconLookup::lazy(vec![dir.path().to_path_buf()], Vec::new(), MAX_SCAN_ENTRIES);
@@ -739,7 +739,7 @@ mod tests {
 
     #[test]
     fn creating_a_lookup_starts_no_scan() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = freminal_common::test_temp::tempdir()?;
         touch(dir.path(), "Found.png")?;
 
         let lookup = XdgIconLookup::lazy(
@@ -755,7 +755,7 @@ mod tests {
 
     #[test]
     fn the_first_question_starts_the_scan_and_the_scan_fills_the_lookup() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = freminal_common::test_temp::tempdir()?;
         touch(dir.path(), "Found.png")?;
         fs::write(
             dir.path().join("app.desktop"),
@@ -789,7 +789,7 @@ mod tests {
 
     #[test]
     fn a_desktop_question_also_starts_the_scan() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = freminal_common::test_temp::tempdir()?;
         let lookup = XdgIconLookup::lazy(Vec::new(), vec![dir.path().to_path_buf()], 10);
 
         let _ = lookup.desktop_icon("anything");
@@ -800,7 +800,7 @@ mod tests {
 
     #[test]
     fn the_scan_stops_at_the_entry_cap() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = freminal_common::test_temp::tempdir()?;
         for index in 0..10 {
             touch(dir.path(), &format!("icon{index}.png"))?;
         }
@@ -813,7 +813,7 @@ mod tests {
 
     #[test]
     fn the_entry_cap_counts_directories_too() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = freminal_common::test_temp::tempdir()?;
         for index in 0..5 {
             touch(dir.path(), &format!("d{index}/icon{index}.png"))?;
         }
@@ -841,7 +841,7 @@ mod tests {
 
     #[test]
     fn a_byte_order_mark_in_a_file_on_disk_is_stripped() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = freminal_common::test_temp::tempdir()?;
         fs::write(
             dir.path().join("bom.desktop"),
             b"\xEF\xBB\xBF[Desktop Entry]\nIcon=bom-icon\n",
@@ -854,7 +854,7 @@ mod tests {
 
     #[test]
     fn a_file_stem_outranks_another_files_name() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = freminal_common::test_temp::tempdir()?;
         // Scanned first (and in an earlier root), but only *named* `target`.
         let first = dir.path().join("first");
         let second = dir.path().join("second");
@@ -880,7 +880,7 @@ mod tests {
 
     #[test]
     fn a_desktop_file_in_a_subdirectory_has_a_dash_joined_id() -> TestResult {
-        let dir = tempfile::tempdir()?;
+        let dir = freminal_common::test_temp::tempdir()?;
         fs::create_dir_all(dir.path().join("kde"))?;
         fs::create_dir_all(dir.path().join("a/b"))?;
         fs::write(

@@ -33,6 +33,7 @@ use super::shaping::TextRun;
 use super::tabs::{Tab, TabId, TabManager};
 use super::terminal::FreminalTerminalWidget;
 use super::terminal::input::PaneFocus;
+use super::terminal::widget::InputSuppression;
 use super::view_state::ViewState;
 use super::{FreminalGui, StartupState};
 
@@ -253,6 +254,25 @@ pub(super) fn gui_with_startup(
         panes.push(pane_ids.into_iter().zip(receivers).collect());
     }
     (gui, panes)
+}
+
+/// [`gui_with_windows`] whose layout library is a fresh temporary directory,
+/// returned with the app. The directory is deleted when the returned
+/// [`tempfile::TempDir`] drops, so keep it for the length of the test.
+///
+/// The default fixture has no layout library at all; use this one when a test
+/// saves, discovers or restores layouts.
+pub(super) fn gui_with_layout_library(
+    config: &Config,
+    tab_counts: &[u64],
+) -> (FreminalGui, Vec<WindowPanes>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("create a temporary layout library");
+    let startup = StartupState {
+        layout_library_dir: Some(dir.path().to_path_buf()),
+        ..StartupState::default()
+    };
+    let (gui, panes) = gui_with_startup(config, tab_counts, startup);
+    (gui, panes, dir)
 }
 
 /// The pane `pane_id` of window `window_id`, for a test to reach into.
@@ -505,13 +525,53 @@ impl ShowHarness {
         events: Vec<egui::Event>,
         pane_focus: PaneFocus,
     ) {
+        self.show_pass(snap, events, pane_focus, InputSuppression::Accepting);
+    }
+
+    /// [`Self::show_frame`] with `live` saying whether an overlay owns input
+    /// this frame, as the window tells `show` through `ui_overlay_open`.
+    pub(super) fn show_frame_with_overlay(
+        &mut self,
+        snap: &TerminalSnapshot,
+        live: InputSuppression,
+    ) {
+        self.show_pass(snap, Vec::new(), PaneFocus::Active, live);
+    }
+
+    /// Deliver `pending` raw keys the way the window does after `show`: held
+    /// back or sent according to the harness pane's suppression as the last
+    /// frame decided it.
+    pub(super) fn deliver_raw_keys(
+        &self,
+        snap: &TerminalSnapshot,
+        pending: &mut Vec<freminal_windowing::RawKeyEvent>,
+    ) {
+        let suppression = self.cache.raw_key_suppression(&self.view_state);
+        let _ = super::terminal::input::deliver_pending_raw_keys(
+            pending,
+            suppression,
+            &self.input_tx,
+            snap,
+            &[],
+            freminal_common::config::MacosOptionAsAlt::None,
+            &mut super::panes::PaneLife::Running,
+        );
+    }
+
+    fn show_pass(
+        &mut self,
+        snap: &TerminalSnapshot,
+        events: Vec<egui::Event>,
+        pane_focus: PaneFocus,
+        live: InputSuppression,
+    ) {
         let raw_input = egui::RawInput {
             screen_rect: Some(self.screen_rect),
             events,
             ..egui::RawInput::default()
         };
         // Named so the call below does not pass bare `true` / `false`.
-        let ui_overlay_open = false;
+        let ui_overlay_open = live == InputSuppression::Suppressed;
         let border_drag_active = false;
         let is_echo_off = false;
         let is_active_pane = matches!(pane_focus, PaneFocus::Active);

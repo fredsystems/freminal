@@ -1,0 +1,8 @@
+kind = "added"
+area = "layouts"
+summary = "The `load_layout` key binding now opens a filterable layout picker, which works even when the menu bar is hidden."
+details = """
+The picker lists the same layouts as the Layouts menu. Type to filter by name, use Up and Down
+to move the highlight, and press Enter or click to load a layout; Escape closes it. The action
+has no default key, so bind it under `[keybindings]` in `config.toml`.
+"""

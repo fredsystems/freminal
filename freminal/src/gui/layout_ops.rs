@@ -347,6 +347,40 @@ impl FreminalGui {
         crate::gui::platform::resolve_spawn_cwd(pane.arc_swap.load().cwd.as_deref(), pane.child_pid)
     }
 
+    /// Read and resolve the library layout `summary` and queue it to replace
+    /// the tabs of the window being updated, the way the Layouts menu and the
+    /// layout picker load one.
+    ///
+    /// On success the resolved layout goes into `pending_load_layout`, which
+    /// `update()` applies to its window once the frame has the window handle,
+    /// and an info toast names the layout. A file that cannot be read, parsed
+    /// or resolved queues nothing and raises an error toast instead. A library
+    /// layout loads with no positional arguments and no variable overrides.
+    pub(super) fn queue_layout_load(&mut self, summary: &freminal_common::layout::LayoutSummary) {
+        match freminal_common::layout::Layout::from_file(&summary.path).and_then(|l| {
+            l.apply_variables(&[], &std::collections::HashMap::new())
+                .resolve()
+        }) {
+            Ok(resolved) => {
+                self.pending_load_layout = Some(resolved);
+                self.route_freminal_toast(
+                    freminal_common::config::FreminalToastCategory::Layout,
+                    super::toast::ToastKind::Info,
+                    "Layout loaded",
+                    Some(summary.name.clone()),
+                    super::toast::ToastPlacement::WINDOW_CENTERED,
+                );
+            }
+            Err(e) => {
+                error!("Failed to load layout '{}': {e}", summary.name);
+                self.push_error_toast(
+                    "Failed to load layout",
+                    Some(format!("{}: {e}", summary.name)),
+                );
+            }
+        }
+    }
+
     /// Serialise the current window/tab/pane topology as a [`freminal_common::layout::Layout`]
     /// and write it to `path` in TOML format.
     ///
@@ -929,10 +963,63 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(InputEvent::Key(b)) if b == b"ls\n"));
     }
 
+    /// A library entry for the file at `path`, named `name`.
+    fn summary(path: std::path::PathBuf, name: &str) -> freminal_common::layout::LayoutSummary {
+        freminal_common::layout::LayoutSummary {
+            name: name.to_owned(),
+            description: None,
+            path,
+        }
+    }
+
+    #[test]
+    fn queue_layout_load_queues_the_resolved_layout_and_toasts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("dev.toml");
+        std::fs::write(
+            &path,
+            "[layout]\nname = \"Dev\"\n\n[[tabs]]\n\n  [[tabs.panes]]\n  id = \"main\"\n",
+        )
+        .expect("write layout");
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[]);
+
+        gui.queue_layout_load(&summary(path, "Dev"));
+
+        let queued = gui
+            .pending_load_layout
+            .as_ref()
+            .expect("a layout is queued");
+        assert_eq!(queued.name, "Dev");
+        assert_eq!(queued.windows.len(), 1);
+        let toasts = gui.toasts.borrow();
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts.last_kind(), Some(crate::gui::toast::ToastKind::Info));
+    }
+
+    #[test]
+    fn queue_layout_load_of_a_bad_file_queues_nothing_and_raises_an_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("broken.toml");
+        std::fs::write(&path, "this is not = = toml").expect("write layout");
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[]);
+
+        gui.queue_layout_load(&summary(path, "Broken"));
+        // A file that vanished since discovery fails the same way.
+        gui.queue_layout_load(&summary(dir.path().join("gone.toml"), "Gone"));
+
+        assert!(gui.pending_load_layout.is_none());
+        let toasts = gui.toasts.borrow();
+        assert_eq!(toasts.len(), 2);
+        assert_eq!(
+            toasts.last_kind(),
+            Some(crate::gui::toast::ToastKind::Error)
+        );
+    }
+
     /// `atomic_write` creates the destination with the given contents.
     #[test]
     fn atomic_write_creates_file() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("session.toml");
 
         FreminalGui::atomic_write(&path, "hello = 1").expect("write");
@@ -945,7 +1032,7 @@ mod tests {
     /// bytes from a longer previous value.
     #[test]
     fn atomic_write_overwrites_completely() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("session.toml");
 
         FreminalGui::atomic_write(&path, "a-long-initial-value = true").expect("first write");
@@ -959,7 +1046,7 @@ mod tests {
     /// so no `.tmp.<pid>` artifact is left in the directory.
     #[test]
     fn atomic_write_leaves_no_temp_file() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("session.toml");
 
         FreminalGui::atomic_write(&path, "x = 1").expect("write");
@@ -981,7 +1068,7 @@ mod tests {
     /// layout dir first).
     #[test]
     fn atomic_write_errors_when_parent_missing() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("no-such-subdir").join("session.toml");
 
         let result = FreminalGui::atomic_write(&path, "x = 1");

@@ -67,6 +67,10 @@ pub mod terminfo;
 /// tests in downstream crates. Absent from production builds.
 #[cfg(any(test, feature = "test-utils"))]
 pub mod terminfo_source;
+/// Temp-file helpers for tests that retry a Windows delete-pending collision.
+/// Absent from production builds.
+#[cfg(any(test, feature = "test-utils"))]
+pub mod test_temp;
 /// Embedded color theme palettes.
 pub mod themes;
 /// Persisted ephemeral UI window geometry (e.g. Settings window).

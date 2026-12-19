@@ -46,7 +46,8 @@ winapi = { workspace = true, features = ["fileapi", "handleapi", "memoryapi", "m
 anyhow.workspace = true
 criterion.workspace = true
 # `test-utils` exposes `terminfo_source` (the `res/freminal.ti` text and its
-# parser) for the table-of-truth tests; production builds never enable it.
+# parser) for the table-of-truth tests, and the `test_temp` helpers that create
+# temp files and directories; production builds never enable it.
 freminal-common = { path = "../freminal-common", features = ["test-utils"] }
 # The integration tests run the keyboard vectors from `test_support`, which only
 # exists with `test-utils`; this puts the feature on for them.

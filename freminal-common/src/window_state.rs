@@ -298,7 +298,7 @@ mod tests {
 
     #[test]
     fn malformed_toml_falls_back_to_default() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("window_state.toml");
         std::fs::write(&path, "this is not valid toml = = =").expect("write");
         let loaded = WindowState::load_or_default(&path);
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn missing_file_returns_default() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("does_not_exist.toml");
         let loaded = WindowState::load_or_default(&path);
         assert_eq!(loaded, WindowState::default());
@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn save_then_load_roundtrip() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("subdir").join("window_state.toml");
         let s = WindowState {
             settings: WindowGeometry {
@@ -338,7 +338,7 @@ mod tests {
         // exists, so the second save would error unless we explicitly
         // replace the destination.  Exercise the replace-file path by
         // saving twice to the same location.
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("window_state.toml");
 
         let first = WindowState {

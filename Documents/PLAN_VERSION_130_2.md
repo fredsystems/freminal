@@ -1635,6 +1635,7 @@ An independent review found nothing blocking. Every finding is fixed:
   - **Fix when taken up:** inject the layouts directory into the GUI as the config files now
     are, so tests pass a temporary one.
   - **Scheduling:** with Task 185 (v0.13.3), which rewrites the same layout-loading code.
+  - **Resolved by 185.1** (2026-12-17, `PLAN_VERSION_130_3.md`).
 
 ---
 

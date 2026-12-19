@@ -65,6 +65,7 @@ mod hot_reload;
 mod hover_cursor;
 pub(crate) mod icons;
 mod layout_ops;
+mod layout_picker;
 mod link_open;
 mod menu;
 mod menu_bar_visibility;
@@ -394,10 +395,17 @@ struct FreminalGui {
     /// uses it instead of spawning a default single-pane window.
     pending_layout_windows: std::collections::VecDeque<freminal_common::layout::ResolvedWindow>,
 
-    /// Cached list of layouts discovered in the layout library directory.
+    /// The layout library directory, resolved once by `main` and handed in
+    /// through [`StartupState`]. Saved layouts, the auto-saved session and
+    /// startup layout names all resolve against it. `None` when the platform
+    /// base directories cannot be determined (and in tests that do not give
+    /// one): nothing is discovered, saved or restored.
+    layout_library_dir: Option<std::path::PathBuf>,
+
+    /// Cached list of layouts discovered in [`Self::layout_library_dir`].
     ///
-    /// Populated at startup from `layout_library_dir()` and refreshed after
-    /// `SaveLayout` writes a new file.  Used to populate the Layouts menu.
+    /// Populated at startup and refreshed after `SaveLayout` writes a new
+    /// file.  Used to populate the Layouts menu.
     discovered_layouts: Vec<freminal_common::layout::LayoutSummary>,
 
     /// A layout that has been selected from the menu and is waiting to be
@@ -561,6 +569,9 @@ struct StartupState {
     window_state: freminal_common::window_state::WindowState,
     /// Where `window_state` is saved; `None` means it is never written.
     window_state_path: Option<std::path::PathBuf>,
+    /// The layout library directory; `None` means there is none (nothing is
+    /// discovered, saved or restored).
+    layout_library_dir: Option<std::path::PathBuf>,
     discovered_layouts: Vec<freminal_common::layout::LayoutSummary>,
     /// Layout files that failed to parse, as `(path, error)`.
     layout_errors: Vec<(std::path::PathBuf, String)>,
@@ -571,8 +582,9 @@ struct StartupState {
 }
 
 impl StartupState {
-    /// Read the persisted state and discover the layout library.
-    fn load(config: &Config) -> Self {
+    /// Read the persisted state and discover the layout library in
+    /// `layout_library_dir`, which `main` resolved.
+    fn load(config: &Config, layout_library_dir: Option<std::path::PathBuf>) -> Self {
         // Load persisted app state (currently just the first-run flag).
         // Lives in `$XDG_STATE_HOME/freminal/state.toml` so NixOS
         // home-manager users with a read-only `config.toml` can still
@@ -610,11 +622,10 @@ impl StartupState {
         // surfaced as a single aggregated toast after the app is built so
         // the user notices broken layout files (otherwise they silently
         // disappear from the Layouts menu).
-        let (discovered_layouts, layout_errors) = freminal_common::config::layout_library_dir()
-            .map_or_else(
-                || (Vec::new(), Vec::new()),
-                |dir| freminal_common::layout::discover_layouts_with_errors(&dir),
-            );
+        let (discovered_layouts, layout_errors) = layout_library_dir.as_deref().map_or_else(
+            || (Vec::new(), Vec::new()),
+            freminal_common::layout::discover_layouts_with_errors,
+        );
 
         let window_state_path = freminal_common::window_state::window_state_path();
         Self {
@@ -625,6 +636,7 @@ impl StartupState {
                 .map(freminal_common::window_state::WindowState::load_or_default)
                 .unwrap_or_default(),
             window_state_path,
+            layout_library_dir,
             discovered_layouts,
             layout_errors,
             fallback_index: font_fallback_index::FallbackIndexHandle::spawn_system_build(),
@@ -638,10 +650,11 @@ impl FreminalGui {
         args: Args,
         repaint_handle: Arc<OnceLock<(RepaintProxy, WindowId)>>,
         config_files: freminal_common::config::ConfigFiles,
+        layout_library_dir: Option<std::path::PathBuf>,
         window_post: Arc<Mutex<WindowPostRenderer>>,
         recording_swap: freminal_terminal_emulator::recording::RecordingSwap,
     ) -> Self {
-        let startup = StartupState::load(&config);
+        let startup = StartupState::load(&config, layout_library_dir);
         Self::with_startup_state(
             config,
             args,
@@ -669,6 +682,7 @@ impl FreminalGui {
             app_state_path,
             window_state,
             window_state_path,
+            layout_library_dir,
             discovered_layouts,
             layout_errors,
             fallback_index,
@@ -775,6 +789,7 @@ impl FreminalGui {
             recording_window_ids: HashMap::new(),
             next_recording_window_id: 0,
             pending_layout_windows: std::collections::VecDeque::new(),
+            layout_library_dir,
             discovered_layouts,
             pending_load_layout: None,
             pending_save_layout: None,
@@ -1166,7 +1181,7 @@ mod fallback_index_sharing_tests {
 
     #[test]
     fn every_window_resolves_fallback_faces_through_the_one_app_index() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("thai.ttf");
         std::fs::write(&path, THAI).unwrap();
         let mut db = fontdb::Database::new();

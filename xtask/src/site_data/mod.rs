@@ -605,7 +605,7 @@ mod tests {
 
     /// A directory holding a `Cargo.toml` with a known workspace version.
     fn root_with_version(version: &str) -> TempDir {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         fs::write(
             root.path().join("Cargo.toml"),
             format!("[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"{version}\"\n"),
@@ -820,7 +820,7 @@ mod tests {
     #[test]
     fn a_stable_bundle_needs_the_tag_of_the_workspace_version() {
         let root = root_with_version("9.8.7");
-        let out = tempfile::tempdir().unwrap();
+        let out = freminal_common::test_temp::tempdir().unwrap();
         let stable = |tag: Option<&str>| SiteDataArgs {
             channel: Channel::Stable,
             tag: tag.map(str::to_owned),
@@ -850,7 +850,7 @@ mod tests {
     #[test]
     fn a_nightly_bundle_takes_any_tag_or_none() {
         let root = root_with_version("9.8.7");
-        let out = tempfile::tempdir().unwrap();
+        let out = freminal_common::test_temp::tempdir().unwrap();
 
         for tag in [Some("nightly-20261214"), Some("v1.2.3"), None] {
             let nightly = SiteDataArgs {
@@ -865,7 +865,7 @@ mod tests {
     #[test]
     fn no_assets_json_without_an_assets_directory() {
         let root = root_with_version("1.0.0");
-        let out = tempfile::tempdir().unwrap();
+        let out = freminal_common::test_temp::tempdir().unwrap();
         let bundle = build_bundle(root.path(), &options()).unwrap();
         write_bundle(out.path(), &bundle).unwrap();
 
@@ -877,7 +877,7 @@ mod tests {
     #[test]
     fn assets_json_lists_the_release_files_sorted_with_checksums() {
         let root = root_with_version("1.0.0");
-        let assets = tempfile::tempdir().unwrap();
+        let assets = freminal_common::test_temp::tempdir().unwrap();
         fs::write(assets.path().join("b.txt"), b"").unwrap();
         fs::write(assets.path().join("a.bin"), b"abc").unwrap();
         fs::write(assets.path().join("SHA256SUMS"), b"ignored").unwrap();
@@ -913,7 +913,7 @@ mod tests {
 
     #[test]
     fn an_asset_url_percent_encodes_the_tag_and_the_name_as_path_segments() {
-        let assets = tempfile::tempdir().unwrap();
+        let assets = freminal_common::test_temp::tempdir().unwrap();
         // Only names every platform can create: Windows refuses `*` and `:` in
         // a file name, so the rest of the reserved set is covered by
         // `path_segment_keeps_pchar_and_escapes_everything_else`.
@@ -958,7 +958,7 @@ mod tests {
 
     #[test]
     fn ordinary_release_names_and_tags_are_unchanged() {
-        let assets = tempfile::tempdir().unwrap();
+        let assets = freminal_common::test_temp::tempdir().unwrap();
         fs::write(assets.path().join("freminal-0.13.2-linux-amd64.deb"), b"x").unwrap();
 
         let found = read_assets(assets.path(), "v0.13.2").unwrap();
@@ -972,8 +972,8 @@ mod tests {
 
     #[test]
     fn assets_without_a_tag_is_an_error() {
-        let assets = tempfile::tempdir().unwrap();
-        let out = tempfile::tempdir().unwrap();
+        let assets = freminal_common::test_temp::tempdir().unwrap();
+        let out = freminal_common::test_temp::tempdir().unwrap();
         let args = SiteDataArgs {
             tag: None,
             assets: Some(assets.path().to_path_buf()),
@@ -1042,8 +1042,8 @@ mod tests {
 
     #[test]
     fn two_runs_give_identical_files_and_tarball() {
-        let first = tempfile::tempdir().unwrap();
-        let second = tempfile::tempdir().unwrap();
+        let first = freminal_common::test_temp::tempdir().unwrap();
+        let second = freminal_common::test_temp::tempdir().unwrap();
 
         // `run` against the real workspace root, with the commit named so
         // that git is never asked.
@@ -1061,7 +1061,7 @@ mod tests {
 
     #[test]
     fn a_second_run_replaces_stale_files() {
-        let out = tempfile::tempdir().unwrap();
+        let out = freminal_common::test_temp::tempdir().unwrap();
         run(&args(out.path())).unwrap();
         fs::write(out.path().join("site-data/stale.json"), b"old").unwrap();
 

@@ -1517,7 +1517,7 @@ mod bundle_terminfo_tests {
     #[cfg(unix)]
     #[test]
     fn symlinked_bin_entry_resolves_through_the_canonical_path() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = freminal_common::test_temp::tempdir().expect("tempdir");
         let root_path = root.path().canonicalize().expect("canonical root");
         let macos_dir = root_path.join("Applications/Freminal.app/Contents/MacOS");
         std::fs::create_dir_all(&macos_dir).expect("create MacOS dir");
@@ -1984,7 +1984,7 @@ mod child_term_real_pty_tests {
         let term = TermName::resolve(shell, TermPlatform::Other, pane_env);
         // An explicit working directory: with none, portable-pty starts the child in
         // `$HOME`, which does not exist in a build sandbox (Nix's `/homeless-shelter`).
-        let Ok(workdir) = tempfile::tempdir() else {
+        let Ok(workdir) = freminal_common::test_temp::tempdir() else {
             panic!("tempdir");
         };
         let (_write_tx, write_rx) = crossbeam_channel::unbounded::<PtyWrite>();

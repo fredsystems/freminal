@@ -9181,11 +9181,13 @@ mod tests {
     /// Write a 1x1 PNG to a uniquely-named file in `temp_dir()` whose name
     /// carries `prefix`, returning its path. The caller removes it.
     fn write_unique_png(prefix: &str) -> std::path::PathBuf {
-        let file = tempfile::Builder::new()
-            .prefix(prefix)
-            .suffix(".png")
-            .tempfile_in(std::env::temp_dir())
-            .expect("failed to create temp file");
+        let file = freminal_common::test_temp::retry_on_delete_pending(|| {
+            tempfile::Builder::new()
+                .prefix(prefix)
+                .suffix(".png")
+                .tempfile_in(std::env::temp_dir())
+        })
+        .expect("failed to create temp file");
         let (_, path) = file.keep().expect("failed to persist temp file");
         let img = image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 255, 0, 255]));
         img.save(&path).expect("failed to write test PNG");
@@ -9262,10 +9264,12 @@ mod tests {
     fn write_unique_bytes(prefix: &str, bytes: &[u8]) -> std::path::PathBuf {
         use std::io::Write as _;
 
-        let mut file = tempfile::Builder::new()
-            .prefix(prefix)
-            .tempfile_in(std::env::temp_dir())
-            .expect("failed to create temp file");
+        let mut file = freminal_common::test_temp::retry_on_delete_pending(|| {
+            tempfile::Builder::new()
+                .prefix(prefix)
+                .tempfile_in(std::env::temp_dir())
+        })
+        .expect("failed to create temp file");
         file.write_all(bytes).expect("failed to write temp file");
         let (_, path) = file.keep().expect("failed to persist temp file");
         path
@@ -10430,7 +10434,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn kitty_file_identity_distinguishes_files() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let a = dir.path().join("a");
         let b = dir.path().join("b");
         std::fs::write(&a, b"a").expect("write a");
@@ -10447,7 +10451,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn kitty_verify_opened_file_rejects_path_naming_another_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let a = std::fs::canonicalize(dir.path())
             .expect("canonical dir")
             .join("a");
@@ -10621,7 +10625,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn kitty_consume_of_a_fifo_is_refused_and_not_deleted() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let fifo = dir.path().join("tty-graphics-protocol-fifo");
         nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).expect("mkfifo");
 
@@ -10774,7 +10778,7 @@ mod tests {
         use freminal_common::buffer_states::kitty_graphics::KittyTransmission;
 
         let (mut handler, rx) = kitty_handler_allowing_files();
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let payload = dir.path().to_str().expect("utf-8").as_bytes().to_vec();
 
         transmit_kitty_file(&mut handler, KittyTransmission::File, 989, payload);
@@ -10788,7 +10792,7 @@ mod tests {
         use freminal_common::buffer_states::kitty_graphics::KittyTransmission;
 
         let (mut handler, rx) = kitty_handler_allowing_files();
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let fifo = dir.path().join("fifo");
         nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).expect("mkfifo");
         let payload = fifo.to_str().expect("utf-8").as_bytes().to_vec();

@@ -262,7 +262,7 @@ mod tests {
     };
 
     fn recorded_term(shell: &ShellConfig) -> String {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("term.frec");
         let metadata = RecordingMetadata {
             freminal_version: "test".to_string(),

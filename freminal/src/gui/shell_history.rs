@@ -984,7 +984,7 @@ mod tests {
 
     #[test]
     fn load_for_program_reads_bash_history() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         let hist = tmp.path().join(".bash_history");
         std::fs::write(&hist, "ls\necho hi\n").expect("write");
         let e = env(&[("HOME", tmp.path().to_str().expect("utf8"))]);
@@ -994,7 +994,7 @@ mod tests {
 
     #[test]
     fn load_for_program_reads_zsh_with_histfile_env() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         let hist = tmp.path().join("custom_zhist");
         std::fs::write(&hist, ": 1700000000:0;cd /tmp\nls\n").expect("write");
         let e = env(&[("HISTFILE", hist.to_str().expect("utf8"))]);
@@ -1004,7 +1004,7 @@ mod tests {
 
     #[test]
     fn load_for_program_reads_fish_history() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         let fish_dir = tmp.path().join("fish");
         std::fs::create_dir_all(&fish_dir).expect("mkdir");
         let hist = fish_dir.join("fish_history");
@@ -1029,7 +1029,7 @@ mod tests {
 
     #[test]
     fn load_for_program_returns_empty_when_file_missing() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         // No history file created.
         let e = env(&[("HOME", tmp.path().to_str().expect("utf8"))]);
         let v = load_for_program(Path::new("/bin/bash"), &lookup(&e));
@@ -1038,7 +1038,7 @@ mod tests {
 
     #[test]
     fn load_for_program_caps_at_history_seed_cap() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         let hist = tmp.path().join(".bash_history");
         // Write 1500 lines; expect only the last 1000.
         let mut content = String::new();
@@ -1077,7 +1077,7 @@ mod tests {
         // byte, dropping every valid entry above and below.  We now
         // decode lossily so valid entries survive; the offending bytes
         // become U+FFFD inside their own entry.
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         let hist = tmp.path().join("zhist_with_bad_bytes");
         // Three zsh-extended-format entries: valid, invalid byte, valid.
         // 0xC3 0x28 is an invalid UTF-8 continuation sequence.
@@ -1101,42 +1101,33 @@ mod tests {
 
     // ---------- spawn_loader (end-to-end) ----------
 
-    fn wait_for_seed(slot: &SharedSeededHistory, min_seq: u32) -> Arc<SeededHistory> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            let snap = slot.load_full();
-            if snap.seq >= min_seq && (snap.seq > 0 || !snap.entries.is_empty()) {
-                return snap;
-            }
-            if std::time::Instant::now() >= deadline {
-                return snap;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+    /// A wake closure for a loader, plus the receiver that observes it.
+    fn completion_signal() -> (
+        impl FnOnce() + Send + 'static,
+        std::sync::mpsc::Receiver<()>,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (
+            move || {
+                let _ = tx.send(());
+            },
+            rx,
+        )
     }
 
-    /// Wait for the slot to receive any publication at all (any seq) by
-    /// polling the entries vector.  Used in tests where the loader's seq
-    /// matches the initial value (seq=0).
-    fn wait_for_first_publication(slot: &SharedSeededHistory) -> Arc<SeededHistory> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            let snap = slot.load_full();
-            // Distinguish "freshly-published-empty" from the initial
-            // default by checking that the loader has had time to run.
-            if !snap.entries.is_empty() {
-                return snap;
-            }
-            if std::time::Instant::now() >= deadline {
-                return snap;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+    /// Block until the loader has published.  The wake runs after the
+    /// publication; if the thread fails to spawn or panics, the closure and
+    /// its sender are dropped, so `recv` returns an error instead of
+    /// hanging.  No deadline is needed, and a wall-clock one would only make
+    /// the test fail on a loaded machine where the thread is slow to run.
+    fn wait_for_loader(rx: &std::sync::mpsc::Receiver<()>) {
+        rx.recv()
+            .expect("the loader thread exited without publishing");
     }
 
     #[test]
     fn spawn_loader_populates_slot() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         let hist = tmp.path().join(".bash_history");
         std::fs::write(&hist, "alpha\nbeta\n").expect("write");
         let env_snapshot: HashMap<String, String> = std::iter::once((
@@ -1145,13 +1136,15 @@ mod tests {
         ))
         .collect();
         let slot: SharedSeededHistory = new_seeded_history();
+        let (wake, done) = completion_signal();
         spawn_loader(
             PathBuf::from("/bin/bash"),
             env_snapshot,
             Arc::clone(&slot),
-            || {},
+            wake,
         );
-        let loaded = wait_for_first_publication(&slot);
+        wait_for_loader(&done);
+        let loaded = slot.load_full();
         assert_eq!(loaded.seq, SEED_SEQ_ENV);
         assert_eq!(
             loaded.entries.as_ref(),
@@ -1163,20 +1156,19 @@ mod tests {
     fn spawn_loader_populates_empty_for_unknown_shell() {
         let env_snapshot: HashMap<String, String> = HashMap::new();
         let slot: SharedSeededHistory = new_seeded_history();
+        // The initial slot is already empty at the env sequence, so an
+        // empty result would pass even if the loader never ran.  Seed it
+        // with a stale entry so only the loader's own empty publication
+        // can make the assertions below hold.
+        publish_seeded(&slot, SEED_SEQ_ENV, vec!["stale".to_owned()]);
+        let (wake, done) = completion_signal();
         spawn_loader(
             PathBuf::from("/usr/bin/python"),
             env_snapshot,
             Arc::clone(&slot),
-            || {},
+            wake,
         );
-        // Loader still publishes (empty) at seq=0; poll until the seq is
-        // observed at the published value.  We can't distinguish
-        // initial-empty from loader-empty by entries alone, so wait for
-        // a brief moment and confirm the slot is consistent.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        while std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        wait_for_loader(&done);
         let loaded = slot.load_full();
         assert_eq!(loaded.seq, SEED_SEQ_ENV);
         assert!(loaded.entries.is_empty());
@@ -1189,7 +1181,7 @@ mod tests {
     /// then have nothing to make it draw again.
     #[test]
     fn spawn_loader_wakes_after_publishing() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         std::fs::write(tmp.path().join(".bash_history"), "alpha\n").expect("write");
         let env_snapshot: HashMap<String, String> = std::iter::once((
             "HOME".to_owned(),
@@ -1207,9 +1199,7 @@ mod tests {
                 let _ = tx.send(seen_by_wake.load_full());
             },
         );
-        let at_wake = rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("the loader must call its wake");
+        let at_wake = rx.recv().expect("the loader must call its wake");
         assert_eq!(at_wake.entries.as_ref(), &vec!["alpha".to_owned()]);
     }
 
@@ -1227,13 +1217,12 @@ mod tests {
                 let _ = tx.send(());
             },
         );
-        rx.recv_timeout(std::time::Duration::from_secs(5))
-            .expect("the loader must call its wake");
+        rx.recv().expect("the loader must call its wake");
     }
 
     #[test]
     fn spawn_loader_with_path_wakes_after_publishing() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         let hist = tmp.path().join(".bash_history");
         std::fs::write(&hist, "from-osc\n").expect("write");
         let slot: SharedSeededHistory = new_seeded_history();
@@ -1247,9 +1236,7 @@ mod tests {
                 let _ = tx.send(seen_by_wake.load_full());
             },
         );
-        let at_wake = rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("the loader must call its wake");
+        let at_wake = rx.recv().expect("the loader must call its wake");
         assert_eq!(at_wake.seq, SEED_SEQ_OSC);
         assert_eq!(at_wake.entries.as_ref(), &vec!["from-osc".to_owned()]);
     }
@@ -1267,12 +1254,14 @@ mod tests {
 
     #[test]
     fn spawn_loader_with_path_uses_explicit_path_and_publishes_at_seq_osc() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         let hist = tmp.path().join(".bash_history");
         std::fs::write(&hist, "from-osc-only\n").expect("write");
         let slot: SharedSeededHistory = new_seeded_history();
-        spawn_loader_with_path(PathBuf::from("/bin/bash"), hist, Arc::clone(&slot), || {});
-        let loaded = wait_for_seed(&slot, SEED_SEQ_OSC);
+        let (wake, done) = completion_signal();
+        spawn_loader_with_path(PathBuf::from("/bin/bash"), hist, Arc::clone(&slot), wake);
+        wait_for_loader(&done);
+        let loaded = slot.load_full();
         assert_eq!(loaded.seq, SEED_SEQ_OSC);
         assert_eq!(loaded.entries.as_ref(), &vec!["from-osc-only".to_owned()]);
     }
@@ -1282,7 +1271,7 @@ mod tests {
         // Simulate the OSC arriving after the env-derived load: the
         // env loader publishes seq=0 first, then the OSC loader
         // publishes seq=1.  After both, we expect seq=1's entries.
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         let env_hist = tmp.path().join(".bash_history");
         std::fs::write(&env_hist, "env-entry\n").expect("write");
         let osc_dir = tmp.path().join("osc");
@@ -1297,22 +1286,25 @@ mod tests {
             tmp.path().to_str().expect("utf8").to_owned(),
         ))
         .collect();
+        let (env_wake, env_done) = completion_signal();
         spawn_loader(
             PathBuf::from("/bin/bash"),
             env_snapshot,
             Arc::clone(&slot),
-            || {},
+            env_wake,
         );
-        let _ = wait_for_first_publication(&slot);
+        wait_for_loader(&env_done);
 
         // OSC load second.
+        let (osc_wake, osc_done) = completion_signal();
         spawn_loader_with_path(
             PathBuf::from("/bin/bash"),
             osc_hist,
             Arc::clone(&slot),
-            || {},
+            osc_wake,
         );
-        let loaded = wait_for_seed(&slot, SEED_SEQ_OSC);
+        wait_for_loader(&osc_done);
+        let loaded = slot.load_full();
         assert_eq!(loaded.seq, SEED_SEQ_OSC);
         assert_eq!(loaded.entries.as_ref(), &vec!["osc-entry".to_owned()]);
     }
@@ -1385,12 +1377,14 @@ mod tests {
     fn spawn_loader_with_path_uses_basename_when_program_is_other() {
         // Program is unrecognised (`/bin/sh`) but the path's basename
         // hints at zsh -- the OSC loader should still parse it.
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         let hist = tmp.path().join(".zsh_history");
         std::fs::write(&hist, ": 1700000000:0;ls\n").expect("write");
         let slot: SharedSeededHistory = new_seeded_history();
-        spawn_loader_with_path(PathBuf::from("/bin/sh"), hist, Arc::clone(&slot), || {});
-        let loaded = wait_for_seed(&slot, SEED_SEQ_OSC);
+        let (wake, done) = completion_signal();
+        spawn_loader_with_path(PathBuf::from("/bin/sh"), hist, Arc::clone(&slot), wake);
+        wait_for_loader(&done);
+        let loaded = slot.load_full();
         assert_eq!(loaded.entries.as_ref(), &vec!["ls".to_owned()]);
     }
 
@@ -1398,7 +1392,7 @@ mod tests {
 
     #[test]
     fn osc_load_normal_zsh_history_still_loads() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         let hist = tmp.path().join(".zsh_history");
         std::fs::write(&hist, ": 1700000000:0;ls\necho hi\n").expect("write");
         let v = load_from_path(Path::new("/bin/zsh"), &hist);
@@ -1410,7 +1404,7 @@ mod tests {
     fn osc_load_refuses_a_relative_path() {
         use std::path::Component;
 
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         let hist = tmp.path().join(".zsh_history");
         std::fs::write(&hist, ": 1700000000:0;ls\n").expect("write");
         // Control: the absolute path loads.
@@ -1445,7 +1439,7 @@ mod tests {
 
     #[test]
     fn osc_load_accepts_zhistory_and_histfile_for_zsh() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         for name in [".zhistory", ".histfile"] {
             let hist = tmp.path().join(name);
             std::fs::write(&hist, ": 1700000000:0;from-osc\n").expect("write");
@@ -1458,7 +1452,7 @@ mod tests {
     fn osc_load_refuses_non_history_basename_even_for_a_known_shell() {
         // A readable file that is not a history file (an SSH key, say) must
         // not become palette entries just because the pane runs zsh.
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         let secret = tmp.path().join("id_ed25519");
         std::fs::write(&secret, "not-a-history-file\nsecret material\n").expect("write");
         for program in ["/bin/zsh", "/bin/bash", "/usr/bin/fish", "/bin/sh"] {
@@ -1484,7 +1478,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn osc_load_fifo_with_allowed_basename_yields_nothing_without_hanging() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         let fifo = tmp.path().join(".zsh_history");
         // mkfifo is part of coreutils on every supported unix; a missing or
         // failing one must fail this test loudly rather than skip it.
@@ -1506,7 +1500,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn osc_load_refuses_symlink_with_allowed_basename() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         let target = tmp.path().join("id_ed25519");
         std::fs::write(&target, "secret line\n").expect("write");
         let link = tmp.path().join(".zsh_history");
@@ -1520,7 +1514,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn env_load_follows_symlinked_history_file() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
         let target = tmp.path().join("real_history");
         std::fs::write(&target, "ls\n").expect("write");
         let link = tmp.path().join(".bash_history");
