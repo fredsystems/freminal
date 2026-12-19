@@ -110,11 +110,20 @@ enum OscLimit {
     Large,
     /// [`MAX_OSC_PROGRAM_STATUS_BYTES`]: the OSC number is 7501.
     ProgramStatus,
+    /// The body is already past [`MAX_OSC_PROGRAM_STATUS_BYTES`] and its OSC
+    /// number is still unfinished (no `;` yet), but it could still turn out to
+    /// be 52, 1337 or 7501. The body is a compact form of the number (see
+    /// [`canonical_selector`]) and the bytes dropped to make it compact are
+    /// counted in `dropped`. The cap is chosen when the number completes.
+    Pending,
 }
 
 impl OscLimit {
     const fn max_bytes(self) -> usize {
         match self {
+            // `Pending` has no cap of its own: a zero cap sends every byte
+            // through `overflow_if_over_cap`, which advances the selector.
+            Self::Pending => 0,
             Self::Unclassified | Self::ProgramStatus => MAX_OSC_PROGRAM_STATUS_BYTES,
             Self::Default => MAX_OSC_BYTES,
             Self::Clipboard => MAX_OSC_CLIPBOARD_BYTES,
@@ -140,6 +149,32 @@ impl OscLimit {
     }
 }
 
+/// A short form of an unfinished OSC number that `parse_param_as::<AnsiOscToken>`
+/// reads exactly as it reads `number`, and that stays equivalent when more
+/// digits (or any other byte) are appended to both.
+///
+/// The number parses as a `u16`, which accepts an optional `+` and any count of
+/// leading zeros. So the form is the digits without the `+` and without
+/// redundant leading zeros (`0` for zero). `None` when `number` is not `+`
+/// optional and digits, or its value is over `u16::MAX`: it can then never
+/// become 52, 1337 or 7501.
+fn canonical_selector(number: &[u8]) -> Option<Vec<u8>> {
+    let digits = number.strip_prefix(b"+").unwrap_or(number);
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let first_significant = digits.iter().position(|b| *b != b'0');
+    let significant = first_significant.map_or(&b"0"[..], |at| digits.get(at..).unwrap_or(b"0"));
+    // At most five significant digits can fit in a `u16`, and the length check
+    // keeps the parse below from seeing an unbounded string.
+    if significant.len() > 5 {
+        return None;
+    }
+    let value = std::str::from_utf8(significant).ok()?;
+    value.parse::<u16>().ok()?;
+    Some(significant.to_vec())
+}
+
 #[derive(Eq, PartialEq, Debug)]
 pub(crate) enum AnsiOscParserState {
     Params,
@@ -163,6 +198,11 @@ pub struct AnsiOscParser {
     pub(crate) params: Vec<u8>,
     pub(crate) intermediates: Vec<u8>,
     limit: OscLimit,
+    /// Body bytes dropped from `params` while the OSC number was unfinished and
+    /// only a compact equivalent was kept. Zero except in and after
+    /// [`OscLimit::Pending`]. Every cap is checked against `params.len() +
+    /// dropped`, the body's true length.
+    dropped: usize,
 }
 
 // OSC Sequence looks like this:
@@ -182,6 +222,7 @@ impl AnsiOscParser {
             params: Vec::new(),
             intermediates: Vec::new(),
             limit: OscLimit::Unclassified,
+            dropped: 0,
         }
     }
 
@@ -261,7 +302,7 @@ impl AnsiOscParser {
                     return ParserOutcome::Finished;
                 }
 
-                if self.params.len() > self.limit.max_bytes() {
+                if self.params.len().saturating_add(self.dropped) > self.limit.max_bytes() {
                     self.overflow_if_over_cap();
                 }
 
@@ -301,23 +342,91 @@ impl AnsiOscParser {
     fn overflow_if_over_cap(&mut self) {
         let last = self.params.last().copied().unwrap_or_default();
         let uncounted = usize::from(last == 0x1b);
-        if self.params.len().saturating_sub(uncounted) <= self.limit.max_bytes() {
-            return;
-        }
+        let counted = |parser: &Self| {
+            parser
+                .params
+                .len()
+                .saturating_add(parser.dropped)
+                .saturating_sub(uncounted)
+        };
 
-        if self.limit == OscLimit::Unclassified {
-            self.limit = OscLimit::for_body(&self.params);
-            if self.params.len().saturating_sub(uncounted) <= self.limit.max_bytes() {
-                return;
+        match self.limit {
+            // A stored ESC is the start of a terminator or ends the body at
+            // the next byte; the number cannot grow past it.
+            OscLimit::Pending => {
+                if last != 0x1b {
+                    self.advance_selector(last);
+                }
+            }
+            OscLimit::Unclassified => {
+                if counted(self) <= MAX_OSC_PROGRAM_STATUS_BYTES {
+                    return;
+                }
+                self.classify_past_smallest_cap();
+            }
+            OscLimit::Default | OscLimit::Clipboard | OscLimit::Large | OscLimit::ProgramStatus => {
             }
         }
 
+        if self.limit == OscLimit::Pending || counted(self) <= self.limit.max_bytes() {
+            return;
+        }
+
         self.state = AnsiOscParserState::Overflow {
-            total: self.params.len(),
+            total: self.params.len().saturating_add(self.dropped),
             prev: PrevByte::of(last),
         };
         self.params = Vec::new();
         self.intermediates = Vec::new();
+        self.dropped = 0;
+    }
+
+    /// Choose the cap for a body that has just grown past the smallest one.
+    ///
+    /// If the OSC number is complete (a `;` has arrived) it picks the cap. If
+    /// not, the body is all number, and only the number matters: it is kept as
+    /// its [`canonical_selector`] with the rest counted in `dropped`, and the
+    /// cap waits for the number to finish. A number that can never be 52, 1337
+    /// or 7501 takes the default cap at once and the body is kept as it is.
+    fn classify_past_smallest_cap(&mut self) {
+        if self.params.contains(&b';') {
+            self.limit = OscLimit::for_body(&self.params);
+            return;
+        }
+        match canonical_selector(&self.params) {
+            Some(canonical) => {
+                self.dropped = self.params.len().saturating_sub(canonical.len());
+                self.params = canonical;
+                self.limit = OscLimit::Pending;
+            }
+            None => self.limit = OscLimit::Default,
+        }
+    }
+
+    /// Account for `last`, the byte just appended to a still-unfinished OSC
+    /// number (`params` is a canonical selector followed by `last`).
+    ///
+    /// `;` finishes the number and picks the cap. A digit keeps the selector
+    /// canonical: a zero after a zero, or any digit after a lone zero, replaces
+    /// rather than extends it, and the dropped byte is counted. Anything else,
+    /// or a number that no longer fits in a `u16`, can never be 52, 1337 or
+    /// 7501 and takes the default cap; the body is kept as it is.
+    fn advance_selector(&mut self, last: u8) {
+        if last == b';' {
+            self.limit = OscLimit::for_body(&self.params);
+            return;
+        }
+        if !last.is_ascii_digit() {
+            self.limit = OscLimit::Default;
+            return;
+        }
+        if self.params.len() == 2 && self.params.first() == Some(&b'0') {
+            self.params.remove(0);
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        if canonical_selector(&self.params).is_none() {
+            self.limit = OscLimit::Default;
+        }
     }
 
     /// Consume one body byte of an overflowed sequence (control bytes were
@@ -783,7 +892,7 @@ mod tests {
     use crate::ansi::{FreminalAnsiParser, ParserOutcome};
     use crate::ansi_components::osc_clipboard::MAX_OSC52_WRITE_BYTES;
     use freminal_common::buffer_states::ftcs::FtcsMarker;
-    use freminal_common::buffer_states::osc::{AnsiOscType, UrlResponse};
+    use freminal_common::buffer_states::osc::{AnsiOscType, OscTarget, UrlResponse};
     use freminal_common::buffer_states::osc_color::{
         ColorRequest, DynamicColorOp, PaletteColorOp, PaletteReset,
     };
@@ -2525,6 +2634,258 @@ mod tests {
             }
             assert_eq!(parser.state, AnsiOscParserState::Params, "{prefix:?}");
         }
+    }
+
+    // ── Padded OSC numbers ──────────────────────────────────────────────────
+
+    /// `lead`, then `zeros` zeros, then `rest`.
+    fn padded(lead: &[u8], zeros: usize, rest: &[u8]) -> Vec<u8> {
+        let mut body = lead.to_vec();
+        body.resize(lead.len() + zeros, b'0');
+        body.extend_from_slice(rest);
+        body
+    }
+
+    /// What `dispatch_body` would route an OSC number to, or `None` if it
+    /// rejects the number.
+    fn target_of(number: &[u8]) -> Option<OscTarget> {
+        use crate::ansi::parse_param_as;
+        use freminal_common::buffer_states::osc::AnsiOscToken;
+
+        match parse_param_as::<AnsiOscToken>(number) {
+            Ok(Some(token)) => Some(OscTarget::from(&token)),
+            _ => None,
+        }
+    }
+
+    /// Push every byte of `body` into a fresh parser, tracking the most bytes
+    /// ever held in `params`.
+    fn push_all(body: &[u8]) -> (AnsiOscParser, usize) {
+        let mut parser = AnsiOscParser::new();
+        let mut max_held = 0_usize;
+        for &b in body {
+            assert_eq!(parser.push(b), ParserOutcome::Continue);
+            max_held = max_held.max(parser.params.len());
+        }
+        (parser, max_held)
+    }
+
+    #[test]
+    fn padded_osc_52_over_the_default_cap_is_dispatched_through_the_full_parser() {
+        // 4093 zeros put the body past the smallest cap before the number is
+        // complete; the clipboard cap must still apply once `52;` arrives.
+        let mut bytes = b"\x1b]".to_vec();
+        bytes.extend(padded(b"", 4093, b"52;c;"));
+        bytes.resize(bytes.len() + 1_200_000, b'A');
+        bytes.push(0x07);
+        let output = FreminalAnsiParser::new().push(&bytes);
+        assert!(
+            matches!(
+                output.as_slice(),
+                [TerminalOutput::OscResponse(AnsiOscType::SetClipboard(..))]
+            ),
+            "{:?}",
+            output.len()
+        );
+    }
+
+    #[test]
+    fn padded_osc_7501_past_the_cap_is_dropped_without_buffering() {
+        for lead in [&b""[..], b"+"] {
+            let body = padded(lead, 5000, b"7501;state=idle");
+            let (parser, max_held) = push_all(&body);
+            assert!(
+                matches!(parser.state, AnsiOscParserState::Overflow { .. }),
+                "{lead:?}"
+            );
+            assert_eq!(parser.params.capacity(), 0, "{lead:?}");
+            assert!(max_held <= MAX_OSC_PROGRAM_STATUS_BYTES + 1, "{max_held}");
+            let AnsiOscParserState::Overflow { total, .. } = parser.state else {
+                continue;
+            };
+            assert_eq!(total, body.len(), "{lead:?}");
+        }
+    }
+
+    #[test]
+    fn padded_osc_7501_is_never_buffered_past_the_number() {
+        // Once compacted, the number is a few bytes however long the padding.
+        let (parser, max_held) = push_all(&padded(b"", 200_000, b"750"));
+        assert_eq!(parser.limit, OscLimit::Pending);
+        assert_eq!(parser.params, b"750");
+        assert_eq!(parser.dropped, 200_000);
+        assert!(max_held <= MAX_OSC_PROGRAM_STATUS_BYTES + 1, "{max_held}");
+    }
+
+    #[test]
+    fn padded_osc_1337_keeps_the_large_cap() {
+        for lead in [&b""[..], b"+"] {
+            let body = padded(lead, 4093, b"1337;File=inline=1:");
+            let (mut parser, _) = push_all(&body);
+            assert_eq!(parser.limit, OscLimit::Large, "{lead:?}");
+            // Well past the default cap, still accumulating, counted truly.
+            let more = vec![b'x'; MAX_OSC_BYTES + 1024];
+            for &b in &more {
+                assert_eq!(parser.push(b), ParserOutcome::Continue);
+            }
+            assert_eq!(parser.state, AnsiOscParserState::Params, "{lead:?}");
+            assert_eq!(
+                parser.params.len() + parser.dropped,
+                body.len() + more.len(),
+                "{lead:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn padded_osc_52_keeps_the_clipboard_cap_and_counts_the_true_length() {
+        let body = padded(b"", 4093, b"052;c;");
+        let (mut parser, _) = push_all(&body);
+        assert_eq!(parser.limit, OscLimit::Clipboard);
+        let room = MAX_OSC_CLIPBOARD_BYTES - body.len();
+        for _ in 0..room {
+            assert_eq!(parser.push(b'A'), ParserOutcome::Continue);
+        }
+        assert_eq!(parser.state, AnsiOscParserState::Params);
+        assert_eq!(parser.push(b'A'), ParserOutcome::Continue);
+        assert!(matches!(
+            parser.state,
+            AnsiOscParserState::Overflow { total, .. } if total == MAX_OSC_CLIPBOARD_BYTES + 1
+        ));
+    }
+
+    #[test]
+    fn padded_non_special_numbers_keep_the_default_cap() {
+        for (lead, rest) in [
+            (&b""[..], &b"2;"[..]),
+            (b"+", b"2;"),
+            (b"", b"7502;"),
+            (b"", b"65536;"),
+            (b"", b"99999;"),
+            (b"", b"123456;"),
+        ] {
+            let body = padded(lead, 5000, rest);
+            let (mut parser, _) = push_all(&body);
+            assert_eq!(parser.limit, OscLimit::Default, "{lead:?} {rest:?}");
+            assert_eq!(parser.params.len() + parser.dropped, body.len());
+            // Over the smallest cap, under the default one: still accumulating.
+            for _ in 0..10_000 {
+                assert_eq!(parser.push(b'x'), ParserOutcome::Continue);
+            }
+            assert_eq!(parser.state, AnsiOscParserState::Params, "{rest:?}");
+            let more = MAX_OSC_BYTES - parser.params.len() - parser.dropped;
+            for _ in 0..more {
+                assert_eq!(parser.push(b'x'), ParserOutcome::Continue);
+            }
+            assert_eq!(parser.state, AnsiOscParserState::Params, "{rest:?}");
+            assert_eq!(parser.push(b'x'), ParserOutcome::Continue);
+            assert!(
+                matches!(parser.state, AnsiOscParserState::Overflow { .. }),
+                "{rest:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_digit_in_a_long_number_takes_the_default_cap() {
+        let body = padded(b"", 4093, b"x");
+        let (parser, _) = push_all(&body);
+        assert_eq!(parser.limit, OscLimit::Default);
+        assert_eq!(parser.params.len() + parser.dropped, body.len());
+        // What is kept still reads as the full number does.
+        assert_eq!(target_of(&parser.params), target_of(&body));
+
+        // A number that is not digits at all is kept whole.
+        let body = body_of_len(b"no-semicolon", 5000);
+        let (parser, _) = push_all(&body);
+        assert_eq!(parser.limit, OscLimit::Default);
+        assert_eq!(parser.params, body);
+        assert_eq!(parser.dropped, 0);
+    }
+
+    #[test]
+    fn compact_selector_reads_the_same_as_the_original() {
+        let cases: Vec<Vec<u8>> = vec![
+            padded(b"", 5000, b""),
+            padded(b"+", 5000, b""),
+            padded(b"", 5000, b"52"),
+            padded(b"+", 5000, b"1337"),
+            padded(b"", 5000, b"7501"),
+            padded(b"", 5000, b"65535"),
+            padded(b"", 5000, b"65536"),
+            padded(b"", 5000, b"999999"),
+            padded(b"", 5000, b"0"),
+        ];
+        for original in cases {
+            let canonical = super::canonical_selector(&original);
+            let expected = target_of(&original);
+            match canonical {
+                Some(canonical) => {
+                    assert!(canonical.len() <= 5);
+                    assert_eq!(target_of(&canonical), expected, "{canonical:?}");
+                    // And it stays equivalent when anything is appended to both.
+                    for suffix in [&b"0"[..], b"7", b"x", b"+", b"-"] {
+                        let mut full = original.clone();
+                        full.extend_from_slice(suffix);
+                        let mut short = canonical.clone();
+                        short.extend_from_slice(suffix);
+                        assert_eq!(
+                            target_of(&short),
+                            target_of(&full),
+                            "{canonical:?} {suffix:?}"
+                        );
+                    }
+                }
+                None => assert!(
+                    !matches!(
+                        expected,
+                        Some(OscTarget::Clipboard | OscTarget::ITerm2 | OscTarget::ProgramStatus)
+                    ),
+                    "{original:?}"
+                ),
+            }
+        }
+        assert_eq!(super::canonical_selector(b"+000"), Some(b"0".to_vec()));
+        assert_eq!(super::canonical_selector(b"0052"), Some(b"52".to_vec()));
+        assert_eq!(super::canonical_selector(b"+"), None);
+        assert_eq!(super::canonical_selector(b"-5"), None);
+        assert_eq!(super::canonical_selector(b"5x"), None);
+        assert_eq!(super::canonical_selector(b"65536"), None);
+    }
+
+    #[test]
+    fn terminator_while_the_number_is_unfinished_dispatches_as_without_padding() {
+        for (padding, plain) in [
+            (padded(b"", 5000, b"52"), b"52".to_vec()),
+            (padded(b"+", 5000, b"7501"), b"7501".to_vec()),
+            (padded(b"", 5000, b"0"), b"0".to_vec()),
+            (padded(b"", 5000, b"2"), b"2".to_vec()),
+            (padded(b"", 5000, b"1337"), b"1337".to_vec()),
+            (padded(b"", 5000, b"70000"), b"70000".to_vec()),
+        ] {
+            for terminator in [&b"\x07"[..], &b"\x1b\\"[..]] {
+                let mut long = padding.clone();
+                long.extend_from_slice(terminator);
+                let mut short = plain.clone();
+                short.extend_from_slice(terminator);
+                assert_eq!(
+                    feed_osc_with_outcome(&long),
+                    feed_osc_with_outcome(&short),
+                    "{plain:?} {terminator:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bare_esc_while_the_number_is_unfinished_ends_the_sequence() {
+        let mut long = padded(b"", 5000, b"52");
+        long.extend_from_slice(b"\x1b[");
+        let mut short = b"52".to_vec();
+        short.extend_from_slice(b"\x1b[");
+        assert_eq!(feed_osc_with_outcome(&long), feed_osc_with_outcome(&short));
+        let (_, outcome) = feed_osc_with_outcome(&long);
+        assert_eq!(outcome, ParserOutcome::FinishedAtEsc);
     }
 
     #[test]

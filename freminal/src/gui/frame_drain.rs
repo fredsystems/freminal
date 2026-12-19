@@ -48,6 +48,7 @@ use freminal_terminal_emulator::recording::RecordingSwap;
 use freminal_windowing::WindowId;
 use tracing::{error, trace};
 
+use super::actions::TabCloseActivation;
 use super::osc99::{
     Osc99Origin, Osc99PaneContext, Osc99PaneState, Osc99Request, PaneActivity, TabActivity,
     WindowMinimized, ZoomOcclusion,
@@ -332,7 +333,14 @@ pub(super) fn process_dead_panes(
                     // can close the window.
                     return DeadPaneOutcome::CloseWindow;
                 }
-                win.close_tab(tab_idx);
+                // A background tab was only made active above so it could be
+                // operated on; the tab sliding into its slot is not shown.
+                let activation = if is_active_tab {
+                    TabCloseActivation::RevealSuccessor
+                } else {
+                    TabCloseActivation::Background
+                };
+                win.close_tab_with(tab_idx, activation);
             }
             Err(e) => {
                 error!("Failed to close dead pane {pane_id}: {e}");

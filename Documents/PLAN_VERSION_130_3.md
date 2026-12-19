@@ -998,6 +998,35 @@ commit as R1-R9: both tests use real splits and now also assert the focus pair t
 could not deliver; the `frame_drain.rs` comment names where `process_dead_panes` is tested.
 14948 tests.
 
+### 186.7 — PR #655 review fixes
+
+**Done (2026-12-18).** Two review findings, both confirmed against the code:
+
+- **OSC cap chosen before the number was complete** (from 186.1). The body was classified the
+  first time it passed 4092 bytes even with no `;` yet, so 4093 leading zeros read as `0` and
+  froze the 1 MiB default: a padded OSC 52 over 1 MiB was dropped (`main` dispatched it), and a
+  padded 7501 was buffered to 1 MiB. Now an unfinished number past 4092 bytes is held as a
+  compact, dispatch-equivalent selector (`OscLimit::Pending`, `canonical_selector`), the dropped
+  bytes count toward the true length, and the cap is chosen when the number completes; a padded
+  7501 is dropped with nothing buffered past the number. Fuzz seed
+  `ansi_parser/osc_padded_selector`.
+- **Background dead-tab cleanup acknowledged a hidden tab** (from 186.4). `process_dead_panes`
+  makes a background tab active only to close it, so `close_tab` revealed its successor:
+  acknowledged it, cleared its bell, sent it `FocusChange(true)`. `close_tab_with` takes a
+  `TabCloseActivation`; cleanup of a background tab passes `Background`.
+
+**186.C2 — Focus event to a hidden tab on background tab close.** The `FocusChange(true)` part
+of the second finding predates this task. Fixed by the same change in 186.7.
+
+**186.C3 — `FocusChange(true)` to a background tab's surviving pane** (`process_dead_panes`, a
+pane dies and its tab survives). Investigated; no change. freminal's focus model is per tab: a
+tab switch sends no focus events, so the active pane of every tab is the one told it is focused.
+Withholding the event would leave the survivor believing it is unfocused when its tab is shown,
+since it received `FocusChange(false)` when the dead pane took focus. Its program status is not
+acknowledged (that part is gated on the visible tab). Changing the model is out of scope.
+
+Verification: 14994 tests, clippy, machete, `check-docs`, `check-windows`, `fuzz-replay`.
+
 ## Task 187 — Graphics `t=s`: no blocking open, regular objects only (v0.13.3)
 
 **Goal.** Fix a defect in completed Tasks 135/148 found by the 2026-12-18 kitty re-audit.

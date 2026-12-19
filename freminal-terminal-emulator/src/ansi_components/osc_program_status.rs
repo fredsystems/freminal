@@ -397,9 +397,9 @@ fn parse_with_item_cap(
 /// sequence that is rejected, or that has no body, pushes nothing and leaves a
 /// `debug!` line holding the reason and the body length, never the content.
 pub(super) fn handle_osc_program_status(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
-    // The OSC layer enforces this cap only for sequences it classified as 7501
-    // from the start. A number written with leading zeros reaches here as 7501
-    // after being held under a larger cap, so the cap is checked again.
+    // The OSC layer drops a 7501 body over this cap, measured on its true
+    // length even when a zero-padded number was kept in compact form. This
+    // check is defence in depth: it measures the body as received here.
     if raw_params.len() > MAX_OSC_PROGRAM_STATUS_BYTES {
         tracing::debug!(
             "OSC 7501: sequence over the size cap ignored: sequence length {}",

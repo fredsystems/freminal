@@ -97,6 +97,20 @@ pub(super) fn focus_pane_in_tabs(tabs: &mut TabManager, pane: PaneId) -> PaneFoc
     PaneFocusOutcome::Focused
 }
 
+/// Whether the tab that becomes active when a tab closes is being shown to the
+/// user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TabCloseActivation {
+    /// The closing tab is the one in view, so the tab that takes its place
+    /// becomes visible: its pane is acknowledged and told it is focused.
+    RevealSuccessor,
+    /// The closing tab was only made active temporarily, to operate on a tab
+    /// in the background, and the caller restores the tab that was in view.
+    /// Nothing that slides into the active slot is acknowledged or told it is
+    /// focused, because it never becomes visible.
+    Background,
+}
+
 /// What [`PerWindowState::select_all_in_active_pane`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SelectAllOutcome {
@@ -129,7 +143,15 @@ impl PerWindowState {
         SelectAllOutcome::Selected
     }
 
+    /// Close the tab at `index`. When it is the visible tab, the tab that
+    /// takes its place is revealed: see [`TabCloseActivation::RevealSuccessor`].
     pub(super) fn close_tab(&mut self, index: usize) {
+        self.close_tab_with(index, TabCloseActivation::RevealSuccessor);
+    }
+
+    /// Close the tab at `index` and, per `activation`, say whether the tab
+    /// that ends up active is being shown to the user.
+    pub(super) fn close_tab_with(&mut self, index: usize, activation: TabCloseActivation) {
         // If the tab being closed is the one currently being renamed,
         // clear the rename state so the inline editor doesn't linger on
         // whichever tab shifts into its position.
@@ -141,8 +163,11 @@ impl PerWindowState {
         }
         // Only the active (visible) tab closing actually transfers focus to a
         // newly-visible pane. Closing a background tab leaves the visible pane
-        // unchanged, so it must NOT receive a spurious focus event.
-        let closing_active_tab = index == self.tabs.active_index();
+        // unchanged, so it must NOT receive a spurious focus event. A caller
+        // that made the tab active only to operate on it says so with
+        // `Background`: the tab that slides into its place is not shown.
+        let closing_active_tab =
+            index == self.tabs.active_index() && activation == TabCloseActivation::RevealSuccessor;
 
         match self.tabs.close_tab(index) {
             Ok(_removed) => {
@@ -2461,6 +2486,135 @@ mod follow_up_tests {
                 "the survivor is acknowledged only when its tab is in view"
             );
         }
+    }
+
+    /// Three tabs (A, B, C) with their panes' input receivers, the window taken
+    /// out of the app's map as `update()` holds it.
+    fn three_tabs_with_receivers() -> (
+        FreminalGui,
+        PerWindowState,
+        Vec<crossbeam_channel::Receiver<InputEvent>>,
+    ) {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[3]);
+        let win = gui.windows.remove(&window_id()).expect("window 1 exists");
+        let receivers = panes
+            .into_iter()
+            .flatten()
+            .map(|(_, receiver)| receiver)
+            .collect();
+        (gui, win, receivers)
+    }
+
+    /// Mark the active pane of tab `index` as dead, so the next sweep closes it.
+    fn kill_tab_pane(win: &mut PerWindowState, index: usize) {
+        let pane = win
+            .tabs
+            .iter_mut()
+            .nth(index)
+            .and_then(Tab::active_pane_mut)
+            .expect("the tab has an active pane");
+        pane.life = crate::gui::panes::PaneLife::CloseRequested;
+    }
+
+    fn focus_gained(receiver: &crossbeam_channel::Receiver<InputEvent>) -> bool {
+        receiver
+            .try_iter()
+            .any(|event| matches!(event, InputEvent::FocusChange(true)))
+    }
+
+    #[test]
+    fn a_background_tab_dying_does_not_acknowledge_the_tab_behind_it() {
+        use crate::gui::frame_drain::{DeadPaneOutcome, process_dead_panes};
+        use crate::gui::program_status_badge::ProgramStatusBadge::Error;
+
+        let (_gui, mut win, receivers) = three_tabs_with_receivers();
+        // A (tab 0) is visible; B (tab 1) dies; C (tab 2) holds an unseen
+        // error and a bell.
+        win.tabs.switch_to(0).expect("tab 0 exists");
+        let visible = win.tabs.active_tab().id;
+        report_error_on_every_tab(&win.tabs);
+        if let Some(pane) = win.tabs.iter_mut().nth(2).and_then(Tab::active_pane_mut) {
+            pane.bell_active = true;
+        }
+        win.tabs
+            .iter_mut()
+            .next()
+            .and_then(Tab::active_pane_mut)
+            .expect("tab 0 has an active pane")
+            .mark_seen();
+        kill_tab_pane(&mut win, 1);
+        for receiver in &receivers {
+            receiver.try_iter().for_each(drop);
+        }
+
+        let outcome = process_dead_panes(
+            &mut win,
+            &freminal_terminal_emulator::recording::empty_recording_swap(),
+        );
+
+        assert_eq!(outcome, DeadPaneOutcome::Continue);
+        assert_eq!(win.tabs.tab_count(), 2, "the dead tab is gone");
+        assert_eq!(win.tabs.active_tab().id, visible, "A is still in view");
+        assert_eq!(badges_of_tabs(&win.tabs), vec![None, Some(Error)]);
+        let third = win
+            .tabs
+            .iter()
+            .nth(1)
+            .and_then(Tab::active_pane)
+            .expect("C has an active pane");
+        assert!(third.bell_active, "C's bell is not cleared");
+        assert!(
+            !focus_gained(&receivers[2]),
+            "C's pane never became visible, so it is not told it is focused"
+        );
+    }
+
+    #[test]
+    fn the_visible_tab_dying_acknowledges_and_focuses_the_tab_that_replaces_it() {
+        use crate::gui::frame_drain::{DeadPaneOutcome, process_dead_panes};
+        use crate::gui::program_status_badge::ProgramStatusBadge::Error;
+
+        let (_gui, mut win, receivers) = three_tabs_with_receivers();
+        win.tabs.switch_to(0).expect("tab 0 exists");
+        report_error_on_every_tab(&win.tabs);
+        for index in [1, 2] {
+            if let Some(pane) = win
+                .tabs
+                .iter_mut()
+                .nth(index)
+                .and_then(Tab::active_pane_mut)
+            {
+                pane.bell_active = true;
+            }
+        }
+        let successor = win.tabs.iter().nth(1).map(|tab| tab.id);
+        kill_tab_pane(&mut win, 0);
+        for receiver in &receivers {
+            receiver.try_iter().for_each(drop);
+        }
+
+        let outcome = process_dead_panes(
+            &mut win,
+            &freminal_terminal_emulator::recording::empty_recording_swap(),
+        );
+
+        assert_eq!(outcome, DeadPaneOutcome::Continue);
+        assert_eq!(win.tabs.tab_count(), 2);
+        assert_eq!(win.tabs.active_index(), 0);
+        assert_eq!(Some(win.tabs.active_tab().id), successor, "B is revealed");
+        let shown = win
+            .tabs
+            .active_tab()
+            .active_pane()
+            .expect("the revealed tab has an active pane");
+        assert!(!shown.bell_active, "the revealed pane's bell is cleared");
+        assert_eq!(
+            badges_of_tabs(&win.tabs),
+            vec![None, Some(Error)],
+            "the revealed tab is acknowledged, the other is not"
+        );
+        assert!(focus_gained(&receivers[1]), "the revealed pane is focused");
+        assert!(!focus_gained(&receivers[2]), "the other tab is not");
     }
 
     #[test]
