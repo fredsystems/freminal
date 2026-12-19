@@ -1711,6 +1711,30 @@ and make the per-handler logs payload-free. Verify: full-parser log-capture test
 Scheduled: Task 146 (v0.13.3, which adds the OSC 5522 handler and its logging), unless the
 orchestrator widens Task 186.
 
+**186.C4 resolved (2026-12-19)** on branch `fix/osc-payload-free-logs`, its own PR (maintainer
+ruling). The trace ring now redacts deny-by-default: every OSC except the structural colour and
+pointer numbers (4, 10–19, 22, 104, 110–119), and every DCS and APC, becomes
+`OSC <n> (N bytes, redacted)` (`OSC (…)` when the number is unknown or never finished, so the
+padded 7501 dropped past 64 MiB is covered), `DCS (…)` or `APC (…)` however it ends, in place
+on the ring. Titles, OSC 7, 8, 133 (kitty sends command lines in it), 1337, 1338, 66 and every
+unmapped number are redacted too, so a new handler stays redacted until it is allowlisted. Every
+handler log for those sequences, the PTY-read and parsed-output traces, the kitty file and shm
+name logs, and the GUI logs of pasted/typed text, toast text, link targets, OSC 52 selections
+and OSC 1338 paths log a length or a failure kind; DECRQSS selectors, XTGETTCAP names and OSC
+99 ids only when they look like names (`selector_for_log`). New `bench_parse_osc_heavy`: within
+the 5% gate after an in-place, allocation-free redaction (interleaved, hyperlinks +1.1%,
+prompts +4.2%).
+
+**186.C5 — Two toast-text warns have no failing-first test.** Surface: 186.C4 GUI pass.
+Impact: none on behaviour; `toast_text_pass.rs`'s two "could not shape" warns now log a length,
+verified by reading only, because `shape_cached` returns `None` only for an unloaded or
+unparsable face and `resolve_glyph` hands it loaded faces. Scope of fix: a `#[cfg(test)]` way
+in `font_manager.rs` to make a face's shaper entry `None`, then a log-capture test through the
+real toast pass. Verification: the test fails with the old `{text:?}` line. Scheduled: the
+orchestrator's review of this branch (approve the hook and do it here, or close it as covered
+by reading, as the final review judged). The `open::that` failure line in `link_open.rs` is the
+same case and needs a real opener to reach, so it is covered by reading.
+
 Verification: 15310 tests, clippy, machete, fmt, `check-docs`, `check-windows`, `fuzz-replay`.
 
 ## Task 187 — Graphics `t=s`: no blocking open, regular objects only (v0.13.3)
