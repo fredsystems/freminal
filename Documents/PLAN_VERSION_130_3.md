@@ -3098,6 +3098,36 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - Replaces arboard on X11.
 - **Tests:** an Xvfb live round trip if the dev shell has it; otherwise unit tests with the live
   test recorded as a `146.CN` entry.
+- **Done (2026-12-19).** New `freminal-clipboard/src/x11/` on `x11rb` `=0.13.2` (MIT OR
+  Apache-2.0; already in the graph through winit and arboard; no features, `RustConnection` only,
+  so the crate's own `forbid(unsafe_code)` holds). `Clipboard::x11` and `BackendKind::X11`;
+  `freminal-windowing/src/clipboard.rs` picks it for an Xlib or XCB display and falls back to
+  arboard if it cannot start.
+  - **Owner thread:** a hidden `InputOnly` window, woken by a `ClientMessage` from a send-only
+    connection. Ownership is taken at a server timestamp and confirmed, with a 3 s bounded reply
+    to the caller. It answers `TARGETS`, `TIMESTAMP` and every offered name, refuses everything
+    else (including `MULTIPLE`), and sends over-chunk data as INCR (256 KiB chunks, at most 8
+    concurrent, a 2 s stall abandons a requestor).
+  - **Reads:** one thread each under `ThreadSlots`, with their own connection, bounded by
+    `READ_STALL_TIMEOUT`/`READ_TOTAL_TIMEOUT`, incoming INCR up to `READ_CAP`. Text reads use
+    arboard's target order and keep a prefix at the cap; MIME reads follow R146.18 and fail
+    `TooLarge` over the cap. A selection this process owns answers from memory.
+  - **Exit:** as arboard did, dropping the backend hands a CLIPBOARD copy to a running clipboard
+    manager (`SAVE_TARGETS`), bounded by `HANDOFF_TIMEOUT` (500 ms; arboard uses 100 ms, but a
+    manager needs several round trips). A copy marked `x-kde-passwordManagerHint` is not handed
+    over. Drop waits at most 1.5 s.
+  - **Shared helpers:** `formats.rs` (`fold_for_listing`, moved from the Wayland guest) and
+    `fd_wait.rs` (the poll wait both backends use).
+  - **Writes** offer arboard's three UTF-8 text spellings plus `text/plain`. `STRING` and `TEXT`
+    are not offered, because ICCCM defines them as Latin-1, but they are read.
+  - **Tests:** unit tests for the pure parts. The live test `freminal-clipboard/tests/x11_clipboard.rs`
+    (skips unless `FREMINAL_X11_TEST=1`) covers text on both selections, own-copy reads,
+    ownership moving, `image/png` plus an alias, listing, INCR at 256 KiB and ±1 and about
+    5 MiB, 64 MiB exactly and one byte over, and the manager handoff through an in-process
+    stand-in. It passed every run (7 by the implementer, 2 by the task lead).
+  - **Verification:** `cargo xtask test` (15,740), clippy, machete, `cargo deny check`,
+    `check-windows`, `test-wayland`. `unsafe` scan identical to `a16fc390`. Not on a
+    callgrind-measured path. CI does not run the live X11 test yet: 146.C1.
 
 ### 146.7 — macOS backend (per Q146.1)
 
@@ -3300,6 +3330,20 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or becomes
 a scheduled `146.CN` entry.
+
+### Task 146 cleanup entries
+
+- **146.C1 — CI does not run the live X11 clipboard test.**
+  - *Surface:* 146.6 (`freminal-clipboard/tests/x11_clipboard.rs`, gated on
+    `FREMINAL_X11_TEST=1`).
+  - *Impact:* the owner thread, INCR, the read limits and the manager handoff are only proven
+    live by hand; a regression would pass CI.
+  - *Fix:* a `cargo xtask test-x11` command that runs the test under `xvfb-run` in a shell that
+    has Xvfb (`wayland-test` or `gl-pixel`), and a step in the CI job that runs
+    `test-wayland`.
+  - *Verification:* the CI job runs it and fails when the test is broken on purpose (checked
+    locally).
+  - *Scheduling:* this task, before 146.21.
 
 ## Task 185 — Layout Picker (stub, v0.13.3)
 

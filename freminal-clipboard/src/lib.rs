@@ -16,6 +16,10 @@
 mod arboard_backend;
 mod completion;
 mod error;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod fd_wait;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod formats;
 mod mime;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod read_limits;
@@ -25,6 +29,8 @@ mod thread_slots;
 mod threaded_read;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod wayland;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod x11;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -38,6 +44,8 @@ pub use mime::{
 };
 #[cfg(all(unix, not(target_os = "macos")))]
 use wayland::WaylandBackend;
+#[cfg(all(unix, not(target_os = "macos")))]
+use x11::X11Backend;
 
 /// Which system selection an operation addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -100,6 +108,8 @@ pub struct CompletedRead {
 pub enum BackendKind {
     /// A guest connection to the application's own Wayland display.
     WaylandGuest,
+    /// The X11 backend: its own selection owner on its own connection.
+    X11,
     /// The arboard crate: X11, Windows, macOS, and the Wayland fallback.
     Arboard,
 }
@@ -114,6 +124,9 @@ enum Backend {
     // Boxed: the guest holds a connection, a queue and protocol state, far
     // larger than the arboard backend.
     Wayland(Box<WaylandBackend>),
+    #[cfg(all(unix, not(target_os = "macos")))]
+    // Boxed: it holds channels, a connection and a thread handle.
+    X11(Box<X11Backend>),
 }
 
 /// A waker the facade and its backend both hold.
@@ -205,6 +218,8 @@ impl Clipboard {
             Backend::Arboard(_) => BackendKind::Arboard,
             #[cfg(all(unix, not(target_os = "macos")))]
             Backend::Wayland(_) => BackendKind::WaylandGuest,
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Backend::X11(_) => BackendKind::X11,
         }
     }
 
@@ -215,6 +230,8 @@ impl Clipboard {
             Backend::Arboard(backend) => backend.supports(kind),
             #[cfg(all(unix, not(target_os = "macos")))]
             Backend::Wayland(backend) => backend.supports(kind),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Backend::X11(_) => X11Backend::supports(kind),
         }
     }
 
@@ -230,6 +247,8 @@ impl Clipboard {
             Backend::Arboard(backend) => backend.set_text(kind, text),
             #[cfg(all(unix, not(target_os = "macos")))]
             Backend::Wayland(backend) => backend.set_text(kind, text),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Backend::X11(backend) => backend.set_text(kind, &text),
         }
     }
 
@@ -247,6 +266,8 @@ impl Clipboard {
             Backend::Arboard(backend) => backend.request_text(kind, token),
             #[cfg(all(unix, not(target_os = "macos")))]
             Backend::Wayland(backend) => backend.request_text(kind, token),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Backend::X11(backend) => backend.request_text(kind, token),
         }
     }
 
@@ -266,8 +287,10 @@ impl Clipboard {
         content: &ClipboardContent,
     ) -> Result<(), ClipboardError> {
         #[cfg(all(unix, not(target_os = "macos")))]
-        if let Backend::Wayland(backend) = &mut self.backend {
-            return backend.set_content(kind, content);
+        match &mut self.backend {
+            Backend::Wayland(backend) => return backend.set_content(kind, content),
+            Backend::X11(backend) => return backend.set_content(kind, content),
+            Backend::Arboard(_) => {}
         }
         let bytes = content
             .text_plain()
@@ -283,10 +306,18 @@ impl Clipboard {
     /// Tokens must be unique among the reads that are still outstanding.
     pub fn request_mime_list(&mut self, kind: SelectionKind, token: ReadToken) {
         #[cfg(all(unix, not(target_os = "macos")))]
-        if let Backend::Wayland(backend) = &self.backend {
-            self.shapes.remove(&token);
-            backend.request_mime_list(kind, token);
-            return;
+        match &self.backend {
+            Backend::Wayland(backend) => {
+                self.shapes.remove(&token);
+                backend.request_mime_list(kind, token);
+                return;
+            }
+            Backend::X11(backend) => {
+                self.shapes.remove(&token);
+                backend.request_mime_list(kind, token);
+                return;
+            }
+            Backend::Arboard(_) => {}
         }
         self.shapes.insert(token, ReadShape::MimeList);
         self.start_text_read(kind, token);
@@ -300,10 +331,18 @@ impl Clipboard {
     /// Tokens must be unique among the reads that are still outstanding.
     pub fn request_mime(&mut self, kind: SelectionKind, mime: &MimeType, token: ReadToken) {
         #[cfg(all(unix, not(target_os = "macos")))]
-        if let Backend::Wayland(backend) = &self.backend {
-            self.shapes.remove(&token);
-            backend.request_mime(kind, mime, token);
-            return;
+        match &self.backend {
+            Backend::Wayland(backend) => {
+                self.shapes.remove(&token);
+                backend.request_mime(kind, mime, token);
+                return;
+            }
+            Backend::X11(backend) => {
+                self.shapes.remove(&token);
+                backend.request_mime(kind, mime, token);
+                return;
+            }
+            Backend::Arboard(_) => {}
         }
         if mime.is_text_plain_spelling() {
             self.shapes.insert(token, ReadShape::Mime);
@@ -325,13 +364,15 @@ impl Clipboard {
     }
 
     /// How much of a selection's content this clipboard can carry: any format
-    /// on the Wayland guest, plain text only on arboard.
+    /// on the Wayland guest and the X11 backend, plain text only on arboard.
     #[must_use]
     pub const fn mime_support(&self, _kind: SelectionKind) -> MimeSupport {
         match &self.backend {
             Backend::Arboard(_) => MimeSupport::TextOnly,
             #[cfg(all(unix, not(target_os = "macos")))]
             Backend::Wayland(_) => WaylandBackend::MIME_SUPPORT,
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Backend::X11(_) => X11Backend::MIME_SUPPORT,
         }
     }
 
@@ -341,6 +382,8 @@ impl Clipboard {
             Backend::Arboard(backend) => backend.take_completed(),
             #[cfg(all(unix, not(target_os = "macos")))]
             Backend::Wayland(backend) => backend.take_completed(),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Backend::X11(backend) => backend.take_completed(),
         };
         done.append(&mut self.immediate);
         for read in &mut done {
@@ -353,11 +396,12 @@ impl Clipboard {
     }
 
     /// Main-thread pump for backends that need one: it dispatches the
-    /// Wayland guest's queued events and never blocks. A no-op for arboard.
+    /// Wayland guest's queued events and never blocks. A no-op for arboard
+    /// and X11.
     #[cfg(all(unix, not(target_os = "macos")))]
     pub fn dispatch(&mut self) {
         match &mut self.backend {
-            Backend::Arboard(_) => {}
+            Backend::Arboard(_) | Backend::X11(_) => {}
             Backend::Wayland(backend) => backend.dispatch(),
         }
     }

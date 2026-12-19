@@ -11,16 +11,15 @@
 
 use std::fmt;
 use std::io::{self, PipeReader, Read};
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nix::errno::Errno;
-use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use smithay_client_toolkit::data_device_manager::data_offer::{self, SelectionOffer};
 use smithay_client_toolkit::primary_selection::offer::PrimarySelectionOffer;
 
 use crate::completion::CompletionQueue;
+use crate::fd_wait::wait_readable;
 use crate::read_limits::{READ_CAP, READ_STALL_TIMEOUT, READ_TOTAL_TIMEOUT};
 use crate::{
     BackendFailure, ClipboardError, CompletedRead, MimeType, ReadOutcome, ReadToken, SelectionKind,
@@ -143,27 +142,6 @@ pub fn plan_mime_read(wanted: &MimeType, offered: &[String]) -> Option<MimeReadP
             name: name.clone(),
             format: ReadFormat::Raw,
         })
-}
-
-/// The formats to list for `names`, with every spelling of plain text
-/// reported as `text/plain`. A name that is not a valid [`MimeType`] is
-/// skipped, and each name appears once, in first-seen order.
-pub fn fold_for_listing<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<MimeType> {
-    let mut listed: Vec<MimeType> = Vec::new();
-    for name in names {
-        let Ok(mime) = MimeType::new(name) else {
-            continue;
-        };
-        let mime = if mime.is_text_plain_spelling() {
-            MimeType::text_plain()
-        } else {
-            mime
-        };
-        if !listed.contains(&mime) {
-            listed.push(mime);
-        }
-    }
-    listed
 }
 
 /// What a paste request resolves to, before anything is sent.
@@ -430,18 +408,6 @@ fn read_limited_clocked<R: Read + AsFd>(
     }
 }
 
-/// Waits up to `wait` for `fd` to have data to read, or to be closed by the
-/// writer. Returns whether it is ready; an interrupted wait is not an error.
-fn wait_readable(fd: BorrowedFd<'_>, wait: Duration) -> Result<bool, Errno> {
-    let timeout = PollTimeout::try_from(wait).unwrap_or(PollTimeout::MAX);
-    let mut fds = [PollFd::new(fd, PollFlags::POLLIN)];
-    match poll(&mut fds, timeout) {
-        Ok(ready) => Ok(ready > 0),
-        Err(Errno::EINTR) => Ok(false),
-        Err(errno) => Err(errno),
-    }
-}
-
 /// Reads `reader` on a short-lived thread named `freminal-clip-read`, decodes
 /// it as `encoding`, and pushes the result into `queue`, which also calls the
 /// waker.
@@ -539,6 +505,7 @@ fn log_read(kind: SelectionKind, result: &ReadResult) {
 #[cfg(test)]
 mod tests {
     use std::io::{PipeWriter, Write};
+    use std::os::fd::BorrowedFd;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
     use std::thread;
@@ -710,34 +677,6 @@ mod tests {
         );
         assert_eq!(plan("image/png", &["image/x-png", "text/plain"]), None);
         assert_eq!(plan("image/png", &["image/PNG"]), None);
-    }
-
-    #[test]
-    fn listing_folds_every_text_spelling_to_text_plain_once() {
-        let listed = fold_for_listing([
-            "text/plain;charset=utf-8",
-            "UTF8_STRING",
-            "STRING",
-            "TEXT",
-            "text/plain",
-            "image/png",
-        ]);
-        assert_eq!(listed, [mime("text/plain"), mime("image/png")]);
-    }
-
-    #[test]
-    fn listing_skips_invalid_names_and_keeps_first_seen_order() {
-        let long = "a".repeat(crate::MAX_MIME_TYPE_BYTES + 1);
-        let listed = fold_for_listing([
-            "image/png",
-            "",
-            "has space",
-            long.as_str(),
-            "text/html",
-            "image/png",
-        ]);
-        assert_eq!(listed, [mime("image/png"), mime("text/html")]);
-        assert_eq!(fold_for_listing([]), Vec::<MimeType>::new());
     }
 
     /// Reads a pipe holding `len` bytes with a cap of `cap`.

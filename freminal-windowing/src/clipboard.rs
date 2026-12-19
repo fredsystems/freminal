@@ -62,7 +62,7 @@ pub fn idle_control_flow(
     match (earliest_deadline, backend) {
         (Some(deadline), _) => ControlFlow::WaitUntil(deadline),
         (None, BackendKind::WaylandGuest) => ControlFlow::WaitUntil(now + FAR_WAKE),
-        (None, BackendKind::Arboard) => ControlFlow::Wait,
+        (None, BackendKind::Arboard | BackendKind::X11) => ControlFlow::Wait,
     }
 }
 
@@ -70,7 +70,9 @@ pub fn idle_control_flow(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisplayKind {
     Wayland,
-    /// X11, macOS, Windows and anything else.
+    /// X11, through Xlib or XCB.
+    X11,
+    /// macOS, Windows and anything else.
     Other,
 }
 
@@ -79,6 +81,7 @@ impl DisplayKind {
     pub(crate) const fn of(display: RawDisplayHandle) -> Self {
         match display {
             RawDisplayHandle::Wayland(_) => Self::Wayland,
+            RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_) => Self::X11,
             _ => Self::Other,
         }
     }
@@ -87,10 +90,13 @@ impl DisplayKind {
 /// Why the arboard backend was chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArboardReason {
-    /// The window is not on Wayland, so there is no guest to try.
-    NotWayland,
+    /// The window is on neither Wayland nor X11, so there is no native
+    /// backend to try.
+    NoNativeBackend,
     /// The guest could not start, and arboard is the fallback.
     GuestFailed,
+    /// The X11 backend could not start, and arboard is the fallback.
+    X11Failed,
 }
 
 /// The backend a window's display gets.
@@ -98,26 +104,37 @@ pub enum ArboardReason {
 pub enum BackendChoice<G> {
     /// The Wayland guest started; this is the clipboard it built.
     Guest(G),
+    /// The X11 backend started; this is the clipboard it built.
+    X11(G),
     /// Use `Clipboard::arboard`.
     Arboard(ArboardReason),
 }
 
 /// Choose the backend for a display of kind `display`.
 ///
-/// `start_guest` runs only on Wayland, and only once. A failure is logged and
-/// answered with the arboard fallback, never propagated: a clipboard that
-/// cannot start must not stop the terminal from starting.
+/// `start_guest` runs only on Wayland and `start_x11` only on X11, and each at
+/// most once. A failure is logged and answered with the arboard fallback,
+/// never propagated: a clipboard that cannot start must not stop the terminal
+/// from starting.
 pub fn choose_backend<G, E: Display>(
     display: DisplayKind,
     start_guest: impl FnOnce() -> Result<G, E>,
+    start_x11: impl FnOnce() -> Result<G, E>,
 ) -> BackendChoice<G> {
     match display {
-        DisplayKind::Other => BackendChoice::Arboard(ArboardReason::NotWayland),
+        DisplayKind::Other => BackendChoice::Arboard(ArboardReason::NoNativeBackend),
         DisplayKind::Wayland => match start_guest() {
             Ok(guest) => BackendChoice::Guest(guest),
             Err(error) => {
                 warn!(%error, "Wayland guest clipboard unavailable, using the fallback");
                 BackendChoice::Arboard(ArboardReason::GuestFailed)
+            }
+        },
+        DisplayKind::X11 => match start_x11() {
+            Ok(clipboard) => BackendChoice::X11(clipboard),
+            Err(error) => {
+                warn!(%error, "X11 clipboard unavailable, using the fallback");
+                BackendChoice::Arboard(ArboardReason::X11Failed)
             }
         },
     }
@@ -174,6 +191,18 @@ fn start_wayland_guest(
     _display: RawDisplayHandle,
     _waker: Waker,
 ) -> Result<Clipboard, ClipboardError> {
+    Err(ClipboardError::Unsupported)
+}
+
+/// Starts the X11 clipboard on the display named by `$DISPLAY`.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn start_x11(waker: Waker) -> Result<Clipboard, ClipboardError> {
+    Clipboard::x11(waker)
+}
+
+/// Platforms without X11 have no such backend to start.
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn start_x11(_waker: Waker) -> Result<Clipboard, ClipboardError> {
     Err(ClipboardError::Unsupported)
 }
 
@@ -428,14 +457,18 @@ impl ClipboardHost {
             .map_err(|error| debug!(%error, "window has no display handle"))
             .ok();
         let kind = raw.map_or(DisplayKind::Other, DisplayKind::of);
-        let choice = choose_backend(kind, || {
-            raw.map_or_else(
-                || Err(ClipboardError::Unavailable),
-                |raw| start_wayland_guest(raw, proxy_waker(proxy.clone())),
-            )
-        });
+        let choice = choose_backend(
+            kind,
+            || {
+                raw.map_or_else(
+                    || Err(ClipboardError::Unavailable),
+                    |raw| start_wayland_guest(raw, proxy_waker(proxy.clone())),
+                )
+            },
+            || start_x11(proxy_waker(proxy.clone())),
+        );
         let clipboard = match choice {
-            BackendChoice::Guest(clipboard) => clipboard,
+            BackendChoice::Guest(clipboard) | BackendChoice::X11(clipboard) => clipboard,
             BackendChoice::Arboard(_) => Clipboard::arboard(proxy_waker(proxy.clone())),
         };
         info!(backend = ?clipboard.backend(), "clipboard backend chosen");
@@ -531,7 +564,9 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use raw_window_handle::{WaylandDisplayHandle, XlibDisplayHandle};
+    use raw_window_handle::{
+        AppKitDisplayHandle, WaylandDisplayHandle, XcbDisplayHandle, XlibDisplayHandle,
+    };
 
     use super::*;
 
@@ -541,9 +576,13 @@ mod tests {
     }
 
     #[test]
-    fn a_deadline_wins_for_both_backends() {
+    fn a_deadline_wins_for_every_backend() {
         let (now, deadline) = now_and_deadline();
-        for backend in [BackendKind::WaylandGuest, BackendKind::Arboard] {
+        for backend in [
+            BackendKind::WaylandGuest,
+            BackendKind::X11,
+            BackendKind::Arboard,
+        ] {
             assert_eq!(
                 idle_control_flow(backend, Some(deadline), now),
                 ControlFlow::WaitUntil(deadline),
@@ -562,53 +601,118 @@ mod tests {
     }
 
     #[test]
-    fn arboard_idles_on_wait() {
-        assert_eq!(
-            idle_control_flow(BackendKind::Arboard, None, Instant::now()),
-            ControlFlow::Wait
-        );
+    fn arboard_and_x11_idle_on_wait() {
+        for backend in [BackendKind::Arboard, BackendKind::X11] {
+            assert_eq!(
+                idle_control_flow(backend, None, Instant::now()),
+                ControlFlow::Wait,
+                "{backend:?}"
+            );
+        }
     }
 
     #[test]
     fn display_kind_follows_the_raw_handle() {
         let wayland = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(NonNull::dangling()));
         let xlib = RawDisplayHandle::Xlib(XlibDisplayHandle::new(None, 0));
+        let xcb = RawDisplayHandle::Xcb(XcbDisplayHandle::new(None, 0));
+        let appkit = RawDisplayHandle::AppKit(AppKitDisplayHandle::new());
         assert_eq!(DisplayKind::of(wayland), DisplayKind::Wayland);
-        assert_eq!(DisplayKind::of(xlib), DisplayKind::Other);
+        assert_eq!(DisplayKind::of(xlib), DisplayKind::X11);
+        assert_eq!(DisplayKind::of(xcb), DisplayKind::X11);
+        assert_eq!(DisplayKind::of(appkit), DisplayKind::Other);
+    }
+
+    /// Counts how often each starter ran and what each answers.
+    struct Starters {
+        guest_runs: AtomicUsize,
+        x11_runs: AtomicUsize,
+    }
+
+    impl Starters {
+        const fn new() -> Self {
+            Self {
+                guest_runs: AtomicUsize::new(0),
+                x11_runs: AtomicUsize::new(0),
+            }
+        }
+
+        fn choose(
+            &self,
+            display: DisplayKind,
+            guest: Result<u8, ClipboardError>,
+            x11: Result<u8, ClipboardError>,
+        ) -> BackendChoice<u8> {
+            choose_backend(
+                display,
+                || {
+                    self.guest_runs.fetch_add(1, Ordering::SeqCst);
+                    guest
+                },
+                || {
+                    self.x11_runs.fetch_add(1, Ordering::SeqCst);
+                    x11
+                },
+            )
+        }
+
+        fn runs(&self) -> (usize, usize) {
+            (
+                self.guest_runs.load(Ordering::SeqCst),
+                self.x11_runs.load(Ordering::SeqCst),
+            )
+        }
     }
 
     #[test]
     fn a_working_guest_is_chosen_on_wayland() {
-        let choice = choose_backend(DisplayKind::Wayland, || Ok::<_, ClipboardError>(7_u8));
+        let starters = Starters::new();
+        let choice = starters.choose(DisplayKind::Wayland, Ok(7), Ok(8));
         assert_eq!(choice, BackendChoice::Guest(7));
+        assert_eq!(starters.runs(), (1, 0), "only the guest is tried, once");
     }
 
     #[test]
     fn a_failed_guest_falls_back_to_arboard() {
-        let choice: BackendChoice<u8> =
-            choose_backend(DisplayKind::Wayland, || Err(ClipboardError::Unavailable));
+        let starters = Starters::new();
+        let choice = starters.choose(
+            DisplayKind::Wayland,
+            Err(ClipboardError::Unavailable),
+            Ok(8),
+        );
         assert_eq!(choice, BackendChoice::Arboard(ArboardReason::GuestFailed));
+        assert_eq!(starters.runs(), (1, 0));
     }
 
     #[test]
-    fn the_guest_is_not_tried_off_wayland() {
-        let tried = AtomicUsize::new(0);
-        let choice: BackendChoice<u8> = choose_backend(DisplayKind::Other, || {
-            tried.fetch_add(1, Ordering::SeqCst);
-            Ok::<_, ClipboardError>(1)
-        });
-        assert_eq!(choice, BackendChoice::Arboard(ArboardReason::NotWayland));
-        assert_eq!(tried.load(Ordering::SeqCst), 0);
+    fn the_x11_backend_is_chosen_on_x11() {
+        let starters = Starters::new();
+        let choice = starters.choose(DisplayKind::X11, Ok(7), Ok(8));
+        assert_eq!(choice, BackendChoice::X11(8));
+        assert_eq!(
+            starters.runs(),
+            (0, 1),
+            "only the X11 backend is tried, once"
+        );
     }
 
     #[test]
-    fn the_guest_is_tried_once() {
-        let tried = AtomicUsize::new(0);
-        let _: BackendChoice<u8> = choose_backend(DisplayKind::Wayland, || {
-            tried.fetch_add(1, Ordering::SeqCst);
-            Err(ClipboardError::Unavailable)
-        });
-        assert_eq!(tried.load(Ordering::SeqCst), 1);
+    fn a_failed_x11_backend_falls_back_to_arboard() {
+        let starters = Starters::new();
+        let choice = starters.choose(DisplayKind::X11, Ok(7), Err(ClipboardError::Unavailable));
+        assert_eq!(choice, BackendChoice::Arboard(ArboardReason::X11Failed));
+        assert_eq!(starters.runs(), (0, 1));
+    }
+
+    #[test]
+    fn no_native_backend_is_tried_elsewhere() {
+        let starters = Starters::new();
+        let choice = starters.choose(DisplayKind::Other, Ok(7), Ok(8));
+        assert_eq!(
+            choice,
+            BackendChoice::Arboard(ArboardReason::NoNativeBackend)
+        );
+        assert_eq!(starters.runs(), (0, 0));
     }
 
     #[test]

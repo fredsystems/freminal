@@ -34,6 +34,7 @@ use wayland_client::globals::registry_queue_init;
 use wayland_client::{Connection, EventQueue};
 
 use crate::completion::CompletionQueue;
+use crate::formats::fold_for_listing;
 use crate::{
     Backend, Clipboard, ClipboardContent, ClipboardError, CompletedRead, MimeSupport, MimeType,
     ReadOutcome, ReadToken, SelectionKind, Waker,
@@ -285,13 +286,13 @@ impl WaylandBackend {
     /// offer; empty when there is neither.
     fn formats(&self, kind: SelectionKind) -> Vec<MimeType> {
         if let Some(content) = self.state.own_content(kind) {
-            return offer::fold_for_listing(content.offered_types().iter().map(MimeType::as_str));
+            return fold_for_listing(content.offered_types().iter().map(MimeType::as_str));
         }
         self.state
             .current_offer(kind)
             .map_or_else(Vec::new, |offer| {
                 let names = offer.mime_types();
-                offer::fold_for_listing(names.iter().map(String::as_str))
+                fold_for_listing(names.iter().map(String::as_str))
             })
     }
 

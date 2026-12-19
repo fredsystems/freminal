@@ -164,6 +164,11 @@ winapi = "0.3.9"
 # off (see its entry above); re-enabling its defaults reintroduces ttf-parser.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "wayland", "wayland-csd-adwaita-notitle", "wayland-dlopen", "x11"] }
 winreg = "0.56.0"
+# The X11 clipboard backend's protocol library. Pinned exactly and to the
+# version winit and arboard already pull in, so the graph holds one copy. Only
+# `RustConnection` is used (the pure-Rust connection); the `allow-unsafe-code`
+# feature, and with it the libxcb connection, stays off.
+x11rb = "=0.13.2"
 # Direct dependency for the Linux/BSD notification service: one D-Bus
 # connection carries every Linux/BSD notification (OSC 99, OSC 9 / 777,
 # OSC 133 D and the Settings "Test Notification" button). It owns
