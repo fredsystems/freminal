@@ -147,6 +147,15 @@ pub enum PacedProgress {
     Yielded,
 }
 
+/// Whether one pump queued any chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PumpQueued {
+    /// At least one chunk was queued.
+    AnyChunk,
+    /// No chunk was queued.
+    NoChunk,
+}
+
 /// One running source and the chunk it produced that did not fit yet.
 struct Entry {
     owner: ProtocolOwner,
@@ -272,7 +281,7 @@ impl PacedReplies {
             return PacedProgress::Idle;
         }
 
-        let mut queued_any = false;
+        let mut queued = PumpQueued::NoChunk;
         let mut queued_bytes = 0_usize;
         let mut queued_chunks = 0_usize;
         // Consecutive turns that produced nothing: once it covers every
@@ -314,7 +323,7 @@ impl PacedReplies {
                     chunk.clear();
                     self.scratch = chunk;
                     self.entries.push_back(entry);
-                    queued_any = true;
+                    queued = PumpQueued::AnyChunk;
                     waiting_streak = 0;
                     if queued_bytes >= MAX_PACED_BYTES_PER_PUMP
                         || queued_chunks >= MAX_PACED_CHUNKS_PER_PUMP
@@ -334,7 +343,7 @@ impl PacedReplies {
             }
         };
 
-        self.note_outcome(progress, trigger, queued_any);
+        self.note_outcome(progress, trigger, queued);
         progress
     }
 
@@ -343,7 +352,7 @@ impl PacedReplies {
     /// Any queued chunk resets the delay to the minimum. A blocked pump that
     /// queued nothing arms the retry at the current delay, and only a timer
     /// pump, whose last retry has just failed, doubles it first.
-    fn note_outcome(&mut self, progress: PacedProgress, trigger: PumpTrigger, queued_any: bool) {
+    fn note_outcome(&mut self, progress: PacedProgress, trigger: PumpTrigger, queued: PumpQueued) {
         match progress {
             PacedProgress::Idle => {
                 self.retry = None;
@@ -356,7 +365,7 @@ impl PacedReplies {
                 self.next_delay = PACED_REPLY_RETRY_MIN;
             }
             PacedProgress::Blocked => {
-                if queued_any {
+                if queued == PumpQueued::AnyChunk {
                     self.next_delay = PACED_REPLY_RETRY_MIN;
                 } else if trigger == PumpTrigger::Timer {
                     self.next_delay = self.next_delay.saturating_mul(2).min(PACED_REPLY_RETRY_MAX);

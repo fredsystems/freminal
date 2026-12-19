@@ -1668,8 +1668,9 @@ fn bench_kitty_place(c: &mut Criterion) {
 //   whether or not a transfer is running.
 // - `drain_64_chunks`: one source emitting 64 bodies of about 5.5 KiB (a
 //   4096-byte file chunk after base64, plus keys) into an unbounded reply
-//   channel, pumped to completion. The setup drains the channel and builds the
-//   source, so the timed region is the pump alone.
+//   channel, pumped to completion. Each run gets a fresh handler, channel and
+//   source in setup, so the timed region is the pump alone and no run starts
+//   behind another run's queued replies.
 // ---------------------------------------------------------------
 fn bench_paced_replies(c: &mut Criterion) {
     use freminal_common::pty_write::PtyWrite;
@@ -1704,32 +1705,54 @@ fn bench_paced_replies(c: &mut Criterion) {
         u64::try_from(CHUNKS * BODY_BYTES).unwrap(),
     ));
     group.bench_function("drain_64_chunks", |b| {
-        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
-        let mut handler = TerminalHandler::new(80, 24);
-        handler.set_write_tx(tx);
+        /// One timed run's inputs. The receiver lives as long as the handler,
+        /// so the channel is open for the pump and dropped with the fixture,
+        /// outside timing.
+        struct Fixture {
+            handler: TerminalHandler,
+            rx: crossbeam_channel::Receiver<PtyWrite>,
+            source: Option<Bodies>,
+        }
+
         let bodies: VecDeque<String> = (0..CHUNKS)
             .map(|i| format!("5113;i={i};{}", "A".repeat(BODY_BYTES)))
             .collect();
         let owner = ProtocolOwner::FileTransfer(SessionKey::new(1));
+        // A fresh handler and channel per run: replies queued by one run must
+        // not eat the paced ceiling of the next.
+        let fixture = || {
+            let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+            let mut handler = TerminalHandler::new(80, 24);
+            handler.set_write_tx(tx);
+            Fixture {
+                handler,
+                rx,
+                source: Some(Bodies(bodies.clone())),
+            }
+        };
 
         // One pump, outside timing, to confirm the whole run is written.
-        let _ = handler.start_paced_replies(owner, Box::new(Bodies(bodies.clone())));
-        assert_eq!(
-            handler.pump_paced_replies(PumpTrigger::Activity),
-            PacedProgress::Idle
-        );
-        assert_eq!(rx.try_iter().count(), CHUNKS);
+        {
+            let mut check = fixture();
+            let source = check.source.take().unwrap();
+            let _ = check.handler.start_paced_replies(owner, Box::new(source));
+            assert_eq!(
+                check.handler.pump_paced_replies(PumpTrigger::Activity),
+                PacedProgress::Idle
+            );
+            assert_eq!(check.rx.try_iter().count(), CHUNKS);
+        }
 
-        b.iter_batched(
-            || {
-                while rx.try_recv().is_ok() {}
-                Bodies(bodies.clone())
+        // Each input holds about 350 KiB of bodies, so batches stay small.
+        b.iter_batched_ref(
+            fixture,
+            |run| {
+                if let Some(source) = run.source.take() {
+                    let _ = run.handler.start_paced_replies(owner, Box::new(source));
+                }
+                std::hint::black_box(run.handler.pump_paced_replies(PumpTrigger::Activity))
             },
-            |source| {
-                let _ = handler.start_paced_replies(owner, Box::new(source));
-                std::hint::black_box(handler.pump_paced_replies(PumpTrigger::Activity))
-            },
-            BatchSize::SmallInput,
+            BatchSize::LargeInput,
         );
     });
 
@@ -2260,17 +2283,26 @@ fn report_emulator_memory(label: &str, state: &str, emulator: &TerminalEmulator)
 
 /// About 4 KiB of output: lines of text, each optionally followed by a block of
 /// queries the handler answers.
-fn reply_path_payload(with_queries: bool) -> Vec<u8> {
+fn reply_path_payload(kind: ReplyPayload) -> Vec<u8> {
     let line = b"Hello, world! This is a plain ASCII line with no escapes.\r\n";
     let queries: &[u8] = b"\x1b[c\x1b[6n\x1b[5n\x1b]10;?\x1b\\";
     let mut out = Vec::with_capacity(4096 + queries.len());
     while out.len() < 4096 {
         out.extend_from_slice(line);
-        if with_queries {
+        if kind == ReplyPayload::QueriesMixed {
             out.extend_from_slice(queries);
         }
     }
     out
+}
+
+/// Whether the `bench_reply_path` payload carries queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplyPayload {
+    /// Lines of text, each followed by a block of queries the handler answers.
+    QueriesMixed,
+    /// The same lines with no queries.
+    TextOnly,
 }
 
 fn bench_reply_path(c: &mut Criterion) {
@@ -2297,8 +2329,11 @@ fn bench_reply_path(c: &mut Criterion) {
 
     let mut group = c.benchmark_group("bench_reply_path");
 
-    for (id, with_queries) in [("queries_mixed_4096", true), ("text_only_4096", false)] {
-        let payload = reply_path_payload(with_queries);
+    for (id, kind) in [
+        ("queries_mixed_4096", ReplyPayload::QueriesMixed),
+        ("text_only_4096", ReplyPayload::TextOnly),
+    ] {
+        let payload = reply_path_payload(kind);
 
         // Outside timing: queries are answered, nothing is dropped, and the
         // byte counter saw the replies.
@@ -2306,11 +2341,14 @@ fn bench_reply_path(c: &mut Criterion) {
             let (mut state, rx, queued) = fixture();
             state.handle_incoming_data(&payload);
             assert_eq!(state.handler.dropped_replies(), 0);
-            if with_queries {
-                assert!(!rx.is_empty(), "queries must be answered");
-                assert!(queued.load(Ordering::Relaxed) > 0);
-            } else {
-                assert_eq!(rx.len(), 0, "text alone must not be answered");
+            match kind {
+                ReplyPayload::QueriesMixed => {
+                    assert!(!rx.is_empty(), "queries must be answered");
+                    assert!(queued.load(Ordering::Relaxed) > 0);
+                }
+                ReplyPayload::TextOnly => {
+                    assert_eq!(rx.len(), 0, "text alone must not be answered");
+                }
             }
         }
 
@@ -2318,11 +2356,13 @@ fn bench_reply_path(c: &mut Criterion) {
             u64::try_from(payload.len()).unwrap_or(u64::MAX),
         ));
         group.bench_function(id, |b| {
-            b.iter_batched(
+            // By reference: the state, receiver and queued replies are dropped
+            // by the harness after the timed region.
+            b.iter_batched_ref(
                 fixture,
-                |(mut state, rx, queued)| {
+                |(state, rx, queued)| {
                     state.handle_incoming_data(&payload);
-                    std::hint::black_box((&state, &rx, &queued));
+                    std::hint::black_box((&*state, &*rx, &*queued));
                 },
                 BatchSize::SmallInput,
             );

@@ -2300,6 +2300,23 @@ listed below.
   - R5: a compile-time assertion keeps `InputEvent` at 56 bytes or less.
   - R6: the C12 commit also carried plan bookkeeping. It cannot be split without rewriting
     history, so future ruling records go in `docs:` commits.
+- **102.C14 — PR #665 review fixes (2026-12-19).** All five review findings held, and all are
+  fixed.
+  - `drain_64_chunks` now builds a fresh handler and channel per run. Before, the runs shared
+    one queue, and from about the fourth run the timed pump was stalled behind the paced
+    ceiling.
+  - `reply_path` now drops its fixture outside the timed region.
+  - `note_outcome` takes `PumpQueued::{AnyChunk, NoChunk}`, and the bench helper takes
+    `ReplyPayload::{QueriesMixed, TextOnly}`, instead of bool parameters.
+  - The `apply_consent_answer` doc now states that the registry only clears the request and
+    returns a receipt that nothing consumes yet.
+  - The paced-retry test now retries with the queue still full and asserts the backoff. It fails
+    if the retry pumps as `Activity`.
+  - *New bench figures* (core 10, ASLR off, three interleaved passes, medians):
+    - `drain_64_chunks` fell from about 12.3 µs to 8.4 µs, now that the stalled pumps are gone.
+    - `reply_path` reads higher, because each batch's fixtures now stay alive until the batch
+      ends. Against a base built with the same bench code, `queries_mixed_4096` is 71.4 µs
+      against 72.5 µs (−1.5%) and `text_only_4096` is 60.0 µs against 62.1 µs (−3.4%).
 - **S12 (fixed):** CB4 in Task 133's list is master-only text and is now labelled "(master)".
 - **S16:** the 16 KiB cap comment counted the path as 4096 raw bytes; on the wire it is base64
   (5464 bytes), and the cap still holds. Fixed with 102.C2.

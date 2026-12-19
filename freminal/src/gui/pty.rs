@@ -1430,12 +1430,12 @@ fn refuse_dropped_command(
 }
 
 /// Hand the answer to consent request `id` (the user's decision, or the reason
-/// no prompt was shown) to the emulator, whose registry routes it to the
-/// request's owner.
+/// no prompt was shown) to the emulator's registry.
 ///
-/// The receipt names the owner and what it was told (the user's decision or
-/// the not-asked reason), or says the id was not pending; the registry has already acted on it, so callers have nothing
-/// further to do with it.
+/// The registry clears the pending request and returns a receipt naming the
+/// request's owner and what it was told, or `Ignored` when the id was not
+/// pending. No subsystem consumes the receipt yet, so callers discard it;
+/// owners will act on it once they exist.
 pub(in crate::gui) fn apply_consent_answer(
     emulator: &mut TerminalEmulator,
     id: ConsentId,
@@ -5109,7 +5109,27 @@ mod tests {
             "a staged chunk does not arm the idle wake"
         );
 
-        // The writer drains the queue; the retry then writes the staged chunk.
+        // The second pump finds the queue full and stages a chunk.
+        let _ = emu.pump_paced_replies(PumpTrigger::Activity);
+        assert_eq!(write_rx.len(), PACED_REPLY_IN_FLIGHT_MESSAGES);
+        let first_delay = emu.time_until_paced_retry().expect("a chunk is staged");
+
+        // The retry fires with the queue still full: it writes nothing and, as
+        // a timer pump whose last try just failed, backs off.
+        let _ = run_paced_retry(&mut emu);
+        assert_eq!(
+            write_rx.len(),
+            PACED_REPLY_IN_FLIGHT_MESSAGES,
+            "a full queue takes nothing more"
+        );
+        let backed_off = emu.time_until_paced_retry().expect("still staged");
+        assert!(
+            backed_off > first_delay,
+            "the retry backs off: {backed_off:?} after {first_delay:?}"
+        );
+
+        // The writer drains the queue; the next retry writes the staged chunk
+        // and what follows it, and the delay starts over.
         while write_rx.try_recv().is_ok() {}
         let next = run_paced_retry(&mut emu);
 
@@ -5119,6 +5139,17 @@ mod tests {
             "the retry wrote a fresh window of chunks"
         );
         assert_eq!(next.capacity(), Some(1), "and re-armed for the next one");
+        assert_eq!(
+            emu.time_until_paced_retry(),
+            Some(std::time::Duration::ZERO),
+            "progress yields at once, and the backed-off delay is forgotten"
+        );
+        let _ = emu.pump_paced_replies(PumpTrigger::Activity);
+        assert_eq!(
+            emu.time_until_paced_retry(),
+            Some(freminal_terminal_emulator::terminal_handler::PACED_REPLY_RETRY_MIN),
+            "a blocked pump after progress retries at the minimum delay"
+        );
     }
 
     // ---------------------------------------------------------------
