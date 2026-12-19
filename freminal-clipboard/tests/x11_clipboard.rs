@@ -464,6 +464,47 @@ mod live {
         assert!(took < Duration::from_secs(3), "the handoff took {took:?}");
     }
 
+    /// A write of `count` names no server has seen: they carry this process's
+    /// id and a batch number.
+    fn fresh_names(batch: usize, count: usize) -> ClipboardContent {
+        let pid = std::process::id();
+        let names: Vec<String> = (0..count)
+            .map(|n| format!("application/x-budget-{pid}-{batch}-{n}"))
+            .collect();
+        let entries: Vec<(&str, Vec<u8>)> = names
+            .iter()
+            .map(|name| (name.as_str(), vec![1_u8]))
+            .collect();
+        content(&entries, &[])
+    }
+
+    /// Fresh names past the process budget are not offered, and a write left
+    /// with nothing to offer fails without taking the selection.
+    fn atom_budget_bounds_new_names((writer, reader): (&mut Clipboard, &mut Clipboard)) {
+        // 3 x 100 fresh names is past the budget of 256 whatever earlier
+        // scenarios spent.
+        let mut last = 0;
+        for batch in 0..3 {
+            writer
+                .set_content(SelectionKind::Clipboard, &fresh_names(batch, 100))
+                .expect("a write with some admitted names succeeds");
+            last = listed(read_list(reader, SelectionKind::Clipboard)).len();
+        }
+        assert!(last < 100, "the last write offered {last} fresh names");
+        // The budget is spent: more fresh names have nowhere to go.
+        assert_eq!(
+            writer.set_content(SelectionKind::Clipboard, &fresh_names(9, 5)),
+            Err(ClipboardError::NotRepresentable)
+        );
+        // A name the server already knows still works, and so does text.
+        writer
+            .set_content(SelectionKind::Clipboard, &fresh_names(0, 100))
+            .expect("names the server knows are free");
+        writer
+            .set_text(SelectionKind::Clipboard, "still works".to_owned())
+            .expect("text is exempt");
+    }
+
     pub fn run() {
         let mut writer = clipboard();
         let mut reader = clipboard();
@@ -473,6 +514,7 @@ mod live {
         any_format_alias_and_listing((&mut writer, &mut reader));
         series_transfers((&mut writer, &mut reader));
         the_read_limit((&mut writer, &mut reader));
+        atom_budget_bounds_new_names((&mut writer, &mut reader));
         clipboard_manager_handoff(reader, writer);
     }
 }

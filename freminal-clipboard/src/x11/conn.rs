@@ -125,15 +125,22 @@ pub fn intern_all<const N: usize>(
     atoms.try_into().map_err(|_| Failure::Protocol)
 }
 
-/// Interns `names` (any number) in one pipelined batch, creating the atoms.
+/// Interns `names` (any number) in one pipelined batch and returns the atoms
+/// in the same order; with [`Interning::ExistingOnly`] a name the server does
+/// not know comes back as `NONE`.
 ///
 /// # Errors
 ///
 /// [`Failure::Protocol`] when a request fails.
-pub fn intern_many(conn: &RustConnection, names: &[String]) -> Result<Vec<Atom>, Failure> {
+pub fn intern_many(
+    conn: &RustConnection,
+    names: &[String],
+    interning: Interning,
+) -> Result<Vec<Atom>, Failure> {
+    let existing_only = interning == Interning::ExistingOnly;
     let cookies = names
         .iter()
-        .map(|name| conn.intern_atom(false, name.as_bytes()))
+        .map(|name| conn.intern_atom(existing_only, name.as_bytes()))
         .collect::<Result<Vec<_>, _>>()?;
     cookies
         .into_iter()

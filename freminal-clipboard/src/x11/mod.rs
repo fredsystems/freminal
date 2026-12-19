@@ -13,6 +13,7 @@
 //! [`Clipboard::dispatch`] has nothing to do here: both kinds of thread own
 //! their connections outright and nothing is queued for the main thread.
 
+mod atom_budget;
 mod conn;
 mod handoff;
 mod incr;

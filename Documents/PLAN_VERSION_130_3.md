@@ -3380,6 +3380,13 @@ a scheduled `146.CN` entry.
     is not offered.
   - *Verification:* unit tests at the cap, one past, and for a known name; the live X11 test.
   - *Scheduling:* this task, right after 146.8.
+  - **Done (2026-12-19):** `x11/atom_budget.rs` (`MAX_CREATED_ATOM_NAMES` 256, one budget per
+    owner thread; freminal makes one clipboard). `set_content` checks names with only-if-exists
+    first; only unknown names spend budget, and only admitted ones are created. A write left
+    with nothing to offer fails `NotRepresentable` without taking ownership. Unit tests at the
+    cap, one past, known and repeated names; live case `atom_budget_bounds_new_names`.
+    Verified: `cargo xtask test` (15,773), clippy, `check-windows`, the live X11 test, `unsafe`
+    scan identical.
 - **146.C3 — CI does not run the live Windows clipboard test.**
   - *Surface:* 146.8 (`windows/live_tests.rs`, gated on `FREMINAL_WINDOWS_CLIPBOARD_TEST=1`).
   - *Impact:* the Windows backend's clipboard calls are only compile-checked.

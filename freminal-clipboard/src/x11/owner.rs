@@ -24,6 +24,7 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{CURRENT_TIME, NONE};
 
+use super::atom_budget::{AtomBudget, ServerKnows};
 use super::conn::{Failure, Interning, intern_all, intern_many};
 use super::handoff::{HANDOFF_TIMEOUT, Handoff, decide, is_excluded};
 use super::incr::{IncrSend, MAX_INCR_SENDS, chunk_size, needs_incr, size_hint};
@@ -177,6 +178,7 @@ pub struct Owner {
     transfers: Vec<IncrSend>,
     pending: Option<Pending>,
     chunk: usize,
+    budget: AtomBudget,
 }
 
 impl Owner {
@@ -201,6 +203,7 @@ impl Owner {
             transfers: Vec::new(),
             pending: None,
             chunk,
+            budget: AtomBudget::new(),
         }
     }
 
@@ -282,9 +285,22 @@ impl Owner {
         content: Arc<ClipboardContent>,
         reply: SyncSender<Result<(), ClipboardError>>,
     ) {
-        let started = self.request_time(&content);
+        let started = self.resolve_names(&content).and_then(|targets| {
+            if targets.is_empty() {
+                return Ok(None);
+            }
+            self.request_time()?;
+            Ok(Some(targets))
+        });
         match started {
-            Ok(targets) => {
+            Ok(None) => {
+                tracing::debug!(
+                    ?kind,
+                    "X11 clipboard has no name left to offer a copy under"
+                );
+                answer_caller(&reply, Err(ClipboardError::NotRepresentable));
+            }
+            Ok(Some(targets)) => {
                 self.pending = Some(Pending {
                     kind,
                     content,
@@ -300,9 +316,49 @@ impl Owner {
         }
     }
 
-    fn request_time(&self, content: &ClipboardContent) -> Result<Vec<(Atom, String)>, Failure> {
+    /// The atoms `content` is offered under. A name the server already knows
+    /// costs nothing; a name it must create is spent from the budget, and one
+    /// over the budget is dropped from the offer (only the count is logged).
+    fn resolve_names(
+        &mut self,
+        content: &ClipboardContent,
+    ) -> Result<Vec<(Atom, String)>, Failure> {
         let names = offered_names(content);
-        let atoms = intern_many(&self.conn, &names)?;
+        let wanted = names.len();
+        let known = intern_many(&self.conn, &names, Interning::ExistingOnly)?;
+        // `None` marks a name that is admitted and still has to be created.
+        let mut admitted: Vec<(String, Option<Atom>)> = Vec::with_capacity(names.len());
+        for (name, atom) in names.into_iter().zip(known) {
+            if atom != NONE {
+                admitted.push((name, Some(atom)));
+            } else if self.budget.admit(&name, ServerKnows::No) {
+                admitted.push((name, None));
+            }
+        }
+        let to_create: Vec<String> = admitted
+            .iter()
+            .filter(|(_, atom)| atom.is_none())
+            .map(|(name, _)| name.clone())
+            .collect();
+        let mut created = intern_many(&self.conn, &to_create, Interning::Create)?.into_iter();
+        let mut resolved = Vec::with_capacity(admitted.len());
+        for (name, atom) in admitted {
+            let atom = match atom {
+                Some(atom) => atom,
+                None => created.next().ok_or(Failure::Protocol)?,
+            };
+            resolved.push((atom, name));
+        }
+        if resolved.len() < wanted {
+            tracing::debug!(
+                dropped = wanted - resolved.len(),
+                "X11 clipboard dropped names over the atom budget"
+            );
+        }
+        Ok(resolved)
+    }
+
+    fn request_time(&self) -> Result<(), Failure> {
         self.conn.change_property(
             PropMode::APPEND,
             self.window,
@@ -313,7 +369,7 @@ impl Owner {
             &[],
         )?;
         self.conn.flush()?;
-        Ok(atoms.into_iter().zip(names).collect())
+        Ok(())
     }
 
     /// Takes the selection with the server's `time`, checks that it is ours,
