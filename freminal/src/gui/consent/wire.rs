@@ -471,6 +471,64 @@ mod tests {
     }
 
     #[test]
+    fn a_request_from_the_handler_is_prompted_and_its_decision_is_delivered_to_the_owner() {
+        use freminal_terminal_emulator::interface::TerminalEmulator;
+        use freminal_terminal_emulator::terminal_handler::{
+            ConsentOwner, ConsentReceipt, SessionKey,
+        };
+
+        let (mut gui, panes) = app(&[1]);
+        let (mut emulator, _pty_rx) = TerminalEmulator::new_headless(None);
+        let owner = ConsentOwner::FileTransfer(SessionKey::new(11));
+        let id = emulator
+            .internal
+            .handler
+            .request_consent(
+                ConsentProtocol::file_send(),
+                SessionChoice::NotOffered,
+                owner,
+            )
+            .expect("an id");
+        for command in emulator.internal.handler.take_window_commands() {
+            panes[0][0].feed.send(WindowCommand::Report(command));
+        }
+
+        pass(&mut gui, 1, None, &RecordingSink::default());
+        assert_eq!(
+            queued(&gui, 1),
+            1,
+            "the request reaches the GUI as a prompt"
+        );
+        decide(&mut gui, 1, key(egui::Key::Enter, egui::Modifiers::CTRL));
+
+        let mut receipts = Vec::new();
+        for event in panes[0][0].input.try_iter() {
+            if let InputEvent::Consent { id, decision } = event {
+                receipts.push(crate::gui::pty::apply_consent_decision(
+                    &mut emulator,
+                    id,
+                    decision,
+                ));
+            }
+        }
+        assert_eq!(
+            receipts,
+            vec![ConsentReceipt::Delivered {
+                owner,
+                decision: ConsentDecision::Allowed,
+            }]
+        );
+        assert_eq!(
+            emulator
+                .internal
+                .handler
+                .deliver_consent(id, ConsentDecision::Allowed),
+            ConsentReceipt::Ignored,
+            "the request is no longer pending"
+        );
+    }
+
+    #[test]
     fn denying_answers_denied() {
         let (mut gui, panes) = app(&[1]);
         panes[0][0].feed.send(file_request(3));

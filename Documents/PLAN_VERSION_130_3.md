@@ -1958,6 +1958,14 @@ question:
   - The consumer delivers rather than discards, through `test_support`'s `feed_window_commands`
     and `gui_with_windows`.
   - A request refused by the budget is answered `Denied` to its owner.
+- **Done (2026-12-19).** `terminal_handler/consent_requests.rs`: `ConsentRequests` (ids from 1,
+  `checked_add`, never reused), `ConsentOwner` over opaque `SessionKey` / `RequestKey`, and
+  `ConsentReceipt::{Delivered { owner, decision }, Ignored}`. The handler's `request_consent`,
+  `withdraw_consent` and `deliver_consent` replace the emulator's awaited-id set. With no owner
+  subsystem yet, routing means the receipt names the owner; 102.8 and 146.12 dispatch from
+  `deliver_consent`. RIS and DECSTR keep the registry (Q102.6). The consumer arm and the budget
+  refusal share `apply_consent_decision` in `gui/pty.rs`, tested headless and end to end in
+  `consent/wire.rs`.
 
 ### 102.2 — Withdrawal survives a full budget (133.C4)
 

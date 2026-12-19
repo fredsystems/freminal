@@ -17,6 +17,7 @@ use freminal_common::{
         cell_width::CellWidth,
         charset::CharsetState,
         command_block::CommandBlock,
+        consent::{ConsentDecision, ConsentId, ConsentProtocol, SessionChoice},
         cursor::CursorPos,
         format_tag::FormatTag,
         ftcs::FtcsState,
@@ -83,6 +84,8 @@ mod chunk_assembler;
 use chunk_assembler::BoundedChunkAssembler;
 mod color_state;
 use color_state::ColorState;
+mod consent_requests;
+pub use consent_requests::{ConsentOwner, ConsentReceipt, ConsentRequests, RequestKey, SessionKey};
 mod cursor_ops;
 mod dcs;
 mod edit_ops;
@@ -487,9 +490,44 @@ pub struct TerminalHandler {
     /// Extra cursors of the kitty multiple-cursors protocol and their shared
     /// colour pair. Not screen-scoped: a screen switch removes the cursors.
     multi_cursor: multi_cursor::MultiCursorState,
+    /// Consent requests put to the user and not yet answered or withdrawn.
+    ///
+    /// Terminal-scoped and not reset: RIS and DECSTR leave it alone, because a
+    /// transfer or clipboard request is not screen state and a reset must not
+    /// orphan a prompt the GUI is showing.
+    consent_requests: ConsentRequests,
 }
 
 impl TerminalHandler {
+    /// Ask the user for consent on behalf of `owner`.
+    ///
+    /// Queues a consent request for the GUI and returns its id, or `None`,
+    /// queuing nothing, if the id space is used up.
+    pub fn request_consent(
+        &mut self,
+        protocol: ConsentProtocol,
+        session: SessionChoice,
+        owner: ConsentOwner,
+    ) -> Option<ConsentId> {
+        self.consent_requests
+            .request(protocol, session, owner, &mut self.window_commands)
+    }
+
+    /// Withdraw a pending consent request, so the GUI removes its prompt. An
+    /// id that is not pending is ignored.
+    pub fn withdraw_consent(&mut self, id: ConsentId) {
+        self.consent_requests
+            .withdraw(id, &mut self.window_commands);
+    }
+
+    /// Route the user's answer to request `id` to the request's owner.
+    ///
+    /// The receipt names the owner and the decision; an id that is not
+    /// pending (unknown, already answered or withdrawn) is ignored.
+    pub fn deliver_consent(&mut self, id: ConsentId, decision: ConsentDecision) -> ConsentReceipt {
+        self.consent_requests.deliver(id, decision)
+    }
+
     /// Create a new terminal handler with the specified dimensions
     #[must_use]
     pub fn new(width: usize, height: usize) -> Self {
@@ -551,6 +589,7 @@ impl TerminalHandler {
             pending_osc99: notify_99::PendingOsc99::default(),
             program_status: ProgramStatusRecords::new(),
             multi_cursor: multi_cursor::MultiCursorState::default(),
+            consent_requests: ConsentRequests::new(),
         }
     }
 

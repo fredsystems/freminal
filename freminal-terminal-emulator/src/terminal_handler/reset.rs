@@ -198,6 +198,7 @@ impl TerminalHandler {
             pending_osc99,
             program_status,
             multi_cursor,
+            consent_requests: _, // not screen state; a reset must not orphan a shown prompt: survives both
         } = self;
 
         // ── Reset by both kinds ──────────────────────────────────────────
@@ -402,6 +403,42 @@ mod tests {
             .reassemble_osc99(&tail)
             .expect("the kept transfer finalizes");
         assert_eq!(finalized.title, "head-tail");
+    }
+
+    #[test]
+    fn both_resets_leave_a_pending_consent_request_pending() {
+        use crate::terminal_handler::{ConsentOwner, ConsentReceipt, SessionKey};
+        use freminal_common::buffer_states::{
+            consent::{ConsentDecision, ConsentProtocol, SessionChoice},
+            window_manipulation::WindowManipulation,
+        };
+
+        for kind in [ResetKind::Hard, ResetKind::Soft] {
+            let mut handler = TerminalHandler::new(80, 24);
+            let owner = ConsentOwner::FileTransfer(SessionKey::new(3));
+            let id = handler
+                .request_consent(
+                    ConsentProtocol::file_send(),
+                    SessionChoice::NotOffered,
+                    owner,
+                )
+                .expect("an id");
+            assert!(matches!(
+                handler.take_window_commands().as_slice(),
+                [WindowManipulation::RequestConsent { .. }]
+            ));
+
+            handler.reset(kind);
+
+            assert_eq!(
+                handler.deliver_consent(id, ConsentDecision::Allowed),
+                ConsentReceipt::Delivered {
+                    owner,
+                    decision: ConsentDecision::Allowed
+                },
+                "{kind:?} must not orphan a prompt the GUI is showing"
+            );
+        }
     }
 
     #[test]
