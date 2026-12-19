@@ -1937,6 +1937,31 @@ measurement harness where the bench table names them.
   - Runs break at block edges.
   - Scrolled-back views carry the right spans.
 - **Benchmark:** `bench_build_snapshot*` and `bench_visible_flatten`, before and after.
+- **Done (2026-12-19).** `MulticellSpan` (row, column, columns, `dy`, sizing, text) lives in
+  `freminal-common` (`buffer_states/multicell_span.rs`), so the GUI can name it without depending
+  on `freminal-buffer`.
+  - **Refinements of the Design (task lead).**
+    - On a block's top row, the `dx == 0` cell flattens as the block's text, with its visible
+      width set to the block's columns. On each lower row it flattens as one space of the same
+      width. Every other block cell is skipped. Text after a block therefore maps to the right
+      column on every row, and search still sees the text once.
+    - The span carries the block's text, so one row's slice renders on its own.
+  - `TerminalSnapshot::multicells` is `Option<Arc<[..]>>`, `None` with no blocks, following
+    `image_placements`. The shared empty `Arc` cost +9.6 % on the idle frame. The list is cached
+    on the row-epoch `Arc`, so an idle frame never asks the buffer and an unchanged frame reuses
+    the `Arc`.
+  - Row epochs compare each row's spans, ignoring the row number. Every row of a block changes
+    epoch on write, erase or a resize to the same text, and no other row does.
+    `debug_verify_epochs` passes. Format tags break at block edges.
+  - Rows marked `Absent` take the old loop.
+  - Also fixed: a rustdoc link to a private constant from 104.6, which failed `check-docs`.
+  - Tests: 10 buffer, 6 end-to-end, 2 unit; break-checks failed 1 to 9 tests each.
+  - **Gate.** Exact Ir against `9e8a3241` (and against main `bad96124`): snapshot +0.88 %
+    (+1.31 %), dirty snapshot +0.19 %, scrolled snapshot +0.53 %, idle snapshot +1.63 % (about 28
+    instructions per frame), flatten ASCII/CJK +0.15 % / +0.31 %; extract, insert and reflow
+    0.00 %. Criterion (2 runs, ASLR off, PSI 0.5 to 1.4): `build_snapshot_80x24_clean` +1.3 % in
+    both, `80x24_dirty` +1.3 % / +0.2 %, `partial_dirty` +0.1 % / +2.2 %, `bench_visible_flatten`
+    −1.1 % / −0.1 %.
 
 ### 104.12 — Shaping and rasterisation at scale
 

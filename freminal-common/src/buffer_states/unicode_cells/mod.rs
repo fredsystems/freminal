@@ -270,9 +270,9 @@ const MAX_ATTACH_TAIL_BYTES: usize = 64;
 /// The tail of a text sizing block's `text` that a code point attaches to.
 ///
 /// It decides whether, and how, a code point attaches to the block: the last
-/// grapheme cluster (so the boundary rules that look back, such as regional-indicator pairing and emoji ZWJ
-/// sequences, see all they need), or only its last code point when that
-/// cluster is longer than [`MAX_ATTACH_TAIL_BYTES`].
+/// grapheme cluster (so the boundary rules that look back, such as
+/// regional-indicator pairing and emoji ZWJ sequences, see all they need), or
+/// only its last code point when that cluster is longer than 64 bytes.
 ///
 /// A block's text may be far longer than the segmenter's per-cell cap, so the
 /// segmenter is given only this tail as the previous cell; what attaches to it

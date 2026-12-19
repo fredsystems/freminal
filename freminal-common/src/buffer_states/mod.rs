@@ -39,6 +39,8 @@ pub mod mode;
 pub mod modes;
 /// Typed commands of the kitty multiple-cursors protocol.
 pub mod multi_cursor;
+/// `MulticellSpan` — one row's slice of a text sizing block, as a snapshot carries it.
+pub mod multicell_span;
 /// OSC parameter types and inline-image data.
 pub mod osc;
 pub mod osc99_notification;

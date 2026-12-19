@@ -1838,3 +1838,106 @@ fn a_url_inside_a_block_is_detected_once() {
     let linked = tags.iter().filter(|tag| tag.url.is_some()).count();
     assert_eq!(linked, 1, "one stretch of the corpus is a link");
 }
+
+mod snapshot_spans {
+    use std::sync::Arc;
+
+    use freminal_common::buffer_states::tchar::TChar;
+    use freminal_terminal_emulator::interface::TerminalEmulator;
+
+    /// An emulator that has been fed `stream`.
+    fn emulator(stream: &[u8]) -> TerminalEmulator {
+        let mut emu = TerminalEmulator::dummy_for_bench();
+        emu.handle_incoming_data(stream);
+        emu
+    }
+
+    /// `ab`, a block two rows tall and two columns wide, then `cd`; the next
+    /// row has `ef`, then the block's lower row, then `gh`.
+    const BLOCK_STREAM: &[u8] = b"ab\x1b]66;s=2:w=1;X\x07cd\r\nef\x1b[5Ggh";
+
+    #[test]
+    fn a_snapshot_carries_one_span_per_row_of_a_block() {
+        let mut emu = emulator(BLOCK_STREAM);
+        let snap = emu.build_snapshot();
+        assert_eq!(snap.multicells().len(), 2);
+        let (top, lower) = (&snap.multicells()[0], &snap.multicells()[1]);
+        assert_eq!((top.dy, lower.dy), (0, 1));
+        assert_eq!(snap.row_base.saturating_add(0), top.row);
+        assert_eq!(top.row.saturating_add(1), lower.row);
+        assert_eq!((top.col, top.columns), (2, 2));
+        assert_eq!(top.text, TChar::Ascii(b'X'));
+        assert_eq!(lower.text, TChar::Ascii(b'X'));
+    }
+
+    #[test]
+    fn a_snapshot_without_a_block_carries_the_shared_empty_list() {
+        let mut emu = emulator(b"plain text\r\nmore");
+        let snap = emu.build_snapshot();
+        assert!(snap.multicells.is_none());
+    }
+
+    #[test]
+    fn an_unchanged_frame_reuses_the_span_list() {
+        let mut emu = emulator(BLOCK_STREAM);
+        let first = emu.build_snapshot();
+        let second = emu.build_snapshot();
+        assert!(first.multicells.is_some());
+        assert!(Arc::ptr_eq(
+            first.multicells.as_ref().unwrap(),
+            second.multicells.as_ref().unwrap()
+        ));
+
+        // A row elsewhere changed, so the window is merged again.
+        emu.handle_incoming_data(b"\x1b[10;1Hmore text");
+        let third = emu.build_snapshot();
+        assert!(!Arc::ptr_eq(&first.visible_chars, &third.visible_chars));
+        assert!(Arc::ptr_eq(
+            first.multicells.as_ref().unwrap(),
+            third.multicells.as_ref().unwrap()
+        ));
+    }
+
+    #[test]
+    fn text_after_a_block_maps_to_the_right_column_on_every_row() {
+        let mut emu = emulator(BLOCK_STREAM);
+        let snap = emu.build_snapshot();
+        let column_of = |row: usize, wanted: u8| {
+            let start = snap.row_offsets[row];
+            let mut column = 0usize;
+            for (i, ch) in snap.visible_chars[start..].iter().enumerate() {
+                if *ch == TChar::Ascii(wanted) {
+                    return Some(column);
+                }
+                if *ch == TChar::NewLine {
+                    return None;
+                }
+                column += usize::from(snap.visible_widths[start + i]);
+            }
+            None
+        };
+        assert_eq!(column_of(0, b'c'), Some(4));
+        assert_eq!(column_of(1, b'g'), Some(4));
+    }
+
+    #[test]
+    fn a_scrolled_back_snapshot_carries_the_spans_of_its_rows() {
+        let mut stream = BLOCK_STREAM.to_vec();
+        // More rows than the headless terminal is tall (100).
+        for _ in 0..160 {
+            stream.extend_from_slice(b"\r\nfiller");
+        }
+        let mut emu = emulator(&stream);
+
+        let live = emu.build_snapshot();
+        assert!(live.multicells().is_empty(), "the block scrolled out");
+
+        let top = live.max_scroll_offset;
+        assert!(top > 0);
+        emu.set_requested_scroll_offset(top);
+        let back = emu.build_snapshot();
+        assert_eq!(back.scroll_offset, top);
+        assert_eq!(back.multicells().len(), 2);
+        assert_eq!(back.multicells()[0].row, back.row_base);
+    }
+}

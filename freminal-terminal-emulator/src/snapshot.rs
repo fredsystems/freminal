@@ -47,6 +47,7 @@ use freminal_common::{
             s8c1t::S8c1t,
         },
         multi_cursor::ExtraCursors,
+        multicell_span::MulticellSpan,
         pointer_shape::PointerShape,
         program_status::{ProgramStatusApp, ProgramStatusId, ReportedState},
         progress::ProgressReport,
@@ -573,6 +574,24 @@ pub struct TerminalSnapshot {
     /// through [`TerminalSnapshot::image_placements()`].
     pub image_placements: Option<Arc<[ResolvedPlacement]>>,
 
+    /// The slices of text sizing blocks in the snapshot window, one per row a
+    /// block covers, ascending by row.
+    ///
+    /// `visible_chars` holds a block as one entry per row, with the block's
+    /// column count as that entry's `visible_widths` value, so the text around
+    /// it maps to the right columns; the block's size and text live only here.
+    /// Rows are logical [`freminal_common::buffer_states::row_number::RowNumber`]s,
+    /// like the origins of `image_placements`, so a scrolled-back window carries
+    /// the spans of exactly the rows it shows.
+    ///
+    /// A sparse list, `None` exactly when it is empty, so a snapshot of a
+    /// terminal that shows no block neither allocates nor reference-counts for
+    /// it (the clean-frame path is a handful of instructions). The `Arc` is
+    /// shared between snapshots for as long as no row of the window changed
+    /// what a block draws, so a consumer detects a change with `Arc::ptr_eq`.
+    /// Read it through [`TerminalSnapshot::multicells()`].
+    pub multicells: Option<Arc<[MulticellSpan]>>,
+
     /// The runs of Unicode placeholder cells in the snapshot window, row by row
     /// and left to right.
     ///
@@ -699,6 +718,13 @@ impl TerminalSnapshot {
         self.image_placements.as_deref().unwrap_or(&[])
     }
 
+    /// The text sizing block slices of the snapshot window, ascending by row;
+    /// empty when the window shows no block.
+    #[must_use]
+    pub fn multicells(&self) -> &[MulticellSpan] {
+        self.multicells.as_deref().unwrap_or(&[])
+    }
+
     /// The runs of Unicode placeholder cells in the snapshot window; empty when
     /// there are none.
     #[must_use]
@@ -766,6 +792,7 @@ impl TerminalSnapshot {
             )),
             images: None,
             image_placements: None,
+            multicells: None,
             image_placeholder_runs: None,
             visible_line_widths: Arc::new(Vec::new()),
             reflow_latest: ReflowGeneration::ZERO,
