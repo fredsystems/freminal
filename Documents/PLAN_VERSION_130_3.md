@@ -2192,6 +2192,38 @@ listed below.
     (`terminal_handler/protocol_owner.rs`, with `SessionKey` and `RequestKey`).
   - **R9:** ten `string_caps` seeds for 5113 and 5522.
   - **R10:** tests that only restated constants became `const` assertions.
+- **Phase 0 benchmark gate (2026-12-19).** `buffer_benches`, branch base `47e012cf` against
+  `29be5576`. The base binary was built from a `git archive` export with `bench_reply_path`
+  added; each run used a fresh `CRITERION_HOME`, with base and head interleaved and
+  `/proc/loadavg` logged. Values are medians of three passes. Rows marked † are quiet passes
+  4–5 of a five-pass re-run, because another lane's load spiked during the run.
+  - Everything not in the table is within ±3%: `build_snapshot` (all IDs), `parse_cup_writes`,
+    `parse_bursty`†, `reply_path/text_only`† and `sustained_output_at_capacity`.
+  - `parse_sgr_heavy` is 18% faster (the same layout effect).
+  - `bench_paced_replies/pump_idle`, the pump's cost on a pane with no stream, is 0.8 ns.
+
+  | Row (ordinary path)                       | Base     | Head     | Change |
+  | ----------------------------------------- | -------- | -------- | ------ |
+  | `parse_plain_text/parser_push` †          | 16.83 µs | 17.18 µs | +2.1%  |
+  | `parse_plain_text/parser_push_cjk` †      | 17.31 µs | 17.64 µs | +1.9%  |
+  | `parse_plain_text/emoji_zwj_flags` †      | 18.93 µs | 19.79 µs | +4.5%  |
+  | `parse_osc_heavy/hyperlinks`              | 1.319 ms | 1.305 ms | -1.0%  |
+  | `parse_osc_heavy/prompts`                 | 906.9 µs | 882.3 µs | -2.7%  |
+  | `parse_cursor_back/default_modes` †       | 1.053 ms | 1.116 ms | +5.9%  |
+  | `handle_incoming_data_4096`               | 58.11 µs | 56.83 µs | -2.2%  |
+  | `handle_incoming_data_cjk`                | 116.3 µs | 119.0 µs | +2.3%  |
+  | `flood_pipeline/seq_batch1`               | 80.47 µs | 83.47 µs | +3.7%  |
+  | `flood_pipeline/seq_batch64`              | 4.771 ms | 4.894 ms | +2.6%  |
+  | `reply_path/queries_mixed_4096` †         | 67.54 µs | 68.68 µs | +1.7%  |
+
+  - **The one row over 5% (`parse_cursor_back/default_modes`, +5.9%) is code layout, not new
+    work.** Phase 0 changes no parser, CSI or buffer source; the only `ansi.rs` change is a test
+    literal. `perf stat -e instructions:u` (deterministic to ±1k) puts one test-mode iteration
+    at 20.91 M instructions at base and 21.50 M at head (+2.8%). `perf diff` shows why: at the
+    base `recycle_csi_buffers` and `dispatch_csi` are inlined into `ansiparser_inner_csi`,
+    while at head both are out-of-line symbols (`ansiparser_inner_csi` -1.62%,
+    `recycle_csi_buffers` +1.31%, `dispatch_csi` +0.72%). The crate's codegen-unit layout
+    shifted as it grew. Below the 15% stop; reported to the maintainer.
 - **S12 (fixed):** CB4 in Task 133's list is master-only text and is now labelled "(master)".
 - **S16:** the 16 KiB cap comment counted the path as 4096 raw bytes; on the wire it is base64
   (5464 bytes), and the cap still holds. Fixed with 102.C2.
