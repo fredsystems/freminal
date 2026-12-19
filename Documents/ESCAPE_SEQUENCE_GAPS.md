@@ -56,6 +56,7 @@ Every sequence freminal does not fully support, most important first, then in th
 | `APC Pt ST`                                   | Other APC Sub-command                                       | apc       | stub    | low         | —       |
 | `CSI ? 1039 h`                                | Alt Sends Escape                                            | dec-mode  | stub    | low         | —       |
 | `CSI ? 42 h`                                  | DECNRCM — National Replacement Character Set Mode           | dec-mode  | stub    | low         | —       |
+| `CSI ? 5522 h`                                | Paste Events                                                | dec-mode  | partial | low         | v0.13.3 |
 | `0x01-0x04, 0x06, 0x10-0x17, 0x19, 0x1C-0x1F` | Unassigned C0 (ground state)                                | c0        | stub    | not-planned | —       |
 | `ESC % @`                                     | Select Default Character Set                                | esc       | stub    | not-planned | —       |
 | `ESC % G`                                     | Select UTF-8 Character Set                                  | esc       | stub    | not-planned | —       |

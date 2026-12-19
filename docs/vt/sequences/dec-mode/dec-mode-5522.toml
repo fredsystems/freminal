@@ -1,0 +1,30 @@
+family = "dec-mode"
+number = 5522
+name = "Paste Events"
+syntax = "CSI ? 5522 h"
+status = "partial"
+summary = "Turns paste events on or off and reports the setting; a paste is not yet sent to the program as a clipboard listing."
+description = '''
+`CSI ? 5522 h` turns paste events on and `CSI ? 5522 l` turns them off; the mode is off by default and a full or soft reset turns it off. DECRQM answers `1` while it is on and `2` while it is off, so a program that asks with `CSI ? 5522 $ p` finds the protocol (an answer of `0` or `4` would mean the terminal does not have it).
+
+Setting the mode is how a program asks to be told about a paste instead of receiving the pasted text. Freminal records the setting and reports it, and XTSAVE and XTRESTORE keep it, but a paste is still typed as before: the terminal does not yet send the program the list of clipboard types.
+'''
+internal_notes = '''
+`PasteEvents` (`freminal-common/src/buffer_states/modes/paste_events.rs`) is held on `TerminalHandler`
+and carried to the GUI as `TerminalSnapshot::paste_events`. `reset.rs` resets it for both RIS and DECSTR,
+as kitty's `do_screen_reset` does for every mode. It is in the bare XTSAVE set (`SavedModeKey::PasteEvents`).
+kitty answers DECRQM with 1 or 2; freminal matches. The paste branch that reads the snapshot field is
+what turns this entry to `done`.
+'''
+
+[[reference]]
+source = "kitty-paste-events"
+section = "Detection and Enabling"
+
+[[reference]]
+source = "kitty-clipboard"
+section = "Allowing terminal applications to respond to paste events"
+
+[gap]
+importance = "low"
+planned = "v0.13.3"

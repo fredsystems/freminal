@@ -107,6 +107,27 @@ fn decrpm_bracketed_paste_after_enable() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// Paste events (?5522)
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// kitty answers 1 when set and 2 when reset. An application reads 0 or 4 as
+/// "unsupported", so the default answer must be 2, not 0.
+#[test]
+fn decrpm_paste_events_is_reset_by_default_then_set_and_reset() {
+    let (mut state, rx) = make_state();
+    let resp = feed_and_collect(&mut state, &rx, b"\x1b[?5522$p");
+    assert_eq!(resp, "\x1b[?5522;2$y", "paste events default → Ps=2");
+
+    let _ = feed_and_collect(&mut state, &rx, b"\x1b[?5522h");
+    let resp = feed_and_collect(&mut state, &rx, b"\x1b[?5522$p");
+    assert_eq!(resp, "\x1b[?5522;1$y", "paste events after DECSET → Ps=1");
+
+    let _ = feed_and_collect(&mut state, &rx, b"\x1b[?5522l");
+    let resp = feed_and_collect(&mut state, &rx, b"\x1b[?5522$p");
+    assert_eq!(resp, "\x1b[?5522;2$y", "paste events after DECRST → Ps=2");
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
 // DECSCNM (?5)
 // ═══════════════════════════════════════════════════════════════════════════
 

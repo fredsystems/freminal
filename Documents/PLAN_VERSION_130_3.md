@@ -3481,6 +3481,15 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - Tests.
 - **What:** PE1 and CD1. DECRQM answers 1 or 2.
 - **Tests:** set, reset and query; the XTSAVE round trip; RIS and DECSTR.
+- **Done (2026-12-19).** `PasteEvents` (`modes/paste_events.rs`), `Mode::PasteEvents` for
+  `?5522`, held on `TerminalHandler` like `?2048`; DECRQM answers 1 or 2; it joins XTSAVE's
+  side-effect-free bare set; RIS and DECSTR reset it; `TerminalSnapshot::paste_events` carries it
+  to the GUI. `docs/vt`: new `dec-mode-5522.toml` (`partial` until 146.16 reports pastes), the
+  `kitty-paste-events` source, `csi-xtsave.toml`; COVERAGE and GAPS regenerated. Not a terminfo
+  capability. `state/internal.rs` gained one exhaustive-match arm. The stale OSC 5522 status and
+  user-docs lines the implementer noticed are 146.19's scope.
+  - **Verification:** `cargo xtask test` (16,066), clippy, `check-windows`, `check-macos`,
+    `vt check`, fuzz-replay, machete. Callgrind unchanged (`pty_read` +23 Ir).
 
 ### 146.16 — Paste events and the one-time password (conditional on Q146.2)
 

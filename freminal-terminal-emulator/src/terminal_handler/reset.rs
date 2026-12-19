@@ -26,7 +26,7 @@ use freminal_common::buffer_states::{
         allow_column_mode_switch::AllowColumnModeSwitch,
         application_escape_key::ApplicationEscapeKey, decanm::Decanm, decawm::Decawm,
         declrmm::Declrmm, decnrcm::Decnrcm, decom::Decom, decsdm::Decsdm, dectcem::Dectcem,
-        in_band_resize_mode::InBandResizeMode, irm::Irm,
+        in_band_resize_mode::InBandResizeMode, irm::Irm, paste_events::PasteEvents,
         private_color_registers::PrivateColorRegisters, reverse_wrap_around::ReverseWrapAround,
         s8c1t::S8c1t, xt_rev_wrap2::XtRevWrap2,
     },
@@ -84,6 +84,13 @@ const fn reset_column_mode(
 ) {
     *allow_column_mode_switch = AllowColumnModeSwitch::AllowColumnModeSwitch;
     *pre_deccolm_width = None;
+}
+
+/// Both resets turn off reverse wraparound (`?45`) and its extended form
+/// (`?1045`).
+fn reset_reverse_wrap(reverse_wrap: &mut ReverseWrapAround, xt_rev_wrap2: &mut XtRevWrap2) {
+    *reverse_wrap = ReverseWrapAround::default();
+    *xt_rev_wrap2 = XtRevWrap2::Disabled;
 }
 
 /// Both resets return the progress report to its default and forget when it
@@ -209,6 +216,7 @@ impl TerminalHandler {
             modify_other_keys_level,
             application_escape_key,
             in_band_resize_enabled,
+            paste_events,
             sixel_display_mode,
             private_color_registers,
             nrc_mode,
@@ -240,8 +248,8 @@ impl TerminalHandler {
         *modify_other_keys_level = 0;
         *insert_mode = Irm::Replace;
         *nrc_mode = Decnrcm::NrcDisabled;
-        *reverse_wrap = ReverseWrapAround::default();
-        *xt_rev_wrap2 = XtRevWrap2::Disabled;
+        reset_reverse_wrap(reverse_wrap, xt_rev_wrap2);
+        *paste_events = PasteEvents::Disabled;
         saved_modes.clear_side_effect_free(); // other saved modes survive: see `saved_modes.rs`
         // The extra cursors and their colour pair: the spec removes the
         // cursors on reset, and the colours return to unset with them.

@@ -145,6 +145,7 @@ fn reset_mode(key: SavedModeKey) -> Mode {
         SavedModeKey::PrivateColorRegisters => b"?1070",
         SavedModeKey::BracketedPaste => b"?2004",
         SavedModeKey::ColorSchemeReporting => b"?2031",
+        SavedModeKey::PasteEvents => b"?5522",
         SavedModeKey::InBandResize => b"?2048",
         SavedModeKey::LineFeed => b"20",
         SavedModeKey::Insert => b"4",
@@ -226,6 +227,7 @@ impl TerminalHandler {
             SavedModeKey::ColorSchemeReporting => {
                 Mode::ColorSchemeReporting(modes.color_scheme_reporting)
             }
+            SavedModeKey::PasteEvents => Mode::PasteEvents(self.paste_events),
             SavedModeKey::InBandResize => Mode::InBandResizeMode(self.in_band_resize_enabled),
             SavedModeKey::LineFeed => Mode::LineFeedMode(self.buffer.is_lnm_enabled()),
             SavedModeKey::Insert => Mode::Irm(self.insert_mode),

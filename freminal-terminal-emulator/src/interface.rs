@@ -146,7 +146,7 @@ use freminal_common::buffer_states::modes::{
     alternate_scroll::AlternateScroll, application_escape_key::ApplicationEscapeKey,
     decanm::Decanm, decarm::Decarm, decbkm::Decbkm, decckm::Decckm, keypad::KeypadMode, lnm::Lnm,
     meta_sends_escape::MetaSendsEscape, mouse::MouseEncoding, mouse::MouseTrack,
-    rl_bracket::RlBracket, s8c1t::S8c1t,
+    paste_events::PasteEvents, rl_bracket::RlBracket, s8c1t::S8c1t,
 };
 use freminal_common::buffer_states::multi_cursor::{
     ExtraCursorColor, ExtraCursors, ResolvedExtraCursorColor,
@@ -161,6 +161,7 @@ use freminal_common::{args::Args, buffer_states::tchar::TChar, send_or_log};
 /// Factored out so `build_snapshot` stays within Clippy's 100-line limit.
 struct SnapshotModeFields {
     bracketed_paste: RlBracket,
+    paste_events: PasteEvents,
     mouse_tracking: MouseTrack,
     mouse_encoding: MouseEncoding,
     repeat_keys: Decarm,
@@ -1291,6 +1292,7 @@ impl TerminalEmulator {
             url_tag_indices,
             scroll_changed,
             bracketed_paste: mode_fields.bracketed_paste,
+            paste_events: mode_fields.paste_events,
             mouse_tracking: mode_fields.mouse_tracking,
             mouse_encoding: mode_fields.mouse_encoding,
             repeat_keys: mode_fields.repeat_keys,
@@ -1596,6 +1598,7 @@ impl TerminalEmulator {
     fn collect_mode_fields(&self) -> SnapshotModeFields {
         SnapshotModeFields {
             bracketed_paste: self.internal.modes.bracketed_paste.clone(),
+            paste_events: self.internal.handler.paste_events(),
             mouse_tracking: self.internal.modes.mouse_tracking.clone(),
             mouse_encoding: self.internal.modes.mouse_encoding.clone(),
             repeat_keys: self.internal.modes.repeat_keys,
@@ -2292,6 +2295,21 @@ mod tests {
             ConsentReceipt::Ignored,
             "an answer is accepted once"
         );
+    }
+
+    #[test]
+    fn the_snapshot_carries_paste_events_and_a_reset_clears_it() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        assert_eq!(emu.build_snapshot().paste_events, PasteEvents::Disabled);
+
+        emu.handle_incoming_data(b"\x1b[?5522h");
+        assert_eq!(emu.build_snapshot().paste_events, PasteEvents::Enabled);
+
+        emu.handle_incoming_data(b"\x1b[?5522l");
+        assert_eq!(emu.build_snapshot().paste_events, PasteEvents::Disabled);
+
+        emu.handle_incoming_data(b"\x1b[?5522h\x1bc");
+        assert_eq!(emu.build_snapshot().paste_events, PasteEvents::Disabled);
     }
 
     #[test]

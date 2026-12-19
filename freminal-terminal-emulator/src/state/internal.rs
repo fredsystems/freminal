@@ -549,6 +549,7 @@ impl TerminalState {
             | Mode::UnknownQuery { .. }
             | Mode::ApplicationEscapeKey(_)
             | Mode::InBandResizeMode(_)
+            | Mode::PasteEvents(_)
             | Mode::GraphemeClustering(_)
             | Mode::Decsdm(_)
             | Mode::Decnrcm(_)

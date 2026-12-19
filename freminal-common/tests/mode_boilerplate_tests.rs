@@ -25,6 +25,7 @@ use freminal_common::buffer_states::modes::{
     grapheme::GraphemeClustering,
     keypad::KeypadMode,
     lnm::Lnm,
+    paste_events::PasteEvents,
     reverse_wrap_around::ReverseWrapAround,
     rl_bracket::RlBracket,
     sync_updates::SynchronizedUpdates,
@@ -338,6 +339,20 @@ test_mode_type!(
     "Colour Scheme Reporting (DEC 2031) Enabled",
     "Colour Scheme Reporting (DEC 2031) Disabled",
     "Colour Scheme Reporting (DEC 2031) Query"
+);
+
+// PasteEvents (?5522): default=Disabled, Set=Enabled, Reset=Disabled
+test_mode_type!(
+    paste_events_tests,
+    PasteEvents,
+    5522,
+    PasteEvents::Disabled,
+    PasteEvents::Enabled,
+    PasteEvents::Disabled,
+    PasteEvents::Query,
+    "Paste Events (DEC 5522) Enabled",
+    "Paste Events (DEC 5522) Disabled",
+    "Paste Events (DEC 5522) Query"
 );
 
 // XtCBlink (?12): default=Steady, Set=Blinking, Reset=Steady

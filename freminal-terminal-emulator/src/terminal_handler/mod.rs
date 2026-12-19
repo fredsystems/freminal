@@ -44,6 +44,7 @@ use freminal_common::{
         modes::lnm::Lnm,
         modes::meta_sends_eighth_bit::MetaSendsEighthBit,
         modes::numlock_overrides_keypad::NumLockOverridesKeypad,
+        modes::paste_events::PasteEvents,
         modes::private_color_registers::PrivateColorRegisters,
         modes::reverse_wrap_around::ReverseWrapAround,
         modes::s8c1t::S8c1t,
@@ -432,6 +433,11 @@ pub struct TerminalHandler {
     /// resize, allowing the application to receive resize events in the input
     /// stream instead of relying on `SIGWINCH`.
     in_band_resize_enabled: InBandResizeMode,
+    /// Whether paste events (`?5522`) are on.
+    ///
+    /// When set, a paste is reported to the application as a kitty clipboard
+    /// listing instead of being typed. The GUI reads it from the snapshot.
+    paste_events: PasteEvents,
     /// Whether Sixel Display Mode (DECSDM `?80`) is active.
     ///
     /// When set (`CSI ? 80 h`), Sixel images are placed at the cursor position
@@ -638,6 +644,7 @@ impl TerminalHandler {
             modify_other_keys_level: 0,
             application_escape_key: ApplicationEscapeKey::Reset,
             in_band_resize_enabled: InBandResizeMode::Reset,
+            paste_events: PasteEvents::Disabled,
             sixel_display_mode: Decsdm::ScrollingMode,
             private_color_registers: PrivateColorRegisters::Private,
             nrc_mode: Decnrcm::NrcDisabled,
@@ -1321,6 +1328,12 @@ impl TerminalHandler {
     #[must_use]
     pub const fn application_escape_key(&self) -> ApplicationEscapeKey {
         self.application_escape_key
+    }
+
+    /// Return the paste events mode (`?5522`) state.
+    #[must_use]
+    pub const fn paste_events(&self) -> PasteEvents {
+        self.paste_events
     }
 
     /// Returns the currently active Kitty keyboard protocol flags.
@@ -2102,6 +2115,17 @@ impl TerminalHandler {
                         SetMode::DecRst
                     };
                     self.write_csi_response(&ApplicationEscapeKey::Set.report(Some(mode)));
+                }
+
+                // ── Paste events (?5522) ──────────────────────────────
+                Mode::PasteEvents(PasteEvents::Enabled) => {
+                    self.paste_events = PasteEvents::Enabled;
+                }
+                Mode::PasteEvents(PasteEvents::Disabled) => {
+                    self.paste_events = PasteEvents::Disabled;
+                }
+                Mode::PasteEvents(PasteEvents::Query) => {
+                    self.write_csi_response(&self.paste_events.report(None));
                 }
 
                 // ── In-Band Resize Notifications (?2048) ──────────────
