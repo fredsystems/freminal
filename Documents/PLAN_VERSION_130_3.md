@@ -2341,6 +2341,116 @@ listed below.
   - kitty's RIS behaviour (the stub says sessions survive).
   - Re-check the stub's rsync wire details (FD3–FD6) against the kitten's observable behaviour.
 - **Stop:** if an answer contradicts the Design or an accepted recommendation.
+- **Done (2026-12-19).** Spec at `master` and `v0.51.1` fetched and compared: identical. kitty's
+  `file_transmission.py`, the kitten (`kittens/transfer/`) and `tools/rsync/` were read for
+  observable behaviour only (clean room). No answer contradicts the Design or a ruling. Records
+  (where spec and kitty differ, the record says which freminal follows):
+  - **R102.11 — base64.** kitty's terminal emits unpadded and decodes leniently. The kitten
+    decodes every field with `RawStdEncoding` and aborts on padding. freminal emits unpadded and
+    accepts both.
+  - **R102.12 — Never emit a key the kitten does not know.** The kitten aborts on an unknown
+    key, although the spec says unknown keys are ignored. Replies carry only `ac`, `id`, `fid`,
+    `st`, `sz`, `tt`, `n` and `d`.
+  - **R102.13 — Status strings.** `CODE` or `CODE:text`, no space after the colon. The kitten
+    matches `OK`, `STARTED`, `PROGRESS` and `CANCELED` exactly and treats anything else as an
+    error to display. kitty's error texts embed local paths and OS messages; freminal's use
+    fixed texts with no path or OS text (`freminal-trust-boundary`) (differs from kitty). The
+    refusal is exactly `EPERM:User refused the transfer`. kitty never sends `EIO`; freminal uses
+    `EIO` for read and write failures, as the spec's examples do.
+  - **R102.14 — Malformed commands.** kitty replies nothing to an unknown action, a bad enum or
+    integer, a missing `id`, or a command for an unknown id; freminal does the same. An invalid
+    `safe_string` value is treated as absent (kitty strips the bad characters) (differs from
+    kitty). The spec's encoded example has spaces around `;`, which "should be ignored", so
+    ASCII spaces around a key or value are trimmed.
+  - **R102.15 — Chunk over 4096 bytes.** kitty does not check. The kitten never sends more than
+    4096 raw bytes per `d=` in any mode (plain, zlib, rsync delta, signature), so freminal
+    enforces FS6: an over-size or undecodable `d` fails that file with `EINVAL` (differs from
+    kitty). 102.C6's ruling stands: 4096 raw bytes is about 5.5 KiB of base64, inside the 16 KiB
+    packet cap.
+  - **R102.16 — Paths.** kitty accepts a relative path that does not start with `~/` and
+    resolves it against HOME; freminal does the same (the spec's "relative to the HOME
+    directory"), then applies R102.4's confinement after resolving `..` lexically. kitty
+    accepts `..`, NUL and over-long paths and lets the OS fail; freminal refuses NUL and
+    enforces FM1's 255/4096-byte limits (`EINVAL`).
+  - **R102.17 — Duplicate `fid`** in a send session: `EINVAL` for that `fid`, the first entry
+    kept.
+  - **R102.18 — `finish`.** kitty replies nothing on success, in either direction, and the
+    kitten quits without waiting. A commit error replies a session-level error (no `fid`),
+    subject to `q`. Files still unfinished at `finish` are not committed: their temporary files
+    are deleted (kitty leaves partial files in place) (differs from kitty).
+  - **R102.19 — `receive` count.** Fewer `file` commands than `sz` wait until idle expiry. More
+    before `OK` reply `EINVAL` and drop the session (FR1). `sz` of 0 or unspecified replies
+    `ENOENT:No files found`.
+  - **R102.20 — Cancel before `OK`.** kitty drops a pending session silently. The spec says a
+    cancel at any time replies `CANCELED`, and the client must wait for it, so freminal replies
+    `CANCELED` (subject to `q`) and withdraws the prompt (differs from kitty).
+  - **R102.21 — Quiet.** kitty: `q>=1` suppresses `OK`, `STARTED`, `PROGRESS` and `CANCELED`;
+    `q=2` also suppresses errors. kitty never suppresses a directory's `OK`, the listing's final
+    `OK` with `n=` HOME, or `ENOENT:No files found`. freminal follows the spec for the directory
+    `OK` (an acknowledgement, suppressed at `q>=1`) and for errors (suppressed at `q=2`), and
+    follows kitty for the listing's `ac=file` entries and its final `OK`: they are the data of a
+    receive session and are never suppressed.
+  - **R102.22 — rsync, send direction.** `STARTED` carries `tt=rsync` only when the destination
+    exists, is a regular file with `nlink == 1`, is not a symlink, and acknowledgements are on
+    (`q=0`); otherwise `STARTED` omits `tt` and the kitten falls back to plain data. kitty
+    applies the delta to a temporary file beside the destination and renames it, as the Design
+    does.
+  - **R102.23 — zlib with rsync.** Allowed together. Only the delta is compressed, as one zlib
+    stream across all of its packets; signatures are never compressed, in either direction.
+    kitty puts no cap on inflated output; freminal inflates in bounded steps.
+  - **R102.24 — `PROGRESS`.** kitty sends it for each data packet that advances the bytes
+    written. The spec says after each data packet, so freminal sends it for every `data`
+    packet, with `sz` the cumulative bytes written; `end_data` gets `OK` instead.
+  - **R102.25 — Metadata.** kitty applies permissions, then mtime (as both atime and mtime),
+    each only when given. Directories are created with the default mode (umask applies), and
+    their metadata is applied at `finish`, deepest first, errors ignored. Links get metadata
+    without following. When `prm` is omitted, freminal keeps the replaced file's permission bits,
+    or leaves a new file at the temporary file's `0600` (kitty's rsync path gives `0600`; its
+    plain path is undefined) (differs from kitty).
+  - **R102.26 — Links.** The kitten sends a hard link's data as `fid:<id>`, while the spec shows
+    the bare id; freminal accepts both. A hard link to an untransmitted `fid` fails that file
+    with `EINVAL`. `fid:` makes a relative symlink, `fid_abs:` an absolute one to that file's
+    destination, and `path:` the literal target, which kitty does not check; freminal creates it
+    as given (FL3: a target that cannot be represented locally is not created, `EINVAL`). Any
+    other prefix is `EINVAL`. Links get `STARTED`, and `OK` with `sz` on `end_data`.
+  - **R102.27 — Session caps and expiry.** 10 per direction, per window; 10 minutes idle. Neither
+    replies: an over-cap session is ignored, an expired one dropped. kitty checks expiry lazily
+    (on the next command or a timer).
+  - **R102.28 — RIS.** kitty's reset never touches transfers (confirms R102.6).
+  - **R102.29 — rsync wire.** Confirms FD3–FD6, all little-endian, with these refinements:
+    - The header's four type fields must be 0; `block_size` 0 or over 1 MiB is rejected.
+    - The strong hash is the XXH3-64 digest as a little-endian `u64`.
+    - The `Hash` op is `u16` length 16, then the XXH3-128 digest in its canonical big-endian
+      form (high 64 bits first), over the whole output; it is the last op, and a missing one is
+      an error.
+    - `BlockRange` carries the start index and `N` additional blocks (N+1 copied).
+    - Weak hash: `a` is the byte sum, `b` the sum of `(len - i) * byte[i]`, both mod 65536,
+      weak = `a + 65536 * b`; a short final block is hashed over its own length.
+    - Block size: `round(sqrt(size))`, 6144 when the size is 0. A reader accepts any size from
+      1 to 1 MiB.
+  - **R102.30 — Receive-direction data.** The client requests data with `ac=file`, its own new
+    `fid`, and `n` = an absolute path from the listing, plus `tt=rsync` / `zip=zlib`. A
+    signature arrives as `data` packets and a bare `end_data`. The terminal sends one file at a
+    time, in request order, as `data` packets of at most 4096 bytes, the last as `end_data` with
+    the final chunk; an empty file is a bare `end_data`; a symlink's data is its target text in
+    one `end_data`.
+  - **R102.31 — Replies to `file` (send).** A directory gets `OK`; a regular file, symlink or
+    hard link gets `STARTED`. kitty adds `n=` (the local absolute path) and `sz=` (the existing
+    size) to both; the kitten does not need them, and freminal omits them so no local path
+    leaks (differs from kitty).
+  - **R102.32 — Listing.** Each entry carries `fid` (the client's), `st` (a counter from 0, as a
+    string), `pr`, `n` (absolute), `sz`, `mod`, `prm`, and `ft` except for regular files, plus
+    `d` = the target's `st` for a link whose target is listed. A failing spec replies an error
+    per client `fid` before the entries; freminal uses one uniform `ENOENT:Does not exist` for
+    every listing failure (kitty varies the code) (differs from kitty). The final `OK` has no
+    `fid` and `n` = HOME.
+  - **R102.33 — Bypass.** The `sha256:` scheme hashes `id;password`; kitty also accepts
+    `kitty-1:`, and the stock kitten sends only `kitty-1` (when `KITTY_PUBLIC_KEY` is set). A
+    `sha256:` value that does not match is refused without a prompt
+    (`EPERM:User refused the transfer`), as kitty does. Any other prefix, or none, prompts.
+  - **R102.34 — Refusals with nobody asked.** Policy `off` replies `EPERM:File transfer is
+    disabled`. A consent request the budget refused (`NotAsked`, 102.C7) replies
+    `EBUSY:Too many pending requests`. Neither says the user refused.
 
 ### 102.6 — Wire types, parser and reply serializer
 
