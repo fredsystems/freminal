@@ -693,6 +693,12 @@ overrides 0.77 / 0.96 ms. The baseline was taken under load (103.C1).
   `Documents/KITTY_PROTOCOL_REFERENCE.md`, a `changelog.d/` fragment, `cargo xtask vt check`,
   `cargo xtask lint-markdown`.
 
+**Done (2026-12-18).** Sequence entry `done` with the gap removed; `csi-decscusr` notes shape
+29; `docs/kitty-protocols.md` has a "Multiple cursors" section; the reference doc's section
+lists seven differences from kitty; fragment `changelog.d/kitty-multiple-cursors.toml`.
+COVERAGE/GAPS regenerated. ED 22 is described as not yet clearing: 103.7 updates the entry,
+the user page, the reference doc and the fragment when it hooks ED 22.
+
 ### 103.9 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `103.CN` entry.
