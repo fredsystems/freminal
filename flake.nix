@@ -496,10 +496,7 @@
                 pkgs.python313Packages.msgpack # For sequence decoder
               ]
               ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-                # FIXME: drop once nixpkgs builds cargo-llvm-cov against the LLVM that
-                # rustc 1.99 emits profiles for; its test suite fails on the profraw
-                # version mismatch, but the tool works with the toolchain llvm-tools.
-                (pkgs.cargo-llvm-cov.overrideAttrs { doCheck = false; })
+                pkgs.cargo-llvm-cov
                 pkgs.cachix
               ];
 
@@ -696,7 +693,8 @@
 
               # Lean shell for CI lint/test gates.  Omits devOnlyTools so CI
               # never builds cargo-bundle from source, and gets no Windows
-              # cross-check env/toolchain.  Used by nightly.yml.
+              # cross-check env/toolchain.  Used by ci.yml (build-and-check)
+              # and nightly.yml.
               ci = mkFreminalShell [ ] { };
 
               # Lean shell for the pixel harness: the `ci`
