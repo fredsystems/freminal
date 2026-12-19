@@ -23,10 +23,9 @@
 //!
 //! Logging is payload-safe: invalid fields are reported by a count in a single
 //! payload-free `warn!` per sequence; an adjacent `debug!` names the error
-//! classes of the skipped values (never their bytes) and the bounded raw
-//! sequence.
+//! classes of the skipped values (never their bytes) and the sequence's
+//! length.
 
-use crate::ansi_components::tracer::escape_sequence_for_log_bounded;
 use freminal_common::buffer_states::osc::AnsiOscType;
 use freminal_common::buffer_states::osc_color::{
     ColorRequest, DynamicColorOp, PaletteColorOp, PaletteReset,
@@ -117,8 +116,9 @@ impl Skipped {
     ///
     /// One payload-free `warn!` per sequence (never one per field, so a long
     /// malformed body cannot flood the log) and one `debug!` with the reason
-    /// classes and the bounded raw sequence for auditing. Nothing is logged
-    /// when no value was skipped.
+    /// classes and the sequence's length. The body is not repeated: an
+    /// invalid colour value can be any text up to the OSC size cap. Nothing
+    /// is logged when no value was skipped.
     fn log(&self, osc: &str, raw_params: &[u8]) {
         if self.count == 0 {
             return;
@@ -131,8 +131,8 @@ impl Skipped {
             .join("; ");
         tracing::warn!("{osc}: {} invalid value(s) skipped", self.count);
         tracing::debug!(
-            "{osc}: invalid value(s) skipped ({reasons}); raw sequence: \"{}\"",
-            escape_sequence_for_log_bounded(raw_params)
+            "{osc}: invalid value(s) skipped ({reasons}); sequence is {} bytes",
+            raw_params.len()
         );
     }
 }
@@ -150,8 +150,8 @@ pub(super) fn handle_osc_palette_color(raw_params: &[u8], output: &mut Vec<Termi
     if !field_count.is_multiple_of(2) {
         tracing::warn!("OSC 4: odd number of fields; whole sequence dropped");
         tracing::debug!(
-            "OSC 4: odd number of fields ({field_count}); raw sequence: \"{}\"",
-            escape_sequence_for_log_bounded(raw_params)
+            "OSC 4: odd number of fields ({field_count}); sequence is {} bytes",
+            raw_params.len()
         );
         return;
     }
@@ -684,8 +684,7 @@ mod tests {
     // Logging of skipped values
     // ------------------------------------------------------------------
 
-    /// A secret that must never appear in a `warn!` (it is only allowed in the
-    /// bounded raw-sequence `debug!`).
+    /// A secret that must never appear in any log line.
     const SECRET: &str = "s3cr3t-payload";
 
     fn captured(payload: &[u8]) -> Vec<crate::log_capture::Captured> {
@@ -757,6 +756,25 @@ mod tests {
             }),
             "{events:?}"
         );
+    }
+
+    #[test]
+    fn an_invalid_colour_body_reaches_no_log_at_any_level() {
+        for payload in [
+            format!("4;1;{SECRET};2;#12345\x07"),
+            format!("4;1;{SECRET};2\x07"),
+            format!("10;{SECRET}\x07"),
+            format!("104;{SECRET}\x07"),
+        ] {
+            let events = captured(payload.as_bytes());
+            assert!(!events.is_empty(), "the failure is still logged");
+            for (level, text) in &events {
+                assert!(
+                    !text.contains(SECRET),
+                    "{level} log holds the body of {payload:?}: {text}"
+                );
+            }
+        }
     }
 
     #[test]

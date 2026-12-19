@@ -17,7 +17,7 @@ use crate::{
     error::ParserFailures,
 };
 
-use crate::ansi_components::tracer::SequenceTracer;
+use crate::ansi_components::tracer::{SequenceTracer, StringLabel};
 use crate::error::AnsiParseError;
 use freminal_common::buffer_states::{
     charset::{CharacterSet, CharsetSlot},
@@ -574,6 +574,7 @@ impl FreminalAnsiParser {
                 // DCS (0x90) ≡ ESC P — Device Control String
                 0x90 => {
                     self.inner = ParserInner::Dcs(self.new_dcs_parser());
+                    self.seq_trace.begin_string(1);
                 }
                 // CSI (0x9B) ≡ ESC [ — Control Sequence Introducer (8-bit C1)
                 0x9B => {
@@ -587,6 +588,7 @@ impl FreminalAnsiParser {
                 // APC (0x9F) ≡ ESC _ — Application Program Command
                 0x9F => {
                     self.inner = ParserInner::Apc(ApcParser::new());
+                    self.seq_trace.begin_string(1);
                 }
                 // SS2 (0x8E) ≡ ESC N — Single Shift G2
                 0x8E => output.push(TerminalOutput::SingleShift(CharsetSlot::G2)),
@@ -640,9 +642,11 @@ impl FreminalAnsiParser {
             }
             b'P' => {
                 self.inner = ParserInner::Dcs(self.new_dcs_parser());
+                self.seq_trace.begin_string(2);
             }
             b'_' => {
                 self.inner = ParserInner::Apc(ApcParser::new());
+                self.seq_trace.begin_string(2);
             }
             b'\x1b' => {
                 // ESC followed by ESC is invalid; reset to Empty
@@ -712,6 +716,20 @@ impl FreminalAnsiParser {
             (ParserInner::Vt52Escape, Decanm::Ansi) => self.inner = ParserInner::Escape,
             _ => {}
         }
+    }
+
+    /// Take a string sequence's content out of the trace once it has ended,
+    /// leaving `label` and its length. Does nothing while it continues.
+    ///
+    /// A bare ESC that ended it is the start of the next sequence, and `b` its
+    /// second byte, so those two stay.
+    fn redact_ended_string(&mut self, label: StringLabel, outcome: &ParserOutcome) {
+        let keep_tail = match outcome {
+            ParserOutcome::Continue => return,
+            ParserOutcome::FinishedAtEsc => 2,
+            _ => 0,
+        };
+        self.seq_trace.redact_string(keep_tail, label);
     }
 
     fn restart_escape_with(
@@ -861,11 +879,16 @@ impl FreminalAnsiParser {
                     }
                 }
                 ParserInner::Dcs(parser) => {
-                    match if self.string_utf8.is_c1_st(b, self.s8c1t_mode) {
+                    let outcome = if self.string_utf8.is_c1_st(b, self.s8c1t_mode) {
                         parser.terminate_c1_st(&mut output)
                     } else {
                         parser.dcs_parser_inner(b, &mut output)
-                    } {
+                    };
+                    // A DCS body is always content (sixel, a tmux-wrapped
+                    // clipboard write, ...), so none of it stays in the trace,
+                    // whichever sequence fails next.
+                    self.redact_ended_string(StringLabel::Dcs, &outcome);
+                    match outcome {
                         ParserOutcome::Finished => {
                             self.inner = ParserInner::Empty;
                         }
@@ -878,6 +901,9 @@ impl FreminalAnsiParser {
                             // pending and `b`, its second byte, is left for the
                             // caller to feed again once the payload is applied
                             // (`resume_pending_escape` picks the escape table).
+                            // The caller feeds `b` again and it is traced then,
+                            // so it leaves the trace now rather than twice.
+                            self.seq_trace.drop_last_byte();
                             self.inner = ParserInner::Escape;
                             self.string_utf8 = Utf8Tracker::NONE;
                             consumed = index;
@@ -901,11 +927,16 @@ impl FreminalAnsiParser {
                     }
                 }
                 ParserInner::Apc(parser) => {
-                    match if self.string_utf8.is_c1_st(b, self.s8c1t_mode) {
+                    let outcome = if self.string_utf8.is_c1_st(b, self.s8c1t_mode) {
                         parser.terminate_c1_st(&mut output)
                     } else {
                         parser.apc_parser_inner(b, &mut output)
-                    } {
+                    };
+                    // An APC body is always content (kitty graphics, with
+                    // base64 data and file paths), so none of it stays in the
+                    // trace.
+                    self.redact_ended_string(StringLabel::Apc, &outcome);
+                    match outcome {
                         ParserOutcome::Finished => {
                             self.inner = ParserInner::Empty;
                         }
@@ -982,17 +1013,13 @@ impl FreminalAnsiParser {
                     } else {
                         parser.ansiparser_inner_osc(b, &mut output)
                     };
-                    // OSC 7501 is never logged, whatever fails next: its bytes
-                    // leave the trace as the sequence ends, before any
-                    // diagnostic can render them. A bare ESC that ended it is
-                    // the start of the next sequence, with `b`, so both stay.
-                    if outcome != ParserOutcome::Continue && parser.is_program_status() {
-                        let keep_tail = if outcome == ParserOutcome::FinishedAtEsc {
-                            2
-                        } else {
-                            0
-                        };
-                        self.seq_trace.redact_string(keep_tail, "OSC 7501");
+                    // An OSC body is content unless its number is structural,
+                    // so its bytes leave the trace as the sequence ends, before
+                    // any diagnostic can render them.
+                    if outcome != ParserOutcome::Continue
+                        && let Some(label) = parser.trace_redaction()
+                    {
+                        self.redact_ended_string(StringLabel::Osc(label), &outcome);
                     }
                     match outcome {
                         ParserOutcome::Finished => {
@@ -1337,6 +1364,10 @@ impl FreminalAnsiParser {
     /// diagnostics. Each sub-parser renders the bytes it already holds
     /// (bounded for logging); with no sub-parser active this falls back to the
     /// top-level trace of recent input.
+    ///
+    /// For an OSC, DCS or APC still in progress this is that sequence's raw
+    /// body, which is program content: it must never be logged. Only the
+    /// redacted ring behind [`Self::current_trace_escaped`] is for logs.
     #[must_use]
     pub fn current_trace_str(&self) -> String {
         match &self.inner {
@@ -4166,12 +4197,299 @@ mod tests {
     }
 
     #[test]
-    fn other_osc_numbers_are_traced_as_before() {
-        let (_, logs) = push_logged(
-            &mut FreminalAnsiParser::new(),
-            b"\x1b]0;TITLEMARK\x07\x1b[99999999999999999999m",
+    fn structural_osc_numbers_are_traced_as_before() {
+        // Colour specifications and pointer-shape names stay in the trace:
+        // they are what a colour or pointer bug report needs.
+        for body in [&b"4;1;STRUCTMARK"[..], b"10;STRUCTMARK"] {
+            let mut bytes = b"\x1b]".to_vec();
+            bytes.extend_from_slice(body);
+            bytes.push(0x07);
+            bytes.extend_from_slice(INVALID_SEQUENCES[1]);
+            let (_, logs) = push_logged(&mut FreminalAnsiParser::new(), &bytes);
+            assert!(
+                logs.iter()
+                    .any(|m| m.contains("Invalid ANSI sequence") && m.contains("STRUCTMARK")),
+                "{bytes:?}: {logs:?}"
+            );
+            assert!(logs.iter().all(|m| !m.contains("redacted")), "{logs:?}");
+        }
+    }
+
+    // ── Diagnostics: no string sequence's content reaches a log ─────────────
+
+    /// OSC numbers as they appear on the wire, with the label the trace gives
+    /// them once redacted. The numbers before `4242` have handlers; `4242` has
+    /// none; the last three are not numbers.
+    const CONTENT_OSC_NUMBERS: [(&[u8], &str); 18] = [
+        (b"52", "OSC 52"),
+        (b"9", "OSC 9"),
+        (b"99", "OSC 99"),
+        (b"777", "OSC 777"),
+        (b"5113", "OSC 5113"),
+        (b"5522", "OSC 5522"),
+        (b"0", "OSC 0"),
+        (b"2", "OSC 2"),
+        (b"7", "OSC 7"),
+        (b"8", "OSC 8"),
+        (b"133", "OSC 133"),
+        (b"1337", "OSC 1337"),
+        (b"1338", "OSC 1338"),
+        (b"66", "OSC 66"),
+        (b"4242", "OSC 4242"),
+        (b"abc", "OSC"),
+        (b"", "OSC"),
+        (b"\xff", "OSC"),
+    ];
+
+    /// Endings of an OSC: BEL, `ESC \`, a bare ESC (the failing sequence's own
+    /// ESC, which follows), and CAN.
+    const OSC_ENDINGS: [&[u8]; 4] = [b"\x07", b"\x1b\\", b"", b"\x18"];
+
+    /// Endings of a DCS or APC: `ESC \`, a bare ESC, and CAN.
+    const STRING_ENDINGS: [&[u8]; 3] = [b"\x1b\\", b"", b"\x18"];
+
+    /// The logs of `first` then `second` pushed together, and of the two
+    /// pushed separately, each through a parser from `make`.
+    fn logs_of_both_pushes(
+        make: fn() -> FreminalAnsiParser,
+        first: &[u8],
+        second: &[u8],
+    ) -> [Vec<String>; 2] {
+        let mut together = first.to_vec();
+        together.extend_from_slice(second);
+        let (_, same_push) = push_logged(&mut make(), &together);
+
+        let mut parser = make();
+        let (_, mut next_push) = push_logged(&mut parser, first);
+        next_push.extend(push_logged(&mut parser, second).1);
+        [same_push, next_push]
+    }
+
+    /// No log of any level holds content, and a diagnostic that renders the
+    /// trace holds the redaction label.
+    ///
+    /// Every captured log is checked for the marker, not only the parser's
+    /// trace diagnostics: a per-target handler that logged what it was handed
+    /// would leak it just the same.
+    fn assert_content_redacted(context: &str, logs: &[String], label: &str) {
+        assert!(
+            logs.iter().all(|m| !m.contains("SECRET")),
+            "{context}: {logs:?}"
         );
-        assert!(logs.iter().any(|m| m.contains("TITLEMARK")), "{logs:?}");
-        assert!(logs.iter().all(|m| !m.contains("redacted")), "{logs:?}");
+        let trace_logs: Vec<&String> = logs
+            .iter()
+            .filter(|m| m.contains("Invalid ANSI sequence"))
+            .collect();
+        assert!(
+            !trace_logs.is_empty(),
+            "{context}: no trace logged: {logs:?}"
+        );
+        assert!(
+            trace_logs
+                .iter()
+                .any(|m| m.contains(&format!("{label} (")) && m.contains("bytes, redacted)")),
+            "{context}: no `{label} (` redaction in {trace_logs:?}"
+        );
+    }
+
+    #[test]
+    fn osc_content_never_reaches_the_log_of_a_later_failure() {
+        let bodies: [&[u8]; 2] = [b"SECRETSECRET", b"SECRET\xffSECRET"];
+        for (number, label) in CONTENT_OSC_NUMBERS {
+            for body in bodies {
+                for ending in OSC_ENDINGS {
+                    for invalid in INVALID_SEQUENCES {
+                        let mut first = b"\x1b]".to_vec();
+                        first.extend_from_slice(number);
+                        first.push(b';');
+                        first.extend_from_slice(body);
+                        first.extend_from_slice(ending);
+                        for logs in logs_of_both_pushes(FreminalAnsiParser::new, &first, invalid) {
+                            assert_content_redacted(&format!("{first:?}"), &logs, label);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn osc_content_ended_by_c1_st_never_reaches_the_log() {
+        for (number, label) in CONTENT_OSC_NUMBERS {
+            // The non-UTF-8 number would be a UTF-8 continuation byte here.
+            if number == b"\xff" {
+                continue;
+            }
+            for invalid in INVALID_SEQUENCES {
+                let mut first = b"\x9d".to_vec();
+                first.extend_from_slice(number);
+                first.extend_from_slice(b";SECRETSECRET\x9c");
+                for logs in logs_of_both_pushes(eight_bit_parser, &first, invalid) {
+                    assert_content_redacted(&format!("{first:?}"), &logs, label);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_overflowed_osc_never_reaches_the_log_of_a_later_failure() {
+        use crate::ansi_components::osc::{MAX_OSC_BYTES, MAX_OSC_CLIPBOARD_BYTES};
+        for (prefix, cap, label) in [
+            (&b"\x1b]52;c;"[..], MAX_OSC_CLIPBOARD_BYTES, "OSC 52"),
+            (&b"\x1b]9;"[..], MAX_OSC_BYTES, "OSC 9"),
+        ] {
+            let mut first = prefix.to_vec();
+            first.resize(first.len() + cap, b'A');
+            first.extend_from_slice(b"SECRETSECRET\x07");
+            for invalid in INVALID_SEQUENCES {
+                for logs in logs_of_both_pushes(FreminalAnsiParser::new, &first, invalid) {
+                    assert_content_redacted(label, &logs, label);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_zero_padded_osc_number_is_redacted_under_the_number_it_reads_as() {
+        use crate::ansi_components::osc::MAX_TITLE_BYTES;
+        let padding = "0".repeat(MAX_TITLE_BYTES + 1);
+        for (number, body, label) in [
+            // Padded past the smallest cap: the number is compacted while it
+            // is read, and the sequence is dropped over the program-status cap.
+            (
+                format!("{padding}7501"),
+                "state=paused:app=SECRETSECRET",
+                "OSC 7501",
+            ),
+            ("052".to_string(), "c;SECRETSECRET", "OSC 52"),
+            ("+52".to_string(), "c;SECRETSECRET", "OSC 52"),
+        ] {
+            let first = format!("\x1b]{number};{body}\x07").into_bytes();
+            for invalid in INVALID_SEQUENCES {
+                for logs in logs_of_both_pushes(FreminalAnsiParser::new, &first, invalid) {
+                    assert_content_redacted(label, &logs, label);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_osc_dropped_with_its_number_unfinished_is_redacted_without_a_number() {
+        use crate::ansi_components::osc::MAX_OSC_LARGE_BYTES;
+        // Zeros past the largest cap: the number never finishes before the
+        // body is dropped, so it is not named even though it ends up as 7501.
+        // The parser is put where the zeros would have left it rather than fed
+        // sixty-four mebibytes of them.
+        let mut parser = FreminalAnsiParser::new();
+        push_logged(&mut parser, b"\x1b]");
+        parser.inner = ParserInner::Osc(AnsiOscParser::with_unfinished_number(MAX_OSC_LARGE_BYTES));
+        let mut rest = b"07501;state=paused:app=SECRETSECRET\x07".to_vec();
+        rest.extend_from_slice(INVALID_SEQUENCES[1]);
+        let (_, logs) = push_logged(&mut parser, &rest);
+        assert_content_redacted("unfinished number", &logs, "OSC");
+        assert!(
+            logs.iter().all(|m| !m.contains("OSC 7501")),
+            "the number is not echoed: {logs:?}"
+        );
+    }
+
+    /// The DCS shapes whose bodies are content: bare, DECRQSS, sixel, and a
+    /// tmux wrapper around a clipboard write.
+    const DCS_SEQUENCES: [&[u8]; 4] = [
+        b"\x1bPSECRETSECRET",
+        b"\x1bP$qSECRETSECRET",
+        b"\x1bP0;0;0qSECRETSECRET",
+        b"\x1bPtmux;\x1b\x1b]52;c;SECRETSECRET\x07",
+    ];
+
+    #[test]
+    fn dcs_content_never_reaches_the_log_of_a_later_failure() {
+        for dcs in DCS_SEQUENCES {
+            for ending in STRING_ENDINGS {
+                for invalid in INVALID_SEQUENCES {
+                    let mut first = dcs.to_vec();
+                    first.extend_from_slice(ending);
+                    for logs in logs_of_both_pushes(FreminalAnsiParser::new, &first, invalid) {
+                        assert_content_redacted(&format!("{first:?}"), &logs, "DCS");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dcs_content_ended_by_c1_st_never_reaches_the_log() {
+        for dcs in DCS_SEQUENCES {
+            for introducer in [&b"\x1bP"[..], b"\x90"] {
+                for invalid in INVALID_SEQUENCES {
+                    let mut first = introducer.to_vec();
+                    first.extend_from_slice(&dcs[2..]);
+                    first.push(0x9c);
+                    for logs in logs_of_both_pushes(eight_bit_parser, &first, invalid) {
+                        assert_content_redacted(&format!("{first:?}"), &logs, "DCS");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tmux_wrapper_ended_at_the_push_limit_is_redacted_and_traces_the_next_byte_once() {
+        let wrapper: &[u8] = b"\x1bPtmux;\x1b\x1b]52;c;SECRETSECRET\x07";
+        let mut bytes = wrapper.to_vec();
+        bytes.extend_from_slice(INVALID_SEQUENCES[1]);
+
+        let mut parser = FreminalAnsiParser::new();
+        let events = crate::log_capture::capture(|| {
+            // As the caller does: stop after the wrapper, then feed the rest.
+            let mut rest = &bytes[..];
+            while !rest.is_empty() {
+                let (_, consumed) = parser.push_through_tmux_passthrough(rest);
+                assert!(consumed > 0, "no progress on {rest:?}");
+                rest = &rest[consumed..];
+            }
+        });
+        let logs: Vec<String> = events.into_iter().map(|(_, message)| message).collect();
+        assert_content_redacted("tmux wrapper", &logs, "DCS");
+        // The wrapper's label, then the invalid CSI: the `[` that followed the
+        // ESC is in the trace once, not twice.
+        assert_eq!(
+            parser.seq_trace.as_str(),
+            format!(
+                "DCS ({} bytes, redacted)\x1b[99999999999999999999m",
+                wrapper.len()
+            )
+        );
+    }
+
+    #[test]
+    fn apc_content_never_reaches_the_log_of_a_later_failure() {
+        for apc in [&b"\x1b_Ga=T,f=100;SECRETSECRET"[..], b"\x1b_SECRETSECRET"] {
+            for ending in STRING_ENDINGS {
+                for invalid in INVALID_SEQUENCES {
+                    let mut first = apc.to_vec();
+                    first.extend_from_slice(ending);
+                    for logs in logs_of_both_pushes(FreminalAnsiParser::new, &first, invalid) {
+                        assert_content_redacted(&format!("{first:?}"), &logs, "APC");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn apc_content_ended_by_c1_st_never_reaches_the_log() {
+        for body in [&b"Ga=T,f=100;SECRETSECRET"[..], b"SECRETSECRET"] {
+            for introducer in [&b"\x1b_"[..], b"\x9f"] {
+                for invalid in INVALID_SEQUENCES {
+                    let mut first = introducer.to_vec();
+                    first.extend_from_slice(body);
+                    first.push(0x9c);
+                    for logs in logs_of_both_pushes(eight_bit_parser, &first, invalid) {
+                        assert_content_redacted(&format!("{first:?}"), &logs, "APC");
+                    }
+                }
+            }
+        }
     }
 }

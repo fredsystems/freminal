@@ -3263,13 +3263,10 @@ impl freminal_windowing::App for FreminalGui {
                         pane_snap.shell_histfile.as_deref(),
                         pane.shell_histfile_last_seen.as_deref(),
                     );
+                    crate::gui::shell_history::log_osc_reload_decision(pane_id, &decision);
                     match decision {
                         OscReloadDecision::NoChange => {}
                         OscReloadDecision::SpawnLoad { program, path } => {
-                            tracing::debug!(
-                                "shell_history: pane {pane_id} OSC 1338 reload \
-                                 (program={program:?}, path={path:?})"
-                            );
                             crate::gui::shell_history::spawn_loader_with_path(
                                 program,
                                 path,
@@ -3281,20 +3278,11 @@ impl freminal_windowing::App for FreminalGui {
                             pane.shell_histfile_last_seen
                                 .clone_from(&pane_snap.shell_histfile);
                         }
-                        OscReloadDecision::NoProgramAvailable { new_path } => {
-                            tracing::trace!(
-                                "shell_history: pane {pane_id} OSC 1338 \
-                                 received but no resolved shell program \
-                                 (new_path={new_path:?}); skipping reload"
-                            );
+                        OscReloadDecision::NoProgramAvailable { .. } => {
                             pane.shell_histfile_last_seen
                                 .clone_from(&pane_snap.shell_histfile);
                         }
                         OscReloadDecision::Cleared => {
-                            tracing::trace!(
-                                "shell_history: pane {pane_id} OSC 1338 \
-                                 HISTFILE cleared; leaving existing seed in place"
-                            );
                             pane.shell_histfile_last_seen = None;
                         }
                     }

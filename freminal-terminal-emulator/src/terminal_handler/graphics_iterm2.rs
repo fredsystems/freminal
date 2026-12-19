@@ -28,7 +28,6 @@ use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
 use super::chunk_assembler::{BoundedChunkAssembler, ChunkEncoding, ChunkLimits};
 use super::placement_evictions::log_placement_evictions;
 use super::{MultipartImageState, TerminalHandler};
-use crate::ansi_components::tracer::lossy_sequence_for_log_bounded;
 
 /// Maximum size of an iTerm2 multipart transfer, per `FilePart=` chunk and in
 /// total.
@@ -190,11 +189,10 @@ impl TerminalHandler {
             data: BoundedChunkAssembler::new(ITERM2_MULTIPART_LIMITS),
         });
 
+        // The file name is sender-supplied, so only its length is logged.
         tracing::debug!(
-            "OSC 1337 MultipartFile=: started transfer (name={:?}, size={:?})",
-            data.name
-                .as_deref()
-                .map(|n| lossy_sequence_for_log_bounded(n.as_bytes())),
+            "OSC 1337 MultipartFile=: started transfer (name of {:?} bytes, size={:?})",
+            data.name.as_deref().map(str::len),
             data.size,
         );
     }

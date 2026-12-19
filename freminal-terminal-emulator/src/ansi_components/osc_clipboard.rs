@@ -3,7 +3,6 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use crate::ansi_components::tracer::escape_sequence_for_log_bounded;
 use freminal_common::buffer_states::osc::{AnsiOscToken, AnsiOscType};
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
 
@@ -58,11 +57,13 @@ pub(super) fn handle_osc_clipboard(
                         selection, content,
                     )));
                 }
-                Err(e) => {
+                Err(_) => {
+                    // The decode error names the offending byte, which is
+                    // program-controlled content, so only the length is logged.
                     tracing::warn!("OSC 52: invalid base64 payload ({} bytes)", data.len());
                     tracing::debug!(
-                        "OSC 52: invalid base64 payload: {e}; raw sequence: \"{}\"",
-                        escape_sequence_for_log_bounded(raw_params)
+                        "OSC 52: invalid base64 payload; sequence length {} bytes",
+                        raw_params.len()
                     );
                 }
             }
@@ -70,8 +71,8 @@ pub(super) fn handle_osc_clipboard(
         _ => {
             tracing::warn!("OSC 52: missing or invalid payload");
             tracing::debug!(
-                "OSC 52: missing or invalid payload; raw sequence: \"{}\"",
-                escape_sequence_for_log_bounded(raw_params)
+                "OSC 52: missing or invalid payload; sequence length {} bytes",
+                raw_params.len()
             );
         }
     }

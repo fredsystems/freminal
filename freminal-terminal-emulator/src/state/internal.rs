@@ -41,14 +41,11 @@ use freminal_common::{
     terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH},
 };
 
-use std::{fmt::Write as _, time::Instant};
+use std::time::Instant;
 
 use crate::{
     ansi::{FreminalAnsiParser, Utf8Tracker, apply_parser_mode_change},
-    ansi_components::{
-        dcs::{ReplayModes, passthrough_payload_is_kitty_graphics},
-        tracer::BoundedDisplay,
-    },
+    ansi_components::dcs::{ReplayModes, passthrough_payload_is_kitty_graphics},
     input::{FocusReport, TerminalInputPayload},
     io::{FreminalTerminalSize, PtyWrite},
 };
@@ -68,29 +65,6 @@ use crate::terminal_handler::{
 /// not.  The cap bounds recursion on hostile input; real use is one level
 /// (tmux inside the terminal) or two (tmux inside tmux).
 const MAX_TMUX_PASSTHROUGH_DEPTH: usize = 4;
-
-/// Format the first `max_bytes` of `data` as a hex string for trace logging.
-///
-/// Returns a `String` like `"48 65 6c 6c 6f"`. If `data` is longer than
-/// `max_bytes`, the output is truncated and `"..."` is appended.
-fn hex_preview(data: &[u8], max_bytes: usize) -> String {
-    let truncated = data.len() > max_bytes;
-    let slice = if truncated { &data[..max_bytes] } else { data };
-
-    // Each byte is "XX " (3 chars) — pre-allocate.
-    let mut out = String::with_capacity(slice.len() * 3 + if truncated { 3 } else { 0 });
-    for (i, b) in slice.iter().enumerate() {
-        if i > 0 {
-            out.push(' ');
-        }
-        // write! to a String is infallible; ignore the result.
-        let _: std::fmt::Result = write!(out, "{b:02x}");
-    }
-    if truncated {
-        out.push_str("...");
-    }
-    out
-}
 
 /// The input-side modes VT52 mode takes away, as they were at entry.
 ///
@@ -799,9 +773,7 @@ impl TerminalState {
                 parser.vt52_mode = wire_modes.vt52_mode;
                 parser.s8c1t_mode = wire_modes.s8c1t_mode;
                 let (inner, consumed) = parser.push_through_tmux_passthrough(rest);
-                for output in &inner {
-                    trace!(output = %BoundedDisplay(output), "parsed tmux passthrough output");
-                }
+                trace!(outputs = inner.len(), "parsed tmux passthrough outputs");
                 self.process_outputs_at_depth(&inner, payload_depth, wire_modes);
                 let Some(remaining) = rest.get(consumed..).filter(|r| !r.is_empty()) else {
                     break;
@@ -876,22 +848,20 @@ impl TerminalState {
     ///    drain loop can pick them up on the next frame.
     pub fn handle_incoming_data(&mut self, incoming: &[u8]) {
         debug!("Handling Incoming Data");
-        trace!(
-            bytes = incoming.len(),
-            hex = %hex_preview(incoming, 512),
-            "PTY data received"
-        );
+        // Only the length is logged: the bytes are program output and can
+        // carry clipboard, title, notification or file content.
+        trace!(bytes = incoming.len(), "PTY data received");
         let now = Instant::now();
 
         // Reassemble with any leftover bytes from a split UTF-8 sequence.
         let mut incoming = self.leftover_data.take().map_or_else(
             || incoming.to_vec(),
             |leftover_data| {
-                debug!("We have leftover data: {:?}", leftover_data);
+                debug!("We have leftover data: {} bytes", leftover_data.len());
                 let mut new_data = Vec::with_capacity(leftover_data.len() + incoming.len());
                 new_data.extend_from_slice(&leftover_data);
                 new_data.extend_from_slice(incoming);
-                trace!("Reassembled buffer: {:?}", new_data);
+                trace!("Reassembled buffer: {} bytes", new_data.len());
                 self.leftover_data = None;
                 new_data
             },
@@ -969,12 +939,9 @@ impl TerminalState {
             };
             let (parsed, consumed) = self.parser.push_through_tmux_passthrough(rest);
 
-            for output in &parsed {
-                // Outputs can carry whole DCS/APC/OSC payloads, so bound what is
-                // logged, and bound it while formatting rather than after a full
-                // `to_string()`. `tracing` formats only when the event is enabled.
-                trace!(output = %BoundedDisplay(output), "parsed terminal output");
-            }
+            // Outputs can carry whole DCS/APC/OSC payloads (clipboard text,
+            // titles, notification bodies), so only their count is logged.
+            trace!(outputs = parsed.len(), "parsed terminal outputs");
 
             self.process_parsed_outputs(&parsed, entry_modes);
 
@@ -1169,7 +1136,7 @@ mod tests {
     // ── Bounded trace logging ──────────────────────────────────────
 
     #[test]
-    fn parsed_output_trace_is_bounded_for_a_large_dcs() {
+    fn a_large_dcs_is_traced_by_count_and_never_by_content() {
         let mut bytes = b"\x1bPz".to_vec();
         bytes.extend(std::iter::repeat_n(b'~', 100 * 1024));
         bytes.extend_from_slice(b"\x1b\\");
@@ -1177,62 +1144,24 @@ mod tests {
         let mut state = TerminalState::default();
         let events = crate::log_capture::capture(|| state.handle_incoming_data(&bytes));
 
-        let traced: Vec<_> = events
-            .iter()
-            .filter(|(level, text)| {
-                *level == tracing::Level::TRACE && text.contains("parsed terminal output")
-            })
-            .collect();
         assert!(
-            traced
+            events
                 .iter()
-                .any(|(_, text)| text.contains("DeviceControlString")),
-            "the DCS output must have been traced: {traced:?}"
+                .any(|(level, text)| *level == tracing::Level::TRACE
+                    && text.contains("parsed terminal outputs")),
+            "the parse must have been traced: {events:?}"
         );
-        for (_, text) in &traced {
+        for (_, text) in &events {
             assert!(
                 text.len() <= 1024,
-                "unbounded trace event: {} bytes",
+                "unbounded log event: {} bytes",
                 text.len()
             );
+            assert!(
+                !text.contains("~~~~"),
+                "log event holds DCS content: {text}"
+            );
         }
-    }
-
-    // ── hex_preview ─────────────────────────────────────────────────────────
-
-    #[test]
-    fn hex_preview_short_data_no_truncation() {
-        // Data shorter than max_bytes → no "..." suffix
-        let data = &[0x48u8, 0x65, 0x6c];
-        let s = hex_preview(data, 16);
-        assert_eq!(s, "48 65 6c");
-        assert!(!s.ends_with("..."));
-    }
-
-    #[test]
-    fn hex_preview_empty_data() {
-        let s = hex_preview(&[], 16);
-        assert_eq!(s, "");
-    }
-
-    #[test]
-    fn hex_preview_truncates_and_appends_dots() {
-        // Data longer than max_bytes → truncated + "..."
-        let data: Vec<u8> = (0u8..=5).collect(); // 6 bytes
-        let s = hex_preview(&data, 3);
-        // Only first 3 bytes + "..."
-        assert!(s.ends_with("..."), "expected '...' suffix, got: {s:?}");
-        // First 3 bytes should be "00 01 02"
-        assert!(s.starts_with("00 01 02"), "got: {s:?}");
-    }
-
-    #[test]
-    fn hex_preview_exact_max_bytes_no_truncation() {
-        // Data exactly max_bytes long → no truncation
-        let data = &[0xAAu8, 0xBB, 0xCC];
-        let s = hex_preview(data, 3);
-        assert_eq!(s, "aa bb cc");
-        assert!(!s.ends_with("..."));
     }
 
     // ── TerminalState::default and PartialEq ────────────────────────────────
@@ -2020,6 +1949,456 @@ mod tests {
                 "{:?} must not be answered",
                 String::from_utf8_lossy(seq)
             );
+        }
+    }
+}
+
+/// What the parser, the handler and `TerminalState` write to the log for
+/// sequences whose body is program content.
+///
+/// Terminal output is untrusted input, and a log line is read by someone who
+/// never saw the program's output (a bug report, a shared log file). No log
+/// line at any level, trace included, may therefore carry a sequence's body:
+/// clipboard text, titles, notification text, paths, object names, base64.
+///
+/// Each case feeds a sequence holding the marker through the real
+/// `handle_incoming_data` path, so the parser, the handler and this module's own
+/// logs all run under capture.
+#[cfg(test)]
+mod payload_free_logs {
+    use super::TerminalState;
+    use crate::log_capture::capture;
+    use freminal_common::base64;
+    use freminal_common::host_capabilities::{
+        ClipboardRead, CommandEndModeReset, HostCapabilities, KittyFileTransmission,
+        Osc99ActivationReport, Osc99AutoExpiry, Osc99BodySupport, Osc99ButtonSupport,
+        Osc99CloseEvents, Osc99Features, Osc99FocusSupport, Osc99IconSupport, Osc99SoundNames,
+        Osc99Support, Osc99UrgencySupport,
+    };
+    use freminal_common::pty_write::PtyWrite;
+
+    /// The text a program is trusted with and the log must never repeat.
+    const MARKER: &str = "SECRETSECRET";
+
+    /// An invalid sequence appended to the case's own bytes, so the parser's
+    /// diagnostic for it runs in the same push.
+    const SAME_PUSH_INVALID: &[u8] = b"\x1b[99999999999999999999m";
+
+    /// An invalid sequence in a second push, after the case's bytes were
+    /// parsed in the first.
+    const NEXT_PUSH_INVALID: &[u8] = b"\x1b#9";
+
+    /// How the host is configured for a case.
+    #[derive(Clone, Copy)]
+    enum Host {
+        /// Every default: file transmission refused, clipboard reads denied,
+        /// OSC 99 unsupported.
+        Default,
+        /// File transmission allowed.
+        FilesAllowed,
+        /// OSC 99 honoured.
+        Osc99Supported,
+    }
+
+    const fn osc99_features() -> Osc99Features {
+        Osc99Features {
+            activation_report: Osc99ActivationReport::Reported,
+            close_events: Osc99CloseEvents::Reported,
+            activation_focus: Osc99FocusSupport::Supported,
+            auto_expiry: Osc99AutoExpiry::Supported,
+            urgency: Osc99UrgencySupport::Supported,
+            sound_names: Osc99SoundNames::SystemAndSilent,
+            body: Osc99BodySupport::Supported,
+            buttons: Osc99ButtonSupport::Supported,
+            icons: Osc99IconSupport::Unsupported,
+        }
+    }
+
+    fn state_for(host: Host) -> (TerminalState, crossbeam_channel::Receiver<PtyWrite>) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut state = TerminalState::new(tx, None);
+        let capabilities = match host {
+            Host::Default => HostCapabilities::default(),
+            Host::FilesAllowed => HostCapabilities {
+                kitty_file_transmission: KittyFileTransmission::Allowed,
+                ..HostCapabilities::default()
+            },
+            Host::Osc99Supported => HostCapabilities {
+                osc99: Osc99Support::Supported(osc99_features()),
+                kitty_file_transmission: KittyFileTransmission::Refused,
+                clipboard_read: ClipboardRead::Denied,
+                command_end_mode_reset: CommandEndModeReset::Disabled,
+            },
+        };
+        state.handler.set_host_capabilities(capabilities);
+        (state, rx)
+    }
+
+    /// Every spelling of `marker` a log might use: the text, the hex a dump
+    /// prints, and the decimal list a `{:?}` of bytes prints.
+    fn spellings(marker: &str) -> Vec<String> {
+        let hex = marker
+            .bytes()
+            .map(|b| format!("{b:02x}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let decimal = marker
+            .bytes()
+            .map(|b| b.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        vec![marker.to_string(), hex, decimal]
+    }
+
+    /// Feed `sequence` followed by an invalid one in the same push, then a
+    /// second invalid one in a later push, and assert that no log of either
+    /// push holds the marker in any spelling, nor any of `also_absent`.
+    fn assert_payload_free(host: Host, name: &str, sequence: &[u8], also_absent: &[String]) {
+        let mut forbidden = spellings("SECRET");
+        forbidden.extend_from_slice(also_absent);
+
+        let (mut state, _rx) = state_for(host);
+        let mut first = sequence.to_vec();
+        first.extend_from_slice(SAME_PUSH_INVALID);
+
+        let mut logs = capture(|| state.handle_incoming_data(&first));
+        logs.extend(capture(|| state.handle_incoming_data(NEXT_PUSH_INVALID)));
+
+        // The capture must have seen the pushes at all, or the check below
+        // would pass for the wrong reason.
+        assert!(
+            logs.iter().any(|(_, m)| m.contains("PTY data received")),
+            "{name}: nothing captured: {logs:?}"
+        );
+        for (level, message) in &logs {
+            for needle in &forbidden {
+                assert!(
+                    !message.contains(needle.as_str()),
+                    "{name}: {level} log holds {needle:?}: {message}"
+                );
+            }
+        }
+    }
+
+    /// A sequence from `body` between `ESC ]` and BEL.
+    fn osc(body: &[u8]) -> Vec<u8> {
+        let mut out = b"\x1b]".to_vec();
+        out.extend_from_slice(body);
+        out.push(0x07);
+        out
+    }
+
+    /// A string sequence: `introducer` (`_` for APC, `P` for DCS), `body`, `ESC \`.
+    fn string_sequence(introducer: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x1b, introducer];
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\x1b\\");
+        out
+    }
+
+    fn with_marker(prefix: &str, suffix: &[u8]) -> Vec<u8> {
+        let mut out = prefix.as_bytes().to_vec();
+        out.extend_from_slice(MARKER.as_bytes());
+        out.extend_from_slice(suffix);
+        out
+    }
+
+    #[test]
+    fn osc52_with_a_body_that_is_not_base64_logs_none_of_it() {
+        let body = with_marker("52;c;", b"!!SECRET");
+        assert_payload_free(Host::Default, "OSC 52 bad base64", &osc(&body), &[]);
+    }
+
+    #[test]
+    fn osc52_with_a_non_utf8_body_logs_none_of_it() {
+        let encoded = base64::encode(&with_marker("", b"\xff\xfe"));
+        let body = format!("52;c;{encoded}");
+        assert_payload_free(
+            Host::Default,
+            "OSC 52 non-UTF-8",
+            &osc(body.as_bytes()),
+            &[encoded],
+        );
+    }
+
+    #[test]
+    fn osc52_query_with_a_secret_selection_logs_none_of_it_while_reads_are_denied() {
+        let body = with_marker("52;", b";?");
+        assert_payload_free(Host::Default, "OSC 52 query", &osc(&body), &[]);
+    }
+
+    #[test]
+    fn osc52_missing_its_data_field_logs_none_of_the_selection() {
+        let body = with_marker("52;", b"");
+        assert_payload_free(Host::Default, "OSC 52 no data", &osc(&body), &[]);
+    }
+
+    #[test]
+    fn osc9_forms_log_none_of_the_body() {
+        for (name, body) in [
+            ("non-UTF-8", with_marker("9;", b"\xffSECRET")),
+            ("malformed progress", with_marker("9;4;", b"")),
+            ("unsupported sub-command", with_marker("9;5;", b"")),
+            ("rejected working directory", with_marker("9;9;", b"")),
+            ("accepted working directory", with_marker("9;9;/", b"/x")),
+            ("plain notification", with_marker("9;", b"")),
+        ] {
+            assert_payload_free(Host::Default, &format!("OSC 9 {name}"), &osc(&body), &[]);
+        }
+    }
+
+    #[test]
+    fn osc777_forms_log_none_of_the_body() {
+        for (name, body) in [
+            ("non-UTF-8", with_marker("777;notify;", b"\xff;SECRET")),
+            ("missing payload", b"777".to_vec()),
+            ("empty notification", b"777;notify;;".to_vec()),
+            ("notification", with_marker("777;notify;", b";SECRET")),
+        ] {
+            assert_payload_free(Host::Default, &format!("OSC 777 {name}"), &osc(&body), &[]);
+        }
+    }
+
+    #[test]
+    fn osc99_chunks_log_none_of_their_payload() {
+        let mut too_many_items = String::from("99;i=1");
+        for _ in 0..80 {
+            too_many_items.push_str(":x=1");
+        }
+        too_many_items.push(';');
+        let rejected = with_marker(&too_many_items, b"");
+        let invalid_base64 = with_marker("99;i=2:e=1:p=title;", b"!!SECRET");
+        let plain = with_marker("99;i=3:p=title;", b"");
+        for host in [Host::Default, Host::Osc99Supported] {
+            assert_payload_free(host, "OSC 99 rejected", &osc(&rejected), &[]);
+            assert_payload_free(host, "OSC 99 bad base64", &osc(&invalid_base64), &[]);
+            assert_payload_free(host, "OSC 99 chunk", &osc(&plain), &[]);
+        }
+    }
+
+    #[test]
+    fn osc7_reports_log_none_of_the_path() {
+        for (name, body) in [
+            ("foreign host", with_marker("7;file://SECRET-host/", b"")),
+            ("not a file URI", with_marker("7;http://", b"")),
+            ("accepted", with_marker("7;file:///", b"/dir")),
+            ("bad escape", with_marker("7;file:///", b"%00")),
+        ] {
+            assert_payload_free(Host::Default, &format!("OSC 7 {name}"), &osc(&body), &[]);
+        }
+    }
+
+    #[test]
+    fn osc1337_forms_log_none_of_the_body() {
+        let name_b64 = base64::encode(MARKER.as_bytes());
+        let cases = [
+            (
+                "bad base64",
+                with_marker("1337;File=inline=1:", b"!!SECRET"),
+            ),
+            ("unknown sub-command", with_marker("1337;", b"=1")),
+            ("no separator", with_marker("1337;File=inline=1;", b"")),
+            (
+                "unknown argument",
+                with_marker("1337;File=", b"=SECRET;inline=1:AAAA"),
+            ),
+            (
+                "part bad base64",
+                with_marker("1337;FilePart=", b"!!SECRET"),
+            ),
+            (
+                "multipart with a name",
+                format!("1337;MultipartFile=name={name_b64};size=3").into_bytes(),
+            ),
+            (
+                "multipart unknown argument",
+                with_marker("1337;MultipartFile=", b"=SECRET"),
+            ),
+        ];
+        for (name, body) in cases {
+            assert_payload_free(
+                Host::Default,
+                &format!("OSC 1337 {name}"),
+                &osc(&body),
+                std::slice::from_ref(&name_b64),
+            );
+        }
+    }
+
+    #[test]
+    fn osc1338_forms_log_none_of_the_body() {
+        for (name, body) in [
+            ("unknown", with_marker("1338;", b"=1")),
+            ("non-UTF-8 path", with_marker("1338;HISTFILE=", b"\xff")),
+            ("accepted path", with_marker("1338;HISTFILE=/", b"/history")),
+            ("missing sub-command", b"1338".to_vec()),
+        ] {
+            assert_payload_free(Host::Default, &format!("OSC 1338 {name}"), &osc(&body), &[]);
+        }
+    }
+
+    #[test]
+    fn osc133_markers_log_none_of_the_body() {
+        for (name, body) in [
+            ("malformed", with_marker("133;", b";freminal=1;fid=SECRET")),
+            (
+                "accepted prompt start",
+                with_marker("133;A;freminal=1;fid=", b""),
+            ),
+            (
+                "accepted command end",
+                with_marker("133;D;0;freminal=1;fid=", b""),
+            ),
+            ("property", with_marker("133;P;k=", b"")),
+        ] {
+            assert_payload_free(Host::Default, &format!("OSC 133 {name}"), &osc(&body), &[]);
+        }
+    }
+
+    #[test]
+    fn osc5113_and_osc5522_log_none_of_the_body() {
+        for number in ["5113", "5522", "7501"] {
+            let body = with_marker(&format!("{number};"), b"");
+            assert_payload_free(Host::Default, &format!("OSC {number}"), &osc(&body), &[]);
+        }
+    }
+
+    #[test]
+    fn titles_and_hyperlinks_log_none_of_the_body() {
+        for (name, body) in [
+            ("title", with_marker("0;", b"")),
+            ("window title", with_marker("2;", b"")),
+            ("hyperlink", with_marker("8;;http://", b"/x")),
+        ] {
+            assert_payload_free(Host::Default, &format!("OSC {name}"), &osc(&body), &[]);
+        }
+    }
+
+    #[test]
+    fn a_non_kitty_apc_logs_none_of_its_body() {
+        let body = with_marker("", b"");
+        assert_payload_free(Host::Default, "APC", &string_sequence(b'_', &body), &[]);
+    }
+
+    #[test]
+    fn a_kitty_apc_with_a_bad_value_logs_none_of_it() {
+        for (name, body) in [
+            ("invalid integer", with_marker("Gi=", b"")),
+            ("unknown action", with_marker("Ga=", b";AAAA")),
+            ("invalid control pair", with_marker("G", b"")),
+        ] {
+            assert_payload_free(
+                Host::Default,
+                &format!("kitty APC {name}"),
+                &string_sequence(b'_', &body),
+                &[],
+            );
+        }
+    }
+
+    #[test]
+    fn a_kitty_file_transmission_logs_none_of_its_path() {
+        let path = format!("/tmp/{MARKER}/image.png");
+        let encoded = base64::encode(path.as_bytes());
+        for host in [Host::Default, Host::FilesAllowed] {
+            for medium in ["f", "t", "s"] {
+                let body = format!("Ga=t,t={medium},f=100,i=1;{encoded}");
+                assert_payload_free(
+                    host,
+                    &format!("kitty t={medium}"),
+                    &string_sequence(b'_', body.as_bytes()),
+                    std::slice::from_ref(&encoded),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_kitty_shared_memory_name_logs_none_of_itself() {
+        let name = format!("/{MARKER}-shm");
+        let encoded = base64::encode(name.as_bytes());
+        let body = format!("Ga=t,t=s,f=100,i=1;{encoded}");
+        assert_payload_free(
+            Host::FilesAllowed,
+            "kitty shm",
+            &string_sequence(b'_', body.as_bytes()),
+            std::slice::from_ref(&encoded),
+        );
+        // A name the safety check refuses.
+        let unsafe_name = format!("/../{MARKER}");
+        let unsafe_encoded = base64::encode(unsafe_name.as_bytes());
+        let body = format!("Ga=t,t=s,f=100,i=1;{unsafe_encoded}");
+        assert_payload_free(
+            Host::FilesAllowed,
+            "kitty shm refused name",
+            &string_sequence(b'_', body.as_bytes()),
+            std::slice::from_ref(&unsafe_encoded),
+        );
+    }
+
+    #[test]
+    fn a_dcs_logs_none_of_its_body() {
+        for (name, body) in [
+            ("unknown", with_marker("", b"")),
+            ("kitty family", with_marker("@kitty-cmd", b"")),
+            ("tmux without an escape", with_marker("tmux;", b"")),
+        ] {
+            assert_payload_free(
+                Host::Default,
+                &format!("DCS {name}"),
+                &string_sequence(b'P', &body),
+                &[],
+            );
+        }
+    }
+
+    #[test]
+    fn a_tmux_wrapped_osc52_logs_none_of_its_body() {
+        // Inside a tmux wrapper every ESC is doubled.
+        let encoded = base64::encode(MARKER.as_bytes());
+        let wrapped_write = format!("tmux;\x1b\x1b]52;c;{encoded}\x07");
+        assert_payload_free(
+            Host::Default,
+            "tmux OSC 52",
+            &string_sequence(b'P', wrapped_write.as_bytes()),
+            std::slice::from_ref(&encoded),
+        );
+        let wrapped_bad = format!("tmux;\x1b\x1b]52;c;{MARKER}!!\x07");
+        assert_payload_free(
+            Host::Default,
+            "tmux OSC 52 bad base64",
+            &string_sequence(b'P', wrapped_bad.as_bytes()),
+            &[],
+        );
+    }
+
+    #[test]
+    fn a_split_utf8_character_holds_back_bytes_without_logging_them() {
+        // A read that ends mid-character keeps the tail for the next read;
+        // neither the tail nor the reassembled buffer is logged.
+        let (mut state, _rx) = state_for(Host::Default);
+        let mut first = with_marker("", b"");
+        first.push(0xe2);
+        let mut logs = capture(|| state.handle_incoming_data(&first));
+        logs.extend(capture(|| {
+            state.handle_incoming_data(b"\x82\xacSECRETSECRET");
+        }));
+        for line in [
+            "We have leftover data: 1 bytes",
+            "Reassembled buffer: 15 bytes",
+        ] {
+            assert!(
+                logs.iter().any(|(_, message)| message.contains(line)),
+                "expected the length-only line {line:?}: {logs:?}"
+            );
+        }
+        for (level, message) in &logs {
+            for needle in spellings("SECRET") {
+                assert!(
+                    !message.contains(needle.as_str()),
+                    "{level} log holds {needle:?}: {message}"
+                );
+            }
         }
     }
 }

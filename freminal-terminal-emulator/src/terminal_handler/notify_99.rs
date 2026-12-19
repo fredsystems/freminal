@@ -39,7 +39,7 @@ use freminal_common::host_capabilities::{
 use super::TerminalHandler;
 use super::chunk_assembler::{BoundedChunkAssembler, ChunkEncoding, ChunkError, ChunkLimits};
 use super::pty_writer::osc99_reply_id;
-use crate::ansi_components::tracer::lossy_sequence_for_log_bounded;
+use crate::ansi_components::tracer::selector_for_log;
 
 // ── Accumulator ──────────────────────────────────────────────────────────────
 
@@ -176,6 +176,30 @@ pub(in crate::terminal_handler) enum Osc99Reject {
         /// The budget.
         max: usize,
     },
+}
+
+/// A payload-free description of why a chunk's accumulator refused it.
+///
+/// A base64 failure's `Display` names the offending input byte, which is
+/// sender-supplied content, so the log carries this static kind instead.
+const fn chunk_error_kind(err: &ChunkError) -> &'static str {
+    match err {
+        ChunkError::ChunkTooLarge { .. } => "chunk exceeds the per-chunk limit",
+        ChunkError::TotalTooLarge { .. } => "payload exceeds the total limit",
+        ChunkError::Base64(_) => "invalid base64 stream",
+    }
+}
+
+/// A payload-free description of why a chunk made the handler abandon its
+/// notification; see [`chunk_error_kind`].
+const fn reject_kind(err: &Osc99Reject) -> &'static str {
+    match err {
+        Osc99Reject::Chunk(inner) => chunk_error_kind(inner),
+        Osc99Reject::TooManyIconNames { .. } => "too many icon names",
+        Osc99Reject::TooManyNotificationTypes { .. } => "too many notification types",
+        Osc99Reject::TooManyActionEdits { .. } => "too many action edits",
+        Osc99Reject::PendingBudget { .. } => "pending budget exceeded",
+    }
 }
 
 /// The four payload byte strings of a notification once every chunk has been
@@ -1121,7 +1145,7 @@ impl PendingOsc99 {
 fn log_key(id: Option<&str>) -> String {
     id.map_or_else(
         || "<unidentified>".to_owned(),
-        |id| lossy_sequence_for_log_bounded(id.as_bytes()),
+        |id| selector_for_log(id.as_bytes(), b""),
     )
 }
 
@@ -1318,14 +1342,22 @@ impl TerminalHandler {
         if done && !self.pending_osc99.contains(key) {
             let mut entry = PendingNotification::default();
             if let Err(err) = entry.accept(chunk) {
-                tracing::debug!("OSC 99: dropping notification {}: {err}", log_key(key));
+                tracing::debug!(
+                    "OSC 99: dropping notification {}: {}",
+                    log_key(key),
+                    reject_kind(&err)
+                );
                 return None;
             }
             let meta = entry.meta.take()?;
             return match entry.finish_payloads() {
                 Ok(payloads) => self.finalize_osc99(payloads, meta),
                 Err(err) => {
-                    tracing::debug!("OSC 99: dropping notification {}: {err}", log_key(key));
+                    tracing::debug!(
+                        "OSC 99: dropping notification {}: {}",
+                        log_key(key),
+                        chunk_error_kind(&err)
+                    );
                     None
                 }
             };
@@ -1335,7 +1367,11 @@ impl TerminalHandler {
         // in-flight notification rather than keeping a partial one.
         if let Err(err) = self.pending_osc99.accept(key, chunk) {
             self.abandon_notification(key, chunk_state);
-            tracing::debug!("OSC 99: dropping notification {}: {err}", log_key(key));
+            tracing::debug!(
+                "OSC 99: dropping notification {}: {}",
+                log_key(key),
+                reject_kind(&err)
+            );
             return None;
         }
 
@@ -1351,7 +1387,11 @@ impl TerminalHandler {
         match entry.finish_payloads() {
             Ok(payloads) => self.finalize_osc99(payloads, meta),
             Err(err) => {
-                tracing::debug!("OSC 99: dropping notification {}: {err}", log_key(key));
+                tracing::debug!(
+                    "OSC 99: dropping notification {}: {}",
+                    log_key(key),
+                    chunk_error_kind(&err)
+                );
                 None
             }
         }
@@ -1392,6 +1432,58 @@ mod tests {
         Osc99SoundNames, Osc99UrgencySupport,
     };
     use std::num::NonZeroU32;
+
+    /// Log lines emitted when a chunk with id `id` is rejected on a host that
+    /// supports OSC 99.
+    fn rejected_chunk_logs(id: &str) -> Vec<crate::log_capture::Captured> {
+        use freminal_common::host_capabilities::HostCapabilities;
+
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.set_host_capabilities(HostCapabilities {
+            osc99: Osc99Support::Supported(Osc99Features {
+                activation_report: Osc99ActivationReport::Reported,
+                close_events: Osc99CloseEvents::Reported,
+                activation_focus: Osc99FocusSupport::Unsupported,
+                auto_expiry: Osc99AutoExpiry::Supported,
+                urgency: Osc99UrgencySupport::Supported,
+                sound_names: Osc99SoundNames::SystemAndSilent,
+                body: Osc99BodySupport::Supported,
+                buttons: Osc99ButtonSupport::Supported,
+                icons: Osc99IconSupport::Supported,
+            }),
+            ..HostCapabilities::default()
+        });
+        let rejected = Osc99RejectedChunk {
+            id: Some(id.to_owned()),
+            chunk_state: Osc99ChunkState::More,
+        };
+        crate::log_capture::capture(|| handler.handle_osc99_rejected(&rejected))
+    }
+
+    #[test]
+    fn a_long_notification_id_is_logged_by_length_only() {
+        let id = format!("SECRETSECRET{}", "a".repeat(40));
+        let logged = rejected_chunk_logs(&id);
+        assert!(
+            logged.iter().any(|(_, text)| text.contains("abandoning")),
+            "the rejection is still logged: {logged:?}"
+        );
+        for (level, text) in &logged {
+            assert!(
+                !text.contains("SECRET"),
+                "the id leaked into a {level} log line: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_short_notification_id_is_still_logged() {
+        let logged = rejected_chunk_logs("abc");
+        assert!(
+            logged.iter().any(|(_, text)| text.contains("abc")),
+            "a short id is shown: {logged:?}"
+        );
+    }
 
     /// Build a default `Osc99Command` for use in mapping tests.
     fn default_cmd() -> Osc99Command {

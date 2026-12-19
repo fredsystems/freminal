@@ -15,7 +15,6 @@ use freminal_common::config::{BellMode, ClipboardWritePolicy, SecurityConfig};
 use freminal_common::gui_theme::GuiTheme;
 use freminal_common::send_or_log;
 use freminal_common::themes::ThemePalette;
-use freminal_terminal_emulator::ansi_components::tracer::escape_sequence_for_log_bounded;
 use freminal_terminal_emulator::io::{GuiReply, InputEvent, WindowCommand, WindowStateReport};
 
 use crate::gui::chrome_style;
@@ -871,10 +870,10 @@ pub(super) fn handle_window_manipulation(
                 if flags.allow_clipboard_read {
                     osc52_events.queries.push(Osc52Query::new(reply_tx, sel));
                 } else {
-                    // `sel` is application-supplied: escape and bound it.
+                    // `sel` is application-supplied, so only its length is logged.
                     tracing::debug!(
-                        "OSC 52 query for selection '{}' — blocked by security config",
-                        escape_sequence_for_log_bounded(sel.as_bytes())
+                        "OSC 52 query for selection ({} bytes) — blocked by security config",
+                        sel.len()
                     );
                     osc52_events.toasts.push(Osc52ToastEvent::ReadBlocked);
                     send_gui_reply(
@@ -1993,6 +1992,36 @@ mod window_manipulation_reply_tests {
         assert!(
             matches!(events.as_slice(), [Osc52ToastEvent::ReadBlocked]),
             "a denied read must still surface the blocked toast: {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_blocked_clipboard_query_logs_the_selection_length_not_its_text() {
+        let selection = "SECRETSECRET".to_owned();
+        let mut replies = Vec::new();
+        let logged = freminal_terminal_emulator::log_capture::capture(|| {
+            replies = run_commands(vec![WindowManipulation::QueryClipboard(selection.clone())]).0;
+        });
+
+        // The behaviour is unchanged: the application still gets its empty reply.
+        assert_eq!(
+            replies,
+            vec![GuiReply::Clipboard {
+                selection,
+                base64_payload: String::new(),
+            }]
+        );
+        for (level, text) in &logged {
+            assert!(
+                !text.contains("SECRETSECRET"),
+                "the selection leaked into a {level} log line: {text}"
+            );
+        }
+        assert!(
+            logged
+                .iter()
+                .any(|(_, text)| text.contains("OSC 52 query for selection (12 bytes)")),
+            "the blocked query is still logged: {logged:?}"
         );
     }
 

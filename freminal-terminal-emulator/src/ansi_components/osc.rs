@@ -4,9 +4,7 @@
 // https://opensource.org/licenses/MIT.
 
 use crate::ansi::{ParserOutcome, PrevByte, parse_param_as};
-use crate::ansi_components::tracer::{
-    escape_sequence_for_log_bounded, lossy_sequence_for_log_bounded,
-};
+use crate::ansi_components::tracer::{Decimal, lossy_sequence_for_log_bounded};
 use crate::error::AnsiParseError;
 use freminal_common::buffer_states::ftcs::{
     MAX_FTCS_ITEMS, is_known_ftcs_marker, parse_ftcs_params,
@@ -179,6 +177,83 @@ fn canonical_selector(number: &[u8]) -> Option<Vec<u8>> {
     Some(significant.to_vec())
 }
 
+/// Whether the body of an OSC may stay in the diagnostic trace.
+///
+/// Terminal output is untrusted, and the body of nearly every OSC is content:
+/// titles, working directories, URLs, clipboard data, notifications, file
+/// transfers, images, and shell-integration marks that carry command lines.
+/// None of it may reach a log. Only the numbers listed here keep their body:
+/// their bodies are colour specifications and pointer-shape names, which are
+/// what a colour or pointer bug report needs.
+///
+/// The policy is deny-by-default. An OSC that gains a handler is redacted until
+/// someone deliberately adds its number here.
+const fn is_structural_osc_number(number: u16) -> bool {
+    matches!(number, 4 | 10..=19 | 22 | 104 | 110..=119)
+}
+
+/// The name a redacted OSC goes by in the trace.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OscTraceLabel {
+    /// The OSC number, as the dispatcher reads it (`0052` is 52).
+    Number(u16),
+    /// The number is empty, not numeric, or never finished (a body dropped
+    /// while it was still unfinished), so naming it could echo content.
+    UnknownNumber,
+}
+
+impl std::fmt::Display for OscTraceLabel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Number(number) => {
+                f.write_str("OSC ")?;
+                Decimal(usize::from(*number)).fmt(f)
+            }
+            Self::UnknownNumber => f.write_str("OSC"),
+        }
+    }
+}
+
+/// What is known of a sequence's OSC number.
+///
+/// The body that holds the number is released when the sequence is cancelled
+/// or dropped over its cap, so the number is decided before that happens and
+/// kept here.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OscNumberState {
+    /// The body is still held: read the number from it.
+    InBody,
+    /// The body is gone; its number was this.
+    Known(u16),
+    /// The body is gone, or about to be, and its number never finished.
+    Unknown,
+}
+
+/// The OSC number of `body`: the text before the first `;`, read as the
+/// dispatcher reads it.
+///
+/// The dispatcher goes through `parse_param_as::<AnsiOscToken>`, which yields a
+/// number exactly when the text is non-empty UTF-8 that `u16::from_str`
+/// accepts: an optional `+`, then one or more ASCII digits (any count of
+/// leading zeros), with a value of at most `u16::MAX`. This is the same rule on
+/// bytes, without the UTF-8 check, the string parse, or the `String` an
+/// unparsable token allocates, because it runs at the end of every OSC and
+/// the answer is only a label. A test holds the two together.
+fn osc_number_of(body: &[u8]) -> Option<u16> {
+    let end = body.iter().position(|b| *b == b';').unwrap_or(body.len());
+    let number = body.get(..end).unwrap_or_default();
+    let digits = number.strip_prefix(b"+").unwrap_or(number);
+    if digits.is_empty() {
+        return None;
+    }
+    let mut value: u16 = 0;
+    for &b in digits {
+        let digit = b.checked_sub(b'0').filter(|digit| *digit <= 9)?;
+        value = value.checked_mul(10)?.checked_add(u16::from(digit))?;
+    }
+    Some(value)
+}
+
 #[derive(Eq, PartialEq, Debug)]
 pub(crate) enum AnsiOscParserState {
     Params,
@@ -202,6 +277,8 @@ pub struct AnsiOscParser {
     pub(crate) params: Vec<u8>,
     pub(crate) intermediates: Vec<u8>,
     limit: OscLimit,
+    /// The sequence's OSC number once its body has been released.
+    number: OscNumberState,
     /// Body bytes dropped from `params` while the OSC number was unfinished and
     /// only a compact equivalent was kept. Zero except in and after
     /// [`OscLimit::Pending`]. Every cap is checked against `params.len() +
@@ -226,7 +303,21 @@ impl AnsiOscParser {
             params: Vec::new(),
             intermediates: Vec::new(),
             limit: OscLimit::Unclassified,
+            number: OscNumberState::InBody,
             dropped: 0,
+        }
+    }
+
+    /// A parser part-way through an OSC number made of `len` zeros, as if it
+    /// had read them, so a test can reach the over-the-largest-cap path
+    /// without feeding it that many bytes.
+    #[cfg(test)]
+    pub(crate) fn with_unfinished_number(len: usize) -> Self {
+        Self {
+            params: vec![b'0'],
+            limit: OscLimit::Pending,
+            dropped: len.saturating_sub(1),
+            ..Self::new()
         }
     }
 
@@ -238,24 +329,38 @@ impl AnsiOscParser {
     /// [`crate::ansi_components::tracer::LOG_SEQUENCE_MAX_BYTES`].
     #[must_use]
     pub fn trace_str(&self) -> String {
-        let trace = lossy_sequence_for_log_bounded(&self.params);
-        trace!("current buffer trace: {}", trace);
-        trace
+        lossy_sequence_for_log_bounded(&self.params)
     }
 
-    /// Whether the sequence this parser accumulated (or was dropping) is OSC
-    /// 7501, whose content must never reach a log. Valid once the sequence has
-    /// ended, however it ended: dispatched, over its cap, or cancelled.
-    pub(crate) fn is_program_status(&self) -> bool {
-        match self.limit {
-            OscLimit::ProgramStatus => true,
-            // The number was never classified past the smallest cap, or is
-            // still compact: it is in `params`.
-            OscLimit::Unclassified | OscLimit::Pending => {
-                OscLimit::for_body(&self.params) == OscLimit::ProgramStatus
-            }
-            OscLimit::Default | OscLimit::Clipboard | OscLimit::Large => false,
+    /// How the sequence this parser accumulated (or was dropping) must be
+    /// shown in the trace once it has ended, however it ended: dispatched,
+    /// cancelled, or dropped over its cap. `None` keeps its body, which only
+    /// the structural OSC numbers do (see [`is_structural_osc_number`]).
+    pub(crate) fn trace_redaction(&self) -> Option<OscTraceLabel> {
+        let number = match self.number {
+            OscNumberState::Known(number) => Some(number),
+            OscNumberState::Unknown => None,
+            OscNumberState::InBody => osc_number_of(&self.params),
+        };
+        match number {
+            Some(number) if is_structural_osc_number(number) => None,
+            Some(number) => Some(OscTraceLabel::Number(number)),
+            None => Some(OscTraceLabel::UnknownNumber),
         }
+    }
+
+    /// Record the sequence's OSC number. Call before `params` is released.
+    ///
+    /// A number still unfinished ([`OscLimit::Pending`]) is unknown: the body
+    /// holds only a compact stand-in for it, and it never completed.
+    fn capture_number(&mut self) {
+        if self.number != OscNumberState::InBody {
+            return;
+        }
+        self.number = match (self.limit, osc_number_of(&self.params)) {
+            (OscLimit::Pending, _) | (_, None) => OscNumberState::Unknown,
+            (_, Some(number)) => OscNumberState::Known(number),
+        };
     }
 
     /// Push a byte into the parser
@@ -345,10 +450,8 @@ impl AnsiOscParser {
             "OSC cancelled by 0x{b:02x} after {} body bytes",
             self.params.len()
         );
-        // The body is released below, so remember now if it was OSC 7501.
-        if self.is_program_status() {
-            self.limit = OscLimit::ProgramStatus;
-        }
+        // The body is released below, so remember its number now.
+        self.capture_number();
         self.params = Vec::new();
         self.intermediates = Vec::new();
         self.state = AnsiOscParserState::Cancelled;
@@ -365,9 +468,12 @@ impl AnsiOscParser {
     /// finished and will be dispatched.
     fn finish_body(&mut self) {
         if self.limit == OscLimit::Pending {
-            self.limit = OscLimit::for_body(&self.params);
             let total = self.params.len().saturating_add(self.dropped);
+            self.limit = OscLimit::for_body(&self.params);
             if total > self.limit.max_bytes() {
+                // The number never got a `;`, so it was unfinished when the
+                // body was dropped.
+                self.number = OscNumberState::Unknown;
                 tracing::warn!(
                     "OSC sequence over the {}-byte cap dropped: total length {total} bytes",
                     self.limit.max_bytes()
@@ -411,6 +517,9 @@ impl AnsiOscParser {
                 if self.limit == OscLimit::Pending
                     && counted(self) > OscLimit::LARGEST_PENDING.max_bytes()
                 {
+                    // The body is dropped below with its number unfinished;
+                    // the limit that replaces `Pending` must not hide that.
+                    self.number = OscNumberState::Unknown;
                     self.limit = OscLimit::LARGEST_PENDING;
                 }
             }
@@ -432,6 +541,7 @@ impl AnsiOscParser {
             total: self.params.len().saturating_add(self.dropped),
             prev: PrevByte::of(last),
         };
+        self.capture_number();
         self.params = Vec::new();
         self.intermediates = Vec::new();
         self.dropped = 0;
@@ -619,9 +729,11 @@ impl AnsiOscParser {
 /// an OSC body whose number or parameters could not be parsed.
 fn invalid_osc_params(raw_params: &[u8], output: &mut Vec<TerminalOutput>) -> ParserOutcome {
     output.push(TerminalOutput::Invalid);
+    // The message is logged by the caller, and the body is content: say how
+    // long it was, not what it held.
     ParserOutcome::Invalid(format!(
-        "Invalid OSC params: recent='{}'",
-        lossy_sequence_for_log_bounded(raw_params)
+        "Invalid OSC params: body length {}",
+        raw_params.len()
     ))
 }
 
@@ -768,12 +880,14 @@ fn handle_osc_ftcs(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
         // the parameter list was empty. Unlike a known-foreign marker,
         // this is a genuine gap — the OSC 133 surface may have grown a
         // variant we do not handle, or a program sent something
-        // malformed. Log it at warn with the full raw sequence so the
-        // unhandled surface can be audited.
+        // malformed. Log it at warn so the unhandled surface can be
+        // audited, with no content: kitty's shell integration carries
+        // command lines in OSC 133, so the debug line gives the body's
+        // length only.
         tracing::warn!("OSC 133: unrecognised or malformed FTCS marker (not a known A/B/C/D/P)");
         tracing::debug!(
-            "OSC 133: unrecognised or malformed FTCS marker; raw sequence: \"{}\"",
-            escape_sequence_for_log_bounded(raw_params)
+            "OSC 133: unrecognised or malformed FTCS marker; body length {}",
+            raw_params.len()
         );
     }
 }
@@ -870,21 +984,21 @@ fn dispatch_osc_target(
     }
 }
 
-/// Warn about a recognised-but-unimplemented OSC target, with the full raw
-/// sequence so the unhandled surface can be audited.
+/// Warn about a recognised-but-unimplemented OSC target, with the body's
+/// length and none of its content so the unhandled surface can be audited.
 fn warn_unimplemented_osc(osc_target: &OscTarget, raw_params: &[u8]) {
     tracing::warn!("Recognised but unimplemented OSC (silently consumed): target={osc_target:?}");
     tracing::debug!(
-        "Recognised but unimplemented OSC; raw sequence: \"{}\"",
-        escape_sequence_for_log_bounded(raw_params)
+        "Recognised but unimplemented OSC; body length {}",
+        raw_params.len()
     );
 }
 
 /// Unknown OSC sequences are silently consumed (like xterm/VTE). The warn
 /// carries only the OSC number, and only when the text before the first `;`
 /// parses as a number (an unmapped OSC number); a non-numeric first token is
-/// attacker text and is reported as "non-numeric". The raw sequence goes to an
-/// adjacent bounded `debug!` for auditing.
+/// attacker text and is reported as "non-numeric". An adjacent `debug!` gives
+/// the body's length and nothing of its content.
 fn warn_unknown_osc(raw_params: &[u8]) {
     let number_bytes = raw_params.split(|b| *b == b';').next().unwrap_or_default();
     let number = std::str::from_utf8(number_bytes)
@@ -896,10 +1010,7 @@ fn warn_unknown_osc(raw_params: &[u8]) {
     } else {
         tracing::warn!("Unknown OSC Target (silently consumed): non-numeric OSC number");
     }
-    tracing::debug!(
-        "Unknown OSC; raw sequence: \"{}\"",
-        escape_sequence_for_log_bounded(raw_params)
-    );
+    tracing::debug!("Unknown OSC; body length {}", raw_params.len());
 }
 
 // Detects the full OSC terminator (BEL or `ESC \`) at the end of the accumulated buffer.
@@ -947,6 +1058,7 @@ mod tests {
     use super::{
         AnsiOscParser, AnsiOscParserState, MAX_OSC_BYTES, MAX_OSC_CLIPBOARD_BYTES,
         MAX_OSC_LARGE_BYTES, MAX_OSC_PROGRAM_STATUS_BYTES, MAX_TITLE_BYTES, OscLimit,
+        OscTraceLabel,
     };
     use crate::ansi::{FreminalAnsiParser, ParserOutcome};
     use crate::ansi_components::osc_clipboard::MAX_OSC52_WRITE_BYTES;
@@ -1573,7 +1685,7 @@ mod tests {
             "expected TerminalOutput::Invalid for {payload:?}, got {output:?}"
         );
         assert!(
-            matches!(&outcome, ParserOutcome::Invalid(m) if m.starts_with("Invalid OSC params: recent='")),
+            matches!(&outcome, ParserOutcome::Invalid(m) if m.starts_with("Invalid OSC params: body length ")),
             "unexpected outcome {outcome:?}"
         );
     }
@@ -3115,5 +3227,150 @@ mod tests {
         ] {
             assert_eq!(OscLimit::for_body(body), OscLimit::Default, "{body:?}");
         }
+    }
+
+    /// How the trace shows `body` once it is terminated with BEL.
+    fn redaction_of(body: &[u8]) -> Option<OscTraceLabel> {
+        let mut parser = AnsiOscParser::new();
+        let mut output = Vec::new();
+        for &b in body {
+            parser.ansiparser_inner_osc(b, &mut output);
+        }
+        parser.ansiparser_inner_osc(0x07, &mut output);
+        parser.trace_redaction()
+    }
+
+    #[test]
+    fn only_structural_osc_numbers_keep_their_body_in_the_trace() {
+        let structural = [4_u16, 10, 11, 19, 22, 104, 110, 115, 119];
+        for number in structural {
+            let body = format!("{number};x");
+            assert_eq!(redaction_of(body.as_bytes()), None, "{body}");
+        }
+        let content = [
+            0_u16, 1, 2, 3, 5, 7, 8, 9, 20, 21, 23, 52, 66, 99, 103, 105, 109, 120, 133, 777, 1337,
+            1338, 5113, 5522, 7501,
+        ];
+        for number in content {
+            let body = format!("{number};x");
+            assert_eq!(
+                redaction_of(body.as_bytes()),
+                Some(OscTraceLabel::Number(number)),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_trace_reads_the_osc_number_as_the_dispatcher_does() {
+        for body in [&b"052;x"[..], b"+52;x", b"00000052;x", b"52"] {
+            assert_eq!(
+                redaction_of(body),
+                Some(OscTraceLabel::Number(52)),
+                "{body:?}"
+            );
+        }
+        // Padded structural numbers are still structural.
+        assert_eq!(redaction_of(b"0004;1;rgb:00/00/00"), None);
+    }
+
+    #[test]
+    fn an_osc_without_a_numeric_number_is_redacted_without_one() {
+        for body in [&b";x"[..], b"abc;x", b"\xff;x", b"", b"65536;x", b"-1;x"] {
+            assert_eq!(
+                redaction_of(body),
+                Some(OscTraceLabel::UnknownNumber),
+                "{body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_trace_number_scan_agrees_with_the_dispatcher_parse() {
+        use super::osc_number_of;
+        use crate::ansi::parse_param_as;
+        use freminal_common::buffer_states::osc::AnsiOscToken;
+
+        let bodies: [&[u8]; 28] = [
+            b"",
+            b";x",
+            b"0",
+            b"0;x",
+            b"52",
+            b"052;x",
+            b"+52;x",
+            b"+052",
+            b"++52",
+            b"+",
+            b"+;x",
+            b"-1;x",
+            b"-0",
+            b"65535;x",
+            b"65536;x",
+            b"99999999999999999999;x",
+            b"000000000000000000000052;x",
+            b"5 2;x",
+            b" 52;x",
+            b"52 ;x",
+            b"5_2",
+            b"abc;x",
+            b"52a",
+            b"\xff;x",
+            b"5\xff",
+            b"\xef\xbc\x95",
+            b"\xd9\xa5",
+            b"1e3",
+        ];
+        for body in bodies {
+            let number = body.split(|b| *b == b';').next().unwrap_or_default();
+            let dispatcher = match parse_param_as::<AnsiOscToken>(number) {
+                Ok(Some(AnsiOscToken::OscValue(value))) => Some(value),
+                _ => None,
+            };
+            assert_eq!(osc_number_of(body), dispatcher, "{body:?}");
+        }
+    }
+
+    #[test]
+    fn the_label_names_the_number_or_leaves_it_out() {
+        assert_eq!(OscTraceLabel::Number(7501).to_string(), "OSC 7501");
+        assert_eq!(OscTraceLabel::UnknownNumber.to_string(), "OSC");
+    }
+
+    #[test]
+    fn a_cancelled_osc_keeps_its_number_for_the_trace() {
+        let mut parser = AnsiOscParser::new();
+        let mut output = Vec::new();
+        for &b in b"52;c;x\x18" {
+            parser.ansiparser_inner_osc(b, &mut output);
+        }
+        assert_eq!(parser.params.capacity(), 0);
+        assert_eq!(parser.trace_redaction(), Some(OscTraceLabel::Number(52)));
+    }
+
+    #[test]
+    fn a_cancelled_osc_with_its_number_unfinished_is_unknown() {
+        let mut parser = AnsiOscParser::new();
+        let mut output = Vec::new();
+        for _ in 0..=MAX_OSC_PROGRAM_STATUS_BYTES {
+            parser.ansiparser_inner_osc(b'0', &mut output);
+        }
+        assert_eq!(parser.limit, OscLimit::Pending);
+        parser.ansiparser_inner_osc(0x18, &mut output);
+        assert_eq!(parser.trace_redaction(), Some(OscTraceLabel::UnknownNumber));
+    }
+
+    #[test]
+    fn an_overflowed_osc_keeps_its_number_for_the_trace() {
+        let mut parser = AnsiOscParser::new();
+        let mut output = Vec::new();
+        for &b in b"9;" {
+            parser.ansiparser_inner_osc(b, &mut output);
+        }
+        for _ in 0..=MAX_OSC_BYTES {
+            parser.ansiparser_inner_osc(b'a', &mut output);
+        }
+        assert!(matches!(parser.state, AnsiOscParserState::Overflow { .. }));
+        assert_eq!(parser.trace_redaction(), Some(OscTraceLabel::Number(9)));
     }
 }

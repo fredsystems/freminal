@@ -35,7 +35,14 @@ procedure is in `fuzz/README.md`.
   device paths are refused (they leak NTLM credentials).
 - **URLs** open only through `freminal/src/gui/link_open.rs` (scheme allow-list, local `file:`
   rules, launcher refusal). Do not call the OS opener anywhere else.
-- **No payload in warn logs** (see `freminal-kitty-protocol-work`); bounded debug logs only.
+- **Logs at every level are payload-free** (see `freminal-kitty-protocol-work`):
+  content from the stream (bodies, decoded text, paths, URLs, clipboard,
+  notification text, file names) is logged as a length or a failure kind. A
+  protocol name or selector goes through `selector_for_log` in
+  `ansi_components/tracer.rs` only. The parser's recent-bytes trace redacts
+  every string sequence except the structural colour/pointer OSC numbers (deny
+  by default), so a new OSC handler stays redacted unless it is deliberately
+  allowlisted in `is_structural_osc_number`.
 - **Replies are bounded** (`freminal-reply-path`); a flood of queries must not grow memory or
   starve keystrokes.
 

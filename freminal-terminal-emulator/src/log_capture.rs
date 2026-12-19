@@ -140,6 +140,7 @@ pub fn capture(f: impl FnOnce()) -> Vec<Captured> {
 }
 
 /// The captured events at `warn` or `error` level.
+#[must_use]
 pub fn warnings(events: &[Captured]) -> Vec<&Captured> {
     events
         .iter()

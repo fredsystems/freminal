@@ -46,7 +46,6 @@
 //! `9;Build finished`, `777;notify;Title;Body`, or
 //! `99;i=x:p=title;Hello world`).
 
-use crate::ansi_components::tracer::lossy_sequence_for_log_bounded;
 use freminal_common::buffer_states::osc::{AnsiOscType, OscNotifySource};
 use freminal_common::buffer_states::osc_notify_99::parse_osc_99;
 use freminal_common::buffer_states::progress::ProgressUpdate;
@@ -66,8 +65,8 @@ pub(super) fn handle_osc_notify_9(raw_params: &[u8], output: &mut Vec<TerminalOu
     let Some(first_semi) = raw_params.iter().position(|&b| b == b';') else {
         // `OSC 9 ST` with no body — nothing to notify.
         tracing::debug!(
-            "OSC 9: missing notification body: recent='{}'",
-            lossy_sequence_for_log_bounded(raw_params)
+            "OSC 9: missing notification body; sequence length {} bytes",
+            raw_params.len()
         );
         return;
     };
@@ -84,8 +83,8 @@ pub(super) fn handle_osc_notify_9(raw_params: &[u8], output: &mut Vec<TerminalOu
 
     if body.is_empty() {
         tracing::debug!(
-            "OSC 9: empty notification body: recent='{}'",
-            lossy_sequence_for_log_bounded(raw_params)
+            "OSC 9: empty notification body; sequence length {} bytes",
+            raw_params.len()
         );
         return;
     }
@@ -134,8 +133,8 @@ fn handle_conemu_sub_command(
                 output.push(TerminalOutput::OscResponse(AnsiOscType::Progress(update)));
             } else {
                 tracing::debug!(
-                    "OSC 9;4: malformed progress report (ignored): recent='{}'",
-                    lossy_sequence_for_log_bounded(raw_params)
+                    "OSC 9;4: malformed progress report (ignored); sequence length {} bytes",
+                    raw_params.len()
                 );
             }
         }
@@ -157,8 +156,8 @@ fn handle_conemu_sub_command(
         }
         _ => {
             tracing::debug!(
-                "OSC 9;{sub_command}: ConEmu sub-command not supported (ignored): recent='{}'",
-                lossy_sequence_for_log_bounded(raw_params)
+                "OSC 9;{sub_command}: ConEmu sub-command not supported (ignored); sequence length {} bytes",
+                raw_params.len()
             );
         }
     }
@@ -250,8 +249,8 @@ pub(super) fn handle_osc_notify_777(raw_params: &[u8], output: &mut Vec<Terminal
     // raw_params looks like: b"777;notify;Title;Body"
     let Some(first_semi) = raw_params.iter().position(|&b| b == b';') else {
         tracing::debug!(
-            "OSC 777: missing payload: recent='{}'",
-            lossy_sequence_for_log_bounded(raw_params)
+            "OSC 777: missing payload; sequence length {} bytes",
+            raw_params.len()
         );
         return;
     };
@@ -266,8 +265,8 @@ pub(super) fn handle_osc_notify_777(raw_params: &[u8], output: &mut Vec<Terminal
     // Nothing to show if both fields are empty.
     if title.as_deref().is_none_or(str::is_empty) && body.is_empty() {
         tracing::debug!(
-            "OSC 777: empty notification: recent='{}'",
-            lossy_sequence_for_log_bounded(raw_params)
+            "OSC 777: empty notification; sequence length {} bytes",
+            raw_params.len()
         );
         return;
     }
@@ -374,8 +373,8 @@ fn decode_utf8(bytes: &[u8], raw_params: &[u8]) -> Option<String> {
     std::str::from_utf8(bytes).map_or_else(
         |_| {
             tracing::debug!(
-                "OSC notification: non-UTF-8 payload (ignored): recent='{}'",
-                lossy_sequence_for_log_bounded(raw_params)
+                "OSC notification: non-UTF-8 payload (ignored); sequence length {} bytes",
+                raw_params.len()
             );
             None
         },
