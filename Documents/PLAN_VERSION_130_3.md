@@ -2856,8 +2856,11 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
     with a payload-free `debug!`; it is never replaced with U+FFFD. Queries are unchanged: they
     read text.
   - **R146.13 — OSC 52 invalid base64.** xterm skips invalid characters; kitty discards the
-    write. freminal keeps its existing lenient decoder (unchanged behaviour; differs from
-    kitty). The strict rule belongs to OSC 5522.
+    write. freminal keeps its existing decoder (`freminal_common::base64::decode`), unchanged:
+    an invalid character, misplaced padding or a dangling single character discards the write,
+    as kitty does, while trailing padding is optional (lenient only there). The strict
+    padding rule belongs to OSC 5522. (Corrected 2026-12-19 while starting 146.3: the first
+    wording said the decoder skips invalid characters; it does not.)
   - **R146.14 — Packet size.** kitty has no per-packet limit below its own OSC cap (about
     256 KiB). freminal accepts any packet within its 64 KiB OSC cap. It does not reject a
     `wdata` over 4096 raw bytes (the 4096 rule binds the sender). An over-cap packet (102.C2),
