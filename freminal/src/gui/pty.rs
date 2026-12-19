@@ -9,6 +9,7 @@
 //! wires all channels, spawns the PTY consumer thread, and returns the
 //! GUI-side channel endpoints as a [`TabChannels`].
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -1207,6 +1208,21 @@ impl WindowCommandBudget {
         CommandAdmission::Admitted
     }
 
+    /// Count a withdrawal that cancels an admitted request, without the cap
+    /// check.
+    ///
+    /// The Report counter is still incremented, so the GUI's unconditional
+    /// [`release`](Self::release) of the drained withdrawal stays symmetric and
+    /// no counter can under-count.  The Report counter can therefore stand above
+    /// `MAX_OUTSTANDING_REPORTS` by at most the number of admitted, unanswered
+    /// requests, because the caller lets a withdrawal through only once per
+    /// such request.  A withdrawal carries no payload bytes.
+    fn admit_matched_withdrawal(&self) -> CommandAdmission {
+        // Counted before the send, so the GUI cannot release it before it is added.
+        self.reports.fetch_add(1, Ordering::Relaxed);
+        CommandAdmission::Admitted
+    }
+
     /// Release one outstanding command of `command`'s class and its payload
     /// bytes; the GUI calls this once per command it drains.  Saturates at zero
     /// so a mismatch can never wrap a counter.
@@ -1238,6 +1254,77 @@ impl WindowCommandBudget {
     fn outstanding_bytes(&self) -> usize {
         self.viewport_bytes.load(Ordering::Relaxed)
     }
+}
+
+/// The consent requests this pane's budget admitted that have been neither
+/// answered nor withdrawn.
+///
+/// Owned by the PTY consumer thread alone. A withdrawal removes its id from the
+/// handler's own registry before the consumer sees the command, so the
+/// consumer keeps this record to tell a withdrawal of a prompt the GUI may be
+/// showing from one for a request that never reached it.
+#[derive(Debug, Default)]
+struct AdmittedConsents {
+    ids: HashSet<ConsentId>,
+}
+
+impl AdmittedConsents {
+    fn insert(&mut self, id: ConsentId) {
+        self.ids.insert(id);
+    }
+
+    /// Forget `id`: its decision has reached the consumer.
+    fn forget(&mut self, id: ConsentId) {
+        self.ids.remove(&id);
+    }
+
+    /// Take `id` out of the record, reporting whether it was there.
+    fn take(&mut self, id: ConsentId) -> ConsentHeld {
+        if self.ids.remove(&id) {
+            ConsentHeld::Held
+        } else {
+            ConsentHeld::NotHeld
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.ids.len()
+    }
+}
+
+/// Whether [`AdmittedConsents`] held an id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConsentHeld {
+    Held,
+    NotHeld,
+}
+
+/// Decide whether `wc` may be queued for the GUI, keeping `admitted` current.
+///
+/// A withdrawal of an admitted, unanswered request is let through without the
+/// cap check: dropping it would leave the prompt on screen for a request the
+/// emulator has already forgotten. It is still counted (see
+/// [`WindowCommandBudget::admit_matched_withdrawal`]). Each admitted request
+/// earns one such withdrawal, so withdrawals cannot flood; any other
+/// withdrawal takes the capped path like every other command.
+fn admit_window_command(
+    budget: &WindowCommandBudget,
+    admitted: &mut AdmittedConsents,
+    wc: &WindowCommand,
+) -> CommandAdmission {
+    if let WindowCommand::Report(WindowManipulation::WithdrawConsent(id)) = wc
+        && admitted.take(*id) == ConsentHeld::Held
+    {
+        return budget.admit_matched_withdrawal();
+    }
+    let admission = budget.admit(wc);
+    if admission == CommandAdmission::Admitted
+        && let WindowCommand::Report(WindowManipulation::RequestConsent { id, .. }) = wc
+    {
+        admitted.insert(*id);
+    }
+    admission
 }
 
 /// A dropped-command warning is logged for the first drop of each class and
@@ -1812,6 +1899,11 @@ fn spawn_pty_consumer_thread(
             let dropped_reports = AtomicU64::new(0);
             let dropped_viewport = AtomicU64::new(0);
 
+            // Consent requests admitted and not yet answered or withdrawn. A
+            // RefCell because both `post_event` and the decision arm touch it;
+            // neither borrow is held across a call to the other.
+            let admitted_consents = std::cell::RefCell::new(AdmittedConsents::default());
+
             // Helper closure: drain window commands and command-finished
             // events, publish snapshot, request repaint.
             // `request_repaint` gates ONLY the GUI wake-up request:
@@ -1843,7 +1935,12 @@ fn spawn_pty_consumer_thread(
                     // not let them pile up.  Admission counts the command; if the
                     // send then fails the pane is gone and the count no longer
                     // matters.
-                    if window_cmd_budget.admit(&wc) == CommandAdmission::Dropped {
+                    if admit_window_command(
+                        &window_cmd_budget,
+                        &mut admitted_consents.borrow_mut(),
+                        &wc,
+                    ) == CommandAdmission::Dropped
+                    {
                         let counter = match CommandClass::of(&wc) {
                             CommandClass::Report => &dropped_reports,
                             CommandClass::Viewport => &dropped_viewport,
@@ -2036,6 +2133,9 @@ fn spawn_pty_consumer_thread(
                             // forgotten the request; an id that was not pending
                             // was ignored there.
                             let _receipt = apply_consent_decision(emulator, id, decision);
+                            // Answered, so a later withdrawal has no prompt to
+                            // remove and takes the capped path.
+                            admitted_consents.borrow_mut().forget(id);
                         }
                         InputEvent::ReflowApplied(generation) => {
                             // Emulator bookkeeping, not a child write, so it is
@@ -4147,6 +4247,149 @@ mod tests {
             budget.admit(&WindowCommand::Report(consent_request(9999))),
             CommandAdmission::Admitted
         );
+    }
+
+    fn withdrawal(id: u64) -> WindowCommand {
+        WindowCommand::Report(WindowManipulation::WithdrawConsent(
+            freminal_common::buffer_states::consent::ConsentId::new(id),
+        ))
+    }
+
+    /// Admit request `id`, then fill the Report cap with other reports.
+    fn budget_full_with_one_admitted_request(id: u64) -> (WindowCommandBudget, AdmittedConsents) {
+        let budget = WindowCommandBudget::default();
+        let mut admitted = AdmittedConsents::default();
+        assert_eq!(
+            admit_window_command(
+                &budget,
+                &mut admitted,
+                &WindowCommand::Report(consent_request(id))
+            ),
+            CommandAdmission::Admitted
+        );
+        while budget.outstanding(CommandClass::Report) < MAX_OUTSTANDING_REPORTS {
+            assert_eq!(
+                admit_window_command(&budget, &mut admitted, &report_command()),
+                CommandAdmission::Admitted
+            );
+        }
+        (budget, admitted)
+    }
+
+    #[test]
+    fn a_withdrawal_of_an_admitted_request_is_admitted_at_a_full_report_cap() {
+        let (budget, mut admitted) = budget_full_with_one_admitted_request(1);
+        assert_eq!(
+            admit_window_command(&budget, &mut admitted, &report_command()),
+            CommandAdmission::Dropped,
+            "setup: the cap is full"
+        );
+
+        assert_eq!(
+            admit_window_command(&budget, &mut admitted, &withdrawal(1)),
+            CommandAdmission::Admitted
+        );
+        assert_eq!(
+            budget.outstanding(CommandClass::Report),
+            MAX_OUTSTANDING_REPORTS + 1,
+            "counted, so the GUI's release stays symmetric"
+        );
+        assert_eq!(admitted.len(), 0);
+    }
+
+    #[test]
+    fn a_withdrawal_of_an_id_never_admitted_is_counted_and_dropped_at_the_cap() {
+        let (budget, mut admitted) = budget_full_with_one_admitted_request(1);
+        assert_eq!(
+            admit_window_command(&budget, &mut admitted, &withdrawal(77)),
+            CommandAdmission::Dropped
+        );
+
+        // A request dropped over the cap was never admitted, so neither is
+        // its withdrawal.
+        assert_eq!(
+            admit_window_command(
+                &budget,
+                &mut admitted,
+                &WindowCommand::Report(consent_request(9999))
+            ),
+            CommandAdmission::Dropped
+        );
+        assert_eq!(
+            admit_window_command(&budget, &mut admitted, &withdrawal(9999)),
+            CommandAdmission::Dropped
+        );
+        assert_eq!(
+            budget.outstanding(CommandClass::Report),
+            MAX_OUTSTANDING_REPORTS
+        );
+
+        // Below the cap it is admitted through the normal, counted path.
+        let roomy = WindowCommandBudget::default();
+        let mut none = AdmittedConsents::default();
+        assert_eq!(
+            admit_window_command(&roomy, &mut none, &withdrawal(5)),
+            CommandAdmission::Admitted
+        );
+        assert_eq!(roomy.outstanding(CommandClass::Report), 1);
+    }
+
+    #[test]
+    fn a_flood_of_withdrawals_admits_at_most_one_per_admitted_request() {
+        let (budget, mut admitted) = budget_full_with_one_admitted_request(1);
+
+        let mut let_through = 0;
+        for _ in 0..200 {
+            if admit_window_command(&budget, &mut admitted, &withdrawal(1))
+                == CommandAdmission::Admitted
+            {
+                let_through += 1;
+            }
+        }
+        for id in 1000..1200 {
+            if admit_window_command(&budget, &mut admitted, &withdrawal(id))
+                == CommandAdmission::Admitted
+            {
+                let_through += 1;
+            }
+        }
+
+        assert_eq!(let_through, 1);
+        assert_eq!(
+            budget.outstanding(CommandClass::Report),
+            MAX_OUTSTANDING_REPORTS + 1
+        );
+    }
+
+    #[test]
+    fn a_withdrawal_after_the_decision_arrived_takes_the_capped_path() {
+        let (budget, mut admitted) = budget_full_with_one_admitted_request(1);
+        admitted.forget(freminal_common::buffer_states::consent::ConsentId::new(1));
+
+        assert_eq!(
+            admit_window_command(&budget, &mut admitted, &withdrawal(1)),
+            CommandAdmission::Dropped
+        );
+    }
+
+    #[test]
+    fn releasing_a_bypassing_withdrawal_leaves_no_leak_or_under_count() {
+        let (budget, mut admitted) = budget_full_with_one_admitted_request(1);
+        let withdraw = withdrawal(1);
+        assert_eq!(
+            admit_window_command(&budget, &mut admitted, &withdraw),
+            CommandAdmission::Admitted
+        );
+
+        budget.release(&withdraw);
+
+        assert_eq!(
+            budget.outstanding(CommandClass::Report),
+            MAX_OUTSTANDING_REPORTS
+        );
+        assert_eq!(budget.outstanding_bytes(), "/some/path".len());
+        budget.release(&WindowCommand::Report(consent_request(1)));
+        assert_eq!(budget.outstanding_bytes(), 0);
     }
 
     #[test]

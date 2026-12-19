@@ -974,7 +974,7 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   bypass the count (needs a ruling against R133.5). *Verification:* a test that a withdrawal
   dropped at the cap still removes the prompt. *Scheduling:* Task 102, the first task that
   emits requests and withdrawals. **Scheduled at Task 102's activation (2026-12-18):** subtask
-  102.2 in Phase 0, with the ruling it needs asked as Q102.1.
+  102.2 in Phase 0, with the ruling it needs asked as Q102.1. **Done in 102.2 (2026-12-19).**
 - **Recon corrections (2026-12-17).** `WindowCommandBudget`, `payload_bytes` and the
   Report/Viewport classifier in `post_event` live in `freminal/src/gui/pty.rs`, not in
   `freminal-terminal-emulator/src/io/pty.rs`; a consent request is reply-producing, so it
@@ -1977,6 +1977,14 @@ question:
     test 133.C4 names).
   - A withdrawal for an id that was never admitted is still counted.
   - A flood of withdrawals cannot exceed the admitted requests.
+- **Done (2026-12-19).** `gui/pty.rs`: the PTY consumer keeps `AdmittedConsents` (requests its
+  budget admitted, forgotten when the decision arrives or the withdrawal passes), and
+  `admit_window_command` lets a withdrawal of one of them through without the cap check. It is
+  still counted, so the GUI's `release` stays symmetric; the Report counter can exceed the cap
+  by at most the admitted, unanswered requests. Any other withdrawal takes the capped path.
+  The cap-full case is tested at admission; that an admitted withdrawal removes the prompt is
+  the existing `consent/wire.rs` test (`WindowCommandFeed` asserts admission, so it cannot
+  feed through a full cap).
 
 ### 102.3 — Paced reply stream (Phase 0, shared with 146)
 
