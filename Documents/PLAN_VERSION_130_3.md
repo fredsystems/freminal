@@ -3266,6 +3266,23 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
     `MAX_REQUEST_TAG_BYTES = 256`.
 - **Tests:** every packet type; strict base64 rejection, including whitespace and bad padding;
   `id` stripping; caps at the limit and one past it; the fuzz target runs in `fuzz-replay`.
+- **Done (2026-12-19).** `kitty_clipboard.rs` (`KittyClipboardParse::{Packet, Unrecognised,
+  TooManyKeys, BadBase64}`, `KittyClipboardPacket`, `MetadataItems::{AllPairs, BareItemDropped}`
+  so the handler can apply R146.15's in-flight `EINVAL`; `ClipboardBytes` and `RequestTag` print
+  only lengths) and `osc_kitty_clipboard.rs`. `AnsiOscType::KittyClipboard` carries the parse.
+  Repeated keys: last wins, and only the winner is decoded. `loc`: only the exact value
+  `primary` is PRIMARY, as in kitty. An `id` left empty after stripping is omitted. Empty `::`
+  segments are skipped by the shared tokenizer. More than 16 keys is `TooManyKeys` (146.12
+  treats it as an abort of an in-flight write, otherwise ignored). `mime=` decodes to empty
+  bytes; 146.12 decides what that means.
+  - **102.C10, parser half (both numbers):** CAN or SUB cutting an OSC 5113 or 5522 body emits
+    the body-free `KittyFileTransferCancelled` / `KittyClipboardCancelled`, inside the cap and
+    after it; the handler only logs them for now. Tests per cancel byte; other numbers unchanged.
+  - **Fuzz:** new target `kitty_clipboard_parse` (18 seeds, README row, nightly plan 1 min); a
+    60 s run did 8.5 M executions with no crash.
+  - **Verification:** `cargo xtask test` (15,871), clippy, `check-windows`, fuzz-replay (all 14
+    targets), lint-markdown. Callgrind: `parse_prompts` −0.57%, `osc_prompts` −0.45%,
+    `parse_links` −0.11%, `reply` −0.01%, everything else unchanged.
 
 ### 146.11 — Configuration and capability wiring
 

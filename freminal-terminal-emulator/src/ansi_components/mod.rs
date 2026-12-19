@@ -13,6 +13,7 @@ pub mod osc;
 pub mod osc_clipboard;
 pub mod osc_colors;
 pub mod osc_iterm2;
+pub mod osc_kitty_clipboard;
 pub mod osc_notify;
 pub mod osc_pointer_shape;
 pub mod osc_program_status;

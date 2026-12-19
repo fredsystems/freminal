@@ -253,29 +253,36 @@ impl TerminalHandler {
             // OSC 7501 — Program Status: apply a validated report, or answer
             // the query with the bare `?`.
             AnsiOscType::ProgramStatus(command) => self.handle_program_status(command),
-            // OSC 5113 / OSC 5522 — recognised and size-capped, not yet
-            // implemented. Ignored, with the body's length and nothing of its
-            // content (a path, file data or clipboard data may be in it).
+            // OSC 5113 — recognised and size-capped, not yet implemented.
+            // Ignored, with the body's length and nothing of its content (a
+            // path or file data may be in it).
             AnsiOscType::KittyFileTransferRaw(body) => {
                 tracing::debug!(
                     "OSC 5113 (kitty file transfer) ignored: body length {}",
                     body.len()
                 );
             }
-            AnsiOscType::KittyClipboardRaw(body) => {
-                tracing::debug!(
-                    "OSC 5522 (kitty clipboard) ignored: body length {}",
-                    body.len()
-                );
+            // OSC 5522 — a parsed packet, not yet acted on. Ignored, logging
+            // nothing of it: the payload, `mime`, `name` and `pw` may be
+            // clipboard content, a file name or a password.
+            AnsiOscType::KittyClipboard(_) => {
+                tracing::debug!("OSC 5522 (kitty clipboard) packet ignored");
             }
             // A kitty file-transfer or clipboard packet that went over its cap
-            // and was dropped. Ignored for now; the protocol handlers act on
-            // it so a transfer or write is not completed from what remains.
+            // or was cut by CAN or SUB, and was dropped. Ignored for now; the
+            // protocol handlers act on it so a transfer or write is not
+            // completed from what remains.
             AnsiOscType::KittyFileTransferOversize => {
                 tracing::debug!("OSC 5113 (kitty file transfer): packet over the cap");
             }
             AnsiOscType::KittyClipboardOversize => {
                 tracing::debug!("OSC 5522 (kitty clipboard): packet over the cap");
+            }
+            AnsiOscType::KittyFileTransferCancelled => {
+                tracing::debug!("OSC 5113 (kitty file transfer): packet cancelled");
+            }
+            AnsiOscType::KittyClipboardCancelled => {
+                tracing::debug!("OSC 5522 (kitty clipboard): packet cancelled");
             }
             // An OSC 133 A from any emitter. It carries nothing and can only
             // remove in-flight program-status records; this is its one
@@ -1769,7 +1776,13 @@ mod tests {
 
     #[test]
     fn kitty_file_transfer_and_clipboard_are_ignored_without_logging_the_body() {
-        for (number, name) in [("5113", "kitty file transfer"), ("5522", "kitty clipboard")] {
+        for (number, ignore_line) in [
+            (
+                "5113",
+                "OSC 5113 (kitty file transfer) ignored: body length ",
+            ),
+            ("5522", "OSC 5522 (kitty clipboard) packet ignored"),
+        ] {
             let seq = format!("\x1b]{number};id=SECRETMARK;SECRETMARK\x07");
             let events = feed_and_capture(seq.as_bytes());
             assert!(
@@ -1780,11 +1793,10 @@ mod tests {
                 warnings(&events).is_empty(),
                 "OSC {number} must not warn: {events:?}"
             );
-            // The handler's own line names the protocol and the length only.
+            // The handler's own line names the protocol (and the length, for
+            // the unparsed 5113 body) and nothing else.
             assert!(
-                events.iter().any(|(_, text)| {
-                    text.contains(&format!("OSC {number} ({name}) ignored: body length "))
-                }),
+                events.iter().any(|(_, text)| text.contains(ignore_line)),
                 "no ignore line for {number}: {events:?}"
             );
         }
