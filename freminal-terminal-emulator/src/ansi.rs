@@ -4072,7 +4072,7 @@ mod tests {
 
     /// Sequences that emit nothing and are not invalid.
     const SILENT_SEQUENCES: [&[u8]; 4] = [
-        b"\x1b]5113;x\x07",
+        b"\x1b]5114;x\x07",
         b"\x1b]7501;state=paused:app=SECRETSECRET\x07",
         b"\x1b[z",
         b"\x1b(Z",

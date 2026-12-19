@@ -2053,6 +2053,19 @@ question:
   - Each cap at its limit and one past it.
   - Neither number reaches the unknown-OSC path.
   - No body byte reaches any log line (log capture).
+- **Done (2026-12-19).** `OscTarget::{KittyFileTransfer, KittyClipboard}` and
+  `AnsiOscType::{KittyFileTransferRaw, KittyClipboardRaw}`. Both carry an `OscRawBody` whose
+  `Debug` and `Display` show only the length. `OscLimit` caps them at
+  `MAX_OSC_FILE_TRANSFER_BYTES` (16 KiB) and `MAX_OSC_KITTY_CLIPBOARD_BYTES` (64 KiB), inside
+  the classify-once scheme (`LARGEST_PENDING` stays `Large`). The handler ignores both with a
+  length-only `debug!`. Neither number is structural, so both stay redacted in the trace.
+  - **Also updated:** the `string_caps` fuzz target (12 kinds) and the `docs/vt` entries (still
+    `missing`; the description no longer says warn-logged).
+  - **Benchmarks:** gate against 102.3, three alternating passes, within about 1% on every row:
+    `parse_osc_heavy`, `parse_plain_text`, `parse_sgr_heavy`, `handle_incoming_data` and
+    `flood_pipeline`.
+  - **Changelog:** none. Phase 0 changes nothing a user can see; the pull request takes the
+    `no-changelog` label.
 
 ### 102.5 — Tie-breaker lookup (read-only)
 

@@ -6,8 +6,9 @@ summary = "Not implemented: copying arbitrary data types (not just text) to the 
 concepts = ["osc-parsing"]
 description = '''
 Kitty's protocol for writing and reading several MIME types to/from the
-system clipboard in one request. Payloads are currently warn-logged by
-the unknown-OSC path.
+system clipboard in one request. Freminal recognises the sequence and
+caps each packet at 64 KiB, but ignores it: the clipboard is not touched
+and no reply is sent.
 '''
 
 [[reference]]
