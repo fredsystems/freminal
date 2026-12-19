@@ -3278,6 +3278,8 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - **102.C10, parser half (both numbers):** CAN or SUB cutting an OSC 5113 or 5522 body emits
     the body-free `KittyFileTransferCancelled` / `KittyClipboardCancelled`, inside the cap and
     after it; the handler only logs them for now. Tests per cancel byte; other numbers unchanged.
+    Task 102's 102.6 added identical variants with the same names in parallel; whichever PR
+    merges second resolves the duplicate (orchestrator, 2026-12-19).
   - **Fuzz:** new target `kitty_clipboard_parse` (18 seeds, README row, nightly plan 1 min); a
     60 s run did 8.5 M executions with no crash.
   - **Verification:** `cargo xtask test` (15,871), clippy, `check-windows`, fuzz-replay (all 14
