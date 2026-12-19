@@ -1444,6 +1444,40 @@ acknowledged (that part is gated on the visible tab). Changing the model is out 
 
 Verification: 14994 tests, clippy, machete, `check-docs`, `check-windows`, `fuzz-replay`.
 
+### 186.8 — PR #655 review fixes, round 2
+
+**Done (2026-12-18).** Three review findings, all confirmed against the code:
+
+- **A padded number escaped every cap at the terminator** (from 186.7). A body still
+  `Pending` was dispatched by BEL, `ESC \`, C1 ST or a bare ESC without its true length being
+  compared to any cap, so `104` zero-padded past 1 MiB reset the palette (`main` dropped it).
+  `finish_body` now resolves the cap from the finished number at every terminator and drops an
+  over-cap body (a bare ESC still starts the next sequence); a `Pending` body past the largest
+  cap (64 MiB) overflows at once. Fuzz seed `ansi_parser/osc_padded_selector_terminators`.
+- **A debug log could carry a rejected OSC 7501** (from 186.1). The "Invalid ANSI sequence"
+  check read the last item of the whole read's output, so an earlier invalid sequence made a
+  later rejected 7501 log the raw trace. Each step now diagnoses only from its own output, and
+  the trace ring replaces a finished 7501 with `OSC 7501 (N bytes, redacted)` however it ends.
+- **A no-op tab switch acknowledged** (from 186.4). Switching to the active tab, or Next/Prev
+  in a one-tab window, cleared done/error. `settle_tab_switch` acknowledges only when the
+  active tab changed; the bell still clears either way, as before.
+
+The merged `deliver_pending_raw_keys` (`NothingSent` when suppressed) and its test were
+reviewed: correct, and the test fails if suppression reported `Sent`.
+
+**186.C4 — Other sensitive OSC payloads reach debug logs.** Surface: the 186.8 audit. Impact:
+at debug level, an OSC 52 with a non-UTF-8 body logs the trace ring (up to 8 KiB) and 256
+payload bytes; OSC 9/99/777 log 256 payload bytes on non-UTF-8 (`osc_notify.rs`); 5113 and
+5522 log bounded raw bytes via `warn_unknown_osc`; all of them stay in the trace ring for a
+later failure to log; `AnsiOscParser::trace_str` logs the body at trace level. The 7501
+redaction also misses a padded 7501 overflowed past 64 MiB while still `Pending`. Fix:
+generalise `is_program_status` into a sensitive-OSC predicate driving the same ring redaction,
+and make the per-handler logs payload-free. Verify: full-parser log-capture tests per OSC.
+Scheduled: Task 146 (v0.13.3, which adds the OSC 5522 handler and its logging), unless the
+orchestrator widens Task 186.
+
+Verification: 15310 tests, clippy, machete, fmt, `check-docs`, `check-windows`, `fuzz-replay`.
+
 ## Task 187 — Graphics `t=s`: no blocking open, regular objects only (v0.13.3)
 
 **Goal.** Fix a defect in completed Tasks 135/148 found by the 2026-12-18 kitty re-audit.

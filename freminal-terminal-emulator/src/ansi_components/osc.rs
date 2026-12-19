@@ -119,6 +119,10 @@ enum OscLimit {
 }
 
 impl OscLimit {
+    /// The limit with the largest cap of those a [`OscLimit::Pending`] body can
+    /// still turn out to have.
+    const LARGEST_PENDING: Self = Self::Large;
+
     const fn max_bytes(self) -> usize {
         match self {
             // `Pending` has no cap of its own: a zero cap sends every byte
@@ -239,6 +243,21 @@ impl AnsiOscParser {
         trace
     }
 
+    /// Whether the sequence this parser accumulated (or was dropping) is OSC
+    /// 7501, whose content must never reach a log. Valid once the sequence has
+    /// ended, however it ended: dispatched, over its cap, or cancelled.
+    pub(crate) fn is_program_status(&self) -> bool {
+        match self.limit {
+            OscLimit::ProgramStatus => true,
+            // The number was never classified past the smallest cap, or is
+            // still compact: it is in `params`.
+            OscLimit::Unclassified | OscLimit::Pending => {
+                OscLimit::for_body(&self.params) == OscLimit::ProgramStatus
+            }
+            OscLimit::Default | OscLimit::Clipboard | OscLimit::Large => false,
+        }
+    }
+
     /// Push a byte into the parser
     ///
     /// # Errors
@@ -278,15 +297,13 @@ impl AnsiOscParser {
                 // never reach this point, so `ESC LF \` is still ST.
                 if b != 0x5c && self.params.last() == Some(&0x1b) {
                     self.params.pop();
-                    self.state = AnsiOscParserState::Finished;
+                    self.finish_body();
                     return ParserOutcome::FinishedAtEsc;
                 }
 
                 self.params.push(b);
 
                 if is_osc_terminator(&self.params) {
-                    self.state = AnsiOscParserState::Finished;
-
                     // Remove exactly the terminator: one byte for BEL, two for
                     // `ESC \`. The two suffixes are disjoint (the last byte is
                     // 0x07 or 0x5c), and a trailing `\` that does not follow
@@ -298,6 +315,7 @@ impl AnsiOscParser {
                     };
                     self.params
                         .truncate(self.params.len().saturating_sub(terminator_len));
+                    self.finish_body();
 
                     return ParserOutcome::Finished;
                 }
@@ -327,10 +345,41 @@ impl AnsiOscParser {
             "OSC cancelled by 0x{b:02x} after {} body bytes",
             self.params.len()
         );
+        // The body is released below, so remember now if it was OSC 7501.
+        if self.is_program_status() {
+            self.limit = OscLimit::ProgramStatus;
+        }
         self.params = Vec::new();
         self.intermediates = Vec::new();
         self.state = AnsiOscParserState::Cancelled;
         ParserOutcome::Finished
+    }
+
+    /// End the body at a terminator (already removed from `params`).
+    ///
+    /// While the OSC number is unfinished ([`OscLimit::Pending`]) no cap has
+    /// been applied to the body yet, so it is applied here against the body's
+    /// true length: the cap of the now-complete number, exactly as at `;`. A
+    /// body over it is dropped like any other overflowed one
+    /// ([`AnsiOscParserState::OverflowFinished`]); otherwise the sequence is
+    /// finished and will be dispatched.
+    fn finish_body(&mut self) {
+        if self.limit == OscLimit::Pending {
+            self.limit = OscLimit::for_body(&self.params);
+            let total = self.params.len().saturating_add(self.dropped);
+            if total > self.limit.max_bytes() {
+                tracing::warn!(
+                    "OSC sequence over the {}-byte cap dropped: total length {total} bytes",
+                    self.limit.max_bytes()
+                );
+                self.state = AnsiOscParserState::OverflowFinished;
+                self.params = Vec::new();
+                self.intermediates = Vec::new();
+                self.dropped = 0;
+                return;
+            }
+        }
+        self.state = AnsiOscParserState::Finished;
     }
 
     /// Called only once the accumulated body is longer than the current cap and
@@ -356,6 +405,13 @@ impl AnsiOscParser {
             OscLimit::Pending => {
                 if last != 0x1b {
                     self.advance_selector(last);
+                }
+                // Whatever number this turns out to be, it cannot be within a
+                // cap once the body is past the largest one: stop counting.
+                if self.limit == OscLimit::Pending
+                    && counted(self) > OscLimit::LARGEST_PENDING.max_bytes()
+                {
+                    self.limit = OscLimit::LARGEST_PENDING;
                 }
             }
             OscLimit::Unclassified => {
@@ -519,7 +575,10 @@ impl AnsiOscParser {
                 if self.params.last() == Some(&0x1b) {
                     self.params.pop();
                 }
-                self.state = AnsiOscParserState::Finished;
+                self.finish_body();
+                if self.state == AnsiOscParserState::OverflowFinished {
+                    return ParserOutcome::Finished;
+                }
                 self.dispatch_body(output)
             }
             AnsiOscParserState::Overflow { total, .. } => {
@@ -892,6 +951,7 @@ mod tests {
     use crate::ansi::{FreminalAnsiParser, ParserOutcome};
     use crate::ansi_components::osc_clipboard::MAX_OSC52_WRITE_BYTES;
     use freminal_common::buffer_states::ftcs::FtcsMarker;
+    use freminal_common::buffer_states::modes::s8c1t::S8c1t;
     use freminal_common::buffer_states::osc::{AnsiOscType, OscTarget, UrlResponse};
     use freminal_common::buffer_states::osc_color::{
         ColorRequest, DynamicColorOp, PaletteColorOp, PaletteReset,
@@ -2857,7 +2917,6 @@ mod tests {
     fn terminator_while_the_number_is_unfinished_dispatches_as_without_padding() {
         for (padding, plain) in [
             (padded(b"", 5000, b"52"), b"52".to_vec()),
-            (padded(b"+", 5000, b"7501"), b"7501".to_vec()),
             (padded(b"", 5000, b"0"), b"0".to_vec()),
             (padded(b"", 5000, b"2"), b"2".to_vec()),
             (padded(b"", 5000, b"1337"), b"1337".to_vec()),
@@ -2875,6 +2934,161 @@ mod tests {
                 );
             }
         }
+    }
+
+    // ── Caps applied at a terminator while the number is unfinished ─────────
+
+    /// A terminator, the S8C1T mode the parser needs to read it, and what the
+    /// bytes `[m` after it parse as when no OSC precedes them.
+    struct Terminator {
+        bytes: &'static [u8],
+        mode: S8c1t,
+        tail_alone: &'static [u8],
+    }
+
+    const TERMINATORS: [Terminator; 4] = [
+        Terminator {
+            bytes: b"\x07",
+            mode: S8c1t::SevenBit,
+            tail_alone: b"[m",
+        },
+        Terminator {
+            bytes: b"\x1b\\",
+            mode: S8c1t::SevenBit,
+            tail_alone: b"[m",
+        },
+        Terminator {
+            bytes: b"\x9c",
+            mode: S8c1t::EightBit,
+            tail_alone: b"[m",
+        },
+        // A bare ESC ends the OSC and starts the next sequence: `ESC [ m`.
+        Terminator {
+            bytes: b"\x1b",
+            mode: S8c1t::SevenBit,
+            tail_alone: b"\x1b[m",
+        },
+    ];
+
+    /// `body`, `terminator`, then `[m`, through the full parser.
+    fn parse_terminated(body: &[u8], terminator: &Terminator) -> Vec<TerminalOutput> {
+        let mut parser = FreminalAnsiParser::new();
+        parser.s8c1t_mode = terminator.mode;
+        let mut bytes = if terminator.mode == S8c1t::EightBit {
+            b"\x9d".to_vec()
+        } else {
+            b"\x1b]".to_vec()
+        };
+        bytes.extend_from_slice(body);
+        bytes.extend_from_slice(terminator.bytes);
+        bytes.extend_from_slice(b"[m");
+        parser.push(&bytes)
+    }
+
+    /// What the bytes after the terminator parse as on their own.
+    fn parse_tail_alone(terminator: &Terminator) -> Vec<TerminalOutput> {
+        let mut parser = FreminalAnsiParser::new();
+        parser.s8c1t_mode = terminator.mode;
+        parser.push(terminator.tail_alone)
+    }
+
+    #[test]
+    fn padded_104_one_byte_over_the_default_cap_is_dropped_at_every_terminator() {
+        let body = padded(b"", MAX_OSC_BYTES + 1 - 3, b"104");
+        assert_eq!(body.len(), MAX_OSC_BYTES + 1);
+        for terminator in &TERMINATORS {
+            let output = parse_terminated(&body, terminator);
+            assert_eq!(
+                output,
+                parse_tail_alone(terminator),
+                "{:?}",
+                terminator.bytes
+            );
+        }
+    }
+
+    #[test]
+    fn padded_104_exactly_at_the_default_cap_is_dispatched_at_every_terminator() {
+        let body = padded(b"", MAX_OSC_BYTES - 3, b"104");
+        assert_eq!(body.len(), MAX_OSC_BYTES);
+        for terminator in &TERMINATORS {
+            let output = parse_terminated(&body, terminator);
+            let mut expected = vec![TerminalOutput::OscResponse(
+                AnsiOscType::ResetPaletteColors(PaletteReset::All),
+            )];
+            expected.extend(parse_tail_alone(terminator));
+            assert_eq!(output, expected, "{:?}", terminator.bytes);
+        }
+    }
+
+    #[test]
+    fn padded_52_over_the_default_cap_within_the_clipboard_cap_is_not_dropped() {
+        const { assert!(MAX_OSC_CLIPBOARD_BYTES > MAX_OSC_BYTES + 1) };
+        let body = padded(b"", MAX_OSC_BYTES + 1 - 2, b"52");
+        for terminator in &TERMINATORS {
+            // A bare `52` produces no output either way, so what shows it was
+            // dispatched (and rejected as a payload-less clipboard command)
+            // and not dropped is that no overflow was logged.
+            let mut output = Vec::new();
+            let events = crate::log_capture::capture(|| {
+                output = parse_terminated(&body, terminator);
+            });
+            assert!(
+                !crate::log_capture::warnings(&events)
+                    .iter()
+                    .any(|w| w.1.contains("-byte cap dropped")),
+                "{:?}: {events:?}",
+                terminator.bytes
+            );
+            assert_eq!(
+                output,
+                parse_terminated(b"52", terminator),
+                "{:?}",
+                terminator.bytes
+            );
+        }
+    }
+
+    #[test]
+    fn padded_52_over_the_clipboard_cap_is_dropped_at_every_terminator() {
+        let body = padded(b"", MAX_OSC_CLIPBOARD_BYTES + 1 - 2, b"52");
+        for terminator in &TERMINATORS {
+            assert_eq!(
+                parse_terminated(&body, terminator),
+                parse_tail_alone(terminator),
+                "{:?}",
+                terminator.bytes
+            );
+        }
+    }
+
+    #[test]
+    fn pending_body_past_the_largest_cap_overflows_without_waiting_for_a_terminator() {
+        let largest = OscLimit::LARGEST_PENDING.max_bytes();
+        assert!(largest >= MAX_OSC_BYTES);
+        assert!(largest >= MAX_OSC_CLIPBOARD_BYTES);
+        assert!(largest >= MAX_OSC_PROGRAM_STATUS_BYTES);
+
+        let mut parser = AnsiOscParser::new();
+        parser.limit = OscLimit::Pending;
+        parser.params = b"0".to_vec();
+        // The next zero is dropped (the selector stays `0`) and the body is
+        // exactly the largest cap, which is still within it.
+        parser.dropped = largest - 2;
+        assert_eq!(parser.push(b'0'), ParserOutcome::Continue);
+        assert_eq!(parser.state, AnsiOscParserState::Params);
+        assert_eq!(parser.limit, OscLimit::Pending);
+
+        assert_eq!(parser.push(b'0'), ParserOutcome::Continue);
+        assert!(
+            matches!(
+                parser.state,
+                AnsiOscParserState::Overflow { total, .. } if total == largest + 1
+            ),
+            "{:?}",
+            parser.state
+        );
+        assert_eq!(parser.params.capacity(), 0);
     }
 
     #[test]

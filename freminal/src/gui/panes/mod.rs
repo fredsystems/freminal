@@ -413,8 +413,15 @@ impl Pane {
     /// badging its tab. Every place that makes a tab the visible one calls
     /// this for the tab's active pane.
     pub fn mark_seen(&mut self) {
-        self.bell_active = false;
+        self.clear_bell();
         self.acknowledge_program_status();
+    }
+
+    /// Stop showing this pane's bell, and nothing else. For a request to show
+    /// a tab that is already the visible one: the bell clears as it always
+    /// has, but no arrival happened, so program status is left alone.
+    pub const fn clear_bell(&mut self) {
+        self.bell_active = false;
     }
 
     /// Record that the user is looking at this pane: the `done` and `error`

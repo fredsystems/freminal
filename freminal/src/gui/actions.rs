@@ -202,12 +202,30 @@ impl PerWindowState {
     }
 
     pub(super) fn switch_to_tab_n(&mut self, index: usize) {
+        let previous = self.tabs.active_index();
         if let Err(e) = self.tabs.switch_to(index) {
             trace!("Cannot switch to tab {index}: {e}");
-        } else if let Some(pane) = self.tabs.active_tab_mut().active_pane_mut() {
+        } else {
+            self.settle_tab_switch(previous, "switch_to_tab_n");
+        }
+    }
+
+    /// A request to switch tabs succeeded while the tab at `previous` was
+    /// active. The bell of the active tab's pane clears either way, as it
+    /// always has. Its program-status records are acknowledged only if the
+    /// request really moved to another tab: asking for the tab already in view
+    /// (or stepping to the next one in a window of one) arrives nowhere, so an
+    /// unseen `done` or `error` stays showing.
+    pub(super) fn settle_tab_switch(&mut self, previous: usize, site: &str) {
+        let arrived = self.tabs.active_index() != previous;
+        let Some(pane) = self.tabs.active_tab_mut().active_pane_mut() else {
+            warn!("{site}: active tab has no active pane");
+            return;
+        };
+        if arrived {
             pane.mark_seen();
         } else {
-            warn!("switch_to_tab_n: active tab has no active pane");
+            pane.clear_bell();
         }
     }
 
@@ -466,12 +484,11 @@ impl super::FreminalGui {
         match action {
             super::TabBarAction::NewTab => self.spawn_new_tab(win),
             super::TabBarAction::SwitchTo(i) => {
+                let previous = win.tabs.active_index();
                 if let Err(e) = win.tabs.switch_to(i) {
                     error!("Failed to switch tab: {e}");
-                } else if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
-                    pane.mark_seen();
                 } else {
-                    warn!("TabBarAction::SwitchTo: active tab has no active pane");
+                    win.settle_tab_switch(previous, "TabBarAction::SwitchTo");
                 }
             }
             super::TabBarAction::Close(i) => self.guarded_close_tab(win, i),
@@ -728,20 +745,14 @@ impl super::FreminalGui {
             | KeyAction::CopyLastCommandOutput
             | KeyAction::CopyCommandOutputAtCursor => return,
             KeyAction::NextTab => {
+                let previous = win.tabs.active_index();
                 win.tabs.next_tab();
-                if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
-                    pane.mark_seen();
-                } else {
-                    warn!("NextTab: active tab has no active pane");
-                }
+                win.settle_tab_switch(previous, "NextTab");
             }
             KeyAction::PrevTab => {
+                let previous = win.tabs.active_index();
                 win.tabs.prev_tab();
-                if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
-                    pane.mark_seen();
-                } else {
-                    warn!("PrevTab: active tab has no active pane");
-                }
+                win.settle_tab_switch(previous, "PrevTab");
             }
             KeyAction::SwitchToTab1 => win.switch_to_tab_n(0),
             KeyAction::SwitchToTab2 => win.switch_to_tab_n(1),
@@ -2354,6 +2365,92 @@ mod follow_up_tests {
                 }
             }
         }
+    }
+
+    /// Ring the bell of every tab's active pane.
+    fn ring_every_tabs_bell(tabs: &mut TabManager) {
+        for tab in tabs.iter_mut() {
+            tab.active_pane_mut()
+                .expect("every tab has an active pane")
+                .bell_active = true;
+        }
+    }
+
+    /// Whether the active pane of the tab at `index` still has its bell on.
+    fn bell_on_in_tab(tabs: &TabManager, index: usize) -> bool {
+        tabs.iter()
+            .nth(index)
+            .and_then(Tab::active_pane)
+            .is_some_and(|pane| pane.bell_active)
+    }
+
+    #[test]
+    fn a_switch_that_stays_on_the_active_tab_keeps_its_badge_and_clears_its_bell() {
+        use crate::gui::program_status_badge::ProgramStatusBadge::Error;
+
+        type Switch = fn(&mut FreminalGui, &mut PerWindowState);
+        // (site, tabs in the window, how it is switched). The tab active
+        // before is the tab active after, in every case.
+        let cases: [(&str, u64, Switch); 6] = [
+            ("SwitchToTab1 on tab 1", 3, |gui, win| {
+                gui.apply_deferred_action(KeyAction::SwitchToTab1, win, window_id());
+            }),
+            ("switch_to_tab_n on tab 1", 3, |_, win| {
+                win.switch_to_tab_n(0);
+            }),
+            ("TabBarAction::SwitchTo of the active tab", 3, |gui, win| {
+                gui.dispatch_tab_bar_action(TabBarAction::SwitchTo(0), win);
+            }),
+            ("NextTab in a window of one", 1, |gui, win| {
+                gui.apply_deferred_action(KeyAction::NextTab, win, window_id());
+            }),
+            ("PrevTab in a window of one", 1, |gui, win| {
+                gui.apply_deferred_action(KeyAction::PrevTab, win, window_id());
+            }),
+            ("SwitchToTab1 in a window of one", 1, |gui, win| {
+                gui.apply_deferred_action(KeyAction::SwitchToTab1, win, window_id());
+            }),
+        ];
+        for (site, tab_count, switch) in cases {
+            let (mut gui, mut win) = app_with_window(tab_count);
+            win.tabs.switch_to(0).expect("tab 0 exists");
+            report_error_on_every_tab(&win.tabs);
+            ring_every_tabs_bell(&mut win.tabs);
+
+            switch(&mut gui, &mut win);
+
+            assert_eq!(win.tabs.active_index(), 0, "{site}: no tab change");
+            let badges = badges_of_tabs(&win.tabs);
+            assert_eq!(
+                badges,
+                vec![Some(Error); usize::try_from(tab_count).expect("small")],
+                "{site}: nothing is acknowledged without an arrival"
+            );
+            assert!(
+                !bell_on_in_tab(&win.tabs, 0),
+                "{site}: the active tab's bell clears as it always has"
+            );
+            for index in 1..badges.len() {
+                assert!(bell_on_in_tab(&win.tabs, index), "{site}: tab {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_real_switch_still_acknowledges_and_clears_the_bell() {
+        use crate::gui::program_status_badge::ProgramStatusBadge::Error;
+
+        let (mut gui, mut win) = app_with_window(2);
+        win.tabs.switch_to(0).expect("tab 0 exists");
+        report_error_on_every_tab(&win.tabs);
+        ring_every_tabs_bell(&mut win.tabs);
+
+        gui.apply_deferred_action(KeyAction::SwitchToTab2, &mut win, window_id());
+
+        assert_eq!(win.tabs.active_index(), 1);
+        assert_eq!(badges_of_tabs(&win.tabs), vec![Some(Error), None]);
+        assert!(!bell_on_in_tab(&win.tabs, 1));
+        assert!(bell_on_in_tab(&win.tabs, 0));
     }
 
     #[test]
