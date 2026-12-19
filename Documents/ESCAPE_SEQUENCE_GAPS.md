@@ -10,7 +10,6 @@ Every sequence freminal does not fully support, most important first, then in th
 | --------------------------------------------- | ----------------------------------------------------------- | --------- | ------- | ----------- | ------- |
 | `CSI Pt ; Pl ; Pb ; Pr ; Pm $ r`              | DECCARA — Change Attributes in Rectangular Area             | csi       | missing | medium      | v0.13.4 |
 | `CSI Ps * x`                                  | DECSACE — Select Attribute Change Extent                    | csi       | missing | medium      | v0.13.4 |
-| `CSI > Ps ; Pt : Pc ... SP q`                 | Multiple Cursors                                            | csi       | missing | medium      | v0.13.3 |
 | `CSI Ps + T`                                  | Unscroll                                                    | csi       | missing | medium      | v0.13.4 |
 | `ESC W (0x97)`                                | EPA — End of Guarded Area                                   | c1        | missing | low         | —       |
 | `ESC ^ (0x9E)`                                | PM — Privacy Message                                        | c1        | missing | low         | —       |

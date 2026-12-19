@@ -22,7 +22,7 @@ Each section links to the generated reference for the sequence, which lists the 
 | File transfer (OSC 5113)           | Not supported     |
 | Clipboard (OSC 5522)               | Not supported     |
 | Colour control (OSC 21)            | Not supported     |
-| Multiple cursors                   | Not supported     |
+| Multiple cursors                   | Works             |
 | Unscroll                           | Not supported     |
 | DECCARA                            | Not supported     |
 | Drag and drop (OSC 72)             | Not supported     |
@@ -106,6 +106,18 @@ printf '\e]22;pointer\e\\'
 
 Each screen keeps a stack of up to 16 shapes. The shape applies only over terminal content: hovering a link, a command-block gutter or a fold marker shows freminal's own pointer instead. See [OSC 22](/docs/vt/osc-22/).
 
+## Multiple cursors
+
+Editors that support several cursors can ask freminal to draw extra ones, in addition to the main cursor. This block-cursor example places one at row 3, column 4:
+
+```sh
+printf '\e[>1;2:3:4 q'
+```
+
+Extra cursors can be blocks, beams, underlines, or follow whatever shape the main cursor has (including later changes). A program places them on single cells or rectangles, sets their colour and the colour of the text under them, and can ask which are set. They blink and look the same as the main cursor, including the hollow outline in a pane that is not active. Hiding the main cursor does not hide them.
+
+Extra cursors stay on their cells when the screen scrolls, and are not drawn while you are scrolled back in history. Clearing the screen (`CSI 2 J`, `CSI 3 J` or `CSI 22 J`), switching between the main and alternate screens, and resetting the terminal remove them, and shrinking the window removes any that fall outside it. The colour of the text under an extra cursor applies only to a solid block. See [multiple cursors](/docs/vt/csi-multiple-cursors/) and [set cursor style](/docs/vt/csi-decscusr/).
+
 ## Miscellaneous extensions
 
 Kitty groups a few small extensions together. Freminal supports these:
@@ -150,9 +162,9 @@ Kitty's clipboard protocol for several data types at once has no effect. Plain-t
 
 Setting or querying named colours with OSC 21 has no effect, and neither does kitty's colour stack ([OSC 30001](/docs/vt/osc-30001/), [OSC 30101](/docs/vt/osc-30101/) and [XTPUSHCOLORS](/docs/vt/csi-xtpushcolors/)). The ordinary xterm colour sequences, such as [OSC 4](/docs/vt/osc-4/) and [OSC 10](/docs/vt/osc-10/), work. See [OSC 21](/docs/vt/osc-21/).
 
-### Multiple cursors, unscroll and DECCARA
+### Unscroll and DECCARA
 
-None of these is recognised, so only the main cursor is drawn, scrolling down does not bring back lines from scrollback, and rectangular attribute changes do nothing. See [multiple cursors](/docs/vt/csi-multiple-cursors/), [unscroll](/docs/vt/csi-unscroll/) and [DECCARA](/docs/vt/csi-deccara/).
+Neither is recognised, so scrolling down does not bring back lines from scrollback, and rectangular attribute changes do nothing. See [unscroll](/docs/vt/csi-unscroll/) and [DECCARA](/docs/vt/csi-deccara/).
 
 ### Drag and drop (OSC 72)
 

@@ -66,6 +66,7 @@
 //! | `>`    | none         | `m`           | XTMODKEYS (modifyOtherKeys)  | `modify_other_keys` |
 //! | `>`    | none         | `t` / `T`     | XTSMTITLE / XTRMTITLE        | (ignored, in router)|
 //! | `>`    | none         | `u`           | Kitty keyboard: push         | `scorc`             |
+//! | `>`    | SP           | `q`           | Kitty multiple cursors       | `multi_cursor`      |
 //! | `<`    | none         | `u`           | Kitty keyboard: pop          | `scorc`             |
 //! | `=`    | none         | `c`           | DA3                          | `da`                |
 //! | `=`    | none         | `u`           | Kitty keyboard: set          | `scorc`             |
@@ -98,6 +99,7 @@ pub mod el;
 pub mod ich;
 pub mod il;
 pub mod modify_other_keys;
+pub mod multi_cursor;
 pub mod rep;
 pub mod scorc;
 pub mod sd;

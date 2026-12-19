@@ -8,7 +8,8 @@ description = '''
 `Ps` 0 (or omitted) restores the configured cursor style, matching kitty,
 Ghostty and WezTerm; `Ps` 1 is a blinking block. The SP intermediate is
 required: a bare `CSI Ps q` (DECLL) and `CSI Ps " q` (DECSCA) are
-recognised and ignored, not accepted as DECSCUSR.
+recognised and ignored, not accepted as DECSCUSR. Extra cursors set with the
+kitty multiple-cursors shape 29 follow the style this sets.
 '''
 example = 'printf "\e[2 q"'
 internal_notes = '''

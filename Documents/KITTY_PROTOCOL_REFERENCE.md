@@ -1,6 +1,12 @@
 # Kitty Protocol Reference (freminal implementation notes)
 
-Last updated: 2026-12-18 — Task 141 — new "Miscellaneous protocol extensions" section:
+Last updated: 2026-12-18 — Task 103 — new "Multiple cursors (CSI)" section: the wire
+format, the three queries, the clears (ED 2, ED 3 and ED 22, a screen switch, RIS and
+DECSTR), the colour pair and the text under the extras, checked against kitty master's
+`docs/multiple-cursors-protocol.rst` and the kitty 0.49.2 changelog, with six deliberate
+differences. The roadmap row reads "Filled in; conformant". No other section changed.
+
+Earlier: 2026-12-18 — Task 141 — new "Miscellaneous protocol extensions" section:
 the simple save and restore of modes (bare and list forms), the mouse-leave report and
 `CSI 22 J`, checked against kitty master's `docs/misc-protocol.rst` on 2026-12-17, with
 the deliberate differences. The roadmap row reads "Filled in; conformant". No other
@@ -152,6 +158,7 @@ prose, rationale, or examples.
   - <https://sw.kovidgoyal.net/kitty/keyboard-protocol/>
   - <https://sw.kovidgoyal.net/kitty/text-sizing-protocol/> (the cell-splitting
     algorithm only; see "Splitting text into cells")
+  - <https://sw.kovidgoyal.net/kitty/multiple-cursors-protocol/>
 - Distilled from upstream as of **2026-07-05** (keyboard key tables reconfirmed
   during Task 101 and Task 114 — the functional-key codepoint table was
   re-checked against upstream when wiring the raw-winit delivery path),
@@ -183,7 +190,7 @@ achievable and verifiable.
 | Graphics protocol                       | v0.13.1   | 135, 136 (conformance and placement; 13, 100 shipped) | Filled in; conformant                                 |
 | Keyboard protocol                       | v0.13.1   | 137 (conformance; 35, 101, 114 shipped)               | Filled in                                             |
 | Unicode width and cell splitting        | v0.13.1   | 134 (text-sizing spec, algorithm part)                | Filled in; conformant                                 |
-| Multiple cursors (CSI)                  | v0.13.2   | 103                                                   | Stub                                                  |
+| Multiple cursors (CSI)                  | v0.13.3   | 103                                                   | Filled in; conformant                                 |
 | Misc protocol extensions                | v0.13.3   | 141                                                   | Filled in; conformant (three sections, see below)     |
 | Unscroll (`CSI Ps + T`)                 | v0.13.2   | 142                                                   | Not covered                                           |
 | DECCARA / DECSACE                       | v0.13.2   | 143                                                   | Not covered                                           |
@@ -2740,6 +2747,134 @@ listed under "Documented differences from kitty (text cells)" below.
 
 ---
 
+## Multiple cursors (CSI)
+
+Reference for Task 103. The protocol lets a program ask the terminal to draw
+extra cursors at chosen cells, in addition to the main cursor, for multi-cursor
+editors: `CSI > SHAPE ; (TYPE:COORDS)* SP q`.
+
+**Baseline: kitty 0.49.2** (distilled on 2026-12-17 from the published page, which
+matches `docs/multiple-cursors-protocol.rst` on kitty master; the page's
+"unstable" warning was removed on 2026-01-08). freminal implements it
+(Task 103, v0.13.3). Where the spec is silent, freminal follows kitty's observable
+behaviour; where it deliberately differs, the difference is listed under
+"Documented differences from kitty (multiple cursors)" below.
+
+### Wire format
+
+```text
+CSI > SHAPE ; TYPE:COORDS ; TYPE:COORDS ... SP q
+```
+
+- `SHAPE`: 0 remove, 1 block, 2 beam, 3 underline, 29 follow the main cursor's
+  shape. `30` and `40` select the text and cursor colour instead (below), and
+  `100` and `101` are queries.
+- Each parameter after `SHAPE` is one group applied in order, so several
+  places may follow one shape. A `30` or `40` sequence cannot carry both.
+- `TYPE` 0: the main cursor's cell, no coordinates. `TYPE` 2: `y:x` pairs, 1-based,
+  any number of them. `TYPE` 4: `top:left:bottom:right`, inclusive; no numbers
+  is the full screen, and one to three numbers are ignored as if absent, so
+  also the full screen.
+- Coordinates are screen coordinates, whatever DECOM, DECSTBM or DECSLRM say.
+  A cell outside the screen is ignored; a rectangle is clipped to its
+  intersection with the screen. A bottom above the top, or a right left of the
+  left, is empty. A type-0 position is captured when the sequence is processed.
+- Colours: `CSI > 40 ; CS ... SP q` (cursor) and `CSI > 30 ; CS ... SP q` (text
+  under the cursor), with `CS` one of `0` unset, `1` special (reverse video),
+  `2:r:g:b` sRGB or `5:index` indexed. Components above 255 are masked to 8
+  bits. Special is decided by the colour space alone, never by a value, so
+  `2:0:0:1` and `5:1` are ordinary colours. One pair is shared by every extra.
+- An unknown shape ignores the whole sequence; within a known shape an unknown
+  type ignores that group only; a colour group with an unknown space, a `2`
+  with fewer than three components or a `5` with no index changes nothing. A
+  shape with no groups does nothing.
+
+### Queries and replies
+
+- Support: `CSI > SP q` replies `CSI > 1;2;3;29;30;40;100;101 SP q`.
+- Cursors: `CSI > 100 SP q` replies `CSI > 100 ; SHAPE:TYPE:COORDS ... SP q`, empty
+  after `100` when none are set.
+- Colours: `CSI > 101 SP q` replies `CSI > 101;30:CS;40:CS SP q`, with `CS` as
+  above (`0`, `1`, `2:r:g:b`, `5:index`).
+- Replies are queued in byte-stream order, so a support query followed by DA1
+  answers first. No other reply form exists.
+
+### Behaviour
+
+- The extras share the main cursor's colour, opacity and blink state.
+- DECTCEM does not affect them.
+- ED 2, ED 3 and ED 22 remove them (and keep the colours; ED 22 on either
+  screen, a plain ED 2 on the alternate one); so does an actual switch
+  between the main and alternate screens. RIS and DECSTR remove them and also
+  return both colours to unset. IND and RI, and every other scrolling or editing
+  control, leave them where they are.
+- A colour of `40` set to special draws a block extra in reverse video and
+  ignores `30`; `30` special with an ordinary `40` draws the text in the cell's
+  background colour; unset draws exactly the main cursor's colours, even when
+  the main cursor is reverse video.
+
+### Documented differences from kitty (multiple cursors)
+
+freminal is MIT and kitty is GPLv3, so kitty's behaviour was read for what it
+does, not copied. These are the places freminal deliberately differs:
+
+1. **Hidden while scrolled back.** The extras are not drawn while the pane is
+   scrolled back, as the main cursor is not. kitty draws them on their screen
+   rows.
+2. **Query 100 coalesces into rectangles.** The reply lists each shape's cells
+   as one-row type-4 rectangles, row-major, with shape 29 reported as 29. kitty
+   lists one type-2 point per cell. The sets of cells are the same; the reply is
+   bounded by rows times runs instead of cells. The body is also capped at
+   `MAX_MULTI_CURSOR_REPLY_BYTES` (64 KiB, the order of the CSI input cap):
+   whole groups are added until the next would pass it, so a screen with more
+   runs gets the first ones in row-major order, still as one well-formed
+   escape ending in `SP q`. kitty has no cap.
+3. **A rectangle with a 0 top or left is clipped.** The spec says only the
+   intersection with the screen counts, and freminal does that. kitty skips such
+   a rectangle entirely.
+4. **The text colour (`30`) applies only under a solid block extra.** A beam or
+   underline extra leaves the text alone, and a special `30` is the cell's
+   background colour, drawn without faint dimming. The spec does not say per
+   shape; the choice is freminal's.
+5. **Echo-off does not hide the extras.** freminal hides its main cursor while
+   echo is off; that counts as main-cursor
+   visibility, like DECTCEM, and does not affect the extras.
+6. **An inactive pane or unfocused window.** The extras take the main cursor's
+   appearance (hollow, steady or hidden), as the spec's "same colour, opacity and
+   blink state as the main cursor" implies.
+
+Not applicable: the spec's bidi footnote (freminal does no bidi reordering) and
+its animation and reverse-video footnotes (they describe kitty features).
+
+### freminal current-state: multiple cursors (Task 103, v0.13.3)
+
+- **Types** (`freminal-common/src/buffer_states/multi_cursor.rs`): shapes,
+  cursor targets, `ExtraCursorColor`, the command and query enums, and the
+  snapshot's `ExtraCursors` (runs plus resolved colours).
+- **Parser** (`freminal-terminal-emulator/src/ansi_components/csi_commands/multi_cursor.rs`):
+  reached through the `(Greater, Space)` group in `csi_dispatch.rs`. Coordinates
+  are kept as written for the handler to clip; `MAX_MULTI_CURSOR_TARGETS`
+  (half the CSI cap) bounds the target list.
+- **Handler** (`freminal-terminal-emulator/src/terminal_handler/multi_cursor.rs`):
+  a dense row-major shape grid of the screen's size, allocated on the first set
+  and freed when empty, the colour pair, and a generation bumped only on a real
+  change. Clears are hooked in `edit_ops.rs` (ED 2, 3 and 22), `scroll_ops.rs`
+  (an actual screen switch and resize), `mod.rs` (DECCOLM) and `reset.rs` (RIS
+  and DECSTR).
+  Replies go through `write_csi_response`.
+- **Snapshot** (`TerminalSnapshot::extra_cursors`): cached on the extras
+  generation and the resolved-colour identity, so an OSC 4 change rebuilds
+  indexed colours; empty while scrolled back; not gated on DECTCEM.
+- **GUI:** the extras are drawn in the cursor tail of the decoration vertices
+  (`freminal/src/gui/renderer/vertex.rs`). Change detection and bounded damage
+  are in `freminal/src/gui/terminal/frame_dirty/extra_cursors.rs`, their
+  appearance (shape 29, hollow, blink) in `terminal/cursor_appearance.rs`, and
+  the colour of the cursor and text in
+  `renderer/extra_cursor_look.rs`, shared with the pixel harness.
+- **Reference data:** `docs/vt/sequences/csi/csi-multiple-cursors.toml`.
+
+---
+
 ## Future-version protocols (stubs)
 
 These are decomposed at their own version's activation, against the code as it
@@ -2749,11 +2884,6 @@ then exists. Durable pointers only.
 
 Stateful bidirectional transfer with a mandatory user-consent prompt; reuses the
 reverse-write path. Spec: <https://sw.kovidgoyal.net/kitty/file-transfer-protocol/>.
-
-### Multiple cursors — CSI (v0.13.2, Task 103)
-
-Renderer-light: snapshot gains a cursor list. Spec:
-<https://sw.kovidgoyal.net/kitty/multiple-cursors-protocol/>.
 
 ### Text sizing — OSC 66 (v0.13.3, Task 104)
 

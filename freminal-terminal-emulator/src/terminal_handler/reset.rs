@@ -183,6 +183,7 @@ impl TerminalHandler {
             s8c1t_mode,
             kitty_keyboard_stack,
             pending_osc99,
+            multi_cursor,
         } = self;
 
         // ── Reset by both kinds ──────────────────────────────────────────
@@ -201,6 +202,9 @@ impl TerminalHandler {
         *reverse_wrap = ReverseWrapAround::default();
         *xt_rev_wrap2 = XtRevWrap2::Disabled;
         saved_modes.clear_side_effect_free(); // other saved modes survive: see `saved_modes.rs`
+        // The extra cursors and their colour pair: the spec removes the
+        // cursors on reset, and the colours return to unset with them.
+        multi_cursor.reset();
 
         // ── Reset per kind ───────────────────────────────────────────────
         match kind {

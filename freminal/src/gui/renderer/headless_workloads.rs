@@ -328,6 +328,48 @@ fn cursor_only_saves_bandwidth_not_call_count() {
     );
 }
 
+/// An extras-only change moves the decoration tail and nothing else.
+///
+/// Stands in for: a cursor-only frame whose only difference is the extra
+/// cursors (an application moving or adding them). The extras ride in the
+/// decoration buffer's cursor tail, so the bytes uploaded are the main
+/// cursor's quad plus one quad per extra cell and nothing more: a payload
+/// that is a function of the cell count, not of the grid, and that stays an
+/// order of magnitude below a full rebuild's.
+#[test]
+fn an_extras_only_change_uploads_a_bounded_payload() {
+    /// Bytes one solid block's quad adds to the recorded uploads: six
+    /// vertices of six floats, counted twice because the buffer is both
+    /// sized and filled.
+    const QUAD_BYTES: u64 = 2 * 36 * 4;
+
+    let plain = record_cursor_only(&standard(), 1).expect("plain cursor-only");
+    let one_run = standard().with_extra_run(3, 4, 5);
+    let two_runs = one_run.with_extra_run(10, 20, 7);
+    let one = record_cursor_only(&one_run, 1).expect("one run");
+    let two = record_cursor_only(&two_runs, 1).expect("two runs");
+    let full = record_steady_state(&two_runs, 1).expect("full frame");
+
+    let base = uploaded_bytes(&plain);
+    assert_eq!(base, QUAD_BYTES, "the plain tail is the main cursor's quad");
+    assert_eq!(
+        uploaded_bytes(&one) - base,
+        5 * QUAD_BYTES,
+        "five extra cells add five quads to the plain cursor-only upload"
+    );
+    assert_eq!(
+        uploaded_bytes(&two) - base,
+        12 * QUAD_BYTES,
+        "twelve extra cells add twelve quads, wherever they are"
+    );
+    assert!(
+        uploaded_bytes(&two) * 10 < uploaded_bytes(&full),
+        "the extras-only frame stays an order of magnitude below a full rebuild ({} vs {})",
+        uploaded_bytes(&two),
+        uploaded_bytes(&full)
+    );
+}
+
 /// The decoration buffer stops orphaning once its slot is
 /// already big enough for a small payload.
 ///

@@ -7,6 +7,7 @@ use crate::{
     buffer_states::{
         charset::{CharacterSet, CharsetSlot},
         mode::Mode,
+        multi_cursor::MultiCursorCommand,
         osc::AnsiOscType,
         window_manipulation::WindowManipulation,
         xtsave::XtModeSelection,
@@ -313,6 +314,9 @@ pub enum TerminalOutput {
     /// string when it receives ENQ.  Most modern terminals respond with an
     /// empty string.
     Enq,
+    /// `CSI > ... SP q` — a kitty multiple-cursors request: set or clear extra
+    /// cursors, set the shared colour pair, or a query.
+    MultiCursor(MultiCursorCommand),
 }
 
 // Inherently large: exhaustive `Display` impl for all `TerminalOutput` variants used in
@@ -449,6 +453,7 @@ impl std::fmt::Display for TerminalOutput {
                 )
             }
             Self::Enq => write!(f, "Enq"),
+            Self::MultiCursor(command) => write!(f, "MultiCursor({command:?})"),
         }
     }
 }
@@ -546,6 +551,14 @@ mod tests {
         assert!(s2.contains("KittyKeyboardPop"), "got: {s2}");
         let s3 = TerminalOutput::KittyKeyboardSet { flags: 3, mode: 1 }.to_string();
         assert!(s3.contains("KittyKeyboardSet"), "got: {s3}");
+    }
+
+    #[test]
+    fn display_multi_cursor() {
+        let output = TerminalOutput::MultiCursor(MultiCursorCommand::Query(
+            crate::buffer_states::multi_cursor::MultiCursorQuery::Support,
+        ));
+        assert_eq!(output.to_string(), "MultiCursor(Query(Support))");
     }
 
     #[test]

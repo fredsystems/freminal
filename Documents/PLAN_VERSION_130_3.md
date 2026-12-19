@@ -457,6 +457,112 @@ variable-length; no text-under-cursor colour exists in the foreground pass.
   commit); whether indexed extras colours follow later OSC 4 changes. Record as R103.9+.
 - **Stop:** if an answer contradicts R103.1–R103.8.
 
+**Done (2026-12-17).** Read the spec (`docs/multiple-cursors-protocol.rst`, kitty master)
+and kitty's observable behaviour (`screen.c` `screen_multi_cursor`, `vt-parser.c`
+`_parse_multi_cursors`, the changelog and commit history). None contradicts R103.1–R103.8.
+
+- **R103.9 — A type-0 position is captured at set time.** The spec: type 0 "refers to the
+  position of the main cursor"; kitty stores the main cursor's cell (clamped to the
+  screen) as a fixed cell when the sequence is processed. Later cursor movement does not
+  move the extra.
+- **R103.10 — One `WHICH` per sequence; several groups may follow it.** The first parameter
+  is the shape or `30`/`40`; every following top-level parameter (with its colon
+  sub-parameters) is one group, applied in order. So `30` and `40` cannot share a sequence.
+  For `30`/`40` each group sets the same colour in turn and the last valid one wins.
+- **R103.11 — Malformed input is applied group by group, as kitty does.** An unknown shape
+  (anything but 0, 1, 2, 3, 29, 30, 40, 100, 101) ignores the whole sequence; within a known
+  shape an unknown coordinate type ignores that group only; a colour group with an unknown
+  space, `2` with fewer than three components or `5` with no index changes nothing. A shape
+  with no groups (`CSI > 1 SP q`) does nothing. Non-numeric parameter bytes fail the whole
+  CSI, as for any other sequence.
+- **R103.12 — No other reply form exists.** The `-1` seen in a kitty commit was a draft
+  encoding withdrawn before release ("Dont use negative numbers in multi cursor protocol");
+  the only replies are the support list, `100` and `101`. kitty's own `100` reply lists
+  one type-2 point per cell; freminal's coalesced type-4 rows (R103.8) carry the same set
+  (differs from kitty, by ruling).
+- **R103.13 — Indexed extras colours follow later OSC 4 changes.** kitty keeps the index and
+  resolves it when drawing; the `101` reply reports `5:N`. freminal resolves at
+  snapshot-build time, so the snapshot cache must also be invalidated by a palette change,
+  not only by the extras generation (103.4).
+- **R103.14 — A rectangle partly outside the screen is clipped to the intersection, including
+  a `0` top or left** (the spec's "only the intersection of the rectangle with the screen
+  must be considered"; kitty skips such a rectangle entirely through unsigned underflow --
+  differs from kitty, spec first). A point with a `0` or missing coordinate is outside the
+  screen and ignored, as both agree. A rectangle whose bottom is above its top, or right left
+  of its left, is empty.
+- **R103.15 — RIS and DECSTR also return the colour pair to unset.** The spec says only
+  "remove all extra cursors"; kitty's reset zeroes the colour pair with them. An ED 2/3/22
+  or a screen switch removes the cursors and keeps the colours (kitty).
+- **R103.16 — Coordinates are screen coordinates.** `1,1` is the top-left cell of the screen
+  whatever DECOM, DECSTBM or DECSLRM say (the spec's single coordinate system; kitty).
+- **R103.17 — No scrolling or editing control moves or clears the extras** other than the
+  clears the spec names. The spec names IND and RI; kitty touches the extras nowhere else, so
+  LF, SU, SD, IL, DL, ICH, DCH, ED 0/1 and EL leave them as they are.
+- **R103.18 — The maintainer accepted the four choices left open by the implementation
+  (2026-12-18):** echo-off counts as hiding the main cursor and so does not hide the extras
+  (103.5); the `30` text colour applies only under a solid block extra (103.6); the `100`
+  reply is capped at `MAX_MULTI_CURSOR_REPLY_BYTES` (64 KiB) and cut at a group boundary,
+  still one well-formed reply (103.9 R2); and an extra's text colour wins over the
+  selection foreground (103.6).
+
+**103.1b — Requirement map (scope addition, maintainer 2026-12-17).** Every normative
+statement on the page (raw `docs/multiple-cursors-protocol.rst` on kitty master and the
+published `sw.kovidgoyal.net/kitty/multiple-cursors-protocol/`, identical text; the
+`/kitty/multiple-cursors/` URL is a 404), mapped to where it is met. Requirements not
+covered by the original breakdown were added to the subtask named.
+
+| #   | Requirement (section)                                                                | Where                                 |
+| --- | ------------------------------------------------------------------------------------ | ------------------------------------- |
+| 1   | `CSI > SHAPE ; TYPE:COORDS ... SP q` grammar (Quickstart)                            | 103.2                                 |
+| 2   | Shapes 0, 1, 2, 3, 29; `30`, `40`, `100` (Quickstart)                                | 103.2, 103.3                          |
+| 3   | Both Quickstart examples and the `1;2:3:4;4:5:6:7:8` example behave as described     | 103.2 tests, 103.3 tests (added)      |
+| 4   | Type 0 is the main cursor's position, no coordinates                                 | R103.9, 103.2, 103.3                  |
+| 5   | Type 2 `y:x` pairs, origin 1,1, any number, each a new location                      | 103.2, 103.3, R103.16                 |
+| 6   | Type 4 `top:left:bottom:right`, inclusive; no numbers = full screen; any number      | 103.2, 103.3, R103.1                  |
+| 7   | Groups repeat, separated by `;`, each applied                                        | R103.10, 103.2                        |
+| 8   | Cells outside the screen ignored; rectangles clipped to the intersection             | 103.3, R103.14                        |
+| 9   | Odd type-2 trailer and type-4 remainder of 1-3 ignored                               | 103.2, R103.1                         |
+| 10  | Support query `CSI > SP q` replies `CSI > 1;2;3;29;30;40;100;101 SP q`               | 103.3                                 |
+| 11  | Replies in FIFO order; support query works when followed by DA1                      | 103.3 (DA1 ordering test)             |
+| 12  | Clearing a cell by shape 0; `CSI > 0;4 SP q` clears all                              | 103.2, 103.3                          |
+| 13  | One shared colour pair (`30` text, `40` cursor)                                      | 103.3                                 |
+| 14  | Colour spaces 0 unset, 1 special, 2 sRGB, 5 indexed                                  | 103.2, R103.2                         |
+| 15  | `40` special: block extra drawn reverse video; `30` ignored                          | 103.6                                 |
+| 16  | `30` special with `40` not special: cell foreground becomes its background           | 103.6                                 |
+| 17  | Unset: exactly the main cursor's colours, even when the main cursor is reverse video | 103.5, 103.6 (test added)             |
+| 18  | Contrast adjustment for special is permitted, not required                           | not taken (no adjustment)             |
+| 19  | `CSI > 100 SP q`: one reply listing shape:type:coords blocks; empty when none        | 103.3, R103.8                         |
+| 20  | `CSI > 101 SP q`: one reply `101;30:CS:...;40:CS:...`                                | 103.3                                 |
+| 21  | Extras share the main cursor's colour, opacity and blink state                       | 103.5, R103.5                         |
+| 22  | Main cursor visibility (DECTCEM) does not affect the extras                          | 103.4, 103.5                          |
+| 23  | Visibility and shape set only by this protocol                                       | 103.3; see note                       |
+| 24  | ED 2, 3 and 22 remove all extras                                                     | 103.3 (2, 3), 103.7 (22)              |
+| 25  | Reset removes all extras                                                             | 103.3, R103.3, R103.15                |
+| 26  | Switching between main and alternate screens removes all extras                      | 103.3                                 |
+| 27  | IND and RI leave extras exactly where they are                                       | 103.3, R103.17 (tests widened)        |
+| 28  | Footnotes [anim], [rv]: describe kitty features, not requirements                    | none                                  |
+| 29  | Footnote [bidi]: extras at the visual column of a reordered line                     | not applicable (no bidi reordering)   |
+| 30  | Special is decided by the colour space alone, never by a colour value (changelog)    | 103.2 (typed), 103.6 (test added)     |
+| 31  | Special block extra on SGR 2 text: dimmed fg as cursor colour, undimmed text (log)   | 103.6 (added)                         |
+
+Rows 30 and 31 come from kitty's 0.49.2 changelog ("Fix reverse-video extra cursors to use
+the color type encoded by the multiple-cursors protocol"; "Make reverse-video cursors
+follow dimmed text colors while keeping text under block cursors legible"), not from the
+spec text. Described behaviour (clean room): an extra is drawn reverse video only when `40`
+was set with colour space `1`; an sRGB or indexed `40` whose value happens to equal the
+special code is an ordinary colour. A reverse-video block extra on an SGR 2 (faint) cell
+takes the cell's *effective*, dimmed foreground as its cursor colour, and the text under it
+is drawn in the cell's background colour without the faint dimming, so it stays readable
+against the dimmed block. freminal applies the same no-dimming rule to the `30` special
+case (text in the cell's background colour over an ordinary-coloured extra), for the same
+legibility reason; the spec and kitty's changelog are silent there.
+
+Note on row 23: R103.4 (hidden while scrolled back) and R103.5 (an inactive pane's extras
+take the main cursor's hollow, steady or hidden appearance) are maintainer rulings on how
+the extras are *drawn* in GUI states the protocol does not describe; they do not change
+the protocol state, which only this protocol sets. kitty instead draws the extras on their
+screen rows when scrolled back (differs from kitty, by ruling R103.4).
+
 ### 103.2 — Types and parser
 
 - **Scope:** `freminal-common/src/buffer_states/multi_cursor.rs` (new) and its `mod`
@@ -470,6 +576,13 @@ variable-length; no text-under-cursor colour exists in the foreground pass.
   unknown shape or type; empty and malformed groups per 103.1; `CSI > SP q`, `> 100 SP q`
   and `> 101 SP q` parse as queries; `CSI > 0;4 SP q` no longer reaches XTVERSION.
 
+**Done (2026-12-18).** Types in `buffer_states/multi_cursor.rs`; parser in
+`csi_commands/multi_cursor.rs` behind a `(Greater, Space)` dispatch arm. Coordinates are
+kept as written (a missing number is `0`) for the handler to clip; `MAX_MULTI_CURSOR_TARGETS`
+(half the CSI cap) bounds the target list; colour groups read a fixed four-value array. An
+empty colour value is `0`, as an empty coordinate is. The handler ignores the new variant
+until 103.3.
+
 ### 103.3 — Handler state, clears and replies
 
 - **Scope:** `terminal_handler/multi_cursor.rs` (new), `terminal_handler/mod.rs` (one
@@ -482,7 +595,20 @@ variable-length; no text-under-cursor colour exists in the foreground pass.
   ED 2, ED 3, RIS, DECSTR and an alternate-screen switch clear; re-entering the same screen
   does not; resize drops out-of-range cells and keeps the rest; IND/RI and LF scrolling
   leave them in place; replies byte-exact, with S8C1T, and ordered before a following DA1;
-  the support reply lists `1;2;3;29;30;40;100;101`.
+  the support reply lists `1;2;3;29;30;40;100;101`. Added by 103.1b: the spec's examples
+  produce the cells it describes; RIS and DECSTR reset the colour pair, ED 2/3 and a screen
+  switch keep it (R103.15); coordinates ignore DECOM and margins (R103.16); SU, SD, IL, DL,
+  ED 0/1 and EL leave the extras (R103.17); a type-0 extra stays put when the cursor moves
+  (R103.9).
+
+**Done (2026-12-18).** `terminal_handler/multi_cursor.rs`: a dense row-major shape grid of
+the screen's size, allocated on the first set and freed when empty (a coordinate group is a
+slice fill, so a 64 KiB request of full-screen targets costs the order of as many ED 2s),
+the colour pair and a generation bumped only on a real change. ED 2/3 and an actual screen
+switch clear the cells; RIS and DECSTR also unset the colours; resize and DECCOLM drop
+cells off the new screen. The `100` reply walks the same `runs()` iterator 103.4 uses. 14
+unit tests and 26 integration tests (`tests/multi_cursor.rs`) observe state through the
+`100`/`101` replies.
 
 ### 103.4 — Snapshot transport
 
@@ -492,6 +618,12 @@ variable-length; no text-under-cursor colour exists in the foreground pass.
   kept as a typed variant).
 - **Tests:** unchanged generation reuses the `Arc` (`Arc::ptr_eq`); DECTCEM off still
   carries the extras; scrolled back carries none; indexed colour resolves through OSC 4.
+
+**Done (2026-12-18).** `TerminalSnapshot::extra_cursors: Arc<ExtraCursors>` (runs plus the
+resolved colour pair, types in `freminal-common`), cached on the extras generation, the
+resolved-colour `Arc` identity (so an OSC 4 change rebuilds, R103.13) and a typed
+live/scrolled-back key. Five tests in `interface.rs`. The `build_snapshot` before/after
+comparison could not be confirmed (load average ~100 from parallel lanes): see 103.C1.
 
 ### 103.5 — Draw the extras
 
@@ -509,22 +641,69 @@ variable-length; no text-under-cursor colour exists in the foreground pass.
 - **Benchmark:** the render rows `freminal-bench-table` names (cursor-only frame and full
   frame), before and after, with zero and with many extras.
 
+**Done (2026-12-18).** Extras ride in the cursor tail of `deco_verts` after the main cursor
+(both builders agree; zero extras is byte-identical). `frame_dirty/extra_cursors.rs` maps
+runs through the fold/row map (unmapped rows dropped), applies the row's DECDWL scale, and
+owns the baseline (`Arc` identity, follow-main appearance, one rect per drawn run) and the
+BOUNDABLE-NOW damage; no new `Full` trigger. `ExtraCursorAppearances` resolves each shape
+from the main cursor's inputs minus its visibility: DECTCEM **and the echo-off hide** count
+as main-cursor visibility (map row 22), so neither hides the extras. The blink wake in
+`app_impl.rs` also fires for blinking extras while the main cursor is hidden (found in
+review, fixed here). `Special` draws in the main cursor's colour until 103.6. New bench
+group `instanced_bg_extras`; comparisons unconfirmed under load (103.C1). Code landed in
+`20625387`; this note follows it.
+
 ### 103.6 — Text under the extras
 
 - **Scope:** `freminal/src/gui/renderer/vertex.rs` (`build_foreground_instances`,
   `FgRenderOptions`), the colour plumbing from 103.4, and tests.
 - **What:** `30` recolours text under extras; `40` special draws a block extra in reverse
-  video and ignores `30`; `30` special with a non-special `40` sets the cell foreground to
+  video and ignores `30` (a beam or underline extra takes the cell's effective foreground
+  as its colour and leaves the text alone, the spec's "cursor color becomes the foreground
+  color of the cell"); `30` special with a non-special `40` sets the cell foreground to
   its background; unset uses exactly the main cursor's colours.
 - **Tests:** each of the four cases per spec, on the pixel harness where it runs (Linux,
-  `gl-pixel` shell) and as instance-colour assertions elsewhere.
+  `gl-pixel` shell) and as instance-colour assertions elsewhere. Added by 103.1b: with the
+  pair unset, an extra on a cell whose colours differ from the main cursor's cell uses the
+  main cursor's colours, not its own cell's. Added by 103.1b (kitty 0.49.2 changelog, rows 30-31): `40`
+  as `2:0:0:1` or `5:1` is an ordinary colour, never special; a special block extra on a
+  faint cell uses the dimmed foreground as its quad colour and draws the text in the cell's
+  background colour undimmed; `30` special text over an ordinary extra is likewise
+  undimmed.
 - **Benchmark:** the foreground-pass row, before and after.
+
+**Done (2026-12-18).** The colour table lives in one function,
+`renderer/extra_cursor_look.rs::extra_cursor_cell_look`, shared by the frame builder and
+the pixel harness. `40` special: quad = the cell's effective (faint-dimmed) foreground; a
+solid block also draws its text in the cell's background, undimmed, and ignores `30`.
+Ordinary `40`: `30` applies under a **solid block only** (freminal choice: a text colour
+only makes sense where the cursor covers the glyph; the spec is silent per shape), `30`
+special being the undimmed cell background; unset changes no text. An extra's text
+override wins over the selection foreground (the opaque block hides the selection
+background). A change in the text-override set takes the bounded path over the old and
+new rows, never `Full`; with no overrides the cursor-only path is unchanged and the fg
+instances byte-identical. Four `gl-pixel` readback tests cover the spec's cases. Bench
+`instanced_fg/build_fg_instances` after: 0.77 ms (80x24), 0.92 ms (200x50); with many
+overrides 0.77 / 0.96 ms. The baseline was taken under load (103.C1).
 
 ### 103.7 — `CSI 22 J` clears the extras (after Task 141 merges)
 
 - **Scope:** `terminal_handler/edit_ops.rs` (the variant 141.4 adds), and a test.
 - **What:** rebase onto `main` once Task 141 has merged, then hook the clear.
 - **Tests:** ED 22 clears the extras on both screens.
+
+**Done (2026-12-18).** After Task 141 merged (#656) and the branch was rebased onto `main`,
+`handle_erase_in_display`'s `ScreenToScrollback` arm calls `clear_multi_cursor_cells()` after
+either screen's erase (the alternate screen runs a plain ED 2). Integration test
+`ed22_removes_the_extras_on_both_screens`, and ED 22 joined the colours-kept loop. The
+sequence entries (`csi-multiple-cursors`, `csi-move-to-scrollback`), the user page, the
+changelog fragment and the reference doc (behaviour, current state, roadmap row "Filled in;
+conformant", a "Last updated" entry; the old "ED 22 does not clear them yet" difference is
+gone) now include ED 22. Rebase review: the dispatch and matrix merges (56 routed keys),
+`reset.rs` using 141's `clear_stacks` in place of this task's identical
+`clear_screen_stacks`, and `edit_ops.rs` were checked and are correct. `cargo xtask check-docs`
+caught a module doc in `renderer/extra_cursor_look.rs` linking to a `pub(crate)` item; the
+link is now plain code text.
 
 ### 103.8 — Documentation
 
@@ -533,9 +712,62 @@ variable-length; no text-under-cursor colour exists in the foreground pass.
   `Documents/KITTY_PROTOCOL_REFERENCE.md`, a `changelog.d/` fragment, `cargo xtask vt check`,
   `cargo xtask lint-markdown`.
 
+**Done (2026-12-18).** Sequence entry `done` with the gap removed; `csi-decscusr` notes shape
+29; `docs/kitty-protocols.md` has a "Multiple cursors" section; the reference doc's section
+lists seven differences from kitty; fragment `changelog.d/kitty-multiple-cursors.toml`.
+COVERAGE/GAPS regenerated. ED 22 is described as not yet clearing: 103.7 updates the entry,
+the user page, the reference doc and the fragment when it hooks ED 22.
+
 ### 103.9 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `103.CN` entry.
+
+**Done (2026-12-18), for 103.2-103.8 and 103.C1; 103.7 is reviewed when it lands.** Findings
+and dispositions, all fixed in the commit carrying this note:
+
+- R1 (blocking): the cursor-only damage unioned every extra and both main quads into one
+  box. Now a `Region` of one rect per main quad and per old/new run, and only when the
+  drawn extras changed (`ExtraQuads::changed_since`); an unchanged far extra no longer
+  widens a blink.
+- R2: the `100` reply had no size cap. `MAX_MULTI_CURSOR_REPLY_BYTES` (64 KiB): built group
+  by group and cut at a group boundary, still one well-formed reply so FIFO holds (differs
+  from kitty, which has no cap; recorded in the reference doc).
+- R3: extras past the visible half of a DECDWL/DECDHL row were drawn outside the pane. Runs
+  and text overrides are clipped to `term_width / 2`.
+- R4: a parser test comment misdescribed the spec example. Corrected.
+- R5: the reference doc placed the DECCOLM hook in `scroll_ops.rs`. Corrected to `mod.rs`.
+- R6: 103.3 moved the pointer-shape and kitty-keyboard stack clears in `reset.rs` into
+  `clear_screen_stacks` to keep `reset()` under the line limit; behaviour-neutral, noted
+  here.
+- R7: `fill_rect`'s unchecked subtraction is now `saturating_sub` with a `debug_assert!`.
+
+### 103.C1 — Confirm the snapshot and render benchmarks on a quiet machine
+
+- **Surface:** 103.4 and 103.5 (103.6 if it hits the same condition). 103.5's baseline is
+  `before_103_5` (`render_loop_bench`, cursor-only and full-frame rows). The baseline
+  `before_103_4` (`bench_build_snapshot`, `freminal-terminal-emulator/benches/buffer_benches.rs`)
+  was captured on the clean tree, but the after-run was taken at load average ~100 and its
+  deltas contradict each other (-58 % to +326 %), so the 15 % gate is unchecked.
+- **Impact:** an undetected `build_snapshot` regression on every frame.
+- **Fix:** re-run `bench_build_snapshot` and `bench_flood_pipeline` against the baseline (or
+  rebuild the baseline at `b9e0ae79` in a scratch tree) once PSI `some avg10` is under 2;
+  interleave passes per `performance-benchmarks`; record the numbers here.
+- **Verification:** every row within 15 %, or the regression explained and fixed.
+- **Scheduling:** this task, before 103.9.
+
+**Done (2026-12-18).** Base `b9e0ae79` (a `git archive` copy) against the branch head after
+103.6, two interleaved passes, then three interleaved passes of the two rows near the gate,
+PSI `some avg10` under 1.3 for the confirming runs. Every `bench_build_snapshot*`,
+`instanced_bg`, `instanced_fg` and `damage_decision` row was within 15 % except two that
+were confirmed close to it: `damage_decision/cursor_only_steady_glide` 13.85 -> 15.85 ns
+(+14.4 %) and `build_snapshot_80x24_clean` 108 -> 123 ns (+14 %). Both were fixed in the
+same commit as this note: `cursor_only_damage` again holds the original no-extras body
+(the extras variant delegates to it), now 13.8 ns; the extras snapshot cache compares in
+place on a hit instead of building a key that clones the colour `Arc`, now 114.6 ns
+(+6 %). Others (min of passes, base -> head): `build_bg_instances` 80x24 53.2 -> 55.7 ns,
+200x50 91.1 -> 98.7 ns; `build_fg_instances` 80x24 0.751 -> 0.783 ms, 200x50 0.884 ->
+0.935 ms; `evaluate_dirty_steady_frame` 60.6 -> 63.7 ns; `build_snapshot_80x24_dirty`
+12.80 -> 13.05 µs.
 
 ---
 
