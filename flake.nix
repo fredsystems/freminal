@@ -407,21 +407,31 @@
               # (mkFreminalShell []) never receives it, so CI runners never pull
               # the ~hundreds-of-MB mingw cross toolchain. The nixpkgs-provided
               # CI toolchain is untouched.
+              #
+              # `cargo xtask check-macos` shares the same toolchain: it adds the
+              # aarch64-apple-darwin std so `#[cfg(target_os = "macos")]` code
+              # is type-checked and linted on Linux. As with Windows, nothing is
+              # linked, so no macOS SDK or linker is involved.
+              crossCheckToolchain = pkgs.rust-bin.fromRustupToolchain (
+                (lib.importTOML ./rust-toolchain.toml).toolchain
+                // {
+                  # rust-toolchain.toml's toolchain plus the windows-gnu and
+                  # apple-darwin targets' std. Kept as its own toolchain (not
+                  # shadowing the default cargo) and only invoked explicitly
+                  # via `xtask check-windows` / `xtask check-macos`.
+                  targets = [
+                    "x86_64-pc-windows-gnu"
+                    "aarch64-apple-darwin"
+                  ];
+                }
+              );
               windowsCheck =
                 let
-                  # rust-toolchain.toml's toolchain plus the windows-gnu target's
-                  # std. Kept as its own toolchain (not shadowing the default
-                  # cargo) and only invoked explicitly via `xtask check-windows`.
-                  toolchain = pkgs.rust-bin.fromRustupToolchain (
-                    (lib.importTOML ./rust-toolchain.toml).toolchain
-                    // {
-                      targets = [ "x86_64-pc-windows-gnu" ];
-                    }
-                  );
                   cc = pkgs.pkgsCross.mingw-msvcrt-x86_64.stdenv.cc;
                 in
                 {
-                  inherit toolchain cc;
+                  toolchain = crossCheckToolchain;
+                  inherit cc;
                   linker = "${cc}/bin/${cc.targetPrefix}cc";
                 };
 
@@ -608,6 +618,17 @@
               windowsCheckEnv = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
                 CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = windowsCheck.linker;
                 FREMINAL_WINDOWS_CARGO = "${windowsCheck.toolchain}/bin/cargo";
+                # The macOS check needs no linker: clippy does not link. It
+                # only needs the same cross-check toolchain, selected
+                # explicitly for the same two-toolchains-on-PATH reason.
+                FREMINAL_MACOS_CARGO = "${crossCheckToolchain}/bin/cargo";
+                # Build scripts of a few dev-dependencies (criterion's
+                # `alloca`) compile a trivial C file for the Apple target with
+                # `-arch` flags that only clang understands. The unwrapped
+                # clang cross-compiles that without any SDK. It cannot build
+                # Objective-C that imports Apple frameworks, which is why
+                # `xtask check-macos` excludes the crates that need those.
+                CC_aarch64_apple_darwin = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
               };
 
               # Pixel harness: point libglvnd at Mesa's software rasteriser

@@ -86,13 +86,33 @@ That runtime class is caught by the **`windows-latest` CI test job**
 try to replicate it locally with Wine — it is lower-fidelity for
 ConPTY / shm and not worth the setup. Let CI own the runtime class.
 
+## The macOS counterpart: `cargo xtask check-macos`
+
+`#[cfg(target_os = "macos")]` code is invisible to a Linux build in the
+same way. `cargo xtask check-macos` (alias `cmac`) runs clippy for
+`aarch64-apple-darwin` with `-D warnings`, from the same `default` dev
+shell (`FREMINAL_MACOS_CARGO` selects the right cargo; the toolchain is
+shared with `check-windows`). Run it before a PR that touches
+`#[cfg(target_os = "macos")]` code.
+
+It has the same limits as `check-windows`: it type-checks and lints but
+does not link or run, so macOS runtime failures (the `shm_open` name
+limit above is one) are caught only by the macOS CI test job.
+
+It also covers fewer packages. `freminal-notify` and `freminal` are
+excluded, because `mac-notification-sys` compiles Objective-C against
+Apple's SDK headers, which a Linux host does not have. macOS-only code in
+those two crates is checked by CI only.
+
 ## Summary
 
 | Gate                        | Where               | Catches                           |
 | --------------------------- | ------------------- | --------------------------------- |
 | `cargo xtask check`         | local + CI          | Linux compile + lints             |
 | `cargo xtask check-windows` | local (dev shell)   | Windows compile + lints           |
+| `cargo xtask check-macos`   | local (dev shell)   | macOS compile + lints (partial)   |
 | `cargo xtask test`          | `windows-latest` CI | Windows runtime failures / panics |
 
 The pre-PR ritual: `check` (Linux), `check-windows` (Windows compile),
-then let CI run `test` on real Windows for the runtime class.
+`check-macos` (macOS compile), then let CI run `test` on real Windows
+and macOS for the runtime class.
