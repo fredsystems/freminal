@@ -1,0 +1,476 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! The kitty file-transfer protocol (OSC 5113): session lifecycle.
+//!
+//! [`FileTransfers`] holds the live sessions of one terminal and applies each
+//! command to them. This module owns what happens around a session: starting
+//! it under the security policy and the session caps, asking the user, and
+//! ending it on a cancel, a refusal or a violation. The session's own state
+//! machine and its reply source are in [`session`].
+//!
+//! Every reply a session sends goes through [`FtCtx::reply`], the one place
+//! the client's `q` level is applied, and travels on the session's own paced
+//! source, so a client that is slow to read still receives every status.
+//! A session ends through [`FtCtx::end_session`] (or, when the user's answer
+//! already settled the prompt, [`FtCtx::close_replies`]), which lets the
+//! replies already queued, a final `CANCELED` or error among them, go out.
+//!
+//! Terminal output is untrusted input: the session count per direction and
+//! the paths a receive session may name are capped, and nothing a command
+//! carries (an id, a name, data, the bypass password) is ever logged.
+
+mod session;
+
+use freminal_common::{
+    buffer_states::{
+        consent::{ConsentDecision, ConsentId, ConsentProtocol, SessionChoice},
+        file_transfer::{
+            FtAction, FtCommand, FtError, FtName, FtQuiet, FtReply, FtStatus, SafeString,
+        },
+        window_manipulation::WindowManipulation,
+    },
+    host_capabilities::FileTransferPolicy,
+};
+use session::{FtDirection, Session, SessionReplies, SessionState, SessionStep};
+
+use super::{
+    ConsentReceipt, ConsentRequests, PacedReplies, PacedStart, ProtocolOwner, SessionKey,
+    TerminalHandler,
+};
+
+/// The most sessions one terminal keeps in each direction. A command that
+/// would start one more is ignored without a reply: it names a session the
+/// terminal does not have, so there is nothing to answer.
+pub const MAX_FT_SESSIONS_PER_DIRECTION: usize = 10;
+
+/// The most paths one receive session may ask for. Each is buffered until the
+/// user is asked, so the announced count is bounded before any is accepted.
+pub const MAX_FT_RECEIVE_SPECS: usize = 1024;
+
+/// How the user's answer, or the lack of one, settled a consent request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConsentOutcome {
+    /// The user agreed.
+    Allowed,
+    /// The user refused.
+    Refused,
+    /// Nobody was asked, because too many requests were pending.
+    NotAsked,
+}
+
+/// The parts of the handler a session operation reaches, borrowed together so
+/// [`FileTransfers`] can be borrowed beside them.
+struct FtCtx<'a> {
+    consent: &'a mut ConsentRequests,
+    window_commands: &'a mut Vec<WindowManipulation>,
+    paced: &'a mut PacedReplies,
+}
+
+impl FtCtx<'_> {
+    /// Queue `reply` on session `key`'s paced source, unless the session's `q`
+    /// level suppresses that kind of reply. This is the only place a session
+    /// reply is queued.
+    fn reply(&mut self, key: SessionKey, quiet: FtQuiet, reply: FtReply) {
+        if !quiet.allows(reply.class()) {
+            return;
+        }
+        if let Some(source) = self
+            .paced
+            .source_mut::<SessionReplies>(ProtocolOwner::FileTransfer(key))
+        {
+            source.push(reply);
+        } else {
+            tracing::debug!("OSC 5113 reply for a session with no reply source; dropped");
+        }
+    }
+
+    /// Let session `key`'s queued replies go out and then end its source.
+    fn close_replies(&mut self, key: SessionKey) {
+        if let Some(source) = self
+            .paced
+            .source_mut::<SessionReplies>(ProtocolOwner::FileTransfer(key))
+        {
+            source.close();
+        }
+    }
+
+    /// End `session`: take back its prompt if the user has not answered, and
+    /// close its replies so what is queued still flushes.
+    fn end_session(&mut self, session: &Session) {
+        if let SessionState::AwaitingConsent { consent, .. } = session.state {
+            self.consent.withdraw(consent, self.window_commands);
+        }
+        self.close_replies(session.key);
+    }
+
+    /// Ask the user to approve session `key`. On a refusal to ask, tell the
+    /// client nobody was asked, close the session's replies and return `None`.
+    fn ask_user(
+        &mut self,
+        key: SessionKey,
+        quiet: FtQuiet,
+        id: &SafeString,
+        protocol: ConsentProtocol,
+    ) -> Option<ConsentId> {
+        match self.consent.request(
+            protocol,
+            SessionChoice::NotOffered,
+            ProtocolOwner::FileTransfer(key),
+            self.window_commands,
+        ) {
+            Ok(consent) => Some(consent),
+            Err(refused) => {
+                tracing::debug!("OSC 5113 consent request refused: {refused:?}");
+                self.reply(
+                    key,
+                    quiet,
+                    status_reply(id, FtStatus::Error(FtError::NotAsked)),
+                );
+                self.close_replies(key);
+                None
+            }
+        }
+    }
+}
+
+/// A `status` reply about the whole session.
+fn status_reply(id: &SafeString, status: FtStatus) -> FtReply {
+    FtReply::Status {
+        id: id.clone(),
+        file_id: None,
+        status,
+        size: None,
+        transmission: None,
+        name: None,
+    }
+}
+
+/// How many paths a `receive` command announces, or the error that refuses it.
+fn announced_specs(size: Option<i64>) -> Result<usize, FtError> {
+    match size {
+        Some(n) if n > 0 => match usize::try_from(n) {
+            Ok(n) if n <= MAX_FT_RECEIVE_SPECS => Ok(n),
+            _ => Err(FtError::TooManyFileSpecs),
+        },
+        _ => Err(FtError::NoFiles),
+    }
+}
+
+/// The live file-transfer sessions of one terminal.
+///
+/// Terminal-scoped and not reset: a transfer is not screen state, so RIS and
+/// DECSTR leave it running.
+#[derive(Debug, Default)]
+pub struct FileTransfers {
+    /// At most [`MAX_FT_SESSIONS_PER_DIRECTION`] per direction.
+    sessions: Vec<Session>,
+    /// The key the next session gets. Keys are never reused.
+    next_key: u64,
+}
+
+impl FileTransfers {
+    /// A fresh key, or `None` once the space is used up (it takes 2^64
+    /// sessions, so this cannot happen in practice).
+    fn allocate_key(&mut self) -> Option<SessionKey> {
+        let after = self.next_key.checked_add(1)?;
+        let key = SessionKey::new(self.next_key);
+        self.next_key = after;
+        Some(key)
+    }
+
+    fn position_by_id(&self, id: &SafeString) -> Option<usize> {
+        self.sessions.iter().position(|session| &session.id == id)
+    }
+
+    fn position_by_key(&self, key: SessionKey) -> Option<usize> {
+        self.sessions.iter().position(|session| session.key == key)
+    }
+
+    fn count(&self, direction: FtDirection) -> usize {
+        self.sessions
+            .iter()
+            .filter(|session| session.direction == direction)
+            .count()
+    }
+
+    /// Apply one command from the program.
+    fn handle_command(
+        &mut self,
+        ctx: &mut FtCtx<'_>,
+        policy: FileTransferPolicy,
+        command: &FtCommand,
+    ) {
+        // Without an id the command names no session and cannot be answered.
+        let Some(id) = command.id.as_ref() else {
+            tracing::debug!("OSC 5113 command without an id; ignored");
+            return;
+        };
+        tracing::debug!(
+            "OSC 5113 command: action {}, id {} bytes",
+            command.action.wire(),
+            id.len()
+        );
+        match command.action {
+            FtAction::Send => self.start(ctx, policy, FtDirection::Send, id, command),
+            FtAction::Receive => self.start(ctx, policy, FtDirection::Receive, id, command),
+            _ => {
+                if let Some(pos) = self.position_by_id(id) {
+                    self.continue_session(ctx, pos, command);
+                } else {
+                    tracing::debug!("OSC 5113 command for an unknown session; ignored");
+                }
+            }
+        }
+    }
+
+    /// A `send` or `receive` command: start a session, if policy and the caps
+    /// allow.
+    fn start(
+        &mut self,
+        ctx: &mut FtCtx<'_>,
+        policy: FileTransferPolicy,
+        direction: FtDirection,
+        id: &SafeString,
+        command: &FtCommand,
+    ) {
+        if matches!(policy, FileTransferPolicy::Refused) {
+            self.refuse_new(ctx, id, command.quiet, FtError::Disabled);
+            return;
+        }
+        // A second start for an id that is in use aborts that session and
+        // starts nothing, so a client that lost track cannot be left holding
+        // two.
+        if let Some(pos) = self.position_by_id(id) {
+            let session = self.sessions.remove(pos);
+            ctx.end_session(&session);
+            tracing::debug!("OSC 5113 start for a session already in use; it was dropped");
+            return;
+        }
+        if self.count(direction) >= MAX_FT_SESSIONS_PER_DIRECTION {
+            tracing::debug!("OSC 5113 start over the session cap; ignored");
+            return;
+        }
+        let expected = match direction {
+            FtDirection::Send => 0,
+            FtDirection::Receive => match announced_specs(command.size) {
+                Ok(expected) => expected,
+                Err(error) => {
+                    self.refuse_new(ctx, id, command.quiet, error);
+                    return;
+                }
+            },
+        };
+        let Some(key) = self.allocate_key() else {
+            tracing::debug!("OSC 5113 session keys exhausted; start ignored");
+            return;
+        };
+        let started = ctx.paced.start(
+            ProtocolOwner::FileTransfer(key),
+            Box::new(SessionReplies::new()),
+        );
+        if !matches!(started, PacedStart::Started) {
+            tracing::debug!("OSC 5113 reply stream unavailable; start ignored");
+            return;
+        }
+        let state = match direction {
+            FtDirection::Send => {
+                let Some(consent) =
+                    ctx.ask_user(key, command.quiet, id, ConsentProtocol::file_send())
+                else {
+                    return;
+                };
+                SessionState::AwaitingConsent {
+                    consent,
+                    specs: Vec::new(),
+                }
+            }
+            FtDirection::Receive => SessionState::CollectingSpecs {
+                expected,
+                specs: Vec::new(),
+            },
+        };
+        self.sessions.push(Session {
+            key,
+            id: id.clone(),
+            direction,
+            quiet: command.quiet,
+            state,
+        });
+    }
+
+    /// Answer a `send` or `receive` that starts no session with `error`.
+    ///
+    /// The reply still travels on a paced source of its own, closed at once, so
+    /// it is never dropped and never reordered.
+    fn refuse_new(&mut self, ctx: &mut FtCtx<'_>, id: &SafeString, quiet: FtQuiet, error: FtError) {
+        let Some(key) = self.allocate_key() else {
+            tracing::debug!("OSC 5113 session keys exhausted; refusal not sent");
+            return;
+        };
+        let started = ctx.paced.start(
+            ProtocolOwner::FileTransfer(key),
+            Box::new(SessionReplies::new()),
+        );
+        if !matches!(started, PacedStart::Started) {
+            tracing::debug!("OSC 5113 reply stream unavailable; refusal not sent");
+            return;
+        }
+        ctx.reply(key, quiet, status_reply(id, FtStatus::Error(error)));
+        ctx.close_replies(key);
+    }
+
+    /// A command for the session at `pos` that does not start one.
+    fn continue_session(&mut self, ctx: &mut FtCtx<'_>, pos: usize, command: &FtCommand) {
+        match command.action {
+            // A status from the client carries nothing the terminal acts on.
+            FtAction::Status => {
+                tracing::debug!("OSC 5113 status from the client; ignored");
+            }
+            // A cancel ends the session in any state, and the client waits for
+            // the acknowledgement.
+            FtAction::Cancel => {
+                let session = self.sessions.remove(pos);
+                ctx.reply(
+                    session.key,
+                    session.quiet,
+                    status_reply(&session.id, FtStatus::Canceled),
+                );
+                ctx.end_session(&session);
+            }
+            _ => self.step_session(ctx, pos, command),
+        }
+    }
+
+    /// Run `command` through the session's state machine and carry out what it
+    /// asks for.
+    fn step_session(&mut self, ctx: &mut FtCtx<'_>, pos: usize, command: &FtCommand) {
+        let Some(session) = self.sessions.get_mut(pos) else {
+            return;
+        };
+        match session.on_command(command) {
+            SessionStep::Stay => {}
+            SessionStep::SpecsComplete => self.ask_for_receive(ctx, pos),
+            SessionStep::Violation => {
+                let session = self.sessions.remove(pos);
+                ctx.reply(
+                    session.key,
+                    session.quiet,
+                    status_reply(&session.id, FtStatus::Error(FtError::ProtocolViolation)),
+                );
+                ctx.end_session(&session);
+            }
+            SessionStep::Abandon => {
+                let session = self.sessions.remove(pos);
+                ctx.end_session(&session);
+            }
+        }
+    }
+
+    /// A receive session has every path it announced: ask the user.
+    fn ask_for_receive(&mut self, ctx: &mut FtCtx<'_>, pos: usize) {
+        let Some(session) = self.sessions.get_mut(pos) else {
+            return;
+        };
+        let specs = session.take_specs();
+        let protocol =
+            ConsentProtocol::file_receive(specs.iter().filter_map(|spec| match &spec.name {
+                FtName::Valid(path) => Some(path.as_str()),
+                FtName::Absent | FtName::Invalid => None,
+            }));
+        match ctx.ask_user(session.key, session.quiet, &session.id, protocol) {
+            Some(consent) => session.state = SessionState::AwaitingConsent { consent, specs },
+            None => {
+                self.sessions.remove(pos);
+            }
+        }
+    }
+
+    /// The answer to a session's consent request arrived.
+    fn settle(&mut self, ctx: &mut FtCtx<'_>, key: SessionKey, outcome: ConsentOutcome) {
+        let Some(pos) = self.position_by_key(key) else {
+            tracing::debug!("OSC 5113 consent answer for a session that is gone; ignored");
+            return;
+        };
+        let Some(session) = self.sessions.get_mut(pos) else {
+            return;
+        };
+        if !session.is_awaiting_consent() {
+            tracing::debug!("OSC 5113 consent answer for a session not waiting on one; ignored");
+            return;
+        }
+        match outcome {
+            ConsentOutcome::Allowed => {
+                session.accept();
+                ctx.reply(
+                    session.key,
+                    session.quiet,
+                    status_reply(&session.id, FtStatus::Ok),
+                );
+            }
+            ConsentOutcome::Refused | ConsentOutcome::NotAsked => {
+                let error = match outcome {
+                    ConsentOutcome::NotAsked => FtError::NotAsked,
+                    ConsentOutcome::Allowed | ConsentOutcome::Refused => FtError::RefusedByUser,
+                };
+                let session = self.sessions.remove(pos);
+                ctx.reply(
+                    session.key,
+                    session.quiet,
+                    status_reply(&session.id, FtStatus::Error(error)),
+                );
+                // The answer already settled the prompt, so there is nothing
+                // to withdraw.
+                ctx.close_replies(session.key);
+            }
+        }
+    }
+}
+
+impl TerminalHandler {
+    /// Apply one OSC 5113 command from the program.
+    pub(super) fn handle_file_transfer(&mut self, command: &FtCommand) {
+        let policy = self.host_capabilities.file_transfer;
+        let mut ctx = FtCtx {
+            consent: &mut self.consent_requests,
+            window_commands: &mut self.window_commands,
+            paced: &mut self.paced_replies,
+        };
+        self.file_transfers
+            .handle_command(&mut ctx, policy, command);
+    }
+
+    /// Hand a consent receipt that belongs to a file-transfer session to that
+    /// session. Receipts for other owners, and ignored ones, do nothing here.
+    pub(super) fn route_file_transfer_consent(&mut self, receipt: &ConsentReceipt) {
+        let (key, outcome) = match *receipt {
+            ConsentReceipt::Delivered {
+                owner: ProtocolOwner::FileTransfer(key),
+                decision,
+            } => (
+                key,
+                match decision {
+                    ConsentDecision::Allowed | ConsentDecision::AllowedForSession => {
+                        ConsentOutcome::Allowed
+                    }
+                    ConsentDecision::Denied => ConsentOutcome::Refused,
+                },
+            ),
+            ConsentReceipt::NotAsked {
+                owner: ProtocolOwner::FileTransfer(key),
+                ..
+            } => (key, ConsentOutcome::NotAsked),
+            ConsentReceipt::Delivered { .. }
+            | ConsentReceipt::NotAsked { .. }
+            | ConsentReceipt::Ignored => return,
+        };
+        let mut ctx = FtCtx {
+            consent: &mut self.consent_requests,
+            window_commands: &mut self.window_commands,
+            paced: &mut self.paced_replies,
+        };
+        self.file_transfers.settle(&mut ctx, key, outcome);
+    }
+}

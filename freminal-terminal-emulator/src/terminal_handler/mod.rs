@@ -90,6 +90,9 @@ pub use consent_requests::{ConsentReceipt, ConsentRefused, ConsentRequests, MAX_
 mod cursor_ops;
 mod dcs;
 mod edit_ops;
+mod file_transfer;
+use file_transfer::FileTransfers;
+pub use file_transfer::{MAX_FT_RECEIVE_SPECS, MAX_FT_SESSIONS_PER_DIRECTION};
 mod graphics_iterm2;
 mod graphics_kitty;
 mod graphics_sixel;
@@ -518,6 +521,11 @@ pub struct TerminalHandler {
     /// Terminal-scoped and not reset: a transfer is not screen state, so RIS
     /// and DECSTR leave it running.
     paced_replies: PacedReplies,
+    /// Live kitty file-transfer sessions (OSC 5113).
+    ///
+    /// Terminal-scoped and not reset: a transfer is not screen state, so RIS
+    /// and DECSTR leave it running.
+    file_transfers: FileTransfers,
 }
 
 impl TerminalHandler {
@@ -550,9 +558,13 @@ impl TerminalHandler {
     /// nobody was asked) to the request's owner.
     ///
     /// The receipt names the owner and the answer; an id that is not
-    /// pending (unknown, already answered or withdrawn) is ignored.
+    /// pending (unknown, already answered or withdrawn) is ignored. A file
+    /// transfer session that owns the request is told the result, and answers
+    /// the program through its own reply stream.
     pub fn deliver_consent(&mut self, id: ConsentId, answer: ConsentAnswer) -> ConsentReceipt {
-        self.consent_requests.deliver(id, answer)
+        let receipt = self.consent_requests.deliver(id, answer);
+        self.route_file_transfer_consent(&receipt);
+        receipt
     }
 
     /// Create a new terminal handler with the specified dimensions
@@ -619,6 +631,7 @@ impl TerminalHandler {
             multi_cursor: multi_cursor::MultiCursorState::default(),
             consent_requests: ConsentRequests::new(),
             paced_replies: PacedReplies::new(),
+            file_transfers: FileTransfers::default(),
         }
     }
 

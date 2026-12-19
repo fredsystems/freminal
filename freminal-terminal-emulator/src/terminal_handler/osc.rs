@@ -255,15 +255,11 @@ impl TerminalHandler {
             // OSC 7501 — Program Status: apply a validated report, or answer
             // the query with the bare `?`.
             AnsiOscType::ProgramStatus(command) => self.handle_program_status(command),
-            // OSC 5113 / OSC 5522 — recognised and size-capped, not yet
-            // implemented. Ignored, with the body's length and nothing of its
-            // content (a path, file data or clipboard data may be in it).
-            AnsiOscType::KittyFileTransfer(command) => {
-                tracing::debug!(
-                    "OSC 5113 (kitty file transfer) ignored: action {:?}",
-                    command.action
-                );
-            }
+            // OSC 5113 — a kitty file-transfer command: see `file_transfer`.
+            // OSC 5522 is recognised and size-capped, not yet implemented;
+            // it is ignored with the body's length and nothing of its content
+            // (clipboard data may be in it).
+            AnsiOscType::KittyFileTransfer(command) => self.handle_file_transfer(command),
             AnsiOscType::KittyFileTransferMalformed => {
                 tracing::debug!("OSC 5113 (kitty file transfer) ignored: malformed command");
             }
@@ -1783,7 +1779,7 @@ mod tests {
         for (seq, expected) in [
             (
                 "\x1b]5113;ac=send;id=SECRETMARK;n=U0VDUkVUTUFSSw\x07",
-                "OSC 5113 (kitty file transfer) ignored: action Send",
+                "OSC 5113 command: action send, id 10 bytes",
             ),
             (
                 "\x1b]5113;SECRETMARK\x07",

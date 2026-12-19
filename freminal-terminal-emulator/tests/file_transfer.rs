@@ -1,0 +1,852 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! End-to-end tests for the kitty file-transfer protocol (OSC 5113): the
+//! session lifecycle, consent, cancel and the `q` levels.
+//!
+//! Every test feeds real `OSC 5113` bytes through
+//! `TerminalState::handle_incoming_data`, watches the consent requests the
+//! handler queues for the GUI, answers them through `deliver_consent`, pumps
+//! the paced reply streams the way the PTY consumer does, and reads the exact
+//! bytes the writer thread would receive. Parsing of the wire format is
+//! covered where the parser lives.
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+use crossbeam_channel::{Receiver, bounded};
+use freminal_common::{
+    base64,
+    buffer_states::{
+        consent::{
+            ConsentAnswer, ConsentDecision, ConsentId, ConsentNotAsked, ConsentProtocol,
+            SessionChoice,
+        },
+        window_manipulation::WindowManipulation,
+    },
+    host_capabilities::{FileTransferPolicy, HostCapabilities},
+    pty_write::PtyWrite,
+};
+use freminal_terminal_emulator::{
+    interface::REPLY_QUEUE_CAPACITY,
+    log_capture,
+    state::internal::TerminalState,
+    terminal_handler::{
+        ConsentReceipt, MAX_FT_RECEIVE_SPECS, MAX_FT_SESSIONS_PER_DIRECTION, MAX_PENDING_CONSENTS,
+        PacedProgress, ProtocolOwner, PumpTrigger, RequestKey,
+    },
+};
+
+const RIS: &[u8] = b"\x1bc";
+const DECSTR: &[u8] = b"\x1b[!p";
+const DA1: &[u8] = b"\x1b[c";
+/// `ESC SP G`: answer with 8-bit C1 controls.
+const S8C1T_ON: &[u8] = b"\x1b G";
+
+const REFUSED: &str = "EPERM:User refused the transfer";
+const DISABLED: &str = "EPERM:File transfer is disabled";
+const NOT_ASKED: &str = "EBUSY:Too many pending requests";
+const VIOLATION: &str = "EINVAL:Command before OK";
+const NO_FILES: &str = "ENOENT:No files found";
+const TOO_MANY_SPECS: &str = "EINVAL:Too many file specs";
+
+/// A state wired to a bounded reply channel, with a byte counter standing in
+/// for the writer thread.
+struct Rig {
+    state: TerminalState,
+    rx: Receiver<PtyWrite>,
+    queued: Arc<AtomicUsize>,
+}
+
+impl Rig {
+    fn with(policy: FileTransferPolicy, capacity: usize) -> Self {
+        let (tx, rx) = bounded(capacity);
+        let queued = Arc::new(AtomicUsize::new(0));
+        let mut state = TerminalState::new(tx, None);
+        state.handler.set_reply_budget(Arc::clone(&queued));
+        state.handler.set_host_capabilities(HostCapabilities {
+            file_transfer: policy,
+            ..HostCapabilities::default()
+        });
+        Self { state, rx, queued }
+    }
+
+    /// File transfer on, with the real queue capacity.
+    fn asking() -> Self {
+        Self::with(FileTransferPolicy::Ask, REPLY_QUEUE_CAPACITY)
+    }
+
+    fn feed_bytes(&mut self, bytes: &[u8]) {
+        self.state.handle_incoming_data(bytes);
+    }
+
+    /// Feed one OSC 5113 command: `body` is the `key=value;...` text.
+    fn feed(&mut self, body: &str) {
+        self.feed_bytes(format!("\x1b]5113;{body}\x1b\\").as_bytes());
+    }
+
+    /// The window commands queued for the GUI since the last call.
+    fn window_commands(&mut self) -> Vec<WindowManipulation> {
+        std::mem::take(&mut self.state.window_commands)
+    }
+
+    /// The consent ids requested since the last call, oldest first.
+    fn requested_ids(&mut self) -> Vec<ConsentId> {
+        self.window_commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                WindowManipulation::RequestConsent { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The user answers request `id`; the receipt is for tests that look at it.
+    fn answer_receipt(&mut self, id: ConsentId, decision: ConsentDecision) -> ConsentReceipt {
+        self.state
+            .handler
+            .deliver_consent(id, ConsentAnswer::Decided(decision))
+    }
+
+    fn answer(&mut self, id: ConsentId, decision: ConsentDecision) {
+        let _ = self.answer_receipt(id, decision);
+    }
+
+    fn pump_once(&mut self) -> PacedProgress {
+        self.state.handler.pump_paced_replies(PumpTrigger::Activity)
+    }
+
+    /// Everything on the reply channel, releasing its bytes the way the
+    /// writer thread does.
+    fn drain(&self) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        while let Ok(PtyWrite::Write(bytes)) = self.rx.try_recv() {
+            self.queued.fetch_sub(bytes.len(), Ordering::Relaxed);
+            out.push(bytes);
+        }
+        out
+    }
+
+    /// Pump until the writer has everything there is to send, and return it.
+    fn replies(&mut self) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        loop {
+            for _ in 0..64 {
+                if !matches!(self.pump_once(), PacedProgress::Yielded) {
+                    break;
+                }
+            }
+            let got = self.drain();
+            if got.is_empty() {
+                return out;
+            }
+            out.extend(got);
+        }
+    }
+
+    /// The decoded `st` of every reply, oldest first.
+    fn statuses(&mut self) -> Vec<String> {
+        self.replies().iter().map(|raw| status_text(raw)).collect()
+    }
+}
+
+/// The decoded `st` value of a 7-bit-framed status reply.
+fn status_text(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    let body = text
+        .strip_prefix("\x1b]5113;")
+        .and_then(|rest| rest.strip_suffix("\x1b\\"))
+        .unwrap_or_else(|| panic!("not a 7-bit OSC 5113 reply: {text:?}"));
+    let st = body
+        .split(';')
+        .find_map(|item| item.strip_prefix("st="))
+        .unwrap_or_else(|| panic!("no st in {body:?}"));
+    assert!(!st.contains('='), "padding in {body:?}");
+    let Ok(decoded) = base64::decode(st.as_bytes()) else {
+        panic!("st is not base64 in {body:?}");
+    };
+    let Ok(text) = String::from_utf8(decoded) else {
+        panic!("st is not UTF-8 in {body:?}");
+    };
+    text
+}
+
+fn b64(text: &str) -> String {
+    base64::encode_unpadded(text.as_bytes())
+}
+
+/// A `send` command at quiet level `q`.
+fn send(id: &str, q: u8) -> String {
+    format!("ac=send;id={id};q={q}")
+}
+
+/// A `receive` command announcing `size` paths at quiet level `q`.
+fn receive(id: &str, size: &str, q: u8) -> String {
+    format!("ac=receive;id={id};sz={size};q={q}")
+}
+
+fn file(id: &str, fid: &str, path: &str) -> String {
+    format!("ac=file;id={id};fid={fid};n={}", b64(path))
+}
+
+/// Assert the client hears nothing.
+fn assert_silent(rig: &mut Rig, why: &str) {
+    assert_eq!(rig.statuses(), Vec::<String>::new(), "{why}");
+}
+
+/// Assert the GUI was handed no window command.
+fn assert_nothing_queued(rig: &mut Rig, why: &str) {
+    assert_eq!(
+        rig.window_commands(),
+        Vec::<WindowManipulation>::new(),
+        "{why}"
+    );
+}
+
+/// What a reply of each class is, per `q`: the replies the client hears.
+fn heard(q: u8, text: &str, is_error: bool) -> Vec<&str> {
+    let audible = match q {
+        0 => true,
+        1 => is_error,
+        _ => false,
+    };
+    if audible { vec![text] } else { Vec::new() }
+}
+
+// ── starting a send session ─────────────────────────────────────────────────
+
+#[test]
+fn a_send_session_asks_the_user_and_answers_ok_when_allowed_at_every_quiet_level() {
+    for q in 0..=2 {
+        for decision in [ConsentDecision::Allowed, ConsentDecision::AllowedForSession] {
+            let mut rig = Rig::asking();
+            rig.feed(&send("s1", q));
+
+            let commands = rig.window_commands();
+            assert_eq!(commands.len(), 1, "{commands:?}");
+            let WindowManipulation::RequestConsent {
+                id,
+                protocol,
+                session,
+            } = &commands[0]
+            else {
+                panic!("not a consent request: {commands:?}");
+            };
+            assert_eq!(*protocol, ConsentProtocol::file_send());
+            assert_eq!(*session, SessionChoice::NotOffered);
+            assert!(
+                rig.replies().is_empty(),
+                "nothing is said before the answer"
+            );
+
+            let receipt = rig.answer_receipt(*id, decision);
+            assert!(matches!(
+                receipt,
+                ConsentReceipt::Delivered {
+                    owner: ProtocolOwner::FileTransfer(_),
+                    ..
+                }
+            ));
+            assert_eq!(rig.statuses(), heard(q, "OK", false), "q={q} {decision:?}");
+        }
+    }
+}
+
+#[test]
+fn a_refusal_replies_eperm_unless_quiet_two() {
+    for q in 0..=2 {
+        let mut rig = Rig::asking();
+        rig.feed(&send("s1", q));
+        let ids = rig.requested_ids();
+        rig.answer(ids[0], ConsentDecision::Denied);
+        assert_eq!(rig.statuses(), heard(q, REFUSED, true), "q={q}");
+
+        // The session is gone: a cancel for it is unknown and ignored.
+        rig.feed("ac=cancel;id=s1");
+        assert_silent(&mut rig, "");
+    }
+}
+
+#[test]
+fn policy_off_replies_eperm_disabled_and_asks_nobody() {
+    for q in 0..=2 {
+        let mut rig = Rig::with(FileTransferPolicy::Refused, REPLY_QUEUE_CAPACITY);
+        for command in [send("s1", q), receive("s2", "1", q)] {
+            rig.feed(&command);
+        }
+        assert_nothing_queued(&mut rig, "no prompt when refused");
+        let expected: Vec<&str> = heard(q, DISABLED, true)
+            .into_iter()
+            .flat_map(|text| [text, text])
+            .collect();
+        assert_eq!(rig.statuses(), expected, "q={q}");
+
+        // No session is kept, so there is nothing to cancel.
+        rig.feed("ac=cancel;id=s1");
+        assert_silent(&mut rig, "");
+    }
+}
+
+#[test]
+fn a_consent_the_registry_will_not_take_is_not_the_users_refusal() {
+    let mut rig = Rig::asking();
+    // Other owners fill every slot of the registry.
+    for n in 0..MAX_PENDING_CONSENTS {
+        let owner =
+            ProtocolOwner::KittyClipboard(RequestKey::new(u64::try_from(n).expect("small")));
+        rig.state
+            .handler
+            .request_consent(
+                ConsentProtocol::file_send(),
+                SessionChoice::NotOffered,
+                owner,
+            )
+            .expect("the registry has room");
+    }
+    drop(rig.state.handler.take_window_commands());
+
+    rig.feed(&send("s1", 0));
+
+    assert_nothing_queued(&mut rig, "nothing was asked");
+    assert_eq!(rig.statuses(), [NOT_ASKED]);
+}
+
+#[test]
+fn a_not_asked_receipt_replies_ebusy_not_the_users_refusal() {
+    for q in 0..=2 {
+        for reason in [
+            ConsentNotAsked::ReportBudgetFull,
+            ConsentNotAsked::PromptQueueFull,
+        ] {
+            let mut rig = Rig::asking();
+            rig.feed(&send("s1", q));
+            let ids = rig.requested_ids();
+
+            let receipt = rig
+                .state
+                .handler
+                .deliver_consent(ids[0], ConsentAnswer::NotAsked(reason));
+
+            assert!(matches!(receipt, ConsentReceipt::NotAsked { .. }));
+            assert_eq!(
+                rig.statuses(),
+                heard(q, NOT_ASKED, true),
+                "q={q} {reason:?}"
+            );
+        }
+    }
+}
+
+// ── commands before OK ──────────────────────────────────────────────────────
+
+#[test]
+fn any_command_before_ok_drops_a_send_session_silently_and_withdraws_the_prompt() {
+    let commands = [
+        "ac=file;id=s1;fid=f1;n=Zm9v",
+        "ac=data;id=s1;fid=f1;d=AQID",
+        "ac=end_data;id=s1;fid=f1",
+        "ac=finish;id=s1",
+    ];
+    for command in commands {
+        let mut rig = Rig::asking();
+        rig.feed(&send("s1", 0));
+        let ids = rig.requested_ids();
+
+        rig.feed(command);
+
+        assert_eq!(
+            rig.window_commands(),
+            [WindowManipulation::WithdrawConsent(ids[0])],
+            "{command}"
+        );
+        assert_silent(&mut rig, "a dropped send session is silent");
+        assert_eq!(
+            rig.answer_receipt(ids[0], ConsentDecision::Allowed),
+            ConsentReceipt::Ignored,
+            "the withdrawn prompt can no longer be answered"
+        );
+        assert_silent(&mut rig, "");
+    }
+}
+
+#[test]
+fn a_command_before_ok_fails_a_receive_session_and_withdraws_the_prompt() {
+    let mut rig = Rig::asking();
+    rig.feed(&receive("r1", "1", 0));
+    rig.feed(&file("r1", "f1", "/a"));
+    let ids = rig.requested_ids();
+    assert_eq!(ids.len(), 1);
+
+    rig.feed("ac=data;id=r1;fid=f1;d=AQID");
+
+    assert_eq!(
+        rig.window_commands(),
+        [WindowManipulation::WithdrawConsent(ids[0])]
+    );
+    assert_eq!(rig.statuses(), [VIOLATION]);
+}
+
+#[test]
+fn a_command_other_than_file_while_collecting_fails_the_session_without_asking() {
+    let mut rig = Rig::asking();
+    rig.feed(&receive("r1", "3", 0));
+    rig.feed(&file("r1", "f1", "/a"));
+
+    rig.feed("ac=end_data;id=r1");
+
+    assert_nothing_queued(&mut rig, "nobody was asked");
+    assert_eq!(rig.statuses(), [VIOLATION]);
+}
+
+#[test]
+fn a_violation_is_an_error_so_quiet_one_still_reports_it_and_quiet_two_does_not() {
+    for q in 0..=2 {
+        let mut rig = Rig::asking();
+        rig.feed(&receive("r1", "1", q));
+        rig.feed("ac=finish;id=r1");
+        assert_eq!(rig.statuses(), heard(q, VIOLATION, true), "q={q}");
+    }
+}
+
+// ── receive sessions ────────────────────────────────────────────────────────
+
+#[test]
+fn a_receive_session_asks_once_all_announced_paths_arrived_naming_the_valid_ones() {
+    let mut rig = Rig::asking();
+    rig.feed(&receive("r1", "3", 0));
+    rig.feed(&file("r1", "f1", "/home/u/a"));
+    rig.feed("ac=file;id=r1;fid=f2;n=!!!!");
+    assert_nothing_queued(&mut rig, "two of three so far");
+
+    rig.feed(&file("r1", "f3", "/home/u/c"));
+
+    let commands = rig.window_commands();
+    assert_eq!(commands.len(), 1, "{commands:?}");
+    let WindowManipulation::RequestConsent { protocol, .. } = &commands[0] else {
+        panic!("not a consent request: {commands:?}");
+    };
+    assert_eq!(
+        *protocol,
+        ConsentProtocol::file_receive(["/home/u/a", "/home/u/c"]),
+        "the invalid name is not shown"
+    );
+    assert_silent(&mut rig, "");
+}
+
+#[test]
+fn a_receive_session_replies_ok_when_allowed_and_eperm_when_denied() {
+    for q in 0..=2 {
+        for (decision, text, is_error) in [
+            (ConsentDecision::Allowed, "OK", false),
+            (ConsentDecision::Denied, REFUSED, true),
+        ] {
+            let mut rig = Rig::asking();
+            rig.feed(&receive("r1", "1", q));
+            rig.feed(&file("r1", "f1", "/a"));
+            let ids = rig.requested_ids();
+
+            rig.answer(ids[0], decision);
+
+            assert_eq!(
+                rig.statuses(),
+                heard(q, text, is_error),
+                "q={q} {decision:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_receive_without_a_usable_size_replies_no_files_and_keeps_no_session() {
+    for size in ["", "0", "-1", "-7"] {
+        for q in 0..=2 {
+            let mut rig = Rig::asking();
+            let command = if size.is_empty() {
+                format!("ac=receive;id=r1;q={q}")
+            } else {
+                receive("r1", size, q)
+            };
+            rig.feed(&command);
+
+            assert_nothing_queued(&mut rig, "");
+            assert_eq!(
+                rig.statuses(),
+                heard(q, NO_FILES, true),
+                "sz={size:?} q={q}"
+            );
+            rig.feed("ac=cancel;id=r1");
+            assert_silent(&mut rig, "no session to cancel");
+        }
+    }
+}
+
+#[test]
+fn receive_size_is_capped_at_the_limit_and_refused_one_past_it() {
+    let mut rig = Rig::asking();
+    rig.feed(&receive("at", &MAX_FT_RECEIVE_SPECS.to_string(), 0));
+    assert_silent(&mut rig, "at the cap the session collects");
+    rig.feed("ac=cancel;id=at");
+    assert_eq!(
+        rig.statuses(),
+        ["CANCELED"],
+        "the session at the cap is live"
+    );
+
+    rig.feed(&receive("over", &(MAX_FT_RECEIVE_SPECS + 1).to_string(), 0));
+    assert_eq!(rig.statuses(), [TOO_MANY_SPECS]);
+    rig.feed("ac=cancel;id=over");
+    assert_silent(&mut rig, "the refused session was never kept");
+}
+
+#[test]
+fn a_receive_file_command_without_a_file_id_is_ignored() {
+    let mut rig = Rig::asking();
+    rig.feed(&receive("r1", "1", 0));
+
+    rig.feed(&format!("ac=file;id=r1;n={}", b64("/a")));
+    assert_nothing_queued(&mut rig, "it did not count");
+    assert_silent(&mut rig, "and it is not a violation");
+
+    rig.feed(&file("r1", "f1", "/a"));
+    assert_eq!(rig.requested_ids().len(), 1);
+}
+
+// ── cancel ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn cancel_while_the_prompt_is_up_withdraws_it_and_replies_canceled_at_q0_only() {
+    for q in 0..=2 {
+        let mut rig = Rig::asking();
+        rig.feed(&send("s1", q));
+        let ids = rig.requested_ids();
+
+        rig.feed("ac=cancel;id=s1");
+
+        assert_eq!(
+            rig.window_commands(),
+            [WindowManipulation::WithdrawConsent(ids[0])]
+        );
+        assert_eq!(rig.statuses(), heard(q, "CANCELED", false), "q={q}");
+        assert_eq!(
+            rig.answer_receipt(ids[0], ConsentDecision::Allowed),
+            ConsentReceipt::Ignored
+        );
+    }
+}
+
+#[test]
+fn cancel_ends_a_session_in_every_state() {
+    // Collecting paths: no prompt to withdraw.
+    let mut rig = Rig::asking();
+    rig.feed(&receive("r1", "2", 0));
+    rig.feed("ac=cancel;id=r1");
+    assert_nothing_queued(&mut rig, "");
+    assert_eq!(rig.statuses(), ["CANCELED"]);
+
+    // Accepted: the prompt is already settled, so nothing is withdrawn.
+    rig.feed(&send("s1", 0));
+    let ids = rig.requested_ids();
+    rig.answer(ids[0], ConsentDecision::Allowed);
+    assert_eq!(rig.statuses(), ["OK"]);
+    rig.feed("ac=cancel;id=s1");
+    assert_nothing_queued(&mut rig, "");
+    assert_eq!(rig.statuses(), ["CANCELED"]);
+    rig.feed("ac=cancel;id=s1");
+    assert_silent(&mut rig, "the session is gone");
+}
+
+#[test]
+fn cancel_for_an_unknown_id_and_commands_without_an_id_are_ignored() {
+    let mut rig = Rig::asking();
+    rig.feed("ac=cancel;id=nobody");
+    rig.feed("ac=cancel");
+    rig.feed("ac=send");
+    rig.feed("ac=receive;sz=1");
+    rig.feed("ac=file;fid=f1");
+    rig.feed("ac=data;id=nobody;fid=f1;d=AQID");
+    rig.feed("ac=finish;id=nobody");
+
+    assert_nothing_queued(&mut rig, "");
+    assert_silent(&mut rig, "");
+}
+
+// ── accepted sessions ───────────────────────────────────────────────────────
+
+#[test]
+fn finish_ends_an_accepted_session_without_a_reply() {
+    let mut rig = Rig::asking();
+    rig.feed(&send("s1", 0));
+    let ids = rig.requested_ids();
+    rig.answer(ids[0], ConsentDecision::Allowed);
+    assert_eq!(rig.statuses(), ["OK"]);
+
+    rig.feed("ac=finish;id=s1");
+
+    assert_silent(&mut rig, "");
+    rig.feed("ac=cancel;id=s1");
+    assert_silent(&mut rig, "the session ended");
+}
+
+#[test]
+fn data_commands_for_an_accepted_session_and_client_status_are_ignored() {
+    let mut rig = Rig::asking();
+    rig.feed(&send("s1", 0));
+    let ids = rig.requested_ids();
+    rig.answer(ids[0], ConsentDecision::Allowed);
+    assert_eq!(rig.statuses(), ["OK"]);
+
+    rig.feed("ac=file;id=s1;fid=f1;n=Zm9v");
+    rig.feed("ac=data;id=s1;fid=f1;d=AQID");
+    rig.feed("ac=end_data;id=s1;fid=f1");
+    rig.feed(&format!("ac=status;id=s1;st={}", b64("OK")));
+
+    assert_silent(&mut rig, "");
+    rig.feed("ac=cancel;id=s1");
+    assert_eq!(rig.statuses(), ["CANCELED"], "the session is still live");
+}
+
+// ── caps and duplicates ─────────────────────────────────────────────────────
+
+#[test]
+fn sessions_are_capped_per_direction_at_ten_and_the_eleventh_is_ignored() {
+    assert_eq!(MAX_FT_SESSIONS_PER_DIRECTION, 10);
+    let mut rig = Rig::asking();
+    for n in 0..MAX_FT_SESSIONS_PER_DIRECTION {
+        rig.feed(&send(&format!("s{n}"), 0));
+    }
+    assert_eq!(rig.requested_ids().len(), MAX_FT_SESSIONS_PER_DIRECTION);
+
+    rig.feed(&send("one-too-many", 0));
+    assert_nothing_queued(&mut rig, "no prompt for the eleventh");
+    assert_silent(&mut rig, "and no reply");
+    rig.feed("ac=cancel;id=one-too-many");
+    assert_silent(&mut rig, "it was never a session");
+
+    // The other direction has its own ten.
+    for n in 0..MAX_FT_SESSIONS_PER_DIRECTION {
+        rig.feed(&receive(&format!("r{n}"), "1", 0));
+        rig.feed(&file(&format!("r{n}"), "f1", "/a"));
+    }
+    assert_eq!(rig.requested_ids().len(), MAX_FT_SESSIONS_PER_DIRECTION);
+    rig.feed(&receive("r-extra", "1", 0));
+    rig.feed(&file("r-extra", "f1", "/a"));
+    assert_nothing_queued(&mut rig, "");
+    assert_silent(&mut rig, "");
+
+    // Ending a session frees its place.
+    rig.feed("ac=cancel;id=s0");
+    assert_eq!(rig.statuses(), ["CANCELED"]);
+    rig.window_commands();
+    rig.feed(&send("fresh", 0));
+    assert_eq!(rig.requested_ids().len(), 1);
+}
+
+#[test]
+fn a_second_start_for_a_live_id_aborts_it_and_starts_nothing() {
+    for second in [send("s1", 0), receive("s1", "1", 0)] {
+        let mut rig = Rig::asking();
+        rig.feed(&send("s1", 0));
+        let ids = rig.requested_ids();
+
+        rig.feed(&second);
+
+        assert_eq!(
+            rig.window_commands(),
+            [WindowManipulation::WithdrawConsent(ids[0])],
+            "the first session's prompt is taken back and nothing new is asked"
+        );
+        assert_silent(&mut rig, "no reply");
+        rig.feed("ac=cancel;id=s1");
+        assert_silent(&mut rig, "neither session is live");
+
+        // A later start is a fresh session.
+        rig.feed(&send("s1", 0));
+        assert_eq!(rig.requested_ids().len(), 1);
+    }
+}
+
+// ── bytes on the wire ───────────────────────────────────────────────────────
+
+#[test]
+fn replies_are_byte_exact_unpadded_and_seven_bit_framed() {
+    let mut rig = Rig::asking();
+    rig.feed("ac=send;id=test");
+    let ids = rig.requested_ids();
+
+    rig.answer(ids[0], ConsentDecision::Allowed);
+    // "OK" is `T0s=` padded; unpadded it is `T0s`.
+    assert_eq!(
+        rig.replies(),
+        [b"\x1b]5113;ac=status;id=test;st=T0s\x1b\\".to_vec()]
+    );
+
+    rig.feed("ac=send;id=refused");
+    let ids = rig.requested_ids();
+    rig.answer(ids[0], ConsentDecision::Denied);
+    let replies = rig.replies();
+    assert_eq!(replies.len(), 1);
+    let text = String::from_utf8(replies[0].clone()).expect("UTF-8");
+    let encoded = text
+        .strip_prefix("\x1b]5113;ac=status;id=refused;st=")
+        .and_then(|rest| rest.strip_suffix("\x1b\\"))
+        .expect("shape");
+    assert_eq!(
+        base64::decode(encoded.as_bytes()).expect("base64"),
+        b"EPERM:User refused the transfer"
+    );
+    assert!(!encoded.contains('='), "no padding: {encoded}");
+}
+
+#[test]
+fn replies_are_eight_bit_framed_under_s8c1t() {
+    let mut rig = Rig::asking();
+    rig.feed_bytes(S8C1T_ON);
+    rig.feed("ac=send;id=test");
+    let ids = rig.requested_ids();
+    rig.answer(ids[0], ConsentDecision::Allowed);
+
+    assert_eq!(
+        rig.replies(),
+        [b"\x9d5113;ac=status;id=test;st=T0s\x9c".to_vec()]
+    );
+}
+
+// ── replies are never dropped ───────────────────────────────────────────────
+
+#[test]
+fn every_status_arrives_in_order_when_the_reader_stalls() {
+    // Room for one message: the ordinary path would drop the second reply.
+    let mut rig = Rig::with(FileTransferPolicy::Ask, 1);
+    rig.feed(&send("s1", 0));
+    let ids = rig.requested_ids();
+    rig.answer(ids[0], ConsentDecision::Allowed);
+    rig.feed("ac=cancel;id=s1");
+
+    // The reader has not read: the first reply is on the queue and the second
+    // is held back, not dropped.
+    assert_eq!(rig.pump_once(), PacedProgress::Blocked);
+    assert_eq!(rig.rx.len(), 1);
+    assert_eq!(rig.state.handler.dropped_replies(), 0);
+
+    // The reader reads again.
+    assert_eq!(rig.statuses(), ["OK", "CANCELED"]);
+    assert_eq!(rig.state.handler.dropped_replies(), 0);
+}
+
+#[test]
+fn a_status_survives_a_full_ordinary_reply_queue() {
+    let mut rig = Rig::with(FileTransferPolicy::Ask, 4);
+    // A flood of ordinary replies the child does not read fills the queue
+    // and drops the rest.
+    rig.feed_bytes(&DA1.repeat(10));
+    assert!(rig.state.handler.dropped_replies() > 0);
+    let dropped_before = rig.state.handler.dropped_replies();
+
+    rig.feed(&send("s1", 0));
+    let ids = rig.requested_ids();
+    rig.answer(ids[0], ConsentDecision::Denied);
+    rig.feed(&send("s2", 0));
+    rig.feed("ac=cancel;id=s2");
+
+    // The child reads again; the queued DA1 replies come first, then the
+    // statuses, every one of them.
+    let statuses: Vec<String> = rig
+        .replies()
+        .iter()
+        .filter(|raw| raw.starts_with(b"\x1b]5113;"))
+        .map(|raw| status_text(raw))
+        .collect();
+    assert_eq!(statuses, [REFUSED, "CANCELED"]);
+    assert_eq!(
+        rig.state.handler.dropped_replies(),
+        dropped_before,
+        "no file-transfer reply was dropped"
+    );
+}
+
+#[test]
+fn many_stalled_sessions_all_get_their_canceled_once_the_reader_resumes() {
+    let mut rig = Rig::with(FileTransferPolicy::Ask, 2);
+    let count = MAX_FT_SESSIONS_PER_DIRECTION;
+    for n in 0..count {
+        rig.feed(&send(&format!("s{n}"), 0));
+    }
+    for n in 0..count {
+        rig.feed(&format!("ac=cancel;id=s{n}"));
+    }
+    rig.window_commands();
+
+    let statuses = rig.statuses();
+
+    assert_eq!(statuses, vec!["CANCELED"; count]);
+    assert_eq!(rig.state.handler.dropped_replies(), 0);
+}
+
+// ── resets ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn ris_and_decstr_keep_a_session_and_its_prompt() {
+    for reset in [RIS, DECSTR] {
+        let mut rig = Rig::asking();
+        rig.feed(&send("s1", 0));
+        let ids = rig.requested_ids();
+
+        rig.feed_bytes(reset);
+        rig.window_commands();
+
+        rig.answer(ids[0], ConsentDecision::Allowed);
+        assert_eq!(rig.statuses(), ["OK"], "{reset:?}");
+        rig.feed("ac=cancel;id=s1");
+        assert_eq!(rig.statuses(), ["CANCELED"], "{reset:?}");
+    }
+}
+
+// ── logs ────────────────────────────────────────────────────────────────────
+
+#[test]
+fn no_log_line_carries_an_id_a_name_or_data() {
+    let mut rig = Rig::asking();
+    let events = log_capture::capture(|| {
+        rig.feed("ac=send;id=IDSECRET;q=0");
+        rig.feed("ac=receive;id=IDRECV;sz=1");
+        rig.feed(&format!(
+            "ac=file;id=IDRECV;fid=FIDSECRET;n={}",
+            b64("/NAMESECRET")
+        ));
+        rig.feed("ac=file;id=IDSECRET;fid=FIDSECRET;n=TkFNRVNFQ1JFVA;d=REFUQVNFQ1JFVA");
+        rig.feed("ac=data;id=IDRECV;fid=FIDSECRET;d=REFUQVNFQ1JFVA");
+        rig.feed("ac=send;id=IDRECV");
+        rig.feed("ac=cancel;id=IDSECRET");
+        rig.feed("ac=send;id=IDOTHER;pw=UFdTRUNSRVQ");
+        for id in rig.requested_ids() {
+            let _ = rig.state.handler.deliver_consent(
+                id,
+                ConsentAnswer::NotAsked(ConsentNotAsked::PromptQueueFull),
+            );
+        }
+        rig.feed("ac=finish;id=IDOTHER");
+    });
+
+    assert!(!events.is_empty(), "the handler logs what it did");
+    for (_, text) in &events {
+        for secret in [
+            "IDSECRET",
+            "IDRECV",
+            "IDOTHER",
+            "FIDSECRET",
+            "NAMESECRET",
+            "DATASECRET",
+            "PWSECRET",
+        ] {
+            assert!(!text.contains(secret), "{secret} in log line {text:?}");
+        }
+    }
+    assert!(
+        log_capture::warnings(&events).is_empty(),
+        "nothing here warrants a warning: {events:?}"
+    );
+}

@@ -212,6 +212,7 @@ impl TerminalHandler {
             multi_cursor,
             consent_requests: _, // not screen state; a reset must not orphan a shown prompt: survives both
             paced_replies: _, // a transfer is not screen state; a reset must not truncate one: survives both
+            file_transfers: _, // a transfer is not screen state; a reset must not abort one: survives both
         } = self;
 
         // ── Reset by both kinds ──────────────────────────────────────────

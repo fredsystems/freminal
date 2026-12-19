@@ -2545,6 +2545,18 @@ listed below.
   - A denial replies `EPERM`.
   - The cap and duplicate rules.
   - Replies are byte-exact, framed for S8C1T, and unpadded.
+- **Done (2026-12-19).** `terminal_handler/file_transfer/{mod.rs, session.rs}`: `FileTransfers`
+  (sessions keyed by wire `id`, `SessionKey`s never reused, `MAX_FT_SESSIONS_PER_DIRECTION` 10,
+  `MAX_FT_RECEIVE_SPECS` 1024), the `Session` state machine (`CollectingSpecs`,
+  `AwaitingConsent`, `Accepted`) and `SessionReplies`, the paced source that carries every reply
+  (102.C4). `FtCtx::reply` is FQ1's one place. Consent uses `SessionChoice::NotOffered` (no
+  allow-list: every session is approved); `deliver_consent` routes the receipt to the session.
+  `NotAsked` and a refused request answer `EBUSY` (102.C7, R102.34). A refusal that starts no
+  session (policy `off`, `sz` 0 or over the cap) goes out on a one-shot closed source. `q` is the
+  starting command's. 28 integration tests in `tests/file_transfer.rs`, including a stalled
+  reader receiving every status. Callgrind: `default_modes` +1.03% Ir, all of it inside
+  `ansiparser_inner_csi`, which this subtask does not touch (codegen layout, as in 102.C12);
+  every other ordinary path within ±0.3%. Found: 102.C15.
 
 ### 102.9 — Bypass and expiry
 
@@ -2737,6 +2749,19 @@ listed below.
 
 A `reviewer` pass over the whole task diff against this section, including Phase 0. Every finding
 is fixed or becomes a scheduled `102.CN` entry.
+
+### Task 102 cleanup entries (Phases A–E)
+
+- **102.C15 — Turning the policy `off` leaves live sessions running.**
+  - *Surface:* 102.8 review. The policy is checked only when a session starts.
+  - *Impact:* a user who switches `[security] kitty_file_transfer` to `off` mid-transfer expects
+    transfers to stop; an accepted session would keep writing or reading files.
+  - *Fix:* when a capability change moves `file_transfer` to `Refused`, end every session through
+    the one drop path (withdraw prompts, delete temporary files once 102.10 exists), replying
+    `EPERM:File transfer is disabled` subject to `q`.
+  - *Verification:* a test that a session accepted under `ask` is ended, with that reply, when the
+    capabilities change to `Refused`, and that a later command for it is ignored.
+  - *Scheduling:* 102.9, which owns the other non-command session ends (expiry).
 
 ## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, not started)
 
