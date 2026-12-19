@@ -14,13 +14,19 @@
 //! The lookup ([`Buffer::previous_cell_for_attach`]) is positional and keeps
 //! no memory of earlier writes; the application ([`Buffer::apply_attach`])
 //! rewrites the cell, widening it across a wrap or narrowing it as needed.
+//!
+//! When the cell is one of a text sizing block, the code point joins the whole
+//! block: its text grows on every row of the block, and the block never widens.
+//! A natural-width block of two columns that a variation selector 15 narrows
+//! loses its right half on every row.
 
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
     cell_width::{CellWidth, WidthSource},
     modes::{decawm::Decawm, declrmm::Declrmm},
     tchar::TChar,
-    unicode_cells::Attach,
+    text_sizing::MulticellGeometry,
+    unicode_cells::{self, Attach},
 };
 
 use crate::row::RowJoin;
@@ -43,12 +49,18 @@ pub struct PrevCellRef {
     /// cell the lookup landed on was the continuation.
     pub col: usize,
     /// The cell's full text. A `Cluster` is resolved through
-    /// [`Buffer::clusters`].
+    /// [`Buffer::clusters`]. For a cell of a text sizing block it is the text of
+    /// the whole block.
     pub text: TChar,
-    /// The columns the cell occupies.
+    /// The columns the cell occupies. For a cell of a text sizing block it is
+    /// the width of the block's text before scaling: double for a block two
+    /// columns of text wide or more, single otherwise.
     pub width: CellWidth,
     /// Where that width came from.
     pub source: WidthSource,
+    /// The geometry of the cell at (`row`, `col`), when it belongs to a text
+    /// sizing block; `None` for ordinary text.
+    pub multicell: Option<MulticellGeometry>,
 }
 
 /// What [`Buffer::apply_attach`] did with an attach.
@@ -58,6 +70,11 @@ pub enum AttachOutcome {
     /// The width is the one the cell has now, which differs from the width the
     /// attach asked for when a widen could only store the text.
     Applied(CellWidth),
+    /// The code point joined a text sizing block: the block's text grew on
+    /// every row, and the block was halved if a variation selector 15 narrowed
+    /// it. No ordinary cell changed, so nothing is left for a repeat to
+    /// repeat.
+    JoinedBlock,
     /// The cell was left exactly as it was: it is a wide
     /// character's continuation, or no longer exists, or a widen, narrow or
     /// text rewrite could not be carried out (the row cannot hold the wide
@@ -137,6 +154,26 @@ impl Buffer {
             head_col = head_col.checked_sub(1)?;
         }
         let head = cells.get(head_col)?;
+        if let Some(geometry) = head.multicell() {
+            // A cell of a block stands for the whole block: its text is held by
+            // the cell at the block's left edge, whichever cell it is.
+            let text_cell = head_col
+                .checked_sub(usize::from(geometry.dx()))
+                .and_then(|left| cells.get(left))
+                .unwrap_or(head);
+            return Some(PrevCellRef {
+                row: row_idx,
+                col: head_col,
+                text: *text_cell.tchar(),
+                width: if geometry.width() >= 2 {
+                    CellWidth::Double
+                } else {
+                    CellWidth::Single
+                },
+                source: head.width_source(),
+                multicell: Some(geometry),
+            });
+        }
         Some(PrevCellRef {
             row: row_idx,
             col: head_col,
@@ -147,6 +184,7 @@ impl Buffer {
                 CellWidth::Single
             },
             source: head.width_source(),
+            multicell: None,
         })
     }
 
@@ -206,12 +244,8 @@ impl Buffer {
         if target.is_continuation() {
             return AttachOutcome::Ignored;
         }
-        // A code point that joins a text sizing block must append to the
-        // block's text on every row and keep its width; until that is built,
-        // the mark is dropped and no block cell changes.
-        // TODO(104.6): rule 1 -- attach to the block instead of ignoring.
-        if target.multicell().is_some() {
-            return AttachOutcome::Ignored;
+        if let Some(geometry) = target.multicell() {
+            return self.attach_to_block(prev, geometry, attach);
         }
         let current = if target.is_head() {
             CellWidth::Double
@@ -241,6 +275,97 @@ impl Buffer {
             self.cursor.pos.x -= 1;
         }
         AttachOutcome::Applied(CellWidth::Single)
+    }
+
+    /// Join a code point to the text sizing block the cell `prev` names,
+    /// whose geometry is `geometry`.
+    ///
+    /// - A code point that lands on a lower row of the block is discarded: the
+    ///   block's text lives in its top row.
+    /// - Otherwise the block's text becomes `attach.text` on every row, and the
+    ///   block keeps its size, whatever width effect the code point had on an
+    ///   ordinary cell. The one exception is a variation selector 15 on a block
+    ///   of natural width two, which halves it: its right half becomes blank
+    ///   cells with the erase tag on every row and the rest is resized.
+    /// - A text the cluster table cannot hold (or one that is not the block's
+    ///   text with something added) drops the code point and keeps the block.
+    fn attach_to_block(
+        &mut self,
+        prev: PrevCellRef,
+        geometry: MulticellGeometry,
+        attach: Attach,
+    ) -> AttachOutcome {
+        if geometry.dy() > 0 {
+            return AttachOutcome::Ignored;
+        }
+        let start = prev.col.saturating_sub(usize::from(geometry.dx()));
+        let Some(left) = self.rows[prev.row].char_at(start) else {
+            return AttachOutcome::Ignored;
+        };
+        let (source, old_text) = (left.width_source(), *left.tchar());
+        let Some(text) = self.block_text_after_attach(old_text, attach.text) else {
+            return AttachOutcome::Ignored;
+        };
+
+        let narrows = matches!(
+            (source, geometry.width(), attach.width),
+            (WidthSource::Natural, 2, CellWidth::Single)
+        );
+        let narrowed_tag = self.erase_tag();
+        for offset in 0..geometry.rows() {
+            let row_idx = prev.row + offset;
+            if row_idx >= self.rows.len() {
+                break;
+            }
+            let Some(row_geometry) = u8::try_from(offset)
+                .ok()
+                .and_then(|dy| geometry.with_offset(0, dy))
+            else {
+                continue;
+            };
+            self.ensure_decompressed(row_idx..row_idx + 1);
+            if narrows {
+                self.rows[row_idx].halve_block_row(start, row_geometry, text, &narrowed_tag);
+            } else {
+                self.rows[row_idx].replace_block_text(start, row_geometry, text);
+            }
+        }
+
+        // A cursor that was past the block's right edge follows the edge in.
+        if narrows
+            && self.cursor.pos.y == prev.row
+            && self.cursor.pos.x >= start + geometry.columns()
+        {
+            self.cursor.pos.x -= geometry.columns() / 2;
+        }
+        AttachOutcome::JoinedBlock
+    }
+
+    /// The text a block holds after code points joined it.
+    ///
+    /// The segmenter was given only the tail of the block's `old` text (see
+    /// `attach_tail`) as the previous cell, so that its per-cell byte cap does
+    /// not apply to the block; `joined` is that tail with the code points
+    /// added. What was added is appended to the whole of `old`, and the result
+    /// is kept under the multicell caps.
+    ///
+    /// `None` when nothing was added (the segmenter fell back to a replacement
+    /// character) or the table refuses the longer text: the code points are
+    /// dropped and the block is kept.
+    fn block_text_after_attach(&mut self, old: TChar, joined: TChar) -> Option<TChar> {
+        let old_text = std::str::from_utf8(old.as_bytes_with(&self.clusters))
+            .ok()?
+            .to_owned();
+        let joined_text = std::str::from_utf8(joined.as_bytes_with(&self.clusters))
+            .ok()?
+            .to_owned();
+        let tail = unicode_cells::attach_tail(&old_text);
+        let added = joined_text
+            .strip_prefix(tail)
+            .filter(|added| !added.is_empty())?;
+        let mut text = old_text.clone();
+        text.push_str(added);
+        TChar::from_multicell_text(&text, &mut self.clusters)
     }
 
     /// Widen the narrow cell `prev` names to two columns (a VS16 or SARA AM

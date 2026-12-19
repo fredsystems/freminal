@@ -9,13 +9,15 @@
 //! The text of a sequence is stream content: nothing here logs it, only its
 //! length.
 //!
-//! Only blocks one row tall are drawn so far, so a sequence with a scale above
-//! 1 is ignored whole. At scale 1 there are three shapes:
+//! There are three shapes:
 //!
-//! - no explicit width and no fraction is ordinary text, segmented on its own;
-//! - no explicit width with a fractional scale makes each cell of the text its
-//!   own block;
-//! - an explicit width makes all the text one block of that many cells.
+//! - no explicit width, scale 1 and no fraction is ordinary text, segmented on
+//!   its own;
+//! - no explicit width with a larger scale or a fractional scale makes each
+//!   cell of the text its own block, as wide as the cell is naturally, times
+//!   the scale, and as many rows tall as the scale;
+//! - an explicit width makes all the text one block, that width times the
+//!   scale wide and as many rows tall as the scale.
 //!
 //! An OSC 66 sequence never updates the character REP repeats.
 
@@ -32,13 +34,8 @@ use super::TerminalHandler;
 impl TerminalHandler {
     /// Draw one validated text sizing sequence at the cursor.
     pub(super) fn handle_text_sizing(&mut self, sizing: TextSizing, text: &TextSizingText) {
-        if sizing.scale != TextScale::default() {
-            tracing::debug!(
-                "OSC 66 text sizing ignored: scale above 1 is not drawn (text length {})",
-                text.len()
-            );
-            return;
-        }
+        // Only the length is logged: the text is whatever the program sent.
+        tracing::debug!("OSC 66 text sizing (text length {})", text.len());
 
         // Discarded code points are removed, as they are from any other text.
         let decoded = unicode_cells::decode_terminal_text(text.as_str().as_bytes());
@@ -48,7 +45,7 @@ impl TerminalHandler {
 
         if !sizing.width.is_natural() {
             self.insert_explicit_width_block(sizing, &decoded);
-        } else if sizing.fractional.is_some() {
+        } else if sizing.fractional.is_some() || sizing.scale != TextScale::default() {
             self.insert_natural_width_blocks(sizing, &decoded);
         } else {
             self.insert_unsized_text(sizing, &decoded);
@@ -67,8 +64,8 @@ impl TerminalHandler {
         self.insert_clusters_irm_aware(&segmented.clusters);
     }
 
-    /// Text with a fractional scale and no explicit width: each cell the text
-    /// splits into becomes a block of its own natural width.
+    /// Text with a scale above 1 or a fractional scale, and no explicit width:
+    /// each cell the text splits into becomes a block of its own natural width.
     fn insert_natural_width_blocks(&mut self, sizing: TextSizing, decoded: &str) {
         let segmented =
             Segmenter::segment_scaled(None, sizing.scale, decoded, self.buffer.clusters_mut());

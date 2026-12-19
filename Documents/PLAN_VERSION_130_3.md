@@ -1728,6 +1728,53 @@ measurement harness where the bench table names them.
   - Rule 1.
   - The bottom-of-screen case.
   - A block taller than the screen is discarded.
+- **Done (2026-12-19).** `buffer/multicell.rs` places a block in a bounded loop:
+  1. fit the top row;
+  2. make room below (F104.8: scroll the cursor's region up by the missing rows, or move the
+     block up when the cursor is below the region);
+  3. skip past lower-row block cells (rule 4);
+  4. draw.
+
+  The rest:
+  - Rules 2 and 3 on tall blocks are `tear_tall_blocks`, guarded by a per-row `TallBlocks` marker
+    so ordinary rows pay one comparison. Ordinary text applies rule 4 in `insert_clusters`; with
+    no room it wraps even with DECAWM reset.
+  - Rule 1 is `attach_to_block`, with VS15 halving a natural two-wide block on every row.
+    `PrevCell` gets only the block text's last grapheme (`attach_tail`), so marks join text of up
+    to 4096 bytes; a refused intern drops the mark and keeps the block.
+  - IRM opens `s*w` cells on each row through `erase_blocks_for_insert`, which 104.7 reuses.
+  - `s > 1` on a DECDWL/DECDHL row is discarded (R104.6). One corner: if a wrap has already
+    scrolled, that scroll stays.
+  - Tests: 28 new end-to-end, 3 rewritten; break-checks for rule 1, rule 4, the bottom scroll and
+    the tall tear each made tests fail.
+  - **Regressions from 104.4 found by this gate and fixed here.**
+    - `bench_region_scroll` was +10–15 %. Bisected to 104.4: `size_of::<Row>()` grew from 128 to
+      152 when `CompactRow` gained a `Vec`, and the 4-byte role made per-cell clones dearer.
+      Fixed: `CompactRow::multicell` is `Option<Box<..>>` (`Row` is 128 again, asserted), and
+      `scroll_slice_up`/`down` move rows by `swap` instead of cloning them. The swap gives the
+      same result and is faster than base.
+    - `compress/256` (ASCII) was +12.6 % from code alignment of the per-cell push loop in
+      `write_bytes`. Fixed with a bulk path for all-ASCII rows (byte-identical, tested); see
+      104.C3.
+  - **Gate.** The fixed-work harness against the base, in instructions: ASCII insert +0.58 %,
+    CJK −1.3 %, overwrite −15 %. Criterion, minimum of 4 interleaved passes (ASLR on; PSI from
+    0.2 to 1.6 for the first run, 1.0 to 1.5 for the re-runs):
+
+    | Row                                                             | Delta                                     |
+    | --------------------------------------------------------------- | ----------------------------------------- |
+    | `bench_region_scroll` (7 rows)                                  | −76 % to −42 %                            |
+    | `compress/256` (ASCII; re-run after the fix, 6 alternated runs) | about −25 %                               |
+    | other `bench_compressed_block_round_trip` rows                  | −8 % to +2.4 %                            |
+    | `bench_idle_compaction_tick`                                    | −34 % (bimodal)                           |
+    | `bench_lf_eviction_at_capacity` (4 rows; prompts re-run)        | −3.6 % to +2.3 %                          |
+    | `bench_scroll_into_compressed_region`                           | −11.2 %, −4.3 %                           |
+    | `buffer_insert_chunks` (5 corpora)                              | −0.4 % to +2.8 %                          |
+    | `reflow_full_depth/compressed` (3 rows)                         | −7.3 % to −2.6 %                          |
+    | `bench_build_snapshot` (8 rows; `partial_dirty` re-run: −0.6 %) | −2.5 % to +2.2 %                          |
+    | `flood_pipeline/seq_batch1`, `seq_batch64` (batch1 re-run)      | +0.5 %, +0.2 %                            |
+    | `bench_lf_heavy_bce`                                            | bimodal (page faults), same modes as base |
+
+    104.15 re-checks the bimodal rows with ASLR off (`setarch -R`, orchestrator 2026-12-19).
 
 ### 104.7 — In-line edits: ICH, DCH, ECH, EL
 
@@ -1948,7 +1995,21 @@ becomes a scheduled `104.CN` entry.
   accessor `#[inline]` and keep the decompaction call out of line, so the decision no longer
   depends on the callee's size. Verification: the fixed-work insert harness (`perf stat -e
   instructions:u`, ASCII and CJK) stays within 2 % of base, and so does an artificially enlarged
-  `to_row`. Scheduling: 104.5, which has `row.rs` in scope.
+  `to_row`. Scheduling: 104.5, which has `row.rs` in scope. **Done (2026-12-19) in 104.5**
+  (`17ea3130`): `cells_vec_mut` and `ensure_live` are `#[inline]`, and decompaction is a cold
+  out-of-line function.
+- **104.C3 — Compact-row encoding speed of non-ASCII rows depends on code alignment.** Surface:
+  104.6 gate. The per-cell push loop in `CompactRow::write_bytes` ran 10 % slower on ASCII rows
+  only because the loop's address moved from 32-byte to 16-byte alignment; the code was identical.
+  104.6 gave all-ASCII rows a bulk path. Rows with any non-ASCII cell still run the per-cell loop
+  and can swing by up to about 10 % from unrelated code moves (`compress_cjk` read +1.7 %).
+  Impact: benchmark noise, and a real but layout-dependent cost on compaction of non-ASCII
+  scrollback. Scope: `freminal-buffer/src/compact_row.rs` (`encode_tchars`). Approach: re-check
+  the `bench_compressed_block_round_trip` compress rows with ASLR off at 104.15; if any is over
+  5 %, size the output once per row (two passes: length, then write) so the loop no longer does
+  a capacity check and a length store per push. Verification: the compress rows with ASLR off,
+  and the byte-identity test `encoding_a_row_of_cells_equals_encoding_each_cell_alone`.
+  Scheduling: 104.15.
 
 ## Task 102 — Kitty File Transfer (OSC 5113) (v0.13.3; decomposed 2026-12-18, not started)
 

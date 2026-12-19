@@ -36,6 +36,7 @@ pub(in crate::buffer) use flatten::MergeCache;
 pub use flatten::{ArcFlattenResult, AutoUrlRange, RowCacheEntry};
 pub use images::{ImagePlacementMode, PlaceImageRequest, PlaceImageResult, PlacementCursor};
 pub use multicell::MulticellBlock;
+use multicell::WrapRule;
 pub use reflow_remap::{MappedCell, ReflowRemap};
 use row_store::RowStore;
 
@@ -1026,6 +1027,9 @@ impl Buffer {
         // `wrap_unless_stalled`.
         let mut last_wrap_start: Option<usize> = None;
 
+        // `Forced` only right after text moved past a block with no room left.
+        let mut wrap_rule = WrapRule::Decawm;
+
         // When DECLRMM is active the effective right wrap column is
         // scroll_region_right + 1; wrapping starts a new row at
         // scroll_region_left rather than column 0. This base span is fixed for
@@ -1037,12 +1041,7 @@ impl Buffer {
             (self.width, 0)
         };
 
-        // First write into row 0 turns it into a real logical line
-        if row_idx == 0 && self.rows[0].origin == RowOrigin::ScrollFill {
-            let row = &mut self.rows[0];
-            row.origin = RowOrigin::HardBreak;
-            row.join = RowJoin::NewLogicalLine;
-        }
+        self.open_first_row();
 
         loop {
             // On a double-width or double-height row (DECDWL/DECDHL) each cell
@@ -1085,7 +1084,8 @@ impl Buffer {
             // │ move to the next row as a soft-wrap row.    │
             // └─────────────────────────────────────────────┘
             if col >= wrap_col {
-                if self.wrap_enabled == Decawm::NoAutoWrap {
+                let rule = std::mem::replace(&mut wrap_rule, WrapRule::Decawm);
+                if self.wrap_enabled == Decawm::NoAutoWrap && rule == WrapRule::Decawm {
                     // DECAWM NoAutoWrap: every remaining cluster is drawn over
                     // the last column(s) instead of wrapping.
                     self.overwrite_last_columns(
@@ -1119,6 +1119,10 @@ impl Buffer {
             // clone tag here to avoid long-lived borrows of &self
             let tag = self.current_tag.clone();
 
+            // Text stops before a lower-row block cell (`skip`) and resumes past it.
+            let skip = self.tall_row_skip(row_idx, col, wrap_col, &text[start..]);
+            let chunk = skip.map_or(&text[start..], |skip| &text[start..start + skip.prefix_len]);
+
             // ┌─────────────────────────────────────────────┐
             // │ Before writing, check if any cells in the   │
             // │ target range carry an image.  If so, clear  │
@@ -1132,15 +1136,23 @@ impl Buffer {
             // │ Clamp to wrap_col so we don't scan past the  │
             // │ columns insert_clusters_with_limit will write.│
             // └─────────────────────────────────────────────┘
-            let col_span = text_col_span(&text[start..], col, wrap_col);
+            let col_span = text_col_span(chunk, col, wrap_col);
             self.clear_images_overwritten_by_text(row_idx, col, col_span);
 
             // ┌─────────────────────────────────────────────┐
             // │ Try to insert into this row (up to wrap_col)│
             // └─────────────────────────────────────────────┘
-            match self.rows[row_idx].insert_clusters_with_limit(col, &text[start..], &tag, wrap_col)
-            {
+            match self.rows[row_idx].insert_clusters_with_limit(col, chunk, &tag, wrap_col) {
                 InsertResponse::Consumed(final_col) => {
+                    if let Some(skip) = skip {
+                        // The text before a block in the way is written; carry
+                        // on past the block.
+                        start += skip.prefix_len;
+                        (col, wrap_rule) =
+                            self.resume_past_block(skip, row_idx, text.get(start), wrap_col);
+                        continue;
+                    }
+
                     // All text fit on this row.
                     self.cursor.pos.x = final_col;
                     self.cursor.pos.y = row_idx;
@@ -1236,6 +1248,7 @@ impl Buffer {
             self.push_missing_insert_row(row_idx, col, wrap_start_col);
             let tag = self.current_tag.clone();
             self.clear_images_overwritten_by_text(row_idx, col, w);
+            self.tear_tall_blocks(row_idx, col..col + w);
             let _ = self.rows[row_idx].insert_clusters_with_limit(
                 col,
                 std::slice::from_ref(&cluster),

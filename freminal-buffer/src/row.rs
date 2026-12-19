@@ -72,6 +72,25 @@ impl LineWidth {
     }
 }
 
+/// Whether a row holds cells of a text sizing block that is more than one row
+/// tall.
+///
+/// A row cannot see the rows above and below it, but the rules for writing over
+/// a tall block (and for writing past one) need to know a block may reach into
+/// other rows. The row carries this mark so that the buffer asks the question
+/// only of rows where it can matter, and a screen that never saw a tall block
+/// pays one comparison per row written. The mark is set when a tall block is
+/// placed on the row and is not cleared again: a row that once held a tall
+/// block is merely scanned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TallBlocks {
+    /// No block more than one row tall has been placed on this row.
+    #[default]
+    Absent,
+    /// A block more than one row tall has been placed on this row.
+    Present,
+}
+
 /// Internal cell-storage representation for [`Row`].
 ///
 /// `Live` is the plain per-cell representation every row starts life as and
@@ -160,6 +179,8 @@ pub struct Row {
     /// instead of silently returning blank content — the caller must go
     /// through `Buffer::ensure_decompressed` first.
     evicted_to_block: bool,
+    /// Whether the row has held cells of a block more than one row tall.
+    tall_blocks: TallBlocks,
 }
 
 /// Pop trailing blank cells to maintain the sparse-row invariant.
@@ -201,6 +222,7 @@ impl Row {
             dirty: true,
             line_width: LineWidth::Normal,
             evicted_to_block: false,
+            tall_blocks: TallBlocks::Absent,
         }
     }
 
@@ -215,6 +237,7 @@ impl Row {
             dirty: true,
             line_width: LineWidth::Normal,
             evicted_to_block: false,
+            tall_blocks: TallBlocks::Absent,
         }
     }
 
@@ -237,7 +260,15 @@ impl Row {
             dirty: true,
             line_width: LineWidth::Normal,
             evicted_to_block: false,
+            tall_blocks: TallBlocks::Absent,
         }
+    }
+
+    /// Whether a block more than one row tall has been placed on this row (see
+    /// [`TallBlocks`]).
+    #[must_use]
+    pub const fn tall_blocks(&self) -> TallBlocks {
+        self.tall_blocks
     }
 
     /// Ensure this row's cell storage is materialized as `Live`, decompacting
@@ -839,15 +870,132 @@ impl Row {
         }
     }
 
-    /// Write one single-row text sizing block at `col`.
+    /// Blank the cells of one row of a block that start at `start`.
     ///
-    /// `origin` is the geometry of the block's left cell. Every column the
-    /// block covers gets a block cell with the geometry of its own offset, the
-    /// first holding `text` and the others a space, all with `tag` and `source`.
-    /// Whatever occupied the columns is overwritten, and a wide character that
-    /// is only partly covered is erased whole. Gaps before `col` are padded with
-    /// default blanks. Returns `false`, changing nothing, when the block does not
-    /// fit in the row's width or `origin` is not a single-row block.
+    /// `row_geometry` is the geometry of any cell of the block on this row; the
+    /// cells blanked are exactly those `start` and the columns after it that
+    /// still carry the geometry the block gave them. A cell that has since been
+    /// overwritten, or that belongs to another block, is left alone. A blank
+    /// takes `erase_tag` when given, otherwise the tag its cell had. Used to
+    /// take a block that reaches into other rows apart, one row at a time.
+    pub fn blank_block_row(
+        &mut self,
+        start: usize,
+        row_geometry: MulticellGeometry,
+        erase_tag: Option<&FormatTag>,
+    ) {
+        self.ensure_live();
+        let dy = row_geometry.dy();
+        let mut changed = false;
+        let cells = self.cells_vec_mut();
+        for offset in 0..row_geometry.columns() {
+            let Ok(dx) = u8::try_from(offset) else { break };
+            let Some(expected) = row_geometry.with_offset(dx, dy) else {
+                break;
+            };
+            let Some(cell) = cells.get_mut(start + offset) else {
+                break;
+            };
+            if cell.multicell() != Some(expected) {
+                continue;
+            }
+            let tag = erase_tag.map_or_else(|| cell.tag().clone(), Clone::clone);
+            *cell = Cell::blank_with_tag(tag);
+            changed = true;
+        }
+        if changed {
+            self.dirty = true;
+        }
+    }
+
+    /// Give the block cell at `start`, the left edge of one row of a block, the
+    /// new `text`. `row_geometry` is the geometry that cell must still carry; a
+    /// cell that no longer carries it is left alone. Returns whether the cell
+    /// was rewritten.
+    pub fn replace_block_text(
+        &mut self,
+        start: usize,
+        row_geometry: MulticellGeometry,
+        text: TChar,
+    ) -> bool {
+        self.ensure_live();
+        let Some(cell) = self.cells_vec_mut().get_mut(start) else {
+            return false;
+        };
+        if cell.multicell() != Some(row_geometry) {
+            return false;
+        }
+        *cell = Cell::from_parts(text, cell.tag().clone(), cell.role(), cell.width_source());
+        self.dirty = true;
+        true
+    }
+
+    /// Halve one row of a block of natural width two: the cells of its left
+    /// half become the cells of a block half as wide, with `text` in the first,
+    /// and the cells of its right half become blanks with `blank_tag`.
+    /// `row_geometry` is the geometry of the cell at `start`, the row's left
+    /// edge; a cell that no longer carries the geometry the block gave it is
+    /// left alone.
+    pub fn halve_block_row(
+        &mut self,
+        start: usize,
+        row_geometry: MulticellGeometry,
+        text: TChar,
+        blank_tag: &FormatTag,
+    ) {
+        self.ensure_live();
+        let (dy, columns) = (row_geometry.dy(), row_geometry.columns());
+        let kept = columns / 2;
+        let mut changed = false;
+        let cells = self.cells_vec_mut();
+        for offset in 0..columns {
+            let Ok(dx) = u8::try_from(offset) else { break };
+            let Some(old) = row_geometry.with_offset(dx, dy) else {
+                break;
+            };
+            let Some(cell) = cells.get_mut(start + offset) else {
+                break;
+            };
+            if cell.multicell() != Some(old) {
+                continue;
+            }
+            *cell = if offset < kept {
+                let Some(narrow) = MulticellGeometry::new(
+                    old.scale(),
+                    1,
+                    old.fractional(),
+                    old.vertical(),
+                    old.horizontal(),
+                    dx,
+                    dy,
+                ) else {
+                    continue;
+                };
+                let value = if offset == 0 { text } else { TChar::Space };
+                Cell::new_multicell(value, cell.tag().clone(), narrow, cell.width_source())
+            } else {
+                Cell::blank_with_tag(blank_tag.clone())
+            };
+            changed = true;
+        }
+        if changed {
+            self.dirty = true;
+        }
+    }
+
+    /// Write one row of a text sizing block at `col`.
+    ///
+    /// `origin` is the geometry of the block's left cell on this row (its
+    /// column offset is 0; its row offset says which row of the block this
+    /// is). Every column the block covers gets a block cell with the geometry
+    /// of its own column offset, the first holding `text` and the others a
+    /// space, all with `tag` and `source`. A block of one row is the whole
+    /// block; a taller block is written one row at a time, each with its own
+    /// `origin`, and the row is marked as holding a tall block. Whatever
+    /// occupied the columns is overwritten, and a wide character that is only
+    /// partly covered is erased whole. Gaps before `col` are padded with
+    /// default blanks. Returns `false`, changing nothing, when the block does
+    /// not fit in the row's width or `origin` is not a left cell.
     pub fn place_multicell_block(
         &mut self,
         col: usize,
@@ -857,14 +1005,14 @@ impl Row {
         source: WidthSource,
     ) -> bool {
         let columns = origin.columns();
-        if origin.rows() != 1 || columns == 0 || col.saturating_add(columns) > self.width {
+        if origin.dx() != 0 || columns == 0 || col.saturating_add(columns) > self.width {
             return false;
         }
         let Some(geometries) = (0..columns)
             .map(|dx| {
                 u8::try_from(dx)
                     .ok()
-                    .and_then(|dx| origin.with_offset(dx, 0))
+                    .and_then(|dx| origin.with_offset(dx, origin.dy()))
             })
             .collect::<Option<Vec<_>>>()
         else {
@@ -873,6 +1021,9 @@ impl Row {
 
         self.ensure_live();
         self.dirty = true;
+        if origin.rows() > 1 {
+            self.tall_blocks = TallBlocks::Present;
+        }
         let end = col + columns;
         if self.cells_vec_mut().len() < end {
             self.cells_vec_mut()

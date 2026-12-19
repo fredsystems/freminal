@@ -1698,13 +1698,11 @@ mod tests {
     }
 
     #[test]
-    fn osc_66_that_is_malformed_or_scaled_changes_no_cell_and_does_not_move_the_cursor() {
+    fn osc_66_that_is_malformed_changes_no_cell_and_does_not_move_the_cursor() {
         let mut state = TerminalState::default();
         state.handle_incoming_data(b"ab");
         let before = state.handler.cursor_pos();
-        for seq in [&b"\x1b]66;dark\x07"[..], b"\x1b]66;s=2;hello\x07"] {
-            state.handle_incoming_data(seq);
-        }
+        state.handle_incoming_data(b"\x1b]66;dark\x07");
         assert_eq!(state.handler.cursor_pos(), before);
     }
 

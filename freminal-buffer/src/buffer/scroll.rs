@@ -420,19 +420,19 @@ impl Buffer {
 
         let top_slot_join = self.rows[first].join;
 
+        // Each row moves up by swapping with the one below it, so no row is
+        // cloned (a clone copies every cell and allocates): the row that was in
+        // slot `first` is carried down to `last` and replaced below.
         for row_idx in first..last {
-            let next = self.rows[row_idx + 1].clone();
-            self.rows[row_idx] = next;
+            self.rows.swap(row_idx, row_idx + 1);
             // Rotate the cache entry in lockstep: a moved row keeps its cached
             // flat representation (it hasn't changed content, only position).
             let cache = self.rows.cache_mut();
             cache[row_idx] = cache[row_idx + 1].take();
         }
 
-        // The original rows[last] was not shifted (the loop only copies
-        // rows[row_idx+1] into rows[row_idx] for row_idx in first..last), so
-        // its content now exists twice: once moved into rows[last - 1] and
-        // once still here. Blanking it removes the duplicate.
+        // The swaps carried the row that was in slot `first` (the one
+        // scrolled out of the slice) down to `last`. Replace it with a blank.
         let new_row = Row::new(self.width);
         // Scroll-created blank rows use default background (no BCE).
         // See `push_row` comment for rationale.
@@ -471,18 +471,18 @@ impl Buffer {
 
         let top_slot_join = self.rows[first].join;
 
+        // As in `scroll_slice_up`, rows move by swapping, not by cloning: the
+        // row that was in slot `last` is carried up to `first` and replaced
+        // below.
         for row_idx in (first + 1..=last).rev() {
-            let prev = self.rows[row_idx - 1].clone();
-            self.rows[row_idx] = prev;
+            self.rows.swap(row_idx - 1, row_idx);
             // Rotate the cache entry in lockstep.
             let cache = self.rows.cache_mut();
             cache[row_idx] = cache[row_idx - 1].take();
         }
 
-        // The original rows[first] was not shifted (the loop only copies
-        // rows[row_idx-1] into rows[row_idx] for row_idx in first+1..=last),
-        // so its content now exists twice: once moved into rows[first + 1] and
-        // once still here. Blanking it removes the duplicate.
+        // The swaps carried the row that was in slot `last` (the one scrolled
+        // out of the slice) up to `first`. Replace it with a blank.
         let new_row = Row::new(self.width);
         // Scroll-created blank rows use default background (no BCE).
         // See `push_row` comment for rationale.

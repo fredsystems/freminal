@@ -5,25 +5,46 @@
 
 //! Drawing text sizing blocks (the kitty text sizing protocol) into the grid.
 //!
-//! A block is a rectangle of cells that the protocol treats as one glyph. This
-//! module places blocks one row tall: it applies the protocol's wrapping rules
-//! (a block that does not fit on the line either wraps to the next line or, with
-//! autowrap off, backs up from the margin), the insert-mode rule, and the cursor
-//! advance. The overwrite rules that ordinary text obeys when it lands on a
-//! block are applied by the row, in the one place every overwritten cell passes
-//! through (`Row::cleanup_wide_overwrite`), so ordinary text and blocks share
-//! them.
+//! A block is a rectangle of cells that the protocol treats as one glyph, one
+//! row or several rows tall. This module places blocks: it applies the
+//! protocol's wrapping rules (a block that does not fit on the line either
+//! wraps to the next line or, with autowrap off, backs up from the margin), the
+//! rule for a block that reaches below the bottom of the screen or region (the
+//! region scrolls up to make room), the insert-mode rule, and the cursor
+//! advance.
+//!
+//! The rules for writing over and beside a block that is more than one row tall
+//! live here too, because they need to look at rows other than the one being
+//! written:
+//!
+//! - writing a cell of such a block's top row blanks the block on every row
+//!   (the top-left cell erases it, any other cell turns it into spaces);
+//! - writing where a lower row of such a block is moves the cursor past the
+//!   block's cells on that row first, whatever autowrap says.
+//!
+//! A block one row tall is cleaned up by the row, in the one place every
+//! overwritten cell passes through (`Row::cleanup_wide_overwrite`), so ordinary
+//! text and blocks share those rules. A row only pays for the tall-block rules
+//! once it has held a tall block (`TallBlocks`), so text on a screen that never
+//! saw one takes the same path as before.
+
+use std::ops::Range;
 
 use freminal_common::buffer_states::{
+    buffer_type::BufferType,
     cell_width::WidthSource,
     modes::{decawm::Decawm, declrmm::Declrmm, irm::Irm},
     tchar::TChar,
-    text_sizing::{MulticellGeometry, TextScale, TextSizing},
+    text_sizing::{MulticellGeometry, TextSizing},
+    unicode_cells::Cluster,
 };
 
-use crate::row::{RowJoin, RowOrigin};
+use crate::{
+    cell::Cell,
+    row::{RowJoin, RowOrigin, TallBlocks},
+};
 
-use super::{Buffer, row_wrap_bounds};
+use super::{Buffer, WrapLanding, row_wrap_bounds, text_col_span};
 
 /// One block of a text sizing sequence, before it has a position: its text and
 /// its width in cells (before scaling).
@@ -36,6 +57,90 @@ pub struct MulticellBlock {
     /// Whether the sequence named the width (`Explicit`) or it came from the
     /// text (`Natural`).
     pub source: WidthSource,
+}
+
+/// How a row of text that overflows the line is wrapped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WrapRule {
+    /// As DECAWM says: with autowrap set the text wraps, with it reset the text
+    /// is drawn over the last columns.
+    Decawm,
+    /// To the start of the next line, whatever DECAWM says. Text that was moved
+    /// past a block and has too little room left on the line is wrapped this
+    /// way.
+    Forced,
+}
+
+/// Where ordinary text must stop and resume because of a block that reaches
+/// into the row from above.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LowerRowSkip {
+    /// How many clusters are written before the cursor moves past the block.
+    pub(super) prefix_len: usize,
+    /// The column after the block's right edge, where the text resumes.
+    pub(super) resume_col: usize,
+}
+
+/// What blanking a block does to the cells it takes apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockBlanking {
+    /// Every cell becomes a blank with the erase tag (the current background).
+    Erase,
+    /// Every cell becomes a space and keeps its own tag.
+    Spaces,
+}
+
+/// A block more than one row tall that a write meets, found on one row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TallBlockHit {
+    /// The row the cell that was met is on.
+    at_row: usize,
+    /// The column of the block's left edge.
+    start_col: usize,
+    /// The geometry of the cell that was met.
+    geometry: MulticellGeometry,
+    /// What a write over that cell does to the block.
+    blanking: BlockBlanking,
+}
+
+/// Where the top row of a block lands once the line's fit rules are applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BlockFit {
+    row_idx: usize,
+    col: usize,
+    wrap_start_col: usize,
+}
+
+/// Whether a block that reaches below its region can make room by scrolling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScrollRoom {
+    /// The cursor is inside the scroll region: it scrolls up.
+    Region,
+    /// The cursor is outside the region: there is nothing to scroll.
+    NoScroll,
+}
+
+/// How far down a block placed on a row may reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BlockRoom {
+    /// The buffer index of the last row the block may cover without scrolling:
+    /// the bottom margin of the region the row is in, or the last screen row
+    /// when the row is outside the region.
+    bottom_idx: usize,
+    /// How many rows tall a block may be: the region's height, or the screen's.
+    region_rows: usize,
+    scroll: ScrollRoom,
+}
+
+/// The column after the right edge of the first lower-row cell of a block in
+/// `cols` of `cells`: where to resume to get past that block. `None` when no
+/// cell in `cols` is a lower-row cell.
+fn lower_row_block_end(cells: &[Cell], cols: Range<usize>) -> Option<usize> {
+    cols.into_iter().find_map(|col| {
+        let geometry = cells.get(col).and_then(Cell::multicell)?;
+        (geometry.dy() > 0)
+            .then(|| col.saturating_sub(usize::from(geometry.dx())) + geometry.columns())
+    })
 }
 
 impl Buffer {
@@ -64,29 +169,28 @@ impl Buffer {
     /// DECAWM set it is drawn at the start of the next line, which is entered
     /// as a soft wrap (scrolling if need be); with DECAWM reset the cursor
     /// first moves back so that the block ends at the right margin, and the
-    /// block overwrites what is there. In insert mode the block's columns are
-    /// opened first, as ICH opens them. The cursor ends the width of the block
-    /// to the right of where it started, on the same row, and is in the
-    /// pending-wrap state when that is the end of the line.
+    /// block overwrites what is there.
     ///
-    /// Only blocks of scale 1 (one row tall) are drawn; a sizing with a larger
-    /// scale draws nothing.
+    /// A block taller than the scroll region the cursor is in (the screen,
+    /// outside a partial region), or on or across a DECDWL or DECDHL row, is
+    /// discarded. A block that fits but would reach below the bottom of its
+    /// region scrolls the region up by the missing rows first, as line feeds at
+    /// the bottom margin would, and is drawn with its top row on the cursor's
+    /// row after that. A block that would cover a lower-row cell of an existing
+    /// block moves the cursor past that block first, to the next line if too
+    /// little room is left, whatever DECAWM says.
+    ///
+    /// In insert mode the block's columns are opened first on every row it
+    /// covers, as ICH opens them. The cursor ends on the block's top row, the
+    /// width of the block to the right of where it started, and is in the
+    /// pending-wrap state when that is the end of the line.
     pub fn insert_multicells(
         &mut self,
         sizing: TextSizing,
         blocks: &[MulticellBlock],
         insert_mode: Irm,
     ) {
-        if sizing.scale != TextScale::default() {
-            return;
-        }
-
-        // First write into row 0 turns it into a real logical line, as for text.
-        if self.cursor.pos.y == 0 && self.rows[0].origin == RowOrigin::ScrollFill {
-            let row = &mut self.rows[0];
-            row.origin = RowOrigin::HardBreak;
-            row.join = RowJoin::NewLogicalLine;
-        }
+        self.open_first_row();
 
         for block in blocks {
             self.place_multicell_block(sizing, *block, insert_mode);
@@ -95,24 +199,70 @@ impl Buffer {
         let _ = self.enforce_scrollback_limit(0);
     }
 
+    /// The first write into row 0 turns it into a real logical line, whether
+    /// the write is text or a block.
+    pub(super) fn open_first_row(&mut self) {
+        if self.cursor.pos.y == 0 && self.rows[0].origin == RowOrigin::ScrollFill {
+            let row = &mut self.rows[0];
+            row.origin = RowOrigin::HardBreak;
+            row.join = RowJoin::NewLogicalLine;
+        }
+    }
+
     /// Place one block; see [`Buffer::insert_multicells`].
     fn place_multicell_block(&mut self, sizing: TextSizing, block: MulticellBlock, irm: Irm) {
         let Some(origin) = MulticellGeometry::origin(sizing, block.width) else {
             return;
         };
-        let columns = origin.columns();
+        let (columns, rows) = (origin.columns(), origin.rows());
+        if rows > self.block_room(self.cursor.pos.y).region_rows {
+            return;
+        }
 
+        // Each pass either places the block or moves the cursor past a block
+        // that is in the way, to the right or to a later line; the bound is
+        // the number of cells on the screen, plus a line, so it is never
+        // reached unless the screen is a wall of such blocks.
+        let steps = self
+            .width
+            .saturating_add(1)
+            .saturating_mul(self.height.saturating_add(1));
+        for _ in 0..steps {
+            let Some(fit) = self.fit_block_top(columns, rows) else {
+                return;
+            };
+            self.push_missing_insert_row(fit.row_idx, fit.col, fit.wrap_start_col);
+            let Some(top) = self.make_room_below(fit.row_idx, rows) else {
+                return;
+            };
+            if let Some(resume) = self.block_lower_row_end(top, rows, fit.col, columns) {
+                if self.skip_past_block(top, resume, columns).is_none() {
+                    return;
+                }
+                continue;
+            }
+            self.draw_block(top, fit.col, origin, block, irm);
+            return;
+        }
+    }
+
+    /// Apply the line's fit rules to a block of `columns` by `rows` at the
+    /// cursor: where its top row lands, after any wrap or back-up. `None` when
+    /// the block is discarded: wider than the line, or on or across a DECDWL or
+    /// DECDHL row when taller than one row.
+    fn fit_block_top(&mut self, columns: usize, rows: usize) -> Option<BlockFit> {
         let (base_wrap_col, base_wrap_start_col) = self.multicell_line_bounds();
         let mut row_idx = self.cursor.pos.y;
         let mut col = self.cursor.pos.x;
-        let (wrap_col, wrap_start_col) = row_wrap_bounds(
-            self.row_is_double_width(row_idx),
-            base_wrap_col,
-            base_wrap_start_col,
-        );
+        let on_double_width = self.row_is_double_width(row_idx);
+        if rows > 1 && on_double_width {
+            return None;
+        }
+        let (wrap_col, wrap_start_col) =
+            row_wrap_bounds(on_double_width, base_wrap_col, base_wrap_start_col);
         let limit = wrap_col.min(self.width);
         if columns > self.fresh_span_of(wrap_col, wrap_start_col) {
-            return;
+            return None;
         }
 
         if col + columns > limit {
@@ -125,34 +275,417 @@ impl Buffer {
                 let landing_span =
                     self.landing_row_span_for_wrap(row_idx, base_wrap_col, base_wrap_start_col);
                 if columns > landing_span {
-                    return;
+                    return None;
+                }
+                if rows > 1
+                    && let WrapLanding::Existing(landing) = self.wrap_landing_row(row_idx)
+                    && self.row_is_double_width(landing)
+                {
+                    return None;
                 }
                 row_idx = self.advance_row_for_wrap(row_idx, wrap_start_col);
                 col = wrap_start_col;
             }
         }
+        Some(BlockFit {
+            row_idx,
+            col,
+            wrap_start_col,
+        })
+    }
 
-        self.push_missing_insert_row(row_idx, col, wrap_start_col);
-        self.cursor.pos.x = col;
+    /// How far down a block with its top row on `row_idx` may reach.
+    fn block_room(&self, row_idx: usize) -> BlockRoom {
+        let start = self.visible_window_start(0);
+        let screen_row = row_idx.saturating_sub(start);
+        if (self.scroll_region_top..=self.scroll_region_bottom).contains(&screen_row) {
+            BlockRoom {
+                bottom_idx: start + self.scroll_region_bottom,
+                region_rows: self.scroll_region_bottom - self.scroll_region_top + 1,
+                scroll: ScrollRoom::Region,
+            }
+        } else {
+            BlockRoom {
+                bottom_idx: start + self.height.saturating_sub(1),
+                region_rows: self.height,
+                scroll: ScrollRoom::NoScroll,
+            }
+        }
+    }
+
+    /// Make room for a block `rows` tall with its top row on `row_idx`: scroll
+    /// the region up by the number of rows that would reach past its bottom,
+    /// and make sure every row the block covers exists. Returns the buffer
+    /// index its top row is on afterwards, which is `row_idx` moved up by the
+    /// rows scrolled. `None` when the block is discarded: taller than the
+    /// region, or across a DECDWL or DECDHL row.
+    ///
+    /// Outside the scroll region nothing scrolls: a block that reaches past the
+    /// bottom of the screen is moved up instead.
+    fn make_room_below(&mut self, row_idx: usize, rows: usize) -> Option<usize> {
+        let room = self.block_room(row_idx);
+        if rows > room.region_rows {
+            return None;
+        }
+        if rows > 1 {
+            let last = (row_idx + rows - 1).min(room.bottom_idx);
+            if (row_idx..=last).any(|idx| self.row_is_double_width(idx)) {
+                return None;
+            }
+        }
+
+        let missing = (row_idx + rows - 1).saturating_sub(room.bottom_idx);
+        let top = if missing == 0 {
+            row_idx
+        } else {
+            self.scroll_for_block(row_idx, room, missing)?
+        };
+        while self.rows.len() < top + rows {
+            self.push_row(RowOrigin::HardBreak, RowJoin::NewLogicalLine);
+        }
+        Some(top)
+    }
+
+    /// Scroll the region the block is in up by `missing` rows, as that many line
+    /// feeds at the bottom margin would (the rows that leave a full-screen
+    /// region go to the scrollback), and return the buffer index the block's
+    /// top row, which was on `row_idx`, is on afterwards. The cursor column is
+    /// kept.
+    fn scroll_for_block(
+        &mut self,
+        row_idx: usize,
+        room: BlockRoom,
+        missing: usize,
+    ) -> Option<usize> {
+        match room.scroll {
+            ScrollRoom::NoScroll => row_idx.checked_sub(missing),
+            ScrollRoom::Region => {
+                if self.kind == BufferType::Primary {
+                    // A screen that is still filling has no rows to scroll yet.
+                    while self.rows.len() < self.height {
+                        self.push_row(RowOrigin::ScrollFill, RowJoin::NewLogicalLine);
+                    }
+                }
+                // The block is inside the region and fits it, so the screen row
+                // it lands on stays inside the region.
+                let start = self.visible_window_start(0);
+                let new_screen_row = row_idx.checked_sub(start)?.checked_sub(missing)?;
+
+                let column = self.cursor.pos.x;
+                self.cursor.pos.y = start + self.scroll_region_bottom;
+                for _ in 0..missing {
+                    self.handle_ind();
+                }
+                self.cursor.pos.x = column;
+                Some(self.visible_window_start(0) + new_screen_row)
+            }
+        }
+    }
+
+    /// The column after the right edge of the first lower-row cell of an
+    /// existing block that a block of `columns` by `rows` with its top-left at
+    /// (`top`, `col`) would cover, if there is one.
+    fn block_lower_row_end(
+        &self,
+        top: usize,
+        rows: usize,
+        col: usize,
+        columns: usize,
+    ) -> Option<usize> {
+        (top..top + rows).find_map(|row_idx| {
+            let row = self.rows.get(row_idx)?;
+            if row.tall_blocks() == TallBlocks::Absent {
+                return None;
+            }
+            lower_row_block_end(row.cells(), col..col + columns)
+        })
+    }
+
+    /// Move the cursor on `row_idx` to `resume`, past a block that is in the
+    /// way of one of `columns` columns. When too little room is left on the
+    /// line, it goes to the start of the next line instead, whatever DECAWM
+    /// says. `None` when the block cannot be placed on that line.
+    fn skip_past_block(&mut self, row_idx: usize, resume: usize, columns: usize) -> Option<()> {
+        self.cursor.pos.x = resume;
         self.cursor.pos.y = row_idx;
+        let (base_wrap_col, base_wrap_start_col) = self.multicell_line_bounds();
+        let (wrap_col, wrap_start_col) = row_wrap_bounds(
+            self.row_is_double_width(row_idx),
+            base_wrap_col,
+            base_wrap_start_col,
+        );
+        if resume + columns <= wrap_col.min(self.width) {
+            return Some(());
+        }
+        let landing_span =
+            self.landing_row_span_for_wrap(row_idx, base_wrap_col, base_wrap_start_col);
+        if columns > landing_span {
+            return None;
+        }
+        self.advance_row_for_wrap(row_idx, wrap_start_col);
+        Some(())
+    }
+
+    /// Write a block whose top row is on `top`, at `col`, once its place is
+    /// settled: open the columns in insert mode, take apart what it lands on,
+    /// write every row and move the cursor past it.
+    fn draw_block(
+        &mut self,
+        top: usize,
+        col: usize,
+        origin: MulticellGeometry,
+        block: MulticellBlock,
+        irm: Irm,
+    ) {
+        let (columns, rows) = (origin.columns(), origin.rows());
+        // Every row must be able to hold the block before any is written, so a
+        // block is never drawn in part.
+        let fits = (top..top + rows).all(|row_idx| {
+            self.rows
+                .get(row_idx)
+                .is_some_and(|row| col + columns <= row.width())
+        });
+        if !fits {
+            return;
+        }
+        self.cursor.pos.x = col;
+        self.cursor.pos.y = top;
 
         if irm.is_insert() {
-            let right = if self.declrmm_enabled == Declrmm::Enabled {
-                self.scroll_region_right + 1
-            } else {
-                self.width
-            };
-            let erase_tag = self.erase_tag();
-            self.rows[row_idx].blank_multicells_split_by_insert(col, columns, right, &erase_tag);
-            self.insert_spaces(columns);
+            self.open_columns_for_block(top, rows, col, columns);
         }
 
-        self.clear_images_overwritten_by_text(row_idx, col, columns);
+        for row_idx in top..top + rows {
+            self.clear_images_overwritten_by_text(row_idx, col, columns);
+            self.tear_tall_blocks(row_idx, col..col + columns);
+        }
 
         let tag = self.current_tag.clone();
-        if self.rows[row_idx].place_multicell_block(col, block.text, origin, &tag, block.source) {
-            self.cursor.pos.x = col + columns;
+        for offset in 0..rows {
+            let Some(row_origin) = u8::try_from(offset)
+                .ok()
+                .and_then(|dy| origin.with_offset(0, dy))
+            else {
+                return;
+            };
+            if !self.rows[top + offset].place_multicell_block(
+                col,
+                block.text,
+                row_origin,
+                &tag,
+                block.source,
+            ) {
+                return;
+            }
         }
+        self.cursor.pos.x = col + columns;
+    }
+
+    /// Open `columns` blank cells at `col` on each of the `rows` rows from
+    /// `top`, as ICH opens them, erasing the blocks the opening tears first.
+    /// The cursor is left where it was.
+    fn open_columns_for_block(&mut self, top: usize, rows: usize, col: usize, columns: usize) {
+        let right = if self.declrmm_enabled == Declrmm::Enabled {
+            self.scroll_region_right + 1
+        } else {
+            self.width
+        };
+        let cursor = self.cursor.pos;
+        for row_idx in top..top + rows {
+            self.erase_blocks_for_insert(row_idx, col, columns, right);
+            self.cursor.pos.y = row_idx;
+            self.insert_spaces(columns);
+        }
+        self.cursor.pos = cursor;
+    }
+
+    /// Erase the blocks an ICH of `n` cells at (`row_idx`, `col`), shifting up
+    /// to `right_limit`, would tear, before the cells are shifted:
+    ///
+    /// - every block more than one row tall that meets the row at `col` or
+    ///   beyond, on all the rows it covers;
+    /// - a block one row tall that the insertion point falls inside, or that is
+    ///   only partly pushed past `right_limit`.
+    ///
+    /// Each blank takes the erase tag (the current background). A block that is
+    /// pushed out whole is left to the shift.
+    pub(in crate::buffer) fn erase_blocks_for_insert(
+        &mut self,
+        row_idx: usize,
+        col: usize,
+        n: usize,
+        right_limit: usize,
+    ) {
+        let erase_tag = self.erase_tag();
+        let limit = right_limit.min(self.width);
+        for hit in self.tall_block_hits(row_idx, col..limit) {
+            self.blank_tall_block(hit, BlockBlanking::Erase);
+        }
+        if let Some(row) = self.rows.get_mut(row_idx) {
+            row.blank_multicells_split_by_insert(col, n, right_limit, &erase_tag);
+        }
+    }
+
+    /// The blocks more than one row tall that have a cell in `cols` of
+    /// `row_idx`, each once. Empty, without looking at the cells, for a row that
+    /// never held one.
+    fn tall_block_hits(&self, row_idx: usize, cols: Range<usize>) -> Vec<TallBlockHit> {
+        let mut hits: Vec<TallBlockHit> = Vec::new();
+        let Some(row) = self.rows.get(row_idx) else {
+            return hits;
+        };
+        if row.tall_blocks() == TallBlocks::Absent {
+            return hits;
+        }
+        let cells = row.cells();
+        for col in cols {
+            let Some(geometry) = cells.get(col).and_then(Cell::multicell) else {
+                continue;
+            };
+            if geometry.rows() < 2 {
+                continue;
+            }
+            let start_col = col.saturating_sub(usize::from(geometry.dx()));
+            if hits.iter().any(|hit| hit.start_col == start_col) {
+                continue;
+            }
+            let blanking = if geometry.is_origin() {
+                BlockBlanking::Erase
+            } else {
+                BlockBlanking::Spaces
+            };
+            hits.push(TallBlockHit {
+                at_row: row_idx,
+                start_col,
+                geometry,
+                blanking,
+            });
+        }
+        hits
+    }
+
+    /// Blank the whole of the block `hit` met, on every row it covers that
+    /// still exists.
+    fn blank_tall_block(&mut self, hit: TallBlockHit, blanking: BlockBlanking) {
+        let erase_tag = self.erase_tag();
+        let tag = match blanking {
+            BlockBlanking::Erase => Some(&erase_tag),
+            BlockBlanking::Spaces => None,
+        };
+        for offset in 0..hit.geometry.rows() {
+            let Some(row_idx) = (hit.at_row + offset).checked_sub(usize::from(hit.geometry.dy()))
+            else {
+                continue;
+            };
+            if row_idx >= self.rows.len() {
+                break;
+            }
+            let Some(row_geometry) = u8::try_from(offset)
+                .ok()
+                .and_then(|dy| hit.geometry.with_offset(0, dy))
+            else {
+                continue;
+            };
+            self.ensure_decompressed(row_idx..row_idx + 1);
+            self.rows[row_idx].blank_block_row(hit.start_col, row_geometry, tag);
+        }
+    }
+
+    /// Take apart the blocks more than one row tall that a write over `cols` of
+    /// `row_idx` lands on. Writing a block's top-left cell erases it, and
+    /// writing any other cell of it turns it into spaces. A write that lands
+    /// on no such block does nothing.
+    pub(in crate::buffer) fn tear_tall_blocks(&mut self, row_idx: usize, cols: Range<usize>) {
+        for hit in self.tall_block_hits(row_idx, cols) {
+            self.blank_tall_block(hit, hit.blanking);
+        }
+    }
+
+    /// What ordinary text written at `col` of `row_idx` (a row that has held a
+    /// tall block) needs first: the blocks it lands on are taken apart, and if
+    /// it would cover a lower-row cell of a block, where it must stop, move
+    /// past the block and resume. Only the clusters before that point are
+    /// written, so only they take blocks apart.
+    #[inline]
+    pub(super) fn tall_row_skip(
+        &mut self,
+        row_idx: usize,
+        col: usize,
+        wrap_col: usize,
+        remaining: &[Cluster],
+    ) -> Option<LowerRowSkip> {
+        if self.rows[row_idx].tall_blocks() == TallBlocks::Present {
+            self.prepare_tall_row_for_text(row_idx, col, wrap_col, remaining)
+        } else {
+            None
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn prepare_tall_row_for_text(
+        &mut self,
+        row_idx: usize,
+        col: usize,
+        wrap_col: usize,
+        remaining: &[Cluster],
+    ) -> Option<LowerRowSkip> {
+        let skip = self.lower_row_skip(row_idx, col, wrap_col, remaining);
+        let chunk = skip.map_or(remaining, |skip| &remaining[..skip.prefix_len]);
+        let span = text_col_span(chunk, col, wrap_col);
+        self.tear_tall_blocks(row_idx, col..col + span);
+        skip
+    }
+
+    /// Move the cursor on `row_idx` past the block `skip` stopped text at, and
+    /// return the column the text carries on from and how it wraps. With too
+    /// little room left for the `next` cluster the text
+    /// goes to the next line, whatever DECAWM says.
+    pub(super) const fn resume_past_block(
+        &mut self,
+        skip: LowerRowSkip,
+        row_idx: usize,
+        next: Option<&Cluster>,
+        wrap_col: usize,
+    ) -> (usize, WrapRule) {
+        self.cursor.pos.x = skip.resume_col;
+        self.cursor.pos.y = row_idx;
+        let next_width = match next {
+            Some(cluster) => cluster.width.columns(),
+            None => 1,
+        };
+        if skip.resume_col + next_width > wrap_col {
+            (wrap_col, WrapRule::Forced)
+        } else {
+            (skip.resume_col, WrapRule::Decawm)
+        }
+    }
+
+    /// Where `text`, written from `col` of `row_idx` up to `wrap_col`, first
+    /// covers a lower-row cell of a block.
+    fn lower_row_skip(
+        &self,
+        row_idx: usize,
+        col: usize,
+        wrap_col: usize,
+        text: &[Cluster],
+    ) -> Option<LowerRowSkip> {
+        let cells = self.rows.get(row_idx)?.cells();
+        let mut at = col;
+        for (index, cluster) in text.iter().enumerate() {
+            let width = cluster.width.columns();
+            if at + width > wrap_col {
+                break;
+            }
+            if let Some(resume_col) = lower_row_block_end(cells, at..at + width) {
+                return Some(LowerRowSkip {
+                    prefix_len: index,
+                    resume_col,
+                });
+            }
+            at += width;
+        }
+        None
     }
 }
 
@@ -160,7 +693,7 @@ impl Buffer {
 mod tests {
     use freminal_common::buffer_states::{
         cell_width::CellWidth,
-        text_sizing::{ExplicitWidth, FractionalScale},
+        text_sizing::{ExplicitWidth, FractionalScale, TextScale},
         unicode_cells::Attach,
     };
 
@@ -196,18 +729,6 @@ mod tests {
         }
         assert_eq!(buf.rows[0].char_at(0).unwrap().tchar(), &TChar::Ascii(b'a'));
         assert_eq!(buf.rows[0].char_at(1).unwrap().tchar(), &TChar::Space);
-    }
-
-    #[test]
-    fn a_scale_above_one_draws_nothing() {
-        let mut buf = Buffer::new(10, 3);
-        let scaled = TextSizing {
-            scale: TextScale::new(2).unwrap(),
-            ..TextSizing::default()
-        };
-        buf.insert_multicells(scaled, &[block(b'a', 1)], Irm::Replace);
-        assert_eq!(buf.cursor.pos.x, 0);
-        assert_eq!(buf.rows[0].stored_cell_count(), 0);
     }
 
     #[test]
@@ -343,5 +864,23 @@ mod tests {
         );
         assert_eq!(outcome, AttachOutcome::Ignored);
         assert_eq!(buf.rows[0].cells(), before.as_slice());
+    }
+
+    #[test]
+    fn a_scale_above_one_is_a_block_that_many_rows_tall() {
+        let mut buf = Buffer::new(10, 4);
+        let scaled = TextSizing {
+            scale: TextScale::new(2).unwrap(),
+            ..TextSizing::default()
+        };
+        buf.insert_multicells(scaled, &[block(b'a', 1)], Irm::Replace);
+        assert_eq!((buf.cursor.pos.x, buf.cursor.pos.y), (2, 0));
+        for row in 0..2 {
+            for col in 0..2 {
+                let geometry = block_geometry(&buf, row, col).unwrap();
+                assert_eq!(usize::from(geometry.dx()), col);
+                assert_eq!(usize::from(geometry.dy()), row);
+            }
+        }
     }
 }

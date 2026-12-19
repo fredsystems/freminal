@@ -262,6 +262,34 @@ enum Policy {
     Uax29Only,
 }
 
+/// The most bytes of a text sizing block's text that [`attach_tail`] returns
+/// as a whole grapheme cluster, well under [`MAX_CELL_BYTES`] so that the
+/// segmenter's per-cell cap leaves room for what attaches.
+const MAX_ATTACH_TAIL_BYTES: usize = 64;
+
+/// The tail of a text sizing block's `text` that a code point attaches to.
+///
+/// It decides whether, and how, a code point attaches to the block: the last
+/// grapheme cluster (so the boundary rules that look back, such as regional-indicator pairing and emoji ZWJ
+/// sequences, see all they need), or only its last code point when that
+/// cluster is longer than [`MAX_ATTACH_TAIL_BYTES`].
+///
+/// A block's text may be far longer than the segmenter's per-cell cap, so the
+/// segmenter is given only this tail as the previous cell; what attaches to it
+/// is appended to the block's whole text by the caller.
+#[must_use]
+pub fn attach_tail(text: &str) -> &str {
+    let Some(last) = UnicodeSegmentation::graphemes(text, true).next_back() else {
+        return text;
+    };
+    if last.len() <= MAX_ATTACH_TAIL_BYTES {
+        return last;
+    }
+    text.char_indices()
+        .next_back()
+        .map_or(text, |(at, _)| &text[at..])
+}
+
 /// The width a natural-width cell takes on when `c` is appended to it, if that
 /// changes it. `last` is the last code point of the cell's text before `c` is
 /// appended.
@@ -954,6 +982,23 @@ mod tests {
             decode_terminal_text(b"a\x85\xEF\xBF\xBDb"),
             "a\u{FFFD}\u{FFFD}b"
         );
+    }
+
+    #[test]
+    fn attach_tail_is_the_last_grapheme_cluster() {
+        assert_eq!(attach_tail(""), "");
+        assert_eq!(attach_tail("abc"), "c");
+        assert_eq!(attach_tail("ae\u{0301}"), "e\u{0301}");
+        // The regional-indicator pair is one cluster, so pairing is kept.
+        assert_eq!(attach_tail("x\u{1F1FA}\u{1F1F8}"), "\u{1F1FA}\u{1F1F8}");
+    }
+
+    #[test]
+    fn attach_tail_falls_back_to_the_last_code_point_for_a_long_cluster() {
+        let long = format!("a{}", "\u{0301}".repeat(MAX_ATTACH_TAIL_BYTES));
+        assert_eq!(attach_tail(&long), "\u{0301}");
+        let at_cap = format!("a{}", "\u{0301}".repeat((MAX_ATTACH_TAIL_BYTES - 1) / 2));
+        assert_eq!(attach_tail(&at_cap), at_cap);
     }
 
     #[test]

@@ -207,21 +207,387 @@ fn the_cpr_probe_a_width_two_block_moves_two_and_a_scale_two_block_not_at_all() 
     feed(&mut state, &osc66("s=2:w=2", " "));
     assert_eq!(
         cpr(&mut state, &rx),
-        "\x1b[1;1R",
-        "a sequence with a scale above 1 is ignored whole at this stage"
+        "\x1b[1;5R",
+        "a scale of 2 makes the block twice as wide: two more cells than w=2"
     );
+    assert_eq!(
+        block_cell_count(&state, 0),
+        4,
+        "the four-column block replaced the two-column one"
+    );
+    assert_eq!(block_cell_count(&state, 1), 4);
+}
+
+// ---------------------------------------------------------------------------
+// Blocks more than one row tall
+// ---------------------------------------------------------------------------
+
+/// `(dx, dy)` of the block cell at column `x` of row `y`, if it is one.
+fn offset_at(state: &TerminalState, y: usize, x: usize) -> Option<(usize, usize)> {
+    state
+        .handler
+        .buffer()
+        .visible_rows(0)
+        .get(y)
+        .and_then(|row| row.cells().get(x))
+        .and_then(Cell::multicell)
+        .map(|geometry| (usize::from(geometry.dx()), usize::from(geometry.dy())))
+}
+
+#[test]
+fn a_scale_of_two_is_a_two_by_two_block_with_its_text_on_each_row() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, &osc66("s=2", "a"));
+    assert_eq!(cursor(&state), (2, 0));
+    for y in 0..2 {
+        for x in 0..2 {
+            assert_eq!(offset_at(&state, y, x), Some((x, y)), "({y}, {x})");
+        }
+        assert_eq!(text_at(&state, y, 0), "a", "row {y}");
+        assert_eq!(text_at(&state, y, 1), " ", "row {y}");
+    }
+    assert_eq!(block_cell_count(&state, 2), 0);
+}
+
+#[test]
+fn a_scale_of_three_makes_each_cell_of_the_text_its_own_block() {
+    let (mut state, _rx) = make_state(20, 5);
+    feed(&mut state, &osc66("s=3", "ab"));
+    assert_eq!(cursor(&state), (6, 0));
+    for y in 0..3 {
+        assert_eq!(text_at(&state, y, 0), "a");
+        assert_eq!(text_at(&state, y, 3), "b");
+        assert_eq!(offset_at(&state, y, 5), Some((2, y)));
+    }
+    assert_eq!(block_cell_count(&state, 3), 0);
+}
+
+#[test]
+fn a_scale_with_a_fraction_is_still_a_block_scale_rows_tall() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, &osc66("n=1:d=2", "a"));
+    assert_eq!(cursor(&state), (1, 0));
+    assert_eq!(block_cell_count(&state, 1), 0);
+    feed(&mut state, "\r\n");
+    feed(&mut state, &osc66("s=2:n=1:d=2:w=1", "a"));
+    assert_eq!(block_cell_count(&state, 1), 2);
+    assert_eq!(block_cell_count(&state, 2), 2);
+}
+
+#[test]
+fn a_word_of_wide_text_at_scale_two_is_four_columns_per_character() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, &osc66("s=2", "\u{4E2D}"));
+    assert_eq!(cursor(&state), (4, 0));
+    assert_eq!(offset_at(&state, 1, 3), Some((3, 1)));
+}
+
+#[test]
+fn a_block_that_reaches_below_the_screen_scrolls_the_screen_up() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, "1\r\n2\r\n3\x1b[4;1H");
+    feed(&mut state, &osc66("s=2", "a"));
+    assert_eq!(text_at(&state, 0, 0), "2", "the screen scrolled one row");
+    assert_eq!(text_at(&state, 1, 0), "3");
+    assert_eq!(offset_at(&state, 2, 0), Some((0, 0)));
+    assert_eq!(offset_at(&state, 3, 1), Some((1, 1)));
+    // The cursor row counts the row that went to the scrollback.
+    assert_eq!(cursor(&state), (2, 3));
+}
+
+#[test]
+fn a_block_at_the_bottom_of_a_scroll_region_scrolls_only_the_region() {
+    let (mut state, _rx) = make_state(20, 6);
+    feed(&mut state, "T\x1b[2;4r\x1b[2;1H1\r\n2\r\n3");
+    feed(&mut state, "\x1b[4;1H");
+    feed(&mut state, &osc66("s=2", "a"));
+    assert_eq!(text_at(&state, 0, 0), "T", "outside the region: unchanged");
+    assert_eq!(text_at(&state, 1, 0), "2", "the region scrolled one row");
+    assert_eq!(text_at(&state, 2, 0), "a");
+    assert_eq!(text_at(&state, 3, 0), "a");
+    assert_eq!(cursor(&state), (2, 2));
+}
+
+#[test]
+fn a_block_taller_than_the_screen_is_discarded() {
+    let (mut state, _rx) = make_state(20, 3);
+    feed(&mut state, "x");
+    feed(&mut state, &osc66("s=4", "a"));
+    assert_eq!(cursor(&state), (1, 0));
+    assert_eq!(block_cell_count(&state, 0), 0);
+    // A block as tall as the screen is drawn.
+    feed(&mut state, "\r");
+    feed(&mut state, &osc66("s=3", "a"));
+    assert_eq!(block_cell_count(&state, 2), 3);
+}
+
+#[test]
+fn a_block_taller_than_the_scroll_region_is_discarded() {
+    let (mut state, _rx) = make_state(20, 8);
+    feed(&mut state, "\x1b[2;3r\x1b[2;1H");
+    feed(&mut state, &osc66("s=3", "a"));
+    assert_eq!(block_cell_count(&state, 1), 0);
+    assert_eq!(cursor(&state), (0, 1));
+}
+
+#[test]
+fn a_block_on_a_double_width_row_is_discarded_at_scale_above_one() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, "\x1b#6");
+    feed(&mut state, &osc66("s=2", "a"));
+    assert_eq!(block_cell_count(&state, 0), 0);
+    assert_eq!(block_cell_count(&state, 1), 0);
+    feed(&mut state, "\x1b[2;1H\x1b#6\x1b[1;1H");
+    feed(&mut state, &osc66("s=2", "a"));
+    assert_eq!(
+        block_cell_count(&state, 0),
+        0,
+        "the row below the block is a double-width row"
+    );
+}
+
+#[test]
+fn text_written_at_a_lower_row_cell_moves_past_the_block() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, &osc66("s=2", "a"));
+    // Row two, column one: inside the block's second row.
+    feed(&mut state, "\x1b[2;1Hxy");
+    assert_eq!(offset_at(&state, 1, 0), Some((0, 1)), "the block is intact");
+    assert_eq!(text_at(&state, 1, 2), "x");
+    assert_eq!(text_at(&state, 1, 3), "y");
+    assert_eq!(cursor(&state), (4, 1));
+}
+
+#[test]
+fn moving_past_a_block_wraps_with_autowrap_when_the_text_runs_out_of_room() {
+    let (mut state, _rx) = make_state(4, 4);
+    feed(&mut state, &osc66("s=2", "a"));
+    feed(&mut state, "\x1b[2;1Habc");
+    assert_eq!(text_at(&state, 1, 2), "a");
+    assert_eq!(text_at(&state, 1, 3), "b");
+    assert_eq!(text_at(&state, 2, 0), "c");
+}
+
+#[test]
+fn moving_past_a_block_overwrites_the_last_column_with_autowrap_off() {
+    let (mut state, _rx) = make_state(4, 4);
+    feed(&mut state, "\x1b[?7l");
+    feed(&mut state, &osc66("s=2", "a"));
+    feed(&mut state, "\x1b[2;1Habc");
+    assert_eq!(text_at(&state, 1, 2), "a");
+    assert_eq!(text_at(&state, 1, 3), "c", "the last column is overwritten");
+    assert_eq!(text_at(&state, 2, 0), " ");
+}
+
+#[test]
+fn text_with_no_room_left_beside_a_block_goes_to_the_next_line_even_without_autowrap() {
+    let (mut state, _rx) = make_state(4, 4);
+    feed(&mut state, "\x1b[?7l\x1b[1;3H");
+    feed(&mut state, &osc66("s=2", "a"));
+    feed(&mut state, "\x1b[2;3Hx");
+    assert_eq!(text_at(&state, 2, 0), "x");
+    assert_eq!(offset_at(&state, 1, 2), Some((0, 1)), "the block is intact");
+}
+
+#[test]
+fn a_block_that_would_cover_a_lower_row_cell_is_drawn_after_the_block() {
+    let (mut state, _rx) = make_state(20, 6);
+    feed(&mut state, &osc66("s=2", "a"));
+    feed(&mut state, "\x1b[2;1H");
+    feed(&mut state, &osc66("s=2", "b"));
+    assert_eq!(offset_at(&state, 0, 0), Some((0, 0)), "the old block stays");
+    assert_eq!(text_at(&state, 1, 2), "b");
+    assert_eq!(offset_at(&state, 2, 3), Some((1, 1)));
+    assert_eq!(cursor(&state), (4, 1));
+}
+
+#[test]
+fn a_mark_after_a_block_joins_the_text_of_every_row() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, &osc66("s=2", "e"));
+    feed(&mut state, "\u{0301}");
+    assert_eq!(text_at(&state, 0, 0), "e\u{0301}");
+    assert_eq!(text_at(&state, 1, 0), "e\u{0301}");
+    assert_eq!(
+        block_at(&state, 0, 0),
+        Some((0, 2)),
+        "the block keeps its size"
+    );
+    assert_eq!(cursor(&state), (2, 0));
+}
+
+#[test]
+fn a_mark_after_an_explicit_block_joins_the_text_and_does_not_widen_it() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, &osc66("s=2:w=1", "\u{2764}"));
+    feed(&mut state, "\u{FE0F}");
+    assert_eq!(text_at(&state, 0, 0), "\u{2764}\u{FE0F}");
+    assert_eq!(text_at(&state, 1, 0), "\u{2764}\u{FE0F}");
+    assert_eq!(cursor(&state), (2, 0));
     assert_eq!(block_cell_count(&state, 0), 2);
 }
 
 #[test]
-fn a_scale_above_one_draws_nothing_and_moves_nothing() {
+fn a_mark_joins_a_block_whose_text_is_past_the_per_cell_cap() {
+    // 300 bytes is over the 256 a segmented cell holds, under the 4096 a block
+    // holds.
+    let base = "x".repeat(300);
+    for metadata in ["w=1", "s=2:w=1"] {
+        let (mut state, _rx) = make_state(20, 4);
+        feed(&mut state, &osc66(metadata, &base));
+        feed(&mut state, "\u{0301}");
+        assert_eq!(
+            text_at(&state, 0, 0),
+            format!("{base}\u{0301}"),
+            "{metadata}"
+        );
+    }
+}
+
+#[test]
+fn a_mark_joins_a_block_up_to_the_text_cap_and_no_further() {
+    // 4094 bytes plus a two-byte mark is exactly 4096.
     let (mut state, _rx) = make_state(20, 4);
-    feed(&mut state, &osc66("s=2:w=1", "a"));
-    feed(&mut state, &osc66("s=3", "ab"));
-    feed(&mut state, &osc66("s=2:n=1:d=2", "ab"));
-    assert_eq!(cursor(&state), (0, 0));
+    let at_cap = "x".repeat(4094);
+    feed(&mut state, &osc66("w=1", &at_cap));
+    feed(&mut state, "\u{0301}");
+    assert_eq!(text_at(&state, 0, 0), format!("{at_cap}\u{0301}"));
+
+    // 4095 bytes plus the mark would be 4097: the mark is dropped and the
+    // block is kept as it was.
+    let (mut state, _rx) = make_state(20, 4);
+    let near = "x".repeat(4095);
+    feed(&mut state, &osc66("w=1", &near));
+    feed(&mut state, "\u{0301}");
+    assert_eq!(text_at(&state, 0, 0), near);
+    assert_eq!(block_at(&state, 0, 0), Some((0, 1)));
+    assert_eq!(cursor(&state), (1, 0));
+}
+
+#[test]
+fn a_mark_that_lands_on_a_lower_row_of_a_block_is_discarded() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, &osc66("s=2", "e"));
+    feed(&mut state, "\x1b[2;3H\u{0301}");
+    assert_eq!(text_at(&state, 0, 0), "e");
+    assert_eq!(text_at(&state, 1, 0), "e");
+}
+
+#[test]
+fn variation_selector_fifteen_halves_a_natural_block_on_every_row() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, &osc66("s=2", "\u{1F600}"));
+    assert_eq!(cursor(&state), (4, 0));
+    feed(&mut state, "\u{FE0E}");
+    assert_eq!(cursor(&state), (2, 0));
+    for y in 0..2 {
+        assert_eq!(block_at(&state, y, 0), Some((0, 2)), "row {y}");
+        assert_eq!(block_at(&state, y, 1), Some((1, 2)), "row {y}");
+        assert_eq!(block_at(&state, y, 2), None, "row {y}");
+        assert_eq!(block_at(&state, y, 3), None, "row {y}");
+        assert_eq!(offset_at(&state, y, 1), Some((1, y)));
+    }
+}
+
+#[test]
+fn rep_after_a_tall_block_repeats_the_earlier_character() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, "x");
+    feed(&mut state, &osc66("s=2", "y"));
+    feed(&mut state, "\u{0301}");
+    feed(&mut state, "\x1b[2b");
+    assert_eq!(text_at(&state, 0, 3), "x");
+    assert_eq!(text_at(&state, 0, 4), "x");
+}
+
+#[test]
+fn ordinary_text_over_a_tall_blocks_top_left_cell_erases_it_on_every_row() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, "\x1b[44m");
+    feed(&mut state, &osc66("s=2", "a"));
+    feed(&mut state, "\x1b[41m\x1b[1;1Hz");
+    assert_eq!(text_at(&state, 0, 0), "z");
     assert_eq!(block_cell_count(&state, 0), 0);
+    assert_eq!(block_cell_count(&state, 1), 0);
+    assert_eq!(text_at(&state, 1, 0), " ");
+    assert_eq!(
+        background_at(&state, 1, 1),
+        background_at(&state, 0, 0),
+        "the lower row is erased with the current background"
+    );
+}
+
+#[test]
+fn ordinary_text_over_another_top_row_cell_turns_a_tall_block_into_spaces() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, "\x1b[44m");
+    feed(&mut state, &osc66("s=2", "a"));
+    let blue = background_at(&state, 1, 1);
+    feed(&mut state, "\x1b[0m\x1b[1;2Hz");
+    assert_eq!(block_cell_count(&state, 0), 0);
+    assert_eq!(block_cell_count(&state, 1), 0);
     assert_eq!(text_at(&state, 0, 0), " ");
+    assert_eq!(text_at(&state, 1, 0), " ");
+    assert_eq!(text_at(&state, 0, 1), "z");
+    assert_eq!(background_at(&state, 1, 1), blue, "each cell keeps its tag");
+    assert_eq!(background_at(&state, 1, 0), blue);
+}
+
+#[test]
+fn a_block_over_a_tall_block_takes_it_apart_on_every_row() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, &osc66("s=2", "a"));
+    feed(&mut state, "\x1b[1;2H");
+    feed(&mut state, &osc66("w=1", "b"));
+    assert_eq!(block_cell_count(&state, 1), 0, "the lower row is blanked");
+    assert_eq!(block_cell_count(&state, 0), 1);
+    assert_eq!(text_at(&state, 0, 1), "b");
+}
+
+#[test]
+fn insert_mode_opens_the_columns_of_every_row_of_a_tall_block() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, "abcdef\r\nabcdef\x1b[1;1H\x1b[4h");
+    feed(&mut state, &osc66("s=2", "Z"));
+    for y in 0..2 {
+        assert_eq!(offset_at(&state, y, 0), Some((0, y)));
+        assert_eq!(offset_at(&state, y, 1), Some((1, y)));
+        let rest: String = (2..8).map(|x| text_at(&state, y, x)).collect();
+        assert_eq!(rest, "abcdef", "row {y}");
+    }
+    assert_eq!(cursor(&state), (2, 0));
+}
+
+#[test]
+fn insert_mode_erases_a_tall_block_on_every_row_when_the_shift_meets_it() {
+    let (mut state, _rx) = make_state(20, 6);
+    feed(&mut state, "\x1b[1;5H");
+    feed(&mut state, &osc66("s=2", "B"));
+    feed(&mut state, "\x1b[4h\x1b[1;1H");
+    feed(&mut state, &osc66("w=1", "N"));
+    assert_eq!(block_at(&state, 0, 0), Some((0, 1)));
+    assert_eq!(block_cell_count(&state, 0), 1, "only the new block is left");
+    assert_eq!(
+        block_cell_count(&state, 1),
+        0,
+        "the lower row is erased too"
+    );
+}
+
+#[test]
+fn a_wall_of_tall_blocks_ends() {
+    let (mut state, _rx) = make_state(12, 6);
+    for _ in 0..8 {
+        feed(&mut state, &osc66("s=2", "a"));
+    }
+    feed(&mut state, "\x1b[1;1H");
+    for _ in 0..60 {
+        feed(&mut state, &osc66("s=2:w=3", "x"));
+        feed(&mut state, &osc66("s=3", "yz"));
+        feed(&mut state, "text");
+    }
+    let (x, y) = cursor(&state);
+    assert!(x <= 12, "cursor stays on the line: ({x}, {y})");
 }
 
 // ---------------------------------------------------------------------------
@@ -405,22 +771,27 @@ fn no_auto_wrap_overwrite_of_the_last_columns_applies_the_rules() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn variation_selectors_and_sara_am_leave_an_explicit_width_block_alone() {
+fn variation_selectors_and_sara_am_join_an_explicit_width_block_without_widening_it() {
     // VS16 on a text-default emoji, then SARA AM on a Thai base.
     for (text, mark) in [("\u{2764}", "\u{FE0F}"), ("\u{0E01}", "\u{0E33}")] {
         let (mut state, _rx) = make_state(20, 4);
         feed(&mut state, &osc66("w=1", text));
         feed(&mut state, mark);
-        assert_eq!(text_at(&state, 0, 0), text, "the block's text is unchanged");
+        assert_eq!(
+            text_at(&state, 0, 0),
+            format!("{text}{mark}"),
+            "the mark joins the block's text"
+        );
         assert_eq!(block_at(&state, 0, 0), Some((0, 1)), "and so is its width");
         assert_eq!(block_at(&state, 0, 1), None);
         assert_eq!(block_cell_count(&state, 0), 1);
     }
-    // VS15 on a width-two emoji block.
+    // VS15 on an explicit width-two emoji block joins its text; the block
+    // keeps both columns.
     let (mut state, _rx) = make_state(20, 4);
     feed(&mut state, &osc66("w=2", "\u{1F600}"));
     feed(&mut state, "\u{FE0E}");
-    assert_eq!(text_at(&state, 0, 0), "\u{1F600}");
+    assert_eq!(text_at(&state, 0, 0), "\u{1F600}\u{FE0E}");
     assert_eq!(block_at(&state, 0, 1), Some((1, 2)));
     assert_eq!(block_cell_count(&state, 0), 2);
 }

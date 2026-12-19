@@ -100,12 +100,20 @@ pub struct CompactRow {
     /// entry per such cell, in cell order. Empty for a row with no text sizing
     /// block, which is nearly every row, so an ordinary row pays nothing for it
     /// in memory or in its serialised form.
-    multicell: Vec<MulticellGeometry>,
-    width: usize,
+    ///
+    /// Boxed, so that the many rows without one pay a single pointer: a
+    /// `CompactRow` sits inside every `Row`, and `Row`s are what scrolling moves.
+    multicell: Option<Box<GeometryTable>>,
+    width: u32,
     origin: RowOrigin,
     join: RowJoin,
     line_width: LineWidth,
 }
+
+/// The geometry words of a [`CompactRow`]'s text sizing cells; see
+/// [`CompactRow::multicell`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GeometryTable(Vec<MulticellGeometry>);
 
 /// One cell of a [`CompactRow`], borrowed from it: what [`Cell`] holds, without
 /// owning a copy of the format.
@@ -269,13 +277,13 @@ fn decode_geometries(
     pos: &mut usize,
     class_runs: &[(ClassByte, u32)],
     cells: usize,
-) -> Option<Vec<MulticellGeometry>> {
+) -> Option<Box<GeometryTable>> {
     let count = multicell_cell_count(class_runs, cells);
     let mut geometries = Vec::with_capacity(count.min(bytes.len() / 4));
     for _ in 0..count {
         geometries.push(MulticellGeometry::from_bits(read_u32(bytes, pos)?)?);
     }
-    Some(geometries)
+    Some(Box::new(GeometryTable(geometries)))
 }
 
 impl CompactRow {
@@ -306,8 +314,8 @@ impl CompactRow {
             chars,
             tag_runs,
             class_runs,
-            multicell,
-            width: row.max_width(),
+            multicell: (!multicell.is_empty()).then(|| Box::new(GeometryTable(multicell))),
+            width: u32::value_from(row.max_width()).unwrap_or(u32::MAX),
             origin: row.origin,
             join: row.join,
             line_width: row.line_width,
@@ -333,7 +341,7 @@ impl CompactRow {
     pub fn to_row(&self) -> Row {
         let tags = expand_runs(&self.tag_runs);
         let classes = expand_runs(&self.class_runs);
-        let mut geometries = self.multicell.iter();
+        let mut geometries = self.geometries().iter();
 
         let cells: Vec<Cell> = self
             .chars
@@ -346,7 +354,12 @@ impl CompactRow {
             })
             .collect();
 
-        let mut row = Row::from_cells(self.width, self.origin, self.join, cells);
+        let mut row = Row::from_cells(
+            usize::value_from(self.width).unwrap_or(usize::MAX),
+            self.origin,
+            self.join,
+            cells,
+        );
         row.line_width = self.line_width;
         row
     }
@@ -359,7 +372,22 @@ impl CompactRow {
         self.chars.capacity() * core::mem::size_of::<TChar>()
             + self.tag_runs.capacity() * core::mem::size_of::<(FormatTag, u32)>()
             + self.class_runs.capacity() * core::mem::size_of::<(ClassByte, u32)>()
-            + self.multicell.capacity() * core::mem::size_of::<MulticellGeometry>()
+            + match &self.multicell {
+                Some(table) => {
+                    core::mem::size_of::<GeometryTable>()
+                        + table.0.capacity() * core::mem::size_of::<MulticellGeometry>()
+                }
+                None => 0,
+            }
+    }
+
+    /// The geometry of every multicell cell, in cell order; empty for a row
+    /// without one.
+    const fn geometries(&self) -> &[MulticellGeometry] {
+        match &self.multicell {
+            Some(table) => table.0.as_slice(),
+            None => &[],
+        }
     }
 
     /// Number of distinct format runs. Exposed for tests/diagnostics that
@@ -386,7 +414,7 @@ impl CompactRow {
     /// Allocates nothing: the format and column-class runs are walked in step
     /// with the characters, one borrowed entry per cell.
     pub fn cells(&self) -> impl Iterator<Item = CompactCell<'_>> {
-        let mut geometries = self.multicell.iter();
+        let mut geometries = self.geometries().iter();
         self.chars
             .iter()
             .zip(expand_runs(&self.tag_runs))
@@ -448,7 +476,7 @@ impl CompactRow {
         64 + 2 * self.chars.len()
             + 48 * self.tag_runs.len()
             + 5 * self.class_runs.len()
-            + 4 * self.multicell.len()
+            + 4 * self.geometries().len()
     }
 
     /// Append this row's serialised form (exactly what [`CompactRow::to_bytes`]
@@ -465,9 +493,7 @@ impl CompactRow {
         // `unwrap_or(0)` convention `expand_runs` already established.
         let char_count = u32::value_from(self.chars.len()).unwrap_or(u32::MAX);
         out.extend_from_slice(&char_count.to_le_bytes());
-        for c in &self.chars {
-            encode_tchar(c, out);
-        }
+        encode_tchars(&self.chars, out);
 
         let tag_run_count = u32::value_from(self.tag_runs.len()).unwrap_or(u32::MAX);
         out.extend_from_slice(&tag_run_count.to_le_bytes());
@@ -483,7 +509,7 @@ impl CompactRow {
             out.extend_from_slice(&len.to_le_bytes());
         }
 
-        let width = u64::value_from(self.width).unwrap_or(u64::MAX);
+        let width = u64::from(self.width);
         out.extend_from_slice(&width.to_le_bytes());
         out.push(encode_row_origin(self.origin));
         out.push(encode_row_join(self.join));
@@ -493,7 +519,7 @@ impl CompactRow {
         // and nothing at all for a row without one: the count is not written
         // because the class runs already fix it, so an ordinary row serialises
         // to the same bytes it always did.
-        for geometry in &self.multicell {
+        for geometry in self.geometries() {
             out.extend_from_slice(&geometry.to_bits().to_le_bytes());
         }
     }
@@ -539,7 +565,7 @@ impl CompactRow {
             class_runs.push((class, len));
         }
 
-        let width = usize::value_from(read_u64(bytes, &mut pos)?).unwrap_or(usize::MAX);
+        let width = u32::value_from(read_u64(bytes, &mut pos)?).unwrap_or(u32::MAX);
         let origin = decode_row_origin(read_u8(bytes, &mut pos)?)?;
         let join = decode_row_join(read_u8(bytes, &mut pos)?)?;
         let line_width = decode_line_width(read_u8(bytes, &mut pos)?)?;
@@ -548,9 +574,14 @@ impl CompactRow {
         // runs describe, and nothing for a row without one (nearly every row,
         // which skips the call).
         let multicell = if multicell_runs > 0 {
-            decode_geometries(bytes, &mut pos, &class_runs, chars.len())?
+            Some(decode_geometries(
+                bytes,
+                &mut pos,
+                &class_runs,
+                chars.len(),
+            )?)
         } else {
-            Vec::new()
+            None
         };
 
         Some((
@@ -625,6 +656,38 @@ const TCHAR_TAG_NEWLINE: u8 = 3;
 /// packed [`ClusterId`] as a little-endian `u32`. The text itself is not in the
 /// row; it is resolved through the table that issued the id.
 const TCHAR_TAG_CLUSTER: u8 = 4;
+
+/// Append every `TChar` of `chars` to `out`, as [`encode_tchar`] encodes each.
+///
+/// A row of nothing but ASCII cells, which is most rows, is written in one pass
+/// over space made for it up front, rather than as two pushes per cell: each
+/// push checks the vector's capacity and stores its length back to memory, and
+/// a loop of them is as fast or as slow as the alignment of its code happens to
+/// make it. Any other row is encoded cell by cell, since a row of short ASCII
+/// runs between other cells costs more to split than it saves.
+fn encode_tchars(chars: &[TChar], out: &mut Vec<u8>) {
+    if chars.iter().all(|c| matches!(c, TChar::Ascii(_))) {
+        encode_ascii_run(chars, out);
+    } else {
+        for c in chars {
+            encode_tchar(c, out);
+        }
+    }
+}
+
+/// Append a run of `TChar::Ascii` cells: a tag byte and the byte, for each.
+fn encode_ascii_run(run: &[TChar], out: &mut Vec<u8>) {
+    let start = out.len();
+    out.resize(start.saturating_add(2 * run.len()), TCHAR_TAG_ASCII);
+    let Some(written) = out.get_mut(start..) else {
+        return;
+    };
+    for (slot, cell) in written.as_chunks_mut::<2>().0.iter_mut().zip(run) {
+        if let ([_, byte], TChar::Ascii(value)) = (slot, cell) {
+            *byte = *value;
+        }
+    }
+}
 
 fn encode_tchar(value: &TChar, out: &mut Vec<u8>) {
     match value {
@@ -1991,6 +2054,45 @@ mod tests {
         }
     }
 
+    /// The ASCII-run fast path must write exactly what encoding each cell on its
+    /// own writes, for runs of every length and at every position in a row.
+    #[test]
+    fn encoding_a_row_of_cells_equals_encoding_each_cell_alone() {
+        let ascii = |b: u8| TChar::Ascii(b);
+        let rows: Vec<Vec<TChar>> = vec![
+            vec![],
+            vec![ascii(b'a')],
+            vec![TChar::Space, ascii(b'a'), ascii(b'b'), TChar::Space],
+            vec![
+                ascii(b'x'),
+                TChar::from('あ'),
+                ascii(b'y'),
+                ascii(b'z'),
+                TChar::NewLine,
+                ascii(b'w'),
+            ],
+            (0..200u8).map(|i| ascii(b'a' + i % 26)).collect(),
+        ];
+        for cells in rows {
+            let mut together = Vec::new();
+            encode_tchars(&cells, &mut together);
+            let mut alone = Vec::new();
+            for cell in &cells {
+                encode_tchar(cell, &mut alone);
+            }
+            assert_eq!(together, alone, "{cells:?}");
+        }
+    }
+
+    /// Every `Row` holds a `CompactRow` inline, and scrolling moves `Row`s, so
+    /// a field added to `CompactRow` makes every scroll dearer: the geometry
+    /// list is boxed and the width is a `u32` to keep a `Row` at 128 bytes.
+    #[test]
+    fn a_row_stays_128_bytes() {
+        assert!(size_of::<Row>() <= 128, "Row is {} bytes", size_of::<Row>());
+        assert!(size_of::<CompactRow>() <= 88, "CompactRow grew");
+    }
+
     #[test]
     fn multicell_is_class_role_value_three() {
         assert_eq!(
@@ -2151,7 +2253,7 @@ mod tests {
         let row = row_with_a_block(TChar::Ascii(b'W'));
         let compact = CompactRow::from_row(&row);
         let expected: Vec<MulticellGeometry> = (0..4).map(|dx| block_geometry(2, dx, 0)).collect();
-        assert_eq!(compact.multicell, expected);
+        assert_eq!(compact.geometries(), expected.as_slice());
     }
 
     #[test]
@@ -2214,8 +2316,7 @@ mod tests {
     #[test]
     fn a_row_without_a_block_holds_no_geometry() {
         let compact = CompactRow::from_row(&ascii_row(20, "hello", &FormatTag::default()));
-        assert_eq!(compact.multicell, Vec::<MulticellGeometry>::new());
-        assert_eq!(compact.multicell.capacity(), 0, "no allocation for it");
+        assert!(compact.multicell.is_none(), "no allocation for it");
     }
 
     #[test]
@@ -2233,10 +2334,10 @@ mod tests {
         let row = row_with_a_block(TChar::Ascii(b'W'));
         let with_block = CompactRow::from_row(&row);
         let mut without = CompactRow::from_row(&row);
-        without.multicell = Vec::new();
+        without.multicell = None;
         assert_eq!(
             with_block.heap_bytes() - without.heap_bytes(),
-            with_block.multicell.capacity() * size_of::<MulticellGeometry>()
+            size_of::<GeometryTable>() + size_of_val(with_block.geometries())
         );
     }
 
@@ -2311,7 +2412,7 @@ mod tests {
         let (decoded, consumed) = CompactRow::from_bytes(&bytes).unwrap();
         assert_eq!(consumed, bytes.len());
         assert_eq!(decoded.stored_cell_count(), 1);
-        assert_eq!(decoded.multicell.len(), 1);
+        assert_eq!(decoded.geometries().len(), 1);
 
         // And with the word removed it fails without reading beyond the input.
         assert!(CompactRow::from_bytes(&bytes[..bytes.len() - 4]).is_none());
