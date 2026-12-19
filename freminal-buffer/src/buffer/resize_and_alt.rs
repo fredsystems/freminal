@@ -19,7 +19,7 @@ use freminal_common::buffer_states::{
     row_number::RowNumber,
 };
 
-use crate::row::{Row, RowJoin, RowOrigin};
+use crate::row::{Row, RowBlocks, RowJoin, RowOrigin};
 
 use super::command_block_log::CommandBlockLog;
 use super::cursor::SavedCursorPin;
@@ -622,6 +622,21 @@ impl Buffer {
             // Flatten all rows in this logical line into a single Vec<Cell>.
             // The old rows are discarded here, so their cells are moved, not
             // cloned; a single-row line hands over its vector.
+            // What the line's old rows hold, taken from their marks so that the
+            // re-wrapped rows of a line without blocks are not scanned for
+            // them cell by cell.
+            let line_blocks = line
+                .iter()
+                .map(Row::blocks)
+                .max()
+                .unwrap_or(RowBlocks::Absent);
+            let new_row = |origin: RowOrigin, join: RowJoin, cells: Vec<crate::cell::Cell>| {
+                if line_blocks == RowBlocks::Absent {
+                    Row::from_cells_marked(new_width, origin, join, cells, RowBlocks::Absent)
+                } else {
+                    Row::from_cells(new_width, origin, join, cells)
+                }
+            };
             let mut old_rows_of_line = line.into_iter();
             let mut flat_cells: Vec<crate::cell::Cell> = old_rows_of_line
                 .next()
@@ -670,7 +685,7 @@ impl Buffer {
                             RowJoin::ContinueLogicalLine
                         };
 
-                        new_rows.push(Row::from_cells(new_width, origin, join, cur_cells));
+                        new_rows.push(new_row(origin, join, cur_cells));
 
                         cur_cells = Vec::new();
                         col = 0;
@@ -706,7 +721,7 @@ impl Buffer {
                             RowJoin::ContinueLogicalLine
                         };
 
-                        new_rows.push(Row::from_cells(new_width, origin, join, cur_cells));
+                        new_rows.push(new_row(origin, join, cur_cells));
 
                         cur_cells = Vec::new();
                         col = 0;
@@ -731,7 +746,7 @@ impl Buffer {
                     RowJoin::ContinueLogicalLine
                 };
 
-                new_rows.push(Row::from_cells(new_width, origin, join, cur_cells));
+                new_rows.push(new_row(origin, join, cur_cells));
             }
 
             // If this logical line contains the cursor, map the old cursor

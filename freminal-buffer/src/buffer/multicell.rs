@@ -1580,6 +1580,56 @@ mod tests {
         );
     }
 
+    /// The geometry of every block cell on the rows, in order.
+    fn geometries(buf: &Buffer) -> Vec<MulticellGeometry> {
+        buf.rows
+            .iter()
+            .flat_map(|row| row.cells().iter().filter_map(Cell::multicell))
+            .collect()
+    }
+
+    #[test]
+    fn rows_with_blocks_round_trip_through_compaction_with_geometry_and_mark() {
+        let mut buf = Buffer::new(20, 6);
+        buf.set_cursor_pos(Some(0), Some(5));
+        buf.insert_text(&[TChar::Ascii(b'x'); 5]);
+        buf.set_cursor_pos(Some(6), Some(0));
+        buf.insert_multicells(sizing(), &[block(b'a', 3)], Irm::Replace);
+        buf.set_cursor_pos(Some(12), Some(2));
+        buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
+        for index in 0..buf.rows.len() {
+            let row = &buf.rows[index];
+            let rebuilt = CompactRow::from_row(row).to_row();
+            assert_eq!(rebuilt.cells(), row.cells(), "row {index} cells");
+            assert_eq!(rebuilt.blocks(), row.blocks(), "row {index} mark");
+        }
+        assert_eq!(buf.rows[0].blocks(), RowBlocks::SingleRow);
+        assert_eq!(buf.rows[2].blocks(), RowBlocks::Tall);
+        assert_eq!(buf.rows[4].blocks(), RowBlocks::Absent);
+    }
+
+    #[test]
+    fn reflow_keeps_the_geometry_of_blocks_and_leaves_ordinary_rows_unmarked() {
+        let mut buf = Buffer::new(20, 6);
+        buf.insert_multicells(sizing(), &[block(b'a', 3)], Irm::Replace);
+        buf.set_cursor_pos(Some(12), Some(2));
+        buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
+        buf.set_cursor_pos(Some(0), Some(5));
+        buf.insert_text(&[TChar::Ascii(b'z'); 8]);
+        let before = geometries(&buf);
+        assert_ne!(before, Vec::new());
+        let _ = buf.set_size(30, 6, 0);
+        assert_eq!(geometries(&buf), before, "geometry and order survive");
+        assert_marks_cover_cells(&buf);
+        let last = buf.rows.len() - 1;
+        assert_eq!(
+            buf.rows[last].blocks(),
+            RowBlocks::Absent,
+            "an ordinary row stays on the unscanned path"
+        );
+        assert_eq!(buf.rows[0].blocks(), RowBlocks::SingleRow);
+    }
+
     #[test]
     fn a_scale_above_one_is_a_block_that_many_rows_tall() {
         let mut buf = Buffer::new(10, 4);

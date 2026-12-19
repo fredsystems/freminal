@@ -2090,7 +2090,29 @@ becomes a scheduled `104.CN` entry.
   output must still carry block geometry for rows that have it. Verification: the driver's
   `compact`, `compress` and `reflow` modes within 2 % Ir of the base, plus the existing compaction,
   round-trip and reflow tests. Scheduling: after 104.8 is committed and before 104.9 starts, as
-  its own commit.
+  its own commit. **Done (2026-12-19).**
+  - `from_row` runs one loop of the base's shape and collects geometry in a second pass, only
+    for rows whose marker is not `Absent`; a debug assertion guards the marker.
+  - `reflow_rows` builds the rewrapped rows of a line with no blocks without scanning their
+    cells for the marker. The marker is the highest of the line's old rows.
+  - Exact Ir against the base:
+
+    | Mode                                | Before      | After         |
+    | ----------------------------------- | ----------- | ------------- |
+    | `compact_idle_scrollback` ASCII/CJK | +7.2/+6.2 % | +2.48/+1.49 % |
+    | compaction plus compression         | +5.0/+2.8 % | +1.61/+0.05 % |
+    | reflow ASCII/CJK                    | +5.5/+7.4 % | +0.40/+2.46 % |
+
+  - The two residuals over 2 % are explained. ASCII compaction encodes the class byte by matching
+    on the payload-carrying `CellRole`, where the base compared two plain fields (about 3
+    instructions per cell). CJK reflow pays the same in `Cell::is_continuation` and
+    `Cell::columns`. Removing either would need a `CellRole` layout change, against the
+    size constraint. A branch-free `columns` gave identical Ir.
+  - `bench_idle_compaction_tick` read +77 % to +85 % in wall time against the base in Criterion.
+    A driver that reproduces the bench exactly (ASLR off, pinned) gives the same minimum time
+    (2.55–2.62 M ns base, 2.61–2.62 M ns new) and identical page faults (1,312,325). Both trees
+    show the slow mode in some launches. This is placement noise, not a cost of this change, and
+    104.15 re-checks it.
 
 ## Task 102 — Kitty File Transfer (OSC 5113) (v0.13.3; decomposed 2026-12-18, not started)
 

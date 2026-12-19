@@ -295,20 +295,29 @@ impl CompactRow {
         let mut chars = Vec::with_capacity(cells.len());
         let mut tag_runs: Vec<(FormatTag, u32)> = Vec::new();
         let mut class_runs: Vec<(ClassByte, u32)> = Vec::new();
-        let mut multicell = Vec::new();
 
+        // One loop for every row, as for a row without blocks: the cells are
+        // not asked whether they are block cells here.
         for cell in cells {
             chars.push(*cell.tchar());
             push_run(&mut tag_runs, cell.tag().clone());
-            let role = cell.role();
-            if let CellRole::Multicell(geometry) = role {
-                multicell.push(geometry);
-            }
             push_run(
                 &mut class_runs,
-                encode_cell_class((role, cell.width_source())),
+                encode_cell_class((cell.role(), cell.width_source())),
             );
         }
+
+        // The geometry of the block cells, in cell order. A row marked as
+        // holding none has none, so its cells are not scanned for them.
+        let multicell: Vec<MulticellGeometry> = if row.blocks() == RowBlocks::Absent {
+            debug_assert!(
+                cells.iter().all(|cell| cell.multicell().is_none()),
+                "a row marked as holding no block holds a block cell"
+            );
+            Vec::new()
+        } else {
+            cells.iter().filter_map(Cell::multicell).collect()
+        };
 
         Self {
             chars,
