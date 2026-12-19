@@ -54,7 +54,14 @@ starts). v0.13.2 is fully activated: Tasks 160–169 and 171–173 were decompos
 and 2026-12-12, Tasks 97, 170 and 174–179 on 2026-12-13 (Activation 2), Tasks 182 and 183 on
 2026-12-14, and Task 19 on 2026-12-14. On 2026-12-14 v0.13.2 was re-scoped to what `main` holds
 plus Task 19's freminal-side phases: Tasks 141 and 103 moved to v0.13.3, and 142–145, 180 and
-181 to v0.13.4. Every version not yet activated (v0.14.0 onward) is an
+181 to v0.13.4. v0.13.3 is fully decomposed:
+
+- Tasks 141, 103, 133 and 185 were decomposed on 2026-12-17.
+- Tasks 186–188 were decomposed on 2026-12-18.
+- Tasks 102, 104 and 146 were decomposed on 2026-12-18 (maintainer: decomposed, not started).
+  They stay `Planned` until work starts.
+
+Every version not yet activated (v0.14.0 onward) is an
 **enriched stub**: goal, task summary, and every durable design decision captured, but **no subtask
 decomposition** — that happens in a dedicated session when the version is activated, against
 the code as it then exists. Capturing a durable decision in a far-term stub is expected;
@@ -290,7 +297,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 190 | Kitty 1.0 Input Protocols (TENTATIVE)       | `PLAN_VERSION_130_4.md` (Task 190)            | Tentative   | kitty 1.0; Tasks 128–130, 141 |
 | 191 | Kitty 1.0 Text & Rendering (TENTATIVE)      | `PLAN_VERSION_130_4.md` (Task 191)            | Tentative   | kitty 1.0; Task 104           |
 | 192 | Kitty 1.0 Small Additions (TENTATIVE)       | `PLAN_VERSION_130_4.md` (Task 192)            | Tentative   | kitty 1.0; Tasks 105, 135     |
-| 146 | Kitty Clipboard (OSC 5522)                  | `PLAN_VERSION_130_3.md` (Task 146)            | Planned     | Tasks 129, 130, 133           |
+| 146 | Kitty Clipboard (OSC 5522)                  | `PLAN_VERSION_130_3.md` (Task 146)            | Planned     | Tasks 102.1-102.4, 133        |
 | 147 | v0.13.0 Correctness Cleanup                 | `PLAN_VERSION_130_0_b.md` (Task 147)          | Complete    | Tasks 130, 131                |
 | 148 | Security & Fuzz Findings Remediation        | `PLAN_VERSION_130_0_b.md` (Task 148)          | Complete    | None                          |
 | 149 | zbus 6 Migration & Notification Backends    | `PLAN_VERSION_130_0_b.md` (Task 149)          | Complete    | Task 138                      |
@@ -974,7 +981,7 @@ Update this section as tasks complete:
 - `Documents/PLAN_VERSION_130_0_b.md` — v0.13.0 tasks 138–140, 147–151 (complete)
 - `Documents/PLAN_VERSION_130_1.md` — v0.13.1 tasks (134–137, 152–159)
 - `Documents/PLAN_VERSION_130_2.md` — v0.13.2 "Clipboard, Changelog & Website" (97, 160–179, 182–184; Task 19 phases A and C)
-- `Documents/PLAN_VERSION_130_3.md` — v0.13.3 (141, 103, 133, 185 activated 2026-12-17; 186–188 on 2026-12-18; 102, 104, 146 stubs)
+- `Documents/PLAN_VERSION_130_3.md` — v0.13.3 (141, 103, 133, 185 activated 2026-12-17; 186–188 on 2026-12-18; 102, 104, 146 decomposed 2026-12-18, not started)
 - `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stubs (105, 142–145, 180, 181, 189; kitty 1.0 watch 190–192)
 - `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (stubs, Tasks 78–83, 96)
 - `Documents/PLAN_VERSION_150.md` — v0.15.0 "Remote" (stub, Task 86)
