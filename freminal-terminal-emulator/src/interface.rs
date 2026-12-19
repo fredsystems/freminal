@@ -82,10 +82,15 @@ struct ExtraCursorsKey {
 }
 
 impl ExtraCursorsKey {
-    fn matches(&self, other: &Self) -> bool {
-        self.generation == other.generation
-            && self.visibility == other.visibility
-            && Arc::ptr_eq(&self.colors, &other.colors)
+    fn matches(
+        &self,
+        generation: u64,
+        colors: &Arc<ResolvedColors>,
+        visibility: ExtraCursorVisibility,
+    ) -> bool {
+        self.generation == generation
+            && self.visibility == visibility
+            && Arc::ptr_eq(&self.colors, colors)
     }
 }
 
@@ -1334,20 +1339,24 @@ impl TerminalEmulator {
         scroll_offset: usize,
         resolved_colors: &Arc<ResolvedColors>,
     ) -> Arc<ExtraCursors> {
-        let key = ExtraCursorsKey {
-            generation: self.internal.handler.multi_cursor_generation(),
-            colors: Arc::clone(resolved_colors),
-            visibility: if scroll_offset == 0 {
-                ExtraCursorVisibility::Live
-            } else {
-                ExtraCursorVisibility::ScrolledBack
-            },
+        let generation = self.internal.handler.multi_cursor_generation();
+        let visibility = if scroll_offset == 0 {
+            ExtraCursorVisibility::Live
+        } else {
+            ExtraCursorVisibility::ScrolledBack
         };
+        // The hit path runs every frame: compare in place, without building a
+        // key (which would clone the colour `Arc`).
         if let Some((cached_key, extras)) = &self.extra_cursors_cache
-            && cached_key.matches(&key)
+            && cached_key.matches(generation, resolved_colors, visibility)
         {
             return Arc::clone(extras);
         }
+        let key = ExtraCursorsKey {
+            generation,
+            colors: Arc::clone(resolved_colors),
+            visibility,
+        };
         let (text, cursor) = self.internal.handler.multi_cursor_colors();
         let runs = match key.visibility {
             ExtraCursorVisibility::Live => self.internal.handler.multi_cursor_runs(),

@@ -711,6 +711,20 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `103.C
 - **Verification:** every row within 15 %, or the regression explained and fixed.
 - **Scheduling:** this task, before 103.9.
 
+**Done (2026-12-18).** Base `b9e0ae79` (a `git archive` copy) against the branch head after
+103.6, two interleaved passes, then three interleaved passes of the two rows near the gate,
+PSI `some avg10` under 1.3 for the confirming runs. Every `bench_build_snapshot*`,
+`instanced_bg`, `instanced_fg` and `damage_decision` row was within 15 % except two that
+were confirmed close to it: `damage_decision/cursor_only_steady_glide` 13.85 -> 15.85 ns
+(+14.4 %) and `build_snapshot_80x24_clean` 108 -> 123 ns (+14 %). Both were fixed in the
+same commit as this note: `cursor_only_damage` again holds the original no-extras body
+(the extras variant delegates to it), now 13.8 ns; the extras snapshot cache compares in
+place on a hit instead of building a key that clones the colour `Arc`, now 114.6 ns
+(+6 %). Others (min of passes, base -> head): `build_bg_instances` 80x24 53.2 -> 55.7 ns,
+200x50 91.1 -> 98.7 ns; `build_fg_instances` 80x24 0.751 -> 0.783 ms, 200x50 0.884 ->
+0.935 ms; `evaluate_dirty_steady_frame` 60.6 -> 63.7 ns; `build_snapshot_80x24_dirty`
+12.80 -> 13.05 µs.
+
 ---
 
 ## Task 133 — Shared Consent Prompt (stub, v0.13.3)

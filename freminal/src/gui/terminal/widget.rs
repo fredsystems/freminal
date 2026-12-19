@@ -2747,11 +2747,21 @@ pub(super) fn cursor_only_damage(
     vp_top_px: f32,
     fb_height_px: i32,
 ) -> crate::gui::renderer::PaneFrameDamage {
-    cursor_only_damage_with_extras(
-        current,
-        previous,
-        ExtraQuads::NONE,
-        (vp_left_px, vp_top_px, fb_height_px),
+    let current_cell = current.as_damage_cell();
+    // Stack storage: `current` first, then `previous` when one was drawn. With
+    // no previous quad the placeholder second slot is left out of the slice.
+    let pair = [
+        current_cell,
+        previous.map_or(current_cell, CursorQuadRect::as_damage_cell),
+    ];
+    let cells: &[(f32, f32, f32, f32)] = previous.map_or(&pair[..1], |_| &pair[..]);
+    crate::gui::renderer::PaneFrameDamage::CursorOnly(
+        crate::gui::renderer::PaneDamageRect::from_cursor_cells(
+            vp_left_px,
+            vp_top_px,
+            fb_height_px,
+            cells,
+        ),
     )
 }
 
@@ -2786,22 +2796,7 @@ pub(super) fn cursor_only_damage_with_extras(
             ),
         );
     }
-    let current_cell = current.as_damage_cell();
-    // Stack storage: `current` first, then `previous` when one was drawn. With
-    // no previous quad the placeholder second slot is left out of the slice.
-    let pair = [
-        current_cell,
-        previous.map_or(current_cell, CursorQuadRect::as_damage_cell),
-    ];
-    let cells: &[(f32, f32, f32, f32)] = previous.map_or(&pair[..1], |_| &pair[..]);
-    crate::gui::renderer::PaneFrameDamage::CursorOnly(
-        crate::gui::renderer::PaneDamageRect::from_cursor_cells(
-            vp_left_px,
-            vp_top_px,
-            fb_height_px,
-            cells,
-        ),
-    )
+    cursor_only_damage(current, previous, vp_left_px, vp_top_px, fb_height_px)
 }
 
 /// The current/previous screen-row span for each of [`build_bounded_damage`]'s
