@@ -17,7 +17,7 @@ use freminal_common::{
         cell_width::CellWidth,
         charset::CharsetState,
         command_block::CommandBlock,
-        consent::{ConsentDecision, ConsentId, ConsentProtocol, SessionChoice},
+        consent::{ConsentAnswer, ConsentId, ConsentProtocol, SessionChoice},
         cursor::CursorPos,
         format_tag::FormatTag,
         ftcs::FtcsState,
@@ -540,12 +540,13 @@ impl TerminalHandler {
             .withdraw(id, &mut self.window_commands);
     }
 
-    /// Route the user's answer to request `id` to the request's owner.
+    /// Route the answer to request `id` (the user's decision, or the reason
+    /// nobody was asked) to the request's owner.
     ///
-    /// The receipt names the owner and the decision; an id that is not
+    /// The receipt names the owner and the answer; an id that is not
     /// pending (unknown, already answered or withdrawn) is ignored.
-    pub fn deliver_consent(&mut self, id: ConsentId, decision: ConsentDecision) -> ConsentReceipt {
-        self.consent_requests.deliver(id, decision)
+    pub fn deliver_consent(&mut self, id: ConsentId, answer: ConsentAnswer) -> ConsentReceipt {
+        self.consent_requests.deliver(id, answer)
     }
 
     /// Create a new terminal handler with the specified dimensions

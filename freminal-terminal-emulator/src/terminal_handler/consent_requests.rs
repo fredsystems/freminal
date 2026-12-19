@@ -14,7 +14,9 @@
 use std::collections::HashMap;
 
 use freminal_common::buffer_states::{
-    consent::{ConsentDecision, ConsentId, ConsentProtocol, SessionChoice},
+    consent::{
+        ConsentAnswer, ConsentDecision, ConsentId, ConsentNotAsked, ConsentProtocol, SessionChoice,
+    },
     window_manipulation::WindowManipulation,
 };
 
@@ -36,19 +38,27 @@ pub enum ConsentRefused {
     IdsExhausted,
 }
 
-/// What the registry made of a consent decision.
+/// What the registry made of a consent answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
 pub enum ConsentReceipt {
-    /// The request was pending. It is no longer pending, and `owner` is the
-    /// subsystem that made it.
+    /// The request was pending and the user decided. It is no longer pending,
+    /// and `owner` is the subsystem that made it.
     Delivered {
         /// The subsystem the request was made for.
         owner: ProtocolOwner,
         /// How the user answered.
         decision: ConsentDecision,
     },
-    /// No pending request has this id; the decision was ignored.
+    /// The request was pending and nobody was asked. It is no longer pending,
+    /// and `owner` is the subsystem that made it.
+    NotAsked {
+        /// The subsystem the request was made for.
+        owner: ProtocolOwner,
+        /// Why no prompt was shown.
+        reason: ConsentNotAsked,
+    },
+    /// No pending request has this id; the answer was ignored.
     Ignored,
 }
 
@@ -121,18 +131,22 @@ impl ConsentRequests {
         }
     }
 
-    /// The user answered request `id` with `decision`.
+    /// Request `id` was settled with `answer`: the user's decision, or the
+    /// reason nobody was asked.
     ///
     /// A pending request is forgotten and returned with its owner, so one
     /// answer is accepted once. An id that is not pending is ignored and
-    /// logged without the decision.
-    pub fn deliver(&mut self, id: ConsentId, decision: ConsentDecision) -> ConsentReceipt {
+    /// logged without the answer.
+    pub fn deliver(&mut self, id: ConsentId, answer: ConsentAnswer) -> ConsentReceipt {
         self.pending.remove(&id).map_or_else(
             || {
-                tracing::debug!("consent decision for a request that is not pending; ignored");
+                tracing::debug!("consent answer for a request that is not pending; ignored");
                 ConsentReceipt::Ignored
             },
-            |owner| ConsentReceipt::Delivered { owner, decision },
+            |owner| match answer {
+                ConsentAnswer::Decided(decision) => ConsentReceipt::Delivered { owner, decision },
+                ConsentAnswer::NotAsked(reason) => ConsentReceipt::NotAsked { owner, reason },
+            },
         )
     }
 }
@@ -169,7 +183,7 @@ mod tests {
         let second = ask(&mut requests, &mut out);
         let third = ask(&mut requests, &mut out);
         requests.withdraw(first, &mut out);
-        let _ = requests.deliver(second, ConsentDecision::Allowed);
+        let _ = requests.deliver(second, ConsentAnswer::Decided(ConsentDecision::Allowed));
         let fourth = ask(&mut requests, &mut out);
         let fifth = ask(&mut requests, &mut out);
 
@@ -220,7 +234,7 @@ mod tests {
         out.clear();
 
         requests.withdraw(ConsentId::new(99), &mut out);
-        let _ = requests.deliver(id, ConsentDecision::Denied);
+        let _ = requests.deliver(id, ConsentAnswer::Decided(ConsentDecision::Denied));
         requests.withdraw(id, &mut out);
         requests.withdraw(id, &mut out);
 
@@ -241,14 +255,17 @@ mod tests {
             .expect("a request is accepted");
 
         assert_eq!(
-            requests.deliver(id, ConsentDecision::AllowedForSession),
+            requests.deliver(
+                id,
+                ConsentAnswer::Decided(ConsentDecision::AllowedForSession)
+            ),
             ConsentReceipt::Delivered {
                 owner: file_owner(7),
                 decision: ConsentDecision::AllowedForSession,
             }
         );
         assert_eq!(
-            requests.deliver(id, ConsentDecision::Allowed),
+            requests.deliver(id, ConsentAnswer::Decided(ConsentDecision::Allowed)),
             ConsentReceipt::Ignored,
             "an answer is accepted once"
         );
@@ -268,14 +285,52 @@ mod tests {
             .expect("a request is accepted");
 
         assert_eq!(
-            requests.deliver(id, ConsentDecision::Denied),
+            requests.deliver(id, ConsentAnswer::Decided(ConsentDecision::Denied)),
             ConsentReceipt::Delivered {
                 owner: clipboard_owner(9),
                 decision: ConsentDecision::Denied,
             }
         );
         assert_eq!(
-            requests.deliver(id, ConsentDecision::Denied),
+            requests.deliver(id, ConsentAnswer::Decided(ConsentDecision::Denied)),
+            ConsentReceipt::Ignored
+        );
+    }
+
+    #[test]
+    fn a_not_asked_answer_names_the_owner_and_reason_and_frees_the_slot() {
+        let mut requests = ConsentRequests::new();
+        let mut out = Vec::new();
+        let id = requests
+            .request(
+                ConsentProtocol::file_send(),
+                SessionChoice::NotOffered,
+                clipboard_owner(5),
+                &mut out,
+            )
+            .expect("a request is accepted");
+
+        assert_eq!(
+            requests.deliver(
+                id,
+                ConsentAnswer::NotAsked(ConsentNotAsked::PromptQueueFull)
+            ),
+            ConsentReceipt::NotAsked {
+                owner: clipboard_owner(5),
+                reason: ConsentNotAsked::PromptQueueFull,
+            }
+        );
+        assert!(requests.pending.is_empty(), "the slot is free");
+        assert_eq!(
+            requests.deliver(
+                id,
+                ConsentAnswer::NotAsked(ConsentNotAsked::ReportBudgetFull)
+            ),
+            ConsentReceipt::Ignored,
+            "a second answer is ignored"
+        );
+        assert_eq!(
+            requests.deliver(id, ConsentAnswer::Decided(ConsentDecision::Allowed)),
             ConsentReceipt::Ignored
         );
     }
@@ -288,7 +343,7 @@ mod tests {
         requests.withdraw(id, &mut out);
 
         assert_eq!(
-            requests.deliver(id, ConsentDecision::Allowed),
+            requests.deliver(id, ConsentAnswer::Decided(ConsentDecision::Allowed)),
             ConsentReceipt::Ignored
         );
     }
@@ -300,15 +355,21 @@ mod tests {
         let id = ask(&mut requests, &mut out);
 
         assert_eq!(
-            requests.deliver(ConsentId::new(0), ConsentDecision::Allowed),
+            requests.deliver(
+                ConsentId::new(0),
+                ConsentAnswer::Decided(ConsentDecision::Allowed)
+            ),
             ConsentReceipt::Ignored
         );
         assert_eq!(
-            requests.deliver(ConsentId::new(2), ConsentDecision::Allowed),
+            requests.deliver(
+                ConsentId::new(2),
+                ConsentAnswer::Decided(ConsentDecision::Allowed)
+            ),
             ConsentReceipt::Ignored
         );
         assert_eq!(
-            requests.deliver(id, ConsentDecision::Denied),
+            requests.deliver(id, ConsentAnswer::Decided(ConsentDecision::Denied)),
             ConsentReceipt::Delivered {
                 owner: file_owner(1),
                 decision: ConsentDecision::Denied,
@@ -364,7 +425,7 @@ mod tests {
             .map(|_| ask(&mut requests, &mut out))
             .collect();
 
-        let _ = requests.deliver(ids[0], ConsentDecision::Denied);
+        let _ = requests.deliver(ids[0], ConsentAnswer::Decided(ConsentDecision::Denied));
         assert!(
             requests
                 .request(

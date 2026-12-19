@@ -411,7 +411,7 @@ mod tests {
     fn both_resets_leave_a_pending_consent_request_pending() {
         use crate::terminal_handler::{ConsentReceipt, ProtocolOwner, SessionKey};
         use freminal_common::buffer_states::{
-            consent::{ConsentDecision, ConsentProtocol, SessionChoice},
+            consent::{ConsentAnswer, ConsentDecision, ConsentProtocol, SessionChoice},
             window_manipulation::WindowManipulation,
         };
 
@@ -433,7 +433,7 @@ mod tests {
             handler.reset(kind);
 
             assert_eq!(
-                handler.deliver_consent(id, ConsentDecision::Allowed),
+                handler.deliver_consent(id, ConsentAnswer::Decided(ConsentDecision::Allowed)),
                 ConsentReceipt::Delivered {
                     owner,
                     decision: ConsentDecision::Allowed

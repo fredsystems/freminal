@@ -19,7 +19,7 @@ use arc_swap::ArcSwap;
 use crossbeam_channel::{Receiver, RecvError, Sender, TryRecvError, unbounded};
 use freminal_common::args::Args;
 use freminal_common::buffer_states::command_block::CommandBlock;
-use freminal_common::buffer_states::consent::{ConsentDecision, ConsentId};
+use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentId, ConsentNotAsked};
 use freminal_common::buffer_states::modes::sync_updates::SynchronizedUpdates;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::buffer_states::progress::ProgressReport;
@@ -650,7 +650,8 @@ fn run_paced_retry(emulator: &mut TerminalEmulator) -> Receiver<std::time::Insta
 /// `budget`, and send it to the GUI.
 ///
 /// A command dropped over its class cap is counted and, when it is a consent
-/// request, answered `Denied` to its owner instead of being sent.
+/// request, answered "not asked" to its owner instead of being sent; that
+/// answer's receipt is returned.
 fn forward_window_command(
     emulator: &mut TerminalEmulator,
     budget: &WindowCommandBudget,
@@ -659,7 +660,7 @@ fn forward_window_command(
     window_cmd_tx: &Sender<WindowCommand>,
     dropped_reports: &AtomicU64,
     dropped_viewport: &AtomicU64,
-) {
+) -> Option<ConsentReceipt> {
     let wc = classify_window_command(cmd);
     // Both classes are capped.  Reports because each one makes the GUI answer
     // through `input_tx`; Viewport commands because they can carry large
@@ -671,10 +672,10 @@ fn forward_window_command(
             CommandClass::Report => dropped_reports,
             CommandClass::Viewport => dropped_viewport,
         };
-        let _receipt = refuse_dropped_command(emulator, &wc, counter);
-        return;
+        return refuse_dropped_command(emulator, &wc, counter);
     }
     send_or_log!(window_cmd_tx, wc, "Failed to send window command to GUI");
+    None
 }
 
 /// What an input event did to the scrollback rows the idle tick maintains.
@@ -1408,8 +1409,9 @@ fn note_dropped_command(dropped: &AtomicU64, class: CommandClass) {
 /// refuse it when it is a consent request.
 ///
 /// A dropped consent request never reaches the GUI, so no prompt will ever
-/// answer it; the emulator that is waiting is told `Denied`, the same answer a
-/// user's Deny gives. The request's contents are not logged.
+/// answer it; the emulator that is waiting is told no one was asked
+/// ([`ConsentNotAsked::ReportBudgetFull`]), which is not the user's `Denied`.
+/// The request's contents are not logged.
 fn refuse_dropped_command(
     emulator: &mut TerminalEmulator,
     wc: &WindowCommand,
@@ -1418,25 +1420,26 @@ fn refuse_dropped_command(
     note_dropped_command(dropped, CommandClass::of(wc));
     let id = consent_to_refuse(wc)?;
     tracing::debug!("consent request dropped over budget; refusing");
-    Some(apply_consent_decision(
+    Some(apply_consent_answer(
         emulator,
         id,
-        ConsentDecision::Denied,
+        ConsentAnswer::NotAsked(ConsentNotAsked::ReportBudgetFull),
     ))
 }
 
-/// Hand the user's answer to consent request `id` to the emulator, whose
-/// registry routes it to the request's owner.
+/// Hand the answer to consent request `id` (the user's decision, or the reason
+/// no prompt was shown) to the emulator, whose registry routes it to the
+/// request's owner.
 ///
 /// The receipt names the owner it was delivered to, or says the id was not
 /// pending; the registry has already acted on it, so callers have nothing
 /// further to do with it.
-pub(in crate::gui) fn apply_consent_decision(
+pub(in crate::gui) fn apply_consent_answer(
     emulator: &mut TerminalEmulator,
     id: ConsentId,
-    decision: ConsentDecision,
+    answer: ConsentAnswer,
 ) -> ConsentReceipt {
-    emulator.receive_consent_decision(id, decision)
+    emulator.receive_consent_answer(id, answer)
 }
 
 /// Already-resolved config values applied once, immediately after a new
@@ -1987,7 +1990,7 @@ fn spawn_pty_consumer_thread(
                 let cmds = std::mem::take(&mut emulator.internal.window_commands);
                 let had_commands = !cmds.is_empty();
                 for cmd in cmds {
-                    forward_window_command(
+                    let _receipt = forward_window_command(
                         emulator,
                         &window_cmd_budget,
                         &mut admitted_consents.borrow_mut(),
@@ -2174,12 +2177,12 @@ fn spawn_pty_consumer_thread(
                             );
                             send_clipboard_reply(clipboard_tx, text);
                         }
-                        InputEvent::Consent { id, decision } => {
-                            // The user's answer to a consent request. The
-                            // handler has routed it to the request's owner and
-                            // forgotten the request; an id that was not pending
-                            // was ignored there.
-                            let _receipt = apply_consent_decision(emulator, id, decision);
+                        InputEvent::Consent { id, answer } => {
+                            // The answer to a consent request. The handler has
+                            // routed it to the request's owner and forgotten
+                            // the request; an id that was not pending was
+                            // ignored there.
+                            let _receipt = apply_consent_answer(emulator, id, answer);
                             // Answered, so a later withdrawal has no prompt to
                             // remove and takes the capped path.
                             admitted_consents.borrow_mut().forget(id);
@@ -4136,8 +4139,10 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_consent_request_is_answered_denied_to_its_owner() {
-        use freminal_common::buffer_states::consent::{ConsentProtocol, SessionChoice};
+    fn a_dropped_consent_request_is_answered_not_asked_to_its_owner() {
+        use freminal_common::buffer_states::consent::{
+            ConsentDecision, ConsentProtocol, SessionChoice,
+        };
         use freminal_terminal_emulator::terminal_handler::{ProtocolOwner, RequestKey, SessionKey};
         let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
         let refused_owner = ProtocolOwner::FileTransfer(SessionKey::new(1));
@@ -4166,18 +4171,20 @@ mod tests {
         assert_eq!(dropped.load(Ordering::Relaxed), 1);
         assert_eq!(
             receipt,
-            Some(ConsentReceipt::Delivered {
+            Some(ConsentReceipt::NotAsked {
                 owner: refused_owner,
-                decision: ConsentDecision::Denied,
+                reason: ConsentNotAsked::ReportBudgetFull,
             })
         );
         assert_eq!(
-            emulator.receive_consent_decision(refused, ConsentDecision::Allowed),
+            emulator
+                .receive_consent_answer(refused, ConsentAnswer::Decided(ConsentDecision::Allowed)),
             ConsentReceipt::Ignored,
             "the refusal already answered it"
         );
         assert_eq!(
-            emulator.receive_consent_decision(other, ConsentDecision::Allowed),
+            emulator
+                .receive_consent_answer(other, ConsentAnswer::Decided(ConsentDecision::Allowed)),
             ConsentReceipt::Delivered {
                 owner: other_owner,
                 decision: ConsentDecision::Allowed,
@@ -4203,7 +4210,9 @@ mod tests {
 
     #[test]
     fn the_consumer_delivers_a_decision_to_the_handler() {
-        use freminal_common::buffer_states::consent::{ConsentProtocol, SessionChoice};
+        use freminal_common::buffer_states::consent::{
+            ConsentDecision, ConsentProtocol, SessionChoice,
+        };
         use freminal_terminal_emulator::terminal_handler::{ProtocolOwner, SessionKey};
         let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
         let owner = ProtocolOwner::FileTransfer(SessionKey::new(8));
@@ -4218,14 +4227,22 @@ mod tests {
             .expect("an id");
 
         assert_eq!(
-            apply_consent_decision(&mut emulator, id, ConsentDecision::AllowedForSession),
+            apply_consent_answer(
+                &mut emulator,
+                id,
+                ConsentAnswer::Decided(ConsentDecision::AllowedForSession)
+            ),
             ConsentReceipt::Delivered {
                 owner,
                 decision: ConsentDecision::AllowedForSession,
             }
         );
         assert_eq!(
-            apply_consent_decision(&mut emulator, id, ConsentDecision::Allowed),
+            apply_consent_answer(
+                &mut emulator,
+                id,
+                ConsentAnswer::Decided(ConsentDecision::Allowed)
+            ),
             ConsentReceipt::Ignored
         );
     }
@@ -4459,7 +4476,7 @@ mod tests {
         let (dropped_reports, dropped_viewport) = (AtomicU64::new(0), AtomicU64::new(0));
         let budget = WindowCommandBudget::default();
         let mut admitted = AdmittedConsents::default();
-        forward_window_command(
+        let _receipt = forward_window_command(
             &mut emulator,
             &budget,
             &mut admitted,
@@ -4473,7 +4490,7 @@ mod tests {
         }
         let _ = rx.try_iter().count();
 
-        forward_window_command(
+        let _receipt = forward_window_command(
             &mut emulator,
             &budget,
             &mut admitted,
@@ -4496,7 +4513,9 @@ mod tests {
     }
 
     #[test]
-    fn forwarding_answers_a_dropped_request_denied_and_sends_nothing() {
+    fn forwarding_answers_a_dropped_request_not_asked_and_sends_nothing() {
+        use freminal_common::buffer_states::consent::ConsentDecision;
+        use freminal_terminal_emulator::terminal_handler::{ProtocolOwner, SessionKey};
         let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
         let (id, request) = emulator_consent_request(&mut emulator);
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -4507,7 +4526,7 @@ mod tests {
         }
         let mut admitted = AdmittedConsents::default();
 
-        forward_window_command(
+        let receipt = forward_window_command(
             &mut emulator,
             &budget,
             &mut admitted,
@@ -4521,9 +4540,17 @@ mod tests {
         assert_eq!(dropped_reports.load(Ordering::Relaxed), 1);
         assert_eq!(admitted.len(), 0, "a dropped request is not recorded");
         assert_eq!(
-            emulator.receive_consent_decision(id, ConsentDecision::Allowed),
+            receipt,
+            Some(ConsentReceipt::NotAsked {
+                owner: ProtocolOwner::FileTransfer(SessionKey::new(1)),
+                reason: ConsentNotAsked::ReportBudgetFull,
+            }),
+            "the owner hears that nobody was asked, not that the user denied"
+        );
+        assert_eq!(
+            emulator.receive_consent_answer(id, ConsentAnswer::Decided(ConsentDecision::Allowed)),
             ConsentReceipt::Ignored,
-            "the owner was already answered Denied"
+            "the owner was already answered"
         );
     }
 

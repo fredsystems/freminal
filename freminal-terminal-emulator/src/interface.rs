@@ -140,7 +140,7 @@ use freminal_buffer::placement_store::{PlaceholderRun, PlacementsGeneration, Res
 
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::command_block::CommandBlock;
-use freminal_common::buffer_states::consent::{ConsentDecision, ConsentId};
+use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentId};
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::modes::{
     alternate_scroll::AlternateScroll, application_escape_key::ApplicationEscapeKey,
@@ -717,17 +717,18 @@ impl TerminalEmulator {
         }
     }
 
-    /// The GUI answered request `id` with `decision`.
+    /// The GUI settled request `id` with `answer`: the user's decision, or the
+    /// reason no prompt was shown.
     ///
-    /// The handler's registry routes the decision to the request's owner and
+    /// The handler's registry routes the answer to the request's owner and
     /// returns it in the receipt. An id that is not pending (never asked,
     /// already answered, or withdrawn) is ignored.
-    pub fn receive_consent_decision(
+    pub fn receive_consent_answer(
         &mut self,
         id: ConsentId,
-        decision: ConsentDecision,
+        answer: ConsentAnswer,
     ) -> ConsentReceipt {
-        self.internal.handler.deliver_consent(id, decision)
+        self.internal.handler.deliver_consent(id, answer)
     }
 
     /// The GUI has translated its row anchors through every reflow up to and
@@ -2271,20 +2272,23 @@ mod tests {
     #[test]
     fn a_decision_for_a_pending_request_is_routed_to_its_owner_once() {
         use crate::terminal_handler::{ProtocolOwner, SessionKey};
-        use freminal_common::buffer_states::consent::ConsentDecision;
+        use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision};
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
         let owner = ProtocolOwner::FileTransfer(SessionKey::new(4));
         let id = ask_consent(&mut emu, owner);
 
         assert_eq!(
-            emu.receive_consent_decision(id, ConsentDecision::AllowedForSession),
+            emu.receive_consent_answer(
+                id,
+                ConsentAnswer::Decided(ConsentDecision::AllowedForSession)
+            ),
             ConsentReceipt::Delivered {
                 owner,
                 decision: ConsentDecision::AllowedForSession
             }
         );
         assert_eq!(
-            emu.receive_consent_decision(id, ConsentDecision::Allowed),
+            emu.receive_consent_answer(id, ConsentAnswer::Decided(ConsentDecision::Allowed)),
             ConsentReceipt::Ignored,
             "an answer is accepted once"
         );
@@ -2293,17 +2297,20 @@ mod tests {
     #[test]
     fn a_decision_for_an_id_not_pending_is_ignored() {
         use crate::terminal_handler::{ProtocolOwner, SessionKey};
-        use freminal_common::buffer_states::consent::{ConsentDecision, ConsentId};
+        use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision, ConsentId};
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
         let owner = ProtocolOwner::FileTransfer(SessionKey::new(4));
         let id = ask_consent(&mut emu, owner);
 
         assert_eq!(
-            emu.receive_consent_decision(ConsentId::new(99), ConsentDecision::Allowed),
+            emu.receive_consent_answer(
+                ConsentId::new(99),
+                ConsentAnswer::Decided(ConsentDecision::Allowed)
+            ),
             ConsentReceipt::Ignored
         );
         assert_eq!(
-            emu.receive_consent_decision(id, ConsentDecision::Denied),
+            emu.receive_consent_answer(id, ConsentAnswer::Decided(ConsentDecision::Denied)),
             ConsentReceipt::Delivered {
                 owner,
                 decision: ConsentDecision::Denied
@@ -2314,10 +2321,13 @@ mod tests {
 
     #[test]
     fn with_nothing_pending_every_decision_is_ignored() {
-        use freminal_common::buffer_states::consent::{ConsentDecision, ConsentId};
+        use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision, ConsentId};
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
         assert_eq!(
-            emu.receive_consent_decision(ConsentId::new(0), ConsentDecision::Allowed),
+            emu.receive_consent_answer(
+                ConsentId::new(0),
+                ConsentAnswer::Decided(ConsentDecision::Allowed)
+            ),
             ConsentReceipt::Ignored
         );
     }

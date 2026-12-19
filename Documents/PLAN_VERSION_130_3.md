@@ -2174,6 +2174,16 @@ listed below.
   - *Recommendation:* the receipt variant.
   - *Scheduling:* maintainer ruling. It lands with 102.8 / 146.14, which first map receipts to
     replies.
+  - *Maintainer ruling (2026-12-19):* add a separate refusal result, distinct from the user's
+    `Denied`. *Done* in Phase 0, because both refusal sites already exist:
+    - `ConsentAnswer::{Decided(ConsentDecision), NotAsked(ConsentNotAsked)}` travels on
+      `InputEvent::Consent`. `InputEvent` does not grow (56 bytes).
+    - `ConsentNotAsked::{ReportBudgetFull, PromptQueueFull}` covers the PTY budget drop and the
+      GUI's per-pane queue cap.
+    - The receipt gains `NotAsked { owner, reason }`.
+    - The user's Cancel still answers `Decided(Denied)`.
+    - A prompt dropped because its pane closed answers nothing, as before.
+    - 102.8 / 146.14 map `NotAsked` to their protocol replies.
 - **102.C8 — Question: replies are framed in 8-bit under S8C1T (review S11).**
   - *Impact:* both specs name the 7-bit `ESC ]` / `ESC \`. 102.8 and 146.12 plan S8C1T framing
     (`freminal-reply-path`) without recording "(differs from kitty)". Framing is also chosen per

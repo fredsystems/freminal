@@ -37,7 +37,7 @@ mod wire;
 
 use std::collections::VecDeque;
 
-use freminal_common::buffer_states::consent::{ConsentDecision, ConsentId};
+use freminal_common::buffer_states::consent::{ConsentId, ConsentNotAsked};
 
 use crate::gui::panes::PaneId;
 
@@ -448,13 +448,13 @@ impl ConsentQueue {
     /// may be queued, from different panes or the same one.
     ///
     /// A pane may have at most [`MAX_QUEUED_CONSENT_PER_PANE`] prompts queued
-    /// (the shown one included). A request over that is denied at once, on its
-    /// own reply path, and never queued, so a program cannot grow the queue
-    /// without bound.
+    /// (the shown one included). A request over that is refused at once as not
+    /// asked ([`ConsentNotAsked::PromptQueueFull`]), on its own reply path, and
+    /// never queued, so a program cannot grow the queue without bound.
     pub(in crate::gui) fn open_protocol(&mut self, prompt: ProtocolPrompt) {
         if self.protocol_prompts_of(prompt.pane()) >= MAX_QUEUED_CONSENT_PER_PANE {
-            tracing::debug!("consent request over the per-pane queue cap; denying");
-            prompt.answer(ConsentDecision::Denied);
+            tracing::debug!("consent request over the per-pane queue cap; refusing");
+            prompt.refuse(ConsentNotAsked::PromptQueueFull);
             return;
         }
         self.append(ConsentRequest::Protocol(prompt));
@@ -701,6 +701,7 @@ mod tests {
     use super::*;
     use crate::gui::close_guard::CloseScope;
     use crate::gui::tabs::TabId;
+    use freminal_common::buffer_states::consent::ConsentAnswer;
 
     fn prompt(tab: u64) -> BroadcastPrompt {
         BroadcastPrompt {
@@ -1591,7 +1592,7 @@ mod tests {
         assert!(matches!(
             rx.try_recv(),
             Ok(freminal_terminal_emulator::io::InputEvent::Consent {
-                decision: ConsentDecision::Denied,
+                answer: ConsentAnswer::NotAsked(ConsentNotAsked::PromptQueueFull),
                 ..
             })
         ));
