@@ -3429,6 +3429,14 @@ a scheduled `146.CN` entry.
     clipboard belongs to the job), together with 146.C1.
   - *Verification:* the job runs the test and it passes.
   - *Scheduling:* this task, with 146.C1, before 146.21.
+- **146.C4 — the macOS test build does not compile.**
+  - *Surface:* 146.8 (`freminal-clipboard/src/lib.rs`): `windows_formats` is compiled under
+    `cfg(test)` on every platform, but the `formats` module it imports was gated off on macOS.
+    Found by `cargo xtask check-macos` after main (with that command) was merged in.
+  - *Impact:* the `macos-latest` CI test job would fail to build `freminal-clipboard`'s tests.
+  - *Fix:* `formats` is also compiled under `cfg(test)`.
+  - *Verification:* `cargo xtask check-macos`, clippy, `check-windows`, the crate's tests.
+  - **Done (2026-12-19)** in its own commit, before 146.7.
 
 ## Task 185 — Layout Picker (stub, v0.13.3)
 

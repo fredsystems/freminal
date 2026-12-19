@@ -18,7 +18,7 @@ mod completion;
 mod error;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod fd_wait;
-#[cfg(any(all(unix, not(target_os = "macos")), windows))]
+#[cfg(any(all(unix, not(target_os = "macos")), windows, test))]
 mod formats;
 mod mime;
 #[cfg(all(unix, not(target_os = "macos")))]
