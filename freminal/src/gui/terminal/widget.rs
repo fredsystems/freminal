@@ -2768,10 +2768,16 @@ pub(super) fn cursor_only_damage(
 /// [`cursor_only_damage`] when the cursor tail also holds extra cursors.
 ///
 /// `extras` carries one rect per run drawn last frame (the pixels to erase)
-/// and per run drawn this frame; they join the main cursor's two quads as
-/// cells of the same union, so the result still names only the old and new
-/// cursor extents and nothing else. `viewport` is
-/// `(vp_left_px, vp_top_px, fb_height_px)`.
+/// and per run drawn this frame, and only when what they draw changed (see
+/// [`ExtraQuads::changed_since`]). Each run, and each of the main cursor's two
+/// quads, is its own rect: the result is a `Region`, never the box spanning
+/// them, so a far-away extra costs only its own pixels. A rect that does not
+/// resolve cannot be bounded, so the result is `Full` rather than dropping it.
+/// `viewport` is `(vp_left_px, vp_top_px, fb_height_px)`.
+///
+/// `Region` is sound on the cursor-only path: damage only decides the clip,
+/// clear and present of the frame, and the aggregator turns it into the same
+/// scissor rects `CursorOnly` yields; the vertex patch is chosen separately.
 ///
 /// Damage classification (`freminal-damage-model`): BOUNDABLE-NOW. With no
 /// extras this is exactly [`cursor_only_damage`]'s allocation-free path.
@@ -2781,22 +2787,23 @@ pub(super) fn cursor_only_damage_with_extras(
     extras: ExtraQuads<'_>,
     (vp_left_px, vp_top_px, fb_height_px): (f32, f32, i32),
 ) -> crate::gui::renderer::PaneFrameDamage {
-    if !extras.is_empty() {
-        let mut cells: Vec<(f32, f32, f32, f32)> =
-            Vec::with_capacity(2 + extras.previous.len() + extras.current.len());
-        cells.push(current.as_damage_cell());
-        cells.extend(previous.map(CursorQuadRect::as_damage_cell));
-        cells.extend(extras.cells());
-        return crate::gui::renderer::PaneFrameDamage::CursorOnly(
-            crate::gui::renderer::PaneDamageRect::from_cursor_cells(
-                vp_left_px,
-                vp_top_px,
-                fb_height_px,
-                &cells,
-            ),
-        );
+    use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
+
+    if extras.is_empty() {
+        return cursor_only_damage(current, previous, vp_left_px, vp_top_px, fb_height_px);
     }
-    cursor_only_damage(current, previous, vp_left_px, vp_top_px, fb_height_px)
+    let main = std::iter::once(current.as_damage_cell())
+        .chain(previous.map(CursorQuadRect::as_damage_cell));
+    let mut rects = Vec::with_capacity(2 + extras.previous.len() + extras.current.len());
+    for cell in main.chain(extras.cells()) {
+        let Some(rect) =
+            PaneDamageRect::from_cursor_cells(vp_left_px, vp_top_px, fb_height_px, &[cell])
+        else {
+            return PaneFrameDamage::Full;
+        };
+        rects.push(rect);
+    }
+    PaneFrameDamage::Region(rects)
 }
 
 /// The current/previous screen-row span for each of [`build_bounded_damage`]'s
@@ -4313,15 +4320,19 @@ impl FreminalTerminalWidget {
                 // that leaves the real position unchanged still repaints
                 // the pixels the last step covered.
                 //
-                // The extras join it the same way: one cell per run drawn last
-                // frame (erased) and per run drawn now.
+                // The extras join it as their own rects, one per run drawn
+                // last frame (erased) and per run drawn now, but only when
+                // what they draw changed: an unchanged extra is already
+                // correct on screen.
                 cache.last_frame_cursor_damage = cursor_only_damage_with_extras(
                     CursorQuadRect::of(&cursor_draw, cell_w, cell_h),
                     cache.previous_cursor_quad,
-                    ExtraQuads {
-                        current: &extra_quads,
-                        previous: &cache.previous_extra_cursors.quads,
-                    },
+                    ExtraQuads::changed_since(
+                        &extra_quads,
+                        &snap.extra_cursors,
+                        extra_appearances.follow_main(),
+                        &cache.previous_extra_cursors,
+                    ),
                     (vp_left_px, vp_top_px, fb_height_px),
                 );
                 // The foreground is not rebuilt here, which is sound because
@@ -8681,9 +8692,17 @@ mod cursor_only_damage_tests {
         );
     }
 
-    /// The damage of an extras-only change is exactly the old run, the new
-    /// run and the two main-cursor cells: a run elsewhere on screen that did
-    /// not change adds nothing, and the rect is the union of those four.
+    /// The rects of a `Region` report.
+    fn rects_of(damage: PaneFrameDamage) -> Vec<PaneDamageRect> {
+        match damage {
+            PaneFrameDamage::Region(rects) => rects,
+            other => panic!("expected Region(_), got {other:?}"),
+        }
+    }
+
+    /// The damage of a changed extra is one rect per main quad and per old and
+    /// new run, never the box spanning them: the pixels between the main
+    /// cursor and the runs are not damaged.
     #[test]
     fn extras_add_only_their_old_and_new_runs() {
         let main = (10.0, 10.0, 10.0, 10.0);
@@ -8699,15 +8718,73 @@ mod cursor_only_damage_tests {
             },
             (0.0, 0.0, FB_HEIGHT),
         );
-        let rect = rect_of(damage);
+        let rects = rects_of(damage);
 
-        assert_eq!(rect, expected(&[main, main, old_run, new_run]));
-        assert!(covers(rect, old_run), "the old run is erased");
-        assert!(covers(rect, new_run), "the new run is painted");
-        // The union stops at the runs: nothing right of the widest run or
-        // below the lowest one is damaged.
-        assert!(!covers(rect, (150.0, 10.0, 10.0, 10.0)));
-        assert!(!covers(rect, (10.0, 150.0, 10.0, 10.0)));
+        assert_eq!(
+            rects,
+            vec![
+                expected(&[main]),
+                expected(&[main]),
+                expected(&[old_run]),
+                expected(&[new_run]),
+            ]
+        );
+        assert!(rects.iter().any(|r| covers(*r, old_run)), "old run erased");
+        assert!(rects.iter().any(|r| covers(*r, new_run)), "new run painted");
+        // The gap between the main cursor and the runs is in no rect.
+        let gap = (30.0, 30.0, 10.0, 10.0);
+        assert!(!rects.iter().any(|r| covers(*r, gap)));
+    }
+
+    /// A blinking main cursor next to a far-away extra that did not change
+    /// damages only the main cursor's own cells: the extra is not in it.
+    #[test]
+    fn a_far_unchanged_extra_does_not_widen_a_main_cursor_blink() {
+        use crate::gui::renderer::ExtraCursorTextOverrides;
+        use crate::gui::terminal::cursor_appearance::CursorAppearance;
+        use freminal_common::buffer_states::multi_cursor::{
+            ExtraCursorRun, ExtraCursorShape, ExtraCursors, ResolvedExtraCursorColor,
+        };
+
+        let main = (10.0, 10.0, 10.0, 10.0);
+        let far_extra = (140.0, 170.0, 30.0, 10.0);
+
+        let cursors = Arc::new(ExtraCursors {
+            runs: vec![ExtraCursorRun {
+                row: 8,
+                left: 14,
+                right: 16,
+                shape: ExtraCursorShape::Block,
+            }]
+            .into_boxed_slice(),
+            text: ResolvedExtraCursorColor::Unset,
+            cursor: ResolvedExtraCursorColor::Unset,
+        });
+        let appearance = CursorAppearance::Hollow;
+        let baseline = ExtraCursorBaseline {
+            cursors: Arc::clone(&cursors),
+            appearance: appearance.clone(),
+            quads: vec![quad(far_extra)],
+            text: ExtraCursorTextOverrides::default(),
+        };
+        // The extra is drawn exactly as before: the same allocation, the same
+        // follow-main appearance and the same rects.
+        let current = [quad(far_extra)];
+        let extras = ExtraQuads::changed_since(&current, &cursors, &appearance, &baseline);
+        assert!(extras.is_empty(), "an unchanged extra is left out");
+
+        let damage = cursor_only_damage_with_extras(
+            quad(main),
+            Some(quad(main)),
+            extras,
+            (0.0, 0.0, FB_HEIGHT),
+        );
+        let rect = rect_of(damage);
+        assert_eq!(rect, expected(&[main, main]));
+        assert!(
+            !covers(rect, far_extra),
+            "the unchanged extra is not damaged"
+        );
     }
 
     /// With the main cursor hidden last frame and this one, the extras still
@@ -8725,7 +8802,23 @@ mod cursor_only_damage_tests {
             },
             (0.0, 0.0, FB_HEIGHT),
         );
-        assert_eq!(rect_of(damage), expected(&[main, run]));
+        assert_eq!(rects_of(damage), vec![expected(&[main]), expected(&[run])]);
+    }
+
+    /// A run that cannot be bounded escalates to `Full` rather than vanishing.
+    #[test]
+    fn an_unresolvable_extra_escalates_to_full() {
+        let main = (10.0, 10.0, 10.0, 10.0);
+        let damage = cursor_only_damage_with_extras(
+            quad(main),
+            None,
+            ExtraQuads {
+                current: &[quad((10.0, 10.0, 10.0, 10.0))],
+                previous: &[],
+            },
+            (0.0, 0.0, 0),
+        );
+        assert_eq!(damage, PaneFrameDamage::Full);
     }
 }
 

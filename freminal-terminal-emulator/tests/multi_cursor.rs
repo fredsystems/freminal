@@ -12,6 +12,8 @@
 //! `CSI > 101 SP q` (the colour pair). The screen is 80 x 24 unless a test
 //! resizes it.
 
+use std::fmt::Write;
+
 use crossbeam_channel::Receiver;
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::interface::TerminalEmulator;
@@ -421,6 +423,48 @@ fn queries_are_answered_in_order() {
     expected.extend(colors("0", "0"));
     expected.extend(reply(">1;2;3;29;30;40;100;101 q"));
     assert_eq!(out, expected);
+}
+
+/// A screen painted cell by cell in two alternating shapes has one run per
+/// cell, far more than the reply cap holds: the reply stops at a whole group,
+/// stays within the cap plus its framing and still ends in ` q`.
+#[test]
+fn a_reply_for_an_alternating_pattern_is_capped_at_a_group_boundary() {
+    const COLS: usize = 400;
+    const ROWS: usize = 100;
+    // The body cap of the reply (`MAX_MULTI_CURSOR_REPLY_BYTES`).
+    const CAP: usize = 64 * 1024;
+    let mut rig = Rig::new();
+    rig.resize(COLS, ROWS);
+    rig.feed(FULL_SCREEN_BLOCK);
+    for row in 1..=ROWS {
+        let mut line = String::from("\x1b[>2");
+        for col in (2..=COLS).step_by(2) {
+            write!(line, ";2:{row}:{col}").expect("writing to a String cannot fail");
+        }
+        line.push_str(" q");
+        assert!(line.len() < 64 * 1024);
+        rig.feed(line.as_bytes());
+    }
+
+    let out = rig.cursors();
+    assert!(
+        out.len() <= CAP + b"\x1b[".len() + b" q".len(),
+        "{}",
+        out.len()
+    );
+    assert!(out.starts_with(b"\x1b[>100;1:4:1:1:1:1;2:4:1:2:1:2;"));
+    let text = String::from_utf8(out).expect("the reply is ASCII");
+    let body = text
+        .strip_prefix("\x1b[")
+        .and_then(|rest| rest.strip_suffix(" q"))
+        .expect("one framed escape ending in ` q`");
+    let groups: Vec<&str> = body.split(';').skip(1).collect();
+    assert!(groups.len() < COLS * ROWS, "the reply is truncated");
+    assert!(
+        groups.iter().all(|g| g.split(':').count() == 6),
+        "every group, the last included, is whole"
+    );
 }
 
 #[test]

@@ -44,7 +44,11 @@ grid of the screen's size, allocated on the first set and freed when empty,
 the colour pair, and a generation bumped only on a real change. Replies go
 through `write_csi_response` (S8C1T-aware, ordered before a following DA1).
 The 100 reply coalesces each shape's cells into one-row type-4 rectangles;
-kitty lists one type-2 point per cell. A rectangle with a 0 top or left is
+kitty lists one type-2 point per cell. Its body is capped at
+`MAX_MULTI_CURSOR_REPLY_BYTES` (64 KiB): whole groups are added until the next
+would pass the cap, so a screen with more runs gets the first ones in
+row-major order and the reply is still one well-formed escape ending in
+` q`; kitty has no cap. A rectangle with a 0 top or left is
 clipped to the screen; kitty skips it. A rectangle with 1-3 numbers is the
 full screen. An unknown shape ignores the sequence, an unknown coordinate type
 ignores that group only. Clears: ED 2/3 and an actual screen switch remove

@@ -703,6 +703,25 @@ the user page, the reference doc and the fragment when it hooks ED 22.
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `103.CN` entry.
 
+**Done (2026-12-18), for 103.2-103.8 and 103.C1; 103.7 is reviewed when it lands.** Findings
+and dispositions, all fixed in the commit carrying this note:
+
+- R1 (blocking): the cursor-only damage unioned every extra and both main quads into one
+  box. Now a `Region` of one rect per main quad and per old/new run, and only when the
+  drawn extras changed (`ExtraQuads::changed_since`); an unchanged far extra no longer
+  widens a blink.
+- R2: the `100` reply had no size cap. `MAX_MULTI_CURSOR_REPLY_BYTES` (64 KiB): built group
+  by group and cut at a group boundary, still one well-formed reply so FIFO holds (differs
+  from kitty, which has no cap; recorded in the reference doc).
+- R3: extras past the visible half of a DECDWL/DECDHL row were drawn outside the pane. Runs
+  and text overrides are clipped to `term_width / 2`.
+- R4: a parser test comment misdescribed the spec example. Corrected.
+- R5: the reference doc placed the DECCOLM hook in `scroll_ops.rs`. Corrected to `mod.rs`.
+- R6: 103.3 moved the pointer-shape and kitty-keyboard stack clears in `reset.rs` into
+  `clear_screen_stacks` to keep `reset()` under the line limit; behaviour-neutral, noted
+  here.
+- R7: `fill_rect`'s unchecked subtraction is now `saturating_sub` with a `debug_assert!`.
+
 ### 103.C1 — Confirm the snapshot and render benchmarks on a quiet machine
 
 - **Surface:** 103.4 and 103.5 (103.6 if it hits the same condition). 103.5's baseline is

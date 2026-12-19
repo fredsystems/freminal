@@ -2817,7 +2817,11 @@ does, not copied. These are the places freminal deliberately differs:
 2. **Query 100 coalesces into rectangles.** The reply lists each shape's cells
    as one-row type-4 rectangles, row-major, with shape 29 reported as 29. kitty
    lists one type-2 point per cell. The sets of cells are the same; the reply is
-   bounded by rows times runs instead of cells.
+   bounded by rows times runs instead of cells. The body is also capped at
+   `MAX_MULTI_CURSOR_REPLY_BYTES` (64 KiB, the order of the CSI input cap):
+   whole groups are added until the next would pass it, so a screen with more
+   runs gets the first ones in row-major order, still as one well-formed
+   escape ending in `SP q`. kitty has no cap.
 3. **A rectangle with a 0 top or left is clipped.** The spec says only the
    intersection with the screen counts, and freminal does that. kitty skips such
    a rectangle entirely.
@@ -2851,7 +2855,8 @@ its animation and reverse-video footnotes (they describe kitty features).
   a dense row-major shape grid of the screen's size, allocated on the first set
   and freed when empty, the colour pair, and a generation bumped only on a real
   change. Clears are hooked in `edit_ops.rs` (ED 2 and 3), `scroll_ops.rs`
-  (an actual screen switch, resize and DECCOLM) and `reset.rs` (RIS and DECSTR).
+  (an actual screen switch and resize), `mod.rs` (DECCOLM) and `reset.rs` (RIS
+  and DECSTR).
   Replies go through `write_csi_response`.
 - **Snapshot** (`TerminalSnapshot::extra_cursors`): cached on the extras
   generation and the resolved-colour identity, so an OSC 4 change rebuilds

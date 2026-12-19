@@ -137,7 +137,10 @@ impl MultiCursorState {
             };
             let (changed, were_set) = fill_slice(span, value);
             changed_total += changed;
-            set_count -= were_set;
+            // Every cell counted as set is part of `set_count`, so it cannot
+            // go below zero; saturate rather than wrap if that ever broke.
+            debug_assert!(were_set <= set_count, "set_count undercounts the grid");
+            set_count = set_count.saturating_sub(were_set);
             if value.is_some() {
                 set_count += span.len();
             }
@@ -330,6 +333,66 @@ impl Iterator for Runs<'_> {
     }
 }
 
+/// The most bytes of the `CSI > 100 SP q` reply body (everything before the
+/// closing ` q`).
+///
+/// A screen can hold one run per alternate cell, so an unbounded reply would be
+/// megabytes the sender chose by painting a pattern; this is the order of the
+/// CSI input cap. kitty has no such cap.
+pub const MAX_MULTI_CURSOR_REPLY_BYTES: usize = 64 * 1024;
+
+/// Whether every run made it into a reply body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplyFit {
+    /// All runs are in the body.
+    Complete,
+    /// The body stops before a run that would pass the cap; `groups` runs are
+    /// in it.
+    Truncated { groups: usize },
+}
+
+/// A `CSI > 100 SP q` reply body and whether it holds every run.
+struct CursorsReply {
+    body: String,
+    fit: ReplyFit,
+}
+
+/// `> 100` then one `SHAPE:4:ROW:LEFT:ROW:RIGHT` group per run (1-based), at
+/// most `max_bytes` long. Stops pulling runs from the iterator at the first
+/// group that does not fit.
+fn cursors_reply_body(
+    runs: impl Iterator<Item = ExtraCursorRun>,
+    max_bytes: usize,
+) -> CursorsReply {
+    let mut body = String::from(">100");
+    let mut group = String::new();
+    let mut groups = 0_usize;
+    for run in runs {
+        group.clear();
+        let _ = write!(
+            group,
+            ";{}:4:{}:{}:{}:{}",
+            run.shape.wire_value(),
+            run.row.saturating_add(1),
+            run.left.saturating_add(1),
+            run.row.saturating_add(1),
+            run.right.saturating_add(1)
+        );
+        if body.len().saturating_add(group.len()) > max_bytes {
+            return CursorsReply {
+                body,
+                fit: ReplyFit::Truncated { groups },
+            };
+        }
+        body.push_str(&group);
+        groups = groups.saturating_add(1);
+    }
+    CursorsReply {
+        body,
+        fit: ReplyFit::Complete,
+    }
+}
+
 /// The wire form of a colour of the pair in the `101` reply.
 fn color_wire(color: ExtraCursorColor) -> String {
     match color {
@@ -372,22 +435,21 @@ impl TerminalHandler {
     /// Answer `CSI > 100 SP q`: `> 100` then one `SHAPE:4:ROW:LEFT:ROW:RIGHT`
     /// group per run, 1-based, row-major.
     ///
-    /// The reply is built in one string. Its length is bounded by the number
-    /// of runs, which is at most the number of cells of the screen, and the
-    /// reply queue drops a reply that exceeds its own byte bound.
+    /// The body is capped at [`MAX_MULTI_CURSOR_REPLY_BYTES`]: groups are added
+    /// whole until the next would pass it, so the reply stays one well-formed
+    /// escape that ends in ` q` and keeps its place in the reply order (a
+    /// reply that was dropped would let a following reply overtake it). A
+    /// screen with more runs than fit gets the first ones in row-major order.
     fn reply_multi_cursors(&self) {
-        let mut body = String::from(">100");
-        for run in self.multi_cursor.runs() {
-            let _ = write!(
-                body,
-                ";{}:4:{}:{}:{}:{}",
-                run.shape.wire_value(),
-                run.row + 1,
-                run.left + 1,
-                run.row + 1,
-                run.right + 1
+        let reply = cursors_reply_body(self.multi_cursor.runs(), MAX_MULTI_CURSOR_REPLY_BYTES);
+        if let ReplyFit::Truncated { groups } = reply.fit {
+            tracing::debug!(
+                groups,
+                cap_bytes = MAX_MULTI_CURSOR_REPLY_BYTES,
+                "multiple-cursors query reply truncated at the byte cap"
             );
         }
+        let mut body = reply.body;
         body.push_str(" q");
         self.write_csi_response(&body);
     }
@@ -677,5 +739,55 @@ mod tests {
         assert_eq!(fill_slice(&mut cells, BLOCK), (2, 1));
         assert_eq!(cells, [BLOCK; 3]);
         assert_eq!(fill_slice(&mut cells, BLOCK), (0, 3));
+    }
+
+    /// `count` one-cell block runs on row 0, columns 0, 1, 2, ... (each group
+    /// is `;1:4:1:C:1:C`, 12 bytes while `C` has one digit).
+    fn one_cell_runs(count: usize) -> impl Iterator<Item = ExtraCursorRun> {
+        (0..count).map(|i| ExtraCursorRun {
+            row: 0,
+            left: i,
+            right: i,
+            shape: ExtraCursorShape::Block,
+        })
+    }
+
+    /// Bytes of the body for `count` single-digit runs: `>100` plus a 12-byte
+    /// group each.
+    const fn body_len(count: usize) -> usize {
+        4 + 12 * count
+    }
+
+    #[test]
+    fn a_reply_that_fits_exactly_at_the_cap_is_complete() {
+        let reply = cursors_reply_body(one_cell_runs(3), body_len(3));
+        assert_eq!(reply.fit, ReplyFit::Complete);
+        assert_eq!(reply.body.len(), body_len(3));
+        assert_eq!(reply.body, ">100;1:4:1:1:1:1;1:4:1:2:1:2;1:4:1:3:1:3");
+    }
+
+    #[test]
+    fn one_group_past_the_cap_is_cut_at_a_group_boundary() {
+        let reply = cursors_reply_body(one_cell_runs(4), body_len(3));
+        assert_eq!(reply.fit, ReplyFit::Truncated { groups: 3 });
+        assert_eq!(reply.body, ">100;1:4:1:1:1:1;1:4:1:2:1:2;1:4:1:3:1:3");
+    }
+
+    #[test]
+    fn the_run_iterator_is_not_drained_past_the_cap() {
+        let mut pulled = 0_usize;
+        let runs = one_cell_runs(1_000_000).inspect(|_| pulled += 1);
+        let reply = cursors_reply_body(runs, body_len(3));
+        assert_eq!(reply.fit, ReplyFit::Truncated { groups: 3 });
+        assert_eq!(pulled, 4, "three kept and the one that did not fit");
+    }
+
+    #[test]
+    fn a_reply_with_no_runs_is_just_the_header() {
+        let reply = cursors_reply_body(std::iter::empty(), MAX_MULTI_CURSOR_REPLY_BYTES);
+        assert_eq!(
+            (reply.body.as_str(), reply.fit),
+            (">100", ReplyFit::Complete)
+        );
     }
 }

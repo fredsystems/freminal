@@ -334,8 +334,8 @@ mod tests {
 
     #[test]
     fn spec_example_point_group_and_rectangle_group() {
-        // The rectangle group has two complete numbers beyond one quad: the
-        // `8` is a remainder of one and is ignored.
+        // The rectangle group `5:6:7:8` is one complete rectangle (top 5, left
+        // 6, bottom 7, right 8) after the type `4`.
         assert_eq!(
             parsed(b">1;2:3:4;4:5:6:7:8"),
             set(

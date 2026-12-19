@@ -333,14 +333,28 @@ pub(in crate::gui::terminal) fn build_extra_cursor_frame(
             .get(snap_row)
             .copied()
             .unwrap_or(LineWidth::Normal);
+        // A double-width row shows only the left half of the columns, each
+        // drawn twice as wide: columns past it would land beyond the pane, so
+        // the run is clipped to the visible half (and dropped if none of it is
+        // visible). This clips the text overrides too, as they come from the
+        // same segments.
+        let double = line_width.is_double_width();
+        let last_visible = if double {
+            (snap.term_width / 2).checked_sub(1)
+        } else {
+            Some(usize::MAX)
+        };
+        let Some(last_visible) = last_visible else {
+            continue;
+        };
+        if run.left > last_visible {
+            continue;
+        }
+        let run_right = run.right.min(last_visible);
         let placement = RunPlacement {
             appearance,
             screen_row,
-            x_scale: if line_width.is_double_width() {
-                2.0
-            } else {
-                1.0
-            },
+            x_scale: if double { 2.0 } else { 1.0 },
             blink_on: *blink_on,
         };
         let cover = ExtraCursorCover::of(appearance);
@@ -350,7 +364,7 @@ pub(in crate::gui::terminal) fn build_extra_cursor_frame(
                 &mut frame,
                 &mut text,
                 &placement,
-                (run.left, run.right),
+                (run.left, run_right),
                 look,
             );
             continue;
@@ -359,7 +373,7 @@ pub(in crate::gui::terminal) fn build_extra_cursor_frame(
         // run splits wherever that changes.
         let mut cells = RowCellColors::new(snap, snap_row);
         let mut segment: Option<(usize, ExtraCursorCellLook)> = None;
-        for col in run.left..=run.right {
+        for col in run.left..=run_right {
             let look =
                 extra_cursor_cell_look(extras, cover, *main_color, || cells.effective_fg(col));
             match segment {
@@ -378,7 +392,7 @@ pub(in crate::gui::terminal) fn build_extra_cursor_frame(
             }
         }
         if let Some((start, open)) = segment {
-            emit_segment(&mut frame, &mut text, &placement, (start, run.right), open);
+            emit_segment(&mut frame, &mut text, &placement, (start, run_right), open);
         }
     }
     frame.text = ExtraCursorTextOverrides::new(text);
@@ -412,6 +426,30 @@ impl ExtraQuads<'_> {
     #[must_use]
     pub(in crate::gui::terminal) const fn is_empty(&self) -> bool {
         self.current.is_empty() && self.previous.is_empty()
+    }
+
+    /// The extras a cursor-only frame must repaint: both sides when what is
+    /// drawn differs from what is on screen, [`Self::NONE`] otherwise.
+    ///
+    /// Differs means a changed allocation or follow-main appearance (the
+    /// colours, the runs, how they are drawn) or a different set of drawn
+    /// rects (a blink phase that hides or shows blinking extras). An extra
+    /// that is drawn the same way as before is already correct on screen, so
+    /// its rect must not widen the damage of a main-cursor blink or move.
+    #[must_use]
+    pub(in crate::gui::terminal) fn changed_since<'a>(
+        current: &'a [CursorQuadRect],
+        cursors: &Arc<ExtraCursors>,
+        follow_main: &CursorAppearance,
+        baseline: &'a ExtraCursorBaseline,
+    ) -> ExtraQuads<'a> {
+        if !extra_cursors_changed(cursors, follow_main, baseline) && current == baseline.quads {
+            return ExtraQuads::NONE;
+        }
+        ExtraQuads {
+            current,
+            previous: &baseline.quads,
+        }
     }
 
     /// The rects as the `(x, y, width, height)` cells
@@ -1463,6 +1501,126 @@ mod tests {
             with_extra_cursor_damage(PaneFrameDamage::Unchanged, extras, 0.0, 0.0, 0),
             PaneFrameDamage::Full,
             "a run that cannot be bounded is never dropped"
+        );
+    }
+
+    // --- what a cursor-only frame repaints ---
+
+    #[test]
+    fn unchanged_extras_are_left_out_of_a_cursor_only_frame() {
+        let cursors = extras(
+            vec![run(0, 0, 0, ExtraCursorShape::Block)],
+            ResolvedExtraCursorColor::Unset,
+        );
+        let appearance = CursorAppearance::Hollow;
+        let mut baseline = baseline_of(&cursors, appearance.clone());
+        baseline.quads = vec![quad(0.0, 0.0)];
+        let same = [quad(0.0, 0.0)];
+        assert!(ExtraQuads::changed_since(&same, &cursors, &appearance, &baseline).is_empty());
+    }
+
+    #[test]
+    fn a_different_drawn_set_or_identity_is_repainted_on_both_sides() {
+        let cursors = extras(
+            vec![run(0, 0, 0, ExtraCursorShape::Block)],
+            ResolvedExtraCursorColor::Unset,
+        );
+        let appearance = CursorAppearance::Hollow;
+        let mut baseline = baseline_of(&cursors, appearance.clone());
+        baseline.quads = vec![quad(0.0, 0.0)];
+
+        // A blink phase that hides the extra: nothing drawn now.
+        let hidden = ExtraQuads::changed_since(&[], &cursors, &appearance, &baseline);
+        assert_eq!((hidden.current.len(), hidden.previous.len()), (0, 1));
+
+        // The same rect with new colours: a new allocation.
+        let recoloured = extras(
+            vec![run(0, 0, 0, ExtraCursorShape::Block)],
+            ResolvedExtraCursorColor::Rgb(1, 2, 3),
+        );
+        let same = [quad(0.0, 0.0)];
+        let got = ExtraQuads::changed_since(&same, &recoloured, &appearance, &baseline);
+        assert_eq!((got.current.len(), got.previous.len()), (1, 1));
+
+        // The same rect with a new follow-main appearance.
+        let got = ExtraQuads::changed_since(&same, &cursors, &CursorAppearance::Hidden, &baseline);
+        assert_eq!((got.current.len(), got.previous.len()), (1, 1));
+    }
+
+    // --- double-width rows ---
+
+    fn double_width_snapshot(
+        runs: Vec<ExtraCursorRun>,
+        cursor: ResolvedExtraCursorColor,
+    ) -> TerminalSnapshot {
+        let mut snap = snapshot_with_cells(blocks(cursor, UNSET, runs), &[]);
+        let mut widths = vec![freminal_terminal_emulator::LineWidth::Normal; 5];
+        widths[1] = freminal_terminal_emulator::LineWidth::DoubleWidth;
+        snap.visible_line_widths = Arc::new(widths);
+        snap
+    }
+
+    /// On a 10-column double-width row only columns 0-4 are visible; a run
+    /// reaching past them is cut at column 4, one wholly past them is gone.
+    #[test]
+    fn a_double_width_row_clips_runs_to_the_visible_half() {
+        let snap = double_width_snapshot(
+            vec![
+                run(1, 3, 8, ExtraCursorShape::Block),
+                run(1, 6, 9, ExtraCursorShape::Block),
+                run(2, 6, 9, ExtraCursorShape::Block),
+            ],
+            UNSET,
+        );
+        let layout = identity_layout(&snap);
+        let got = draws(&snap, &layout, &focused_steady(), CursorBlinkPhase::On);
+        assert_eq!(got.len(), 2, "the run wholly past column 4 is dropped");
+        assert_eq!((got[0].col.to_bits(), got[0].cells), (3.0_f32.to_bits(), 2));
+        assert!((got[0].x_scale - 2.0).abs() < f32::EPSILON);
+        assert_eq!(
+            (got[1].col.to_bits(), got[1].cells),
+            (6.0_f32.to_bits(), 4),
+            "a normal-width row is not clipped"
+        );
+    }
+
+    #[test]
+    fn a_double_width_row_clips_a_special_colour_run_and_its_text() {
+        let red = colored(TerminalColor::Red, TerminalColor::Blue);
+        let mut snap = snapshot_with_cells(
+            blocks(SPECIAL, UNSET, vec![run(1, 2, 9, ExtraCursorShape::Block)]),
+            &[(1, 2, 10, red, FontDecorationFlags::empty())],
+        );
+        let mut widths = vec![freminal_terminal_emulator::LineWidth::Normal; 5];
+        widths[1] = freminal_terminal_emulator::LineWidth::DoubleWidth;
+        snap.visible_line_widths = Arc::new(widths);
+        let layout = identity_layout(&snap);
+        let got = frame(&snap, &layout, &focused_steady(), CursorBlinkPhase::On);
+
+        assert_eq!(got.draws.len(), 1);
+        assert_eq!(
+            (got.draws[0].col.to_bits(), got.draws[0].cells),
+            (2.0_f32.to_bits(), 3)
+        );
+        assert_eq!(
+            got.text
+                .runs()
+                .iter()
+                .map(|r| (r.row, r.left, r.right))
+                .collect::<Vec<_>>(),
+            vec![(1, 2, 4)],
+            "the text override stops at the visible half too"
+        );
+    }
+
+    #[test]
+    fn a_double_width_row_of_width_one_shows_no_extras() {
+        let mut snap = double_width_snapshot(vec![run(1, 0, 0, ExtraCursorShape::Block)], UNSET);
+        snap.term_width = 1;
+        let layout = identity_layout(&snap);
+        assert_eq!(
+            draws(&snap, &layout, &focused_steady(), CursorBlinkPhase::On),
+            Vec::new()
         );
     }
 }
