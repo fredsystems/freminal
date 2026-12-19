@@ -132,7 +132,7 @@ use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite, SelectionShape};
 use crate::reflow_log::{ReflowGeneration, ReflowSince};
 use crate::snapshot::{ProgramStatusEntry, TerminalSnapshot};
 use crate::state::{TerminalSections, internal::TerminalState};
-use crate::terminal_handler::{ConsentReceipt, PtyResizeSend};
+use crate::terminal_handler::{ConsentReceipt, PacedProgress, PtyResizeSend};
 use crossbeam_channel::{Receiver, unbounded};
 use freminal_buffer::buffer::{CommandBlocksGeneration, MappedCell};
 use freminal_buffer::image_store::InlineImage;
@@ -928,6 +928,29 @@ impl TerminalEmulator {
     /// Silently dropped when the handler has no write channel.
     pub fn write_gui_reply(&self, reply: &GuiReply) {
         self.internal.handler.write_gui_reply(reply);
+    }
+
+    /// Write as many chunks of the paced reply streams as the reply queue has
+    /// room for.
+    ///
+    /// Call after every batch of input and PTY reads, and again when
+    /// [`Self::time_until_paced_retry`] elapses. Costs nothing when no stream
+    /// is running.
+    pub fn pump_paced_replies(&mut self) -> PacedProgress {
+        self.internal.handler.pump_paced_replies()
+    }
+
+    /// Time until [`Self::pump_paced_replies`] should run again without any
+    /// new input, so the PTY consumer can arm its idle deadline for it.
+    ///
+    /// `Some(ZERO)` after a pump that yielded at its per-pump bound, so the
+    /// consumer services anything else that is ready and pumps again at once;
+    /// `Some(delay)` while a chunk is staged on a full reply queue; `None`
+    /// otherwise: an emulator with no streams, or whose streams all wait for
+    /// input, asks for no wake.
+    #[must_use]
+    pub const fn time_until_paced_retry(&self) -> Option<Duration> {
+        self.internal.handler.time_until_paced_retry()
     }
 
     /// Return a shared handle to the atomic flag that tracks whether the PTY

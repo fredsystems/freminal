@@ -2012,6 +2012,26 @@ question:
   - The wake is armed only while work is pending.
   - Two owners interleave fairly.
   - Cancelling an owner drops its pending chunks.
+- **Done (2026-12-19).** `terminal_handler/paced_replies.rs`: `PacedReplies` runs up to
+  `MAX_PACED_SOURCES` (32) `PacedSource`s, one per `PacedOwner`, round-robin. `write_paced_osc`
+  (`pty_writer.rs`) queues a chunk only within `PACED_REPLY_IN_FLIGHT_BYTES` (1 MiB) and
+  `PACED_REPLY_IN_FLIGHT_MESSAGES` (256, a quarter of the queue). A chunk that does not fit is
+  staged and never counted as dropped. Added on review: one pump queues at most
+  `MAX_PACED_BYTES_PER_PUMP` (1 MiB) and then yields, so parsing and input interleave with a long
+  stream. The consumer pumps at the top of `post_event` and on the idle arm.
+  - **Retry wake:** `idle_wake_delay` takes the paced retry. The delay is 1 ms, doubling to
+    100 ms while blocked, zero after a yield, and `None` when idle.
+  - **Reset:** RIS and DECSTR keep the sources (Q102.6). `reset()`'s DECAWM line moved into
+    `soft_reset_buffer` to stay under `too_many_lines`.
+  - **Benchmarks:** new `bench_paced_replies` (`pump_idle` about 1 ns). Gate against `2986488a`,
+    alternating three passes each, under 5% on every row:
+
+    | Row                                  | Base (mean) | 102.3 (mean) | Change |
+    | ------------------------------------ | ----------- | ------------ | ------ |
+    | `flood_pipeline/seq_batch64`         | 4.96 ms     | 5.11 ms      | +3%    |
+    | `flood_pipeline/seq_batch1`          | 83.2 µs     | 84.2 µs      | +1.2%  |
+    | `parse_osc_heavy/prompts`            | —           | —            | ±1%    |
+    | `handle_incoming_data` 4096 / mixed  | —           | —            | ±1%    |
 
 ### 102.4 — OSC 5113 and 5522 routing shells (Phase 0, shared with 146)
 

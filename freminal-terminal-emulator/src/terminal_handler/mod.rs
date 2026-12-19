@@ -102,6 +102,12 @@ mod osc;
 pub(crate) use osc::CommandBlockClosure;
 mod osc_colors;
 mod osc_pointer;
+mod paced_replies;
+pub use paced_replies::{
+    MAX_PACED_BYTES_PER_PUMP, MAX_PACED_SOURCES, PACED_REPLY_IN_FLIGHT_BYTES,
+    PACED_REPLY_IN_FLIGHT_MESSAGES, PACED_REPLY_RETRY_MAX, PACED_REPLY_RETRY_MIN, PacedOwner,
+    PacedProgress, PacedReplies, PacedSource, PacedStart, PacedStep,
+};
 mod placement_evictions;
 mod placement_rescale;
 mod pointer_shape_stack;
@@ -496,6 +502,13 @@ pub struct TerminalHandler {
     /// transfer or clipboard request is not screen state and a reset must not
     /// orphan a prompt the GUI is showing.
     consent_requests: ConsentRequests,
+    /// Sources streaming large replies to the child, such as file data or
+    /// clipboard contents, pumped into the reply queue without ever being
+    /// dropped.
+    ///
+    /// Terminal-scoped and not reset: a transfer is not screen state, so RIS
+    /// and DECSTR leave it running.
+    paced_replies: PacedReplies,
 }
 
 impl TerminalHandler {
@@ -590,6 +603,7 @@ impl TerminalHandler {
             program_status: ProgramStatusRecords::new(),
             multi_cursor: multi_cursor::MultiCursorState::default(),
             consent_requests: ConsentRequests::new(),
+            paced_replies: PacedReplies::new(),
         }
     }
 

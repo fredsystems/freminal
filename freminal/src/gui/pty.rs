@@ -586,18 +586,20 @@ enum CompactionBacklog {
 ///
 /// The wake is the earliest of the compaction cadence (only while a backlog
 /// remains) and the exact remaining time of each pending time-driven deadline:
-/// OSC 9;4 progress staleness and the `?2026` synchronized-update timeout.
+/// OSC 9;4 progress staleness, the `?2026` synchronized-update timeout, and the
+/// retry of a paced reply chunk the reply queue had no room for.
 /// `None` for a deadline means "nothing pending", never "fire now".
 fn idle_wake_delay(
     backlog: CompactionBacklog,
     compaction_interval: std::time::Duration,
     progress_deadline: Option<std::time::Duration>,
     sync_deadline: Option<std::time::Duration>,
+    paced_retry: Option<std::time::Duration>,
 ) -> Option<std::time::Duration> {
-    let time_driven = match (progress_deadline, sync_deadline) {
-        (Some(progress), Some(sync)) => Some(progress.min(sync)),
-        (progress, sync) => progress.or(sync),
-    };
+    let time_driven = [progress_deadline, sync_deadline, paced_retry]
+        .into_iter()
+        .flatten()
+        .min();
     match backlog {
         CompactionBacklog::Pending => Some(time_driven.map_or(compaction_interval, |deadline| {
             deadline.min(compaction_interval)
@@ -607,7 +609,8 @@ fn idle_wake_delay(
 }
 
 /// The idle-arm timer for the emulator's current state: [`idle_wake_delay`]
-/// applied to the live progress and synchronized-update deadlines.
+/// applied to the live progress, synchronized-update and paced-reply retry
+/// deadlines.
 fn idle_deadline_for(
     emulator: &TerminalEmulator,
     backlog: CompactionBacklog,
@@ -618,6 +621,7 @@ fn idle_deadline_for(
         compaction_interval,
         emulator.internal.handler.time_until_progress_stale(),
         emulator.time_until_sync_updates_timeout(),
+        emulator.time_until_paced_retry(),
     )
     .map_or_else(crossbeam_channel::never, crossbeam_channel::after)
 }
@@ -1924,6 +1928,11 @@ fn spawn_pty_consumer_thread(
                               arc_swap: &ArcSwap<TerminalSnapshot>,
                               repaint_handle: &OnceLock<(RepaintProxy, WindowId)>,
                               request_repaint: RepaintRequest| {
+                // Every batch of input and PTY reads ends here, so this is where
+                // paced reply streams get their turn: the pump writes replies
+                // only and creates no window command. A no-op with no stream.
+                emulator.pump_paced_replies();
+
                 let cmds = std::mem::take(&mut emulator.internal.window_commands);
                 let had_commands = !cmds.is_empty();
                 for cmd in cmds {
@@ -2349,6 +2358,11 @@ fn spawn_pty_consumer_thread(
                             // pass reports nothing left to compact — otherwise
                             // compression would scan a scrollback full of `Live`
                             // rows and correctly find nothing, wasting the tick.
+                            // A paced reply chunk the reply queue had no room for
+                            // is retried on this wake; it writes replies only, so
+                            // the byte-identical-snapshot rule above holds.
+                            emulator.pump_paced_replies();
+
                             let buffer = emulator.internal.handler.buffer_mut();
                             let compacted = buffer.compact_idle_scrollback(IDLE_COMPACTION_BUDGET);
                             let compressed = if compacted == 0 {
@@ -4701,7 +4715,7 @@ mod tests {
     #[test]
     fn idle_wake_delay_disarms_with_nothing_pending() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, None),
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, None, None),
             None,
             "no backlog and no deadline must keep the idle arm disarmed"
         );
@@ -4710,7 +4724,7 @@ mod tests {
     #[test]
     fn idle_wake_delay_uses_the_compaction_cadence_while_a_backlog_remains() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Pending, MS_100, None, None),
+            idle_wake_delay(CompactionBacklog::Pending, MS_100, None, None, None),
             Some(MS_100)
         );
         // Deadlines farther out than the next slice do not delay the drain.
@@ -4719,7 +4733,8 @@ mod tests {
                 CompactionBacklog::Pending,
                 MS_100,
                 Some(SEC_15),
-                Some(MS_200)
+                Some(MS_200),
+                None
             ),
             Some(MS_100)
         );
@@ -4728,15 +4743,56 @@ mod tests {
     #[test]
     fn idle_wake_delay_arms_for_the_sync_deadline_alone() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, Some(MS_50)),
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, Some(MS_50), None),
             Some(MS_50)
+        );
+    }
+
+    #[test]
+    fn idle_wake_delay_arms_for_the_paced_retry_alone() {
+        assert_eq!(
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, None, Some(MS_50)),
+            Some(MS_50),
+            "a staged paced chunk must wake an otherwise idle pane"
+        );
+    }
+
+    #[test]
+    fn idle_wake_delay_takes_the_earliest_deadline_including_the_paced_retry() {
+        let ms_1 = std::time::Duration::from_millis(1);
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                Some(SEC_15),
+                Some(MS_200),
+                Some(ms_1)
+            ),
+            Some(ms_1),
+            "the paced retry is sooner than progress and sync"
+        );
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Pending,
+                MS_100,
+                Some(MS_50),
+                Some(MS_200),
+                Some(MS_200)
+            ),
+            Some(MS_50),
+            "progress staleness is sooner than a later paced retry"
+        );
+        assert_eq!(
+            idle_wake_delay(CompactionBacklog::Pending, MS_100, None, None, Some(MS_200)),
+            Some(MS_100),
+            "a paced retry later than the compaction slice does not delay the drain"
         );
     }
 
     #[test]
     fn idle_wake_delay_arms_for_the_progress_deadline_alone() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, Some(SEC_15), None),
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, Some(SEC_15), None, None),
             Some(SEC_15)
         );
     }
@@ -4748,7 +4804,8 @@ mod tests {
                 CompactionBacklog::Drained,
                 MS_100,
                 Some(SEC_15),
-                Some(MS_200)
+                Some(MS_200),
+                None
             ),
             Some(MS_200),
             "the sync timeout is sooner than progress staleness"
@@ -4758,7 +4815,8 @@ mod tests {
                 CompactionBacklog::Drained,
                 MS_100,
                 Some(MS_50),
-                Some(MS_200)
+                Some(MS_200),
+                None
             ),
             Some(MS_50),
             "progress staleness is sooner than the sync timeout"
@@ -4768,7 +4826,8 @@ mod tests {
                 CompactionBacklog::Pending,
                 MS_100,
                 Some(MS_200),
-                Some(MS_50)
+                Some(MS_50),
+                None
             ),
             Some(MS_50),
             "a deadline sooner than the compaction slice wins over the cadence"
@@ -4782,7 +4841,8 @@ mod tests {
                 CompactionBacklog::Drained,
                 MS_100,
                 None,
-                Some(std::time::Duration::ZERO)
+                Some(std::time::Duration::ZERO),
+                None
             ),
             Some(std::time::Duration::ZERO),
             "an already-due sync timeout must fire immediately, not disarm"
@@ -4803,6 +4863,51 @@ mod tests {
             idle_deadline_for(&emu, CompactionBacklog::Pending, MS_100).capacity(),
             Some(1),
             "a pending backlog re-arms at the compaction cadence"
+        );
+    }
+
+    #[test]
+    fn idle_deadline_for_arms_only_while_a_paced_chunk_is_staged() {
+        use freminal_terminal_emulator::terminal_handler::{
+            PACED_REPLY_IN_FLIGHT_MESSAGES, PacedOwner, PacedSource, PacedStep, SessionKey,
+        };
+
+        /// Emits the same small body forever.
+        struct Endless;
+        impl PacedSource for Endless {
+            fn next_chunk(&mut self, out: &mut String) -> PacedStep {
+                out.push_str("5113;x");
+                PacedStep::Emitted
+            }
+        }
+
+        let (mut emu, write_rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.build_snapshot();
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, MS_100).capacity(),
+            Some(0),
+            "no stream: no wake"
+        );
+
+        let owner = PacedOwner::FileTransfer(SessionKey::new(1));
+        let _ = emu
+            .internal
+            .handler
+            .start_paced_replies(owner, Box::new(Endless));
+        emu.pump_paced_replies();
+        assert_eq!(write_rx.len(), PACED_REPLY_IN_FLIGHT_MESSAGES);
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, MS_100).capacity(),
+            Some(1),
+            "a staged chunk arms the idle wake"
+        );
+
+        emu.internal.handler.cancel_paced_replies(owner);
+        emu.pump_paced_replies();
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, MS_100).capacity(),
+            Some(0),
+            "a cancelled stream wakes nothing"
         );
     }
 
@@ -5217,7 +5322,13 @@ mod tests {
         // The idle delay the wake arm would choose is exactly that remaining time.
         let progress = emu.internal.handler.time_until_progress_stale();
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, progress, Some(aged)),
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                progress,
+                Some(aged),
+                None
+            ),
             Some(aged)
         );
         assert_eq!(

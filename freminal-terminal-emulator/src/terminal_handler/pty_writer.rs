@@ -23,6 +23,7 @@ use crate::interface::MAX_QUEUED_REPLY_BYTES;
 use crate::io::{GuiReply, Osc99CloseTracking, WindowStateReport};
 
 use super::TerminalHandler;
+use super::paced_replies::{PACED_REPLY_IN_FLIGHT_BYTES, PACED_REPLY_IN_FLIGHT_MESSAGES};
 
 /// A dropped-reply warning is logged for the first drop and then once per this
 /// many drops; the rest are logged at debug level.
@@ -36,6 +37,26 @@ const DROPPED_REPLY_WARN_INTERVAL: u64 = 1024;
 /// impossible by the budget.
 const fn reply_exceeds_byte_budget(queued: usize, len: usize) -> bool {
     queued > 0 && queued.saturating_add(len) > MAX_QUEUED_REPLY_BYTES
+}
+
+/// Whether queueing a paced chunk of `len` bytes behind `queued` already-queued
+/// reply bytes would exceed `PACED_REPLY_IN_FLIGHT_BYTES`.
+///
+/// An empty queue admits any one chunk, however large, like
+/// [`reply_exceeds_byte_budget`].
+const fn paced_exceeds_byte_ceiling(queued: usize, len: usize) -> bool {
+    queued > 0 && queued.saturating_add(len) > PACED_REPLY_IN_FLIGHT_BYTES
+}
+
+/// What [`TerminalHandler::write_paced_osc`] did with a chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PacedWrite {
+    /// The chunk is on the reply queue.
+    Queued,
+    /// The queue has no room for it now; retry later.
+    NoRoom,
+    /// Nothing will ever read the queue.
+    Closed,
 }
 
 impl TerminalHandler {
@@ -217,6 +238,54 @@ impl TerminalHandler {
         buf.extend_from_slice(body.as_bytes());
         buf.extend_from_slice(self.st_response());
         self.write_bytes_to_pty(&buf);
+    }
+
+    /// Write one chunk of a paced reply stream as an OSC response, without
+    /// ever dropping it.
+    ///
+    /// Framed exactly like [`Self::write_osc_response`].  The chunk is admitted
+    /// only while paced chunks stay within their share of the reply queue:
+    /// `PACED_REPLY_IN_FLIGHT_BYTES` of queued bytes (an empty queue admits any
+    /// one chunk) and fewer than `PACED_REPLY_IN_FLIGHT_MESSAGES` queued
+    /// messages.  A chunk that does not fit is reported as
+    /// [`PacedWrite::NoRoom`] for the caller to retry; it is never counted in
+    /// [`Self::dropped_replies`].  Without a byte budget (headless, tests) only
+    /// the message bound applies.
+    pub(super) fn write_paced_osc(&self, body: &str) -> PacedWrite {
+        let Some(tx) = &self.write_tx else {
+            return PacedWrite::Closed;
+        };
+        if tx.len() >= PACED_REPLY_IN_FLIGHT_MESSAGES {
+            return PacedWrite::NoRoom;
+        }
+        let mut buf = Vec::with_capacity(4 + body.len());
+        buf.extend_from_slice(self.osc_response());
+        buf.extend_from_slice(body.as_bytes());
+        buf.extend_from_slice(self.st_response());
+
+        if let Some(budget) = &self.reply_budget {
+            // This thread is the only adder and the writer only subtracts, so
+            // the value can only fall between this load and the add below.
+            let queued = budget.load(Ordering::Relaxed);
+            if paced_exceeds_byte_ceiling(queued, buf.len()) {
+                return PacedWrite::NoRoom;
+            }
+            // Counted before the send, as in `write_bytes_to_pty`.
+            budget.fetch_add(buf.len(), Ordering::Relaxed);
+        }
+        let len = buf.len();
+        match tx.try_send(PtyWrite::Write(buf)) {
+            Ok(()) => PacedWrite::Queued,
+            Err(err) => {
+                if let Some(budget) = &self.reply_budget {
+                    budget.fetch_sub(len, Ordering::Relaxed);
+                }
+                match err {
+                    TrySendError::Full(_) => PacedWrite::NoRoom,
+                    TrySendError::Disconnected(_) => PacedWrite::Closed,
+                }
+            }
+        }
     }
 
     /// Serialise a GUI-originated reply and write it to the PTY.

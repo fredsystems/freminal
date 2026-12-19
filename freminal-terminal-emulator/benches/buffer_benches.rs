@@ -1658,6 +1658,81 @@ fn bench_kitty_place(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// bench_paced_replies
+//
+// The paced reply stream (large replies written to the child without ever
+// being dropped), measured at two points:
+//
+// - `pump_idle`: one pump of a handler with no source. The PTY consumer calls
+//   the pump on every pass of its loop, so this is the cost every pane pays
+//   whether or not a transfer is running.
+// - `drain_64_chunks`: one source emitting 64 bodies of about 5.5 KiB (a
+//   4096-byte file chunk after base64, plus keys) into an unbounded reply
+//   channel, pumped to completion. The setup drains the channel and builds the
+//   source, so the timed region is the pump alone.
+// ---------------------------------------------------------------
+fn bench_paced_replies(c: &mut Criterion) {
+    use freminal_common::pty_write::PtyWrite;
+    use freminal_terminal_emulator::terminal_handler::{
+        PacedOwner, PacedProgress, PacedSource, PacedStep, SessionKey, TerminalHandler,
+    };
+    use std::collections::VecDeque;
+
+    const CHUNKS: usize = 64;
+    const BODY_BYTES: usize = 5_500;
+
+    struct Bodies(VecDeque<String>);
+
+    impl PacedSource for Bodies {
+        fn next_chunk(&mut self, out: &mut String) -> PacedStep {
+            self.0.pop_front().map_or(PacedStep::Done, |body| {
+                out.push_str(&body);
+                PacedStep::Emitted
+            })
+        }
+    }
+
+    let mut group = c.benchmark_group("bench_paced_replies");
+
+    group.bench_function("pump_idle", |b| {
+        let mut handler = TerminalHandler::new(80, 24);
+        b.iter(|| std::hint::black_box(handler.pump_paced_replies()));
+    });
+
+    group.throughput(Throughput::Bytes(
+        u64::try_from(CHUNKS * BODY_BYTES).unwrap(),
+    ));
+    group.bench_function("drain_64_chunks", |b| {
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.set_write_tx(tx);
+        let bodies: VecDeque<String> = (0..CHUNKS)
+            .map(|i| format!("5113;i={i};{}", "A".repeat(BODY_BYTES)))
+            .collect();
+        let owner = PacedOwner::FileTransfer(SessionKey::new(1));
+
+        // One pump, outside timing, to confirm the whole run is written.
+        let _ = handler.start_paced_replies(owner, Box::new(Bodies(bodies.clone())));
+        assert_eq!(handler.pump_paced_replies(), PacedProgress::Idle);
+        assert_eq!(rx.try_iter().count(), CHUNKS);
+
+        b.iter_batched(
+            || {
+                while rx.try_recv().is_ok() {}
+                Bodies(bodies.clone())
+            },
+            |source| {
+                let _ = handler.start_paced_replies(owner, Box::new(source));
+                std::hint::black_box(handler.pump_paced_replies())
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // bench_insert_text_over_images
 //
 // The cost of writing ordinary text onto a screen that carries images:
@@ -2188,6 +2263,7 @@ criterion_group!(
         bench_build_snapshot_command_blocks,
         bench_build_snapshot_images,
         bench_kitty_place,
+        bench_paced_replies,
         bench_insert_text_over_images,
         bench_sustained_output_at_capacity,
         bench_flood_pipeline,
