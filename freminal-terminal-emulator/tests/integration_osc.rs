@@ -8,7 +8,7 @@
 use freminal_terminal_emulator::ansi::FreminalAnsiParser;
 
 #[test]
-fn osc8_valid_hyperlink_sequence() {
+fn osc8_hyperlink_trace_names_the_sequence_but_not_the_url() {
     let seq = b"\x1b]8;;https://example.com\x07Click Here\x1b]8;;\x07";
     let mut parser = FreminalAnsiParser::default();
     for b in seq {
@@ -16,9 +16,14 @@ fn osc8_valid_hyperlink_sequence() {
     }
     let trace = parser.current_trace_str();
     assert!(
-        trace.contains("https://example.com"),
-        "Trace missing URL: {trace}"
+        trace.contains("OSC 8 (") && trace.contains("bytes, redacted)"),
+        "Trace missing redaction label: {trace}"
     );
+    assert!(
+        !trace.contains("example.com"),
+        "Trace holds the URL: {trace}"
+    );
+    // Text between the sequences is not part of either, so it stays.
     assert!(trace.contains("Click"), "Trace missing hyperlink text");
 }
 
@@ -33,7 +38,7 @@ fn osc8_malformed_sequence_enters_invalid_state() {
 }
 
 #[test]
-fn osc1337_file_inline_contains_params() {
+fn osc1337_file_trace_names_the_sequence_but_not_the_file() {
     let seq = b"\x1b]1337;File=name=test.txt;size=10;inline=1:\x07";
     let mut parser = FreminalAnsiParser::default();
     for b in seq {
@@ -41,12 +46,12 @@ fn osc1337_file_inline_contains_params() {
     }
     let recent = parser.current_trace_str();
     assert!(
-        recent.contains("1337"),
-        "Trace should contain 1337 identifier"
+        recent.contains("OSC 1337 (") && recent.contains("bytes, redacted)"),
+        "Trace missing redaction label: {recent}"
     );
     assert!(
-        recent.contains("name=test.txt"),
-        "Trace missing filename: {recent}"
+        !recent.contains("test.txt"),
+        "Trace holds the filename: {recent}"
     );
 }
 

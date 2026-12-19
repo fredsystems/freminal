@@ -16,6 +16,34 @@
 //! sequence. Sub-parsers render diagnostics from the bytes they already
 //! accumulate, via the bounded helpers below.
 
+use crate::ansi_components::osc::OscTraceLabel;
+
+/// The most bytes [`SequenceTracer::redact_string`] can keep after the label.
+const MAX_KEEP_TAIL: usize = 8;
+
+/// What a redacted string sequence is called in the trace.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum StringLabel {
+    /// An OSC, named by its number when that is safe to say.
+    Osc(OscTraceLabel),
+    /// A device control string. Its body is always content (sixel, DECRQSS,
+    /// tmux-wrapped sequences of any kind), so it has no allowlist.
+    Dcs,
+    /// An application program command (kitty graphics and others). Always
+    /// content, for the same reason as [`Self::Dcs`].
+    Apc,
+}
+
+impl std::fmt::Display for StringLabel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Osc(label) => label.fmt(f),
+            Self::Dcs => f.write_str("DCS"),
+            Self::Apc => f.write_str("APC"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SequenceTracer {
     buf: [u8; 8192],
@@ -66,32 +94,64 @@ impl SequenceTracer {
     }
 
     /// Replace the bytes of the string sequence begun by [`Self::begin_string`]
-    /// with `name (N bytes, redacted)`, keeping the last `keep_tail` bytes
+    /// with `label (N bytes, redacted)`, keeping the last `keep_tail` bytes
     /// as they are.
     ///
     /// For a sequence whose content must never reach a log. Nothing of it
     /// stays in the ring, so no later diagnostic can show it, whichever
     /// sequence fails next. `N` is the sequence's true length, even past the
     /// ring's size, which it replaces whole.
-    pub(crate) fn redact_string(&mut self, keep_tail: usize, name: &str) {
-        let all = self.to_bytes();
-        let tail = all
-            .get(all.len().saturating_sub(keep_tail)..)
-            .unwrap_or_default();
+    ///
+    /// Works in place on the ring, so the cost is the label plus the kept
+    /// tail, not the ring's size: strings that are redacted routinely (every
+    /// title, hyperlink and prompt mark) must not copy 8 KiB each time.
+    /// `keep_tail` is at most [`MAX_KEEP_TAIL`]; a larger value is lowered to
+    /// it. The kept bytes are pushed again after the label, so `pushed` keeps
+    /// counting one per byte and a later [`Self::begin_string`] that reaches
+    /// back into them still finds its introducer.
+    pub(crate) fn redact_string(&mut self, keep_tail: usize, label: impl std::fmt::Display) {
+        let cap = self.buf.len();
+        let keep_tail = keep_tail.min(MAX_KEEP_TAIL);
+        let tail_len = keep_tail.min(self.len);
+
+        let mut tail = [0_u8; MAX_KEEP_TAIL];
+        let tail_start = (self.idx + cap - tail_len) % cap;
+        for (offset, slot) in tail.iter_mut().take(tail_len).enumerate() {
+            *slot = self.buf[(tail_start + offset) % cap];
+        }
+
         let string_len = self
             .pushed
             .wrapping_sub(self.string_start)
             .saturating_sub(keep_tail);
-        let in_ring = string_len.min(self.len.saturating_sub(keep_tail));
-        let kept = self.len.saturating_sub(keep_tail).saturating_sub(in_ring);
-        let mut bytes = all.get(..kept).unwrap_or_default().to_vec();
-        bytes.extend_from_slice(format!("{name} ({string_len} bytes, redacted)").as_bytes());
-        bytes.extend_from_slice(tail);
-        self.clear();
-        let from = bytes.len().saturating_sub(self.buf.len());
-        for &b in bytes.get(from..).unwrap_or_default() {
+        let in_ring = string_len.min(self.len - tail_len);
+
+        // Step back over the string's bytes that are still in the ring and the
+        // tail, then write the label and the tail where they were.
+        let removed = in_ring + tail_len;
+        self.idx = (self.idx + cap - removed) % cap;
+        self.len -= removed;
+
+        let text = format!("{label} ({string_len} bytes, redacted)");
+        for &b in text.as_bytes() {
             self.push(b);
         }
+        for &b in tail.iter().take(tail_len) {
+            self.push(b);
+        }
+    }
+
+    /// Forget the newest byte, as if it had not been pushed.
+    ///
+    /// For a byte that was traced but not consumed, because the caller will
+    /// feed it again: it must not appear twice.
+    pub(crate) const fn drop_last_byte(&mut self) {
+        if self.len == 0 {
+            return;
+        }
+        self.idx = (self.idx + self.buf.len() - 1) % self.buf.len();
+        self.len -= 1;
+        self.pushed = self.pushed.wrapping_sub(1);
     }
 
     #[must_use]
@@ -618,5 +678,140 @@ mod tests {
         }
         tracer.redact_string(0, "OSC 7501");
         assert_eq!(tracer.as_str(), "OSC 7501 (20000 bytes, redacted)");
+    }
+
+    fn push_all(tracer: &mut SequenceTracer, bytes: &[u8]) {
+        for &b in bytes {
+            tracer.push(b);
+        }
+    }
+
+    /// A tracer whose ring is full and whose next write is `back` bytes
+    /// before the end of the buffer, so what is pushed next crosses the wrap.
+    fn full_tracer_wrapping_in(back: usize) -> SequenceTracer {
+        let mut tracer = SequenceTracer::new();
+        for _ in 0..(8192 - back) {
+            tracer.push(b'x');
+        }
+        tracer
+    }
+
+    #[test]
+    fn redact_string_spanning_the_wrap_point_is_replaced() {
+        // The string starts two bytes before the end of the buffer and
+        // continues past it.
+        let mut tracer = full_tracer_wrapping_in(4);
+        push_all(&mut tracer, b"ab\x1b]");
+        tracer.begin_string(2);
+        push_all(&mut tracer, b"SECRETSECRET");
+        tracer.redact_string(0, "OSC 52");
+        let label = "OSC 52 (14 bytes, redacted)";
+        let expected = format!("{}ab{label}", "x".repeat(8192 - 2 - label.len()));
+        assert_eq!(tracer.as_str(), expected);
+        assert!(!tracer.as_str().contains("SECRET"));
+    }
+
+    #[test]
+    fn redact_string_keeps_a_prefix_that_spans_the_wrap_point() {
+        // "ab" sits on either side of the end of the buffer.
+        let mut tracer = full_tracer_wrapping_in(1);
+        push_all(&mut tracer, b"ab\x1b]");
+        tracer.begin_string(2);
+        push_all(&mut tracer, b"SECRET");
+        tracer.redact_string(0, "OSC 52");
+        let label = "OSC 52 (8 bytes, redacted)";
+        let bytes = tracer.to_bytes();
+        assert_eq!(bytes.len(), 8192);
+        assert!(bytes.ends_with(format!("ab{label}").as_bytes()));
+        assert!(bytes.starts_with(b"xxxx"));
+    }
+
+    #[test]
+    fn redact_string_keeps_the_tail_across_the_wrap_point() {
+        let mut tracer = full_tracer_wrapping_in(3);
+        push_all(&mut tracer, b"\x1b]SECRET\x1b[");
+        // Begun at the introducer, ten bytes back.
+        tracer.begin_string(10);
+        tracer.redact_string(2, "OSC 52");
+        assert!(tracer.as_str().ends_with("OSC 52 (8 bytes, redacted)\x1b["));
+        assert!(!tracer.as_str().contains("SECRET"));
+    }
+
+    #[test]
+    fn redact_string_longer_than_the_ring_keeps_one_or_two_tail_bytes() {
+        for (keep_tail, tail) in [(1_usize, &b"\x1b"[..]), (2, &b"\x1b["[..])] {
+            let mut tracer = SequenceTracer::new();
+            push_all(&mut tracer, b"before\x1b]");
+            tracer.begin_string(2);
+            for _ in 0..20_000 {
+                tracer.push(b'S');
+            }
+            push_all(&mut tracer, tail);
+            tracer.redact_string(keep_tail, "X");
+            assert_eq!(
+                tracer.as_str(),
+                format!(
+                    "X ({} bytes, redacted){}",
+                    20_002,
+                    String::from_utf8_lossy(tail)
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn redact_string_with_a_label_longer_than_the_ring_keeps_its_newest_bytes() {
+        let mut tracer = SequenceTracer::new();
+        push_all(&mut tracer, b"before\x1b]");
+        tracer.begin_string(2);
+        push_all(&mut tracer, b"SECRET\x1b[");
+        let long = "L".repeat(9000);
+        tracer.redact_string(2, &long);
+        let text = format!("{long} (8 bytes, redacted)\x1b[");
+        assert_eq!(tracer.as_str(), text[text.len() - 8192..]);
+    }
+
+    #[test]
+    fn redact_string_lowers_an_oversized_keep_tail() {
+        let mut tracer = SequenceTracer::new();
+        push_all(&mut tracer, b"0123456789\x1b]");
+        tracer.begin_string(2);
+        tracer.redact_string(100, "X");
+        // Only the last eight bytes are kept; the string's length counts the
+        // rest.
+        assert!(tracer.as_str().ends_with("(0 bytes, redacted)456789\x1b]"));
+    }
+
+    #[test]
+    fn two_redacted_sequences_in_a_row_stay_consistent() {
+        let mut tracer = SequenceTracer::new();
+        push_all(&mut tracer, b"\x1b]");
+        tracer.begin_string(2);
+        push_all(&mut tracer, b"1;S1\x1b]");
+        tracer.redact_string(2, "A");
+        // The kept `ESC ]` is the introducer of the second sequence.
+        tracer.begin_string(2);
+        push_all(&mut tracer, b"2;S2");
+        tracer.redact_string(0, "B");
+        assert_eq!(
+            tracer.as_str(),
+            "A (6 bytes, redacted)B (6 bytes, redacted)"
+        );
+    }
+
+    #[test]
+    fn drop_last_byte_forgets_the_newest_byte_only() {
+        let mut tracer = SequenceTracer::new();
+        tracer.drop_last_byte();
+        assert_eq!(tracer.as_str(), "");
+
+        push_all(&mut tracer, b"x\x1b[");
+        tracer.drop_last_byte();
+        assert_eq!(tracer.as_str(), "x\x1b");
+        // Fed again, it is there once; positions still line up.
+        tracer.push(b'[');
+        tracer.begin_string(2);
+        tracer.redact_string(0, "OSC");
+        assert_eq!(tracer.as_str(), "xOSC (2 bytes, redacted)");
     }
 }
