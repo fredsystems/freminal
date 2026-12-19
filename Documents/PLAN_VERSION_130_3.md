@@ -3145,6 +3145,31 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
 - **What:** registered formats per MIME type, `CF_UNICODETEXT` for text, PNG for `image/png`, and
   listing. There is no PRIMARY.
 - **Tests:** mapping unit tests; the `windows-latest` CI job; `cargo xtask check-windows`.
+- **Done (2026-12-19).** New `freminal-clipboard/src/windows/` on `clipboard-win` `=5.5.0`
+  (BSL-1.0, already in the graph through arboard), safe API only. `Clipboard::windows` and
+  `BackendKind::Windows`; `freminal-windowing/src/clipboard.rs` picks it for a Windows display
+  and falls back to arboard. The pure rules live in the platform-neutral `windows_formats.rs`
+  (tested on Linux): text spellings → `CF_UNICODETEXT`, `image/png` → `PNG`, `text/html` →
+  `HTML Format`, other names → a format registered under the name (up to 255 characters).
+  - **Like arboard:** operations are synchronous, open with five retries and a null owner, and a
+    text read or write uses `CF_UNICODETEXT` with no size cap.
+  - **Writes** place each format once (`MAX_WRITE_FORMATS` 32); a write succeeds when at least
+    one format is placed, else `NotRepresentable` (and the clipboard is not emptied). HTML is
+    written with `clipboard-win`'s CF_HTML wrapper, so it reads back as the
+    `StartHTML..EndHTML` document, not byte-identical.
+  - **Registration budget:** registered ids are session-wide and never released, and the names
+    come from programs in the terminal, so the process registers at most
+    `MAX_REGISTERED_FORMAT_NAMES` (256) distinct names; a name already on the clipboard costs
+    nothing. The same exhaustion exists for X11 atoms: 146.C2.
+  - **Reads:** sizes are checked with `raw::size` before copying; a MIME read over 64 MiB fails
+    `TooLarge`. Listing maps standard and registered ids back (`MAX_LISTED_FORMATS` 1024). No
+    PRIMARY.
+  - **Not verified:** nothing here has run on Windows. The live test (skipped unless
+    `FREMINAL_WINDOWS_CLIPBOARD_TEST=1`) only compiles under `check-windows`. A null-owner
+    write follows arboard but Microsoft documents that it can fail; 146.20 checks it on a real
+    machine. CI does not set the variable: 146.C3.
+  - **Verification:** `cargo xtask test` (15,767), clippy, `check-windows`, machete,
+    `cargo deny check`; `unsafe` scan identical to `a16fc390`.
 
 ### 146.9 — Windowing exposure
 
@@ -3344,6 +3369,24 @@ a scheduled `146.CN` entry.
   - *Verification:* the CI job runs it and fails when the test is broken on purpose (checked
     locally).
   - *Scheduling:* this task, before 146.21.
+- **146.C2 — X11 atoms are created without a bound across writes.**
+  - *Surface:* 146.6 (`x11/owner.rs`, `intern_many` on every `set_content`); found while
+    reviewing 146.8's registration budget.
+  - *Impact:* every new name a program offers creates a permanent atom on the X server. Each
+    write is capped (`MAX_OFFERED_NAMES`), but repeated writes with fresh names grow the user's
+    X server without limit.
+  - *Fix:* a process-lifetime budget of 256 created names, as on Windows. A name the server
+    already knows (`InternAtom` with only-if-exists) costs nothing; past the budget, a new name
+    is not offered.
+  - *Verification:* unit tests at the cap, one past, and for a known name; the live X11 test.
+  - *Scheduling:* this task, right after 146.8.
+- **146.C3 — CI does not run the live Windows clipboard test.**
+  - *Surface:* 146.8 (`windows/live_tests.rs`, gated on `FREMINAL_WINDOWS_CLIPBOARD_TEST=1`).
+  - *Impact:* the Windows backend's clipboard calls are only compile-checked.
+  - *Fix:* set the variable for the test step of the `windows-latest` job (the runner's
+    clipboard belongs to the job), together with 146.C1.
+  - *Verification:* the job runs the test and it passes.
+  - *Scheduling:* this task, with 146.C1, before 146.21.
 
 ## Task 185 — Layout Picker (stub, v0.13.3)
 

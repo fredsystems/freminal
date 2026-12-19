@@ -33,5 +33,9 @@ wayland-client.workspace = true
 wayland-protocols.workspace = true
 x11rb.workspace = true
 
+# The Windows clipboard backend registers a format per MIME type.
+[target.'cfg(windows)'.dependencies]
+clipboard-win.workspace = true
+
 [lints]
 workspace = true
