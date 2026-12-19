@@ -1515,7 +1515,7 @@ impl freminal_windowing::App for FreminalGui {
 
     /// The answer to a clipboard read the GUI asked for: the reply to an OSC 52
     /// query, or a paste the user asked for. See [`super::clipboard_reads`].
-    fn on_clipboard_text(
+    fn on_clipboard_read(
         &mut self,
         window_id: WindowId,
         token: freminal_windowing::ReadToken,
@@ -2632,7 +2632,7 @@ impl freminal_windowing::App for FreminalGui {
             );
             // The OSC 52 queries the drain collected are answered by a clipboard
             // read, which is asynchronous: request it now, the answer comes to
-            // `on_clipboard_text`.
+            // `on_clipboard_read`.
             win.clipboard_reads
                 .queue_osc52_queries(&mut window_manipulation_events.osc52_events);
             super::clipboard_reads::request_queued(&mut win, window_id, handle);
@@ -4207,7 +4207,7 @@ impl freminal_windowing::App for FreminalGui {
             // Drain the active pane's pending pastes, oldest first: ones the
             // windowing layer injected as an `Event::Paste`, or ones a bound
             // `Paste` / `PasteUnsafe` asked for, whose read finished in
-            // `on_clipboard_text`. Use the already-read text; do not re-read
+            // `on_clipboard_read`. Use the already-read text; do not re-read
             // the clipboard here. Each paste carries the guard mode it is to
             // run under. A flagged paste opens the paste prompt, and
             // `take_pending_paste` yields nothing while it is queued, so the

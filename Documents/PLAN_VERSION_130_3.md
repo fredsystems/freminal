@@ -3178,6 +3178,20 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   callback; re-exports), and tests.
 - **What:** the 146.4 API, routed through the event loop the way the text API is.
 - **Tests:** the operations reach the clipboard; completions are delivered to the right window.
+- **Done (2026-12-19).** `WindowHandle::{set_clipboard_content, request_clipboard_mime_list,
+  request_clipboard_mime, clipboard_mime_support}` and the matching `WindowOp`s. Reads share the
+  text path's token and pending bookkeeping (`ReadRequest`); a content write returns a
+  `WriteToken` and its result reaches the new `App::on_clipboard_write` once, on the same turn.
+  `App::on_clipboard_text` is renamed `on_clipboard_read` (the GUI's body unchanged). MIME types
+  are re-exported. MIME reads use extension traits so `paste.rs`'s test doubles are untouched.
+  - **Tests:** unit tests for routing, single delivery to the right window, distinct tokens and
+    write results; `clipboard_mime_support` is unit-tested for the no-clipboard case and live for
+    `AnyMime` (a `WindowHandle` needs a live event loop). The live Wayland test now covers the
+    round trip deferred from 146.5 on both selections: the app's `image/png` plus an alias plus
+    `text/plain` read byte-identical by `wl-paste`, and a `wl-copy -t image/png` listed and read
+    byte-identical by the app.
+  - **Verification:** `cargo xtask test` (15,781), clippy, `check-windows`, `check-docs`,
+    `test-wayland` (3 runs by the implementer, 1 by the task lead), `unsafe` scan identical.
 
 ### 146.10 — Protocol types and parser
 

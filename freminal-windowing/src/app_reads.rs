@@ -15,6 +15,11 @@
 //! a paste cannot take an application read's answer, or the reverse: each side
 //! takes only the reads it recorded.
 //!
+//! The application's content writes are paired with their answer here too:
+//! a write is applied on the event loop and its result (the protocol's DONE or
+//! an error) goes back to the application under the [`WriteToken`] it was
+//! given.
+//!
 //! Every request is answered exactly once, with the window it was made for,
 //! whether or not that window still exists. The application decides what a
 //! closed window's answer is worth; dropping it here would leave the
@@ -25,11 +30,13 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 use freminal_clipboard::{
-    BackendFailure, ClipboardError, CompletedRead, ReadOutcome, ReadToken, SelectionKind,
+    BackendFailure, ClipboardContent, ClipboardError, CompletedRead, ReadOutcome, ReadToken,
+    SelectionKind,
 };
 use tracing::debug;
 
-use crate::clipboard::ReadSource;
+use crate::WriteToken;
+use crate::clipboard::{AppReadSource, ContentWriter, ReadRequest, ReadSource};
 
 /// The most application reads that may be waiting at once.
 ///
@@ -47,6 +54,7 @@ pub const MAX_PENDING_APP_READS: usize = 16;
 #[derive(Debug, Default)]
 pub struct AppTokens {
     next: Cell<u64>,
+    next_write: Cell<u64>,
 }
 
 impl AppTokens {
@@ -55,6 +63,14 @@ impl AppTokens {
         let token = self.next.get();
         self.next.set(token.wrapping_add(1));
         ReadToken(token)
+    }
+
+    /// The next unused token for a write. Writes count separately from
+    /// reads: the two token types are never compared.
+    pub fn allocate_write(&self) -> WriteToken {
+        let token = self.next_write.get();
+        self.next_write.set(token.wrapping_add(1));
+        WriteToken(token)
     }
 }
 
@@ -69,6 +85,67 @@ pub struct AppReadAnswer<K> {
     pub kind: SelectionKind,
     /// What the read produced.
     pub outcome: ReadOutcome,
+}
+
+/// The result of one application write.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AppWriteAnswer<K> {
+    /// The window the request was made for.
+    pub window: K,
+    /// The token [`AppTokens::allocate_write`] gave the request.
+    pub token: WriteToken,
+    /// The selection that was written.
+    pub kind: SelectionKind,
+    /// Whether the clipboard took the content.
+    pub result: Result<(), ClipboardError>,
+}
+
+/// The application's writes that have been applied and whose results have not
+/// been handed out.
+///
+/// A write finishes inside the call that applies it (the clipboard answers
+/// DONE or an error before returning), so there is no waiting state: a result
+/// is held only from the apply to the next [`Self::take_answers`].
+pub struct AppWrites<K> {
+    done: Vec<AppWriteAnswer<K>>,
+}
+
+impl<K> Default for AppWrites<K> {
+    fn default() -> Self {
+        Self { done: Vec::new() }
+    }
+}
+
+impl<K> AppWrites<K> {
+    /// Writes `content` to `kind` on `writer` for `window`, and holds the
+    /// result to be answered under `token`.
+    ///
+    /// A refused write is logged at `debug` with the error kind only, never
+    /// the content.
+    pub fn write(
+        &mut self,
+        writer: &mut impl ContentWriter,
+        window: K,
+        kind: SelectionKind,
+        content: &ClipboardContent,
+        token: WriteToken,
+    ) {
+        let result = writer.write_content(kind, content);
+        if let Err(error) = &result {
+            debug!(?kind, %error, "application clipboard write failed");
+        }
+        self.done.push(AppWriteAnswer {
+            window,
+            token,
+            kind,
+            result,
+        });
+    }
+
+    /// Takes the results held, in the order the writes were applied.
+    pub fn take_answers(&mut self) -> Vec<AppWriteAnswer<K>> {
+        std::mem::take(&mut self.done)
+    }
 }
 
 /// A request that is waiting for its clipboard read.
@@ -111,9 +188,10 @@ impl<K: Copy> AppReads<K> {
     /// that the clipboard answers at once is never refused for its size.
     pub fn request(
         &mut self,
-        source: &mut impl ReadSource,
+        source: &mut impl AppReadSource,
         window: K,
         kind: SelectionKind,
+        what: &ReadRequest,
         token: ReadToken,
     ) {
         if self.waiting.len() >= MAX_PENDING_APP_READS {
@@ -132,7 +210,7 @@ impl<K: Copy> AppReads<K> {
             });
             return;
         }
-        let read = source.request_text(kind);
+        let read = source.request_read(kind, what);
         self.waiting.insert(read, Waiting { window, token });
     }
 
@@ -186,14 +264,18 @@ impl<K: Copy + Eq + Hash> AppReads<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clipboard::{ReadBackend, Reads};
+    use crate::clipboard::{MimeReadBackend, ReadBackend, Reads};
     use crate::paste::{PasteWindow, PendingPastes};
+    use freminal_clipboard::MimeType;
+    use std::sync::Arc;
 
     /// A [`ReadSource`] whose reads are completed by the test.
     #[derive(Default)]
     struct FakeSource {
         next: u64,
         requested: Vec<(SelectionKind, ReadToken)>,
+        /// What each request asked for, in order.
+        asked: Vec<ReadRequest>,
         held: Vec<CompletedRead>,
         /// When set, every request is completed with this outcome before
         /// `request_text` returns (arboard's shape).
@@ -215,6 +297,13 @@ mod tests {
                 kind,
                 outcome,
             });
+        }
+    }
+
+    impl AppReadSource for FakeSource {
+        fn request_read(&mut self, kind: SelectionKind, request: &ReadRequest) -> ReadToken {
+            self.asked.push(request.clone());
+            self.request_text(kind)
         }
     }
 
@@ -285,7 +374,13 @@ mod tests {
     fn a_completed_read_is_answered_under_the_apps_token_for_its_window() {
         let mut source = FakeSource::default();
         let mut reads = AppReads::<u32>::default();
-        reads.request(&mut source, 7, SelectionKind::Clipboard, ReadToken(42));
+        reads.request(
+            &mut source,
+            7,
+            SelectionKind::Clipboard,
+            &ReadRequest::Text,
+            ReadToken(42),
+        );
         assert_eq!(
             source.requested,
             [(SelectionKind::Clipboard, ReadToken(1000))]
@@ -317,7 +412,13 @@ mod tests {
         // wake.
         let mut source = FakeSource::default();
         let mut reads = AppReads::<u32>::default();
-        reads.request(&mut source, 1, SelectionKind::Primary, ReadToken(5));
+        reads.request(
+            &mut source,
+            1,
+            SelectionKind::Primary,
+            &ReadRequest::Text,
+            ReadToken(5),
+        );
         source.held.push(CompletedRead {
             token: ReadToken(1000),
             kind: SelectionKind::Primary,
@@ -334,8 +435,20 @@ mod tests {
     fn two_requests_are_matched_to_their_own_answers_out_of_order() {
         let mut source = FakeSource::default();
         let mut reads = AppReads::<u32>::default();
-        reads.request(&mut source, 1, SelectionKind::Clipboard, ReadToken(10));
-        reads.request(&mut source, 2, SelectionKind::Clipboard, ReadToken(11));
+        reads.request(
+            &mut source,
+            1,
+            SelectionKind::Clipboard,
+            &ReadRequest::Text,
+            ReadToken(10),
+        );
+        reads.request(
+            &mut source,
+            2,
+            SelectionKind::Clipboard,
+            &ReadRequest::Text,
+            ReadToken(11),
+        );
         source.complete(ReadToken(1001), text("second"));
         source.complete(ReadToken(1000), text("first"));
         let answers = reads.take_answers(&mut source);
@@ -358,7 +471,13 @@ mod tests {
         // over with the window key and the application decides.
         let mut source = FakeSource::default();
         let mut reads = AppReads::<u32>::default();
-        reads.request(&mut source, 99, SelectionKind::Clipboard, ReadToken(1));
+        reads.request(
+            &mut source,
+            99,
+            SelectionKind::Clipboard,
+            &ReadRequest::Text,
+            ReadToken(1),
+        );
         source.complete(ReadToken(1000), text("x"));
         let answers = reads.take_answers(&mut source);
         assert_eq!(answers.len(), 1);
@@ -369,7 +488,13 @@ mod tests {
     fn a_failed_read_is_still_answered() {
         let mut source = FakeSource::default();
         let mut reads = AppReads::<u32>::default();
-        reads.request(&mut source, 1, SelectionKind::Clipboard, ReadToken(1));
+        reads.request(
+            &mut source,
+            1,
+            SelectionKind::Clipboard,
+            &ReadRequest::Text,
+            ReadToken(1),
+        );
         source.complete(
             ReadToken(1000),
             ReadOutcome::Failed(ClipboardError::TimedOut),
@@ -386,11 +511,23 @@ mod tests {
         let mut source = FakeSource::default();
         let mut reads = AppReads::<u32>::default();
         for token in (0_u64..).take(MAX_PENDING_APP_READS) {
-            reads.request(&mut source, 1, SelectionKind::Clipboard, ReadToken(token));
+            reads.request(
+                &mut source,
+                1,
+                SelectionKind::Clipboard,
+                &ReadRequest::Text,
+                ReadToken(token),
+            );
         }
         assert_eq!(source.requested.len(), MAX_PENDING_APP_READS);
 
-        reads.request(&mut source, 1, SelectionKind::Clipboard, ReadToken(500));
+        reads.request(
+            &mut source,
+            1,
+            SelectionKind::Clipboard,
+            &ReadRequest::Text,
+            ReadToken(500),
+        );
         assert_eq!(
             source.requested.len(),
             MAX_PENDING_APP_READS,
@@ -415,7 +552,13 @@ mod tests {
         let mut reads = AppReads::<u32>::default();
         let count = MAX_PENDING_APP_READS * 2 + 1;
         for token in (0_u64..).take(count) {
-            reads.request(&mut source, 1, SelectionKind::Clipboard, ReadToken(token));
+            reads.request(
+                &mut source,
+                1,
+                SelectionKind::Clipboard,
+                &ReadRequest::Text,
+                ReadToken(token),
+            );
         }
         assert_eq!(source.requested.len(), count, "every request was started");
         let answers = reads.take_answers(&mut source);
@@ -433,18 +576,36 @@ mod tests {
         let mut source = FakeSource::default();
         let mut reads = AppReads::<u32>::default();
         for token in (0_u64..).take(MAX_PENDING_APP_READS) {
-            reads.request(&mut source, 1, SelectionKind::Clipboard, ReadToken(token));
+            reads.request(
+                &mut source,
+                1,
+                SelectionKind::Clipboard,
+                &ReadRequest::Text,
+                ReadToken(token),
+            );
         }
         // One read completes but has not been taken: its place is free.
         source.complete(ReadToken(1000), text("done"));
-        reads.request(&mut source, 1, SelectionKind::Clipboard, ReadToken(100));
+        reads.request(
+            &mut source,
+            1,
+            SelectionKind::Clipboard,
+            &ReadRequest::Text,
+            ReadToken(100),
+        );
         assert_eq!(
             source.requested.len(),
             MAX_PENDING_APP_READS + 1,
             "the freed place was used"
         );
         // Sixteen are outstanding again: the next request is refused.
-        reads.request(&mut source, 1, SelectionKind::Clipboard, ReadToken(101));
+        reads.request(
+            &mut source,
+            1,
+            SelectionKind::Clipboard,
+            &ReadRequest::Text,
+            ReadToken(101),
+        );
         assert_eq!(source.requested.len(), MAX_PENDING_APP_READS + 1);
 
         let answers = reads.take_answers(&mut source);
@@ -475,7 +636,13 @@ mod tests {
         // The paste's read is clipboard token 1000, the app's is 1001.
         let delivered = pastes.request(&mut source, &mut windows, 1);
         assert_eq!(delivered, 0);
-        reads.request(&mut source, 1, SelectionKind::Clipboard, ReadToken(1000));
+        reads.request(
+            &mut source,
+            1,
+            SelectionKind::Clipboard,
+            &ReadRequest::Text,
+            ReadToken(1000),
+        );
         // The app's token equals the paste's clipboard token on purpose: the
         // two namespaces must not be confused.
 
@@ -501,7 +668,13 @@ mod tests {
         let mut pastes = PendingPastes::<u32>::default();
         let mut windows: HashMap<u32, FakeWindow> = HashMap::from([(1, FakeWindow::default())]);
 
-        reads.request(&mut source, 1, SelectionKind::Clipboard, ReadToken(1));
+        reads.request(
+            &mut source,
+            1,
+            SelectionKind::Clipboard,
+            &ReadRequest::Text,
+            ReadToken(1),
+        );
         pastes.request(&mut source, &mut windows, 1);
         source.complete(ReadToken(1000), text("app"));
         source.complete(ReadToken(1001), text("paste"));
@@ -547,6 +720,23 @@ mod tests {
         backend: FakeBackend,
     }
 
+    impl MimeReadBackend for FakeBackend {
+        fn request_mime_list(&mut self, kind: SelectionKind, token: ReadToken) {
+            self.request_text(kind, token);
+        }
+
+        fn request_mime(&mut self, kind: SelectionKind, _mime: &MimeType, token: ReadToken) {
+            self.request_text(kind, token);
+        }
+    }
+
+    impl AppReadSource for RealReads {
+        fn request_read(&mut self, kind: SelectionKind, request: &ReadRequest) -> ReadToken {
+            self.reads
+                .request_read(Some(&mut self.backend), kind, request)
+        }
+    }
+
     impl ReadSource for RealReads {
         fn request_text(&mut self, kind: SelectionKind) -> ReadToken {
             self.reads.request(Some(&mut self.backend), kind)
@@ -570,7 +760,13 @@ mod tests {
             },
         };
         let mut reads = AppReads::<u32>::default();
-        reads.request(&mut source, 3, SelectionKind::Clipboard, ReadToken(9));
+        reads.request(
+            &mut source,
+            3,
+            SelectionKind::Clipboard,
+            &ReadRequest::Text,
+            ReadToken(9),
+        );
         // No `pump`, no event: the request itself took the answer.
         let answers = reads.take_answers(&mut source);
         assert_eq!(answers.len(), 1);
@@ -585,7 +781,13 @@ mod tests {
             backend: FakeBackend::default(),
         };
         let mut reads = AppReads::<u32>::default();
-        reads.request(&mut source, 3, SelectionKind::Clipboard, ReadToken(9));
+        reads.request(
+            &mut source,
+            3,
+            SelectionKind::Clipboard,
+            &ReadRequest::Text,
+            ReadToken(9),
+        );
         assert_eq!(reads.take_answers(&mut source), Vec::new());
 
         // The selection's owner finishes sending; the wake pumps the backend.
@@ -613,5 +815,150 @@ mod tests {
         let mut reads = AppReads::<u32>::default();
         assert_eq!(reads.take_answers(&mut source), Vec::new());
         assert_eq!(source.held.len(), 1);
+    }
+
+    fn png() -> MimeType {
+        MimeType::new("image/png").unwrap_or_else(|error| panic!("valid MIME type: {error}"))
+    }
+
+    #[test]
+    fn a_mime_list_and_a_mime_request_reach_the_source_and_are_answered_once_each() {
+        let mut source = FakeSource::default();
+        let mut reads = AppReads::<u32>::default();
+        reads.request(
+            &mut source,
+            1,
+            SelectionKind::Clipboard,
+            &ReadRequest::MimeList,
+            ReadToken(10),
+        );
+        reads.request(
+            &mut source,
+            2,
+            SelectionKind::Primary,
+            &ReadRequest::Mime(png()),
+            ReadToken(11),
+        );
+        assert_eq!(
+            source.asked,
+            [ReadRequest::MimeList, ReadRequest::Mime(png())]
+        );
+
+        let list = ReadOutcome::MimeList(vec![png()]);
+        let bytes = ReadOutcome::Bytes(Arc::from(&[0_u8, 159, 255][..]));
+        source.complete(ReadToken(1001), bytes.clone());
+        source.complete(ReadToken(1000), list.clone());
+        let answers = reads.take_answers(&mut source);
+        assert_eq!(
+            answers,
+            [
+                AppReadAnswer {
+                    window: 2,
+                    token: ReadToken(11),
+                    kind: SelectionKind::Primary,
+                    outcome: bytes,
+                },
+                AppReadAnswer {
+                    window: 1,
+                    token: ReadToken(10),
+                    kind: SelectionKind::Clipboard,
+                    outcome: list,
+                },
+            ]
+        );
+        assert!(reads.take_answers(&mut source).is_empty(), "answered once");
+    }
+
+    #[test]
+    fn simultaneous_requests_of_every_kind_never_share_a_token() {
+        let tokens = AppTokens::default();
+        let mut source = RealReads {
+            reads: Reads::new(),
+            backend: FakeBackend::default(),
+        };
+        let mut reads = AppReads::<u32>::default();
+        let requests = [
+            ReadRequest::Text,
+            ReadRequest::MimeList,
+            ReadRequest::Mime(png()),
+        ];
+        let issued: Vec<ReadToken> = requests
+            .iter()
+            .map(|request| {
+                let token = tokens.allocate();
+                reads.request(&mut source, 1, SelectionKind::Clipboard, request, token);
+                token
+            })
+            .collect();
+        assert_eq!(issued, [ReadToken(0), ReadToken(1), ReadToken(2)]);
+        assert_eq!(reads.len(), 3, "each is waiting under its own entry");
+    }
+
+    #[test]
+    fn write_tokens_are_distinct_and_independent_of_read_tokens() {
+        let tokens = AppTokens::default();
+        assert_eq!(tokens.allocate(), ReadToken(0));
+        let a = tokens.allocate_write();
+        let b = tokens.allocate_write();
+        assert_ne!(a, b);
+        assert_eq!(tokens.allocate(), ReadToken(1), "reads count on their own");
+    }
+
+    /// A [`ContentWriter`] that records what it was given and answers from a
+    /// script.
+    #[derive(Default)]
+    struct FakeWriter {
+        written: Vec<(SelectionKind, ClipboardContent)>,
+        refuse: Option<ClipboardError>,
+    }
+
+    impl ContentWriter for FakeWriter {
+        fn write_content(
+            &mut self,
+            kind: SelectionKind,
+            content: &ClipboardContent,
+        ) -> Result<(), ClipboardError> {
+            self.written.push((kind, content.clone()));
+            self.refuse.map_or(Ok(()), Err)
+        }
+    }
+
+    #[test]
+    fn a_content_write_reaches_the_clipboard_and_its_result_is_answered_once_for_its_window() {
+        let tokens = AppTokens::default();
+        let mut writer = FakeWriter::default();
+        let mut app_writes = AppWrites::<u32>::default();
+        let content = ClipboardContent::from_text("hello");
+        let first = tokens.allocate_write();
+        let second = tokens.allocate_write();
+        app_writes.write(&mut writer, 4, SelectionKind::Clipboard, &content, first);
+        writer.refuse = Some(ClipboardError::NotRepresentable);
+        app_writes.write(&mut writer, 9, SelectionKind::Primary, &content, second);
+
+        assert_eq!(
+            writer.written,
+            [
+                (SelectionKind::Clipboard, content.clone()),
+                (SelectionKind::Primary, content)
+            ]
+        );
+        assert_eq!(
+            app_writes.take_answers(),
+            [
+                AppWriteAnswer {
+                    window: 4,
+                    token: first,
+                    kind: SelectionKind::Clipboard,
+                    result: Ok(()),
+                },
+                AppWriteAnswer {
+                    window: 9,
+                    token: second,
+                    kind: SelectionKind::Primary,
+                    result: Err(ClipboardError::NotRepresentable),
+                },
+            ]
+        );
+        assert!(app_writes.take_answers().is_empty(), "answered once");
     }
 }

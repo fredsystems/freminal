@@ -10,7 +10,7 @@
 //! to send the text), so it is asynchronous: the GUI asks through
 //! [`WindowHandle::request_clipboard_text`], keeps the returned token here
 //! with the reason it asked, and acts when the windowing layer calls
-//! [`App::on_clipboard_text`](freminal_windowing::App::on_clipboard_text) with
+//! [`App::on_clipboard_read`](freminal_windowing::App::on_clipboard_read) with
 //! that token. Two things ask:
 //!
 //! - an OSC 52 query from the program in a pane, which the answer is sent back
@@ -304,7 +304,7 @@ pub(super) fn complete_clipboard_read(
 
 impl FreminalGui {
     /// Handle the answer to a clipboard read the GUI asked for, for
-    /// [`App::on_clipboard_text`](freminal_windowing::App::on_clipboard_text).
+    /// [`App::on_clipboard_read`](freminal_windowing::App::on_clipboard_read).
     ///
     /// A window that has been closed since has no record any more and the
     /// answer is dropped: its panes are gone, and so is whatever it was for.

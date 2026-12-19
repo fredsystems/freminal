@@ -23,8 +23,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use freminal_clipboard::{
-    BackendKind, Clipboard, ClipboardError, CompletedRead, ReadOutcome, ReadToken, SelectionKind,
-    Waker,
+    BackendKind, Clipboard, ClipboardContent, ClipboardError, CompletedRead, MimeSupport, MimeType,
+    ReadOutcome, ReadToken, SelectionKind, Waker,
 };
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use tracing::{debug, info, warn};
@@ -290,6 +290,34 @@ impl ReadBackend for Clipboard {
     }
 }
 
+/// What an application read asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadRequest {
+    /// The selection's text.
+    Text,
+    /// The formats the selection is offered in.
+    MimeList,
+    /// The bytes of one format of the selection.
+    Mime(MimeType),
+}
+
+/// A [`ReadBackend`] that can also be asked for formats, which only the
+/// application's reads do: a paste is always text.
+pub trait MimeReadBackend: ReadBackend {
+    fn request_mime_list(&mut self, kind: SelectionKind, token: ReadToken);
+    fn request_mime(&mut self, kind: SelectionKind, mime: &MimeType, token: ReadToken);
+}
+
+impl MimeReadBackend for Clipboard {
+    fn request_mime_list(&mut self, kind: SelectionKind, token: ReadToken) {
+        Self::request_mime_list(self, kind, token);
+    }
+
+    fn request_mime(&mut self, kind: SelectionKind, mime: &MimeType, token: ReadToken) {
+        Self::request_mime(self, kind, mime, token);
+    }
+}
+
 /// Where a requester starts a clipboard read and later collects its answer.
 ///
 /// Every request gets a token that no other request of the process shares, and
@@ -312,6 +340,28 @@ pub trait ReadSource {
         &mut self,
         wanted: impl FnMut(&CompletedRead) -> bool,
     ) -> Vec<CompletedRead>;
+}
+
+/// A [`ReadSource`] that can start any read the application may ask for.
+pub trait AppReadSource: ReadSource {
+    /// Starts the read `request` of `kind`, with the guarantees of
+    /// [`ReadSource::request_text`].
+    fn request_read(&mut self, kind: SelectionKind, request: &ReadRequest) -> ReadToken;
+}
+
+/// Where the application's content writes go, and what they answer.
+pub trait ContentWriter {
+    /// Puts `content` on the selection `kind`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the clipboard refuses the write with; [`ClipboardError::Unavailable`]
+    /// when there is no clipboard.
+    fn write_content(
+        &mut self,
+        kind: SelectionKind,
+        content: &ClipboardContent,
+    ) -> Result<(), ClipboardError>;
 }
 
 /// Token allocation and the completed reads waiting for their requesters.
@@ -338,12 +388,41 @@ impl Reads {
         backend: Option<&mut impl ReadBackend>,
         kind: SelectionKind,
     ) -> ReadToken {
+        self.start(backend, kind, |backend, token| {
+            backend.request_text(kind, token);
+        })
+    }
+
+    /// Starts the application read `request` on `backend`, with the
+    /// guarantees of [`Self::request`].
+    pub(crate) fn request_read(
+        &mut self,
+        backend: Option<&mut impl MimeReadBackend>,
+        kind: SelectionKind,
+        request: &ReadRequest,
+    ) -> ReadToken {
+        self.start(backend, kind, |backend, token| match request {
+            ReadRequest::Text => backend.request_text(kind, token),
+            ReadRequest::MimeList => backend.request_mime_list(kind, token),
+            ReadRequest::Mime(mime) => backend.request_mime(kind, mime, token),
+        })
+    }
+
+    /// Allocates a token, lets `ask` start the read on `backend`, or answers
+    /// it as unavailable when there is none (before the first window, after
+    /// release).
+    fn start<B: ReadBackend>(
+        &mut self,
+        backend: Option<&mut B>,
+        kind: SelectionKind,
+        ask: impl FnOnce(&mut B, ReadToken),
+    ) -> ReadToken {
         let token = ReadToken(self.next_token);
         self.next_token = self.next_token.wrapping_add(1);
         if let Some(backend) = backend {
             backend.dispatch();
-            backend.request_text(kind, token);
-            // A backend that answered inside `request_text` has queued its
+            ask(backend, token);
+            // A backend that answered inside the request has queued its
             // answer and woken the loop, but the wake is only delivered on a
             // later turn. Taking the answer now lets the requester serve it
             // in this one.
@@ -401,6 +480,8 @@ pub enum SelectionAvailability {
 pub struct SelectionSupport {
     clipboard: SelectionAvailability,
     primary: SelectionAvailability,
+    clipboard_mime: MimeSupport,
+    primary_mime: MimeSupport,
 }
 
 impl SelectionSupport {
@@ -409,6 +490,8 @@ impl SelectionSupport {
     pub(crate) const NONE: Self = Self {
         clipboard: SelectionAvailability::Unavailable,
         primary: SelectionAvailability::Unavailable,
+        clipboard_mime: MimeSupport::TextOnly,
+        primary_mime: MimeSupport::TextOnly,
     };
 
     /// The support of a running clipboard, as `supports` answers it.
@@ -423,6 +506,27 @@ impl SelectionSupport {
         Self {
             clipboard: availability(SelectionKind::Clipboard),
             primary: availability(SelectionKind::Primary),
+            clipboard_mime: MimeSupport::TextOnly,
+            primary_mime: MimeSupport::TextOnly,
+        }
+    }
+
+    /// The same support, with how much content each selection can carry as
+    /// `mime_support` answers it. [`Self::probe`] assumes plain text only.
+    pub(crate) fn with_mime(self, mime_support: impl Fn(SelectionKind) -> MimeSupport) -> Self {
+        Self {
+            clipboard_mime: mime_support(SelectionKind::Clipboard),
+            primary_mime: mime_support(SelectionKind::Primary),
+            ..self
+        }
+    }
+
+    /// How much content `kind` can carry. [`MimeSupport::TextOnly`] when there
+    /// is no clipboard.
+    pub(crate) const fn mime_support(self, kind: SelectionKind) -> MimeSupport {
+        match kind {
+            SelectionKind::Clipboard => self.clipboard_mime,
+            SelectionKind::Primary => self.primary_mime,
         }
     }
 
@@ -519,6 +623,7 @@ impl ClipboardHost {
         match &self.state {
             HostState::Running(clipboard) => {
                 SelectionSupport::probe(|kind| clipboard.supports(kind))
+                    .with_mime(|kind| clipboard.mime_support(kind))
             }
             HostState::NotStarted | HostState::Released => SelectionSupport::NONE,
         }
@@ -546,6 +651,24 @@ impl ClipboardHost {
             write_copies(&mut **clipboard, copies);
         } else {
             debug!("no clipboard is running, copies dropped");
+        }
+    }
+
+    /// Writes the application's `content` to `kind`.
+    ///
+    /// The backend is dispatched first, for the reason [`Self::write_copies`]
+    /// gives.
+    pub(crate) fn set_content(
+        &mut self,
+        kind: SelectionKind,
+        content: &ClipboardContent,
+    ) -> Result<(), ClipboardError> {
+        match &mut self.state {
+            HostState::Running(clipboard) => {
+                clipboard.dispatch();
+                clipboard.set_content(kind, content)
+            }
+            HostState::NotStarted | HostState::Released => Err(ClipboardError::Unavailable),
         }
     }
 
@@ -577,6 +700,23 @@ impl ReadSource for ClipboardHost {
         wanted: impl FnMut(&CompletedRead) -> bool,
     ) -> Vec<CompletedRead> {
         self.reads.take_where(wanted)
+    }
+}
+
+impl AppReadSource for ClipboardHost {
+    fn request_read(&mut self, kind: SelectionKind, request: &ReadRequest) -> ReadToken {
+        self.reads
+            .request_read(running(&mut self.state), kind, request)
+    }
+}
+
+impl ContentWriter for ClipboardHost {
+    fn write_content(
+        &mut self,
+        kind: SelectionKind,
+        content: &ClipboardContent,
+    ) -> Result<(), ClipboardError> {
+        self.set_content(kind, content)
     }
 }
 
@@ -935,6 +1075,26 @@ mod tests {
         }
     }
 
+    impl MimeReadBackend for ScriptedBackend {
+        fn request_mime_list(&mut self, kind: SelectionKind, token: ReadToken) {
+            self.calls.push("request_mime_list");
+            self.done.push(CompletedRead {
+                token,
+                kind,
+                outcome: ReadOutcome::MimeList(Vec::new()),
+            });
+        }
+
+        fn request_mime(&mut self, kind: SelectionKind, mime: &MimeType, token: ReadToken) {
+            self.calls.push("request_mime");
+            self.done.push(CompletedRead {
+                token,
+                kind,
+                outcome: ReadOutcome::Bytes(mime.as_str().as_bytes().into()),
+            });
+        }
+    }
+
     #[test]
     fn tokens_are_distinct_and_only_grow() {
         let mut reads = Reads::new();
@@ -1044,6 +1204,11 @@ mod tests {
     fn a_host_with_no_clipboard_supports_no_selection() {
         let mut host = ClipboardHost::new();
         let before_start = host.selection_support();
+        assert_eq!(
+            before_start.mime_support(SelectionKind::Clipboard),
+            MimeSupport::TextOnly,
+            "no clipboard carries nothing but text"
+        );
         assert_eq!(before_start, SelectionSupport::NONE);
         assert!(!before_start.supports(SelectionKind::Clipboard));
         assert!(!before_start.supports(SelectionKind::Primary));
@@ -1087,6 +1252,118 @@ mod tests {
         assert_eq!(
             SelectionSupport::NONE.availability(SelectionKind::Clipboard),
             SelectionAvailability::Unavailable
+        );
+    }
+
+    fn png() -> MimeType {
+        MimeType::new("image/png").unwrap_or_else(|error| panic!("valid MIME type: {error}"))
+    }
+
+    #[test]
+    fn a_mime_list_request_and_a_mime_request_reach_the_backend_under_their_own_tokens() {
+        let mut reads = Reads::new();
+        let mut backend = ScriptedBackend::default();
+        let png = png();
+        let list = reads.request_read(
+            Some(&mut backend),
+            SelectionKind::Primary,
+            &ReadRequest::MimeList,
+        );
+        let bytes = reads.request_read(
+            Some(&mut backend),
+            SelectionKind::Clipboard,
+            &ReadRequest::Mime(png),
+        );
+        let text = reads.request_read(
+            Some(&mut backend),
+            SelectionKind::Clipboard,
+            &ReadRequest::Text,
+        );
+        assert_eq!(
+            [list, bytes, text],
+            [ReadToken(0), ReadToken(1), ReadToken(2)]
+        );
+        assert_eq!(
+            backend.calls,
+            [
+                "dispatch",
+                "request_mime_list",
+                "take", //
+                "dispatch",
+                "request_mime",
+                "take", //
+                "dispatch",
+                "request",
+                "take",
+            ]
+        );
+        let held = reads.take_where(|_| true);
+        assert_eq!(
+            held.iter()
+                .map(|read| (read.token, read.kind))
+                .collect::<Vec<_>>(),
+            [
+                (list, SelectionKind::Primary),
+                (bytes, SelectionKind::Clipboard)
+            ]
+        );
+        assert_eq!(held[0].outcome, ReadOutcome::MimeList(Vec::new()));
+        assert_eq!(
+            held[1].outcome,
+            ReadOutcome::Bytes(b"image/png".as_slice().into())
+        );
+    }
+
+    #[test]
+    fn a_mime_request_with_no_backend_is_answered_as_unavailable() {
+        let mut reads = Reads::new();
+        let token = reads.request_read(
+            None::<&mut ScriptedBackend>,
+            SelectionKind::Clipboard,
+            &ReadRequest::MimeList,
+        );
+        assert_eq!(
+            reads.take_where(|_| true),
+            [CompletedRead {
+                token,
+                kind: SelectionKind::Clipboard,
+                outcome: ReadOutcome::Failed(ClipboardError::Unavailable),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_content_write_with_no_clipboard_fails_as_unavailable() {
+        let mut host = ClipboardHost::new();
+        let content = ClipboardContent::from_text("x");
+        assert_eq!(
+            host.set_content(SelectionKind::Clipboard, &content),
+            Err(ClipboardError::Unavailable)
+        );
+        host.release();
+        assert_eq!(
+            host.set_content(SelectionKind::Primary, &content),
+            Err(ClipboardError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn mime_support_is_reported_per_selection_and_is_text_only_without_a_clipboard() {
+        let support = SelectionSupport::probe(|_| true).with_mime(|kind| match kind {
+            SelectionKind::Clipboard => MimeSupport::AnyMime,
+            SelectionKind::Primary => MimeSupport::TextOnly,
+        });
+        assert_eq!(
+            support.mime_support(SelectionKind::Clipboard),
+            MimeSupport::AnyMime
+        );
+        assert_eq!(
+            support.mime_support(SelectionKind::Primary),
+            MimeSupport::TextOnly
+        );
+        assert_eq!(
+            SelectionSupport::NONE.mime_support(SelectionKind::Clipboard),
+            MimeSupport::TextOnly
         );
     }
 }
