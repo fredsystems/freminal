@@ -226,7 +226,7 @@ mod tests {
     use super::*;
 
     fn tmp() -> tempfile::TempDir {
-        tempfile::TempDir::new().expect("tempdir")
+        freminal_common::test_temp::tempdir().expect("tempdir")
     }
 
     /// Run `f` on a thread and fail (rather than hang) if it does not finish.

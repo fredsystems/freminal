@@ -932,7 +932,7 @@ mod tests {
     /// `atomic_write` creates the destination with the given contents.
     #[test]
     fn atomic_write_creates_file() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("session.toml");
 
         FreminalGui::atomic_write(&path, "hello = 1").expect("write");
@@ -945,7 +945,7 @@ mod tests {
     /// bytes from a longer previous value.
     #[test]
     fn atomic_write_overwrites_completely() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("session.toml");
 
         FreminalGui::atomic_write(&path, "a-long-initial-value = true").expect("first write");
@@ -959,7 +959,7 @@ mod tests {
     /// so no `.tmp.<pid>` artifact is left in the directory.
     #[test]
     fn atomic_write_leaves_no_temp_file() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("session.toml");
 
         FreminalGui::atomic_write(&path, "x = 1").expect("write");
@@ -981,7 +981,7 @@ mod tests {
     /// layout dir first).
     #[test]
     fn atomic_write_errors_when_parent_missing() {
-        let dir = tempfile::TempDir::new().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("no-such-subdir").join("session.toml");
 
         let result = FreminalGui::atomic_write(&path, "x = 1");

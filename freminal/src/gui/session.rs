@@ -415,7 +415,7 @@ mod tests {
 
     #[test]
     fn first_tab_cwd_uses_usable_working_directory() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let (mut gui, _) = gui_with_windows(&Config::default(), &[]);
         gui.args.working_directory = Some(dir.path().to_path_buf());
         assert_eq!(gui.first_tab_cwd().as_deref(), Some(dir.path()));

@@ -3264,7 +3264,7 @@ mod tests {
             RecordingMetadata, TopologySnapshot, parse_recording, start_recording,
         };
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("coalesce.frec");
         let metadata = RecordingMetadata {
             freminal_version: "test".to_string(),
@@ -3316,7 +3316,7 @@ mod tests {
         };
 
         for (echo_off, expected_recorded) in [(false, b"secret".to_vec()), (true, Vec::new())] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = freminal_common::test_temp::tempdir().unwrap();
             let path = dir.path().join("input.frec");
             let metadata = RecordingMetadata {
                 freminal_version: "test".to_string(),

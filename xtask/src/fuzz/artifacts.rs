@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn finding_artifacts_lists_only_finding_files() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         for name in ["crash-1", "oom-2", "other", "timeout-3"] {
             fs::write(dir.path().join(name), b"x").unwrap();
         }

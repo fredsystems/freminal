@@ -3348,7 +3348,7 @@ mod tests {
     }
 
     fn fallback_fixture() -> FallbackFixture {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let hebrew = dir.path().join("hebrew.ttf");
         let thai = dir.path().join("thai.ttf");
         std::fs::write(&hebrew, HEBREW).unwrap();
@@ -3405,7 +3405,7 @@ mod tests {
     /// style slot, including the ones filled by cloning the regular face.
     #[test]
     fn user_family_in_a_collection_loads_its_own_face() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("pair.ttc");
         std::fs::write(&path, build_collection(&[HEBREW, THAI])).unwrap();
         let mut db = Database::new();
@@ -3455,7 +3455,7 @@ mod tests {
     /// face index, but a bold weight. Only the bold lookup can match it.
     #[test]
     fn styled_lookup_in_a_collection_keeps_the_face_index() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("pair.ttc");
         std::fs::write(&path, build_collection(&[HEBREW, THAI])).unwrap();
         let mut db = Database::new();
@@ -3655,7 +3655,7 @@ mod tests {
 
     #[test]
     fn the_walk_also_considers_faces_the_database_holds_a_mapping_of() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let thai = dir.path().join("thai.ttf");
         std::fs::write(&thai, THAI).unwrap();
         let mut db = Database::new();
@@ -3914,7 +3914,7 @@ mod tests {
     /// A fallback-index handle, ready, built from font files written to a
     /// temporary directory (the index only records file-backed faces).
     fn ready_index_over(fonts: &[(&str, &[u8])]) -> FallbackIndexHandle {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let mut files_db = Database::new();
         for (name, bytes) in fonts {
             let path = dir.path().join(name);

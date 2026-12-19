@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn run_fuzz_binary_classifies_exit_codes_end_to_end() {
         use CrashPolicy::{KeepGoing, Stop};
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let d = dir.path();
 
         let clean = stub(d, "clean", "exit 0");

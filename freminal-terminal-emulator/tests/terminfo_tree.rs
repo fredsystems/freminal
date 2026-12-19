@@ -126,7 +126,7 @@ fn source_compiles_from_stdin_to_the_committed_entry() {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = freminal_common::test_temp::tempdir().expect("temp dir");
     let mut child = match Command::new("tic")
         .args(["-x", "-o"])
         .arg(dir.path())
@@ -163,7 +163,7 @@ fn source_compiles_from_stdin_to_the_committed_entry() {
         .join("..")
         .join("res")
         .join("terminfo");
-    let home = tempfile::tempdir().expect("empty home");
+    let home = freminal_common::test_temp::tempdir().expect("empty home");
     let decompile = |tree: &std::path::Path| -> Result<String, String> {
         let out = Command::new("infocmp")
             .args(["-x", "xterm-freminal"])
@@ -203,7 +203,7 @@ fn source_compiles_from_stdin_to_the_committed_entry() {
 
 #[test]
 fn extraction_yields_the_four_files() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = freminal_common::test_temp::tempdir().expect("temp dir");
     tar::Archive::new(TERMINFO)
         .unpack(dir.path())
         .expect("unpack embedded terminfo");

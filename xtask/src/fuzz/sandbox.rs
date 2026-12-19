@@ -265,11 +265,11 @@ mod tests {
         // to a directory under /tmp, which the sandbox would mask. The crate
         // directory is the first choice, but a checkout under /tmp would put
         // the link there too, so fall back to /var/tmp.
-        let target = tempfile::tempdir_in("/tmp").unwrap();
+        let target = freminal_common::test_temp::tempdir_in("/tmp").unwrap();
         let links = [env!("CARGO_MANIFEST_DIR"), "/var/tmp"]
             .into_iter()
             .filter(|base| !hidden_by_private_tmpfs(Path::new(base)))
-            .find_map(|base| tempfile::tempdir_in(base).ok())
+            .find_map(|base| freminal_common::test_temp::tempdir_in(base).ok())
             .expect("no writable directory outside /tmp and /dev/shm for the link");
         let link = links.path().join("seeds");
         std::os::unix::fs::symlink(target.path(), &link).unwrap();

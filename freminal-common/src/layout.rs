@@ -1725,7 +1725,7 @@ size = [640, 480]
     /// A layout library holding `SIMPLE_LAYOUT` (display name "Simple") as
     /// `simple-file.toml`.
     fn library_with_simple_layout() -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().expect("a temp dir");
+        let dir = crate::test_temp::tempdir().expect("a temp dir");
         let path = dir.path().join("simple-file.toml");
         Layout::from_str_content(Path::new("test.toml"), SIMPLE_LAYOUT)
             .expect("parse failed")

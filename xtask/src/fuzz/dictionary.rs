@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn existing_dictionary_resolves_under_fuzz_dict() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         fs::create_dir_all(root.path().join("fuzz").join("dict")).unwrap();
         fs::write(root.path().join("fuzz/dict/ansi.dict"), b"\"x\"\n").unwrap();
         let expected = root.path().join("fuzz").join("dict").join("ansi.dict");
@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn mapped_but_missing_file_yields_none() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         assert_eq!(dictionary_for_target(root.path(), "ansi_parser"), None);
     }
 

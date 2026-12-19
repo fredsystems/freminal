@@ -10758,7 +10758,7 @@ mod pane_cursor_focus_geometry_tests {
     fn family_config_change_marks_the_chrome_fonts_dirty_and_flush_rebuilds_them() {
         // The family is a font file path, which is read directly and never
         // resolved against the installed system fonts.
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
         let path = dir.path().join("Chosen.ttf");
         std::fs::write(
             &path,

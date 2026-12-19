@@ -896,8 +896,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_existing_cwd_is_used() {
-        let home = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
+        let home = freminal_common::test_temp::tempdir().unwrap();
+        let cwd = freminal_common::test_temp::tempdir().unwrap();
         assert_eq!(
             spawn_dir(home.path(), Some(cwd.path())).as_deref(),
             Some(cwd.path())
@@ -907,7 +907,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_missing_cwd_falls_back_to_home() {
-        let home = tempfile::tempdir().unwrap();
+        let home = freminal_common::test_temp::tempdir().unwrap();
         let missing = home.path().join("missing");
         assert_eq!(
             spawn_dir(home.path(), Some(&missing)).as_deref(),
@@ -918,7 +918,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_missing_home_falls_back_to_the_root_directory() {
-        let parent = tempfile::tempdir().unwrap();
+        let parent = freminal_common::test_temp::tempdir().unwrap();
         let missing_home = parent.path().join("homeless");
         assert_eq!(
             spawn_dir(&missing_home, None).as_deref(),

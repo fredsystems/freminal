@@ -703,7 +703,7 @@ mod tests {
 
     /// A root with `docs/` holding the given files.
     fn root_with(files: &[(&str, &str)]) -> tempfile::TempDir {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         fs::create_dir(root.path().join("docs")).unwrap();
         for (name, text) in files {
             fs::write(root.path().join("docs").join(name), text).unwrap();
@@ -786,7 +786,7 @@ mod tests {
 
     #[test]
     fn a_missing_docs_directory_has_no_pages() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
 
         assert_eq!(docs(root.path()).unwrap().len(), 0);
     }

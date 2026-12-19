@@ -427,7 +427,7 @@ mod tests {
 
     #[test]
     fn existing_osc7_dir_is_used() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().to_str().unwrap().to_owned();
         assert_eq!(
             resolve_within(Some(&path), None).as_deref(),
@@ -437,7 +437,7 @@ mod tests {
 
     #[test]
     fn existing_osc7_dir_wins_over_process_cwd() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().to_str().unwrap().to_owned();
         assert_eq!(
             resolve_within(Some(&path), Some(std::process::id())).as_deref(),
@@ -452,7 +452,7 @@ mod tests {
 
     #[test]
     fn nonexistent_osc7_without_pid_is_none() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let missing = dir.path().join("does-not-exist");
         assert_eq!(resolve_within(missing.to_str(), None), None);
     }
@@ -463,7 +463,7 @@ mod tests {
         let pid = std::process::id();
         let expected = read_cwd(pid);
         assert!(expected.is_some());
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let missing = dir.path().join("does-not-exist");
         assert_eq!(resolve_within(missing.to_str(), Some(pid)), expected);
     }
@@ -474,7 +474,7 @@ mod tests {
         let pid = std::process::id();
         let expected = read_cwd(pid);
         assert!(expected.is_some());
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let file = dir.path().join("a-file");
         std::fs::write(&file, b"x").unwrap();
         assert_eq!(resolve_within(file.to_str(), Some(pid)), expected);
@@ -602,13 +602,13 @@ mod tests {
 
     #[test]
     fn check_spawn_directory_accepts_existing_dir() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         assert_eq!(check_within(dir.path().to_str().unwrap()), Ok(()));
     }
 
     #[test]
     fn check_spawn_directory_rejects_missing_and_file() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let missing = dir.path().join("nope");
         assert_eq!(
             check_within(missing.to_str().unwrap()),

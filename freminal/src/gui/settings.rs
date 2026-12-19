@@ -4198,7 +4198,7 @@ mod tests {
     /// Open a modal writing to a throwaway config path, so the commit paths
     /// can be exercised without touching the user's real config.
     fn modal_with_temp_config() -> (SettingsModal, tempfile::TempDir) {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("config.toml");
         let mut modal = SettingsModal::new(Some(path));
         modal.open(&Config::default(), Vec::new(), false);
@@ -4279,7 +4279,7 @@ mod tests {
     /// surface the error -- the same contract the OK path has.
     #[test]
     fn a_failed_apply_keeps_the_dialog_open_and_stays_dirty() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         // A directory where the config file should be: writing must fail.
         let path = dir.path().join("unwritable");
         std::fs::create_dir(&path).expect("create blocking dir");
@@ -4527,7 +4527,7 @@ mod tests {
     /// resolves to that very file, and selects it again.
     #[test]
     fn startup_layout_picker_value_resolves_to_a_file_named_like_a_path() {
-        let dir = tempfile::tempdir().expect("a temp dir");
+        let dir = freminal_common::test_temp::tempdir().expect("a temp dir");
         let path = dir.path().join("dev.toml.toml");
         std::fs::write(&path, "[layout]\nname = \"Dev Layout\"\n").expect("write the layout");
         let mut modal = SettingsModal::new(None);

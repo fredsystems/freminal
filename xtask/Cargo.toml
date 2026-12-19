@@ -31,6 +31,10 @@ tracing.workspace = true
 tracing-log.workspace = true
 tracing-subscriber.workspace = true
 
+[dev-dependencies]
+# `test-utils` exposes the `test_temp` helpers that create temp files and directories.
+freminal-common = { path = "../freminal-common", features = ["schema", "test-utils"] }
+
 [target.'cfg(unix)'.dependencies]
 signal-hook.workspace = true
 

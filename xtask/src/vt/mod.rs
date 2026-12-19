@@ -1074,14 +1074,14 @@ mod tests {
 
     #[test]
     fn a_missing_reference_directory_is_empty() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         assert_eq!(read_tree(dir.path()).unwrap(), Tree::default());
         assert_empty(&check_root(dir.path()).unwrap());
     }
 
     #[test]
     fn a_valid_tree_on_disk_has_no_problems() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         write(dir.path(), SOURCES_FILE, SOURCES);
         write(dir.path(), "docs/vt/sequences/csi/csi-cup.toml", ENTRY);
         write(
@@ -1108,7 +1108,7 @@ mod tests {
 
     #[test]
     fn anything_else_in_the_entry_trees_is_a_problem() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         write(dir.path(), SOURCES_FILE, SOURCES);
         write(dir.path(), "docs/vt/sequences/README.md", "stray");
         write(dir.path(), "docs/vt/sequences/csi/nested/csi-x.toml", ENTRY);
@@ -1140,7 +1140,7 @@ mod tests {
 
     #[test]
     fn a_file_that_is_not_utf8_is_a_problem() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("docs/vt/sequences/csi/csi-x.toml");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, [0xff, 0xfe]).unwrap();
@@ -1189,7 +1189,7 @@ mod tests {
 
     #[test]
     fn the_fixture_renders_to_the_golden_files() {
-        let out = tempfile::tempdir().unwrap();
+        let out = freminal_common::test_temp::tempdir().unwrap();
         render_root(&fixture_root(), out.path()).unwrap();
         assert_eq!(read(&out.path().join(COVERAGE_FILE)), COVERAGE_GOLDEN);
         assert_eq!(read(&out.path().join(GAPS_FILE)), GAPS_GOLDEN);
@@ -1207,7 +1207,7 @@ mod tests {
 
     #[test]
     fn render_creates_the_output_directory() {
-        let out = tempfile::tempdir().unwrap();
+        let out = freminal_common::test_temp::tempdir().unwrap();
         let nested = out.path().join("a/b");
         render_root(&fixture_root(), &nested).unwrap();
         assert!(nested.join(COVERAGE_FILE).is_file());
@@ -1216,7 +1216,7 @@ mod tests {
 
     #[test]
     fn render_refuses_and_writes_nothing_when_the_data_has_a_problem() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         copy_fixture(root.path());
         write(
             root.path(),
@@ -1231,7 +1231,7 @@ mod tests {
 
     #[test]
     fn render_of_an_empty_tree_writes_documents_with_no_tables_of_entries() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let out = root.path().join("out");
         render_root(root.path(), &out).unwrap();
         assert!(read(&out.join(COVERAGE_FILE)).contains("| Total"));
@@ -1252,7 +1252,7 @@ mod tests {
     /// A repository with the fixture data and its documents rendered into
     /// `Documents/`.
     fn rendered_repository() -> tempfile::TempDir {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         copy_fixture(root.path());
         render_root(root.path(), &root.path().join(DOCUMENTS_DIR)).unwrap();
         root
@@ -1306,7 +1306,7 @@ mod tests {
 
     #[test]
     fn missing_documents_are_reported_once_there_is_an_entry() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         copy_fixture(root.path());
         let found = check_root(root.path()).unwrap();
         assert_eq!(found.len(), 2, "{found:?}");
@@ -1322,7 +1322,7 @@ mod tests {
 
     #[test]
     fn hand_written_documents_without_the_marker_are_reported() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         copy_fixture(root.path());
         for name in [COVERAGE_FILE, GAPS_FILE] {
             write(
@@ -1347,7 +1347,7 @@ mod tests {
 
     #[test]
     fn the_coverage_document_links_the_concept_pages_by_their_titles() {
-        let out = tempfile::tempdir().unwrap();
+        let out = freminal_common::test_temp::tempdir().unwrap();
         render_root(&fixture_root(), out.path()).unwrap();
         let coverage = read(&out.path().join(COVERAGE_FILE));
         assert!(

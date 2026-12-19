@@ -23,6 +23,8 @@ serial2.workspace = true
 shell-words.workspace = true
 
 [dev-dependencies]
+# `test-utils` exposes the `test_temp` helpers that create temp files and directories.
+freminal-common = { path = "../freminal-common", features = ["test-utils"] }
 futures.workspace = true
 smol.workspace = true
 tempfile.workspace = true

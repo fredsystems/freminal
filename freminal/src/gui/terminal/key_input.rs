@@ -1598,7 +1598,7 @@ mod tests {
     /// The keyboard-input events recorded while `harness` ran one frame, as
     /// `(key name, modifier bits, encoded bytes)`.
     fn recorded(harness: &Harness) -> Vec<(String, u8, Vec<u8>)> {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
         let path = dir.path().join("keys.frec");
         let metadata = recording::RecordingMetadata {
             freminal_version: "test".to_string(),

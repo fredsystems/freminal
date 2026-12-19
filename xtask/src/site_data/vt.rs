@@ -201,7 +201,7 @@ mod tests {
 
     /// A copy of the fixture tree that can be changed.
     fn fixture_copy() -> tempfile::TempDir {
-        let copy = tempfile::tempdir().unwrap();
+        let copy = freminal_common::test_temp::tempdir().unwrap();
         copy_directory(&fixture_root().join("docs"), &copy.path().join("docs"));
         copy_directory(
             &fixture_root().join("Documents"),

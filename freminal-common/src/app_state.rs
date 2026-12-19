@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn malformed_toml_falls_back_to_default() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("state.toml");
         std::fs::write(&path, "this is not valid toml = = =").expect("write");
         let loaded = AppState::load_or_default(&path);
@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn missing_file_returns_default() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("does_not_exist.toml");
         let loaded = AppState::load_or_default(&path);
         assert_eq!(loaded, AppState::default());
@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn save_then_load_roundtrip() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("subdir").join("state.toml");
         let s = AppState {
             first_run_complete: true,
@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn save_creates_missing_parent_directories() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("a").join("b").join("c").join("state.toml");
         let s = AppState {
             first_run_complete: true,
@@ -282,7 +282,7 @@ mod tests {
         // destination exists, so the second save would error unless we
         // explicitly replace the destination.  Exercise the
         // replace-file path by saving twice.
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("state.toml");
 
         let first = AppState {
@@ -304,7 +304,7 @@ mod tests {
         // A file we cannot read (e.g. wrong permissions, or in our case
         // a directory standing in where a file is expected) must not
         // panic and must return defaults.
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_temp::tempdir().expect("tempdir");
         let path = dir.path().to_path_buf(); // a directory, not a file
         let loaded = AppState::load_or_default(&path);
         assert_eq!(loaded, AppState::default());

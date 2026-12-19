@@ -4794,7 +4794,7 @@ mod upload_byte_attribution_tests {
     fn the_background_image_quad_is_counted_on_full_and_cursor_only_frames() {
         let (gl, mut renderer) = init_renderer();
         let mut atlas = GlyphAtlas::new(32, 128);
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         load_test_background_image(&mut renderer, &gl, dir.path());
 
         // 6 vertices x (vec2 pos + vec2 uv) x 4 bytes.

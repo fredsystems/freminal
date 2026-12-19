@@ -121,7 +121,7 @@ mod tests {
 
     /// A root holding the given version files and fragments.
     fn root_with(versions: &[(&str, &str)], fragments: &[(&str, &str)]) -> tempfile::TempDir {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         fs::create_dir(root.path().join("changelog")).unwrap();
         fs::create_dir(root.path().join("changelog.d")).unwrap();
         for (name, text) in versions {

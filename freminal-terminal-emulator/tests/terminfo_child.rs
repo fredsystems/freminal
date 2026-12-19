@@ -145,7 +145,7 @@ fn install_stale_entry(home: &Path) -> bool {
 fn run_child() -> Option<String> {
     // The child's `HOME` carries a stale per-user entry that ncurses would find
     // before `TERMINFO_DIRS`; the pane's `TERMINFO` must beat it.
-    let home = tempfile::tempdir().expect("temp HOME");
+    let home = freminal_common::test_temp::tempdir().expect("temp HOME");
     if !install_stale_entry(home.path()) {
         return None;
     }
