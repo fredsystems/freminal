@@ -9,7 +9,10 @@ own branch and pull request against `main` (maintainer, 2026-12-17; no integrati
 branch). Task 103 follows Task 141, whose `CSI 22 J` it hooks. Tasks 104, 102 and 146 stay enriched
 stubs until activated. Tasks 186 (OSC 7501), 187 (graphics `t=s` fix) and 188 (kitty
 0.51 terminal controls) were added and activated on 2026-12-18 from a re-audit of every
-kitty protocol page against kitty 0.51.1 (maintainer: complete kitty conformance).
+kitty protocol page against kitty 0.51.1 (maintainer: complete kitty conformance). All seven
+activated tasks merged on 2026-12-19: 187 (#651), 188 (#652), 185 (#653), 133 (#654),
+141 (#656), 186 (#655) and 103 (#658). The version stays in progress until 104, 102
+and 146 are done.
 
 The shared consent prompt and the three large new protocols that need it or the width work:
 text sizing (OSC 66), file transfer (OSC 5113) and the kitty clipboard (OSC 5522). Tasks 141
@@ -21,16 +24,16 @@ when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`
 
 | #   | Task                             | Milestone | Scope | Status      | Depends on              |
 | --- | -------------------------------- | --------- | ----- | ----------- | ----------------------- |
-| 141 | Misc Protocol Extensions         | v0.13.3   | M     | In progress | 128, 131                |
-| 103 | Multiple Cursors                 | v0.13.3   | L     | In progress | 127, 128, 131, 132, 141 |
-| 133 | Shared Consent Prompt            | v0.13.3   | M     | In progress | None                    |
+| 141 | Misc Protocol Extensions         | v0.13.3   | M     | Complete    | 128, 131                |
+| 103 | Multiple Cursors                 | v0.13.3   | L     | Complete    | 127, 128, 131, 132, 141 |
+| 133 | Shared Consent Prompt            | v0.13.3   | M     | Complete    | None                    |
 | 104 | Kitty Text Sizing (OSC 66)       | v0.13.3   | XL    | Planned     | 129, 134, 103           |
 | 102 | Kitty File Transfer (OSC 5113)   | v0.13.3   | XL    | Planned     | 129, 130, 133           |
 | 146 | Kitty Clipboard (OSC 5522)       | v0.13.3   | XL    | Planned     | 129, 130, 133           |
-| 185 | Layout Picker                    | v0.13.3   | S     | In progress | 184                     |
-| 186 | Kitty Program Status (OSC 7501)  | v0.13.3   | M     | In progress | 129, 130, 131, 72       |
-| 187 | Graphics `t=s` Non-Blocking Open | v0.13.3   | S     | In progress | 135, 148                |
-| 188 | Kitty 0.51 Terminal Controls     | v0.13.3   | S     | In progress | 76, 21                  |
+| 185 | Layout Picker                    | v0.13.3   | S     | Complete    | 184                     |
+| 186 | Kitty Program Status (OSC 7501)  | v0.13.3   | M     | Complete    | 129, 130, 131, 72       |
+| 187 | Graphics `t=s` Non-Blocking Open | v0.13.3   | S     | Complete    | 135, 148                |
+| 188 | Kitty 0.51 Terminal Controls     | v0.13.3   | S     | Complete    | 76, 21                  |
 
 ---
 

@@ -71,8 +71,8 @@ re-decomposed at activation.
 | 157 | Replies While a Window Is Hidden            | v0.13.1   | L     | Complete    | 155                                |
 | 158 | Hidden-Tab Sizing (first-switch flash)      | v0.13.1   | M     | Complete    | 154 (shared files)                 |
 | 159 | GUI Anchors Through Reflow                  | v0.13.1   | S     | Complete    | 158                                |
-| 103 | Multiple Cursors                            | v0.13.3   | L     | In progress | 127, 128, 131, 132, 141            |
-| 141 | Misc Protocol Extensions                    | v0.13.3   | M     | In progress | 128, 131                           |
+| 103 | Multiple Cursors                            | v0.13.3   | L     | Complete    | 127, 128, 131, 132, 141            |
+| 141 | Misc Protocol Extensions                    | v0.13.3   | M     | Complete    | 128, 131                           |
 | 142 | Unscroll (`CSI Ps + T`)                     | v0.13.4   | M     | Planned     | 128                                |
 | 143 | DECCARA / DECSACE                           | v0.13.4   | M     | Planned     | 128, 140                           |
 | 144 | Color Control (OSC 21) & Colour Stack       | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
@@ -81,14 +81,14 @@ re-decomposed at activation.
 | 161 | PRIMARY Selection                           | v0.13.2   | M     | Complete    | 160                                |
 | 162 | Full-Redraw Shaping Cost                    | v0.13.2   | M     | Complete    | 156                                |
 | 163 | Output-Flood CPU Against Peers              | v0.13.2   | M     | Complete    | 156                                |
-| 133 | Shared Consent Prompt                       | v0.13.3   | M     | In progress | None                               |
+| 133 | Shared Consent Prompt                       | v0.13.3   | M     | Complete    | None                               |
 | 104 | Kitty Text Sizing (OSC 66)                  | v0.13.3   | XL    | Planned     | 129, 134, 103                      |
 | 102 | Kitty File Transfer (OSC 5113)              | v0.13.3   | XL    | Planned     | 129, 130, 133                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | v0.13.3   | XL    | Planned     | 129, 130, 133                      |
 | 105 | Kitty Drag & Drop (OSC 72)                  | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
-| 186 | Kitty Program Status (OSC 7501)             | v0.13.3   | M     | In progress | 129, 130, 131, 72                  |
-| 187 | Graphics `t=s` Non-Blocking Open            | v0.13.3   | S     | In progress | 135, 148                           |
-| 188 | Kitty 0.51 Terminal Controls                | v0.13.3   | S     | In progress | 76, 21                             |
+| 186 | Kitty Program Status (OSC 7501)             | v0.13.3   | M     | Complete    | 129, 130, 131, 72                  |
+| 187 | Graphics `t=s` Non-Blocking Open            | v0.13.3   | S     | Complete    | 135, 148                           |
+| 188 | Kitty 0.51 Terminal Controls                | v0.13.3   | S     | Complete    | 76, 21                             |
 | 189 | Kitty Keyboard: Lock-State Bits             | v0.13.4   | S     | Stub        | 137; winit lock state              |
 | 190 | Kitty 1.0 Input Protocols                   | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering                | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
