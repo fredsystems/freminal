@@ -100,9 +100,13 @@ enum Command {
     #[command(visible_alias = "cw")]
     CheckWindows,
 
+    /// Run clippy for the aarch64-apple-darwin target (macOS cross-check)
+    #[command(visible_alias = "cmac")]
+    CheckMacos,
+
     /// Run clippy on `freminal` with only the `gl-pixel` feature enabled
     ///
-    /// Also run by `lint` and `check-windows`; this is the entry point for the
+    /// Also run by `lint`, `check-windows` and `check-macos`; this is the entry point for the
     /// single Linux CI leg.
     #[command(visible_alias = "cgp")]
     CheckGlPixel,
@@ -397,6 +401,7 @@ impl Command {
             Self::Check => check(),
             Self::CheckMsrv => check_msrv(),
             Self::CheckWindows => check_windows(),
+            Self::CheckMacos => check_macos(),
             Self::CheckGlPixel => clippy_gl_pixel_only(),
             Self::CheckDocs => check_docs(),
             Self::Deny => deny(),
@@ -661,28 +666,72 @@ fn check_windows() -> Result<()> {
         "-D",
         "warnings",
     ]);
-    run_windows_cargo(args)?;
+    run_cross_cargo(CROSS_CARGO_WINDOWS, args)?;
     // The `gl-pixel`-only combination hides items that `--all-features`
     // keeps alive, on this target as on Linux.
-    run_windows_cargo(gl_pixel_only_clippy_args(Some(TARGET)))
+    run_cross_cargo(CROSS_CARGO_WINDOWS, gl_pixel_only_clippy_args(Some(TARGET)))
 }
 
-/// Run `cargo` with `args` on the windows-capable toolchain (see
-/// [`check_windows`] for the toolchain selection).
-fn run_windows_cargo(args: Vec<&str>) -> Result<()> {
-    match std::env::var("FREMINAL_WINDOWS_CARGO") {
+/// Run clippy for the `aarch64-apple-darwin` target with warnings denied.
+///
+/// The macOS counterpart of [`check_windows`]: it type-checks and lints the
+/// `#[cfg(target_os = "macos")]` code paths from a Linux dev host, over the
+/// same [`LINT_PACKAGE_SCOPE`] minus the two packages below. Clippy does not
+/// link, so no Apple linker is needed, only the target std from the
+/// `default` dev shell (see `flake.nix` `crossCheckToolchain`). It does not
+/// catch anything that only fails at link or run time.
+///
+/// Excludes `freminal-notify` and `freminal`: `freminal-notify` depends on
+/// `mac-notification-sys` on macOS, whose build script compiles Objective-C
+/// against Apple's Foundation headers, which only the macOS SDK provides and a
+/// Linux host does not have. `freminal` depends on `freminal-notify`, so it
+/// goes too. Everything else, including `freminal-windowing` and
+/// `freminal-clipboard`, checks without the SDK.
+///
+/// Unlike [`check_windows`] it does not run the `gl-pixel`-only combination:
+/// that run is scoped to the `freminal` package, which is excluded here.
+fn check_macos() -> Result<()> {
+    let mut args = vec!["clippy"];
+    args.extend(LINT_PACKAGE_SCOPE);
+    args.extend([
+        "--exclude",
+        "freminal-notify",
+        "--exclude",
+        "freminal",
+        "--target",
+        "aarch64-apple-darwin",
+        "--all-targets",
+        "--all-features",
+        "--",
+        "-D",
+        "warnings",
+    ]);
+    run_cross_cargo(CROSS_CARGO_MACOS, args)
+}
+
+/// Environment variable naming the windows-capable `cargo` (set by the
+/// `default` dev shell).
+const CROSS_CARGO_WINDOWS: &str = "FREMINAL_WINDOWS_CARGO";
+
+/// Environment variable naming the macOS-capable `cargo` (set by the
+/// `default` dev shell).
+const CROSS_CARGO_MACOS: &str = "FREMINAL_MACOS_CARGO";
+
+/// Run `cargo` with `args` on the cross-check toolchain named by the
+/// environment variable `env_var` (see [`check_windows`] for why the
+/// toolchain must be selected explicitly).
+fn run_cross_cargo(env_var: &str, args: Vec<&str>) -> Result<()> {
+    match std::env::var(env_var) {
         Ok(cargo) if !cargo.is_empty() => {
             // cargo resolves `rustc` via `RUSTC`/PATH, not its own sibling, and
-            // the CI toolchain (without the windows-gnu std) is also on PATH.
+            // the CI toolchain (without the target std) is also on PATH.
             // Pin `RUSTC` to the sibling rustc and prepend the toolchain's bin
-            // dir to PATH so cargo uses the windows-capable rustc, not the CI
+            // dir to PATH so cargo uses the cross-capable rustc, not the CI
             // one. Drop the inherited `CARGO` (the outer `cargo xtask` binary).
             let bin_dir = std::path::Path::new(&cargo)
                 .parent()
                 .map(std::path::Path::to_path_buf)
-                .ok_or_else(|| {
-                    color_eyre::eyre::eyre!("FREMINAL_WINDOWS_CARGO has no parent dir: {cargo}")
-                })?;
+                .ok_or_else(|| color_eyre::eyre::eyre!("{env_var} has no parent dir: {cargo}"))?;
             let rustc = bin_dir.join("rustc");
             let path = std::env::var("PATH").unwrap_or_default();
             let new_path = format!("{}:{path}", bin_dir.display());
@@ -696,8 +745,8 @@ fn run_windows_cargo(args: Vec<&str>) -> Result<()> {
         }
         _ => {
             tracing::warn!(
-                "FREMINAL_WINDOWS_CARGO is not set; falling back to the cargo on PATH. \
-                 Are you in the `default` dev shell? (the `ci` shell has no windows toolchain)"
+                "{env_var} is not set; falling back to the cargo on PATH. \
+                 Are you in the `default` dev shell? (the `ci` shell has no cross toolchain)"
             );
             run_cargo(args)
         }
