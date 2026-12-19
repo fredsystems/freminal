@@ -1021,7 +1021,7 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
     `AllowedForSession` (R133.4). The password never crosses the wire: the emulator (Task
     146) keeps the per-pane allow-list. The `name` is untrusted: capped, sanitised, shown as the
     program's claim.
-  - **CB4.** A new `type=write` while a previous write waits for permission silently
+  - **CB4 (master).** A new `type=write` while a previous write waits for permission silently
     replaces it; no response for the discarded one. *Coverage:* Emulator-side, the old id is
     forgotten, so its decision is ignored. The stale prompt is withdrawn as in FT5.
   - **CB5.** Paste events (mode 5522, a tentative ancillary spec) hand out a one-time
@@ -2066,6 +2066,95 @@ question:
     `flood_pipeline`.
   - **Changelog:** none. Phase 0 changes nothing a user can see; the pull request takes the
     `no-changelog` label.
+
+### Phase 0 cleanup entries (from the spec-conformance review, 2026-12-19)
+
+The maintainer asked for a spec-conformance review before the adversarial review. It compared
+kitty's `file-transfer-protocol.rst` and `clipboard.rst` (master and `v0.51.1`, fetched
+2026-12-19) against the Phase 0 diff. It found no blocking defect. Each finding is fixed or
+listed below.
+
+- **102.C1 — No benchmark covered the reply path.**
+  - *Surface:* the orchestrator's hot-path gate for Phase 0.
+  - *Impact:* a regression on the query-reply path (DA1, CPR, DSR) was unmeasurable.
+  - *Fix:* group `bench_reply_path` in `buffer_benches.rs`, using only API that exists at the
+    branch base so before/after can be compared.
+  - *Verification:* the final gate table.
+  - *Scheduling:* Phase 0.
+- **102.C2 — An over-cap 5522 packet vanishes silently (review S7).**
+  - *Surface:* `ansi_components/osc.rs` overflow path.
+  - *Impact:* the clipboard spec requires a terminal to discard the whole write on bad data
+    (`EINVAL`) and never to turn corrupted data into apparently valid data. If a dropped `wdata`
+    packet's length is a multiple of 4, the rest of the concatenation still decodes and the write
+    completes corrupted. A dropped `type=write` leaves the client waiting for `DONE`. Q146.4's
+    statement that an over-size `wdata` "surfaces as the following EINVAL" therefore does not
+    hold.
+  - *Fix:* the parser emits a body-free oversize output for 5522 and 5113, which the handler
+    ignores. 146.12 aborts the write on it, and Task 102 decides per S8.
+  - *Verification:* parser and handler tests that an over-cap packet yields exactly one
+    oversize output carrying no body byte.
+  - *Scheduling:* Phase 0.
+- **102.C3 — An owner could not reach its running paced source (review S10).**
+  - *Surface:* `paced_replies.rs`.
+  - *Impact:* 102.15–102.16 and 146.14 must add to a running stream (the next file, an `EIO`,
+    the closing `OK`/`DONE`). With only `start` (refusing `OwnerBusy`) and `cancel`, every owner
+    would need shared mutable state with its boxed source.
+  - *Fix:* typed access to an owner's own source (`PacedSource: Any`, downcast).
+  - *Verification:* a test that an owner appends to its running source and the order holds.
+  - *Scheduling:* Phase 0.
+- **102.C4 — Protocol status replies use the droppable queue (review S13).**
+  - *Surface:* the reply design of 102.8, 102.11 and 146.12 (only streamed data is paced).
+  - *Impact:* the specs require `PROGRESS` after each data packet, and the client "must wait for
+    the canceled response". A send session with `q=0` and a client that is slow to read can pass
+    `REPLY_QUEUE_CAPACITY`, after which `OK`/`CANCELED` are dropped and the client hangs.
+  - *Fix:* each owner sends every one of its replies through its own paced source (enabled by
+    102.C3), never through the droppable path.
+  - *Verification:* a test where a stalled reader receives every status once it reads again.
+  - *Scheduling:* 102.8 (file transfer) and 146.12 (clipboard) adopt it.
+- **102.C5 — Ruling numbers collide with the tie-breaker records (review S15).**
+  - *Surface:* 102.5 and 146.1 say "record as R102.1 / R146.1 onward", which collides with the
+    maintainer rulings of 2026-12-19 on PR #663.
+  - *Fix:* number the tie-breaker records after the rulings (for example R102.11+, R146.10+) and
+    update the "per R102" / "per R146" citations.
+  - *Verification:* `rg 'R102\.|R146\.'` shows no number used twice.
+  - *Scheduling:* when `main` (with PR #663) is merged into this branch, before 102.5 starts.
+- **102.C6 — Question: an over-cap 5113 packet cannot be attributed to a session (review S8).**
+  - *Impact:* the spec bounds `data` chunks at 4096 bytes only in simple mode. It gives no chunk
+    size for rsync deltas. A dropped `data` packet leaves a file silently short while `end_data`
+    still replies `OK`.
+  - *Options:* (1) 102.5 records the kitten's rsync chunk size (a tie-breaker), and 102.11 fails
+    every send session with a file open when the oversize output of 102.C2 arrives. (2) The
+    oversize output carries a bounded prefix so the `id` can be recovered.
+  - *Recommendation:* (1). It is body-free and the cap has 5 KB of slack.
+  - *Scheduling:* maintainer ruling before 102.6; implemented in 102.11.
+- **102.C7 — Question: a budget refusal reads as the user's `Denied` (review S9).**
+  - *Impact:* `refuse_dropped_command` and the GUI's eight-prompts-per-pane cap answer `Denied`,
+    so 5113 would send "User refused the transfer" when nobody was asked, and 5522 cannot choose
+    `EBUSY`.
+  - *Options:* a `ConsentReceipt` variant for "not asked" (no change to R133.4's three decisions)
+    or a fourth decision value.
+  - *Recommendation:* the receipt variant.
+  - *Scheduling:* maintainer ruling. It lands with 102.8 / 146.14, which first map receipts to
+    replies.
+- **102.C8 — Question: replies are framed in 8-bit under S8C1T (review S11).**
+  - *Impact:* both specs name the 7-bit `ESC ]` / `ESC \`. 102.8 and 146.12 plan S8C1T framing
+    (`freminal-reply-path`) without recording "(differs from kitty)". Framing is also chosen per
+    chunk, so an S8C1T change mid-stream changes it part way.
+  - *Options:* record the deviation in `KITTY_PROTOCOL_REFERENCE.md`, or force 7-bit for
+    5113/5522.
+  - *Recommendation:* keep S8C1T framing (the repository rule) and record the deviation.
+  - *Scheduling:* maintainer ruling; recorded in 102.20 / 146.19.
+- **102.C9 — Question: a paced stream starts after a following DA1 (review S14).**
+  - *Impact:* a source started while a read is processed is first pumped at the end of the
+    batch, so a DA1 later in the same read is answered first. Neither spec requires the order,
+    and consent makes most first replies asynchronous. The no-prompt paths are the 5522 MIME
+    list `.` and a 5113 bypass.
+  - *Recommendation:* the opening status of a no-prompt path goes through the owner's source and
+    the handler pumps once right after starting a source, so it precedes a later DA1.
+  - *Scheduling:* maintainer ruling; implemented in 146.14 and 102.9.
+- **S12 (fixed):** CB4 in Task 133's list is master-only text and is now labelled "(master)".
+- **S16:** the 16 KiB cap comment counted the path as 4096 raw bytes; on the wire it is base64
+  (5464 bytes), and the cap still holds. Fixed with 102.C2.
 
 ### 102.5 — Tie-breaker lookup (read-only)
 
