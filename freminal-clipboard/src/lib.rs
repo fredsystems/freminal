@@ -16,6 +16,7 @@
 mod arboard_backend;
 mod completion;
 mod error;
+mod mime;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod read_limits;
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -25,10 +26,16 @@ mod threaded_read;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod wayland;
 
+use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
 use arboard_backend::ArboardBackend;
 pub use error::{BackendFailure, ClipboardError};
+pub use mime::{
+    ClipboardContent, InvalidMimeType, MAX_MIME_TYPE_BYTES, MimeSupport, MimeType,
+    TEXT_PLAIN_READ_ORDER,
+};
 #[cfg(all(unix, not(target_os = "macos")))]
 use wayland::WaylandBackend;
 
@@ -51,7 +58,11 @@ pub struct ReadToken(pub u64);
 pub enum ReadOutcome {
     /// The selection's text.
     Text(String),
-    /// The selection is empty, or holds no text.
+    /// The formats the selection is offered in.
+    MimeList(Vec<MimeType>),
+    /// The bytes of one format of the selection.
+    Bytes(Arc<[u8]>),
+    /// The selection is empty, or holds nothing of the requested kind.
     Empty,
     /// This selection kind cannot be read on this platform.
     Unsupported,
@@ -64,6 +75,8 @@ impl fmt::Debug for ReadOutcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Text(text) => write!(f, "Text(<{} bytes>)", text.len()),
+            Self::MimeList(types) => write!(f, "MimeList(<{} types>)", types.len()),
+            Self::Bytes(bytes) => write!(f, "Bytes(<{} bytes>)", bytes.len()),
             Self::Empty => f.write_str("Empty"),
             Self::Unsupported => f.write_str("Unsupported"),
             Self::Failed(error) => f.debug_tuple("Failed").field(error).finish(),
@@ -103,9 +116,56 @@ enum Backend {
     Wayland(Box<WaylandBackend>),
 }
 
+/// A waker the facade and its backend both hold.
+type SharedWaker = Arc<dyn Fn() + Send + Sync>;
+
+/// Splits `waker` into a shared handle for the facade and a waker for the
+/// backend that calls through the same handle.
+fn share_waker(waker: Waker) -> (SharedWaker, Waker) {
+    let shared: SharedWaker = Arc::from(waker);
+    let for_backend = Arc::clone(&shared);
+    (shared, Box::new(move || for_backend()))
+}
+
+/// What a pending read was asked for, when that is not plain text. The
+/// backends only read text, so the facade converts their answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadShape {
+    /// The list of formats on offer.
+    MimeList,
+    /// The bytes of one text format.
+    Mime,
+}
+
+impl ReadShape {
+    /// Turns the backend's text answer into the answer this shape asked for.
+    /// Errors and unsupported selections pass through unchanged.
+    fn convert(self, outcome: ReadOutcome) -> ReadOutcome {
+        match (self, outcome) {
+            (Self::MimeList, ReadOutcome::Text(text)) if !text.is_empty() => {
+                ReadOutcome::MimeList(vec![MimeType::text_plain()])
+            }
+            (Self::MimeList, ReadOutcome::Text(_) | ReadOutcome::Empty) => {
+                ReadOutcome::MimeList(Vec::new())
+            }
+            (Self::Mime, ReadOutcome::Text(text)) if !text.is_empty() => {
+                ReadOutcome::Bytes(Arc::from(text.into_bytes()))
+            }
+            (Self::Mime, ReadOutcome::Text(_)) => ReadOutcome::Empty,
+            (_, other) => other,
+        }
+    }
+}
+
 /// The platform clipboard.
 pub struct Clipboard {
     backend: Backend,
+    /// Called for reads the facade completes itself.
+    waker: SharedWaker,
+    /// Reads in flight that were asked for as something other than text.
+    shapes: HashMap<ReadToken, ReadShape>,
+    /// Reads the facade completed itself, waiting to be taken.
+    immediate: Vec<CompletedRead>,
 }
 
 impl fmt::Debug for Clipboard {
@@ -124,8 +184,17 @@ impl Clipboard {
     /// answers every operation with [`ClipboardError::Unavailable`].
     #[must_use]
     pub fn arboard(waker: Waker) -> Self {
+        let (shared, backend_waker) = share_waker(waker);
+        Self::from_backend(Backend::Arboard(ArboardBackend::new(backend_waker)), shared)
+    }
+
+    /// Wraps `backend`, whose waker must call `waker`.
+    fn from_backend(backend: Backend, waker: SharedWaker) -> Self {
         Self {
-            backend: Backend::Arboard(ArboardBackend::new(waker)),
+            backend,
+            waker,
+            shapes: HashMap::new(),
+            immediate: Vec::new(),
         }
     }
 
@@ -166,7 +235,14 @@ impl Clipboard {
 
     /// Starts a read of the selection `kind`. The answer is delivered through
     /// [`Clipboard::take_completed`], tagged with `token`.
+    ///
+    /// Tokens must be unique among the reads that are still outstanding.
     pub fn request_text(&mut self, kind: SelectionKind, token: ReadToken) {
+        self.shapes.remove(&token);
+        self.start_text_read(kind, token);
+    }
+
+    fn start_text_read(&mut self, kind: SelectionKind, token: ReadToken) {
         match &mut self.backend {
             Backend::Arboard(backend) => backend.request_text(kind, token),
             #[cfg(all(unix, not(target_os = "macos")))]
@@ -174,13 +250,90 @@ impl Clipboard {
         }
     }
 
+    /// Writes `content` to the selection `kind`.
+    ///
+    /// A backend that only carries text writes the content's plain-text form
+    /// (see [`ClipboardContent::text_plain`]) and drops every other format.
+    ///
+    /// # Errors
+    ///
+    /// [`ClipboardError::NotRepresentable`] when the content has no plain-text
+    /// form or that text is not valid UTF-8; otherwise as
+    /// [`Clipboard::set_text`].
+    pub fn set_content(
+        &mut self,
+        kind: SelectionKind,
+        content: &ClipboardContent,
+    ) -> Result<(), ClipboardError> {
+        let bytes = content
+            .text_plain()
+            .ok_or(ClipboardError::NotRepresentable)?;
+        let text = std::str::from_utf8(bytes).map_err(|_| ClipboardError::NotRepresentable)?;
+        self.set_text(kind, text.to_owned())
+    }
+
+    /// Starts a read of the formats the selection `kind` is offered in. The
+    /// answer is a [`ReadOutcome::MimeList`] delivered through
+    /// [`Clipboard::take_completed`], tagged with `token`.
+    ///
+    /// Tokens must be unique among the reads that are still outstanding.
+    pub fn request_mime_list(&mut self, kind: SelectionKind, token: ReadToken) {
+        self.shapes.insert(token, ReadShape::MimeList);
+        self.start_text_read(kind, token);
+    }
+
+    /// Starts a read of one format of the selection `kind`. The answer is a
+    /// [`ReadOutcome::Bytes`], or [`ReadOutcome::Empty`] when the selection
+    /// holds nothing in that format, delivered through
+    /// [`Clipboard::take_completed`], tagged with `token`.
+    ///
+    /// Tokens must be unique among the reads that are still outstanding.
+    pub fn request_mime(&mut self, kind: SelectionKind, mime: &MimeType, token: ReadToken) {
+        if mime.is_text_plain_spelling() {
+            self.shapes.insert(token, ReadShape::Mime);
+            self.start_text_read(kind, token);
+            return;
+        }
+        self.shapes.remove(&token);
+        let outcome = if self.supports(kind) {
+            ReadOutcome::Empty
+        } else {
+            ReadOutcome::Unsupported
+        };
+        self.immediate.push(CompletedRead {
+            token,
+            kind,
+            outcome,
+        });
+        (self.waker)();
+    }
+
+    /// How much of a selection's content this clipboard can carry. Currently
+    /// plain text only, for every selection and backend.
+    #[must_use]
+    pub const fn mime_support(&self, _kind: SelectionKind) -> MimeSupport {
+        match &self.backend {
+            Backend::Arboard(_) => MimeSupport::TextOnly,
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Backend::Wayland(_) => MimeSupport::TextOnly,
+        }
+    }
+
     /// Drains the reads that have completed since the last call.
     pub fn take_completed(&mut self) -> Vec<CompletedRead> {
-        match &mut self.backend {
+        let mut done = match &mut self.backend {
             Backend::Arboard(backend) => backend.take_completed(),
             #[cfg(all(unix, not(target_os = "macos")))]
             Backend::Wayland(backend) => backend.take_completed(),
+        };
+        done.append(&mut self.immediate);
+        for read in &mut done {
+            if let Some(shape) = self.shapes.remove(&read.token) {
+                let outcome = std::mem::replace(&mut read.outcome, ReadOutcome::Empty);
+                read.outcome = shape.convert(outcome);
+            }
         }
+        done
     }
 
     /// Main-thread pump for backends that need one: it dispatches the
@@ -204,21 +357,214 @@ impl Clipboard {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::arboard_backend::SystemClipboard;
 
     /// `Clipboard` over an explicitly unavailable system clipboard, so the
     /// test never reaches a real one.
     fn unavailable_clipboard(waker: Waker) -> Clipboard {
-        Clipboard {
-            backend: Backend::Arboard(ArboardBackend::with_system(
+        clipboard_over(None, waker)
+    }
+
+    /// `Clipboard` over `system`, a Linux-shaped platform (PRIMARY exists).
+    fn clipboard_over(system: Option<Box<dyn SystemClipboard>>, waker: Waker) -> Clipboard {
+        let (shared, backend_waker) = share_waker(waker);
+        Clipboard::from_backend(
+            Backend::Arboard(ArboardBackend::with_system(
                 arboard_backend::Platform::Linux,
-                None,
-                waker,
+                system,
+                backend_waker,
             )),
+            shared,
+        )
+    }
+
+    /// A system clipboard holding one piece of text, recording writes.
+    struct Held {
+        text: Option<String>,
+        written: Arc<Mutex<Vec<(SelectionKind, String)>>>,
+    }
+
+    impl SystemClipboard for Held {
+        fn get_text(&mut self, _kind: SelectionKind) -> Result<String, arboard::Error> {
+            self.text.clone().ok_or(arboard::Error::ContentNotAvailable)
         }
+
+        fn set_text(&mut self, kind: SelectionKind, text: String) -> Result<(), arboard::Error> {
+            self.written.lock().expect("written").push((kind, text));
+            Ok(())
+        }
+    }
+
+    type Written = Arc<Mutex<Vec<(SelectionKind, String)>>>;
+
+    fn holding(text: Option<&str>) -> (Clipboard, Written, Arc<AtomicUsize>) {
+        let written: Written = Arc::new(Mutex::new(Vec::new()));
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&wakes);
+        let clipboard = clipboard_over(
+            Some(Box::new(Held {
+                text: text.map(str::to_owned),
+                written: Arc::clone(&written),
+            })),
+            Box::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        (clipboard, written, wakes)
+    }
+
+    fn mime(name: &str) -> MimeType {
+        MimeType::new(name).expect("valid mime type")
+    }
+
+    fn content(entries: &[(&str, &[u8])]) -> ClipboardContent {
+        ClipboardContent {
+            entries: entries
+                .iter()
+                .map(|(name, data)| (mime(name), Arc::from(*data)))
+                .collect(),
+            aliases: Vec::new(),
+        }
+    }
+
+    fn only_outcome(clipboard: &mut Clipboard) -> ReadOutcome {
+        let mut done = clipboard.take_completed();
+        assert_eq!(done.len(), 1);
+        done.remove(0).outcome
+    }
+
+    #[test]
+    fn set_content_writes_the_plain_text_form() {
+        let (mut clipboard, written, _) = holding(None);
+        let both = content(&[("image/png", b"png"), ("UTF8_STRING", b"hello")]);
+        assert_eq!(
+            clipboard.set_content(SelectionKind::Clipboard, &both),
+            Ok(())
+        );
+        assert_eq!(
+            *written.lock().expect("written"),
+            [(SelectionKind::Clipboard, "hello".to_owned())]
+        );
+    }
+
+    #[test]
+    fn set_content_without_text_is_not_representable() {
+        let (mut clipboard, written, _) = holding(None);
+        let image = content(&[("image/png", b"png")]);
+        assert_eq!(
+            clipboard.set_content(SelectionKind::Clipboard, &image),
+            Err(ClipboardError::NotRepresentable)
+        );
+        assert!(written.lock().expect("written").is_empty());
+    }
+
+    #[test]
+    fn set_content_with_non_utf8_text_is_not_representable() {
+        let (mut clipboard, written, _) = holding(None);
+        let bad = content(&[("text/plain", &[0xff, 0xfe])]);
+        assert_eq!(
+            clipboard.set_content(SelectionKind::Clipboard, &bad),
+            Err(ClipboardError::NotRepresentable)
+        );
+        assert!(written.lock().expect("written").is_empty());
+    }
+
+    #[test]
+    fn request_mime_list_of_text_lists_text_plain() {
+        let (mut clipboard, _, wakes) = holding(Some("hi"));
+        clipboard.request_mime_list(SelectionKind::Clipboard, ReadToken(1));
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            only_outcome(&mut clipboard),
+            ReadOutcome::MimeList(vec![MimeType::text_plain()])
+        );
+    }
+
+    #[test]
+    fn request_mime_list_of_nothing_is_an_empty_list() {
+        let (mut clipboard, _, _) = holding(None);
+        clipboard.request_mime_list(SelectionKind::Clipboard, ReadToken(1));
+        assert_eq!(
+            only_outcome(&mut clipboard),
+            ReadOutcome::MimeList(Vec::new())
+        );
+        let (mut clipboard, _, _) = holding(Some(""));
+        clipboard.request_mime_list(SelectionKind::Clipboard, ReadToken(2));
+        assert_eq!(
+            only_outcome(&mut clipboard),
+            ReadOutcome::MimeList(Vec::new())
+        );
+    }
+
+    #[test]
+    fn request_mime_list_passes_errors_through() {
+        let mut clipboard = unavailable_clipboard(Box::new(|| {}));
+        clipboard.request_mime_list(SelectionKind::Clipboard, ReadToken(1));
+        assert_eq!(
+            only_outcome(&mut clipboard),
+            ReadOutcome::Failed(ClipboardError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn request_mime_of_a_text_spelling_yields_bytes() {
+        let (mut clipboard, _, _) = holding(Some("hello"));
+        clipboard.request_mime(SelectionKind::Clipboard, &mime("UTF8_STRING"), ReadToken(1));
+        assert_eq!(
+            only_outcome(&mut clipboard),
+            ReadOutcome::Bytes(Arc::from(&b"hello"[..]))
+        );
+    }
+
+    #[test]
+    fn request_mime_of_text_with_no_text_is_empty() {
+        let (mut clipboard, _, _) = holding(None);
+        clipboard.request_mime(SelectionKind::Clipboard, &mime("text/plain"), ReadToken(1));
+        assert_eq!(only_outcome(&mut clipboard), ReadOutcome::Empty);
+    }
+
+    #[test]
+    fn request_mime_of_another_format_is_empty_and_wakes() {
+        let (mut clipboard, _, wakes) = holding(Some("hello"));
+        clipboard.request_mime(SelectionKind::Primary, &mime("image/png"), ReadToken(1));
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        assert_eq!(only_outcome(&mut clipboard), ReadOutcome::Empty);
+    }
+
+    #[test]
+    fn a_plain_text_read_is_not_converted() {
+        let (mut clipboard, _, _) = holding(Some("hi"));
+        clipboard.request_mime_list(SelectionKind::Clipboard, ReadToken(1));
+        clipboard.request_text(SelectionKind::Clipboard, ReadToken(2));
+        let done = clipboard.take_completed();
+        assert_eq!(done.len(), 2);
+        assert!(matches!(done[0].outcome, ReadOutcome::MimeList(_)));
+        assert_eq!(done[1].outcome, ReadOutcome::Text("hi".to_owned()));
+    }
+
+    #[test]
+    fn mime_support_is_text_only() {
+        let (clipboard, _, _) = holding(None);
+        assert_eq!(
+            clipboard.mime_support(SelectionKind::Clipboard),
+            MimeSupport::TextOnly
+        );
+        assert_eq!(
+            clipboard.mime_support(SelectionKind::Primary),
+            MimeSupport::TextOnly
+        );
+    }
+
+    #[test]
+    fn debug_of_new_outcomes_never_shows_bytes() {
+        let bytes = ReadOutcome::Bytes(Arc::from(&b"hunter2"[..]));
+        assert_eq!(format!("{bytes:?}"), "Bytes(<7 bytes>)");
+        let list = ReadOutcome::MimeList(vec![mime("text/plain"), mime("image/png")]);
+        assert_eq!(format!("{list:?}"), "MimeList(<2 types>)");
     }
 
     #[test]

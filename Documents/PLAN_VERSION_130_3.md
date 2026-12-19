@@ -3031,6 +3031,33 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - `Clipboard::mime_support(kind) -> MimeSupport`.
   - arboard maps `text/plain` (and the aliases from R146) onto text, and reports `TextOnly`.
 - **Tests:** the arboard mapping; `TextOnly` reporting; the text API unchanged.
+- **Done (2026-12-19).** New `mime.rs`: `MimeType` (1–`MAX_MIME_TYPE_BYTES` printable ASCII),
+  `TEXT_PLAIN_READ_ORDER`, `ClipboardContent` (payload-free `Debug`; `bytes_for`,
+  `offered_types`, `text_plain`) and `MimeSupport`. `ReadOutcome::{MimeList, Bytes}` and
+  `ClipboardError::NotRepresentable`. The facade maps the MIME API onto each backend's text API
+  (a per-token `ReadShape`, converted in `take_completed`; a non-text `request_mime` completes at
+  once through the shared waker), and both backends report `TextOnly` until 146.5–146.8.
+  - **Deviations:** `set_content` and `request_mime` take references (clippy
+    `needless_pass_by_value`). A non-text read of a selection the platform lacks answers
+    `Unsupported`.
+  - **Compiler-forced arms outside the listed scope:** `wayland/fallback.rs` (`NotRepresentable`
+    returns the error), `freminal-windowing/src/paste.rs` and `freminal/src/gui/clipboard_reads.rs`
+    (the new outcomes read as empty).
+  - **Approved `unsafe` contract (maintainer approval, 2026-12-19, option A):** the facade's new
+    fields required changing the body of `Clipboard::wayland_guest` (`wayland/mod.rs`). Checked
+    against `a16fc390` before the commit:
+    - the signature, the `# Safety` doc and the `unsafe { from_foreign_display(...) }` block:
+      **identical** (lines 240–287 of `wayland/mod.rs` unchanged);
+    - the call site in `freminal-windowing/src/clipboard.rs`: **identical** (no diff to the
+      file);
+    - `rg -n '\bunsafe\b' freminal-clipboard freminal-windowing`: **identical** set of
+      occurrences (37), none new.
+
+    Only the three lines after the `unsafe` block changed: the waker is shared through
+    `share_waker`, and the clipboard is built with `Clipboard::from_backend`.
+  - **Verification:** `cargo xtask test` (15,654 passed), clippy `-D warnings`,
+    `check-windows`. Not on any callgrind-measured path (`freminal-terminal-emulator` does not
+    depend on `freminal-clipboard`).
 
 ### 146.5 — Wayland guest: any MIME
 

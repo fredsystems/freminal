@@ -54,6 +54,7 @@ pub const fn fallback_policy(error: ClipboardError) -> FallbackPolicy {
         ClipboardError::Unsupported
         | ClipboardError::Unavailable
         | ClipboardError::TimedOut
+        | ClipboardError::NotRepresentable
         | ClipboardError::Backend(_) => FallbackPolicy::ReturnError,
     }
 }

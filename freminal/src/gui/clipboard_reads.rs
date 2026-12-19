@@ -95,7 +95,10 @@ fn reply_payload(outcome: &ReadOutcome) -> String {
                 encode(text.as_bytes())
             }
         }
-        ReadOutcome::Text(_) | ReadOutcome::Empty => String::new(),
+        ReadOutcome::Text(_)
+        | ReadOutcome::Empty
+        | ReadOutcome::MimeList(_)
+        | ReadOutcome::Bytes(_) => String::new(),
         ReadOutcome::Unsupported => {
             debug!("OSC 52 query: the selection is not supported here");
             String::new()
@@ -489,6 +492,8 @@ mod tests {
         for outcome in [
             ReadOutcome::Empty,
             text(""),
+            ReadOutcome::MimeList(Vec::new()),
+            ReadOutcome::Bytes(Arc::from(&b"x"[..])),
             ReadOutcome::Unsupported,
             ReadOutcome::Failed(ClipboardError::Unavailable),
             ReadOutcome::Failed(ClipboardError::TimedOut),

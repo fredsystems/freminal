@@ -293,6 +293,10 @@ pub fn pasted_text(outcome: ReadOutcome) -> String {
     match outcome {
         ReadOutcome::Text(text) => normalize_clipboard_newlines(&text),
         ReadOutcome::Empty => String::new(),
+        ReadOutcome::MimeList(_) | ReadOutcome::Bytes(_) => {
+            debug!("paste read: the answer is not text");
+            String::new()
+        }
         ReadOutcome::Unsupported => {
             debug!("paste read: the selection is not supported here");
             String::new()
@@ -1090,6 +1094,17 @@ mod tests {
             pasted_text(ReadOutcome::Failed(ClipboardError::TimedOut)),
             ""
         );
+    }
+
+    #[test]
+    fn a_format_list_pastes_the_empty_string() {
+        assert_eq!(pasted_text(ReadOutcome::MimeList(Vec::new())), "");
+    }
+
+    #[test]
+    fn raw_bytes_paste_the_empty_string() {
+        let bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"x"[..]);
+        assert_eq!(pasted_text(ReadOutcome::Bytes(bytes)), "");
     }
 
     /// A window that records what it was asked to do.

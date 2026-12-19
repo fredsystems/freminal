@@ -285,8 +285,10 @@ impl Clipboard {
         // clipboard, which is the contract of this function. The backend
         // created here is owned by the clipboard and dropped with it.
         let foreign = unsafe { ForeignBackend::from_foreign_display(display.as_ptr().cast()) };
-        Ok(Self {
-            backend: Backend::Wayland(Box::new(WaylandBackend::attach(foreign, waker)?)),
-        })
+        let (shared_waker, backend_waker) = crate::share_waker(waker);
+        Ok(Self::from_backend(
+            Backend::Wayland(Box::new(WaylandBackend::attach(foreign, backend_waker)?)),
+            shared_waker,
+        ))
     }
 }
