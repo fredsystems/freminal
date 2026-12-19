@@ -210,7 +210,7 @@ The full architecture invariants and what-not-to-leak rules live in the
   call in `freminal-windowing` that discharges it. Neither is a model
   for other `unsafe`.
 - **`xtask`** -- build/CI orchestration. Subcommands: `ci`, `build`,
-  `check`, `check-windows`, `check-gl-pixel`, `check-docs`, `lint`,
+  `check`, `check-windows`, `check-macos`, `check-gl-pixel`, `check-docs`, `lint`,
   `lint-markdown`, `test`, `test-wayland` (the live Wayland clipboard
   test under headless sway; needs `nix develop .#wayland-test`),
   `coverage`, `deny`, `machete`, `terminfo`, `fuzz`, `fuzz-smoke`,
@@ -264,6 +264,7 @@ Hardcoded shortcuts outside `BindingMap` are forbidden.
 | `cargo xtask coverage`                                                 | Generate coverage report (lcov)                                                        |
 | `cargo fmt --all -- --check`                                           | Check formatting                                                                       |
 | `cargo xtask check-windows`                                            | Clippy for windows-gnu (Windows cross-check; `default` shell)                          |
+| `cargo xtask check-macos`                                              | Clippy for aarch64-apple-darwin, minus `freminal`/`freminal-notify` (`default` shell)  |
 | `cargo xtask check-gl-pixel`                                           | Clippy on `freminal` with only the `gl-pixel` feature                                  |
 | `cargo xtask check-docs`                                               | Rustdoc for the workspace with `-D warnings`                                           |
 | `cargo xtask terminfo`                                                 | Regenerate `res/terminfo/` + `.tar` from `res/freminal.ti`                             |
