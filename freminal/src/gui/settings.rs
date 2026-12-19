@@ -4085,12 +4085,11 @@ mod tests {
     fn open_without_managed_by_writable_config_is_not_read_only() {
         // Use a writable temp file as the config path so the writability
         // check passes.
-        let dir = std::env::temp_dir().join("freminal_test_settings_writable");
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("config.toml");
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
         std::fs::write(&path, "version = 1\n").unwrap();
 
-        let mut modal = SettingsModal::new(Some(path.clone()));
+        let mut modal = SettingsModal::new(Some(path));
         let live = Config::default();
         modal.open(&live, Vec::new(), false);
 
@@ -4099,10 +4098,6 @@ mod tests {
             modal.read_only_reason.is_none(),
             "should not be read-only for a writable config"
         );
-
-        // Cleanup
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_dir(&dir);
     }
 
     #[cfg(unix)]
@@ -4110,13 +4105,12 @@ mod tests {
     fn open_with_readonly_config_file_sets_read_only_reason() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join("freminal_test_settings_readonly");
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("readonly.toml");
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let path = dir.path().join("readonly.toml");
         std::fs::write(&path, "version = 1\n").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
 
-        let mut modal = SettingsModal::new(Some(path.clone()));
+        let mut modal = SettingsModal::new(Some(path));
         let live = Config::default();
         modal.open(&live, Vec::new(), false);
 
@@ -4130,11 +4124,6 @@ mod tests {
             reason.contains("read-only"),
             "banner should mention read-only: {reason}"
         );
-
-        // Cleanup: restore permissions so we can delete
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_dir(&dir);
     }
 
     #[test]

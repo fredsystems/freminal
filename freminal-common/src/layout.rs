@@ -1676,29 +1676,29 @@ size = [640, 480]
     fn save_to_file_and_from_file_round_trip() {
         let layout =
             Layout::from_str_content(Path::new("test.toml"), SPLIT_LAYOUT).expect("parse failed");
-        let tmp = std::env::temp_dir().join("freminal_layout_rt_test.toml");
+        let dir = crate::test_temp::tempdir().expect("a temp dir");
+        let tmp = dir.path().join("layout.toml");
         layout.save_to_file(&tmp).expect("save failed");
         let reloaded = Layout::from_file(&tmp).expect("load failed");
         assert_eq!(reloaded.display_name(), layout.display_name());
         assert_eq!(reloaded.windows.len(), layout.windows.len());
-        let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]
     fn from_file_rejects_malformed_toml() {
-        let tmp = std::env::temp_dir().join("freminal_layout_bad_test.toml");
+        let dir = crate::test_temp::tempdir().expect("a temp dir");
+        let tmp = dir.path().join("bad.toml");
         std::fs::write(&tmp, "this is not [ valid toml !!!").expect("write failed");
         let err = Layout::from_file(&tmp).expect_err("expected parse error");
         // Should be a parse/toml error, not a panic.
         let msg = err.to_string();
         assert!(!msg.is_empty(), "error message should be non-empty");
-        let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]
     fn discover_layouts_finds_valid_files() {
-        let tmp_dir = std::env::temp_dir().join("freminal_discover_test");
-        let _ = std::fs::create_dir_all(&tmp_dir);
+        let dir = crate::test_temp::tempdir().expect("a temp dir");
+        let tmp_dir = dir.path();
 
         // Write one valid layout.
         let valid_path = tmp_dir.join("my_layout.toml");
@@ -1714,12 +1714,10 @@ size = [640, 480]
         let txt_path = tmp_dir.join("readme.txt");
         std::fs::write(&txt_path, "ignore me").expect("write failed");
 
-        let summaries = discover_layouts(&tmp_dir);
+        let summaries = discover_layouts(tmp_dir);
         assert_eq!(summaries.len(), 1, "expected exactly 1 valid layout");
         assert_eq!(summaries[0].name, "Simple");
         assert_eq!(summaries[0].path, valid_path);
-
-        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
     /// A layout library holding `SIMPLE_LAYOUT` (display name "Simple") as
