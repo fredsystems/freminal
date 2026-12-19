@@ -1240,15 +1240,22 @@ ESC [ ? Pm ; ... r restore the listed DEC private modes (xterm XTRESTORE)
   screens without clearing, as `?47` does). `?1048` saves and restores the cursor
   as DECSC and DECRC do instead of a value. `?3` is saved only while column
   switching (`?40`) is allowed.
-- **One global slot.** There is one saved value per mode, shared by both screens, and a
-  later save replaces it. The slot survives RIS and DECSTR, as it does in xterm.
+- **One global slot.** There is one saved value per mode, shared by both screens and by
+  the bare and list forms, and a later save replaces it. RIS and DECSTR remove the saved
+  values of the modes in the bare set, which returns that set to its defaults as kitty's
+  `do_screen_reset` does (it runs for hard and soft reset alike); that includes a bare-set
+  mode a list saved, because kitty keeps one saved set. Saved values for other modes
+  survive both, as in xterm, whose `ReallyReset` never touches `save_modes[]`.
 - **Restoring replays the mode.** A restore sets or resets the mode as the program
   sending it would, so side effects run again: `?6` homes the cursor, `?3` resizes
   the screen, `?2048` sends a size report.
-- **A mode that was never saved restores to its reset value**, as in xterm, whose
-  slot starts zeroed. This holds in both forms, including kitty's bare form, so a bare
-  `CSI ? r` with no earlier save hides the cursor, turns autowrap off and turns key
-  auto-repeat off (and resets every other mode in the bare set).
+- **A mode that was never saved restores differently per form.** The list form applies
+  the mode's reset value, as in xterm, whose slot starts zeroed. The bare form applies
+  freminal's power-on default, as kitty's saved set starts at its defaults (`empty_modes`
+  in `screen.c`: DECAWM, DECTCEM and DECARM on, everything else off) and the bare restore
+  copies the whole set back. So a bare `CSI ? r` with no earlier save leaves the cursor
+  visible, autowrap on and key auto-repeat on, and puts every other mode in the set off.
+  The defaults are read from a freshly built terminal, not written out a second time.
 
 ### Reporting when the mouse leaves the window
 

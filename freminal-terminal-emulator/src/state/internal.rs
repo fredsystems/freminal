@@ -56,7 +56,7 @@ use crate::{
 use conv2::ValueFrom;
 
 use crate::terminal_handler::{
-    CommandBlockClosure, InputReportingReset, SavedModes, TerminalHandler as NewHandler,
+    CommandBlockClosure, InputReportingReset, TerminalHandler as NewHandler,
 };
 
 /// Deepest tmux DCS passthrough nesting `TerminalState` will process.
@@ -117,11 +117,6 @@ pub struct TerminalState {
     /// LNM as it was when VT52 mode was entered; `None` in ANSI mode. RIS
     /// drops it.
     vt52_saved_input_modes: Option<Vt52SavedInputModes>,
-
-    /// What XTSAVE has stored: one global slot, shared by both screens. It
-    /// lives here because the saved modes span `modes`, the handler and the
-    /// buffer. RIS and DECSTR leave it alone, as xterm's do.
-    saved_modes: SavedModes,
 
     /// The `freminal-buffer` implementation — the sole source of truth for
     /// terminal content, cursor position, and format state.
@@ -235,7 +230,6 @@ impl TerminalState {
             leftover_data: None,
             window_commands: Vec::new(),
             vt52_saved_input_modes: None,
-            saved_modes: SavedModes::default(),
             handler,
         }
     }
@@ -491,13 +485,14 @@ impl TerminalState {
             if key == SavedModeKey::SavedCursor {
                 self.replay_mode(Mode::SaveCursor1048(SaveCursor1048::Save));
             } else if let Some(mode) = self.handler.mode_to_save(key, &self.modes) {
-                self.saved_modes.store(key, mode);
+                self.handler.store_saved_mode(key, mode);
             }
         }
     }
 
-    /// XTRESTORE: put each selected mode back to its saved value, or to its
-    /// reset value if it was never saved.
+    /// XTRESTORE: put each selected mode back to its saved value.  A mode
+    /// that was never saved goes to freminal's power-on default for the bare
+    /// form and to its reset value for the list form.
     ///
     /// Each value is applied as if the application had sent it, side effects
     /// included: xterm's `restoremodes()` runs each mode's update hook, so
@@ -505,7 +500,7 @@ impl TerminalState {
     /// size report.
     fn restore_modes(&mut self, selection: &XtModeSelection) {
         for &key in selection.keys() {
-            let mode = self.saved_modes.mode_to_restore(key);
+            let mode = self.handler.mode_to_restore(key, selection);
             self.replay_mode(mode);
         }
     }

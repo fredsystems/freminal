@@ -328,26 +328,29 @@ fn a_list_restore_of_an_unsaved_mode_applies_its_reset_value() {
 }
 
 #[test]
-fn a_bare_restore_after_a_list_save_restores_listed_and_resets_the_rest() {
+fn a_bare_restore_after_a_list_save_restores_listed_and_defaults_the_rest() {
     let mut rig = Rig::new();
     rig.feed(b"\x1b[?1004h\x1b[?2004h");
     rig.feed(b"\x1b[?1004s");
-    rig.feed(b"\x1b[?1004l"); // listed, then changed
+    rig.feed(b"\x1b[?1004l\x1b[?7l"); // listed, then changed; autowrap changed
     rig.feed(RESTORE);
     assert_eq!(rig.status("?1004"), 1, "saved by the list");
-    assert_eq!(rig.status("?2004"), 2, "never saved: reset value");
-    assert_eq!(rig.status("?7"), 2, "never saved: reset value, not default");
+    assert_eq!(rig.status("?2004"), 2, "never saved: default (off)");
+    assert_eq!(rig.status("?7"), 1, "never saved: default (on), not reset");
 }
 
 #[test]
-fn restoring_without_a_save_applies_reset_values() {
+fn restoring_without_a_save_applies_power_on_defaults() {
     let mut rig = Rig::new();
-    assert_eq!(rig.status("?25"), 1);
-    assert_eq!(rig.status("?7"), 1);
+    rig.feed(b"\x1b[?25l\x1b[?7l\x1b[?8l\x1b[?2004h\x1b[?1h\x1b[4h");
     rig.feed(RESTORE);
-    assert_eq!(rig.status("?25"), 2, "the cursor is hidden");
-    assert_eq!(rig.status("?7"), 2, "autowrap is off");
-    assert!(!rig.state.handler.show_cursor());
+    assert_eq!(rig.status("?25"), 1, "the cursor is visible");
+    assert_eq!(rig.status("?7"), 1, "autowrap is on");
+    assert_eq!(rig.status("?8"), 1, "auto-repeat is on");
+    assert_eq!(rig.status("?2004"), 2);
+    assert_eq!(rig.status("?1"), 2);
+    assert_eq!(rig.status("4"), 2);
+    assert!(rig.state.handler.show_cursor());
 }
 
 #[test]
@@ -566,27 +569,64 @@ fn restoring_in_band_resize_off_sends_nothing() {
 // ── Resets and screens ─────────────────────────────────────────────────────
 
 #[test]
-fn ris_does_not_clear_the_slot() {
+fn ris_returns_the_bare_set_to_its_defaults() {
     let mut rig = Rig::new();
-    rig.feed(b"\x1b[?2004h\x1b[?1004h");
+    rig.feed(b"\x1b[?2004h\x1b[?1004h\x1b[?25l");
     rig.feed(SAVE);
     rig.feed(b"\x1bc");
-    assert_eq!(rig.status("?2004"), 2, "RIS reset the live mode");
+    rig.feed(b"\x1b[?2004h\x1b[?1004h\x1b[?25l");
     rig.feed(RESTORE);
-    assert_eq!(rig.status("?2004"), 1, "the slot survived RIS");
-    assert_eq!(rig.status("?1004"), 1);
+    assert_eq!(
+        rig.status("?2004"),
+        2,
+        "the saved value did not survive RIS"
+    );
+    assert_eq!(rig.status("?1004"), 2);
+    assert_eq!(
+        rig.status("?25"),
+        1,
+        "back at the default, not the saved one"
+    );
 }
 
 #[test]
-fn decstr_does_not_clear_the_slot() {
+fn decstr_returns_the_bare_set_to_its_defaults() {
     let mut rig = Rig::new();
-    rig.feed(b"\x1b[?1h\x1b[?2004h");
+    rig.feed(b"\x1b[?1h\x1b[?2004h\x1b[?7l");
     rig.feed(SAVE);
     rig.feed(b"\x1b[!p");
-    assert_eq!(rig.status("?1"), 2, "DECSTR reset DECCKM");
+    rig.feed(b"\x1b[?1h\x1b[?2004h\x1b[?7l");
     rig.feed(RESTORE);
-    assert_eq!(rig.status("?1"), 1, "the slot survived DECSTR");
-    assert_eq!(rig.status("?2004"), 1);
+    assert_eq!(
+        rig.status("?1"),
+        2,
+        "the saved value did not survive DECSTR"
+    );
+    assert_eq!(rig.status("?2004"), 2);
+    assert_eq!(rig.status("?7"), 1);
+}
+
+#[test]
+fn a_list_save_of_a_bare_set_mode_is_cleared_by_ris_and_decstr() {
+    for reset in [&b"\x1bc"[..], b"\x1b[!p"] {
+        let mut rig = Rig::new();
+        rig.feed(b"\x1b[?2004h\x1b[?2004s");
+        rig.feed(reset);
+        rig.feed(b"\x1b[?2004h\x1b[?2004r");
+        assert_eq!(rig.status("?2004"), 2, "one saved set, as in kitty");
+    }
+}
+
+#[test]
+fn a_save_outside_the_bare_set_survives_ris_and_decstr() {
+    for reset in [&b"\x1bc"[..], b"\x1b[!p"] {
+        let mut rig = Rig::new();
+        rig.feed(b"\x1b[?45h\x1b[?45s");
+        rig.feed(reset);
+        rig.feed(b"\x1b[?45l");
+        rig.feed(b"\x1b[?45r");
+        assert_eq!(rig.status("?45"), 1, "xterm keeps it across a reset");
+    }
 }
 
 #[test]

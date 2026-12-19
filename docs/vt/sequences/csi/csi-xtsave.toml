@@ -15,12 +15,12 @@ With a list of DEC private modes, `CSI ? Pm s` saves each listed mode's value, f
 
 With no modes listed, kitty's extension saves every mode that has no side effects: LNM, IRM, DECARM, bracketed paste (`?2004`), focus reporting (`?1004`), colour-scheme reports (`?2031`), in-band resize reports (`?2048`), DECCKM, DECTCEM, DECAWM, the mouse tracking level, the mouse encoding and DECSCNM. DECOM and DECCOLM are left out because restoring them moves the cursor or resizes the screen. `?5522` is left out because freminal does not implement it.
 
-The saved values survive a full reset (RIS) and a soft reset (DECSTR).
+A full reset (RIS) or soft reset (DECSTR) returns the modes in the bare set to their defaults as far as XTRESTORE is concerned, as in kitty, which keeps one saved set for both forms; that includes a mode in the bare set that a list saved. Saved values for any other mode survive both resets, as in xterm.
 '''
 example = 'printf "\e[?s\e[?25l"; sleep 1; printf "\e[?r"'
 internal_notes = '''
 `csi_commands/xtsave.rs` parses the list into `XtModeSelection` (`freminal-common/src/buffer_states/xtsave.rs`);
-`SavedModes` (`terminal_handler/saved_modes.rs`) on `TerminalState` holds one `Mode` per `SavedModeKey`,
+`SavedModes` (`terminal_handler/saved_modes.rs`) on `TerminalHandler` holds one `Mode` per `SavedModeKey`,
 and `TerminalHandler::mode_to_save` reads each value from `TerminalModes`, the handler or the `Buffer`.
 The xterm behaviours come from `savemodes()` in `charproc.c` (xterm 414). The `?1048` arm replays DECSC,
 which the handler runs only while `?1046` allows the alternate screen, as xterm does.

@@ -105,7 +105,7 @@ mod pty_writer;
 mod reports;
 mod reset;
 mod saved_modes;
-pub(crate) use saved_modes::SavedModes;
+use saved_modes::SavedModes;
 mod screen_scoped;
 mod scroll_ops;
 pub use scroll_ops::PtyResizeSend;
@@ -215,6 +215,11 @@ pub struct TerminalHandler {
     /// modes, saved and cleared on entering VT52 mode and restored on leaving
     /// it (xterm does the same).  `None` outside VT52 mode.
     vt52_saved_modes: Option<Vt52SavedModes>,
+    /// What XTSAVE has stored: one global slot, shared by both screens and by
+    /// the bare and list forms.  The replay that restores it lives on
+    /// `TerminalState`, which owns the rest of the modes; the slot lives here
+    /// so RIS and DECSTR can clear the part of it they clear.
+    saved_modes: SavedModes,
     /// The handler-owned half of the most recent DECSC (the charset and the
     /// SGR rendition), one slot per screen (indexed by `buffer.kind()`),
     /// mirroring the buffer's own per-screen DECSC slot, which holds the
@@ -485,6 +490,7 @@ impl TerminalHandler {
             charset: CharsetState::default(),
             vt52_saved_charset: None,
             vt52_saved_modes: None,
+            saved_modes: SavedModes::default(),
             saved_decsc: ScreenScoped::default(),
             write_tx: None,
             dropped_replies: AtomicU64::new(0),

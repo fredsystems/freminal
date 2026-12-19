@@ -85,6 +85,20 @@ as unhandled), `EraseDisplayMode` stops at 3, and no leave report exists
   pane-to-pane move (to the pane left, including to chrome such as the tab bar); not on
   focus loss and not while a drag or grab holds a button; Shift/Alt/Ctrl bits included; the
   pane's last pointer position; final byte `M`. Entering a pane sends nothing.
+- **R141.5 — The bare form's saved set matches kitty** (2026-12-18, resolving 141.C2; the
+  maintainer named it R141.4, but that number is the mouse-leave ruling above). kitty 0.51.1
+  (`kitty/screen.c`) starts `saved_modes` at `empty_modes`, its power-on defaults (DECAWM,
+  DECTCEM, DECARM on, everything else off; line 48), and resets it there on RIS (lines 162,
+  267); the bare `CSI ? r` copies the whole set back (`screen_restore_modes`). So in freminal
+  the bare set starts at each mode's power-on default and RIS resets it there: a bare
+  `CSI ? r` with nothing saved restores defaults. The explicit `CSI ? Pm r` form keeps xterm's
+  never-saved rule (R141.2c). DECSTR, checked against kitty: `do_screen_reset` runs for both
+  the hard and the soft reset (`screen_soft_reset` calls it with `is_hard_reset` false) and
+  sets `saved_modes = empty_modes` unconditionally, so DECSTR resets the bare set too; freminal
+  matches. kitty keeps one saved set for both forms (`screen_save_mode` writes the same
+  `saved_modes`), so freminal keeps one slot: RIS and DECSTR clear the bare-set keys (a
+  list-form save of one of them included), and keys outside the bare set still survive both
+  (R141.2d).
 
 **Design (orchestrator, within the rulings).**
 
@@ -320,7 +334,10 @@ needs no test: the PTY side cannot reach `ViewState`.
   if the maintainer wants never-saved bare-form keys skipped instead. Verification: the
   existing `restoring_without_a_save_applies_reset_values` test flips. Scheduling: a
   maintainer decision at this task's merge review; if changed, a follow-up commit on this
-  branch before merge, else close as documented behaviour.
+  branch before merge, else close as documented behaviour. **Resolved (2026-12-18) by
+  R141.5:** the bare form now falls back to power-on defaults, and RIS and DECSTR clear
+  the bare-set keys. The slot moved onto `TerminalHandler` and is classified in `reset.rs`.
+  Tests and docs updated.
 
 ### Cleanup entries
 

@@ -18,13 +18,26 @@
 //! runs each mode's update hook), so restoring `?6` homes the cursor and
 //! restoring `?2048` sends a size report.
 //!
-//! A mode that was never saved restores to its reset value: xterm's slot
-//! starts zeroed and nothing else writes it. The reset value is the mode as
+//! What a mode that was never saved restores to depends on the form. The list
+//! form (`CSI ? Pm r`) applies the reset value, as xterm does: its slot starts
+//! zeroed and nothing else writes it. The reset value is the mode as
 //! `CSI ? Pm l` (or `CSI Pm l`) sets it, built from the same parser table, so
-//! the two cannot drift. The slot is deliberately outside every reset: RIS and
-//! DECSTR leave it alone, as they do in xterm.
+//! the two cannot drift. The bare form applies freminal's power-on default,
+//! because kitty's saved set starts at its defaults (`empty_modes` in
+//! `screen.c`: DECAWM, DECTCEM and DECARM on, the rest off) and the bare
+//! restore copies the whole set back. The power-on default is read from a
+//! freshly built handler and `TerminalModes`, not written out again here.
+//!
+//! RIS and DECSTR clear the entries for the bare-form modes
+//! ([`SavedModeKey::SIDE_EFFECT_FREE`]), which puts the bare set back at its
+//! defaults as kitty's `do_screen_reset` does (both hard and soft reset run
+//! it). Entries for every other key survive both resets, as xterm's
+//! `ReallyReset` never touches `save_modes[]`. kitty shares one saved set
+//! between the forms, so a list-form save of a key in the bare set is cleared
+//! by RIS and DECSTR too.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use freminal_common::buffer_states::{
     mode::{Mode, SetMode, TerminalModes},
@@ -32,7 +45,7 @@ use freminal_common::buffer_states::{
         allow_column_mode_switch::AllowColumnModeSwitch, deccolm::Deccolm, decnkm::Decnkm,
         keypad::KeypadMode, xtcblink::XtCBlink, xtextscrn::AltScreen47,
     },
-    xtsave::SavedModeKey,
+    xtsave::{SavedModeKey, XtModeSelection},
 };
 use freminal_common::cursor::CursorVisualStyle;
 
@@ -55,14 +68,48 @@ impl SavedModes {
         self.values.insert(key, mode);
     }
 
-    /// The mode a restore of `key` applies: the saved value, or the reset
-    /// value when nothing was saved.
-    pub(crate) fn mode_to_restore(&self, key: SavedModeKey) -> Mode {
-        self.values
-            .get(&key)
-            .cloned()
+    /// The mode a restore of `key` applies: the saved value, or when nothing
+    /// was saved the power-on default (bare form) or the reset value (list
+    /// form).
+    fn mode_to_restore(&self, key: SavedModeKey, selection: &XtModeSelection) -> Mode {
+        self.values.get(&key).cloned().unwrap_or_else(|| {
+            match selection {
+                XtModeSelection::SideEffectFree => power_on_mode(key),
+                XtModeSelection::Listed(_) => None,
+            }
             .unwrap_or_else(|| reset_mode(key))
+        })
     }
+
+    /// Forget the entries for the bare-form modes, which returns that set to
+    /// its defaults, as kitty's `do_screen_reset` does for hard and soft reset
+    /// alike. Entries for other keys stay, as xterm's `ReallyReset` never
+    /// touches `save_modes[]`. kitty shares one saved set between the forms,
+    /// so a list-form save of a bare-form mode is cleared too.
+    pub(crate) fn clear_side_effect_free(&mut self) {
+        for key in SavedModeKey::SIDE_EFFECT_FREE {
+            self.values.remove(&key);
+        }
+    }
+}
+
+/// The bare-form modes as a freshly built terminal holds them, each as the
+/// [`Mode`] that sets it.
+static POWER_ON_MODES: LazyLock<HashMap<SavedModeKey, Mode>> = LazyLock::new(|| {
+    let handler = TerminalHandler::new(
+        usize::from(freminal_common::terminal_size::DEFAULT_WIDTH),
+        usize::from(freminal_common::terminal_size::DEFAULT_HEIGHT),
+    );
+    let modes = TerminalModes::default();
+    SavedModeKey::SIDE_EFFECT_FREE
+        .into_iter()
+        .filter_map(|key| handler.mode_to_save(key, &modes).map(|mode| (key, mode)))
+        .collect()
+});
+
+/// The power-on default of a bare-form `key`; `None` for any other key.
+fn power_on_mode(key: SavedModeKey) -> Option<Mode> {
+    POWER_ON_MODES.get(&key).cloned()
 }
 
 /// `key` as `CSI ? Pm l` (or `CSI Pm l` for the ANSI modes) sets it.
@@ -107,6 +154,16 @@ fn reset_mode(key: SavedModeKey) -> Mode {
 }
 
 impl TerminalHandler {
+    /// Remember `mode` as the saved value of `key`.
+    pub(crate) fn store_saved_mode(&mut self, key: SavedModeKey, mode: Mode) {
+        self.saved_modes.store(key, mode);
+    }
+
+    /// The mode a restore of `key` under `selection` applies.
+    pub(crate) fn mode_to_restore(&self, key: SavedModeKey, selection: &XtModeSelection) -> Mode {
+        self.saved_modes.mode_to_restore(key, selection)
+    }
+
     /// The mode that sets `key` back to its value right now, read from
     /// whichever owner holds it (`modes` is the caller's `TerminalModes`).
     ///
@@ -216,26 +273,93 @@ mod tests {
     }
 
     #[test]
-    fn unsaved_key_restores_to_reset_value() {
+    fn unsaved_key_restores_to_reset_value_in_the_list_form() {
+        let slot = SavedModes::default();
+        let list = XtModeSelection::Listed(vec![SavedModeKey::AutoWrap]);
+        assert_eq!(
+            slot.mode_to_restore(SavedModeKey::AutoWrap, &list),
+            reset_mode(SavedModeKey::AutoWrap)
+        );
+    }
+
+    #[test]
+    fn unsaved_key_restores_to_the_power_on_default_in_the_bare_form() {
         let slot = SavedModes::default();
         assert_eq!(
-            slot.mode_to_restore(SavedModeKey::AutoWrap),
-            reset_mode(SavedModeKey::AutoWrap)
+            slot.mode_to_restore(SavedModeKey::AutoWrap, &XtModeSelection::SideEffectFree),
+            Mode::Decawm(Decawm::AutoWrap)
         );
     }
 
     #[test]
     fn stored_value_wins_and_is_replaced_by_a_later_save() {
         let mut slot = SavedModes::default();
-        slot.store(SavedModeKey::CursorVisible, Mode::Dectem(Dectcem::Show));
-        assert_eq!(
-            slot.mode_to_restore(SavedModeKey::CursorVisible),
-            Mode::Dectem(Dectcem::Show)
-        );
+        let bare = XtModeSelection::SideEffectFree;
         slot.store(SavedModeKey::CursorVisible, Mode::Dectem(Dectcem::Hide));
         assert_eq!(
-            slot.mode_to_restore(SavedModeKey::CursorVisible),
+            slot.mode_to_restore(SavedModeKey::CursorVisible, &bare),
             Mode::Dectem(Dectcem::Hide)
+        );
+        slot.store(SavedModeKey::CursorVisible, Mode::Dectem(Dectcem::Show));
+        assert_eq!(
+            slot.mode_to_restore(SavedModeKey::CursorVisible, &bare),
+            Mode::Dectem(Dectcem::Show)
+        );
+    }
+
+    /// The bare set's power-on defaults match kitty's `empty_modes`: DECAWM,
+    /// DECTCEM and DECARM on, the other ten off or at their default.
+    #[test]
+    fn power_on_defaults_match_kittys_empty_modes() {
+        let on = [
+            SavedModeKey::AutoWrap,
+            SavedModeKey::CursorVisible,
+            SavedModeKey::AutoRepeat,
+        ];
+        for key in SavedModeKey::SIDE_EFFECT_FREE {
+            let default = power_on_mode(key).expect("every bare-set key has a default");
+            let expected = if on.contains(&key) {
+                // The mode as its set form (`CSI ? Pm h`) builds it.
+                set_mode(key)
+            } else {
+                reset_mode(key)
+            };
+            assert_eq!(default, expected, "{key:?}");
+        }
+        assert_eq!(power_on_mode(SavedModeKey::Origin), None);
+    }
+
+    /// `key` as `CSI ? Pm h` (or `CSI Pm h`) sets it.
+    fn set_mode(key: SavedModeKey) -> Mode {
+        let code: &[u8] = match key {
+            SavedModeKey::AutoWrap => b"?7",
+            SavedModeKey::CursorVisible => b"?25",
+            SavedModeKey::AutoRepeat => b"?8",
+            other => panic!("{other:?} is not on by default"),
+        };
+        Mode::terminal_mode_from_params(code, SetMode::DecSet)
+    }
+
+    #[test]
+    fn clearing_the_bare_set_leaves_other_keys() {
+        let mut slot = SavedModes::default();
+        slot.store(SavedModeKey::CursorVisible, Mode::Dectem(Dectcem::Hide));
+        let origin_on = Mode::terminal_mode_from_params(b"?6", SetMode::DecSet);
+        slot.store(SavedModeKey::Origin, origin_on.clone());
+        slot.clear_side_effect_free();
+        assert_eq!(
+            slot.mode_to_restore(
+                SavedModeKey::CursorVisible,
+                &XtModeSelection::SideEffectFree
+            ),
+            Mode::Dectem(Dectcem::Show)
+        );
+        assert_eq!(
+            slot.mode_to_restore(
+                SavedModeKey::Origin,
+                &XtModeSelection::Listed(vec![SavedModeKey::Origin])
+            ),
+            origin_on
         );
     }
 }
