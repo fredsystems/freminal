@@ -1355,9 +1355,17 @@ fn a_link_collects_its_target_and_replies_ok_with_its_length() {
             status_bytes("s1", Some("f1"), "OK", Some(11)),
         ]
     );
+    assert!(
+        std::fs::symlink_metadata(rig.home().join("sym")).is_err(),
+        "a link is only made at finish"
+    );
     rig.feed("ac=finish;id=s1");
-    assert_silent(&mut rig, "");
-    assert!(std::fs::symlink_metadata(rig.home().join("sym")).is_err());
+    assert_silent(&mut rig, "finish replies nothing when every step worked");
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::read_link(rig.home().join("sym")).expect("read_link"),
+        Path::new("target")
+    );
 }
 
 #[test]
@@ -2061,6 +2069,621 @@ fn nothing_from_a_transfer_reaches_a_log_line() {
             !text.contains(&rig.home().to_string_lossy().into_owned()),
             "the home path in {text:?}"
         );
+    }
+    assert!(log_capture::warnings(&events).is_empty(), "{events:?}");
+}
+
+// ── links and metadata (the send direction's finish) ────────────────────────
+
+#[cfg(unix)]
+const COMMIT_FAILED: &str = "EIO:Failed to commit";
+const UNKNOWN_LINK_TARGET: &str = "EINVAL:Unknown link target";
+
+/// Send `finish` for session `s1` and return what the client hears.
+fn finish(rig: &mut Rig) -> Vec<Vec<u8>> {
+    rig.feed("ac=finish;id=s1");
+    rig.replies()
+}
+
+/// Send a whole regular file.
+fn put(rig: &mut Rig, fid: &str, name: &str, content: &[u8]) {
+    rig.feed(&file("s1", fid, name));
+    rig.feed(&end_data("s1", fid, content));
+}
+
+/// Send a whole regular file with `extra` keys on its `file` command.
+#[cfg(unix)]
+fn put_with(rig: &mut Rig, fid: &str, name: &str, content: &[u8], extra: &str) {
+    rig.feed(&file_with("s1", fid, name, extra));
+    rig.feed(&end_data("s1", fid, content));
+}
+
+/// Send a link of file type `file_type` (`link` or `symlink`) with `target` as
+/// its data.
+fn put_link(rig: &mut Rig, fid: &str, name: &str, file_type: &str, target: &str) {
+    rig.feed(&file_with("s1", fid, name, &format!("ft={file_type}")));
+    rig.feed(&end_data("s1", fid, target.as_bytes()));
+}
+
+/// Create the directory `name` below home.
+fn put_directory(rig: &mut Rig, fid: &str, name: &str, extra: &str) {
+    rig.feed(&file_with(
+        "s1",
+        fid,
+        name,
+        &format!("ft=directory;{extra}"),
+    ));
+}
+
+#[cfg(unix)]
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::symlink_metadata(path)
+        .unwrap_or_else(|error| panic!("metadata: {error}"))
+        .permissions()
+        .mode()
+        & 0o7777
+}
+
+/// Whole seconds since the epoch of the modification time of `path` itself.
+#[cfg(unix)]
+fn mtime_secs_of(path: &Path) -> u64 {
+    std::fs::symlink_metadata(path)
+        .and_then(|meta| meta.modified())
+        .unwrap_or_else(|error| panic!("modified time: {error}"))
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_else(|error| panic!("before the epoch: {error}"))
+        .as_secs()
+}
+
+#[cfg(unix)]
+fn inode_of(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+
+    std::fs::metadata(path)
+        .unwrap_or_else(|error| panic!("metadata: {error}"))
+        .ino()
+}
+
+#[test]
+#[cfg(unix)]
+fn a_tree_with_hard_links_and_every_kind_of_symlink_is_made_at_finish() {
+    let mut rig = Rig::accepted("s1", 0);
+    put_directory(&mut rig, "d", "tree", "");
+    put(&mut rig, "a", "tree/a.txt", b"alpha");
+    put(&mut rig, "b", "tree/b.txt", b"beta");
+    let _ = rig.replies();
+
+    put_link(&mut rig, "h1", "tree/hard1", "link", "fid:a");
+    put_link(&mut rig, "h2", "tree/hard2", "link", "b");
+    put_link(&mut rig, "s1", "tree/rel", "symlink", "fid:a");
+    put_link(&mut rig, "s2", "tree/abs", "symlink", "fid_abs:b");
+    put_link(&mut rig, "s3", "tree/lit", "symlink", "path:../outside/x");
+    put_link(&mut rig, "s4", "links/up", "symlink", "fid:a");
+    assert_eq!(
+        rig.replies(),
+        vec![
+            status_bytes("s1", Some("h1"), "STARTED", None),
+            status_bytes("s1", Some("h1"), "OK", Some(5)),
+            status_bytes("s1", Some("h2"), "STARTED", None),
+            status_bytes("s1", Some("h2"), "OK", Some(1)),
+            status_bytes("s1", Some("s1"), "STARTED", None),
+            status_bytes("s1", Some("s1"), "OK", Some(5)),
+            status_bytes("s1", Some("s2"), "STARTED", None),
+            status_bytes("s1", Some("s2"), "OK", Some(9)),
+            status_bytes("s1", Some("s3"), "STARTED", None),
+            status_bytes("s1", Some("s3"), "OK", Some(17)),
+            status_bytes("s1", Some("s4"), "STARTED", None),
+            status_bytes("s1", Some("s4"), "OK", Some(5)),
+        ],
+        "a link's OK carries the length of its data"
+    );
+    let tree = rig.home().join("tree");
+    for name in ["hard1", "hard2", "rel", "abs", "lit"] {
+        assert!(
+            std::fs::symlink_metadata(tree.join(name)).is_err(),
+            "{name} is not made before finish"
+        );
+    }
+
+    assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+
+    assert_eq!(inode_of(&tree.join("hard1")), inode_of(&tree.join("a.txt")));
+    assert_eq!(inode_of(&tree.join("hard2")), inode_of(&tree.join("b.txt")));
+    assert_eq!(std::fs::read(tree.join("hard1")).expect("read"), b"alpha");
+    assert_eq!(
+        std::fs::read_link(tree.join("rel")).expect("read_link"),
+        Path::new("a.txt")
+    );
+    assert_eq!(std::fs::read(tree.join("rel")).expect("read"), b"alpha");
+    assert_eq!(
+        std::fs::read_link(tree.join("abs")).expect("read_link"),
+        tree.join("b.txt")
+    );
+    assert_eq!(std::fs::read(tree.join("abs")).expect("read"), b"beta");
+    assert_eq!(
+        std::fs::read_link(tree.join("lit")).expect("read_link"),
+        Path::new("../outside/x"),
+        "a literal target is made as given, even when it dangles"
+    );
+    assert_eq!(
+        std::fs::read_link(rig.home().join("links").join("up")).expect("read_link"),
+        Path::new("../tree/a.txt")
+    );
+    assert_eq!(staged_names(&tree), Vec::<String>::new());
+    assert_eq!(staged_names(rig.home()), Vec::<String>::new());
+}
+
+#[test]
+fn link_data_that_names_nothing_usable_is_invalid_at_end_data() {
+    let mut rig = Rig::accepted("s1", 0);
+    put_directory(&mut rig, "dir", "dir", "");
+    put(&mut rig, "f", "f", b"x");
+    put_link(&mut rig, "sym", "sym", "symlink", "path:t");
+    let _ = rig.replies();
+
+    for (n, (file_type, target)) in [
+        ("link", "fid:nope"),
+        ("link", "nope"),
+        ("link", "fid:dir"),
+        ("link", "fid:sym"),
+        ("link", "fid:self"),
+        ("link", "fid:"),
+        ("symlink", "fid:nope"),
+        ("symlink", "fid_abs:nope"),
+        ("symlink", "fid:self"),
+        ("symlink", "url:x"),
+        ("symlink", "f"),
+        ("symlink", "path:"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // `self` stands for the link's own fid.
+        let fid = format!("l{n}");
+        let target = target.replace("self", &fid);
+        rig.feed(&file_with(
+            "s1",
+            &fid,
+            &format!("link{n}"),
+            &format!("ft={file_type}"),
+        ));
+        rig.feed(&end_data("s1", &fid, target.as_bytes()));
+        assert_eq!(
+            rig.replies(),
+            vec![
+                status_bytes("s1", Some(&fid), "STARTED", None),
+                status_bytes("s1", Some(&fid), UNKNOWN_LINK_TARGET, None),
+            ],
+            "{file_type} {target:?}"
+        );
+        // The failed link takes no more data.
+        rig.feed(&end_data("s1", &fid, b"fid:f"));
+        assert_silent(&mut rig, "a failed link ignores the rest");
+    }
+
+    assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+    assert_eq!(
+        entries(rig.home()),
+        ["dir", "f", "sym"],
+        "no failed link was made"
+    );
+}
+
+#[test]
+fn a_link_that_leaves_home_or_lands_on_a_directory_fails_at_its_file_command() {
+    let mut rig = Rig::accepted("s1", 0);
+    std::fs::create_dir(rig.home().join("dir")).expect("seed");
+    rig.feed(&file_with("s1", "a", "../escape", "ft=symlink"));
+    rig.feed(&file_with("s1", "b", "/etc/freminal-test", "ft=link"));
+    rig.feed(&file_with("s1", "c", "dir", "ft=symlink"));
+    assert_eq!(
+        rig.replies(),
+        vec![
+            status_bytes("s1", Some("a"), "EPERM:Path not allowed", None),
+            status_bytes("s1", Some("b"), "EPERM:Path not allowed", None),
+            status_bytes(
+                "s1",
+                Some("c"),
+                "EISDIR:Cannot replace a directory with a file",
+                None
+            ),
+        ]
+    );
+    assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+    assert_eq!(entries(rig.home()), ["dir"]);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_symlink_standing_where_a_file_will_be_written_is_refused_and_writes_nothing_through_it() {
+    let mut rig = Rig::accepted("s1", 0);
+    let outside = freminal_common::test_temp::tempdir().expect("outside directory");
+    put_link(
+        &mut rig,
+        "l",
+        "a",
+        "symlink",
+        &format!("path:{}", outside.path().display()),
+    );
+    put(&mut rig, "f", "a/x", b"data");
+    let _ = rig.replies();
+
+    assert_eq!(
+        finish(&mut rig),
+        vec![status_bytes("s1", None, COMMIT_FAILED, None)]
+    );
+
+    let real = rig.home().join("a");
+    assert!(
+        std::fs::symlink_metadata(&real)
+            .expect("metadata")
+            .file_type()
+            .is_dir(),
+        "the path stays the directory the file was written into"
+    );
+    assert_eq!(std::fs::read(real.join("x")).expect("read"), b"data");
+    assert_eq!(entries(outside.path()), Vec::<String>::new());
+}
+
+#[test]
+#[cfg(unix)]
+fn a_symlink_named_for_a_directory_the_session_already_wrote_into_fails_at_its_file_command() {
+    let mut rig = Rig::accepted("s1", 0);
+    let outside = freminal_common::test_temp::tempdir().expect("outside directory");
+    put(&mut rig, "f", "a/x", b"data");
+    let _ = rig.replies();
+
+    rig.feed(&file_with("s1", "l", "a", "ft=symlink"));
+    assert_eq!(
+        rig.replies(),
+        vec![status_bytes(
+            "s1",
+            Some("l"),
+            "EISDIR:Cannot replace a directory with a file",
+            None
+        )]
+    );
+    rig.feed(&end_data(
+        "s1",
+        "l",
+        format!("path:{}", outside.path().display()).as_bytes(),
+    ));
+    assert_silent(&mut rig, "the refused link takes no data");
+
+    assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+    assert_eq!(
+        std::fs::read(rig.home().join("a").join("x")).expect("read"),
+        b"data"
+    );
+    assert_eq!(entries(outside.path()), Vec::<String>::new());
+}
+
+#[test]
+#[cfg(unix)]
+fn a_symlink_over_a_directory_the_session_made_is_refused() {
+    let mut rig = Rig::accepted("s1", 0);
+    let outside = freminal_common::test_temp::tempdir().expect("outside directory");
+    put_link(
+        &mut rig,
+        "l",
+        "a",
+        "symlink",
+        &format!("path:{}", outside.path().display()),
+    );
+    put_directory(&mut rig, "d", "a/sub", "");
+    let _ = rig.replies();
+
+    assert_eq!(
+        finish(&mut rig),
+        vec![status_bytes("s1", None, COMMIT_FAILED, None)]
+    );
+    assert!(rig.home().join("a").join("sub").is_dir());
+    assert_eq!(entries(outside.path()), Vec::<String>::new());
+}
+
+#[test]
+#[cfg(unix)]
+fn two_entries_at_one_destination_refuse_the_symlink_but_land_the_file() {
+    let mut rig = Rig::accepted("s1", 0);
+    put(&mut rig, "f", "same", b"file");
+    put_link(&mut rig, "l", "same", "symlink", "path:elsewhere");
+    let _ = rig.replies();
+
+    assert_eq!(
+        finish(&mut rig),
+        vec![status_bytes("s1", None, COMMIT_FAILED, None)]
+    );
+    assert_eq!(
+        std::fs::read(rig.home().join("same")).expect("read"),
+        b"file"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn a_link_replaces_what_is_at_its_destination_without_writing_through_it() {
+    let mut rig = Rig::accepted("s1", 0);
+    let home = rig.home().to_path_buf();
+    std::fs::write(home.join("old"), b"old file").expect("seed");
+    std::fs::write(home.join("real"), b"keep").expect("seed");
+    std::os::unix::fs::symlink(home.join("real"), home.join("was-link")).expect("seed");
+    std::fs::write(home.join("shared"), b"old shared").expect("seed");
+    std::fs::hard_link(home.join("shared"), home.join("sibling")).expect("seed");
+
+    put(&mut rig, "src", "src", b"new content");
+    put_link(&mut rig, "a", "old", "symlink", "path:somewhere");
+    put_link(&mut rig, "b", "was-link", "symlink", "path:else");
+    put_link(&mut rig, "c", "shared", "link", "fid:src");
+    let _ = rig.replies();
+
+    assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+
+    assert_eq!(
+        std::fs::read_link(home.join("old")).expect("read_link"),
+        Path::new("somewhere")
+    );
+    assert_eq!(
+        std::fs::read_link(home.join("was-link")).expect("read_link"),
+        Path::new("else")
+    );
+    assert_eq!(
+        std::fs::read(home.join("real")).expect("read"),
+        b"keep",
+        "the old link's target is untouched"
+    );
+    assert_eq!(
+        std::fs::read(home.join("shared")).expect("read"),
+        b"new content"
+    );
+    assert_eq!(
+        std::fs::read(home.join("sibling")).expect("read"),
+        b"old shared",
+        "the other link to the replaced file keeps its content"
+    );
+    assert_eq!(staged_names(&home), Vec::<String>::new());
+}
+
+#[test]
+#[cfg(unix)]
+fn a_hard_link_to_a_file_that_never_finished_is_not_made_and_fails_the_commit() {
+    let mut rig = Rig::accepted("s1", 0);
+    rig.feed(&file("s1", "f", "f"));
+    rig.feed(&data("s1", "f", b"partial"));
+    put_link(&mut rig, "h", "hard", "link", "fid:f");
+    let _ = rig.replies();
+
+    assert_eq!(
+        finish(&mut rig),
+        vec![status_bytes("s1", None, COMMIT_FAILED, None)]
+    );
+    assert_eq!(entries(rig.home()), Vec::<String>::new());
+}
+
+#[test]
+#[cfg(unix)]
+fn one_failed_step_does_not_stop_the_others() {
+    let mut rig = Rig::accepted("s1", 0);
+    put(&mut rig, "good", "good", b"fine");
+    put_link(&mut rig, "bad", "bad", "link", "fid:good");
+    // Made unfinished by a lost packet's absence: it is announced and never sent.
+    rig.feed(&file("s1", "never", "never"));
+    put_link(&mut rig, "dangling", "dangling", "link", "fid:never");
+    put_link(&mut rig, "ok", "ok", "symlink", "fid:good");
+    let _ = rig.replies();
+
+    assert_eq!(
+        finish(&mut rig),
+        vec![status_bytes("s1", None, COMMIT_FAILED, None)],
+        "one reply however many steps failed"
+    );
+    assert_eq!(
+        std::fs::read(rig.home().join("good")).expect("read"),
+        b"fine"
+    );
+    assert_eq!(
+        std::fs::read(rig.home().join("bad")).expect("read"),
+        b"fine"
+    );
+    assert!(!rig.home().join("dangling").exists());
+    assert_eq!(
+        std::fs::read_link(rig.home().join("ok")).expect("read_link"),
+        Path::new("good")
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn given_metadata_is_applied_and_omitted_or_unspecified_metadata_is_not() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut rig = Rig::accepted("s1", 0);
+    let home = rig.home().to_path_buf();
+    std::fs::write(home.join("replaced"), b"old").expect("seed");
+    std::fs::set_permissions(
+        home.join("replaced"),
+        std::fs::Permissions::from_mode(0o754),
+    )
+    .expect("chmod");
+
+    put_with(
+        &mut rig,
+        "f1",
+        "given",
+        b"x",
+        &format!("prm={};mod=1700000000000000000", 0o640),
+    );
+    put(&mut rig, "f2", "fresh", b"x");
+    put_with(&mut rig, "f3", "replaced", b"new", "");
+    put_with(&mut rig, "f4", "unspecified", b"x", "prm=-1;mod=-1");
+    put_with(&mut rig, "f5", "zero-mode", b"x", "prm=0");
+    let _ = rig.replies();
+
+    assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+
+    assert_eq!(mode_of(&home.join("given")), 0o640);
+    assert_eq!(mtime_secs_of(&home.join("given")), 1_700_000_000);
+    assert_eq!(
+        mode_of(&home.join("fresh")),
+        0o600,
+        "a new file keeps the temporary file's mode"
+    );
+    assert_eq!(
+        mode_of(&home.join("replaced")),
+        0o754,
+        "a replaced file keeps its mode"
+    );
+    assert_eq!(std::fs::read(home.join("replaced")).expect("read"), b"new");
+    assert_eq!(
+        mode_of(&home.join("unspecified")),
+        0o600,
+        "-1 means unspecified"
+    );
+    assert_ne!(mtime_secs_of(&home.join("unspecified")), 0);
+    assert_eq!(
+        mode_of(&home.join("zero-mode")),
+        0,
+        "a mode of zero is given, not omitted"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn directory_metadata_is_applied_deepest_first() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut rig = Rig::accepted("s1", 0);
+    let home = rig.home().to_path_buf();
+    // The parent ends up unsearchable, so its child can only be set before it.
+    put_directory(&mut rig, "p", "p", "prm=384;mod=1600000000000000000");
+    put_directory(
+        &mut rig,
+        "c",
+        "p/c",
+        &format!("prm={};mod=1500000000000000000", 0o750),
+    );
+    put_directory(&mut rig, "plain", "plain", "");
+    let _ = rig.replies();
+    let default_mode = mode_of(&home.join("plain"));
+
+    assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+
+    // Restore search on the parent so the temporary home can be removed.
+    let parent_mode = mode_of(&home.join("p"));
+    std::fs::set_permissions(home.join("p"), std::fs::Permissions::from_mode(0o700))
+        .expect("restore");
+    assert_eq!(parent_mode, 0o600);
+    assert_eq!(mode_of(&home.join("p").join("c")), 0o750);
+    assert_eq!(mtime_secs_of(&home.join("p").join("c")), 1_500_000_000);
+    assert_eq!(mtime_secs_of(&home.join("p")), 1_600_000_000);
+    assert_eq!(
+        mode_of(&home.join("plain")),
+        default_mode,
+        "a directory sent without metadata keeps its default"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn symlinks_are_not_chmodded_and_hard_links_leave_their_targets_metadata_alone() {
+    let mut rig = Rig::accepted("s1", 0);
+    let home = rig.home().to_path_buf();
+    put_with(
+        &mut rig,
+        "t",
+        "target",
+        b"x",
+        &format!("prm={};mod=1700000000000000000", 0o644),
+    );
+    rig.feed(&file_with(
+        "s1",
+        "sl",
+        "sym",
+        "ft=symlink;prm=0;mod=1500000000000000000",
+    ));
+    rig.feed(&end_data("s1", "sl", b"fid:t"));
+    rig.feed(&file_with(
+        "s1",
+        "hl",
+        "hard",
+        "ft=link;prm=0;mod=1400000000000000000",
+    ));
+    rig.feed(&end_data("s1", "hl", b"fid:t"));
+    let _ = rig.replies();
+
+    assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+
+    assert_eq!(
+        mode_of(&home.join("target")),
+        0o644,
+        "neither link's mode reaches the file"
+    );
+    assert_eq!(mtime_secs_of(&home.join("target")), 1_700_000_000);
+    assert_eq!(
+        mtime_secs_of(&home.join("sym")),
+        1_500_000_000,
+        "the symlink's own time is set, not its target's"
+    );
+    assert_eq!(mtime_secs_of(&home.join("hard")), 1_700_000_000);
+}
+
+#[test]
+#[cfg(unix)]
+fn no_log_line_from_links_and_metadata_carries_a_name_or_target() {
+    let mut rig = Rig::accepted("s1", 0);
+    let events = log_capture::capture(|| {
+        put_directory(&mut rig, "DIRSECRET", "DIRNAME", "prm=448;mod=1");
+        put_with(
+            &mut rig,
+            "FILESECRET",
+            "DIRNAME/FILENAME",
+            b"x",
+            "prm=384;mod=1",
+        );
+        put_link(
+            &mut rig,
+            "HARDSECRET",
+            "DIRNAME/HARDNAME",
+            "link",
+            "fid:FILESECRET",
+        );
+        put_link(
+            &mut rig,
+            "SYMSECRET",
+            "DIRNAME/SYMNAME",
+            "symlink",
+            "path:TARGETNAME",
+        );
+        put_link(
+            &mut rig,
+            "BADSECRET",
+            "DIRNAME/BADNAME",
+            "link",
+            "fid:UNKNOWNSECRET",
+        );
+        rig.feed("ac=finish;id=s1");
+    });
+    let home = rig.home().to_string_lossy().into_owned();
+    assert_ne!(events.len(), 0);
+    for (_, text) in &events {
+        for secret in [
+            "DIRSECRET",
+            "DIRNAME",
+            "FILESECRET",
+            "FILENAME",
+            "HARDSECRET",
+            "HARDNAME",
+            "SYMSECRET",
+            "SYMNAME",
+            "TARGETNAME",
+            "BADSECRET",
+            "BADNAME",
+            "UNKNOWNSECRET",
+            &home,
+        ] {
+            assert!(!text.contains(secret), "{secret} in log line {text:?}");
+        }
     }
     assert!(log_capture::warnings(&events).is_empty(), "{events:?}");
 }

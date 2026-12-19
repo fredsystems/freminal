@@ -18,6 +18,15 @@
 //! so it never writes through a symlink and never changes the content another
 //! hard link sees. Dropping a staged file without committing deletes it.
 //!
+//! Links and metadata follow the same rule. A hard link or symlink is created
+//! under a temporary name beside its destination and renamed over it
+//! ([`replace_with_hard_link`], [`replace_with_symlink`]), so an existing
+//! entry is replaced and never written through. A file's permissions and
+//! modification time are set on its open temporary file before the rename,
+//! and a directory's on a handle opened without following symlinks and
+//! re-checked against home ([`apply_directory_metadata`]); nothing is changed
+//! by path where a handle can be used.
+//!
 //! Every error is an [`FtError`], whose wire text carries no path and no
 //! operating-system message. The operating-system error kind goes to the debug
 //! log; the path and the message never do.
@@ -25,6 +34,7 @@
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use conv2::ValueFrom;
 use freminal_common::buffer_states::file_transfer::FtError;
@@ -362,6 +372,85 @@ pub fn ensure_directory(
     descend_one(&dir.join(name), root)
 }
 
+/// Log a metadata or link step that failed and was not fatal, by the error's
+/// kind alone.
+fn ignored(step: &'static str, error: &std::io::Error) {
+    tracing::debug!("OSC 5113 destination: {step} failed: {:?}", error.kind());
+}
+
+/// The permissions and modification time a `file` command asked for. Each is
+/// `None` when the client left it unspecified, and an unspecified value is
+/// never applied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EntryMetadata {
+    /// Nanoseconds since the epoch.
+    pub mtime: Option<i64>,
+    /// The permission bits, including setuid, setgid and sticky.
+    pub permissions: Option<i64>,
+}
+
+/// The time `nanos` nanoseconds after the epoch (before it, when negative), or
+/// `None` when the platform's time type cannot hold it.
+fn system_time_from_nanos(nanos: i64) -> Option<SystemTime> {
+    if nanos >= 0 {
+        UNIX_EPOCH.checked_add(Duration::from_nanos(u64::value_from(nanos).ok()?))
+    } else {
+        UNIX_EPOCH.checked_sub(Duration::from_nanos(nanos.unsigned_abs()))
+    }
+}
+
+/// The permission bits `raw` names (the low twelve), or `None` when it is
+/// negative or does not fit a mode.
+fn permission_bits(raw: i64) -> Option<u32> {
+    u32::value_from(raw).ok().map(|bits| bits & 0o7777)
+}
+
+/// Set `bits` as the mode of the open `file`.
+#[cfg(unix)]
+fn set_handle_permissions(file: &std::fs::File, bits: u32) {
+    use std::os::unix::fs::PermissionsExt;
+
+    if let Err(error) = file.set_permissions(std::fs::Permissions::from_mode(bits)) {
+        ignored("set permissions", &error);
+    }
+}
+
+/// Only the read-only attribute exists here, and it is set after the rename.
+#[cfg(not(unix))]
+const fn set_handle_permissions(_file: &std::fs::File, _bits: u32) {}
+
+/// Give the open temporary `file` the mode of the regular file at `target`
+/// that its rename is about to replace, so replacing a file does not change
+/// who can read it. Nothing is done when there is no such file.
+#[cfg(unix)]
+fn inherit_replaced_permissions(file: &std::fs::File, target: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    if let Ok(meta) = std::fs::symlink_metadata(target)
+        && meta.is_file()
+    {
+        set_handle_permissions(file, meta.permissions().mode() & 0o7777);
+    }
+}
+
+/// A replaced file's mode is only carried over where modes exist.
+#[cfg(not(unix))]
+const fn inherit_replaced_permissions(_file: &std::fs::File, _target: &Path) {}
+
+/// Set the read-only attribute of the committed file at `path` from the
+/// permission `bits`: read-only when no write bit is set.
+#[cfg(windows)]
+fn apply_read_only(path: &Path, bits: u32) {
+    let result = std::fs::metadata(path).and_then(|meta| {
+        let mut permissions = meta.permissions();
+        permissions.set_readonly(bits & 0o222 == 0);
+        std::fs::set_permissions(path, permissions)
+    });
+    if let Err(error) = result {
+        ignored("set read-only", &error);
+    }
+}
+
 /// A file being written to a temporary file beside its destination.
 ///
 /// The temporary file is created exclusively with owner-only permissions, so
@@ -372,6 +461,7 @@ pub struct StagedFile {
     temp: NamedTempFile,
     target: PathBuf,
     written: u64,
+    metadata: EntryMetadata,
 }
 
 impl StagedFile {
@@ -385,7 +475,16 @@ impl StagedFile {
             temp,
             target: prepared.target(),
             written: 0,
+            metadata: EntryMetadata::default(),
         })
+    }
+
+    /// This file with `metadata` to be applied to it when its data is
+    /// complete.
+    #[must_use]
+    pub const fn with_metadata(mut self, metadata: EntryMetadata) -> Self {
+        self.metadata = metadata;
+        self
     }
 
     /// Append `bytes`. Returns the total written so far.
@@ -412,6 +511,7 @@ impl StagedFile {
             temp: NamedTempFile::from_parts(replacement, path),
             target: self.target,
             written: self.written,
+            metadata: self.metadata,
         }
     }
 
@@ -420,13 +520,41 @@ impl StagedFile {
         self.written
     }
 
-    /// Flush and close the handle, keeping only the path. A transfer with many
-    /// finished files does not hold a descriptor for each.
+    /// Set the permissions and modification time the client asked for, on the
+    /// open handle. The rename keeps both. Failures are best effort and only
+    /// logged.
+    ///
+    /// A mode the client gave is set as given. One it left out keeps the mode
+    /// of the regular file this one replaces, and a new file stays at the
+    /// temporary file's owner-only mode.
+    fn apply_metadata(&self) {
+        let file = self.temp.as_file();
+        match self.metadata.permissions {
+            Some(raw) => {
+                if let Some(bits) = permission_bits(raw) {
+                    set_handle_permissions(file, bits);
+                }
+            }
+            None => inherit_replaced_permissions(file, &self.target),
+        }
+        if let Some(time) = self.metadata.mtime.and_then(system_time_from_nanos)
+            && let Err(error) = file.set_modified(time)
+        {
+            ignored("set modification time", &error);
+        }
+    }
+
+    /// Flush the data, apply the metadata and close the handle, keeping only
+    /// the path. A transfer with many finished files does not hold a
+    /// descriptor for each.
     pub fn finish_data(mut self) -> Result<StagedPath, FtError> {
         self.temp.flush().map_err(|e| write_failed("flush", &e))?;
+        self.apply_metadata();
         Ok(StagedPath {
             temp: self.temp.into_temp_path(),
             target: self.target,
+            #[cfg(windows)]
+            permissions: self.metadata.permissions.and_then(permission_bits),
         })
     }
 }
@@ -439,17 +567,236 @@ impl StagedFile {
 pub struct StagedPath {
     temp: TempPath,
     target: PathBuf,
+    /// The mode the client gave. Windows has only a read-only attribute, which
+    /// a rename would not carry over a replaced file, so it is set on the
+    /// committed file.
+    #[cfg(windows)]
+    permissions: Option<u32>,
 }
 
 impl StagedPath {
     /// Move the file onto its destination with one atomic rename. On failure
     /// the temporary file is removed.
+    ///
+    /// Windows refuses to replace a read-only file, so replacing one fails.
     pub fn commit(self) -> Result<(), FtError> {
         self.temp
             .persist(&self.target)
-            .map_err(|e| write_failed("rename", &e.error))
+            .map_err(|e| write_failed("rename", &e.error))?;
+        #[cfg(windows)]
+        if let Some(bits) = self.permissions {
+            apply_read_only(&self.target, bits);
+        }
+        Ok(())
     }
 }
+
+/// The directory `destination` is in, where an entry that is renamed over it
+/// is first created.
+fn parent_of(destination: &Path) -> Result<&Path, FtError> {
+    destination.parent().ok_or(FtError::WriteFailed)
+}
+
+/// Make `destination` a hard link to the existing file `existing`, replacing
+/// whatever is there.
+///
+/// The link is created under a temporary name in the destination's directory
+/// and renamed over it, so an existing file or symlink at the destination is
+/// replaced and nothing is written through it.
+pub fn replace_with_hard_link(existing: &Path, destination: &Path) -> Result<(), FtError> {
+    let dir = parent_of(destination)?;
+    let link = tempfile::Builder::new()
+        .prefix(STAGED_PREFIX)
+        .make_in(dir, |temp| std::fs::hard_link(existing, temp))
+        .map_err(|e| write_failed("create hard link", &e))?;
+    link.persist(destination)
+        .map_err(|e| write_failed("rename", &e.error))
+}
+
+/// Make `destination` a symbolic link to `target`, replacing whatever is
+/// there, by the same temporary-name-then-rename as
+/// [`replace_with_hard_link`].
+pub fn replace_with_symlink(target: &Path, destination: &Path) -> Result<(), FtError> {
+    let dir = parent_of(destination)?;
+    let link = tempfile::Builder::new()
+        .prefix(STAGED_PREFIX)
+        .make_in(dir, |temp| make_symlink(target, temp))
+        .map_err(|e| write_failed("create symlink", &e))?;
+    link.persist(destination)
+        .map_err(|e| write_failed("rename", &e.error))
+}
+
+#[cfg(unix)]
+fn make_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// Windows has a symlink type for files and one for directories, so the
+/// target is looked at, relative to the link's directory, to choose.
+#[cfg(windows)]
+fn make_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    let resolved = link
+        .parent()
+        .map_or_else(|| target.to_path_buf(), |dir| dir.join(target));
+    if resolved.is_dir() {
+        std::os::windows::fs::symlink_dir(target, link)
+    } else {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+}
+
+/// The path a relative symlink in directory `link_dir` must hold to reach
+/// `target`: one `..` for each directory of `link_dir` below the two paths'
+/// common ancestor, then what is left of `target`. Both must be absolute and
+/// on the same root; otherwise there is no relative path.
+pub fn relative_link_target(link_dir: &Path, target: &Path) -> Option<PathBuf> {
+    if !link_dir.has_root() || !target.has_root() {
+        return None;
+    }
+    let from: Vec<Component> = link_dir.components().collect();
+    let to: Vec<Component> = target.components().collect();
+    let common = from
+        .iter()
+        .zip(to.iter())
+        .take_while(|(left, right)| left == right)
+        .count();
+    if common == 0 {
+        return None;
+    }
+    let mut relative = PathBuf::new();
+    for _ in from.iter().skip(common) {
+        relative.push("..");
+    }
+    for part in to.iter().skip(common) {
+        relative.push(part.as_os_str());
+    }
+    if relative.as_os_str().is_empty() {
+        relative.push(".");
+    }
+    Some(relative)
+}
+
+/// A `path:` link target as the platform's path, or `None` when it cannot be
+/// represented here: it is empty or holds a NUL.
+#[cfg(not(windows))]
+pub fn translate_link_path(target: &str) -> Option<PathBuf> {
+    if target.is_empty() || target.contains('\0') {
+        None
+    } else {
+        Some(PathBuf::from(target))
+    }
+}
+
+/// A `path:` link target as the platform's path, or `None` when it cannot be
+/// represented here.
+#[cfg(windows)]
+pub fn translate_link_path(target: &str) -> Option<PathBuf> {
+    windows_link_target(target).map(PathBuf::from)
+}
+
+/// The Windows form of a `path:` link target. `/C:/rest` becomes `C:\rest`
+/// and a relative target has its `/` turned into `\`. Every other absolute or
+/// native form (UNC and device paths, a drive-relative path, a path rooted at
+/// the current drive) is refused, as the destination rules refuse them: an
+/// `\\server\share` target would make Windows contact the host.
+#[cfg(any(windows, test))]
+fn windows_link_target(target: &str) -> Option<String> {
+    use freminal_common::windows_path::classify_windows_path;
+
+    if target.is_empty() || target.contains('\0') {
+        return None;
+    }
+    if let Some((root, rest)) = windows_drive_split(target) {
+        if !classify_windows_path(&root).is_local_absolute() {
+            return None;
+        }
+        return Some(format!("{root}{}", rest.replace('/', "\\")));
+    }
+    if target.starts_with('/') || windows_native_name_refused(target) {
+        return None;
+    }
+    Some(target.replace('/', "\\"))
+}
+
+/// Set the permissions and modification time of the directory at `path`.
+///
+/// The path is checked against home again and opened without following a
+/// symlink and only if it is a directory, and the changes are made on that
+/// handle, so a directory replaced by a link since it was made is not touched
+/// and nothing outside home is. Errors are only logged; a directory with
+/// neither value given is not opened.
+#[cfg(unix)]
+pub fn apply_directory_metadata(path: &Path, root: &DestinationRoot, metadata: EntryMetadata) {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    if metadata == EntryMetadata::default() {
+        return;
+    }
+    let Ok(canonical) = confined_canonical(path, root) else {
+        return;
+    };
+    let flags = nix::fcntl::OFlag::O_NOFOLLOW.bits() | nix::fcntl::OFlag::O_DIRECTORY.bits();
+    let directory = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(&canonical)
+    {
+        Ok(directory) => directory,
+        Err(error) => {
+            ignored("open directory", &error);
+            return;
+        }
+    };
+    if let Some(bits) = metadata.permissions.and_then(permission_bits) {
+        set_handle_permissions(&directory, bits);
+    }
+    if let Some(time) = metadata.mtime.and_then(system_time_from_nanos)
+        && let Err(error) = directory.set_modified(time)
+    {
+        ignored("set modification time", &error);
+    }
+}
+
+/// Directory metadata is not applied on this platform.
+#[cfg(not(unix))]
+pub const fn apply_directory_metadata(
+    _path: &Path,
+    _root: &DestinationRoot,
+    _metadata: EntryMetadata,
+) {
+}
+
+/// Set the modification time (and access time) of the symlink at `path`
+/// itself, not of what it points to. A symlink's permissions are never
+/// changed.
+#[cfg(unix)]
+pub fn apply_symlink_mtime(path: &Path, nanos: i64) {
+    use nix::{
+        fcntl::AT_FDCWD,
+        sys::{
+            stat::{UtimensatFlags, utimensat},
+            time::{TimeSpec, TimeValLike},
+        },
+    };
+
+    let stamp = TimeSpec::nanoseconds(nanos);
+    if let Err(errno) = utimensat(
+        AT_FDCWD,
+        path,
+        &stamp,
+        &stamp,
+        UtimensatFlags::NoFollowSymlink,
+    ) {
+        ignored(
+            "set symlink modification time",
+            &std::io::Error::from(errno),
+        );
+    }
+}
+
+/// A symlink's modification time is not set on this platform.
+#[cfg(not(unix))]
+pub const fn apply_symlink_mtime(_path: &Path, _nanos: i64) {}
 
 #[cfg(test)]
 mod tests {
@@ -458,10 +805,13 @@ mod tests {
     use freminal_common::buffer_states::file_transfer::FtError;
 
     use super::{
-        DestinationRoot, STAGED_PREFIX, StagedFile, ensure_directory, is_windows_reserved_name,
-        lexical_target, prepare_parent, resolve_destination, windows_drive_split,
-        windows_native_name_refused,
+        DestinationRoot, EntryMetadata, STAGED_PREFIX, StagedFile, ensure_directory,
+        is_windows_reserved_name, lexical_target, permission_bits, prepare_parent,
+        relative_link_target, resolve_destination, system_time_from_nanos, windows_drive_split,
+        windows_link_target, windows_native_name_refused,
     };
+    #[cfg(unix)]
+    use super::{replace_with_hard_link, replace_with_symlink};
 
     fn fresh_root() -> (tempfile::TempDir, DestinationRoot) {
         let dir = freminal_common::test_temp::tempdir().expect("tempdir");
@@ -1034,5 +1384,423 @@ mod tests {
             .collect();
         assert_eq!(descriptors_under(&dir), 0, "finished files hold none");
         drop(finished);
+    }
+
+    // ---- link targets ----
+
+    #[test]
+    fn a_windows_drive_target_becomes_a_drive_path() {
+        assert_eq!(
+            windows_link_target("/C:/Users/x/y"),
+            Some(String::from("C:\\Users\\x\\y"))
+        );
+        assert_eq!(windows_link_target("/d:"), Some(String::from("d:\\")));
+    }
+
+    #[test]
+    fn a_relative_windows_target_has_its_slashes_turned() {
+        assert_eq!(windows_link_target("a/b/c"), Some(String::from("a\\b\\c")));
+        assert_eq!(
+            windows_link_target("../up/x"),
+            Some(String::from("..\\up\\x"))
+        );
+    }
+
+    #[test]
+    fn other_absolute_windows_targets_are_not_translated() {
+        for target in [
+            "",
+            "a\0b",
+            "/etc/passwd",
+            "//server/share/x",
+            r"\\server\share\x",
+            r"\\?\C:\x",
+            r"C:\x",
+            "C:x",
+            r"\x",
+        ] {
+            assert_eq!(windows_link_target(target), None, "{target:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn a_unix_target_is_used_as_given_unless_empty_or_holding_a_nul() {
+        use super::translate_link_path;
+
+        for target in ["a/b", "/etc/x", "../up", "~/x", "C:/x"] {
+            assert_eq!(translate_link_path(target), Some(PathBuf::from(target)));
+        }
+        assert_eq!(translate_link_path(""), None);
+        assert_eq!(translate_link_path("a\0b"), None);
+    }
+
+    #[test]
+    fn a_relative_target_climbs_to_the_common_directory() {
+        let rel = |from: &str, to: &str| relative_link_target(Path::new(from), Path::new(to));
+        assert_eq!(rel("/h/a", "/h/a/f"), Some(PathBuf::from("f")));
+        assert_eq!(rel("/h/a", "/h/b/f"), Some(PathBuf::from("../b/f")));
+        assert_eq!(rel("/h/a/b/c", "/h/x"), Some(PathBuf::from("../../../x")));
+        assert_eq!(rel("/h/a", "/h/a"), Some(PathBuf::from(".")));
+        assert_eq!(rel("/h/a/b", "/h/a"), Some(PathBuf::from("..")));
+    }
+
+    #[test]
+    fn a_relative_target_needs_two_absolute_paths() {
+        assert_eq!(
+            relative_link_target(Path::new("h/a"), Path::new("/h/b")),
+            None
+        );
+        assert_eq!(
+            relative_link_target(Path::new("/h/a"), Path::new("h/b")),
+            None
+        );
+    }
+
+    // ---- metadata values ----
+
+    #[test]
+    fn nanoseconds_become_a_time_before_or_after_the_epoch() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        assert_eq!(system_time_from_nanos(0), Some(UNIX_EPOCH));
+        assert_eq!(
+            system_time_from_nanos(1_700_000_000_123_456_789),
+            Some(UNIX_EPOCH + Duration::from_nanos(1_700_000_000_123_456_789))
+        );
+        assert_eq!(
+            system_time_from_nanos(-5),
+            Some(UNIX_EPOCH - Duration::from_nanos(5))
+        );
+    }
+
+    #[test]
+    fn permission_bits_keep_the_low_twelve_and_refuse_a_negative_mode() {
+        assert_eq!(permission_bits(0o644), Some(0o644));
+        assert_eq!(permission_bits(0o7777), Some(0o7777));
+        assert_eq!(permission_bits(0o17_0755), Some(0o755));
+        assert_eq!(permission_bits(-2), None);
+        assert_eq!(permission_bits(i64::MAX), None);
+    }
+
+    // ---- metadata on staged files ----
+
+    /// A staged file with `metadata`, finished and committed to `relative`.
+    #[cfg(unix)]
+    fn commit_with(root: &DestinationRoot, relative: &str, metadata: EntryMetadata) -> PathBuf {
+        let staged = stage(root, relative, b"x").with_metadata(metadata);
+        let target = staged.target.clone();
+        staged
+            .finish_data()
+            .expect("finish")
+            .commit()
+            .expect("commit");
+        target
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::symlink_metadata(path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o7777
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn given_permissions_and_modification_time_are_applied_to_the_file() {
+        let (_dir, root) = fresh_root();
+        let target = commit_with(
+            &root,
+            "f",
+            EntryMetadata {
+                mtime: Some(1_700_000_000_000_000_000),
+                permissions: Some(0o640),
+            },
+        );
+        assert_eq!(mode_of(&target), 0o640);
+        let modified = std::fs::metadata(&target)
+            .expect("metadata")
+            .modified()
+            .expect("modified");
+        assert_eq!(
+            modified,
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn omitted_metadata_is_not_applied_to_a_new_file() {
+        let (_dir, root) = fresh_root();
+        let before = std::time::SystemTime::now() - std::time::Duration::from_secs(5);
+        let target = commit_with(&root, "f", EntryMetadata::default());
+        assert_eq!(mode_of(&target), 0o600, "the temporary file's mode stays");
+        let modified = std::fs::metadata(&target)
+            .expect("metadata")
+            .modified()
+            .expect("modified");
+        assert!(modified >= before, "the time is when it was written");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn omitted_permissions_keep_the_mode_of_the_file_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_dir, root) = fresh_root();
+        let old = root.home.join("f");
+        std::fs::write(&old, b"old").expect("write");
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o754)).expect("chmod");
+
+        let target = commit_with(&root, "f", EntryMetadata::default());
+        assert_eq!(mode_of(&target), 0o754);
+        assert_eq!(std::fs::read(&target).expect("read"), b"x");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_omitted_mode_does_not_follow_a_symlink_at_the_destination() {
+        let (_dir, root) = fresh_root();
+        let real = root.home.join("real");
+        std::fs::write(&real, b"r").expect("write");
+        let link = root.home.join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        let target = commit_with(&root, "link", EntryMetadata::default());
+        assert_eq!(
+            mode_of(&target),
+            0o600,
+            "the link's target is not consulted"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_negative_modification_time_is_skipped_not_an_error() {
+        let (_dir, root) = fresh_root();
+        let target = commit_with(
+            &root,
+            "f",
+            EntryMetadata {
+                mtime: Some(i64::MIN),
+                permissions: Some(-2),
+            },
+        );
+        assert_eq!(mode_of(&target), 0o600, "an unusable mode is not applied");
+        assert!(target.is_file());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_mode_without_write_bits_makes_the_committed_file_read_only() {
+        let (_dir, root) = fresh_root();
+        let staged = stage(&root, "ro.txt", b"x").with_metadata(EntryMetadata {
+            mtime: None,
+            permissions: Some(0o444),
+        });
+        let target = staged.target.clone();
+        staged
+            .finish_data()
+            .expect("finish")
+            .commit()
+            .expect("commit");
+        let readonly = std::fs::metadata(&target)
+            .expect("metadata")
+            .permissions()
+            .readonly();
+        assert!(readonly);
+
+        let writable = stage(&root, "rw.txt", b"x").with_metadata(EntryMetadata {
+            mtime: None,
+            permissions: Some(0o644),
+        });
+        let writable_target = writable.target.clone();
+        writable
+            .finish_data()
+            .expect("finish")
+            .commit()
+            .expect("commit");
+        assert!(
+            !std::fs::metadata(&writable_target)
+                .expect("metadata")
+                .permissions()
+                .readonly()
+        );
+    }
+
+    // ---- links ----
+
+    #[cfg(unix)]
+    fn leftovers(dir: &Path) -> usize {
+        std::fs::read_dir(dir)
+            .expect("read_dir")
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(STAGED_PREFIX)
+            })
+            .count()
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_hard_link_shares_the_inode_and_replaces_what_was_there() {
+        use std::os::unix::fs::MetadataExt;
+
+        let (_dir, root) = fresh_root();
+        let existing = root.home.join("target");
+        let destination = root.home.join("link");
+        std::fs::write(&existing, b"content").expect("write");
+        std::fs::write(&destination, b"replaced").expect("write");
+
+        replace_with_hard_link(&existing, &destination).expect("link");
+
+        assert_eq!(std::fs::read(&destination).expect("read"), b"content");
+        assert_eq!(
+            std::fs::metadata(&destination).expect("metadata").ino(),
+            std::fs::metadata(&existing).expect("metadata").ino()
+        );
+        assert_eq!(leftovers(&root.home), 0);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_hard_link_over_a_symlink_replaces_the_link_not_what_it_points_to() {
+        let (_dir, root) = fresh_root();
+        let existing = root.home.join("target");
+        let elsewhere = root.home.join("elsewhere");
+        let destination = root.home.join("link");
+        std::fs::write(&existing, b"content").expect("write");
+        std::fs::write(&elsewhere, b"untouched").expect("write");
+        std::os::unix::fs::symlink(&elsewhere, &destination).expect("symlink");
+
+        replace_with_hard_link(&existing, &destination).expect("link");
+
+        assert_eq!(std::fs::read(&destination).expect("read"), b"content");
+        assert_eq!(std::fs::read(&elsewhere).expect("read"), b"untouched");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_hard_link_to_a_missing_file_fails_and_leaves_nothing() {
+        let (_dir, root) = fresh_root();
+        let result = replace_with_hard_link(&root.home.join("absent"), &root.home.join("link"));
+        assert_eq!(result, Err(FtError::WriteFailed));
+        assert_eq!(leftovers(&root.home), 0);
+        assert!(!root.home.join("link").exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_symlink_holds_its_target_as_given_and_replaces_what_was_there() {
+        let (_dir, root) = fresh_root();
+        let old = root.home.join("old");
+        let destination = root.home.join("link");
+        std::fs::write(&old, b"untouched").expect("write");
+        std::os::unix::fs::symlink(&old, &destination).expect("symlink");
+
+        replace_with_symlink(Path::new("../some/where"), &destination).expect("symlink");
+
+        assert_eq!(
+            std::fs::read_link(&destination).expect("read_link"),
+            PathBuf::from("../some/where"),
+            "a dangling target is made as given"
+        );
+        assert_eq!(std::fs::read(&old).expect("read"), b"untouched");
+        assert_eq!(leftovers(&root.home), 0);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_symlink_cannot_replace_a_directory() {
+        let (_dir, root) = fresh_root();
+        std::fs::create_dir(root.home.join("dir")).expect("mkdir");
+        assert_eq!(
+            replace_with_symlink(Path::new("x"), &root.home.join("dir")),
+            Err(FtError::WriteFailed)
+        );
+        assert!(root.home.join("dir").is_dir());
+        assert_eq!(leftovers(&root.home), 0);
+    }
+
+    // ---- directory metadata ----
+
+    #[test]
+    #[cfg(unix)]
+    fn directory_metadata_is_applied_to_the_directory() {
+        use super::apply_directory_metadata;
+
+        let (_dir, root) = fresh_root();
+        let made = ensure_directory(&dest_of(&root, "d"), &root, &[]).expect("create");
+        apply_directory_metadata(
+            &made,
+            &root,
+            EntryMetadata {
+                mtime: Some(1_600_000_000_000_000_000),
+                permissions: Some(0o750),
+            },
+        );
+        assert_eq!(mode_of(&made), 0o750);
+        assert_eq!(
+            std::fs::metadata(&made)
+                .expect("metadata")
+                .modified()
+                .expect("modified"),
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000)
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn omitted_directory_metadata_changes_nothing() {
+        use super::apply_directory_metadata;
+
+        let (_dir, root) = fresh_root();
+        let made = ensure_directory(&dest_of(&root, "d"), &root, &[]).expect("create");
+        let before = mode_of(&made);
+        let modified = std::fs::metadata(&made)
+            .expect("metadata")
+            .modified()
+            .expect("modified");
+        apply_directory_metadata(&made, &root, EntryMetadata::default());
+        assert_eq!(mode_of(&made), before);
+        assert_eq!(
+            std::fs::metadata(&made)
+                .expect("metadata")
+                .modified()
+                .expect("modified"),
+            modified
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn directory_metadata_does_not_follow_a_symlink_out_of_home() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use super::apply_directory_metadata;
+
+        let (_dir, root) = fresh_root();
+        let (outside, _) = fresh_root();
+        std::fs::set_permissions(outside.path(), std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+        let link = root.home.join("d");
+        std::os::unix::fs::symlink(outside.path(), &link).expect("symlink");
+
+        apply_directory_metadata(
+            &link,
+            &root,
+            EntryMetadata {
+                mtime: None,
+                permissions: Some(0o700),
+            },
+        );
+
+        assert_eq!(mode_of(outside.path()), 0o755);
     }
 }

@@ -2688,6 +2688,30 @@ listed below.
   - An untranslatable target, per the 102.5 records.
   - A symlink sent earlier in the session never redirects a later write (FX7).
   - Metadata is applied, and omitted metadata is not.
+- **Done (2026-12-19).** Every entry keeps its lexical and canonical destination and its
+  metadata, and links prepare their parent at `file` time. Link data is checked at `end_data`
+  (hard link `fid:<id>` or a bare id naming a regular file in the session; symlink `fid:`,
+  `fid_abs:` or `path:`). Every failure is `EINVAL:Unknown link target`, including a `path:`
+  target that cannot be represented here (on Windows: UNC, device, drive-relative and rooted
+  forms). `finish` runs in this order, and any failure is one `CommitFailed` while the other
+  steps still run:
+  1. renames in arrival order;
+  2. hard links, created under a temporary name and renamed over the destination;
+  3. symlinks the same way, refused when another entry of the session lies at or below the
+     link's destination, lexically or canonically (FX7);
+  4. symlink mtime with `utimensat(NoFollowSymlink)` (never chmodded);
+  5. directory metadata deepest first, skipping directories under a session symlink. Each is
+     re-confined to HOME and opened with `O_NOFOLLOW | O_DIRECTORY`.
+
+  Regular-file mode and mtime are set on the temporary file's handle before it closes. An omitted
+  mode keeps the replaced regular file's bits, or `0600` for a new file. Hard links take the
+  target's metadata. A relative `fid:` symlink is computed between canonical paths (the link is
+  made in the canonical parent); `fid_abs:` uses the target's lexical destination. On Windows the
+  read-only bit is set after the rename, and directory metadata and symlink mtime are skipped.
+  Replacing a read-only file on Windows fails the rename. FX7 holds structurally during the
+  session, because symlinks exist only from `finish`, which ends it. Callgrind against
+  `a16fc390`: within ±0.05% except `default_modes` +0.45% (`ansiparser_inner_csi` layout, as
+  before). 102.C16 records the module split.
 
 ### 102.13 — rsync core (pure)
 
@@ -2823,6 +2847,17 @@ is fixed or becomes a scheduled `102.CN` entry.
   - *Verification:* a test that a session accepted under `ask` is ended, with that reply, when the
     capabilities change to `Refused`, and that a later command for it is ignored.
   - *Scheduling:* 102.9, which owns the other non-command session ends (expiry).
+- **102.C16 — `send.rs` and `fs_write.rs` hold more than one concept.**
+  - *Surface:* 102.12 implementer report. They are about 1,300 and 1,500 lines. `send.rs` holds
+    the per-file state machine and the `finish` commit (landing, links, metadata); `fs_write.rs`
+    holds destination resolution, staging, link creation and metadata setting.
+  - *Impact:* maintainability only; no behaviour change.
+  - *Fix:* move the `finish` commit steps out of `send.rs` into `file_transfer/commit.rs`, and the
+    link and metadata helpers out of `fs_write.rs` into `file_transfer/fs_links.rs` and
+    `fs_metadata.rs` (`freminal-module-cohesion`), with no wider visibility than now.
+  - *Verification:* the existing tests pass unchanged; `git diff --stat` shows moves only.
+  - *Scheduling:* this task, after 102.14 (rsync also edits `send.rs` and `fs_write.rs`) and
+    before 102.15.
 
 ## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, not started)
 

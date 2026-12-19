@@ -9,9 +9,19 @@
 //! `finish` commands act on once the user has agreed. Each `fid` is one
 //! [`SendFile`]: a regular file being staged in a temporary file beside its
 //! destination, a directory, or a link whose target is still being collected.
-//! Nothing a regular file receives reaches its destination until `finish`
-//! renames the finished temporary files into place; a file that never
-//! finished is deleted with the session.
+//! Nothing a regular file receives reaches its destination until `finish`.
+//! `finish` then does four things in order: it renames the finished temporary
+//! files into place, makes the hard links, makes the symbolic links, and
+//! applies directory and symlink metadata (a file's own metadata is set on
+//! its temporary file before the rename). A file that never finished is
+//! deleted with the session.
+//!
+//! A link's target is checked when its data ends, but the link is only made
+//! at `finish`, after every file it could point to has landed. No symlink
+//! exists while the session still writes, so a link sent earlier can never
+//! redirect a later write; and `finish` itself refuses a symlink whose
+//! destination is, or contains, the destination of another entry of the
+//! session.
 //!
 //! Data is untrusted: a `zip=zlib` file is inflated in steps of at most
 //! [`FT_INFLATE_STEP`] bytes however much a packet expands to, each step
@@ -19,7 +29,9 @@
 //! name is capped at [`MAX_FT_SEND_FILES`]. Nothing a command carries (a name,
 //! a path, data) is logged or sent back.
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use conv2::ValueFrom;
 use flate2::{Decompress, FlushDecompress, Status};
@@ -29,8 +41,10 @@ use freminal_common::buffer_states::file_transfer::{
 };
 
 use super::fs_write::{
-    DestinationRoot, PreparedParent, StagedFile, StagedPath, ensure_directory, prepare_parent,
-    resolve_destination,
+    DestinationRoot, EntryMetadata, PreparedParent, StagedFile, StagedPath,
+    apply_directory_metadata, apply_symlink_mtime, ensure_directory, prepare_parent,
+    relative_link_target, replace_with_hard_link, replace_with_symlink, resolve_destination,
+    translate_link_path,
 };
 
 /// The most files one send session may name. A client that names more gets
@@ -157,13 +171,31 @@ impl Inflater {
     }
 }
 
-/// Whether a link's target is still arriving.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LinkProgress {
-    /// `end_data` has not arrived.
-    Collecting,
-    /// `end_data` has arrived.
-    Complete,
+/// What a link points at, as its data named it and as far as it could be
+/// checked without the other files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LinkSource {
+    /// A hard link to the regular file with this `fid`.
+    Hard(SafeString),
+    /// A symlink to the file with this `fid`, by a path relative to the link.
+    Relative(SafeString),
+    /// A symlink to the file with this `fid`, by its absolute path.
+    Absolute(SafeString),
+    /// A symlink to this literal target, already translated for the platform.
+    Path(PathBuf),
+}
+
+/// Where an entry of the session goes, and the metadata it carries.
+#[derive(Debug, Clone)]
+struct Placement {
+    /// The destination as the client named it, normalised lexically. This is
+    /// what the user would call the path, and what an absolute symlink holds.
+    lexical: PathBuf,
+    /// The destination below its canonical parent directory: where the entry
+    /// really is, and what a relative symlink is computed from.
+    canonical: PathBuf,
+    /// The permissions and modification time the `file` command gave.
+    metadata: EntryMetadata,
 }
 
 /// One file of a send session, by the `fid` the client gave it.
@@ -176,6 +208,7 @@ enum SendFile {
     Prepared {
         parent: PreparedParent,
         compression: FtCompression,
+        metadata: EntryMetadata,
     },
     /// A regular file being written to a temporary file.
     Staged {
@@ -184,12 +217,14 @@ enum SendFile {
     },
     /// A regular file whose data is complete, waiting for `finish`.
     Finished { staged: StagedPath },
-    /// A symbolic or hard link: its target is collected here.
+    /// A symbolic or hard link whose target is still arriving.
     Link {
         kind: FtFileType,
         target_bytes: Vec<u8>,
-        progress: LinkProgress,
     },
+    /// A link whose target is complete and checked, waiting for `finish` to
+    /// make it.
+    LinkReady { source: LinkSource },
     /// A directory, already created.
     Directory,
     /// A file that failed. Whatever else arrives for it is ignored.
@@ -202,14 +237,26 @@ impl SendFile {
     const fn is_open(&self) -> bool {
         matches!(
             self,
-            Self::Prepared { .. }
-                | Self::Staged { .. }
-                | Self::Link {
-                    progress: LinkProgress::Collecting,
-                    ..
-                }
+            Self::Prepared { .. } | Self::Staged { .. } | Self::Link { .. }
         )
     }
+
+    /// Whether the file is a regular file, finished or not.
+    const fn is_regular(&self) -> bool {
+        matches!(
+            self,
+            Self::Prepared { .. } | Self::Staged { .. } | Self::Finished { .. }
+        )
+    }
+}
+
+/// One entry of the table: the file, and where it goes when it has a
+/// destination (a file refused at its `file` command has none).
+#[derive(Debug)]
+struct Entry {
+    fid: SafeString,
+    file: SendFile,
+    place: Option<Placement>,
 }
 
 /// The files of a session in the order their `file` commands arrived, found
@@ -220,7 +267,7 @@ impl SendFile {
 /// come in a fixed order.
 #[derive(Debug, Default)]
 struct FileTable {
-    entries: Vec<(SafeString, SendFile)>,
+    entries: Vec<Entry>,
     index: HashMap<SafeString, usize>,
 }
 
@@ -235,30 +282,57 @@ impl FileTable {
 
     /// Add `file` after every file already present. `fid` must not be in the
     /// table; a second insert of one `fid` is ignored.
-    fn push(&mut self, fid: SafeString, file: SendFile) {
+    fn push(&mut self, fid: SafeString, file: SendFile, place: Option<Placement>) {
         if self.index.contains_key(&fid) {
             return;
         }
         self.index.insert(fid.clone(), self.entries.len());
-        self.entries.push((fid, file));
+        self.entries.push(Entry { fid, file, place });
+    }
+
+    fn entry(&self, fid: &SafeString) -> Option<&Entry> {
+        self.entries.get(*self.index.get(fid)?)
     }
 
     fn get_mut(&mut self, fid: &SafeString) -> Option<&mut SendFile> {
         let at = *self.index.get(fid)?;
-        self.entries.get_mut(at).map(|(_, file)| file)
+        self.entries.get_mut(at).map(|entry| &mut entry.file)
+    }
+
+    /// Put `file` in the place of the one `fid` names, returning that one.
+    fn replace(&mut self, fid: &SafeString, file: SendFile) -> Option<SendFile> {
+        self.get_mut(fid)
+            .map(|current| std::mem::replace(current, file))
     }
 
     fn iter_mut(&mut self) -> impl Iterator<Item = (&SafeString, &mut SendFile)> {
-        self.entries.iter_mut().map(|(fid, file)| (&*fid, file))
+        self.entries
+            .iter_mut()
+            .map(|entry| (&entry.fid, &mut entry.file))
     }
 
-    /// Every file, oldest first, emptying the table.
-    fn take_files(&mut self) -> Vec<SendFile> {
-        self.index.clear();
-        std::mem::take(&mut self.entries)
-            .into_iter()
-            .map(|(_, file)| file)
-            .collect()
+    /// Whether what `source` refers to is in the table as a link may need it.
+    ///
+    /// A hard link needs a regular file. A symlink needs any entry that has
+    /// not failed, since only its destination is used. A link to itself finds
+    /// nothing: the entry being completed is not in the table meanwhile.
+    fn check_references(&self, source: &LinkSource) -> Result<(), FtError> {
+        let found = match source {
+            LinkSource::Hard(target) => self
+                .entry(target)
+                .is_some_and(|entry| entry.file.is_regular()),
+            LinkSource::Relative(target) | LinkSource::Absolute(target) => {
+                self.entry(target).is_some_and(|entry| {
+                    entry.place.is_some() && !matches!(entry.file, SendFile::Failed)
+                })
+            }
+            LinkSource::Path(_) => true,
+        };
+        if found {
+            Ok(())
+        } else {
+            Err(FtError::UnknownLinkTarget)
+        }
     }
 }
 
@@ -311,6 +385,15 @@ pub struct SendTransfer {
     files: FileTable,
     /// How many files are [`SendFile::Staged`] now.
     open_staged: usize,
+    /// The destinations of the symlinks this session has made, so a path
+    /// through one is never written to.
+    ///
+    /// Symlinks are only made by `finish`, which ends the session, so the
+    /// list is empty for every `file` command and the checks that take it
+    /// refuse nothing during the session. It is passed anyway so that the
+    /// guarantee does not depend on when links are made: `finish` fills it
+    /// and consults it before touching a directory.
+    session_symlinks: Vec<PathBuf>,
 }
 
 impl SendTransfer {
@@ -321,6 +404,7 @@ impl SendTransfer {
             root,
             files: FileTable::default(),
             open_staged: 0,
+            session_symlinks: Vec::new(),
         }
     }
 
@@ -374,47 +458,68 @@ impl SendTransfer {
             return;
         }
         match self.open(command) {
-            Ok((file, status)) => {
-                self.files.push(fid.clone(), file);
+            Ok((file, status, place)) => {
+                self.files.push(fid.clone(), file, Some(place));
                 out.push(file_status(id, fid, status, None));
             }
             Err(error) => {
-                self.files.push(fid.clone(), SendFile::Failed);
+                self.files.push(fid.clone(), SendFile::Failed, None);
                 out.push(file_error(id, fid, error));
             }
         }
     }
 
     /// Create what a `file` command names, and the status that announces it.
-    fn open(&self, command: &FtCommand) -> Result<(SendFile, FtStatus), FtError> {
+    ///
+    /// A link's directory is prepared here as a regular file's is, so a link
+    /// outside home, or onto a directory, fails at its `file` command.
+    fn open(&self, command: &FtCommand) -> Result<(SendFile, FtStatus, Placement), FtError> {
         let FtName::Valid(name) = &command.name else {
             return Err(FtError::InvalidName);
         };
         let root = self.root.as_ref().ok_or(FtError::PathRefused)?;
-        let dest = resolve_destination(name, root)?;
+        let lexical = resolve_destination(name, root)?;
+        let metadata = EntryMetadata {
+            mtime: command.mtime,
+            permissions: command.permissions,
+        };
         match command.file_type {
             FtFileType::Directory => {
-                ensure_directory(&dest, root, &[])?;
-                Ok((SendFile::Directory, FtStatus::Ok))
+                let canonical = ensure_directory(&lexical, root, &self.session_symlinks)?;
+                let place = Placement {
+                    lexical,
+                    canonical,
+                    metadata,
+                };
+                Ok((SendFile::Directory, FtStatus::Ok, place))
             }
             FtFileType::Regular => {
-                let prepared = prepare_parent(&dest, root, &[])?;
-                Ok((
-                    SendFile::Prepared {
-                        parent: prepared,
-                        compression: command.compression,
-                    },
-                    FtStatus::Started,
-                ))
+                let prepared = prepare_parent(&lexical, root, &self.session_symlinks)?;
+                let place = Placement {
+                    lexical,
+                    canonical: prepared.target(),
+                    metadata,
+                };
+                let file = SendFile::Prepared {
+                    parent: prepared,
+                    compression: command.compression,
+                    metadata,
+                };
+                Ok((file, FtStatus::Started, place))
             }
-            FtFileType::Symlink | FtFileType::Link => Ok((
-                SendFile::Link {
+            FtFileType::Symlink | FtFileType::Link => {
+                let prepared = prepare_parent(&lexical, root, &self.session_symlinks)?;
+                let place = Placement {
+                    lexical,
+                    canonical: prepared.target(),
+                    metadata,
+                };
+                let file = SendFile::Link {
                     kind: command.file_type,
                     target_bytes: Vec::new(),
-                    progress: LinkProgress::Collecting,
-                },
-                FtStatus::Started,
-            )),
+                };
+                Ok((file, FtStatus::Started, place))
+            }
         }
     }
 
@@ -429,17 +534,17 @@ impl SendTransfer {
             tracing::debug!("OSC 5113 send: data without a file id; discarded");
             return;
         };
-        let Some(entry) = self.files.get_mut(fid) else {
+        let Some(current) = self.files.replace(fid, SendFile::Failed) else {
             tracing::debug!("OSC 5113 send: data for a file that was not started; discarded");
             return;
         };
-        let current = std::mem::replace(entry, SendFile::Failed);
         let was_staged = matches!(current, SendFile::Staged { .. });
         let (next, reply) = match current {
             SendFile::Prepared {
                 parent,
                 compression,
-            } => match open_staged_file(self.open_staged, &parent, compression) {
+                metadata,
+            } => match open_staged_file(self.open_staged, &parent, compression, metadata) {
                 Ok((staged, inflater)) => {
                     stage_chunk(id, fid, staged, inflater, &command.data, end)
                 }
@@ -448,18 +553,25 @@ impl SendTransfer {
             SendFile::Staged { staged, inflater } => {
                 stage_chunk(id, fid, staged, inflater, &command.data, end)
             }
-            SendFile::Link {
-                kind,
-                target_bytes,
-                progress: LinkProgress::Collecting,
-            } => collect_target(id, fid, kind, target_bytes, &command.data, end),
+            SendFile::Link { kind, target_bytes } => {
+                let (next, reply) = collect_target(id, fid, kind, target_bytes, &command.data, end);
+                // The table does not hold this entry while it is being
+                // completed, so a link to itself finds nothing.
+                match &next {
+                    SendFile::LinkReady { source } => match self.files.check_references(source) {
+                        Ok(()) => (next, reply),
+                        Err(error) => (SendFile::Failed, Some(file_error(id, fid, error))),
+                    },
+                    _ => (next, reply),
+                }
+            }
             other => {
                 tracing::debug!("OSC 5113 send: data for a file that takes none; discarded");
                 (other, None)
             }
         };
         let is_staged = matches!(next, SendFile::Staged { .. });
-        *entry = next;
+        self.files.replace(fid, next);
         match (was_staged, is_staged) {
             (false, true) => self.open_staged = self.open_staged.saturating_add(1),
             (true, false) => self.open_staged = self.open_staged.saturating_sub(1),
@@ -468,10 +580,11 @@ impl SendTransfer {
         out.extend(reply);
     }
 
-    /// Move every finished file into place, and drop what did not finish.
+    /// Land the session: see [`commit`] for what is done and in what order.
     fn finish(&mut self, id: &SafeString, out: &mut Vec<FtReply>) {
-        let files = self.files.take_files();
-        if let Err(error) = commit(files) {
+        let files = std::mem::take(&mut self.files);
+        self.open_staged = 0;
+        if let Err(error) = commit(files, self.root.as_ref(), &mut self.session_symlinks) {
             out.push(session_error(id, error));
         }
     }
@@ -483,11 +596,12 @@ fn open_staged_file(
     open: usize,
     parent: &PreparedParent,
     compression: FtCompression,
+    metadata: EntryMetadata,
 ) -> Result<(StagedFile, Option<Inflater>), FtError> {
     if open >= MAX_FT_OPEN_STAGED_PER_SESSION {
         return Err(FtError::TooManyFiles);
     }
-    let staged = StagedFile::create(parent)?;
+    let staged = StagedFile::create(parent)?.with_metadata(metadata);
     let inflater = match compression {
         FtCompression::Zlib => Some(Inflater::new()),
         FtCompression::None => None,
@@ -547,8 +661,39 @@ fn write_chunk(
     }
 }
 
+/// The link a finished target names, or why it names none. Only the data is
+/// looked at; whether the file it names exists is the table's to say.
+///
+/// A hard link's data is `fid:<id>` or the bare id. A symlink's is `fid:<id>`
+/// (relative), `fid_abs:<id>` (absolute) or `path:<target>`. Anything else,
+/// including a `path:` target this platform cannot represent, is an unknown
+/// link target.
+fn parse_link_source(kind: FtFileType, bytes: &[u8]) -> Result<LinkSource, FtError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| FtError::UnknownLinkTarget)?;
+    let id = |text: &str| SafeString::new(text).ok_or(FtError::UnknownLinkTarget);
+    match kind {
+        FtFileType::Link => Ok(LinkSource::Hard(id(text
+            .strip_prefix("fid:")
+            .unwrap_or(text))?)),
+        FtFileType::Symlink => {
+            if let Some(rest) = text.strip_prefix("fid_abs:") {
+                Ok(LinkSource::Absolute(id(rest)?))
+            } else if let Some(rest) = text.strip_prefix("fid:") {
+                Ok(LinkSource::Relative(id(rest)?))
+            } else if let Some(rest) = text.strip_prefix("path:") {
+                translate_link_path(rest)
+                    .map(LinkSource::Path)
+                    .ok_or(FtError::UnknownLinkTarget)
+            } else {
+                Err(FtError::UnknownLinkTarget)
+            }
+        }
+        FtFileType::Regular | FtFileType::Directory => Err(FtError::UnknownLinkTarget),
+    }
+}
+
 /// Add one chunk to a link's target and say how the link stands. Nothing is
-/// created.
+/// created: the link is only made at `finish`.
 fn collect_target(
     id: &SafeString,
     fid: &SafeString,
@@ -570,11 +715,7 @@ fn collect_target(
     let collected = u64::value_from(target_bytes.len()).ok();
     match end {
         ChunkEnd::More => (
-            SendFile::Link {
-                kind,
-                target_bytes,
-                progress: LinkProgress::Collecting,
-            },
+            SendFile::Link { kind, target_bytes },
             Some(file_status(id, fid, FtStatus::Progress, collected)),
         ),
         ChunkEnd::Last => {
@@ -583,39 +724,245 @@ fn collect_target(
                 kind.wire(),
                 target_bytes.len()
             );
-            (
-                SendFile::Link {
-                    kind,
-                    target_bytes,
-                    progress: LinkProgress::Complete,
-                },
-                Some(file_status(id, fid, FtStatus::Ok, collected)),
-            )
+            match parse_link_source(kind, &target_bytes) {
+                Ok(source) => (
+                    SendFile::LinkReady { source },
+                    Some(file_status(id, fid, FtStatus::Ok, collected)),
+                ),
+                Err(error) => failed(error),
+            }
         }
     }
 }
 
-/// Carry out `finish`: move the finished files into place. Files that never
-/// finished are dropped here, which deletes their temporary files.
-///
-/// Files are renamed in arrival order, so the later of two files with one
-/// destination wins. Every rename is attempted even after one fails, so one bad file does not
-/// strand the rest; the first failure is the result.
-fn commit(files: Vec<SendFile>) -> Result<(), FtError> {
-    let mut result = Ok(());
-    // Step 1: temporary files are renamed onto their destinations.
-    for file in files {
-        if let SendFile::Finished { staged } = file
-            && let Err(error) = staged.commit()
-            && result.is_ok()
-        {
-            result = Err(FtError::CommitFailed);
-            tracing::debug!("OSC 5113 send: commit failed: {error:?}");
+/// How many steps of a commit failed. Each step is attempted whatever the
+/// others did, so one bad file does not strand the rest, and the client hears
+/// of any number of failures as one session-level error.
+#[derive(Debug, Default)]
+struct CommitFailures(usize);
+
+impl CommitFailures {
+    /// Note that `step` failed. The reason, an operating-system error kind,
+    /// was logged where it happened.
+    fn note(&mut self, step: &'static str) {
+        self.0 = self.0.saturating_add(1);
+        tracing::debug!("OSC 5113 send: commit step failed: {step}");
+    }
+
+    const fn into_result(self) -> Result<(), FtError> {
+        if self.0 == 0 {
+            Ok(())
+        } else {
+            Err(FtError::CommitFailed)
         }
     }
-    // TODO: hard links, then symbolic links, then metadata follow the
-    // renames, in that order.
-    result
+}
+
+/// What the first step of a commit left on disk, which the later steps work
+/// from.
+#[derive(Debug, Default)]
+struct Landed {
+    /// Every entry that exists now: committed files, directories, and links
+    /// still to be made. Symlinks name their targets from here.
+    places: HashMap<SafeString, Placement>,
+    /// The regular files that were renamed into place, by canonical path.
+    files: HashMap<SafeString, PathBuf>,
+    /// Hard links to make: the link's place and its target's `fid`.
+    hard_links: Vec<(Placement, SafeString)>,
+    /// Symlinks to make.
+    symlinks: Vec<(Placement, LinkSource)>,
+    /// Directories, for their metadata.
+    directories: Vec<Placement>,
+}
+
+/// Carry out `finish`, in this order:
+///
+/// 1. the finished temporary files are renamed onto their destinations, in
+///    arrival order, so the later of two files with one destination wins;
+/// 2. hard links;
+/// 3. symbolic links;
+/// 4. metadata of directories (deepest first) and of symlinks.
+///
+/// A regular file's metadata was already set on its temporary file, and a hard
+/// link shares its target's, so neither is touched again. Files that never
+/// finished are dropped, which deletes their temporary files.
+///
+/// Every step runs even after another failed. Any number of failures is one
+/// [`FtError::CommitFailed`].
+fn commit(
+    table: FileTable,
+    root: Option<&DestinationRoot>,
+    session_symlinks: &mut Vec<PathBuf>,
+) -> Result<(), FtError> {
+    let mut failures = CommitFailures::default();
+    let landed = land_files(table, &mut failures);
+    make_hard_links(&landed, &mut failures);
+    let made = make_symlinks(&landed, session_symlinks, &mut failures);
+    apply_metadata(&landed, &made, root, session_symlinks);
+    failures.into_result()
+}
+
+/// Rename every finished file onto its destination and sort the rest of the
+/// table into what the later steps need.
+fn land_files(table: FileTable, failures: &mut CommitFailures) -> Landed {
+    let mut landed = Landed::default();
+    for Entry { fid, file, place } in table.entries {
+        let Some(place) = place else { continue };
+        match file {
+            SendFile::Finished { staged } => match staged.commit() {
+                Ok(()) => {
+                    landed.files.insert(fid.clone(), place.canonical.clone());
+                    landed.places.insert(fid, place);
+                }
+                Err(_) => failures.note("rename"),
+            },
+            SendFile::Directory => {
+                landed.places.insert(fid, place.clone());
+                landed.directories.push(place);
+            }
+            SendFile::LinkReady {
+                source: LinkSource::Hard(target),
+            } => {
+                landed.places.insert(fid, place.clone());
+                landed.hard_links.push((place, target));
+            }
+            SendFile::LinkReady { source } => {
+                landed.places.insert(fid, place.clone());
+                landed.symlinks.push((place, source));
+            }
+            // Unfinished or failed: dropping it deletes its temporary file.
+            SendFile::Prepared { .. }
+            | SendFile::Staged { .. }
+            | SendFile::Link { .. }
+            | SendFile::Failed => {}
+        }
+    }
+    landed
+}
+
+/// Make the hard links. A link whose target was not renamed into place is not
+/// made. The link replaces what is at its destination and never writes
+/// through it.
+fn make_hard_links(landed: &Landed, failures: &mut CommitFailures) {
+    for (place, target) in &landed.hard_links {
+        let Some(existing) = landed.files.get(target) else {
+            failures.note("hard link target missing");
+            continue;
+        };
+        // Renaming a link over the file it links to leaves a stray link
+        // behind and replaces nothing.
+        if *existing == place.canonical {
+            failures.note("hard link onto its own target");
+            continue;
+        }
+        if replace_with_hard_link(existing, &place.canonical).is_err() {
+            failures.note("hard link");
+        }
+    }
+}
+
+/// Whether the sorted `paths`, which include `path`, hold another path equal
+/// to or below it.
+///
+/// Paths sort component by component, so everything below `path` comes
+/// straight after it.
+fn another_at_or_below(paths: &[&Path], path: &Path) -> bool {
+    let first = paths.partition_point(|other| *other < path);
+    paths
+        .get(first.saturating_add(1))
+        .is_some_and(|other| other.starts_with(path))
+}
+
+/// The paths of every landed entry, sorted, as [`another_at_or_below`] needs.
+fn sorted_paths<'a>(
+    landed: &'a Landed,
+    path_of: impl Fn(&'a Placement) -> &'a Path,
+) -> Vec<&'a Path> {
+    let mut paths: Vec<&Path> = landed.places.values().map(path_of).collect();
+    paths.sort_unstable();
+    paths
+}
+
+/// The path a symlink holds, or `None` when it cannot be worked out.
+fn symlink_target(
+    source: &LinkSource,
+    place: &Placement,
+    places: &HashMap<SafeString, Placement>,
+) -> Option<PathBuf> {
+    match source {
+        LinkSource::Relative(target) => {
+            relative_link_target(place.canonical.parent()?, &places.get(target)?.canonical)
+        }
+        LinkSource::Absolute(target) => Some(places.get(target)?.lexical.clone()),
+        LinkSource::Path(path) => Some(path.clone()),
+        LinkSource::Hard(_) => None,
+    }
+}
+
+/// Make the symbolic links, and record each one made in `session_symlinks`.
+/// Returns the places of the links that were made.
+///
+/// A symlink whose destination is, or contains, the destination of another
+/// entry would redirect where that entry was written, so it is refused: the
+/// entry was already written through the path the symlink would now stand on.
+fn make_symlinks<'a>(
+    landed: &'a Landed,
+    session_symlinks: &mut Vec<PathBuf>,
+    failures: &mut CommitFailures,
+) -> Vec<&'a Placement> {
+    let lexical = sorted_paths(landed, |place| place.lexical.as_path());
+    let canonical = sorted_paths(landed, |place| place.canonical.as_path());
+    let mut made = Vec::new();
+    for (place, source) in &landed.symlinks {
+        if another_at_or_below(&lexical, &place.lexical)
+            || another_at_or_below(&canonical, &place.canonical)
+        {
+            failures.note("symlink over another entry");
+            continue;
+        }
+        let Some(target) = symlink_target(source, place, &landed.places) else {
+            failures.note("symlink target");
+            continue;
+        };
+        if replace_with_symlink(&target, &place.canonical).is_err() {
+            failures.note("symlink");
+            continue;
+        }
+        session_symlinks.push(place.lexical.clone());
+        made.push(place);
+    }
+    made
+}
+
+/// Apply the metadata that is not set on a file's own handle: directories,
+/// deepest first so a directory's mode never stops its contents being set,
+/// and the modification time of the symlinks made. Errors are ignored; a
+/// directory is skipped if it is, or lies below, a symlink this session made.
+fn apply_metadata(
+    landed: &Landed,
+    made: &[&Placement],
+    root: Option<&DestinationRoot>,
+    session_symlinks: &[PathBuf],
+) {
+    for place in made {
+        if let Some(nanos) = place.metadata.mtime {
+            apply_symlink_mtime(&place.canonical, nanos);
+        }
+    }
+    let Some(root) = root else { return };
+    let links: HashSet<&Path> = session_symlinks.iter().map(PathBuf::as_path).collect();
+    let mut directories: Vec<&Placement> = landed.directories.iter().collect();
+    directories.sort_by_key(|place| Reverse(place.lexical.components().count()));
+    for place in directories {
+        if place
+            .lexical
+            .ancestors()
+            .any(|ancestor| links.contains(ancestor))
+        {
+            continue;
+        }
+        apply_directory_metadata(&place.canonical, root, place.metadata);
+    }
 }
 
 #[cfg(test)]
@@ -657,6 +1004,131 @@ mod tests {
                 other => panic!("not a status: {other:?}"),
             })
             .collect()
+    }
+
+    fn source(kind: FtFileType, text: &str) -> Result<LinkSource, FtError> {
+        parse_link_source(kind, text.as_bytes())
+    }
+
+    #[test]
+    fn a_hard_links_data_is_an_id_with_or_without_the_prefix() {
+        for text in ["fid:abc", "abc"] {
+            assert_eq!(
+                source(FtFileType::Link, text),
+                Ok(LinkSource::Hard(sid("abc"))),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_symlinks_data_names_a_file_relatively_absolutely_or_by_path() {
+        assert_eq!(
+            source(FtFileType::Symlink, "fid:abc"),
+            Ok(LinkSource::Relative(sid("abc")))
+        );
+        assert_eq!(
+            source(FtFileType::Symlink, "fid_abs:abc"),
+            Ok(LinkSource::Absolute(sid("abc")))
+        );
+        assert_eq!(
+            source(FtFileType::Symlink, "path:../x/y"),
+            Ok(LinkSource::Path(PathBuf::from("../x/y")))
+        );
+    }
+
+    #[test]
+    fn other_link_data_is_an_unknown_target() {
+        for (kind, text) in [
+            (FtFileType::Symlink, "abc"),
+            (FtFileType::Symlink, "fid:"),
+            (FtFileType::Symlink, "fid_abs:"),
+            (FtFileType::Symlink, "url:x"),
+            (FtFileType::Symlink, "FID:abc"),
+            (FtFileType::Symlink, "fid:a;b"),
+            (FtFileType::Symlink, "path:"),
+            (FtFileType::Link, ""),
+            (FtFileType::Link, "fid:"),
+            (FtFileType::Link, "has space"),
+            (FtFileType::Regular, "fid:abc"),
+            (FtFileType::Directory, "fid:abc"),
+        ] {
+            assert_eq!(
+                source(kind, text),
+                Err(FtError::UnknownLinkTarget),
+                "{kind:?} {text:?}"
+            );
+        }
+        assert_eq!(
+            parse_link_source(FtFileType::Symlink, b"path:\xff"),
+            Err(FtError::UnknownLinkTarget),
+            "not UTF-8"
+        );
+        assert_eq!(
+            source(FtFileType::Symlink, "path:a\0b"),
+            Err(FtError::UnknownLinkTarget),
+            "a NUL"
+        );
+    }
+
+    #[test]
+    fn a_path_below_another_is_found_but_a_longer_sibling_name_is_not() {
+        let mut paths: Vec<&Path> = [
+            "/h/a", "/h/a/b", "/h/a/b/c", "/h/a.txt", "/h/ab", "/h/b", "/h/b/f",
+        ]
+        .map(Path::new)
+        .to_vec();
+        paths.sort_unstable();
+        let below = |path: &str| another_at_or_below(&paths, Path::new(path));
+        assert!(below("/h/a"));
+        assert!(below("/h/a/b"));
+        assert!(!below("/h/a/b/c"), "nothing below the deepest");
+        assert!(!below("/h/a.txt"), "a name that only starts like it");
+        assert!(!below("/h/ab"));
+        assert!(below("/h/b"));
+    }
+
+    #[test]
+    fn a_second_entry_at_the_same_path_counts_as_another() {
+        let mut paths: Vec<&Path> = ["/h/x", "/h/x", "/h/y"].map(Path::new).to_vec();
+        paths.sort_unstable();
+        assert!(another_at_or_below(&paths, Path::new("/h/x")));
+        assert!(!another_at_or_below(&paths, Path::new("/h/y")));
+    }
+
+    #[test]
+    fn symlink_targets_are_worked_out_from_the_files_they_name() {
+        let place = |lexical: &str, canonical: &str| Placement {
+            lexical: PathBuf::from(lexical),
+            canonical: PathBuf::from(canonical),
+            metadata: EntryMetadata::default(),
+        };
+        let mut places = HashMap::new();
+        places.insert(sid("t"), place("/home/u/data/t", "/real/u/data/t"));
+        let link = place("/home/u/links/l", "/real/u/links/l");
+
+        assert_eq!(
+            symlink_target(&LinkSource::Relative(sid("t")), &link, &places),
+            Some(PathBuf::from("../data/t")),
+            "from the directory the link is really in"
+        );
+        assert_eq!(
+            symlink_target(&LinkSource::Absolute(sid("t")), &link, &places),
+            Some(PathBuf::from("/home/u/data/t")),
+            "the path the user would type"
+        );
+        assert_eq!(
+            symlink_target(&LinkSource::Path(PathBuf::from("a/b")), &link, &places),
+            Some(PathBuf::from("a/b"))
+        );
+        assert_eq!(
+            symlink_target(&LinkSource::Relative(sid("missing")), &link, &places),
+            None
+        );
+        assert_eq!(
+            symlink_target(&LinkSource::Hard(sid("t")), &link, &places),
+            None
+        );
     }
 
     #[test]
