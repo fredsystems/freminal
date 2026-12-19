@@ -63,7 +63,7 @@ use freminal_common::{
     colors::{ColorPalette, DynamicColorSlot, ResolvedColors},
     config::FileTransferPassword,
     cursor::CursorVisualStyle,
-    host_capabilities::{HostCapabilities, Osc99Support},
+    host_capabilities::{FileTransferPolicy, HostCapabilities, Osc99Support},
     pty_write::{FreminalTerminalSize, PtyWrite},
     term_name::TermName,
     themes::ThemePalette,
@@ -699,6 +699,11 @@ impl TerminalHandler {
             self.pending_osc99.clear();
         }
         self.host_capabilities = host_capabilities;
+        // Turning the policy off ends transfers already running, not only
+        // those not yet started.
+        if matches!(host_capabilities.file_transfer, FileTransferPolicy::Refused) {
+            self.end_file_transfers_disabled();
+        }
     }
 
     /// Set the file-transfer bypass password (`None` clears it).

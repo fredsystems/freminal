@@ -28,6 +28,7 @@ use freminal_common::{
         },
         window_manipulation::WindowManipulation,
     },
+    config::FileTransferPassword,
     host_capabilities::{FileTransferPolicy, HostCapabilities},
     pty_write::PtyWrite,
 };
@@ -40,6 +41,7 @@ use freminal_terminal_emulator::{
         PacedProgress, ProtocolOwner, PumpTrigger, RequestKey,
     },
 };
+use sha2::{Digest, Sha256};
 
 const RIS: &[u8] = b"\x1bc";
 const DECSTR: &[u8] = b"\x1b[!p";
@@ -78,6 +80,23 @@ impl Rig {
     /// File transfer on, with the real queue capacity.
     fn asking() -> Self {
         Self::with(FileTransferPolicy::Ask, REPLY_QUEUE_CAPACITY)
+    }
+
+    /// File transfer on, with `password` configured as the bypass password.
+    fn asking_with_password(password: &str) -> Self {
+        let mut rig = Self::asking();
+        rig.state
+            .handler
+            .set_file_transfer_password(FileTransferPassword::new(password.to_owned()));
+        rig
+    }
+
+    /// The host's file-transfer policy changes to `policy`.
+    fn set_policy(&mut self, policy: FileTransferPolicy) {
+        self.state.handler.set_host_capabilities(HostCapabilities {
+            file_transfer: policy,
+            ..HostCapabilities::default()
+        });
     }
 
     fn feed_bytes(&mut self, bytes: &[u8]) {
@@ -849,4 +868,335 @@ fn no_log_line_carries_an_id_a_name_or_data() {
         log_capture::warnings(&events).is_empty(),
         "nothing here warrants a warning: {events:?}"
     );
+}
+
+// ── password bypass ─────────────────────────────────────────────────────────
+
+/// The `pw` value a client sends: base64 of `sha256:` and the lowercase hex
+/// SHA-256 of `id;password`.
+fn pw_for(id: &str, password: &str) -> String {
+    let digest = Sha256::digest(format!("{id};{password}").as_bytes());
+    let hex: String = digest
+        .iter()
+        .flat_map(|byte| [byte >> 4, byte & 0x0f])
+        .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
+        .collect();
+    b64(&format!("sha256:{hex}"))
+}
+
+/// The `pw` of the specification's worked example: id `mysession`, password
+/// `mypassword`.
+const SPEC_PW: &str = "c2hhMjU2OjE5MmJkMjE1OTE1ZWVhYThjMmIyYTRjMGY4Zjg1MTgyNjQ5N2QxMmIzMDAzNmQ4YjViMWI0ZmM0NDExY2FmMmM=";
+
+#[test]
+fn the_specification_example_skips_the_prompt_and_answers_ok() {
+    assert_eq!(
+        pw_for("mysession", "mypassword"),
+        SPEC_PW.trim_end_matches('='),
+        "the helper reproduces the specification's value"
+    );
+    let mut rig = Rig::asking_with_password("mypassword");
+
+    rig.feed(&format!("ac=send;id=mysession;pw={SPEC_PW}"));
+
+    assert_nothing_queued(&mut rig, "a matching password asks nobody");
+    assert_eq!(rig.statuses(), ["OK"]);
+    // The session is live: a cancel is acknowledged.
+    rig.feed("ac=cancel;id=mysession");
+    assert_eq!(rig.statuses(), ["CANCELED"]);
+}
+
+#[test]
+fn an_uppercase_hash_matches() {
+    let mut rig = Rig::asking_with_password("mypassword");
+    let upper = base64::decode(SPEC_PW.as_bytes())
+        .map(|bytes| String::from_utf8_lossy(&bytes).to_ascii_uppercase())
+        .unwrap_or_default()
+        .replace("SHA256:", "sha256:");
+
+    rig.feed(&format!("ac=send;id=mysession;pw={}", b64(&upper)));
+
+    assert_nothing_queued(&mut rig, "");
+    assert_eq!(rig.statuses(), ["OK"]);
+}
+
+#[test]
+fn a_matching_password_is_answered_ok_subject_to_the_quiet_level() {
+    for q in 0..=2 {
+        let mut rig = Rig::asking_with_password("hunter2");
+        rig.feed(&format!(
+            "ac=send;id=s1;q={q};pw={}",
+            pw_for("s1", "hunter2")
+        ));
+        assert_nothing_queued(&mut rig, "");
+        assert_eq!(rig.statuses(), heard(q, "OK", false), "q={q}");
+    }
+}
+
+#[test]
+fn a_wrong_password_is_refused_without_a_prompt_and_keeps_no_session() {
+    let mut rig = Rig::asking_with_password("mypassword");
+
+    rig.feed(&format!("ac=send;id=s1;pw={}", pw_for("s1", "guess")));
+
+    assert_nothing_queued(&mut rig, "a wrong password asks nobody");
+    assert_eq!(rig.statuses(), [REFUSED]);
+    rig.feed("ac=cancel;id=s1");
+    assert_silent(&mut rig, "no session was kept");
+}
+
+#[test]
+fn a_hash_for_another_session_id_is_refused() {
+    let mut rig = Rig::asking_with_password("mypassword");
+
+    rig.feed(&format!(
+        "ac=send;id=s1;pw={}",
+        pw_for("other", "mypassword")
+    ));
+
+    assert_nothing_queued(&mut rig, "");
+    assert_eq!(rig.statuses(), [REFUSED]);
+}
+
+#[test]
+fn a_pw_without_a_configured_password_prompts_as_usual() {
+    let mut rig = Rig::asking();
+
+    rig.feed(&format!("ac=send;id=mysession;pw={SPEC_PW}"));
+
+    assert_eq!(rig.requested_ids().len(), 1, "the user is asked");
+    assert_silent(&mut rig, "nothing is said before the answer");
+}
+
+#[test]
+fn a_command_without_pw_prompts_even_when_a_password_is_configured() {
+    let mut rig = Rig::asking_with_password("mypassword");
+
+    rig.feed("ac=send;id=mysession");
+
+    assert_eq!(rig.requested_ids().len(), 1);
+    assert_silent(&mut rig, "");
+}
+
+#[test]
+fn another_scheme_or_a_bare_password_prompts() {
+    for pw in [
+        b64("kitty-1:AAAA"),
+        b64("mypassword"),
+        b64("SHA256:192bd215915eeaa8c2b2a4c0f8f851826497d12b30036d8b5b1b4fc4411caf2c"),
+    ] {
+        let mut rig = Rig::asking_with_password("mypassword");
+        rig.feed(&format!("ac=send;id=mysession;pw={pw}"));
+        assert_eq!(rig.requested_ids().len(), 1, "pw {pw} prompts");
+        assert_silent(&mut rig, "");
+    }
+}
+
+#[test]
+fn a_configured_password_does_not_override_policy_off() {
+    let mut rig = Rig::with(FileTransferPolicy::Refused, REPLY_QUEUE_CAPACITY);
+    rig.state
+        .handler
+        .set_file_transfer_password(FileTransferPassword::new("mypassword".to_owned()));
+
+    rig.feed(&format!("ac=send;id=mysession;pw={SPEC_PW}"));
+
+    assert_nothing_queued(&mut rig, "");
+    assert_eq!(rig.statuses(), [DISABLED]);
+    rig.feed("ac=cancel;id=mysession");
+    assert_silent(&mut rig, "no session was kept");
+}
+
+#[test]
+fn a_receive_with_a_matching_password_answers_ok_when_its_paths_arrive_without_asking() {
+    let mut rig = Rig::asking_with_password("hunter2");
+
+    rig.feed(&format!(
+        "ac=receive;id=r1;sz=2;pw={}",
+        pw_for("r1", "hunter2")
+    ));
+    rig.feed(&file("r1", "f1", "/tmp/a"));
+    assert_silent(&mut rig, "OK waits for every announced path");
+
+    rig.feed(&file("r1", "f2", "/tmp/b"));
+
+    assert_nothing_queued(&mut rig, "a matching password asks nobody");
+    assert_eq!(rig.statuses(), ["OK"]);
+    rig.feed("ac=cancel;id=r1");
+    assert_eq!(rig.statuses(), ["CANCELED"]);
+}
+
+#[test]
+fn a_receive_with_a_wrong_password_is_refused_at_once() {
+    let mut rig = Rig::asking_with_password("hunter2");
+
+    rig.feed(&format!(
+        "ac=receive;id=r1;sz=1;pw={}",
+        pw_for("r1", "nope")
+    ));
+
+    assert_nothing_queued(&mut rig, "");
+    assert_eq!(rig.statuses(), [REFUSED]);
+    rig.feed(&file("r1", "f1", "/tmp/a"));
+    assert_silent(&mut rig, "no session was kept");
+    assert_nothing_queued(&mut rig, "");
+}
+
+// ── a reply precedes a following DA1 in the same read ───────────────────────
+
+/// Feed `command` and a DA1 in one read and return what the writer receives,
+/// with no pump of the test's own in between.
+fn feed_then_da1(rig: &mut Rig, command: &str) -> Vec<Vec<u8>> {
+    let mut bytes = format!("\x1b]5113;{command}\x1b\\").into_bytes();
+    bytes.extend_from_slice(DA1);
+    rig.feed_bytes(&bytes);
+    rig.drain()
+}
+
+fn is_file_transfer_reply(raw: &[u8]) -> bool {
+    raw.starts_with(b"\x1b]5113;")
+}
+
+fn is_da1_reply(raw: &[u8]) -> bool {
+    raw.starts_with(b"\x1b[?") && raw.ends_with(b"c")
+}
+
+#[test]
+fn a_bypass_ok_precedes_a_da1_in_the_same_read() {
+    let mut rig = Rig::asking_with_password("mypassword");
+
+    let writes = feed_then_da1(&mut rig, &format!("ac=send;id=mysession;pw={SPEC_PW}"));
+
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert!(is_file_transfer_reply(&writes[0]), "{writes:?}");
+    assert_eq!(status_text(&writes[0]), "OK");
+    assert!(is_da1_reply(&writes[1]), "{writes:?}");
+}
+
+#[test]
+fn a_policy_off_refusal_precedes_a_da1_in_the_same_read() {
+    let mut rig = Rig::with(FileTransferPolicy::Refused, REPLY_QUEUE_CAPACITY);
+
+    let writes = feed_then_da1(&mut rig, "ac=send;id=s1");
+
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert_eq!(status_text(&writes[0]), DISABLED);
+    assert!(is_da1_reply(&writes[1]), "{writes:?}");
+}
+
+#[test]
+fn a_wrong_password_refusal_precedes_a_da1_in_the_same_read() {
+    let mut rig = Rig::asking_with_password("mypassword");
+
+    let writes = feed_then_da1(&mut rig, &format!("ac=send;id=s1;pw={}", pw_for("s1", "x")));
+
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert_eq!(status_text(&writes[0]), REFUSED);
+    assert!(is_da1_reply(&writes[1]), "{writes:?}");
+}
+
+// ── turning the policy off ends live sessions ───────────────────────────────
+
+#[test]
+fn turning_the_policy_off_ends_an_accepted_session_with_a_disabled_reply() {
+    let mut rig = Rig::asking();
+    rig.feed(&send("s1", 0));
+    let ids = rig.requested_ids();
+    rig.answer(ids[0], ConsentDecision::Allowed);
+    assert_eq!(rig.statuses(), ["OK"]);
+
+    rig.set_policy(FileTransferPolicy::Refused);
+
+    assert_eq!(
+        rig.drain()
+            .iter()
+            .map(|raw| status_text(raw))
+            .collect::<Vec<_>>(),
+        [DISABLED]
+    );
+    // The session is gone: a later command for it is ignored.
+    rig.feed("ac=data;id=s1;d=QUJD");
+    rig.feed("ac=cancel;id=s1");
+    rig.feed("ac=finish;id=s1");
+    assert_silent(&mut rig, "the session no longer exists");
+    assert_nothing_queued(&mut rig, "");
+}
+
+#[test]
+fn turning_the_policy_off_withdraws_a_pending_prompt_and_ends_every_session() {
+    let mut rig = Rig::asking();
+    rig.feed(&send("s1", 0));
+    rig.feed(&receive("r1", "1", 0));
+    rig.feed(&file("r1", "f1", "/tmp/a"));
+    rig.feed(&receive("r2", "2", 0));
+    let ids = rig.requested_ids();
+    assert_eq!(ids.len(), 2, "s1 and r1 are waiting on the user");
+
+    rig.set_policy(FileTransferPolicy::Refused);
+
+    // The capability change reaches the handler directly, not through
+    // `handle_incoming_data`, so the withdrawals are still on the handler.
+    let withdrawn: Vec<ConsentId> = rig
+        .state
+        .handler
+        .take_window_commands()
+        .into_iter()
+        .filter_map(|command| match command {
+            WindowManipulation::WithdrawConsent(id) => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(withdrawn.len(), 2, "both prompts are taken back");
+    for id in &ids {
+        assert!(withdrawn.contains(id), "{id:?} was withdrawn");
+    }
+    // Three sessions (s1, r1, r2) each hear it.
+    assert_eq!(rig.statuses(), [DISABLED, DISABLED, DISABLED]);
+    rig.feed(&file("r2", "f1", "/tmp/b"));
+    assert_silent(&mut rig, "r2 is gone");
+    assert_eq!(
+        rig.answer_receipt(ids[0], ConsentDecision::Allowed),
+        ConsentReceipt::Ignored,
+        "an answer to a withdrawn prompt is ignored"
+    );
+}
+
+#[test]
+fn turning_the_policy_off_honours_the_quiet_level() {
+    for q in 0..=2 {
+        let mut rig = Rig::asking();
+        rig.feed(&send("s1", q));
+        let _ = rig.requested_ids();
+
+        rig.set_policy(FileTransferPolicy::Refused);
+
+        assert_eq!(rig.statuses(), heard(q, DISABLED, true), "q={q}");
+    }
+}
+
+#[test]
+fn a_capability_change_that_keeps_file_transfer_on_leaves_sessions_alone() {
+    let mut rig = Rig::asking();
+    rig.feed(&send("s1", 0));
+    let _ = rig.requested_ids();
+
+    rig.set_policy(FileTransferPolicy::Ask);
+
+    assert_silent(&mut rig, "");
+    rig.feed("ac=cancel;id=s1");
+    assert_eq!(rig.statuses(), ["CANCELED"]);
+}
+
+#[test]
+fn a_session_started_after_turning_the_policy_back_on_works() {
+    let mut rig = Rig::asking();
+    rig.feed(&send("s1", 0));
+    let _ = rig.requested_ids();
+    rig.set_policy(FileTransferPolicy::Refused);
+    let _ = rig.statuses();
+
+    rig.set_policy(FileTransferPolicy::Ask);
+    rig.feed(&send("s1", 0));
+
+    assert_eq!(rig.requested_ids().len(), 1, "the id is free again");
 }

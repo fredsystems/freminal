@@ -2575,6 +2575,25 @@ listed below.
   - A wrong password, a missing password, and a password configured while the policy is `off`.
   - The comparison is constant-time: it goes through `subtle`, asserted by type.
   - Expiry with a test-controlled `Instant`, injected through a session constructor.
+- **Done (2026-12-19).** `file_transfer/bypass.rs`: `check_bypass` hashes `id;password` with
+  `sha2` and compares lowercase hex through `subtle` (`ct_eq`); `Matched` skips the prompt,
+  `Mismatched` is refused (R102.33), another scheme or no password prompts. `subtle = "2.6.1"`
+  joins the workspace. `FT_IDLE_EXPIRY` (10 min): every command expires idle sessions first and
+  touches its own, and the pump expires them too; expiry is silent and withdraws the prompt.
+  There is no timer of its own, so an idle pane with no stream expires on its next command or
+  pump, as kitty checks lazily (R102.27). 102.C9: the entry point pumps once after a command
+  that queued a reply, so `OK` or a refusal precedes a later DA1 in the same read. 102.C15 is
+  done: a capability change to `Refused` ends every session with `EPERM:File transfer is
+  disabled`. `TerminalEmulator::pump_paced_replies` now forwards the window commands a pump
+  queued (a withdrawal), and the paced-retry arm publishes them, so a stale prompt does not wait
+  for the next PTY read.
+  - **Hot path.** The first build put the session check before the idle return and cost the idle
+    pump +26% Ir; the emulator-level drain cost it +263%. Both pumps are now an `#[inline]`
+    length check with the work out of line (`pump_running_sources`,
+    `pump_paced_replies_busy`), which every live session's running source makes sound. Against
+    `a16fc390`: handler `pump_idle` 6 Ir per call (base 19), emulator `pump_idle_emu` 8 Ir (base
+    19). The other ordinary paths are within ±0.2%, except `default_modes`, which moves between
+    +0% and +1.03% from build to build, all in `ansiparser_inner_csi` (codegen layout).
 
 ### 102.10 — Destinations and safe writes
 

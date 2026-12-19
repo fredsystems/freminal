@@ -29,6 +29,8 @@ serde.workspace = true
 freminal-common = { path = "../freminal-common" }
 image.workspace = true
 portable-pty = { path = "../portable-pty" }
+sha2.workspace = true
+subtle.workspace = true
 sys-locale.workspace = true
 tar.workspace = true
 tempfile.workspace = true

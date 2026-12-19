@@ -120,6 +120,7 @@ signal-hook = "0.4.6"
 # Exact version winit 0.30 resolves (see the Wayland comment further down).
 smithay-client-toolkit = { version = "=0.19.2", default-features = false }
 smol = "2.0.2"
+subtle = "2.6.1"
 swash = "0.2.10"
 sys-locale = "0.3.2"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }

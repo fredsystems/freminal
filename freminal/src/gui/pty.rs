@@ -640,14 +640,84 @@ fn paced_deadline_for(emulator: &TerminalEmulator) -> Receiver<std::time::Instan
         .map_or_else(crossbeam_channel::never, crossbeam_channel::after)
 }
 
+/// What a paced retry left for the consumer to publish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PacedRetryOutcome {
+    /// The pump wrote replies only; nothing is published.
+    RepliesOnly,
+    /// The pump queued window commands (a session ended and took its consent
+    /// prompt back), which the GUI only learns of when they are forwarded.
+    WindowCommandsQueued,
+}
+
 /// Run the pump the paced retry timer asked for and return the timer to wait
-/// on next.
+/// on next, with what the pump left to publish.
 ///
-/// Writes replies only: it creates no window command and changes nothing the
-/// GUI draws, so no snapshot is published.
-fn run_paced_retry(emulator: &mut TerminalEmulator) -> Receiver<std::time::Instant> {
+/// A pump normally writes replies only: it changes nothing the GUI draws, so no
+/// snapshot is published. It can also expire an idle file-transfer session,
+/// which withdraws that session's consent prompt; the caller forwards that
+/// command.
+fn run_paced_retry(
+    emulator: &mut TerminalEmulator,
+) -> (Receiver<std::time::Instant>, PacedRetryOutcome) {
     let _progress = emulator.pump_paced_replies(PumpTrigger::Timer);
-    paced_deadline_for(emulator)
+    let outcome = if emulator.internal.window_commands.is_empty() {
+        PacedRetryOutcome::RepliesOnly
+    } else {
+        PacedRetryOutcome::WindowCommandsQueued
+    };
+    (paced_deadline_for(emulator), outcome)
+}
+
+/// Forward every window command the emulator has queued to the GUI, and say
+/// whether there were any.
+fn forward_queued_window_commands(
+    emulator: &mut TerminalEmulator,
+    budget: &WindowCommandBudget,
+    admitted: &mut AdmittedConsents,
+    window_cmd_tx: &Sender<WindowCommand>,
+    dropped_reports: &AtomicU64,
+    dropped_viewport: &AtomicU64,
+) -> DrainedOutput {
+    let cmds = std::mem::take(&mut emulator.internal.window_commands);
+    let drained = if cmds.is_empty() {
+        DrainedOutput::Absent
+    } else {
+        DrainedOutput::Produced
+    };
+    for cmd in cmds {
+        let _receipt = forward_window_command(
+            emulator,
+            budget,
+            admitted,
+            cmd,
+            window_cmd_tx,
+            dropped_reports,
+            dropped_viewport,
+        );
+    }
+    drained
+}
+
+/// Give the paced reply streams their turn and forward the window commands the
+/// pump or the input before it queued.
+fn pump_and_forward_window_commands(
+    emulator: &mut TerminalEmulator,
+    budget: &WindowCommandBudget,
+    admitted: &mut AdmittedConsents,
+    window_cmd_tx: &Sender<WindowCommand>,
+    dropped_reports: &AtomicU64,
+    dropped_viewport: &AtomicU64,
+) -> DrainedOutput {
+    let _progress = emulator.pump_paced_replies(PumpTrigger::Activity);
+    forward_queued_window_commands(
+        emulator,
+        budget,
+        admitted,
+        window_cmd_tx,
+        dropped_reports,
+        dropped_viewport,
+    )
 }
 
 /// Classify one window command the emulator produced, admit it against
@@ -1997,29 +2067,24 @@ fn spawn_pty_consumer_thread(
                               repaint_handle: &OnceLock<(RepaintProxy, WindowId)>,
                               request_repaint: RepaintRequest| {
                 // Every batch of input and PTY reads ends here, so this is where
-                // paced reply streams get their turn: the pump writes replies
-                // only and creates no window command. A no-op with no stream.
-                emulator.pump_paced_replies(PumpTrigger::Activity);
-
-                let cmds = std::mem::take(&mut emulator.internal.window_commands);
-                let had_commands = !cmds.is_empty();
-                for cmd in cmds {
-                    let _receipt = forward_window_command(
-                        emulator,
-                        &window_cmd_budget,
-                        &mut admitted_consents.borrow_mut(),
-                        cmd,
-                        window_cmd_tx,
-                        &dropped_reports,
-                        &dropped_viewport,
-                    );
-                }
+                // paced reply streams get their turn. The pump writes replies,
+                // and can also end an idle or disabled file-transfer session,
+                // which queues the withdrawal of its consent prompt; those are
+                // forwarded below with the commands the input itself produced.
+                let command_drain = pump_and_forward_window_commands(
+                    emulator,
+                    &window_cmd_budget,
+                    &mut admitted_consents.borrow_mut(),
+                    window_cmd_tx,
+                    &dropped_reports,
+                    &dropped_viewport,
+                );
 
                 // Drain finished-command events queued by the FTCS OSC 133 D
                 // handler and forward them to the GUI tagged with
                 // this pane's recording_pane_id.
                 let events = emulator.internal.handler.drain_command_events();
-                let drained = if had_commands || !events.is_empty() {
+                let drained = if command_drain == DrainedOutput::Produced || !events.is_empty() {
                     DrainedOutput::Produced
                 } else {
                     DrainedOutput::Absent
@@ -2405,7 +2470,20 @@ fn spawn_pty_consumer_thread(
                             // for, or a pump that yielded at its bound, is
                             // due. The pump writes replies only, so nothing
                             // is published and the idle tick is untouched.
-                            paced_deadline = run_paced_retry(&mut emulator);
+                            let (next, outcome) = run_paced_retry(&mut emulator);
+                            paced_deadline = next;
+                            if outcome == PacedRetryOutcome::WindowCommandsQueued {
+                                // A session expired and took its prompt back:
+                                // forward that and wake the GUI to show it.
+                                post_event(
+                                    &mut emulator,
+                                    &window_cmd_tx,
+                                    &arc_swap,
+                                    &repaint_handle,
+                                    RepaintRequest::Requested,
+                                );
+                                paced_deadline = paced_deadline_for(&emulator);
+                            }
                             continue;
                         }
                         recv(idle_deadline) -> _ => {
@@ -4553,6 +4631,88 @@ mod tests {
     }
 
     #[test]
+    fn turning_file_transfer_off_forwards_the_withdrawal_of_a_waiting_prompt() {
+        use freminal_common::host_capabilities::{FileTransferPolicy, HostCapabilities};
+        let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
+        emulator
+            .internal
+            .handler
+            .set_host_capabilities(HostCapabilities {
+                file_transfer: FileTransferPolicy::Ask,
+                ..HostCapabilities::default()
+            });
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (dropped_reports, dropped_viewport) = (AtomicU64::new(0), AtomicU64::new(0));
+        let budget = WindowCommandBudget::default();
+        let mut admitted = AdmittedConsents::default();
+        emulator.handle_incoming_data(b"\x1b]5113;ac=send;id=s1\x1b\\");
+        let drained = forward_queued_window_commands(
+            &mut emulator,
+            &budget,
+            &mut admitted,
+            &tx,
+            &dropped_reports,
+            &dropped_viewport,
+        );
+        assert_eq!(drained, DrainedOutput::Produced);
+        let sent: Vec<WindowCommand> = rx.try_iter().collect();
+        let [WindowCommand::Report(WindowManipulation::RequestConsent { id, .. })] =
+            sent.as_slice()
+        else {
+            panic!("the prompt was forwarded: {sent:?}");
+        };
+
+        // What the consumer does for `InputEvent::HostCapabilitiesChange`,
+        // then what `post_event` does after every event.
+        emulator
+            .internal
+            .handler
+            .set_host_capabilities(HostCapabilities {
+                file_transfer: FileTransferPolicy::Refused,
+                ..HostCapabilities::default()
+            });
+        let drained = pump_and_forward_window_commands(
+            &mut emulator,
+            &budget,
+            &mut admitted,
+            &tx,
+            &dropped_reports,
+            &dropped_viewport,
+        );
+
+        assert_eq!(drained, DrainedOutput::Produced);
+        let sent: Vec<WindowCommand> = rx.try_iter().collect();
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [WindowCommand::Report(WindowManipulation::WithdrawConsent(sent_id))]
+                    if sent_id == id
+            ),
+            "the GUI is told to take the prompt down: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn a_paced_retry_that_queued_a_window_command_asks_for_it_to_be_published() {
+        let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
+        let (id, _request) = emulator_consent_request(&mut emulator);
+
+        let (_, quiet) = run_paced_retry(&mut emulator);
+        assert_eq!(quiet, PacedRetryOutcome::RepliesOnly);
+
+        emulator.internal.handler.withdraw_consent(id);
+        let (_, outcome) = run_paced_retry(&mut emulator);
+        assert_eq!(outcome, PacedRetryOutcome::WindowCommandsQueued);
+        assert!(
+            matches!(
+                emulator.internal.window_commands.as_slice(),
+                [WindowManipulation::WithdrawConsent(_)]
+            ),
+            "the command is waiting for the consumer, not on the handler"
+        );
+    }
+
+    #[test]
     fn forwarding_answers_a_dropped_request_not_asked_and_sends_nothing() {
         use freminal_common::buffer_states::consent::ConsentDecision;
         use freminal_terminal_emulator::terminal_handler::{ProtocolOwner, SessionKey};
@@ -5169,7 +5329,7 @@ mod tests {
         // The writer drains the queue; the next retry writes the staged chunk
         // and what follows it, and the delay starts over.
         while write_rx.try_recv().is_ok() {}
-        let next = run_paced_retry(&mut emu);
+        let (next, _) = run_paced_retry(&mut emu);
 
         assert_eq!(
             write_rx.len(),

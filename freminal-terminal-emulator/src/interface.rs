@@ -939,8 +939,56 @@ impl TerminalEmulator {
     /// [`Self::time_until_paced_retry`] elapses ([`PumpTrigger::Timer`]); only
     /// the latter backs the retry delay off. Costs nothing when no stream is
     /// running.
+    ///
+    /// A pump can also end a file-transfer session whose client went quiet,
+    /// which takes its consent prompt back. That window command is moved to
+    /// `internal.window_commands` here so the consumer forwards it to the GUI
+    /// with the rest, rather than leaving it until the next PTY read.
+    #[inline]
     pub fn pump_paced_replies(&mut self, trigger: PumpTrigger) -> PacedProgress {
-        self.internal.handler.pump_paced_replies(trigger)
+        // The idle pump runs after every event: with no stream running and no
+        // window command waiting it is two length checks.
+        if !self.internal.handler.has_paced_replies()
+            && !self.internal.handler.has_window_commands()
+        {
+            return PacedProgress::Idle;
+        }
+        self.pump_paced_replies_busy(trigger)
+    }
+
+    /// [`Self::pump_paced_replies`] once a stream is running or a window
+    /// command is waiting. Out of line so the idle check stays small.
+    #[inline(never)]
+    fn pump_paced_replies_busy(&mut self, trigger: PumpTrigger) -> PacedProgress {
+        let progress = self.internal.handler.pump_paced_replies(trigger);
+        if self.internal.handler.has_window_commands() {
+            self.move_handler_window_commands();
+        }
+        progress
+    }
+
+    /// [`Self::pump_paced_replies`] as of `now`, so a test can age a
+    /// file-transfer session without waiting. Compiled only for this crate's
+    /// tests and the `test-utils` feature.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn pump_paced_replies_at(&mut self, trigger: PumpTrigger, now: Instant) -> PacedProgress {
+        let progress = self
+            .internal
+            .handler
+            .pump_paced_replies_with_clock(trigger, || now);
+        if self.internal.handler.has_window_commands() {
+            self.move_handler_window_commands();
+        }
+        progress
+    }
+
+    /// Move the handler's queued window commands to `internal.window_commands`,
+    /// where the consumer forwards them. Out of line: the pump rarely has any.
+    #[inline(never)]
+    fn move_handler_window_commands(&mut self) {
+        self.internal
+            .window_commands
+            .extend(self.internal.handler.take_window_commands());
     }
 
     /// Time until [`Self::pump_paced_replies`] should run again without any
@@ -1674,6 +1722,44 @@ mod tests {
             .take_while(|c| !matches!(c, freminal_common::buffer_states::tchar::TChar::NewLine))
             .copied()
             .collect()
+    }
+
+    // ── paced pump ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn a_pump_that_expires_a_session_awaiting_consent_leaves_the_withdrawal_for_the_gui() {
+        use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+        use freminal_common::host_capabilities::{FileTransferPolicy, HostCapabilities};
+
+        let mut emu = make_headless();
+        emu.internal
+            .handler
+            .set_host_capabilities(HostCapabilities {
+                file_transfer: FileTransferPolicy::Ask,
+                ..HostCapabilities::default()
+            });
+        emu.handle_incoming_data(b"\x1b]5113;ac=send;id=s1\x1b\\");
+        let requested = std::mem::take(&mut emu.internal.window_commands);
+        assert!(
+            matches!(
+                requested.as_slice(),
+                [WindowManipulation::RequestConsent { .. }]
+            ),
+            "the session asked the user: {requested:?}"
+        );
+
+        let idle = Instant::now() + Duration::from_secs(601);
+        let _ = emu.pump_paced_replies_at(PumpTrigger::Timer, idle);
+
+        assert!(
+            matches!(
+                emu.internal.window_commands.as_slice(),
+                [WindowManipulation::WithdrawConsent(_)]
+            ),
+            "the withdrawal is queued for the consumer, not stranded on the handler: {:?}",
+            emu.internal.window_commands
+        );
+        assert_eq!(emu.internal.handler.take_window_commands(), vec![]);
     }
 
     // ── extract_selection_text ─────────────────────────────────────────────────

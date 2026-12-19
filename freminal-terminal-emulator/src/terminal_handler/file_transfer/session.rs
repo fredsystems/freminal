@@ -13,13 +13,14 @@
 //! for `OK`, `PROGRESS` and `CANCELED`, so each session owns a
 //! [`SessionReplies`] source that the handler pumps without dropping a chunk.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Instant};
 
 use freminal_common::buffer_states::{
     consent::ConsentId,
     file_transfer::{FtAction, FtCommand, FtName, FtQuiet, FtReply, SafeString},
 };
 
+use super::FT_IDLE_EXPIRY;
 use crate::terminal_handler::{PacedSource, PacedStep, SessionKey};
 
 /// Which way the files move, named from the terminal's side.
@@ -67,6 +68,15 @@ pub enum SessionState {
     },
 }
 
+/// Whether the user is asked before the session is accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptRule {
+    /// The user is asked.
+    AskUser,
+    /// The client proved it knows the configured password, so nobody is asked.
+    Bypassed,
+}
+
 /// A live session.
 #[derive(Debug)]
 pub struct Session {
@@ -81,6 +91,11 @@ pub struct Session {
     pub quiet: FtQuiet,
     /// Where the session is.
     pub state: SessionState,
+    /// Whether the user is asked. A receive session needs this once its paths
+    /// have all arrived.
+    pub prompt: PromptRule,
+    /// When the client last sent a command for the session.
+    last_activity: Instant,
 }
 
 /// What the handler must do after a command has been applied to a session.
@@ -98,6 +113,40 @@ pub enum SessionStep {
 }
 
 impl Session {
+    /// A session that starts at `now`, the moment its start command arrived.
+    #[must_use]
+    pub const fn new(
+        key: SessionKey,
+        id: SafeString,
+        direction: FtDirection,
+        quiet: FtQuiet,
+        state: SessionState,
+        prompt: PromptRule,
+        now: Instant,
+    ) -> Self {
+        Self {
+            key,
+            id,
+            direction,
+            quiet,
+            state,
+            prompt,
+            last_activity: now,
+        }
+    }
+
+    /// Note that the client sent a command for this session at `now`.
+    pub const fn touch(&mut self, now: Instant) {
+        self.last_activity = now;
+    }
+
+    /// Whether the client has been silent for longer than [`FT_IDLE_EXPIRY`]
+    /// as of `now`. Exactly [`FT_IDLE_EXPIRY`] is not yet too long.
+    #[must_use]
+    pub fn is_idle_past_expiry(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last_activity) > FT_IDLE_EXPIRY
+    }
+
     /// Apply a command that is neither a start, a `cancel` nor a `status`.
     ///
     /// Before the user has agreed, a send session drops on any command and a

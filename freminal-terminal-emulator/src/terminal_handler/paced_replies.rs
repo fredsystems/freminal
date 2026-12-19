@@ -38,7 +38,7 @@
 //! transfer cannot starve another.
 
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::interface::{MAX_QUEUED_REPLY_BYTES, REPLY_QUEUE_CAPACITY};
 
@@ -408,9 +408,50 @@ impl TerminalHandler {
     /// `trigger` says why the pump runs; see [`PumpTrigger`]. Cheap when no
     /// source is running, which is the usual case: the consumer calls this on
     /// every pass.
+    #[inline]
     pub fn pump_paced_replies(&mut self, trigger: PumpTrigger) -> PacedProgress {
+        // The idle pump, by far the most common, is this one length check.
+        // Every live file-transfer session owns a running reply source until
+        // it ends, so no sources means no session to expire either.
         if self.paced_replies.is_empty() {
             return PacedProgress::Idle;
+        }
+        self.pump_running_sources(trigger, Instant::now)
+    }
+
+    /// Whether any paced reply source is running.
+    #[must_use]
+    pub fn has_paced_replies(&self) -> bool {
+        !self.paced_replies.is_empty()
+    }
+
+    /// [`Self::pump_paced_replies`] with the clock injected. `clock` is read
+    /// only when a file-transfer session is live, so the idle pump never asks
+    /// the system for the time. For tests, which age sessions without waiting.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(crate) fn pump_paced_replies_with_clock(
+        &mut self,
+        trigger: PumpTrigger,
+        clock: impl FnOnce() -> Instant,
+    ) -> PacedProgress {
+        if self.paced_replies.is_empty() {
+            return PacedProgress::Idle;
+        }
+        self.pump_running_sources(trigger, clock)
+    }
+
+    /// The pump once at least one source is running. Kept out of line so the
+    /// idle check in the entry points stays a few instructions.
+    #[inline(never)]
+    fn pump_running_sources(
+        &mut self,
+        trigger: PumpTrigger,
+        clock: impl FnOnce() -> Instant,
+    ) -> PacedProgress {
+        // A session that has gone quiet is dropped on whichever wake comes
+        // first.
+        if self.has_file_transfers() {
+            self.expire_file_transfers_at(clock());
         }
         // The sources are taken out for the pump so the writer can borrow the
         // rest of the handler.

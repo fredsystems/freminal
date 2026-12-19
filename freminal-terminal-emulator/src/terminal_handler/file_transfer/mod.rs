@@ -18,12 +18,24 @@
 //! already settled the prompt, [`FtCtx::close_replies`]), which lets the
 //! replies already queued, a final `CANCELED` or error among them, go out.
 //!
+//! A client that sends the right `pw` skips the prompt ([`bypass`]). A session
+//! whose client goes silent for [`FT_IDLE_EXPIRY`] is dropped, and so is every
+//! session when the security policy is turned off: both end through
+//! [`FtCtx::end_session`], the one place a session is taken down.
+//!
 //! Terminal output is untrusted input: the session count per direction and
 //! the paths a receive session may name are capped, and nothing a command
 //! carries (an id, a name, data, the bypass password) is ever logged.
 
+mod bypass;
 mod session;
 
+#[cfg(test)]
+mod expiry_tests;
+
+use std::time::{Duration, Instant};
+
+use bypass::{BypassOutcome, check_bypass};
 use freminal_common::{
     buffer_states::{
         consent::{ConsentDecision, ConsentId, ConsentProtocol, SessionChoice},
@@ -32,13 +44,14 @@ use freminal_common::{
         },
         window_manipulation::WindowManipulation,
     },
+    config::FileTransferPassword,
     host_capabilities::FileTransferPolicy,
 };
-use session::{FtDirection, Session, SessionReplies, SessionState, SessionStep};
+use session::{FtDirection, PromptRule, Session, SessionReplies, SessionState, SessionStep};
 
 use super::{
-    ConsentReceipt, ConsentRequests, PacedReplies, PacedStart, ProtocolOwner, SessionKey,
-    TerminalHandler,
+    ConsentReceipt, ConsentRequests, PacedReplies, PacedStart, ProtocolOwner, PumpTrigger,
+    SessionKey, TerminalHandler,
 };
 
 /// The most sessions one terminal keeps in each direction. A command that
@@ -49,6 +62,19 @@ pub const MAX_FT_SESSIONS_PER_DIRECTION: usize = 10;
 /// The most paths one receive session may ask for. Each is buffered until the
 /// user is asked, so the announced count is bounded before any is accepted.
 pub const MAX_FT_RECEIVE_SPECS: usize = 1024;
+
+/// How long a session may go without a command from the client before it is
+/// dropped. kitty expires an idle session after the same ten minutes.
+pub const FT_IDLE_EXPIRY: Duration = Duration::from_secs(600);
+
+/// What a command is applied under: the host's policy and password, and the
+/// moment it arrived.
+#[derive(Clone, Copy)]
+struct CommandEnv<'a> {
+    policy: FileTransferPolicy,
+    password: Option<&'a FileTransferPassword>,
+    now: Instant,
+}
 
 /// How the user's answer, or the lack of one, settled a consent request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +125,10 @@ impl FtCtx<'_> {
 
     /// End `session`: take back its prompt if the user has not answered, and
     /// close its replies so what is queued still flushes.
+    ///
+    /// This is the one place a session is taken down, so anything a session
+    /// owns beyond its prompt and replies (the temporary files a transfer
+    /// writes) is released here too.
     fn end_session(&mut self, session: &Session) {
         if let SessionState::AwaitingConsent { consent, .. } = session.state {
             self.consent.withdraw(consent, self.window_commands);
@@ -189,6 +219,12 @@ impl FileTransfers {
         self.sessions.iter().position(|session| session.key == key)
     }
 
+    /// Whether no session is live.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.sessions.is_empty()
+    }
+
     fn count(&self, direction: FtDirection) -> usize {
         self.sessions
             .iter()
@@ -197,12 +233,8 @@ impl FileTransfers {
     }
 
     /// Apply one command from the program.
-    fn handle_command(
-        &mut self,
-        ctx: &mut FtCtx<'_>,
-        policy: FileTransferPolicy,
-        command: &FtCommand,
-    ) {
+    fn handle_command(&mut self, ctx: &mut FtCtx<'_>, env: CommandEnv<'_>, command: &FtCommand) {
+        self.expire(ctx, env.now);
         // Without an id the command names no session and cannot be answered.
         let Some(id) = command.id.as_ref() else {
             tracing::debug!("OSC 5113 command without an id; ignored");
@@ -214,10 +246,13 @@ impl FileTransfers {
             id.len()
         );
         match command.action {
-            FtAction::Send => self.start(ctx, policy, FtDirection::Send, id, command),
-            FtAction::Receive => self.start(ctx, policy, FtDirection::Receive, id, command),
+            FtAction::Send => self.start(ctx, env, FtDirection::Send, id, command),
+            FtAction::Receive => self.start(ctx, env, FtDirection::Receive, id, command),
             _ => {
                 if let Some(pos) = self.position_by_id(id) {
+                    if let Some(session) = self.sessions.get_mut(pos) {
+                        session.touch(env.now);
+                    }
                     self.continue_session(ctx, pos, command);
                 } else {
                     tracing::debug!("OSC 5113 command for an unknown session; ignored");
@@ -231,12 +266,12 @@ impl FileTransfers {
     fn start(
         &mut self,
         ctx: &mut FtCtx<'_>,
-        policy: FileTransferPolicy,
+        env: CommandEnv<'_>,
         direction: FtDirection,
         id: &SafeString,
         command: &FtCommand,
     ) {
-        if matches!(policy, FileTransferPolicy::Refused) {
+        if matches!(env.policy, FileTransferPolicy::Refused) {
             self.refuse_new(ctx, id, command.quiet, FtError::Disabled);
             return;
         }
@@ -263,6 +298,15 @@ impl FileTransfers {
                 }
             },
         };
+        // A wrong hash is refused without asking, as if the user had said no.
+        let prompt = match check_bypass(command.bypass.as_ref(), id, env.password) {
+            BypassOutcome::Mismatched => {
+                self.refuse_new(ctx, id, command.quiet, FtError::RefusedByUser);
+                return;
+            }
+            BypassOutcome::Matched => PromptRule::Bypassed,
+            BypassOutcome::NotAttempted => PromptRule::AskUser,
+        };
         let Some(key) = self.allocate_key() else {
             tracing::debug!("OSC 5113 session keys exhausted; start ignored");
             return;
@@ -275,8 +319,8 @@ impl FileTransfers {
             tracing::debug!("OSC 5113 reply stream unavailable; start ignored");
             return;
         }
-        let state = match direction {
-            FtDirection::Send => {
+        let state = match (direction, prompt) {
+            (FtDirection::Send, PromptRule::AskUser) => {
                 let Some(consent) =
                     ctx.ask_user(key, command.quiet, id, ConsentProtocol::file_send())
                 else {
@@ -287,18 +331,57 @@ impl FileTransfers {
                     specs: Vec::new(),
                 }
             }
-            FtDirection::Receive => SessionState::CollectingSpecs {
+            (FtDirection::Send, PromptRule::Bypassed) => {
+                ctx.reply(key, command.quiet, status_reply(id, FtStatus::Ok));
+                SessionState::Accepted { specs: Vec::new() }
+            }
+            (FtDirection::Receive, _) => SessionState::CollectingSpecs {
                 expected,
                 specs: Vec::new(),
             },
         };
-        self.sessions.push(Session {
+        self.sessions.push(Session::new(
             key,
-            id: id.clone(),
+            id.clone(),
             direction,
-            quiet: command.quiet,
+            command.quiet,
             state,
-        });
+            prompt,
+            env.now,
+        ));
+    }
+
+    /// Drop every session whose client has been silent for longer than
+    /// [`FT_IDLE_EXPIRY`] as of `now`, without a reply: the client has stopped
+    /// listening, and kitty does the same.
+    fn expire(&mut self, ctx: &mut FtCtx<'_>, now: Instant) {
+        if !self
+            .sessions
+            .iter()
+            .any(|session| session.is_idle_past_expiry(now))
+        {
+            return;
+        }
+        let (expired, live): (Vec<Session>, Vec<Session>) = std::mem::take(&mut self.sessions)
+            .into_iter()
+            .partition(|session| session.is_idle_past_expiry(now));
+        self.sessions = live;
+        for session in &expired {
+            tracing::debug!("OSC 5113 session expired after being idle; dropped");
+            ctx.end_session(session);
+        }
+    }
+
+    /// The policy was turned off: tell every client and drop every session.
+    fn end_all_disabled(&mut self, ctx: &mut FtCtx<'_>) {
+        for session in std::mem::take(&mut self.sessions) {
+            ctx.reply(
+                session.key,
+                session.quiet,
+                status_reply(&session.id, FtStatus::Error(FtError::Disabled)),
+            );
+            ctx.end_session(&session);
+        }
     }
 
     /// Answer a `send` or `receive` that starts no session with `error`.
@@ -374,6 +457,15 @@ impl FileTransfers {
         let Some(session) = self.sessions.get_mut(pos) else {
             return;
         };
+        if session.prompt == PromptRule::Bypassed {
+            session.accept();
+            ctx.reply(
+                session.key,
+                session.quiet,
+                status_reply(&session.id, FtStatus::Ok),
+            );
+            return;
+        }
         let specs = session.take_specs();
         let protocol =
             ConsentProtocol::file_receive(specs.iter().filter_map(|spec| match &spec.name {
@@ -431,15 +523,59 @@ impl FileTransfers {
 
 impl TerminalHandler {
     /// Apply one OSC 5113 command from the program.
+    ///
+    /// A reply a command produced is pumped before this returns, so it
+    /// precedes the reply to a query that follows in the same read.
     pub(super) fn handle_file_transfer(&mut self, command: &FtCommand) {
-        let policy = self.host_capabilities.file_transfer;
+        self.handle_file_transfer_at(command, Instant::now());
+    }
+
+    /// [`Self::handle_file_transfer`] as of `now`.
+    fn handle_file_transfer_at(&mut self, command: &FtCommand, now: Instant) {
+        let env = CommandEnv {
+            policy: self.host_capabilities.file_transfer,
+            password: self.file_transfer_password.as_ref(),
+            now,
+        };
         let mut ctx = FtCtx {
             consent: &mut self.consent_requests,
             window_commands: &mut self.window_commands,
             paced: &mut self.paced_replies,
         };
-        self.file_transfers
-            .handle_command(&mut ctx, policy, command);
+        self.file_transfers.handle_command(&mut ctx, env, command);
+        self.pump_paced_replies(PumpTrigger::Activity);
+    }
+
+    /// Whether any file-transfer session is live. A length check, so the idle
+    /// pump can ask it on every pass.
+    pub(super) const fn has_file_transfers(&self) -> bool {
+        !self.file_transfers.is_empty()
+    }
+
+    /// Drop the sessions whose client has been silent for too long as of
+    /// `now`.
+    pub(super) fn expire_file_transfers_at(&mut self, now: Instant) {
+        let mut ctx = FtCtx {
+            consent: &mut self.consent_requests,
+            window_commands: &mut self.window_commands,
+            paced: &mut self.paced_replies,
+        };
+        self.file_transfers.expire(&mut ctx, now);
+    }
+
+    /// File transfer was turned off: end every session, replying as the
+    /// policy-off refusal does, and pump so the replies are not held back.
+    pub(super) fn end_file_transfers_disabled(&mut self) {
+        if self.file_transfers.is_empty() {
+            return;
+        }
+        let mut ctx = FtCtx {
+            consent: &mut self.consent_requests,
+            window_commands: &mut self.window_commands,
+            paced: &mut self.paced_replies,
+        };
+        self.file_transfers.end_all_disabled(&mut ctx);
+        self.pump_paced_replies(PumpTrigger::Activity);
     }
 
     /// Hand a consent receipt that belongs to a file-transfer session to that
