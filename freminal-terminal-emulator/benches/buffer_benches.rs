@@ -492,6 +492,73 @@ fn bench_parse_kitty_apc_chunks(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// bench_parse_osc_heavy
+// ---------------------------------------------------------------
+
+/// Number of hyperlinked file names in the `hyperlinks` corpus.
+const OSC_HYPERLINK_LINES: usize = 2000;
+/// Number of shell prompt/command cycles in the `prompts` corpus.
+const OSC_PROMPT_CYCLES: usize = 500;
+
+/// `ls --hyperlink`-style output: each line wraps a file name in an OSC 8
+/// open/close pair, terminated with ST.
+fn osc_hyperlinks_payload() -> Vec<u8> {
+    let mut payload = Vec::with_capacity(OSC_HYPERLINK_LINES * 80);
+    for i in 0..OSC_HYPERLINK_LINES {
+        let name = format!("file_{i:04}.txt");
+        payload.extend_from_slice(b"\x1b]8;;file:///home/user/dir/");
+        payload.extend_from_slice(name.as_bytes());
+        payload.extend_from_slice(b"\x1b\\");
+        payload.extend_from_slice(name.as_bytes());
+        payload.extend_from_slice(b"\x1b]8;;\x1b\\\r\n");
+    }
+    payload
+}
+
+/// Shell-integration output: each cycle emits OSC 133 prompt/command/finish
+/// marks, an OSC 2 title and an OSC 7 working directory, BEL-terminated,
+/// around a prompt line and three lines of plain command output.
+fn osc_prompts_payload() -> Vec<u8> {
+    let mut payload = Vec::with_capacity(OSC_PROMPT_CYCLES * 220);
+    for _ in 0..OSC_PROMPT_CYCLES {
+        payload.extend_from_slice(b"\x1b]133;A;freminal=1\x07");
+        payload.extend_from_slice(b"\x1b]2;user@host: ~/dir\x07");
+        payload.extend_from_slice(b"\x1b]7;file://host/home/user/dir\x07");
+        payload.extend_from_slice(b"user@host ~/dir $ ls\r\n");
+        payload.extend_from_slice(b"\x1b]133;C\x07");
+        payload.extend_from_slice(b"first line of command output\r\n");
+        payload.extend_from_slice(b"second line of command output\r\n");
+        payload.extend_from_slice(b"third line of command output\r\n");
+        payload.extend_from_slice(b"\x1b]133;D;0\x07");
+    }
+    payload
+}
+
+fn bench_parse_osc_heavy(c: &mut Criterion) {
+    let corpora = [
+        ("hyperlinks", osc_hyperlinks_payload()),
+        ("prompts", osc_prompts_payload()),
+    ];
+
+    let mut group = c.benchmark_group("bench_parse_osc_heavy");
+    for (name, payload) in &corpora {
+        group.throughput(Throughput::Bytes(
+            u64::try_from(payload.len()).unwrap_or(u64::MAX),
+        ));
+        group.bench_function(BenchmarkId::from_parameter(name), |b| {
+            b.iter_batched(
+                FreminalAnsiParser::new,
+                |mut parser| {
+                    std::hint::black_box(parser.push(payload));
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // bench_parse_sixel — Sixel decoder on a realistic 400x300 image
 // ---------------------------------------------------------------
 
@@ -2107,6 +2174,7 @@ criterion_group!(
         bench_parse_sgr_indexed,
         bench_parse_osc9,
         bench_parse_kitty_apc_chunks,
+        bench_parse_osc_heavy,
         bench_parse_sixel,
         bench_encode_key,
         bench_parse_cup_writes,
