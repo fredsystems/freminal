@@ -56,7 +56,7 @@ use crate::placement_store::{
     PlaceholderRun, PlacementInstance, PlacementSize, PlacementsGeneration, ResolvedPlacement,
     RowClip,
 };
-use crate::row::{LineWidth, Row, RowJoin};
+use crate::row::{LineWidth, Row, RowBlocks, RowJoin};
 use crate::url_detect;
 
 use super::images::resolved_touched_rows;
@@ -373,6 +373,15 @@ impl RowGraphics {
 
 /// A Unicode placeholder cell of a row: its column, its text and its format.
 type PlaceholderCell<'a> = (usize, TChar, &'a FormatTag);
+
+/// Whether `cell` is a cell of a text sizing block other than the block's
+/// top-left cell. A block's text is read once, at its top-left cell; every other
+/// cell of the block, on every row, contributes nothing to copied text, to
+/// search or to URL detection.
+fn is_block_remainder(cell: &Cell) -> bool {
+    cell.multicell()
+        .is_some_and(|geometry| geometry.dx() != 0 || geometry.dy() != 0)
+}
 
 /// Whether `text` is a cell whose cluster starts with U+10EEEE.
 ///
@@ -2326,38 +2335,48 @@ impl Buffer {
         let mut byte_to_char: Vec<u32> = Vec::with_capacity(mirror_capacity);
         let mut placeholder_cells: Vec<PlaceholderCell<'_>> = Vec::new();
 
-        for (col, cell) in row.characters().iter().enumerate() {
-            // Skip wide-glyph continuation cells.
-            if cell.is_continuation() {
-                continue;
-            }
-
-            let char_idx = chars.len();
-            let tc = *cell.tchar();
-            chars.push(tc);
-            if is_placeholder_cell(&tc, clusters) {
-                placeholder_cells.push((col, tc, cell.tag()));
-            }
-            if cell.is_head() {
-                wide_heads.push(char_idx);
-            }
-
-            // Build the byte mirror in the same pass when auto-detect is on.
-            if auto_detect {
-                let tc_bytes = tc.as_bytes_with(clusters);
-                // `char_idx` fits in u32 for any reasonable row width; saturate
-                // defensively. Rows never exceed a few thousand cells.
-                let char_idx_u32 = u32::try_from(char_idx).unwrap_or(u32::MAX);
-                for &b in tc_bytes {
-                    bytes.push(b);
-                    byte_to_char.push(char_idx_u32);
+        // The flatten of one cell, in the walk below. Written once and used by
+        // both walks so the row that never held a block keeps its loop exactly.
+        macro_rules! flatten_cell {
+            ($col:ident, $cell:ident) => {{
+                let (col, cell) = ($col, $cell);
+                let char_idx = chars.len();
+                let tc = *cell.tchar();
+                chars.push(tc);
+                if is_placeholder_cell(&tc, clusters) {
+                    placeholder_cells.push((col, tc, cell.tag()));
                 }
-            }
+                if cell.is_head() {
+                    wide_heads.push(char_idx);
+                }
 
-            let cell_tag = cell.tag();
-            if let Some(last) = tags.last_mut() {
-                if last.end == char_idx && tags_same_format(last, cell_tag) {
-                    last.end += 1;
+                // Build the byte mirror in the same pass when auto-detect is on.
+                if auto_detect {
+                    let tc_bytes = tc.as_bytes_with(clusters);
+                    // `char_idx` fits in u32 for any reasonable row width; saturate
+                    // defensively. Rows never exceed a few thousand cells.
+                    let char_idx_u32 = u32::try_from(char_idx).unwrap_or(u32::MAX);
+                    for &b in tc_bytes {
+                        bytes.push(b);
+                        byte_to_char.push(char_idx_u32);
+                    }
+                }
+
+                let cell_tag = cell.tag();
+                if let Some(last) = tags.last_mut() {
+                    if last.end == char_idx && tags_same_format(last, cell_tag) {
+                        last.end += 1;
+                    } else {
+                        tags.push(FormatTag {
+                            start: char_idx,
+                            end: char_idx + 1,
+                            colors: cell_tag.colors,
+                            font_weight: cell_tag.font_weight,
+                            font_decorations: cell_tag.font_decorations,
+                            url: cell_tag.url.clone(),
+                            blink: cell_tag.blink,
+                        });
+                    }
                 } else {
                     tags.push(FormatTag {
                         start: char_idx,
@@ -2369,16 +2388,25 @@ impl Buffer {
                         blink: cell_tag.blink,
                     });
                 }
-            } else {
-                tags.push(FormatTag {
-                    start: char_idx,
-                    end: char_idx + 1,
-                    colors: cell_tag.colors,
-                    font_weight: cell_tag.font_weight,
-                    font_decorations: cell_tag.font_decorations,
-                    url: cell_tag.url.clone(),
-                    blink: cell_tag.blink,
-                });
+            }};
+        }
+
+        if row.blocks() == RowBlocks::Absent {
+            for (col, cell) in row.characters().iter().enumerate() {
+                // Skip wide-glyph continuation cells.
+                if cell.is_continuation() {
+                    continue;
+                }
+                flatten_cell!(col, cell);
+            }
+        } else {
+            for (col, cell) in row.characters().iter().enumerate() {
+                // Skip wide-glyph continuation cells, and every cell of a block
+                // but its top-left one: the block's text is read once.
+                if cell.is_continuation() || is_block_remainder(cell) {
+                    continue;
+                }
+                flatten_cell!(col, cell);
             }
         }
 
@@ -2572,13 +2600,14 @@ impl Buffer {
                 cells.len().saturating_sub(1)
             };
 
+            let holds_blocks = self.rows[row_idx].blocks() != RowBlocks::Absent;
             let mut row_text = String::new();
             for col in col_begin..=col_end {
                 if col >= cells.len() {
                     break;
                 }
                 let cell = &cells[col];
-                if cell.is_continuation() {
+                if cell.is_continuation() || (holds_blocks && is_block_remainder(cell)) {
                     continue;
                 }
                 let tc = cell.tchar();
@@ -2696,13 +2725,14 @@ impl Buffer {
             // mutating `Buffer` state.
             let cells = self.row_cells_for_read(row_idx);
 
+            let holds_blocks = self.rows[row_idx].blocks() != RowBlocks::Absent;
             let mut row_text = String::new();
             for col in col_min..=col_max {
                 if col >= cells.len() {
                     break;
                 }
                 let cell = &cells[col];
-                if cell.is_continuation() {
+                if cell.is_continuation() || (holds_blocks && is_block_remainder(cell)) {
                     continue;
                 }
                 let tc = cell.tchar();
@@ -6193,5 +6223,154 @@ mod extract_wrapped_line_tests {
         assert!(!buf.rows[2].is_evicted());
 
         assert_eq!(buf.extract_text(row(0), 0, row(2), WIDTH - 1), LONG);
+    }
+}
+
+#[cfg(test)]
+mod block_text_tests {
+    use super::*;
+    use crate::buffer::multicell::MulticellBlock;
+    use freminal_common::buffer_states::{
+        cell_width::WidthSource,
+        modes::irm::Irm,
+        text_sizing::{TextScale, TextSizing},
+    };
+
+    fn row(n: u64) -> RowNumber {
+        RowNumber::new(n)
+    }
+
+    fn text(s: &str) -> Vec<TChar> {
+        s.chars().map(TChar::from).collect()
+    }
+
+    fn tall() -> TextSizing {
+        TextSizing {
+            scale: TextScale::new(2).unwrap(),
+            ..TextSizing::default()
+        }
+    }
+
+    /// Write the block `X`, 2 columns by 2 rows, with its top-left cell at
+    /// (`col`, `row`).
+    fn put_block(buf: &mut Buffer, col: usize, row: usize) {
+        buf.set_cursor_pos(Some(col), Some(row));
+        buf.insert_multicells(
+            tall(),
+            &[MulticellBlock {
+                text: TChar::Ascii(b'X'),
+                width: 1,
+                source: WidthSource::Explicit,
+            }],
+            Irm::Replace,
+        );
+    }
+
+    /// `ab` then the block at columns 2 and 3 of rows 0 and 1, then `cd` after
+    /// it on row 0 and `ef`, `gh` on either side of its lower row.
+    fn buffer_with_block() -> Buffer {
+        let mut buf = Buffer::new(20, 6);
+        buf.set_cursor_pos(Some(0), Some(0));
+        buf.insert_text(&text("ab"));
+        put_block(&mut buf, 2, 0);
+        buf.insert_text(&text("cd"));
+        buf.set_cursor_pos(Some(0), Some(1));
+        buf.insert_text(&text("ef"));
+        buf.set_cursor_pos(Some(4), Some(1));
+        buf.insert_text(&text("gh"));
+        buf
+    }
+
+    #[test]
+    fn a_linear_selection_with_the_top_left_cell_copies_the_text_once() {
+        let buf = buffer_with_block();
+        assert_eq!(buf.extract_text(row(0), 0, row(1), 19), "abXcd\nefgh");
+        assert_eq!(buf.extract_text(row(0), 2, row(0), 2), "X");
+        assert_eq!(buf.extract_text(row(0), 2, row(0), 3), "X");
+    }
+
+    #[test]
+    fn a_linear_selection_without_the_top_left_cell_copies_nothing_of_the_block() {
+        let buf = buffer_with_block();
+        assert_eq!(buf.extract_text(row(0), 3, row(1), 19), "cd\nefgh");
+        assert_eq!(buf.extract_text(row(1), 0, row(1), 19), "efgh");
+        assert_eq!(buf.extract_text(row(1), 2, row(1), 3), "");
+        assert_eq!(buf.extract_text(row(0), 3, row(0), 3), "");
+    }
+
+    #[test]
+    fn a_rectangular_selection_with_the_top_left_cell_copies_the_text_once() {
+        let buf = buffer_with_block();
+        assert_eq!(buf.extract_block_text(row(0), 2, row(1), 3), "X\n");
+        assert_eq!(
+            buf.extract_block_text(row(0), 1, row(1), 4),
+            "bXc
+fg"
+        );
+    }
+
+    #[test]
+    fn a_rectangular_selection_without_the_top_left_cell_copies_nothing_of_the_block() {
+        let buf = buffer_with_block();
+        assert_eq!(buf.extract_block_text(row(0), 3, row(1), 3), "\n");
+        assert_eq!(buf.extract_block_text(row(1), 2, row(1), 3), "");
+        assert_eq!(buf.extract_block_text(row(0), 3, row(1), 4), "c\ng");
+    }
+
+    #[test]
+    fn a_block_whose_top_row_was_evicted_copies_nothing() {
+        let mut buf = Buffer::new(20, 3).with_scrollback_limit(2);
+        put_block(&mut buf, 2, 0);
+        while buf.rows.base() == RowNumber::ZERO {
+            buf.handle_lf();
+        }
+        assert_eq!(buf.rows.base(), row(1));
+        let last = u64::try_from(buf.rows.len()).unwrap();
+        assert!(
+            buf.extract_text(row(1), 0, row(last), 19)
+                .chars()
+                .all(|c| c == '\n')
+        );
+        assert!(
+            buf.extract_block_text(row(1), 0, row(last), 19)
+                .chars()
+                .all(|c| c == '\n')
+        );
+        let (chars, ..) = buf.visible_as_tchars_and_tags_full_merge(0);
+        assert!(!chars.contains(&TChar::Ascii(b'X')));
+    }
+
+    #[test]
+    fn a_block_in_compressed_scrollback_copies_once() {
+        let mut buf = buffer_with_block();
+        for _ in 0..40 {
+            buf.handle_lf();
+        }
+        let _ = buf.compact_idle_scrollback(usize::MAX);
+        let visible_start = buf.visible_window_start(0);
+        assert!(buf.compress_scrollback_block(0, visible_start.min(256)));
+        assert_eq!(buf.extract_text(row(0), 0, row(1), 19), "abXcd\nefgh");
+    }
+
+    #[test]
+    fn the_flattened_text_of_a_block_is_its_top_left_cell_only() {
+        let mut buf = buffer_with_block();
+        let (chars, _, offsets, ..) = buf.visible_as_tchars_and_tags_full_merge(0);
+        let x = chars.iter().filter(|c| **c == TChar::Ascii(b'X')).count();
+        assert_eq!(x, 1, "the text appears once in the corpus");
+        // Row 0 is a, b, X, c, d: five entries before its end.
+        assert_eq!(offsets[1] - offsets[0], 6);
+        let (_, _, _, _, widths) = buf.visible_as_tchars_tags_widths_full_merge(0);
+        assert_eq!(widths.len(), chars.len());
+    }
+
+    #[test]
+    fn rows_without_blocks_flatten_and_copy_as_before() {
+        let mut buf = Buffer::new(20, 3);
+        buf.insert_text(&text("plain text"));
+        assert_eq!(buf.extract_text(row(0), 0, row(0), 19), "plain text");
+        assert_eq!(buf.extract_block_text(row(0), 2, row(0), 4), "ain");
+        let (chars, ..) = buf.visible_as_tchars_and_tags_full_merge(0);
+        assert_eq!(chars.iter().filter(|c| **c != TChar::NewLine).count(), 10);
     }
 }

@@ -1899,6 +1899,21 @@ measurement harness where the bench table names them.
   cell.
 - **Tests:** a linear and a rectangular selection with and without the top-left cell; a block
   whose top row has been evicted; search finds text inside a block.
+- **Done (2026-12-19).** `extract_text`, `extract_block_text` and `flatten_row` (which search and
+  URL detection read) skip every block cell except the top-left one.
+  - A selection copies a block once, and only if it includes the top-left cell. A block whose
+    top row has been evicted copies nothing.
+  - A search match inside a block maps to its top-left cell's column. The highlight covers the
+    whole top row once 104.11 carries block widths. A URL inside a block is one link.
+  - Rows marked `Absent` run the old loop. A local macro shares the loop body, because a single
+    loop with a per-cell test cost +1.9 % Ir.
+  - Until 104.11 adds block spans, the snapshot carries one character per block; blocks render
+    only from 104.13.
+  - Tests: 9 buffer, 3 end-to-end, 1 GUI search; break-checks failed 4 and 7 tests.
+  - **Gate.** Exact Ir against `fea548a4`: `extract_text` linear and rectangular (ASCII, CJK)
+    +0.03 % to +0.08 %; `flatten_row` +0.08 %; snapshot +0.43 %; insert and reflow 0.00 %.
+    Criterion (ASLR off, PSI 1.5 to 1.6): `bench_visible_flatten` −0.7 %,
+    `bench_flatten_url_heavy` +0.7 %, `bench_flatten_wrapped_url_heavy` +1.2 %.
 
 ### 104.11 — Snapshot transport and row epochs
 

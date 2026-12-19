@@ -1793,3 +1793,48 @@ fn a_block_taller_than_the_new_screen_is_erased() {
     state.set_win_size(20, 1, 8, 16);
     assert_eq!(screen_block_cells(&state), 0);
 }
+
+// --- Copy, search and URL text ----------------------------------------------
+
+/// Count the cells of `needle` in the visible text the search and URL
+/// detection read.
+fn corpus_count(state: &mut TerminalState, needle: u8) -> usize {
+    let (chars, ..) = state
+        .handler
+        .buffer_mut()
+        .visible_as_tchars_and_tags_full_merge(0);
+    chars
+        .iter()
+        .filter(|c| **c == freminal_common::buffer_states::tchar::TChar::Ascii(needle))
+        .count()
+}
+
+#[test]
+fn the_text_search_reads_holds_a_block_once() {
+    let (mut state, _rx) = make_state(20, 6);
+    feed(&mut state, &osc66("s=3", "Q"));
+    assert_eq!(corpus_count(&mut state, b'Q'), 1);
+}
+
+#[test]
+fn a_selection_copies_a_block_once_and_only_with_its_top_left_cell() {
+    let (mut state, _rx) = make_state(20, 6);
+    feed(&mut state, &format!("ab{}cd\r\n", osc66("s=2", "X")));
+    let buffer = state.handler.buffer();
+    let row = buffer.row_base();
+    assert_eq!(buffer.extract_text(row, 0, row, 19), "abXcd");
+    assert_eq!(buffer.extract_text(row, 3, row, 19), "cd");
+    assert_eq!(buffer.extract_block_text(row, 2, row, 3), "X");
+}
+
+#[test]
+fn a_url_inside_a_block_is_detected_once() {
+    let (mut state, _rx) = make_state(20, 6);
+    feed(&mut state, &osc66("s=2:w=7", "http://a.io"));
+    let (_, tags, ..) = state
+        .handler
+        .buffer_mut()
+        .visible_as_tchars_and_tags_full_merge(0);
+    let linked = tags.iter().filter(|tag| tag.url.is_some()).count();
+    assert_eq!(linked, 1, "one stretch of the corpus is a link");
+}
