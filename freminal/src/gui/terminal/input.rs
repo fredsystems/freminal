@@ -1282,6 +1282,15 @@ fn wheel_zoom_notches(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
     }
 }
 
+/// The user typed into the pane showing `snap`: the `done` and `error`
+/// program-status records it holds stop badging its tab. Only keyboard input
+/// the pane itself received counts, never a broadcast copy of it.
+pub(super) fn acknowledge_typing(view_state: &mut ViewState, snap: &TerminalSnapshot) {
+    view_state
+        .program_status_ack
+        .acknowledge(&snap.program_status);
+}
+
 #[allow(clippy::cognitive_complexity, clippy::too_many_lines)]
 /// Translate egui input events into terminal input and send them to the PTY.
 ///
@@ -1505,6 +1514,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         // The keys that produced no egui event were queued before this event.
         if keys.handle_unemitted(event_index) == KeyOutcome::Sent {
             state_changed = true;
+            acknowledge_typing(view_state, snap);
         }
 
         match keys.handle(event_index) {
@@ -1514,7 +1524,12 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 state_changed = true;
                 continue;
             }
-            KeyOutcome::Sent | KeyOutcome::ClosesHeldPane => {
+            KeyOutcome::Sent => {
+                state_changed = true;
+                acknowledge_typing(view_state, snap);
+                continue;
+            }
+            KeyOutcome::ClosesHeldPane => {
                 state_changed = true;
                 continue;
             }
@@ -2200,6 +2215,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         && keys.handle_unemitted(input.raw.events.len()) == KeyOutcome::Sent
     {
         state_changed = true;
+        acknowledge_typing(view_state, snap);
     }
 
     if state_changed {
@@ -8269,5 +8285,154 @@ mod middle_click_paste_input_tests {
 
         assert!(frame.left_pressed);
         assert_eq!(frame.request, MiddleClickPasteRequest::NotRequested);
+    }
+}
+
+/// Typing into a pane acknowledges the `done` and `error` program-status
+/// records it holds; nothing else does.
+#[cfg(test)]
+mod program_status_ack_tests {
+    use super::*;
+    use crate::gui::program_status_badge::{ProgramStatusBadge, shown_badge};
+    use crate::gui::test_support::status_entry;
+    use freminal_common::buffer_states::program_status::ReportedState;
+    use std::sync::Arc;
+
+    fn snapshot_with_error() -> TerminalSnapshot {
+        let mut snap = TerminalSnapshot::empty();
+        snap.term_width = 80;
+        snap.term_height = 24;
+        snap.total_rows = 24;
+        snap.program_status = vec![status_entry(ReportedState::Error, 7)].into();
+        snap
+    }
+
+    /// One frame of `events` into a pane in `focus`; returns what was sent to
+    /// its PTY and the badge its tab would show afterwards.
+    fn frame(
+        snap: &TerminalSnapshot,
+        focus: PaneFocus,
+        events: Vec<Event>,
+        targets: &[super::super::key_input::BroadcastTarget],
+    ) -> (Vec<InputEvent>, Option<ProgramStatusBadge>) {
+        let table = KeyIdentityTable::build(&events, SideModifiers::default(), Vec::new());
+        let (input_tx, input_rx) = crossbeam_channel::unbounded();
+        let mut view_state = ViewState::new();
+        let mut input_state = InputState::default();
+        input_state.raw.events = events;
+        let binding_map = BindingMap::default();
+        let _ = write_input_to_terminal(WriteInputParams {
+            pane_life: &mut PaneLife::Running,
+            input: &input_state,
+            snap,
+            input_tx: &input_tx,
+            view_state: &mut view_state,
+            character_size_x: 8.0,
+            character_size_y: 16.0,
+            pixels_per_point: 1.0,
+            terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+            repeat_characters: Decarm::default(),
+            binding_map: &binding_map,
+            pane_focus: focus,
+            recording_ctx: None,
+            placeholder_rects: &[],
+            key_broadcast_targets: targets,
+            key_identities: &table,
+            macos_option_as_alt: MacosOptionAsAlt::None,
+            host_platform: HostPlatform::CURRENT,
+            primary_selection: PrimarySelectionPolicy::DISABLED,
+            middle_click: MiddleClickPolicy::DISABLED,
+            carry: InputCarryState {
+                last_reported_mouse_pos: None,
+                scroll_amount: 0.0,
+                bound_keys: Vec::new(),
+            },
+        });
+        (
+            input_rx.try_iter().collect(),
+            shown_badge(&snap.program_status, view_state.program_status_ack),
+        )
+    }
+
+    #[test]
+    fn typing_into_the_focused_pane_acknowledges_its_error() {
+        let snap = snapshot_with_error();
+        let (sent, badge) = frame(
+            &snap,
+            PaneFocus::Active,
+            vec![Event::Text("a".to_owned())],
+            &[],
+        );
+        assert!(matches!(sent.as_slice(), [InputEvent::Key(_)]), "{sent:?}");
+        assert_eq!(badge, None);
+    }
+
+    #[test]
+    fn a_frame_without_typing_leaves_the_error_showing() {
+        let snap = snapshot_with_error();
+        let (sent, badge) = frame(&snap, PaneFocus::Active, vec![Event::PointerGone], &[]);
+        assert!(sent.is_empty());
+        assert_eq!(badge, Some(ProgramStatusBadge::Error));
+    }
+
+    #[test]
+    fn typing_is_not_seen_by_a_pane_that_is_not_focused() {
+        let snap = snapshot_with_error();
+        let (sent, badge) = frame(
+            &snap,
+            PaneFocus::Inactive,
+            vec![Event::Text("a".to_owned())],
+            &[],
+        );
+        assert!(sent.is_empty(), "an inactive pane is sent nothing");
+        assert_eq!(badge, Some(ProgramStatusBadge::Error));
+    }
+
+    #[test]
+    fn a_broadcast_copy_acknowledges_the_recipient_not_at_all() {
+        // The recipient's own view state is never handed to the typing path,
+        // so it cannot be acknowledged; its records are left as published.
+        let typed_into = snapshot_with_error();
+        let recipient_snapshot = Arc::new(arc_swap::ArcSwap::from_pointee(snapshot_with_error()));
+        let (recipient_tx, recipient_rx) = crossbeam_channel::unbounded();
+        let targets = [super::super::key_input::BroadcastTarget {
+            input_tx: recipient_tx,
+            snapshot: Arc::clone(&recipient_snapshot),
+        }];
+
+        let (_, badge) = frame(
+            &typed_into,
+            PaneFocus::Active,
+            vec![Event::Text("a".to_owned())],
+            &targets,
+        );
+
+        assert_eq!(badge, None, "the pane typed into is acknowledged");
+        assert_eq!(recipient_rx.try_iter().count(), 1, "the copy was delivered");
+        assert_eq!(
+            shown_badge(
+                &recipient_snapshot.load().program_status,
+                crate::gui::program_status_badge::ProgramStatusAck::default()
+            ),
+            Some(ProgramStatusBadge::Error),
+            "the recipient still shows its error"
+        );
+    }
+
+    #[test]
+    fn a_report_after_typing_shows_again() {
+        let mut view_state = ViewState::new();
+        let snap = snapshot_with_error();
+        acknowledge_typing(&mut view_state, &snap);
+        assert_eq!(
+            shown_badge(&snap.program_status, view_state.program_status_ack),
+            None
+        );
+        let mut again = TerminalSnapshot::empty();
+        again.program_status = vec![status_entry(ReportedState::Error, 8)].into();
+        assert_eq!(
+            shown_badge(&again.program_status, view_state.program_status_ack),
+            Some(ProgramStatusBadge::Error)
+        );
     }
 }

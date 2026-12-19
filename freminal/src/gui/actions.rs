@@ -85,7 +85,7 @@ pub(super) fn focus_pane_in_tabs(tabs: &mut TabManager, pane: PaneId) -> PaneFoc
     }
 
     if switched && let Some(new_pane) = tab.pane_tree.find_mut(pane) {
-        new_pane.bell_active = false;
+        new_pane.mark_seen();
     }
 
     PaneFocusOutcome::Focused
@@ -161,6 +161,8 @@ impl PerWindowState {
     /// mid-teardown).
     fn notify_active_pane_focused(tab: &mut super::tabs::Tab) {
         if let Some(pane) = tab.active_pane_mut() {
+            // The tab that slid into view is the one the user now sees.
+            pane.mark_seen();
             let pane_id = pane.id;
             if let Err(e) = pane.input_tx.send(InputEvent::FocusChange(true)) {
                 error!("Failed to send FocusChange(true) to pane {pane_id} on tab close: {e}");
@@ -172,7 +174,7 @@ impl PerWindowState {
         if let Err(e) = self.tabs.switch_to(index) {
             trace!("Cannot switch to tab {index}: {e}");
         } else if let Some(pane) = self.tabs.active_tab_mut().active_pane_mut() {
-            pane.bell_active = false;
+            pane.mark_seen();
         } else {
             warn!("switch_to_tab_n: active tab has no active pane");
         }
@@ -427,7 +429,7 @@ impl super::FreminalGui {
                 if let Err(e) = win.tabs.switch_to(i) {
                     error!("Failed to switch tab: {e}");
                 } else if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
-                    pane.bell_active = false;
+                    pane.mark_seen();
                 } else {
                     warn!("TabBarAction::SwitchTo: active tab has no active pane");
                 }
@@ -687,7 +689,7 @@ impl super::FreminalGui {
             KeyAction::NextTab => {
                 win.tabs.next_tab();
                 if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
-                    pane.bell_active = false;
+                    pane.mark_seen();
                 } else {
                     warn!("NextTab: active tab has no active pane");
                 }
@@ -695,7 +697,7 @@ impl super::FreminalGui {
             KeyAction::PrevTab => {
                 win.tabs.prev_tab();
                 if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
-                    pane.bell_active = false;
+                    pane.mark_seen();
                 } else {
                     warn!("PrevTab: active tab has no active pane");
                 }
@@ -1948,9 +1950,10 @@ mod follow_up_tests {
     use freminal_terminal_emulator::io::InputEvent;
     use freminal_windowing::WindowId;
 
-    use super::PendingClosePane;
+    use super::{PaneFocusOutcome, PendingClosePane, focus_pane_in_tabs};
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::panes::PaneIdGenerator;
+    use crate::gui::tabs::{Tab, TabManager};
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::view_state::PendingPaste;
     use crate::gui::window::PerWindowState;
@@ -2204,6 +2207,120 @@ mod follow_up_tests {
             gui.dispatch_tab_bar_action(action, &mut win);
             assert_eq!(win.follow_up.take(), FollowUpFrame::Needed, "{name}");
         }
+    }
+
+    // ── Program-status acknowledgement ─────────
+
+    /// Give every tab's active pane an unacknowledged `error` record.
+    fn report_error_on_every_tab(tabs: &TabManager) {
+        use crate::gui::test_support::{publish_program_status, status_entry};
+        use freminal_common::buffer_states::program_status::ReportedState;
+
+        for tab in tabs {
+            let pane = tab.active_pane().expect("every tab has an active pane");
+            publish_program_status(pane, vec![status_entry(ReportedState::Error, 4)]);
+        }
+    }
+
+    /// The badge each tab's bar shows, in tab order.
+    fn badges_of_tabs(
+        tabs: &TabManager,
+    ) -> Vec<Option<crate::gui::program_status_badge::ProgramStatusBadge>> {
+        tabs.iter()
+            .map(crate::gui::chrome_damage::TabBarSample::program_status_of)
+            .collect()
+    }
+
+    #[test]
+    fn every_way_of_switching_tabs_acknowledges_the_tab_switched_to() {
+        use crate::gui::program_status_badge::ProgramStatusBadge::Error;
+
+        type Switch = fn(&mut FreminalGui, &mut PerWindowState);
+        // (site, tab active before, tab active after, how it is switched).
+        let cases: [(&str, usize, usize, Switch); 6] = [
+            ("switch_to_tab_n", 1, 2, |_, win| win.switch_to_tab_n(2)),
+            ("TabBarAction::SwitchTo", 1, 2, |gui, win| {
+                gui.dispatch_tab_bar_action(TabBarAction::SwitchTo(2), win);
+            }),
+            ("SwitchToTab1", 1, 0, |gui, win| {
+                gui.apply_deferred_action(KeyAction::SwitchToTab1, win, window_id());
+            }),
+            ("NextTab", 1, 2, |gui, win| {
+                gui.apply_deferred_action(KeyAction::NextTab, win, window_id());
+            }),
+            ("PrevTab", 1, 0, |gui, win| {
+                gui.apply_deferred_action(KeyAction::PrevTab, win, window_id());
+            }),
+            ("closing the active tab", 1, 1, |_, win| win.close_tab(1)),
+        ];
+        for (site, before, after, switch) in cases {
+            let (mut gui, mut win) = app_with_window(3);
+            win.tabs.switch_to(before).expect("tab exists");
+            report_error_on_every_tab(&win.tabs);
+            assert_eq!(
+                badges_of_tabs(&win.tabs),
+                vec![Some(Error); 3],
+                "{site}: setup, the active tab shows its error too"
+            );
+
+            switch(&mut gui, &mut win);
+
+            assert_eq!(win.tabs.active_index(), after, "{site}: the tab shown");
+            let badges = badges_of_tabs(&win.tabs);
+            for (index, badge) in badges.iter().enumerate() {
+                if index == after {
+                    assert_eq!(*badge, None, "{site}: the tab switched to is acknowledged");
+                } else {
+                    assert_eq!(*badge, Some(Error), "{site}: tab {index} is not");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn focusing_a_pane_in_another_tab_acknowledges_only_that_pane() {
+        use crate::gui::program_status_badge::ProgramStatusBadge::Error;
+
+        let (_gui, mut win) = app_with_window(2);
+        win.tabs.switch_to(0).expect("tab 0 exists");
+        report_error_on_every_tab(&win.tabs);
+        let second = win
+            .tabs
+            .iter()
+            .nth(1)
+            .and_then(Tab::active_pane)
+            .map(|pane| pane.id)
+            .expect("tab 1 has an active pane");
+
+        assert_eq!(
+            focus_pane_in_tabs(&mut win.tabs, second),
+            PaneFocusOutcome::Focused
+        );
+
+        assert_eq!(badges_of_tabs(&win.tabs), vec![Some(Error), None]);
+    }
+
+    #[test]
+    fn a_report_after_the_switch_shows_again() {
+        use crate::gui::test_support::{publish_program_status, status_entry};
+        use freminal_common::buffer_states::program_status::ReportedState;
+
+        let (mut gui, mut win) = app_with_window(2);
+        win.tabs.switch_to(0).expect("tab 0 exists");
+        report_error_on_every_tab(&win.tabs);
+        gui.apply_deferred_action(KeyAction::NextTab, &mut win, window_id());
+        assert_eq!(win.tabs.active_index(), 1);
+        assert_eq!(badges_of_tabs(&win.tabs)[1], None);
+
+        // The program reports an error again: a later `updated`.
+        let pane = win
+            .tabs
+            .active_tab()
+            .active_pane()
+            .expect("the active tab has an active pane");
+        publish_program_status(pane, vec![status_entry(ReportedState::Error, 5)]);
+
+        assert!(badges_of_tabs(&win.tabs)[1].is_some());
     }
 
     /// Queue a paste of `text` (guarded) on the active pane of `win`.

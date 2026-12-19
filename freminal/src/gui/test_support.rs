@@ -139,6 +139,32 @@ pub(super) fn pane_with_input_rx(
     (pane, input_rx)
 }
 
+/// A program-status record in `state`, reported at clock value `updated`.
+pub(super) fn status_entry(
+    state: freminal_common::buffer_states::program_status::ReportedState,
+    updated: u64,
+) -> freminal_terminal_emulator::snapshot::ProgramStatusEntry {
+    freminal_terminal_emulator::snapshot::ProgramStatusEntry {
+        id: None,
+        state,
+        app: None,
+        title: None,
+        msg: None,
+        updated,
+    }
+}
+
+/// Publish `entries` as `pane`'s program-status records, leaving the rest of
+/// its snapshot as it was.
+pub(super) fn publish_program_status(
+    pane: &Pane,
+    entries: Vec<freminal_terminal_emulator::snapshot::ProgramStatusEntry>,
+) {
+    let mut snapshot = TerminalSnapshot::clone(&pane.arc_swap.load());
+    snapshot.program_status = entries.into();
+    pane.arc_swap.store(Arc::new(snapshot));
+}
+
 /// A tab with one pane whose input receiver is returned.
 pub(super) fn tab_with_input_rx(id: TabId, pane_id: PaneId) -> (Tab, Receiver<InputEvent>) {
     let (pane, input_rx) = detached_pane(pane_id);

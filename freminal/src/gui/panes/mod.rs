@@ -407,6 +407,17 @@ impl Pane {
         }
     }
 
+    /// Record that the user has arrived at this pane: its bell stops showing
+    /// and the `done` and `error` program-status records it holds so far stop
+    /// badging its tab. Every place that makes a tab the visible one calls
+    /// this for the tab's active pane.
+    pub fn mark_seen(&mut self) {
+        self.bell_active = false;
+        self.view_state
+            .program_status_ack
+            .acknowledge(&self.arc_swap.load().program_status);
+    }
+
     /// Push a finished `CommandBlock` onto [`Self::recent_commands`],
     /// enforcing the [`RECENT_COMMANDS_CAP`] bound.
     ///

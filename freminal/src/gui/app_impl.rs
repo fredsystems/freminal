@@ -3538,6 +3538,11 @@ impl freminal_windowing::App for FreminalGui {
                         // cannot bypass the overlay or leak during a resize.
                         win.pending_raw_keys.clear();
                     } else {
+                        // Keys typed into the pane count as the user seeing
+                        // what its program reported.
+                        pane.view_state
+                            .program_status_ack
+                            .acknowledge(&pane_snap.program_status);
                         crate::gui::terminal::input::drain_pending_raw_keys(
                             &mut win.pending_raw_keys,
                             &pane.input_tx,

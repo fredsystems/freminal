@@ -939,6 +939,17 @@ under the 15% gate. 14910 tests.
   overrides, zero-width and other invisible formatting characters); a badge change damages
   the tab bar only.
 
+**Done (2026-12-18).** `freminal/src/gui/program_status_badge.rs` (badge choice, ack,
+sanitiser over every Unicode 17 `Cf` range, tooltip text); `TabBadges::program_status`, drawn
+on every tab (active included) after the bell, and in the overflow menu. Glyphs: working
+U+F252 (+ "NN%"), blocked U+F256, done U+F00C, error U+F057; colours from `ui.visuals()`
+(blocked warn, error error, others the label colour); no animation. The acknowledgement lives
+on `ViewState` (the typing path has no `Pane`); `Pane::mark_seen` clears bell and
+acknowledges at every tab-switch site, including the tab revealed by closing the active one;
+typing acknowledges at the three key-sent sites and the raw-key drain, never a broadcast
+recipient. `OVERFLOW_MENU_MAX_WIDTH` 400 → 412 pt so the widest entry (bell + badge) still
+holds ~64 characters (guard: 63.7 in both profiles). 14940 tests.
+
 ### 186.5 — Documentation
 
 - **Scope:** `docs/vt/sequences/osc/osc-7501.toml` (new) and `docs/vt/sources.toml` (the

@@ -39,6 +39,7 @@
 //! no `egui` context, no window state — so it is directly unit-testable.
 
 use crate::gui::panes::{Pane, PaneId, TabBarPointer};
+use crate::gui::program_status_badge::{ProgramStatusBadge, shown_badge, tooltip_for};
 use crate::gui::tabs::{Tab, TabId, TabManager};
 use crate::gui::terminal::cursor_appearance::EchoState;
 
@@ -412,6 +413,13 @@ pub struct TabBadges {
     /// only when the indicator is enabled and the tab's active pane is in
     /// echo-off mode.
     pub lock: EchoState,
+    /// The badge for the tab's active pane's most urgent program-status
+    /// record, drawn on every tab (the active one too) in the bell's place.
+    ///
+    /// **Classification: BOUNDABLE-NOW.** It is drawn inside the tab bar, which
+    /// already has its own damage path: [`TabBarSample`] reports a change as a
+    /// label change, and nothing here reaches terminal damage.
+    pub program_status: Option<ProgramStatusBadge>,
 }
 
 impl TabBarSample {
@@ -546,7 +554,36 @@ impl TabBarSample {
         TabBadges {
             bell_dot: TabBellDot::of_pane(active_pane, Self::activity_at(index, active_index)),
             lock: Self::lock_of_pane(active_pane, indicator),
+            program_status: Self::program_status_of_pane(active_pane),
         }
+    }
+
+    /// The program-status badge the bar draws for `tab`. The single
+    /// definition: the bar draws from it and the sample diffs it.
+    #[must_use]
+    pub fn program_status_of(tab: &Tab) -> Option<ProgramStatusBadge> {
+        Self::program_status_of_pane(tab.active_pane())
+    }
+
+    /// [`Self::program_status_of`] for a caller that has already resolved the
+    /// tab's active pane.
+    fn program_status_of_pane(active_pane: Option<&Pane>) -> Option<ProgramStatusBadge> {
+        let pane = active_pane?;
+        shown_badge(
+            &pane.arc_swap.load().program_status,
+            pane.view_state.program_status_ack,
+        )
+    }
+
+    /// The tooltip text for the badge [`Self::program_status_of`] gives `tab`,
+    /// or `None` when it has none.
+    #[must_use]
+    pub fn program_status_tooltip(tab: &Tab) -> Option<String> {
+        let pane = tab.active_pane()?;
+        tooltip_for(
+            &pane.arc_swap.load().program_status,
+            pane.view_state.program_status_ack,
+        )
     }
 
     /// Whether the tab at `index` is the active one.
@@ -1116,12 +1153,12 @@ pub fn pane_forces_foreground_overlay_open(inputs: PaneForegroundOverlayInputs) 
 #[cfg(test)]
 mod tests {
     use super::{
-        BellFlash, ChromeLayoutSample, ChromeSignals, ChromeTabSnapshot, DismissiblePresence,
-        MenuDropdown, OpenPopup, PaneForegroundOverlayInputs, PasswordIndicator, PopupPresence,
-        RecordingDot, TabBadges, TabBarDragState, TabBarPointer, TabBarPopup, TabBarSample,
-        TabBarTooltip, TabBellDot, WARMUP_FRAMES, decide_chrome_damage, diff_tab_snapshots,
-        dismissible_presence_transitioned, is_chrome_warming_up,
-        pane_forces_foreground_overlay_open, point_in_chrome_rects,
+        BellFlash, ChromeLayoutSample, ChromeSignals, ChromeTabSnapshot, ChromeTabSnapshotDiff,
+        DismissiblePresence, MenuDropdown, OpenPopup, PaneForegroundOverlayInputs,
+        PasswordIndicator, PopupPresence, ProgramStatusBadge, RecordingDot, TabBadges,
+        TabBarDragState, TabBarPointer, TabBarPopup, TabBarSample, TabBarTooltip, TabBellDot,
+        WARMUP_FRAMES, decide_chrome_damage, diff_tab_snapshots, dismissible_presence_transitioned,
+        is_chrome_warming_up, pane_forces_foreground_overlay_open, point_in_chrome_rects,
     };
     use crate::gui::panes::{PaneId, PaneIdGenerator};
     use crate::gui::search::SearchOverlaySafety;
@@ -1145,7 +1182,11 @@ mod tests {
     }
 
     fn badges(bell_dot: TabBellDot, lock: EchoState) -> TabBadges {
-        TabBadges { bell_dot, lock }
+        TabBadges {
+            bell_dot,
+            lock,
+            program_status: None,
+        }
     }
 
     #[test]
@@ -1542,6 +1583,7 @@ mod tests {
                 tab_badges: vec![TabBadges {
                     bell_dot: TabBellDot::Hidden,
                     lock: EchoState::Normal,
+                    program_status: None,
                 }],
             },
             pane_ids: vec![PaneId::first()],
@@ -1721,6 +1763,133 @@ mod tests {
         assert!(diff.tab_title_changed, "the tab gained a lock");
         assert!(!diff.tab_set_changed);
         assert!(!diff_tab_snapshots(&prev, &prev.clone()).tab_title_changed);
+    }
+
+    fn program_statuses(sample: &TabBarSample) -> Vec<Option<ProgramStatusBadge>> {
+        sample.tab_badges.iter().map(|b| b.program_status).collect()
+    }
+
+    #[test]
+    fn tab_bar_sample_reads_each_tabs_program_status_including_the_active_tab() {
+        use crate::gui::test_support::{publish_program_status, status_entry, window_of};
+        use freminal_common::buffer_states::program_status::{Progress, ReportedState};
+        use freminal_common::config::TabTitlePolicy;
+
+        let mut ids = PaneIdGenerator::new(0);
+        let (tabs, _receivers) = window_of(&mut ids, 3);
+        let pane_of = |index: usize| {
+            tabs.iter()
+                .nth(index)
+                .and_then(crate::gui::tabs::Tab::active_pane)
+                .expect("the tab has an active pane")
+        };
+        publish_program_status(
+            pane_of(0),
+            vec![status_entry(
+                ReportedState::Working {
+                    progress: Progress::Percent(40),
+                },
+                1,
+            )],
+        );
+        publish_program_status(pane_of(1), vec![status_entry(ReportedState::Error, 1)]);
+
+        let sample = TabBarSample::sample(
+            &tabs,
+            TabTitlePolicy::Prefix,
+            ": ",
+            PasswordIndicator::Enabled,
+        );
+        assert_eq!(
+            program_statuses(&sample),
+            [
+                Some(ProgramStatusBadge::Working {
+                    progress: Progress::Percent(40)
+                }),
+                Some(ProgramStatusBadge::Error),
+                None,
+            ],
+            "the active tab shows its badge too, unlike the bell"
+        );
+    }
+
+    #[test]
+    fn a_program_status_change_alone_changes_the_sample_and_flags_only_the_tab_labels() {
+        use crate::gui::test_support::{publish_program_status, status_entry, window_of};
+        use freminal_common::buffer_states::program_status::ReportedState;
+        use freminal_common::config::TabTitlePolicy;
+
+        let mut ids = PaneIdGenerator::new(0);
+        let (tabs, _receivers) = window_of(&mut ids, 2);
+        let policy = TabTitlePolicy::Prefix;
+        let before = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled);
+        assert!(before.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled));
+
+        let background = tabs
+            .iter()
+            .nth(1)
+            .and_then(crate::gui::tabs::Tab::active_pane)
+            .expect("the tab has an active pane");
+        publish_program_status(background, vec![status_entry(ReportedState::Done, 3)]);
+
+        let after = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled);
+        assert_ne!(after, before, "a badge appearing changes the sample");
+        assert_eq!(after.tab_ids, before.tab_ids);
+        assert_eq!(after.tab_titles, before.tab_titles);
+        assert!(!before.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled));
+        assert!(after.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled));
+
+        // Through the diff, the badge is a tab-label change and nothing else:
+        // no terminal damage signal exists for it to raise.
+        let diff = diff_tab_snapshots(
+            &ChromeTabSnapshot {
+                tab_bar: before,
+                ..ChromeTabSnapshot::default()
+            },
+            &ChromeTabSnapshot {
+                tab_bar: after,
+                ..ChromeTabSnapshot::default()
+            },
+        );
+        assert_eq!(
+            diff,
+            ChromeTabSnapshotDiff {
+                tab_title_changed: true,
+                ..ChromeTabSnapshotDiff::default()
+            }
+        );
+    }
+
+    #[test]
+    fn acknowledging_a_pane_removes_its_done_badge_from_the_sample() {
+        use crate::gui::test_support::{publish_program_status, status_entry, window_of};
+        use freminal_common::buffer_states::program_status::ReportedState;
+        use freminal_common::config::TabTitlePolicy;
+
+        let mut ids = PaneIdGenerator::new(0);
+        let (mut tabs, _receivers) = window_of(&mut ids, 2);
+        let policy = TabTitlePolicy::Prefix;
+        let pane = tabs
+            .iter_mut()
+            .nth(1)
+            .and_then(crate::gui::tabs::Tab::active_pane_mut)
+            .expect("the tab has an active pane");
+        publish_program_status(pane, vec![status_entry(ReportedState::Done, 2)]);
+        let shown = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled);
+        assert_eq!(
+            program_statuses(&shown),
+            [None, Some(ProgramStatusBadge::Done)]
+        );
+
+        let pane = tabs
+            .iter_mut()
+            .nth(1)
+            .and_then(crate::gui::tabs::Tab::active_pane_mut)
+            .expect("the tab has an active pane");
+        pane.mark_seen();
+        let seen = TabBarSample::sample(&tabs, policy, ": ", PasswordIndicator::Enabled);
+        assert_eq!(program_statuses(&seen), [None, None]);
+        assert!(!shown.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled));
     }
 
     #[test]
