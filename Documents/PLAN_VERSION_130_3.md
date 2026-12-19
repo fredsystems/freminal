@@ -1378,6 +1378,32 @@ is recorded as "(differs from kitty)".
 - 104.12 → 104.13 → 104.14 follow 104.11, in the GUI crate.
 - 104.15–104.19 close the task.
 
+**Performance gate (maintainer, 2026-12-19).** Every subtask that touches a hot path (104.4–104.14)
+gets its own before/after run against a scratch copy of the branch base (`47e012cf`, made with
+`git archive`), with interleaved passes. Use the rows of `freminal-bench-table` that cover the
+paths the subtask changes, and add a benchmark first where none covers a changed hot path. For
+104.12–104.14 that includes the render and GL rows, with `--features frame-profiling` and the GL
+measurement harness where the bench table names them.
+
+- **The ordinary path matters most.** That is the path with no OSC 66 on screen. Any change over
+  5 % on it is explained with a profile. Over 15 % is a stop.
+- **Instruction counts settle noise.** When wall-clock runs are noisy (another task lead shares
+  the machine), a fixed-work harness measured with `perf stat -e instructions:u` decides.
+- **Memory.** `size_of::<Cell>()` (64) and `size_of::<CellRole>()` must not grow without the
+  maintainer's sign-off, and ordinary rows' compact form stays byte-identical.
+- **104.4's widened set:**
+  - `buffer_row_bench` insert and flatten;
+  - `bench_build_snapshot` (80x24 dirty, clean and partial) and
+    `bench_build_snapshot_with_scrollback`;
+  - `bench_idle_compaction_tick` and `bench_idle_compression_tick`;
+  - `bench_compressed_block_round_trip` and `bench_scroll_into_compressed_region`;
+  - `bench_lf_eviction_at_capacity` and `reflow_full_depth` (10k);
+  - the parse and insert flood rows that write cells, ASCII and non-ASCII
+    (`bench_parse_plain_text`, `bench_handle_incoming_data`, `bench_flood_pipeline`).
+
+  104.15 re-runs the same set together with every other subtask's rows.
+- **Records.** Each subtask's commit records its benchmark table in this section.
+
 ### 104.1 — Tie-breaker lookup (read-only)
 
 - **Scope:** no code. The 0.51.1 spec, plus kitty's observable behaviour where the spec is
@@ -1591,7 +1617,44 @@ is recorded as "(differs from kitty)".
   - Interning a 4096-byte text, and refusal when the table is full.
   - The `compact_row` fuzz target generates geometry.
 - **Benchmark:** `buffer_row_bench` insert and flatten rows, before and after
-  (`performance-benchmarks`). The unscaled path must stay within 15 %.
+  (`performance-benchmarks`). The unscaled path must stay within 15 %. Widened by the maintainer
+  (see "Performance gate" above).
+- **Done (2026-12-19).**
+  - **Layout.** `MulticellGeometry` is 4 bytes: a scale enum byte plus 24 packed bits (`width` in
+    scaled cells 1–7, `n`, `d`, `v`, `h`, `dx`, `dy`). `CellRole` is 4 bytes, `Cell` stays 64, and
+    ordinary compact rows are byte-identical (hard-coded byte test). Compact class runs hold the
+    packed class byte, so geometry goes in the `multicell` side vector. Multicell text has its own
+    256 KiB budget (`intern_multicell`).
+  - **Two regressions fixed before commit.** Both were found by fixed-work harnesses measured with
+    `perf stat -e instructions:u` against the base:
+    - The insert path ran +16 % (ASCII) and +24 % (CJK) instructions because a larger
+      `CompactRow::to_row` stopped `Row::cells_vec_mut` being inlined into
+      `insert_clusters_with_limit`. Fixed with `to_row` `#[cold] #[inline(never)]`; the
+      fragility is 104.C2.
+    - Decompressing CJK and emoji rows took +50–63 % cycles from a store-forwarding stall:
+      building a 4-byte `CellRole` per class run. Fixed by keeping the class byte in the runs and
+      unpacking only in `to_row` and `cells()`.
+  - **Gate** (interleaved Criterion, minimum of 4–8 passes, base `47e012cf`; load varied
+    because the Task 102 lead shared the machine):
+
+    | Row                                                                       | Delta                             |
+    | ------------------------------------------------------------------------- | --------------------------------- |
+    | `buffer_insert_chunks` (5 corpora), `buffer_insert_large_line`            | −1.7 % to +1.6 %                  |
+    | `bench_visible_flatten/visible_200x50`                                    | −0.7 %                            |
+    | `bench_compressed_block_round_trip` compress and decompress (10 rows)     | −5.3 % to +1.6 %                  |
+    | `bench_scroll_into_compressed_region` (2 rows)                            | −10.4 %, −3.8 %                   |
+    | `bench_lf_eviction_at_capacity` (4 rows)                                  | −5.9 % to +2.1 %                  |
+    | `reflow_full_depth` (9 rows)                                              | −6.8 % to +1.2 %                  |
+    | `bench_idle_compaction_tick/compact/1024`                                 | +2.9 % (low cluster: 871 → 896 µs) |
+    | `bench_idle_compression_tick/compress/4096`                               | bimodal; see below                |
+    | `bench_build_snapshot` (8 rows), `bench_build_snapshot_with_scrollback`   | −3.9 % to +0.9 %                  |
+    | `bench_parse_plain_text`, `bench_handle_incoming_data` (10 rows)          | −5.3 % to +0.6 %                  |
+    | `flood_pipeline/seq_batch1`, `seq_batch64`                                | +0.6 %, −0.4 %                    |
+
+    `bench_idle_compression_tick` read anywhere from −18 % to +22 % across runs. A fixed-work
+    harness settles it: the tick itself is −0.8 % instructions and about +4 % cycles (noisy, +1
+    to +8 %), and the setup (insert plus full compaction) is +3 %. Instruction counts for the
+    insert path: ASCII +1.0 %, CJK −0.03 %.
 
 ### 104.5 — Single-row multicells (the width-only gate)
 
@@ -1809,6 +1872,26 @@ is recorded as "(differs from kitty)".
   - The maintainer runs it in freminal and compares the result with kitty 0.51.1.
   - Differences become `104.CN` entries.
 
+### 104.18b — Spec-conformance review (maintainer, 2026-12-19)
+
+- **Scope:** no code. A `reviewer` whose only job is to compare the upstream specification with
+  the branch diff. It runs before 104.19.
+- **Inputs:**
+  - `docs/text-sizing-protocol.rst`, fetched fresh from kitty master and checked against
+    `v0.51.1`.
+  - The requirement map, the 104.1 findings (F104.N) and the rulings, as context.
+- **Method:** the spec is the source of truth and the plan is a claim to check. The reviewer reads
+  the actual code paths: the parser, the cell model, every editing operation, reflow, copy and
+  search, the snapshot and the renderer.
+- **Deliverable:**
+  - (a) Every spec requirement (every MUST and SHOULD and every described behaviour, not only
+    the TS rows), each with its status: implemented and tested, implemented but untested,
+    missing, or divergent, with file:line evidence.
+  - (b) Every divergence that is not recorded as a ruling or a "(differs from kitty)" entry.
+  - (c) Requirements the map missed.
+- **Disposition:** every real finding is fixed, recorded as a `104.CN` entry, or raised with the
+  maintainer as a question, before 104.19 runs.
+
 ### 104.19 — Review
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
@@ -1829,6 +1912,17 @@ becomes a scheduled `104.CN` entry.
   a test that fills a small atlas with short shelves, then inserts a glyph taller than all of them
   and gets a placement; the existing atlas tests pass. Scheduling: 104.12 (its scope already
   includes `atlas.rs`), before scaled rasterisation lands.
+- **104.C2 — The text insert path's speed hangs on an inlining decision.** Surface: 104.4 gate
+  (implementer's root-cause report). `Row::cells_vec_mut` is inlined into
+  `Row::insert_clusters_with_limit` only while the decompaction seam it calls stays small. 104.4's
+  first draft grew `CompactRow::to_row` past the threshold, and the ordinary insert path then ran
+  16–24 % more instructions (fixed in 104.4 by making `to_row` `#[cold] #[inline(never)]`). Impact:
+  any later change to the seam can silently bring the regression back. Scope:
+  `freminal-buffer/src/row.rs` (`cells_vec_mut`, `ensure_live`). Approach: mark the small hot
+  accessor `#[inline]` and keep the decompaction call out of line, so the decision no longer
+  depends on the callee's size. Verification: the fixed-work insert harness (`perf stat -e
+  instructions:u`, ASCII and CJK) stays within 2 % of base, and so does an artificially enlarged
+  `to_row`. Scheduling: 104.5, which has `row.rs` in scope.
 
 ## Task 102 — Kitty File Transfer (OSC 5113) (v0.13.3; decomposed 2026-12-18, not started)
 

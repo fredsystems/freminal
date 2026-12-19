@@ -31,6 +31,7 @@ use freminal_common::{
         fonts::{BlinkState, FontDecorationFlags, FontDecorations, FontWeight, UnderlineStyle},
         format_tag::FormatTag,
         tchar::{ClusterId, TCHAR_MAX_UTF8_LEN, TChar},
+        text_sizing::MulticellGeometry,
         url::Url,
     },
     colors::TerminalColor,
@@ -41,9 +42,40 @@ use crate::{
     row::{LineWidth, Row, RowJoin, RowOrigin},
 };
 
+/// The role of a cell whose serialised class byte is `class`: a multicell
+/// takes the next geometry of `geometries`; any other role is as the byte says. A row that decoded
+/// has exactly one geometry for each multicell cell, so the narrow fallback
+/// for an exhausted iterator is not reachable.
+#[inline]
+fn cell_role(
+    class: ClassByte,
+    geometries: &mut std::slice::Iter<'_, MulticellGeometry>,
+) -> (CellRole, WidthSource) {
+    let source = if class & CLASS_SOURCE_EXPLICIT == 0 {
+        WidthSource::Natural
+    } else {
+        WidthSource::Explicit
+    };
+    let role = match class & CLASS_ROLE_MASK {
+        CLASS_ROLE_NARROW => CellRole::Narrow,
+        CLASS_ROLE_WIDE_HEAD => CellRole::WideHead,
+        CLASS_ROLE_WIDE_CONTINUATION => CellRole::WideContinuation,
+        _ => geometries
+            .next()
+            .map_or(CellRole::Narrow, |geometry| CellRole::Multicell(*geometry)),
+    };
+    (role, source)
+}
+
 /// A cell's column role together with where its width came from: the unit
 /// that is run-length encoded alongside the characters.
 type CellClass = (CellRole, WidthSource);
+
+/// A [`CellClass`] packed as [`encode_cell_class`] writes it. The class runs
+/// hold this byte, never the role itself, so that a multicell cell's geometry
+/// stays out of the runs (cells of one block differ in it) and decoding a row
+/// builds no role value for an ordinary cell.
+type ClassByte = u8;
 
 /// A compact, format-run-sharing representation of a scrollback [`Row`].
 ///
@@ -63,7 +95,12 @@ pub struct CompactRow {
     tag_runs: Vec<(FormatTag, u32)>,
     /// Run-length-encoded column bookkeeping: `((role, width_source),
     /// run_length)`. The sum of all `run_length`s equals `chars.len()`.
-    class_runs: Vec<(CellClass, u32)>,
+    class_runs: Vec<(ClassByte, u32)>,
+    /// The geometry of every cell whose class role is [`CellRole::Multicell`], one
+    /// entry per such cell, in cell order. Empty for a row with no text sizing
+    /// block, which is nearly every row, so an ordinary row pays nothing for it
+    /// in memory or in its serialised form.
+    multicell: Vec<MulticellGeometry>,
     width: usize,
     origin: RowOrigin,
     join: RowJoin,
@@ -119,12 +156,14 @@ impl<'a> CompactCell<'a> {
 /// Byte layout of a serialised [`CellClass`].
 ///
 /// The low two bits hold the [`CellRole`] and bit 2 holds the
-/// [`WidthSource`]. Every other bit is reserved and must be zero, as must the
-/// unused role value 3, so a decoder can reject a byte no encoder produced.
+/// [`WidthSource`]. Every other bit is reserved and must be zero, so a decoder
+/// can reject a byte no encoder produced. Role value 3 is a multicell cell,
+/// whose geometry is not in the class but in the row's geometry list.
 const CLASS_ROLE_MASK: u8 = 0b011;
 const CLASS_ROLE_NARROW: u8 = 0;
 const CLASS_ROLE_WIDE_HEAD: u8 = 1;
 const CLASS_ROLE_WIDE_CONTINUATION: u8 = 2;
+const CLASS_ROLE_MULTICELL: u8 = 3;
 const CLASS_SOURCE_EXPLICIT: u8 = 0b100;
 
 /// Pack a cell's role and width source into a single byte.
@@ -133,6 +172,7 @@ const fn encode_cell_class((role, source): CellClass) -> u8 {
         CellRole::Narrow => CLASS_ROLE_NARROW,
         CellRole::WideHead => CLASS_ROLE_WIDE_HEAD,
         CellRole::WideContinuation => CLASS_ROLE_WIDE_CONTINUATION,
+        CellRole::Multicell(_) => CLASS_ROLE_MULTICELL,
     };
     let source_bits = match source {
         WidthSource::Natural => 0,
@@ -141,8 +181,9 @@ const fn encode_cell_class((role, source): CellClass) -> u8 {
     role_bits | source_bits
 }
 
-/// Unpack a byte written by [`encode_cell_class`]. `None` for an unknown role
-/// or any reserved bit.
+/// Unpack a byte written by [`encode_cell_class`]. `None` for any reserved
+/// bit.
+#[cfg(test)]
 const fn decode_cell_class(byte: u8) -> Option<CellClass> {
     if byte & !(CLASS_ROLE_MASK | CLASS_SOURCE_EXPLICIT) != 0 {
         return None;
@@ -151,6 +192,7 @@ const fn decode_cell_class(byte: u8) -> Option<CellClass> {
         CLASS_ROLE_NARROW => CellRole::Narrow,
         CLASS_ROLE_WIDE_HEAD => CellRole::WideHead,
         CLASS_ROLE_WIDE_CONTINUATION => CellRole::WideContinuation,
+        CLASS_ROLE_MULTICELL => CellRole::Multicell(MulticellGeometry::UNIT_BLOCK),
         _ => return None,
     };
     let source = if byte & CLASS_SOURCE_EXPLICIT == 0 {
@@ -194,6 +236,48 @@ fn expand_runs<T>(runs: &[(T, u32)]) -> impl Iterator<Item = &T> {
     })
 }
 
+/// How many of the first `cells` cells the class runs make multicell cells.
+///
+/// Walks the runs, not the cells, so a run length taken from untrusted bytes
+/// costs one step however large it is. A run longer than the cells left is cut
+/// there, as the zip that builds the cells cuts it.
+fn multicell_cell_count(class_runs: &[(ClassByte, u32)], cells: usize) -> usize {
+    let mut remaining = cells;
+    let mut count = 0usize;
+    for (class, len) in class_runs {
+        let len = usize::value_from(*len).unwrap_or(usize::MAX).min(remaining);
+        if class & CLASS_ROLE_MASK == CLASS_ROLE_MULTICELL {
+            count += len;
+        }
+        remaining -= len;
+        if remaining == 0 {
+            break;
+        }
+    }
+    count
+}
+
+/// Read the geometry words of a row whose class runs hold multicell cells.
+///
+/// The count comes from the runs, never from a field of its own, and it cannot
+/// exceed the cell count, which the input already paid for byte by byte; the
+/// reads fail on a short input before anything of that size is held. Out of
+/// line so that decoding an ordinary row does not carry it.
+#[inline(never)]
+fn decode_geometries(
+    bytes: &[u8],
+    pos: &mut usize,
+    class_runs: &[(ClassByte, u32)],
+    cells: usize,
+) -> Option<Vec<MulticellGeometry>> {
+    let count = multicell_cell_count(class_runs, cells);
+    let mut geometries = Vec::with_capacity(count.min(bytes.len() / 4));
+    for _ in 0..count {
+        geometries.push(MulticellGeometry::from_bits(read_u32(bytes, pos)?)?);
+    }
+    Some(geometries)
+}
+
 impl CompactRow {
     /// Build a `CompactRow` from `row`. Every row is representable.
     #[must_use]
@@ -202,18 +286,27 @@ impl CompactRow {
 
         let mut chars = Vec::with_capacity(cells.len());
         let mut tag_runs: Vec<(FormatTag, u32)> = Vec::new();
-        let mut class_runs: Vec<(CellClass, u32)> = Vec::new();
+        let mut class_runs: Vec<(ClassByte, u32)> = Vec::new();
+        let mut multicell = Vec::new();
 
         for cell in cells {
             chars.push(*cell.tchar());
             push_run(&mut tag_runs, cell.tag().clone());
-            push_run(&mut class_runs, (cell.role(), cell.width_source()));
+            let role = cell.role();
+            if let CellRole::Multicell(geometry) = role {
+                multicell.push(geometry);
+            }
+            push_run(
+                &mut class_runs,
+                encode_cell_class((role, cell.width_source())),
+            );
         }
 
         Self {
             chars,
             tag_runs,
             class_runs,
+            multicell,
             width: row.max_width(),
             origin: row.origin,
             join: row.join,
@@ -228,18 +321,28 @@ impl CompactRow {
     /// row's. The rebuilt row's `dirty` flag is *not* part of this identity:
     /// `dirty` is a cache-staleness marker, not row content, and
     /// [`Row::from_cells`] always constructs with `dirty: true`.
+    // Out of line and cold: `Row`'s decompaction seam calls this, and the seam
+    // is itself inlined into every cell-mutating method, twice per cell for
+    // text insertion. With this body inlined into the seam the seam is too
+    // large to inline in turn, and each write to a live row pays a call; as a
+    // call to a cold function the seam stays small. Decompacting is the rare
+    // path (a write into scrollback).
+    #[cold]
+    #[inline(never)]
     #[must_use]
     pub fn to_row(&self) -> Row {
         let tags = expand_runs(&self.tag_runs);
         let classes = expand_runs(&self.class_runs);
+        let mut geometries = self.multicell.iter();
 
         let cells: Vec<Cell> = self
             .chars
             .iter()
             .zip(tags)
             .zip(classes)
-            .map(|((value, tag), (role, source))| {
-                Cell::from_parts(*value, tag.clone(), *role, *source)
+            .map(|((value, tag), class)| {
+                let (role, source) = cell_role(*class, &mut geometries);
+                Cell::from_parts(*value, tag.clone(), role, source)
             })
             .collect();
 
@@ -255,7 +358,8 @@ impl CompactRow {
     pub const fn heap_bytes(&self) -> usize {
         self.chars.capacity() * core::mem::size_of::<TChar>()
             + self.tag_runs.capacity() * core::mem::size_of::<(FormatTag, u32)>()
-            + self.class_runs.capacity() * core::mem::size_of::<(CellClass, u32)>()
+            + self.class_runs.capacity() * core::mem::size_of::<(ClassByte, u32)>()
+            + self.multicell.capacity() * core::mem::size_of::<MulticellGeometry>()
     }
 
     /// Number of distinct format runs. Exposed for tests/diagnostics that
@@ -282,17 +386,21 @@ impl CompactRow {
     /// Allocates nothing: the format and column-class runs are walked in step
     /// with the characters, one borrowed entry per cell.
     pub fn cells(&self) -> impl Iterator<Item = CompactCell<'_>> {
+        let mut geometries = self.multicell.iter();
         self.chars
             .iter()
             .zip(expand_runs(&self.tag_runs))
             .zip(expand_runs(&self.class_runs))
             .enumerate()
-            .map(|(col, ((text, tag), &(role, width_source)))| CompactCell {
-                col,
-                text,
-                tag,
-                role,
-                width_source,
+            .map(move |(col, ((text, tag), &class))| {
+                let (role, width_source) = cell_role(class, &mut geometries);
+                CompactCell {
+                    col,
+                    text,
+                    tag,
+                    role,
+                    width_source,
+                }
             })
     }
 
@@ -337,7 +445,10 @@ impl CompactRow {
     /// 64, and each tag run takes at most a few dozen; the guess never has to
     /// be exact because a buffer that outgrows it just grows.
     pub(crate) const fn encoded_len_hint(&self) -> usize {
-        64 + 2 * self.chars.len() + 48 * self.tag_runs.len() + 5 * self.class_runs.len()
+        64 + 2 * self.chars.len()
+            + 48 * self.tag_runs.len()
+            + 5 * self.class_runs.len()
+            + 4 * self.multicell.len()
     }
 
     /// Append this row's serialised form (exactly what [`CompactRow::to_bytes`]
@@ -368,7 +479,7 @@ impl CompactRow {
         let class_run_count = u32::value_from(self.class_runs.len()).unwrap_or(u32::MAX);
         out.extend_from_slice(&class_run_count.to_le_bytes());
         for (class, len) in &self.class_runs {
-            out.push(encode_cell_class(*class));
+            out.push(*class);
             out.extend_from_slice(&len.to_le_bytes());
         }
 
@@ -377,6 +488,14 @@ impl CompactRow {
         out.push(encode_row_origin(self.origin));
         out.push(encode_row_join(self.join));
         out.push(encode_line_width(self.line_width));
+
+        // One geometry word for each multicell cell, after every other field,
+        // and nothing at all for a row without one: the count is not written
+        // because the class runs already fix it, so an ordinary row serialises
+        // to the same bytes it always did.
+        for geometry in &self.multicell {
+            out.extend_from_slice(&geometry.to_bits().to_le_bytes());
+        }
     }
 
     /// Decode a single `CompactRow` from the start of `bytes`.
@@ -407,9 +526,16 @@ impl CompactRow {
 
         let class_run_count = usize::value_from(read_u32(bytes, &mut pos)?).unwrap_or(0);
         let mut class_runs = Vec::with_capacity(class_run_count.min(bytes.len()));
+        let mut multicell_runs = 0usize;
         for _ in 0..class_run_count {
-            let class = decode_cell_class(read_u8(bytes, &mut pos)?)?;
+            let class = read_u8(bytes, &mut pos)?;
+            if class & !(CLASS_ROLE_MASK | CLASS_SOURCE_EXPLICIT) != 0 {
+                return None;
+            }
             let len = read_u32(bytes, &mut pos)?;
+            if class & CLASS_ROLE_MASK == CLASS_ROLE_MULTICELL {
+                multicell_runs += 1;
+            }
             class_runs.push((class, len));
         }
 
@@ -418,11 +544,21 @@ impl CompactRow {
         let join = decode_row_join(read_u8(bytes, &mut pos)?)?;
         let line_width = decode_line_width(read_u8(bytes, &mut pos)?)?;
 
+        // The geometry words follow, one for each multicell cell the class
+        // runs describe, and nothing for a row without one (nearly every row,
+        // which skips the call).
+        let multicell = if multicell_runs > 0 {
+            decode_geometries(bytes, &mut pos, &class_runs, chars.len())?
+        } else {
+            Vec::new()
+        };
+
         Some((
             Self {
                 chars,
                 tag_runs,
                 class_runs,
+                multicell,
                 width,
                 origin,
                 join,
@@ -959,6 +1095,18 @@ mod tests {
     /// crate-wide `cargo build` failure.
     #[test]
     fn cell_and_format_tag_sizes_match_documented_space_savings() {
+        // `CellRole` is 4 bytes, not 1: the multicell variant holds a 4-byte
+        // geometry whose first byte takes only seven values, and the three
+        // unit variants live in the other byte values of that byte. A payload
+        // with a single niche (a `NonZeroU32`) would not fit the three unit
+        // variants and would make the role 8 bytes and `Cell` 72. A role of
+        // 4 bytes still leaves `Cell` at 64: its fields add up to 61 bytes
+        // (16 + 40 + 4 + 1) and the size rounds up to a multiple of 8.
+        assert_eq!(
+            core::mem::size_of::<CellRole>(),
+            4,
+            "CellRole size changed — the multicell geometry must supply its niche"
+        );
         assert_eq!(
             core::mem::size_of::<Cell>(),
             64,
@@ -1826,8 +1974,14 @@ mod tests {
 
     #[test]
     fn cell_class_bytes_are_distinct_and_decode_to_their_source() {
+        let roles = [
+            CellRole::Narrow,
+            CellRole::WideHead,
+            CellRole::WideContinuation,
+            CellRole::Multicell(MulticellGeometry::UNIT_BLOCK),
+        ];
         let mut seen = Vec::new();
-        for role in ALL_ROLES {
+        for role in roles {
             for source in ALL_SOURCES {
                 let byte = encode_cell_class((role, source));
                 assert!(!seen.contains(&byte), "byte {byte} is used twice");
@@ -1838,7 +1992,27 @@ mod tests {
     }
 
     #[test]
-    fn from_bytes_rejects_unknown_role_value() {
+    fn multicell_is_class_role_value_three() {
+        assert_eq!(
+            encode_cell_class((
+                CellRole::Multicell(MulticellGeometry::UNIT_BLOCK),
+                WidthSource::Natural
+            )),
+            0b011
+        );
+        assert_eq!(
+            encode_cell_class((
+                CellRole::Multicell(MulticellGeometry::UNIT_BLOCK),
+                WidthSource::Explicit
+            )),
+            0b111
+        );
+    }
+
+    #[test]
+    fn from_bytes_rejects_a_multicell_class_with_no_geometry() {
+        // The class byte of an ordinary row, turned into role 3: the row now
+        // claims a multicell cell and carries no geometry for it.
         let mut bytes =
             CompactRow::from_row(&one_cell_row(CellRole::Narrow, WidthSource::Natural)).to_bytes();
         assert!(CompactRow::from_bytes(&bytes).is_some());
@@ -1863,6 +2037,296 @@ mod tests {
             );
         }
         assert_eq!(decode_cell_class(0xFF), None);
+    }
+
+    /// The serialised form of a row with no multicell is a stored format:
+    /// compressed scrollback blocks hold it, so it must not grow a field for
+    /// a feature the row does not use. This is the exact byte string of a
+    /// one-cell ASCII row with the default format.
+    #[test]
+    fn ordinary_row_serialises_to_the_same_bytes_as_before_multicells() {
+        let row = one_cell_row(CellRole::Narrow, WidthSource::Natural);
+        let expected: Vec<u8> = vec![
+            1, 0, 0, 0, // one stored character
+            0, b'x', // ASCII 'x'
+            1, 0, 0, 0, // one format run
+            0, 1, 2, // default colour, background, underline colour
+            0, 0, 0, // reverse video, weight, decorations
+            0, // no URL
+            0, // no blink
+            1, 0, 0, 0, // the run covers one cell
+            1, 0, 0, 0, // one class run
+            0, // narrow, natural width
+            1, 0, 0, 0, // the run covers one cell
+            4, 0, 0, 0, 0, 0, 0, 0, // row width 4
+            0, 0, 0, // hard break, new logical line, normal line width
+        ];
+        assert_eq!(CompactRow::from_row(&row).to_bytes(), expected);
+    }
+
+    // -----------------------------------------------------------------------
+    // Multicell cells and their geometry
+    // -----------------------------------------------------------------------
+
+    /// The geometry of the cell at (`dx`, `dy`) of a block 2 times `width`
+    /// columns wide and 2 rows tall, with a fraction and alignments so that
+    /// every packed field is exercised.
+    fn block_geometry(width: u8, dx: u8, dy: u8) -> MulticellGeometry {
+        use freminal_common::buffer_states::text_sizing::{
+            FractionalScale, HorizontalAlign, TextScale, VerticalAlign,
+        };
+        MulticellGeometry::new(
+            TextScale::new(2).unwrap(),
+            width,
+            FractionalScale::new(3, 7),
+            VerticalAlign::Bottom,
+            HorizontalAlign::Centre,
+            dx,
+            dy,
+        )
+        .unwrap()
+    }
+
+    fn multicell_cell(text: TChar, geometry: MulticellGeometry, tag: &FormatTag) -> Cell {
+        Cell::new_multicell(text, tag.clone(), geometry, WidthSource::Explicit)
+    }
+
+    /// A row of ordinary text, then the top row of one 4 by 2 block (the text
+    /// at its left edge, a filler in the other three cells), then a wide
+    /// character and a last narrow cell.
+    fn row_with_a_block(text: TChar) -> Row {
+        let plain = FormatTag::default();
+        let mut red = FormatTag::default();
+        red.colors.set_color(TerminalColor::Red);
+        let cells = vec![
+            Cell::new(
+                TChar::Ascii(b'a'),
+                plain.clone(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
+            multicell_cell(text, block_geometry(2, 0, 0), &red),
+            multicell_cell(TChar::Space, block_geometry(2, 1, 0), &red),
+            multicell_cell(TChar::Space, block_geometry(2, 2, 0), &red),
+            multicell_cell(TChar::Space, block_geometry(2, 3, 0), &red),
+            Cell::new(
+                TChar::from('中'),
+                plain.clone(),
+                CellWidth::Double,
+                WidthSource::Natural,
+            ),
+            Cell::wide_continuation(),
+            Cell::new(
+                TChar::Ascii(b'z'),
+                plain,
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
+        ];
+        Row::from_cells(20, RowOrigin::HardBreak, RowJoin::NewLogicalLine, cells)
+    }
+
+    #[test]
+    fn row_with_a_block_round_trips_in_memory_and_through_the_bytes() {
+        let row = row_with_a_block(TChar::Ascii(b'W'));
+        assert_round_trip_exact(&row);
+        assert_byte_round_trip_exact(&row);
+        assert_cells_agree(&row, &CompactRow::from_row(&row));
+
+        let rebuilt = CompactRow::from_row(&row).to_row();
+        assert_eq!(
+            rebuilt.cells()[1].multicell(),
+            Some(block_geometry(2, 0, 0))
+        );
+        assert_eq!(
+            rebuilt.cells()[4].multicell(),
+            Some(block_geometry(2, 3, 0))
+        );
+        assert_eq!(rebuilt.cells()[5].multicell(), None);
+        assert_eq!(rebuilt.cells()[1].width_source(), WidthSource::Explicit);
+    }
+
+    #[test]
+    fn geometry_of_every_block_cell_is_kept_in_cell_order() {
+        let row = row_with_a_block(TChar::Ascii(b'W'));
+        let compact = CompactRow::from_row(&row);
+        let expected: Vec<MulticellGeometry> = (0..4).map(|dx| block_geometry(2, dx, 0)).collect();
+        assert_eq!(compact.multicell, expected);
+    }
+
+    #[test]
+    fn block_cells_with_different_offsets_share_one_class_run() {
+        let row = row_with_a_block(TChar::Ascii(b'W'));
+        let compact = CompactRow::from_row(&row);
+        // narrow, four multicell, wide head, continuation, narrow: the four
+        // block cells have four geometries but one class.
+        let multicell_runs: Vec<u32> = compact
+            .class_runs
+            .iter()
+            .filter(|(class, _)| class & CLASS_ROLE_MASK == CLASS_ROLE_MULTICELL)
+            .map(|(_, len)| *len)
+            .collect();
+        assert_eq!(multicell_runs, [4]);
+    }
+
+    #[test]
+    fn row_with_two_blocks_keeps_each_geometry_with_its_own_cells() {
+        let plain = FormatTag::default();
+        let cells = vec![
+            multicell_cell(TChar::Ascii(b'A'), block_geometry(1, 0, 0), &plain),
+            multicell_cell(TChar::Space, block_geometry(1, 1, 0), &plain),
+            Cell::blank_with_tag(plain.clone()),
+            multicell_cell(TChar::Ascii(b'B'), block_geometry(3, 0, 1), &plain),
+            multicell_cell(TChar::Space, block_geometry(3, 5, 1), &plain),
+        ];
+        let row = Row::from_cells(10, RowOrigin::SoftWrap, RowJoin::ContinueLogicalLine, cells);
+        assert_round_trip_exact(&row);
+        assert_byte_round_trip_exact(&row);
+        let rebuilt = CompactRow::from_row(&row).to_row();
+        assert_eq!(
+            rebuilt.cells()[3].multicell(),
+            Some(block_geometry(3, 0, 1))
+        );
+        assert_eq!(
+            rebuilt.cells()[4].multicell(),
+            Some(block_geometry(3, 5, 1))
+        );
+    }
+
+    #[test]
+    fn block_text_held_in_the_cluster_table_survives_the_byte_round_trip() {
+        use freminal_common::buffer_states::cluster_table::MAX_MULTICELL_TEXT_BYTES;
+        let mut table = ClusterTable::new();
+        let text = "q".repeat(MAX_MULTICELL_TEXT_BYTES);
+        let tchar = TChar::from_multicell_text(&text, &mut table).unwrap();
+        assert!(matches!(tchar, TChar::Cluster(_)));
+
+        let row = row_with_a_block(tchar);
+        assert_byte_round_trip_exact(&row);
+        let (decoded, _) = CompactRow::from_bytes(&CompactRow::from_row(&row).to_bytes()).unwrap();
+        let decoded = decoded.to_row();
+        assert_eq!(
+            decoded.cells()[1].tchar().as_bytes_with(&table),
+            text.as_bytes()
+        );
+    }
+
+    #[test]
+    fn a_row_without_a_block_holds_no_geometry() {
+        let compact = CompactRow::from_row(&ascii_row(20, "hello", &FormatTag::default()));
+        assert_eq!(compact.multicell, Vec::<MulticellGeometry>::new());
+        assert_eq!(compact.multicell.capacity(), 0, "no allocation for it");
+    }
+
+    #[test]
+    fn a_decoded_row_with_blocks_re_encodes_to_the_same_bytes() {
+        let bytes = CompactRow::from_row(&row_with_a_block(TChar::Ascii(b'W'))).to_bytes();
+        let (decoded, consumed) = CompactRow::from_bytes(&bytes).unwrap();
+        assert_eq!(consumed, bytes.len());
+        assert_eq!(decoded.to_bytes(), bytes);
+    }
+
+    #[test]
+    fn heap_bytes_counts_the_geometry_list() {
+        // Built the same way twice, so every other vector has the same
+        // capacity in both.
+        let row = row_with_a_block(TChar::Ascii(b'W'));
+        let with_block = CompactRow::from_row(&row);
+        let mut without = CompactRow::from_row(&row);
+        without.multicell = Vec::new();
+        assert_eq!(
+            with_block.heap_bytes() - without.heap_bytes(),
+            with_block.multicell.capacity() * size_of::<MulticellGeometry>()
+        );
+    }
+
+    /// The serialisation of the one-cell row used by the decode-rejection
+    /// tests below, with the position of its geometry word.
+    fn one_block_cell_bytes() -> Vec<u8> {
+        let row = Row::from_cells(
+            4,
+            RowOrigin::HardBreak,
+            RowJoin::NewLogicalLine,
+            vec![multicell_cell(
+                TChar::Ascii(b'x'),
+                block_geometry(1, 1, 1),
+                &FormatTag::default(),
+            )],
+        );
+        CompactRow::from_row(&row).to_bytes()
+    }
+
+    #[test]
+    fn from_bytes_rejects_a_missing_or_short_geometry() {
+        let bytes = one_block_cell_bytes();
+        assert!(CompactRow::from_bytes(&bytes).is_some());
+        for cut in 1..=4 {
+            assert!(
+                CompactRow::from_bytes(&bytes[..bytes.len() - cut]).is_none(),
+                "{cut} bytes of the geometry word missing"
+            );
+        }
+    }
+
+    #[test]
+    fn from_bytes_rejects_an_invalid_geometry_word() {
+        let bytes = one_block_cell_bytes();
+        let at = bytes.len() - 4;
+        // Scale byte 0 and 8, and a width of 0 (bits 8 to 10).
+        for bad in [0u8, 8] {
+            let mut broken = bytes.clone();
+            broken[at] = bad;
+            assert!(CompactRow::from_bytes(&broken).is_none(), "scale {bad}");
+        }
+        let mut broken = bytes.clone();
+        broken[at + 1] &= !0b111;
+        assert!(CompactRow::from_bytes(&broken).is_none(), "width 0");
+        // The block is 2 columns by 2 rows. Setting the high bits of the
+        // column offset (the last byte holds its upper five bits) and then of
+        // the row offset (the top three bits of the same byte) puts the cell
+        // outside it.
+        let mut broken = bytes.clone();
+        broken[at + 3] |= 0b0001_1111;
+        assert!(CompactRow::from_bytes(&broken).is_none(), "column outside");
+        let mut broken = bytes;
+        broken[at + 3] |= 0b1110_0000;
+        assert!(CompactRow::from_bytes(&broken).is_none(), "row outside");
+    }
+
+    #[test]
+    fn from_bytes_cuts_an_oversized_class_run_at_the_cell_count() {
+        let mut bytes = one_block_cell_bytes();
+        // 1 class byte, a 4-byte run length, 8-byte width, 3 row bytes and the
+        // 4-byte geometry word follow the class byte.
+        let class_at = bytes.len() - (1 + 4 + 8 + 3 + 4);
+        assert_eq!(
+            bytes[class_at] & 0b11,
+            0b11,
+            "found the multicell class byte"
+        );
+        bytes[class_at + 1..class_at + 5].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        // The run claims four billion multicell cells; the row has one cell,
+        // so one geometry word is expected, which is what is there.
+        let (decoded, consumed) = CompactRow::from_bytes(&bytes).unwrap();
+        assert_eq!(consumed, bytes.len());
+        assert_eq!(decoded.stored_cell_count(), 1);
+        assert_eq!(decoded.multicell.len(), 1);
+
+        // And with the word removed it fails without reading beyond the input.
+        assert!(CompactRow::from_bytes(&bytes[..bytes.len() - 4]).is_none());
+    }
+
+    #[test]
+    fn from_bytes_leaves_the_bytes_after_the_geometry_unread() {
+        let mut bytes = one_block_cell_bytes();
+        let own_len = bytes.len();
+        bytes.extend_from_slice(&[0xAB; 9]);
+        let (_, consumed) = CompactRow::from_bytes(&bytes).unwrap();
+        assert_eq!(
+            consumed, own_len,
+            "a following row's bytes are not consumed"
+        );
     }
 
     // -----------------------------------------------------------------------
