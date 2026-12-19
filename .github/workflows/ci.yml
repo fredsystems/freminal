@@ -70,8 +70,8 @@ jobs:
           use-flakehub: false
           use-gha-cache: false
 
-      # The cargo hooks build the workspace with the Nix toolchain; without
-      # this every run starts cold.
+      # clippy (a hook) and the explicit cargo steps below build the workspace
+      # with the Nix toolchain; without this every run starts cold.
       - name: Cache cargo build output
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
@@ -79,15 +79,23 @@ jobs:
       # tools (cargo-bundle compiled from source, the Windows cross toolchain,
       # Mesa), which cost most of this job and are used by no hook. The hooks
       # are identical in both shells.
+      #
+      # SKIP=xtask-check: that hook (`cargo xtask pc`) runs the full test
+      # suite, which the `test` matrix already runs on Linux. The rest of what
+      # it covers runs explicitly after the hooks.
       - name: Run checks in devShell
         env:
           # Lets the lychee link check use the GitHub API for github.com links
           # instead of being rate limited.
           GITHUB_TOKEN: ${{ github.token }}
+          SKIP: xtask-check
         run: |
           nix develop --impure .#ci --command bash -e -c '
             set -euxo pipefail
             pre-commit run --all-files
+            cargo xtask changelog check
+            cargo xtask vt check
+            cargo-machete
           '
 
   # Run cargo coverage. This will generate a coverage report and upload it to codecov.
