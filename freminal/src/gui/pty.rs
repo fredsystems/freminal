@@ -9,6 +9,7 @@
 //! wires all channels, spawns the PTY consumer thread, and returns the
 //! GUI-side channel endpoints as a [`TabChannels`].
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -18,7 +19,7 @@ use arc_swap::ArcSwap;
 use crossbeam_channel::{Receiver, RecvError, Sender, TryRecvError, unbounded};
 use freminal_common::args::Args;
 use freminal_common::buffer_states::command_block::CommandBlock;
-use freminal_common::buffer_states::consent::{ConsentDecision, ConsentId};
+use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentId, ConsentNotAsked};
 use freminal_common::buffer_states::modes::sync_updates::SynchronizedUpdates;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::buffer_states::progress::ProgressReport;
@@ -37,7 +38,7 @@ use freminal_terminal_emulator::recording::{
     EventPayload, PtyEchoState, RecordingSwap, redact_input_for_echo,
 };
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
-use freminal_terminal_emulator::terminal_handler::TerminalHandler;
+use freminal_terminal_emulator::terminal_handler::{ConsentReceipt, PumpTrigger, TerminalHandler};
 use freminal_windowing::{RepaintProxy, WindowId};
 
 use super::pane_exit::{HELD_STATUS_WAIT, PaneDeath, PaneExitPolicy, held_exit_bytes};
@@ -619,6 +620,64 @@ fn idle_deadline_for(
         emulator.time_until_sync_updates_timeout(),
     )
     .map_or_else(crossbeam_channel::never, crossbeam_channel::after)
+}
+
+/// The paced-reply retry timer for the emulator's current state.
+///
+/// Armed at the delay [`TerminalEmulator::time_until_paced_retry`] reports
+/// while a stream has a chunk staged or yielded (`ZERO` after a yield, which
+/// fires at once), and `never()` otherwise, so a pane with no stream, or whose
+/// streams all wait for input, takes no wake. It has its own select arm rather
+/// than sharing the idle one: a retry writes replies only, so it must not also
+/// run the idle arm's scrollback compaction and tick bookkeeping.
+fn paced_deadline_for(emulator: &TerminalEmulator) -> Receiver<std::time::Instant> {
+    emulator
+        .time_until_paced_retry()
+        .map_or_else(crossbeam_channel::never, crossbeam_channel::after)
+}
+
+/// Run the pump the paced retry timer asked for and return the timer to wait
+/// on next.
+///
+/// Writes replies only: it creates no window command and changes nothing the
+/// GUI draws, so no snapshot is published.
+fn run_paced_retry(emulator: &mut TerminalEmulator) -> Receiver<std::time::Instant> {
+    let _progress = emulator.pump_paced_replies(PumpTrigger::Timer);
+    paced_deadline_for(emulator)
+}
+
+/// Classify one window command the emulator produced, admit it against
+/// `budget`, and send it to the GUI.
+///
+/// A command dropped over its class cap is counted and, when it is a consent
+/// request, answered "not asked" to its owner instead of being sent; that
+/// answer's receipt is returned. The result is `None` when the command was
+/// sent, or was dropped and was not a consent request.
+#[must_use]
+fn forward_window_command(
+    emulator: &mut TerminalEmulator,
+    budget: &WindowCommandBudget,
+    admitted: &mut AdmittedConsents,
+    cmd: WindowManipulation,
+    window_cmd_tx: &Sender<WindowCommand>,
+    dropped_reports: &AtomicU64,
+    dropped_viewport: &AtomicU64,
+) -> Option<ConsentReceipt> {
+    let wc = classify_window_command(cmd);
+    // Both classes are capped.  Reports because each one makes the GUI answer
+    // through `input_tx`; Viewport commands because they can carry large
+    // payloads (clipboard writes, notifications) and a GUI that is not
+    // draining must not let them pile up.  Admission counts the command; if
+    // the send then fails the pane is gone and the count no longer matters.
+    if admit_window_command(budget, admitted, &wc) == CommandAdmission::Dropped {
+        let counter = match CommandClass::of(&wc) {
+            CommandClass::Report => dropped_reports,
+            CommandClass::Viewport => dropped_viewport,
+        };
+        return refuse_dropped_command(emulator, &wc, counter);
+    }
+    send_or_log!(window_cmd_tx, wc, "Failed to send window command to GUI");
+    None
 }
 
 /// What an input event did to the scrollback rows the idle tick maintains.
@@ -1207,6 +1266,21 @@ impl WindowCommandBudget {
         CommandAdmission::Admitted
     }
 
+    /// Count a withdrawal that cancels an admitted request, without the cap
+    /// check.
+    ///
+    /// The Report counter is still incremented, so the GUI's unconditional
+    /// [`release`](Self::release) of the drained withdrawal stays symmetric and
+    /// no counter can under-count.  The Report counter can therefore stand above
+    /// `MAX_OUTSTANDING_REPORTS` by at most the number of admitted, unanswered
+    /// requests, because the caller lets a withdrawal through only once per
+    /// such request.  A withdrawal carries no payload bytes.
+    fn admit_matched_withdrawal(&self) -> CommandAdmission {
+        // Counted before the send, so the GUI cannot release it before it is added.
+        self.reports.fetch_add(1, Ordering::Relaxed);
+        CommandAdmission::Admitted
+    }
+
     /// Release one outstanding command of `command`'s class and its payload
     /// bytes; the GUI calls this once per command it drains.  Saturates at zero
     /// so a mismatch can never wrap a counter.
@@ -1240,6 +1314,77 @@ impl WindowCommandBudget {
     }
 }
 
+/// The consent requests this pane's budget admitted that have been neither
+/// answered nor withdrawn.
+///
+/// Owned by the PTY consumer thread alone. A withdrawal removes its id from the
+/// handler's own registry before the consumer sees the command, so the
+/// consumer keeps this record to tell a withdrawal of a prompt the GUI may be
+/// showing from one for a request that never reached it.
+#[derive(Debug, Default)]
+struct AdmittedConsents {
+    ids: HashSet<ConsentId>,
+}
+
+impl AdmittedConsents {
+    fn insert(&mut self, id: ConsentId) {
+        self.ids.insert(id);
+    }
+
+    /// Forget `id`: its decision has reached the consumer.
+    fn forget(&mut self, id: ConsentId) {
+        self.ids.remove(&id);
+    }
+
+    /// Take `id` out of the record, reporting whether it was there.
+    fn take(&mut self, id: ConsentId) -> ConsentHeld {
+        if self.ids.remove(&id) {
+            ConsentHeld::Held
+        } else {
+            ConsentHeld::NotHeld
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.ids.len()
+    }
+}
+
+/// Whether [`AdmittedConsents`] held an id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConsentHeld {
+    Held,
+    NotHeld,
+}
+
+/// Decide whether `wc` may be queued for the GUI, keeping `admitted` current.
+///
+/// A withdrawal of an admitted, unanswered request is let through without the
+/// cap check: dropping it would leave the prompt on screen for a request the
+/// emulator has already forgotten. It is still counted (see
+/// [`WindowCommandBudget::admit_matched_withdrawal`]). Each admitted request
+/// earns one such withdrawal, so withdrawals cannot flood; any other
+/// withdrawal takes the capped path like every other command.
+fn admit_window_command(
+    budget: &WindowCommandBudget,
+    admitted: &mut AdmittedConsents,
+    wc: &WindowCommand,
+) -> CommandAdmission {
+    if let WindowCommand::Report(WindowManipulation::WithdrawConsent(id)) = wc
+        && admitted.take(*id) == ConsentHeld::Held
+    {
+        return budget.admit_matched_withdrawal();
+    }
+    let admission = budget.admit(wc);
+    if admission == CommandAdmission::Admitted
+        && let WindowCommand::Report(WindowManipulation::RequestConsent { id, .. }) = wc
+    {
+        admitted.insert(*id);
+    }
+    admission
+}
+
 /// A dropped-command warning is logged for the first drop of each class and
 /// then once per this many drops; the rest are logged at debug level.
 const DROPPED_COMMAND_WARN_INTERVAL: u64 = 1024;
@@ -1266,18 +1411,37 @@ fn note_dropped_command(dropped: &AtomicU64, class: CommandClass) {
 /// refuse it when it is a consent request.
 ///
 /// A dropped consent request never reaches the GUI, so no prompt will ever
-/// answer it; the emulator that is waiting is told `Denied`, the same answer a
-/// user's Deny gives. The request's contents are not logged.
+/// answer it; the emulator that is waiting is told no one was asked
+/// ([`ConsentNotAsked::ReportBudgetFull`]), which is not the user's `Denied`.
+/// The request's contents are not logged.
 fn refuse_dropped_command(
     emulator: &mut TerminalEmulator,
     wc: &WindowCommand,
     dropped: &AtomicU64,
-) {
+) -> Option<ConsentReceipt> {
     note_dropped_command(dropped, CommandClass::of(wc));
-    if let Some(id) = consent_to_refuse(wc) {
-        tracing::debug!("consent request dropped over budget; refusing");
-        emulator.receive_consent_decision(id, ConsentDecision::Denied);
-    }
+    let id = consent_to_refuse(wc)?;
+    tracing::debug!("consent request dropped over budget; refusing");
+    Some(apply_consent_answer(
+        emulator,
+        id,
+        ConsentAnswer::NotAsked(ConsentNotAsked::ReportBudgetFull),
+    ))
+}
+
+/// Hand the answer to consent request `id` (the user's decision, or the reason
+/// no prompt was shown) to the emulator's registry.
+///
+/// The registry clears the pending request and returns a receipt naming the
+/// request's owner and what it was told, or `Ignored` when the id was not
+/// pending. No subsystem consumes the receipt yet, so callers discard it;
+/// owners will act on it once they exist.
+pub(in crate::gui) fn apply_consent_answer(
+    emulator: &mut TerminalEmulator,
+    id: ConsentId,
+    answer: ConsentAnswer,
+) -> ConsentReceipt {
+    emulator.receive_consent_answer(id, answer)
 }
 
 /// Already-resolved config values applied once, immediately after a new
@@ -1795,6 +1959,11 @@ fn spawn_pty_consumer_thread(
             let dropped_reports = AtomicU64::new(0);
             let dropped_viewport = AtomicU64::new(0);
 
+            // Consent requests admitted and not yet answered or withdrawn. A
+            // RefCell because both `post_event` and the decision arm touch it;
+            // neither borrow is held across a call to the other.
+            let admitted_consents = std::cell::RefCell::new(AdmittedConsents::default());
+
             // Helper closure: drain window commands and command-finished
             // events, publish snapshot, request repaint.
             // `request_repaint` gates ONLY the GUI wake-up request:
@@ -1815,26 +1984,23 @@ fn spawn_pty_consumer_thread(
                               arc_swap: &ArcSwap<TerminalSnapshot>,
                               repaint_handle: &OnceLock<(RepaintProxy, WindowId)>,
                               request_repaint: RepaintRequest| {
+                // Every batch of input and PTY reads ends here, so this is where
+                // paced reply streams get their turn: the pump writes replies
+                // only and creates no window command. A no-op with no stream.
+                emulator.pump_paced_replies(PumpTrigger::Activity);
+
                 let cmds = std::mem::take(&mut emulator.internal.window_commands);
                 let had_commands = !cmds.is_empty();
                 for cmd in cmds {
-                    let wc = classify_window_command(cmd);
-                    // Both classes are capped.  Reports because each one
-                    // makes the GUI answer through `input_tx`; Viewport commands
-                    // because they can carry large payloads (clipboard
-                    // writes, notifications) and a GUI that is not draining must
-                    // not let them pile up.  Admission counts the command; if the
-                    // send then fails the pane is gone and the count no longer
-                    // matters.
-                    if window_cmd_budget.admit(&wc) == CommandAdmission::Dropped {
-                        let counter = match CommandClass::of(&wc) {
-                            CommandClass::Report => &dropped_reports,
-                            CommandClass::Viewport => &dropped_viewport,
-                        };
-                        refuse_dropped_command(emulator, &wc, counter);
-                        continue;
-                    }
-                    send_or_log!(window_cmd_tx, wc, "Failed to send window command to GUI");
+                    let _receipt = forward_window_command(
+                        emulator,
+                        &window_cmd_budget,
+                        &mut admitted_consents.borrow_mut(),
+                        cmd,
+                        window_cmd_tx,
+                        &dropped_reports,
+                        &dropped_viewport,
+                    );
                 }
 
                 // Drain finished-command events queued by the FTCS OSC 133 D
@@ -2013,11 +2179,15 @@ fn spawn_pty_consumer_thread(
                             );
                             send_clipboard_reply(clipboard_tx, text);
                         }
-                        InputEvent::Consent { id, decision } => {
-                            // The user's answer to a consent request. Nothing
-                            // reads it yet beyond the emulator's own check
-                            // that it was waiting for the id.
-                            let _ = emulator.receive_consent_decision(id, decision);
+                        InputEvent::Consent { id, answer } => {
+                            // The answer to a consent request. The handler has
+                            // routed it to the request's owner and forgotten
+                            // the request; an id that was not pending was
+                            // ignored there.
+                            let _receipt = apply_consent_answer(emulator, id, answer);
+                            // Answered, so a later withdrawal has no prompt to
+                            // remove and takes the capped path.
+                            admitted_consents.borrow_mut().forget(id);
                         }
                         InputEvent::ReflowApplied(generation) => {
                             // Emulator bookkeeping, not a child write, so it is
@@ -2055,6 +2225,12 @@ fn spawn_pty_consumer_thread(
 
             let mut idle_deadline: crossbeam_channel::Receiver<std::time::Instant> =
                 crossbeam_channel::after(IDLE_COMPACTION_INTERVAL);
+
+            // The retry timer of a paced reply stream, kept apart from the idle
+            // deadline so a retry never runs scrollback compaction. Re-armed
+            // wherever a pump could have changed it.
+            let mut paced_deadline: crossbeam_channel::Receiver<std::time::Instant> =
+                paced_deadline_for(&emulator);
 
             // Tracks whether any scrollback rows were compacted or compressed
             // since the last time we released freed heap back to the OS.
@@ -2160,6 +2336,7 @@ fn spawn_pty_consumer_thread(
                                             backlog,
                                             IDLE_COMPACTION_INTERVAL,
                                         );
+                                        paced_deadline = paced_deadline_for(&emulator);
                                         continue;
                                     }
                                 }
@@ -2200,9 +2377,18 @@ fn spawn_pty_consumer_thread(
                                         backlog,
                                         IDLE_COMPACTION_INTERVAL,
                                     );
+                                    paced_deadline = paced_deadline_for(&emulator);
                                     continue;
                                 }
                             }
+                        }
+                        recv(paced_deadline) -> _ => {
+                            // A paced reply chunk the reply queue had no room
+                            // for, or a pump that yielded at its bound, is
+                            // due. The pump writes replies only, so nothing
+                            // is published and the idle tick is untouched.
+                            paced_deadline = run_paced_retry(&mut emulator);
+                            continue;
                         }
                         recv(idle_deadline) -> _ => {
                             // Snapshot content is byte-identical after compaction
@@ -2313,6 +2499,7 @@ fn spawn_pty_consumer_thread(
                             arming.ticked(backlog);
                             idle_deadline =
                                 idle_deadline_for(&emulator, backlog, IDLE_COMPACTION_INTERVAL);
+                            paced_deadline = paced_deadline_for(&emulator);
                             continue;
                         }
                     }
@@ -2374,6 +2561,7 @@ fn spawn_pty_consumer_thread(
                                 backlog,
                                 IDLE_COMPACTION_INTERVAL,
                             );
+                            paced_deadline = paced_deadline_for(&emulator);
                             continue;
                         }
                         InputOutcome::Repaint => {
@@ -2400,6 +2588,7 @@ fn spawn_pty_consumer_thread(
                 let backlog = arming.after_event(touch, &emulator);
                 idle_deadline =
                     idle_deadline_for(&emulator, backlog, IDLE_COMPACTION_INTERVAL);
+                paced_deadline = paced_deadline_for(&emulator);
             }
         })
     {
@@ -3952,29 +4141,111 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_consent_request_is_refused_and_no_longer_awaited() {
-        use freminal_common::buffer_states::consent::ConsentId;
-        use freminal_terminal_emulator::interface::ConsentReceipt;
+    fn a_dropped_consent_request_is_answered_not_asked_to_its_owner() {
+        use freminal_common::buffer_states::consent::{
+            ConsentDecision, ConsentProtocol, SessionChoice,
+        };
+        use freminal_terminal_emulator::terminal_handler::{ProtocolOwner, RequestKey, SessionKey};
         let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
-        emulator.await_consent(ConsentId::new(5));
-        emulator.await_consent(ConsentId::new(6));
+        let refused_owner = ProtocolOwner::FileTransfer(SessionKey::new(1));
+        let other_owner = ProtocolOwner::KittyClipboard(RequestKey::new(2));
+        let mut ask = |owner| {
+            emulator
+                .internal
+                .handler
+                .request_consent(
+                    ConsentProtocol::file_send(),
+                    SessionChoice::NotOffered,
+                    owner,
+                )
+                .expect("an id")
+        };
+        let refused = ask(refused_owner);
+        let other = ask(other_owner);
         let dropped = AtomicU64::new(0);
 
-        refuse_dropped_command(
+        let receipt = refuse_dropped_command(
             &mut emulator,
-            &WindowCommand::Report(consent_request(5)),
+            &WindowCommand::Report(consent_request(refused.get())),
             &dropped,
         );
 
         assert_eq!(dropped.load(Ordering::Relaxed), 1);
         assert_eq!(
-            emulator.receive_consent_decision(ConsentId::new(5), ConsentDecision::Allowed),
-            ConsentReceipt::NotAwaited
+            receipt,
+            Some(ConsentReceipt::NotAsked {
+                owner: refused_owner,
+                reason: ConsentNotAsked::ReportBudgetFull,
+            })
         );
         assert_eq!(
-            emulator.receive_consent_decision(ConsentId::new(6), ConsentDecision::Allowed),
-            ConsentReceipt::Awaited(ConsentDecision::Allowed),
+            emulator
+                .receive_consent_answer(refused, ConsentAnswer::Decided(ConsentDecision::Allowed)),
+            ConsentReceipt::Ignored,
+            "the refusal already answered it"
+        );
+        assert_eq!(
+            emulator
+                .receive_consent_answer(other, ConsentAnswer::Decided(ConsentDecision::Allowed)),
+            ConsentReceipt::Delivered {
+                owner: other_owner,
+                decision: ConsentDecision::Allowed,
+            },
             "another request is untouched"
+        );
+    }
+
+    #[test]
+    fn a_dropped_command_that_is_not_a_request_refuses_nothing() {
+        let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
+        let dropped = AtomicU64::new(0);
+
+        let receipt = refuse_dropped_command(
+            &mut emulator,
+            &WindowCommand::Viewport(WindowManipulation::Bell),
+            &dropped,
+        );
+
+        assert_eq!(receipt, None);
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn the_consumer_delivers_a_decision_to_the_handler() {
+        use freminal_common::buffer_states::consent::{
+            ConsentDecision, ConsentProtocol, SessionChoice,
+        };
+        use freminal_terminal_emulator::terminal_handler::{ProtocolOwner, SessionKey};
+        let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
+        let owner = ProtocolOwner::FileTransfer(SessionKey::new(8));
+        let id = emulator
+            .internal
+            .handler
+            .request_consent(
+                ConsentProtocol::file_send(),
+                SessionChoice::NotOffered,
+                owner,
+            )
+            .expect("an id");
+
+        assert_eq!(
+            apply_consent_answer(
+                &mut emulator,
+                id,
+                ConsentAnswer::Decided(ConsentDecision::AllowedForSession)
+            ),
+            ConsentReceipt::Delivered {
+                owner,
+                decision: ConsentDecision::AllowedForSession,
+            }
+        );
+        assert_eq!(
+            apply_consent_answer(
+                &mut emulator,
+                id,
+                ConsentAnswer::Decided(ConsentDecision::Allowed)
+            ),
+            ConsentReceipt::Ignored
         );
     }
 
@@ -4061,6 +4332,259 @@ mod tests {
             budget.admit(&WindowCommand::Report(consent_request(9999))),
             CommandAdmission::Admitted
         );
+    }
+
+    fn withdrawal(id: u64) -> WindowCommand {
+        WindowCommand::Report(WindowManipulation::WithdrawConsent(
+            freminal_common::buffer_states::consent::ConsentId::new(id),
+        ))
+    }
+
+    /// Admit request `id`, then fill the Report cap with other reports.
+    fn budget_full_with_one_admitted_request(id: u64) -> (WindowCommandBudget, AdmittedConsents) {
+        let budget = WindowCommandBudget::default();
+        let mut admitted = AdmittedConsents::default();
+        assert_eq!(
+            admit_window_command(
+                &budget,
+                &mut admitted,
+                &WindowCommand::Report(consent_request(id))
+            ),
+            CommandAdmission::Admitted
+        );
+        while budget.outstanding(CommandClass::Report) < MAX_OUTSTANDING_REPORTS {
+            assert_eq!(
+                admit_window_command(&budget, &mut admitted, &report_command()),
+                CommandAdmission::Admitted
+            );
+        }
+        (budget, admitted)
+    }
+
+    #[test]
+    fn a_withdrawal_of_an_admitted_request_is_admitted_at_a_full_report_cap() {
+        let (budget, mut admitted) = budget_full_with_one_admitted_request(1);
+        assert_eq!(
+            admit_window_command(&budget, &mut admitted, &report_command()),
+            CommandAdmission::Dropped,
+            "setup: the cap is full"
+        );
+
+        assert_eq!(
+            admit_window_command(&budget, &mut admitted, &withdrawal(1)),
+            CommandAdmission::Admitted
+        );
+        assert_eq!(
+            budget.outstanding(CommandClass::Report),
+            MAX_OUTSTANDING_REPORTS + 1,
+            "counted, so the GUI's release stays symmetric"
+        );
+        assert_eq!(admitted.len(), 0);
+    }
+
+    #[test]
+    fn a_withdrawal_of_an_id_never_admitted_is_counted_and_dropped_at_the_cap() {
+        let (budget, mut admitted) = budget_full_with_one_admitted_request(1);
+        assert_eq!(
+            admit_window_command(&budget, &mut admitted, &withdrawal(77)),
+            CommandAdmission::Dropped
+        );
+
+        // A request dropped over the cap was never admitted, so neither is
+        // its withdrawal.
+        assert_eq!(
+            admit_window_command(
+                &budget,
+                &mut admitted,
+                &WindowCommand::Report(consent_request(9999))
+            ),
+            CommandAdmission::Dropped
+        );
+        assert_eq!(
+            admit_window_command(&budget, &mut admitted, &withdrawal(9999)),
+            CommandAdmission::Dropped
+        );
+        assert_eq!(
+            budget.outstanding(CommandClass::Report),
+            MAX_OUTSTANDING_REPORTS
+        );
+
+        // Below the cap it is admitted through the normal, counted path.
+        let roomy = WindowCommandBudget::default();
+        let mut none = AdmittedConsents::default();
+        assert_eq!(
+            admit_window_command(&roomy, &mut none, &withdrawal(5)),
+            CommandAdmission::Admitted
+        );
+        assert_eq!(roomy.outstanding(CommandClass::Report), 1);
+    }
+
+    #[test]
+    fn a_flood_of_withdrawals_admits_at_most_one_per_admitted_request() {
+        let (budget, mut admitted) = budget_full_with_one_admitted_request(1);
+
+        let mut let_through = 0;
+        for _ in 0..200 {
+            if admit_window_command(&budget, &mut admitted, &withdrawal(1))
+                == CommandAdmission::Admitted
+            {
+                let_through += 1;
+            }
+        }
+        for id in 1000..1200 {
+            if admit_window_command(&budget, &mut admitted, &withdrawal(id))
+                == CommandAdmission::Admitted
+            {
+                let_through += 1;
+            }
+        }
+
+        assert_eq!(let_through, 1);
+        assert_eq!(
+            budget.outstanding(CommandClass::Report),
+            MAX_OUTSTANDING_REPORTS + 1
+        );
+    }
+
+    /// Ask the emulator for consent and return the id and the command it
+    /// queued.
+    fn emulator_consent_request(
+        emulator: &mut TerminalEmulator,
+    ) -> (
+        freminal_common::buffer_states::consent::ConsentId,
+        WindowManipulation,
+    ) {
+        use freminal_common::buffer_states::consent::{ConsentProtocol, SessionChoice};
+        use freminal_terminal_emulator::terminal_handler::{ProtocolOwner, SessionKey};
+        let id = emulator
+            .internal
+            .handler
+            .request_consent(
+                ConsentProtocol::file_send(),
+                SessionChoice::NotOffered,
+                ProtocolOwner::FileTransfer(SessionKey::new(1)),
+            )
+            .expect("a request is accepted");
+        let mut commands = emulator.internal.handler.take_window_commands();
+        assert_eq!(commands.len(), 1);
+        (id, commands.remove(0))
+    }
+
+    #[test]
+    fn forwarding_sends_the_withdrawal_of_an_admitted_request_at_a_full_cap() {
+        let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
+        let (id, request) = emulator_consent_request(&mut emulator);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (dropped_reports, dropped_viewport) = (AtomicU64::new(0), AtomicU64::new(0));
+        let budget = WindowCommandBudget::default();
+        let mut admitted = AdmittedConsents::default();
+        let _receipt = forward_window_command(
+            &mut emulator,
+            &budget,
+            &mut admitted,
+            request,
+            &tx,
+            &dropped_reports,
+            &dropped_viewport,
+        );
+        while budget.outstanding(CommandClass::Report) < MAX_OUTSTANDING_REPORTS {
+            assert_eq!(budget.admit(&report_command()), CommandAdmission::Admitted);
+        }
+        let _ = rx.try_iter().count();
+
+        let _receipt = forward_window_command(
+            &mut emulator,
+            &budget,
+            &mut admitted,
+            WindowManipulation::WithdrawConsent(id),
+            &tx,
+            &dropped_reports,
+            &dropped_viewport,
+        );
+
+        let sent: Vec<WindowCommand> = rx.try_iter().collect();
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [WindowCommand::Report(WindowManipulation::WithdrawConsent(sent_id))]
+                    if *sent_id == id
+            ),
+            "the withdrawal reaches the GUI past the full cap"
+        );
+        assert_eq!(dropped_reports.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn forwarding_answers_a_dropped_request_not_asked_and_sends_nothing() {
+        use freminal_common::buffer_states::consent::ConsentDecision;
+        use freminal_terminal_emulator::terminal_handler::{ProtocolOwner, SessionKey};
+        let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
+        let (id, request) = emulator_consent_request(&mut emulator);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (dropped_reports, dropped_viewport) = (AtomicU64::new(0), AtomicU64::new(0));
+        let budget = WindowCommandBudget::default();
+        while budget.outstanding(CommandClass::Report) < MAX_OUTSTANDING_REPORTS {
+            assert_eq!(budget.admit(&report_command()), CommandAdmission::Admitted);
+        }
+        let mut admitted = AdmittedConsents::default();
+
+        let receipt = forward_window_command(
+            &mut emulator,
+            &budget,
+            &mut admitted,
+            request,
+            &tx,
+            &dropped_reports,
+            &dropped_viewport,
+        );
+
+        assert_eq!(rx.try_iter().count(), 0, "nothing was sent");
+        assert_eq!(dropped_reports.load(Ordering::Relaxed), 1);
+        assert_eq!(admitted.len(), 0, "a dropped request is not recorded");
+        assert_eq!(
+            receipt,
+            Some(ConsentReceipt::NotAsked {
+                owner: ProtocolOwner::FileTransfer(SessionKey::new(1)),
+                reason: ConsentNotAsked::ReportBudgetFull,
+            }),
+            "the owner hears that nobody was asked, not that the user denied"
+        );
+        assert_eq!(
+            emulator.receive_consent_answer(id, ConsentAnswer::Decided(ConsentDecision::Allowed)),
+            ConsentReceipt::Ignored,
+            "the owner was already answered"
+        );
+    }
+
+    #[test]
+    fn a_withdrawal_after_the_decision_arrived_takes_the_capped_path() {
+        let (budget, mut admitted) = budget_full_with_one_admitted_request(1);
+        admitted.forget(freminal_common::buffer_states::consent::ConsentId::new(1));
+
+        assert_eq!(
+            admit_window_command(&budget, &mut admitted, &withdrawal(1)),
+            CommandAdmission::Dropped
+        );
+    }
+
+    #[test]
+    fn releasing_a_bypassing_withdrawal_leaves_no_leak_or_under_count() {
+        let (budget, mut admitted) = budget_full_with_one_admitted_request(1);
+        let withdraw = withdrawal(1);
+        assert_eq!(
+            admit_window_command(&budget, &mut admitted, &withdraw),
+            CommandAdmission::Admitted
+        );
+
+        budget.release(&withdraw);
+
+        assert_eq!(
+            budget.outstanding(CommandClass::Report),
+            MAX_OUTSTANDING_REPORTS
+        );
+        assert_eq!(budget.outstanding_bytes(), "/some/path".len());
+        budget.release(&WindowCommand::Report(consent_request(1)));
+        assert_eq!(budget.outstanding_bytes(), 0);
     }
 
     #[test]
@@ -4474,6 +4998,157 @@ mod tests {
             idle_deadline_for(&emu, CompactionBacklog::Pending, MS_100).capacity(),
             Some(1),
             "a pending backlog re-arms at the compaction cadence"
+        );
+    }
+
+    /// Emits the same small body forever.
+    struct EndlessSmall;
+
+    impl freminal_terminal_emulator::terminal_handler::PacedSource for EndlessSmall {
+        fn next_chunk(
+            &mut self,
+            out: &mut String,
+        ) -> freminal_terminal_emulator::terminal_handler::PacedStep {
+            out.push_str("5113;x");
+            freminal_terminal_emulator::terminal_handler::PacedStep::Emitted
+        }
+    }
+
+    fn paced_owner() -> freminal_terminal_emulator::terminal_handler::ProtocolOwner {
+        use freminal_terminal_emulator::terminal_handler::{ProtocolOwner, SessionKey};
+        ProtocolOwner::FileTransfer(SessionKey::new(1))
+    }
+
+    #[test]
+    fn paced_deadline_for_is_disarmed_without_a_stream_and_after_a_cancel() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.build_snapshot();
+        assert_eq!(
+            paced_deadline_for(&emu).capacity(),
+            Some(0),
+            "no stream: no wake"
+        );
+
+        let _ = emu
+            .internal
+            .handler
+            .start_paced_replies(paced_owner(), Box::new(EndlessSmall));
+        let _ = emu.pump_paced_replies(PumpTrigger::Activity);
+        emu.internal.handler.cancel_paced_replies(paced_owner());
+        let _ = emu.pump_paced_replies(PumpTrigger::Activity);
+        assert_eq!(
+            paced_deadline_for(&emu).capacity(),
+            Some(0),
+            "a cancelled stream wakes nothing"
+        );
+    }
+
+    #[test]
+    fn paced_deadline_for_is_armed_while_a_chunk_is_staged() {
+        use freminal_terminal_emulator::terminal_handler::{
+            PACED_REPLY_IN_FLIGHT_MESSAGES, PACED_REPLY_RETRY_MIN,
+        };
+        let (mut emu, write_rx) = TerminalEmulator::new_headless(None);
+        let _ = emu
+            .internal
+            .handler
+            .start_paced_replies(paced_owner(), Box::new(EndlessSmall));
+
+        // The first pump yields at its chunk bound; the next finds the queue
+        // at the message ceiling and stages a chunk.
+        let _ = emu.pump_paced_replies(PumpTrigger::Activity);
+        let _ = emu.pump_paced_replies(PumpTrigger::Activity);
+
+        assert_eq!(write_rx.len(), PACED_REPLY_IN_FLIGHT_MESSAGES);
+        assert_eq!(emu.time_until_paced_retry(), Some(PACED_REPLY_RETRY_MIN));
+        assert_eq!(
+            paced_deadline_for(&emu).capacity(),
+            Some(1),
+            "a staged chunk arms the retry"
+        );
+    }
+
+    #[test]
+    fn paced_deadline_for_fires_at_once_after_a_yield() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        let _ = emu
+            .internal
+            .handler
+            .start_paced_replies(paced_owner(), Box::new(EndlessSmall));
+
+        // The first pump stops at its per-pump chunk bound with more to send.
+        let progress = emu.pump_paced_replies(PumpTrigger::Activity);
+
+        assert_eq!(
+            progress,
+            freminal_terminal_emulator::terminal_handler::PacedProgress::Yielded
+        );
+        assert_eq!(
+            emu.time_until_paced_retry(),
+            Some(std::time::Duration::ZERO)
+        );
+        assert!(
+            paced_deadline_for(&emu).try_recv().is_ok(),
+            "a yielded pump is due immediately"
+        );
+    }
+
+    #[test]
+    fn the_paced_retry_pumps_and_rearms_without_touching_the_idle_deadline() {
+        use freminal_terminal_emulator::terminal_handler::PACED_REPLY_IN_FLIGHT_MESSAGES;
+        let (mut emu, write_rx) = TerminalEmulator::new_headless(None);
+        let _ = emu
+            .internal
+            .handler
+            .start_paced_replies(paced_owner(), Box::new(EndlessSmall));
+        let _ = emu.pump_paced_replies(PumpTrigger::Activity);
+        assert_eq!(write_rx.len(), PACED_REPLY_IN_FLIGHT_MESSAGES);
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, MS_100).capacity(),
+            Some(0),
+            "a staged chunk does not arm the idle wake"
+        );
+
+        // The second pump finds the queue full and stages a chunk.
+        let _ = emu.pump_paced_replies(PumpTrigger::Activity);
+        assert_eq!(write_rx.len(), PACED_REPLY_IN_FLIGHT_MESSAGES);
+        let first_delay = emu.time_until_paced_retry().expect("a chunk is staged");
+
+        // The retry fires with the queue still full: it writes nothing and, as
+        // a timer pump whose last try just failed, backs off.
+        let _ = run_paced_retry(&mut emu);
+        assert_eq!(
+            write_rx.len(),
+            PACED_REPLY_IN_FLIGHT_MESSAGES,
+            "a full queue takes nothing more"
+        );
+        let backed_off = emu.time_until_paced_retry().expect("still staged");
+        assert!(
+            backed_off > first_delay,
+            "the retry backs off: {backed_off:?} after {first_delay:?}"
+        );
+
+        // The writer drains the queue; the next retry writes the staged chunk
+        // and what follows it, and the delay starts over.
+        while write_rx.try_recv().is_ok() {}
+        let next = run_paced_retry(&mut emu);
+
+        assert_eq!(
+            write_rx.len(),
+            PACED_REPLY_IN_FLIGHT_MESSAGES,
+            "the retry wrote a fresh window of chunks"
+        );
+        assert_eq!(next.capacity(), Some(1), "and re-armed for the next one");
+        assert_eq!(
+            emu.time_until_paced_retry(),
+            Some(std::time::Duration::ZERO),
+            "progress yields at once, and the backed-off delay is forgotten"
+        );
+        let _ = emu.pump_paced_replies(PumpTrigger::Activity);
+        assert_eq!(
+            emu.time_until_paced_retry(),
+            Some(freminal_terminal_emulator::terminal_handler::PACED_REPLY_RETRY_MIN),
+            "a blocked pump after progress retries at the minimum delay"
         );
     }
 

@@ -30,8 +30,8 @@ when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`
 | 141 | Misc Protocol Extensions         | v0.13.3   | M     | Complete    | 128, 131                |
 | 103 | Multiple Cursors                 | v0.13.3   | L     | Complete    | 127, 128, 131, 132, 141 |
 | 133 | Shared Consent Prompt            | v0.13.3   | M     | Complete    | None                    |
-| 104 | Kitty Text Sizing (OSC 66)       | v0.13.3   | XL    | Planned     | 129, 134, 103           |
-| 102 | Kitty File Transfer (OSC 5113)   | v0.13.3   | XL    | Planned     | 129, 130, 133           |
+| 104 | Kitty Text Sizing (OSC 66)       | v0.13.3   | XL    | In progress | 129, 134, 103           |
+| 102 | Kitty File Transfer (OSC 5113)   | v0.13.3   | XL    | In progress | 129, 130, 133           |
 | 146 | Kitty Clipboard (OSC 5522)       | v0.13.3   | XL    | Planned     | 102.1–102.4, 133        |
 | 185 | Layout Picker                    | v0.13.3   | S     | Complete    | 184                     |
 | 186 | Kitty Program Status (OSC 7501)  | v0.13.3   | M     | Complete    | 129, 130, 131, 72       |
@@ -974,7 +974,7 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   bypass the count (needs a ruling against R133.5). *Verification:* a test that a withdrawal
   dropped at the cap still removes the prompt. *Scheduling:* Task 102, the first task that
   emits requests and withdrawals. **Scheduled at Task 102's activation (2026-12-18):** subtask
-  102.2 in Phase 0, with the ruling it needs asked as Q102.1.
+  102.2 in Phase 0, with the ruling it needs asked as Q102.1. **Done in 102.2 (2026-12-19).**
 - **Recon corrections (2026-12-17).** `WindowCommandBudget`, `payload_bytes` and the
   Report/Viewport classifier in `post_event` live in `freminal/src/gui/pty.rs`, not in
   `freminal-terminal-emulator/src/io/pty.rs`; a consent request is reply-producing, so it
@@ -1021,7 +1021,7 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
     `AllowedForSession` (R133.4). The password never crosses the wire: the emulator (Task
     146) keeps the per-pane allow-list. The `name` is untrusted: capped, sanitised, shown as the
     program's claim.
-  - **CB4.** A new `type=write` while a previous write waits for permission silently
+  - **CB4 (master).** A new `type=write` while a previous write waits for permission silently
     replaces it; no response for the discarded one. *Coverage:* Emulator-side, the old id is
     forgotten, so its decision is ignored. The stale prompt is withdrawn as in FT5.
   - **CB5.** Paste events (mode 5522, a tentative ancillary spec) hand out a one-time
@@ -1092,8 +1092,9 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `133.C
 
 ## Execution model for Tasks 104, 102 and 146
 
-Recorded at activation (2026-12-18, maintainer: decomposed, not started). Nothing below starts
-until the maintainer says so. Before each subtask, the maintainer answers the questions it cites.
+Recorded at activation (2026-12-18, maintainer: decomposed, not started). On 2026-12-19 the
+maintainer accepted every recommendation (see each task's rulings) and started the work: 102
+Phase 0 and 104 begin now; the rest of 102, and 146, start once Phase 0 merges.
 
 - **Prerequisite for all three: the 186.C4 fix is merged** (branch `fix/osc-payload-free-logs`).
   That fix replaces the per-number `is_program_status` trace redaction in
@@ -1366,6 +1367,11 @@ is recorded as "(differs from kitty)".
 - **Q104.11 — Task 103's extra cursors on block cells.** *Recommendation:* they stay per cell.
   The multiple-cursors protocol addresses cells, so the large-cursor rule (TS21) applies to the
   main cursor only.
+
+**Maintainer rulings (Task 104), 2026-12-19.** Every recommendation is accepted: R104.1–R104.11
+each adopt the recommendation of Q104.1–Q104.11 above, as written. R104.9 closes 134.C28 as
+documented behaviour. Where 104.1 finds that a ruling departs from kitty's observed behaviour,
+the requirement table marks it "(differs from kitty)".
 
 **Order.**
 
@@ -2379,6 +2385,12 @@ question:
   links. Creating a symlink without the privilege replies an error for that file, and nothing
   else fails.
 
+**Maintainer rulings (Task 102), 2026-12-19.** Every recommendation is accepted: R102.1–R102.10
+each adopt the recommendation of Q102.1–Q102.10 above, as written. R102.1 amends R133.5: a
+withdrawal that matches an admitted, unanswered request from the same pane bypasses the budget
+count. R102.3 and R102.4 make the two recorded deviations final (no kitty-1 bypass scheme; writes
+confined to HOME), each marked "(differs from kitty)".
+
 **Order.**
 
 - **Phase 0:** 102.1–102.4 run in order on `task-102/consent-and-pacing`; 102.3 and 102.4 may run
@@ -2416,6 +2428,14 @@ question:
   - The consumer delivers rather than discards, through `test_support`'s `feed_window_commands`
     and `gui_with_windows`.
   - A request refused by the budget is answered `Denied` to its owner.
+- **Done (2026-12-19).** `terminal_handler/consent_requests.rs`: `ConsentRequests` (ids from 1,
+  `checked_add`, never reused), `ConsentOwner` over opaque `SessionKey` / `RequestKey`, and
+  `ConsentReceipt::{Delivered { owner, decision }, Ignored}`. The handler's `request_consent`,
+  `withdraw_consent` and `deliver_consent` replace the emulator's awaited-id set. With no owner
+  subsystem yet, routing means the receipt names the owner; 102.8 and 146.12 dispatch from
+  `deliver_consent`. RIS and DECSTR keep the registry (Q102.6). The consumer arm and the budget
+  refusal share `apply_consent_decision` in `gui/pty.rs`, tested headless and end to end in
+  `consent/wire.rs`.
 
 ### 102.2 — Withdrawal survives a full budget (133.C4)
 
@@ -2427,6 +2447,19 @@ question:
     test 133.C4 names).
   - A withdrawal for an id that was never admitted is still counted.
   - A flood of withdrawals cannot exceed the admitted requests.
+- **Done (2026-12-19).** `gui/pty.rs`: the PTY consumer keeps `AdmittedConsents` (requests its
+  budget admitted, forgotten when the decision arrives or the withdrawal passes), and
+  `admit_window_command` lets a withdrawal of one of them through without the cap check. It is
+  still counted, so the GUI's `release` stays symmetric; the Report counter can exceed the cap
+  by at most the admitted, unanswered requests. Any other withdrawal takes the capped path.
+  The cap-full case is tested at admission; that an admitted withdrawal removes the prompt is
+  the existing `consent/wire.rs` test (`WindowCommandFeed` asserts admission, so it cannot
+  feed through a full cap).
+- **Clarification of R102.1 (maintainer, 2026-12-19).** "Bypasses the budget count" means a
+  matched withdrawal skips the cap check but is still counted, and the GUI releases it like any
+  other command. The Report counter may exceed `MAX_OUTSTANDING_REPORTS` by at most the
+  admitted, unanswered requests. Raised as finding R7 of the Phase 0 adversarial review; no
+  code change.
 
 ### 102.3 — Paced reply stream (Phase 0, shared with 146)
 
@@ -2454,6 +2487,26 @@ question:
   - The wake is armed only while work is pending.
   - Two owners interleave fairly.
   - Cancelling an owner drops its pending chunks.
+- **Done (2026-12-19).** `terminal_handler/paced_replies.rs`: `PacedReplies` runs up to
+  `MAX_PACED_SOURCES` (32) `PacedSource`s, one per `PacedOwner`, round-robin. `write_paced_osc`
+  (`pty_writer.rs`) queues a chunk only within `PACED_REPLY_IN_FLIGHT_BYTES` (1 MiB) and
+  `PACED_REPLY_IN_FLIGHT_MESSAGES` (256, a quarter of the queue). A chunk that does not fit is
+  staged and never counted as dropped. Added on review: one pump queues at most
+  `MAX_PACED_BYTES_PER_PUMP` (1 MiB) and then yields, so parsing and input interleave with a long
+  stream. The consumer pumps at the top of `post_event` and on the idle arm.
+  - **Retry wake:** `idle_wake_delay` takes the paced retry. The delay is 1 ms, doubling to
+    100 ms while blocked, zero after a yield, and `None` when idle.
+  - **Reset:** RIS and DECSTR keep the sources (Q102.6). `reset()`'s DECAWM line moved into
+    `soft_reset_buffer` to stay under `too_many_lines`.
+  - **Benchmarks:** new `bench_paced_replies` (`pump_idle` about 1 ns). Gate against `2986488a`,
+    alternating three passes each, under 5% on every row:
+
+    | Row                                  | Base (mean) | 102.3 (mean) | Change |
+    | ------------------------------------ | ----------- | ------------ | ------ |
+    | `flood_pipeline/seq_batch64`         | 4.96 ms     | 5.11 ms      | +3%    |
+    | `flood_pipeline/seq_batch1`          | 83.2 µs     | 84.2 µs      | +1.2%  |
+    | `parse_osc_heavy/prompts`            | —           | —            | ±1%    |
+    | `handle_incoming_data` 4096 / mixed  | —           | —            | ±1%    |
 
 ### 102.4 — OSC 5113 and 5522 routing shells (Phase 0, shared with 146)
 
@@ -2475,11 +2528,261 @@ question:
   - Each cap at its limit and one past it.
   - Neither number reaches the unknown-OSC path.
   - No body byte reaches any log line (log capture).
+- **Done (2026-12-19).** `OscTarget::{KittyFileTransfer, KittyClipboard}` and
+  `AnsiOscType::{KittyFileTransferRaw, KittyClipboardRaw}`. Both carry an `OscRawBody` whose
+  `Debug` and `Display` show only the length. `OscLimit` caps them at
+  `MAX_OSC_FILE_TRANSFER_BYTES` (16 KiB) and `MAX_OSC_KITTY_CLIPBOARD_BYTES` (64 KiB), inside
+  the classify-once scheme (`LARGEST_PENDING` stays `Large`). The handler ignores both with a
+  length-only `debug!`. Neither number is structural, so both stay redacted in the trace.
+  - **Also updated:** the `string_caps` fuzz target (12 kinds) and the `docs/vt` entries (still
+    `missing`; the description no longer says warn-logged).
+  - **Benchmarks:** gate against 102.3, three alternating passes, within about 1% on every row:
+    `parse_osc_heavy`, `parse_plain_text`, `parse_sgr_heavy`, `handle_incoming_data` and
+    `flood_pipeline`.
+  - **Changelog:** none. Phase 0 changes nothing a user can see; the pull request takes the
+    `no-changelog` label.
+
+### Phase 0 cleanup entries (from the spec-conformance review, 2026-12-19)
+
+The maintainer asked for a spec-conformance review before the adversarial review. It compared
+kitty's `file-transfer-protocol.rst` and `clipboard.rst` (master and `v0.51.1`, fetched
+2026-12-19) against the Phase 0 diff. It found no blocking defect. Each finding is fixed or
+listed below.
+
+- **102.C1 — No benchmark covered the reply path.**
+  - *Surface:* the orchestrator's hot-path gate for Phase 0.
+  - *Impact:* a regression on the query-reply path (DA1, CPR, DSR) was unmeasurable.
+  - *Fix:* group `bench_reply_path` in `buffer_benches.rs`, using only API that exists at the
+    branch base so before/after can be compared.
+  - *Verification:* the final gate table.
+  - *Scheduling:* Phase 0.
+- **102.C2 — An over-cap 5522 packet vanishes silently (review S7).**
+  - *Surface:* `ansi_components/osc.rs` overflow path.
+  - *Impact:* the clipboard spec requires a terminal to discard the whole write on bad data
+    (`EINVAL`) and never to turn corrupted data into apparently valid data. If a dropped `wdata`
+    packet's length is a multiple of 4, the rest of the concatenation still decodes and the write
+    completes corrupted. A dropped `type=write` leaves the client waiting for `DONE`. Q146.4's
+    statement that an over-size `wdata` "surfaces as the following EINVAL" therefore does not
+    hold.
+  - *Fix:* the parser emits a body-free oversize output for 5522 and 5113, which the handler
+    ignores. 146.12 aborts the write on it, and Task 102 decides per S8.
+  - *Verification:* parser and handler tests that an over-cap packet yields exactly one
+    oversize output carrying no body byte.
+  - *Scheduling:* Phase 0. **Done (2026-12-19):** `AnsiOscType::{KittyFileTransferOversize,
+    KittyClipboardOversize}`, emitted once wherever an overflowed 5113/5522 sequence ends (BEL,
+    `ESC \`, bare ESC, C1 ST, and a number caught at the terminator). The handler ignores them
+    with a body-free `debug!`. Other numbers are unchanged. The cap comment's arithmetic is
+    corrected (S16).
+- **102.C10 — A 5113/5522 packet cancelled by CAN or SUB is lost silently.**
+  - *Surface:* found while doing 102.C2. The parser's cancel path (`AnsiOscParserState::Cancelled`)
+    is separate from the overflow path.
+  - *Impact:* the same hazard as 102.C2, from a sender that aborts a packet mid-way: the rest of
+    a clipboard write can still decode, and a file can still end short.
+  - *Fix:* decide with the parsers whether a cancelled 5113/5522 packet emits a body-free
+    "packet lost" output (sharing 102.C2's variants or a sibling), and how 146.12 / 102.11 act
+    on it.
+  - *Verification:* a parser test per cancel byte, in the cap and over it.
+  - *Scheduling:* 102.6 (the 5113 parser) and 146.10 (the 5522 parser). Whichever lands first
+    adds the parser half for both numbers.
+- **102.C3 — An owner could not reach its running paced source (review S10).**
+  - *Surface:* `paced_replies.rs`.
+  - *Impact:* 102.15–102.16 and 146.14 must add to a running stream (the next file, an `EIO`,
+    the closing `OK`/`DONE`). With only `start` (refusing `OwnerBusy`) and `cancel`, every owner
+    would need shared mutable state with its boxed source.
+  - *Fix:* typed access to an owner's own source (`PacedSource: Any`, downcast).
+  - *Verification:* a test that an owner appends to its running source and the order holds.
+  - *Scheduling:* Phase 0. **Done (2026-12-19):** `PacedSource: Any + Send` and
+    `TerminalHandler::paced_source_mut::<S>(owner)`. Added work follows a staged chunk, and the
+    next pump picks it up.
+- **102.C4 — Protocol status replies use the droppable queue (review S13).**
+  - *Surface:* the reply design of 102.8, 102.11 and 146.12 (only streamed data is paced).
+  - *Impact:* the specs require `PROGRESS` after each data packet, and the client "must wait for
+    the canceled response". A send session with `q=0` and a client that is slow to read can pass
+    `REPLY_QUEUE_CAPACITY`, after which `OK`/`CANCELED` are dropped and the client hangs.
+  - *Fix:* each owner sends every one of its replies through its own paced source (enabled by
+    102.C3), never through the droppable path.
+  - *Verification:* a test where a stalled reader receives every status once it reads again.
+  - *Scheduling:* 102.8 (file transfer) and 146.12 (clipboard) adopt it.
+- **102.C5 — Ruling numbers collide with the tie-breaker records (review S15).**
+  - *Surface:* 102.5 and 146.1 say "record as R102.1 / R146.1 onward", which collides with the
+    maintainer rulings of 2026-12-19 on PR #663.
+  - *Fix:* number the tie-breaker records after the rulings (for example R102.11+, R146.10+) and
+    update the "per R102" / "per R146" citations.
+  - *Verification:* `rg 'R102\.|R146\.'` shows no number used twice.
+  - *Scheduling:* when `main` (with PR #663) is merged into this branch, before 102.5 starts.
+  - *Resolved* in that merge: the records start at R102.11 and R146.10, and the citations name
+    the 102.5 / 146.1 records.
+- **102.C6 — Question: an over-cap 5113 packet cannot be attributed to a session (review S8).**
+  - *Impact:* the spec bounds `data` chunks at 4096 bytes only in simple mode. It gives no chunk
+    size for rsync deltas. A dropped `data` packet leaves a file silently short while `end_data`
+    still replies `OK`.
+  - *Options:* (1) 102.5 records the kitten's rsync chunk size (a tie-breaker), and 102.11 fails
+    every send session with a file open when the oversize output of 102.C2 arrives. (2) The
+    oversize output carries a bounded prefix so the `id` can be recovered.
+  - *Recommendation:* (1). It is body-free and the cap has 5 KB of slack.
+  - *Scheduling:* maintainer ruling before 102.6; implemented in 102.11.
+  - *Maintainer ruling (2026-12-19):* option (1). 102.5 records kitten's rsync chunk size, and an
+    over-cap 5113 packet fails every send session that has a file open (102.11).
+- **102.C7 — Question: a budget refusal reads as the user's `Denied` (review S9).**
+  - *Impact:* `refuse_dropped_command` and the GUI's eight-prompts-per-pane cap answer `Denied`,
+    so 5113 would send "User refused the transfer" when nobody was asked, and 5522 cannot choose
+    `EBUSY`.
+  - *Options:* a `ConsentReceipt` variant for "not asked" (no change to R133.4's three decisions)
+    or a fourth decision value.
+  - *Recommendation:* the receipt variant.
+  - *Scheduling:* maintainer ruling. It lands with 102.8 / 146.14, which first map receipts to
+    replies.
+  - *Maintainer ruling (2026-12-19):* add a separate refusal result, distinct from the user's
+    `Denied`. *Done* in Phase 0, because both refusal sites already exist:
+    - `ConsentAnswer::{Decided(ConsentDecision), NotAsked(ConsentNotAsked)}` travels on
+      `InputEvent::Consent`. `InputEvent` does not grow (56 bytes).
+    - `ConsentNotAsked::{ReportBudgetFull, PromptQueueFull}` covers the PTY budget drop and the
+      GUI's per-pane queue cap.
+    - The receipt gains `NotAsked { owner, reason }`.
+    - The user's Cancel still answers `Decided(Denied)`.
+    - A prompt dropped because its pane closed answers nothing, as before.
+    - 102.8 / 146.14 map `NotAsked` to their protocol replies.
+- **102.C8 — Question: replies are framed in 8-bit under S8C1T (review S11).**
+  - *Impact:* both specs name the 7-bit `ESC ]` / `ESC \`. 102.8 and 146.12 plan S8C1T framing
+    (`freminal-reply-path`) without recording "(differs from kitty)". Framing is also chosen per
+    chunk, so an S8C1T change mid-stream changes it part way.
+  - *Options:* record the deviation in `KITTY_PROTOCOL_REFERENCE.md`, or force 7-bit for
+    5113/5522.
+  - *Recommendation:* keep S8C1T framing (the repository rule) and record the deviation.
+  - *Scheduling:* maintainer ruling; recorded in 102.20 / 146.19.
+  - *Maintainer ruling (2026-12-19):* keep S8C1T framing and record it as a deliberate
+    difference from kitty (102.20 / 146.19).
+- **102.C9 — Question: a paced stream starts after a following DA1 (review S14).**
+  - *Impact:* a source started while a read is processed is first pumped at the end of the
+    batch, so a DA1 later in the same read is answered first. Neither spec requires the order,
+    and consent makes most first replies asynchronous. The no-prompt paths are the 5522 MIME
+    list `.` and a 5113 bypass.
+  - *Recommendation:* the opening status of a no-prompt path goes through the owner's source and
+    the handler pumps once right after starting a source, so it precedes a later DA1.
+  - *Scheduling:* maintainer ruling; implemented in 146.14 and 102.9.
+  - *Maintainer ruling (2026-12-19):* deferred to 102.9 / 146.14, as recommended.
+- **102.C11 — Adversarial review of Phase 0 (2026-12-19).** No blocking findings. All fixed
+  except R7, which the maintainer accepted as implemented.
+  - **R1:** the paced retry has its own select arm (`paced_deadline_for`, `run_paced_retry`), so
+    a retry no longer runs scrollback compaction. `idle_wake_delay` is back to its pre-102.3
+    form.
+  - **R2:** `PumpTrigger::{Activity, Timer}`. Only a timer-driven blocked pump backs off.
+  - **R3:** `forward_window_command` and `run_paced_retry` are extracted and tested, so reverting
+    either call site fails a test.
+  - **R4:** `MAX_PENDING_CONSENTS` (32). `request` returns
+    `Err(ConsentRefused::{TooManyPending, IdsExhausted})`.
+  - **R5:** the docs now say the paced ceilings are judged against the whole queue.
+  - **R6:** `MAX_PACED_CHUNKS_PER_PUMP` (256). A pump reaching the message ceiling now yields
+    first, and the next pump blocks.
+  - **R7:** see the R102.1 clarification under 102.2.
+  - **R8:** `ConsentOwner` and `PacedOwner` are merged into `ProtocolOwner`
+    (`terminal_handler/protocol_owner.rs`, with `SessionKey` and `RequestKey`).
+  - **R9:** ten `string_caps` seeds for 5113 and 5522.
+  - **R10:** tests that only restated constants became `const` assertions.
+- **Phase 0 benchmark gate (2026-12-19).** `buffer_benches`, branch base `47e012cf` against
+  `29be5576`. The base binary was built from a `git archive` export with `bench_reply_path`
+  added; each run used a fresh `CRITERION_HOME`, with base and head interleaved and
+  `/proc/loadavg` logged. Values are medians of three passes. Rows marked † are quiet passes
+  4–5 of a five-pass re-run, because another lane's load spiked during the run.
+  - Everything not in the table is within ±3%: `build_snapshot` (all IDs), `parse_cup_writes`,
+    `parse_bursty`†, `reply_path/text_only`† and `sustained_output_at_capacity`.
+  - `parse_sgr_heavy` is 18% faster (the same layout effect).
+  - `bench_paced_replies/pump_idle`, the pump's cost on a pane with no stream, is 0.8 ns.
+
+  | Row (ordinary path)                       | Base     | Head     | Change |
+  | ----------------------------------------- | -------- | -------- | ------ |
+  | `parse_plain_text/parser_push` †          | 16.83 µs | 17.18 µs | +2.1%  |
+  | `parse_plain_text/parser_push_cjk` †      | 17.31 µs | 17.64 µs | +1.9%  |
+  | `parse_plain_text/emoji_zwj_flags` †      | 18.93 µs | 19.79 µs | +4.5%  |
+  | `parse_osc_heavy/hyperlinks`              | 1.319 ms | 1.305 ms | -1.0%  |
+  | `parse_osc_heavy/prompts`                 | 906.9 µs | 882.3 µs | -2.7%  |
+  | `parse_cursor_back/default_modes` †       | 1.053 ms | 1.116 ms | +5.9%  |
+  | `handle_incoming_data_4096`               | 58.11 µs | 56.83 µs | -2.2%  |
+  | `handle_incoming_data_cjk`                | 116.3 µs | 119.0 µs | +2.3%  |
+  | `flood_pipeline/seq_batch1`               | 80.47 µs | 83.47 µs | +3.7%  |
+  | `flood_pipeline/seq_batch64`              | 4.771 ms | 4.894 ms | +2.6%  |
+  | `reply_path/queries_mixed_4096` †         | 67.54 µs | 68.68 µs | +1.7%  |
+
+  - **The one row over 5% (`parse_cursor_back/default_modes`, +5.9%) is code layout, not new
+    work.** Phase 0 changes no parser, CSI or buffer source; the only `ansi.rs` change is a test
+    literal. `perf stat -e instructions:u` (deterministic to ±1k) puts one test-mode iteration
+    at 20.91 M instructions at base and 21.50 M at head (+2.8%). `perf diff` shows why: at the
+    base `recycle_csi_buffers` and `dispatch_csi` are inlined into `ansiparser_inner_csi`,
+    while at head both are out-of-line symbols (`ansiparser_inner_csi` -1.62%,
+    `recycle_csi_buffers` +1.31%, `dispatch_csi` +0.72%). The crate's codegen-unit layout
+    shifted as it grew. Below the 15% stop; reported to the maintainer. Superseded by 102.C12:
+    the orchestrator's pinned re-check put it at +17–21%, and the outlining is now reverted.
+- **102.C12 — Restore inlining on the CSI dispatch path (2026-12-19).**
+  - *Cause:* Phase 0's new modules re-partitioned the crate's codegen units. `dispatch_csi`, its
+    five routing helpers (`plain`, `question`, `greater`, `dollar`, `question_dollar`) and
+    `recycle_csi_buffers` became out-of-line calls, and the `format_raw_csi` closure gained a
+    vtable shim. A build with one codegen unit inlines them again, which confirms the cause.
+  - *Fix:* `#[inline]` on those seven functions, so they stay inlinable however the crate is
+    split. No parser source changed otherwise. `ansiparser_inner_csi` is 2377 bytes (base 2384)
+    and `push_to_limit` is 11105 bytes (base 11105). No CSI, parser or `handle_data` symbol now
+    exists in only one of the two binaries. The OSC parser symbols are larger, from Phase 0's
+    OSC additions; their benches are flat.
+  - *Measurement caveat:* these parser rows are bimodal per process. The same binary runs
+    `default_modes` at about 0.95 ms or about 1.09 ms depending on address layout (ASLR, and the
+    stack offset set by the arguments), so min-of-N compares whichever side drew the fast mode.
+    With ASLR off and identical arguments, results repeat within 0.5%:
+
+    | Row (ASLR off, core 10)      | Base     | Before fix | Fixed    |
+    | ---------------------------- | -------- | ---------- | -------- |
+    | `default_modes_80x24`        | 1.087 ms | 1.116 ms   | 1.080 ms |
+    | `parse_sgr_heavy`            | 53.2 µs  | 43.3 µs    | 43.1 µs  |
+    | `handle_incoming_data_cjk`   | 116.2 µs | 118.3 µs   | 118.0 µs |
+
+    In another ASLR-off run, with a longer filter argument, `default_modes` came out 12.6% faster
+    than base and `parse_sgr_heavy` 6.5% slower. Every other parser, flood and snapshot row was
+    within ±5% of base. The `parse_sgr_heavy` "18% faster" in the gate above is the same layout
+    effect, not a gain.
+- **Final Phase 0 gate (2026-12-19).** `buffer_benches`, base `47e012cf` against `833571db`.
+  Runs are pinned to core 10 with ASLR off, use identical arguments, and alternate three passes;
+  each starts only once PSI `some avg10` is under 2. The figures are medians of the three passes.
+  - Every row is within ±5% of base: all `parse_plain_text`, `parse_osc_heavy`,
+    `parse_cup_writes`, `parse_bursty`, `parse_cursor_back/default_modes`,
+    `handle_incoming_data`, `flood_pipeline`, `reply_path`, `sustained_output_at_capacity` and
+    `build_snapshot` IDs.
+  - The largest are `handle_incoming_data_combining` (+4.4%) and `handle_incoming_data_cjk`
+    (+4.3%). `build_snapshot_80x24_partial_dirty` is
+    +6.3% by minimum but +2.3% by median; one fast base run sets the minimum.
+  - `parse_cursor_back/reverse_wrap` (−17%) and `parse_sgr_heavy` (−13%) are faster here, by the
+    layout effect described under 102.C12.
+  - `paced_replies/pump_idle` is 1.2 ns.
+- **102.C13 — Review of 102.C12 and 102.C7 (2026-12-19).** No blocking findings.
+  - R1: the per-pane cap doc said "denied". Fixed.
+  - R2: a test message said "denied". Fixed.
+  - R3: `forward_window_command` is now `#[must_use]`, and its doc names when it returns `None`.
+  - R4: the `apply_consent_answer` doc now names the not-asked outcome.
+  - R5: a compile-time assertion keeps `InputEvent` at 56 bytes or less.
+  - R6: the C12 commit also carried plan bookkeeping. It cannot be split without rewriting
+    history, so future ruling records go in `docs:` commits.
+- **102.C14 — PR #665 review fixes (2026-12-19).** All five review findings held, and all are
+  fixed.
+  - `drain_64_chunks` now builds a fresh handler and channel per run. Before, the runs shared
+    one queue, and from about the fourth run the timed pump was stalled behind the paced
+    ceiling.
+  - `reply_path` now drops its fixture outside the timed region.
+  - `note_outcome` takes `PumpQueued::{AnyChunk, NoChunk}`, and the bench helper takes
+    `ReplyPayload::{QueriesMixed, TextOnly}`, instead of bool parameters.
+  - The `apply_consent_answer` doc now states that the registry only clears the request and
+    returns a receipt that nothing consumes yet.
+  - The paced-retry test now retries with the queue still full and asserts the backoff. It fails
+    if the retry pumps as `Activity`.
+  - *New bench figures* (core 10, ASLR off, three interleaved passes, medians):
+    - `drain_64_chunks` fell from about 12.3 µs to 8.4 µs, now that the stalled pumps are gone.
+    - `reply_path` reads higher, because each batch's fixtures now stay alive until the batch
+      ends. Against a base built with the same bench code, `queries_mixed_4096` is 71.4 µs
+      against 72.5 µs (−1.5%) and `text_only_4096` is 60.0 µs against 62.1 µs (−3.4%).
+- **S12 (fixed):** CB4 in Task 133's list is master-only text and is now labelled "(master)".
+- **S16:** the 16 KiB cap comment counted the path as 4096 raw bytes; on the wire it is base64
+  (5464 bytes), and the cap still holds. Fixed with 102.C2.
 
 ### 102.5 — Tie-breaker lookup (read-only)
 
 - **Scope:** no code. The spec, plus kitty's and the kitten's observable behaviour (clean room).
-- **What:** record as R102.1 onward:
+- **What:** record as R102.11 onward (numbered after the maintainer rulings R102.1–R102.10):
   - Whether the kitten accepts padded base64 in replies.
   - The exact status strings for each error.
   - The reply, if any, for: an unknown action; a missing required key; a chunk over 4096 bytes; a
@@ -2515,7 +2818,7 @@ question:
   - `base64_string` values accept padded or unpadded input, and must be UTF-8.
   - `n` follows FM1's limits.
   - `d` decodes to at most 4096 bytes (FS6).
-  - `FtReply` serialises with `encode_unpadded`, per R102 on padding.
+  - `FtReply` serialises with `encode_unpadded`, per the 102.5 records on padding.
   - Errors follow R102.
 - **Tests:**
   - The spec's example `ac=send;id=test;n=c29tZWZpbGU=;sz=3;d=AQID`.
@@ -2635,7 +2938,7 @@ question:
   - FX7.
 - **Tests:**
   - A tree with a hard link and both kinds of symlink.
-  - An untranslatable target, per R102.
+  - An untranslatable target, per the 102.5 records.
   - A symlink sent earlier in the session never redirects a later write (FX7).
   - Metadata is applied, and omitted metadata is not.
 
@@ -2670,7 +2973,7 @@ question:
   - The delta is applied into the temporary file.
 - **Tests:**
   - An update of an existing file.
-  - A missing destination falls back per R102.
+  - A missing destination falls back per the 102.5 records.
   - A symlink or multi-link destination is never used as the rsync basis.
   - The signature is paced under a stalled writer.
 
@@ -2947,6 +3250,10 @@ DECRQM `?5522` keeps answering 0 (differs from kitty: OSC 5522 then cannot be de
 - **Q146.9 — Lifetime of the session allow-list.** *Recommendation:* the pane's life (the "same
   tty"). It is not cleared by RIS or DECSTR, and it is never persisted.
 
+**Maintainer rulings (Task 146), 2026-12-19.** Every recommendation is accepted: R146.1–R146.9
+each adopt the recommendation of Q146.1–Q146.9 above, as written. In particular, R146.2 signs off
+paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations.
+
 **Order.**
 
 - 146.1 and 146.2 are read-only and come first.
@@ -2962,7 +3269,7 @@ DECRQM `?5522` keeps answering 0 (differs from kitty: OSC 5522 then cannot be de
 
 - **Scope:** no code. xterm's `ctlseqs` and `charproc.c` (cited, never copied), the kitty spec, and
   kitty's observable behaviour (clean room).
-- **What:** record as R146.1 onward:
+- **What:** record as R146.10 onward (numbered after the maintainer rulings R146.1–R146.9):
   - **OSC 52 in xterm:** how each selection character maps (`c`, `p`, `q`, `s`, `0`–`7`),
     including the default when `Pc` is empty and what `s` means; whether empty data clears; what
     invalid base64 and non-UTF-8 data do; and the reply format for several selections.
@@ -3005,7 +3312,7 @@ DECRQM `?5522` keeps answering 0 (differs from kitty: OSC 5522 then cannot be de
   - `docs/vt/sequences/osc/osc-52.toml`.
   - Tests.
 - **What:**
-  - O52a–O52d per R146.
+  - O52a–O52d per the 146.1 records.
   - A selection with no backend support (PRIMARY off Linux): queries reply with an empty payload,
     and writes are ignored.
   - The raw-body `debug!` line goes, unless the merged 186.C4 fix already removed it.
@@ -3013,8 +3320,8 @@ DECRQM `?5522` keeps answering 0 (differs from kitty: OSC 5522 then cannot be de
   - Each selection character.
   - Selections `0`–`7`.
   - The all-digit payload `1234` is written.
-  - Empty data per R146.
-  - Non-UTF-8 data per R146.
+  - Empty data per the 146.1 records.
+  - Non-UTF-8 data per the 146.1 records.
   - A PRIMARY query and a PRIMARY write.
   - Framed replies.
   - No payload in any log line.
@@ -3730,7 +4037,8 @@ in `font_manager.rs` to make a face's shaper entry `None`, then a log-capture te
 real toast pass. Verification: the test fails with the old `{text:?}` line. Scheduled: the
 orchestrator's review of this branch (approve the hook and do it here, or close it as covered
 by reading, as the final review judged). The `open::that` failure line in `link_open.rs` is the
-same case and needs a real opener to reach, so it is covered by reading.
+same case and needs a real opener to reach, so it is covered by reading. **Closed 2026-12-19 (maintainer): covered by
+reading; no test hook.**
 
 Verification: 15310 tests, clippy, machete, fmt, `check-docs`, `check-windows`, `fuzz-replay`.
 

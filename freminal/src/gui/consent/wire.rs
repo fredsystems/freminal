@@ -102,8 +102,8 @@ mod tests {
 
     use crossbeam_channel::Receiver;
     use freminal_common::buffer_states::consent::{
-        ClipboardLocation, ClipboardOperation, ConsentDecision, ConsentId, ConsentProtocol,
-        SessionChoice,
+        ClipboardLocation, ClipboardOperation, ConsentAnswer, ConsentDecision, ConsentId,
+        ConsentNotAsked, ConsentProtocol, SessionChoice,
     };
     use freminal_common::buffer_states::window_manipulation::WindowManipulation;
     use freminal_common::config::Config;
@@ -441,10 +441,10 @@ mod tests {
         outcome
     }
 
-    fn decisions(rx: &Receiver<InputEvent>) -> Vec<(u64, ConsentDecision)> {
+    fn decisions(rx: &Receiver<InputEvent>) -> Vec<(u64, ConsentAnswer)> {
         rx.try_iter()
             .filter_map(|event| match event {
-                InputEvent::Consent { id, decision } => Some((id.get(), decision)),
+                InputEvent::Consent { id, answer } => Some((id.get(), answer)),
                 _ => None,
             })
             .collect()
@@ -460,7 +460,7 @@ mod tests {
 
         assert_eq!(
             decisions(&panes[0][1].input),
-            vec![(7, ConsentDecision::Allowed)]
+            vec![(7, ConsentAnswer::Decided(ConsentDecision::Allowed))]
         );
         assert_eq!(
             decisions(&panes[0][0].input),
@@ -468,6 +468,64 @@ mod tests {
             "the other pane hears nothing"
         );
         assert_eq!(queued(&gui, 1), 0);
+    }
+
+    #[test]
+    fn a_request_from_the_handler_is_prompted_and_its_decision_is_delivered_to_the_owner() {
+        use freminal_terminal_emulator::interface::TerminalEmulator;
+        use freminal_terminal_emulator::terminal_handler::{
+            ConsentReceipt, ProtocolOwner, SessionKey,
+        };
+
+        let (mut gui, panes) = app(&[1]);
+        let (mut emulator, _pty_rx) = TerminalEmulator::new_headless(None);
+        let owner = ProtocolOwner::FileTransfer(SessionKey::new(11));
+        let id = emulator
+            .internal
+            .handler
+            .request_consent(
+                ConsentProtocol::file_send(),
+                SessionChoice::NotOffered,
+                owner,
+            )
+            .expect("an id");
+        for command in emulator.internal.handler.take_window_commands() {
+            panes[0][0].feed.send(WindowCommand::Report(command));
+        }
+
+        pass(&mut gui, 1, None, &RecordingSink::default());
+        assert_eq!(
+            queued(&gui, 1),
+            1,
+            "the request reaches the GUI as a prompt"
+        );
+        decide(&mut gui, 1, key(egui::Key::Enter, egui::Modifiers::CTRL));
+
+        let mut receipts = Vec::new();
+        for event in panes[0][0].input.try_iter() {
+            if let InputEvent::Consent { id, answer } = event {
+                receipts.push(crate::gui::pty::apply_consent_answer(
+                    &mut emulator,
+                    id,
+                    answer,
+                ));
+            }
+        }
+        assert_eq!(
+            receipts,
+            vec![ConsentReceipt::Delivered {
+                owner,
+                decision: ConsentDecision::Allowed,
+            }]
+        );
+        assert_eq!(
+            emulator
+                .internal
+                .handler
+                .deliver_consent(id, ConsentAnswer::Decided(ConsentDecision::Allowed)),
+            ConsentReceipt::Ignored,
+            "the request is no longer pending"
+        );
     }
 
     #[test]
@@ -480,7 +538,7 @@ mod tests {
 
         assert_eq!(
             decisions(&panes[0][0].input),
-            vec![(3, ConsentDecision::Denied)]
+            vec![(3, ConsentAnswer::Decided(ConsentDecision::Denied))]
         );
     }
 
@@ -530,12 +588,15 @@ mod tests {
 
         assert_eq!(
             decisions(&panes[0][0].input),
-            vec![(4, ConsentDecision::AllowedForSession)]
+            vec![(
+                4,
+                ConsentAnswer::Decided(ConsentDecision::AllowedForSession)
+            )]
         );
     }
 
     #[test]
-    fn a_pane_that_asks_over_the_queue_cap_is_denied_and_the_rest_are_queued() {
+    fn a_pane_that_asks_over_the_queue_cap_is_not_asked_and_the_rest_are_queued() {
         use crate::gui::consent::MAX_QUEUED_CONSENT_PER_PANE;
         let (mut gui, panes) = app(&[1]);
         for id in 0..=MAX_QUEUED_CONSENT_PER_PANE {
@@ -551,7 +612,7 @@ mod tests {
             decisions(&panes[0][0].input),
             vec![(
                 u64::try_from(MAX_QUEUED_CONSENT_PER_PANE).unwrap_or(0),
-                ConsentDecision::Denied
+                ConsentAnswer::NotAsked(ConsentNotAsked::PromptQueueFull)
             )]
         );
     }

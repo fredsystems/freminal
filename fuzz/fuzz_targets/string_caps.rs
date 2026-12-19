@@ -12,8 +12,8 @@
 //!
 //! - byte 0 picks the introducer, modulo `KINDS.len()`: APC (kitty graphics
 //!   and other), OSC 2 (title), OSC 52 (clipboard), OSC 66 (text sizing),
-//!   OSC 1337 (iTerm2 file), DCS (sixel, tmux passthrough, other) and CSI
-//!   parameters;
+//!   OSC 1337 (iTerm2 file), OSC 5113 (kitty file transfer), OSC 5522 (kitty
+//!   clipboard), DCS (sixel, tmux passthrough, other) and CSI parameters;
 //! - byte 1 picks the terminator: none (the string stays open), `ESC \`, BEL
 //!   (an OSC terminator; ST for the other introducers) or CAN (abort);
 //! - bytes 2 and 3 are a little-endian `u16` that sets the body length: below
@@ -66,8 +66,8 @@ use freminal_terminal_emulator::ansi_components::apc::MAX_APC_BYTES;
 use freminal_terminal_emulator::ansi_components::csi::MAX_CSI_BYTES;
 use freminal_terminal_emulator::ansi_components::dcs::MAX_DCS_BYTES;
 use freminal_terminal_emulator::ansi_components::osc::{
-    MAX_OSC_BYTES, MAX_OSC_CLIPBOARD_BYTES, MAX_OSC_LARGE_BYTES, MAX_OSC_TEXT_SIZING_BYTES,
-    MAX_TITLE_BYTES,
+    MAX_OSC_BYTES, MAX_OSC_CLIPBOARD_BYTES, MAX_OSC_FILE_TRANSFER_BYTES,
+    MAX_OSC_KITTY_CLIPBOARD_BYTES, MAX_OSC_LARGE_BYTES, MAX_OSC_TEXT_SIZING_BYTES, MAX_TITLE_BYTES,
 };
 use freminal_terminal_emulator::ansi_components::osc_clipboard::MAX_OSC52_WRITE_BYTES;
 use freminal_terminal_emulator::interface::TerminalEmulator;
@@ -98,7 +98,7 @@ struct Kind {
 }
 
 /// The introducers a spec can pick.
-const KINDS: [Kind; 11] = [
+const KINDS: [Kind; 13] = [
     Kind {
         open: b"\x1b_G",
         cap: MAX_APC_BYTES,
@@ -142,6 +142,14 @@ const KINDS: [Kind; 11] = [
     Kind {
         open: b"\x1b]66;s=2;",
         cap: MAX_OSC_TEXT_SIZING_BYTES,
+    },
+    Kind {
+        open: b"\x1b]5113;",
+        cap: MAX_OSC_FILE_TRANSFER_BYTES,
+    },
+    Kind {
+        open: b"\x1b]5522;",
+        cap: MAX_OSC_KITTY_CLIPBOARD_BYTES,
     },
 ];
 

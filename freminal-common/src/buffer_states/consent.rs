@@ -266,6 +266,27 @@ pub enum ConsentDecision {
     Denied,
 }
 
+/// Why a consent request was refused without the user being asked.
+///
+/// Distinct from [`ConsentDecision::Denied`], which is the user's own answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsentNotAsked {
+    /// The PTY thread's budget of outstanding reports was full, so the request
+    /// was dropped before the GUI saw it.
+    ReportBudgetFull,
+    /// The GUI's prompt queue for the pane was full, so no prompt was shown.
+    PromptQueueFull,
+}
+
+/// How a consent request was settled: the user decided, or nobody was asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsentAnswer {
+    /// The user answered the prompt.
+    Decided(ConsentDecision),
+    /// No prompt was shown, for this reason.
+    NotAsked(ConsentNotAsked),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

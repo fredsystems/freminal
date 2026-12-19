@@ -462,6 +462,9 @@ impl FreminalAnsiParser {
     /// oversized capacity released). Call this before `self.inner` stops
     /// being `Csi` by any route; the sub-parser's own diagnostics are gone
     /// afterwards, so log first.
+    // Hot CSI path: keeps this inlinable into its callers regardless of how
+    // the crate is split into codegen units.
+    #[inline]
     fn recycle_csi_buffers(&mut self) {
         if let ParserInner::Csi(parser) = &mut self.inner {
             self.csi_buffers = parser.take_buffers();
@@ -4072,7 +4075,7 @@ mod tests {
 
     /// Sequences that emit nothing and are not invalid.
     const SILENT_SEQUENCES: [&[u8]; 4] = [
-        b"\x1b]5113;x\x07",
+        b"\x1b]5114;x\x07",
         b"\x1b]7501;state=paused:app=SECRETSECRET\x07",
         b"\x1b[z",
         b"\x1b(Z",
