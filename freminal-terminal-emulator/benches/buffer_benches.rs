@@ -2238,6 +2238,97 @@ fn report_emulator_memory(label: &str, state: &str, emulator: &TerminalEmulator)
 }
 
 // ---------------------------------------------------------------
+// bench_reply_path
+//
+// The PTY reply path: queries in the output stream answered by the handler on
+// the PTY thread (`write_csi_response` / `write_osc_response` ->
+// `write_bytes_to_pty` -> bounded `try_send` with the `reply_budget` byte
+// counter), wired as the real PTY path wires it.
+//
+// - `queries_mixed_4096`: about 4 KiB of ordinary lines interleaved with DA1,
+//   DSR (status and cursor position) and an OSC 10 colour query.
+// - `text_only_4096`: the same lines without queries, the control.
+//
+// Each iteration gets a fresh state bound to its own empty bounded channel and
+// a zero byte counter, so no reply is dropped; the fixture is built in setup
+// and the timed region is `handle_incoming_data` alone.
+// ---------------------------------------------------------------
+
+/// About 4 KiB of output: lines of text, each optionally followed by a block of
+/// queries the handler answers.
+fn reply_path_payload(with_queries: bool) -> Vec<u8> {
+    let line = b"Hello, world! This is a plain ASCII line with no escapes.\r\n";
+    let queries: &[u8] = b"\x1b[c\x1b[6n\x1b[5n\x1b]10;?\x1b\\";
+    let mut out = Vec::with_capacity(4096 + queries.len());
+    while out.len() < 4096 {
+        out.extend_from_slice(line);
+        if with_queries {
+            out.extend_from_slice(queries);
+        }
+    }
+    out
+}
+
+fn bench_reply_path(c: &mut Criterion) {
+    use freminal_common::pty_write::PtyWrite;
+    use freminal_terminal_emulator::interface::REPLY_QUEUE_CAPACITY;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    /// A state wired to a bounded reply channel and byte counter, as the real
+    /// PTY path wires its handler.
+    fn fixture() -> (
+        TerminalState,
+        crossbeam_channel::Receiver<PtyWrite>,
+        Arc<AtomicUsize>,
+    ) {
+        let (tx, rx) = crossbeam_channel::bounded(REPLY_QUEUE_CAPACITY);
+        let queued = Arc::new(AtomicUsize::new(0));
+        let mut state = TerminalState::new(tx, None);
+        state.handler.set_reply_budget(Arc::clone(&queued));
+        (state, rx, queued)
+    }
+
+    let mut group = c.benchmark_group("bench_reply_path");
+
+    for (id, with_queries) in [("queries_mixed_4096", true), ("text_only_4096", false)] {
+        let payload = reply_path_payload(with_queries);
+
+        // Outside timing: queries are answered, nothing is dropped, and the
+        // byte counter saw the replies.
+        {
+            let (mut state, rx, queued) = fixture();
+            state.handle_incoming_data(&payload);
+            assert_eq!(state.handler.dropped_replies(), 0);
+            if with_queries {
+                assert!(!rx.is_empty(), "queries must be answered");
+                assert!(queued.load(Ordering::Relaxed) > 0);
+            } else {
+                assert_eq!(rx.len(), 0, "text alone must not be answered");
+            }
+        }
+
+        group.throughput(Throughput::Bytes(
+            u64::try_from(payload.len()).unwrap_or(u64::MAX),
+        ));
+        group.bench_function(id, |b| {
+            b.iter_batched(
+                fixture,
+                |(mut state, rx, queued)| {
+                    state.handle_incoming_data(&payload);
+                    std::hint::black_box((&state, &rx, &queued));
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // Criterion bootstrap
 // ---------------------------------------------------------------
 criterion_group!(
@@ -2264,6 +2355,7 @@ criterion_group!(
         bench_build_snapshot_images,
         bench_kitty_place,
         bench_paced_replies,
+        bench_reply_path,
         bench_insert_text_over_images,
         bench_sustained_output_at_capacity,
         bench_flood_pipeline,
