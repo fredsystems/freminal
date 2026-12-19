@@ -2154,6 +2154,14 @@ becomes a scheduled `104.CN` entry.
     (2.55–2.62 M ns base, 2.61–2.62 M ns new) and identical page faults (1,312,325). Both trees
     show the slow mode in some launches. This is placement noise, not a cost of this change, and
     104.15 re-checks it.
+- **104.C6 — OSC 66 cap after the Task 102 Phase 0 merge.** Surface: the merge of `main`
+  (`b5068f6f`), which changed the pending-selector logic in `ansi_components/osc.rs`. No test
+  covered OSC 66 with its number padded past the smallest cap or split across writes. Impact: a
+  regression would buffer or drop OSC 66 bodies under the wrong cap. Scope: tests in
+  `ansi_components/osc.rs`. Approach: add the two tests. Verification: both fail when `for_body`
+  classifies 66 as the default. Scheduling: before 104.11. **Done (2026-12-19).**
+  `padded_osc_66_keeps_the_text_sizing_cap` and
+  `osc_66_split_across_writes_keeps_the_text_sizing_cap`. The behaviour was already correct.
 
 ## Task 102 — Kitty File Transfer (OSC 5113) (v0.13.3; decomposed 2026-12-18, not started)
 

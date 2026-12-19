@@ -3526,6 +3526,75 @@ mod tests {
     }
 
     #[test]
+    fn padded_osc_66_keeps_the_text_sizing_cap() {
+        // Enough leading zeros to put the body past the smallest cap before the
+        // number is complete: the text sizing cap must still apply at `;`.
+        for lead in [&b""[..], b"+"] {
+            let introducer = padded(lead, MAX_OSC_PROGRAM_STATUS_BYTES + 8, b"66;s=2;");
+            let (mut parser, max_held) = push_all(&introducer);
+            assert!(max_held <= MAX_OSC_PROGRAM_STATUS_BYTES + 1, "{max_held}");
+            assert_eq!(parser.limit, OscLimit::TextSizing, "{lead:?}");
+            let room = MAX_OSC_TEXT_SIZING_BYTES - introducer.len();
+            for _ in 0..room {
+                assert_eq!(parser.push(b'a'), ParserOutcome::Continue);
+            }
+            assert_eq!(parser.state, AnsiOscParserState::Params, "{lead:?}");
+            let mut at = Vec::new();
+            parser.ansiparser_inner_osc(0x07, &mut at);
+            assert!(
+                matches!(
+                    at.as_slice(),
+                    [TerminalOutput::OscResponse(AnsiOscType::TextSizing(..))]
+                ),
+                "{lead:?}: {at:?}"
+            );
+
+            // One byte more is over the cap and dropped.
+            let (mut parser, _) = push_all(&introducer);
+            for _ in 0..=room {
+                assert_eq!(parser.push(b'a'), ParserOutcome::Continue);
+            }
+            assert!(
+                matches!(
+                    parser.state,
+                    AnsiOscParserState::Overflow { total, .. }
+                        if total == MAX_OSC_TEXT_SIZING_BYTES + 1
+                ),
+                "{lead:?}"
+            );
+            assert_eq!(parser.params.capacity(), 0);
+        }
+    }
+
+    #[test]
+    fn osc_66_split_across_writes_keeps_the_text_sizing_cap() {
+        // The number split between reads, plain and padded past the smallest
+        // cap: the sequence is still recognised and capped as OSC 66.
+        for zeros in [0, MAX_OSC_PROGRAM_STATUS_BYTES + 8] {
+            let mut first = b"\x1b]".to_vec();
+            first.extend(padded(b"", zeros, b"6"));
+            let mut parser = FreminalAnsiParser::new();
+            assert_eq!(parser.push(&first), []);
+            let output = parser.push(b"6;s=2;ab\x07");
+            assert!(
+                matches!(
+                    output.as_slice(),
+                    [TerminalOutput::OscResponse(AnsiOscType::TextSizing(..))]
+                ),
+                "{zeros}: {output:?}"
+            );
+
+            // Over the cap across the same split: dropped.
+            let mut parser = FreminalAnsiParser::new();
+            assert_eq!(parser.push(&first), []);
+            let mut rest = b"6;s=2;".to_vec();
+            rest.resize(MAX_OSC_TEXT_SIZING_BYTES + 1 - (first.len() - 2), b'a');
+            rest.push(0x07);
+            assert_eq!(parser.push(&rest), [], "{zeros}");
+        }
+    }
+
+    #[test]
     fn padded_osc_1337_keeps_the_large_cap() {
         for lead in [&b""[..], b"+"] {
             let body = padded(lead, 4093, b"1337;File=inline=1:");
