@@ -28,6 +28,14 @@
 //! carries (an id, a name, data, the bypass password) is ever logged.
 
 mod bypass;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "TODO(102.11): nothing in a session calls the write helpers yet"
+    )
+)]
+mod fs_write;
 mod session;
 
 #[cfg(test)]

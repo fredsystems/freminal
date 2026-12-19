@@ -96,6 +96,7 @@ pub use file_transfer::{MAX_FT_RECEIVE_SPECS, MAX_FT_SESSIONS_PER_DIRECTION};
 mod graphics_iterm2;
 mod graphics_kitty;
 mod graphics_sixel;
+mod host_fs;
 mod input_reporting_reset;
 pub use input_reporting_reset::InputReportingReset;
 mod kitty_keyboard_stack;

@@ -2616,6 +2616,26 @@ listed below.
     destination.
   - The temporary file sits beside the destination, and the rename is atomic.
   - On Windows, path classification, checked with `check-windows`.
+- **Done (2026-12-19).** `terminal_handler/host_fs.rs` holds the four helpers, moved unchanged,
+  with its own `HostFileError` that graphics converts (`From`), so graphics behaviour and logs
+  are unchanged. `file_transfer/fs_write.rs`: `DestinationRoot` (HOME as given and canonical),
+  `resolve_destination` (`~/`, HOME-relative names per R102.16, `/C:/` on Windows through
+  `classify_windows_path`, lexical `..`, confinement strictly inside HOME, the forbidden
+  prefixes; on Windows also `:` in a component and DOS device names), `prepare_parent` /
+  `ensure_directory` (one `create_dir` per missing component, every existing directory
+  canonicalised and confined before anything is created below it, the session-symlink check
+  for FX7), and `StagedFile` (`.freminal-ft-` temp beside the destination, `0600`) /
+  `StagedPath` (no open fd after `finish_data`; `commit` is an atomic rename that replaces a
+  symlink or hard link at the destination rather than writing through it, which is how FX2
+  holds; dropping either deletes the temp). Errors are `FtError` codes; logs carry the
+  `ErrorKind` only.
+  - **R102.35 — Pre-existing symlinked directories inside HOME.** A directory on the way that is a
+    symlink made before the session is followed when its canonical target stays inside HOME,
+    and refused otherwise (kitty follows any). A local process running as the user could swap a
+    directory for a symlink between the check and the `create_dir`; such a process can already
+    write anywhere the user can, so this is outside the remote threat the confinement answers.
+  - The module carries `expect(dead_code, reason = "TODO(102.11) ...")` until 102.11 wires it in;
+    102.11 removes it.
 
 ### 102.11 — Send direction: files, directories, compression
 
