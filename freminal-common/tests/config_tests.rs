@@ -9,13 +9,13 @@ use freminal_common::config::{
 };
 use std::io::Write;
 use std::path::Path;
-use tempfile::NamedTempFile;
 
 /// Helper: write TOML content to a temp file and load it via `load_config`.
 // Test helper; not a #[test] fn, so clippy.toml's allow-*-in-tests does not cover it.
 #[allow(clippy::expect_used)]
 fn load_from_toml(toml: &str) -> Result<Config, freminal_common::config::ConfigError> {
-    let mut file = NamedTempFile::new().expect("failed to create temp file");
+    let mut file =
+        freminal_common::test_temp::named_temp_file().expect("failed to create temp file");
     file.write_all(toml.as_bytes())
         .expect("failed to write temp file");
     load_config(Some(file.path()))
@@ -439,7 +439,8 @@ fn explicit_config_path_that_exists_loads_successfully() {
         [scrollback]
         limit = 7777
     ";
-    let mut file = NamedTempFile::new().expect("failed to create temp file");
+    let mut file =
+        freminal_common::test_temp::named_temp_file().expect("failed to create temp file");
     file.write_all(toml.as_bytes())
         .expect("failed to write temp file");
 
@@ -609,7 +610,7 @@ fn file_log_level_absent_in_toml_defaults_to_info() {
 
 #[test]
 fn save_default_config_to_explicit_path_creates_valid_file() {
-    let dir = tempfile::tempdir().expect("failed to create temp dir");
+    let dir = freminal_common::test_temp::tempdir().expect("failed to create temp dir");
     let path = dir.path().join("config.toml");
 
     let cfg = Config::default();
@@ -625,7 +626,7 @@ fn save_default_config_to_explicit_path_creates_valid_file() {
 
 #[test]
 fn save_config_round_trips_custom_values() {
-    let dir = tempfile::tempdir().expect("failed to create temp dir");
+    let dir = freminal_common::test_temp::tempdir().expect("failed to create temp dir");
     let path = dir.path().join("custom.toml");
 
     let mut cfg = Config::default();
@@ -649,7 +650,7 @@ fn save_config_round_trips_custom_values() {
 
 #[test]
 fn save_config_creates_parent_directories() {
-    let dir = tempfile::tempdir().expect("failed to create temp dir");
+    let dir = freminal_common::test_temp::tempdir().expect("failed to create temp dir");
     let path = dir.path().join("nested").join("deep").join("config.toml");
 
     let cfg = Config::default();
@@ -659,7 +660,7 @@ fn save_config_creates_parent_directories() {
 
 #[test]
 fn save_config_rejects_invalid_config() {
-    let dir = tempfile::tempdir().expect("failed to create temp dir");
+    let dir = freminal_common::test_temp::tempdir().expect("failed to create temp dir");
     let path = dir.path().join("bad.toml");
 
     let mut cfg = Config::default();
@@ -672,7 +673,7 @@ fn save_config_rejects_invalid_config() {
 
 #[test]
 fn save_config_output_is_valid_toml() {
-    let dir = tempfile::tempdir().expect("failed to create temp dir");
+    let dir = freminal_common::test_temp::tempdir().expect("failed to create temp dir");
     let path = dir.path().join("check.toml");
 
     let cfg = Config::default();
@@ -685,7 +686,7 @@ fn save_config_output_is_valid_toml() {
 
 #[test]
 fn save_then_modify_then_save_overwrites() {
-    let dir = tempfile::tempdir().expect("failed to create temp dir");
+    let dir = freminal_common::test_temp::tempdir().expect("failed to create temp dir");
     let path = dir.path().join("overwrite.toml");
 
     let cfg = Config::default();
@@ -703,7 +704,7 @@ fn save_then_modify_then_save_overwrites() {
 fn save_config_preserves_none_shell_path() {
     // When shell.path is None, it should not appear in the TOML output
     // (thanks to skip_serializing_if = "Option::is_none").
-    let dir = tempfile::tempdir().expect("failed to create temp dir");
+    let dir = freminal_common::test_temp::tempdir().expect("failed to create temp dir");
     let path = dir.path().join("no_shell.toml");
 
     let cfg = Config::default();
@@ -795,7 +796,7 @@ fn managed_by_absent_defaults_to_none() {
 
 #[test]
 fn managed_by_not_serialized_when_none() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = freminal_common::test_temp::tempdir().expect("temp dir");
     let path = dir.path().join("managed_none.toml");
 
     let cfg = Config::default();
@@ -810,7 +811,7 @@ fn managed_by_not_serialized_when_none() {
 
 #[test]
 fn managed_by_preserved_through_save_reload() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = freminal_common::test_temp::tempdir().expect("temp dir");
     let path = dir.path().join("managed_roundtrip.toml");
 
     let cfg = Config {
@@ -848,14 +849,14 @@ fn managed_by_backward_compat_old_configs_load_fine() {
 
 #[test]
 fn config_is_writable_for_nonexistent_file_in_writable_dir() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = freminal_common::test_temp::tempdir().expect("temp dir");
     let path = dir.path().join("does_not_exist.toml");
     assert!(config_is_writable(Some(&path)));
 }
 
 #[test]
 fn config_is_writable_for_existing_writable_file() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = freminal_common::test_temp::tempdir().expect("temp dir");
     let path = dir.path().join("writable.toml");
     std::fs::write(&path, "version = 1\n").expect("write");
     assert!(config_is_writable(Some(&path)));
@@ -866,7 +867,7 @@ fn config_is_writable_for_existing_writable_file() {
 fn config_is_not_writable_for_readonly_file() {
     use std::os::unix::fs::PermissionsExt;
 
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = freminal_common::test_temp::tempdir().expect("temp dir");
     let path = dir.path().join("readonly.toml");
     std::fs::write(&path, "version = 1\n").expect("write");
 
@@ -881,7 +882,7 @@ fn config_is_not_writable_for_readonly_file() {
 fn config_is_not_writable_for_nonexistent_file_in_readonly_dir() {
     use std::os::unix::fs::PermissionsExt;
 
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = freminal_common::test_temp::tempdir().expect("temp dir");
     let path = dir.path().join("cannot_create.toml");
 
     // Make the directory read-only so the file cannot be created.

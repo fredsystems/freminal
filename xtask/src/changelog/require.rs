@@ -609,7 +609,7 @@ mod tests {
     /// `files` (each written with the text `x`).
     #[cfg(unix)]
     fn repository_with_added(files: &[&str]) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         git(dir.path(), &["init", "-q"]);
         std::fs::write(dir.path().join("README.md"), "x").unwrap();
         git(dir.path(), &["add", "-A"]);

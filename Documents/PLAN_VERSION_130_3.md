@@ -1314,6 +1314,9 @@ from five GUI sites and creates the directory as a side effect, which is how
 - **Tests:** the `session.rs` tests run against a temporary directory and the real one is
   never resolved under `cfg(test)` (assert through the injected path); save and discovery
   use the injected directory.
+- **Done (2026-12-17).** `main` resolves the directory once; `FreminalGui::layout_library_dir`
+  replaces every GUI call; `gui_with_layout_library` gives tests a temporary one. The
+  `DeleteLayout` arm became `delete_layout` so its refresh is testable. Eight new tests.
 
 ### 185.2 — One load function
 
@@ -1322,6 +1325,8 @@ from five GUI sites and creates the directory as a side effect, which is how
 - **What:** extract "read, resolve, queue, toast" from the menu closure; the menu calls it.
 - **Tests:** success queues the resolved layout and toasts; a bad file raises the error
   toast and queues nothing.
+- **Done (2026-12-17).** `FreminalGui::queue_layout_load` in `layout_ops.rs` (where the
+  layout apply already lives); the menu closure calls it. Two tests.
 
 ### 185.3 — The picker
 
@@ -1337,6 +1342,10 @@ from five GUI sites and creates the directory as a side effect, which is how
   presence transitions.
 - **Coordination:** Task 133 also changes `ui_overlay_open` and `DismissiblePresence`;
   whichever merges second rebases and resolves.
+- **Done (2026-12-18).** `layout_picker.rs` holds `LayoutPicker` (an `Option` of its state,
+  no bool) on `PerWindowState`; `LoadLayout` opens it and costs a frame; a choice goes
+  through `queue_layout_load`. Registered in `ui_overlay_open` and `DismissiblePresence`.
+  Twenty new tests, six of them headless egui frames.
 
 ### 185.4 — Documentation
 
@@ -1344,10 +1353,59 @@ from five GUI sites and creates the directory as a side effect, which is how
   `freminal-common/src/keybindings.rs` (the `LoadLayout` doc comment, exported by
   `site-data`), `docs/layouts.md`, a `changelog.d/` fragment, `cargo xtask site-data` still
   generating, `cargo xtask lint-markdown`.
+- **Done (2026-12-18).** `load_layout` documented in `config_example.toml`, its doc comment
+  and `docs/layouts.md` (example key `Ctrl+Alt+O`, free of defaults); `changelog.d/layout-picker.toml`.
+  `site-data` generates (21 files); `lint-markdown` clean.
 
 ### 185.5 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `185.CN` entry.
+
+- **Done (2026-12-18).** No blocking findings. Fixed: R1 (the picker is not drawn while
+  another dialog is open), R2 (`modal_open` / `modal_other_than_layout_picker_open`, tested),
+  R3 (a misplaced test doc line), R4 (a dead match arm), R5 (keys in press order, only
+  unmodified presses taken, applied after the filter takes the frame's text), R6 (a headless
+  row-click test, which also widened rows to the full list width). The one pre-existing gap
+  it found is 185.C1.
+
+A second `reviewer` pass over the fixes (R7–R11) found nothing blocking. Fixed: R7
+(`deliver_pending_raw_keys`, tested through `ShowHarness` with the real `show()`), R8 (all
+seven dialogs in the modal-predicate test), R9 (the picker also yields to an open menu
+dropdown or tab-bar popup), R10 (the background-tab latch is documented), R11 (the test finds
+the picker window by its title-derived id; the fixed id is gone).
+
+### 185.6 — PR #653 review fixes
+
+- **Done (2026-12-18).** Four review findings fixed. Whether another dialog covers the picker
+  is sampled before any dialog draws (`PickerCover`), so the Escape that closes the Save
+  Layout prompt or the tab rename editor no longer also closes the picker. The picker's
+  full-present trigger is documented as boundable with work. Up/Down scroll the highlighted
+  row into view. `layout_row` takes `LayoutRowSelection`, not a bool. Four new tests.
+
+### 185.7 — Yield to search and the history palette
+
+- **Done (2026-12-18).** PR #653 review, round 2. Edit → Find can open search under an open
+  picker, and `load_layout` can open the picker while search is open, so the two text fields
+  could fight for focus. `picker_cover` and the live re-check now also treat a search bar or
+  command-history palette open on any pane of the active tab as covering the picker. No other
+  self-focusing widget was missing. The doc comments state what the picker yields to. Six new
+  tests, two with a split tab. The merge of Task 133's consent queue was reviewed: one
+  `consent.is_open()` term replaces the three old dialogs in both predicates.
+
+### Task 185 cleanup entries
+
+- **185.C1 — Queued raw keys can reach the terminal on the frame a dialog closes.**
+  - **Surfaced:** the 185.5 review (pre-existing; every dialog shares it).
+  - **Impact:** the drain of `pending_raw_keys` in `app_impl.rs` is gated on
+    `ui_overlay_open`, which is already false on the frame a dialog closes itself, while the
+    terminal widget also holds input back for one trailing frame
+    (`overlay_was_open_last_frame`). A keypad or media key queued on that frame reaches the PTY.
+  - **Fix:** gate the drain on the same trailing suppression the widget uses.
+  - **Verification:** a test that a raw key queued on the closing frame is dropped.
+  - **Scheduling:** this task, after the 185.5 review fixes.
+  - **Done (2026-12-18).** `show()` records its decision as `InputSuppression` on the pane's
+    render cache, and the drain reads it (`raw_key_suppression`). The two bool latches became
+    one `previous_live_suppression`. The latch tests now call the production method.
 
 ## Task 186 — Kitty Program Status Protocol (OSC 7501) (v0.13.3)
 

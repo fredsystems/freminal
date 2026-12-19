@@ -149,11 +149,10 @@ mod sudo_wrapper_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::TempDir;
 
     #[test]
     fn sync_to_disk_writes_all_when_dir_empty() {
-        let tmp = TempDir::new().expect("create tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("create tempdir");
         let result = sync_to_disk(tmp.path());
         assert_eq!(result.written.len(), SCRIPTS.len());
         assert_eq!(result.skipped, [] as [String; 0]);
@@ -170,7 +169,7 @@ mod tests {
     fn sync_to_disk_handles_nested_dirs() {
         // Fresh tempdir — the subdirectories `bash/`, `zsh/`, and
         // `fish/vendor_conf.d/` must be created automatically.
-        let tmp = TempDir::new().expect("create tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("create tempdir");
         let result = sync_to_disk(tmp.path());
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
         assert!(tmp.path().join("bash").is_dir());
@@ -180,7 +179,7 @@ mod tests {
 
     #[test]
     fn sync_to_disk_skips_when_bytes_match() {
-        let tmp = TempDir::new().expect("create tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("create tempdir");
         let first = sync_to_disk(tmp.path());
         assert_eq!(first.written.len(), SCRIPTS.len());
 
@@ -195,7 +194,7 @@ mod tests {
         // Counterpart to `_skips_when_bytes_match`: pre-populate a file
         // with content that differs from the embedded copy and verify it
         // gets rewritten.
-        let tmp = TempDir::new().expect("create tempdir");
+        let tmp = freminal_common::test_temp::tempdir().expect("create tempdir");
         std::fs::create_dir_all(tmp.path().join("bash")).expect("mkdir bash");
         let bash_path = tmp.path().join("bash").join("freminal-init.bash");
         std::fs::write(&bash_path, "# user-customised content").expect("write");

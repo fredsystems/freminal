@@ -994,7 +994,7 @@ mod tests {
 
     #[test]
     fn session_resolves_without_creating_directories() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let ctx = FuzzContext::new(root.path().to_path_buf(), Vec::new());
         let env = FuzzEnvArgs {
             sandbox: Sandbox::None,

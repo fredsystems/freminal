@@ -914,7 +914,7 @@ mod tests {
     pub(super) fn database_with_collection(
         fonts: &[&[u8]],
     ) -> (tempfile::TempDir, fontdb::Database) {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
         let path = dir.path().join("Collection.ttc");
         std::fs::write(&path, collection_of(fonts)).expect("write temp collection");
         let mut db = fontdb::Database::new();
@@ -931,7 +931,7 @@ mod tests {
         fontdb::Database,
         String,
     ) {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
         let path = dir.path().join("Bundled.ttf");
         std::fs::write(&path, BUNDLED_REGULAR).expect("write temp font");
 
@@ -954,7 +954,7 @@ mod tests {
         fontdb::Database,
         String,
     ) {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
         let path = dir.path().join("Other.ttf");
         std::fs::write(&path, NOTO_COLOR_EMOJI).expect("write temp font");
         let mut db = fontdb::Database::new();
@@ -1115,7 +1115,7 @@ mod tests {
 
     #[test]
     fn updating_to_a_new_family_registers_it_once() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
         let path = dir.path().join("Chosen.ttf");
         std::fs::write(&path, BUNDLED_REGULAR).expect("write temp font");
         let family = path.to_str().expect("utf-8 temp path");
@@ -1198,7 +1198,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_family_whose_file_could_not_be_read_is_retried_by_the_same_family_update() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
         let Some(path) = unreadable_font_file(&dir) else {
             // Running as a user for whom no file is unreadable.
             return;

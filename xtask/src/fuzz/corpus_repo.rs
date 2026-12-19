@@ -1423,7 +1423,7 @@ mod tests {
 
         #[test]
         fn pull_clones_into_a_missing_root_and_creates_parents() {
-            let base = tempfile::tempdir().unwrap();
+            let base = freminal_common::test_temp::tempdir().unwrap();
             let git = hermetic();
             let url = seeded_remote(&git, base.path(), "remote");
             let root = base.path().join("deep").join("corpus");
@@ -1437,7 +1437,7 @@ mod tests {
 
         #[test]
         fn pull_clones_into_an_empty_root() {
-            let base = tempfile::tempdir().unwrap();
+            let base = freminal_common::test_temp::tempdir().unwrap();
             let git = hermetic();
             let url = seeded_remote(&git, base.path(), "remote");
             let root = base.path().join("corpus");
@@ -1450,7 +1450,7 @@ mod tests {
 
         #[test]
         fn second_pull_is_a_no_op_and_a_later_pull_fetches_new_files() {
-            let base = tempfile::tempdir().unwrap();
+            let base = freminal_common::test_temp::tempdir().unwrap();
             let git = hermetic();
             let url = seeded_remote(&git, base.path(), "remote");
             let root = base.path().join("corpus");
@@ -1476,7 +1476,7 @@ mod tests {
 
         #[test]
         fn pull_adopts_a_non_git_corpus_and_push_publishes_its_new_files() {
-            let base = tempfile::tempdir().unwrap();
+            let base = freminal_common::test_temp::tempdir().unwrap();
             let git = hermetic();
             let url = seeded_remote(&git, base.path(), "remote");
             let root = base.path().join("corpus");
@@ -1519,7 +1519,7 @@ mod tests {
 
         #[test]
         fn failed_adoption_leaves_no_git_directory_behind() {
-            let base = tempfile::tempdir().unwrap();
+            let base = freminal_common::test_temp::tempdir().unwrap();
             let git = hermetic();
             let root = base.path().join("corpus");
             write_files(&root, &[("t1/a", "a")]);
@@ -1534,7 +1534,7 @@ mod tests {
 
         #[test]
         fn pull_refuses_a_non_corpus_directory_and_leaves_it_alone() {
-            let base = tempfile::tempdir().unwrap();
+            let base = freminal_common::test_temp::tempdir().unwrap();
             let git = hermetic();
             let url = seeded_remote(&git, base.path(), "remote");
             let root = base.path().join("stuff");
@@ -1549,7 +1549,7 @@ mod tests {
 
         #[test]
         fn pull_refuses_a_checkout_of_another_repository() {
-            let base = tempfile::tempdir().unwrap();
+            let base = freminal_common::test_temp::tempdir().unwrap();
             let git = hermetic();
             let url = seeded_remote(&git, base.path(), "remote");
             let other_url = seeded_remote(&git, base.path(), "other");
@@ -1577,7 +1577,7 @@ mod tests {
 
         #[test]
         fn pull_survives_an_untracked_file_that_the_remote_also_added() {
-            let base = tempfile::tempdir().unwrap();
+            let base = freminal_common::test_temp::tempdir().unwrap();
             let git = hermetic();
             let url = seeded_remote(&git, base.path(), "remote");
             let root = base.path().join("corpus");
@@ -1606,7 +1606,7 @@ mod tests {
 
         #[test]
         fn pull_rebases_unpushed_local_commits_onto_a_moved_remote() {
-            let base = tempfile::tempdir().unwrap();
+            let base = freminal_common::test_temp::tempdir().unwrap();
             let git = hermetic();
             let url = seeded_remote(&git, base.path(), "remote");
             let root = base.path().join("corpus");
@@ -1640,7 +1640,7 @@ mod tests {
         /// repository named by them must stay untouched.
         #[test]
         fn inherited_repository_variables_are_ignored() {
-            let base = tempfile::tempdir().unwrap();
+            let base = freminal_common::test_temp::tempdir().unwrap();
             let clean = hermetic();
             let decoy = base.path().join("decoy");
             fs::create_dir_all(&decoy).unwrap();
@@ -1681,7 +1681,7 @@ mod tests {
         /// remote, as one commit.
         #[test]
         fn push_publishes_one_commit_without_the_pre_minimisation_snapshot() {
-            let base = tempfile::tempdir().unwrap();
+            let base = freminal_common::test_temp::tempdir().unwrap();
             let git = hermetic();
             let url = seeded_remote(&git, base.path(), "remote");
             let root = base.path().join("corpus");
@@ -1721,7 +1721,7 @@ mod tests {
 
         #[test]
         fn pushing_an_unchanged_corpus_publishes_nothing() {
-            let base = tempfile::tempdir().unwrap();
+            let base = freminal_common::test_temp::tempdir().unwrap();
             let git = hermetic();
             let url = seeded_remote(&git, base.path(), "remote");
             let root = base.path().join("corpus");
@@ -1741,7 +1741,7 @@ mod tests {
 
         #[test]
         fn publish_commit_uses_the_fallback_identity_and_the_message() {
-            let base = tempfile::tempdir().unwrap();
+            let base = freminal_common::test_temp::tempdir().unwrap();
             let git = hermetic();
             let url = seeded_remote(&git, base.path(), "remote");
             let root = base.path().join("corpus");
@@ -1780,7 +1780,7 @@ mod tests {
 
         #[test]
         fn rejected_push_is_rebased_and_retried() {
-            let base = tempfile::tempdir().unwrap();
+            let base = freminal_common::test_temp::tempdir().unwrap();
             let git = hermetic();
             let url = seeded_remote(&git, base.path(), "remote");
             let first = clone_of(&git, base.path(), &url, "first");
@@ -1806,7 +1806,7 @@ mod tests {
 
         #[test]
         fn push_gives_up_on_a_non_rejection_failure() {
-            let base = tempfile::tempdir().unwrap();
+            let base = freminal_common::test_temp::tempdir().unwrap();
             let git = hermetic();
             let url = seeded_remote(&git, base.path(), "remote");
             let root = base.path().join("corpus");
@@ -1829,7 +1829,7 @@ mod tests {
 
         #[test]
         fn update_refuses_a_checkout_on_another_branch() {
-            let base = tempfile::tempdir().unwrap();
+            let base = freminal_common::test_temp::tempdir().unwrap();
             let git = hermetic();
             let url = seeded_remote(&git, base.path(), "remote");
             let root = base.path().join("corpus");
@@ -1848,7 +1848,7 @@ mod tests {
 
         #[test]
         fn target_counts_skip_missing_directories() {
-            let base = tempfile::tempdir().unwrap();
+            let base = freminal_common::test_temp::tempdir().unwrap();
             write_files(base.path(), &[("t1/a", "a"), ("t1/b", "b")]);
             assert_eq!(
                 target_file_counts(base.path(), &targets()).unwrap(),

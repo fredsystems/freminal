@@ -902,7 +902,7 @@ mod tests {
 
     #[test]
     fn an_empty_or_missing_report_is_an_error_naming_the_path() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("lcov-wayland.info");
 
         let missing = check_report(&path).unwrap_err();
@@ -922,7 +922,7 @@ mod tests {
 
     #[test]
     fn a_report_with_a_source_file_record_passes() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("lcov-wayland.info");
         fs::write(&path, "TN:\nSF:/work/a.rs\nLF:1\nLH:1\nend_of_record\n").unwrap();
 
@@ -938,7 +938,7 @@ mod tests {
 
     #[test]
     fn a_report_left_by_an_earlier_run_is_deleted_and_absence_is_fine() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let path = lcov_path(root.path());
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "stale").unwrap();
@@ -953,7 +953,7 @@ mod tests {
     fn a_report_that_cannot_be_deleted_is_an_error_naming_it() {
         // A directory where the file should be: removing it as a file fails
         // with something other than NotFound.
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let path = lcov_path(root.path());
         fs::create_dir_all(&path).unwrap();
 
@@ -982,8 +982,8 @@ mod tests {
 
     #[test]
     fn find_on_path_finds_a_file_in_a_listed_directory_only() {
-        let listed = tempfile::tempdir().unwrap();
-        let other = tempfile::tempdir().unwrap();
+        let listed = freminal_common::test_temp::tempdir().unwrap();
+        let other = freminal_common::test_temp::tempdir().unwrap();
         fs::write(listed.path().join("sway"), "").unwrap();
         fs::write(other.path().join("wtype"), "").unwrap();
         let path = path_of(&[listed.path()]);
@@ -997,7 +997,7 @@ mod tests {
 
     #[test]
     fn missing_tools_lists_what_is_absent_in_order() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         fs::write(dir.path().join("sway"), "").unwrap();
         fs::write(dir.path().join("wl-paste"), "").unwrap();
         let path = path_of(&[dir.path()]);
@@ -1054,7 +1054,7 @@ mod tests {
 
     #[test]
     fn find_wayland_socket_ignores_the_lock_file_and_other_names() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         assert_eq!(find_wayland_socket(dir.path()), None);
 
         fs::write(dir.path().join("wayland-1.lock"), "").unwrap();
@@ -1071,7 +1071,7 @@ mod tests {
 
     #[test]
     fn the_guard_refuses_names_that_are_not_bare() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         for display in ["", "/run/user/1000/wayland-1", "../wayland-1", "a/b"] {
             assert!(
                 check_private_socket(dir.path(), display, None).is_err(),
@@ -1082,7 +1082,7 @@ mod tests {
 
     #[test]
     fn the_guard_refuses_a_name_with_no_socket_behind_it() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         assert!(check_private_socket(dir.path(), "wayland-1", None).is_err());
         // A regular file is not a socket.
         fs::write(dir.path().join("wayland-1"), "").unwrap();
@@ -1093,12 +1093,12 @@ mod tests {
     #[test]
     fn the_guard_accepts_a_socket_inside_the_private_directory() {
         use std::os::unix::net::UnixListener;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let _listener = UnixListener::bind(dir.path().join("wayland-1")).unwrap();
 
         assert!(check_private_socket(dir.path(), "wayland-1", None).is_ok());
         // An unrelated inherited runtime directory is fine.
-        let elsewhere = tempfile::tempdir().unwrap();
+        let elsewhere = freminal_common::test_temp::tempdir().unwrap();
         assert!(
             check_private_socket(dir.path(), "wayland-1", Some(elsewhere.path().as_os_str()))
                 .is_ok()
@@ -1109,7 +1109,7 @@ mod tests {
     #[test]
     fn the_guard_refuses_the_inherited_runtime_directory() {
         use std::os::unix::net::UnixListener;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let _listener = UnixListener::bind(dir.path().join("wayland-1")).unwrap();
 
         assert!(
@@ -1121,8 +1121,8 @@ mod tests {
     #[test]
     fn the_guard_refuses_a_symlink_that_leaves_the_private_directory() {
         use std::os::unix::net::UnixListener;
-        let private = tempfile::tempdir().unwrap();
-        let foreign = tempfile::tempdir().unwrap();
+        let private = freminal_common::test_temp::tempdir().unwrap();
+        let foreign = freminal_common::test_temp::tempdir().unwrap();
         let _listener = UnixListener::bind(foreign.path().join("wayland-0")).unwrap();
         std::os::unix::fs::symlink(
             foreign.path().join("wayland-0"),

@@ -487,7 +487,7 @@ mod tests {
     /// real `File`/`SharedFile` source and the mmap path of `with_face_data`
     /// is exercised.
     fn database_from_files(files: &[(&str, &[u8])]) -> (tempfile::TempDir, Database, Vec<PathBuf>) {
-        let dir = tempfile::tempdir().expect("create temp dir");
+        let dir = freminal_common::test_temp::tempdir().expect("create temp dir");
         let mut db = Database::new();
         let mut paths = Vec::new();
         for (name, bytes) in files {

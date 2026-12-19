@@ -872,7 +872,7 @@ mod tests {
     }
 
     fn private_store() -> (tempfile::TempDir, IconTempFiles) {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let store = IconTempFiles::with_dir(root.path().join("icons"));
         (root, store)
     }
@@ -1324,7 +1324,7 @@ mod tests {
 
     #[test]
     fn an_unsafe_directory_means_no_image_not_a_failure() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let dir = root.path().join("icons");
         std::fs::write(&dir, b"not a directory").unwrap();
         let mut preparer = IconPreparer::new(test_assets().icon_font, IconTempFiles::with_dir(dir));

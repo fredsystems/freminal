@@ -825,7 +825,7 @@ mod tests {
 
     #[test]
     fn a_missing_directory_is_empty_not_an_error() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let (files, problems) = read_directory(dir.path(), VERSIONS_DIR).unwrap();
         assert_empty(&files);
         assert_empty(&problems);
@@ -834,7 +834,7 @@ mod tests {
 
     #[test]
     fn directories_are_read_sorted_and_non_files_are_reported() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let fragments = dir.path().join(FRAGMENTS_DIR);
         fs::create_dir_all(fragments.join("nested")).unwrap();
         fs::write(fragments.join("b.toml"), FRAGMENT).unwrap();
@@ -848,7 +848,7 @@ mod tests {
 
     #[test]
     fn a_non_utf8_file_is_reported() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let fragments = dir.path().join(FRAGMENTS_DIR);
         fs::create_dir_all(&fragments).unwrap();
         fs::write(fragments.join("a.toml"), [0xff, 0xfe, 0xfd]).unwrap();
@@ -859,7 +859,7 @@ mod tests {
 
     #[test]
     fn a_repository_with_valid_files_passes_and_an_invalid_one_fails() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         fs::create_dir_all(dir.path().join(VERSIONS_DIR)).unwrap();
         fs::create_dir_all(dir.path().join(FRAGMENTS_DIR)).unwrap();
         fs::write(
@@ -911,7 +911,7 @@ mod tests {
 
     #[test]
     fn an_empty_repository_renders_the_header_and_notice_only() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         assert_eq!(render_repository(dir.path()).unwrap(), EMPTY_GOLDEN);
     }
 
@@ -958,7 +958,7 @@ mod tests {
 
     #[test]
     fn notes_for_unreleased_without_fragments_are_empty() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         copy_fixture_sources(dir.path());
         fs::remove_dir_all(dir.path().join(FRAGMENTS_DIR)).unwrap();
         assert_eq!(notes(dir.path(), UNRELEASED).unwrap(), "");
@@ -967,7 +967,7 @@ mod tests {
 
     #[test]
     fn notes_refuse_files_that_do_not_parse() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         copy_fixture_sources(dir.path());
         fs::write(dir.path().join(FRAGMENTS_DIR).join("broken.toml"), "kind =").unwrap();
         let error = notes(dir.path(), "0.2.0").unwrap_err().to_string();
@@ -976,7 +976,7 @@ mod tests {
 
     #[test]
     fn render_writes_the_changelog_at_the_root() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         copy_fixture_sources(dir.path());
         write_changelog(dir.path()).unwrap();
         assert_eq!(
@@ -987,7 +987,7 @@ mod tests {
 
     #[test]
     fn check_passes_when_the_committed_changelog_is_fresh() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         copy_fixture_sources(dir.path());
         write_changelog(dir.path()).unwrap();
         assert_empty(&check_all(dir.path()).unwrap());
@@ -995,7 +995,7 @@ mod tests {
 
     #[test]
     fn check_reports_a_stale_changelog() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         copy_fixture_sources(dir.path());
         write_changelog(dir.path()).unwrap();
         fs::write(
@@ -1015,7 +1015,7 @@ mod tests {
 
     #[test]
     fn a_new_fragment_does_not_make_the_committed_changelog_stale() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         copy_fixture_sources(dir.path());
         write_changelog(dir.path()).unwrap();
         fs::write(
@@ -1028,7 +1028,7 @@ mod tests {
 
     #[test]
     fn check_reports_a_changelog_that_was_edited_by_hand() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         copy_fixture_sources(dir.path());
         fs::write(
             dir.path().join(CHANGELOG_FILE),
@@ -1042,7 +1042,7 @@ mod tests {
 
     #[test]
     fn check_reports_a_missing_changelog() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let problems = check_all(dir.path()).unwrap();
         assert_eq!(problems.len(), 1);
         assert_eq!(problems[0].path, CHANGELOG_FILE);
@@ -1052,7 +1052,7 @@ mod tests {
 
     #[test]
     fn check_reports_data_problems_and_not_the_changelog_file() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         copy_fixture_sources(dir.path());
         fs::write(
             dir.path().join(FRAGMENTS_DIR).join("bad.toml"),

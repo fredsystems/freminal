@@ -537,7 +537,7 @@ mod tests {
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest-of-the-png";
 
     fn store() -> (tempfile::TempDir, IconTempFiles) {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let store = IconTempFiles::with_dir(root.path().join("icons"));
         (root, store)
     }
@@ -641,7 +641,7 @@ mod tests {
 
     #[test]
     fn write_exclusive_creates_a_new_file_with_the_bytes() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let path = root.path().join("new.png");
 
         write_exclusive(&path, b"fresh bytes").unwrap();
@@ -651,7 +651,7 @@ mod tests {
 
     #[test]
     fn write_exclusive_replaces_an_existing_file_rather_than_appending() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let path = root.path().join("old.png");
         std::fs::write(&path, b"a much longer stale file").unwrap();
 
@@ -663,7 +663,7 @@ mod tests {
     #[test]
     fn create_new_file_refuses_an_existing_path() {
         // The `create_new` (`O_EXCL`) semantics `write_exclusive` builds on.
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let path = root.path().join("keep.png");
         std::fs::write(&path, b"keep").unwrap();
 
@@ -676,7 +676,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn write_exclusive_does_not_follow_a_symlink_at_the_target() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let victim = root.path().join("victim.txt");
         std::fs::write(&victim, b"precious").unwrap();
         let path = root.path().join("icon.png");
@@ -825,7 +825,7 @@ mod tests {
 
     #[test]
     fn two_stores_with_the_same_content_in_different_directories_do_not_interfere() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let mut first = IconTempFiles::with_dir(icon_dir_in(root.path(), 1));
         let mut second = IconTempFiles::with_dir(icon_dir_in(root.path(), 2));
 
@@ -878,7 +878,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_symlink_at_the_directory_name_is_refused_and_not_written_through() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let elsewhere = root.path().join("elsewhere");
         create_private_dir(&elsewhere).unwrap();
         let dir = root.path().join("icons");
@@ -893,7 +893,7 @@ mod tests {
 
     #[test]
     fn a_regular_file_at_the_directory_name_is_refused() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let dir = root.path().join("icons");
         std::fs::write(&dir, b"not a directory").unwrap();
         let mut store = IconTempFiles::with_dir(dir.clone());
@@ -906,7 +906,7 @@ mod tests {
 
     #[test]
     fn a_missing_parent_directory_is_an_error_not_a_recursive_create() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let mut store = IconTempFiles::with_dir(root.path().join("no").join("such").join("icons"));
 
         assert!(store.path_for(PNG).is_err());
@@ -927,7 +927,7 @@ mod tests {
     #[test]
     fn the_probe_reads_our_uid_and_leaves_nothing_behind() {
         use std::os::unix::fs::MetadataExt as _;
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let ours = std::fs::metadata(root.path()).unwrap().uid();
 
         assert_eq!(current_uid(root.path()).unwrap(), ours);
@@ -942,7 +942,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_probe_fails_in_a_directory_that_does_not_exist() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
 
         assert!(current_uid(&root.path().join("missing")).is_err());
     }
@@ -950,7 +950,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_directory_we_created_passes_the_ownership_check() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let dir = root.path().join("icons");
         create_private_dir(&dir).unwrap();
 
@@ -963,7 +963,7 @@ mod tests {
     fn a_directory_owned_by_another_uid_is_refused() {
         // A foreign-owned directory cannot be made without privilege, so the
         // check is driven with a uid that is not ours.
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let dir = root.path().join("icons");
         create_private_dir(&dir).unwrap();
         let ours = current_uid(root.path()).unwrap();
@@ -1005,7 +1005,7 @@ mod tests {
 
     #[test]
     fn the_sweep_uses_the_injected_clock_and_threshold() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let own = icon_dir_in(root.path(), 1);
         let other = sibling(root.path(), 2);
         let now = SystemTime::now();
@@ -1022,7 +1022,7 @@ mod tests {
 
     #[test]
     fn the_sweep_keeps_a_directory_a_shorter_threshold_would_remove() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let own = icon_dir_in(root.path(), 1);
         let other = sibling(root.path(), 2);
         let later = SystemTime::now() + Duration::from_hours(2);
@@ -1037,7 +1037,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_sweep_removes_an_old_private_sibling_and_keeps_the_rest() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let own = sibling(root.path(), 1);
         let old = sibling(root.path(), 2);
         let fresh = sibling(root.path(), 3);
@@ -1062,7 +1062,7 @@ mod tests {
     #[test]
     fn the_sweep_keeps_an_old_sibling_open_to_others() {
         use std::os::unix::fs::PermissionsExt as _;
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let own = icon_dir_in(root.path(), 1);
         let open = sibling(root.path(), 2);
         std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1076,7 +1076,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_sweep_leaves_a_symlink_sibling_and_its_target_untouched() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let own = icon_dir_in(root.path(), 1);
         // The target is private and old, but its own name is not an icon
         // directory's, so only the link could lead the sweep to it.
@@ -1102,7 +1102,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_sweep_removes_a_symlink_inside_a_stale_directory_without_following_it() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let own = icon_dir_in(root.path(), 1);
         let victim = root.path().join("victim.txt");
         std::fs::write(&victim, b"precious").unwrap();
@@ -1119,7 +1119,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_first_use_of_a_store_sweeps_once() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let mut store = IconTempFiles::with_dir(icon_dir_in(root.path(), 1));
         let old = sibling(root.path(), 2);
         age(&old, 48);

@@ -22,6 +22,8 @@ tracing.workspace = true
 [dev-dependencies]
 arc-swap.workspace = true
 conv2.workspace = true
+# `test-utils` exposes the `test_temp` helpers that create temp files and directories.
+freminal-common = { path = "../freminal-common", features = ["test-utils"] }
 swash.workspace = true
 tempfile.workspace = true
 

@@ -331,7 +331,7 @@ mod tests {
 
     #[test]
     fn replay_inputs_are_sorted_per_dir_in_dir_order_without_gitkeep_or_subdirs() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         let seeds = root.path().join("seeds");
         let regressions = root.path().join("regressions");
         fs::create_dir_all(seeds.join("nested")).unwrap();
@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn replay_inputs_of_a_gitkeep_only_dir_are_empty_and_missing_dir_errors() {
-        let root = tempfile::tempdir().unwrap();
+        let root = freminal_common::test_temp::tempdir().unwrap();
         fs::write(root.path().join(".gitkeep"), b"").unwrap();
         assert_eq!(
             collect_replay_inputs(&[root.path().to_path_buf()]).unwrap(),

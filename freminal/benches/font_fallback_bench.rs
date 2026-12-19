@@ -81,7 +81,10 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let dir = must(tempfile::tempdir(), "create the fixture directory");
+    let dir = must(
+        freminal_common::test_temp::tempdir(),
+        "create the fixture directory",
+    );
     let mut db = Database::new();
     for n in 0..FACE_FILES {
         let bytes = if n.is_multiple_of(10) {

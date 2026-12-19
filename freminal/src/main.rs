@@ -65,6 +65,7 @@ fn normal_run(
     args: Args,
     cfg: freminal_common::config::Config,
     config_files: ConfigFiles,
+    layout_library_dir: Option<std::path::PathBuf>,
 ) -> Result<()> {
     // Shared recording swap. Populated below if --recording-path was given;
     // the GUI can also mutate it at runtime via the ToggleRecording action.
@@ -112,6 +113,7 @@ fn normal_run(
         cfg,
         args,
         config_files,
+        layout_library_dir,
         repaint_handle,
         window_post,
         recording_swap,
@@ -345,7 +347,10 @@ fn main() {
 
     // ── 3. Spawn PTY and start GUI ──────────────────────────────────
 
-    let res = normal_run(args, cfg, config_files);
+    // Resolved once here, like the config files, and handed to the GUI so
+    // nothing below main reaches for the user's real layouts directory.
+    let layout_library_dir = freminal_common::config::layout_library_dir();
+    let res = normal_run(args, cfg, config_files, layout_library_dir);
 
     if let Err(e) = res {
         // The probe runs only when the windowing event loop itself failed:

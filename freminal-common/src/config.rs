@@ -3533,14 +3533,14 @@ managed_by = "home-manager"
 
     #[test]
     fn config_is_writable_for_nonexistent_file_in_writable_dir() {
-        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
         let path = dir.path().join("nonexistent.toml");
         assert!(config_is_writable(Some(&path)));
     }
 
     #[test]
     fn config_is_writable_for_existing_writable_file() {
-        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
         let path = dir.path().join("writable.toml");
         std::fs::write(&path, "version = 1\n").expect("write");
         assert!(config_is_writable(Some(&path)));
@@ -3551,7 +3551,7 @@ managed_by = "home-manager"
     fn config_is_not_writable_for_readonly_file() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
         let path = dir.path().join("readonly.toml");
         std::fs::write(&path, "version = 1\n").expect("write");
 
@@ -5548,7 +5548,7 @@ path = "/tmp/my.frag"
     #[test]
     fn save_config_writes_to_explicit_path() {
         // Exercises lines 822-824: save writes TOML to a temp file.
-        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
         let path = dir.path().join("test_config.toml");
         let cfg = Config::default();
         save_config(&cfg, Some(&path)).expect("save_config should succeed");
@@ -5563,7 +5563,7 @@ path = "/tmp/my.frag"
     #[test]
     fn load_config_from_explicit_path() {
         // Exercises line 771 equivalent (explicit path loading via load_config).
-        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
         let path = dir.path().join("test_config.toml");
         let mut cfg_to_save = Config::default();
         cfg_to_save.font.size = 20.0;
@@ -5648,7 +5648,7 @@ path = "/tmp/my.frag"
         ];
         for value in cases {
             let toml = format!("[shell]\npath = \"/bin/zsh\"\nterm = \"{value}\"\n");
-            let dir = tempfile::tempdir().expect("temp dir");
+            let dir = crate::test_temp::tempdir().expect("temp dir");
             let path = dir.path().join("config.toml");
             fs::write(&path, toml).expect("write config");
 
@@ -5667,7 +5667,7 @@ path = "/tmp/my.frag"
 
     #[test]
     fn shell_term_valid_value_produces_no_warning() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = crate::test_temp::tempdir().expect("temp dir");
         let path = dir.path().join("config.toml");
         fs::write(&path, "[shell]\nterm = \"xterm-256color\"\n").expect("write config");
         let (cfg, warnings) = load_config_with_warnings(Some(&path)).expect("load");
@@ -5748,7 +5748,7 @@ path = "/tmp/my.frag"
     fn load_config_with_warnings_reports_deprecated_routing_info() {
         use std::io::Write as _;
 
-        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
         let path = dir.path().join("deprecated.toml");
         let mut file = fs::File::create(&path).expect("create temp config");
         writeln!(file, "[notifications]\nrouting_info = \"system\"").expect("write temp config");
@@ -5776,7 +5776,7 @@ path = "/tmp/my.frag"
     fn load_config_with_warnings_is_silent_for_current_keys() {
         use std::io::Write as _;
 
-        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
         let path = dir.path().join("current.toml");
         let mut file = fs::File::create(&path).expect("create temp config");
         writeln!(file, "[notifications]\nrouting_osc_text = \"system\"")
@@ -5846,7 +5846,7 @@ path = "/tmp/my.frag"
 
     #[test]
     fn a_freminal_config_file_loads_as_the_last_layer() {
-        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
         let path = dir.path().join("env_config.toml");
         let mut cfg_to_save = Config::default();
         cfg_to_save.font.size = 18.0;
@@ -5860,7 +5860,7 @@ path = "/tmp/my.frag"
 
     #[test]
     fn config_layers_are_system_then_user_then_freminal_config() {
-        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
         let [system, user, env_path] =
             ["system.toml", "user.toml", "env.toml"].map(|name| dir.path().join(name));
         for path in [&system, &user, &env_path] {
@@ -5877,7 +5877,7 @@ path = "/tmp/my.frag"
 
     #[test]
     fn config_layers_skip_candidates_that_do_not_exist() {
-        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
         let user = dir.path().join("user.toml");
         save_config(&Config::default(), Some(&user)).expect("save_config should succeed");
         let missing = dir.path().join("missing.toml");
@@ -5892,7 +5892,7 @@ path = "/tmp/my.frag"
 
     #[test]
     fn an_explicit_config_path_is_the_only_layer() {
-        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
         let env_path = dir.path().join("env_config.toml");
         save_config(&Config::default(), Some(&env_path)).expect("save_config should succeed");
         let explicit = dir.path().join("explicit.toml");
@@ -5907,7 +5907,7 @@ path = "/tmp/my.frag"
 
     #[test]
     fn config_layers_load_in_order_with_the_last_winning() {
-        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
         let first = dir.path().join("first.toml");
         let second = dir.path().join("second.toml");
         std::fs::write(&first, "[font]\nsize = 14.0\n").expect("write first");
@@ -6000,7 +6000,7 @@ path = "/tmp/my.frag"
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = crate::test_temp::tempdir().expect("tempdir");
         let _g_res = EnvVarGuard::set(
             "FREMINAL_RESOURCES_DIR",
             tmp.path().to_str().expect("tempdir path is utf-8"),
@@ -6052,7 +6052,7 @@ path = "/tmp/my.frag"
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = crate::test_temp::tempdir().expect("tempdir");
         let expected = tmp.path().join("freminal").join("shell-integration");
         std::fs::create_dir_all(&expected).expect("create xdg hit directory");
 
