@@ -10,7 +10,7 @@
 //! GPU by the [`super::gpu`] module.
 
 use conv2::{ApproxFrom, ConvUtil, ValueFrom};
-use freminal_common::buffer_states::fonts::{BlinkState, FontDecorations};
+use freminal_common::buffer_states::fonts::{BlinkState, FontDecorationFlags, FontDecorations};
 use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
 use freminal_common::colors::ResolvedColors;
 use freminal_common::cursor::CursorVisualStyle;
@@ -163,6 +163,37 @@ const fn effective_bg(
     }
 }
 
+/// The colour a cell's text is drawn in: the effective foreground (SGR-7 and
+/// DECSCNM composed), dimmed when the cell is faint.
+///
+/// The one definition of a glyph's colour. The foreground pass emits it, and
+/// the extra cursors take it as the colour of a reverse-video cursor, so the
+/// two cannot disagree about what "the cell's foreground" is.
+#[inline]
+pub(crate) fn cell_effective_fg(
+    cell_colors: &freminal_common::buffer_states::cursor::StateColors,
+    decorations: FontDecorationFlags,
+    screen_inversion: ScreenInversion,
+    colors: &ResolvedColors,
+) -> [f32; 4] {
+    internal_color_to_gl(
+        effective_fg(cell_colors, screen_inversion),
+        decorations.contains(FontDecorations::Faint),
+        colors,
+    )
+}
+
+/// A cell's effective background colour, never dimmed: the text colour of a
+/// reverse-video cursor, which must stay legible against a dimmed cursor.
+#[inline]
+pub(crate) fn cell_effective_bg_undimmed(
+    cell_colors: &freminal_common::buffer_states::cursor::StateColors,
+    screen_inversion: ScreenInversion,
+    colors: &ResolvedColors,
+) -> [f32; 4] {
+    internal_color_to_gl(effective_bg(cell_colors, screen_inversion), false, colors)
+}
+
 // ---------------------------------------------------------------------------
 //  Vertex stride constants (in f32 components)
 // ---------------------------------------------------------------------------
@@ -199,7 +230,7 @@ pub(crate) const BG_INSTANCE_FLOATS: usize = 6;
 /// Options controlling per-glyph foreground rendering.
 ///
 /// Bundled to keep `build_foreground_instances` within the 7-argument lint limit.
-pub struct FgRenderOptions {
+pub struct FgRenderOptions<'a> {
     /// Normalised selection region `(start_col, start_row, end_col, end_row)`,
     /// or `None` when no selection is active.
     pub selection: Option<(usize, usize, usize, usize)>,
@@ -217,9 +248,13 @@ pub struct FgRenderOptions {
     /// pane. Composed with per-cell SGR-7 by XOR via `effective_fg` /
     /// `effective_bg`.
     pub screen_inversion: ScreenInversion,
+    /// The text colours the extra cursors (kitty multiple-cursors protocol)
+    /// impose on the cells under them, or `None` when no extra recolours any
+    /// text. `None` leaves every instance exactly as it is without extras.
+    pub extra_text: Option<&'a ExtraCursorTextOverrides>,
 }
 
-impl FgRenderOptions {
+impl FgRenderOptions<'_> {
     /// Convenience constructor for the common case where all text is fully visible
     /// (e.g. internal helper calls and tests that do not exercise blink).
     #[must_use]
@@ -230,8 +265,92 @@ impl FgRenderOptions {
             text_blink_slow_visible: true,
             text_blink_fast_visible: true,
             screen_inversion: ScreenInversion::Normal,
+            extra_text: None,
         }
     }
+}
+
+/// The colour an extra cursor gives the text of one cell it covers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ExtraCursorTextColor {
+    /// A fixed RGBA colour (the protocol's text colour, `30`).
+    Color([f32; 4]),
+    /// The cell's own effective background, undimmed: the text of a
+    /// reverse-video cursor, and of the protocol's special text colour.
+    CellBackground,
+}
+
+/// One horizontal run of cells whose text an extra cursor recolours.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExtraCursorTextRun {
+    /// Screen row of the run, the row index the foreground pass iterates.
+    pub row: usize,
+    /// First column of the run.
+    pub left: usize,
+    /// Last column of the run (inclusive).
+    pub right: usize,
+    /// What the text in those cells is drawn as.
+    pub color: ExtraCursorTextColor,
+}
+
+/// Every run of text the extra cursors recolour in one frame, in screen rows.
+///
+/// The invariant: runs are sorted by `(row, left)` and do not overlap, so the
+/// runs of one row are a contiguous slice found by binary search and a column
+/// is looked up by binary search within it. Equality is by value, which is how
+/// a frame learns that the recoloured text differs from what is baked into the
+/// foreground instances already on screen.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExtraCursorTextOverrides {
+    runs: Vec<ExtraCursorTextRun>,
+}
+
+impl ExtraCursorTextOverrides {
+    /// The overrides for `runs`, sorted into the order the lookups need.
+    #[must_use]
+    pub fn new(mut runs: Vec<ExtraCursorTextRun>) -> Self {
+        runs.sort_by_key(|run| (run.row, run.left));
+        Self { runs }
+    }
+
+    /// Whether no text is recoloured.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+    }
+
+    /// The runs, sorted by row then first column.
+    #[must_use]
+    pub fn runs(&self) -> &[ExtraCursorTextRun] {
+        &self.runs
+    }
+
+    /// The runs on screen row `row`.
+    #[must_use]
+    pub fn row_runs(&self, row: usize) -> &[ExtraCursorTextRun] {
+        let start = self.runs.partition_point(|run| run.row < row);
+        let end = self.runs.partition_point(|run| run.row <= row);
+        &self.runs[start..end]
+    }
+}
+
+/// The override covering any column of `row_runs` (one row's runs, as
+/// [`ExtraCursorTextOverrides::row_runs`] returns them) in
+/// `col..col + cells`, if there is one.
+fn text_override_in(
+    row_runs: &[ExtraCursorTextRun],
+    col: usize,
+    cells: usize,
+) -> Option<ExtraCursorTextColor> {
+    if row_runs.is_empty() {
+        return None;
+    }
+    let last = col.saturating_add(cells.max(1).saturating_sub(1));
+    let first = row_runs.partition_point(|run| run.right < col);
+    row_runs
+        .get(first)
+        .filter(|run| run.left <= last)
+        .map(|run| run.color)
 }
 
 // ---------------------------------------------------------------------------
@@ -867,7 +986,7 @@ pub fn build_foreground_instances(
     font_manager: &FontManager,
     cell_height: u32,
     ascent: f32,
-    opts: &FgRenderOptions,
+    opts: &FgRenderOptions<'_>,
     colors: &ResolvedColors,
     instances: &mut Vec<f32>,
 ) {
@@ -877,15 +996,20 @@ pub fn build_foreground_instances(
     for (row_idx, line) in shaped_lines.iter().enumerate() {
         let cell_h_f = gl_f32_u32(cell_height);
         let row_params = RowGlyphParams::new(line.line_width, cell_h_f, row_idx, ascent);
+        // The extras' text colours on this row; empty (and never consulted)
+        // when no extra recolours text.
+        let row_text = opts
+            .extra_text
+            .map_or(&[][..], |overrides| overrides.row_runs(row_idx));
 
         for run in &line.runs {
-            let is_faint = run.font_decorations.contains(FontDecorations::Faint);
             // Effective foreground composes per-cell SGR-7
             // (already resolved in `colors.color()`) with whole-screen
             // DECSCNM by XOR via `effective_fg`.
-            let normal_fg = internal_color_to_gl(
-                effective_fg(&run.colors, opts.screen_inversion),
-                is_faint,
+            let normal_fg = cell_effective_fg(
+                &run.colors,
+                run.font_decorations,
+                opts.screen_inversion,
                 colors,
             );
 
@@ -901,12 +1025,25 @@ pub fn build_foreground_instances(
             };
 
             for glyph in &run.glyphs {
-                let fg_color =
-                    if is_cell_selected(row_idx, col, opts.selection, opts.selection_shape) {
+                // A block extra covers the cell opaquely (decorations draw
+                // over the selection's background), so its text colour wins
+                // over the selection's.
+                let fg_color = match text_override_in(row_text, col, glyph.cell_width) {
+                    Some(ExtraCursorTextColor::Color(rgba)) => rgba,
+                    Some(ExtraCursorTextColor::CellBackground) => {
+                        cell_effective_bg_undimmed(&run.colors, opts.screen_inversion, colors)
+                    }
+                    None if is_cell_selected(
+                        row_idx,
+                        col,
+                        opts.selection,
+                        opts.selection_shape,
+                    ) =>
+                    {
                         selection_fg_f(colors)
-                    } else {
-                        normal_fg
-                    };
+                    }
+                    None => normal_fg,
+                };
 
                 if run_visible {
                     emit_glyph_instance(
@@ -2719,6 +2856,216 @@ mod tests {
             instances.len() % FG_INSTANCE_FLOATS,
             0,
             "foreground instance count must be a multiple of one instance ({FG_INSTANCE_FLOATS} floats)",
+        );
+    }
+
+    /// Foreground instances of the line `"ABC"` drawn with `tag`'s colours and
+    /// decorations, under `opts`. One instance per glyph, in column order.
+    fn abc_instances(
+        tag: freminal_common::buffer_states::format_tag::FormatTag,
+        opts: &FgRenderOptions<'_>,
+    ) -> Vec<f32> {
+        let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+        let mut atlas = GlyphAtlas::new(256, 1024);
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+        let cell_h = fm.cell_height();
+        let ascent = fm.ascent();
+        let chars: Vec<freminal_common::buffer_states::tchar::TChar> = b"ABC"
+            .iter()
+            .map(|&b| freminal_common::buffer_states::tchar::TChar::Ascii(b))
+            .collect();
+        let mut cache = crate::gui::shaping::ShapingCache::new();
+        let lines = cache.shape_visible(
+            &VisibleContent {
+                chars: &chars,
+                widths: &crate::gui::test_support::natural_widths(&chars),
+                tags: &[tag],
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
+            &mut fm,
+            cell_w,
+            LigatureShaping::Disabled,
+        );
+        let mut instances = Vec::new();
+        build_foreground_instances(
+            &lines,
+            &mut atlas,
+            &fm,
+            cell_h,
+            ascent,
+            opts,
+            &mocha_colors(),
+            &mut instances,
+        );
+        instances
+    }
+
+    /// The RGBA of glyph `index` of an instance buffer.
+    fn glyph_color(instances: &[f32], index: usize) -> [f32; 4] {
+        let at = index * FG_INSTANCE_FLOATS + 8;
+        [
+            instances[at],
+            instances[at + 1],
+            instances[at + 2],
+            instances[at + 3],
+        ]
+    }
+
+    fn colored_tag(
+        fg: freminal_common::colors::TerminalColor,
+        bg: freminal_common::colors::TerminalColor,
+        faint: bool,
+    ) -> freminal_common::buffer_states::format_tag::FormatTag {
+        let mut decorations = FontDecorationFlags::empty();
+        if faint {
+            decorations.insert(FontDecorations::Faint);
+        }
+        freminal_common::buffer_states::format_tag::FormatTag {
+            colors: freminal_common::buffer_states::cursor::StateColors::default()
+                .with_color(fg)
+                .with_background_color(bg),
+            font_decorations: decorations,
+            ..freminal_common::buffer_states::format_tag::FormatTag::default()
+        }
+    }
+
+    fn text_run(
+        row: usize,
+        left: usize,
+        right: usize,
+        color: ExtraCursorTextColor,
+    ) -> ExtraCursorTextRun {
+        ExtraCursorTextRun {
+            row,
+            left,
+            right,
+            color,
+        }
+    }
+
+    /// An override recolours the cells it covers and only those; the cell's
+    /// background colour option draws the text in the cell's own background.
+    #[test]
+    fn extra_cursor_text_overrides_recolour_only_the_covered_cells() {
+        use freminal_common::colors::TerminalColor;
+        let tag = colored_tag(TerminalColor::Red, TerminalColor::Blue, false);
+        let plain = abc_instances(tag.clone(), &FgRenderOptions::all_visible(None));
+        let red = glyph_color(&plain, 0);
+        let blue = internal_color_to_gl(TerminalColor::Blue, false, &mocha_colors());
+        assert_ne!(red, blue);
+
+        let fixed = [0.1, 0.2, 0.3, 1.0];
+        let overrides = ExtraCursorTextOverrides::new(vec![
+            text_run(0, 0, 0, ExtraCursorTextColor::Color(fixed)),
+            text_run(0, 2, 2, ExtraCursorTextColor::CellBackground),
+            text_run(1, 1, 1, ExtraCursorTextColor::Color(fixed)),
+        ]);
+        let got = abc_instances(
+            tag,
+            &FgRenderOptions {
+                extra_text: Some(&overrides),
+                ..FgRenderOptions::all_visible(None)
+            },
+        );
+
+        assert_eq!(got.len(), plain.len(), "colours only: same geometry");
+        assert_eq!(glyph_color(&got, 0), fixed, "`30` as a colour");
+        assert_eq!(glyph_color(&got, 1), red, "an uncovered cell is untouched");
+        assert_eq!(glyph_color(&got, 2), blue, "the cell's own background");
+    }
+
+    /// A reverse-video block on faint text: the text takes the cell's
+    /// background undimmed (full alpha), while the faint glyph beside it is
+    /// still dimmed.
+    #[test]
+    fn a_cell_background_override_is_not_dimmed_by_faint_text() {
+        use freminal_common::colors::TerminalColor;
+        let tag = colored_tag(TerminalColor::Red, TerminalColor::Blue, true);
+        let overrides = ExtraCursorTextOverrides::new(vec![text_run(
+            0,
+            1,
+            1,
+            ExtraCursorTextColor::CellBackground,
+        )]);
+        let got = abc_instances(
+            tag,
+            &FgRenderOptions {
+                extra_text: Some(&overrides),
+                ..FgRenderOptions::all_visible(None)
+            },
+        );
+
+        let blue = internal_color_to_gl(TerminalColor::Blue, false, &mocha_colors());
+        assert!((blue[3] - 1.0).abs() < f32::EPSILON);
+        assert_eq!(glyph_color(&got, 1), blue, "undimmed background");
+        assert!(
+            (glyph_color(&got, 0)[3] - 0.5).abs() < f32::EPSILON,
+            "faint text beside it stays dimmed"
+        );
+    }
+
+    /// The text colour of a block extra wins over the selection's foreground:
+    /// the block covers the selection's background, so the selection colour no
+    /// longer applies there. An uncovered selected cell keeps it.
+    #[test]
+    fn an_extra_cursors_text_colour_wins_over_the_selection_colour() {
+        use freminal_common::colors::TerminalColor;
+        let tag = colored_tag(TerminalColor::Red, TerminalColor::Blue, false);
+        let fixed = [0.1, 0.2, 0.3, 1.0];
+        let overrides = ExtraCursorTextOverrides::new(vec![text_run(
+            0,
+            0,
+            0,
+            ExtraCursorTextColor::Color(fixed),
+        )]);
+        let got = abc_instances(
+            tag,
+            &FgRenderOptions {
+                extra_text: Some(&overrides),
+                ..FgRenderOptions::all_visible(Some((0, 0, 1, 0)))
+            },
+        );
+        assert_eq!(glyph_color(&got, 0), fixed);
+        assert_eq!(glyph_color(&got, 1), selection_fg_f(&mocha_colors()));
+    }
+
+    /// No overrides, or an empty set, leave every instance byte-identical.
+    #[test]
+    fn no_text_overrides_leave_the_instances_unchanged() {
+        use freminal_common::colors::TerminalColor;
+        let tag = colored_tag(TerminalColor::Red, TerminalColor::Blue, true);
+        let none = abc_instances(tag.clone(), &FgRenderOptions::all_visible(None));
+        let empty = ExtraCursorTextOverrides::default();
+        let with_empty = abc_instances(
+            tag,
+            &FgRenderOptions {
+                extra_text: Some(&empty),
+                ..FgRenderOptions::all_visible(None)
+            },
+        );
+        assert_eq!(none, with_empty);
+    }
+
+    #[test]
+    fn override_lookup_finds_runs_by_row_and_column() {
+        let overrides = ExtraCursorTextOverrides::new(vec![
+            text_run(3, 4, 6, ExtraCursorTextColor::CellBackground),
+            text_run(1, 0, 0, ExtraCursorTextColor::CellBackground),
+            text_run(3, 0, 1, ExtraCursorTextColor::CellBackground),
+        ]);
+        assert_eq!(overrides.row_runs(3).len(), 2);
+        assert_eq!(overrides.row_runs(3)[0].left, 0, "sorted by column");
+        assert_eq!(overrides.row_runs(2), &[]);
+        let row = overrides.row_runs(3);
+        assert!(text_override_in(row, 2, 1).is_none());
+        assert!(text_override_in(row, 6, 1).is_some());
+        assert!(text_override_in(row, 7, 1).is_none());
+        assert!(
+            text_override_in(row, 2, 3).is_some(),
+            "a wide glyph reaching into a covered cell"
         );
     }
 

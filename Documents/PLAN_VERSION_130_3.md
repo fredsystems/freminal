@@ -666,6 +666,20 @@ group `instanced_bg_extras`; comparisons unconfirmed under load (103.C1). Code l
   undimmed.
 - **Benchmark:** the foreground-pass row, before and after.
 
+**Done (2026-12-18).** The colour table lives in one function,
+`renderer/extra_cursor_look.rs::extra_cursor_cell_look`, shared by the frame builder and
+the pixel harness. `40` special: quad = the cell's effective (faint-dimmed) foreground; a
+solid block also draws its text in the cell's background, undimmed, and ignores `30`.
+Ordinary `40`: `30` applies under a **solid block only** (freminal choice: a text colour
+only makes sense where the cursor covers the glyph; the spec is silent per shape), `30`
+special being the undimmed cell background; unset changes no text. An extra's text
+override wins over the selection foreground (the opaque block hides the selection
+background). A change in the text-override set takes the bounded path over the old and
+new rows, never `Full`; with no overrides the cursor-only path is unchanged and the fg
+instances byte-identical. Four `gl-pixel` readback tests cover the spec's cases. Bench
+`instanced_fg/build_fg_instances` after: 0.77 ms (80x24), 0.92 ms (200x50); with many
+overrides 0.77 / 0.96 ms. The baseline was taken under load (103.C1).
+
 ### 103.7 — `CSI 22 J` clears the extras (after Task 141 merges)
 
 - **Scope:** `terminal_handler/edit_ops.rs` (the variant 141.4 adds), and a test.

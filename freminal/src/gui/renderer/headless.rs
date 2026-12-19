@@ -55,13 +55,19 @@ use crate::gui::atlas::GlyphAtlas;
 use crate::gui::colors::cursor_f;
 use crate::gui::font_manager::FontManager;
 use crate::gui::ligature_shaping::LigatureShaping;
+use crate::gui::renderer::extra_cursor_look::{
+    ExtraCursorCellLook, ExtraCursorCover, extra_cursor_cell_look,
+};
+use crate::gui::renderer::{ExtraCursorTextOverrides, ExtraCursorTextRun, cell_effective_fg};
 use crate::gui::shaping::{ShapedLine, ShapingCache, VisibleContent, VisibleRowKeys};
 use crate::gui::terminal::cursor_appearance::CursorAppearance;
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::cluster_table::ClusterTableView;
 use freminal_common::buffer_states::cursor::{ReverseVideo, StateColors};
+use freminal_common::buffer_states::fonts::FontDecorationFlags;
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
+use freminal_common::buffer_states::multi_cursor::{ExtraCursors, ResolvedExtraCursorColor};
 use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::buffer_states::tchar::TChar;
 use freminal_common::colors::{ColorPalette, DynamicColorOverrides, ResolvedColors, TerminalColor};
@@ -226,12 +232,63 @@ pub fn synthetic_cursor(frame: &SyntheticFrame) -> CursorDrawParams {
                 row: f32::from(run.row),
                 col: f32::from(run.col),
                 cells: usize::from(run.cells),
-                color: cursor_f(&CATPPUCCIN_MOCHA, None),
+                color: synthetic_extra_look(frame).quad,
                 x_scale: 1.0,
                 blink_on: CursorBlinkPhase::On,
             })
             .collect(),
     }
+}
+
+/// What a frame's extra cursors look like: the production colour table over
+/// the frame's shared pair, for a steady solid block on a cell of default
+/// colours (the synthetic grid's own cells).
+///
+/// Going through the same function a real frame uses is what lets the pixel
+/// harness check the colour table's result on screen rather than a copy of it.
+fn synthetic_extra_look(frame: &SyntheticFrame) -> ExtraCursorCellLook {
+    let (text, cursor) = frame.extra_colors;
+    let colors = synthetic_colors();
+    extra_cursor_cell_look(
+        &ExtraCursors {
+            runs: Box::new([]),
+            text,
+            cursor,
+        },
+        ExtraCursorCover::of(&CursorAppearance::Solid(
+            CursorVisualStyle::BlockCursorSteady,
+        )),
+        cursor_f(&CATPPUCCIN_MOCHA, None),
+        || {
+            cell_effective_fg(
+                &StateColors::default(),
+                FontDecorationFlags::empty(),
+                frame.screen_inversion,
+                &colors,
+            )
+        },
+    )
+}
+
+/// The text the frame's extra cursors recolour, by screen row.
+fn synthetic_extra_text(frame: &SyntheticFrame) -> ExtraCursorTextOverrides {
+    let Some(color) = synthetic_extra_look(frame).text else {
+        return ExtraCursorTextOverrides::default();
+    };
+    ExtraCursorTextOverrides::new(
+        frame
+            .extra_runs
+            .iter()
+            .flatten()
+            .map(|run| ExtraCursorTextRun {
+                row: usize::from(run.row),
+                left: usize::from(run.col),
+                right: usize::from(run.col)
+                    .saturating_add(usize::from(run.cells).saturating_sub(1)),
+                color,
+            })
+            .collect(),
+    )
 }
 
 /// Whether the synthetic frame includes a visible cursor.
@@ -380,6 +437,9 @@ pub struct SyntheticFrame {
     /// The extra-cursor runs drawn after the main cursor, in the order they
     /// were added.
     pub extra_runs: [Option<SyntheticExtraRun>; MAX_SYNTHETIC_EXTRA_RUNS],
+    /// The extra cursors' shared colour pair, `(text, cursor)` (the protocol's
+    /// `30` and `40`). Defaults to both unset: the main cursor's colours.
+    pub extra_colors: (ResolvedExtraCursorColor, ResolvedExtraCursorColor),
 }
 
 impl SyntheticFrame {
@@ -401,6 +461,23 @@ impl SyntheticFrame {
             cursor_position_centicells: (0, 0),
             images: [None; MAX_SYNTHETIC_IMAGES],
             extra_runs: [None; MAX_SYNTHETIC_EXTRA_RUNS],
+            extra_colors: (
+                ResolvedExtraCursorColor::Unset,
+                ResolvedExtraCursorColor::Unset,
+            ),
+        }
+    }
+
+    /// Set the extra cursors' shared colour pair.
+    #[must_use]
+    pub const fn with_extra_colors(
+        self,
+        text: ResolvedExtraCursorColor,
+        cursor: ResolvedExtraCursorColor,
+    ) -> Self {
+        Self {
+            extra_colors: (text, cursor),
+            ..self
         }
     }
 
@@ -830,6 +907,7 @@ impl HeadlessRenderer {
         );
 
         let mut fg = Vec::new();
+        let extra_text = synthetic_extra_text(frame);
         build_foreground_instances(
             &lines,
             atlas,
@@ -838,6 +916,7 @@ impl HeadlessRenderer {
             ascent,
             &FgRenderOptions {
                 screen_inversion: frame.screen_inversion,
+                extra_text: (!extra_text.is_empty()).then_some(&extra_text),
                 ..FgRenderOptions::all_visible(None)
             },
             &colors,

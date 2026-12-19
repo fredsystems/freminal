@@ -50,6 +50,7 @@
 
 mod decorations;
 pub mod errors;
+pub mod extra_cursor_look;
 pub mod gl_facade;
 pub mod gl_init_state;
 pub mod gpu;
@@ -95,10 +96,12 @@ pub use image_palette::{CursorImageColors, ImagePalette, ImagePaletteColors};
 pub use retire::{GlRetireQueue, WindowGlTeardown};
 pub use toast_pass::{ToastQuad, ToastRenderer};
 pub use toast_text_pass::{ToastTextMetrics, ToastTextRenderer, ToastTextRun};
+pub(crate) use vertex::cell_effective_fg;
 pub use vertex::{
     BackgroundFrame, CURSOR_QUAD_FLOATS, CursorBlinkPhase, CursorDrawParams, CursorVertRange,
-    ExtraCursorDraw, FgRenderOptions, MatchHighlight, build_background_instances,
-    build_cursor_verts_only, build_foreground_instances, cursor_appearance_is_drawn,
+    ExtraCursorDraw, ExtraCursorTextColor, ExtraCursorTextOverrides, ExtraCursorTextRun,
+    FgRenderOptions, MatchHighlight, build_background_instances, build_cursor_verts_only,
+    build_foreground_instances, cursor_appearance_is_drawn,
 };
 
 /// Per-window GL state for the fully-owned toast overlay.

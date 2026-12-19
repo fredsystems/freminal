@@ -134,6 +134,7 @@ pub fn bounded_frame(
     build_bounded_damage(
         &changed,
         BoundedDamageSpans {
+            text_override_rows: &[],
             current_selection: None,
             previous_selection: None,
             current_hover: None,
@@ -230,6 +231,7 @@ mod tests {
         build_bounded_damage(
             changed,
             BoundedDamageSpans {
+                text_override_rows: &[],
                 current_selection: None,
                 previous_selection: None,
                 current_hover: None,

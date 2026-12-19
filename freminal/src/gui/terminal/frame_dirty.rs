@@ -35,7 +35,7 @@ use super::widget::{
 pub mod dirty_bench;
 pub(super) mod extra_cursors;
 
-use extra_cursors::extra_cursors_changed;
+use extra_cursors::{TextOverrideChange, extra_cursors_changed};
 
 /// Per-`*_changed` dirty-tracking observations computed once per frame by
 /// [`evaluate_frame_dirty_state`].
@@ -354,7 +354,7 @@ pub(super) struct DirtyTrackingOutcome {
 /// registering as a cursor-state change -- and therefore a cursor-only frame
 /// and a repaint -- for a cursor that does not blink.
 #[must_use]
-const fn effective_cursor_blink_phase(
+pub(super) const fn effective_cursor_blink_phase(
     raw: CursorBlinkPhase,
     focus: CursorFocus,
 ) -> CursorBlinkPhase {
@@ -668,6 +668,11 @@ pub(super) struct CursorFrameInputs {
     /// and the focus even while the main cursor is hidden; it is what tells
     /// the extras apart from one frame to the next besides their own runs.
     pub(super) extra_follow_appearance: CursorAppearance,
+    /// Whether the text the extras recolour differs from what the foreground
+    /// instances on screen were built with. A difference forces a foreground
+    /// rebuild (bounded to the affected rows), since the cursor-only path never
+    /// touches the foreground.
+    pub(super) extra_text: TextOverrideChange,
     /// The combined pane/window focus. Only a [`CursorFocus::Focused`] cursor
     /// animates its trail; any other focus snaps the cursor to its target.
     pub(super) focus: CursorFocus,
@@ -724,6 +729,7 @@ pub(super) fn evaluate_frame_dirty_state(
         blink: raw_cursor_blink,
         appearance: mut cursor_appearance,
         extra_follow_appearance,
+        extra_text,
         focus: cursor_focus,
         trail_enabled: cursor_trail,
         trail_duration: cursor_trail_duration,
@@ -1266,6 +1272,19 @@ pub(super) fn evaluate_frame_dirty_state(
         || view_state.cursor_visual_col.to_bits() != previous_visual_col.to_bits()
         || view_state.cursor_visual_row.to_bits() != previous_visual_row.to_bits();
 
+    // The extras recolour the text under a solid block, and that colour is
+    // baked into the foreground instances like any glyph colour. When it
+    // differs from what was baked (a colour set, a run moved, a blink phase
+    // hiding or showing a recolouring block) the foreground must be rebuilt;
+    // the cursor-only path would leave the old colours on screen.
+    //
+    // Damage classification (`freminal-damage-model`): BOUNDABLE-NOW. The
+    // complete extent is the screen rows the old and the new overrides sit on
+    // (`ExtraCursorBaseline::text_damage_rows`), both known at the call site.
+    // It is folded into the bounded rebuild as one more row source, never
+    // `Full`.
+    let text_overrides_changed = extra_text == TextOverrideChange::Changed;
+
     // A text-blink visibility change requires rebuilding the foreground
     // vertex buffer (glyphs are included or excluded per run).  This is
     // a separate trigger from cursor-only so it always goes through the
@@ -1297,6 +1316,7 @@ pub(super) fn evaluate_frame_dirty_state(
         && !image_frame_changed
         && !image_pixels_changed
         && !indexed_image_colors_changed
+        && !text_overrides_changed
         && cursor_state_changed
         && !never_built;
 
@@ -1365,7 +1385,11 @@ pub(super) fn evaluate_frame_dirty_state(
         && !image_frame_changed
         && !image_pixels_changed
         && !indexed_image_colors_changed
-        && (rows_changed.any() || selection_changed || hover_changed || search_changed);
+        && (rows_changed.any()
+            || selection_changed
+            || hover_changed
+            || search_changed
+            || text_overrides_changed);
 
     DirtyTrackingOutcome {
         rebuild: if cursor_only {
@@ -1413,7 +1437,7 @@ mod evaluate_frame_dirty_state_tests {
     use super::super::widget::new_render_state;
     use super::extra_cursors::ExtraCursorBaseline;
     use super::*;
-    use crate::gui::renderer::{CursorVertRange, WindowPostRenderer};
+    use crate::gui::renderer::{CursorVertRange, ExtraCursorTextOverrides, WindowPostRenderer};
     use crate::gui::terminal::cursor_appearance::{
         CursorAppearanceInputs, CursorVisibility, EchoState, resolve_cursor_appearance,
     };
@@ -1612,6 +1636,28 @@ mod evaluate_frame_dirty_state_tests {
         cursor_appearance: CursorAppearance,
         probe: TrailProbe,
     ) -> DirtyTrackingOutcome {
+        call_with_text(
+            snap,
+            view_state,
+            cache,
+            render_state,
+            (cursor_blink_on, cursor_appearance),
+            (probe, TextOverrideChange::Unchanged),
+        )
+    }
+
+    /// [`call_with_trail`] with the extras' recoloured text reported as
+    /// `extra_text`.
+    fn call_with_text(
+        snap: &TerminalSnapshot,
+        view_state: &mut ViewState,
+        cache: &PaneRenderCache,
+        render_state: &Arc<Mutex<RenderState>>,
+        cursor: (bool, CursorAppearance),
+        probe: (TrailProbe, TextOverrideChange),
+    ) -> DirtyTrackingOutcome {
+        let (cursor_blink_on, cursor_appearance) = cursor;
+        let (probe, extra_text) = probe;
         let TrailProbe {
             focus,
             trail_enabled,
@@ -1641,6 +1687,7 @@ mod evaluate_frame_dirty_state_tests {
             CursorFrameInputs {
                 blink: CursorBlinkPhase::from_blink_on(cursor_blink_on),
                 extra_follow_appearance: cursor_appearance.clone(),
+                extra_text,
                 appearance: cursor_appearance,
                 focus,
                 trail_enabled,
@@ -2118,6 +2165,7 @@ mod evaluate_frame_dirty_state_tests {
             cursors: Arc::clone(&snap.extra_cursors),
             appearance: solid(),
             quads: Vec::new(),
+            text: ExtraCursorTextOverrides::default(),
         };
         let unchanged = call(&snap, &mut view_state, &cache, &render_state, true, solid());
         assert!(!unchanged.cursor_state_changed);
@@ -2131,6 +2179,74 @@ mod evaluate_frame_dirty_state_tests {
             Arc::new(freminal_common::buffer_states::multi_cursor::ExtraCursors::empty());
         let cleared = call(&snap, &mut view_state, &cache, &render_state, true, solid());
         assert_eq!(cleared.rebuild, VertexRebuild::CursorOnly);
+    }
+
+    /// A change in the text the extras recolour must rebuild the foreground,
+    /// which the cursor-only path never does: the frame takes the bounded
+    /// rebuild (never a full one) even when nothing else changed, and the
+    /// cursor-only path stays as it was when the recoloured text is unchanged.
+    #[test]
+    fn a_change_in_the_recoloured_text_takes_the_bounded_path_not_cursor_only() {
+        let render_state = render_state_with_deco_verts(true);
+        let mut view_state = ViewState::new();
+        let mut snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        snap.extra_cursors = one_extra_cursor();
+        let probe = TrailProbe {
+            focus: CursorFocus::Focused,
+            trail_enabled: false,
+        };
+
+        let unchanged = call_with_text(
+            &snap,
+            &mut view_state,
+            &cache,
+            &render_state,
+            (true, solid()),
+            (probe, TextOverrideChange::Unchanged),
+        );
+        assert_eq!(unchanged.rebuild, VertexRebuild::CursorOnly);
+
+        let changed = call_with_text(
+            &snap,
+            &mut view_state,
+            &cache,
+            &render_state,
+            (true, solid()),
+            (probe, TextOverrideChange::Changed),
+        );
+        assert_eq!(changed.rebuild, VertexRebuild::Bounded);
+        assert_eq!(
+            changed.changed_rows,
+            ChangedRows::None,
+            "the rows come from the override baseline, not the row epochs"
+        );
+    }
+
+    /// A recolouring change with no cursor-state change at all (the colours
+    /// moved, the cursor did not) still rebuilds, bounded.
+    #[test]
+    fn a_recoloured_text_change_alone_is_bounded_even_with_no_cursor_change() {
+        let render_state = render_state_with_deco_verts(true);
+        let mut view_state = ViewState::new();
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        let probe = TrailProbe {
+            focus: CursorFocus::Focused,
+            trail_enabled: false,
+        };
+
+        let outcome = call_with_text(
+            &snap,
+            &mut view_state,
+            &cache,
+            &render_state,
+            (true, solid()),
+            (probe, TextOverrideChange::Changed),
+        );
+
+        assert!(!outcome.cursor_state_changed);
+        assert_eq!(outcome.rebuild, VertexRebuild::Bounded);
     }
 
     /// With no extras before or now, a fresh empty allocation (the snapshot

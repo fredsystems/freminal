@@ -35,8 +35,9 @@ use freminal::gui::colors::cursor_f;
 use freminal::gui::font_manager::{FontManager, GlyphStyle};
 use freminal::gui::ligature_shaping::LigatureShaping;
 use freminal::gui::renderer::{
-    BackgroundFrame, CursorBlinkPhase, CursorDrawParams, ExtraCursorDraw, FgRenderOptions,
-    PaneDamageRect, PaneFrameDamage, build_background_instances, build_foreground_instances,
+    BackgroundFrame, CursorBlinkPhase, CursorDrawParams, ExtraCursorDraw, ExtraCursorTextColor,
+    ExtraCursorTextOverrides, ExtraCursorTextRun, FgRenderOptions, PaneDamageRect, PaneFrameDamage,
+    build_background_instances, build_foreground_instances,
 };
 use freminal::gui::shaping::{ShapingCache, VisibleContent, VisibleRowKeys};
 use freminal::gui::terminal::cursor_appearance::CursorAppearance;
@@ -1934,6 +1935,54 @@ fn bench_fg_instances(c: &mut Criterion) {
                             cell_height,
                             ascent,
                             &opts,
+                            &colors,
+                            &mut instances,
+                        );
+                        std::hint::black_box(instances.len());
+                    },
+                    BatchSize::SmallInput,
+                );
+            },
+        );
+
+        // Many block extras recolouring their text: a run of eight cells on
+        // every row, alternating a fixed colour and the cell's background.
+        let overrides = ExtraCursorTextOverrides::new(
+            (0..height)
+                .flat_map(|row| {
+                    (0..width / 10).map(move |slot| ExtraCursorTextRun {
+                        row,
+                        left: slot * 10,
+                        right: slot * 10 + 7,
+                        color: if slot % 2 == 0 {
+                            ExtraCursorTextColor::Color([0.1, 0.2, 0.3, 1.0])
+                        } else {
+                            ExtraCursorTextColor::CellBackground
+                        },
+                    })
+                })
+                .collect(),
+        );
+        let overriding = FgRenderOptions {
+            extra_text: Some(&overrides),
+            ..FgRenderOptions::all_visible(None)
+        };
+        group.bench_function(
+            BenchmarkId::new(
+                "build_fg_instances_text_overrides",
+                format!("{width}x{height}"),
+            ),
+            |b| {
+                b.iter_batched(
+                    || (GlyphAtlas::default(), Vec::new()),
+                    |(mut atlas, mut instances)| {
+                        build_foreground_instances(
+                            &lines,
+                            &mut atlas,
+                            &fm,
+                            cell_height,
+                            ascent,
+                            &overriding,
                             &colors,
                             &mut instances,
                         );
