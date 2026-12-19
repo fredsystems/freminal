@@ -265,6 +265,10 @@ impl Clipboard {
         kind: SelectionKind,
         content: &ClipboardContent,
     ) -> Result<(), ClipboardError> {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Backend::Wayland(backend) = &mut self.backend {
+            return backend.set_content(kind, content);
+        }
         let bytes = content
             .text_plain()
             .ok_or(ClipboardError::NotRepresentable)?;
@@ -278,6 +282,12 @@ impl Clipboard {
     ///
     /// Tokens must be unique among the reads that are still outstanding.
     pub fn request_mime_list(&mut self, kind: SelectionKind, token: ReadToken) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Backend::Wayland(backend) = &self.backend {
+            self.shapes.remove(&token);
+            backend.request_mime_list(kind, token);
+            return;
+        }
         self.shapes.insert(token, ReadShape::MimeList);
         self.start_text_read(kind, token);
     }
@@ -289,6 +299,12 @@ impl Clipboard {
     ///
     /// Tokens must be unique among the reads that are still outstanding.
     pub fn request_mime(&mut self, kind: SelectionKind, mime: &MimeType, token: ReadToken) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Backend::Wayland(backend) = &self.backend {
+            self.shapes.remove(&token);
+            backend.request_mime(kind, mime, token);
+            return;
+        }
         if mime.is_text_plain_spelling() {
             self.shapes.insert(token, ReadShape::Mime);
             self.start_text_read(kind, token);
@@ -308,14 +324,14 @@ impl Clipboard {
         (self.waker)();
     }
 
-    /// How much of a selection's content this clipboard can carry. Currently
-    /// plain text only, for every selection and backend.
+    /// How much of a selection's content this clipboard can carry: any format
+    /// on the Wayland guest, plain text only on arboard.
     #[must_use]
     pub const fn mime_support(&self, _kind: SelectionKind) -> MimeSupport {
         match &self.backend {
             Backend::Arboard(_) => MimeSupport::TextOnly,
             #[cfg(all(unix, not(target_os = "macos")))]
-            Backend::Wayland(_) => MimeSupport::TextOnly,
+            Backend::Wayland(_) => WaylandBackend::MIME_SUPPORT,
         }
     }
 

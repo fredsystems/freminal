@@ -117,6 +117,23 @@ impl fmt::Debug for ClipboardContent {
 }
 
 impl ClipboardContent {
+    /// Content with one entry, `text/plain`, holding `text`.
+    #[must_use]
+    pub fn from_text(text: &str) -> Self {
+        Self {
+            entries: vec![(MimeType::text_plain(), Arc::from(text.as_bytes()))],
+            aliases: Vec::new(),
+        }
+    }
+
+    /// The plain-text form as a string, when there is one and it is valid
+    /// UTF-8.
+    #[must_use]
+    pub fn text_plain_str(&self) -> Option<&str> {
+        self.text_plain()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+    }
+
     /// The bytes offered under `mime`: its own entry, else the entry an alias
     /// of that name points at.
     #[must_use]

@@ -35,7 +35,8 @@ use wayland_client::{Connection, EventQueue};
 
 use crate::completion::CompletionQueue;
 use crate::{
-    Backend, Clipboard, ClipboardError, CompletedRead, ReadOutcome, ReadToken, SelectionKind, Waker,
+    Backend, Clipboard, ClipboardContent, ClipboardError, CompletedRead, MimeSupport, MimeType,
+    ReadOutcome, ReadToken, SelectionKind, Waker,
 };
 use fallback::LazyFallback;
 use offer::{CurrentOffer, PastePlan, TextEncoding};
@@ -116,6 +117,40 @@ impl WaylandBackend {
     /// [`ClipboardError::Unavailable`] when the connection or the fallback
     /// cannot be used, or [`ClipboardError::Backend`] when arboard fails.
     pub fn set_text(&mut self, kind: SelectionKind, text: String) -> Result<(), ClipboardError> {
+        let content = ClipboardContent {
+            entries: vec![(MimeType::text_plain(), Arc::from(text.into_bytes()))],
+            aliases: Vec::new(),
+        };
+        self.copy(kind, &Arc::new(content))
+    }
+
+    /// Takes ownership of the selection `kind` with `content`, as
+    /// [`WaylandBackend::set_text`] does with text.
+    ///
+    /// Every entry and alias of `content` is offered and served, and when it
+    /// has a plain-text form the text spellings too. A copy that has to go
+    /// through the fallback (no serial or focus) carries the plain-text form
+    /// only: arboard cannot carry another format, so a mixed-content copy
+    /// made that way keeps its text and drops the rest.
+    ///
+    /// # Errors
+    ///
+    /// As [`WaylandBackend::set_text`], and [`ClipboardError::NotRepresentable`]
+    /// when the fallback is needed and the content has no plain-text form or
+    /// that text is not valid UTF-8.
+    pub fn set_content(
+        &mut self,
+        kind: SelectionKind,
+        content: &ClipboardContent,
+    ) -> Result<(), ClipboardError> {
+        self.copy(kind, &Arc::new(content.clone()))
+    }
+
+    fn copy(
+        &mut self,
+        kind: SelectionKind,
+        content: &Arc<ClipboardContent>,
+    ) -> Result<(), ClipboardError> {
         if !self.supports(kind) {
             return Err(ClipboardError::Unsupported);
         }
@@ -125,7 +160,7 @@ impl WaylandBackend {
             tracing::warn!(%error, "guest clipboard dispatch failed before a copy");
         }
         self.state
-            .copy_text_or(kind, &Arc::from(text), &self.queue.handle(), |text| {
+            .copy_content_or(kind, content, &self.queue.handle(), |text| {
                 self.fallback.set_text(kind, text)
             })?;
         // A broken connection means nothing will be delivered, so the copy
@@ -172,13 +207,109 @@ impl WaylandBackend {
         }
     }
 
-    /// Asks the owner of `offer` for `mime` and reads the answer on a thread.
-    fn receive(&self, kind: SelectionKind, token: ReadToken, offer: &CurrentOffer, mime: &str) {
+    /// Starts a read of the formats the selection `kind` is offered in; the
+    /// answer is a [`ReadOutcome::MimeList`] through
+    /// [`WaylandBackend::take_completed`], completed at once with no pipe.
+    ///
+    /// It lists our own copy's formats when we own the selection, else the
+    /// current offer's. Every spelling of plain text is listed as
+    /// `text/plain` and a name that is not a valid MIME type is skipped.
+    pub fn request_mime_list(&self, kind: SelectionKind, token: ReadToken) {
+        if !self.supports(kind) {
+            self.complete(kind, token, ReadOutcome::Unsupported);
+            return;
+        }
+        let listed = self.formats(kind);
+        tracing::debug!(
+            ?kind,
+            types = listed.len(),
+            "guest clipboard listed formats"
+        );
+        self.complete(kind, token, ReadOutcome::MimeList(listed));
+    }
+
+    /// Starts a read of one format of the selection `kind`; the answer is a
+    /// [`ReadOutcome::Bytes`], [`ReadOutcome::Empty`] when the selection has
+    /// nothing in that format, or a failure, through
+    /// [`WaylandBackend::take_completed`].
+    ///
+    /// Our own copy answers from memory. A foreign offer is read on a thread
+    /// under the same limits as a text read, except that data over the size
+    /// cap fails with [`ClipboardError::TooLarge`] instead of delivering a
+    /// prefix. A spelling of plain text takes the first spelling the offer
+    /// carries from [`crate::TEXT_PLAIN_READ_ORDER`] and is delivered as
+    /// UTF-8; any other name must be offered under exactly that name.
+    pub fn request_mime(&self, kind: SelectionKind, mime: &MimeType, token: ReadToken) {
+        if !self.supports(kind) {
+            self.complete(kind, token, ReadOutcome::Unsupported);
+            return;
+        }
+        if let Some(content) = self.state.own_content(kind) {
+            let bytes = if mime.is_text_plain_spelling() {
+                content.text_plain()
+            } else {
+                content.bytes_for(mime)
+            };
+            let outcome = bytes.map_or(ReadOutcome::Empty, |bytes| {
+                ReadOutcome::Bytes(Arc::clone(bytes))
+            });
+            self.complete(kind, token, outcome);
+            return;
+        }
+        let Some(offer) = self.state.current_offer(kind) else {
+            self.complete(kind, token, ReadOutcome::Empty);
+            return;
+        };
+        let Some(plan) = offer::plan_mime_read(mime, &offer.mime_types()) else {
+            self.complete(kind, token, ReadOutcome::Empty);
+            return;
+        };
+        let Some(reader) = self.open_read(kind, token, &offer, &plan.name) else {
+            return;
+        };
+        if let Err(error) = offer::spawn_read_mime(
+            reader,
+            kind,
+            token,
+            plan.format,
+            Arc::clone(&self.completed),
+        ) {
+            self.complete(kind, token, ReadOutcome::Failed(error));
+        }
+    }
+
+    /// How much of a selection's content this backend carries: every format.
+    pub const MIME_SUPPORT: MimeSupport = MimeSupport::AnyMime;
+
+    /// The folded formats of our own copy of `kind`, else of the current
+    /// offer; empty when there is neither.
+    fn formats(&self, kind: SelectionKind) -> Vec<MimeType> {
+        if let Some(content) = self.state.own_content(kind) {
+            return offer::fold_for_listing(content.offered_types().iter().map(MimeType::as_str));
+        }
+        self.state
+            .current_offer(kind)
+            .map_or_else(Vec::new, |offer| {
+                let names = offer.mime_types();
+                offer::fold_for_listing(names.iter().map(String::as_str))
+            })
+    }
+
+    /// Asks the owner of `offer` for `mime`, flushes the request, and returns
+    /// the read end of the pipe the owner will write to. On a failure the
+    /// request is completed with it and `None` is returned.
+    fn open_read(
+        &self,
+        kind: SelectionKind,
+        token: ReadToken,
+        offer: &CurrentOffer,
+        mime: &str,
+    ) -> Option<std::io::PipeReader> {
         let reader = match offer::begin_receive(offer, mime) {
             Ok(reader) => reader,
             Err(error) => {
                 self.complete(kind, token, ReadOutcome::Failed(error));
-                return;
+                return None;
             }
         };
         // The request must reach the compositor before anything waits on the
@@ -190,9 +321,17 @@ impl WaylandBackend {
                 token,
                 ReadOutcome::Failed(ClipboardError::Unavailable),
             );
-            return;
+            return None;
         }
         tracing::debug!(?kind, mime, "guest clipboard asked for the selection");
+        Some(reader)
+    }
+
+    /// Asks the owner of `offer` for `mime` and reads the answer on a thread.
+    fn receive(&self, kind: SelectionKind, token: ReadToken, offer: &CurrentOffer, mime: &str) {
+        let Some(reader) = self.open_read(kind, token, offer, mime) else {
+            return;
+        };
         if let Err(error) = offer::spawn_read(
             reader,
             kind,
@@ -290,5 +429,15 @@ impl Clipboard {
             Backend::Wayland(Box::new(WaylandBackend::attach(foreign, backend_waker)?)),
             shared_waker,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wayland_backend_carries_any_mime_type() {
+        assert_eq!(WaylandBackend::MIME_SUPPORT, MimeSupport::AnyMime);
     }
 }

@@ -46,6 +46,10 @@ pub enum ClipboardError {
     /// given content with no plain-text form, or text that is not UTF-8.
     #[error("the content cannot be carried by this backend")]
     NotRepresentable,
+    /// The selection's data is larger than the read limit, so it was not
+    /// delivered: a prefix of a binary format is not a smaller copy of it.
+    #[error("the selection's data is larger than the read limit")]
+    TooLarge,
     /// The operating-system clipboard reported a failure.
     #[error("clipboard backend error: {0}")]
     Backend(BackendFailure),

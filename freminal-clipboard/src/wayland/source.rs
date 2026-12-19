@@ -21,8 +21,8 @@ use smithay_client_toolkit::primary_selection::selection::PrimarySelectionSource
 use wayland_client::protocol::wl_data_source::WlDataSource;
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1;
 
-use crate::SelectionKind;
 use crate::thread_slots::ThreadSlots;
+use crate::{ClipboardContent, MimeType, SelectionKind};
 
 /// The MIME types a copy offers, in the order they are advertised. Every one
 /// is a UTF-8 spelling of plain text that pasting clients commonly ask for:
@@ -49,9 +49,41 @@ pub const SEND_STALL_TIMEOUT: Duration = Duration::from_secs(2);
 /// cap is answered with an empty paste.
 pub const MAX_SEND_THREADS: usize = 16;
 
-/// Whether `mime` is one of the types a copy offers.
-pub fn is_offered(mime: &str) -> bool {
-    OFFERED_MIME_TYPES.contains(&mime)
+/// Every name a copy of `content` is advertised under.
+///
+/// When the content has a plain-text form, the [`OFFERED_MIME_TYPES`]
+/// spellings come first, in their own order, so a text copy is advertised
+/// exactly as it always was. The content's own entries and aliases follow,
+/// each name once.
+pub fn offered_names(content: &ClipboardContent) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    if content.text_plain().is_some() {
+        names.extend(OFFERED_MIME_TYPES.iter().map(|name| (*name).to_owned()));
+    }
+    for mime in content.offered_types() {
+        if !names.iter().any(|name| name == mime.as_str()) {
+            names.push(mime.as_str().to_owned());
+        }
+    }
+    names
+}
+
+/// The bytes to write for a `send` request of `mime`, or `None` when that
+/// name is not one `content` was advertised under.
+///
+/// A spelling of plain text is answered with the content's plain-text form,
+/// whichever spelling it was stored under; any other name with its own entry,
+/// or the entry its alias points at.
+pub fn bytes_to_serve(content: &ClipboardContent, mime: &str) -> Option<Arc<[u8]>> {
+    if !offered_names(content).iter().any(|name| name == mime) {
+        return None;
+    }
+    let name = MimeType::new(mime).ok()?;
+    if name.is_text_plain_spelling() {
+        content.text_plain().cloned()
+    } else {
+        content.bytes_for(&name).cloned()
+    }
 }
 
 /// The protocol object behind a copy, kept so the selection stays ours and so
@@ -75,10 +107,11 @@ impl SourceObject {
     }
 }
 
-/// One selection we own: the source that announced it and the text behind it.
+/// One selection we own: the source that announced it and the content behind
+/// it.
 struct Held<S> {
     source: S,
-    text: Arc<str>,
+    content: Arc<ClipboardContent>,
 }
 
 /// The selections we currently own, one per seat and kind, each with its
@@ -122,20 +155,20 @@ impl<Seat: Copy + Ord, S> OwnedSelections<Seat, S> {
         }
     }
 
-    /// Makes `source` the owner of `kind` on `seat`, with `text` as its local
-    /// copy, and hands back the source it displaced from that seat. The other
-    /// seats' copies are untouched. The caller drops the displaced source only
-    /// after the new one has been announced to the compositor, so the
-    /// displaced source is never the live selection when it is destroyed.
+    /// Makes `source` the owner of `kind` on `seat`, with `content` as its
+    /// local copy, and hands back the source it displaced from that seat. The
+    /// other seats' copies are untouched. The caller drops the displaced
+    /// source only after the new one has been announced to the compositor, so
+    /// the displaced source is never the live selection when it is destroyed.
     pub fn replace(
         &mut self,
         seat: Seat,
         kind: SelectionKind,
         source: S,
-        text: Arc<str>,
+        content: Arc<ClipboardContent>,
     ) -> Option<S> {
         self.slot_mut(kind)
-            .insert(seat, Held { source, text })
+            .insert(seat, Held { source, content })
             .map(|displaced| displaced.source)
     }
 
@@ -183,27 +216,34 @@ impl<Seat: Copy + Ord, S> OwnedSelections<Seat, S> {
         slot.remove(&seat).map(|held| held.source)
     }
 
-    /// The text to serve for `kind`, if a source held for it, on any seat,
+    /// The content to serve for `kind`, if a source held for it, on any seat,
     /// satisfies `is_current`. A request addressed to a source that is no
     /// longer held is answered with nothing rather than with a newer
-    /// selection's text.
-    pub fn text_if_current(
+    /// selection's content.
+    pub fn content_if_current(
         &self,
         kind: SelectionKind,
         mut is_current: impl FnMut(&S) -> bool,
-    ) -> Option<Arc<str>> {
+    ) -> Option<Arc<ClipboardContent>> {
         self.slot(kind)
             .values()
             .find(|held| is_current(&held.source))
-            .map(|held| Arc::clone(&held.text))
+            .map(|held| Arc::clone(&held.content))
     }
 
-    /// The text `seat` currently owns for `kind`, whichever source announced
-    /// it.
-    pub fn own_text(&self, seat: Seat, kind: SelectionKind) -> Option<Arc<str>> {
+    /// The content `seat` currently owns for `kind`, whichever source
+    /// announced it.
+    pub fn own_content(&self, seat: Seat, kind: SelectionKind) -> Option<Arc<ClipboardContent>> {
         self.slot(kind)
             .get(&seat)
-            .map(|held| Arc::clone(&held.text))
+            .map(|held| Arc::clone(&held.content))
+    }
+
+    /// The plain text `seat` currently owns for `kind`: the plain-text form
+    /// of its content, when there is one and it is valid UTF-8.
+    pub fn own_text(&self, seat: Seat, kind: SelectionKind) -> Option<Arc<str>> {
+        self.own_content(seat, kind)
+            .and_then(|content| content.text_plain_str().map(Arc::from))
     }
 
     /// The seats that own a copy of `kind`, lowest first.
@@ -304,24 +344,24 @@ fn wait_writable(file: &File, wait: Duration) -> Result<(), Errno> {
 
 /// Answers a `send` request for the selection `kind`.
 ///
-/// `text` is what the source behind the request holds, or `None` when it is
-/// no longer held. A MIME type that was not offered, no text, or no free place
-/// under `slots` closes the pipe without writing, which the reader sees as an
-/// empty paste.
+/// `content` is what the source behind the request holds, or `None` when it
+/// is no longer held. A MIME type that was not offered, no content, or no free
+/// place under `slots` closes the pipe without writing, which the reader sees
+/// as an empty paste.
 ///
 /// The pipe's file descriptor is duplicated and `pipe` dropped here, on the
 /// calling thread: the toolkit's pipe wrapper is registered for an event
 /// loop's readiness handling and must not be written to or dropped from
-/// another thread. The duplicate and a share of the text go to a short-lived
+/// another thread. The duplicate and a share of the bytes go to a short-lived
 /// thread, which writes them and closes the duplicate.
 pub fn serve(
     kind: SelectionKind,
     mime: &str,
-    text: Option<Arc<str>>,
+    content: Option<Arc<ClipboardContent>>,
     pipe: WritePipe,
     slots: &ThreadSlots,
 ) {
-    let Some(text) = text.filter(|_| is_offered(mime)) else {
+    let Some(text) = content.and_then(|content| bytes_to_serve(&content, mime)) else {
         tracing::debug!(?kind, mime, "guest clipboard refused a send request");
         return;
     };
@@ -348,7 +388,7 @@ pub fn serve(
             // Held until the thread ends, however it ends.
             let _slot = slot;
             let bytes = text.len();
-            let outcome = write_with_stall_timeout(fd, text.as_bytes(), SEND_STALL_TIMEOUT);
+            let outcome = write_with_stall_timeout(fd, &text, SEND_STALL_TIMEOUT);
             match outcome {
                 SendOutcome::Failed(error) => {
                     tracing::warn!(?kind, bytes, ?error, "guest clipboard send failed");
@@ -396,38 +436,114 @@ mod tests {
         flags.contains(OFlag::O_NONBLOCK)
     }
 
-    // -- mime list ---------------------------------------------------------
+    // -- offer sets --------------------------------------------------------
 
-    #[test]
-    fn every_offered_type_is_recognised_and_others_are_not() {
-        for mime in OFFERED_MIME_TYPES {
-            assert!(is_offered(mime), "{mime}");
-        }
-        assert!(!is_offered("text/html"));
-        assert!(!is_offered("image/png"));
-        assert!(!is_offered(""));
-        // Matching is exact: MIME types are not case-folded here.
-        assert!(!is_offered("utf8_string"));
+    fn mime(name: &str) -> MimeType {
+        MimeType::new(name).expect("valid mime type")
+    }
+
+    fn entry(name: &str, data: &[u8]) -> (MimeType, Arc<[u8]>) {
+        (mime(name), Arc::from(data))
+    }
+
+    fn names(content: &ClipboardContent) -> Vec<String> {
+        offered_names(content)
     }
 
     #[test]
-    fn offered_types_are_the_three_utf8_spellings() {
-        assert_eq!(OFFERED_MIME_TYPES[0], "text/plain;charset=utf-8");
+    fn a_text_copy_is_offered_under_the_three_utf8_spellings_in_order() {
         assert_eq!(
             OFFERED_MIME_TYPES,
             ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"]
         );
+        let content = ClipboardContent::from_text("hi");
+        assert_eq!(names(&content), OFFERED_MIME_TYPES);
         // Latin-1 and owner-chosen encodings are not claimed for UTF-8 bytes.
-        assert!(!OFFERED_MIME_TYPES.contains(&"STRING"));
-        assert!(!OFFERED_MIME_TYPES.contains(&"TEXT"));
-        assert!(!is_offered("STRING"));
-        assert!(!is_offered("TEXT"));
+        assert!(!names(&content).iter().any(|name| name == "STRING"));
+        assert!(!names(&content).iter().any(|name| name == "TEXT"));
+    }
+
+    #[test]
+    fn an_image_only_copy_is_offered_without_any_text_spelling() {
+        let content = ClipboardContent {
+            entries: vec![entry("image/png", b"png")],
+            aliases: vec![(mime("image/x-png"), mime("image/png"))],
+        };
+        assert_eq!(names(&content), ["image/png", "image/x-png"]);
+    }
+
+    #[test]
+    fn mixed_content_is_offered_text_first_then_the_rest_once_each() {
+        let content = ClipboardContent {
+            entries: vec![entry("image/png", b"png"), entry("text/plain", b"hi")],
+            aliases: vec![
+                (mime("image/x-png"), mime("image/png")),
+                (mime("UTF8_STRING"), mime("text/plain")),
+            ],
+        };
+        assert_eq!(
+            names(&content),
+            [
+                "text/plain;charset=utf-8",
+                "UTF8_STRING",
+                "text/plain",
+                "image/png",
+                "image/x-png"
+            ]
+        );
+    }
+
+    #[test]
+    fn serve_bytes_come_from_an_entry_an_alias_and_a_text_spelling() {
+        let content = ClipboardContent {
+            entries: vec![entry("image/png", b"png"), entry("text/plain", b"hi")],
+            aliases: vec![(mime("image/x-png"), mime("image/png"))],
+        };
+        let served = |name: &str| bytes_to_serve(&content, name).map(|bytes| bytes.to_vec());
+        assert_eq!(served("image/png"), Some(b"png".to_vec()));
+        assert_eq!(served("image/x-png"), Some(b"png".to_vec()));
+        for spelling in OFFERED_MIME_TYPES {
+            assert_eq!(served(spelling), Some(b"hi".to_vec()), "{spelling}");
+        }
+    }
+
+    #[test]
+    fn serve_bytes_are_refused_for_a_name_that_was_not_offered() {
+        let content = ClipboardContent {
+            entries: vec![entry("image/png", b"png"), entry("text/plain", b"hi")],
+            aliases: Vec::new(),
+        };
+        for refused in [
+            "text/html",
+            "STRING",
+            "TEXT",
+            "utf8_string",
+            "",
+            "image/PNG",
+        ] {
+            assert_eq!(bytes_to_serve(&content, refused), None, "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn serve_bytes_for_an_image_only_copy_never_answer_a_text_request() {
+        let content = ClipboardContent {
+            entries: vec![entry("image/png", b"png")],
+            aliases: Vec::new(),
+        };
+        assert_eq!(bytes_to_serve(&content, "text/plain"), None);
+        assert_eq!(bytes_to_serve(&content, "UTF8_STRING"), None);
     }
 
     // -- local copies ------------------------------------------------------
 
-    fn text(value: &str) -> Arc<str> {
-        Arc::from(value)
+    fn text(value: &str) -> Arc<ClipboardContent> {
+        Arc::new(ClipboardContent::from_text(value))
+    }
+
+    /// The plain text of the content `content_if_current` found.
+    fn served_text(content: Option<Arc<ClipboardContent>>) -> Option<String> {
+        content.and_then(|content| content.text_plain_str().map(str::to_owned))
     }
 
     /// A store keyed by integer seats and holding integer sources.
@@ -479,11 +595,11 @@ mod tests {
         assert_eq!(store.own_text(2, CLIP).as_deref(), Some("on two"));
         // Both sources are still current, so each can still be served.
         assert_eq!(
-            store.text_if_current(CLIP, |held| *held == 10).as_deref(),
+            served_text(store.content_if_current(CLIP, |held| *held == 10)).as_deref(),
             Some("on one")
         );
         assert_eq!(
-            store.text_if_current(CLIP, |held| *held == 20).as_deref(),
+            served_text(store.content_if_current(CLIP, |held| *held == 20)).as_deref(),
             Some("on two")
         );
     }
@@ -625,11 +741,11 @@ mod tests {
         let mut store = Store::default();
         store.replace(1, CLIP, 2, text("new"));
         assert_eq!(
-            store.text_if_current(CLIP, |held| *held == 2).as_deref(),
+            served_text(store.content_if_current(CLIP, |held| *held == 2)).as_deref(),
             Some("new")
         );
-        assert_eq!(store.text_if_current(CLIP, |held| *held == 1), None);
-        assert_eq!(store.text_if_current(PRIM, |_| true), None);
+        assert_eq!(store.content_if_current(CLIP, |held| *held == 1), None);
+        assert_eq!(store.content_if_current(PRIM, |_| true), None);
     }
 
     #[test]
@@ -638,11 +754,11 @@ mod tests {
         store.replace(1, CLIP, 10, text("one"));
         store.replace(2, CLIP, 20, text("two"));
         assert_eq!(
-            store.text_if_current(CLIP, |held| *held == 20).as_deref(),
+            served_text(store.content_if_current(CLIP, |held| *held == 20)).as_deref(),
             Some("two")
         );
         assert_eq!(
-            store.text_if_current(CLIP, |held| *held == 10).as_deref(),
+            served_text(store.content_if_current(CLIP, |held| *held == 10)).as_deref(),
             Some("one")
         );
     }
@@ -865,6 +981,47 @@ mod tests {
     fn serve_closes_the_pipe_when_the_source_is_no_longer_held() {
         let (reader, pipe) = write_pipe();
         serve(SelectionKind::Primary, "UTF8_STRING", None, pipe, &slots());
+        assert_eq!(read_all(reader).join().expect("reader"), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn serve_writes_an_entry_an_alias_and_a_text_spelling() {
+        let content = Arc::new(ClipboardContent {
+            entries: vec![entry("image/png", b"\x89PNG"), entry("text/plain", b"hi")],
+            aliases: vec![(mime("image/x-png"), mime("image/png"))],
+        });
+        for (name, expected) in [
+            ("image/png", &b"\x89PNG"[..]),
+            ("image/x-png", b"\x89PNG"),
+            ("UTF8_STRING", b"hi"),
+        ] {
+            let (reader, pipe) = write_pipe();
+            let received = read_all(reader);
+            serve(
+                SelectionKind::Clipboard,
+                name,
+                Some(Arc::clone(&content)),
+                pipe,
+                &slots(),
+            );
+            assert_eq!(received.join().expect("reader"), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn serve_closes_the_pipe_for_an_unoffered_name_of_mixed_content() {
+        let content = Arc::new(ClipboardContent {
+            entries: vec![entry("image/png", b"png"), entry("text/plain", b"hi")],
+            aliases: Vec::new(),
+        });
+        let (reader, pipe) = write_pipe();
+        serve(
+            SelectionKind::Primary,
+            "text/html",
+            Some(content),
+            pipe,
+            &slots(),
+        );
         assert_eq!(read_all(reader).join().expect("reader"), Vec::<u8>::new());
     }
 

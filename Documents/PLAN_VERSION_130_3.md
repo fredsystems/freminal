@@ -3071,6 +3071,20 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - The backend reports `AnyMime`.
 - **Tests:** unit tests on offer selection, plus a live round trip of `image/png` and an alias under
   headless sway.
+- **Done (2026-12-19).** The guest's owned store holds `Arc<ClipboardContent>`; `set_text` is a
+  one-entry content, advertised exactly as before. `set_content` offers the text spellings (when
+  the content has a plain-text form) and then every entry and alias; `serve` answers any offered
+  name. `request_mime_list` lists our copy or the foreign offer, folded per R146.18, completed
+  at once. `request_mime` answers our copy from memory, or reads the offer on the existing read
+  thread: a text spelling in `TEXT_PLAIN_READ_ORDER` (Latin-1 decoded to UTF-8), any other name
+  exactly. A MIME read over `READ_CAP` fails with the new `ClipboardError::TooLarge` (the text
+  read keeps its prefix). The backend reports `AnyMime`. A copy through the arboard fallback (no
+  serial or focus) carries the plain-text form only, or fails `NotRepresentable` when there is
+  none.
+  - **Deviation:** the live `image/png` and alias round trip needs the windowing API, so it moves
+    to 146.9. The existing live test passes (`cargo xtask test-wayland`).
+  - **Verification:** `cargo xtask test` (15,672), clippy, `check-windows`, `test-wayland`.
+    `wayland_guest` and its `unsafe` block are unchanged.
 
 ### 146.6 — X11 backend (per Q146.1)
 

@@ -45,12 +45,12 @@ use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1;
 
 use super::confirm::{Generation, PendingConfirmations, Verdict};
-use super::fallback::resolve_copy;
+use super::fallback::{resolve_copy, text_for_fallback};
 use super::offer::CurrentOffer;
 use super::seat::{SeatTracker, reading_seat};
-use super::source::{self, MAX_SEND_THREADS, OFFERED_MIME_TYPES, OwnedSelections, SourceObject};
+use super::source::{self, MAX_SEND_THREADS, OwnedSelections, SourceObject, offered_names};
 use crate::thread_slots::ThreadSlots;
-use crate::{ClipboardError, SelectionKind};
+use crate::{ClipboardContent, ClipboardError, SelectionKind};
 
 /// The first protocol version of `wl_keyboard` and `wl_pointer` that has a
 /// `release` request.
@@ -247,7 +247,7 @@ impl GuestState {
         self.tracker.copy_authority()
     }
 
-    /// Takes ownership of the selection `kind` with `text`, announcing a new
+    /// Takes ownership of the selection `kind` with `content`, announcing a new
     /// source on the seat that last had input. The request is only queued;
     /// the caller flushes the connection. The copy belongs to that seat: the
     /// sources other seats hold are left alone.
@@ -268,13 +268,14 @@ impl GuestState {
     /// [`ClipboardError::Unavailable`] when that seat has no data device for
     /// `kind`, and [`ClipboardError::Unsupported`] for PRIMARY when the
     /// compositor has no such protocol.
-    pub fn copy_text(
+    pub fn copy_content(
         &mut self,
         kind: SelectionKind,
-        text: Arc<str>,
+        content: Arc<ClipboardContent>,
         queue_handle: &QueueHandle<Self>,
     ) -> Result<(), ClipboardError> {
         let (seat, serial) = self.copy_authority()?;
+        let names = offered_names(&content);
         let objects = self.seats.get(&seat).ok_or(ClipboardError::Unavailable)?;
         let (source, generation) = match kind {
             SelectionKind::Clipboard => {
@@ -284,7 +285,7 @@ impl GuestState {
                     .ok_or(ClipboardError::Unavailable)?;
                 let source = self
                     .data_device_manager
-                    .create_copy_paste_source(queue_handle, OFFERED_MIME_TYPES);
+                    .create_copy_paste_source(queue_handle, names);
                 let generation = start_confirmation(
                     &self.display,
                     &mut self.confirmations,
@@ -303,7 +304,7 @@ impl GuestState {
                     .primary_device
                     .as_ref()
                     .ok_or(ClipboardError::Unavailable)?;
-                let source = manager.create_selection_source(queue_handle, OFFERED_MIME_TYPES);
+                let source = manager.create_selection_source(queue_handle, names);
                 let generation = start_confirmation(
                     &self.display,
                     &mut self.confirmations,
@@ -318,7 +319,7 @@ impl GuestState {
         // was announced: destroying the live selection's source first would
         // clear the selection for an instant. Only this seat's source of this
         // kind is displaced; other seats keep theirs.
-        drop(self.owned.replace(seat, kind, source, text));
+        drop(self.owned.replace(seat, kind, source, content));
         self.display.sync(
             queue_handle,
             CopySync::new(seat, kind, generation, CopySyncPhase::Confirm),
@@ -345,24 +346,29 @@ fn start_confirmation(
 }
 
 impl GuestState {
-    /// [`GuestState::copy_text`], and when it fails only for want of a serial
-    /// or focus, the copy `fallback` makes in its place. On a successful
-    /// fallback the guest gives up its own sources and local copies for `kind`
-    /// on every seat; see [`resolve_copy`].
+    /// [`GuestState::copy_content`], and when it fails only for want of a
+    /// serial or focus, the copy `fallback` makes in its place. The fallback
+    /// carries text only: it is given the content's plain-text form, so a copy
+    /// of mixed content made through it keeps its text and drops every other
+    /// format. On a successful fallback the guest gives up its own sources and
+    /// local copies for `kind` on every seat; see [`resolve_copy`].
     ///
     /// # Errors
     ///
     /// The guest's error, unless it was [`ClipboardError::NoSerial`]; for that
-    /// one, the fallback's error.
-    pub fn copy_text_or(
+    /// one, the fallback's error, or [`ClipboardError::NotRepresentable`] when
+    /// the content has no plain-text form or that text is not valid UTF-8.
+    pub fn copy_content_or(
         &mut self,
         kind: SelectionKind,
-        text: &Arc<str>,
+        content: &Arc<ClipboardContent>,
         queue_handle: &QueueHandle<Self>,
         fallback: impl FnOnce(&str) -> Result<(), ClipboardError>,
     ) -> Result<(), ClipboardError> {
-        let guest = self.copy_text(kind, Arc::clone(text), queue_handle);
-        resolve_copy(&mut self.owned, kind, guest, || fallback(text))
+        let guest = self.copy_content(kind, Arc::clone(content), queue_handle);
+        resolve_copy(&mut self.owned, kind, guest, || {
+            fallback(text_for_fallback(content)?)
+        })
     }
 
     /// The seat a read of `kind` goes to: the focused seat that last had
@@ -387,6 +393,13 @@ impl GuestState {
     pub fn own_text(&self, kind: SelectionKind) -> Option<Arc<str>> {
         let seat = self.reading_seat(kind)?;
         self.owned.own_text(seat, kind)
+    }
+
+    /// The content the reading seat owns for `kind`, if any, whatever formats
+    /// it holds. Another seat's copy never answers it.
+    pub fn own_content(&self, kind: SelectionKind) -> Option<Arc<ClipboardContent>> {
+        let seat = self.reading_seat(kind)?;
+        self.owned.own_content(seat, kind)
     }
 
     /// The compositor's current offer for `kind` on the reading seat; see
@@ -619,13 +632,13 @@ impl DataSourceHandler for GuestState {
         mime: String,
         pipe: WritePipe,
     ) {
-        let text = self
+        let content = self
             .owned
-            .text_if_current(SelectionKind::Clipboard, |held| held.is_clipboard(source));
+            .content_if_current(SelectionKind::Clipboard, |held| held.is_clipboard(source));
         source::serve(
             SelectionKind::Clipboard,
             &mime,
-            text,
+            content,
             pipe,
             &self.send_slots,
         );
@@ -702,10 +715,16 @@ impl PrimarySelectionSourceHandler for GuestState {
         mime: String,
         pipe: WritePipe,
     ) {
-        let text = self
+        let content = self
             .owned
-            .text_if_current(SelectionKind::Primary, |held| held.is_primary(source));
-        source::serve(SelectionKind::Primary, &mime, text, pipe, &self.send_slots);
+            .content_if_current(SelectionKind::Primary, |held| held.is_primary(source));
+        source::serve(
+            SelectionKind::Primary,
+            &mime,
+            content,
+            pipe,
+            &self.send_slots,
+        );
     }
 
     fn cancelled(

@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use super::source::OwnedSelections;
 use crate::arboard_backend::{ArboardBackend, Availability};
-use crate::{ClipboardError, SelectionKind};
+use crate::{ClipboardContent, ClipboardError, SelectionKind};
 
 /// The least time between two attempts to open an arboard clipboard that
 /// failed to open. A copy that arrives sooner is answered
@@ -55,8 +55,24 @@ pub const fn fallback_policy(error: ClipboardError) -> FallbackPolicy {
         | ClipboardError::Unavailable
         | ClipboardError::TimedOut
         | ClipboardError::NotRepresentable
+        | ClipboardError::TooLarge
         | ClipboardError::Backend(_) => FallbackPolicy::ReturnError,
     }
+}
+
+/// The text the fallback writes for `content`.
+///
+/// arboard carries text only, so a copy made through it keeps the content's
+/// plain-text form and drops every other format.
+///
+/// # Errors
+///
+/// [`ClipboardError::NotRepresentable`] when the content has no plain-text
+/// form, or that text is not valid UTF-8.
+pub fn text_for_fallback(content: &ClipboardContent) -> Result<&str, ClipboardError> {
+    content
+        .text_plain_str()
+        .ok_or(ClipboardError::NotRepresentable)
 }
 
 /// Settles a copy once the guest has tried it.
@@ -198,11 +214,15 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::BackendFailure;
     use crate::arboard_backend::{Platform, SystemClipboard};
+    use crate::{BackendFailure, ClipboardContent};
 
     fn text(value: &str) -> Arc<str> {
         Arc::from(value)
+    }
+
+    fn content(value: &str) -> Arc<ClipboardContent> {
+        Arc::new(ClipboardContent::from_text(value))
     }
 
     // -- the decision ------------------------------------------------------
@@ -217,6 +237,8 @@ mod tests {
             ClipboardError::Unsupported,
             ClipboardError::Unavailable,
             ClipboardError::TimedOut,
+            ClipboardError::NotRepresentable,
+            ClipboardError::TooLarge,
             ClipboardError::Backend(BackendFailure::Occupied),
             ClipboardError::Backend(BackendFailure::ConversionFailure),
             ClipboardError::Backend(BackendFailure::ContentNotAvailable),
@@ -230,6 +252,44 @@ mod tests {
         }
     }
 
+    // -- what the fallback carries -----------------------------------------
+
+    fn mime(name: &str) -> crate::MimeType {
+        crate::MimeType::new(name).expect("valid mime type")
+    }
+
+    #[test]
+    fn the_fallback_carries_only_the_text_of_mixed_content() {
+        let content = ClipboardContent {
+            entries: vec![
+                (mime("image/png"), Arc::from(&b"png"[..])),
+                (mime("text/plain"), Arc::from(&b"words"[..])),
+            ],
+            aliases: Vec::new(),
+        };
+        assert_eq!(text_for_fallback(&content), Ok("words"));
+    }
+
+    #[test]
+    fn the_fallback_cannot_carry_content_without_text_or_with_non_utf8_text() {
+        let image = ClipboardContent {
+            entries: vec![(mime("image/png"), Arc::from(&b"png"[..]))],
+            aliases: Vec::new(),
+        };
+        assert_eq!(
+            text_for_fallback(&image),
+            Err(ClipboardError::NotRepresentable)
+        );
+        let bad = ClipboardContent {
+            entries: vec![(mime("text/plain"), Arc::from(&[0xff_u8, 0xfe][..]))],
+            aliases: Vec::new(),
+        };
+        assert_eq!(
+            text_for_fallback(&bad),
+            Err(ClipboardError::NotRepresentable)
+        );
+    }
+
     // -- settling a copy ---------------------------------------------------
 
     type Store = OwnedSelections<u8, u32>;
@@ -237,10 +297,10 @@ mod tests {
     /// Seat 1 and seat 2 each own both kinds.
     fn owning_both() -> Store {
         let mut owned = Store::default();
-        owned.replace(1, SelectionKind::Clipboard, 1, text("clip one"));
-        owned.replace(1, SelectionKind::Primary, 2, text("prim one"));
-        owned.replace(2, SelectionKind::Clipboard, 3, text("clip two"));
-        owned.replace(2, SelectionKind::Primary, 4, text("prim two"));
+        owned.replace(1, SelectionKind::Clipboard, 1, content("clip one"));
+        owned.replace(1, SelectionKind::Primary, 2, content("prim one"));
+        owned.replace(2, SelectionKind::Clipboard, 3, content("clip two"));
+        owned.replace(2, SelectionKind::Primary, 4, content("prim two"));
         owned
     }
 
