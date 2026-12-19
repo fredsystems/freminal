@@ -4,6 +4,7 @@
 // https://opensource.org/licenses/MIT.
 
 use std::cell::OnceCell;
+use std::ops::Range;
 
 use freminal_common::buffer_states::{
     cell_width::{CellWidth, WidthSource},
@@ -72,23 +73,67 @@ impl LineWidth {
     }
 }
 
-/// Whether a row holds cells of a text sizing block that is more than one row
-/// tall.
+/// Which text sizing blocks a row holds cells of.
 ///
-/// A row cannot see the rows above and below it, but the rules for writing over
-/// a tall block (and for writing past one) need to know a block may reach into
-/// other rows. The row carries this mark so that the buffer asks the question
-/// only of rows where it can matter, and a screen that never saw a tall block
-/// pays one comparison per row written. The mark is set when a tall block is
-/// placed on the row and is not cleared again: a row that once held a tall
-/// block is merely scanned.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TallBlocks {
-    /// No block more than one row tall has been placed on this row.
+/// A row cannot see the rows above and below it, but the rules for writing
+/// over a tall block (and for writing past one) need to know a block may reach
+/// into other rows, and the editing controls need to know whether any block is
+/// there to split. The row carries this mark so that the buffer looks at cells
+/// only of rows where it can matter, and a screen that never saw a block pays
+/// one comparison per row touched.
+///
+/// The mark only moves up while the row lives (`Absent`, then `SingleRow`, then
+/// `Tall`): placing a block raises it and nothing lowers it except discarding
+/// all of the row's content. A row that is rebuilt from cells (a reflow, a
+/// decompression) has its mark worked out from them. A mark that is too high
+/// costs a scan of the row's cells; one that is too low would let a block be
+/// torn, so every way a block cell can reach a row raises the mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum RowBlocks {
+    /// No block cell has been placed on this row.
     #[default]
     Absent,
-    /// A block more than one row tall has been placed on this row.
-    Present,
+    /// The row holds cells of blocks one row tall only.
+    SingleRow,
+    /// The row holds a cell of a block more than one row tall.
+    Tall,
+}
+
+impl RowBlocks {
+    /// The mark a block with `rows` rows needs the row it is on to carry.
+    #[must_use]
+    pub const fn for_block_rows(rows: usize) -> Self {
+        if rows > 1 {
+            Self::Tall
+        } else {
+            Self::SingleRow
+        }
+    }
+
+    /// The mark `cells` need.
+    #[must_use]
+    pub fn of_cells(cells: &[Cell]) -> Self {
+        let mut mark = Self::Absent;
+        for geometry in cells.iter().filter_map(Cell::multicell) {
+            mark = mark.max(Self::for_block_rows(geometry.rows()));
+            if mark == Self::Tall {
+                break;
+            }
+        }
+        mark
+    }
+}
+
+/// Whether a cut or a range of cells meets a text sizing block.
+///
+/// The editing controls ask this of the row they act on before doing anything
+/// else, so a row of ordinary text costs a few cell reads and no more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockContact {
+    /// No block is met.
+    Clear,
+    /// A block may be met; the exact blocks are found by the erasing code.
+    Met,
 }
 
 /// Internal cell-storage representation for [`Row`].
@@ -179,8 +224,8 @@ pub struct Row {
     /// instead of silently returning blank content — the caller must go
     /// through `Buffer::ensure_decompressed` first.
     evicted_to_block: bool,
-    /// Whether the row has held cells of a block more than one row tall.
-    tall_blocks: TallBlocks,
+    /// Which blocks the row holds cells of.
+    blocks: RowBlocks,
 }
 
 /// Pop trailing blank cells to maintain the sparse-row invariant.
@@ -188,9 +233,18 @@ pub struct Row {
 /// A cell is a trimmable blank when it is a space that belongs to no text sizing
 /// block and `is_blank_tag` accepts its tag. A block's cells (all but the first
 /// hold a space) are never blank: dropping one would tear the block.
-fn trim_trailing_blanks(cells: &mut Vec<Cell>, is_blank_tag: impl Fn(&FormatTag) -> bool) {
+fn trim_trailing_blanks(
+    cells: &mut Vec<Cell>,
+    blocks: RowBlocks,
+    is_blank_tag: impl Fn(&FormatTag) -> bool,
+) {
+    // A row that holds no block cell needs no per-cell block test.
+    let may_hold_block = blocks != RowBlocks::Absent;
     while let Some(last) = cells.last() {
-        if last.tchar() == &TChar::Space && last.multicell().is_none() && is_blank_tag(last.tag()) {
+        if last.tchar() == &TChar::Space
+            && !(may_hold_block && last.multicell().is_some())
+            && is_blank_tag(last.tag())
+        {
             cells.pop();
         } else {
             break;
@@ -222,7 +276,7 @@ impl Row {
             dirty: true,
             line_width: LineWidth::Normal,
             evicted_to_block: false,
-            tall_blocks: TallBlocks::Absent,
+            blocks: RowBlocks::Absent,
         }
     }
 
@@ -237,20 +291,30 @@ impl Row {
             dirty: true,
             line_width: LineWidth::Normal,
             evicted_to_block: false,
-            tall_blocks: TallBlocks::Absent,
+            blocks: RowBlocks::Absent,
         }
     }
 
     /// Create a row with the given width, origin, join, and pre-populated cells.
     ///
     /// Used by `Buffer::reflow_to_width` to install re-wrapped rows directly.
-    /// The new row is marked dirty because it has never been snapshotted.
+    /// The new row is marked dirty because it has never been snapshotted. The
+    /// row's block mark is worked out from `cells`.
     #[must_use]
-    pub const fn from_cells(
+    pub fn from_cells(width: usize, origin: RowOrigin, join: RowJoin, cells: Vec<Cell>) -> Self {
+        let blocks = RowBlocks::of_cells(&cells);
+        Self::from_cells_marked(width, origin, join, cells, blocks)
+    }
+
+    /// [`Row::from_cells`] for a caller that already knows which blocks
+    /// `cells` hold, so the cells need not be scanned.
+    #[must_use]
+    pub const fn from_cells_marked(
         width: usize,
         origin: RowOrigin,
         join: RowJoin,
         cells: Vec<Cell>,
+        blocks: RowBlocks,
     ) -> Self {
         Self {
             storage: RowStorage::Live(cells),
@@ -260,15 +324,14 @@ impl Row {
             dirty: true,
             line_width: LineWidth::Normal,
             evicted_to_block: false,
-            tall_blocks: TallBlocks::Absent,
+            blocks,
         }
     }
 
-    /// Whether a block more than one row tall has been placed on this row (see
-    /// [`TallBlocks`]).
+    /// Which blocks this row holds cells of (see [`RowBlocks`]).
     #[must_use]
-    pub const fn tall_blocks(&self) -> TallBlocks {
-        self.tall_blocks
+    pub const fn blocks(&self) -> RowBlocks {
+        self.blocks
     }
 
     /// Ensure this row's cell storage is materialized as `Live`, decompacting
@@ -552,6 +615,7 @@ impl Row {
         // `ensure_live()` — cheaper for a compact scrollback row that's
         // about to be recycled.
         self.storage = RowStorage::Live(Vec::new());
+        self.blocks = RowBlocks::Absent;
     }
 
     /// Mark this row as clean (its flat representation is up-to-date in the cache).
@@ -687,7 +751,12 @@ impl Row {
     }
 
     /// Returns the cells in this row as a mutable slice.
+    ///
+    /// The caller may put any cell in the slice, including cells of blocks it
+    /// copied from another row, so the row is marked as holding a tall block:
+    /// that is the mark that makes every block check look at the cells.
     pub fn cells_mut(&mut self) -> &mut [Cell] {
+        self.blocks = RowBlocks::Tall;
         self.cells_vec_mut().as_mut_slice()
     }
 
@@ -700,6 +769,9 @@ impl Row {
     /// Push a single cell onto the backing store (used internally by column-
     /// selective scroll helpers which need to extend a row without a full clear).
     pub fn cells_mut_push(&mut self, cell: Cell) {
+        self.blocks = self
+            .blocks
+            .max(RowBlocks::of_cells(std::slice::from_ref(&cell)));
         self.cells_vec_mut().push(cell);
     }
 
@@ -829,44 +901,122 @@ impl Row {
         }
     }
 
+    /// Whether the cell at `first` or the cell at `last` belongs to a block on
+    /// this row, without changing anything. A cut before `first` or after
+    /// `last` can split a block only if this is [`BlockContact::Met`]; whether
+    /// it does is for [`Row::blank_blocks_split_at`] to find.
+    #[inline]
+    #[must_use]
+    pub fn block_at_either(&self, first: usize, last: usize) -> BlockContact {
+        let cells = self.cells();
+        let at = |col: usize| {
+            cells
+                .get(col)
+                .is_some_and(|cell| cell.multicell().is_some())
+        };
+        if at(first) || at(last) {
+            BlockContact::Met
+        } else {
+            BlockContact::Clear
+        }
+    }
+
+    /// Whether any cell of `cols` on this row belongs to a block, without
+    /// changing anything.
+    #[inline]
+    #[must_use]
+    pub fn block_in(&self, cols: Range<usize>) -> BlockContact {
+        let cells = self.cells();
+        let end = cols.end.min(cells.len());
+        if cells
+            .get(cols.start..end)
+            .is_some_and(|span| span.iter().any(|cell| cell.multicell().is_some()))
+        {
+            BlockContact::Met
+        } else {
+            BlockContact::Clear
+        }
+    }
+
+    /// Blank the blocks on this row that a cut between cells splits, on this
+    /// row only: the block whose cell at `first` is not its left edge (the cut
+    /// falls just before `first`), and the block whose cell at `last` is not
+    /// its right edge (the cut falls just after `last`). Each takes
+    /// `erase_tag`, on every cell the block has on this row, and the row is
+    /// marked changed only when a block was found.
+    ///
+    /// A row with no block at either place is left untouched, so the editing
+    /// controls pay two cell reads for a row of ordinary text.
+    pub fn blank_blocks_split_at(&mut self, first: usize, last: usize, erase_tag: &FormatTag) {
+        let cells = self.cells();
+        let at_first = cells
+            .get(first)
+            .and_then(Cell::multicell)
+            .filter(|geometry| geometry.dx() > 0)
+            .map(|geometry| (first, geometry));
+        let at_last = cells
+            .get(last)
+            .and_then(Cell::multicell)
+            .filter(|geometry| usize::from(geometry.dx()) + 1 < geometry.columns())
+            .map(|geometry| (last, geometry));
+        if at_first.is_none() && at_last.is_none() {
+            return;
+        }
+        self.dirty = true;
+        let cells = self.cells_vec_mut();
+        for (at, geometry) in at_first.into_iter().chain(at_last) {
+            Self::blank_block_around(cells, at, geometry, Some(erase_tag));
+        }
+    }
+
+    /// Blank the block on this row that has cells on both sides of the line
+    /// between `boundary - 1` and `boundary` (a margin that a shift must not
+    /// carry part of a block across). Takes `erase_tag`, as
+    /// [`Row::blank_blocks_split_at`] does.
+    pub fn blank_block_across(&mut self, boundary: usize, erase_tag: &FormatTag) {
+        let Some(geometry) = self
+            .cells()
+            .get(boundary)
+            .and_then(Cell::multicell)
+            .filter(|geometry| geometry.dx() > 0)
+        else {
+            return;
+        };
+        self.dirty = true;
+        Self::blank_block_around(self.cells_vec_mut(), boundary, geometry, Some(erase_tag));
+    }
+
     /// Blank the blocks that opening `n` columns at `col` (ICH, within
-    /// `[col, right_limit)`) would tear: a block the insertion point falls
-    /// inside, and a block of which only part is pushed past `right_limit`.
-    /// Each blank takes `erase_tag`. A block pushed out whole is left to the
-    /// shift.
-    pub fn blank_multicells_split_by_insert(
+    /// `[col, right_limit)`) would push partly past `right_limit`: a block
+    /// with a cell that is shifted out and a cell that is kept. Each takes
+    /// `erase_tag`. A block pushed out whole is left to the shift.
+    pub fn blank_blocks_pushed_past(
         &mut self,
         col: usize,
         n: usize,
         right_limit: usize,
         erase_tag: &FormatTag,
     ) {
-        self.ensure_live();
         let limit = right_limit.min(self.width);
-        // The row is about to change for the insertion that follows.
+        // A cell at or past `limit - n` is shifted out; a block that starts
+        // there is gone whole.
+        let keep_before = limit.saturating_sub(n);
+        let first_lost = col.max(keep_before);
+        let cells = self.cells();
+        let hits: Vec<(usize, MulticellGeometry)> = (first_lost..limit.min(cells.len()))
+            .filter_map(|i| {
+                let geometry = cells[i].multicell()?;
+                (i.saturating_sub(usize::from(geometry.dx())) < keep_before)
+                    .then_some((i, geometry))
+            })
+            .collect();
+        if hits.is_empty() {
+            return;
+        }
         self.dirty = true;
         let cells = self.cells_vec_mut();
-
-        // The insertion point inside a block: its cell at `col` is not the
-        // block's left edge.
-        if let Some(geometry) = cells.get(col).and_then(Cell::multicell)
-            && geometry.dx() > 0
-        {
-            Self::blank_block_around(cells, col, geometry, Some(erase_tag));
-        }
-
-        // A block with a cell shifted out and a cell kept. A cell at or past
-        // `limit - n` is shifted out; a block that starts there is gone whole.
-        let first_lost = col.max(limit.saturating_sub(n));
-        let keep_before = limit.saturating_sub(n);
-        for i in first_lost..limit.min(cells.len()) {
-            let Some(geometry) = cells[i].multicell() else {
-                continue;
-            };
-            let start = i.saturating_sub(usize::from(geometry.dx()));
-            if start < keep_before {
-                Self::blank_block_around(cells, i, geometry, Some(erase_tag));
-            }
+        for (at, geometry) in hits {
+            Self::blank_block_around(cells, at, geometry, Some(erase_tag));
         }
     }
 
@@ -1021,9 +1171,7 @@ impl Row {
 
         self.ensure_live();
         self.dirty = true;
-        if origin.rows() > 1 {
-            self.tall_blocks = TallBlocks::Present;
-        }
+        self.blocks = self.blocks.max(RowBlocks::for_block_rows(origin.rows()));
         let end = col + columns;
         if self.cells_vec_mut().len() < end {
             self.cells_vec_mut()
@@ -1330,6 +1478,7 @@ impl Row {
     /// This implements VT ICH (Insert Character).
     pub fn insert_spaces_at(&mut self, col: usize, n: usize, tag: &FormatTag) {
         self.ensure_live();
+        let blocks = self.blocks;
         let width = self.width;
 
         if n == 0 || col >= width {
@@ -1367,7 +1516,7 @@ impl Row {
         for i in (col..old_len).rev() {
             let dest = i + insert_len;
             if dest < width {
-                cells[dest] = cells[i].clone();
+                cells.swap(dest, i);
             }
             // if dest >= width, the cell is discarded (clamped off the row)
         }
@@ -1384,12 +1533,13 @@ impl Row {
         }
 
         // Maintain sparse-row invariant by trimming trailing default blanks
-        trim_trailing_blanks(cells, |t| *t == FormatTag::default());
+        trim_trailing_blanks(cells, blocks, |t| *t == FormatTag::default());
     }
 
     /// Clear cells from `col` to the end of the row
     pub fn clear_from(&mut self, col: usize, tag: &FormatTag) {
         self.ensure_live();
+        let blocks = self.blocks;
         let width = self.width;
         let cells = self.cells_vec_mut();
         // BCE: when the tag has a non-default background, we must write explicit
@@ -1413,7 +1563,7 @@ impl Row {
         }
 
         // Trim trailing blanks to maintain sparse invariant
-        trim_trailing_blanks(cells, FormatTag::is_visually_default);
+        trim_trailing_blanks(cells, blocks, FormatTag::is_visually_default);
     }
 
     /// Clear cells from the beginning up to (exclusive) `col`.
@@ -1452,6 +1602,7 @@ impl Row {
         // rather than decompacting first — a full clear never needs the old
         // cell data.
         self.storage = RowStorage::Live(Vec::new());
+        self.blocks = RowBlocks::Absent;
         if !tag.is_visually_default() {
             self.cells_vec_mut()
                 .resize(width, Cell::blank_with_tag(tag.clone()));
@@ -1470,6 +1621,7 @@ impl Row {
     ///   that straddles the boundary is fully blanked so no dangling continuations remain.
     pub fn erase_cells_at(&mut self, col: usize, n: usize, tag: &FormatTag) {
         self.ensure_live();
+        let blocks = self.blocks;
         if n == 0 || col >= self.width {
             return;
         }
@@ -1508,7 +1660,7 @@ impl Row {
         }
 
         // Trim trailing default blanks to maintain the sparse-row invariant.
-        trim_trailing_blanks(cells, |t| *t == FormatTag::default());
+        trim_trailing_blanks(cells, blocks, |t| *t == FormatTag::default());
     }
 
     /// Like `insert_spaces_at`, but shifts only within `[col, right_limit)`.
@@ -1522,6 +1674,7 @@ impl Row {
         right_limit: usize,
     ) {
         self.ensure_live();
+        let blocks = self.blocks;
         let limit = right_limit.min(self.width);
         let width = self.width;
 
@@ -1552,7 +1705,7 @@ impl Row {
         for i in (col..shift_end).rev() {
             let dest = i + insert_len;
             if dest < limit {
-                cells[dest] = cells[i].clone();
+                cells.swap(dest, i);
             }
         }
 
@@ -1568,7 +1721,7 @@ impl Row {
         }
 
         // Maintain sparse-row invariant.
-        trim_trailing_blanks(cells, |t| *t == FormatTag::default());
+        trim_trailing_blanks(cells, blocks, |t| *t == FormatTag::default());
     }
 
     /// Like `delete_cells_at`, but the right boundary of the operation is
@@ -1584,6 +1737,7 @@ impl Row {
         tag: &FormatTag,
     ) {
         self.ensure_live();
+        let blocks = self.blocks;
         let limit = right_limit.min(self.width);
         let width = self.width;
         let fill_edge = !tag.is_visually_default();
@@ -1606,7 +1760,7 @@ impl Row {
 
         // Shift cells [col+delete_n, limit) left by delete_n.
         for i in col..limit.saturating_sub(delete_n) {
-            cells[i] = cells[i + delete_n].clone();
+            cells.swap(i, i + delete_n);
         }
 
         // Fill [limit-delete_n, limit) with blanks.
@@ -1621,7 +1775,7 @@ impl Row {
         }
 
         // Maintain sparse-row invariant.
-        trim_trailing_blanks(cells, |t| *t == FormatTag::default());
+        trim_trailing_blanks(cells, blocks, |t| *t == FormatTag::default());
     }
 
     /// Delete `n` cells starting at `col`, shifting cells to the right of the deleted
@@ -1641,6 +1795,7 @@ impl Row {
     ///   default the vacated cells stay implicit and the row stays sparse.
     pub fn delete_cells_at(&mut self, col: usize, n: usize, tag: &FormatTag) {
         self.ensure_live();
+        let blocks = self.blocks;
         let width = self.width;
         let fill_edge = !tag.is_visually_default();
         if n == 0 || col >= width || (col >= self.cells_vec_mut().len() && !fill_edge) {
@@ -1716,7 +1871,7 @@ impl Row {
         }
 
         // Trim trailing visually-default blanks to maintain the sparse-row invariant.
-        trim_trailing_blanks(cells, FormatTag::is_visually_default);
+        trim_trailing_blanks(cells, blocks, FormatTag::is_visually_default);
     }
 
     /// Set the cell at `col` to a blank carrying `tag`.

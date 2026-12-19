@@ -24,6 +24,7 @@ use crate::row::{Row, RowJoin, RowOrigin};
 use crate::buffer::{
     Buffer,
     images::{IndexDirection, TouchedCells},
+    multicell::CellShift,
 };
 
 /// Where [`Buffer::cursor_back`]'s walk up the screen ended, as a screen row.
@@ -658,6 +659,9 @@ impl Buffer {
         self.delete_overwritten_placements(&TouchedCells::in_rows(row..row + 1, col..right));
 
         let tag = self.erase_tag();
+        // Blocks the shift would tear are erased whole first, on every row
+        // they cover.
+        self.erase_blocks_for_shift(row, col, n, right, CellShift::Right, &tag);
         if self.declrmm_enabled == Declrmm::Enabled {
             // ICH: shift only within [col, scroll_region_right]; cells that
             // fall off the right margin are discarded.
@@ -705,6 +709,14 @@ impl Buffer {
         self.delete_overwritten_placements(&TouchedCells::in_rows(row..row + 1, col..end_col));
 
         let tag = self.erase_tag();
+        // Blocks the shift would tear are erased whole first, on every row
+        // they cover.
+        let right = if self.declrmm_enabled == Declrmm::Enabled {
+            self.scroll_region_right + 1
+        } else {
+            self.width
+        };
+        self.erase_blocks_for_shift(row, col, n, right, CellShift::Left, &tag);
         if self.declrmm_enabled == Declrmm::Enabled {
             self.rows[row].delete_cells_at_with_right_limit(
                 col,

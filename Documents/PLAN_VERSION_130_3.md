@@ -1790,6 +1790,35 @@ measurement harness where the bench table names them.
     meeting the row; and an untouched block left alone.
   - Erasure reaches the block's other rows.
   - BCE on the erased cells.
+- **Done (2026-12-19).** `erase_blocks_for_shift` (ICH and DCH, also used for IRM) and
+  `erase_blocks_in_range` (ECH and EL) in `buffer/multicell.rs`. Tall blocks are erased on every
+  row they cover with the erase tag, and every changed row is marked dirty.
+  - IRM now follows ICH's full rule, as kitty does. Under DECLRMM, ICH and DCH also erase a block
+    that straddles the right margin. EL keeps its existing behaviour: it ignores DECLRMM and
+    selective erase.
+  - The per-row marker is now `RowBlocks { Absent, SingleRow, Tall }`. It only rises while the
+    row lives, and `CompactRow::to_row` derives it from the geometry table, so compact bytes are
+    unchanged. Every block gate compares the marker first, and `trim_trailing_blanks` skips its
+    multicell test on `Absent` rows.
+  - The row shift loops in ICH and DCH move cells by `swap` instead of clone-and-assign, with the
+    same result.
+  - Tests: 36 end-to-end, plus unit tests for the marker after compaction, compression and reflow.
+    Break-checks failed 11 to 24 tests each.
+  - **Gate.** Fixed-work harness `ops_*` modes (100-column rows with no blocks, 7.68 M calls),
+    pinned cycles and instructions against the base (PSI 0.0):
+
+    | Mode                    | Cycles                   | Instructions             |
+    | ----------------------- | ------------------------ | ------------------------ |
+    | ascii / cjk / overwrite | +2.6 % / −1.5 % / −8.1 % | +0.6 % / −1.3 % / −15 %  |
+    | ICH                     | −37.5 %                  | −26 %                    |
+    | DCH                     | +2.6 %                   | +8.2 %                   |
+    | ECH                     | +4.9 %                   | +4.2 %                   |
+    | EL 0 / EL 1 / EL 2      | +5.5 % / +5.2 % / +1.1 % | +2.1 % / +4.5 % / +0.9 % |
+
+    EL 0 and EL 1 were already +5 % in cycles before 104.7 (the step came with 104.4). 104.7's own
+    cost is a row lookup plus a marker compare, 2–3 cycles per call. See 104.C4. Criterion
+    (2 passes, ASLR off, PSI 0.0 to 2.2): `bench_erase_display*` −3.8 % to +0.7 %;
+    `cup_then_data_24x80` +3.7 % (a path 104.7 does not touch).
 
 ### 104.8 — Lines, screen, scrolling and line attributes
 
@@ -2010,6 +2039,21 @@ becomes a scheduled `104.CN` entry.
   a capacity check and a length store per push. Verification: the compress rows with ASLR off,
   and the byte-identity test `encoding_a_row_of_cells_equals_encoding_each_cell_alone`.
   Scheduling: 104.15.
+- **104.C4 — Cell copies and erase-gate cost on the ordinary path.** Surface: 104.7 gate.
+  1. Since 104.4 widened `CellRole` to a 4-byte payload enum, the derived `Cell::clone` copies the
+     role piecewise and clones the format's refcount. 104.7 removed the clones from the ICH/DCH
+     shift loops, and ICH is now 38 % faster than the base. The EL 0 / EL 1 harness modes are
+     still about +5 % in cycles against the base, from 104.4; the cause was not isolated (probably
+     the blank-cell fill in `erase_cells_at`).
+  2. The DCH gate costs about 60 instructions per call, against 19 for ECH; why was not found.
+
+  Impact: a few cycles per erase call on rows with no blocks; the Criterion erase rows are flat.
+  Scope: `freminal-buffer/src/cell.rs`, `row.rs` (`erase_cells_at`, `delete_cells_at*`) and
+  `buffer/multicell.rs` (the gates). Approach: profile EL 0/1 and DCH with `perf annotate`
+  against the base, compare the codegen of the blank fill, and if the role copy is the cause,
+  give `Cell` a hand-written `Clone` that copies the role and width source as one word, or fill
+  blanks with a single prepared cell. Verification: the `ops_*` harness modes within 2 % of the
+  base in cycles, plus the `bench_erase_display` rows with ASLR off. Scheduling: 104.15.
 
 ## Task 102 — Kitty File Transfer (OSC 5113) (v0.13.3; decomposed 2026-12-18, not started)
 

@@ -74,6 +74,9 @@ impl Buffer {
         self.clear_images_overwritten_by_text(row, col, effective_n);
 
         let tag = self.erase_tag();
+        // A block that meets the erased cells is erased whole, on every row it
+        // covers.
+        self.erase_blocks_in_range(row, col..col.saturating_add(effective_n), &tag);
         self.rows[row].erase_cells_at(col, effective_n, &tag);
 
         self.debug_assert_invariants();
@@ -324,6 +327,7 @@ impl Buffer {
             ));
 
             let tag = self.erase_tag();
+            self.erase_blocks_in_range(cursor_y, cursor_x..self.width, &tag);
             self.rows[cursor_y].clear_from(cursor_x, &tag);
         }
 
@@ -339,6 +343,7 @@ impl Buffer {
             self.delete_overwritten_placements(&TouchedCells::whole_rows(cursor_y..cursor_y + 1));
 
             let tag = self.erase_tag();
+            self.erase_blocks_in_range(cursor_y, 0..cursor_x + 1, &tag);
             self.rows[cursor_y].clear_to(cursor_x + 1, &tag);
         }
 
@@ -353,6 +358,7 @@ impl Buffer {
             self.delete_overwritten_placements(&TouchedCells::whole_rows(cursor_y..cursor_y + 1));
 
             let tag = self.erase_tag();
+            self.erase_blocks_in_range(cursor_y, 0..self.width, &tag);
             self.rows[cursor_y].clear_with_tag(&tag);
         }
 

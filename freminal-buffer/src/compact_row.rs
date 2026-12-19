@@ -39,7 +39,7 @@ use freminal_common::{
 
 use crate::{
     cell::{Cell, CellRole},
-    row::{LineWidth, Row, RowJoin, RowOrigin},
+    row::{LineWidth, Row, RowBlocks, RowJoin, RowOrigin},
 };
 
 /// The role of a cell whose serialised class byte is `class`: a multicell
@@ -354,11 +354,20 @@ impl CompactRow {
             })
             .collect();
 
-        let mut row = Row::from_cells(
+        // Only a row that holds blocks has geometry, so an ordinary row is
+        // marked without a look at its cells.
+        let blocks = self
+            .geometries()
+            .iter()
+            .fold(RowBlocks::Absent, |mark, geometry| {
+                mark.max(RowBlocks::for_block_rows(geometry.rows()))
+            });
+        let mut row = Row::from_cells_marked(
             usize::value_from(self.width).unwrap_or(usize::MAX),
             self.origin,
             self.join,
             cells,
+            blocks,
         );
         row.line_width = self.line_width;
         row

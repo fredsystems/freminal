@@ -25,7 +25,7 @@
 //! A block one row tall is cleaned up by the row, in the one place every
 //! overwritten cell passes through (`Row::cleanup_wide_overwrite`), so ordinary
 //! text and blocks share those rules. A row only pays for the tall-block rules
-//! once it has held a tall block (`TallBlocks`), so text on a screen that never
+//! once it has held a tall block (`RowBlocks`), so text on a screen that never
 //! saw one takes the same path as before.
 
 use std::ops::Range;
@@ -33,6 +33,7 @@ use std::ops::Range;
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
     cell_width::WidthSource,
+    format_tag::FormatTag,
     modes::{decawm::Decawm, declrmm::Declrmm, irm::Irm},
     tchar::TChar,
     text_sizing::{MulticellGeometry, TextSizing},
@@ -41,7 +42,7 @@ use freminal_common::buffer_states::{
 
 use crate::{
     cell::Cell,
-    row::{RowJoin, RowOrigin, TallBlocks},
+    row::{BlockContact, Row, RowBlocks, RowJoin, RowOrigin},
 };
 
 use super::{Buffer, WrapLanding, row_wrap_bounds, text_col_span};
@@ -88,6 +89,15 @@ enum BlockBlanking {
     Erase,
     /// Every cell becomes a space and keeps its own tag.
     Spaces,
+}
+
+/// Which way an editing control moves the cells to the right of its cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CellShift {
+    /// ICH: the cells move right, and the ones that pass the limit are lost.
+    Right,
+    /// DCH: the cells move left into the gap.
+    Left,
 }
 
 /// A block more than one row tall that a write meets, found on one row.
@@ -394,7 +404,7 @@ impl Buffer {
     ) -> Option<usize> {
         (top..top + rows).find_map(|row_idx| {
             let row = self.rows.get(row_idx)?;
-            if row.tall_blocks() == TallBlocks::Absent {
+            if row.blocks() != RowBlocks::Tall {
                 return None;
             }
             lower_row_block_end(row.cells(), col..col + columns)
@@ -452,7 +462,7 @@ impl Buffer {
         self.cursor.pos.y = top;
 
         if irm.is_insert() {
-            self.open_columns_for_block(top, rows, col, columns);
+            self.open_columns_for_block(top, rows, columns);
         }
 
         for row_idx in top..top + rows {
@@ -481,48 +491,169 @@ impl Buffer {
         self.cursor.pos.x = col + columns;
     }
 
-    /// Open `columns` blank cells at `col` on each of the `rows` rows from
-    /// `top`, as ICH opens them, erasing the blocks the opening tears first.
-    /// The cursor is left where it was.
-    fn open_columns_for_block(&mut self, top: usize, rows: usize, col: usize, columns: usize) {
-        let right = if self.declrmm_enabled == Declrmm::Enabled {
-            self.scroll_region_right + 1
-        } else {
-            self.width
-        };
+    /// Open `columns` blank cells at the cursor column on each of the `rows`
+    /// rows from `top`, as ICH opens them (ICH erases the blocks the opening
+    /// tears first). The cursor is left where it was.
+    fn open_columns_for_block(&mut self, top: usize, rows: usize, columns: usize) {
         let cursor = self.cursor.pos;
         for row_idx in top..top + rows {
-            self.erase_blocks_for_insert(row_idx, col, columns, right);
             self.cursor.pos.y = row_idx;
             self.insert_spaces(columns);
         }
         self.cursor.pos = cursor;
     }
 
-    /// Erase the blocks an ICH of `n` cells at (`row_idx`, `col`), shifting up
-    /// to `right_limit`, would tear, before the cells are shifted:
+    /// Erase the blocks an ICH or DCH of `n` cells at (`row_idx`, `col`),
+    /// shifting cells in `[col, right_limit)` the way `shift` says, would tear,
+    /// before the cells are shifted:
     ///
     /// - every block more than one row tall that meets the row at `col` or
-    ///   beyond, on all the rows it covers;
-    /// - a block one row tall that the insertion point falls inside, or that is
-    ///   only partly pushed past `right_limit`.
+    ///   beyond (up to `right_limit`), on all the rows it covers;
+    /// - a block one row tall that the cut at `col` falls inside, or that the
+    ///   cut after the last cell the control names (`col + n - 1`) falls
+    ///   inside;
+    /// - a block one row tall that has cells on both sides of `right_limit`,
+    ///   when that is a margin;
+    /// - for an insertion, a block one row tall that is only partly pushed past
+    ///   `right_limit`.
     ///
-    /// Each blank takes the erase tag (the current background). A block that is
-    /// pushed out whole is left to the shift.
-    pub(in crate::buffer) fn erase_blocks_for_insert(
+    /// Each blank takes `erase_tag` (the current background). A block that is
+    /// pushed out whole, deleted whole or moved intact is left to the shift. A
+    /// row that holds no block costs a few cell reads.
+    #[inline]
+    pub(in crate::buffer) fn erase_blocks_for_shift(
         &mut self,
         row_idx: usize,
         col: usize,
         n: usize,
         right_limit: usize,
+        shift: CellShift,
+        erase_tag: &FormatTag,
     ) {
-        let erase_tag = self.erase_tag();
-        let limit = right_limit.min(self.width);
-        for hit in self.tall_block_hits(row_idx, col..limit) {
-            self.blank_tall_block(hit, BlockBlanking::Erase);
+        // Most rows hold no block: one comparison settles them.
+        if self.rows.get(row_idx).map(Row::blocks) == Some(RowBlocks::Absent) {
+            return;
         }
+        let limit = right_limit.min(self.width);
+        if n == 0 || col >= limit {
+            return;
+        }
+        if self.shift_meets_blocks(row_idx, col, n, limit, shift) == BlockContact::Met {
+            self.erase_blocks_met_by_shift(row_idx, col, n, limit, shift, erase_tag);
+        }
+    }
+
+    /// Whether a shift of `n` cells at `col` of `row_idx`, within `limit`, may
+    /// tear a block (see [`Buffer::erase_blocks_for_shift`]). Reads a few cells
+    /// and never writes.
+    #[inline]
+    fn shift_meets_blocks(
+        &self,
+        row_idx: usize,
+        col: usize,
+        n: usize,
+        limit: usize,
+        shift: CellShift,
+    ) -> BlockContact {
+        let Some(row) = self.rows.get(row_idx) else {
+            return BlockContact::Clear;
+        };
+        match row.blocks() {
+            RowBlocks::Absent => return BlockContact::Clear,
+            RowBlocks::Tall => return BlockContact::Met,
+            RowBlocks::SingleRow => {}
+        }
+        let last = col.saturating_add(n - 1).min(limit - 1);
+        if row.block_at_either(col, last) == BlockContact::Met {
+            return BlockContact::Met;
+        }
+        if limit < self.width && row.block_in(limit..limit + 1) == BlockContact::Met {
+            return BlockContact::Met;
+        }
+        match shift {
+            CellShift::Right => row.block_in(col.max(limit.saturating_sub(n))..limit),
+            CellShift::Left => BlockContact::Clear,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn erase_blocks_met_by_shift(
+        &mut self,
+        row_idx: usize,
+        col: usize,
+        n: usize,
+        limit: usize,
+        shift: CellShift,
+        erase_tag: &FormatTag,
+    ) {
+        self.erase_tall_blocks_found_in(row_idx, col..limit);
+        let last = col.saturating_add(n - 1).min(limit - 1);
+        let is_margin = limit < self.width;
+        let Some(row) = self.rows.get_mut(row_idx) else {
+            return;
+        };
+        row.blank_blocks_split_at(col, last, erase_tag);
+        if is_margin {
+            row.blank_block_across(limit, erase_tag);
+        }
+        if shift == CellShift::Right {
+            row.blank_blocks_pushed_past(col, n, limit, erase_tag);
+        }
+    }
+
+    /// Erase the blocks that intersect the cells `cols` of `row_idx`, before an
+    /// erase of those cells (ECH, EL): each is erased whole, a block more than
+    /// one row tall on every row it covers. Each blank takes `erase_tag` (the
+    /// current background). A row that holds no block costs a few cell reads.
+    #[inline]
+    pub(in crate::buffer) fn erase_blocks_in_range(
+        &mut self,
+        row_idx: usize,
+        cols: Range<usize>,
+        erase_tag: &FormatTag,
+    ) {
+        // Most rows hold no block: one comparison settles them.
+        let Some(blocks) = self.rows.get(row_idx).map(Row::blocks) else {
+            return;
+        };
+        if blocks == RowBlocks::Absent {
+            return;
+        }
+        let end = cols.end.min(self.width);
+        if cols.start >= end {
+            return;
+        }
+        let clear = blocks == RowBlocks::SingleRow
+            && self
+                .rows
+                .get(row_idx)
+                .is_some_and(|row| row.block_at_either(cols.start, end - 1) == BlockContact::Clear);
+        if !clear {
+            self.erase_blocks_met_in_range(row_idx, cols.start..end, erase_tag);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn erase_blocks_met_in_range(
+        &mut self,
+        row_idx: usize,
+        cols: Range<usize>,
+        erase_tag: &FormatTag,
+    ) {
+        let (start, end) = (cols.start, cols.end);
+        self.erase_tall_blocks_found_in(row_idx, cols);
         if let Some(row) = self.rows.get_mut(row_idx) {
-            row.blank_multicells_split_by_insert(col, n, right_limit, &erase_tag);
+            row.blank_blocks_split_at(start, end - 1, erase_tag);
+        }
+    }
+
+    /// Erase whole, on every row they cover, the blocks more than one row tall
+    /// that have a cell in `cols` of `row_idx`.
+    fn erase_tall_blocks_found_in(&mut self, row_idx: usize, cols: Range<usize>) {
+        for hit in self.tall_block_hits(row_idx, cols) {
+            self.blank_tall_block(hit, BlockBlanking::Erase);
         }
     }
 
@@ -534,7 +665,7 @@ impl Buffer {
         let Some(row) = self.rows.get(row_idx) else {
             return hits;
         };
-        if row.tall_blocks() == TallBlocks::Absent {
+        if row.blocks() != RowBlocks::Tall {
             return hits;
         }
         let cells = row.cells();
@@ -614,7 +745,7 @@ impl Buffer {
         wrap_col: usize,
         remaining: &[Cluster],
     ) -> Option<LowerRowSkip> {
-        if self.rows[row_idx].tall_blocks() == TallBlocks::Present {
+        if self.rows[row_idx].blocks() == RowBlocks::Tall {
             self.prepare_tall_row_for_text(row_idx, col, wrap_col, remaining)
         } else {
             None
@@ -698,7 +829,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::{buffer::AttachOutcome, cell::Cell};
+    use crate::{buffer::AttachOutcome, cell::Cell, compact_row::CompactRow};
 
     fn sizing() -> TextSizing {
         TextSizing::default()
@@ -864,6 +995,281 @@ mod tests {
         );
         assert_eq!(outcome, AttachOutcome::Ignored);
         assert_eq!(buf.rows[0].cells(), before.as_slice());
+    }
+
+    /// A 20 by 4 buffer with a block `columns` wide at column `col` of row 0,
+    /// every row marked clean.
+    fn buffer_with_block(col: usize, columns: u8) -> Buffer {
+        let mut buf = Buffer::new(20, 4);
+        buf.cursor.pos.x = col;
+        buf.insert_multicells(sizing(), &[block(b'a', columns)], Irm::Replace);
+        buf.cursor.pos.x = 0;
+        mark_rows_clean(&mut buf);
+        buf
+    }
+
+    /// A 20 by 4 buffer whose four rows each hold a full line of text.
+    fn buffer_of_text_rows() -> Buffer {
+        let mut buf = Buffer::new(20, 4);
+        for line in 0..4 {
+            if line > 0 {
+                buf.handle_lf();
+                buf.handle_cr();
+            }
+            buf.insert_text(&[TChar::Ascii(b'a'); 20]);
+        }
+        assert_eq!(buf.rows.len(), 4);
+        buf
+    }
+
+    fn mark_rows_clean(buf: &mut Buffer) {
+        for index in 0..buf.rows.len() {
+            buf.rows[index].dirty = false;
+        }
+    }
+
+    #[test]
+    fn a_control_on_a_row_without_blocks_marks_only_that_row_changed() {
+        for control in 0..4 {
+            let mut buf = buffer_of_text_rows();
+            buf.cursor.pos.x = 5;
+            buf.cursor.pos.y = 0;
+            mark_rows_clean(&mut buf);
+            match control {
+                0 => buf.insert_spaces(2),
+                1 => buf.delete_chars(2),
+                2 => buf.erase_chars(2),
+                _ => buf.erase_line_to_end(),
+            }
+            assert!(buf.rows[0].dirty, "control {control} changes its row");
+            for row in 1..4 {
+                assert!(!buf.rows[row].dirty, "control {control} touched row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn erasing_a_tall_block_marks_every_row_it_covers_changed() {
+        for control in 0..4 {
+            let mut buf = buffer_of_text_rows();
+            buf.cursor.pos.x = 8;
+            buf.cursor.pos.y = 0;
+            let scaled = TextSizing {
+                scale: TextScale::new(3).unwrap(),
+                ..TextSizing::default()
+            };
+            buf.insert_multicells(scaled, &[block(b'a', 1)], Irm::Replace);
+            buf.cursor.pos.x = 2;
+            buf.cursor.pos.y = 0;
+            mark_rows_clean(&mut buf);
+            match control {
+                0 => buf.insert_spaces(1),
+                1 => buf.delete_chars(1),
+                2 => buf.erase_chars(8),
+                _ => buf.erase_line_to_end(),
+            }
+            for row in 0..3 {
+                assert!(
+                    buf.rows[row].dirty,
+                    "control {control} left row {row} clean"
+                );
+                assert!(
+                    buf.rows[row]
+                        .cells()
+                        .iter()
+                        .all(|cell| cell.multicell().is_none()),
+                    "control {control} left a block cell on row {row}"
+                );
+            }
+            assert!(!buf.rows[3].dirty, "control {control} touched row 3");
+        }
+    }
+
+    #[test]
+    fn controls_that_do_not_meet_a_block_leave_it_alone() {
+        let mut buf = buffer_with_block(10, 3);
+        // The cells the controls cut are columns 0 and 1; the block is at 10 to
+        // 12, so it is only moved by the shift and never split.
+        buf.insert_spaces(2);
+        buf.erase_chars(2);
+        buf.delete_chars(2);
+        assert_eq!(
+            buf.rows[0]
+                .cells()
+                .iter()
+                .filter(|cell| cell.multicell().is_some())
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn a_block_across_the_right_margin_is_erased_by_a_shift_inside_it() {
+        for control in 0..2 {
+            let mut buf = buffer_with_block(8, 4);
+            buf.declrmm_enabled = Declrmm::Enabled;
+            buf.scroll_region_left = 0;
+            buf.scroll_region_right = 9;
+            buf.cursor.pos.x = 2;
+            if control == 0 {
+                buf.insert_spaces(1);
+            } else {
+                buf.delete_chars(1);
+            }
+            assert!(
+                buf.rows[0]
+                    .cells()
+                    .iter()
+                    .all(|cell| cell.multicell().is_none()),
+                "control {control} tore the block across the margin"
+            );
+        }
+    }
+
+    #[test]
+    fn a_block_beyond_the_right_margin_is_left_alone() {
+        let mut buf = buffer_with_block(12, 3);
+        buf.declrmm_enabled = Declrmm::Enabled;
+        buf.scroll_region_left = 0;
+        buf.scroll_region_right = 9;
+        buf.cursor.pos.x = 2;
+        buf.insert_spaces(2);
+        buf.delete_chars(2);
+        let kept = buf.rows[0]
+            .cells()
+            .iter()
+            .filter(|cell| cell.multicell().is_some())
+            .count();
+        assert_eq!(kept, 3);
+    }
+
+    fn scaled(scale: u8) -> TextSizing {
+        TextSizing {
+            scale: TextScale::new(scale).unwrap(),
+            ..TextSizing::default()
+        }
+    }
+
+    /// Every row's mark must be at least what its cells need: a mark that is
+    /// too low would let an editing control tear a block.
+    fn assert_marks_cover_cells(buf: &Buffer) {
+        for (index, row) in buf.rows.iter().enumerate() {
+            assert!(
+                row.blocks() >= RowBlocks::of_cells(row.cells()),
+                "row {index} holds block cells but is marked {:?}",
+                row.blocks()
+            );
+        }
+    }
+
+    #[test]
+    fn a_row_reports_the_blocks_placed_on_it() {
+        let mut buf = Buffer::new(20, 6);
+        buf.insert_multicells(sizing(), &[block(b'a', 2)], Irm::Replace);
+        buf.cursor.pos.x = 10;
+        buf.cursor.pos.y = 2;
+        buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
+        assert_eq!(buf.rows[0].blocks(), RowBlocks::SingleRow);
+        assert_eq!(buf.rows[2].blocks(), RowBlocks::Tall);
+        assert_eq!(buf.rows[3].blocks(), RowBlocks::Tall);
+        assert_eq!(buf.rows[1].blocks(), RowBlocks::Absent);
+    }
+
+    #[test]
+    fn the_mark_never_drops_while_the_row_lives_and_resets_when_it_is_cleared() {
+        let mut buf = Buffer::new(20, 4);
+        buf.insert_multicells(scaled(2), &[block(b'a', 1)], Irm::Replace);
+        buf.cursor.pos.x = 10;
+        buf.cursor.pos.y = 0;
+        buf.insert_multicells(sizing(), &[block(b'b', 2)], Irm::Replace);
+        assert_eq!(
+            buf.rows[0].blocks(),
+            RowBlocks::Tall,
+            "a single block does not lower it"
+        );
+        buf.cursor.pos.x = 0;
+        buf.erase_line();
+        assert_eq!(
+            buf.rows[0].blocks(),
+            RowBlocks::Absent,
+            "no content is left"
+        );
+    }
+
+    #[test]
+    fn the_mark_survives_a_compact_round_trip() {
+        let mut buf = Buffer::new(20, 6);
+        buf.insert_multicells(sizing(), &[block(b'a', 2)], Irm::Replace);
+        buf.cursor.pos.x = 10;
+        buf.cursor.pos.y = 2;
+        buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
+        for index in [0usize, 1, 2, 3] {
+            let row = &buf.rows[index];
+            let rebuilt = CompactRow::from_row(row).to_row();
+            assert_eq!(rebuilt.blocks(), row.blocks(), "row {index}");
+        }
+        let mut row = buf.rows[2].clone();
+        assert!(row.compact());
+        assert_eq!(row.blocks(), RowBlocks::Tall);
+    }
+
+    #[test]
+    fn the_mark_survives_compaction_compression_and_decompression() {
+        let mut buf = Buffer::new(20, 4).with_scrollback_limit(1000);
+        buf.insert_multicells(scaled(2), &[block(b'a', 1)], Irm::Replace);
+        for _ in 0..600 {
+            buf.handle_lf();
+            buf.handle_cr();
+            buf.insert_text(&[TChar::Ascii(b'x'); 10]);
+        }
+        let _ = buf.compact_idle_scrollback(usize::MAX);
+        let _ = buf.compress_idle_scrollback(usize::MAX);
+        let len = buf.rows.len();
+        buf.ensure_decompressed(0..len);
+        assert_marks_cover_cells(&buf);
+        assert_eq!(buf.rows[0].blocks(), RowBlocks::Tall);
+        assert_eq!(buf.rows[1].blocks(), RowBlocks::Tall);
+    }
+
+    #[test]
+    fn the_mark_is_correct_after_a_reflow() {
+        let mut buf = Buffer::new(20, 6);
+        buf.insert_multicells(sizing(), &[block(b'a', 2)], Irm::Replace);
+        buf.cursor.pos.x = 10;
+        buf.cursor.pos.y = 2;
+        buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
+        for width in [12, 7, 30, 20] {
+            let _ = buf.set_size(width, 6, 0);
+            assert_marks_cover_cells(&buf);
+        }
+    }
+
+    #[test]
+    fn the_editing_controls_erase_blocks_after_a_compact_round_trip() {
+        let mut buf = Buffer::new(20, 4);
+        buf.cursor.pos.x = 4;
+        buf.insert_multicells(sizing(), &[block(b'a', 3)], Irm::Replace);
+        buf.cursor.pos.x = 12;
+        buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
+        // Rebuild the rows the way a decompression does.
+        for index in 0..buf.rows.len() {
+            let rebuilt = CompactRow::from_row(&buf.rows[index]).to_row();
+            buf.rows[index] = rebuilt;
+        }
+        buf.cursor.pos.x = 5;
+        buf.cursor.pos.y = 0;
+        buf.erase_chars(1);
+        buf.cursor.pos.x = 13;
+        buf.erase_chars(1);
+        for row in 0..2 {
+            assert!(
+                buf.rows[row]
+                    .cells()
+                    .iter()
+                    .all(|cell| cell.multicell().is_none()),
+                "row {row} still holds block cells"
+            );
+        }
     }
 
     #[test]

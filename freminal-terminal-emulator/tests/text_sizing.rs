@@ -863,3 +863,360 @@ fn erasing_cells_before_a_trailing_block_does_not_trim_the_block() {
     assert_eq!(block_at(&state, 0, 3), Some((0, 2)));
     assert_eq!(block_at(&state, 0, 4), Some((1, 2)));
 }
+
+// ---------------------------------------------------------------------------
+// The in-line editing controls: ICH, DCH, ECH and EL
+// ---------------------------------------------------------------------------
+
+use freminal_common::colors::TerminalColor;
+
+/// A 20 by 6 terminal with a block `columns` wide on the top row from the
+/// one-based column `col`, and the cursor left where `go_to` puts it.
+fn with_block(col: usize, columns: usize, go_to: &str) -> TerminalState {
+    let (mut state, _rx) = make_state(20, 6);
+    feed(&mut state, &format!("\x1b[1;{col}H"));
+    feed(&mut state, &osc66(&format!("w={columns}"), "X"));
+    feed(&mut state, go_to);
+    state
+}
+
+/// A 20 by 6 terminal with a block two rows tall from the one-based column
+/// `col`, and the cursor left where `go_to` puts it.
+fn with_tall_block(col: usize, go_to: &str) -> TerminalState {
+    let (mut state, _rx) = make_state(20, 6);
+    feed(&mut state, &format!("\x1b[1;{col}H"));
+    feed(&mut state, &osc66("s=2", "X"));
+    feed(&mut state, go_to);
+    state
+}
+
+/// The blue background every erased cell must take in the colour tests.
+const BLUE: Option<TerminalColor> = Some(TerminalColor::Blue);
+
+// --- ICH --------------------------------------------------------------------
+
+#[test]
+fn ich_erases_a_block_the_cursor_falls_inside() {
+    // The block fills columns 5 to 7 (one-based); the cursor is on its middle.
+    let mut state = with_block(5, 3, "\x1b[1;6H");
+    feed(&mut state, "\x1b[1@");
+    assert_eq!(block_cell_count(&state, 0), 0);
+}
+
+#[test]
+fn ich_erases_a_block_the_last_inserted_cell_falls_inside() {
+    // Three cells opened at column 3 end on the block's first cell, so the
+    // block is split there.
+    let mut state = with_block(5, 3, "\x1b[1;3H");
+    feed(&mut state, "\x1b[3@");
+    assert_eq!(block_cell_count(&state, 0), 0);
+}
+
+#[test]
+fn ich_moves_a_block_it_does_not_split() {
+    let mut state = with_block(5, 3, "\x1b[1;3H");
+    feed(&mut state, "\x1b[2@");
+    assert_eq!(block_at(&state, 0, 6), Some((0, 3)));
+    assert_eq!(block_at(&state, 0, 8), Some((2, 3)));
+    assert_eq!(block_cell_count(&state, 0), 3);
+    assert_eq!(text_at(&state, 0, 6), "X");
+}
+
+#[test]
+fn ich_erases_a_block_it_pushes_partly_off_the_edge() {
+    let mut state = with_block(18, 3, "\x1b[1;1H");
+    feed(&mut state, "\x1b[2@");
+    assert_eq!(block_cell_count(&state, 0), 0);
+}
+
+#[test]
+fn ich_erases_a_tall_block_to_its_right_on_every_row() {
+    let mut state = with_tall_block(9, "\x1b[1;3H");
+    feed(&mut state, "\x1b[1@");
+    assert_eq!(block_cell_count(&state, 0), 0);
+    assert_eq!(
+        block_cell_count(&state, 1),
+        0,
+        "the lower row is erased too"
+    );
+}
+
+#[test]
+fn ich_on_a_lower_row_erases_a_tall_block_on_the_row_above_too() {
+    let mut state = with_tall_block(9, "\x1b[2;3H");
+    feed(&mut state, "\x1b[1@");
+    assert_eq!(
+        block_cell_count(&state, 0),
+        0,
+        "the upper row is erased too"
+    );
+    assert_eq!(block_cell_count(&state, 1), 0);
+}
+
+#[test]
+fn ich_leaves_a_tall_block_to_its_left_alone() {
+    let mut state = with_tall_block(1, "\x1b[1;6H");
+    feed(&mut state, "\x1b[1@");
+    assert_eq!(block_cell_count(&state, 0), 2);
+    assert_eq!(block_cell_count(&state, 1), 2);
+}
+
+#[test]
+fn ich_blanks_the_erased_block_with_the_current_background() {
+    let mut state = with_tall_block(9, "\x1b[1;3H\x1b[44m");
+    feed(&mut state, "\x1b[1@");
+    // The cursor row moved its erased cells one column right with the rest of
+    // the line; the block's other row was only erased.
+    for (y, columns) in [(0, 9..11), (1, 8..10)] {
+        for x in columns {
+            assert_eq!(background_at(&state, y, x), BLUE, "({y}, {x})");
+        }
+    }
+}
+
+// --- DCH --------------------------------------------------------------------
+
+#[test]
+fn dch_erases_a_block_the_cursor_falls_inside() {
+    let mut state = with_block(5, 3, "\x1b[1;6H");
+    feed(&mut state, "\x1b[1P");
+    assert_eq!(block_cell_count(&state, 0), 0);
+}
+
+#[test]
+fn dch_erases_a_block_the_last_deleted_cell_falls_inside() {
+    // Columns 3 to 5 are deleted, and the last of them is the block's first.
+    let mut state = with_block(5, 3, "\x1b[1;3H");
+    feed(&mut state, "\x1b[3P");
+    assert_eq!(block_cell_count(&state, 0), 0);
+}
+
+#[test]
+fn dch_takes_a_block_inside_the_deleted_cells_with_them() {
+    let mut state = with_block(5, 3, "\x1b[1;9Hq\x1b[1;4H");
+    feed(&mut state, "\x1b[5P");
+    assert_eq!(block_cell_count(&state, 0), 0);
+    assert_eq!(text_at(&state, 0, 3), "q", "the text after it moved left");
+}
+
+#[test]
+fn dch_moves_a_block_it_does_not_split() {
+    let mut state = with_block(7, 3, "\x1b[1;3H");
+    feed(&mut state, "\x1b[2P");
+    assert_eq!(block_at(&state, 0, 4), Some((0, 3)));
+    assert_eq!(block_at(&state, 0, 6), Some((2, 3)));
+    assert_eq!(block_cell_count(&state, 0), 3);
+    assert_eq!(text_at(&state, 0, 4), "X");
+}
+
+#[test]
+fn dch_erases_a_tall_block_to_its_right_on_every_row() {
+    let mut state = with_tall_block(9, "\x1b[1;3H");
+    feed(&mut state, "\x1b[1P");
+    assert_eq!(block_cell_count(&state, 0), 0);
+    assert_eq!(
+        block_cell_count(&state, 1),
+        0,
+        "the lower row is erased too"
+    );
+}
+
+#[test]
+fn dch_on_a_lower_row_erases_a_tall_block_on_the_row_above_too() {
+    let mut state = with_tall_block(9, "\x1b[2;3H");
+    feed(&mut state, "\x1b[1P");
+    assert_eq!(
+        block_cell_count(&state, 0),
+        0,
+        "the upper row is erased too"
+    );
+    assert_eq!(block_cell_count(&state, 1), 0);
+}
+
+#[test]
+fn dch_leaves_a_tall_block_to_its_left_alone() {
+    let mut state = with_tall_block(1, "\x1b[1;6H");
+    feed(&mut state, "\x1b[1P");
+    assert_eq!(block_cell_count(&state, 0), 2);
+    assert_eq!(block_cell_count(&state, 1), 2);
+}
+
+#[test]
+fn dch_blanks_the_erased_block_with_the_current_background() {
+    let mut state = with_tall_block(9, "\x1b[1;3H\x1b[44m");
+    feed(&mut state, "\x1b[1P");
+    // The cursor row moved its erased cells one column left with the rest of
+    // the line; the block's other row was only erased.
+    for (y, columns) in [(0, 7..9), (1, 8..10)] {
+        for x in columns {
+            assert_eq!(background_at(&state, y, x), BLUE, "({y}, {x})");
+        }
+    }
+}
+
+// --- ECH --------------------------------------------------------------------
+
+#[test]
+fn ech_erases_the_whole_block_when_it_meets_one_cell_of_it() {
+    let mut state = with_block(5, 3, "\x1b[1;6H\x1b[44m");
+    feed(&mut state, "\x1b[1X");
+    assert_eq!(block_cell_count(&state, 0), 0);
+    assert_eq!(text_at(&state, 0, 4), " ", "the block's text is gone");
+    assert_eq!(
+        background_at(&state, 0, 4),
+        BLUE,
+        "the cell before the range"
+    );
+    assert_eq!(
+        background_at(&state, 0, 6),
+        BLUE,
+        "the cell after the range"
+    );
+}
+
+#[test]
+fn ech_erases_a_block_the_last_erased_cell_falls_inside() {
+    let mut state = with_block(5, 3, "\x1b[1;3H");
+    feed(&mut state, "\x1b[3X");
+    assert_eq!(block_cell_count(&state, 0), 0);
+}
+
+#[test]
+fn ech_erases_a_block_the_first_erased_cell_falls_inside() {
+    let mut state = with_block(5, 3, "\x1b[1;7H");
+    feed(&mut state, "\x1b[4X");
+    assert_eq!(block_cell_count(&state, 0), 0);
+}
+
+#[test]
+fn ech_leaves_a_block_beside_the_erased_cells_alone() {
+    let mut state = with_block(5, 3, "\x1b[1;1H");
+    feed(&mut state, "\x1b[4X");
+    assert_eq!(block_cell_count(&state, 0), 3);
+    assert_eq!(text_at(&state, 0, 4), "X");
+}
+
+#[test]
+fn ech_erases_a_tall_block_on_every_row_from_either_row() {
+    let mut state = with_tall_block(9, "\x1b[2;9H");
+    feed(&mut state, "\x1b[1X");
+    assert_eq!(
+        block_cell_count(&state, 0),
+        0,
+        "the upper row is erased too"
+    );
+    assert_eq!(block_cell_count(&state, 1), 0);
+
+    let mut state = with_tall_block(9, "\x1b[1;10H");
+    feed(&mut state, "\x1b[1X");
+    assert_eq!(block_cell_count(&state, 0), 0);
+    assert_eq!(
+        block_cell_count(&state, 1),
+        0,
+        "the lower row is erased too"
+    );
+}
+
+#[test]
+fn ech_leaves_a_tall_block_beside_the_erased_cells_alone() {
+    let mut state = with_tall_block(9, "\x1b[1;1H");
+    feed(&mut state, "\x1b[8X");
+    assert_eq!(block_cell_count(&state, 0), 2);
+    assert_eq!(block_cell_count(&state, 1), 2);
+}
+
+#[test]
+fn ech_blanks_a_tall_blocks_other_row_with_the_current_background() {
+    let mut state = with_tall_block(9, "\x1b[1;9H\x1b[44m");
+    feed(&mut state, "\x1b[1X");
+    for y in 0..2 {
+        for x in 8..10 {
+            assert_eq!(background_at(&state, y, x), BLUE, "({y}, {x})");
+        }
+    }
+}
+
+// --- EL ---------------------------------------------------------------------
+
+#[test]
+fn el_to_the_end_erases_a_block_the_cursor_falls_inside() {
+    let mut state = with_block(5, 3, "\x1b[1;6H\x1b[44m");
+    feed(&mut state, "\x1b[K");
+    assert_eq!(block_cell_count(&state, 0), 0);
+    assert_eq!(
+        background_at(&state, 0, 4),
+        BLUE,
+        "the part before the cursor"
+    );
+}
+
+#[test]
+fn el_to_the_end_leaves_a_block_before_the_cursor_alone() {
+    let mut state = with_block(5, 3, "\x1b[1;8H");
+    feed(&mut state, "\x1b[K");
+    assert_eq!(block_cell_count(&state, 0), 3);
+}
+
+#[test]
+fn el_to_the_start_erases_a_block_the_cursor_falls_inside() {
+    let mut state = with_block(5, 3, "\x1b[1;6H\x1b[44m");
+    feed(&mut state, "\x1b[1K");
+    assert_eq!(block_cell_count(&state, 0), 0);
+    assert_eq!(
+        background_at(&state, 0, 6),
+        BLUE,
+        "the part after the cursor"
+    );
+}
+
+#[test]
+fn el_to_the_start_leaves_a_block_after_the_cursor_alone() {
+    let mut state = with_block(5, 3, "\x1b[1;3H");
+    feed(&mut state, "\x1b[1K");
+    assert_eq!(block_cell_count(&state, 0), 3);
+}
+
+#[test]
+fn el_of_the_whole_line_erases_every_block_on_it() {
+    let mut state = with_block(5, 3, "\x1b[1;12H");
+    feed(&mut state, &osc66("w=2", "Y"));
+    feed(&mut state, "\x1b[2K");
+    assert_eq!(block_cell_count(&state, 0), 0);
+}
+
+#[test]
+fn el_erases_a_tall_block_on_every_row() {
+    for (go_to, control) in [
+        ("\x1b[2;9H", "\x1b[K"),
+        ("\x1b[1;10H", "\x1b[1K"),
+        ("\x1b[2;1H", "\x1b[2K"),
+    ] {
+        let mut state = with_tall_block(9, go_to);
+        feed(&mut state, control);
+        assert_eq!(block_cell_count(&state, 0), 0, "{control:?} upper row");
+        assert_eq!(block_cell_count(&state, 1), 0, "{control:?} lower row");
+    }
+}
+
+#[test]
+fn el_leaves_a_tall_block_outside_the_erased_cells_alone() {
+    let mut state = with_tall_block(9, "\x1b[2;4H");
+    feed(&mut state, "\x1b[1K");
+    assert_eq!(block_cell_count(&state, 0), 2);
+    assert_eq!(block_cell_count(&state, 1), 2);
+    let mut state = with_tall_block(1, "\x1b[2;4H");
+    feed(&mut state, "\x1b[K");
+    assert_eq!(block_cell_count(&state, 0), 2);
+    assert_eq!(block_cell_count(&state, 1), 2);
+}
+
+#[test]
+fn el_blanks_a_tall_blocks_other_row_with_the_current_background() {
+    let mut state = with_tall_block(9, "\x1b[2;9H\x1b[44m");
+    feed(&mut state, "\x1b[K");
+    for y in 0..2 {
+        for x in 8..10 {
+            assert_eq!(background_at(&state, y, x), BLUE, "({y}, {x})");
+        }
+    }
+}
