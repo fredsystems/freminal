@@ -385,7 +385,7 @@ fn ignored(step: &'static str, error: &std::io::Error) {
 pub struct EntryMetadata {
     /// Nanoseconds since the epoch.
     pub mtime: Option<i64>,
-    /// The permission bits, including setuid, setgid and sticky.
+    /// The mode the client sent. Only [`APPLIED_MODE_BITS`] of it are set.
     pub permissions: Option<i64>,
 }
 
@@ -399,10 +399,19 @@ fn system_time_from_nanos(nanos: i64) -> Option<SystemTime> {
     }
 }
 
-/// The permission bits `raw` names (the low twelve), or `None` when it is
-/// negative or does not fit a mode.
+/// The mode bits a transfer may set: read, write and execute for owner, group
+/// and others, plus sticky. Setuid and setgid are never set, whatever the
+/// client sends or the replaced file had: a file from a remote host made
+/// setuid to the local user would let anyone who can reach it run it as that
+/// user.
+const APPLIED_MODE_BITS: u32 = 0o1777;
+
+/// The bits of `raw` a transfer applies (see [`APPLIED_MODE_BITS`]), or `None`
+/// when it is negative or does not fit a mode.
 fn permission_bits(raw: i64) -> Option<u32> {
-    u32::value_from(raw).ok().map(|bits| bits & 0o7777)
+    u32::value_from(raw)
+        .ok()
+        .map(|bits| bits & APPLIED_MODE_BITS)
 }
 
 /// Set `bits` as the mode of the open `file`.
@@ -429,7 +438,7 @@ fn inherit_replaced_permissions(file: &std::fs::File, target: &Path) {
     if let Ok(meta) = std::fs::symlink_metadata(target)
         && meta.is_file()
     {
-        set_handle_permissions(file, meta.permissions().mode() & 0o7777);
+        set_handle_permissions(file, meta.permissions().mode() & APPLIED_MODE_BITS);
     }
 }
 
@@ -1475,9 +1484,12 @@ mod tests {
     }
 
     #[test]
-    fn permission_bits_keep_the_low_twelve_and_refuse_a_negative_mode() {
+    fn permission_bits_keep_rwx_and_sticky_and_refuse_a_negative_mode() {
         assert_eq!(permission_bits(0o644), Some(0o644));
-        assert_eq!(permission_bits(0o7777), Some(0o7777));
+        assert_eq!(permission_bits(0o1777), Some(0o1777));
+        assert_eq!(permission_bits(0o7777), Some(0o1777));
+        assert_eq!(permission_bits(0o4755), Some(0o755));
+        assert_eq!(permission_bits(0o2755), Some(0o755));
         assert_eq!(permission_bits(0o17_0755), Some(0o755));
         assert_eq!(permission_bits(-2), None);
         assert_eq!(permission_bits(i64::MAX), None);

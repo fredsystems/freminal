@@ -2550,6 +2550,45 @@ fn given_metadata_is_applied_and_omitted_or_unspecified_metadata_is_not() {
 
 #[test]
 #[cfg(unix)]
+fn setuid_and_setgid_are_never_set_and_sticky_is_kept() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut rig = Rig::accepted("s1", 0);
+    let home = rig.home().to_path_buf();
+    std::fs::write(home.join("was-setuid"), b"old").expect("seed");
+    std::fs::set_permissions(
+        home.join("was-setuid"),
+        std::fs::Permissions::from_mode(0o4755),
+    )
+    .expect("chmod");
+    assert_eq!(mode_of(&home.join("was-setuid")), 0o4755, "seeded setuid");
+
+    put_with(&mut rig, "f1", "setuid", b"x", &format!("prm={}", 0o4755));
+    put_with(&mut rig, "f2", "setgid", b"x", &format!("prm={}", 0o2750));
+    put_with(&mut rig, "f3", "all", b"x", &format!("prm={}", 0o7777));
+    put_with(&mut rig, "f4", "was-setuid", b"new", "");
+    put_directory(&mut rig, "d1", "shared", &format!("prm={}", 0o3775));
+    let _ = rig.replies();
+
+    assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+
+    assert_eq!(mode_of(&home.join("setuid")), 0o755);
+    assert_eq!(mode_of(&home.join("setgid")), 0o750);
+    assert_eq!(mode_of(&home.join("all")), 0o1777, "sticky is kept");
+    assert_eq!(
+        mode_of(&home.join("was-setuid")),
+        0o755,
+        "a replaced file's setuid bit is not carried over"
+    );
+    assert_eq!(
+        std::fs::read(home.join("was-setuid")).expect("read"),
+        b"new"
+    );
+    assert_eq!(mode_of(&home.join("shared")), 0o1775);
+}
+
+#[test]
+#[cfg(unix)]
 fn directory_metadata_is_applied_deepest_first() {
     use std::os::unix::fs::PermissionsExt;
 

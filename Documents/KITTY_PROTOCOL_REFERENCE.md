@@ -3046,6 +3046,10 @@ then exists. Durable pointers only.
 Stateful bidirectional transfer with a mandatory user-consent prompt; reuses the
 reverse-write path. Spec: <https://sw.kovidgoyal.net/kitty/file-transfer-protocol/>.
 
+Permissions of received files and directories: only the read, write and execute bits and
+sticky (`0o1777`) are applied. Setuid and setgid are never set, including when a replaced file's
+mode is kept (differs from kitty, which applies the low twelve bits).
+
 ### Text sizing — OSC 66 (v0.13.3, Task 104)
 
 Highest-risk rendering item (multicell blocks, fractional scaling). The earlier

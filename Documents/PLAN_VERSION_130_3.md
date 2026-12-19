@@ -2126,6 +2126,10 @@ listed below.
   - *Verification:* a parser test per cancel byte, in the cap and over it.
   - *Scheduling:* 102.6 (the 5113 parser) and 146.10 (the 5522 parser). Whichever lands first
     adds the parser half for both numbers.
+  - *Merge note (2026-12-19):* 102.6 added the parser half for both numbers
+    (`AnsiOscType::KittyFileTransferCancelled`, `KittyClipboardCancelled`), and 146.10 added the
+    same variants independently with the same names. The duplicate is expected, and whichever
+    pull request merges second resolves it. The names are kept as they are.
 - **102.C3 — An owner could not reach its running paced source (review S10).**
   - *Surface:* `paced_replies.rs`.
   - *Impact:* 102.15–102.16 and 146.14 must add to a running stream (the next file, an `EIO`,
@@ -2671,6 +2675,13 @@ listed below.
     `MAX_FT_OPEN_STAGED_PER_SESSION = 16` staged files open at once; a data packet that would
     open a 17th fails that file with `EINVAL:Too many files`. This differs from kitty, which has
     no such cap; the kitten sends one file's data at a time, so it never reaches it.
+  - **R102.37 — Setuid and setgid are never set (maintainer ruling, 2026-12-19) (differs from
+    kitty).** Of a received mode only the read, write and execute bits and sticky (`0o1777`) are
+    applied, to files and directories alike; setuid and setgid are dropped. The same mask applies
+    when an omitted mode copies the mode of the file being replaced, so replacing a setuid file
+    does not make the new content setuid. A file from a remote host made setuid to the local user
+    would let anyone who can reach it run it as that user. kitty applies the low twelve bits, and
+    the spec asks for setuid and setgid as best effort.
   - Callgrind against `a16fc390`: every ordinary path is within ±0.02%, except `reply` (−0.02%).
     `pump_idle` and `pump_idle_emu` are unchanged from 102.9.
 
@@ -2817,9 +2828,10 @@ listed below.
   - `docs/vt/sequences/osc/osc-5113.toml` (to `done`).
   - `docs/kitty-protocols.md` (lines 23 and 168–170).
   - `Documents/KITTY_PROTOCOL_REFERENCE.md`: the section moved out of "Future-version
-    protocols", with the deviations.
-  - The user docs page covering the policy, the password, where files may go and the overwrite
-    rule (`freminal-user-docs` decides which page).
+    protocols", with the deviations (including R102.37).
+  - The user docs page covering the policy, the password, where files may go, the overwrite
+    rule and which permission bits are kept (R102.37: setuid and setgid are dropped)
+    (`freminal-user-docs` decides which page).
   - A `changelog.d/` fragment.
   - Then `vt check`, `lint-markdown`, `changelog check` and `site-data`.
 
