@@ -30,7 +30,7 @@ The extra cursors blink and take the main cursor's look together with it,
 including the hollow outline of an inactive pane. Hiding the main cursor with
 DECTCEM does not hide them. They are not drawn while the pane is scrolled
 back, and a resize drops those outside the new screen. They do not move when
-the screen scrolls. ED 2, ED 3, a screen switch, RIS and DECSTR remove them,
+the screen scrolls. ED 2, ED 3, ED 22, a screen switch, RIS and DECSTR remove them,
 and RIS and DECSTR also return both colours to unset.
 '''
 example = 'printf "\e[>1;2:3:4 q"'
@@ -51,11 +51,10 @@ row-major order and the reply is still one well-formed escape ending in
 ` q`; kitty has no cap. A rectangle with a 0 top or left is
 clipped to the screen; kitty skips it. A rectangle with 1-3 numbers is the
 full screen. An unknown shape ignores the sequence, an unknown coordinate type
-ignores that group only. Clears: ED 2/3 and an actual screen switch remove
+ignores that group only. Clears: ED 2/3/22 (`edit_ops.rs`, ED 22 on both screens) and an actual screen switch remove
 the cells and keep the colours; RIS and DECSTR (`reset.rs`) also unset the
 colours; resize and DECCOLM drop cells off the new screen. IND, RI, LF, SU,
-SD, IL, DL, ICH, DCH, ED 0/1 and EL leave the extras alone. ED 22 does not
-exist yet; it will clear the extras when it is added.
+SD, IL, DL, ICH, DCH, ED 0/1 and EL leave the extras alone.
 
 The snapshot carries `TerminalSnapshot::extra_cursors`, cached on the
 generation and the resolved-colour identity (so an OSC 4 change rebuilds

@@ -1,6 +1,12 @@
 # Kitty Protocol Reference (freminal implementation notes)
 
-Last updated: 2026-12-18 — Task 141 — new "Miscellaneous protocol extensions" section:
+Last updated: 2026-12-18 — Task 103 — new "Multiple cursors (CSI)" section: the wire
+format, the three queries, the clears (ED 2, ED 3 and ED 22, a screen switch, RIS and
+DECSTR), the colour pair and the text under the extras, checked against kitty master's
+`docs/multiple-cursors-protocol.rst` and the kitty 0.49.2 changelog, with six deliberate
+differences. The roadmap row reads "Filled in; conformant". No other section changed.
+
+Earlier: 2026-12-18 — Task 141 — new "Miscellaneous protocol extensions" section:
 the simple save and restore of modes (bare and list forms), the mouse-leave report and
 `CSI 22 J`, checked against kitty master's `docs/misc-protocol.rst` on 2026-12-17, with
 the deliberate differences. The roadmap row reads "Filled in; conformant". No other
@@ -184,7 +190,7 @@ achievable and verifiable.
 | Graphics protocol                       | v0.13.1   | 135, 136 (conformance and placement; 13, 100 shipped) | Filled in; conformant                                 |
 | Keyboard protocol                       | v0.13.1   | 137 (conformance; 35, 101, 114 shipped)               | Filled in                                             |
 | Unicode width and cell splitting        | v0.13.1   | 134 (text-sizing spec, algorithm part)                | Filled in; conformant                                 |
-| Multiple cursors (CSI)                  | v0.13.3   | 103                                                   | Filled in; ED 22 clear lands with 141's ED 22         |
+| Multiple cursors (CSI)                  | v0.13.3   | 103                                                   | Filled in; conformant                                 |
 | Misc protocol extensions                | v0.13.3   | 141                                                   | Filled in; conformant (three sections, see below)     |
 | Unscroll (`CSI Ps + T`)                 | v0.13.2   | 142                                                   | Not covered                                           |
 | DECCARA / DECSACE                       | v0.13.2   | 143                                                   | Not covered                                           |
@@ -2797,7 +2803,8 @@ CSI > SHAPE ; TYPE:COORDS ; TYPE:COORDS ... SP q
 
 - The extras share the main cursor's colour, opacity and blink state.
 - DECTCEM does not affect them.
-- ED 2 and ED 3 remove them (and keep the colours); so does an actual switch
+- ED 2, ED 3 and ED 22 remove them (and keep the colours; ED 22 on either
+  screen, a plain ED 2 on the alternate one); so does an actual switch
   between the main and alternate screens. RIS and DECSTR remove them and also
   return both colours to unset. IND and RI, and every other scrolling or editing
   control, leave them where they are.
@@ -2835,9 +2842,6 @@ does, not copied. These are the places freminal deliberately differs:
 6. **An inactive pane or unfocused window.** The extras take the main cursor's
    appearance (hollow, steady or hidden), as the spec's "same colour, opacity and
    blink state as the main cursor" implies.
-7. **ED 22 does not clear them yet.** The spec lists ED 22. freminal does not
-   implement `CSI 22 J` at the time of writing; the clear lands with the ED 22
-   handler (Task 141 adds it, Task 103 hooks it).
 
 Not applicable: the spec's bidi footnote (freminal does no bidi reordering) and
 its animation and reverse-video footnotes (they describe kitty features).
@@ -2854,7 +2858,7 @@ its animation and reverse-video footnotes (they describe kitty features).
 - **Handler** (`freminal-terminal-emulator/src/terminal_handler/multi_cursor.rs`):
   a dense row-major shape grid of the screen's size, allocated on the first set
   and freed when empty, the colour pair, and a generation bumped only on a real
-  change. Clears are hooked in `edit_ops.rs` (ED 2 and 3), `scroll_ops.rs`
+  change. Clears are hooked in `edit_ops.rs` (ED 2, 3 and 22), `scroll_ops.rs`
   (an actual screen switch and resize), `mod.rs` (DECCOLM) and `reset.rs` (RIS
   and DECSTR).
   Replies go through `write_csi_response`.

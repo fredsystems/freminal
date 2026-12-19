@@ -498,6 +498,12 @@ and kitty's observable behaviour (`screen.c` `screen_multi_cursor`, `vt-parser.c
 - **R103.17 — No scrolling or editing control moves or clears the extras** other than the
   clears the spec names. The spec names IND and RI; kitty touches the extras nowhere else, so
   LF, SU, SD, IL, DL, ICH, DCH, ED 0/1 and EL leave them as they are.
+- **R103.18 — The maintainer accepted the four choices left open by the implementation
+  (2026-12-18):** echo-off counts as hiding the main cursor and so does not hide the extras
+  (103.5); the `30` text colour applies only under a solid block extra (103.6); the `100`
+  reply is capped at `MAX_MULTI_CURSOR_REPLY_BYTES` (64 KiB) and cut at a group boundary,
+  still one well-formed reply (103.9 R2); and an extra's text colour wins over the
+  selection foreground (103.6).
 
 **103.1b — Requirement map (scope addition, maintainer 2026-12-17).** Every normative
 statement on the page (raw `docs/multiple-cursors-protocol.rst` on kitty master and the
@@ -685,6 +691,19 @@ overrides 0.77 / 0.96 ms. The baseline was taken under load (103.C1).
 - **Scope:** `terminal_handler/edit_ops.rs` (the variant 141.4 adds), and a test.
 - **What:** rebase onto `main` once Task 141 has merged, then hook the clear.
 - **Tests:** ED 22 clears the extras on both screens.
+
+**Done (2026-12-18).** After Task 141 merged (#656) and the branch was rebased onto `main`,
+`handle_erase_in_display`'s `ScreenToScrollback` arm calls `clear_multi_cursor_cells()` after
+either screen's erase (the alternate screen runs a plain ED 2). Integration test
+`ed22_removes_the_extras_on_both_screens`, and ED 22 joined the colours-kept loop. The
+sequence entries (`csi-multiple-cursors`, `csi-move-to-scrollback`), the user page, the
+changelog fragment and the reference doc (behaviour, current state, roadmap row "Filled in;
+conformant", a "Last updated" entry; the old "ED 22 does not clear them yet" difference is
+gone) now include ED 22. Rebase review: the dispatch and matrix merges (56 routed keys),
+`reset.rs` using 141's `clear_stacks` in place of this task's identical
+`clear_screen_stacks`, and `edit_ops.rs` were checked and are correct. `cargo xtask check-docs`
+caught a module doc in `renderer/extra_cursor_look.rs` linking to a `pub(crate)` item; the
+link is now plain code text.
 
 ### 103.8 — Documentation
 

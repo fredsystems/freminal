@@ -116,7 +116,7 @@ printf '\e[>1;2:3:4 q'
 
 Extra cursors can be blocks, beams, underlines, or follow whatever shape the main cursor has (including later changes). A program places them on single cells or rectangles, sets their colour and the colour of the text under them, and can ask which are set. They blink and look the same as the main cursor, including the hollow outline in a pane that is not active. Hiding the main cursor does not hide them.
 
-Extra cursors stay on their cells when the screen scrolls, and are not drawn while you are scrolled back in history. Clearing the screen (`CSI 2 J` or `CSI 3 J`), switching between the main and alternate screens, and resetting the terminal remove them, and shrinking the window removes any that fall outside it. The colour of the text under an extra cursor applies only to a solid block. See [multiple cursors](/docs/vt/csi-multiple-cursors/) and [set cursor style](/docs/vt/csi-decscusr/).
+Extra cursors stay on their cells when the screen scrolls, and are not drawn while you are scrolled back in history. Clearing the screen (`CSI 2 J`, `CSI 3 J` or `CSI 22 J`), switching between the main and alternate screens, and resetting the terminal remove them, and shrinking the window removes any that fall outside it. The colour of the text under an extra cursor applies only to a solid block. See [multiple cursors](/docs/vt/csi-multiple-cursors/) and [set cursor style](/docs/vt/csi-decscusr/).
 
 ## Miscellaneous extensions
 

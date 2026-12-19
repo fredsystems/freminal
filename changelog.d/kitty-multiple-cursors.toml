@@ -2,5 +2,5 @@ kind = "added"
 area = "terminal"
 summary = "Multi-cursor editors can now draw extra cursors with kitty's multiple-cursors protocol."
 details = """
-Programs place block, beam or underline cursors on cells or rectangles with `CSI > Ps ; ... SP q`, set their colour and the text colour under them, and can query what is set. Extra cursors blink and look like the main cursor, are not hidden when the main cursor is, and are removed when the screen is cleared with `CSI 2 J` or `CSI 3 J`, when switching screens or when the terminal is reset.
+Programs place block, beam or underline cursors on cells or rectangles with `CSI > Ps ; ... SP q`, set their colour and the text colour under them, and can query what is set. Extra cursors blink and look like the main cursor, are not hidden when the main cursor is, and are removed when the screen is cleared with `CSI 2 J`, `CSI 3 J` or `CSI 22 J`, when switching screens or when the terminal is reset.
 """

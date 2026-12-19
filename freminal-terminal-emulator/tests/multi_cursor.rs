@@ -27,6 +27,7 @@ const CLEAR_ALL: &[u8] = b"\x1b[>0;4 q";
 const FULL_SCREEN_BLOCK: &[u8] = b"\x1b[>1;4 q";
 const ED2: &[u8] = b"\x1b[2J";
 const ED3: &[u8] = b"\x1b[3J";
+const ED22: &[u8] = b"\x1b[22J";
 
 const WIDTH: usize = 80;
 const HEIGHT: usize = 24;
@@ -270,7 +271,7 @@ fn colors_are_stored_and_reported_per_space() {
 fn colors_survive_ed_and_a_screen_switch_but_cells_do_not() {
     let mut rig = Rig::new();
     rig.feed(b"\x1b[>30;1 q\x1b[>40;2:9:8:7 q");
-    for erase in [ED2, ED3] {
+    for erase in [ED2, ED3, ED22] {
         rig.feed(FULL_SCREEN_BLOCK);
         rig.feed(erase);
         assert_eq!(rig.cursors(), empty_cursors());
@@ -283,6 +284,22 @@ fn colors_survive_ed_and_a_screen_switch_but_cells_do_not() {
         assert_eq!(rig.colors(), colors("1", "2:9:8:7"), "{mode:?}");
         rig.feed(mode.leave());
     }
+}
+
+#[test]
+fn ed22_removes_the_extras_on_both_screens() {
+    let mut rig = Rig::new();
+    rig.feed(b"\x1b[>40;5:3 q");
+    // Primary screen: ED 22 pushes the screen into scrollback.
+    rig.feed(b"\x1b[>1;2:2:3;4:5:1:5:4 q");
+    rig.feed(ED22);
+    assert_eq!(rig.cursors(), empty_cursors());
+    // Alternate screen: ED 22 is a plain ED 2 there, and still removes them.
+    rig.feed(b"\x1b[?1049h");
+    rig.feed(FULL_SCREEN_BLOCK);
+    rig.feed(ED22);
+    assert_eq!(rig.cursors(), empty_cursors());
+    assert_eq!(rig.colors(), colors("0", "5:3"));
 }
 
 #[test]

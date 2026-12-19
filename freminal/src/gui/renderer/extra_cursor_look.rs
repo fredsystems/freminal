@@ -8,7 +8,7 @@
 //! One concept: turning the protocol's shared colour pair (`30` text, `40`
 //! cursor) and the shape a cursor is drawn in into the colour of its quad and
 //! what it does to the text under it. The frame builder and the pixel harness
-//! both go through [`extra_cursor_cell_look`], so what the harness reads back
+//! both go through `extra_cursor_cell_look`, so what the harness reads back
 //! is what a real frame draws.
 
 use freminal_common::buffer_states::multi_cursor::{ExtraCursors, ResolvedExtraCursorColor};
