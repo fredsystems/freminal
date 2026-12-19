@@ -29,8 +29,10 @@ pub mod error;
 pub mod input;
 pub mod interface;
 pub mod io;
-#[cfg(test)]
-pub(crate) mod log_capture;
+// Exposed under `test-utils` so the GUI crate's tests can assert what a code
+// path does and does not log with the same capture helper.
+#[cfg(any(test, feature = "test-utils"))]
+pub mod log_capture;
 pub mod recording;
 pub mod reflow_log;
 pub mod snapshot;

@@ -399,7 +399,12 @@ impl ToastTextRenderer {
         let (face_id, _) = font_manager.resolve_glyph(first_char, GlyphStyle::new(false, false));
 
         let Some(shaped) = font_manager.shape_cached(face_id, TOAST_LIGATURE_SHAPING, text) else {
-            warn!("toast_text_pass: face {face_id:?} could not shape measured run {text:?}");
+            // The text is notification content from the terminal, so only its
+            // length is logged.
+            warn!(
+                "toast_text_pass: face {face_id:?} could not shape measured run ({} bytes)",
+                text.len()
+            );
             return ToastTextMetrics::ZERO;
         };
 
@@ -477,9 +482,11 @@ impl ToastTextRenderer {
 
         let Some(shaped) = font_manager.shape_cached(face_id, TOAST_LIGATURE_SHAPING, &run.text)
         else {
+            // The text is notification content from the terminal, so only its
+            // length is logged.
             warn!(
-                "toast_text_pass: face {face_id:?} could not shape toast run {:?}",
-                run.text
+                "toast_text_pass: face {face_id:?} could not shape toast run ({} bytes)",
+                run.text.len()
             );
             return;
         };

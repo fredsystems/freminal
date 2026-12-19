@@ -25,7 +25,6 @@
 //! click time), and a `mailto:` target is refused when it asks the mail client
 //! to attach a local file (`attach=` / `attachment=`).
 
-use freminal_terminal_emulator::ansi_components::tracer::escape_sequence_for_log_bounded;
 use tracing::{debug, error, warn};
 
 /// File extensions (ASCII case-insensitive, no leading dot) that mean "this
@@ -388,8 +387,8 @@ const fn local_file_is_executable(_target: &str) -> bool {
 
 /// Open `target` with the platform opener if [`decide_open`] allows it.
 ///
-/// A refused target is logged (reason only at `warn`; a bounded, escaped copy
-/// at `debug`) and otherwise ignored. The opener runs on its own thread so a
+/// A refused target is logged (reason at `warn`, the target's length at
+/// `debug`, never the target itself) and otherwise ignored. The opener runs on its own thread so a
 /// slow handler cannot stall the GUI.
 pub fn open_link(target: String) {
     // The pure checks run here; the `stat` in `decide_open` runs on the worker
@@ -406,10 +405,8 @@ pub fn open_link(target: String) {
             }
             if let Err(e) = open::that(&target) {
                 error!("Failed to open hyperlink: {e}");
-                debug!(
-                    "Failed hyperlink target: {}",
-                    escape_sequence_for_log_bounded(target.as_bytes())
-                );
+                // The target is terminal output, so only its length is logged.
+                debug!("Failed hyperlink target: {} bytes", target.len());
             }
         })
     {
@@ -417,17 +414,15 @@ pub fn open_link(target: String) {
     }
 }
 
-/// Log a refusal (reason at warn, a bounded escaped target at debug) and
+/// Log a refusal (reason at warn, the target's length at debug) and
 /// return whether `decision` refused `target`.
 fn refuse_logged(target: &str, decision: LinkOpenDecision) -> bool {
     let LinkOpenDecision::Refused(reason) = decision else {
         return false;
     };
     warn!("Refusing to open hyperlink: {reason:?}");
-    debug!(
-        "Refused hyperlink target: {}",
-        escape_sequence_for_log_bounded(target.as_bytes())
-    );
+    // The target is terminal output, so only its length is logged.
+    debug!("Refused hyperlink target: {} bytes", target.len());
     true
 }
 
@@ -674,5 +669,38 @@ mod tests {
             let target = format!("{scheme}{rest}");
             assert_eq!(classify_link(&target), Open, "{target}");
         }
+    }
+
+    #[test]
+    fn a_refused_target_is_logged_by_length_never_by_content() {
+        let target = "javascript:SECRETSECRET".to_owned();
+        let decision = classify_link(&target);
+        assert!(matches!(decision, Refused(_)), "{decision:?}");
+
+        let mut refused = false;
+        let logged = freminal_terminal_emulator::log_capture::capture(|| {
+            refused = refuse_logged(&target, decision);
+        });
+
+        assert!(refused);
+        for (level, text) in &logged {
+            assert!(
+                !text.contains("SECRETSECRET"),
+                "the target leaked into a {level} log line: {text}"
+            );
+        }
+        assert!(
+            logged
+                .iter()
+                .any(|(level, text)| *level == tracing::Level::WARN
+                    && text.contains("Refusing to open hyperlink")),
+            "the refusal warning is still logged: {logged:?}"
+        );
+        assert!(
+            logged
+                .iter()
+                .any(|(_, text)| text.contains("Refused hyperlink target: 23 bytes")),
+            "the target's length is logged: {logged:?}"
+        );
     }
 }

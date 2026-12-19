@@ -1330,6 +1330,21 @@ fn wheel_zoom_notches(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
     }
 }
 
+/// A log-safe description of `event`: the variants that carry typed, pasted
+/// or IME-composed text name only the variant and the text's byte length, so
+/// no user text reaches a log whatever its level. Every other event keeps its
+/// `Debug` form.
+fn describe_event_for_log(event: &Event) -> String {
+    let (name, text) = match event {
+        Event::Text(text) => ("Text", text),
+        Event::Paste(text) => ("Paste", text),
+        Event::Ime(egui::ImeEvent::Preedit { text, .. }) => ("Ime Preedit", text),
+        Event::Ime(egui::ImeEvent::Commit(text)) => ("Ime Commit", text),
+        other => return format!("{other:?}"),
+    };
+    format!("{name} ({} bytes)", text.len())
+}
+
 /// The user typed into the pane showing `snap`: the `done` and `error`
 /// program-status records it holds stop badging its tab. Only keyboard input
 /// the pane itself received counts, never a broadcast copy of it.
@@ -1508,10 +1523,11 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
     };
 
     for (event_index, event) in input.raw.events.iter().enumerate() {
-        // `trace`, not `info`: `Event::Text` / `Event::Paste` carry typed
-        // text and clipboard contents, and this runs before active-pane
-        // filtering. Keep raw input off the default log path.
-        trace!("event: {event:?}");
+        // `trace`, not `info`, and text-carrying events are logged by length
+        // only: `Event::Text` / `Event::Paste` / IME events hold typed text
+        // and clipboard contents, and this runs before active-pane
+        // filtering. Keep raw input out of the log at every level.
+        trace!("event: {}", describe_event_for_log(event));
 
         // Non-active panes: only detect the primary left-click press, so the
         // caller can implement click-to-focus, and the middle press that asks
@@ -8597,5 +8613,93 @@ mod program_status_ack_tests {
             shown_badge(&again.program_status, view_state.program_status_ack),
             Some(ProgramStatusBadge::Error)
         );
+    }
+}
+
+/// What the per-event trace line may contain: the kind and length of typed,
+/// pasted and IME text, never the text.
+#[cfg(test)]
+mod event_log_tests {
+    use super::*;
+    use freminal_terminal_emulator::log_capture::capture;
+
+    const MARKER: &str = "SECRETSECRET";
+
+    fn run_frame(events: Vec<Event>) -> Vec<freminal_terminal_emulator::log_capture::Captured> {
+        let snap = TerminalSnapshot::empty();
+        let table = KeyIdentityTable::build(&events, SideModifiers::default(), Vec::new());
+        let (input_tx, _input_rx) = crossbeam_channel::unbounded();
+        let mut view_state = ViewState::new();
+        let mut input_state = InputState::default();
+        input_state.raw.events = events;
+        let binding_map = BindingMap::default();
+        capture(|| {
+            let _ = write_input_to_terminal(WriteInputParams {
+                pane_life: &mut PaneLife::Running,
+                input: &input_state,
+                snap: &snap,
+                input_tx: &input_tx,
+                view_state: &mut view_state,
+                character_size_x: 8.0,
+                character_size_y: 16.0,
+                pixels_per_point: 1.0,
+                terminal_rect: Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 400.0)),
+                repeat_characters: Decarm::default(),
+                binding_map: &binding_map,
+                pane_focus: PaneFocus::Active,
+                recording_ctx: None,
+                placeholder_rects: &[],
+                key_broadcast_targets: &[],
+                key_identities: &table,
+                macos_option_as_alt: MacosOptionAsAlt::None,
+                host_platform: HostPlatform::CURRENT,
+                primary_selection: PrimarySelectionPolicy::DISABLED,
+                middle_click: MiddleClickPolicy::DISABLED,
+                carry: InputCarryState {
+                    last_reported_mouse_pos: None,
+                    scroll_amount: 0.0,
+                    bound_keys: Vec::new(),
+                },
+            });
+        })
+    }
+
+    #[test]
+    fn typed_pasted_and_composed_text_never_reaches_the_log() {
+        let events = vec![
+            Event::Paste(format!("{MARKER} pasted")),
+            Event::Text(MARKER.to_owned()),
+            Event::Ime(egui::ImeEvent::Commit(format!("{MARKER} committed"))),
+            Event::Ime(egui::ImeEvent::Preedit {
+                text: format!("{MARKER} composing"),
+                active_range_chars: None,
+            }),
+        ];
+
+        let logged = run_frame(events);
+
+        for (level, text) in &logged {
+            assert!(
+                !text.contains(MARKER),
+                "text leaked into a {level} log line: {text}"
+            );
+        }
+        let lines: Vec<&str> = logged.iter().map(|(_, text)| text.as_str()).collect();
+        for expected in [
+            "event: Paste (19 bytes)",
+            "event: Text (12 bytes)",
+            "event: Ime Commit (22 bytes)",
+            "event: Ime Preedit (22 bytes)",
+        ] {
+            assert!(
+                lines.iter().any(|line| line.contains(expected)),
+                "no log line says {expected:?}: {lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn events_without_text_keep_their_debug_form() {
+        assert_eq!(describe_event_for_log(&Event::PointerGone), "PointerGone");
     }
 }

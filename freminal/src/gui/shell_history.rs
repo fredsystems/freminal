@@ -556,8 +556,9 @@ pub fn spawn_loader_with_path(
 /// Load shell history from an explicit `path` reported over `OSC 1338`,
 /// returning at most [`HISTORY_SEED_CAP`] entries.
 ///
-/// The path comes from terminal output and is therefore untrusted.  Four
-/// defences apply, in order:
+/// The path comes from terminal output and is therefore untrusted, so no log
+/// line names it; each reports only its length.  Four defences apply, in
+/// order:
 ///
 /// 0. The path must be absolute.  A relative path would resolve against
 ///    whatever the GUI process's working directory happens to be, not the
@@ -574,16 +575,18 @@ pub fn spawn_loader_with_path(
 fn load_from_path(program: &Path, path: &Path) -> Vec<String> {
     if !path.is_absolute() {
         trace!(
-            "shell_history: OSC-driven load: {path:?} is not an absolute path \
-             (program={program:?}); skipping"
+            "shell_history: OSC-driven load: path ({path_len} bytes) is not an absolute path \
+             (program={program:?}); skipping",
+            path_len = path.as_os_str().len(),
         );
         return Vec::new();
     }
     let path_kind = parser_kind_from_path(path);
     if matches!(path_kind, ShellKind::Other) {
         trace!(
-            "shell_history: OSC-driven load: basename of {path:?} is not a known \
-             history file name (program={program:?}); skipping"
+            "shell_history: OSC-driven load: basename of path ({path_len} bytes) is not a known \
+             history file name (program={program:?}); skipping",
+            path_len = path.as_os_str().len(),
         );
         return Vec::new();
     }
@@ -594,11 +597,17 @@ fn load_from_path(program: &Path, path: &Path) -> Vec<String> {
     let bytes = match read_history_file(path, SymlinkPolicy::Refuse) {
         Ok(b) => b,
         Err(HistoryReadError::NotFound) => {
-            trace!("shell_history: OSC-driven load: no file at {path:?} ({kind:?})");
+            trace!(
+                "shell_history: OSC-driven load: no file at path ({} bytes) ({kind:?})",
+                path.as_os_str().len()
+            );
             return Vec::new();
         }
         Err(e) => {
-            warn!("shell_history: OSC-driven load: refused to read {path:?} ({kind:?}): {e}");
+            warn!(
+                "shell_history: OSC-driven load: refused to read path ({} bytes) ({kind:?}): {e}",
+                path.as_os_str().len()
+            );
             return Vec::new();
         }
     };
@@ -621,10 +630,11 @@ fn load_from_path(program: &Path, path: &Path) -> Vec<String> {
         entries.drain(..len - HISTORY_SEED_CAP);
     }
     debug!(
-        "shell_history: OSC-driven {kind:?} load: {final_count} entries from {path:?} \
+        "shell_history: OSC-driven {kind:?} load: {final_count} entries from path ({path_len} bytes) \
          (program={program:?}, bytes={bytes_len}, raw_lines={raw_line_count}, \
          parsed={parsed_count}, cap={cap}, mtime_age={mtime_age})",
         final_count = entries.len(),
+        path_len = path.as_os_str().len(),
         bytes_len = bytes.len(),
         cap = HISTORY_SEED_CAP,
     );
@@ -1600,5 +1610,71 @@ mod tests {
         let old = PathBuf::from("/h/.zsh_history");
         let d = classify_osc_reload(Some(Path::new("/bin/zsh")), None, Some(old.as_path()));
         assert_eq!(d, OscReloadDecision::Cleared);
+    }
+
+    // ---------- terminal-supplied paths never reach the log ----------
+
+    const MARKER: &str = "SECRETSECRET";
+
+    /// Run `load_from_path` for `path`, returning its captured log lines.
+    fn logs_of_osc_load(path: &Path) -> Vec<freminal_terminal_emulator::log_capture::Captured> {
+        freminal_terminal_emulator::log_capture::capture(|| {
+            let _ = load_from_path(Path::new("/bin/bash"), path);
+        })
+    }
+
+    fn assert_marker_free_and_logged(
+        logged: &[freminal_terminal_emulator::log_capture::Captured],
+        expected_message: &str,
+    ) {
+        for (level, text) in logged {
+            assert!(
+                !text.contains(MARKER),
+                "the path leaked into a {level} log line: {text}"
+            );
+        }
+        assert!(
+            logged
+                .iter()
+                .any(|(_, text)| text.contains(expected_message)),
+            "no log line says {expected_message:?}: {logged:?}"
+        );
+    }
+
+    #[test]
+    fn osc_load_of_a_missing_file_does_not_log_the_path() {
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
+        let path = tmp.path().join(MARKER).join(".bash_history");
+        assert_marker_free_and_logged(&logs_of_osc_load(&path), "no file at path");
+    }
+
+    #[test]
+    fn osc_load_of_a_refused_file_does_not_log_the_path() {
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
+        // A directory with an allow-listed name is not a regular file, so the
+        // read is refused.
+        let path = tmp.path().join(MARKER).join(".bash_history");
+        std::fs::create_dir_all(&path).expect("mkdir");
+        assert_marker_free_and_logged(&logs_of_osc_load(&path), "refused to read path");
+    }
+
+    #[test]
+    fn osc_load_of_a_skipped_path_does_not_log_the_path() {
+        let relative = PathBuf::from(format!("{MARKER}/.bash_history"));
+        assert_marker_free_and_logged(&logs_of_osc_load(&relative), "is not an absolute path");
+
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
+        let unknown = tmp.path().join(MARKER).join("not_a_history_file");
+        assert_marker_free_and_logged(&logs_of_osc_load(&unknown), "is not a known");
+    }
+
+    #[test]
+    fn osc_load_of_a_readable_file_does_not_log_the_path() {
+        let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
+        let dir = tmp.path().join(MARKER);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join(".bash_history");
+        std::fs::write(&path, "ls\n").expect("write");
+        assert_marker_free_and_logged(&logs_of_osc_load(&path), "entries from path");
     }
 }

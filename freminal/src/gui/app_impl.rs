@@ -3266,9 +3266,12 @@ impl freminal_windowing::App for FreminalGui {
                     match decision {
                         OscReloadDecision::NoChange => {}
                         OscReloadDecision::SpawnLoad { program, path } => {
+                            // The path arrived in terminal output, so only its
+                            // length is logged.
                             tracing::debug!(
                                 "shell_history: pane {pane_id} OSC 1338 reload \
-                                 (program={program:?}, path={path:?})"
+                                 (program={program:?}, path_len={})",
+                                path.as_os_str().len()
                             );
                             crate::gui::shell_history::spawn_loader_with_path(
                                 program,

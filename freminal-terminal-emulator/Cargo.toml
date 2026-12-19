@@ -65,8 +65,9 @@ default = []
 # `test-utils` exposes `test_support` (the keyboard golden vectors and their
 # ratchet), which the integration tests here and the GUI crate's unit tests run,
 # and `TerminalEmulator::backdate_time_driven_clocks`, which ages the `?2026`
-# and OSC 9;4 clocks so wake-path tests need not sleep. Production builds never
-# enable it, and it adds no dependency.
+# and OSC 9;4 clocks so wake-path tests need not sleep, and `log_capture`, the
+# helper tests use to assert what a path writes to the log. Production builds
+# never enable it, and it adds no dependency.
 test-utils = []
 
 [lints]
