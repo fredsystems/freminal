@@ -3158,6 +3158,39 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   no PRIMARY (`ENOSYS`).
 - **Tests:** mapping unit tests; a macOS CI run where available, otherwise a manual check by the
   maintainer (146.20).
+- **Done (2026-12-19), compile-checked only.** New `freminal-clipboard/src/macos/` on
+  `objc2-app-kit` `=0.3.2` (Zlib OR Apache-2.0 OR MIT), `objc2` `=0.6.5` and `objc2-foundation`
+  `=0.3.2` (MIT), default features off; all three were already in the graph, so `Cargo.lock`
+  gains only edges. `Clipboard::macos`, `BackendKind::Macos`; `freminal-windowing` picks it for
+  an AppKit display and falls back to arboard. The pure rules (MIME↔UTI map, the reversible
+  `com.freminal.mime.<percent-encoded>` form, listing, write planning, the 64 MiB read cap) live
+  in the platform-neutral `macos_formats.rs`, tested on Linux. Only safe objc2 calls are used
+  (`declareTypes_owner`, `addTypes_owner`, `NSData::as_bytes_unchecked` and the
+  `NSPasteboardType*` statics are avoided); `unsafe` scan identical to `a16fc390`.
+  - **Pasteboard access (maintainer decision, 2026-12-19, option 1).** `generalPasteboard` is
+    declared as returning `Retained<NSPasteboard>` (`objc2-app-kit-0.3.2`,
+    `src/generated/NSPasteboard.rs:326`); when the OS returns NULL, objc2's return conversion
+    panics in `none_fail` (`objc2-0.6.5`, `src/__macro_helpers/retain_semantics.rs:767-795`).
+    arboard 3.7 documents that NULL can happen under launchd (`src/platform/osx.rs:112-128`) and
+    handles it with a `msg_send!` into an `Option`, which freminal could only copy with new
+    `unsafe`; objc2 has no safe accessor or pre-check. So `Clipboard::macos` first runs
+    `arboard::Clipboard::new()` as the check (failure → arboard fallback), then a dedicated
+    `freminal-pasteboard` thread fetches the pasteboard exactly once and holds it for the
+    backend's lifetime. Requests reach it over a bounded channel (reads complete through the
+    completion queue, writes wait at most 3 s, start-up at most 3 s, drop joins within 1 s). No
+    `catch_unwind`. **Residual:** a NULL in the instant between the check and the single fetch,
+    at start-up only. Because the fetch is on its own thread, that would end only that thread;
+    the ready channel disconnects and `Clipboard::macos` falls back to arboard.
+  - **Behaviour:** `request_text` follows arboard (first pasteboard item with a plain-text
+    string, no cap). MIME reads check `NSData::len` against 64 MiB before copying. Writes are
+    `clearContents` then one `setData:forType:` per planned type, succeeding when one is placed.
+    A foreign UTI is listed as itself and readable under that name. No PRIMARY.
+  - **Not verified:** nothing has run on macOS. `cargo xtask check-macos` (clippy for
+    `aarch64-apple-darwin`) is clean; the live test (skipped unless
+    `FREMINAL_MACOS_CLIPBOARD_TEST=1`) only compiles. 146.20 checks it on a real machine; CI
+    does not set the variable: 146.C5.
+  - **Verification:** `check-macos`, `cargo xtask test` (15,839), clippy, `check-windows`,
+    machete, `cargo deny check`.
 
 ### 146.8 — Windows backend (per Q146.1)
 
@@ -3437,6 +3470,14 @@ a scheduled `146.CN` entry.
   - *Fix:* `formats` is also compiled under `cfg(test)`.
   - *Verification:* `cargo xtask check-macos`, clippy, `check-windows`, the crate's tests.
   - **Done (2026-12-19)** in its own commit, before 146.7.
+- **146.C5 — CI does not run the live macOS clipboard test.**
+  - *Surface:* 146.7 (`macos/live_tests.rs`, gated on `FREMINAL_MACOS_CLIPBOARD_TEST=1`).
+  - *Impact:* the macOS backend's pasteboard calls, thread handshake and drop are only
+    compile-checked.
+  - *Fix:* set the variable for the test step of the `macos-latest` job, together with 146.C1
+    and 146.C3 (a GitHub-hosted macOS runner has a login session and a general pasteboard).
+  - *Verification:* the job runs the test and it passes.
+  - *Scheduling:* this task, with 146.C1 and 146.C3, before 146.21.
 
 ## Task 185 — Layout Picker (stub, v0.13.3)
 

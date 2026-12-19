@@ -18,8 +18,12 @@ mod completion;
 mod error;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod fd_wait;
-#[cfg(any(all(unix, not(target_os = "macos")), windows, test))]
+#[cfg(any(unix, windows))]
 mod formats;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(target_os = "macos", test))]
+mod macos_formats;
 mod mime;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod read_limits;
@@ -42,6 +46,8 @@ use std::sync::Arc;
 
 use arboard_backend::ArboardBackend;
 pub use error::{BackendFailure, ClipboardError};
+#[cfg(target_os = "macos")]
+use macos::MacosBackend;
 pub use mime::{
     ClipboardContent, InvalidMimeType, MAX_MIME_TYPE_BYTES, MimeSupport, MimeType,
     TEXT_PLAIN_READ_ORDER,
@@ -120,6 +126,10 @@ pub enum BackendKind {
     /// It is built on Windows only, but the kind exists everywhere so callers
     /// can match on it.
     Windows,
+    /// The macOS backend: the general pasteboard's own types, one per MIME
+    /// type. It is built on macOS only, but the kind exists everywhere so
+    /// callers can match on it.
+    Macos,
     /// The arboard crate: X11, Windows, macOS, and the Wayland fallback.
     Arboard,
 }
@@ -139,6 +149,8 @@ enum Backend {
     X11(Box<X11Backend>),
     #[cfg(windows)]
     Windows(WindowsBackend),
+    #[cfg(target_os = "macos")]
+    Macos(MacosBackend),
 }
 
 /// A waker the facade and its backend both hold.
@@ -234,6 +246,8 @@ impl Clipboard {
             Backend::X11(_) => BackendKind::X11,
             #[cfg(windows)]
             Backend::Windows(_) => BackendKind::Windows,
+            #[cfg(target_os = "macos")]
+            Backend::Macos(_) => BackendKind::Macos,
         }
     }
 
@@ -248,6 +262,8 @@ impl Clipboard {
             Backend::X11(_) => X11Backend::supports(kind),
             #[cfg(windows)]
             Backend::Windows(_) => WindowsBackend::supports(kind),
+            #[cfg(target_os = "macos")]
+            Backend::Macos(_) => MacosBackend::supports(kind),
         }
     }
 
@@ -267,6 +283,8 @@ impl Clipboard {
             Backend::X11(backend) => backend.set_text(kind, &text),
             #[cfg(windows)]
             Backend::Windows(_) => WindowsBackend::set_text(kind, &text),
+            #[cfg(target_os = "macos")]
+            Backend::Macos(backend) => backend.set_text(kind, &text),
         }
     }
 
@@ -288,6 +306,8 @@ impl Clipboard {
             Backend::X11(backend) => backend.request_text(kind, token),
             #[cfg(windows)]
             Backend::Windows(backend) => backend.request_text(kind, token),
+            #[cfg(target_os = "macos")]
+            Backend::Macos(backend) => backend.request_text(kind, token),
         }
     }
 
@@ -315,6 +335,10 @@ impl Clipboard {
         #[cfg(windows)]
         if matches!(self.backend, Backend::Windows(_)) {
             return WindowsBackend::set_content(kind, content);
+        }
+        #[cfg(target_os = "macos")]
+        if let Backend::Macos(backend) = &self.backend {
+            return backend.set_content(kind, content);
         }
         let bytes = content
             .text_plain()
@@ -345,6 +369,12 @@ impl Clipboard {
         }
         #[cfg(windows)]
         if let Backend::Windows(backend) = &self.backend {
+            self.shapes.remove(&token);
+            backend.request_mime_list(kind, token);
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Backend::Macos(backend) = &self.backend {
             self.shapes.remove(&token);
             backend.request_mime_list(kind, token);
             return;
@@ -380,6 +410,12 @@ impl Clipboard {
             backend.request_mime(kind, mime, token);
             return;
         }
+        #[cfg(target_os = "macos")]
+        if let Backend::Macos(backend) = &self.backend {
+            self.shapes.remove(&token);
+            backend.request_mime(kind, mime, token);
+            return;
+        }
         if mime.is_text_plain_spelling() {
             self.shapes.insert(token, ReadShape::Mime);
             self.start_text_read(kind, token);
@@ -400,8 +436,8 @@ impl Clipboard {
     }
 
     /// How much of a selection's content this clipboard can carry: any format
-    /// on the Wayland guest, the X11 backend and the Windows backend, plain
-    /// text only on arboard.
+    /// on the Wayland guest, the X11 backend, the Windows backend and the
+    /// macOS backend, plain text only on arboard.
     #[must_use]
     pub const fn mime_support(&self, _kind: SelectionKind) -> MimeSupport {
         match &self.backend {
@@ -412,6 +448,8 @@ impl Clipboard {
             Backend::X11(_) => X11Backend::MIME_SUPPORT,
             #[cfg(windows)]
             Backend::Windows(_) => WindowsBackend::MIME_SUPPORT,
+            #[cfg(target_os = "macos")]
+            Backend::Macos(_) => MacosBackend::MIME_SUPPORT,
         }
     }
 
@@ -425,6 +463,8 @@ impl Clipboard {
             Backend::X11(backend) => backend.take_completed(),
             #[cfg(windows)]
             Backend::Windows(backend) => backend.take_completed(),
+            #[cfg(target_os = "macos")]
+            Backend::Macos(backend) => backend.take_completed(),
         };
         done.append(&mut self.immediate);
         for read in &mut done {
@@ -447,14 +487,16 @@ impl Clipboard {
         }
     }
 
-    /// Main-thread pump for backends that need one. A no-op for arboard and
-    /// Windows.
+    /// Main-thread pump for backends that need one. A no-op for arboard,
+    /// Windows and macOS.
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     pub const fn dispatch(&mut self) {
         match &mut self.backend {
             Backend::Arboard(_) => {}
             #[cfg(windows)]
             Backend::Windows(_) => {}
+            #[cfg(target_os = "macos")]
+            Backend::Macos(_) => {}
         }
     }
 }

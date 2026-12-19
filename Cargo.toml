@@ -104,6 +104,13 @@ nix = "0.32.0"
 # to -0372), and the `images` features are unused (icons are decoded
 # with the workspace `image` crate).
 notify-rust = { version = "4.19.0", default-features = false }
+# The macOS clipboard backend's bindings. Pinned exactly and to the versions the
+# winit 0.30 stack already pulls in, so the graph holds one copy of each. Only
+# safe functions are used: `declareTypes:owner:`, `addTypes:owner:`, the
+# `NSPasteboardType*` statics and `NSData::as_bytes_unchecked` stay unused.
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false }
+objc2-foundation = { version = "=0.3.2", default-features = false }
 open = "5.4.5"
 percent-encoding = "2.3.2"
 predicates = "3.1.4"

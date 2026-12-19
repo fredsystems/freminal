@@ -62,7 +62,10 @@ pub fn idle_control_flow(
     match (earliest_deadline, backend) {
         (Some(deadline), _) => ControlFlow::WaitUntil(deadline),
         (None, BackendKind::WaylandGuest) => ControlFlow::WaitUntil(now + FAR_WAKE),
-        (None, BackendKind::Arboard | BackendKind::X11 | BackendKind::Windows) => ControlFlow::Wait,
+        (
+            None,
+            BackendKind::Arboard | BackendKind::X11 | BackendKind::Windows | BackendKind::Macos,
+        ) => ControlFlow::Wait,
     }
 }
 
@@ -74,7 +77,9 @@ pub enum DisplayKind {
     X11,
     /// Windows.
     Windows,
-    /// macOS and anything else.
+    /// macOS, through `AppKit`.
+    Macos,
+    /// Anything else.
     Other,
 }
 
@@ -85,6 +90,7 @@ impl DisplayKind {
             RawDisplayHandle::Wayland(_) => Self::Wayland,
             RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_) => Self::X11,
             RawDisplayHandle::Windows(_) => Self::Windows,
+            RawDisplayHandle::AppKit(_) => Self::Macos,
             _ => Self::Other,
         }
     }
@@ -102,6 +108,8 @@ pub enum ArboardReason {
     X11Failed,
     /// The Windows backend could not start, and arboard is the fallback.
     WindowsFailed,
+    /// The macOS backend could not start, and arboard is the fallback.
+    MacosFailed,
 }
 
 /// The backend a window's display gets.
@@ -113,6 +121,8 @@ pub enum BackendChoice<G> {
     X11(G),
     /// The Windows backend started; this is the clipboard it built.
     Windows(G),
+    /// The macOS backend started; this is the clipboard it built.
+    Macos(G),
     /// Use `Clipboard::arboard`.
     Arboard(ArboardReason),
 }
@@ -120,14 +130,16 @@ pub enum BackendChoice<G> {
 /// Choose the backend for a display of kind `display`.
 ///
 /// `start_guest` runs only on Wayland, `start_x11` only on X11 and
-/// `start_windows` only on Windows, and each at most once. A failure is logged
-/// and answered with the arboard fallback, never propagated: a clipboard that
-/// cannot start must not stop the terminal from starting.
+/// `start_windows` only on Windows and `start_macos` only on macOS, and each
+/// at most once. A failure is logged and answered with the arboard fallback,
+/// never propagated: a clipboard that cannot start must not stop the terminal
+/// from starting.
 pub fn choose_backend<G, E: Display>(
     display: DisplayKind,
     start_guest: impl FnOnce() -> Result<G, E>,
     start_x11: impl FnOnce() -> Result<G, E>,
     start_windows: impl FnOnce() -> Result<G, E>,
+    start_macos: impl FnOnce() -> Result<G, E>,
 ) -> BackendChoice<G> {
     match display {
         DisplayKind::Other => BackendChoice::Arboard(ArboardReason::NoNativeBackend),
@@ -150,6 +162,13 @@ pub fn choose_backend<G, E: Display>(
             Err(error) => {
                 warn!(%error, "Windows clipboard unavailable, using the fallback");
                 BackendChoice::Arboard(ArboardReason::WindowsFailed)
+            }
+        },
+        DisplayKind::Macos => match start_macos() {
+            Ok(clipboard) => BackendChoice::Macos(clipboard),
+            Err(error) => {
+                warn!(%error, "macOS clipboard unavailable, using the fallback");
+                BackendChoice::Arboard(ArboardReason::MacosFailed)
             }
         },
     }
@@ -230,6 +249,18 @@ fn start_windows(waker: Waker) -> Result<Clipboard, ClipboardError> {
 /// Platforms other than Windows have no such backend to start.
 #[cfg(not(windows))]
 fn start_windows(_waker: Waker) -> Result<Clipboard, ClipboardError> {
+    Err(ClipboardError::Unsupported)
+}
+
+/// Starts the macOS clipboard backend.
+#[cfg(target_os = "macos")]
+fn start_macos(waker: Waker) -> Result<Clipboard, ClipboardError> {
+    Clipboard::macos(waker)
+}
+
+/// Platforms other than macOS have no such backend to start.
+#[cfg(not(target_os = "macos"))]
+fn start_macos(_waker: Waker) -> Result<Clipboard, ClipboardError> {
     Err(ClipboardError::Unsupported)
 }
 
@@ -598,11 +629,13 @@ impl ClipboardHost {
             },
             || start_x11(proxy_waker(proxy.clone())),
             || start_windows(proxy_waker(proxy.clone())),
+            || start_macos(proxy_waker(proxy.clone())),
         );
         let clipboard = match choice {
             BackendChoice::Guest(clipboard)
             | BackendChoice::X11(clipboard)
-            | BackendChoice::Windows(clipboard) => clipboard,
+            | BackendChoice::Windows(clipboard)
+            | BackendChoice::Macos(clipboard) => clipboard,
             BackendChoice::Arboard(_) => Clipboard::arboard(proxy_waker(proxy.clone())),
         };
         info!(backend = ?clipboard.backend(), "clipboard backend chosen");
@@ -735,8 +768,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use raw_window_handle::{
-        AppKitDisplayHandle, WaylandDisplayHandle, WindowsDisplayHandle, XcbDisplayHandle,
-        XlibDisplayHandle,
+        AndroidDisplayHandle, AppKitDisplayHandle, WaylandDisplayHandle, WindowsDisplayHandle,
+        XcbDisplayHandle, XlibDisplayHandle,
     };
 
     use super::*;
@@ -753,6 +786,7 @@ mod tests {
             BackendKind::WaylandGuest,
             BackendKind::X11,
             BackendKind::Windows,
+            BackendKind::Macos,
             BackendKind::Arboard,
         ] {
             assert_eq!(
@@ -773,8 +807,13 @@ mod tests {
     }
 
     #[test]
-    fn arboard_x11_and_windows_idle_on_wait() {
-        for backend in [BackendKind::Arboard, BackendKind::X11, BackendKind::Windows] {
+    fn arboard_x11_windows_and_macos_idle_on_wait() {
+        for backend in [
+            BackendKind::Arboard,
+            BackendKind::X11,
+            BackendKind::Windows,
+            BackendKind::Macos,
+        ] {
             assert_eq!(
                 idle_control_flow(backend, None, Instant::now()),
                 ControlFlow::Wait,
@@ -792,7 +831,11 @@ mod tests {
         assert_eq!(DisplayKind::of(wayland), DisplayKind::Wayland);
         assert_eq!(DisplayKind::of(xlib), DisplayKind::X11);
         assert_eq!(DisplayKind::of(xcb), DisplayKind::X11);
-        assert_eq!(DisplayKind::of(appkit), DisplayKind::Other);
+        assert_eq!(DisplayKind::of(appkit), DisplayKind::Macos);
+        assert_eq!(
+            DisplayKind::of(RawDisplayHandle::Android(AndroidDisplayHandle::new())),
+            DisplayKind::Other
+        );
         assert_eq!(
             DisplayKind::of(RawDisplayHandle::Windows(WindowsDisplayHandle::new())),
             DisplayKind::Windows
@@ -804,6 +847,7 @@ mod tests {
         guest: AtomicUsize,
         x11: AtomicUsize,
         windows: AtomicUsize,
+        macos: AtomicUsize,
     }
 
     impl Starters {
@@ -812,6 +856,7 @@ mod tests {
                 guest: AtomicUsize::new(0),
                 x11: AtomicUsize::new(0),
                 windows: AtomicUsize::new(0),
+                macos: AtomicUsize::new(0),
             }
         }
 
@@ -821,6 +866,7 @@ mod tests {
             guest: Result<u8, ClipboardError>,
             x11: Result<u8, ClipboardError>,
             windows: Result<u8, ClipboardError>,
+            macos: Result<u8, ClipboardError>,
         ) -> BackendChoice<u8> {
             choose_backend(
                 display,
@@ -836,14 +882,19 @@ mod tests {
                     self.windows.fetch_add(1, Ordering::SeqCst);
                     windows
                 },
+                || {
+                    self.macos.fetch_add(1, Ordering::SeqCst);
+                    macos
+                },
             )
         }
 
-        fn runs(&self) -> (usize, usize, usize) {
+        fn runs(&self) -> (usize, usize, usize, usize) {
             (
                 self.guest.load(Ordering::SeqCst),
                 self.x11.load(Ordering::SeqCst),
                 self.windows.load(Ordering::SeqCst),
+                self.macos.load(Ordering::SeqCst),
             )
         }
     }
@@ -851,9 +902,13 @@ mod tests {
     #[test]
     fn a_working_guest_is_chosen_on_wayland() {
         let starters = Starters::new();
-        let choice = starters.choose(DisplayKind::Wayland, Ok(7), Ok(8), Ok(9));
+        let choice = starters.choose(DisplayKind::Wayland, Ok(7), Ok(8), Ok(9), Ok(10));
         assert_eq!(choice, BackendChoice::Guest(7));
-        assert_eq!(starters.runs(), (1, 0, 0), "only the guest is tried, once");
+        assert_eq!(
+            starters.runs(),
+            (1, 0, 0, 0),
+            "only the guest is tried, once"
+        );
     }
 
     #[test]
@@ -864,19 +919,20 @@ mod tests {
             Err(ClipboardError::Unavailable),
             Ok(8),
             Ok(9),
+            Ok(10),
         );
         assert_eq!(choice, BackendChoice::Arboard(ArboardReason::GuestFailed));
-        assert_eq!(starters.runs(), (1, 0, 0));
+        assert_eq!(starters.runs(), (1, 0, 0, 0));
     }
 
     #[test]
     fn the_x11_backend_is_chosen_on_x11() {
         let starters = Starters::new();
-        let choice = starters.choose(DisplayKind::X11, Ok(7), Ok(8), Ok(9));
+        let choice = starters.choose(DisplayKind::X11, Ok(7), Ok(8), Ok(9), Ok(10));
         assert_eq!(choice, BackendChoice::X11(8));
         assert_eq!(
             starters.runs(),
-            (0, 1, 0),
+            (0, 1, 0, 0),
             "only the X11 backend is tried, once"
         );
     }
@@ -889,19 +945,20 @@ mod tests {
             Ok(7),
             Err(ClipboardError::Unavailable),
             Ok(9),
+            Ok(10),
         );
         assert_eq!(choice, BackendChoice::Arboard(ArboardReason::X11Failed));
-        assert_eq!(starters.runs(), (0, 1, 0));
+        assert_eq!(starters.runs(), (0, 1, 0, 0));
     }
 
     #[test]
     fn the_windows_backend_is_chosen_on_windows() {
         let starters = Starters::new();
-        let choice = starters.choose(DisplayKind::Windows, Ok(7), Ok(8), Ok(9));
+        let choice = starters.choose(DisplayKind::Windows, Ok(7), Ok(8), Ok(9), Ok(10));
         assert_eq!(choice, BackendChoice::Windows(9));
         assert_eq!(
             starters.runs(),
-            (0, 0, 1),
+            (0, 0, 1, 0),
             "only the Windows backend is tried, once"
         );
     }
@@ -914,20 +971,47 @@ mod tests {
             Ok(7),
             Ok(8),
             Err(ClipboardError::Unavailable),
+            Ok(10),
         );
         assert_eq!(choice, BackendChoice::Arboard(ArboardReason::WindowsFailed));
-        assert_eq!(starters.runs(), (0, 0, 1));
+        assert_eq!(starters.runs(), (0, 0, 1, 0));
+    }
+
+    #[test]
+    fn the_macos_backend_is_chosen_on_appkit() {
+        let starters = Starters::new();
+        let choice = starters.choose(DisplayKind::Macos, Ok(7), Ok(8), Ok(9), Ok(10));
+        assert_eq!(choice, BackendChoice::Macos(10));
+        assert_eq!(
+            starters.runs(),
+            (0, 0, 0, 1),
+            "only the macOS backend is tried, once"
+        );
+    }
+
+    #[test]
+    fn a_failed_macos_backend_falls_back_to_arboard() {
+        let starters = Starters::new();
+        let choice = starters.choose(
+            DisplayKind::Macos,
+            Ok(7),
+            Ok(8),
+            Ok(9),
+            Err(ClipboardError::Unavailable),
+        );
+        assert_eq!(choice, BackendChoice::Arboard(ArboardReason::MacosFailed));
+        assert_eq!(starters.runs(), (0, 0, 0, 1));
     }
 
     #[test]
     fn no_native_backend_is_tried_elsewhere() {
         let starters = Starters::new();
-        let choice = starters.choose(DisplayKind::Other, Ok(7), Ok(8), Ok(9));
+        let choice = starters.choose(DisplayKind::Other, Ok(7), Ok(8), Ok(9), Ok(10));
         assert_eq!(
             choice,
             BackendChoice::Arboard(ArboardReason::NoNativeBackend)
         );
-        assert_eq!(starters.runs(), (0, 0, 0));
+        assert_eq!(starters.runs(), (0, 0, 0, 0));
     }
 
     #[test]
