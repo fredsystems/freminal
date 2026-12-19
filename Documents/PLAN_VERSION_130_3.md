@@ -32,7 +32,7 @@ when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`
 | 133 | Shared Consent Prompt            | v0.13.3   | M     | Complete    | None                    |
 | 104 | Kitty Text Sizing (OSC 66)       | v0.13.3   | XL    | In progress | 129, 134, 103           |
 | 102 | Kitty File Transfer (OSC 5113)   | v0.13.3   | XL    | In progress | 129, 130, 133           |
-| 146 | Kitty Clipboard (OSC 5522)       | v0.13.3   | XL    | Planned     | 102.1–102.4, 133        |
+| 146 | Kitty Clipboard (OSC 5522)       | v0.13.3   | XL    | In progress | 102.1–102.4, 133        |
 | 185 | Layout Picker                    | v0.13.3   | S     | Complete    | 184                     |
 | 186 | Kitty Program Status (OSC 7501)  | v0.13.3   | M     | Complete    | 129, 130, 131, 72       |
 | 187 | Graphics `t=s` Non-Blocking Open | v0.13.3   | S     | Complete    | 135, 148                |
@@ -2606,7 +2606,7 @@ listed below.
 A `reviewer` pass over the whole task diff against this section, including Phase 0. Every finding
 is fixed or becomes a scheduled `102.CN` entry.
 
-## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, not started)
+## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, started 2026-12-19)
 
 **Goal.** Implement OSC 5522 as released in kitty 0.51.1 (`docs/clipboard.rst` at tag
 `v0.51.1`, read in full on 2026-12-18, together with master and the ancillary paste-events

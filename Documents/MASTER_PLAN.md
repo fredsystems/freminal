@@ -298,7 +298,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 190 | Kitty 1.0 Input Protocols (TENTATIVE)       | `PLAN_VERSION_130_4.md` (Task 190)            | Tentative   | kitty 1.0; Tasks 128–130, 141 |
 | 191 | Kitty 1.0 Text & Rendering (TENTATIVE)      | `PLAN_VERSION_130_4.md` (Task 191)            | Tentative   | kitty 1.0; Task 104           |
 | 192 | Kitty 1.0 Small Additions (TENTATIVE)       | `PLAN_VERSION_130_4.md` (Task 192)            | Tentative   | kitty 1.0; Tasks 105, 135     |
-| 146 | Kitty Clipboard (OSC 5522)                  | `PLAN_VERSION_130_3.md` (Task 146)            | Planned     | Tasks 102.1-102.4, 133        |
+| 146 | Kitty Clipboard (OSC 5522)                  | `PLAN_VERSION_130_3.md` (Task 146)            | In progress | Tasks 102.1-102.4, 133        |
 | 147 | v0.13.0 Correctness Cleanup                 | `PLAN_VERSION_130_0_b.md` (Task 147)          | Complete    | Tasks 130, 131                |
 | 148 | Security & Fuzz Findings Remediation        | `PLAN_VERSION_130_0_b.md` (Task 148)          | Complete    | None                          |
 | 149 | zbus 6 Migration & Notification Backends    | `PLAN_VERSION_130_0_b.md` (Task 149)          | Complete    | Task 138                      |
@@ -968,6 +968,7 @@ Update this section as tasks complete:
 | 188  | 2026-12-18 | 2026-12-19 | Activated 2026-12-18; merged via PR #652 (`ed19eb19`)                                              |
 | 104  | 2026-12-19 |            | Decomposed 2026-12-18; started 2026-12-19; own PR against main                                     |
 | 102  | 2026-12-19 |            | Decomposed 2026-12-18; Phase 0 started 2026-12-19; own PRs against main                            |
+| 146  | 2026-12-19 |            | Decomposed 2026-12-18; started 2026-12-19 after Phase 0 (#665); own PR against main                |
 
 ---
 
