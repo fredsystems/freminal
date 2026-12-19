@@ -17,7 +17,7 @@
 use freminal_common::{buffer_states::modes::s8c1t::S8c1t, cursor::CursorVisualStyle};
 
 use super::TerminalHandler;
-use crate::ansi_components::dcs::undouble_esc;
+use crate::ansi_components::{dcs::undouble_esc, tracer::selector_for_log};
 
 /// Most capability names answered for one XTGETTCAP request; extra names are
 /// ignored.
@@ -36,32 +36,9 @@ pub const MAX_XTGETTCAP_NAMES: usize = 64;
 /// of an unknown name is bounded to this size.
 pub const MAX_XTGETTCAP_NAME_HEX_LEN: usize = 128;
 
-/// The longest selector or capability name that is logged as text.
-const MAX_LOGGED_SELECTOR_BYTES: usize = 32;
-
 /// The non-alphanumeric bytes of the DECRQSS selectors freminal answers
 /// (`m`, `r`, `SP q` and `" p`): the space and the double quote.
 const DECRQSS_SELECTOR_BYTES: &[u8] = b" \"";
-
-/// A DECRQSS selector or an XTGETTCAP capability name, as a log may show it.
-///
-/// Both come from the program, which can put any bytes in them, so a log may
-/// repeat one only when it looks like the identifier it claims to be: one to
-/// [`MAX_LOGGED_SELECTOR_BYTES`] bytes, each ASCII alphanumeric or one of
-/// `_ . -` or `extra` (the bytes the selectors answered by that query use).
-/// Anything else is reported by its length alone, so a body cannot reach the
-/// log by being sent as a "name".
-fn selector_for_log(bytes: &[u8], extra: &[u8]) -> String {
-    let looks_like_name = (1..=MAX_LOGGED_SELECTOR_BYTES).contains(&bytes.len())
-        && bytes.iter().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-') || extra.contains(b)
-        });
-    if looks_like_name {
-        String::from_utf8_lossy(bytes).into_owned()
-    } else {
-        format!("<{} bytes>", bytes.len())
-    }
-}
 
 impl TerminalHandler {
     /// Handle a DCS (Device Control String) sequence.

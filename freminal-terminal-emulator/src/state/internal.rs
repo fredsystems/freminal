@@ -2380,7 +2380,18 @@ mod payload_free_logs {
         let mut first = with_marker("", b"");
         first.push(0xe2);
         let mut logs = capture(|| state.handle_incoming_data(&first));
-        logs.extend(capture(|| state.handle_incoming_data(b"\x82\xac")));
+        logs.extend(capture(|| {
+            state.handle_incoming_data(b"\x82\xacSECRETSECRET");
+        }));
+        for line in [
+            "We have leftover data: 1 bytes",
+            "Reassembled buffer: 15 bytes",
+        ] {
+            assert!(
+                logs.iter().any(|(_, message)| message.contains(line)),
+                "expected the length-only line {line:?}: {logs:?}"
+            );
+        }
         for (level, message) in &logs {
             for needle in spellings("SECRET") {
                 assert!(

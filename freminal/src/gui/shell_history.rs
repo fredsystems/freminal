@@ -677,7 +677,8 @@ pub enum OscReloadDecision {
     /// the caller still updates `last_seen` so the no-op branch is
     /// taken next frame.
     NoProgramAvailable {
-        /// The new HISTFILE the snapshot reports.  Returned for logging.
+        /// The new HISTFILE the snapshot reports.  Untrusted terminal
+        /// output: a log may show its length, never the path.
         new_path: PathBuf,
     },
     /// HISTFILE changed (including the initial `None -> Some` transition)
@@ -719,6 +720,37 @@ pub fn classify_osc_reload(
             },
         )
     })
+}
+
+/// Log the outcome of [`classify_osc_reload`] for a pane.
+///
+/// The HISTFILE path arrived in terminal output, which is untrusted, so only
+/// its length is logged.  The program comes from freminal's own configuration
+/// and may be shown.
+pub fn log_osc_reload_decision(pane_id: impl std::fmt::Display, decision: &OscReloadDecision) {
+    match decision {
+        OscReloadDecision::NoChange => {}
+        OscReloadDecision::SpawnLoad { program, path } => {
+            tracing::debug!(
+                "shell_history: pane {pane_id} OSC 1338 reload \
+                 (program={program:?}, path_len={})",
+                path.as_os_str().len()
+            );
+        }
+        OscReloadDecision::NoProgramAvailable { new_path } => {
+            tracing::trace!(
+                "shell_history: pane {pane_id} OSC 1338 received but no \
+                 resolved shell program (path_len={}); skipping reload",
+                new_path.as_os_str().len()
+            );
+        }
+        OscReloadDecision::Cleared => {
+            tracing::trace!(
+                "shell_history: pane {pane_id} OSC 1338 HISTFILE cleared; \
+                 leaving existing seed in place"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1544,6 +1576,40 @@ mod tests {
             load_for_program(Path::new("/bin/zsh"), &lookup(&e)),
             [] as [String; 0]
         );
+    }
+
+    #[test]
+    fn osc_reload_decisions_log_path_lengths_not_paths() {
+        let path = PathBuf::from("/tmp/SECRETSECRET_history");
+        let decisions = [
+            (
+                OscReloadDecision::SpawnLoad {
+                    program: PathBuf::from("/bin/zsh"),
+                    path: path.clone(),
+                },
+                "OSC 1338 reload",
+            ),
+            (
+                OscReloadDecision::NoProgramAvailable { new_path: path },
+                "no resolved shell program",
+            ),
+            (OscReloadDecision::Cleared, "HISTFILE cleared"),
+        ];
+        for (decision, expected) in &decisions {
+            let logged = freminal_terminal_emulator::log_capture::capture(|| {
+                log_osc_reload_decision(7, decision);
+            });
+            assert!(
+                logged.iter().any(|(_, text)| text.contains(expected)),
+                "{decision:?} should log {expected:?}: {logged:?}"
+            );
+            for (level, text) in &logged {
+                assert!(
+                    !text.contains("SECRET"),
+                    "the path leaked into a {level} log line: {text}"
+                );
+            }
+        }
     }
 
     // ---------- classify_osc_reload ----------

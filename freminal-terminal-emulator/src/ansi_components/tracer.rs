@@ -188,7 +188,7 @@ impl SequenceTracer {
         let string_len = self
             .pushed
             .wrapping_sub(self.string_start)
-            .saturating_sub(keep_tail);
+            .saturating_sub(tail_len);
         let in_ring = string_len.min(self.len - tail_len);
 
         // Step back over the string's bytes that are still in the ring and the
@@ -324,6 +324,31 @@ const fn bounded_log_parts(bytes: &[u8]) -> (&[u8], &[u8], usize) {
     let (head, _) = bytes.split_at(half);
     let (_, tail) = bytes.split_at(bytes.len() - half);
     (head, tail, bytes.len() - LOG_SEQUENCE_MAX_BYTES)
+}
+
+/// The longest protocol name or selector that is logged as text.
+const MAX_LOGGED_SELECTOR_BYTES: usize = 32;
+
+/// A protocol name or selector (a DECRQSS selector, an XTGETTCAP capability
+/// name, an OSC 99 identifier), as a log may show it.
+///
+/// These come from the program, which can put any bytes in them, so a log may
+/// repeat one only when it looks like the identifier it claims to be: one to
+/// [`MAX_LOGGED_SELECTOR_BYTES`] bytes, each ASCII alphanumeric or one of
+/// `_ . -` or `extra` (the bytes the selectors of that protocol use).
+/// Anything else is reported as `<N bytes>`, so a body cannot reach the log
+/// by being sent as a "name".
+#[must_use]
+pub(crate) fn selector_for_log(bytes: &[u8], extra: &[u8]) -> String {
+    let looks_like_name = (1..=MAX_LOGGED_SELECTOR_BYTES).contains(&bytes.len())
+        && bytes.iter().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-') || extra.contains(b)
+        });
+    if looks_like_name {
+        String::from_utf8_lossy(bytes).into_owned()
+    } else {
+        format!("<{} bytes>", bytes.len())
+    }
 }
 
 /// Like [`escape_sequence_for_log`], but bounded to [`LOG_SEQUENCE_MAX_BYTES`].

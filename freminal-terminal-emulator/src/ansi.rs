@@ -1364,6 +1364,10 @@ impl FreminalAnsiParser {
     /// diagnostics. Each sub-parser renders the bytes it already holds
     /// (bounded for logging); with no sub-parser active this falls back to the
     /// top-level trace of recent input.
+    ///
+    /// For an OSC, DCS or APC still in progress this is that sequence's raw
+    /// body, which is program content: it must never be logged. Only the
+    /// redacted ring behind [`Self::current_trace_escaped`] is for logs.
     #[must_use]
     pub fn current_trace_str(&self) -> String {
         match &self.inner {

@@ -1332,10 +1332,16 @@ fn wheel_zoom_notches(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
 
 /// A log-safe description of `event`: the variants that carry typed, pasted
 /// or IME-composed text name only the variant and the text's byte length, so
-/// no user text reaches a log whatever its level. Every other event keeps its
-/// `Debug` form.
+/// no user text reaches a log whatever its level. An accessibility action
+/// (its data can carry text) names only the variant, and a pasted image only
+/// its size. Every other event keeps its `Debug` form.
 fn describe_event_for_log(event: &Event) -> String {
     let (name, text) = match event {
+        Event::AccessKitActionRequest(_) => return "AccessKitActionRequest".to_owned(),
+        Event::PasteImage(image) => {
+            return format!("PasteImage ({}x{} pixels)", image.width(), image.height());
+        }
+        Event::MiddleClickPaste { text, .. } => ("MiddleClickPaste", text),
         Event::Text(text) => ("Text", text),
         Event::Paste(text) => ("Paste", text),
         Event::Ime(egui::ImeEvent::Preedit { text, .. }) => ("Ime Preedit", text),
@@ -8701,5 +8707,32 @@ mod event_log_tests {
     #[test]
     fn events_without_text_keep_their_debug_form() {
         assert_eq!(describe_event_for_log(&Event::PointerGone), "PointerGone");
+    }
+
+    #[test]
+    fn images_selections_and_accessibility_actions_do_not_reach_the_log() {
+        let image = Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled(
+            [3, 2],
+            egui::Color32::RED,
+        )));
+        assert_eq!(describe_event_for_log(&image), "PasteImage (3x2 pixels)");
+
+        let selection = Event::MiddleClickPaste {
+            pos: egui::Pos2::ZERO,
+            text: MARKER.to_owned(),
+        };
+        let described = describe_event_for_log(&selection);
+        assert!(described.starts_with("MiddleClickPaste ("), "{described}");
+        assert!(!described.contains(MARKER), "{described}");
+
+        let action = Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::SetValue,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: egui::accesskit::NodeId(1),
+            data: Some(egui::accesskit::ActionData::Value(MARKER.into())),
+        });
+        let described = describe_event_for_log(&action);
+        assert_eq!(described, "AccessKitActionRequest");
+        assert!(!described.contains(MARKER));
     }
 }
