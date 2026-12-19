@@ -796,6 +796,13 @@ kitty conformance). Branch `task-186/program-status`, one PR against `main`.
   notifications in this task.
 - **R186.2 — OSC 9;4 stays separate.** Its existing progress display is unchanged and it is
   not mapped onto the root record.
+- **R186.3 — What counts as seen, and where the badge shows (2026-12-18, at review).**
+  `done` and `error` are also acknowledged when a pane of the visible tab becomes active
+  (click, directional focus, a pane closing or dying) and when closing the active tab
+  brings another into view. The badge shows on the active tab too, unlike the bell dot.
+  The glyphs and colours (working U+F252 with the percentage, blocked U+F256 in the
+  warning colour, done U+F00C, error U+F057 in the error colour, no animation) and the
+  overflow menu's 412 pt maximum width are accepted, subject to the visual check.
 
 **Design (orchestrator, within the rulings and the spec).**
 
