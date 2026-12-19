@@ -132,19 +132,19 @@ page, so every normative requirement of the three sections in scope is listed an
 **Done (2026-12-17).** Read kitty master `docs/misc-protocol.rst` (raw.githubusercontent.com)
 and the published page. The three sections in scope are word for word the same in both.
 
-| Req  | Section       | Requirement                                                                   | Covered by    |
-| ---- | ------------- | ----------------------------------------------------------------------------- | ------------- |
-| S1   | Save/restore  | `CSI ? s` / `CSI ? r` with no modes save / restore all side-effect-free modes | 141.2, 141.3  |
-| S2   | Save/restore  | Modes with side effects (DECOM, DECCOLM) are not in the bare form             | R141.1, 141.3 |
-| S3   | Save/restore  | With a list, xterm's XTSAVE / XTRESTORE apply unchanged                       | R141.2, 141.3 |
-| M1   | Mouse leave   | Reported when the mouse leaves the window, as an SGR-pixel (`?1016`) event    | R141.4, 141.5 |
-| M2   | Mouse leave   | Bit 8 (256) set on the first number                                           | 141.5         |
-| M3   | Mouse leave   | Bit 5 (32, motion) set                                                        | 141.5         |
-| M4   | Mouse leave   | Remaining bits carry button and modifier information                          | R141.4, 141.5 |
-| M5   | Mouse leave   | Receivers ignore the other bits and the position (no sender requirement)      | R141.4        |
-| J1   | `CSI 22 J`    | Moves all screen text into the scrollback                                     | 141.4         |
-| J2   | `CSI 22 J`    | Moves images into the scrollback too                                          | 141.4         |
-| J3   | `CSI 22 J`    | Leaves the screen exactly as `CSI 2 J` would                                  | 141.4         |
+| Req | Section      | Requirement                                                                   | Covered by    |
+| --- | ------------ | ----------------------------------------------------------------------------- | ------------- |
+| S1  | Save/restore | `CSI ? s` / `CSI ? r` with no modes save / restore all side-effect-free modes | 141.2, 141.3  |
+| S2  | Save/restore | Modes with side effects (DECOM, DECCOLM) are not in the bare form             | R141.1, 141.3 |
+| S3  | Save/restore | With a list, xterm's XTSAVE / XTRESTORE apply unchanged                       | R141.2, 141.3 |
+| M1  | Mouse leave  | Reported when the mouse leaves the window, as an SGR-pixel (`?1016`) event    | R141.4, 141.5 |
+| M2  | Mouse leave  | Bit 8 (256) set on the first number                                           | 141.5         |
+| M3  | Mouse leave  | Bit 5 (32, motion) set                                                        | 141.5         |
+| M4  | Mouse leave  | Remaining bits carry button and modifier information                          | R141.4, 141.5 |
+| M5  | Mouse leave  | Receivers ignore the other bits and the position (no sender requirement)      | R141.4        |
+| J1  | `CSI 22 J`   | Moves all screen text into the scrollback                                     | 141.4         |
+| J2  | `CSI 22 J`   | Moves images into the scrollback too                                          | 141.4         |
+| J3  | `CSI 22 J`   | Leaves the screen exactly as `CSI 2 J` would                                  | 141.4         |
 
 Every requirement maps to an existing subtask; none contradicts R141.1–R141.4. M4: the leave
 report is sent only with no button held (R141.4), so its button bits are zero and the first
@@ -1313,14 +1313,15 @@ The spec says nothing about the following, so each has a ruling, a decision or a
 - Scroll regions: Q104.4.
 - DECLRMM: Q104.5.
 - DECDWL and DECDHL: Q104.6.
-- Reflow: Q104.7.
+- Reflow: Q104.7 (differs from kitty: F104.11).
 - IRM: Q104.8.
-- A block that fits the screen but reaches below its bottom row: 104.1.
+- A block that fits the screen but reaches below its bottom row: F104.8.
+- Invalid metadata, empty text and `w = 0` splitting: F104.1, F104.2 and F104.5.
 - The alternate screen, RIS and DECSTR need nothing extra, because blocks are cells.
 - Backspace is cursor movement (TS19).
 
-Coverage: 30 requirements. TS29 is met by Task 134; the other 29 map to subtasks. There are no
-deviations yet. Any answer to Q104.2–Q104.8 that departs from kitty's observed behaviour (104.1)
+Coverage: 30 requirements. TS29 is met by Task 134; the other 29 map to subtasks. Deviations
+from kitty (104.1): TS2, TS6, TS21, TS27 and reflow, each marked. Any answer to Q104.2–Q104.8 that departs from kitty's observed behaviour (104.1)
 is recorded as "(differs from kitty)".
 
 **Questions for the maintainer (Task 104).**
@@ -1400,6 +1401,69 @@ is recorded as "(differs from kitty)".
   13. DECAWM reset when `s*w` exceeds the width.
   14. Which cursor shapes kitty draws large on a block (TS21).
 - **Stop:** if an answer contradicts the Design or a recommendation the maintainer has accepted.
+- **Done (2026-12-19).** Spec read in full at `v0.51.1`; kitty's behaviour described from its
+  source at that tag, prose only (clean room). The findings are numbered F104.N, because R104.N
+  names the maintainer's rulings. Where a ruling departs from kitty, the ruling stands (maintainer,
+  2026-12-19) and the departure is marked "(differs from kitty)" here, in the requirement map and
+  in `KITTY_PROTOCOL_REFERENCE.md`'s differences list (104.17). The task lead decided the points
+  that neither spec nor a ruling settles, following kitty as tie-breaker unless noted:
+  - **F104.1 Invalid metadata (kitty followed).** An unknown key, a pair with no `=`, an empty or
+    non-numeric value, or a number that does not fit a `u32` drops the whole sequence. A duplicate
+    key: the last one wins. A parseable out-of-range value is clamped: `s` to 1–7, `w`, `n` and
+    `d` to their maxima. `v` or `h` above 2 is clamped to 2 (differs from kitty, which treats 3 as
+    top and right). An inconsistent fraction (`d ≤ n` with `d ≠ 0`, or exactly one of `n`, `d`
+    zero) is kept as "no fraction" and changes nothing.
+  - **F104.2 Empty text, or metadata with no text field** (`66;s=2`, legacy `66;dark`): nothing
+    is drawn and the cursor does not move. Matches kitty.
+  - **F104.3 Control characters and ill-formed UTF-8.** R104.3 holds: the whole sequence is
+    ignored. Kitty strips C0, DEL and C1 and drops ill-formed bytes, then draws the rest; that is
+    not a prefix of the text, so R104.3's "follow kitty if it draws a prefix" clause does not apply
+    (differs from kitty).
+  - **F104.4 Text over 4096 bytes.** R104.3 holds: the OSC layer refuses the body and nothing is
+    drawn. Kitty enforces no 4096-byte limit (only its 256 KiB escape-code cap), and for `w ≠ 0`
+    keeps only the first 24 code points of any text, however short; that is a storage limit, not a
+    response to the 4096-byte rule (differs from kitty). freminal keeps up to 4096 bytes of a
+    `w ≠ 0` text and shrinks it to fit (R104.2).
+  - **F104.5 `w = 0` splitting (kitty followed; Design amended).** The text is segmented on its
+    own, with no previous cell: a leading zero-width code point is discarded and never attaches
+    to the cell before the cursor. Each cluster becomes an `s × natural width` by `s` block;
+    zero-width clusters are skipped. This applies to the `s = 1`, `w = 0`, no-fraction shortcut
+    too, so it segments with no previous cell before inserting. The Design's "with the cell before
+    the cursor as the previous cell" is replaced by this.
+  - **F104.6 Text wider than `w` cells.** R104.2 holds: shrink uniformly. Kitty lays the glyphs out
+    at full size and clips the excess (differs from kitty; the spec allows either).
+  - **F104.7 Combining character after a block (TS14).** The previous cell is the block's
+    rightmost top-row cell; the mark is appended to the block's text (every row's text cell is
+    updated). A mark whose previous cell is a lower row of a block is discarded. Matches kitty.
+    **VS15 (spec, corrects TS30):** the spec gates VS15 only on an explicit `w`, so VS15 after a
+    natural-width two-wide block halves it at any scale (`2s` columns become `s`, the right half
+    becomes blank). VS16 and SARA AM / LAO AM never widen a block with `s > 1` or an explicit `w`.
+  - **F104.8 Block reaching below the bottom row (kitty followed).** Before drawing, a block is
+    discarded if `s*w` exceeds the line (R104.5) or `s` exceeds the height of the scroll region
+    the cursor is in (the screen height when there is none). Otherwise the region scrolls up by
+    the number of missing rows, the block is drawn with its top row on the cursor's (moved-up)
+    row, and the cursor ends on that top row, `s*w` columns right.
+  - **F104.9 Scrolling (R104.4).** Partial regions match kitty: blocks crossing a region edge are
+    erased. Full-screen scroll up moves blocks intact, partly into the scrollback (matches kitty).
+    At the bottom screen edge (SD, RI or IL pushing rows of a block off the bottom), freminal erases
+    the block at once, as TS27 says for IL. Kitty leaves it drawn, clipped, and erases it when the
+    next line scrolls in (differs from kitty).
+  - **F104.10 DECLRMM.** kitty has no left/right margins; R104.5 stands with no tie-breaker.
+  - **F104.11 Reflow.** R104.7 holds. Kitty relocates whole blocks during rewrap and drops only
+    blocks wider than the new width or torn (differs from kitty).
+  - **F104.12 IRM.** Matches R104.8: kitty inserts `s*w` blank cells on each covered row with
+    ICH's erase rule, after any scrolling, then draws.
+  - **F104.13 DECAWM reset.** A block wider than the line is discarded; otherwise the cursor backs
+    up to `width − s*w` and draws by the overwrite rules. Matches kitty.
+  - **F104.14 Large cursor (TS21, spec followed).** The cursor is drawn large on any cell of a
+    block, as the spec says; kitty does so only on the top-left cell (differs from kitty). Block:
+    every cell. Bar: the first column of every row. Underline: under the bottom row, full width.
+    Hollow (unfocused): the outline of the whole block (differs from kitty, which draws one cell).
+  - **F104.15 REP.** OSC 66 never updates `last_graphic_char`. Matches the Design and kitty.
+  - **F104.16 Attributes.** The current SGR attributes go to every cell of the block; backgrounds
+    stay per cell. Text extraction reads only the origin cell (matches R104.10).
+  - **F104.17 Editing controls.** ICH, DCH, ECH, EL, ED and DL match TS22–TS28. IL at the true
+    screen bottom: see F104.9.
 
 ### 104.2 — Code audit (read-only)
 
@@ -1417,6 +1481,57 @@ is recorded as "(differs from kitty)".
     wide-overwrite clean-up (`row.rs:650`).
 - **Stop:** if the Design's cell model cannot work. For example, if the atlas cannot hold
   scaled glyphs without a design change.
+- **Done (2026-12-19).** The cell model works without an architectural change. Findings, with the
+  task lead's decisions:
+  - **Atlas.** `GlyphAtlas::default()` is 1024 growing to 4096 (`atlas.rs:175`). `GlyphKey::size_px`
+    is passed to swash (`atlas.rs:382`), so no new key field is needed; `emit_glyph_instance`
+    hard-codes `rasterization_ppem()` (`vertex.rs:1428`). A 7× glyph at 12 pt ×2 is about
+    224×280 px, which fits. But `insert_rasterized` (`atlas.rs:443-485`, and
+    `insert_rasterized_raw` at `:633`) evicts one LRU shelf and retries, and reaches `try_grow`
+    only when no shelf exists, so a glyph taller than every shelf is dropped silently each frame
+    (`vertex.rs:1438`). Pre-existing: recorded as **104.C1**, fixed in 104.12.
+  - **ClusterTable.** `intern` refuses a text over `MAX_CLUSTER_BYTES` (256) and when the 1 MiB
+    or 65,536-entry total would be passed (`cluster_table.rs:97-117`); the table never shrinks.
+    4096-byte entries under the shared budget would starve ordinary clusters after 256 distinct
+    texts. **Decision:** multicell text gets its own interning entry point and its own byte budget,
+    `MAX_MULTICELL_TABLE_BYTES = 256 KiB`, counted separately from the 1 MiB; the entry-count cap
+    is shared. `TChar::from_cluster`'s U+FFFD fallback is not used for it: a refusal discards the
+    sequence (Design).
+  - **Sizes.** `Cell` is 64 bytes (`TChar` 16, `FormatTag` 40, `CellRole` 1, `WidthSource` 1;
+    asserted at `compact_row.rs:961`). A `NonZeroU32` payload has one niche, not the three the
+    unit variants need, so `CellRole` would be 8 bytes and `Cell` 72. **Decision:**
+    `MulticellGeometry` is a 4-byte packed value whose first byte is a `#[repr(u8)]` scale enum
+    (1–7) and whose other three bytes hold `w`, `n`, `d`, `v`, `h`, `dx` and `dy` (exactly 24
+    bits). The scale byte's spare values give `CellRole` its niche, so `CellRole` is 4 bytes and
+    `Cell` stays 64, asserted in tests.
+  - **`CellRole` sites.** Only three exhaustive matches (`cell.rs:35`, `compact_row.rs:132`,
+    `:150`); everything else uses `is_head`, `is_continuation` and `columns`, so a multicell cell
+    silently behaves as narrow until each site is handled. Sites by subtask:
+    - 104.4: `cell.rs:34-198`; `compact_row.rs:46, 66, 119-162, 210, 232-297, 339-413` (runs keep a
+      geometry-free class; the side vector is zipped and its decoded count bounded).
+    - 104.5–104.6: `row.rs:650-693` (`cleanup_wide_overwrite`, the overwrite choke point),
+      `:702`, `:846-1000`; `buffer/mod.rs:688, 717, 734, 1012, 1209`; `attach.rs:106-151`,
+      `:198-224`; `terminal_handler/mod.rs:994, 1004, 1038` (REP), `:1122` (IRM);
+      `unicode_cells/mod.rs:368` (TS30 gate).
+    - 104.7–104.8: `row.rs:718-796, 1004-1402` (the erase, insert and delete primitives);
+      multi-row erasure is orchestrated in `Buffer` (`lines.rs`, `erase.rs`, `scroll.rs`,
+      `set_cursor_line_width`), since rows cannot see each other.
+    - 104.9: `resize_and_alt.rs:648-719` (`reflow_to_width`), `row.rs:535-562`.
+    - 104.10: `flatten.rs:2346-2355, 2538-2608, 2637-2724, 2804`.
+    - 104.11: `flatten.rs:96-157, 444-465, 781-820, 1253-1290, 1977-1995, 2315-2420`,
+      `buffer/mod.rs:1590` (`tags_same_format`); `interface.rs:55-62, 467, 508, 627, 1258,
+      1428-1458`; `snapshot.rs:175, 574, 716-768`.
+    - GUI width readers (`coords.rs`, `view_state.rs`, `search.rs`, `input.rs`,
+      `extra_cursors.rs`, `shaping.rs`) work unchanged with a column count at `dx == 0` and the
+      other cells skipped.
+  - **OSC.** OSC 66 maps at `osc.rs:122/196/1031` and is dropped by `warn_unimplemented_osc`
+    (`ansi_components/osc.rs:976-995`). The existing tests are `ansi_components/osc.rs:1298`,
+    `:1873` and `terminal_handler/osc.rs:1662`. 66 is not in `is_structural_osc_number` and stays
+    redacted. `OscLimit` needs a `TextSizing` arm in `max_bytes`, `for_body` and the match at
+    `:532`.
+  - **Renderer, for 104.13.** The box-drawing path is gated on `cell_width == 1`
+    (`vertex.rs:1417`), colour emoji fit to the cell (`:1454-1489`) and fallback glyphs to the
+    primary cell (`:1493`); each needs the block geometry.
 
 ### 104.3 — Types, parser and routing
 
@@ -1690,6 +1805,22 @@ is recorded as "(differs from kitty)".
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a scheduled `104.CN` entry.
+
+### Task 104 cleanup entries
+
+- **104.C1 — A glyph taller than every atlas shelf is dropped instead of growing the atlas.**
+  Surface: 104.2 audit. `insert_rasterized` (`freminal/src/gui/atlas.rs:443-485`) and
+  `insert_rasterized_raw` (`:633`) evict one LRU shelf and retry, and call `try_grow` only when no
+  shelf exists; when the evicted shelf is shorter than the glyph the insert fails, and
+  `emit_glyph_instance` skips the glyph (`vertex.rs:1438`) and retries next frame, evicting
+  another shelf each time. Impact: today only an unusually tall fallback glyph can hit it; scaled
+  text (`s` up to 7) hits it routinely once the atlas holds a row of ordinary shelves, and then
+  draws nothing while churning the atlas. Scope: `atlas.rs` insert paths. Approach: try growing
+  before evicting, and when at the maximum size keep evicting until a shelf can take the glyph
+  (or the atlas is reset), so a glyph that fits the maximum texture is always placed. Verification:
+  a test that fills a small atlas with short shelves, then inserts a glyph taller than all of them
+  and gets a placement; the existing atlas tests pass. Scheduling: 104.12 (its scope already
+  includes `atlas.rs`), before scaled rasterisation lands.
 
 ## Task 102 — Kitty File Transfer (OSC 5113) (v0.13.3; decomposed 2026-12-18, not started)
 
