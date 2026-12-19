@@ -919,6 +919,15 @@ snapshot carries the records. 14899 tests.
 - **Scope:** `snapshot.rs`, `interface.rs` (`build_snapshot`, generation cache), tests.
 - **Tests:** unchanged generation reuses the `Arc`; a report changes it.
 
+**Done (2026-12-18).** `TerminalSnapshot::program_status: Arc<[ProgramStatusEntry]>` (app
+already inherited), cached on the records' generation. Scope widened to
+`freminal/src/gui/pty.rs`: a hidden (background-tab) pane's output now wakes the GUI when
+the program-status generation changed (`ProgramStatusTransition`), since the badge is drawn
+on background tabs; the held-pane child exit is tested there. Bench (interleaved A/B against
+`63ab7eaa..66db06d2` HEAD, two quiet passes, PSI ~0): `build_snapshot_80x24_clean` 105–108
+→ 114–117 ns (+~8 ns, ~7%), `images/clean/0` +1–7%, `images/text_change/0` within ±2%;
+under the 15% gate. 14910 tests.
+
 ### 186.4 — Tab badge and tooltip
 
 - **Scope:** `freminal/src/gui/chrome_damage.rs` (`TabBadges`, `badges_of`, `still_shows`,

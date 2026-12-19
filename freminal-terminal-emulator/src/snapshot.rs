@@ -47,6 +47,7 @@ use freminal_common::{
             s8c1t::S8c1t,
         },
         pointer_shape::PointerShape,
+        program_status::{ProgramStatusApp, ProgramStatusId, ReportedState},
         progress::ProgressReport,
         row_number::RowNumber,
         tchar::TChar,
@@ -119,6 +120,28 @@ impl ImageKey {
     pub const fn new(screen: BufferType, id: u64) -> Self {
         Self { screen, id }
     }
+}
+
+/// One program-status record as the GUI sees it: a stored report with its
+/// `app` already resolved through the record's ancestors.
+///
+/// Every text field is program-supplied and untrusted; a consumer that shows
+/// one sanitises it first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramStatusEntry {
+    /// The record's id; `None` is the root record.
+    pub id: Option<ProgramStatusId>,
+    /// The reported state.
+    pub state: ReportedState,
+    /// The record's own `app`, or the nearest ancestor's when it has none.
+    pub app: Option<ProgramStatusApp>,
+    /// Short human-readable label.
+    pub title: Option<String>,
+    /// One human-readable line.
+    pub msg: Option<String>,
+    /// The collection's clock when this record was last set: larger for a
+    /// later report, so a re-report of identical content is still visible.
+    pub updated: u64,
 }
 
 /// A point-in-time snapshot of the terminal state, ready for the GUI to render.
@@ -495,6 +518,15 @@ pub struct TerminalSnapshot {
     /// field is populated — see `TerminalEmulator::build_snapshot`.
     pub progress: ProgressReport,
 
+    /// The Program Status Protocol records, oldest insertion first.
+    ///
+    /// Level state, not an event: it is what the program has reported and not
+    /// yet cleared, so a consumer that skips snapshots loses nothing. The
+    /// `Arc` is shared between snapshots until the record set changes, so a
+    /// consumer detects a change with `Arc::ptr_eq`. Empty for a terminal no
+    /// program has reported to.
+    pub program_status: Arc<[ProgramStatusEntry]>,
+
     /// All inline images referenced by the visible window.
     ///
     /// The map contains the images of every entry in `image_placements` and of
@@ -728,6 +760,7 @@ impl TerminalSnapshot {
             cursor_color_override: None,
             pointer_shape: PointerShape::Default,
             progress: ProgressReport::default(),
+            program_status: Arc::from([]),
         }
     }
 }

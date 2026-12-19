@@ -373,6 +373,30 @@ impl EchoTransition {
     }
 }
 
+/// Whether the pane's program-status records differ from those seen at the
+/// previous PTY-output publish. The tab bar draws a badge for each tab's pane
+/// from them, background tabs included, so a change has to reach a frame even
+/// for a hidden pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProgramStatusTransition {
+    /// A report was applied or a record removed since the previous
+    /// PTY-output publish.
+    Changed,
+    /// The records are as they were.
+    Unchanged,
+}
+
+impl ProgramStatusTransition {
+    /// Compare two record generations.
+    const fn between(previous: u64, current: u64) -> Self {
+        if previous == current {
+            Self::Unchanged
+        } else {
+            Self::Changed
+        }
+    }
+}
+
 /// Resolve a [`RepaintRequest::PtyOutput`] into a definite request. Every other
 /// request is returned as it is, so a caller that asked for a wake keeps it
 /// whatever the pane's visibility.
@@ -380,22 +404,26 @@ impl EchoTransition {
 /// A pane in a background tab is not drawn, so a frame woken only by its plain
 /// output runs the whole egui pass and presents nothing. Output is therefore
 /// not woken for when the pane is [`PaneVisibility::Hidden`] and the publish
-/// also drained no window commands or events and saw no echo change. The
-/// snapshot is stored either way, so the frame that shows the pane later loads
-/// the latest one. Time-driven snapshot changes are not decided here:
-/// [`effective_repaint_request`] runs first and turns them into a definite
-/// request, which this function leaves alone.
+/// also drained no window commands or events, saw no echo change and no
+/// program-status change. The snapshot is stored either way, so the frame that
+/// shows the pane later loads the latest one. Time-driven snapshot changes are
+/// not decided here: [`effective_repaint_request`] runs first and turns them
+/// into a definite request, which this function leaves alone.
 const fn resolve_pty_output_wake(
     requested: RepaintRequest,
     visibility: PaneVisibility,
     drained: DrainedOutput,
     echo: EchoTransition,
+    program_status: ProgramStatusTransition,
 ) -> RepaintRequest {
     match requested {
-        RepaintRequest::PtyOutput => match (visibility, drained, echo) {
-            (PaneVisibility::Hidden, DrainedOutput::Absent, EchoTransition::Unchanged) => {
-                RepaintRequest::NotRequested
-            }
+        RepaintRequest::PtyOutput => match (visibility, drained, echo, program_status) {
+            (
+                PaneVisibility::Hidden,
+                DrainedOutput::Absent,
+                EchoTransition::Unchanged,
+                ProgramStatusTransition::Unchanged,
+            ) => RepaintRequest::NotRequested,
             _ => RepaintRequest::Requested,
         },
         RepaintRequest::Requested => RepaintRequest::Requested,
@@ -448,12 +476,14 @@ fn effective_repaint_request(
 }
 
 /// What the consumer thread reads to resolve a [`RepaintRequest::PtyOutput`]:
-/// the pane's visibility and its echo flag, with the echo state seen by the
-/// previous PTY-output publish.
+/// the pane's visibility, its echo flag and its program-status record
+/// generation, with the echo state and generation seen by the previous
+/// PTY-output publish.
 struct PtyOutputWake {
     visibility: PaneVisibilityHandle,
     echo_off: Arc<AtomicBool>,
     last_echo: std::cell::Cell<PtyEchoState>,
+    last_program_status: std::cell::Cell<u64>,
 }
 
 impl PtyOutputWake {
@@ -463,25 +493,43 @@ impl PtyOutputWake {
             visibility,
             echo_off,
             last_echo,
+            // A pane starts with no records, whose generation is zero.
+            last_program_status: std::cell::Cell::new(0),
         }
     }
 
-    /// Resolve `requested`. The echo state is recorded only when a PTY-output
-    /// wake is being decided, so a change seen by a publish that decides no
-    /// wake (a key echo, a child exit) is still seen by the next one.
+    /// Resolve `requested`. The echo state and the program-status generation
+    /// are recorded only when a PTY-output wake is being decided, so a change
+    /// seen by a publish that decides no wake (a key echo, a child exit) is
+    /// still seen by the next one.
     ///
     /// A publish whose build upgraded the request to `Requested` (a time-driven
-    /// change) arrives here as `Requested`, so it skips the echo update too. The
+    /// change) arrives here as `Requested`, so it skips the updates too. The
     /// cost is at most one spurious wake at the next PTY-output publish, which
-    /// then reports an echo change that the upgraded wake already delivered; a
+    /// then reports a change that the upgraded wake already delivered; a
     /// change is never lost.
-    fn resolve(&self, requested: RepaintRequest, drained: DrainedOutput) -> RepaintRequest {
+    fn resolve(
+        &self,
+        requested: RepaintRequest,
+        drained: DrainedOutput,
+        program_status_generation: u64,
+    ) -> RepaintRequest {
         if requested != RepaintRequest::PtyOutput {
             return requested;
         }
         let now = PtyEchoState::from_echo_off_flag(&self.echo_off);
         let echo = EchoTransition::between(self.last_echo.replace(now), now);
-        resolve_pty_output_wake(requested, self.visibility.get(), drained, echo)
+        let program_status = ProgramStatusTransition::between(
+            self.last_program_status.replace(program_status_generation),
+            program_status_generation,
+        );
+        resolve_pty_output_wake(
+            requested,
+            self.visibility.get(),
+            drained,
+            echo,
+            program_status,
+        )
     }
 }
 
@@ -1761,9 +1809,10 @@ fn spawn_pty_consumer_thread(
                 // PTY-output wake is conditional on the pane being on screen,
                 // and that is decided after the snapshot is stored, never
                 // before: see `publish_then_resolve_wake`.
+                let program_status_generation = emulator.internal.handler.program_status().generation();
                 let request_repaint =
                     publish_then_resolve_wake(emulator, arc_swap, request_repaint, |published| {
-                        output_wake.resolve(published, drained)
+                        output_wake.resolve(published, drained, program_status_generation)
                     });
 
                 if request_repaint == RepaintRequest::Requested
@@ -2310,6 +2359,7 @@ fn spawn_pty_consumer_thread(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::buffer_states::program_status::ReportedState;
     use freminal_common::buffer_states::progress::ProgressUpdate;
     use freminal_common::buffer_states::row_number::RowNumber;
     use freminal_common::host_capabilities::{
@@ -4830,6 +4880,7 @@ mod tests {
                 PaneVisibility::Hidden,
                 DrainedOutput::Absent,
                 EchoTransition::Unchanged,
+                ProgramStatusTransition::Unchanged,
             ),
             RepaintRequest::NotRequested
         );
@@ -4846,6 +4897,7 @@ mod tests {
                         PaneVisibility::Shown,
                         drained,
                         echo,
+                        ProgramStatusTransition::Unchanged,
                     ),
                     RepaintRequest::Requested,
                     "drained={drained:?} echo={echo:?}"
@@ -4865,6 +4917,7 @@ mod tests {
                 PaneVisibility::Hidden,
                 DrainedOutput::Produced,
                 EchoTransition::Unchanged,
+                ProgramStatusTransition::Unchanged,
             ),
             RepaintRequest::Requested
         );
@@ -4903,6 +4956,7 @@ mod tests {
                     PaneVisibility::Hidden,
                     DrainedOutput::Absent,
                     EchoTransition::between(before, after),
+                    ProgramStatusTransition::Unchanged,
                 ),
                 expected,
                 "{before:?} -> {after:?}"
@@ -4925,6 +4979,7 @@ mod tests {
                             visibility,
                             drained,
                             echo,
+                            ProgramStatusTransition::Unchanged,
                         ),
                         RepaintRequest::Requested
                     );
@@ -4934,6 +4989,7 @@ mod tests {
                             visibility,
                             drained,
                             echo,
+                            ProgramStatusTransition::Unchanged,
                         ),
                         RepaintRequest::NotRequested
                     );
@@ -4971,6 +5027,7 @@ mod tests {
                 PaneVisibility::Hidden,
                 DrainedOutput::Absent,
                 EchoTransition::Unchanged,
+                ProgramStatusTransition::Unchanged,
             )
         };
         assert_eq!(
@@ -5014,6 +5071,7 @@ mod tests {
                     PaneVisibility::Hidden,
                     DrainedOutput::Absent,
                     EchoTransition::Unchanged,
+                    ProgramStatusTransition::Unchanged,
                 )
             },
         );
@@ -5042,6 +5100,7 @@ mod tests {
                 PaneVisibility::Hidden,
                 DrainedOutput::Absent,
                 EchoTransition::Unchanged,
+                ProgramStatusTransition::Unchanged,
             )
         };
 
@@ -5074,8 +5133,9 @@ mod tests {
         let visibility = PaneVisibilityHandle::default();
         let echo_off = Arc::new(AtomicBool::new(false));
         let wake = PtyOutputWake::new(visibility.clone(), Arc::clone(&echo_off));
-        let output =
-            |wake: &PtyOutputWake| wake.resolve(RepaintRequest::PtyOutput, DrainedOutput::Absent);
+        let output = |wake: &PtyOutputWake| {
+            wake.resolve(RepaintRequest::PtyOutput, DrainedOutput::Absent, 0)
+        };
 
         // A shown pane wakes.
         assert_eq!(output(&wake), RepaintRequest::Requested);
@@ -5106,17 +5166,126 @@ mod tests {
 
         echo_off.store(true, Ordering::Relaxed);
         assert_eq!(
-            wake.resolve(RepaintRequest::NotRequested, DrainedOutput::Absent),
+            wake.resolve(RepaintRequest::NotRequested, DrainedOutput::Absent, 0),
             RepaintRequest::NotRequested
         );
         assert_eq!(
-            wake.resolve(RepaintRequest::Requested, DrainedOutput::Absent),
+            wake.resolve(RepaintRequest::Requested, DrainedOutput::Absent, 0),
             RepaintRequest::Requested
         );
         assert_eq!(
-            wake.resolve(RepaintRequest::PtyOutput, DrainedOutput::Absent),
+            wake.resolve(RepaintRequest::PtyOutput, DrainedOutput::Absent, 0),
             RepaintRequest::Requested,
             "the change survived the publishes that decided no output wake"
+        );
+    }
+
+    /// A program-status change is drawn on the tab bar, background tabs
+    /// included, so it wakes a hidden pane that plain output would not.
+    #[test]
+    fn a_program_status_change_wakes_a_hidden_pane() {
+        let wake = |program_status| {
+            resolve_pty_output_wake(
+                RepaintRequest::PtyOutput,
+                PaneVisibility::Hidden,
+                DrainedOutput::Absent,
+                EchoTransition::Unchanged,
+                program_status,
+            )
+        };
+        assert_eq!(
+            wake(ProgramStatusTransition::Changed),
+            RepaintRequest::Requested
+        );
+        assert_eq!(
+            wake(ProgramStatusTransition::Unchanged),
+            RepaintRequest::NotRequested,
+            "plain output of a hidden pane still does not wake"
+        );
+    }
+
+    #[test]
+    fn program_status_transition_compares_generations() {
+        assert_eq!(
+            ProgramStatusTransition::between(4, 4),
+            ProgramStatusTransition::Unchanged
+        );
+        assert_eq!(
+            ProgramStatusTransition::between(4, 5),
+            ProgramStatusTransition::Changed
+        );
+    }
+
+    /// The consumer's resolver reports a program-status change once, against
+    /// the generation of the previous PTY-output publish, for a hidden pane,
+    /// and a publish that decides no output wake leaves it for the next one.
+    #[test]
+    fn the_consumer_resolver_reports_a_program_status_change_once() {
+        let echo_off = Arc::new(AtomicBool::new(false));
+        let wake = PtyOutputWake::new(
+            PaneVisibilityHandle::new(PaneVisibility::Hidden),
+            Arc::clone(&echo_off),
+        );
+        let output =
+            |generation| wake.resolve(RepaintRequest::PtyOutput, DrainedOutput::Absent, generation);
+
+        assert_eq!(output(0), RepaintRequest::NotRequested, "no records yet");
+        assert_eq!(output(1), RepaintRequest::Requested, "a report arrived");
+        assert_eq!(output(1), RepaintRequest::NotRequested, "reported once");
+
+        assert_eq!(
+            wake.resolve(RepaintRequest::NotRequested, DrainedOutput::Absent, 2),
+            RepaintRequest::NotRequested
+        );
+        assert_eq!(
+            output(2),
+            RepaintRequest::Requested,
+            "survived a publish that decided no output wake"
+        );
+    }
+
+    /// The generation the consumer hands the resolver moves when an OSC 7501
+    /// report is processed, and stays put for plain output.
+    #[test]
+    fn a_report_moves_the_generation_the_consumer_reads() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        let generation =
+            |emu: &TerminalEmulator| emu.internal.handler.program_status().generation();
+        let start = generation(&emu);
+
+        emu.handle_incoming_data(b"plain output");
+        assert_eq!(generation(&emu), start);
+
+        emu.handle_incoming_data(b"\x1b]7501;state=working\x07");
+        assert_ne!(generation(&emu), start);
+    }
+
+    /// A held pane's child exit publishes a snapshot without the records that
+    /// described the running program (`working`, `blocked`); `done` and
+    /// `error` stay.
+    #[test]
+    fn a_held_panes_child_exit_drops_working_and_blocked_records() {
+        let h = exit_harness(PaneExitPolicy::Hold);
+        h.pty_read_tx
+            .send(pty_read(
+                "\x1b]7501;id=w:state=working\x07\
+                 \x1b]7501;id=b:state=blocked\x07\
+                 \x1b]7501;id=d:state=done\x07\
+                 \x1b]7501;id=e:state=error\x07",
+            ))
+            .unwrap();
+        let before = wait_for_snapshot(&h, |snap| snap.program_status.len() == 4);
+        assert_eq!(before.program_status.len(), 4);
+
+        h.child_exit_tx.send(ChildExitStatus::Exited(1)).unwrap();
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+
+        let after = wait_for_snapshot(&h, |snap| snap.program_status.len() == 2);
+        let states: Vec<_> = after.program_status.iter().map(|e| e.state).collect();
+        assert_eq!(
+            states,
+            vec![ReportedState::Done, ReportedState::Error],
+            "only done and error survive the child"
         );
     }
 
