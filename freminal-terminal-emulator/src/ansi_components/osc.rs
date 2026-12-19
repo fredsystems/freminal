@@ -97,10 +97,10 @@ pub const MAX_OSC_PROGRAM_STATUS_BYTES: usize =
 /// Maximum size of an OSC sequence whose number is 5113 (kitty file transfer),
 /// in bytes. Counted exactly like [`MAX_OSC_BYTES`].
 ///
-/// A data chunk is at most 4096 bytes, which is 5464 bytes of base64. Add a
-/// path of up to 4096 bytes and the metadata keys, and a legal packet fits in
-/// 16 KiB with room to spare. A packet over it is dropped without being
-/// buffered past the cap.
+/// A data chunk is at most 4096 bytes, which is 5464 bytes of base64. The file
+/// name travels as a base64 string too, so a name of up to 4096 bytes is
+/// another 5464. With the metadata keys a legal packet is about 11 KB, inside
+/// 16 KiB. A packet over the cap is dropped without being buffered past it.
 pub const MAX_OSC_FILE_TRANSFER_BYTES: usize = 16 * 1024;
 
 /// Maximum size of an OSC sequence whose number is 5522 (kitty clipboard), in
@@ -660,6 +660,23 @@ impl AnsiOscParser {
         ParserOutcome::Continue
     }
 
+    /// Report a dropped OSC 5113 or OSC 5522 packet, once, when its overflowed
+    /// sequence has ended. The protocols concatenate packets, so a lost one
+    /// must not pass silently: the output carries no body. Every other number
+    /// emits nothing.
+    ///
+    /// The cap in force names the number: it is set from the number alone, and
+    /// a number that never finished keeps the largest pending cap, so it is
+    /// not reported.
+    fn push_oversize(&self, output: &mut Vec<TerminalOutput>) {
+        let oversize = match self.limit {
+            OscLimit::KittyFileTransfer => AnsiOscType::KittyFileTransferOversize,
+            OscLimit::KittyClipboard => AnsiOscType::KittyClipboardOversize,
+            _ => return,
+        };
+        output.push(TerminalOutput::OscResponse(oversize));
+    }
+
     /// Parse the OSC sequence
     ///
     /// # Errors
@@ -697,9 +714,13 @@ impl AnsiOscParser {
             // An overflowed or cancelled sequence emits nothing; report exactly
             // what `push` decided (`Continue`, or `Finished` / `FinishedAtEsc`
             // on its end).
-            AnsiOscParserState::Overflow { .. }
-            | AnsiOscParserState::OverflowFinished
-            | AnsiOscParserState::Cancelled => push_result,
+            AnsiOscParserState::Overflow { .. } | AnsiOscParserState::Cancelled => push_result,
+            // The end of an overflowed sequence: nothing, except that a
+            // dropped kitty packet is reported (see `push_oversize`).
+            AnsiOscParserState::OverflowFinished => {
+                self.push_oversize(output);
+                push_result
+            }
             AnsiOscParserState::Params => ParserOutcome::Continue,
         }
     }
@@ -719,6 +740,7 @@ impl AnsiOscParser {
                 }
                 self.finish_body();
                 if self.state == AnsiOscParserState::OverflowFinished {
+                    self.push_oversize(output);
                     return ParserOutcome::Finished;
                 }
                 self.dispatch_body(output)
@@ -729,6 +751,7 @@ impl AnsiOscParser {
                     self.limit.max_bytes()
                 );
                 self.state = AnsiOscParserState::OverflowFinished;
+                self.push_oversize(output);
                 ParserOutcome::Finished
             }
             AnsiOscParserState::Finished
@@ -2937,7 +2960,7 @@ mod tests {
     }
 
     #[test]
-    fn kitty_bodies_one_over_the_cap_are_dropped_without_output() {
+    fn kitty_bodies_one_over_the_cap_yield_only_the_oversize_output() {
         for (prefix, cap, _) in KITTY_RAW_CASES {
             let body = body_of_len(prefix, cap + 1);
             for terminator in [&b"\x07"[..], &b"\x1b\\"[..]] {
@@ -2945,9 +2968,19 @@ mod tests {
                 payload.extend_from_slice(terminator);
                 let (output, outcome) = feed_osc_with_outcome(&payload);
                 assert_eq!(outcome, ParserOutcome::Finished, "{prefix:?}");
-                assert_eq!(output, [], "{prefix:?}");
+                assert_eq!(output, [oversize_output(prefix)], "{prefix:?}");
             }
         }
+    }
+
+    /// The body-free output an over-cap packet of the number `prefix` opens
+    /// with makes.
+    fn oversize_output(prefix: &[u8]) -> TerminalOutput {
+        TerminalOutput::OscResponse(if prefix.starts_with(b"5113") {
+            AnsiOscType::KittyFileTransferOversize
+        } else {
+            AnsiOscType::KittyClipboardOversize
+        })
     }
 
     #[test]
@@ -2971,7 +3004,10 @@ mod tests {
             over.extend_from_slice(b"\x1b\\hello");
             assert_eq!(
                 FreminalAnsiParser::new().push(&over),
-                vec![TerminalOutput::Data(b"hello".to_vec())],
+                vec![
+                    oversize_output(prefix),
+                    TerminalOutput::Data(b"hello".to_vec())
+                ],
                 "{prefix:?}"
             );
         }
@@ -2998,7 +3034,7 @@ mod tests {
             assert!(max_buffered <= cap + 1, "buffered {max_buffered} bytes");
             assert_eq!(parser.state, AnsiOscParserState::OverflowFinished);
             assert_eq!(parser.params.capacity(), 0);
-            assert_eq!(output, []);
+            assert_eq!(output, [oversize_output(prefix)]);
         }
     }
 
@@ -3071,7 +3107,7 @@ mod tests {
             over.push(0x07);
             let (output, outcome) = feed_osc_with_outcome(&over);
             assert_eq!(outcome, ParserOutcome::Finished, "{number:?}");
-            assert_eq!(output, [], "{number:?}");
+            assert_eq!(output, [oversize_output(prefix)], "{number:?}");
         }
     }
 
@@ -3163,6 +3199,133 @@ mod tests {
                 Dropped => assert_eq!(output, [], "{prefix:?} {len}"),
                 Kept => assert_eq!(output.len(), 1, "{prefix:?} {len}: {output:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn an_over_cap_kitty_packet_reports_once_however_it_ends() {
+        for (prefix, cap, _) in KITTY_RAW_CASES {
+            let over = body_of_len(prefix, cap + 1);
+            let padded_over = {
+                let mut body = padded(b"", 5000, prefix);
+                body.resize(cap + 1, b'x');
+                body
+            };
+            for (name, body) in [("plain", over), ("padded", padded_over)] {
+                // BEL, `ESC \`, and a bare ESC that ends it before the next byte.
+                for terminator in [&b"\x07"[..], b"\x1b\\", b"\x1bx"] {
+                    let mut payload = body.clone();
+                    payload.extend_from_slice(terminator);
+                    let mut parser = AnsiOscParser::new();
+                    let mut output = Vec::new();
+                    for &b in &payload {
+                        let outcome = parser.ansiparser_inner_osc(b, &mut output);
+                        if outcome != ParserOutcome::Continue {
+                            break;
+                        }
+                    }
+                    assert_eq!(
+                        output,
+                        [oversize_output(prefix)],
+                        "{name} {prefix:?} {terminator:?}"
+                    );
+                }
+
+                // An 8-bit C1 ST, while still in the body and once overflowed.
+                let mut parser = AnsiOscParser::new();
+                let mut output = Vec::new();
+                for &b in &body {
+                    parser.ansiparser_inner_osc(b, &mut output);
+                }
+                assert_eq!(output, [], "{name} {prefix:?}: nothing before the end");
+                assert_eq!(parser.terminate_c1_st(&mut output), ParserOutcome::Finished);
+                assert_eq!(output, [oversize_output(prefix)], "{name} {prefix:?} C1");
+            }
+
+            // A number that never finishes, ended by C1 ST while it is pending.
+            let number = prefix.strip_suffix(b";").unwrap_or(prefix);
+            let mut parser = AnsiOscParser::new();
+            let mut output = Vec::new();
+            for &b in &padded(b"", cap, number) {
+                parser.ansiparser_inner_osc(b, &mut output);
+            }
+            assert_eq!(parser.terminate_c1_st(&mut output), ParserOutcome::Finished);
+            assert_eq!(output, [oversize_output(prefix)], "pending {prefix:?} C1");
+        }
+    }
+
+    #[test]
+    fn an_over_cap_packet_of_another_number_still_yields_nothing() {
+        for (prefix, len) in [
+            (&b"2;"[..], MAX_OSC_BYTES + 1),
+            (b"7501;state=idle:pad=", MAX_OSC_PROGRAM_STATUS_BYTES + 1),
+            (b"52;c;", MAX_OSC_CLIPBOARD_BYTES + 1),
+            (b"75010;", MAX_OSC_BYTES + 1),
+            (b"51130;", MAX_OSC_BYTES + 1),
+        ] {
+            for terminator in [&b"\x07"[..], b"\x1b\\", b"\x1bx"] {
+                let mut payload = body_of_len(prefix, len);
+                payload.extend_from_slice(terminator);
+                let mut parser = AnsiOscParser::new();
+                let mut output = Vec::new();
+                for &b in &payload {
+                    if parser.ansiparser_inner_osc(b, &mut output) != ParserOutcome::Continue {
+                        break;
+                    }
+                }
+                assert_eq!(output, [], "{prefix:?} {terminator:?}");
+            }
+        }
+        // A number that never finished is not reported either.
+        let mut payload = padded(b"", MAX_OSC_LARGE_BYTES + 1, b"5113");
+        payload.push(0x07);
+        let mut parser = AnsiOscParser::new();
+        let mut output = Vec::new();
+        for &b in &payload {
+            parser.ansiparser_inner_osc(b, &mut output);
+        }
+        assert_eq!(output, []);
+    }
+
+    #[test]
+    fn the_packet_after_an_oversize_one_is_parsed_normally() {
+        for (prefix, cap, raw) in KITTY_RAW_CASES {
+            let mut bytes = b"\x1b]".to_vec();
+            bytes.extend(body_of_len(prefix, cap + 1));
+            bytes.extend_from_slice(b"\x1b\\\x1b]");
+            let next = body_of_len(prefix, 64);
+            bytes.extend_from_slice(&next);
+            bytes.extend_from_slice(b"\x07tail");
+            assert_eq!(
+                FreminalAnsiParser::new().push(&bytes),
+                vec![
+                    oversize_output(prefix),
+                    TerminalOutput::OscResponse(raw(OscRawBody::new(&next))),
+                    TerminalOutput::Data(b"tail".to_vec()),
+                ],
+                "{prefix:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_oversize_report_carries_no_body_byte() {
+        for (prefix, cap, _) in KITTY_RAW_CASES {
+            let mut body = prefix.to_vec();
+            body.extend_from_slice(b"SECRETMARK");
+            body.resize(cap + 1, b'x');
+            body.push(0x07);
+            let mut output = Vec::new();
+            let events = crate::log_capture::capture(|| {
+                output = feed_osc_with_outcome(&body).0;
+            });
+            assert_eq!(output, [oversize_output(prefix)]);
+            assert!(
+                events.iter().all(|(_, text)| !text.contains("SECRETMARK")),
+                "{prefix:?}: {events:?}"
+            );
+            let shown = format!("{output:?} {}", output.len());
+            assert!(!shown.contains("SECRETMARK"), "{shown}");
         }
     }
 

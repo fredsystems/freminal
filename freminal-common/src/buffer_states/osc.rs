@@ -422,6 +422,14 @@ pub enum AnsiOscType {
     /// OSC 5522 — a kitty clipboard packet, carried unparsed and ignored by
     /// the handler until the protocol is implemented.
     KittyClipboardRaw(OscRawBody),
+    /// An OSC 5113 packet went over its cap and was dropped. Carries nothing:
+    /// it tells the protocol that a packet was lost, so a transfer is not
+    /// completed from the packets that remain.
+    KittyFileTransferOversize,
+    /// An OSC 5522 packet went over its cap and was dropped. Carries nothing:
+    /// it tells the protocol that a packet was lost, so a write is not
+    /// completed from the packets that remain.
+    KittyClipboardOversize,
 }
 
 /// Which OSC sequence produced a one-way text notification, so the GUI can
@@ -494,6 +502,8 @@ impl std::fmt::Display for AnsiOscType {
             Self::PromptStartSeen => write!(f, "PromptStartSeen"),
             Self::KittyFileTransferRaw(body) => write!(f, "KittyFileTransferRaw({body})"),
             Self::KittyClipboardRaw(body) => write!(f, "KittyClipboardRaw({body})"),
+            Self::KittyFileTransferOversize => write!(f, "KittyFileTransferOversize"),
+            Self::KittyClipboardOversize => write!(f, "KittyClipboardOversize"),
         }
     }
 }
@@ -1299,6 +1309,22 @@ mod tests {
         assert_eq!(body.as_bytes(), b"5113;SECRETMARK");
         assert_eq!(body.len(), 15);
         assert!(!body.is_empty());
+    }
+
+    #[test]
+    fn oversize_variants_display_and_debug_carry_no_body() {
+        assert_eq!(
+            AnsiOscType::KittyFileTransferOversize.to_string(),
+            "KittyFileTransferOversize"
+        );
+        assert_eq!(
+            AnsiOscType::KittyClipboardOversize.to_string(),
+            "KittyClipboardOversize"
+        );
+        assert_eq!(
+            format!("{:?}", AnsiOscType::KittyClipboardOversize),
+            "KittyClipboardOversize"
+        );
     }
 
     #[test]

@@ -2093,7 +2093,22 @@ listed below.
     ignores. 146.12 aborts the write on it, and Task 102 decides per S8.
   - *Verification:* parser and handler tests that an over-cap packet yields exactly one
     oversize output carrying no body byte.
-  - *Scheduling:* Phase 0.
+  - *Scheduling:* Phase 0. **Done (2026-12-19):** `AnsiOscType::{KittyFileTransferOversize,
+    KittyClipboardOversize}`, emitted once wherever an overflowed 5113/5522 sequence ends (BEL,
+    `ESC \`, bare ESC, C1 ST, and a number caught at the terminator). The handler ignores them
+    with a body-free `debug!`. Other numbers are unchanged. The cap comment's arithmetic is
+    corrected (S16).
+- **102.C10 — A 5113/5522 packet cancelled by CAN or SUB is lost silently.**
+  - *Surface:* found while doing 102.C2. The parser's cancel path (`AnsiOscParserState::Cancelled`)
+    is separate from the overflow path.
+  - *Impact:* the same hazard as 102.C2, from a sender that aborts a packet mid-way: the rest of
+    a clipboard write can still decode, and a file can still end short.
+  - *Fix:* decide with the parsers whether a cancelled 5113/5522 packet emits a body-free
+    "packet lost" output (sharing 102.C2's variants or a sibling), and how 146.12 / 102.11 act
+    on it.
+  - *Verification:* a parser test per cancel byte, in the cap and over it.
+  - *Scheduling:* 102.6 (the 5113 parser) and 146.10 (the 5522 parser). Whichever lands first
+    adds the parser half for both numbers.
 - **102.C3 — An owner could not reach its running paced source (review S10).**
   - *Surface:* `paced_replies.rs`.
   - *Impact:* 102.15–102.16 and 146.14 must add to a running stream (the next file, an `EIO`,

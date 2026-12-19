@@ -270,6 +270,15 @@ impl TerminalHandler {
                     body.len()
                 );
             }
+            // A kitty file-transfer or clipboard packet that went over its cap
+            // and was dropped. Ignored for now; the protocol handlers act on
+            // it so a transfer or write is not completed from what remains.
+            AnsiOscType::KittyFileTransferOversize => {
+                tracing::debug!("OSC 5113 (kitty file transfer): packet over the cap");
+            }
+            AnsiOscType::KittyClipboardOversize => {
+                tracing::debug!("OSC 5522 (kitty clipboard): packet over the cap");
+            }
             // An OSC 133 A from any emitter. It carries nothing and can only
             // remove in-flight program-status records; this is its one
             // consumer, and the tagged `PromptStart` arm below must not also
@@ -1805,6 +1814,14 @@ mod tests {
                 events.iter().all(|(_, text)| !text.contains("ignored")),
                 "an over-cap packet must not be dispatched: {events:?}"
             );
+            // The handler is told once that a packet was lost.
+            let reports = events
+                .iter()
+                .filter(|(_, text)| {
+                    text.contains(&format!("OSC {number} (")) && text.contains("over the cap")
+                })
+                .count();
+            assert_eq!(reports, 1, "got: {events:?}");
         }
     }
 
