@@ -95,6 +95,9 @@ pub fn warn_unhandled(raw: &dyn Fn() -> String) {
 /// [`warn_unhandled`], emits nothing, and yields [`ParserOutcome::Finished`].
 /// [`TerminalOutput::Invalid`] is reserved for routed keys whose handler
 /// rejects their parameters.
+// Hot CSI path: keeps this inlinable into its caller regardless of how the
+// crate is split into codegen units.
+#[inline]
 pub fn dispatch_csi(
     key: CsiKey,
     params: &[u8],
@@ -126,6 +129,8 @@ pub fn dispatch_csi(
 }
 
 /// `CSI Ps ... <final>`: no prefix, no intermediate. `None` means no route.
+// Single-caller routing group on the hot CSI path; kept inlinable across codegen units.
+#[inline]
 fn plain(final_byte: u8, params: &[u8], output: &mut Vec<TerminalOutput>) -> Option<ParserOutcome> {
     let outcome = match final_byte {
         b'A' => ansi_parser_inner_csi_finished_cuu(params, output),
@@ -203,6 +208,8 @@ fn plain_modes_and_reports(
 }
 
 /// `CSI ? Ps ... <final>`.
+// Single-caller routing group on the hot CSI path; kept inlinable across codegen units.
+#[inline]
 fn question(
     final_byte: u8,
     params: &[u8],
@@ -256,6 +263,8 @@ fn is_single_param_five(params: &[u8]) -> bool {
 }
 
 /// `CSI > Ps ... <final>`.
+// Single-caller routing group on the hot CSI path; kept inlinable across codegen units.
+#[inline]
 fn greater(
     final_byte: u8,
     params: &[u8],
@@ -351,6 +360,8 @@ fn bang(final_byte: u8, params: &[u8], output: &mut Vec<TerminalOutput>) -> Opti
 }
 
 /// `CSI Ps $ <final>`.
+// Single-caller routing group on the hot CSI path; kept inlinable across codegen units.
+#[inline]
 fn dollar(
     final_byte: u8,
     params: &[u8],
@@ -364,6 +375,8 @@ fn dollar(
 }
 
 /// `CSI ? Ps $ <final>`.
+// Single-caller routing group on the hot CSI path; kept inlinable across codegen units.
+#[inline]
 fn question_dollar(
     final_byte: u8,
     params: &[u8],

@@ -2152,6 +2152,8 @@ listed below.
     update the "per R102" / "per R146" citations.
   - *Verification:* `rg 'R102\.|R146\.'` shows no number used twice.
   - *Scheduling:* when `main` (with PR #663) is merged into this branch, before 102.5 starts.
+  - *Resolved* in that merge: the records start at R102.11 and R146.10, and the citations name
+    the 102.5 / 146.1 records.
 - **102.C6 — Question: an over-cap 5113 packet cannot be attributed to a session (review S8).**
   - *Impact:* the spec bounds `data` chunks at 4096 bytes only in simple mode. It gives no chunk
     size for rsync deltas. A dropped `data` packet leaves a file silently short while `end_data`
@@ -2161,6 +2163,8 @@ listed below.
     oversize output carries a bounded prefix so the `id` can be recovered.
   - *Recommendation:* (1). It is body-free and the cap has 5 KB of slack.
   - *Scheduling:* maintainer ruling before 102.6; implemented in 102.11.
+  - *Maintainer ruling (2026-12-19):* option (1). 102.5 records kitten's rsync chunk size, and an
+    over-cap 5113 packet fails every send session that has a file open (102.11).
 - **102.C7 — Question: a budget refusal reads as the user's `Denied` (review S9).**
   - *Impact:* `refuse_dropped_command` and the GUI's eight-prompts-per-pane cap answer `Denied`,
     so 5113 would send "User refused the transfer" when nobody was asked, and 5522 cannot choose
@@ -2178,6 +2182,8 @@ listed below.
     5113/5522.
   - *Recommendation:* keep S8C1T framing (the repository rule) and record the deviation.
   - *Scheduling:* maintainer ruling; recorded in 102.20 / 146.19.
+  - *Maintainer ruling (2026-12-19):* keep S8C1T framing and record it as a deliberate
+    difference from kitty (102.20 / 146.19).
 - **102.C9 — Question: a paced stream starts after a following DA1 (review S14).**
   - *Impact:* a source started while a read is processed is first pumped at the end of the
     batch, so a DA1 later in the same read is answered first. Neither spec requires the order,
@@ -2186,6 +2192,7 @@ listed below.
   - *Recommendation:* the opening status of a no-prompt path goes through the owner's source and
     the handler pumps once right after starting a source, so it precedes a later DA1.
   - *Scheduling:* maintainer ruling; implemented in 146.14 and 102.9.
+  - *Maintainer ruling (2026-12-19):* deferred to 102.9 / 146.14, as recommended.
 - **102.C11 — Adversarial review of Phase 0 (2026-12-19).** No blocking findings. All fixed
   except R7, which the maintainer accepted as implemented.
   - **R1:** the paced retry has its own select arm (`paced_deadline_for`, `run_paced_retry`), so
@@ -2235,7 +2242,33 @@ listed below.
     base `recycle_csi_buffers` and `dispatch_csi` are inlined into `ansiparser_inner_csi`,
     while at head both are out-of-line symbols (`ansiparser_inner_csi` -1.62%,
     `recycle_csi_buffers` +1.31%, `dispatch_csi` +0.72%). The crate's codegen-unit layout
-    shifted as it grew. Below the 15% stop; reported to the maintainer.
+    shifted as it grew. Below the 15% stop; reported to the maintainer. Superseded by 102.C12:
+    the orchestrator's pinned re-check put it at +17–21%, and the outlining is now reverted.
+- **102.C12 — Restore inlining on the CSI dispatch path (2026-12-19).**
+  - *Cause:* Phase 0's new modules re-partitioned the crate's codegen units. `dispatch_csi`, its
+    five routing helpers (`plain`, `question`, `greater`, `dollar`, `question_dollar`) and
+    `recycle_csi_buffers` became out-of-line calls, and the `format_raw_csi` closure gained a
+    vtable shim. A build with one codegen unit inlines them again, which confirms the cause.
+  - *Fix:* `#[inline]` on those seven functions, so they stay inlinable however the crate is
+    split. No parser source changed otherwise. `ansiparser_inner_csi` is 2377 bytes (base 2384)
+    and `push_to_limit` is 11105 bytes (base 11105). No CSI, parser or `handle_data` symbol now
+    exists in only one of the two binaries. The OSC parser symbols are larger, from Phase 0's
+    OSC additions; their benches are flat.
+  - *Measurement caveat:* these parser rows are bimodal per process. The same binary runs
+    `default_modes` at about 0.95 ms or about 1.09 ms depending on address layout (ASLR, and the
+    stack offset set by the arguments), so min-of-N compares whichever side drew the fast mode.
+    With ASLR off and identical arguments, results repeat within 0.5%:
+
+    | Row (ASLR off, core 10)      | Base     | Before fix | Fixed    |
+    | ---------------------------- | -------- | ---------- | -------- |
+    | `default_modes_80x24`        | 1.087 ms | 1.116 ms   | 1.080 ms |
+    | `parse_sgr_heavy`            | 53.2 µs  | 43.3 µs    | 43.1 µs  |
+    | `handle_incoming_data_cjk`   | 116.2 µs | 118.3 µs   | 118.0 µs |
+
+    In another ASLR-off run, with a longer filter argument, `default_modes` came out 12.6% faster
+    than base and `parse_sgr_heavy` 6.5% slower. Every other parser, flood and snapshot row was
+    within ±5% of base. The `parse_sgr_heavy` "18% faster" in the gate above is the same layout
+    effect, not a gain.
 - **S12 (fixed):** CB4 in Task 133's list is master-only text and is now labelled "(master)".
 - **S16:** the 16 KiB cap comment counted the path as 4096 raw bytes; on the wire it is base64
   (5464 bytes), and the cap still holds. Fixed with 102.C2.
@@ -2243,7 +2276,7 @@ listed below.
 ### 102.5 — Tie-breaker lookup (read-only)
 
 - **Scope:** no code. The spec, plus kitty's and the kitten's observable behaviour (clean room).
-- **What:** record as R102.1 onward:
+- **What:** record as R102.11 onward (numbered after the maintainer rulings R102.1–R102.10):
   - Whether the kitten accepts padded base64 in replies.
   - The exact status strings for each error.
   - The reply, if any, for: an unknown action; a missing required key; a chunk over 4096 bytes; a
@@ -2279,7 +2312,7 @@ listed below.
   - `base64_string` values accept padded or unpadded input, and must be UTF-8.
   - `n` follows FM1's limits.
   - `d` decodes to at most 4096 bytes (FS6).
-  - `FtReply` serialises with `encode_unpadded`, per R102 on padding.
+  - `FtReply` serialises with `encode_unpadded`, per the 102.5 records on padding.
   - Errors follow R102.
 - **Tests:**
   - The spec's example `ac=send;id=test;n=c29tZWZpbGU=;sz=3;d=AQID`.
@@ -2399,7 +2432,7 @@ listed below.
   - FX7.
 - **Tests:**
   - A tree with a hard link and both kinds of symlink.
-  - An untranslatable target, per R102.
+  - An untranslatable target, per the 102.5 records.
   - A symlink sent earlier in the session never redirects a later write (FX7).
   - Metadata is applied, and omitted metadata is not.
 
@@ -2434,7 +2467,7 @@ listed below.
   - The delta is applied into the temporary file.
 - **Tests:**
   - An update of an existing file.
-  - A missing destination falls back per R102.
+  - A missing destination falls back per the 102.5 records.
   - A symlink or multi-link destination is never used as the rsync basis.
   - The signature is paced under a stalled writer.
 
@@ -2730,7 +2763,7 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
 
 - **Scope:** no code. xterm's `ctlseqs` and `charproc.c` (cited, never copied), the kitty spec, and
   kitty's observable behaviour (clean room).
-- **What:** record as R146.1 onward:
+- **What:** record as R146.10 onward (numbered after the maintainer rulings R146.1–R146.9):
   - **OSC 52 in xterm:** how each selection character maps (`c`, `p`, `q`, `s`, `0`–`7`),
     including the default when `Pc` is empty and what `s` means; whether empty data clears; what
     invalid base64 and non-UTF-8 data do; and the reply format for several selections.
@@ -2773,7 +2806,7 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - `docs/vt/sequences/osc/osc-52.toml`.
   - Tests.
 - **What:**
-  - O52a–O52d per R146.
+  - O52a–O52d per the 146.1 records.
   - A selection with no backend support (PRIMARY off Linux): queries reply with an empty payload,
     and writes are ignored.
   - The raw-body `debug!` line goes, unless the merged 186.C4 fix already removed it.
@@ -2781,8 +2814,8 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - Each selection character.
   - Selections `0`–`7`.
   - The all-digit payload `1234` is written.
-  - Empty data per R146.
-  - Non-UTF-8 data per R146.
+  - Empty data per the 146.1 records.
+  - Non-UTF-8 data per the 146.1 records.
   - A PRIMARY query and a PRIMARY write.
   - Framed replies.
   - No payload in any log line.
