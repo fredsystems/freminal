@@ -1101,37 +1101,28 @@ mod tests {
 
     // ---------- spawn_loader (end-to-end) ----------
 
-    fn wait_for_seed(slot: &SharedSeededHistory, min_seq: u32) -> Arc<SeededHistory> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            let snap = slot.load_full();
-            if snap.seq >= min_seq && (snap.seq > 0 || !snap.entries.is_empty()) {
-                return snap;
-            }
-            if std::time::Instant::now() >= deadline {
-                return snap;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+    /// A wake closure for a loader, plus the receiver that observes it.
+    fn completion_signal() -> (
+        impl FnOnce() + Send + 'static,
+        std::sync::mpsc::Receiver<()>,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (
+            move || {
+                let _ = tx.send(());
+            },
+            rx,
+        )
     }
 
-    /// Wait for the slot to receive any publication at all (any seq) by
-    /// polling the entries vector.  Used in tests where the loader's seq
-    /// matches the initial value (seq=0).
-    fn wait_for_first_publication(slot: &SharedSeededHistory) -> Arc<SeededHistory> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            let snap = slot.load_full();
-            // Distinguish "freshly-published-empty" from the initial
-            // default by checking that the loader has had time to run.
-            if !snap.entries.is_empty() {
-                return snap;
-            }
-            if std::time::Instant::now() >= deadline {
-                return snap;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+    /// Block until the loader has published.  The wake runs after the
+    /// publication; if the thread fails to spawn or panics, the closure and
+    /// its sender are dropped, so `recv` returns an error instead of
+    /// hanging.  No deadline is needed, and a wall-clock one would only make
+    /// the test fail on a loaded machine where the thread is slow to run.
+    fn wait_for_loader(rx: &std::sync::mpsc::Receiver<()>) {
+        rx.recv()
+            .expect("the loader thread exited without publishing");
     }
 
     #[test]
@@ -1145,13 +1136,15 @@ mod tests {
         ))
         .collect();
         let slot: SharedSeededHistory = new_seeded_history();
+        let (wake, done) = completion_signal();
         spawn_loader(
             PathBuf::from("/bin/bash"),
             env_snapshot,
             Arc::clone(&slot),
-            || {},
+            wake,
         );
-        let loaded = wait_for_first_publication(&slot);
+        wait_for_loader(&done);
+        let loaded = slot.load_full();
         assert_eq!(loaded.seq, SEED_SEQ_ENV);
         assert_eq!(
             loaded.entries.as_ref(),
@@ -1163,20 +1156,19 @@ mod tests {
     fn spawn_loader_populates_empty_for_unknown_shell() {
         let env_snapshot: HashMap<String, String> = HashMap::new();
         let slot: SharedSeededHistory = new_seeded_history();
+        // The initial slot is already empty at the env sequence, so an
+        // empty result would pass even if the loader never ran.  Seed it
+        // with a stale entry so only the loader's own empty publication
+        // can make the assertions below hold.
+        publish_seeded(&slot, SEED_SEQ_ENV, vec!["stale".to_owned()]);
+        let (wake, done) = completion_signal();
         spawn_loader(
             PathBuf::from("/usr/bin/python"),
             env_snapshot,
             Arc::clone(&slot),
-            || {},
+            wake,
         );
-        // Loader still publishes (empty) at seq=0; poll until the seq is
-        // observed at the published value.  We can't distinguish
-        // initial-empty from loader-empty by entries alone, so wait for
-        // a brief moment and confirm the slot is consistent.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        while std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        wait_for_loader(&done);
         let loaded = slot.load_full();
         assert_eq!(loaded.seq, SEED_SEQ_ENV);
         assert!(loaded.entries.is_empty());
@@ -1207,9 +1199,7 @@ mod tests {
                 let _ = tx.send(seen_by_wake.load_full());
             },
         );
-        let at_wake = rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("the loader must call its wake");
+        let at_wake = rx.recv().expect("the loader must call its wake");
         assert_eq!(at_wake.entries.as_ref(), &vec!["alpha".to_owned()]);
     }
 
@@ -1227,8 +1217,7 @@ mod tests {
                 let _ = tx.send(());
             },
         );
-        rx.recv_timeout(std::time::Duration::from_secs(5))
-            .expect("the loader must call its wake");
+        rx.recv().expect("the loader must call its wake");
     }
 
     #[test]
@@ -1247,9 +1236,7 @@ mod tests {
                 let _ = tx.send(seen_by_wake.load_full());
             },
         );
-        let at_wake = rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("the loader must call its wake");
+        let at_wake = rx.recv().expect("the loader must call its wake");
         assert_eq!(at_wake.seq, SEED_SEQ_OSC);
         assert_eq!(at_wake.entries.as_ref(), &vec!["from-osc".to_owned()]);
     }
@@ -1271,8 +1258,10 @@ mod tests {
         let hist = tmp.path().join(".bash_history");
         std::fs::write(&hist, "from-osc-only\n").expect("write");
         let slot: SharedSeededHistory = new_seeded_history();
-        spawn_loader_with_path(PathBuf::from("/bin/bash"), hist, Arc::clone(&slot), || {});
-        let loaded = wait_for_seed(&slot, SEED_SEQ_OSC);
+        let (wake, done) = completion_signal();
+        spawn_loader_with_path(PathBuf::from("/bin/bash"), hist, Arc::clone(&slot), wake);
+        wait_for_loader(&done);
+        let loaded = slot.load_full();
         assert_eq!(loaded.seq, SEED_SEQ_OSC);
         assert_eq!(loaded.entries.as_ref(), &vec!["from-osc-only".to_owned()]);
     }
@@ -1297,22 +1286,25 @@ mod tests {
             tmp.path().to_str().expect("utf8").to_owned(),
         ))
         .collect();
+        let (env_wake, env_done) = completion_signal();
         spawn_loader(
             PathBuf::from("/bin/bash"),
             env_snapshot,
             Arc::clone(&slot),
-            || {},
+            env_wake,
         );
-        let _ = wait_for_first_publication(&slot);
+        wait_for_loader(&env_done);
 
         // OSC load second.
+        let (osc_wake, osc_done) = completion_signal();
         spawn_loader_with_path(
             PathBuf::from("/bin/bash"),
             osc_hist,
             Arc::clone(&slot),
-            || {},
+            osc_wake,
         );
-        let loaded = wait_for_seed(&slot, SEED_SEQ_OSC);
+        wait_for_loader(&osc_done);
+        let loaded = slot.load_full();
         assert_eq!(loaded.seq, SEED_SEQ_OSC);
         assert_eq!(loaded.entries.as_ref(), &vec!["osc-entry".to_owned()]);
     }
@@ -1389,8 +1381,10 @@ mod tests {
         let hist = tmp.path().join(".zsh_history");
         std::fs::write(&hist, ": 1700000000:0;ls\n").expect("write");
         let slot: SharedSeededHistory = new_seeded_history();
-        spawn_loader_with_path(PathBuf::from("/bin/sh"), hist, Arc::clone(&slot), || {});
-        let loaded = wait_for_seed(&slot, SEED_SEQ_OSC);
+        let (wake, done) = completion_signal();
+        spawn_loader_with_path(PathBuf::from("/bin/sh"), hist, Arc::clone(&slot), wake);
+        wait_for_loader(&done);
+        let loaded = slot.load_full();
         assert_eq!(loaded.entries.as_ref(), &vec!["ls".to_owned()]);
     }
 
