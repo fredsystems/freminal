@@ -94,6 +94,12 @@ mod graphics_kitty;
 mod graphics_sixel;
 mod input_reporting_reset;
 pub use input_reporting_reset::InputReportingReset;
+mod kitty_clipboard;
+use kitty_clipboard::KittyClipboardWrite;
+pub use kitty_clipboard::{
+    MAX_KITTY_CLIPBOARD_MIME_BYTES, MAX_KITTY_CLIPBOARD_WRITE_BYTES,
+    MAX_KITTY_CLIPBOARD_WRITE_TYPES, is_text_plain_spelling,
+};
 mod kitty_keyboard_stack;
 mod kitty_placement_size;
 mod multi_cursor;
@@ -512,6 +518,12 @@ pub struct TerminalHandler {
     /// Terminal-scoped and not reset: a transfer is not screen state, so RIS
     /// and DECSTR leave it running.
     paced_replies: PacedReplies,
+    /// The kitty clipboard write (`OSC 5522`) being collected, if any.
+    ///
+    /// Terminal-scoped, not [`ScreenScoped`]. RIS drops a write in flight
+    /// without an answer, as it does the other in-flight transfers; DECSTR
+    /// keeps it, as it keeps them.
+    kitty_clipboard_write: KittyClipboardWrite,
 }
 
 impl TerminalHandler {
@@ -612,6 +624,7 @@ impl TerminalHandler {
             multi_cursor: multi_cursor::MultiCursorState::default(),
             consent_requests: ConsentRequests::new(),
             paced_replies: PacedReplies::new(),
+            kitty_clipboard_write: KittyClipboardWrite::default(),
         }
     }
 

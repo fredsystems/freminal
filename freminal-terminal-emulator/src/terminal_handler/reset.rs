@@ -15,6 +15,8 @@
 //! `TerminalState` owns a further slice of reset state (DECCKM, DECNKM, the
 //! parser) and resets it itself.
 
+use std::time::Instant;
+
 use freminal_buffer::buffer::Buffer;
 use freminal_common::buffer_states::{
     charset::CharsetState,
@@ -32,8 +34,9 @@ use freminal_common::buffer_states::{
 };
 
 use super::{
-    KittyKeyboardStack, KittyTransfer, MultipartImageState, PointerShapeStack, ScreenScoped,
-    TerminalHandler, Vt52SavedModes, cursor_ops::SavedDecscState, notify_99::PendingOsc99,
+    KittyClipboardWrite, KittyKeyboardStack, KittyTransfer, MultipartImageState, PointerShapeStack,
+    ScreenScoped, TerminalHandler, Vt52SavedModes, cursor_ops::SavedDecscState,
+    notify_99::PendingOsc99,
 };
 
 /// Which reset [`TerminalHandler::reset`] performs.
@@ -71,6 +74,23 @@ fn reset_in_flight_transfers(
     *multipart_state = None;
     *kitty_transfer = KittyTransfer::Idle;
     pending_osc99.clear();
+}
+
+/// RIS re-enables column-mode switching and forgets the width saved before a
+/// DECCOLM switch.
+const fn reset_column_mode(
+    allow_column_mode_switch: &mut AllowColumnModeSwitch,
+    pre_deccolm_width: &mut Option<usize>,
+) {
+    *allow_column_mode_switch = AllowColumnModeSwitch::AllowColumnModeSwitch;
+    *pre_deccolm_width = None;
+}
+
+/// Both resets return the progress report to its default and forget when it
+/// was last updated.
+fn reset_progress(progress: &mut ProgressReport, progress_updated_at: &mut Option<Instant>) {
+    *progress = ProgressReport::default();
+    *progress_updated_at = None;
 }
 
 /// Both resets empty the pointer-shape and kitty keyboard stacks of both
@@ -204,6 +224,7 @@ impl TerminalHandler {
             multi_cursor,
             consent_requests: _, // not screen state; a reset must not orphan a shown prompt: survives both
             paced_replies: _, // a transfer is not screen state; a reset must not truncate one: survives both
+            kitty_clipboard_write,
         } = self;
 
         // ── Reset by both kinds ──────────────────────────────────────────
@@ -214,8 +235,7 @@ impl TerminalHandler {
         // The theme inside `color_state` is configuration: it survives both.
         color_state.reset_palette_all();
         clear_stacks(pointer_shape_stack, kitty_keyboard_stack);
-        *progress = ProgressReport::default();
-        *progress_updated_at = None;
+        reset_progress(progress, progress_updated_at);
         *modify_other_keys_level = 0;
         *insert_mode = Irm::Replace;
         *nrc_mode = Decnrcm::NrcDisabled;
@@ -235,11 +255,15 @@ impl TerminalHandler {
                 }
                 *last_graphic_char = None;
                 reset_shell_integration_state(ftcs_state, last_exit_code, running_command_fid);
-                *allow_column_mode_switch = AllowColumnModeSwitch::AllowColumnModeSwitch;
-                *pre_deccolm_width = None;
+                reset_column_mode(allow_column_mode_switch, pre_deccolm_width);
                 // Foreground, background, cursor and selection overrides.
                 color_state.reset_dynamic_all();
                 reset_in_flight_transfers(multipart_state, kitty_transfer, pending_osc99);
+                // A kitty clipboard write being collected is dropped
+                // unanswered, like the other in-flight transfers: the packets
+                // that would complete it were sent to a terminal that no
+                // longer holds the state they continue. DECSTR keeps it.
+                *kitty_clipboard_write = KittyClipboardWrite::Idle;
                 // Program Status Protocol, "Records and ids": RIS removes every record.
                 program_status.clear_all();
                 // Both screens' placement stores (relative and virtual

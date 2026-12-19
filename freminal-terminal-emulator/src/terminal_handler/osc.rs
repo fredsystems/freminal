@@ -253,6 +253,21 @@ impl TerminalHandler {
             // OSC 7501 — Program Status: apply a validated report, or answer
             // the query with the bare `?`.
             AnsiOscType::ProgramStatus(command) => self.handle_program_status(command),
+            // OSC 5522 — kitty clipboard. A parsed packet drives the write
+            // state machine (reads are not handled yet). A packet over its cap
+            // or cut by CAN or SUB cannot complete a write in flight, so it
+            // aborts one; with none in flight it is ignored. Nothing of a
+            // packet is logged: the payload, `mime`, `name` and `pw` may be
+            // clipboard content, a file name or a password.
+            AnsiOscType::KittyClipboard(parse) => self.handle_kitty_clipboard(parse),
+            AnsiOscType::KittyClipboardOversize => {
+                tracing::debug!("OSC 5522 (kitty clipboard): packet over the cap");
+                self.abort_kitty_clipboard_write_on_lost_packet();
+            }
+            AnsiOscType::KittyClipboardCancelled => {
+                tracing::debug!("OSC 5522 (kitty clipboard): packet cancelled");
+                self.abort_kitty_clipboard_write_on_lost_packet();
+            }
             // OSC 5113 — recognised and size-capped, not yet implemented.
             // Ignored, with the body's length and nothing of its content (a
             // path or file data may be in it).
@@ -262,27 +277,11 @@ impl TerminalHandler {
                     body.len()
                 );
             }
-            // OSC 5522 — a parsed packet, not yet acted on. Ignored, logging
-            // nothing of it: the payload, `mime`, `name` and `pw` may be
-            // clipboard content, a file name or a password.
-            AnsiOscType::KittyClipboard(_) => {
-                tracing::debug!("OSC 5522 (kitty clipboard) packet ignored");
-            }
-            // A kitty file-transfer or clipboard packet that went over its cap
-            // or was cut by CAN or SUB, and was dropped. Ignored for now; the
-            // protocol handlers act on it so a transfer or write is not
-            // completed from what remains.
             AnsiOscType::KittyFileTransferOversize => {
                 tracing::debug!("OSC 5113 (kitty file transfer): packet over the cap");
             }
-            AnsiOscType::KittyClipboardOversize => {
-                tracing::debug!("OSC 5522 (kitty clipboard): packet over the cap");
-            }
             AnsiOscType::KittyFileTransferCancelled => {
                 tracing::debug!("OSC 5113 (kitty file transfer): packet cancelled");
-            }
-            AnsiOscType::KittyClipboardCancelled => {
-                tracing::debug!("OSC 5522 (kitty clipboard): packet cancelled");
             }
             // An OSC 133 A from any emitter. It carries nothing and can only
             // remove in-flight program-status records; this is its one
@@ -1776,12 +1775,14 @@ mod tests {
 
     #[test]
     fn kitty_file_transfer_and_clipboard_are_ignored_without_logging_the_body() {
+        // A 5522 packet without a `type` is dropped by the clipboard state
+        // machine without a log line of its own.
         for (number, ignore_line) in [
             (
                 "5113",
-                "OSC 5113 (kitty file transfer) ignored: body length ",
+                Some("OSC 5113 (kitty file transfer) ignored: body length "),
             ),
-            ("5522", "OSC 5522 (kitty clipboard) packet ignored"),
+            ("5522", None),
         ] {
             let seq = format!("\x1b]{number};id=SECRETMARK;SECRETMARK\x07");
             let events = feed_and_capture(seq.as_bytes());
@@ -1795,10 +1796,12 @@ mod tests {
             );
             // The handler's own line names the protocol (and the length, for
             // the unparsed 5113 body) and nothing else.
-            assert!(
-                events.iter().any(|(_, text)| text.contains(ignore_line)),
-                "no ignore line for {number}: {events:?}"
-            );
+            if let Some(ignore_line) = ignore_line {
+                assert!(
+                    events.iter().any(|(_, text)| text.contains(ignore_line)),
+                    "no ignore line for {number}: {events:?}"
+                );
+            }
         }
     }
 

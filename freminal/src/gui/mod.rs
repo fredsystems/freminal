@@ -64,6 +64,7 @@ mod host_capabilities;
 mod hot_reload;
 mod hover_cursor;
 pub(crate) mod icons;
+mod kitty_clipboard;
 mod layout_ops;
 mod layout_picker;
 mod link_open;

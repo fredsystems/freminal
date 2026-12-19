@@ -8,6 +8,7 @@ use std::num::NonZeroUsize;
 use thiserror::Error;
 
 use super::consent::{ConsentId, ConsentProtocol, SessionChoice};
+use super::kitty_clipboard::{ClipboardLocation, RequestTag};
 use super::osc99_notification::{Notification99Data, Osc99ControlKind};
 
 /// Category of a desktop/in-app notification.
@@ -145,6 +146,74 @@ impl Osc52Payload {
 impl std::fmt::Debug for Osc52Payload {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Osc52Payload(<{} bytes>)", self.0.len())
+    }
+}
+
+/// What a finished kitty clipboard write (`OSC 5522`) offers: the bytes of each
+/// MIME type, in the order they were sent, and the aliases that point one type
+/// name at another's bytes.
+///
+/// The terminal handler has already decoded the base64 and checked every name
+/// (non-empty, printable ASCII, within the length cap), so a name is a plain
+/// `String`; the consumer still validates it with its own type before use.
+/// The bytes are clipboard content a program chose, so `Debug` shows counts and
+/// a byte total only.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct KittyClipboardWriteData {
+    entries: Vec<KittyWriteEntry>,
+    aliases: Vec<KittyWriteAlias>,
+}
+
+/// One MIME type of a kitty clipboard write: its name and its bytes.
+pub type KittyWriteEntry = (String, Vec<u8>);
+
+/// One alias of a kitty clipboard write: `(alias, target)`.
+pub type KittyWriteAlias = (String, String);
+
+impl KittyClipboardWriteData {
+    /// Wrap `entries` (`(mime, bytes)`) and `aliases` (`(alias, target)`).
+    #[must_use]
+    pub const fn new(entries: Vec<KittyWriteEntry>, aliases: Vec<KittyWriteAlias>) -> Self {
+        Self { entries, aliases }
+    }
+
+    /// The `(mime, bytes)` pairs, in the order they were sent.
+    #[must_use]
+    pub fn entries(&self) -> &[KittyWriteEntry] {
+        &self.entries
+    }
+
+    /// Take the `(mime, bytes)` pairs and the `(alias, target)` pairs, so the
+    /// bytes can move on without a copy.
+    #[must_use]
+    pub fn into_parts(self) -> (Vec<KittyWriteEntry>, Vec<KittyWriteAlias>) {
+        (self.entries, self.aliases)
+    }
+
+    /// The `(alias, target)` pairs.
+    #[must_use]
+    pub fn aliases(&self) -> &[KittyWriteAlias] {
+        &self.aliases
+    }
+
+    /// The bytes of every entry, summed.
+    #[must_use]
+    pub fn total_bytes(&self) -> usize {
+        self.entries
+            .iter()
+            .fold(0, |sum, (_, bytes)| sum.saturating_add(bytes.len()))
+    }
+}
+
+impl std::fmt::Debug for KittyClipboardWriteData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "KittyClipboardWriteData(<{} types, {} bytes, {} aliases>)",
+            self.entries.len(),
+            self.total_bytes(),
+            self.aliases.len()
+        )
     }
 }
 
@@ -334,6 +403,20 @@ pub enum WindowManipulation {
     /// OSC 52 clipboard set: the locations to write and the decoded bytes,
     /// which are not necessarily text. Empty bytes clear the locations.
     SetClipboard(Osc52Selection, Osc52Payload),
+    /// A finished kitty clipboard write (`OSC 5522`): the selection to set and
+    /// everything the program offered for it.
+    ///
+    /// The GUI applies the write under `[security] allow_clipboard_write` and
+    /// answers it with a `GuiReply::KittyClipboardWrite` echoing `tag`, so it
+    /// travels in the Report class.
+    SetClipboardContent {
+        /// The request's `id`, echoed in the reply.
+        tag: Option<RequestTag>,
+        /// The selection to write.
+        location: ClipboardLocation,
+        /// The data and aliases offered.
+        data: KittyClipboardWriteData,
+    },
     /// OSC 52 clipboard query that policy permits: the locations asked about.
     /// The GUI reads each and responds, once per location, with
     /// `OSC 52 ; <c or p> ; <base64> ST`.
@@ -591,6 +674,41 @@ mod tests {
         let shown = format!("{command:?} {command:#?}");
         assert!(!shown.contains("SECRET"), "{shown}");
         assert!(!shown.contains("83"), "no decimal byte list: {shown}");
+    }
+
+    #[test]
+    fn kitty_clipboard_write_data_debug_shows_counts_and_no_byte_or_name() {
+        let data = KittyClipboardWriteData::new(
+            vec![
+                ("secret/type".to_owned(), b"SECRETDATA".to_vec()),
+                ("other/type".to_owned(), vec![1, 2]),
+            ],
+            vec![("alias/name".to_owned(), "secret/type".to_owned())],
+        );
+        assert_eq!(data.total_bytes(), 12);
+        let command = WindowManipulation::SetClipboardContent {
+            tag: RequestTag::sanitise(b"TAGSECRET"),
+            location: ClipboardLocation::Clipboard,
+            data,
+        };
+        let shown = format!("{command:?} {command:#?}");
+        assert!(shown.contains("2 types, 12 bytes, 1 aliases"), "{shown}");
+        for secret in ["SECRET", "secret", "alias/name", "other"] {
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
+    }
+
+    #[test]
+    fn kitty_clipboard_write_data_parts_move_out_unchanged() {
+        let data = KittyClipboardWriteData::new(
+            vec![("a/b".to_owned(), vec![9])],
+            vec![("c/d".to_owned(), "a/b".to_owned())],
+        );
+        assert_eq!(data.entries(), [("a/b".to_owned(), vec![9])]);
+        assert_eq!(data.aliases(), [("c/d".to_owned(), "a/b".to_owned())]);
+        let (entries, aliases) = data.into_parts();
+        assert_eq!(entries, vec![("a/b".to_owned(), vec![9])]);
+        assert_eq!(aliases, vec![("c/d".to_owned(), "a/b".to_owned())]);
     }
 
     #[test]

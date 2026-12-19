@@ -15,11 +15,14 @@ use freminal_common::config::{BellMode, ClipboardWritePolicy, SecurityConfig};
 use freminal_common::gui_theme::GuiTheme;
 use freminal_common::send_or_log;
 use freminal_common::themes::ThemePalette;
-use freminal_terminal_emulator::io::{GuiReply, InputEvent, WindowCommand, WindowStateReport};
+use freminal_terminal_emulator::io::{
+    GuiReply, InputEvent, KittyClipboardStatus, WindowCommand, WindowStateReport,
+};
 
 use crate::gui::chrome_style;
 use crate::gui::clipboard_reads::{Osc52Query, Osc52Write};
 use crate::gui::consent::{ConsentArrival, ConsentOrigin, ConsentWireEvent, ReplyPath};
+use crate::gui::kitty_clipboard::{KittyWriteRequest, admit_write};
 use crate::gui::notifications::{NotificationRequest, Osc99Control};
 use crate::gui::osc99::{
     Osc99ControlRequest, Osc99DisplayRequest, Osc99IconPrime, Osc99PaneContext, Osc99Request,
@@ -220,6 +223,7 @@ const fn is_mutating_window_op(op: &WindowManipulation) -> bool {
         | WindowManipulation::SaveWindowTitleToStack(_)
         | WindowManipulation::RestoreWindowTitleFromStack(_)
         | WindowManipulation::SetClipboard(_, _)
+        | WindowManipulation::SetClipboardContent { .. }
         | WindowManipulation::QueryClipboard(_)
         | WindowManipulation::ClipboardReadDenied
         | WindowManipulation::Bell
@@ -448,6 +452,9 @@ pub(super) struct Osc52Events {
     /// Permitted clipboard writes. Like the queries they wait for the caller,
     /// which has the window handle the windowing layer's clipboard needs.
     pub(super) writes: Vec<Osc52Write>,
+    /// Permitted kitty clipboard writes (`OSC 5522`), waiting for the same
+    /// caller for the same reason.
+    pub(super) kitty_writes: Vec<KittyWriteRequest>,
 }
 
 /// Maps an [`Osc52ToastEvent`] to the `(title, detail)` pair used for the
@@ -862,6 +869,38 @@ pub(super) fn handle_window_manipulation(
                 }
             }
 
+            // Kitty clipboard write (OSC 5522) that the PTY thread finished
+            // collecting. It follows the same `allow_clipboard_write` rule as
+            // an OSC 52 write, with no prompt, but unlike OSC 52 the program
+            // is answered: `EPERM` when the policy refuses, `EINVAL` when a
+            // name is unusable. A permitted write waits for a caller with a
+            // window handle, which answers it once the clipboard has taken the
+            // data.
+            WindowManipulation::SetClipboardContent {
+                tag,
+                location,
+                data,
+            } => {
+                let admitted = if clipboard_write_permitted(flags) {
+                    admit_write(reply_tx, tag.clone(), location, data)
+                } else {
+                    tracing::debug!(
+                        "OSC 5522 clipboard write ({} bytes) dropped by policy {:?} (pane active: {}, window focused: {})",
+                        data.total_bytes(),
+                        flags.clipboard_write,
+                        flags.is_active,
+                        flags.window_focused
+                    );
+                    Err(KittyClipboardStatus::Eperm)
+                };
+                match admitted {
+                    Ok(request) => osc52_events.kitty_writes.push(request),
+                    Err(status) => {
+                        send_gui_reply(reply_tx, GuiReply::KittyClipboardWrite { tag, status });
+                    }
+                }
+            }
+
             // OSC 52 clipboard query the PTY thread found permitted: read the
             // system clipboard. The read is asynchronous, so the query is
             // queued and answered when the text arrives.
@@ -1086,7 +1125,9 @@ mod window_manipulation_reply_tests {
         Osc52Location, Osc52Selection, WindowManipulation,
     };
     use freminal_common::config::{BellMode, ClipboardWritePolicy, SecurityConfig};
-    use freminal_terminal_emulator::io::{GuiReply, InputEvent, WindowCommand, WindowStateReport};
+    use freminal_terminal_emulator::io::{
+        GuiReply, InputEvent, KittyClipboardStatus, WindowCommand, WindowStateReport,
+    };
 
     /// Everything [`handle_window_manipulation`] produced for one frame, plus
     /// the pane's reply handle so a test controls its lifetime.
@@ -1097,6 +1138,8 @@ mod window_manipulation_reply_tests {
         osc52_queries: Vec<Osc52Query>,
         /// The OSC 52 writes left to carry out.
         osc52_writes: Vec<Osc52Write>,
+        /// The kitty clipboard writes left to start.
+        kitty_writes: Vec<crate::gui::kitty_clipboard::KittyWriteRequest>,
         /// Every OSC 99 request, in arrival order.
         osc99: Vec<Osc99Request>,
         /// The pane's only strong sender; dropping it models the pane closing.
@@ -1247,6 +1290,7 @@ mod window_manipulation_reply_tests {
             osc52_events: osc52_events.toasts,
             osc52_queries: osc52_events.queries,
             osc52_writes: osc52_events.writes,
+            kitty_writes: osc52_events.kitty_writes,
             osc99: osc99_requests,
             pane_handle: reply_tx,
         }
@@ -1553,6 +1597,107 @@ mod window_manipulation_reply_tests {
                 );
             }
         }
+    }
+
+    /// A finished kitty clipboard write of one `text/plain` entry, tagged `id`.
+    fn kitty_write_command(id: &str, mime: &str) -> WindowManipulation {
+        use freminal_common::buffer_states::kitty_clipboard::{ClipboardLocation, RequestTag};
+        use freminal_common::buffer_states::window_manipulation::KittyClipboardWriteData;
+        WindowManipulation::SetClipboardContent {
+            tag: RequestTag::sanitise(id.as_bytes()),
+            location: ClipboardLocation::Clipboard,
+            data: KittyClipboardWriteData::new(
+                vec![(mime.to_owned(), b"payload".to_vec())],
+                Vec::new(),
+            ),
+        }
+    }
+
+    fn kitty_write_answer(id: &str, status: KittyClipboardStatus) -> GuiReply {
+        GuiReply::KittyClipboardWrite {
+            tag: freminal_common::buffer_states::kitty_clipboard::RequestTag::sanitise(
+                id.as_bytes(),
+            ),
+            status,
+        }
+    }
+
+    fn flags_for(
+        policy: ClipboardWritePolicy,
+        role: PaneRole,
+        focus: WindowFocus,
+    ) -> WindowManipFlags {
+        WindowManipFlags {
+            allow_clipboard_read: false,
+            clipboard_write: policy,
+            is_active: matches!(role, PaneRole::Active),
+            window_focused: focus.is_focused(),
+            is_only_pane: true,
+            window_ops: WindowOpsPolicy::Refused,
+            consent_origin: crate::gui::consent::ConsentOrigin::first_for_test(),
+            osc99: test_osc99_context(),
+        }
+    }
+
+    #[test]
+    fn kitty_clipboard_write_follows_the_clipboard_write_policy_and_a_refusal_is_eperm() {
+        use ClipboardWritePolicy::{ActivePane, All, Off};
+        use PaneRole::{Active, Background};
+        use WindowFocus::{Focused, Unfocused};
+
+        // The same table the OSC 52 write follows: one rule for both.
+        for (policy, role, focus, permitted) in [
+            (ActivePane, Active, Focused, true),
+            (ActivePane, Active, Unfocused, false),
+            (ActivePane, Background, Focused, false),
+            (ActivePane, Background, Unfocused, false),
+            (All, Active, Focused, true),
+            (All, Active, Unfocused, true),
+            (All, Background, Focused, true),
+            (All, Background, Unfocused, true),
+            (Off, Active, Focused, false),
+            (Off, Active, Unfocused, false),
+            (Off, Background, Focused, false),
+            (Off, Background, Unfocused, false),
+        ] {
+            let drained = drain_commands_with_flags(
+                vec![kitty_write_command("k1", "text/plain")],
+                &flags_for(policy, role, focus),
+            );
+            let label = format!("{policy:?} {} {focus:?}", role_name(role));
+            if permitted {
+                assert_eq!(drained.kitty_writes.len(), 1, "{label}: queued");
+                assert!(drained.replies.is_empty(), "{label}: answered early");
+            } else {
+                assert!(drained.kitty_writes.is_empty(), "{label}: written");
+                assert_eq!(
+                    drained.replies,
+                    [kitty_write_answer("k1", KittyClipboardStatus::Eperm)],
+                    "{label}"
+                );
+            }
+            assert!(
+                drained.osc52_writes.is_empty(),
+                "{label}: an OSC 5522 write is not an OSC 52 write"
+            );
+        }
+    }
+
+    #[test]
+    fn a_kitty_clipboard_write_with_an_unusable_name_is_einval_even_when_permitted() {
+        let drained = drain_commands_with_flags(
+            vec![kitty_write_command("k2", "not a mime")],
+            &flags_for(
+                ClipboardWritePolicy::All,
+                PaneRole::Active,
+                WindowFocus::Focused,
+            ),
+        );
+        assert!(drained.kitty_writes.is_empty());
+        assert_eq!(
+            drained.replies,
+            [kitty_write_answer("k2", KittyClipboardStatus::Einval)]
+        );
     }
 
     const fn role_name(role: PaneRole) -> &'static str {

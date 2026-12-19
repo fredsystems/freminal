@@ -16,6 +16,8 @@
 //! The bodies the serialiser produces are byte-identical to the GUI's former
 //! hand-formatted strings, minus their 7-bit framing.
 
+use freminal_common::buffer_states::kitty_clipboard::RequestTag;
+
 /// Whether the window is minimized, as reported in answer to the `CSI 11 t`
 /// window-state query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +37,47 @@ pub enum Osc99CloseTracking {
     /// thread cannot watch for a close event). The report payload is
     /// `untracked`.
     Untracked,
+}
+
+/// How a kitty clipboard write (`OSC 5522`) ended, as the `status` of its
+/// reply.
+///
+/// The names are the protocol's own (`DONE` and the POSIX error codes it
+/// borrows), so [`Self::as_str`] is the text on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KittyClipboardStatus {
+    /// The clipboard took the data.
+    Done,
+    /// The data was malformed: bad base64, a bad MIME type, or a packet that
+    /// was cut or over the cap.
+    Einval,
+    /// The selection does not exist here (PRIMARY on a host without it).
+    Enosys,
+    /// The security policy refuses the write.
+    Eperm,
+    /// The clipboard cannot carry a type that was written, or the backend
+    /// failed.
+    Eio,
+    /// The write is over the terminal's size or type-count cap.
+    Efbig,
+    /// Another write from the pane is still waiting to be applied.
+    Ebusy,
+}
+
+impl KittyClipboardStatus {
+    /// The status as written after `status=`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "DONE",
+            Self::Einval => "EINVAL",
+            Self::Enosys => "ENOSYS",
+            Self::Eperm => "EPERM",
+            Self::Eio => "EIO",
+            Self::Efbig => "EFBIG",
+            Self::Ebusy => "EBUSY",
+        }
+    }
 }
 
 /// A reply that only the GUI thread can produce, destined for the application.
@@ -96,5 +139,12 @@ pub enum GuiReply {
         request_id: Option<String>,
         /// The ids of the notifications still live, comma-joined verbatim.
         live_ids: Vec<String>,
+    },
+    /// Kitty clipboard write answer: `OSC 5522 ; type=write:status=<S>[:id=<tag>] ST`.
+    KittyClipboardWrite {
+        /// The write's `id`, echoed when it had one.
+        tag: Option<RequestTag>,
+        /// How the write ended.
+        status: KittyClipboardStatus,
     },
 }

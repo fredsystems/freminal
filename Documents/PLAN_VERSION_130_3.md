@@ -3344,6 +3344,34 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - The write policy refuses an inactive pane (`EPERM`).
   - `id` is echoed.
   - The reply is S8C1T-framed.
+- **Done (2026-12-19).** `terminal_handler/kitty_clipboard.rs` holds the per-pane write state
+  machine: streaming decode per type (CE4), `walias`, CW7 replacement, CW4 discarding, and the
+  R146.14/R146.15 aborts (oversize, cancelled, bare item, too many keys, bad base64, missing
+  `mime`). The handler answers `EINVAL`, `EFBIG` (one byte past 64 MiB), `ENOSYS` (PRIMARY
+  unavailable, at once) and `EIO` itself. A finished write becomes
+  `WindowManipulation::SetClipboardContent` (`Debug` shows counts only). The GUI applies it
+  under `allow_clipboard_write` with OSC 52's policy evaluation (`EPERM` when refused, `EINVAL`
+  for an unusable MIME name) through `set_clipboard_content`, and `on_clipboard_write` answers
+  `GuiReply::KittyClipboardWrite` with `DONE` or `EIO` only after the backend write. Replies use
+  R146.24's layout and are S8C1T-framed.
+  - **Task-lead decisions:**
+    - A second finished write while one is outstanding at the GUI is refused with `EBUSY`
+      (CW2), because the admission class holds one per pane. Replacement of a write still
+      arriving (CW7) happens in the handler.
+    - On a `TextOnly` backend, `EIO` is sent as soon as a non-text type arrives and the whole
+      write is discarded.
+    - More than 64 types or aliases in one write is `EFBIG` (the write is well formed; the cap
+      is exceeded).
+    - RIS drops a write in flight without a reply. DECSTR keeps it, like the other in-flight
+      transfers.
+    - No toast for a 5522 write.
+  - **Outside the listed scope:** `terminal_handler/mod.rs` and `osc.rs` (module, field,
+    dispatch), `gui/mod.rs`, `clipboard_reads.rs`, `app_impl.rs` (`on_clipboard_write`),
+    `fuzz/fuzz_targets/gui_reply.rs` (exhaustive match on `GuiReply`).
+  - **Verification:** `cargo xtask test` (15,944; 38 handler tests in `tests/kitty_clipboard.rs`),
+    clippy, `check-windows`, `check-macos`, fuzz-replay. Callgrind against the previous commit:
+    `osc52` +0.66% (still −12.8% against the base), `osc_prompts` +0.27%, `parse_prompts`
+    +0.12%, the rest within ±3 Ir.
 
 ### 146.13 — Read path, GUI side
 

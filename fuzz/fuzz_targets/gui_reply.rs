@@ -33,16 +33,19 @@
 
 #![no_main]
 
+use freminal_common::buffer_states::kitty_clipboard::RequestTag;
 use freminal_common::buffer_states::modes::s8c1t::S8c1t;
 use freminal_common::pty_write::PtyWrite;
 use freminal_fuzz::check_reply_text;
 use freminal_terminal_emulator::interface::TerminalEmulator;
-use freminal_terminal_emulator::io::{GuiReply, Osc99CloseTracking, WindowStateReport};
+use freminal_terminal_emulator::io::{
+    GuiReply, KittyClipboardStatus, Osc99CloseTracking, WindowStateReport,
+};
 use libfuzzer_sys::fuzz_target;
 
 /// How many `GuiReply` variants the first input byte chooses between: the
 /// number of arms of [`variant_index`].
-const VARIANT_COUNT: u8 = 10;
+const VARIANT_COUNT: u8 = 11;
 
 /// The index `build_reply` gives each variant. The match has no wildcard, so a
 /// new `GuiReply` variant stops this target compiling until it is given an
@@ -59,6 +62,7 @@ const fn variant_index(reply: &GuiReply) -> u8 {
         GuiReply::Osc99Activation { .. } => 7,
         GuiReply::Osc99Closed { .. } => 8,
         GuiReply::Osc99Alive { .. } => 9,
+        GuiReply::KittyClipboardWrite { .. } => 10,
     }
 }
 
@@ -109,9 +113,21 @@ fn build_reply(variant: u8, x: usize, y: usize, pieces: &[&[u8]]) -> GuiReply {
                 Osc99CloseTracking::Untracked
             },
         },
-        _ => GuiReply::Osc99Alive {
+        9 => GuiReply::Osc99Alive {
             request_id: optional(0),
             live_ids: (1..pieces.len()).map(text).collect(),
+        },
+        _ => GuiReply::KittyClipboardWrite {
+            tag: pieces.first().and_then(|piece| RequestTag::sanitise(piece)),
+            status: [
+                KittyClipboardStatus::Done,
+                KittyClipboardStatus::Einval,
+                KittyClipboardStatus::Enosys,
+                KittyClipboardStatus::Eperm,
+                KittyClipboardStatus::Eio,
+                KittyClipboardStatus::Efbig,
+                KittyClipboardStatus::Ebusy,
+            ][x % 7],
         },
     }
 }

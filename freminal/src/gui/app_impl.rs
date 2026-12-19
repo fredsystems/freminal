@@ -1531,6 +1531,19 @@ impl freminal_windowing::App for FreminalGui {
         self.finish_clipboard_read(window_id, token, outcome, handle);
     }
 
+    /// The result of a clipboard write the GUI started: the answer to a kitty
+    /// clipboard write (`OSC 5522`). See [`super::kitty_clipboard`].
+    fn on_clipboard_write(
+        &mut self,
+        window_id: WindowId,
+        token: freminal_windowing::WriteToken,
+        _kind: freminal_windowing::SelectionKind,
+        result: Result<(), freminal_windowing::ClipboardError>,
+        _handle: &freminal_windowing::WindowHandle<'_>,
+    ) {
+        self.finish_clipboard_write(window_id, token, result);
+    }
+
     /// Free this window's GL objects while its context is current.
     ///
     /// For a close that went through `on_close_requested` the window's state

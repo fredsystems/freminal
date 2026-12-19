@@ -360,6 +360,9 @@ impl TerminalHandler {
                     .join(",");
                 self.write_osc_response(&format!("99;i={id}:p=alive;{list}"));
             }
+            GuiReply::KittyClipboardWrite { tag, status } => {
+                self.answer_kitty_clipboard_write(tag.as_ref(), *status);
+            }
         }
     }
 }

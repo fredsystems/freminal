@@ -41,11 +41,12 @@ use freminal_common::config::SecurityConfig;
 use freminal_terminal_emulator::io::{GuiReply, InputEvent};
 use freminal_windowing::{
     ClipboardContent, MimeSupport, MimeType, ReadOutcome, ReadToken, SelectionAvailability,
-    SelectionKind, WindowHandle, WindowId, pasted_text,
+    SelectionKind, WindowHandle, WindowId, WriteToken, pasted_text,
 };
 use tracing::debug;
 
 use super::FreminalGui;
+use super::kitty_clipboard::KittyWrites;
 use super::panes::PaneId;
 use super::rendering::{Osc52Events, Osc52ToastEvent, send_gui_reply};
 use super::view_state::{PasteGuardMode, PendingPaste};
@@ -298,15 +299,19 @@ pub(super) struct ClipboardReads {
     queued_writes: Vec<Osc52Write>,
     /// Requested reads, by the token the windowing layer returned.
     awaiting: HashMap<ReadToken, ReadPurpose>,
+    /// Kitty clipboard writes (`OSC 5522`): the ones waiting to be started and
+    /// the ones started and not yet answered.
+    kitty_writes: KittyWrites<WriteToken>,
 }
 
 impl ClipboardReads {
-    /// Take the OSC 52 queries and writes a drain collected, to be requested
-    /// and carried out by [`request_queued`] (the queries by
-    /// [`Self::request_queued`]).
+    /// Take the OSC 52 queries and writes, and the kitty clipboard writes, a
+    /// drain collected, to be requested and carried out by [`request_queued`]
+    /// (the queries by [`Self::request_queued`]).
     pub(super) fn queue_osc52_queries(&mut self, events: &mut Osc52Events) {
         self.queued.append(&mut events.queries);
         self.queued_writes.append(&mut events.writes);
+        self.kitty_writes.queue(&mut events.kitty_writes);
     }
 
     /// Take the writes [`Self::queue_osc52_queries`] collected.
@@ -478,6 +483,25 @@ impl FreminalGui {
         }
     }
 
+    /// Answer the kitty clipboard write that `token` started, with the
+    /// windowing layer's `result`, for
+    /// [`App::on_clipboard_write`](freminal_windowing::App::on_clipboard_write).
+    ///
+    /// A window that has been closed since has no record any more and the
+    /// result is dropped: its panes are gone, and so is whoever was waiting.
+    pub(super) fn finish_clipboard_write(
+        &mut self,
+        window_id: WindowId,
+        token: WriteToken,
+        result: Result<(), freminal_windowing::ClipboardError>,
+    ) {
+        let Some(win) = self.windows.get_mut(&window_id) else {
+            debug!("clipboard write finished after its window closed");
+            return;
+        };
+        win.clipboard_reads.kitty_writes.finish(token, result);
+    }
+
     /// Ask the windowing layer to read the clipboard for every OSC 52 query
     /// window `window_id` has queued. Cheap when none is.
     pub(super) fn request_queued_clipboard_reads(
@@ -527,6 +551,10 @@ pub(super) fn request_queued(
         .iter()
         .filter_map(|write| apply_osc52_write(write, window_id, handle))
         .collect();
+    win.clipboard_reads.kitty_writes.apply_queued(
+        |kind| handle.clipboard_supports(kind),
+        |kind, content| handle.set_clipboard_content(window_id, kind, content),
+    );
     win.clipboard_reads
         .request_queued(|kind| handle.request_clipboard_text(window_id, kind));
     toasts
@@ -586,6 +614,7 @@ mod tests {
             toasts: Vec::new(),
             queries,
             writes: Vec::new(),
+            kitty_writes: Vec::new(),
         }
     }
 
@@ -984,6 +1013,7 @@ mod tests {
             toasts: Vec::new(),
             queries: Vec::new(),
             writes: vec![first.clone(), second.clone()],
+            kitty_writes: Vec::new(),
         };
         reads.queue_osc52_queries(&mut events);
         assert!(events.writes.is_empty(), "the events no longer hold them");
