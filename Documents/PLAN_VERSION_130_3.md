@@ -2279,6 +2279,27 @@ listed below.
     than base and `parse_sgr_heavy` 6.5% slower. Every other parser, flood and snapshot row was
     within ±5% of base. The `parse_sgr_heavy` "18% faster" in the gate above is the same layout
     effect, not a gain.
+- **Final Phase 0 gate (2026-12-19).** `buffer_benches`, base `47e012cf` against `833571db`.
+  Runs are pinned to core 10 with ASLR off, use identical arguments, and alternate three passes;
+  each starts only once PSI `some avg10` is under 2. The figures are medians of the three passes.
+  - Every row is within ±5% of base: all `parse_plain_text`, `parse_osc_heavy`,
+    `parse_cup_writes`, `parse_bursty`, `parse_cursor_back/default_modes`,
+    `handle_incoming_data`, `flood_pipeline`, `reply_path`, `sustained_output_at_capacity` and
+    `build_snapshot` IDs.
+  - The largest are `handle_incoming_data_combining` (+4.4%) and `handle_incoming_data_cjk`
+    (+4.3%). `build_snapshot_80x24_partial_dirty` is
+    +6.3% by minimum but +2.3% by median; one fast base run sets the minimum.
+  - `parse_cursor_back/reverse_wrap` (−17%) and `parse_sgr_heavy` (−13%) are faster here, by the
+    layout effect described under 102.C12.
+  - `paced_replies/pump_idle` is 1.2 ns.
+- **102.C13 — Review of 102.C12 and 102.C7 (2026-12-19).** No blocking findings.
+  - R1: the per-pane cap doc said "denied". Fixed.
+  - R2: a test message said "denied". Fixed.
+  - R3: `forward_window_command` is now `#[must_use]`, and its doc names when it returns `None`.
+  - R4: the `apply_consent_answer` doc now names the not-asked outcome.
+  - R5: a compile-time assertion keeps `InputEvent` at 56 bytes or less.
+  - R6: the C12 commit also carried plan bookkeeping. It cannot be split without rewriting
+    history, so future ruling records go in `docs:` commits.
 - **S12 (fixed):** CB4 in Task 133's list is master-only text and is now labelled "(master)".
 - **S16:** the 16 KiB cap comment counted the path as 4096 raw bytes; on the wire it is base64
   (5464 bytes), and the cap still holds. Fixed with 102.C2.

@@ -196,6 +196,9 @@ pub enum InputEvent {
     },
 }
 
+// `InputEvent` travels on the per-keystroke input channel, so it must not grow.
+const _: () = assert!(size_of::<InputEvent>() <= 56);
+
 /// The full buffer as one `TChar` corpus, tagged with the rows it was cut from.
 ///
 /// The PTY thread's reply to [`InputEvent::RequestSearchBuffer`].

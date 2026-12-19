@@ -651,7 +651,9 @@ fn run_paced_retry(emulator: &mut TerminalEmulator) -> Receiver<std::time::Insta
 ///
 /// A command dropped over its class cap is counted and, when it is a consent
 /// request, answered "not asked" to its owner instead of being sent; that
-/// answer's receipt is returned.
+/// answer's receipt is returned. The result is `None` when the command was
+/// sent, or was dropped and was not a consent request.
+#[must_use]
 fn forward_window_command(
     emulator: &mut TerminalEmulator,
     budget: &WindowCommandBudget,
@@ -1431,8 +1433,8 @@ fn refuse_dropped_command(
 /// no prompt was shown) to the emulator, whose registry routes it to the
 /// request's owner.
 ///
-/// The receipt names the owner it was delivered to, or says the id was not
-/// pending; the registry has already acted on it, so callers have nothing
+/// The receipt names the owner and what it was told (the user's decision or
+/// the not-asked reason), or says the id was not pending; the registry has already acted on it, so callers have nothing
 /// further to do with it.
 pub(in crate::gui) fn apply_consent_answer(
     emulator: &mut TerminalEmulator,

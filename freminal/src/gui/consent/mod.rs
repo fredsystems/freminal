@@ -52,7 +52,8 @@ use arming::{Arming, ArmingClock, KeysHeld};
 pub(in crate::gui) use wire::ConsentWireEvent;
 
 /// Most protocol prompts one pane may have queued, the shown one included.
-/// More are denied unqueued: the queue is the user's attention, and a program
+/// More are refused unqueued, as not asked
+/// ([`ConsentNotAsked::PromptQueueFull`]): the queue is the user's attention, and a program
 /// that asks again and again must not be able to bury every other prompt.
 pub(in crate::gui) const MAX_QUEUED_CONSENT_PER_PANE: usize = 8;
 
@@ -1621,7 +1622,7 @@ mod tests {
         queue.open_protocol(other);
 
         assert_eq!(queue.entries.len(), MAX_QUEUED_CONSENT_PER_PANE + 1);
-        assert!(rx.try_recv().is_err(), "the other pane is not denied");
+        assert!(rx.try_recv().is_err(), "the other pane is not answered");
     }
 
     #[test]
