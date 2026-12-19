@@ -214,7 +214,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 100 | Kitty Graphics Protocol Completion          | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | Task 13                       |
 | 101 | Kitty Keyboard Compliance (encoding-only)   | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | Task 35                       |
 | 102 | Kitty File Transfer (OSC 5113)              | `PLAN_VERSION_130_3.md` (Task 102)            | Planned     | Tasks 129, 130, 133           |
-| 103 | Multiple Cursors (CSI)                      | `PLAN_VERSION_130_3.md` (Task 103)            | In progress | Tasks 127, 128, 131, 132, 141 |
+| 103 | Multiple Cursors (CSI)                      | `PLAN_VERSION_130_3.md` (Task 103)            | Complete    | Tasks 127, 128, 131, 132, 141 |
 | 104 | Kitty Text Sizing (OSC 66)                  | `PLAN_VERSION_130_3.md` (Task 104)            | Planned     | Tasks 103, 129, 134           |
 | 105 | Kitty Drag & Drop (OSC 72)                  | `PLAN_VERSION_130_4.md` (Task 105)            | Planned     | Tasks 102, 133; winit DnD     |
 | 106 | Pre-0.9.0 Bug Closure (Release Gate)        | See `DESIGN_DECISIONS.md`                     | Complete    | v0.9.0 features               |
@@ -244,7 +244,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 130 | Reverse-Path & Capability-Query Consistency | `PLAN_VERSION_130_0.md` (Task 130)            | Complete    | Task 129                      |
 | 131 | Screen-Scoped State & Reset Lifecycle       | `PLAN_VERSION_130_0.md` (Task 131)            | Complete    | Task 130.1-130.3 (foundation) |
 | 132 | Colour Foundation                           | `PLAN_VERSION_130_0.md` (Task 132)            | Complete    | Task 126                      |
-| 133 | Shared Consent Prompt                       | `PLAN_VERSION_130_3.md` (Task 133)            | In progress | None                          |
+| 133 | Shared Consent Prompt                       | `PLAN_VERSION_130_3.md` (Task 133)            | Complete    | None                          |
 | 134 | Unicode Width & Segmentation Conformance    | `PLAN_VERSION_130_1.md` (Task 134)            | Complete    | None                          |
 | 135 | Graphics Protocol Conformance               | `PLAN_VERSION_130_1.md` (Task 135)            | Complete    | Tasks 126, 129–131            |
 | 136 | Graphics Placement Model & Z-Layers         | `PLAN_VERSION_130_1.md` (Task 136)            | Complete    | Tasks 134, 135 (part A)       |
@@ -252,7 +252,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 138 | Desktop Notifications (OSC 99) Conformance  | `PLAN_VERSION_130_0_b.md` (Task 138)          | Complete    | Tasks 129, 130                |
 | 139 | Pointer Shapes (OSC 22) Completion          | `PLAN_VERSION_130_0_b.md` (Task 139)          | Complete    | Tasks 129–131                 |
 | 140 | Underline & SGR Parity                      | `PLAN_VERSION_130_0_b.md` (Task 140)          | Complete    | None                          |
-| 141 | Misc Protocol Extensions                    | `PLAN_VERSION_130_3.md` (Task 141)            | In progress | Tasks 128, 131                |
+| 141 | Misc Protocol Extensions                    | `PLAN_VERSION_130_3.md` (Task 141)            | Complete    | Tasks 128, 131                |
 | 142 | Unscroll (CSI + T)                          | `PLAN_VERSION_130_4.md` (Task 142)            | Planned     | Task 128                      |
 | 143 | DECCARA / DECSACE                           | `PLAN_VERSION_130_4.md` (Task 143)            | Planned     | Tasks 128, 140                |
 | 144 | Color Control (OSC 21) & Colour Stack       | `PLAN_VERSION_130_4.md` (Task 144)            | Planned     | Tasks 128–130, 132            |
@@ -282,10 +282,10 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 182 | Changelog: Fragments and History            | `PLAN_VERSION_130_2.md` (Task 182)            | Complete    | None                          |
 | 183 | Escape-Sequence Reference as Data           | `PLAN_VERSION_130_2.md` (Task 183)            | Complete    | Task 182                      |
 | 184 | Pre-Release Fixes From the User Docs        | `PLAN_VERSION_130_2.md` (Task 184)            | Complete    | Task 19 (Phase C)             |
-| 185 | Layout Picker                               | `PLAN_VERSION_130_3.md` (Task 185)            | In progress | Task 184                      |
-| 186 | Kitty Program Status (OSC 7501)             | `PLAN_VERSION_130_3.md` (Task 186)            | In progress | Tasks 72, 129, 130, 131       |
-| 187 | Graphics `t=s` Non-Blocking Open            | `PLAN_VERSION_130_3.md` (Task 187)            | In progress | Tasks 135, 148                |
-| 188 | Kitty 0.51 Terminal Controls                | `PLAN_VERSION_130_3.md` (Task 188)            | In progress | Tasks 21, 76                  |
+| 185 | Layout Picker                               | `PLAN_VERSION_130_3.md` (Task 185)            | Complete    | Task 184                      |
+| 186 | Kitty Program Status (OSC 7501)             | `PLAN_VERSION_130_3.md` (Task 186)            | Complete    | Tasks 72, 129, 130, 131       |
+| 187 | Graphics `t=s` Non-Blocking Open            | `PLAN_VERSION_130_3.md` (Task 187)            | Complete    | Tasks 135, 148                |
+| 188 | Kitty 0.51 Terminal Controls                | `PLAN_VERSION_130_3.md` (Task 188)            | Complete    | Tasks 21, 76                  |
 | 189 | Kitty Keyboard: Lock-State Bits             | `PLAN_VERSION_130_4.md` (Task 189)            | Stub        | Task 137; winit lock state    |
 | 190 | Kitty 1.0 Input Protocols (TENTATIVE)       | `PLAN_VERSION_130_4.md` (Task 190)            | Tentative   | kitty 1.0; Tasks 128–130, 141 |
 | 191 | Kitty 1.0 Text & Rendering (TENTATIVE)      | `PLAN_VERSION_130_4.md` (Task 191)            | Tentative   | kitty 1.0; Task 104           |
@@ -951,13 +951,13 @@ Update this section as tasks complete:
 | 182  | 2026-12-14 | 2026-12-14 | 182.1-182.13, C1-C2 (C2 via PR #630); merged via PR #629 (`030542da`)                              |
 | 183  | 2026-12-14 | 2026-12-14 | 183.1-183.11; 284 entries, 37 sources; C1-C10 in follow-up PRs; merged via PR #632 (`463ecdd0`)    |
 | 184  | 2026-12-14 | 2026-12-15 | 184.1–184.3, 184.5–184.9, C1 open; 184.4 → Task 185; merged via PR #644 (`189e3ddc`)               |
-| 141  | 2026-12-17 |            | Activated 2026-12-17; own PR against main                                                          |
-| 103  | 2026-12-17 |            | Activated 2026-12-17; own PR against main                                                          |
-| 133  | 2026-12-17 |            | Activated 2026-12-17; own PR against main                                                          |
-| 185  | 2026-12-17 |            | Activated 2026-12-17; own PR against main                                                          |
-| 186  | 2026-12-18 |            | Activated 2026-12-18 (kitty re-audit); own PR against main                                         |
-| 187  | 2026-12-18 |            | Activated 2026-12-18 (kitty re-audit); own PR against main                                         |
-| 188  | 2026-12-18 |            | Activated 2026-12-18 (kitty re-audit); own PR against main                                         |
+| 141  | 2026-12-17 | 2026-12-19 | Activated 2026-12-17; merged via PR #656 (`bdfff3a7`)                                              |
+| 103  | 2026-12-17 | 2026-12-19 | Activated 2026-12-17; merged via PR #658 (`7291fab8`)                                              |
+| 133  | 2026-12-17 | 2026-12-19 | Activated 2026-12-17; merged via PR #654 (`5fc3e9d1`)                                              |
+| 185  | 2026-12-17 | 2026-12-19 | Activated 2026-12-17; merged via PR #653 (`7c7fdfab`)                                              |
+| 186  | 2026-12-18 | 2026-12-19 | Activated 2026-12-18; merged via PR #655 (`c48f6180`)                                              |
+| 187  | 2026-12-18 | 2026-12-19 | Activated 2026-12-18; merged via PR #651 (`539ab419`)                                              |
+| 188  | 2026-12-18 | 2026-12-19 | Activated 2026-12-18; merged via PR #652 (`ed19eb19`)                                              |
 
 ---
 
