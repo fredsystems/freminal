@@ -61,12 +61,20 @@ use super::{
     },
     alt_text::HostPlatform,
     coords::{encode_egui_mouse_pos_as_usize, flat_index_for_cell, running_block_extent},
-    cursor_appearance::{CursorAppearance, CursorFocus, CursorVisibility, EchoState},
+    cursor_appearance::{
+        CursorAppearance, CursorAppearanceInputs, CursorFocus, CursorVisibility, EchoState,
+        ExtraCursorAppearances,
+    },
     cursor_blink::{ActivationBlinkReset, CursorStateInputs, frame_cursor_state},
     frame_dirty::{
         BackgroundImagePresence, BackgroundImageStyle, CommandBlockOverlayStyle, CursorFrame,
         CursorFrameInputs, CursorQuadRect, DrawnCursor, FrameDirtyContext, FrameDirtyGeometry,
-        FrameDirtyObservations, VertexRebuild, evaluate_frame_dirty_state,
+        FrameDirtyObservations, VertexRebuild, effective_cursor_blink_phase,
+        evaluate_frame_dirty_state,
+        extra_cursors::{
+            DrawnExtras, ExtraCursorBaseline, ExtraCursorFrame, ExtraCursorFrameInputs, ExtraQuads,
+            build_extra_cursor_frame, extra_cursor_quads, with_extra_cursor_damage,
+        },
     },
     input::{
         InputCarryState, PaneFocus, WriteInputParams, scroll_overlay_passthrough,
@@ -286,6 +294,21 @@ pub(super) struct FoldLayout {
 }
 
 impl FoldLayout {
+    /// A layout from its parts, so a test in a sibling module can build one
+    /// with folds and a scroll skip without a snapshot full of command blocks.
+    #[cfg(test)]
+    pub(super) const fn from_parts(
+        flat_window_start: usize,
+        row_map: RowMap,
+        render_skip: usize,
+    ) -> Self {
+        Self {
+            flat_window_start,
+            row_map,
+            render_skip,
+        }
+    }
+
     /// Build the layout for `snap` given the folded-block set.
     pub(super) fn new(
         snap: &TerminalSnapshot,
@@ -1700,6 +1723,10 @@ pub struct PaneRenderCache {
     pub(super) previous_cursor_appearance: CursorAppearance,
     /// Cursor color override from the most recently rendered frame.
     pub(super) previous_cursor_color_override: Option<(u8, u8, u8)>,
+    /// The extra cursors on screen after the most recently drawn frame: the
+    /// snapshot allocation, how they were drawn, and one rect per drawn run.
+    /// Advances with the other cursor baselines, only on a frame that drew.
+    pub(super) previous_extra_cursors: ExtraCursorBaseline,
     /// The `visible_chars` arc from the last full vertex rebuild.
     ///
     /// This is **not** the primary content-change signal
@@ -2084,6 +2111,7 @@ impl PaneRenderCache {
             previous_cursor_quad: None,
             previous_cursor_appearance: CursorAppearance::Hidden,
             previous_cursor_color_override: None,
+            previous_extra_cursors: ExtraCursorBaseline::none(),
             last_rendered_visible: None,
             last_rendered_reflow: ReflowGeneration::ZERO,
             last_rendered_row_epochs: None,
@@ -2792,6 +2820,47 @@ pub(super) fn cursor_only_damage(
     )
 }
 
+/// [`cursor_only_damage`] when the cursor tail also holds extra cursors.
+///
+/// `extras` carries one rect per run drawn last frame (the pixels to erase)
+/// and per run drawn this frame, and only when what they draw changed (see
+/// [`ExtraQuads::changed_since`]). Each run, and each of the main cursor's two
+/// quads, is its own rect: the result is a `Region`, never the box spanning
+/// them, so a far-away extra costs only its own pixels. A rect that does not
+/// resolve cannot be bounded, so the result is `Full` rather than dropping it.
+/// `viewport` is `(vp_left_px, vp_top_px, fb_height_px)`.
+///
+/// `Region` is sound on the cursor-only path: damage only decides the clip,
+/// clear and present of the frame, and the aggregator turns it into the same
+/// scissor rects `CursorOnly` yields; the vertex patch is chosen separately.
+///
+/// Damage classification (`freminal-damage-model`): BOUNDABLE-NOW. With no
+/// extras this is exactly [`cursor_only_damage`]'s allocation-free path.
+pub(super) fn cursor_only_damage_with_extras(
+    current: CursorQuadRect,
+    previous: Option<CursorQuadRect>,
+    extras: ExtraQuads<'_>,
+    (vp_left_px, vp_top_px, fb_height_px): (f32, f32, i32),
+) -> crate::gui::renderer::PaneFrameDamage {
+    use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
+
+    if extras.is_empty() {
+        return cursor_only_damage(current, previous, vp_left_px, vp_top_px, fb_height_px);
+    }
+    let main = std::iter::once(current.as_damage_cell())
+        .chain(previous.map(CursorQuadRect::as_damage_cell));
+    let mut rects = Vec::with_capacity(2 + extras.previous.len() + extras.current.len());
+    for cell in main.chain(extras.cells()) {
+        let Some(rect) =
+            PaneDamageRect::from_cursor_cells(vp_left_px, vp_top_px, fb_height_px, &[cell])
+        else {
+            return PaneFrameDamage::Full;
+        };
+        rects.push(rect);
+    }
+    PaneFrameDamage::Region(rects)
+}
+
 /// The current/previous screen-row span for each of [`build_bounded_damage`]'s
 /// selection and hover union sources. Every field is already screen-row
 /// space -- see the hover fields' doc comments for why no
@@ -2812,6 +2881,11 @@ pub(super) fn cursor_only_damage(
 /// this stays `Copy` despite the added lifetime.
 #[derive(Clone, Copy)]
 struct BoundedDamageSpans<'a> {
+    /// The screen rows whose text the extra cursors recolour differently from
+    /// what is on screen: the rows of the old and the new overrides, sorted
+    /// and deduplicated (`ExtraCursorBaseline::text_damage_rows`). Empty when
+    /// the recoloured text is unchanged.
+    text_override_rows: &'a [usize],
     /// This frame's selection highlight (derived from
     /// `screen_selection_rendered` at the call site).
     current_selection: Option<(usize, usize)>,
@@ -2900,8 +2974,10 @@ const fn empty_bounded_fallback(
 /// bounded damage source a [`VertexRebuild::Bounded`] outcome may carry,
 /// falling back to `empty_fallback` when no bound can be established.
 ///
-/// Seven row sources are unioned into one row set before any row rect is
-/// built; the cursor's two quads then join the result as rects of their own:
+/// Seven row sources (and the rows of extra-cursor text recolouring,
+/// `spans.text_override_rows`, already screen rows) are unioned into one row
+/// set before any row rect is built; the cursor's two quads then join the
+/// result as rects of their own:
 ///
 /// - `changed_rows` -- the window rows named by
 ///   [`super::frame_dirty::ChangedRows::Rows`], translated snapshot ->
@@ -3002,6 +3078,7 @@ fn build_bounded_damage(
     }
     screen_rows.extend_from_slice(spans.current_search_rows);
     screen_rows.extend_from_slice(spans.previous_search_rows);
+    screen_rows.extend_from_slice(spans.text_override_rows);
 
     // One rect per drawn cursor quad (previous and current stay separate, so
     // a long glide is not widened to the box spanning both). A quad that
@@ -4102,6 +4179,28 @@ impl FreminalTerminalWidget {
             // site only destructures the result back into the same local
             // names the two branches below (and the post-branch animation
             // bookkeeping) already expect.
+            // How each shape of extra cursor is drawn: the main cursor's
+            // inputs minus its visibility (DECTCEM and echo-off hide only the
+            // main cursor).
+            let extra_appearances = ExtraCursorAppearances::resolve(&CursorAppearanceInputs {
+                snapshot_visible: CursorVisibility::from_bool(snap.show_cursor),
+                echo: EchoState::from_echo_off(is_echo_off),
+                focus: cursor_focus_now,
+                style: snap.cursor_visual_style.clone(),
+                unfocused_style: self.unfocused_cursor_style,
+            });
+            // The extras this frame draws and the text they recolour, built
+            // before the dirty decision because a change in the recoloured
+            // text is one of its inputs. The cursor colour and the effective
+            // blink phase are the ones the main cursor is drawn with.
+            let cursor_color = cursor_f(snap.theme, snap.cursor_color_override);
+            let extra_frame = build_extra_cursor_frame(&ExtraCursorFrameInputs {
+                snap,
+                layout: &layout,
+                appearances: &extra_appearances,
+                main_color: cursor_color,
+                blink_on: effective_cursor_blink_phase(raw_cursor_blink, cursor_focus_now),
+            });
             let dirty = evaluate_frame_dirty_state(
                 &FrameDirtyContext {
                     snap,
@@ -4123,6 +4222,8 @@ impl FreminalTerminalWidget {
                 CursorFrameInputs {
                     blink: raw_cursor_blink,
                     appearance: cursor_appearance.clone(),
+                    extra_follow_appearance: extra_appearances.follow_main().clone(),
+                    extra_text: cache.previous_extra_cursors.text_change(&extra_frame.text),
                     focus: cursor_focus_now,
                     trail_enabled: self.toggles.cursor_trail,
                     trail_duration: self.cursor_trail_duration,
@@ -4142,14 +4243,30 @@ impl FreminalTerminalWidget {
             // focus-resolved appearance with fold/off-screen visibility
             // already applied, and `blink_on` is the focus-pinned phase
             // `evaluate_frame_dirty_state` derived from the raw one.
+            // The extras ride in the same cursor tail as the main cursor, one
+            // draw run per drawn run; `extra_quads` is the extent of each,
+            // for this frame's damage and the next frame's baseline.
+            let ExtraCursorFrame {
+                draws: extra_draws,
+                text: extra_text,
+            } = extra_frame;
+            let extra_quads = extra_cursor_quads(&extra_draws, cell_w, cell_h);
+            // The rows whose recoloured text differs from what is on screen
+            // (empty when it does not).
+            let extra_text_rows = cache.previous_extra_cursors.text_damage_rows(&extra_text);
             let cursor_draw = CursorDrawParams {
                 appearance: cursor_appearance.clone(),
                 col: view_state.cursor_visual_col,
                 row: view_state.cursor_visual_row,
-                color: cursor_f(snap.theme, snap.cursor_color_override),
+                color: cursor_color,
                 x_scale: cursor_x_scale,
                 blink_on: dirty.cursor_blink_phase,
+                extras: extra_draws,
             };
+            // The extras on screen after this frame, set by whichever arm below
+            // redrew the cursor tail. `None` when no arm did, so the baseline
+            // keeps describing what is still on screen.
+            let mut extras_redrawn: Option<DrawnExtras> = None;
             let cursor_animating = dirty.cursor_animating;
             let anim_tick = dirty.image_anim_tick;
             // The cursor quad on screen after this frame. The no-op reuse
@@ -4258,13 +4375,29 @@ impl FreminalTerminalWidget {
                 // re-derived from the real cursor position, so a glide step
                 // that leaves the real position unchanged still repaints
                 // the pixels the last step covered.
-                cache.last_frame_cursor_damage = cursor_only_damage(
+                //
+                // The extras join it as their own rects, one per run drawn
+                // last frame (erased) and per run drawn now, but only when
+                // what they draw changed: an unchanged extra is already
+                // correct on screen.
+                cache.last_frame_cursor_damage = cursor_only_damage_with_extras(
                     CursorQuadRect::of(&cursor_draw, cell_w, cell_h),
                     cache.previous_cursor_quad,
-                    vp_left_px,
-                    vp_top_px,
-                    fb_height_px,
+                    ExtraQuads::changed_since(
+                        &extra_quads,
+                        &snap.extra_cursors,
+                        extra_appearances.follow_main(),
+                        &cache.previous_extra_cursors,
+                    ),
+                    (vp_left_px, vp_top_px, fb_height_px),
                 );
+                // The foreground is not rebuilt here, which is sound because
+                // `extra_text` equals the baseline's: a frame whose recoloured
+                // text differs is never cursor-only.
+                extras_redrawn = Some(DrawnExtras {
+                    quads: extra_quads,
+                    text: extra_text,
+                });
 
                 let mut rs = render_state
                     .lock()
@@ -4532,6 +4665,8 @@ impl FreminalTerminalWidget {
                         // See the matching `BackgroundFrame`
                         // construction above for the XOR-compose rationale.
                         screen_inversion: snap.screen_inversion,
+                        // With nothing recoloured the pass is unchanged.
+                        extra_text: (!extra_text.is_empty()).then_some(&extra_text),
                     };
                     build_foreground_instances(
                         &rendered_shaped_lines,
@@ -4684,9 +4819,10 @@ impl FreminalTerminalWidget {
                             // doc comment.
                             let empty_fallback =
                                 empty_bounded_fallback(dirty.observations, &dirty.changed_rows);
-                            build_bounded_damage(
+                            let bounded = build_bounded_damage(
                                 &dirty.changed_rows,
                                 BoundedDamageSpans {
+                                    text_override_rows: &extra_text_rows,
                                     current_selection: current_selection_screen_rows,
                                     previous_selection: previous_selection_screen_rows,
                                     current_hover: command_block_hover_rows_early,
@@ -4714,9 +4850,29 @@ impl FreminalTerminalWidget {
                                     fb_height_px,
                                 },
                                 empty_fallback,
+                            );
+                            // The extras' old and new runs join the bound
+                            // when they changed, as the main cursor's quads do.
+                            with_extra_cursor_damage(
+                                bounded,
+                                if cursor_state_changed {
+                                    ExtraQuads {
+                                        current: &extra_quads,
+                                        previous: &cache.previous_extra_cursors.quads,
+                                    }
+                                } else {
+                                    ExtraQuads::NONE
+                                },
+                                vp_left_px,
+                                vp_top_px,
+                                fb_height_px,
                             )
                         }
                     };
+                    extras_redrawn = Some(DrawnExtras {
+                        quads: extra_quads,
+                        text: extra_text,
+                    });
                 }
             }
             // else: neither path applies (content unchanged, cursor
@@ -4739,7 +4895,16 @@ impl FreminalTerminalWidget {
 
             // Everything above has consumed the prior baselines (damage reads
             // the previous cursor quad), so it is now safe to replace them with
-            // what this frame drew.
+            // what this frame drew. The extras' baseline moves only when an arm
+            // redrew the cursor tail, like the main cursor's quad above.
+            if let Some(DrawnExtras { quads, text }) = extras_redrawn {
+                cache.previous_extra_cursors = ExtraCursorBaseline {
+                    cursors: Arc::clone(&snap.extra_cursors),
+                    appearance: extra_appearances.follow_main().clone(),
+                    quads,
+                    text,
+                };
+            }
             CursorFrame::Drawn(DrawnCursor {
                 blink_phase: dirty.cursor_blink_phase,
                 focus: cursor_focus_now,
@@ -6667,6 +6832,7 @@ mod patch_cursor_only_deco_verts_tests {
             color: cursor_f(&CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on,
+            extras: Vec::new(),
         }
     }
 
@@ -7704,6 +7870,7 @@ mod build_bounded_damage_tests {
     /// site.
     const fn no_spans() -> BoundedDamageSpans<'static> {
         BoundedDamageSpans {
+            text_override_rows: &[],
             current_selection: None,
             previous_selection: None,
             current_hover: None,
@@ -7802,6 +7969,32 @@ mod build_bounded_damage_tests {
             PaneFrameDamage::Region(vec![expected_run(2, 2), expected_run(5, 5)]),
             "damage must name both the new selection's row (2) and the old \
              selection's row (5) as two separate, non-contiguous rects"
+        );
+    }
+
+    /// A change in the text the extra cursors recolour, with no row, selection,
+    /// hover or search change, is bounded to exactly the rows named: the old
+    /// rows (erasing the old colours) and the new, never the whole pane.
+    #[test]
+    fn a_text_recolouring_change_damages_only_its_rows() {
+        let layout = identity_layout(20);
+
+        let damage = build_bounded_damage(
+            &ChangedRows::None,
+            BoundedDamageSpans {
+                text_override_rows: &[2, 7],
+                ..no_spans()
+            },
+            &layout.row_map,
+            &layout,
+            geometry(),
+            EmptyBoundedDamage::Full,
+        );
+
+        assert_eq!(
+            damage,
+            PaneFrameDamage::Region(vec![expected_run(2, 2), expected_run(7, 7)]),
+            "bounded to the two named rows, as separate rects"
         );
     }
 
@@ -8536,6 +8729,152 @@ mod cursor_only_damage_tests {
             rect_of(damage),
             expected(&[shift(current), shift(previous)])
         );
+    }
+
+    /// With no extras on either side the damage is [`cursor_only_damage`]'s,
+    /// exactly.
+    #[test]
+    fn no_extras_is_the_plain_cursor_only_damage() {
+        let previous = (35.6, 24.4, 10.0, 10.0);
+        let current = (32.2, 36.8, 10.0, 10.0);
+        assert_eq!(
+            cursor_only_damage_with_extras(
+                quad(current),
+                Some(quad(previous)),
+                ExtraQuads::NONE,
+                (0.0, 0.0, FB_HEIGHT),
+            ),
+            cursor_only_damage(quad(current), Some(quad(previous)), 0.0, 0.0, FB_HEIGHT)
+        );
+    }
+
+    /// The rects of a `Region` report.
+    fn rects_of(damage: PaneFrameDamage) -> Vec<PaneDamageRect> {
+        match damage {
+            PaneFrameDamage::Region(rects) => rects,
+            other => panic!("expected Region(_), got {other:?}"),
+        }
+    }
+
+    /// The damage of a changed extra is one rect per main quad and per old and
+    /// new run, never the box spanning them: the pixels between the main
+    /// cursor and the runs are not damaged.
+    #[test]
+    fn extras_add_only_their_old_and_new_runs() {
+        let main = (10.0, 10.0, 10.0, 10.0);
+        let old_run = (60.0, 50.0, 30.0, 10.0);
+        let new_run = (60.0, 90.0, 40.0, 10.0);
+
+        let damage = cursor_only_damage_with_extras(
+            quad(main),
+            Some(quad(main)),
+            ExtraQuads {
+                current: &[quad(new_run)],
+                previous: &[quad(old_run)],
+            },
+            (0.0, 0.0, FB_HEIGHT),
+        );
+        let rects = rects_of(damage);
+
+        assert_eq!(
+            rects,
+            vec![
+                expected(&[main]),
+                expected(&[main]),
+                expected(&[old_run]),
+                expected(&[new_run]),
+            ]
+        );
+        assert!(rects.iter().any(|r| covers(*r, old_run)), "old run erased");
+        assert!(rects.iter().any(|r| covers(*r, new_run)), "new run painted");
+        // The gap between the main cursor and the runs is in no rect.
+        let gap = (30.0, 30.0, 10.0, 10.0);
+        assert!(!rects.iter().any(|r| covers(*r, gap)));
+    }
+
+    /// A blinking main cursor next to a far-away extra that did not change
+    /// damages only the main cursor's own cells: the extra is not in it.
+    #[test]
+    fn a_far_unchanged_extra_does_not_widen_a_main_cursor_blink() {
+        use crate::gui::renderer::ExtraCursorTextOverrides;
+        use crate::gui::terminal::cursor_appearance::CursorAppearance;
+        use freminal_common::buffer_states::multi_cursor::{
+            ExtraCursorRun, ExtraCursorShape, ExtraCursors, ResolvedExtraCursorColor,
+        };
+
+        let main = (10.0, 10.0, 10.0, 10.0);
+        let far_extra = (140.0, 170.0, 30.0, 10.0);
+
+        let cursors = Arc::new(ExtraCursors {
+            runs: vec![ExtraCursorRun {
+                row: 8,
+                left: 14,
+                right: 16,
+                shape: ExtraCursorShape::Block,
+            }]
+            .into_boxed_slice(),
+            text: ResolvedExtraCursorColor::Unset,
+            cursor: ResolvedExtraCursorColor::Unset,
+        });
+        let appearance = CursorAppearance::Hollow;
+        let baseline = ExtraCursorBaseline {
+            cursors: Arc::clone(&cursors),
+            appearance: appearance.clone(),
+            quads: vec![quad(far_extra)],
+            text: ExtraCursorTextOverrides::default(),
+        };
+        // The extra is drawn exactly as before: the same allocation, the same
+        // follow-main appearance and the same rects.
+        let current = [quad(far_extra)];
+        let extras = ExtraQuads::changed_since(&current, &cursors, &appearance, &baseline);
+        assert!(extras.is_empty(), "an unchanged extra is left out");
+
+        let damage = cursor_only_damage_with_extras(
+            quad(main),
+            Some(quad(main)),
+            extras,
+            (0.0, 0.0, FB_HEIGHT),
+        );
+        let rect = rect_of(damage);
+        assert_eq!(rect, expected(&[main, main]));
+        assert!(
+            !covers(rect, far_extra),
+            "the unchanged extra is not damaged"
+        );
+    }
+
+    /// With the main cursor hidden last frame and this one, the extras still
+    /// resolve a rect (the damage is never the degenerate `CursorOnly(None)`).
+    #[test]
+    fn extras_without_a_previous_main_quad_still_resolve() {
+        let main = (10.0, 10.0, 10.0, 10.0);
+        let run = (40.0, 40.0, 20.0, 10.0);
+        let damage = cursor_only_damage_with_extras(
+            quad(main),
+            None,
+            ExtraQuads {
+                current: &[quad(run)],
+                previous: &[],
+            },
+            (0.0, 0.0, FB_HEIGHT),
+        );
+        assert_eq!(rects_of(damage), vec![expected(&[main]), expected(&[run])]);
+    }
+
+    /// A run that cannot be bounded escalates to `Full` rather than vanishing.
+    #[test]
+    fn an_unresolvable_extra_escalates_to_full() {
+        let main = (10.0, 10.0, 10.0, 10.0);
+        let damage = cursor_only_damage_with_extras(
+            quad(main),
+            None,
+            ExtraQuads {
+                current: &[quad((10.0, 10.0, 10.0, 10.0))],
+                previous: &[],
+            },
+            (0.0, 0.0, 0),
+        );
+        assert_eq!(damage, PaneFrameDamage::Full);
     }
 }
 
@@ -10553,6 +10892,7 @@ mod pane_cursor_focus_geometry_tests {
             color: cursor_f(&CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
+            extras: Vec::new(),
         };
         build_cursor_verts_only(8, 16, &params)
     }

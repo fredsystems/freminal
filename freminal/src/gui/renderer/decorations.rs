@@ -454,6 +454,7 @@ mod decoration_geometry {
             color: cursor_f(&themes::CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::Off,
+            extras: Vec::new(),
         }
     }
 

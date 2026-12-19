@@ -26,6 +26,7 @@
 //! | `?`    | none         | `h l n u S s r`, and `W` only as `CSI ? 5 W` (DECST8C)              |
 //! | `?`    | `$`          | `p` (DECRQM, private)                                               |
 //! | `>`    | none         | `c q m u t T`                                                       |
+//! | `>`    | SP           | `q` (kitty multiple cursors)                                        |
 //! | `<`    | none         | `u`                                                                 |
 //! | `=`    | none         | `c u`                                                               |
 
@@ -61,6 +62,7 @@ use super::csi_commands::{
     ich::ansi_parser_inner_csi_finished_ich,
     il::ansi_parser_inner_csi_finished_il,
     modify_other_keys::ansi_parser_inner_csi_finished_modify_other_keys,
+    multi_cursor::ansi_parser_inner_csi_finished_multi_cursor,
     rep::ansi_parser_inner_csi_finished_rep,
     scorc::ansi_parser_inner_csi_finished_scorc,
     sd::ansi_parser_inner_csi_finished_sd,
@@ -106,6 +108,9 @@ pub fn dispatch_csi(
         (CsiPrefix::Less, CsiIntermediate::None) => less(key.final_byte, params, output),
         (CsiPrefix::Equals, CsiIntermediate::None) => equals(key.final_byte, params, output),
         (CsiPrefix::None, CsiIntermediate::Space) => space(key.final_byte, params, output),
+        (CsiPrefix::Greater, CsiIntermediate::Space) => {
+            greater_space(key.final_byte, params, output)
+        }
         (CsiPrefix::None, CsiIntermediate::Bang) => bang(key.final_byte, params, output),
         (CsiPrefix::None, CsiIntermediate::Dollar) => dollar(key.final_byte, params, output),
         (CsiPrefix::Question, CsiIntermediate::Dollar) => {
@@ -281,6 +286,19 @@ fn greater(
         _ => return None,
     };
     Some(outcome)
+}
+
+/// `CSI > Ps ... SP <final>`.
+fn greater_space(
+    final_byte: u8,
+    params: &[u8],
+    output: &mut Vec<TerminalOutput>,
+) -> Option<ParserOutcome> {
+    match final_byte {
+        // Kitty multiple cursors. `CSI > Ps q` without the space stays XTVERSION.
+        b'q' => Some(ansi_parser_inner_csi_finished_multi_cursor(params, output)),
+        _ => None,
+    }
 }
 
 /// `CSI < Ps ... <final>`.

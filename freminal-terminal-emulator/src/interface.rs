@@ -61,6 +61,57 @@ struct ImagePlacementsCache {
     runs: Option<Arc<[PlaceholderRun]>>,
 }
 
+/// Whether the snapshot's view shows the live screen the extra cursors mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExtraCursorVisibility {
+    /// At the bottom of the buffer: the extras are carried.
+    Live,
+    /// Scrolled back into history: the extras are left out.
+    ScrolledBack,
+}
+
+/// What the snapshot's extra cursors were built from.
+///
+/// The resolved colours are held as the `Arc` itself, so its allocation cannot
+/// be reused for a later palette while the entry lives and `Arc::ptr_eq` is a
+/// sound test for "the palette has not changed".
+struct ExtraCursorsKey {
+    generation: u64,
+    colors: Arc<ResolvedColors>,
+    visibility: ExtraCursorVisibility,
+}
+
+impl ExtraCursorsKey {
+    fn matches(
+        &self,
+        generation: u64,
+        colors: &Arc<ResolvedColors>,
+        visibility: ExtraCursorVisibility,
+    ) -> bool {
+        self.generation == generation
+            && self.visibility == visibility
+            && Arc::ptr_eq(&self.colors, colors)
+    }
+}
+
+/// Resolve a colour of the extra-cursor pair through `colors`' palette.
+fn resolve_extra_cursor_color(
+    color: ExtraCursorColor,
+    colors: &ResolvedColors,
+) -> ResolvedExtraCursorColor {
+    match color {
+        ExtraCursorColor::Unset => ResolvedExtraCursorColor::Unset,
+        ExtraCursorColor::Special => ResolvedExtraCursorColor::Special,
+        ExtraCursorColor::Rgb(r, g, b) => ResolvedExtraCursorColor::Rgb(r, g, b),
+        ExtraCursorColor::Indexed(index) => colors
+            .palette
+            .get(usize::from(index))
+            .map_or(ResolvedExtraCursorColor::Unset, |&(r, g, b)| {
+                ResolvedExtraCursorColor::Rgb(r, g, b)
+            }),
+    }
+}
+
 /// The placement list and the placeholder runs of a snapshot, each `None`
 /// when empty.
 type SnapshotPlacementLists = (
@@ -97,7 +148,11 @@ use freminal_common::buffer_states::modes::{
     meta_sends_escape::MetaSendsEscape, mouse::MouseEncoding, mouse::MouseTrack,
     rl_bracket::RlBracket, s8c1t::S8c1t,
 };
+use freminal_common::buffer_states::multi_cursor::{
+    ExtraCursorColor, ExtraCursors, ResolvedExtraCursorColor,
+};
 use freminal_common::buffer_states::row_number::RowNumber;
+use freminal_common::colors::ResolvedColors;
 
 use freminal_common::{args::Args, buffer_states::tchar::TChar, send_or_log};
 
@@ -291,6 +346,14 @@ pub struct TerminalEmulator {
     /// while the generation is unchanged the same `Arc` is handed out again
     /// and the GUI can tell "nothing new" with `Arc::ptr_eq`.
     program_status_cache: Option<(u64, Arc<[ProgramStatusEntry]>)>,
+    /// The `Arc<ExtraCursors>` handed to the last snapshot, with the key it
+    /// was built for: the extras' generation, the resolved-colour `Arc` the
+    /// palette lookup used, and whether the view was scrolled back.
+    ///
+    /// The extras change only on a multiple-cursors request, but their colours
+    /// are resolved through the palette, so an OSC 4 change must rebuild them
+    /// too; while the key is unchanged the same `Arc` is handed out again.
+    extra_cursors_cache: Option<(ExtraCursorsKey, Arc<ExtraCursors>)>,
     /// The `Arc<[ResolvedPlacement]>` handed to the last snapshot as
     /// `image_placements`, with the key it was built for. See
     /// [`ImagePlacementsCache`].
@@ -400,6 +463,7 @@ impl TerminalEmulator {
             awaited_consents: HashSet::new(),
             command_blocks_cache: None,
             program_status_cache: None,
+            extra_cursors_cache: None,
             image_placements_cache: None,
             stashed_visible_snap_other_buffer: None,
             previous_screen: BufferType::Primary,
@@ -440,6 +504,7 @@ impl TerminalEmulator {
             awaited_consents: HashSet::new(),
             command_blocks_cache: None,
             program_status_cache: None,
+            extra_cursors_cache: None,
             image_placements_cache: None,
             stashed_visible_snap_other_buffer: None,
             previous_screen: BufferType::Primary,
@@ -558,6 +623,7 @@ impl TerminalEmulator {
             awaited_consents: HashSet::new(),
             command_blocks_cache: None,
             program_status_cache: None,
+            extra_cursors_cache: None,
             image_placements_cache: None,
             stashed_visible_snap_other_buffer: None,
             previous_screen: BufferType::Primary,
@@ -1125,6 +1191,7 @@ impl TerminalEmulator {
         let program_status = self.snapshot_program_status();
         let theme = self.internal.handler.theme();
         let resolved_colors = self.internal.handler.resolved_colors();
+        let extra_cursors = self.snapshot_extra_cursors(scroll_offset, &resolved_colors);
 
         // ── Per-row line-width attributes (DECDWL / DECDHL) ──────────────────
         let visible_line_widths = Arc::new(
@@ -1247,6 +1314,7 @@ impl TerminalEmulator {
             row_base,
             prompt_rows,
             command_blocks,
+            extra_cursors,
             theme,
             resolved_colors,
             images,
@@ -1308,6 +1376,48 @@ impl TerminalEmulator {
             .into();
         self.command_blocks_cache = Some((generation, Arc::clone(&blocks)));
         blocks
+    }
+
+    /// The extra cursors for a snapshot, reusing the previous value while the
+    /// extras' generation, the resolved-colour `Arc` and the visibility are
+    /// unchanged. See [`Self::extra_cursors_cache`].
+    ///
+    /// Gated on the scroll offset alone: DECTCEM does not hide them.
+    fn snapshot_extra_cursors(
+        &mut self,
+        scroll_offset: usize,
+        resolved_colors: &Arc<ResolvedColors>,
+    ) -> Arc<ExtraCursors> {
+        let generation = self.internal.handler.multi_cursor_generation();
+        let visibility = if scroll_offset == 0 {
+            ExtraCursorVisibility::Live
+        } else {
+            ExtraCursorVisibility::ScrolledBack
+        };
+        // The hit path runs every frame: compare in place, without building a
+        // key (which would clone the colour `Arc`).
+        if let Some((cached_key, extras)) = &self.extra_cursors_cache
+            && cached_key.matches(generation, resolved_colors, visibility)
+        {
+            return Arc::clone(extras);
+        }
+        let key = ExtraCursorsKey {
+            generation,
+            colors: Arc::clone(resolved_colors),
+            visibility,
+        };
+        let (text, cursor) = self.internal.handler.multi_cursor_colors();
+        let runs = match key.visibility {
+            ExtraCursorVisibility::Live => self.internal.handler.multi_cursor_runs(),
+            ExtraCursorVisibility::ScrolledBack => Box::new([]),
+        };
+        let extras = Arc::new(ExtraCursors {
+            runs,
+            text: resolve_extra_cursor_color(text, resolved_colors),
+            cursor: resolve_extra_cursor_color(cursor, resolved_colors),
+        });
+        self.extra_cursors_cache = Some((key, Arc::clone(&extras)));
+        extras
     }
 
     /// The resolved placements intersecting the snapshot window and the
@@ -3535,5 +3645,114 @@ mod tests {
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
         emu.handle_incoming_data(b"plain");
         assert!(emu.build_snapshot().image_placeholder_runs.is_none());
+    }
+
+    // ── Extra cursors ──────────────────────────────────────────────────────────
+
+    /// One block extra cursor on screen row 2, column 3 (1-based).
+    const EXTRA_BLOCK_AT_2_3: &[u8] = b"\x1b[>1;2:2:3 q";
+
+    fn extra_runs(snap: &TerminalSnapshot) -> Vec<(usize, usize, usize)> {
+        snap.extra_cursors
+            .runs
+            .iter()
+            .map(|r| (r.row, r.left, r.right))
+            .collect()
+    }
+
+    #[test]
+    fn extra_cursors_arc_is_reused_until_they_change() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(EXTRA_BLOCK_AT_2_3);
+        let first = emu.build_snapshot();
+        let second = emu.build_snapshot();
+        assert_eq!(extra_runs(&first), vec![(1, 2, 2)]);
+        assert!(Arc::ptr_eq(&first.extra_cursors, &second.extra_cursors));
+
+        // Plain text does not touch the extras.
+        emu.handle_incoming_data(b"hello");
+        let after_text = emu.build_snapshot();
+        assert!(Arc::ptr_eq(&first.extra_cursors, &after_text.extra_cursors));
+
+        emu.handle_incoming_data(b"\x1b[>1;2:3:4 q");
+        let third = emu.build_snapshot();
+        assert!(!Arc::ptr_eq(&second.extra_cursors, &third.extra_cursors));
+        assert_eq!(extra_runs(&third), vec![(1, 2, 2), (2, 3, 3)]);
+    }
+
+    #[test]
+    fn dectcem_off_hides_the_main_cursor_but_not_the_extras() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(EXTRA_BLOCK_AT_2_3);
+        emu.handle_incoming_data(b"\x1b[?25l");
+        let snap = emu.build_snapshot();
+        assert!(!snap.show_cursor);
+        assert_eq!(extra_runs(&snap), vec![(1, 2, 2)]);
+    }
+
+    #[test]
+    fn scrolled_back_snapshot_carries_no_extras_and_they_return_at_the_bottom() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        for _ in 0..30 {
+            emu.handle_incoming_data(b"filler\r\n");
+        }
+        emu.handle_incoming_data(EXTRA_BLOCK_AT_2_3);
+        let live = emu.build_snapshot();
+        assert_eq!(extra_runs(&live), vec![(1, 2, 2)]);
+
+        emu.set_requested_scroll_offset(3);
+        let back = emu.build_snapshot();
+        assert_eq!(back.scroll_offset, 3, "setup: the view is scrolled back");
+        assert!(back.extra_cursors.is_empty());
+        assert!(!Arc::ptr_eq(&live.extra_cursors, &back.extra_cursors));
+
+        emu.reset_scroll_offset();
+        let again = emu.build_snapshot();
+        assert_eq!(again.scroll_offset, 0);
+        assert_eq!(extra_runs(&again), vec![(1, 2, 2)]);
+    }
+
+    #[test]
+    fn indexed_extra_cursor_colour_follows_an_osc_4_change() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(EXTRA_BLOCK_AT_2_3);
+        emu.handle_incoming_data(b"\x1b[>40;5:1 q");
+        let before = emu.build_snapshot();
+        let (r, g, b) = before.resolved_colors.palette[1];
+        assert_eq!(
+            before.extra_cursors.cursor,
+            ResolvedExtraCursorColor::Rgb(r, g, b)
+        );
+
+        emu.handle_incoming_data(b"\x1b]4;1;rgb:12/34/56\x07");
+        let after = emu.build_snapshot();
+        assert_eq!(
+            after.extra_cursors.cursor,
+            ResolvedExtraCursorColor::Rgb(0x12, 0x34, 0x56)
+        );
+        assert!(!Arc::ptr_eq(&before.extra_cursors, &after.extra_cursors));
+        assert_eq!(extra_runs(&before), extra_runs(&after));
+    }
+
+    #[test]
+    fn extra_cursor_colour_kinds_resolve_to_their_variants() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(EXTRA_BLOCK_AT_2_3);
+        let unset = emu.build_snapshot();
+        assert_eq!(unset.extra_cursors.cursor, ResolvedExtraCursorColor::Unset);
+        assert_eq!(unset.extra_cursors.text, ResolvedExtraCursorColor::Unset);
+
+        emu.handle_incoming_data(b"\x1b[>40;1 q");
+        assert_eq!(
+            emu.build_snapshot().extra_cursors.cursor,
+            ResolvedExtraCursorColor::Special
+        );
+
+        emu.handle_incoming_data(b"\x1b[>40;2:0:0:1 q");
+        assert_eq!(
+            emu.build_snapshot().extra_cursors.cursor,
+            ResolvedExtraCursorColor::Rgb(0, 0, 1)
+        );
     }
 }

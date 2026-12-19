@@ -28,12 +28,22 @@ const REP_CHUNK_LEN: usize = 256;
 
 impl TerminalHandler {
     /// Handle erase in display (ED)
+    ///
+    /// ED 2, ED 3 and ED 22 also remove the extra cursors of the
+    /// multiple-cursors protocol (keeping their colours), as its specification
+    /// requires; ED 0 and ED 1 leave them.
     pub fn handle_erase_in_display(&mut self, mode: EraseDisplayMode) {
         match mode {
             EraseDisplayMode::CursorToEnd => self.buffer.erase_to_end_of_display(),
             EraseDisplayMode::StartToCursor => self.buffer.erase_to_beginning_of_display(),
-            EraseDisplayMode::All => self.buffer.erase_display(),
-            EraseDisplayMode::AllWithScrollback => self.buffer.erase_scrollback(),
+            EraseDisplayMode::All => {
+                self.buffer.erase_display();
+                self.clear_multi_cursor_cells();
+            }
+            EraseDisplayMode::AllWithScrollback => {
+                self.buffer.erase_scrollback();
+                self.clear_multi_cursor_cells();
+            }
             EraseDisplayMode::ScreenToScrollback => {
                 // The alternate screen has no scrollback to push into, so it
                 // is a plain ED 2 there.
@@ -41,6 +51,7 @@ impl TerminalHandler {
                     BufferType::Primary => self.buffer.erase_display_to_scrollback(),
                     BufferType::Alternate => self.buffer.erase_display(),
                 }
+                self.clear_multi_cursor_cells();
             }
         }
     }

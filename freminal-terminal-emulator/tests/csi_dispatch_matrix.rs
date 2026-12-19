@@ -29,6 +29,9 @@
 use freminal_common::buffer_states::mode::Mode;
 use freminal_common::buffer_states::modes::dectcem::Dectcem;
 use freminal_common::buffer_states::modes::irm::Irm;
+use freminal_common::buffer_states::multi_cursor::{
+    CursorTarget, MultiCursorAction, MultiCursorCommand, MultiCursorQuery,
+};
 use freminal_common::buffer_states::terminal_output::{
     DeviceStatusForm, TabClearMode, TerminalOutput,
 };
@@ -40,7 +43,7 @@ use freminal_common::buffer_states::xtsmgraphics::{
 use freminal_common::cursor::CursorVisualStyle;
 use freminal_common::sgr::SelectGraphicRendition;
 use freminal_terminal_emulator::ansi::ParserOutcome;
-use freminal_terminal_emulator::ansi_components::csi::AnsiCsiParser;
+use freminal_terminal_emulator::ansi_components::csi::{AnsiCsiParser, MAX_CSI_BYTES};
 
 /// Feed a CSI body (everything after `ESC [`) to a fresh parser; return the
 /// emitted outputs and the outcome of the final byte.
@@ -100,6 +103,7 @@ fn routes() -> Vec<Route> {
     all.extend(mode_and_report_routes());
     all.extend(intermediate_routes());
     all.extend(private_prefix_routes());
+    all.extend(prefix_and_intermediate_routes());
     all
 }
 
@@ -271,6 +275,24 @@ fn intermediate_routes() -> Vec<Route> {
             vec![TerminalOutput::CursorVisualStyle(
                 CursorVisualStyle::VerticalLineCursorBlink,
             )],
+        ),
+    ]
+}
+
+/// Keys with both a private-marker prefix and an intermediate byte, other
+/// than `? $ p` (1 key).
+fn prefix_and_intermediate_routes() -> Vec<Route> {
+    vec![
+        // Kitty multiple cursors: `CSI > 0 ; 4 SP q` clears every extra cursor.
+        route(
+            Some(b'>'),
+            b" ",
+            b'q',
+            b"0;4",
+            vec![TerminalOutput::MultiCursor(MultiCursorCommand::SetShape {
+                action: MultiCursorAction::Clear,
+                targets: vec![CursorTarget::FullScreen],
+            })],
         ),
     ]
 }
@@ -499,10 +521,10 @@ fn matrix_prefix_x_intermediate_x_final() {
         }
     }
 
-    // 34 plain + 3 intermediate + 9 `?` + 6 `>` + 1 `<` + 2 `=` = 55 keys.
-    assert_eq!(routes.len(), 55, "routed table size drifted");
+    // 34 plain + 3 intermediate + 9 `?` + 6 `>` + 1 `<` + 2 `=` + 1 `> SP` = 56 keys.
+    assert_eq!(routes.len(), 56, "routed table size drifted");
     assert_eq!(
-        routed_seen, 55,
+        routed_seen, 56,
         "a routed key was not reached by the matrix"
     );
     assert!(unrouted_count > 10_000, "matrix did not cover enough keys");
@@ -792,4 +814,98 @@ fn csi_routed_keys_still_dispatch() {
         [TerminalOutput::CursorVisualStyle(_)]
     ));
     assert_eq!(parse(b"!p").0, [TerminalOutput::SoftReset]);
+}
+
+// ── Kitty multiple cursors (`CSI > ... SP q`) ───────────────────────────────
+
+const fn multi_cursor(command: MultiCursorCommand) -> TerminalOutput {
+    TerminalOutput::MultiCursor(command)
+}
+
+#[test]
+fn csi_gt_0_4_space_q_is_multi_cursor_clear_not_xtversion() {
+    let (output, outcome) = parse(b">0;4 q");
+    assert_eq!(
+        output,
+        [multi_cursor(MultiCursorCommand::SetShape {
+            action: MultiCursorAction::Clear,
+            targets: vec![CursorTarget::FullScreen],
+        })]
+    );
+    assert_eq!(outcome, ParserOutcome::Finished);
+}
+
+#[test]
+fn csi_gt_space_q_queries_are_multi_cursor_queries() {
+    for (body, expected) in [
+        (&b"> q"[..], MultiCursorQuery::Support),
+        (b">100 q", MultiCursorQuery::Cursors),
+        (b">101 q", MultiCursorQuery::Colors),
+    ] {
+        let (output, outcome) = parse(body);
+        assert_eq!(
+            output,
+            [multi_cursor(MultiCursorCommand::Query(expected))],
+            "body {body:?}"
+        );
+        assert_eq!(outcome, ParserOutcome::Finished, "body {body:?}");
+    }
+}
+
+#[test]
+fn csi_gt_q_without_the_space_is_still_xtversion() {
+    assert_eq!(
+        parse(b">q").0,
+        [TerminalOutput::RequestDeviceNameAndVersion]
+    );
+    assert_eq!(
+        parse(b">0q").0,
+        [TerminalOutput::RequestDeviceNameAndVersion]
+    );
+    // `>0;4` without the space is neither XTVERSION nor multiple cursors.
+    let (output, outcome) = parse(b">0;4q");
+    assert_eq!(output, []);
+    assert!(matches!(outcome, ParserOutcome::InvalidParserFailure(_)));
+}
+
+#[test]
+fn csi_gt_space_q_with_a_non_numeric_parameter_is_ignored_whole() {
+    // A parameter byte that is not a digit, `;` or `:` fails the whole
+    // sequence: nothing of it is applied, not even the groups before it.
+    for body in [&b">1;2:<:1 q"[..], b">1;2:1:1;2:=:1 q", b">1;2:1:1;?2:2 q"] {
+        let (output, _) = parse(body);
+        assert_eq!(output, [], "body {body:?}");
+    }
+}
+
+/// A body of exactly the CSI cap: `>1;2` then colons (each a number), then
+/// ` q`.
+fn multi_cursor_body_of_len(len: usize) -> Vec<u8> {
+    let mut body = b">1;2".to_vec();
+    body.resize(len - 2, b':');
+    body.extend_from_slice(b" q");
+    assert_eq!(body.len(), len);
+    body
+}
+
+#[test]
+fn csi_gt_space_q_at_the_csi_cap_parses_with_bounded_targets() {
+    let body = multi_cursor_body_of_len(MAX_CSI_BYTES);
+    let (output, outcome) = parse(&body);
+    assert_eq!(outcome, ParserOutcome::Finished);
+    let [TerminalOutput::MultiCursor(MultiCursorCommand::SetShape { targets, .. })] =
+        output.as_slice()
+    else {
+        panic!("expected one shape request, got {} outputs", output.len());
+    };
+    // The colons are numbers (empty), two per pair, so at most half the body.
+    assert!(targets.len() <= MAX_CSI_BYTES / 2);
+    assert_eq!(targets.len(), (MAX_CSI_BYTES - 6) / 2);
+}
+
+#[test]
+fn csi_gt_space_q_over_the_csi_cap_is_dropped() {
+    let body = multi_cursor_body_of_len(MAX_CSI_BYTES + 1);
+    let (output, _) = parse(&body);
+    assert_eq!(output, []);
 }

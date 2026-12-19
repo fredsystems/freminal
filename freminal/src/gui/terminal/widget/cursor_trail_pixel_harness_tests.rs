@@ -157,6 +157,7 @@ const fn cursor_spans(
     previous: Option<CursorQuadRect>,
 ) -> BoundedDamageSpans<'static> {
     BoundedDamageSpans {
+        text_override_rows: &[],
         current_selection: None,
         previous_selection: None,
         current_hover: None,

@@ -2767,3 +2767,134 @@ mod tall_native_image_pixel_tests {
         );
     }
 }
+
+/// What an extra cursor's colour pair does on screen: the quad the production
+/// colour table picks and the text it recolours, read back as pixels of the
+/// extra's own cell.
+#[cfg(test)]
+mod extra_cursor_colour_pixel_tests {
+    use freminal_common::buffer_states::multi_cursor::ResolvedExtraCursorColor;
+    use freminal_common::themes::CATPPUCCIN_MOCHA;
+
+    use super::super::headless::{CursorPresence, SyntheticFrame};
+    use super::PixelFrame;
+
+    const COLS: usize = 20;
+    const ROWS: usize = 6;
+    /// The extra's cell.
+    const CELL: (u16, u16) = (3, 2);
+    const TEXT_RGB: (u8, u8, u8) = (255, 0, 51);
+
+    const UNSET: ResolvedExtraCursorColor = ResolvedExtraCursorColor::Unset;
+    const SPECIAL: ResolvedExtraCursorColor = ResolvedExtraCursorColor::Special;
+
+    fn rgba((r, g, b): (u8, u8, u8)) -> [u8; 4] {
+        [r, g, b, 255]
+    }
+
+    /// The captured frame and the pixel rectangle `(x0, y0, w, h)` of the
+    /// extra's cell, or `None` when no GL context exists.
+    fn capture_extra(
+        text: ResolvedExtraCursorColor,
+        cursor: ResolvedExtraCursorColor,
+        what: &str,
+    ) -> Option<(PixelFrame, (u32, u32, u32, u32))> {
+        let frame = SyntheticFrame::new(COLS, ROWS)
+            .with_cursor(CursorPresence::Hidden)
+            .with_extra_run(CELL.0, CELL.1, 1)
+            .with_extra_colors(text, cursor);
+        let captured = super::tests::capture_or_skip(&frame, what)?;
+        let cell_w = captured.width / u32::try_from(COLS).unwrap();
+        let cell_h = captured.height / u32::try_from(ROWS).unwrap();
+        Some((
+            captured,
+            (
+                u32::from(CELL.0) * cell_w,
+                u32::from(CELL.1) * cell_h,
+                cell_w,
+                cell_h,
+            ),
+        ))
+    }
+
+    /// The glyph-free upper quarter of the cell, where only the quad draws.
+    fn quad_pixel(captured: &PixelFrame, (x0, y0, w, h): (u32, u32, u32, u32)) -> [u8; 4] {
+        captured
+            .pixel(x0 + w / 2, y0 + h / 8)
+            .expect("pixel inside the frame")
+    }
+
+    /// Whether any pixel of the cell is `want` to within antialiasing: the
+    /// glyph's solid core blends a few levels short of its exact colour.
+    fn cell_has(
+        captured: &PixelFrame,
+        (x0, y0, w, h): (u32, u32, u32, u32),
+        want: [u8; 4],
+    ) -> bool {
+        let near = |a: u8, b: u8| a.abs_diff(b) <= 6;
+        (y0..y0 + h).any(|y| {
+            (x0..x0 + w).any(|x| {
+                captured
+                    .pixel(x, y)
+                    .is_some_and(|px| px.iter().zip(want).all(|(&a, b)| near(a, b)))
+            })
+        })
+    }
+
+    /// `40` special: a block in the cell's foreground, text in its background.
+    #[test]
+    fn special_cursor_colour_is_reverse_video() {
+        let Some((captured, cell)) = capture_extra(UNSET, SPECIAL, "extra-reverse-video") else {
+            return;
+        };
+        assert_eq!(
+            quad_pixel(&captured, cell),
+            rgba(CATPPUCCIN_MOCHA.foreground)
+        );
+        assert!(
+            cell_has(&captured, cell, rgba(CATPPUCCIN_MOCHA.background)),
+            "the glyph is drawn in the cell's background"
+        );
+    }
+
+    /// `30` special with an ordinary `40`: the text takes the cell background.
+    #[test]
+    fn special_text_colour_over_an_ordinary_cursor_colour() {
+        let Some((captured, cell)) = capture_extra(
+            SPECIAL,
+            ResolvedExtraCursorColor::Rgb(TEXT_RGB.0, TEXT_RGB.1, TEXT_RGB.2),
+            "extra-special-text",
+        ) else {
+            return;
+        };
+        assert_eq!(quad_pixel(&captured, cell), rgba(TEXT_RGB));
+        assert!(cell_has(&captured, cell, rgba(CATPPUCCIN_MOCHA.background)));
+    }
+
+    /// `30` as an ordinary colour recolours the text under the block.
+    #[test]
+    fn ordinary_text_colour_recolours_the_glyph() {
+        let Some((captured, cell)) = capture_extra(
+            ResolvedExtraCursorColor::Rgb(TEXT_RGB.0, TEXT_RGB.1, TEXT_RGB.2),
+            UNSET,
+            "extra-text-colour",
+        ) else {
+            return;
+        };
+        assert_eq!(quad_pixel(&captured, cell), rgba(CATPPUCCIN_MOCHA.cursor));
+        assert!(cell_has(&captured, cell, rgba(TEXT_RGB)));
+    }
+
+    /// An unset pair is the main cursor's colour and leaves the text alone.
+    #[test]
+    fn unset_pair_matches_the_main_cursor_colour() {
+        let Some((captured, cell)) = capture_extra(UNSET, UNSET, "extra-unset") else {
+            return;
+        };
+        assert_eq!(quad_pixel(&captured, cell), rgba(CATPPUCCIN_MOCHA.cursor));
+        assert!(
+            cell_has(&captured, cell, rgba(CATPPUCCIN_MOCHA.foreground)),
+            "the glyph keeps its own colour"
+        );
+    }
+}

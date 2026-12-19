@@ -142,4 +142,6 @@ pub enum ParserFailures {
     UnhandledREPCommand(String),
     #[error("Invalid soft terminal reset (DECSTR) sequence: {0}")]
     UnhandledDECSTRCommand(String),
+    #[error("Invalid multiple cursors (CSI > ... SP q) sequence: {0}")]
+    UnhandledMultiCursorCommand(String),
 }

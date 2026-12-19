@@ -37,6 +37,8 @@ pub mod line_wrap;
 pub mod mode;
 /// Typed DEC private mode enums (one module per mode number).
 pub mod modes;
+/// Typed commands of the kitty multiple-cursors protocol.
+pub mod multi_cursor;
 /// OSC parameter types and inline-image data.
 pub mod osc;
 pub mod osc99_notification;
