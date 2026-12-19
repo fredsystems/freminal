@@ -34,16 +34,20 @@ use std::sync::{Arc, Weak};
 
 use crossbeam_channel::Sender;
 use freminal_common::base64::encode;
+use freminal_common::buffer_states::window_manipulation::{
+    Osc52Location, Osc52Payload, Osc52Selection,
+};
 use freminal_common::config::SecurityConfig;
 use freminal_terminal_emulator::io::{GuiReply, InputEvent};
 use freminal_windowing::{
-    ReadOutcome, ReadToken, SelectionKind, WindowHandle, WindowId, pasted_text,
+    ClipboardContent, MimeSupport, MimeType, ReadOutcome, ReadToken, SelectionAvailability,
+    SelectionKind, WindowHandle, WindowId, pasted_text,
 };
 use tracing::debug;
 
 use super::FreminalGui;
 use super::panes::PaneId;
-use super::rendering::{Osc52Events, send_gui_reply};
+use super::rendering::{Osc52Events, Osc52ToastEvent, send_gui_reply};
 use super::view_state::{PasteGuardMode, PendingPaste};
 use super::window::PerWindowState;
 
@@ -59,17 +63,155 @@ pub(super) struct Osc52Query {
     /// PTY thread) alive; once the pane is gone the answer has nowhere to go
     /// and is dropped.
     pub(super) reply: Weak<Sender<InputEvent>>,
-    /// The selection parameter the query carried, echoed in the reply.
-    pub(super) selector: String,
+    /// The location the query asked about; its `c` or `p` is echoed in the
+    /// reply.
+    pub(super) location: Osc52Location,
 }
 
 impl Osc52Query {
-    pub(super) fn new(reply: &Arc<Sender<InputEvent>>, selector: String) -> Self {
+    pub(super) fn new(reply: &Arc<Sender<InputEvent>>, location: Osc52Location) -> Self {
         Self {
             reply: Arc::downgrade(reply),
-            selector,
+            location,
         }
     }
+}
+
+/// An OSC 52 write the policy permitted, waiting for a caller with a window
+/// handle to carry it out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Osc52Write {
+    /// The locations to write, each in turn.
+    pub(super) selection: Osc52Selection,
+    /// The decoded bytes, unchanged. Empty clears the locations.
+    pub(super) bytes: Osc52Payload,
+}
+
+/// The system selection an OSC 52 location is.
+const fn selection_kind(location: Osc52Location) -> SelectionKind {
+    match location {
+        Osc52Location::Clipboard => SelectionKind::Clipboard,
+        Osc52Location::Primary => SelectionKind::Primary,
+    }
+}
+
+/// Why an OSC 52 write to one location is not carried out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Osc52WriteIgnored {
+    /// The platform has no such selection.
+    Unsupported,
+    /// The bytes are not UTF-8 and the selection can only carry text, so they
+    /// cannot be stored unchanged. They are never replaced with U+FFFD.
+    BinaryOnTextOnlySelection,
+}
+
+/// What to do for an OSC 52 write to one location.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Osc52WritePlan {
+    /// Put this text on the selection.
+    Text(String),
+    /// Put this content, one `text/plain` entry of the bytes, on the selection.
+    Content(ClipboardContent),
+    /// Do nothing.
+    Ignore(Osc52WriteIgnored),
+}
+
+/// Decide how `bytes` are written to a selection that is `availability` and
+/// carries `mime`.
+///
+/// A selection that can carry any format gets the bytes as one `text/plain`
+/// entry, whatever they hold. One that only carries text gets them as text,
+/// which they must be valid UTF-8 for: anything else is ignored rather than
+/// converted. Empty bytes are an empty write, which clears the selection.
+fn plan_osc52_write(
+    availability: SelectionAvailability,
+    mime: MimeSupport,
+    bytes: &[u8],
+) -> Osc52WritePlan {
+    if availability == SelectionAvailability::Unavailable {
+        return Osc52WritePlan::Ignore(Osc52WriteIgnored::Unsupported);
+    }
+    match mime {
+        MimeSupport::AnyMime => Osc52WritePlan::Content(ClipboardContent {
+            entries: vec![(MimeType::text_plain(), Arc::from(bytes))],
+            aliases: Vec::new(),
+        }),
+        MimeSupport::TextOnly => std::str::from_utf8(bytes).map_or(
+            Osc52WritePlan::Ignore(Osc52WriteIgnored::BinaryOnTextOnlySelection),
+            |text| Osc52WritePlan::Text(text.to_owned()),
+        ),
+    }
+}
+
+/// The plan for each location `write` names, in order. `support` says what
+/// each selection can do.
+fn osc52_write_plans(
+    write: &Osc52Write,
+    support: impl Fn(SelectionKind) -> (SelectionAvailability, MimeSupport),
+) -> Vec<(SelectionKind, Osc52WritePlan)> {
+    write
+        .selection
+        .locations()
+        .iter()
+        .map(|&location| {
+            let kind = selection_kind(location);
+            let (availability, mime) = support(kind);
+            (
+                kind,
+                plan_osc52_write(availability, mime, write.bytes.as_slice()),
+            )
+        })
+        .collect()
+}
+
+/// The toast an OSC 52 write earns, given the plans for its locations: one for
+/// the sequence if at least one location is written, none if every location is
+/// ignored. The count is per sequence, not per location, so a write to both the
+/// clipboard and PRIMARY toasts once.
+fn osc52_write_toast(
+    write: &Osc52Write,
+    plans: &[(SelectionKind, Osc52WritePlan)],
+) -> Option<Osc52ToastEvent> {
+    plans
+        .iter()
+        .any(|(_, plan)| !matches!(plan, Osc52WritePlan::Ignore(_)))
+        .then(|| Osc52ToastEvent::Wrote {
+            bytes: write.bytes.len(),
+        })
+}
+
+/// Carry out `write` on every location it names, and return the toast to raise
+/// for it, if any (see [`osc52_write_toast`]).
+///
+/// The result of a content write is not waited for: the windowing layer logs a
+/// failure, and the program that wrote gets no answer either way.
+fn apply_osc52_write(
+    write: &Osc52Write,
+    window_id: WindowId,
+    handle: &WindowHandle<'_>,
+) -> Option<Osc52ToastEvent> {
+    let plans = osc52_write_plans(write, |kind| {
+        (
+            handle.clipboard_supports(kind),
+            handle.clipboard_mime_support(kind),
+        )
+    });
+    let toast = osc52_write_toast(write, &plans);
+    for (kind, plan) in plans {
+        match plan {
+            Osc52WritePlan::Text(text) => handle.set_clipboard_text(kind, text),
+            Osc52WritePlan::Content(content) => {
+                let _token = handle.set_clipboard_content(window_id, kind, content);
+            }
+            Osc52WritePlan::Ignore(reason) => {
+                debug!(
+                    "OSC 52 write of {} bytes to {kind:?} ignored: {reason:?}",
+                    write.bytes.len()
+                );
+            }
+        }
+    }
+    toast
 }
 
 /// The base64 payload of the reply to an OSC 52 query, for a finished read.
@@ -112,7 +254,7 @@ fn reply_payload(outcome: &ReadOutcome) -> String {
 
 /// Send the reply to `query` for the finished read `outcome`, through the
 /// pane's reply channel. A pane that has closed since gets nothing.
-fn answer_osc52_query(query: Osc52Query, outcome: &ReadOutcome) {
+fn answer_osc52_query(query: &Osc52Query, outcome: &ReadOutcome) {
     let Some(reply_tx) = query.reply.upgrade() else {
         debug!("OSC 52 query answered after its pane closed, reply dropped");
         return;
@@ -120,7 +262,7 @@ fn answer_osc52_query(query: Osc52Query, outcome: &ReadOutcome) {
     send_gui_reply(
         &reply_tx,
         GuiReply::Clipboard {
-            selection: query.selector,
+            selection: query.location.reply_selection().to_owned(),
             base64_payload: reply_payload(outcome),
         },
     );
@@ -151,24 +293,34 @@ pub(super) struct ClipboardReads {
     /// [`Self::request_queued`] at the end of every pass that drained, so it
     /// holds at most what one drain of the panes' budgeted commands produced.
     queued: Vec<Osc52Query>,
+    /// OSC 52 writes drained from the panes and not carried out yet, for the
+    /// same reason the queries wait. Taken by [`request_queued`].
+    queued_writes: Vec<Osc52Write>,
     /// Requested reads, by the token the windowing layer returned.
     awaiting: HashMap<ReadToken, ReadPurpose>,
 }
 
 impl ClipboardReads {
-    /// Take the OSC 52 queries a drain collected, to be requested by
-    /// [`Self::request_queued`].
+    /// Take the OSC 52 queries and writes a drain collected, to be requested
+    /// and carried out by [`request_queued`] (the queries by
+    /// [`Self::request_queued`]).
     pub(super) fn queue_osc52_queries(&mut self, events: &mut Osc52Events) {
         self.queued.append(&mut events.queries);
+        self.queued_writes.append(&mut events.writes);
+    }
+
+    /// Take the writes [`Self::queue_osc52_queries`] collected.
+    fn take_queued_writes(&mut self) -> Vec<Osc52Write> {
+        std::mem::take(&mut self.queued_writes)
     }
 
     /// Request a read for every queued query. `request` asks the windowing
-    /// layer for a read of the clipboard and returns its token. Does nothing,
-    /// and allocates nothing, when no query is queued.
-    pub(super) fn request_queued(&mut self, mut request: impl FnMut() -> ReadToken) {
+    /// layer for a read of the selection a query is about and returns its
+    /// token. Does nothing, and allocates nothing, when no query is queued.
+    pub(super) fn request_queued(&mut self, mut request: impl FnMut(SelectionKind) -> ReadToken) {
         for query in self.queued.drain(..) {
-            self.awaiting
-                .insert(request(), ReadPurpose::Osc52Query(query));
+            let token = request(selection_kind(query.location));
+            self.awaiting.insert(token, ReadPurpose::Osc52Query(query));
         }
     }
 
@@ -274,10 +426,10 @@ pub(super) fn complete_clipboard_read(
             // the clipboard held when they did. The program gets the reply a
             // denied read gets, so it cannot tell the cases apart.
             if security.allow_clipboard_read {
-                answer_osc52_query(query, &outcome);
+                answer_osc52_query(&query, &outcome);
             } else {
                 debug!("OSC 52 query: clipboard reads were turned off while the read was pending");
-                answer_osc52_query(query, &ReadOutcome::Empty);
+                answer_osc52_query(&query, &ReadOutcome::Empty);
             }
             ReadCompletion::NothingToShow
         }
@@ -333,24 +485,51 @@ impl FreminalGui {
         window_id: WindowId,
         handle: &WindowHandle<'_>,
     ) {
-        if let Some(win) = self.windows.get_mut(&window_id) {
-            request_queued(win, window_id, handle);
+        let toasts = self
+            .windows
+            .get_mut(&window_id)
+            .map(|win| request_queued(win, window_id, handle))
+            .unwrap_or_default();
+        self.route_osc52_toasts(&toasts);
+    }
+
+    /// Show the toasts OSC 52 events earn: a write carried out, a read blocked.
+    pub(super) fn route_osc52_toasts(&self, events: &[Osc52ToastEvent]) {
+        for event in events {
+            let (title, detail) = super::rendering::osc52_toast_text(event);
+            self.route_freminal_toast(
+                freminal_common::config::FreminalToastCategory::ClipboardRemote,
+                super::toast::ToastKind::Info,
+                title,
+                detail,
+                super::toast::ToastPlacement::WINDOW_CENTERED,
+            );
         }
     }
 }
 
 /// Ask the windowing layer to read the clipboard for every OSC 52 query `win`
-/// has queued.
+/// has queued, and carry out every OSC 52 write it has queued. Returns the
+/// toasts for the writes that were carried out; the caller routes them (see
+/// [`FreminalGui::route_osc52_toasts`]).
 ///
-/// The read is of the regular clipboard whatever selector the query named: the
-/// selector decides only what is echoed back.
+/// Each query reads the selection its location is, and each write goes to every
+/// location it names. A selection the platform lacks answers a query with an
+/// empty payload (the read comes back unsupported) and ignores a write.
 pub(super) fn request_queued(
     win: &mut PerWindowState,
     window_id: WindowId,
     handle: &WindowHandle<'_>,
-) {
+) -> Vec<Osc52ToastEvent> {
+    let toasts = win
+        .clipboard_reads
+        .take_queued_writes()
+        .iter()
+        .filter_map(|write| apply_osc52_write(write, window_id, handle))
+        .collect();
     win.clipboard_reads
-        .request_queued(|| handle.request_clipboard_text(window_id, SelectionKind::Clipboard));
+        .request_queued(|kind| handle.request_clipboard_text(window_id, kind));
+    toasts
 }
 
 #[cfg(test)]
@@ -394,11 +573,11 @@ mod tests {
 
     /// A pane's reply channel, the receiving end, and a query on it.
     fn query_on_new_channel(
-        selector: &str,
+        location: Osc52Location,
     ) -> (Arc<Sender<InputEvent>>, Receiver<InputEvent>, Osc52Query) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let tx = Arc::new(tx);
-        let query = Osc52Query::new(&tx, selector.to_owned());
+        let query = Osc52Query::new(&tx, location);
         (tx, rx, query)
     }
 
@@ -406,13 +585,14 @@ mod tests {
         Osc52Events {
             toasts: Vec::new(),
             queries,
+            writes: Vec::new(),
         }
     }
 
     /// A token source handing out 100, 101, ...
-    fn tokens() -> impl FnMut() -> ReadToken {
+    fn tokens() -> impl FnMut(SelectionKind) -> ReadToken {
         let mut next = 100;
-        move || {
+        move |_| {
             let token = ReadToken(next);
             next += 1;
             token
@@ -538,29 +718,29 @@ mod tests {
     #[test]
     fn queued_queries_are_requested_once_each_and_the_queue_is_emptied() {
         let mut reads = ClipboardReads::default();
-        let (_tx_a, _rx_a, a) = query_on_new_channel("c");
-        let (_tx_b, _rx_b, b) = query_on_new_channel("p");
+        let (_tx_a, _rx_a, a) = query_on_new_channel(Osc52Location::Clipboard);
+        let (_tx_b, _rx_b, b) = query_on_new_channel(Osc52Location::Primary);
         let mut events = collected(vec![a, b]);
         reads.queue_osc52_queries(&mut events);
         assert!(events.queries.is_empty(), "the events no longer hold them");
 
         let mut asked = 0;
         let mut next = tokens();
-        reads.request_queued(|| {
+        reads.request_queued(|kind| {
             asked += 1;
-            next()
+            next(kind)
         });
         assert_eq!(asked, 2);
         assert_eq!(reads.awaiting_len(), 2);
 
-        reads.request_queued(|| panic!("nothing is queued any more"));
+        reads.request_queued(|_| panic!("nothing is queued any more"));
         assert_eq!(reads.awaiting_len(), 2);
     }
 
     #[test]
     fn nothing_queued_requests_nothing() {
         let mut reads = ClipboardReads::default();
-        reads.request_queued(|| panic!("no query is queued"));
+        reads.request_queued(|_| panic!("no query is queued"));
         assert_eq!(reads.awaiting_len(), 0);
     }
 
@@ -584,7 +764,7 @@ mod tests {
     #[test]
     fn an_osc52_answer_is_the_clipboard_reply_for_its_selector() {
         let mut win = window();
-        let (_tx, rx, query) = query_on_new_channel("c");
+        let (_tx, rx, query) = query_on_new_channel(Osc52Location::Clipboard);
         win.clipboard_reads
             .queue_osc52_queries(&mut collected(vec![query]));
         let mut next = tokens();
@@ -604,7 +784,7 @@ mod tests {
     #[test]
     fn a_query_whose_permission_was_withdrawn_before_the_read_finished_gets_an_empty_reply() {
         let mut win = window();
-        let (_tx, rx, query) = query_on_new_channel("c");
+        let (_tx, rx, query) = query_on_new_channel(Osc52Location::Clipboard);
         win.clipboard_reads
             .queue_osc52_queries(&mut collected(vec![query]));
         win.clipboard_reads.request_queued(tokens());
@@ -644,7 +824,7 @@ mod tests {
     #[test]
     fn an_empty_clipboard_answers_with_an_empty_payload() {
         let mut win = window();
-        let (_tx, rx, query) = query_on_new_channel("p");
+        let (_tx, rx, query) = query_on_new_channel(Osc52Location::Primary);
         win.clipboard_reads
             .queue_osc52_queries(&mut collected(vec![query]));
         win.clipboard_reads.request_queued(tokens());
@@ -662,7 +842,7 @@ mod tests {
     #[test]
     fn a_failed_read_answers_with_an_empty_payload() {
         let mut win = window();
-        let (_tx, rx, query) = query_on_new_channel("c");
+        let (_tx, rx, query) = query_on_new_channel(Osc52Location::Clipboard);
         win.clipboard_reads
             .queue_osc52_queries(&mut collected(vec![query]));
         win.clipboard_reads.request_queued(tokens());
@@ -684,7 +864,7 @@ mod tests {
     #[test]
     fn an_answer_for_a_pane_that_closed_in_between_goes_nowhere() {
         let mut win = window();
-        let (tx, rx, query) = query_on_new_channel("c");
+        let (tx, rx, query) = query_on_new_channel(Osc52Location::Clipboard);
         win.clipboard_reads
             .queue_osc52_queries(&mut collected(vec![query]));
         win.clipboard_reads.request_queued(tokens());
@@ -701,8 +881,8 @@ mod tests {
     #[test]
     fn two_queries_are_answered_each_on_its_own_pane() {
         let mut win = window();
-        let (_tx_a, rx_a, a) = query_on_new_channel("c");
-        let (_tx_b, rx_b, b) = query_on_new_channel("s");
+        let (_tx_a, rx_a, a) = query_on_new_channel(Osc52Location::Clipboard);
+        let (_tx_b, rx_b, b) = query_on_new_channel(Osc52Location::Primary);
         win.clipboard_reads
             .queue_osc52_queries(&mut collected(vec![a, b]));
         win.clipboard_reads.request_queued(tokens());
@@ -719,7 +899,7 @@ mod tests {
         assert_eq!(
             only_reply(&rx_b),
             GuiReply::Clipboard {
-                selection: "s".to_owned(),
+                selection: "p".to_owned(),
                 base64_payload: encode(b"for b"),
             }
         );
@@ -731,6 +911,238 @@ mod tests {
         let completion = complete(&mut win, ReadToken(5), text("stray"));
         assert_eq!(completion, ReadCompletion::NothingToShow);
         assert!(stashed(&mut win).is_none());
+    }
+
+    #[test]
+    fn each_queued_query_reads_the_selection_its_location_is() {
+        let mut reads = ClipboardReads::default();
+        let (_tx_a, _rx_a, a) = query_on_new_channel(Osc52Location::Primary);
+        let (_tx_b, _rx_b, b) = query_on_new_channel(Osc52Location::Clipboard);
+        reads.queue_osc52_queries(&mut collected(vec![a, b]));
+
+        let mut asked = Vec::new();
+        let mut next = tokens();
+        reads.request_queued(|kind| {
+            asked.push(kind);
+            next(kind)
+        });
+        assert_eq!(asked, [SelectionKind::Primary, SelectionKind::Clipboard]);
+    }
+
+    #[test]
+    fn a_primary_query_is_answered_with_p() {
+        let mut win = window();
+        let (_tx, rx, query) = query_on_new_channel(Osc52Location::Primary);
+        win.clipboard_reads
+            .queue_osc52_queries(&mut collected(vec![query]));
+        win.clipboard_reads.request_queued(tokens());
+
+        complete(&mut win, ReadToken(100), text("primary text"));
+        assert_eq!(
+            only_reply(&rx),
+            GuiReply::Clipboard {
+                selection: "p".to_owned(),
+                base64_payload: encode(b"primary text"),
+            }
+        );
+    }
+
+    #[test]
+    fn a_query_for_an_unsupported_selection_gets_an_empty_framed_payload_with_its_own_pc() {
+        let mut win = window();
+        let (_tx, rx, query) = query_on_new_channel(Osc52Location::Primary);
+        win.clipboard_reads
+            .queue_osc52_queries(&mut collected(vec![query]));
+        win.clipboard_reads.request_queued(tokens());
+
+        complete(&mut win, ReadToken(100), ReadOutcome::Unsupported);
+        assert_eq!(
+            only_reply(&rx),
+            GuiReply::Clipboard {
+                selection: "p".to_owned(),
+                base64_payload: String::new(),
+            }
+        );
+    }
+
+    // ── OSC 52 writes ────────────────────────────────────────────────────
+
+    const AVAILABLE: SelectionAvailability = SelectionAvailability::Available;
+
+    #[test]
+    fn queued_writes_are_taken_once_and_in_order() {
+        let mut reads = ClipboardReads::default();
+        let first = Osc52Write {
+            selection: Osc52Selection::Primary,
+            bytes: Osc52Payload::new(b"one".to_vec()),
+        };
+        let second = Osc52Write {
+            selection: Osc52Selection::Clipboard,
+            bytes: Osc52Payload::new(Vec::new()),
+        };
+        let mut events = Osc52Events {
+            toasts: Vec::new(),
+            queries: Vec::new(),
+            writes: vec![first.clone(), second.clone()],
+        };
+        reads.queue_osc52_queries(&mut events);
+        assert!(events.writes.is_empty(), "the events no longer hold them");
+
+        assert_eq!(reads.take_queued_writes(), [first, second]);
+        assert_eq!(reads.take_queued_writes(), vec![]);
+    }
+
+    #[test]
+    fn a_write_to_a_selection_that_carries_any_format_is_one_text_plain_entry_of_the_bytes() {
+        let bytes = [0xff, 0x00, 0xfe, b'a'];
+        let Osc52WritePlan::Content(content) =
+            plan_osc52_write(AVAILABLE, MimeSupport::AnyMime, &bytes)
+        else {
+            panic!("expected a content write");
+        };
+        assert_eq!(content.entries.len(), 1);
+        assert_eq!(content.aliases, vec![]);
+        let (mime, stored) = &content.entries[0];
+        assert_eq!(*mime, MimeType::text_plain());
+        assert_eq!(&**stored, &bytes[..], "the bytes are stored unchanged");
+    }
+
+    #[test]
+    fn a_write_to_a_text_only_selection_is_text_when_the_bytes_are_utf8() {
+        assert_eq!(
+            plan_osc52_write(AVAILABLE, MimeSupport::TextOnly, "h\u{e9}llo".as_bytes()),
+            Osc52WritePlan::Text("h\u{e9}llo".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_non_utf8_write_to_a_text_only_selection_is_ignored_not_converted() {
+        assert_eq!(
+            plan_osc52_write(AVAILABLE, MimeSupport::TextOnly, &[b'a', 0xff, b'b']),
+            Osc52WritePlan::Ignore(Osc52WriteIgnored::BinaryOnTextOnlySelection)
+        );
+    }
+
+    #[test]
+    fn an_empty_write_clears_the_selection_in_both_forms() {
+        assert_eq!(
+            plan_osc52_write(AVAILABLE, MimeSupport::TextOnly, b""),
+            Osc52WritePlan::Text(String::new())
+        );
+        let Osc52WritePlan::Content(content) =
+            plan_osc52_write(AVAILABLE, MimeSupport::AnyMime, b"")
+        else {
+            panic!("expected a content write");
+        };
+        assert_eq!(content.text_plain().map(|bytes| bytes.len()), Some(0));
+    }
+
+    #[test]
+    fn a_write_to_an_unavailable_selection_is_ignored_whatever_the_bytes() {
+        for mime in [MimeSupport::AnyMime, MimeSupport::TextOnly] {
+            assert_eq!(
+                plan_osc52_write(SelectionAvailability::Unavailable, mime, b"x"),
+                Osc52WritePlan::Ignore(Osc52WriteIgnored::Unsupported)
+            );
+        }
+    }
+
+    #[test]
+    fn a_write_goes_to_every_location_it_names_on_that_locations_selection() {
+        let write = Osc52Write {
+            selection: Osc52Selection::PrimaryThenClipboard,
+            bytes: Osc52Payload::new(b"x".to_vec()),
+        };
+        let plans = osc52_write_plans(&write, |kind| match kind {
+            SelectionKind::Clipboard => (AVAILABLE, MimeSupport::TextOnly),
+            SelectionKind::Primary => (SelectionAvailability::Unavailable, MimeSupport::TextOnly),
+        });
+        assert_eq!(
+            plans,
+            [
+                (
+                    SelectionKind::Primary,
+                    Osc52WritePlan::Ignore(Osc52WriteIgnored::Unsupported)
+                ),
+                (
+                    SelectionKind::Clipboard,
+                    Osc52WritePlan::Text("x".to_owned())
+                ),
+            ]
+        );
+    }
+
+    fn write_of(selection: Osc52Selection, bytes: &[u8]) -> Osc52Write {
+        Osc52Write {
+            selection,
+            bytes: Osc52Payload::new(bytes.to_vec()),
+        }
+    }
+
+    #[test]
+    fn a_write_to_an_unsupported_location_earns_no_toast() {
+        let write = write_of(Osc52Selection::Primary, b"x");
+        let plans = osc52_write_plans(&write, |_| {
+            (SelectionAvailability::Unavailable, MimeSupport::TextOnly)
+        });
+        assert!(osc52_write_toast(&write, &plans).is_none());
+    }
+
+    #[test]
+    fn a_binary_write_to_a_text_only_selection_earns_no_toast() {
+        let write = write_of(Osc52Selection::Clipboard, &[0xff, 0xfe]);
+        let plans = osc52_write_plans(&write, |_| (AVAILABLE, MimeSupport::TextOnly));
+        assert!(osc52_write_toast(&write, &plans).is_none());
+    }
+
+    #[test]
+    fn a_write_that_is_carried_out_earns_one_toast_with_its_byte_count() {
+        let write = write_of(Osc52Selection::Clipboard, b"payload");
+        let plans = osc52_write_plans(&write, |_| (AVAILABLE, MimeSupport::TextOnly));
+        assert!(matches!(
+            osc52_write_toast(&write, &plans),
+            Some(Osc52ToastEvent::Wrote { bytes: 7 })
+        ));
+    }
+
+    #[test]
+    fn a_two_location_write_toasts_once_when_both_are_written() {
+        let write = write_of(Osc52Selection::ClipboardThenPrimary, b"abc");
+        let plans = osc52_write_plans(&write, |_| (AVAILABLE, MimeSupport::AnyMime));
+        assert_eq!(plans.len(), 2);
+        assert!(matches!(
+            osc52_write_toast(&write, &plans),
+            Some(Osc52ToastEvent::Wrote { bytes: 3 })
+        ));
+    }
+
+    #[test]
+    fn a_two_location_write_toasts_once_when_only_one_is_written() {
+        let write = write_of(Osc52Selection::ClipboardThenPrimary, b"abc");
+        let plans = osc52_write_plans(&write, |kind| match kind {
+            SelectionKind::Clipboard => (AVAILABLE, MimeSupport::TextOnly),
+            SelectionKind::Primary => (SelectionAvailability::Unavailable, MimeSupport::TextOnly),
+        });
+        assert!(matches!(
+            osc52_write_toast(&write, &plans),
+            Some(Osc52ToastEvent::Wrote { bytes: 3 })
+        ));
+    }
+
+    #[test]
+    fn a_primary_write_reaches_primary_and_not_the_clipboard() {
+        let write = Osc52Write {
+            selection: Osc52Selection::Primary,
+            bytes: Osc52Payload::new(b"sel".to_vec()),
+        };
+        let plans = osc52_write_plans(&write, |_| (AVAILABLE, MimeSupport::TextOnly));
+        assert_eq!(
+            plans,
+            [(
+                SelectionKind::Primary,
+                Osc52WritePlan::Text("sel".to_owned())
+            )]
+        );
     }
 
     // ── bound pastes ─────────────────────────────────────────────────────

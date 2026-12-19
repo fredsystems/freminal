@@ -5,7 +5,6 @@
 
 use crate::ansi::{ParserOutcome, PrevByte, parse_param_as};
 use crate::ansi_components::tracer::{Decimal, lossy_sequence_for_log_bounded};
-use crate::error::AnsiParseError;
 use freminal_common::buffer_states::ftcs::{
     MAX_FTCS_ITEMS, is_known_ftcs_marker, parse_ftcs_params,
 };
@@ -796,26 +795,6 @@ fn invalid_osc_params(raw_params: &[u8], output: &mut Vec<TerminalOutput>) -> Pa
     ))
 }
 
-/// Tokenise the whole OSC body (so token 0 is the OSC number) and run `handler`
-/// on the tokens.
-///
-/// Used by every target that works on tokens rather than the raw body. A
-/// tokenisation failure (a non-UTF-8 segment) yields `TerminalOutput::Invalid`
-/// and `ParserOutcome::Invalid`, exactly as before raw-body dispatch.
-fn with_osc_tokens(
-    raw_params: &[u8],
-    output: &mut Vec<TerminalOutput>,
-    handler: impl FnOnce(Vec<Option<AnsiOscToken>>, &mut Vec<TerminalOutput>),
-) -> ParserOutcome {
-    match split_params_into_semicolon_delimited_tokens(raw_params) {
-        Ok(params) => {
-            handler(params, output);
-            ParserOutcome::Finished
-        }
-        Err(_) => invalid_osc_params(raw_params, output),
-    }
-}
-
 /// The text after the first `;` of an OSC body, as UTF-8.
 ///
 /// Used by the title (OSC 0/1/2) and remote-host (OSC 7) targets, whose value
@@ -954,8 +933,7 @@ fn handle_osc_ftcs(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
 /// Dispatch a finished OSC body to the handler for `osc_target`.
 ///
 /// `raw_params` is the whole OSC body (`number[;rest]`, terminator stripped).
-/// Raw-body targets consume it directly; token-based targets tokenise it
-/// themselves via [`with_osc_tokens`].
+/// Every target consumes it directly.
 fn dispatch_osc_target(
     osc_target: &OscTarget,
     raw_params: &[u8],
@@ -981,9 +959,10 @@ fn dispatch_osc_target(
             handle_osc_ftcs(raw_params, output);
             ParserOutcome::Finished
         }
-        OscTarget::Clipboard => with_osc_tokens(raw_params, output, |params, out| {
-            handle_osc_clipboard(&params, raw_params, out);
-        }),
+        OscTarget::Clipboard => {
+            handle_osc_clipboard(raw_params, output);
+            ParserOutcome::Finished
+        }
         OscTarget::PaletteColor => {
             handle_osc_palette_color(raw_params, output);
             ParserOutcome::Finished
@@ -1114,17 +1093,6 @@ const fn osc_byte_class(b: u8) -> OscByteClass {
         0x00..=0x1f | 0x7f => OscByteClass::Ignored,
         _ => OscByteClass::Body,
     }
-}
-
-/// # Errors
-/// Will return an error if a parameter segment cannot be parsed as an `AnsiOscToken`.
-fn split_params_into_semicolon_delimited_tokens(
-    params: &[u8],
-) -> Result<Vec<Option<AnsiOscToken>>, AnsiParseError> {
-    params
-        .split(|b| *b == b';')
-        .map(parse_param_as::<AnsiOscToken>)
-        .collect::<Result<Vec<Option<AnsiOscToken>>, AnsiParseError>>()
 }
 
 #[cfg(test)]
@@ -1867,12 +1835,30 @@ mod tests {
     }
 
     #[test]
-    fn tokenising_targets_with_non_utf8_byte_still_invalid() {
-        // OSC 52 clipboard, which tokenises.
-        // (Titles and OSC 7 no longer tokenise; see the title tests below.
-        // Neither does OSC 8, nor OSC 133, nor the colour targets; see their
-        // tests below. Neither does OSC 22; see the next test.)
-        assert_invalid(b"52;c;\xe9\x07");
+    fn osc52_with_a_non_utf8_byte_is_a_bad_payload_not_invalid() {
+        // No target tokenises the body any more: OSC 52 takes its parameters
+        // as raw bytes, so a non-UTF-8 byte is an invalid base64 character
+        // and the write is discarded, as for any other bad character.
+        let (output, outcome) = feed_osc_with_outcome(b"52;c;\xe9\x07");
+        assert_no_invalid(&output, &outcome);
+        assert_eq!(output, []);
+    }
+
+    #[test]
+    fn osc52_all_digit_payload_is_data_not_a_number() {
+        // "1234" is valid base64 (three bytes); a numeric tokeniser would have
+        // read it as a number and dropped it.
+        let (output, outcome) = feed_osc_with_outcome(b"52;c;1234\x07");
+        assert_no_invalid(&output, &outcome);
+        assert_eq!(
+            output,
+            [TerminalOutput::OscResponse(AnsiOscType::SetClipboard(
+                freminal_common::buffer_states::window_manipulation::Osc52Selection::Clipboard,
+                freminal_common::buffer_states::window_manipulation::Osc52Payload::new(vec![
+                    0xd7, 0x6d, 0xf8
+                ]),
+            ))]
+        );
     }
 
     #[test]

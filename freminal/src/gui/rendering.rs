@@ -18,7 +18,7 @@ use freminal_common::themes::ThemePalette;
 use freminal_terminal_emulator::io::{GuiReply, InputEvent, WindowCommand, WindowStateReport};
 
 use crate::gui::chrome_style;
-use crate::gui::clipboard_reads::Osc52Query;
+use crate::gui::clipboard_reads::{Osc52Query, Osc52Write};
 use crate::gui::consent::{ConsentArrival, ConsentOrigin, ConsentWireEvent, ReplyPath};
 use crate::gui::notifications::{NotificationRequest, Osc99Control};
 use crate::gui::osc99::{
@@ -445,6 +445,9 @@ pub(super) struct Osc52Events {
     /// the caller to request the read; the answer is sent to the pane's reply
     /// channel when it arrives.
     pub(super) queries: Vec<Osc52Query>,
+    /// Permitted clipboard writes. Like the queries they wait for the caller,
+    /// which has the window handle the windowing layer's clipboard needs.
+    pub(super) writes: Vec<Osc52Write>,
 }
 
 /// Maps an [`Osc52ToastEvent`] to the `(title, detail)` pair used for the
@@ -548,11 +551,12 @@ fn viewport_title(facts: &ViewportFacts) -> String {
 ///    (xterm's icon name is for a window manager's iconified window; it is
 ///    kept for `CSI 20 t` and the title stack).
 ///
-/// 6. **OSC 52 clipboard** — `SetClipboard` copies decoded text to the system
-///    clipboard via [`ViewportEffect::CopyText`].  `QueryClipboard` queues a query
-///    in [`Osc52Events::queries`] when `allow_clipboard_read` is `true`; the
-///    caller requests the (asynchronous) clipboard read and the answer is
-///    sent when it arrives.  A query the PTY thread denied arrives as
+/// 6. **OSC 52 clipboard** — `SetClipboard` queues the decoded bytes in
+///    [`Osc52Events::writes`]; the caller, which has the window handle, writes
+///    them to each location named.  `QueryClipboard` queues one query per
+///    location in [`Osc52Events::queries`] when `allow_clipboard_read` is
+///    `true`; the caller requests the (asynchronous) clipboard read and the
+///    answer is sent when it arrives.  A query the PTY thread denied arrives as
 ///    `ClipboardReadDenied`: the PTY thread has already answered it, so the
 ///    GUI only raises the blocked toast.
 // Inherently large: handles all `WindowCommand` variants — viewport commands, Report* PTY
@@ -836,15 +840,17 @@ pub(super) fn handle_window_manipulation(
             | WindowManipulation::LowerWindowToBottomOfStackingOrder
             | WindowManipulation::RaiseWindowToTopOfStackingOrder => (),
 
-            // OSC 52 clipboard set: copy decoded text to the system clipboard.
-            // Gated by [security] allow_clipboard_write: a dropped write emits
-            // no toast and leaves the clipboard untouched.
-            WindowManipulation::SetClipboard(_sel, content) => {
+            // OSC 52 clipboard set: write the decoded bytes to each location
+            // named. Gated by [security] allow_clipboard_write: a dropped
+            // write emits no toast and leaves the clipboard untouched. The
+            // write itself, and its toast, wait for a caller with a window
+            // handle: only it knows whether a location can be written.
+            WindowManipulation::SetClipboard(selection, content) => {
                 if clipboard_write_permitted(flags) {
-                    osc52_events.toasts.push(Osc52ToastEvent::Wrote {
-                        bytes: content.len(),
+                    osc52_events.writes.push(Osc52Write {
+                        selection,
+                        bytes: content,
                     });
-                    effects.push(ViewportEffect::CopyText(content));
                 } else {
                     tracing::debug!(
                         "OSC 52 clipboard write ({} bytes) dropped by policy {:?} (pane active: {}, window focused: {})",
@@ -868,21 +874,26 @@ pub(super) fn handle_window_manipulation(
             // answer, still gets its empty reply.
             WindowManipulation::QueryClipboard(sel) => {
                 if flags.allow_clipboard_read {
-                    osc52_events.queries.push(Osc52Query::new(reply_tx, sel));
+                    for &location in sel.locations() {
+                        osc52_events
+                            .queries
+                            .push(Osc52Query::new(reply_tx, location));
+                    }
                 } else {
-                    // `sel` is application-supplied, so only its length is logged.
                     tracing::debug!(
-                        "OSC 52 query for selection ({} bytes) — blocked by security config",
-                        sel.len()
+                        "OSC 52 query ({} locations) — blocked by security config",
+                        sel.locations().len()
                     );
                     osc52_events.toasts.push(Osc52ToastEvent::ReadBlocked);
-                    send_gui_reply(
-                        reply_tx,
-                        GuiReply::Clipboard {
-                            selection: sel,
-                            base64_payload: String::new(),
-                        },
-                    );
+                    for location in sel.locations() {
+                        send_gui_reply(
+                            reply_tx,
+                            GuiReply::Clipboard {
+                                selection: location.reply_selection().to_owned(),
+                                base64_payload: String::new(),
+                            },
+                        );
+                    }
                 }
             }
 
@@ -1041,8 +1052,8 @@ mod osc52_toast_text_tests {
 #[cfg(test)]
 mod window_manipulation_reply_tests {
     use super::{
-        FALLBACK_MONITOR_EXTENT, Osc52Events, Osc52Query, Osc52ToastEvent, WindowManipFlags,
-        WindowOpsPolicy, cells_to_points, clamp_move_target, clamp_resize_target,
+        FALLBACK_MONITOR_EXTENT, Osc52Events, Osc52Query, Osc52ToastEvent, Osc52Write,
+        WindowManipFlags, WindowOpsPolicy, cells_to_points, clamp_move_target, clamp_resize_target,
         clipboard_write_permitted, handle_window_manipulation, is_mutating_window_op,
         monitor_bounds, physical_to_points, screen_physical_size, window_inner_physical_size,
     };
@@ -1071,7 +1082,9 @@ mod window_manipulation_reply_tests {
         Notification99Data, NotificationOccasion, NotificationUrgency, Osc99ActivationFocus,
         Osc99ActivationReporting, Osc99CloseReporting, Osc99ControlKind, Osc99Expiry, Osc99Sound,
     };
-    use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+    use freminal_common::buffer_states::window_manipulation::{
+        Osc52Location, Osc52Selection, WindowManipulation,
+    };
     use freminal_common::config::{BellMode, ClipboardWritePolicy, SecurityConfig};
     use freminal_terminal_emulator::io::{GuiReply, InputEvent, WindowCommand, WindowStateReport};
 
@@ -1082,6 +1095,8 @@ mod window_manipulation_reply_tests {
         osc52_events: Vec<Osc52ToastEvent>,
         /// The OSC 52 queries left to answer.
         osc52_queries: Vec<Osc52Query>,
+        /// The OSC 52 writes left to carry out.
+        osc52_writes: Vec<Osc52Write>,
         /// Every OSC 99 request, in arrival order.
         osc99: Vec<Osc99Request>,
         /// The pane's only strong sender; dropping it models the pane closing.
@@ -1231,6 +1246,7 @@ mod window_manipulation_reply_tests {
             replies,
             osc52_events: osc52_events.toasts,
             osc52_queries: osc52_events.queries,
+            osc52_writes: osc52_events.writes,
             osc99: osc99_requests,
             pane_handle: reply_tx,
         }
@@ -1325,18 +1341,23 @@ mod window_manipulation_reply_tests {
     }
 
     /// Run one frame in which a pane of `role`, under `policy`, receives an
-    /// OSC 52 set of `content`. Returns the toast events and every string egui
-    /// was asked to copy to the system clipboard.
+    /// OSC 52 set of `content`. Returns the toast events and every write the
+    /// drain queued for the system clipboard.
     fn run_set_clipboard_frame(
         policy: ClipboardWritePolicy,
         role: PaneRole,
         focus: WindowFocus,
         content: &str,
-    ) -> (Vec<Osc52ToastEvent>, Vec<String>) {
+    ) -> (Vec<Osc52ToastEvent>, Vec<Osc52Write>) {
         let (window_cmd_tx, window_cmd_rx) = unbounded::<WindowCommand>();
         let (reply_tx, _reply_rx): (_, Receiver<InputEvent>) = unbounded();
         let reply_tx = Arc::new(reply_tx);
-        let command = WindowManipulation::SetClipboard("c".to_owned(), content.to_owned());
+        let command = WindowManipulation::SetClipboard(
+            Osc52Selection::Clipboard,
+            freminal_common::buffer_states::window_manipulation::Osc52Payload::new(
+                content.as_bytes().to_vec(),
+            ),
+        );
         if let Err(e) = window_cmd_tx.send(WindowCommand::Report(command)) {
             panic!("send window command: {e}");
         }
@@ -1390,16 +1411,7 @@ mod window_manipulation_reply_tests {
         });
         full_output.textures_delta.clear();
 
-        let copied = full_output
-            .platform_output
-            .commands
-            .iter()
-            .filter_map(|command| match command {
-                egui::OutputCommand::CopyText(text) => Some(text.clone()),
-                _ => None,
-            })
-            .collect();
-        (osc52_events.toasts, copied)
+        (osc52_events.toasts, osc52_events.writes)
     }
 
     /// Each drained command releases exactly one slot from its own class's
@@ -1420,8 +1432,10 @@ mod window_manipulation_reply_tests {
             WindowCommand::Viewport(WindowManipulation::MinimizeWindow),
             WindowCommand::Viewport(WindowManipulation::SetTitleBarText("t".to_owned())),
             WindowCommand::Viewport(WindowManipulation::SetClipboard(
-                "c".to_owned(),
-                "x".to_owned(),
+                Osc52Selection::Clipboard,
+                freminal_common::buffer_states::window_manipulation::Osc52Payload::new(
+                    b"x".to_vec(),
+                ),
             )),
         ] {
             window_cmd_tx.send(command).expect("send window command");
@@ -1513,16 +1527,26 @@ mod window_manipulation_reply_tests {
             (Off, Background, Focused, false),
             (Off, Background, Unfocused, false),
         ] {
-            let (events, copied) = run_set_clipboard_frame(policy, role, focus, "payload");
+            let (events, writes) = run_set_clipboard_frame(policy, role, focus, "payload");
             let label = format!("{policy:?} {} {focus:?}", role_name(role));
             if expect_write {
-                assert_eq!(copied, ["payload"], "{label}");
+                assert_eq!(
+                    writes,
+                    [Osc52Write {
+                        selection: Osc52Selection::Clipboard,
+                        bytes:
+                            freminal_common::buffer_states::window_manipulation::Osc52Payload::new(
+                                b"payload".to_vec()
+                            ),
+                    }],
+                    "{label}"
+                );
                 assert!(
-                    matches!(events.as_slice(), [Osc52ToastEvent::Wrote { bytes: 7 }]),
-                    "{label}: {events:?}"
+                    events.is_empty(),
+                    "{label}: the toast is raised where the write is carried out: {events:?}"
                 );
             } else {
-                assert!(copied.is_empty(), "{label}: clipboard written");
+                assert!(writes.is_empty(), "{label}: clipboard written");
                 assert!(
                     events.is_empty(),
                     "{label}: toast for a dropped write: {events:?}"
@@ -1980,8 +2004,9 @@ mod window_manipulation_reply_tests {
         // A query forwarded under the PTY thread's old capabilities, reaching
         // the GUI after the config turned the read off: nothing is read, and
         // the application still gets its one empty reply.
-        let (replies, events) =
-            run_commands(vec![WindowManipulation::QueryClipboard("c".to_owned())]);
+        let (replies, events) = run_commands(vec![WindowManipulation::QueryClipboard(
+            Osc52Selection::Clipboard,
+        )]);
         assert_eq!(
             replies,
             vec![GuiReply::Clipboard {
@@ -1996,31 +2021,32 @@ mod window_manipulation_reply_tests {
     }
 
     #[test]
-    fn a_blocked_clipboard_query_logs_the_selection_length_not_its_text() {
-        let selection = "SECRETSECRET".to_owned();
+    fn a_blocked_clipboard_query_gets_one_empty_reply_per_location_and_logs_a_count() {
         let mut replies = Vec::new();
         let logged = freminal_terminal_emulator::log_capture::capture(|| {
-            replies = run_commands(vec![WindowManipulation::QueryClipboard(selection.clone())]).0;
+            replies = run_commands(vec![WindowManipulation::QueryClipboard(
+                Osc52Selection::PrimaryThenClipboard,
+            )])
+            .0;
         });
 
-        // The behaviour is unchanged: the application still gets its empty reply.
         assert_eq!(
             replies,
-            vec![GuiReply::Clipboard {
-                selection,
-                base64_payload: String::new(),
-            }]
+            vec![
+                GuiReply::Clipboard {
+                    selection: "p".to_owned(),
+                    base64_payload: String::new(),
+                },
+                GuiReply::Clipboard {
+                    selection: "c".to_owned(),
+                    base64_payload: String::new(),
+                },
+            ]
         );
-        for (level, text) in &logged {
-            assert!(
-                !text.contains("SECRETSECRET"),
-                "the selection leaked into a {level} log line: {text}"
-            );
-        }
         assert!(
             logged
                 .iter()
-                .any(|(_, text)| text.contains("OSC 52 query for selection (12 bytes)")),
+                .any(|(_, text)| text.contains("OSC 52 query (2 locations)")),
             "the blocked query is still logged: {logged:?}"
         );
     }
@@ -2038,7 +2064,9 @@ mod window_manipulation_reply_tests {
             osc99: test_osc99_context(),
         };
         let drained = drain_commands_with_flags(
-            vec![WindowManipulation::QueryClipboard("c".to_owned())],
+            vec![WindowManipulation::QueryClipboard(
+                Osc52Selection::Clipboard,
+            )],
             &flags,
         );
         // The read is asynchronous: the reply is sent when the text arrives,
@@ -2047,11 +2075,71 @@ mod window_manipulation_reply_tests {
         assert!(drained.osc52_events.is_empty());
         assert_eq!(drained.osc52_queries.len(), 1);
         let query = &drained.osc52_queries[0];
-        assert_eq!(query.selector, "c");
+        assert_eq!(query.location, Osc52Location::Clipboard);
         // The query follows the pane's reply channel without owning it.
         assert!(query.reply.upgrade().is_some());
         drop(drained.pane_handle);
         assert!(query.reply.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_permitted_query_naming_two_locations_is_queued_once_per_location_in_order() {
+        let flags = WindowManipFlags {
+            allow_clipboard_read: true,
+            clipboard_write: ClipboardWritePolicy::default(),
+            is_active: true,
+            window_focused: true,
+            is_only_pane: true,
+            window_ops: WindowOpsPolicy::Refused,
+            consent_origin: crate::gui::consent::ConsentOrigin::first_for_test(),
+            osc99: test_osc99_context(),
+        };
+        let drained = drain_commands_with_flags(
+            vec![WindowManipulation::QueryClipboard(
+                Osc52Selection::PrimaryThenClipboard,
+            )],
+            &flags,
+        );
+        let locations: Vec<Osc52Location> = drained
+            .osc52_queries
+            .iter()
+            .map(|query| query.location)
+            .collect();
+        assert_eq!(
+            locations,
+            [Osc52Location::Primary, Osc52Location::Clipboard]
+        );
+    }
+
+    #[test]
+    fn a_two_location_write_is_queued_with_its_selection_and_bytes_untouched() {
+        let flags = WindowManipFlags {
+            allow_clipboard_read: false,
+            clipboard_write: ClipboardWritePolicy::All,
+            is_active: true,
+            window_focused: true,
+            is_only_pane: true,
+            window_ops: WindowOpsPolicy::Refused,
+            consent_origin: crate::gui::consent::ConsentOrigin::first_for_test(),
+            osc99: test_osc99_context(),
+        };
+        let binary = freminal_common::buffer_states::window_manipulation::Osc52Payload::new(vec![
+            0xff, 0x00, 0xfe,
+        ]);
+        let drained = drain_commands_with_flags(
+            vec![WindowManipulation::SetClipboard(
+                Osc52Selection::ClipboardThenPrimary,
+                binary.clone(),
+            )],
+            &flags,
+        );
+        assert_eq!(
+            drained.osc52_writes,
+            [Osc52Write {
+                selection: Osc52Selection::ClipboardThenPrimary,
+                bytes: binary,
+            }]
+        );
     }
 
     #[test]
@@ -2122,10 +2210,18 @@ mod window_manipulation_reply_tests {
             (WindowManipulation::SetIconName("i".to_owned()), false),
             (RESTORE_BOTH, false),
             (
-                WindowManipulation::SetClipboard("c".to_owned(), "x".to_owned()),
+                WindowManipulation::SetClipboard(
+                    Osc52Selection::Clipboard,
+                    freminal_common::buffer_states::window_manipulation::Osc52Payload::new(
+                        b"x".to_vec(),
+                    ),
+                ),
                 false,
             ),
-            (WindowManipulation::QueryClipboard("c".to_owned()), false),
+            (
+                WindowManipulation::QueryClipboard(Osc52Selection::Clipboard),
+                false,
+            ),
             (WindowManipulation::ClipboardReadDenied, false),
             (WindowManipulation::Bell, false),
             (

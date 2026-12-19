@@ -16,7 +16,7 @@
 
 use crossbeam_channel::Receiver;
 use freminal_common::buffer_states::osc::AnsiOscType;
-use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+use freminal_common::buffer_states::window_manipulation::{Osc52Selection, WindowManipulation};
 use freminal_common::host_capabilities::{ClipboardRead, HostCapabilities};
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::state::internal::TerminalState;
@@ -104,8 +104,58 @@ fn a_permitted_query_is_forwarded_to_the_gui_and_not_answered_here() {
     assert_eq!(drain(&rx), Vec::<u8>::new());
     assert_eq!(
         state.window_commands,
-        vec![WindowManipulation::QueryClipboard("c".to_owned())]
+        vec![WindowManipulation::QueryClipboard(
+            Osc52Selection::Clipboard
+        )]
     );
+}
+
+#[test]
+fn a_permitted_primary_query_is_forwarded_as_primary() {
+    let (mut state, rx) = make_state(ClipboardRead::Allowed);
+    state.handle_incoming_data(b"\x1b]52;p;?\x1b\\");
+    assert_eq!(drain(&rx), Vec::<u8>::new());
+    assert_eq!(
+        state.window_commands,
+        vec![WindowManipulation::QueryClipboard(Osc52Selection::Primary)]
+    );
+}
+
+#[test]
+fn a_denied_primary_query_is_answered_with_p() {
+    let (mut state, rx) = make_state(ClipboardRead::Denied);
+    state.handle_incoming_data(b"\x1b]52;p;?\x1b\\");
+    assert_eq!(drain(&rx), b"\x1b]52;p;\x1b\\".to_vec());
+}
+
+#[test]
+fn a_denied_query_naming_two_locations_gets_one_framed_reply_each_in_order() {
+    for (eight_bit, expected) in [
+        (false, b"\x1b]52;p;\x1b\\\x1b]52;c;\x1b\\".to_vec()),
+        (true, b"\x9d52;p;\x9c\x9d52;c;\x9c".to_vec()),
+    ] {
+        let (mut state, rx) = make_state(ClipboardRead::Denied);
+        if eight_bit {
+            state.handle_incoming_data(b"\x1b G");
+        }
+        state.handle_incoming_data(b"\x1b]52;pc;?\x1b\\");
+        assert_eq!(drain(&rx), expected, "eight_bit: {eight_bit}");
+    }
+}
+
+#[test]
+fn a_denied_query_for_an_unsupported_selection_is_not_answered() {
+    let (mut state, rx) = make_state(ClipboardRead::Denied);
+    state.handle_incoming_data(b"\x1b]52;q0;?\x1b\\");
+    assert_eq!(drain(&rx), Vec::<u8>::new());
+    assert_eq!(state.window_commands, vec![]);
+}
+
+#[test]
+fn a_denied_s_query_is_answered_as_the_clipboard() {
+    let (mut state, rx) = make_state(ClipboardRead::Denied);
+    state.handle_incoming_data(b"\x1b]52;s;?\x1b\\");
+    assert_eq!(drain(&rx), b"\x1b]52;c;\x1b\\".to_vec());
 }
 
 #[test]
@@ -132,18 +182,22 @@ fn a_policy_change_applies_to_the_next_query() {
 const HOSTILE_SELECTION: &str = "c\u{1b}\u{7}\u{85}p\u{7f}\u{9b}s";
 
 #[test]
-fn a_denied_reply_carries_no_control_byte_from_the_selection() {
+fn a_denied_reply_carries_no_byte_from_the_selection() {
+    // The reply names a location with a fixed `c` or `p`, never with what the
+    // program sent, so no control byte can reach the reply.
     for (eight_bit, expected) in [
-        (false, b"\x1b]52;cps;\x1b\\".to_vec()),
-        (true, b"\x9d52;cps;\x9c".to_vec()),
+        (false, b"\x1b]52;c;\x1b\\\x1b]52;p;\x1b\\".to_vec()),
+        (true, b"\x9d52;c;\x9c\x9d52;p;\x9c".to_vec()),
     ] {
         let (mut state, rx) = make_state(ClipboardRead::Denied);
         if eight_bit {
             state.handle_incoming_data(b"\x1b G");
         }
+        let selection = Osc52Selection::parse(HOSTILE_SELECTION.as_bytes())
+            .unwrap_or_else(|| panic!("the hostile selection names supported locations"));
         state
             .handler
-            .handle_osc(&AnsiOscType::QueryClipboard(HOSTILE_SELECTION.to_owned()));
+            .handle_osc(&AnsiOscType::QueryClipboard(selection));
         assert_eq!(drain(&rx), expected, "eight_bit: {eight_bit}");
     }
 }

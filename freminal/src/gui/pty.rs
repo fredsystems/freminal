@@ -1087,14 +1087,12 @@ pub(crate) const MAX_OUTSTANDING_VIEWPORT_BYTES: usize = 16 * 1024 * 1024;
 /// Heap payload size, in bytes, that a window manipulation holds while queued.
 ///
 /// Counts the variable-length strings of the variants an application controls
-/// the size of: OSC 52 clipboard writes (selection and content), OSC 9 / 777
+/// the size of: OSC 52 clipboard writes (content), OSC 9 / 777
 /// notifications (title and body), title-bar text and icon names.  Every other variant is
 /// fixed-size and counts as 0.
 pub(crate) fn payload_bytes(manipulation: &WindowManipulation) -> usize {
     match manipulation {
-        WindowManipulation::SetClipboard(selection, content) => {
-            selection.len().saturating_add(content.len())
-        }
+        WindowManipulation::SetClipboard(_, content) => content.len(),
         WindowManipulation::Notification { title, body, .. } => title
             .as_ref()
             .map_or(0, String::len)
@@ -4060,8 +4058,11 @@ mod tests {
 
     fn clipboard_command(content_len: usize) -> WindowCommand {
         WindowCommand::Viewport(WindowManipulation::SetClipboard(
-            String::new(),
-            "x".repeat(content_len),
+            freminal_common::buffer_states::window_manipulation::Osc52Selection::Clipboard,
+            freminal_common::buffer_states::window_manipulation::Osc52Payload::new(vec![
+                b'x';
+                content_len
+            ]),
         ))
     }
 
@@ -4072,10 +4073,12 @@ mod tests {
 
         assert_eq!(
             payload_bytes(&WindowManipulation::SetClipboard(
-                "c".to_owned(),
-                "abcd".to_owned()
+                freminal_common::buffer_states::window_manipulation::Osc52Selection::Clipboard,
+                freminal_common::buffer_states::window_manipulation::Osc52Payload::new(
+                    b"abcd".to_vec()
+                )
             )),
-            5
+            4
         );
         assert_eq!(
             payload_bytes(&WindowManipulation::SetTitleBarText("title".to_owned())),

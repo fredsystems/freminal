@@ -14,6 +14,7 @@ use crate::buffer_states::{
     program_status::ProgramStatusCommand,
     progress::ProgressUpdate,
     url::Url,
+    window_manipulation::{Osc52Payload, Osc52Selection},
 };
 use crate::colors::DynamicColorSlot;
 use crate::key_value::{KeyValueItem, KeyValueSeparator, tokenize};
@@ -344,10 +345,11 @@ pub enum AnsiOscType {
     ITerm2FileEnd,
     /// OSC 1337 unrecognised sub-command (silently consumed).
     ITerm2Unknown,
-    /// OSC 52 clipboard set: selection name + decoded (plaintext) content.
-    SetClipboard(String, String),
-    /// OSC 52 clipboard query: selection name.
-    QueryClipboard(String),
+    /// OSC 52 clipboard set: the locations named + the decoded bytes, which
+    /// are not necessarily text. Empty bytes clear the locations.
+    SetClipboard(Osc52Selection, Osc52Payload),
+    /// OSC 52 clipboard query: the locations asked about.
+    QueryClipboard(Osc52Selection),
     /// OSC 4 — the set / query operations of one sequence, in wire order.
     PaletteColors(Vec<PaletteColorOp>),
     /// OSC 104 — reset the whole palette, or the listed entries.
@@ -474,7 +476,9 @@ impl std::fmt::Display for AnsiOscType {
             }
             Self::ITerm2FileEnd => write!(f, "ITerm2FileEnd"),
             Self::ITerm2Unknown => write!(f, "ITerm2Unknown"),
-            Self::SetClipboard(sel, content) => write!(f, "SetClipboard({sel:?}, {content:?})"),
+            Self::SetClipboard(sel, content) => {
+                write!(f, "SetClipboard({sel:?}, {}B)", content.len())
+            }
             Self::QueryClipboard(sel) => write!(f, "QueryClipboard({sel:?})"),
             Self::PaletteColors(ops) => write!(f, "PaletteColors({ops:?})"),
             Self::ResetPaletteColors(reset) => write!(f, "ResetPaletteColors({reset:?})"),
@@ -841,13 +845,34 @@ mod tests {
 
     #[test]
     fn display_ansi_osc_set_clipboard() {
-        let s = AnsiOscType::SetClipboard("c".to_string(), "hello".to_string()).to_string();
+        let s = AnsiOscType::SetClipboard(
+            Osc52Selection::Clipboard,
+            Osc52Payload::new(b"hello".to_vec()),
+        )
+        .to_string();
         assert!(s.contains("SetClipboard"), "got: {s}");
+        assert!(!s.contains("hello"), "the content is not printed: {s}");
+
+        let osc = AnsiOscType::SetClipboard(
+            Osc52Selection::Clipboard,
+            Osc52Payload::new(b"SECRETDATA".to_vec()),
+        );
+        let output =
+            crate::buffer_states::terminal_output::TerminalOutput::OscResponse(osc.clone());
+        for shown in [
+            format!("{osc:?}"),
+            format!("{osc:#?}"),
+            format!("{output:?}"),
+            format!("{output:#?}"),
+        ] {
+            assert!(!shown.contains("SECRET"), "{shown}");
+            assert!(shown.contains("10 bytes"), "{shown}");
+        }
     }
 
     #[test]
     fn display_ansi_osc_query_clipboard() {
-        let s = AnsiOscType::QueryClipboard("c".to_string()).to_string();
+        let s = AnsiOscType::QueryClipboard(Osc52Selection::Clipboard).to_string();
         assert!(s.contains("QueryClipboard"), "got: {s}");
     }
 

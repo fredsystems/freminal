@@ -2635,7 +2635,8 @@ impl freminal_windowing::App for FreminalGui {
             // `on_clipboard_read`.
             win.clipboard_reads
                 .queue_osc52_queries(&mut window_manipulation_events.osc52_events);
-            super::clipboard_reads::request_queued(&mut win, window_id, handle);
+            let wrote = super::clipboard_reads::request_queued(&mut win, window_id, handle);
+            self.route_osc52_toasts(&wrote);
             // Protocol consent requests join this window's prompt queue, over
             // whatever tab is active.
             self.queue_consent_events(
@@ -5095,16 +5096,7 @@ impl FreminalGui {
         }
 
         // Surface OSC 52 remote-clipboard events as toasts.
-        for event in &events.osc52_events.toasts {
-            let (title, detail) = rendering::osc52_toast_text(event);
-            self.route_freminal_toast(
-                freminal_common::config::FreminalToastCategory::ClipboardRemote,
-                crate::gui::toast::ToastKind::Info,
-                title,
-                detail,
-                crate::gui::toast::ToastPlacement::WINDOW_CENTERED,
-            );
-        }
+        self.route_osc52_toasts(&events.osc52_events.toasts);
 
         // Install an `osc99_filters` change a busy registry deferred, before
         // this frame's notifications are filtered.
@@ -9296,7 +9288,9 @@ mod frameless_pass_tests {
             WindowManipulation::ReportTitle,
             WindowManipulation::ReportWindowSizeInPixels,
             WindowManipulation::ReportWindowState,
-            WindowManipulation::QueryClipboard("c".to_owned()),
+            WindowManipulation::QueryClipboard(
+                freminal_common::buffer_states::window_manipulation::Osc52Selection::Clipboard,
+            ),
         ] {
             feed.send(WindowCommand::Report(command));
         }

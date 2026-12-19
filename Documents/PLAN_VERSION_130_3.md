@@ -3020,6 +3020,24 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - A PRIMARY query and a PRIMARY write.
   - Framed replies.
   - No payload in any log line.
+- **Done (2026-12-19).** `Osc52Selection` (four values encode CLIPBOARD, PRIMARY and first-seen
+  order) parsed from the raw `Pc` per R146.10; OSC 52 parameters are taken as raw bytes, so
+  `1234` is data. `SetClipboard` carries `Osc52Payload` (bytes; its `Debug` prints only the
+  length). Empty data writes zero bytes (R146.11). Bytes are written unchanged as `text/plain`
+  through `set_clipboard_content` on `AnyMime`, as text on `TextOnly` when UTF-8, and ignored
+  otherwise (R146.12). The lossy conversion and its second cap are gone; the 1 MiB cap stays.
+  - **Reply changes (all listed by R146.10/R146.11):** `s` replies as `c`; a multi-location
+    query gets one framed reply per location; `q` and `0`–`7` get none; `OSC 52;c;?` is
+    byte-identical (pinned by the existing tests).
+  - **Deviation:** `ViewportEffect::CopyText` is removed rather than retargeted: an egui context
+    cannot reach PRIMARY or the content API, so writes are carried out by
+    `clipboard_reads::request_queued`, which has the `WindowHandle`. The "wrote N bytes" toast
+    fires there, once per sequence and only when at least one location is written. Edits
+    outside the scope list were forced by the type change (`osc.rs` in common,
+    `terminal_handler/mod.rs`, `pty.rs`, `app_impl.rs`, `ansi.rs`, `tests/osc52_query_policy.rs`).
+  - **Verification:** `cargo xtask test` (15,817), clippy, `check-windows`, `vt check`,
+    changelog check, fuzz-replay. Callgrind: every workload identical except `osc52`
+    5,961,634 → 5,166,471 Ir (−13.3%) and `pty_read` +19 Ir (+0.00006%).
 
 ### 146.4 — MIME layer in `freminal-clipboard`
 

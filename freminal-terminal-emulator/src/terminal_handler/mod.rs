@@ -2333,6 +2333,7 @@ mod tests {
     use freminal_common::buffer_states::charset::{CharacterSet, CharsetSlot};
     use freminal_common::buffer_states::osc_color::{ColorRequest, PaletteColorOp, PaletteReset};
     use freminal_common::buffer_states::row_number::RowNumber;
+    use freminal_common::buffer_states::window_manipulation::{Osc52Payload, Osc52Selection};
 
     /// OSC 4 set of one palette entry.
     fn set_palette_osc(index: u8, r: u8, g: u8, b: u8) -> AnsiOscType {
@@ -2883,13 +2884,13 @@ mod tests {
     fn handle_osc_set_clipboard_pushes_window_command() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&AnsiOscType::SetClipboard(
-            "c".to_string(),
-            "hello world".to_string(),
+            Osc52Selection::Clipboard,
+            Osc52Payload::new(b"hello world".to_vec()),
         ));
         let cmds = handler.take_window_commands();
         assert_eq!(cmds.len(), 1);
         assert!(
-            matches!(&cmds[0], WindowManipulation::SetClipboard(sel, content) if sel == "c" && content == "hello world")
+            matches!(&cmds[0], WindowManipulation::SetClipboard(Osc52Selection::Clipboard, content) if content.as_slice() == b"hello world")
         );
     }
 
@@ -2902,19 +2903,20 @@ mod tests {
             clipboard_read: ClipboardRead::Allowed,
             ..HostCapabilities::default()
         });
-        handler.handle_osc(&AnsiOscType::QueryClipboard("c".to_string()));
+        handler.handle_osc(&AnsiOscType::QueryClipboard(Osc52Selection::Clipboard));
         let cmds = handler.take_window_commands();
-        assert_eq!(cmds.len(), 1);
-        assert!(matches!(
-            &cmds[0],
-            WindowManipulation::QueryClipboard(sel) if sel == "c"
-        ));
+        assert_eq!(
+            cmds,
+            vec![WindowManipulation::QueryClipboard(
+                Osc52Selection::Clipboard
+            )]
+        );
     }
 
     #[test]
     fn handle_osc_query_clipboard_is_denied_by_default_and_the_gui_is_only_notified() {
         let mut handler = TerminalHandler::new(80, 24);
-        handler.handle_osc(&AnsiOscType::QueryClipboard("c".to_string()));
+        handler.handle_osc(&AnsiOscType::QueryClipboard(Osc52Selection::Clipboard));
         assert_eq!(
             handler.take_window_commands(),
             vec![WindowManipulation::ClipboardReadDenied]
@@ -2925,13 +2927,13 @@ mod tests {
     fn handle_osc_set_clipboard_primary_selection() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&AnsiOscType::SetClipboard(
-            "p".to_string(),
-            "primary text".to_string(),
+            Osc52Selection::Primary,
+            Osc52Payload::new(b"primary text".to_vec()),
         ));
         let cmds = handler.take_window_commands();
         assert_eq!(cmds.len(), 1);
         assert!(
-            matches!(&cmds[0], WindowManipulation::SetClipboard(sel, content) if sel == "p" && content == "primary text")
+            matches!(&cmds[0], WindowManipulation::SetClipboard(Osc52Selection::Primary, content) if content.as_slice() == b"primary text")
         );
     }
 
@@ -2939,10 +2941,10 @@ mod tests {
     fn handle_osc_clipboard_commands_are_drained_by_take() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&AnsiOscType::SetClipboard(
-            "c".to_string(),
-            "first".to_string(),
+            Osc52Selection::Clipboard,
+            Osc52Payload::new(b"first".to_vec()),
         ));
-        handler.handle_osc(&AnsiOscType::QueryClipboard("s".to_string()));
+        handler.handle_osc(&AnsiOscType::QueryClipboard(Osc52Selection::Clipboard));
         let cmds = handler.take_window_commands();
         assert_eq!(cmds.len(), 2);
 
