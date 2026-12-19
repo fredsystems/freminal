@@ -106,6 +106,8 @@ pub use program_status::{ProgramStatusRecord, ProgramStatusRecords};
 mod pty_writer;
 mod reports;
 mod reset;
+mod saved_modes;
+use saved_modes::SavedModes;
 mod screen_scoped;
 mod scroll_ops;
 pub use scroll_ops::PtyResizeSend;
@@ -215,6 +217,11 @@ pub struct TerminalHandler {
     /// modes, saved and cleared on entering VT52 mode and restored on leaving
     /// it (xterm does the same).  `None` outside VT52 mode.
     vt52_saved_modes: Option<Vt52SavedModes>,
+    /// What XTSAVE has stored: one global slot, shared by both screens and by
+    /// the bare and list forms.  The replay that restores it lives on
+    /// `TerminalState`, which owns the rest of the modes; the slot lives here
+    /// so RIS and DECSTR can clear the part of it they clear.
+    saved_modes: SavedModes,
     /// The handler-owned half of the most recent DECSC (the charset and the
     /// SGR rendition), one slot per screen (indexed by `buffer.kind()`),
     /// mirroring the buffer's own per-screen DECSC slot, which holds the
@@ -491,6 +498,7 @@ impl TerminalHandler {
             charset: CharsetState::default(),
             vt52_saved_charset: None,
             vt52_saved_modes: None,
+            saved_modes: SavedModes::default(),
             saved_decsc: ScreenScoped::default(),
             write_tx: None,
             dropped_replies: AtomicU64::new(0),
@@ -1506,6 +1514,9 @@ impl TerminalHandler {
             TerminalOutput::ClearDisplay => {
                 self.handle_erase_in_display(EraseDisplayMode::All);
             }
+            TerminalOutput::ClearDisplayToScrollback => {
+                self.handle_erase_in_display(EraseDisplayMode::ScreenToScrollback);
+            }
             TerminalOutput::ClearScrollbackandDisplay => {
                 self.handle_erase_in_display(EraseDisplayMode::AllWithScrollback);
             }
@@ -1644,8 +1655,16 @@ impl TerminalHandler {
                         AltScreenAction::Leave,
                     );
                 }
-                Mode::SaveCursor1048(SaveCursor1048::Save) => self.handle_save_cursor(),
-                Mode::SaveCursor1048(SaveCursor1048::Restore) => self.handle_restore_cursor(),
+                Mode::SaveCursor1048(SaveCursor1048::Save)
+                    if self.allow_alt_screen == AllowAltScreen::Allow =>
+                {
+                    self.handle_save_cursor();
+                }
+                Mode::SaveCursor1048(SaveCursor1048::Restore)
+                    if self.allow_alt_screen == AllowAltScreen::Allow =>
+                {
+                    self.handle_restore_cursor();
+                }
                 // Query variants: report current mode state via DECRPM response
                 Mode::Dectem(Dectcem::Query) => {
                     let current = &self.show_cursor;
@@ -1931,12 +1950,14 @@ impl TerminalHandler {
                 // noise from the catch-all.
                 // GraphemeClustering Set/Reset are also silently accepted
                 // here — Freminal does grapheme clustering unconditionally.
-                // XtExtscrn/AltScreen47 Alternate/Primary without allow_alt_screen
+                // XtExtscrn/AltScreen47 Alternate/Primary and SaveCursor1048
+                // Save/Restore without allow_alt_screen
                 // permission, and Deccolm Column132/Column80 without
                 // allow_column_mode_switch permission, are also silently ignored.
                 Mode::XtExtscrn(XtExtscrn::Alternate | XtExtscrn::Primary)
                 | Mode::AltScreen47(AltScreen47::Alternate | AltScreen47::Primary)
                 | Mode::AltScreen1047(AltScreen1047::Alternate | AltScreen1047::Primary)
+                | Mode::SaveCursor1048(SaveCursor1048::Save | SaveCursor1048::Restore)
                 | Mode::Deccolm(Deccolm::Column132 | Deccolm::Column80)
                 | Mode::Decckm(_)
                 | Mode::BracketedPaste(_)

@@ -28,11 +28,13 @@ use freminal_common::{
             s8c1t::S8c1t,
             sync_updates::SynchronizedUpdates,
             theme::{ColorScheme, ColorSchemeReporting},
+            xtextscrn::SaveCursor1048,
             xtmsewin::XtMseWin,
         },
         osc::AnsiOscType,
         terminal_output::TerminalOutput,
         window_manipulation::WindowManipulation,
+        xtsave::{SavedModeKey, XtModeSelection},
     },
     cursor::CursorVisualStyle,
     host_capabilities::CommandEndModeReset,
@@ -384,6 +386,11 @@ impl TerminalState {
             TerminalOutput::SevenBitControl => {
                 self.handler.set_s8c1t_mode(S8c1t::SevenBit);
             }
+            // XTSAVE / XTRESTORE span the handler, the buffer and `modes`, so
+            // they run here, in event order, after the handler has ignored
+            // them. Handling them here also covers the tmux passthrough path.
+            TerminalOutput::SaveModes(selection) => self.save_modes(selection),
+            TerminalOutput::RestoreModes(selection) => self.restore_modes(selection),
             // DECSTR (CSI ! p) — soft terminal reset. The handler applies
             // its own subset of Table 5-9 of the VT510 Programmer Reference.
             // Of the `TerminalState`-owned mode fields only DECCKM (cursor
@@ -467,6 +474,44 @@ impl TerminalState {
     fn reset_input_reporting(&mut self) {
         self.handler.reset_input_reporting();
         InputReportingReset::reset_modes(&mut self.modes);
+    }
+
+    /// XTSAVE: store the current value of each selected mode.
+    ///
+    /// `?1048` is the exception: it stores nothing in the slot, because saving
+    /// the cursor is exactly `CSI ? 1048 h`, so that is what runs.
+    fn save_modes(&mut self, selection: &XtModeSelection) {
+        for &key in selection.keys() {
+            if key == SavedModeKey::SavedCursor {
+                self.replay_mode(Mode::SaveCursor1048(SaveCursor1048::Save));
+            } else if let Some(mode) = self.handler.mode_to_save(key, &self.modes) {
+                self.handler.store_saved_mode(key, mode);
+            }
+        }
+    }
+
+    /// XTRESTORE: put each selected mode back to its saved value.  A mode
+    /// that was never saved goes to freminal's power-on default for the bare
+    /// form and to its reset value for the list form.
+    ///
+    /// Each value is applied as if the application had sent it, side effects
+    /// included: xterm's `restoremodes()` runs each mode's update hook, so
+    /// restoring origin mode homes the cursor and restoring `?2048` sends a
+    /// size report.
+    fn restore_modes(&mut self, selection: &XtModeSelection) {
+        for &key in selection.keys() {
+            let mode = self.handler.mode_to_restore(key, selection);
+            self.replay_mode(mode);
+        }
+    }
+
+    /// Apply `mode` through the same two steps the normal path takes: the
+    /// handler, then the `TerminalState` mode flags. A mode output never
+    /// queues a tmux passthrough payload, so there is nothing to drain.
+    fn replay_mode(&mut self, mode: Mode) {
+        let output = TerminalOutput::Mode(mode);
+        self.handler.process_output_in_batch(&output);
+        self.sync_mode_flags(&output);
     }
 
     fn sync_mode(&mut self, mode: &Mode) {

@@ -784,7 +784,7 @@ pub(super) fn payload_bytes(payload: TerminalInputPayload) -> Vec<u8> {
 /// A mouse report is not a key event, so it must not go through the key
 /// encoder: with kitty keyboard flag 8 (report all keys as escape codes)
 /// that would turn every byte of the report into its own `CSI u`.
-pub(super) fn send_mouse_report(bytes: Vec<u8>, input_tx: &Sender<InputEvent>) {
+pub(in crate::gui) fn send_mouse_report(bytes: Vec<u8>, input_tx: &Sender<InputEvent>) {
     if bytes.is_empty() {
         return;
     }

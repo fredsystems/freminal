@@ -1,31 +1,21 @@
 family = "csi"
 name = "Move Screen to Scrollback"
 syntax = "CSI 22 J"
-status = "missing"
-summary = "Not supported; freminal rejects `Ps = 22` as an invalid ED parameter rather than moving the screen into scrollback."
+status = "done"
+summary = "Moves everything on the screen, text and images, into the scrollback, then leaves the screen blank as `CSI 2 J` would."
 description = '''
-This is a kitty extension of ED (Erase in Display, `CSI Ps J`) that, in the
-specification, moves the whole screen, text and images, into the
-scrollback, then erases the screen as `CSI 2 J` would, preserving the
-screen's prior content in scrollback instead of discarding it.
+This is a kitty extension of ED (Erase in Display, `CSI Ps J`). On the primary screen the whole visible screen is pushed into the scrollback, as if the lines had scrolled off the top, whatever the top and bottom or left and right margins are. Command blocks on those lines move with them, and so do images wholly on the screen; an image that reaches below the last line of the screen is dropped, as `CSI 2 J` drops it. The oldest scrollback lines are dropped if the scrollback is full. The screen is then blank, with the current background colour, and the cursor stays where it was.
+
+The alternate screen has no scrollback, so there `CSI 22 J` is exactly `CSI 2 J`. The scroll position of the view is not changed.
 '''
+example = 'printf "\e[22J"'
 internal_notes = '''
-Status confirmed per the 183.10 audit: the `J` final byte is routed (`plain()`
-dispatches it to the ED handler, csi_dispatch.rs:122), so this is not an
-unrouted-CSI case; the handler itself has no case for Ps=22.
-`EraseDisplayMode::try_from` (csi_commands/ed.rs:29-35) only accepts 0-3;
-Ps=22 falls through to `other => Err(UnknownEraseDisplayMode(other))`
-(ed.rs:35), so `CSI 22 J` is `Invalid`, not a no-op; `missing` is correct
-since there is no code implementing this specific Ps value. Task 141
-(v0.13.3). Also a prerequisite for the multiple-cursors protocol
-(`csi-multiple-cursors.toml`), since kitty's spec lists Ps=22 alongside
-Ps=2 and Ps=3 as the ED values that must clear extra cursors.
+`EraseDisplayMode::ScreenToScrollback` / `TerminalOutput::ClearDisplayToScrollback`;
+`Buffer::erase_display_to_scrollback` (`freminal-buffer/src/buffer/erase.rs`) pushes `height` rows
+the way a line feed at the bottom does, then runs the ED 2 tail on the new screen. Also one of the
+ED values that clears extra cursors in the multiple-cursors protocol.
 '''
 
 [[reference]]
 source = "kitty-misc-protocol"
 anchor = "an-escape-code-to-move-the-contents-of-the-screen-into-the-scrollback"
-
-[gap]
-importance = "low"
-planned = "v0.13.3"

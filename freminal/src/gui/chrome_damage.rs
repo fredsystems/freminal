@@ -38,6 +38,7 @@
 //! Like [`super::frame_damage`], every function here is pure — no `self`,
 //! no `egui` context, no window state — so it is directly unit-testable.
 
+use crate::gui::consent::ConsentPromptId;
 use crate::gui::panes::{Pane, PaneId, TabBarPointer};
 use crate::gui::program_status_badge::{ProgramStatusBadge, shown_badge, tooltip_for};
 use crate::gui::tabs::{Tab, TabId, TabManager};
@@ -76,8 +77,7 @@ pub struct ChromeSignals {
     /// Any menu/dropdown, modal/dialog, or tab-rename editor open
     /// (`ui_overlay_open` in `app_impl.rs`, itself `any_menu_open ||
     /// pending_save_layout.is_some() || about_window_open ||
-    /// welcome.is_open() || renaming_tab.is_some() || paste_dialog.is_open()
-    /// || broadcast_dialog.is_open() || close_dialog.is_open()`).
+    /// welcome.is_open() || renaming_tab.is_some() || consent.is_open()`).
     pub any_overlay_open: bool,
     /// Theme, profile, or background-opacity change (`style_cache` miss).
     pub style_changed: bool,
@@ -278,12 +278,10 @@ pub struct DismissiblePresence {
     pub about: bool,
     /// The first-run welcome overlay (`FreminalGui::welcome`).
     pub welcome: bool,
-    /// The smart-paste-guard confirmation dialog (`PerWindowState::paste_dialog`).
-    pub paste_dialog: bool,
-    /// The broadcast-input confirmation dialog (`PerWindowState::broadcast_dialog`).
-    pub broadcast_dialog: bool,
-    /// The close-on-running-command guard dialog (`PerWindowState::close_dialog`).
-    pub close_dialog: bool,
+    /// The consent prompt on screen, if any (`PerWindowState::consent`). It
+    /// carries the prompt's id so a prompt replaced by its successor in one
+    /// frame still counts as a presence transition.
+    pub consent_prompt: Option<ConsentPromptId>,
     /// The floating "Save Layout" name-entry prompt (`FreminalGui::pending_save_layout`).
     pub save_layout_prompt: bool,
     /// Whether the shared toast stack is non-empty (`FreminalGui::toasts`).
@@ -1152,6 +1150,8 @@ pub fn pane_forces_foreground_overlay_open(inputs: PaneForegroundOverlayInputs) 
 
 #[cfg(test)]
 mod tests {
+    use crate::gui::consent::ConsentPromptId;
+
     use super::{
         BellFlash, ChromeLayoutSample, ChromeSignals, ChromeTabSnapshot, ChromeTabSnapshotDiff,
         DismissiblePresence, MenuDropdown, OpenPopup, PaneForegroundOverlayInputs,
@@ -1408,23 +1408,9 @@ mod tests {
                 },
             ),
             (
-                "paste_dialog",
+                "consent_prompt",
                 DismissiblePresence {
-                    paste_dialog: true,
-                    ..base
-                },
-            ),
-            (
-                "broadcast_dialog",
-                DismissiblePresence {
-                    broadcast_dialog: true,
-                    ..base
-                },
-            ),
-            (
-                "close_dialog",
-                DismissiblePresence {
-                    close_dialog: true,
+                    consent_prompt: Some(ConsentPromptId::for_test(0)),
                     ..base
                 },
             ),
@@ -1450,6 +1436,18 @@ mod tests {
                 "expected field `{name}` differing alone to be a transition"
             );
         }
+    }
+
+    /// A prompt replaced by its successor between two samples is a
+    /// transition (different ids); the same prompt staying up is not.
+    #[test]
+    fn consent_prompt_presence_transitions_on_a_different_id_only() {
+        let with = |id: u64| DismissiblePresence {
+            consent_prompt: Some(ConsentPromptId::for_test(id)),
+            ..DismissiblePresence::default()
+        };
+        assert!(dismissible_presence_transitioned(with(1), with(2)));
+        assert!(!dismissible_presence_transitioned(with(1), with(1)));
     }
 
     /// Models the app-side state machine described in

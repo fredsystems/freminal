@@ -641,6 +641,39 @@ fn encode_x11_mouse_wheel(
     }
 }
 
+/// The bit kitty's misc protocol sets on the first number of a mouse-leave
+/// report (value 256, "Reporting when the mouse leaves the window").
+const LEAVE_REPORT_BIT: usize = 256;
+
+/// The motion bit of a mouse report (value 32), which a leave report also sets.
+const MOTION_REPORT_BIT: usize = 32;
+
+/// Encode the report that tells a program the pointer left its pane, as an
+/// SGR-pixel (`?1016`) event: `CSI < 288+mods ; x ; y M`.
+///
+/// The first number is the leave bit (256), the motion bit (32) and the
+/// modifier bits; no button bits are set because a leave is only ever
+/// reported while no button is held. The position is the pane's last known
+/// pointer position, written exactly as an SGR-pixel motion report writes
+/// it (one-based physical pixels from the terminal area's top-left). The
+/// final byte is `M`, as for every motion report. Receivers are free to
+/// ignore everything but the leave bit.
+#[must_use]
+pub fn encode_sgr_pixel_leave(
+    modifiers: Modifiers,
+    pos: &FreminalMousePosition,
+    s8c1t: S8c1t,
+) -> Vec<u8> {
+    let cb = LEAVE_REPORT_BIT + MOTION_REPORT_BIT + encode_modifiers_for_x11(modifiers);
+    csi_sgr_report(
+        s8c1t,
+        cb,
+        pos.x_as_physical_pixel + 1,
+        pos.y_as_physical_pixel + 1,
+        'M',
+    )
+}
+
 fn encode_x11_mouse_button(
     button: PointerButton,
     pressed: bool,
@@ -1980,5 +2013,106 @@ mod tests {
             press_report_after(b"\x1b[?1000h\x1b[?1006h\x1b[?1005h"),
             b"\x1b[M \xc3\xa9!"
         );
+    }
+
+    // ── Mouse-leave report ────────────────────────────────────────────
+
+    /// A pointer at physical pixel (9, 19): written one-based as `10;20`.
+    fn leave_at_pixel_9_19(modifiers: Modifiers, s8c1t: S8c1t) -> Vec<u8> {
+        let pos = FreminalMousePosition::new_with_pixels(1, 1, 9, 19);
+        encode_sgr_pixel_leave(modifiers, &pos, s8c1t)
+    }
+
+    #[test]
+    fn leave_without_modifiers_is_288() {
+        assert_eq!(
+            leave_at_pixel_9_19(Modifiers::NONE, S8c1t::SevenBit),
+            b"\x1b[<288;10;20M"
+        );
+    }
+
+    #[test]
+    fn leave_carries_each_modifier_bit() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        };
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::NONE
+        };
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::NONE
+        };
+        assert_eq!(
+            leave_at_pixel_9_19(shift, S8c1t::SevenBit),
+            b"\x1b[<292;10;20M"
+        );
+        assert_eq!(
+            leave_at_pixel_9_19(alt, S8c1t::SevenBit),
+            b"\x1b[<296;10;20M"
+        );
+        assert_eq!(
+            leave_at_pixel_9_19(ctrl, S8c1t::SevenBit),
+            b"\x1b[<304;10;20M"
+        );
+    }
+
+    #[test]
+    fn leave_combines_modifier_bits() {
+        let all = Modifiers {
+            shift: true,
+            alt: true,
+            ctrl: true,
+            ..Modifiers::NONE
+        };
+        let shift_ctrl = Modifiers {
+            shift: true,
+            ctrl: true,
+            ..Modifiers::NONE
+        };
+        assert_eq!(
+            leave_at_pixel_9_19(all, S8c1t::SevenBit),
+            b"\x1b[<316;10;20M"
+        );
+        assert_eq!(
+            leave_at_pixel_9_19(shift_ctrl, S8c1t::SevenBit),
+            b"\x1b[<308;10;20M"
+        );
+    }
+
+    #[test]
+    fn leave_uses_the_c1_introducer_under_s8c1t() {
+        assert_eq!(
+            leave_at_pixel_9_19(Modifiers::NONE, S8c1t::EightBit),
+            b"\x9b<288;10;20M"
+        );
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        };
+        assert_eq!(
+            leave_at_pixel_9_19(shift, S8c1t::EightBit),
+            b"\x9b<292;10;20M"
+        );
+    }
+
+    #[test]
+    fn leave_position_is_the_pixel_position_of_a_motion_report() {
+        // The same position written by the SGR-pixel motion encoder.
+        let pos = FreminalMousePosition::new_with_pixels(3, 2, 30, 45);
+        let motion = encode_x11_mouse_button(
+            PointerButton::Primary,
+            false,
+            Modifiers::NONE,
+            &pos,
+            true,
+            &MouseEncoding::SgrPixels,
+            S8c1t::SevenBit,
+        );
+        let leave = encode_sgr_pixel_leave(Modifiers::NONE, &pos, S8c1t::SevenBit);
+        assert!(motion.ends_with(b";31;46m"), "motion: {motion:?}");
+        assert!(leave.ends_with(b";31;46M"), "leave: {leave:?}");
     }
 }

@@ -32,8 +32,8 @@ use freminal_common::buffer_states::{
 };
 
 use super::{
-    KittyTransfer, MultipartImageState, ScreenScoped, TerminalHandler, Vt52SavedModes,
-    cursor_ops::SavedDecscState, notify_99::PendingOsc99,
+    KittyKeyboardStack, KittyTransfer, MultipartImageState, PointerShapeStack, ScreenScoped,
+    TerminalHandler, Vt52SavedModes, cursor_ops::SavedDecscState, notify_99::PendingOsc99,
 };
 
 /// Which reset [`TerminalHandler::reset`] performs.
@@ -71,6 +71,20 @@ fn reset_in_flight_transfers(
     *multipart_state = None;
     *kitty_transfer = KittyTransfer::Idle;
     pending_osc99.clear();
+}
+
+/// Both resets empty the pointer-shape and kitty keyboard stacks of both
+/// screens.
+fn clear_stacks(
+    pointer_shape_stack: &mut ScreenScoped<PointerShapeStack>,
+    kitty_keyboard_stack: &mut ScreenScoped<KittyKeyboardStack>,
+) {
+    for stack in pointer_shape_stack.both_mut() {
+        stack.clear();
+    }
+    for stack in kitty_keyboard_stack.both_mut() {
+        stack.clear();
+    }
 }
 
 /// RIS forgets what the shell's OSC 133 markers told the handler: the prompt
@@ -135,6 +149,7 @@ impl TerminalHandler {
             charset,
             vt52_saved_charset,
             vt52_saved_modes,
+            saved_modes,
             saved_decsc,
             write_tx: _,                   // transport: survives both
             dropped_replies: _,            // diagnostic counter: survives both
@@ -191,9 +206,7 @@ impl TerminalHandler {
         *current_format = FormatTag::default();
         // The theme inside `color_state` is configuration: it survives both.
         color_state.reset_palette_all();
-        for stack in pointer_shape_stack.both_mut() {
-            stack.clear();
-        }
+        clear_stacks(pointer_shape_stack, kitty_keyboard_stack);
         *progress = ProgressReport::default();
         *progress_updated_at = None;
         *modify_other_keys_level = 0;
@@ -201,9 +214,7 @@ impl TerminalHandler {
         *nrc_mode = Decnrcm::NrcDisabled;
         *reverse_wrap = ReverseWrapAround::default();
         *xt_rev_wrap2 = XtRevWrap2::Disabled;
-        for stack in kitty_keyboard_stack.both_mut() {
-            stack.clear();
-        }
+        saved_modes.clear_side_effect_free(); // other saved modes survive: see `saved_modes.rs`
 
         // ── Reset per kind ───────────────────────────────────────────────
         match kind {
@@ -256,6 +267,7 @@ impl TerminalHandler {
 mod tests {
     use super::ResetKind;
     use crate::terminal_handler::TerminalHandler;
+    use freminal_common::buffer_states::mode::Mode;
     use freminal_common::buffer_states::osc_notify_99::parse_osc_99;
     use freminal_common::buffer_states::sixel::{MAX_PALETTE, default_sixel_palette};
 
@@ -291,6 +303,41 @@ mod tests {
             handler.sixel_shared_palette.is_some(),
             "DECSTR keeps the sixel state: the reset table has no row for it"
         );
+    }
+
+    #[test]
+    fn both_resets_clear_only_the_bare_form_saved_modes() {
+        use freminal_common::buffer_states::{
+            mode::SetMode,
+            xtsave::{SavedModeKey, XtModeSelection},
+        };
+
+        for kind in [ResetKind::Hard, ResetKind::Soft] {
+            let mut handler = TerminalHandler::new(80, 24);
+            let hidden = Mode::terminal_mode_from_params(b"?25", SetMode::DecRst);
+            let origin_on = Mode::terminal_mode_from_params(b"?6", SetMode::DecSet);
+            handler.store_saved_mode(SavedModeKey::CursorVisible, hidden);
+            handler.store_saved_mode(SavedModeKey::Origin, origin_on.clone());
+
+            handler.reset(kind);
+
+            assert_eq!(
+                handler.mode_to_restore(
+                    SavedModeKey::CursorVisible,
+                    &XtModeSelection::SideEffectFree
+                ),
+                Mode::terminal_mode_from_params(b"?25", SetMode::DecSet),
+                "{kind:?} returns the bare set to its defaults"
+            );
+            assert_eq!(
+                handler.mode_to_restore(
+                    SavedModeKey::Origin,
+                    &XtModeSelection::Listed(vec![SavedModeKey::Origin])
+                ),
+                origin_on,
+                "{kind:?} keeps entries outside the bare set"
+            );
+        }
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::num::NonZeroUsize;
 
 use thiserror::Error;
 
+use super::consent::{ConsentId, ConsentProtocol, SessionChoice};
 use super::osc99_notification::{Notification99Data, Osc99ControlKind};
 
 /// Category of a desktop/in-app notification.
@@ -277,6 +278,24 @@ pub enum WindowManipulation {
         /// The icon image bytes (`p=icon`, base64-decoded). Never empty.
         data: Vec<u8>,
     },
+    /// A program asks the user's permission for a protocol action (a file
+    /// transfer or a clipboard access).
+    ///
+    /// The GUI queues a prompt in the window that owns the pane and answers
+    /// with an `InputEvent` decision carrying the same id. Replies are
+    /// produced from it, so it travels in the Report class.
+    RequestConsent {
+        /// The emulator's id for this request.
+        id: ConsentId,
+        /// What is being asked.
+        protocol: ConsentProtocol,
+        /// Whether the prompt may offer "allow for this session".
+        session: SessionChoice,
+    },
+    /// The program no longer needs the answer to request `id` (it cancelled,
+    /// or a newer request replaced it). The GUI removes the prompt, queued or
+    /// shown, without answering it and without a toast.
+    WithdrawConsent(ConsentId),
 }
 
 impl TryFrom<(usize, usize, usize)> for WindowManipulation {

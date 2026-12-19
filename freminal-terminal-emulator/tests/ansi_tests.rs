@@ -38,6 +38,10 @@ fn display_basic_variants() {
         "SetCursorPosRel: x: Some(-1), y: Some(5)"
     );
     assert_eq!(TerminalOutput::ClearDisplay.to_string(), "ClearDisplay");
+    assert_eq!(
+        TerminalOutput::ClearDisplayToScrollback.to_string(),
+        "ClearDisplayToScrollback"
+    );
     assert_eq!(TerminalOutput::CarriageReturn.to_string(), "CarriageReturn");
     assert_eq!(TerminalOutput::ClearLine.to_string(), "ClearLine");
     assert_eq!(TerminalOutput::Newline.to_string(), "Newline");

@@ -3,7 +3,7 @@ number = 1048
 name = "Save/Restore Cursor (legacy)"
 syntax = "CSI ? 1048 h"
 status = "done"
-summary = "Saves or restores the cursor position and attributes."
+summary = "Saves or restores the cursor position and attributes, while `?1046` allows the alternate screen."
 internal_notes = """
 Save/restore through the DECSC slot of the active screen, shared with `ESC 7`/`ESC 8` and
 `CSI s`/`CSI u`; per screen, SGR and DECOM included (Task 131.C1).

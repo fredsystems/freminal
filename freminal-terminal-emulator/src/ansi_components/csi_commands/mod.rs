@@ -107,5 +107,6 @@ pub mod su;
 pub mod tbc;
 pub mod util;
 pub mod vpa;
+pub mod xtsave;
 pub mod xtsmgraphics;
 pub mod xtversion;

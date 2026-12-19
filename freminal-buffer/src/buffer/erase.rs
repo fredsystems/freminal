@@ -6,16 +6,18 @@
 //! Erase operations for [`Buffer`].
 //!
 //! Covers character erase (ECH), line erase (EL 0/1/2), display erase
-//! (ED 0/1/2), and scrollback erase (ED 3). Each erase deletes the sixel and
-//! iTerm2 placements that cover a cell it takes (see
-//! [`Buffer::delete_overwritten_placements`]); kitty placements are touched
-//! only by ED 2 and ED 3.
+//! (ED 0/1/2), screen-to-scrollback (ED 22), and scrollback erase (ED 3).
+//! Each erase deletes the sixel and iTerm2 placements that cover a cell it
+//! takes (see [`Buffer::delete_overwritten_placements`]); kitty placements
+//! are touched only by ED 2, ED 3 and ED 22 (which moves those on the screen
+//! into the scrollback rather than deleting them).
 
 use freminal_common::buffer_states::{
-    cursor::StateColors, format_tag::FormatTag, modes::declrmm::Declrmm,
+    buffer_type::BufferType, cursor::StateColors, format_tag::FormatTag, modes::declrmm::Declrmm,
 };
 
 use crate::buffer::{Buffer, images::TouchedCells};
+use crate::row::{RowJoin, RowOrigin};
 
 impl Buffer {
     /// The format tag given to cells blanked by an erase (back-colour erase).
@@ -247,6 +249,66 @@ impl Buffer {
         // so the duration overlay and gutters don't point at empty rows
         // after `clear`.
         self.drop_command_blocks_in_visible_window(visible_start, visible_end);
+        self.debug_assert_invariants();
+    }
+
+    /// Push the visible screen into the scrollback, then leave the screen as
+    /// ED 2 does (`CSI 22 J`; kitty's misc protocol, "Scrolling the screen
+    /// into the scrollback").
+    ///
+    /// The screen slides up by pushing `height` blank rows, as a line feed at
+    /// the bottom does, whatever the scroll region or margins. The old rows
+    /// keep their row numbers, so their text, image placements and command
+    /// blocks stay where they are and simply become scrollback, and the
+    /// scrollback limit evicts the oldest rows as it does for output. The new
+    /// screen is then cleared with the erase tag, exactly as ED 2 clears it.
+    ///
+    /// Image placements follow ED 2's rule for the screen: one that reaches
+    /// below the old screen's last row, onto the new screen, is dropped (with
+    /// its image, if nothing else uses it). Only placements wholly on the old
+    /// screen, or above it, move into the scrollback.
+    ///
+    /// The cursor keeps its screen position (ED 2 does not move it), so its
+    /// row index moves down with the screen. On the alternate screen, which
+    /// has no scrollback, this is ED 2.
+    pub fn erase_display_to_scrollback(&mut self) {
+        if self.kind == BufferType::Alternate || self.height == 0 {
+            self.erase_display();
+            return;
+        }
+
+        // The cursor's row index moves down with the screen: the new screen
+        // starts at the current end of the row store, so the cursor keeps its
+        // offset from the old screen start. Not taken from `cursor_screen_y`:
+        // when fewer rows than the height exist the old screen starts at 0.
+        let old_len = self.rows.len();
+        let old_start = self.visible_window_start(0);
+        let offset_on_screen = self.cursor.pos.y.saturating_sub(old_start);
+
+        for _ in 0..self.height {
+            self.push_row(RowOrigin::HardBreak, RowJoin::NewLogicalLine);
+        }
+        self.cursor.pos.y = old_len + offset_on_screen;
+
+        // Trims the oldest rows past the limit and moves the cursor index
+        // back by what it trims. The PTY thread views the live bottom, so the
+        // returned scroll offset is always 0.
+        let _ = self.enforce_scrollback_limit(0);
+
+        // The ED 2 tail on the new screen. Placements wholly on the old screen
+        // end above the new screen's first row, so they and their images
+        // survive; one reaching below the old screen is dropped, as ED 2
+        // drops it. Command blocks are not dropped, since none is anchored on
+        // the new rows and those on the old rows are now scrollback.
+        let visible_start = self.visible_window_start(0);
+        let visible_end = visible_start + self.height;
+        self.drop_placements_from(self.rows.number_of(visible_start));
+        self.free_images_without_placements();
+
+        let tag = self.erase_tag();
+        for i in visible_start..visible_end.min(self.rows.len()) {
+            self.rows[i].clear_with_tag(&tag);
+        }
         self.debug_assert_invariants();
     }
 

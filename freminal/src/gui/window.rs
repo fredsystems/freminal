@@ -379,6 +379,13 @@ pub(super) struct PerWindowState {
     /// ordinary handling.
     pub(super) last_pointer_pos: Option<egui::Pos2>,
 
+    /// The pane under the pointer and where in it, kept by
+    /// `App::on_pointer_moved` so a pane the pointer leaves (to another pane,
+    /// to chrome, or out of the window) can be told, as the mouse-leave
+    /// report of kitty's misc protocol requires. Window-owned: a pane change
+    /// is a fact about the one pointer, seen by no single pane.
+    pub(super) pointer_hover: super::panes::pointer_hover::PointerHover,
+
     /// Published frame state: cached rects, staged chrome signals, and the
     /// resize-overlay HUD — everything written once per completing
     /// `App::update` and read only from `is_chrome_interactive_at` /
@@ -514,33 +521,24 @@ pub(super) struct PerWindowState {
     /// processing each frame.
     pub(super) pending_menu_actions: Vec<freminal_common::keybindings::KeyAction>,
 
-    /// Smart paste guard confirmation dialog for this window.
-    ///
-    /// Opened by `guarded_paste_text` when the analyzer flags a payload, rendered
-    /// every frame while open, and resolved when the user confirms or cancels.
-    pub(super) paste_dialog: super::paste_guard::PasteDialog,
-
     /// The clipboard reads this window asked the windowing layer for and has
     /// not been answered: OSC 52 queries, and pastes requested through the
     /// binding map (`KeyAction::Paste` / `PasteUnsafe`, the Edit menu) with the
     /// guard mode each was requested under.
     pub(super) clipboard_reads: super::clipboard_reads::ClipboardReads,
 
-    /// Broadcast-input confirmation dialog for this window.
+    /// The consent prompts for this window, one shown at a time, first in
+    /// first out.
     ///
-    /// Opened by the `ToggleBroadcastInput` dispatch when
-    /// `[tabs] confirm_broadcast` is set and broadcast is being turned on.
-    pub(super) broadcast_dialog: super::broadcast_guard::BroadcastConfirmDialog,
-
-    /// Close-on-running-command confirmation dialog for this window.
-    ///
-    /// Opened by a guarded pane / tab / window close when the affected scope
-    /// contains a running foreground command, rendered every frame while open,
-    /// and resolved to Cancel or Force Close.
-    pub(super) close_dialog: super::close_guard::CloseGuardDialog,
+    /// Holds the broadcast prompt (opened by the `ToggleBroadcastInput`
+    /// dispatch when `[tabs] confirm_broadcast` is set and broadcast is being
+    /// turned on), the close prompt (opened by the guarded pane, tab and
+    /// window closes), and the paste prompt (opened by `guarded_paste_text`
+    /// when the paste guard flags a payload).
+    pub(super) consent: super::consent::ConsentQueue,
 
     /// Set by the `ForceClose` key action; consumed in `update()` where the
-    /// close dialog is resolved.  Resolves an open close-guard dialog as
+    /// consent prompts are resolved.  Resolves the shown close prompt as
     /// "Force Close" without the user reaching for the mouse or Ctrl+Enter.
     pub(super) pending_force_close: bool,
 

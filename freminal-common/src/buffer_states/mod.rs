@@ -18,6 +18,8 @@ pub mod charset;
 pub mod cluster_table;
 /// `CommandBlock` — a single shell command's full lifecycle from OSC 133 markers.
 pub mod command_block;
+/// Protocol consent request types (what a program asks, caps, the user's answer).
+pub mod consent;
 /// Cursor state types: position, colors, decorations, and reverse-video.
 pub mod cursor;
 /// Error types for terminal cell and character operations.
@@ -61,5 +63,7 @@ pub mod unicode_placeholder;
 pub mod url;
 /// `WindowManipulation` — window-level commands (resize, title, report queries).
 pub mod window_manipulation;
+/// XTSAVE / XTRESTORE (`CSI ? Pm s` / `CSI ? Pm r`) mode selection types.
+pub mod xtsave;
 /// XTSMGRAPHICS (`CSI ? Pi ; Pa ; Pv S`) item and action types.
 pub mod xtsmgraphics;
