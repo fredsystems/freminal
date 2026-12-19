@@ -18,6 +18,8 @@ pub mod charset;
 pub mod cluster_table;
 /// `CommandBlock` — a single shell command's full lifecycle from OSC 133 markers.
 pub mod command_block;
+/// Protocol consent request types (what a program asks, caps, the user's answer).
+pub mod consent;
 /// Cursor state types: position, colors, decorations, and reverse-video.
 pub mod cursor;
 /// Error types for terminal cell and character operations.

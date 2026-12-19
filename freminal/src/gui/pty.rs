@@ -18,6 +18,7 @@ use arc_swap::ArcSwap;
 use crossbeam_channel::{Receiver, RecvError, Sender, TryRecvError, unbounded};
 use freminal_common::args::Args;
 use freminal_common::buffer_states::command_block::CommandBlock;
+use freminal_common::buffer_states::consent::{ConsentDecision, ConsentId};
 use freminal_common::buffer_states::modes::sync_updates::SynchronizedUpdates;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::buffer_states::progress::ProgressReport;
@@ -205,6 +206,8 @@ enum InputOutcome {
 ///   carries; it only changes how later protocol queries are answered.
 /// - `Reply`: a GUI-originated reply written to the child fd; no emulator
 ///   state change, nothing for the GUI to render.
+/// - `Consent`: the user's answer to a protocol request; emulator bookkeeping
+///   that no snapshot carries.
 /// - `ColorSchemeUpdate`: updates a mode field no snapshot carries; at most it
 ///   writes a `?2031` report to the child fd.
 /// - `ReflowApplied`: prunes the reflow log, which no pixel depends on; the
@@ -227,6 +230,7 @@ const fn input_event_needs_repaint(event: &InputEvent) -> bool {
         | InputEvent::HostCapabilitiesChange(_)
         | InputEvent::Reply(_)
         | InputEvent::ColorSchemeUpdate(_)
+        | InputEvent::Consent { .. }
         | InputEvent::ReflowApplied(_) => false,
         InputEvent::Resize(..)
         | InputEvent::ScrollOffset { .. }
@@ -598,6 +602,7 @@ const fn input_event_scrollback_touch(event: &InputEvent) -> ScrollbackTouch {
         | InputEvent::ThemeChange(_)
         | InputEvent::ColorSchemeUpdate(_)
         | InputEvent::AutoDetectUrls(_)
+        | InputEvent::Consent { .. }
         | InputEvent::CursorConfigChange(_) => ScrollbackTouch::Untouched,
         // A reset clears the screen and can discard scrollback, like an
         // erase, so the tick must look again.
@@ -997,7 +1002,53 @@ pub(crate) fn payload_bytes(manipulation: &WindowManipulation) -> usize {
             .saturating_add(data.body.as_ref().map_or(0, String::len))
             .saturating_add(data.icon_data.as_ref().map_or(0, Vec::len)),
         WindowManipulation::Osc99CacheIcon { key, data } => key.len().saturating_add(data.len()),
+        // The request's path and name text; the id, kind and flags are fixed-size.
+        WindowManipulation::RequestConsent { protocol, .. } => protocol.payload_bytes(),
         _ => 0,
+    }
+}
+
+/// The consent request to refuse when `cmd` is dropped over budget. Only a
+/// request has an emulator waiting on its answer; a dropped withdrawal or any
+/// other command implies nothing to refuse.
+const fn consent_to_refuse(cmd: &WindowCommand) -> Option<ConsentId> {
+    match cmd {
+        WindowCommand::Report(WindowManipulation::RequestConsent { id, .. }) => Some(*id),
+        WindowCommand::Report(_) | WindowCommand::Viewport(_) => None,
+    }
+}
+
+/// Which budget class `cmd` is counted against.
+///
+/// Commands the GUI answers through `input_tx` are Reports; everything else is
+/// a Viewport command.
+const fn classify_window_command(cmd: WindowManipulation) -> WindowCommand {
+    match &cmd {
+        WindowManipulation::ReportWindowState
+        | WindowManipulation::ReportWindowPositionWholeWindow
+        | WindowManipulation::ReportWindowPositionTextArea
+        | WindowManipulation::ReportWindowSizeInPixels
+        | WindowManipulation::ReportRootWindowSizeInPixels
+        | WindowManipulation::ReportIconLabel
+        | WindowManipulation::ReportTitle
+        | WindowManipulation::QueryClipboard(_)
+        // OSC 99 display and control requests drive reverse replies
+        // back to the originating pane's input_tx, so they are classified as Report like
+        // the other PTY-response-producing variants above. Icon
+        // priming (`g=`) is not answered, but it is OSC 99 state
+        // for the notifications it serves, not a viewport change,
+        // so it travels with them.
+        | WindowManipulation::Notification99(_)
+        | WindowManipulation::Osc99Control { .. }
+        | WindowManipulation::Osc99CacheIcon { .. }
+        // A consent request is answered back through `input_tx`, so
+        // it is a Report; its withdrawal travels with it so the two
+        // reach the GUI in the order they were made.
+        | WindowManipulation::RequestConsent { .. }
+        | WindowManipulation::WithdrawConsent(_) => {
+            WindowCommand::Report(cmd)
+        }
+        _ => WindowCommand::Viewport(cmd),
     }
 }
 
@@ -1160,6 +1211,24 @@ fn note_dropped_command(dropped: &AtomicU64, class: CommandClass) {
         );
     } else {
         tracing::debug!("{label} window command dropped at the outstanding cap (#{total})");
+    }
+}
+
+/// Handle a window command dropped over the outstanding cap: count it, and
+/// refuse it when it is a consent request.
+///
+/// A dropped consent request never reaches the GUI, so no prompt will ever
+/// answer it; the emulator that is waiting is told `Denied`, the same answer a
+/// user's Deny gives. The request's contents are not logged.
+fn refuse_dropped_command(
+    emulator: &mut TerminalEmulator,
+    wc: &WindowCommand,
+    dropped: &AtomicU64,
+) {
+    note_dropped_command(dropped, CommandClass::of(wc));
+    if let Some(id) = consent_to_refuse(wc) {
+        tracing::debug!("consent request dropped over budget; refusing");
+        emulator.receive_consent_decision(id, ConsentDecision::Denied);
     }
 }
 
@@ -1701,28 +1770,7 @@ fn spawn_pty_consumer_thread(
                 let cmds = std::mem::take(&mut emulator.internal.window_commands);
                 let had_commands = !cmds.is_empty();
                 for cmd in cmds {
-                    let wc = match &cmd {
-                            WindowManipulation::ReportWindowState
-                            | WindowManipulation::ReportWindowPositionWholeWindow
-                            | WindowManipulation::ReportWindowPositionTextArea
-                            | WindowManipulation::ReportWindowSizeInPixels
-                            | WindowManipulation::ReportRootWindowSizeInPixels
-                            | WindowManipulation::ReportIconLabel
-                            | WindowManipulation::ReportTitle
-                            | WindowManipulation::QueryClipboard(_)
-                            // OSC 99 display and control requests drive reverse replies
-                            // back to the originating pane's input_tx, so they are classified as Report like
-                            // the other PTY-response-producing variants above. Icon
-                            // priming (`g=`) is not answered, but it is OSC 99 state
-                            // for the notifications it serves, not a viewport change,
-                            // so it travels with them.
-                            | WindowManipulation::Notification99(_)
-                            | WindowManipulation::Osc99Control { .. }
-                            | WindowManipulation::Osc99CacheIcon { .. } => {
-                                WindowCommand::Report(cmd)
-                            }
-                            _ => WindowCommand::Viewport(cmd),
-                        };
+                    let wc = classify_window_command(cmd);
                     // Both classes are capped.  Reports because each one
                     // makes the GUI answer through `input_tx`; Viewport commands
                     // because they can carry large payloads (clipboard
@@ -1731,14 +1779,11 @@ fn spawn_pty_consumer_thread(
                     // send then fails the pane is gone and the count no longer
                     // matters.
                     if window_cmd_budget.admit(&wc) == CommandAdmission::Dropped {
-                        match CommandClass::of(&wc) {
-                            CommandClass::Report => {
-                                note_dropped_command(&dropped_reports, CommandClass::Report);
-                            }
-                            CommandClass::Viewport => {
-                                note_dropped_command(&dropped_viewport, CommandClass::Viewport);
-                            }
-                        }
+                        let counter = match CommandClass::of(&wc) {
+                            CommandClass::Report => &dropped_reports,
+                            CommandClass::Viewport => &dropped_viewport,
+                        };
+                        refuse_dropped_command(emulator, &wc, counter);
                         continue;
                     }
                     send_or_log!(window_cmd_tx, wc, "Failed to send window command to GUI");
@@ -1915,6 +1960,12 @@ fn spawn_pty_consumer_thread(
                                 reflow, start_row, start_col, end_row, end_col, shape,
                             );
                             send_clipboard_reply(clipboard_tx, text);
+                        }
+                        InputEvent::Consent { id, decision } => {
+                            // The user's answer to a consent request. Nothing
+                            // reads it yet beyond the emulator's own check
+                            // that it was waiting for the id.
+                            let _ = emulator.receive_consent_decision(id, decision);
                         }
                         InputEvent::ReflowApplied(generation) => {
                             // Emulator bookkeeping, not a child write, so it is
@@ -3827,6 +3878,136 @@ mod tests {
         assert!(admitted <= 16, "admitted {admitted} 1 MiB icons");
         budget.release(&icon());
         assert_eq!(budget.admit(&icon()), CommandAdmission::Admitted);
+    }
+
+    fn consent_request(id: u64) -> WindowManipulation {
+        use freminal_common::buffer_states::consent::{ConsentId, ConsentProtocol, SessionChoice};
+        WindowManipulation::RequestConsent {
+            id: ConsentId::new(id),
+            protocol: ConsentProtocol::file_receive(["/some/path"]),
+            session: SessionChoice::NotOffered,
+        }
+    }
+
+    #[test]
+    fn a_dropped_consent_request_yields_its_id_to_refuse() {
+        use freminal_common::buffer_states::consent::ConsentId;
+        assert_eq!(
+            consent_to_refuse(&WindowCommand::Report(consent_request(42))),
+            Some(ConsentId::new(42))
+        );
+    }
+
+    #[test]
+    fn a_dropped_consent_request_is_refused_and_no_longer_awaited() {
+        use freminal_common::buffer_states::consent::ConsentId;
+        use freminal_terminal_emulator::interface::ConsentReceipt;
+        let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
+        emulator.await_consent(ConsentId::new(5));
+        emulator.await_consent(ConsentId::new(6));
+        let dropped = AtomicU64::new(0);
+
+        refuse_dropped_command(
+            &mut emulator,
+            &WindowCommand::Report(consent_request(5)),
+            &dropped,
+        );
+
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            emulator.receive_consent_decision(ConsentId::new(5), ConsentDecision::Allowed),
+            ConsentReceipt::NotAwaited
+        );
+        assert_eq!(
+            emulator.receive_consent_decision(ConsentId::new(6), ConsentDecision::Allowed),
+            ConsentReceipt::Awaited(ConsentDecision::Allowed),
+            "another request is untouched"
+        );
+    }
+
+    #[test]
+    fn a_dropped_withdrawal_or_other_command_yields_nothing_to_refuse() {
+        use freminal_common::buffer_states::consent::ConsentId;
+        assert_eq!(
+            consent_to_refuse(&WindowCommand::Report(WindowManipulation::WithdrawConsent(
+                ConsentId::new(1)
+            ))),
+            None
+        );
+        assert_eq!(
+            consent_to_refuse(&WindowCommand::Viewport(WindowManipulation::Bell)),
+            None
+        );
+    }
+
+    #[test]
+    fn consent_requests_and_withdrawals_are_reports() {
+        use freminal_common::buffer_states::consent::ConsentId;
+        assert!(matches!(
+            classify_window_command(consent_request(1)),
+            WindowCommand::Report(_)
+        ));
+        assert!(matches!(
+            classify_window_command(WindowManipulation::WithdrawConsent(ConsentId::new(1))),
+            WindowCommand::Report(_)
+        ));
+        assert!(matches!(
+            classify_window_command(WindowManipulation::Bell),
+            WindowCommand::Viewport(_)
+        ));
+    }
+
+    #[test]
+    fn a_consent_request_counts_its_path_and_name_bytes() {
+        use freminal_common::buffer_states::consent::{
+            ClipboardLocation, ClipboardOperation, ConsentId, ConsentProtocol, SessionChoice,
+        };
+        assert_eq!(payload_bytes(&consent_request(1)), "/some/path".len());
+        let named = WindowManipulation::RequestConsent {
+            id: ConsentId::new(2),
+            protocol: ConsentProtocol::clipboard(
+                ClipboardOperation::Write,
+                ClipboardLocation::Clipboard,
+                Some("tool"),
+            ),
+            session: SessionChoice::Offered,
+        };
+        assert_eq!(payload_bytes(&named), 4);
+        assert_eq!(
+            payload_bytes(&WindowManipulation::WithdrawConsent(ConsentId::new(2))),
+            0
+        );
+    }
+
+    #[test]
+    fn consent_requests_are_refused_over_the_report_cap_and_a_release_makes_room() {
+        let budget = WindowCommandBudget::default();
+        for id in 0..MAX_OUTSTANDING_REPORTS {
+            let id = u64::try_from(id).unwrap_or(0);
+            assert_eq!(
+                budget.admit(&WindowCommand::Report(consent_request(id))),
+                CommandAdmission::Admitted
+            );
+        }
+
+        assert_eq!(
+            budget.admit(&WindowCommand::Report(consent_request(9999))),
+            CommandAdmission::Dropped,
+            "one over the cap"
+        );
+        // A withdrawal is admitted the same way, so it is refused at the cap too.
+        assert_eq!(
+            budget.admit(&WindowCommand::Report(WindowManipulation::WithdrawConsent(
+                freminal_common::buffer_states::consent::ConsentId::new(1)
+            ))),
+            CommandAdmission::Dropped
+        );
+
+        budget.release(&WindowCommand::Report(consent_request(0)));
+        assert_eq!(
+            budget.admit(&WindowCommand::Report(consent_request(9999))),
+            CommandAdmission::Admitted
+        );
     }
 
     #[test]

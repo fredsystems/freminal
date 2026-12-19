@@ -10,7 +10,8 @@ renders fine, but **keystrokes go to the terminal (the PTY) instead of the
 modal's text field** — focus appears to "bounce back" to the terminal. It has
 been (re)fixed for the settings modal, the buffer-search overlay, the
 command-history palette, the tab-rename editor, the save-layout prompt, and the
-paste-guard confirm dialog (Task 77).
+paste, broadcast, close and protocol confirmation prompts, which share one
+queue registered once (see Part 1).
 
 The cause is always the same: the terminal widget aggressively grabs egui
 keyboard focus and forwards every key event to the PTY. Unless the new modal
@@ -32,8 +33,12 @@ let ui_overlay_open = any_menu_open
     || self.about_window_open
     || self.welcome.is_open()
     || win.renaming_tab.is_some()
-    || win.paste_dialog.is_open();   // each modal adds its own line
+    || win.consent.is_open();        // each modal adds its own line
 ```
+
+The confirmation prompts (paste, broadcast, close, protocol) are one queue,
+`win.consent`, so they are one line here; a new confirmation prompt is a new
+`ConsentRequest` variant, not a new line.
 
 **Add your modal's open-predicate to this expression.** That is the whole
 gate. `ui_overlay_open` is passed into every pane's

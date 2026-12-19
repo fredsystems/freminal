@@ -405,6 +405,22 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   the owning window, over whatever tab is active. The prompt names the tab and pane it is
   for; an unfocused window requests OS attention. One prompt at a time, the rest queued
   FIFO. When a pane closes, its pending requests are dropped and answered as denied.
+- **R133.3 (maintainer, 2026-12-18) — A close prompt jumps the queue.** When a close prompt
+  is opened it goes to the head of the queue and is shown at once; the prompt it displaces
+  waits behind it and keeps its state, including the paste editor's text. `ForceClose` acts
+  only on a close prompt that is currently shown; it never confirms a queued one.
+- **R133.4 (maintainer, 2026-12-18) — Three-valued decision.** `Allowed`,
+  `AllowedForSession`, `Denied`. The request says whether a session choice may be offered;
+  the "allow for this session" button appears only then. The prompt only reports the choice;
+  the protocol tasks (146, 102) own any allow-list.
+- **R133.5 (maintainer, 2026-12-18) — Withdrawal.** The terminal side can withdraw a queued
+  or shown prompt by `ConsentId`, through a typed withdraw message on the same PTY-to-GUI
+  path (admitted by the budget like the request). Withdrawing removes the prompt without
+  answering it and shows no toast. A decision for an id the emulator is not waiting for is
+  ignored and logged.
+- **R133.6 (maintainer, 2026-12-18) — No drag-and-drop value.** `ConsentProtocol` carries
+  file transfer and clipboard only; the drag-and-drop spec requires no prompt. Task 105 adds
+  a value if it ever needs one.
 
 **Design (orchestrator, within the rulings).**
 
@@ -417,15 +433,17 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
 - One registration: a single `ui_overlay_open` term and a single `DismissiblePresence`
   field replace the three guard terms and bools (and the duplicated expression in the
   `chrome_damage.rs` doc comment).
-- Protocol consent wire, so Tasks 102, 146 and 105 only add a variant:
+- Protocol consent wire, so Tasks 102 and 146 only fill in their request:
   - PTY → GUI: a new `WindowManipulation` variant carrying a `ConsentId` and a typed
-    `ConsentProtocol` (file transfer, kitty clipboard, drag and drop: the stub's three
-    consumers), admitted by `WindowCommandBudget` (counted in `payload_bytes` and
-    `is_mutating_window_op`), drained into a new `WindowManipulationEvents` field, and
-    queued in the owning window with its `(TabId, PaneId)`.
-  - GUI → PTY: a typed `InputEvent` decision (`Allowed` / `Denied`) keyed by `ConsentId`,
-    sent on the pane's channel; a closed pane means no send (R133.2). The PTY consumer
-    routes it to the emulator, which ignores an id it is not waiting for (logged).
+    `ConsentProtocol` (file transfer and kitty clipboard, R133.6) plus whether a session
+    choice may be offered (R133.4), and a second variant withdrawing a `ConsentId`
+    (R133.5). Both are admitted by `WindowCommandBudget` (counted in `payload_bytes` and
+    `is_mutating_window_op`), drained into new `WindowManipulationEvents` fields; a request
+    is queued in the owning window with its `(TabId, PaneId)`, a withdrawal removes it.
+  - GUI → PTY: a typed `InputEvent` decision (`Allowed` / `AllowedForSession` / `Denied`)
+    keyed by `ConsentId`, sent on the pane's channel; a closed pane means no send (R133.2),
+    a withdrawn prompt sends nothing. The PTY consumer routes it to the emulator, which
+    ignores an id it is not waiting for (logged).
   - Nothing in the emulator emits a request until Task 102 does; the wire is public and
     tested end to end through `test_support` (`feed_window_commands`,
     `gui_with_windows`). Prompt text per `ConsentProtocol` is GUI-side.
@@ -442,6 +460,12 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   passes `-D warnings`; otherwise land with 133.2.
 - **Tests:** FIFO order; one shown at a time; outcome per key and button (button wins in the
   same frame, as today); presence transitions in the table test.
+- **Done (2026-12-17), with 133.2.** `gui/consent/`: `ConsentQueue` (FIFO, head-only shell,
+  ids never reused), `ConsentRequest` / `ConsentOutcome`, the pure key/button `resolve`. A
+  guard kind is single-slot: reopening it replaces its entry in place under a new id, as the
+  old dialogs' `open` overwrote. `DismissiblePresence::consent_prompt` holds the shown id, so
+  a successor replacing a resolved prompt in one frame is a transition. Button clicks are
+  covered through `resolve` only (no stable widget handle headless).
 
 ### 133.2 — Broadcast guard onto the component
 
@@ -449,6 +473,9 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   (`ToggleBroadcastInput`), `app_impl.rs`, tests.
 - **Tests:** the existing broadcast tests, moved; Enter confirms, Escape cancels; the tab is
   found by `TabId` as today.
+- **Done (2026-12-17), with 133.1.** `broadcast_guard.rs` removed; `consent/broadcast.rs`
+  holds the prompt (texts unchanged), `consent/outcome.rs` applies it. Headless egui tests
+  for Enter and Escape; the outcome test finds the tab by `TabId` with another tab active.
 
 ### 133.3 — Close guard onto the component
 
@@ -457,6 +484,21 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   `force_close_windows`), tests.
 - **Tests:** the existing close-guard tests (`close_guard.rs` window-level tests), moved;
   every `CloseScope`; the `ForceClose` key path.
+- **Done (2026-12-18).** `close_guard.rs` keeps detection and the guarded entry points;
+  `consent/close.rs` holds the prompt (texts, hint footer and `Ctrl+Enter` unchanged),
+  `consent/outcome.rs` applies each scope. `ForceClose` takes the close prompt wherever it
+  stands in the queue. The settings-discard teardown is split so everything but the
+  handle-bound half is tested headless (see 133.C1).
+- **133.C1 — Settings-discard teardown has no test.** *Surface:*
+  `consent/outcome.rs` `finish_settings_discard` (ending the settings session and closing the
+  Settings OS window), moved verbatim from `app_impl.rs`, where it was also untested. *Impact:*
+  a regression in that teardown would not be caught. *Fix:* drive it through a
+  `WindowHandle` test seam, if one can be built without widening windowing's API.
+  *Verification:* a test that a confirmed `WindowUnsavedSettings` close ends the session and
+  closes the Settings window. *Scheduling:* assessed in 133.7's review; if no seam exists
+  without a windowing API change, it moves to `FUTURE_PLANS.md` with that reason.
+  **Assessed in 133.7 (2026-12-18):** no seam exists without a windowing API change
+  (`WindowHandle` borrows a winit `EventLoopProxy`); moved to `FUTURE_PLANS.md` B.23.
 
 ### 133.4 — Paste guard onto the component
 
@@ -464,6 +506,28 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   `send_paste_to_target`), `settings_dispatch.rs` (the sample paste), `app_impl.rs`, tests.
 - **Tests:** the existing paste-guard tests, moved; edit mode keeps focus; queued pastes
   wait behind the prompt; Cancel raises the `PasteBlocked` toast.
+- **Done (2026-12-18).** `paste_guard.rs` keeps the analyser; `consent/paste.rs` holds the
+  prompt (texts, widths, gaps, the non-resolving "Edit and Paste" button and `Cmd/Ctrl+Enter`
+  unchanged; the edit flag is now `PasteEditMode`). Only a queued paste prompt holds back
+  pending pastes, as only the paste dialog did before. The "Edit and Paste" click is covered
+  through `start_editing` (no widget handle headless).
+- **133.C2 — FIFO changes two close-guard behaviours (needs a maintainer ruling).**
+  *Surface:* `consent/mod.rs` (`open_in_slot`, `take_close`), `consent/outcome.rs`
+  (`forced_close_outcome`). *Impact:* (1) a window close vetoed while a paste or broadcast
+  prompt is on screen queues behind it, so the close click shows nothing new until that
+  prompt is answered (before, the close dialog appeared at once beside it); (2) the
+  `ForceClose` key confirms a queued close prompt the user cannot see yet (before, the
+  dialog was always visible). R133.1 (behaviour exactly as before) and R133.2 (one prompt
+  at a time, FIFO) conflict here. *Options:* a close prompt jumps to the head of the queue,
+  and `ForceClose` acts only on a shown close prompt; or record both as accepted changes under
+  R133.1. *Verification:* queue-order and `ForceClose` tests for whichever is chosen.
+  *Scheduling:* fixed with 133.5, after the ruling. **Resolved by R133.3 (2026-12-18):** a
+  close prompt is opened at the head of the queue and the prompt it displaces keeps its
+  state; `ForceClose` confirms only a shown close prompt. Implemented ahead of 133.5.
+- **133.C3 — Stale reference to `broadcast_guard.rs`.** *Surface:*
+  `Documents/DECOUPLING_FRAMEWORK.md` (~line 459) names the removed file. *Impact:* a reader
+  is sent to a file that no longer exists. *Fix:* point it at `gui/consent/`. *Verification:*
+  `rg broadcast_guard Documents/` finds only plan history. *Scheduling:* 133.6.
 
 ### 133.5 — Protocol consent wire
 
@@ -474,11 +538,104 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   (`WindowManipulationEvents`), `gui/pty.rs` (consumer routing and
   `input_event_needs_repaint`), the emulator entry point that receives a decision, the
   `consent/` prompt body per protocol, and tests.
-- **What:** the design's wire and R133.2 (names, attention, pane-closed denial).
+- **What:** the design's wire, R133.2 (names, attention, pane-closed denial), R133.4
+  (session choice), R133.5 (withdrawal) and R133.6 (two protocols).
 - **Tests:** a request from a background tab prompts in the owning window naming that tab
   and pane; from a second window prompts there; an unfocused window requests attention;
   the decision reaches only the requesting pane's channel; closing the pane drops its
-  queued requests; budget rejection over the cap; an unknown id is ignored.
+  queued requests; budget rejection over the cap; an unknown id is ignored; the session
+  button appears only when the request allows it and sends `AllowedForSession`; a withdrawal
+  removes a queued or shown prompt and sends nothing, with no toast; request caps hold.
+- **Done (2026-12-18).** Types in `window_manipulation.rs` (`ConsentId`, `ConsentProtocol`,
+  `ClaimedText` with its caps, `SessionChoice`, `ConsentDecision`), the `RequestConsent` /
+  `WithdrawConsent` variants (Report class), `InputEvent::Consent` and the emulator's
+  awaited-id set (`await_consent`, for Tasks 102 and 146 to fill). GUI side in
+  `consent/protocol.rs` and `consent/wire.rs`; a request dropped by the budget is answered
+  `Denied` on the PTY thread. The frame path's queueing shares the drain the frameless tests
+  drive; button clicks are covered through `resolve`.
+- **133.C4 — A withdrawal dropped by the budget leaves a stale prompt.** *Surface:*
+  `gui/pty.rs` admission of `WithdrawConsent` (R133.5 puts it under the Report cap).
+  *Impact:* with the Report cap full, a withdrawal is dropped, the prompt stays, and the
+  user's later answer is ignored by the emulator (logged); nothing unsafe is allowed.
+  *Fix:* the emitting task re-sends the withdrawal when the budget frees, or withdrawals
+  bypass the count (needs a ruling against R133.5). *Verification:* a test that a withdrawal
+  dropped at the cap still removes the prompt. *Scheduling:* Task 102, the first task that
+  emits requests and withdrawals.
+- **Recon corrections (2026-12-17).** `WindowCommandBudget`, `payload_bytes` and the
+  Report/Viewport classifier in `post_event` live in `freminal/src/gui/pty.rs`, not in
+  `freminal-terminal-emulator/src/io/pty.rs`; a consent request is reply-producing, so it
+  is classed `Report`. `payload_bytes` has a `_ => 0` wildcard, so the new variant must be
+  added to it explicitly. A closed pane's PTY consumer exits with its input channel, so
+  "answered as denied" on pane close means the emulator that asked no longer exists; the
+  GUI side drops the queued prompt (liveness through the request's `Weak` reply sender, as
+  `prune_osc99_dead_panes` does) and sends nothing.
+- **Consumer spec requirements (kitty `master` docs, checked 2026-12-17).** Every consent
+  or permission rule in the three consumer specs, and how the wire covers it:
+
+  - **FT1.** File transfer: every send and receive session is approved by the user before
+    data moves; refusal is `status=EPERM:User refused the transfer`. *Coverage:* One request
+    per session; `Allowed` / `Denied` maps to `OK` / `EPERM`. The emulator writes the reply.
+  - **FT2.** Send sessions: the prompt opens on `action=send` before any `file` command, so
+    no file names exist yet. *Coverage:* The file-transfer request carries a direction; a
+    send request carries no names, and the prompt says so ("wants to send files to this
+    computer").
+  - **FT3.** Receive sessions: the client lists the requested paths before waiting for `OK`.
+    *Coverage:* A receive request carries the requested paths, capped in count and bytes
+    (named caps, counted in `payload_bytes`), so the prompt can show what will be read.
+  - **FT4.** Bypass: a pre-shared password (`pw=`, hashed with the session id) skips the
+    prompt; kitty fixed a bypass that worked with no password configured. *Coverage:*
+    PTY-side only: the emulator checks the configured password before emitting a request and
+    emits none on a match. No password configured means no bypass (Task 102 owns the
+    option). Nothing crosses the wire.
+  - **FT5.** A client may `cancel` a session at any time, and the terminal drops a session
+    that sends commands before `OK`, both possibly while the prompt is up. *Coverage:* The
+    emulator withdraws the request by `ConsentId` (R133.5); the prompt goes without an
+    answer or a toast.
+  - **FT6.** `quiet=1` / `quiet=2` suppress the permission acknowledgement. *Coverage:*
+    PTY-side only (reply framing).
+  - **CB1.** Clipboard: terminals should ask before a read; denial is `status=EPERM`. A read
+    of only the MIME list (payload `.`) is allowed without a prompt. *Coverage:* One request
+    per read, with its location (clipboard or primary). The MIME-list exemption is decided
+    PTY-side; no request is emitted.
+  - **CB2.** Writes may also be refused by "the system or the user" (`EPERM`); a write
+    prompt is permitted, not required. *Coverage:* The clipboard request carries the
+    operation (read or write), so Task 146 can prompt for writes if its policy says so.
+  - **CB3.** `pw` plus `name`: the terminal may offer to allow all future requests with that
+    password on the same tty; `pw` without `name` counts as no password. *Coverage:* The
+    request says a session choice may be offered (only when a name came with the password),
+    and only then does the prompt show "allow for this session"; the decision is
+    `AllowedForSession` (R133.4). The password never crosses the wire: the emulator (Task
+    146) keeps the per-pane allow-list. The `name` is untrusted: capped, sanitised, shown as the
+    program's claim.
+  - **CB4.** A new `type=write` while a previous write waits for permission silently
+    replaces it; no response for the discarded one. *Coverage:* Emulator-side, the old id is
+    forgotten, so its decision is ignored. The stale prompt is withdrawn as in FT5.
+  - **CB5.** Paste events (mode 5522, a tentative ancillary spec) hand out a one-time
+    password; a read with it needs no prompt. *Coverage:* PTY-side only; no request is
+    emitted.
+  - **DD1.** Drag and drop: the spec has no user consent prompt. Its safety rules (`EPERM`
+    for data requested before a drop, or for a drag dropped back into its own window,
+    `EMFILE` past a request cap) are protocol logic, not consent. *Coverage:* Nothing in the
+    spec needs the wire, so `ConsentProtocol` has no drag-and-drop value (R133.6); Task 105
+    adds one if freminal policy ever wants a prompt.
+
+  The three decisions raised on 2026-12-17 were ruled as R133.4 (three-valued decision),
+  R133.5 (withdrawal) and R133.6 (no drag-and-drop value).
+- **Protocol prompt keys and naming (orchestrator, 2026-12-18).** A protocol prompt can
+  appear at once while the user is typing (R133.2), so plain `Enter` never allows: `Escape`
+  denies, `Ctrl+Enter` allows (the close guard's deliberate chord), and "allow for this
+  session" is a button only. Buttons: Deny, Allow, then Allow for this session when offered.
+  The prompt names the tab by its display name and the pane by its title, or by its position
+  in the tab when it has none. Prompt ids stay window-local; a protocol entry also carries
+  the requesting pane and its `ConsentId`, and a withdrawal matches both, since
+  `ConsentId`s are allocated per emulator.
+- **Request contents (orchestrator, from the notes above).** File transfer: a direction;
+  a receive request carries the requested paths, capped in count and in bytes by named
+  constants, with the overflow counted rather than carried; a send request carries none.
+  Clipboard: the operation (read or write), the location (clipboard or primary) and an
+  optional program-supplied name, capped and stripped of control characters when the request
+  is built. Both carry whether a session choice may be offered. All untrusted text is shown
+  as the program's claim.
 
 ### 133.6 — Documentation
 
@@ -487,10 +644,37 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   names the three guards as the registration examples, and `cargo xtask lint-markdown`.
 - **Changelog:** none if behaviour is unchanged (`no-changelog` label); a fragment if the
   review finds a visible difference that is kept.
+- **Done (2026-12-18).** `DESIGN_DECISIONS.md` "Shared Consent Prompt (Task 133)"; the
+  modal-input skill names the single `win.consent` registration; 133.C3 fixed in
+  `DECOUPLING_FRAMEWORK.md`. Fragment `changelog.d/one-confirmation-at-a-time.toml`: prompts
+  now show one at a time and a close confirmation comes to the front (R133.2, R133.3).
 
 ### 133.7 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `133.CN` entry.
+
+- **Done (2026-12-18).** First pass (133.1–133.4): R1/R2 became 133.C2 (ruled R133.3), R3–R7
+  fixed. Final pass over the branch: R1 protocol prompts ignore key repeat and start disarmed
+  (Allow disabled, `Ctrl+Enter` ignored) until shown for 0.5 s with Enter and Escape released
+  (`consent/arming.rs`; Escape and Deny always work); R2 at most eight queued protocol prompts
+  per pane, more answered `Denied`; R3 the heading names tab and pane by position, program-set
+  titles go on a separate "not checked" line, and `ClaimedText` strips bidi, zero-width and
+  BOM characters; R4 doc comments; R5 two tests made able to fail (`refuse_dropped_command`
+  extracted); R6 consent types moved to `freminal-common/src/buffer_states/consent.rs`.
+  133.C1 moved to `FUTURE_PLANS.md` B.23.
+
+### 133.8 — PR #654 review fixes
+
+- **Done (2026-12-18).** Three CodeRabbit findings, all confirmed against the code and fixed:
+  (1) confirm chords now read the modifiers carried by the `Enter` key event, not the
+  frame-end modifier state, so `Enter` then `Ctrl` in one frame no longer confirms (the old
+  close and paste guards had the same flaw); (2) a prompt cannot be answered on the frame it
+  is first drawn as the head, so a prompt revealed by `ForceClose`, by a close jumping ahead,
+  by a resolution or by arriving never takes that frame's keys (`take_shown_close` also
+  requires the close prompt to have been drawn); (3) protocol prompts keep the pane's
+  identity and resolve tab and pane positions and titles at draw time, dropping a prompt
+  unanswered when no tab holds its pane (a closed pane's prompt is already dropped earlier in
+  the frame through its `Weak` reply path). Regression tests for each.
 
 ## Task 104 — Kitty Text Sizing (OSC 66) (stub, v0.13.3; previous breakdown superseded)
 

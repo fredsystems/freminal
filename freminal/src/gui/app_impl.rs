@@ -1377,7 +1377,7 @@ impl freminal_windowing::App for FreminalGui {
             }
             SettingsOwnerCloseDecision::VetoWithPrompt => {
                 if let Some(win) = self.windows.get_mut(&window_id) {
-                    win.close_dialog.open(super::close_guard::PendingClose {
+                    win.consent.open_close(super::consent::ClosePrompt {
                         scope: super::close_guard::CloseScope::WindowUnsavedSettings,
                         running: Vec::new(),
                     });
@@ -2607,6 +2607,12 @@ impl freminal_windowing::App for FreminalGui {
             win.clipboard_reads
                 .queue_osc52_queries(&mut window_manipulation_events.osc52_events);
             super::clipboard_reads::request_queued(&mut win, window_id, handle);
+            // Protocol consent requests join this window's prompt queue, over
+            // whatever tab is active.
+            self.queue_consent_events(
+                &mut win,
+                std::mem::take(&mut window_manipulation_events.consent),
+            );
             self.route_window_manipulation_events(
                 WindowFocus::from_bool(window_focused),
                 window_manipulation_events,
@@ -2720,110 +2726,11 @@ impl freminal_windowing::App for FreminalGui {
                 all_deferred_actions.push(freminal_common::keybindings::KeyAction::SaveLayout);
             }
 
-            // Smart paste guard confirm dialog.  Shown whenever a
-            // flagged paste is pending for this window.  On confirm, the
-            // resolved (possibly edited) payload is sent to the active pane;
-            // on cancel the paste is discarded.
-            match win.paste_dialog.show(ctx) {
-                super::paste_guard::PasteDialogOutcome::Paste { payload, target } => {
-                    // Route to the pane captured when the dialog opened, not
-                    // the currently-active pane: focus-follows-mouse can change
-                    // the active pane when the cursor moves onto the dialog
-                    // buttons.
-                    Self::send_paste_to_target(&mut win, target, payload);
-                }
-                super::paste_guard::PasteDialogOutcome::Cancelled => {
-                    self.route_freminal_toast(
-                        freminal_common::config::FreminalToastCategory::PasteBlocked,
-                        crate::gui::toast::ToastKind::Warning,
-                        "Paste blocked",
-                        None,
-                        crate::gui::toast::ToastPlacement::WINDOW_CENTERED,
-                    );
-                }
-                super::paste_guard::PasteDialogOutcome::Idle => {}
-            }
-
-            // Broadcast-input confirm dialog.  Shown when the user
-            // tried to enable broadcast and `[tabs] confirm_broadcast` is set.
-            // On confirm, broadcast is enabled on the dialog's target tab.
-            match win.broadcast_dialog.show(ctx) {
-                super::broadcast_guard::BroadcastDialogOutcome::Confirmed(tab_id) => {
-                    if let Some(tab) = win.tabs.iter_mut().find(|t| t.id == tab_id) {
-                        tab.broadcast_input = true;
-                        let pane_count = tab.pane_tree.iter_panes().map_or(1, |p| p.len());
-                        self.push_info_toast(
-                            "Broadcast input enabled",
-                            Some(format!(
-                                "Keyboard input is now sent to all {pane_count} pane(s) in this tab."
-                            )),
-                        );
-                    }
-                }
-                super::broadcast_guard::BroadcastDialogOutcome::Cancelled
-                | super::broadcast_guard::BroadcastDialogOutcome::Idle => {}
-            }
-
-            // Close-on-running-command guard dialog.  Shown while a
-            // pane / tab / window close is suspended pending confirmation.  On
-            // Force Close the original close is executed with the guard
-            // bypassed; on Cancel the close is abandoned.
-            // A pending ForceClose key action resolves an open close-guard
-            // dialog as Force Close; harmless no-op when nothing is open.
-            let force_close_requested = std::mem::take(&mut win.pending_force_close);
-            if let Some(scope) = win.close_dialog.scope() {
-                let outcome = if force_close_requested {
-                    win.close_dialog.force_close_now();
-                    super::close_guard::CloseDialogOutcome::ForceClose
-                } else {
-                    win.close_dialog.show(ctx)
-                };
-                match outcome {
-                    super::close_guard::CloseDialogOutcome::ForceClose => match scope {
-                        super::close_guard::CloseScope::Pane => {
-                            Self::close_focused_pane(ui, &mut win);
-                            // The pane layout above was computed before the
-                            // pane closed; the next frame lays out the rest.
-                            win.follow_up.request();
-                        }
-                        super::close_guard::CloseScope::Tab(index) => {
-                            win.close_tab(index);
-                            win.follow_up.request();
-                        }
-                        super::close_guard::CloseScope::Window => {
-                            // Mark this window as user-confirmed so the
-                            // on_close_requested guard lets the resulting
-                            // ViewportCommand::Close through without re-prompting.
-                            self.force_close_windows.insert(window_id);
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        super::close_guard::CloseScope::WindowUnsavedSettings => {
-                            // User chose to discard the unsaved settings
-                            // edits. Close the settings OS window directly —
-                            // `handle` is available right here, unlike in
-                            // `on_close_requested` — then re-issue this
-                            // window's close. Clearing `settings_owner` here
-                            // (rather than a separate "confirmed" flag) is
-                            // what makes the retry's `on_close_requested`
-                            // call see `is_owner == false` and skip the
-                            // guard without re-prompting.
-                            self.settings_modal.is_open = false;
-                            self.settings_owner = None;
-                            // The Settings window is closed directly here,
-                            // so its self-close branch never runs: end the
-                            // session now, or the discarded previews stay
-                            // live and written into `self.config`.
-                            self.end_settings_session(handle);
-                            if let Some(sid) = self.settings_window_id.take() {
-                                handle.close_window(sid);
-                            }
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    },
-                    super::close_guard::CloseDialogOutcome::Cancelled
-                    | super::close_guard::CloseDialogOutcome::Idle => {}
-                }
-            }
+            // Consent prompts (broadcast-input confirm, close guard, smart
+            // paste guard).  The head of the window's queue is shown and a
+            // resolved prompt is applied here; a pending ForceClose key
+            // action resolves a queued close prompt as Force Close.
+            self.run_consent_prompts(&mut win, ui, window_id, handle);
 
             // Floating "About Freminal" dialog.  Shown whenever the user
             // clicked "About Freminal" in the Help menu.  Self-dismissing
@@ -2900,9 +2807,7 @@ impl freminal_windowing::App for FreminalGui {
                 || self.about_window_open
                 || self.welcome.is_open()
                 || win.renaming_tab.is_some()
-                || win.paste_dialog.is_open()
-                || win.broadcast_dialog.is_open()
-                || win.close_dialog.is_open();
+                || win.consent.is_open();
 
             // ── Pane border drag-to-resize ───────────────────────────
             //
@@ -4268,9 +4173,9 @@ impl freminal_windowing::App for FreminalGui {
             // `Paste` / `PasteUnsafe` asked for, whose read finished in
             // `on_clipboard_text`. Use the already-read text; do not re-read
             // the clipboard here. Each paste carries the guard mode it is to
-            // run under. A flagged paste opens the confirm dialog, and
-            // `take_pending_paste` yields nothing while it is open, so the
-            // rest wait queued; this drain runs after the dialog is shown, so
+            // run under. A flagged paste opens the paste prompt, and
+            // `take_pending_paste` yields nothing while it is queued, so the
+            // rest wait queued; this drain runs after the prompt is shown, so
             // the frame that resolves it resumes here.
             while let Some(pending) = win.take_pending_paste() {
                 match pending.guard_mode {
@@ -5057,9 +4962,7 @@ impl FreminalGui {
         chrome_damage::DismissiblePresence {
             about: self.about_window_open,
             welcome: self.welcome.is_open(),
-            paste_dialog: win.paste_dialog.is_open(),
-            broadcast_dialog: win.broadcast_dialog.is_open(),
-            close_dialog: win.close_dialog.is_open(),
+            consent_prompt: win.consent.shown_id(),
             save_layout_prompt: self.pending_save_layout.is_some(),
             any_toast: self
                 .toasts
@@ -5309,6 +5212,10 @@ impl FreminalGui {
                 // frame.
                 win.clipboard_reads
                     .queue_osc52_queries(&mut events.osc52_events);
+                // Queued, not answered: the prompt waits for a window that
+                // shows it, and the drain already asked the OS for attention
+                // if the window lacks focus.
+                self.queue_consent_events(&mut win, std::mem::take(&mut events.consent));
                 self.route_window_manipulation_events(window_focus, events, || {
                     system_notifications(self)
                 });
@@ -5330,6 +5237,10 @@ impl FreminalGui {
 
             win.hidden_sizing.release_finished(&win.tabs, now);
         }
+
+        // A pane that closed takes its pending requests with it, answered by
+        // nobody: the emulator that asked is gone.
+        win.consent.drop_closed_pane_prompts();
 
         // Before the window goes back into the map, so the wake skips it.
         self.wake_toast_displays(host);
@@ -5584,10 +5495,8 @@ impl FreminalGui {
             cancelled_press: super::tab_drag::CancelledPress::default(),
             tab_strip_start: 0,
             pending_menu_actions: Vec::new(),
-            paste_dialog: super::paste_guard::PasteDialog::default(),
             clipboard_reads: super::clipboard_reads::ClipboardReads::default(),
-            broadcast_dialog: super::broadcast_guard::BroadcastConfirmDialog::default(),
-            close_dialog: super::close_guard::CloseGuardDialog::default(),
+            consent: super::consent::ConsentQueue::default(),
             pending_force_close: false,
             pending_raw_keys: Vec::new(),
             pending_key_records: Vec::new(),
