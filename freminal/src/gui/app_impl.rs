@@ -2376,6 +2376,14 @@ impl freminal_windowing::App for FreminalGui {
         // chrome-gate (`is_chrome_interactive_at`).
         let mut head_rects: Vec<egui::Rect> = Vec::new();
 
+        // Whether another dialog or editor covers the layout picker, sampled
+        // before any of them draws: they clear their own state while they
+        // draw (Escape closes the Save Layout prompt and the tab rename
+        // editor in the frame it is pressed), and the picker must not take
+        // that same Escape. The menu dropdown and the tab bar popup report
+        // `Open` on the frame they close, so they need no sample.
+        let picker_cover = self.picker_cover(&win);
+
         // Menu bar at the top of the window.
         let menu_bar_hidden = self.menu_bar_visibility() == MenuBarVisibility::Hidden;
         let any_menu_open = if menu_bar_hidden {
@@ -2723,7 +2731,13 @@ impl freminal_windowing::App for FreminalGui {
             // Layout picker.  A floating overlay, so it is available whether
             // or not the menu bar is shown.  It yields to every other dialog,
             // menu and popup (see `show_layout_picker`).
-            self.show_layout_picker(ctx, &mut win, drawn_menu_dropdown, drawn_tab_bar_popup);
+            self.show_layout_picker(
+                ctx,
+                &mut win,
+                picker_cover,
+                drawn_menu_dropdown,
+                drawn_tab_bar_popup,
+            );
 
             // Smart paste guard confirm dialog.  Shown whenever a
             // flagged paste is pending for this window.  On confirm, the
@@ -2902,7 +2916,11 @@ impl freminal_windowing::App for FreminalGui {
                 // drag to present in full.
                 || drawn_tab_bar_drag == chrome_damage::TabBarDragState::Dragging
                 // Every dialog and in-window text editor, the tab rename
-                // included, takes the keyboard from the terminal.
+                // included, takes the keyboard from the terminal. The layout
+                // picker is one: its window extent (old and new, from egui's
+                // area rect) is knowable but not wired into chrome damage, so
+                // it is boundable with work and falls back to a full present
+                // through `ChromeSignals::any_overlay_open`.
                 || self.modal_open(&win);
 
             // ── Pane border drag-to-resize ───────────────────────────

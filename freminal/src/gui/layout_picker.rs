@@ -39,6 +39,36 @@ pub(super) enum LayoutPickerOutcome {
     Closed,
 }
 
+/// Whether something else covered the picker at the start of the frame.
+///
+/// Sampled before any dialog or editor is drawn, because those clear their
+/// own state while they draw (Escape closes the Save Layout prompt and the
+/// tab rename editor in the same frame). Reading the live state after they
+/// ran would let the picker take that same Escape and close with them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PickerCover {
+    /// Another dialog or editor was open when the frame began.
+    Covered,
+    /// Nothing else was open when the frame began.
+    Clear,
+}
+
+/// Whether the keyboard moved the selection this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectionMove {
+    /// Up or Down changed the highlighted row; scroll it into view.
+    Moved,
+    /// The highlight did not move by key; leave the scroll position alone.
+    Unchanged,
+}
+
+/// Whether a row is the highlighted one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayoutRowSelection {
+    Selected,
+    Unselected,
+}
+
 /// A key the picker reacts to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PickerKey {
@@ -258,8 +288,14 @@ impl LayoutPicker {
                 // keys and the list drawn below agree with the field above.
                 filtered = filter_layouts(layouts, &state.query);
                 state.selected = clamp_selection(state.selected, filtered.len());
+                let before = state.selected;
                 let (selected, decision) = resolve_keys(&keys, state.selected, filtered.len());
                 state.selected = selected;
+                let selection_move = if selected == before {
+                    SelectionMove::Unchanged
+                } else {
+                    SelectionMove::Moved
+                };
                 match decision {
                     KeyEffect::Load(row) => {
                         if let Some(layout) = filtered.get(row).and_then(|&i| layouts.get(i)) {
@@ -277,19 +313,13 @@ impl LayoutPicker {
                 } else if filtered.is_empty() {
                     ui.label("No matches.");
                 } else {
-                    egui::ScrollArea::vertical()
-                        .max_height(360.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            for (row, &index) in filtered.iter().enumerate() {
-                                let Some(layout) = layouts.get(index) else {
-                                    continue;
-                                };
-                                if layout_row(ui, layout, row == state.selected).clicked() {
-                                    outcome = LayoutPickerOutcome::Load(layout.clone());
-                                }
-                            }
-                        });
+                    let (_, clicked) =
+                        show_rows(ui, layouts, &filtered, state.selected, selection_move);
+                    if let Some(index) = clicked
+                        && let Some(layout) = layouts.get(index)
+                    {
+                        outcome = LayoutPickerOutcome::Load(layout.clone());
+                    }
                 }
 
                 ui.separator();
@@ -304,11 +334,24 @@ impl LayoutPicker {
 }
 
 impl FreminalGui {
+    /// Sample whether another dialog or editor covers the picker. Call it
+    /// before any of them draws this frame and pass the result to
+    /// [`Self::show_layout_picker`].
+    pub(super) const fn picker_cover(&self, win: &PerWindowState) -> PickerCover {
+        if self.modal_other_than_layout_picker_open(win) {
+            PickerCover::Covered
+        } else {
+            PickerCover::Clear
+        }
+    }
+
     /// Draw `win`'s layout picker for this frame and act on its outcome.
     ///
     /// The picker yields to anything else that owns the keyboard: while a
     /// menu dropdown or the tab bar's popup is open (`menu`, `tab_popup`, as
-    /// drawn earlier this frame), or any other dialog is open, it is not
+    /// drawn earlier this frame), or any other dialog is open (`cover`, as it
+    /// stood before this frame's dialogs drew, and the live state too, for
+    /// one that opened since), it is not
     /// drawn. It stays open and returns when that closes, so it neither
     /// takes the other element's Enter, Escape and arrows nor fights it for
     /// focus.
@@ -316,10 +359,12 @@ impl FreminalGui {
         &mut self,
         ctx: &egui::Context,
         win: &mut PerWindowState,
+        cover: PickerCover,
         menu: MenuDropdown,
         tab_popup: TabBarPopup,
     ) {
-        if self.modal_other_than_layout_picker_open(win)
+        if cover == PickerCover::Covered
+            || self.modal_other_than_layout_picker_open(win)
             || menu == MenuDropdown::Open
             || tab_popup == TabBarPopup::Open
         {
@@ -353,13 +398,65 @@ fn empty_library_hint(layouts_dir: Option<&Path>) -> String {
     )
 }
 
+/// Draw the scrolling list of `filtered` rows with `selected` highlighted.
+///
+/// When the keyboard just moved the selection (`selection_move`) the
+/// highlighted row is scrolled into view by the least amount that shows it,
+/// so stepping through a long library keeps the highlight visible without the
+/// list jumping. A mouse wheel or click never triggers it, so the list stays
+/// where the user scrolled it.
+fn show_rows(
+    ui: &mut egui::Ui,
+    layouts: &[LayoutSummary],
+    filtered: &[usize],
+    selected: usize,
+    selection_move: SelectionMove,
+) -> (
+    egui::scroll_area::ScrollAreaOutput<Option<egui::Rect>>,
+    Option<usize>,
+) {
+    let mut clicked = None;
+    let scroll = egui::ScrollArea::vertical()
+        .id_salt("layout_picker_list")
+        .max_height(360.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let mut selected_rect = None;
+            for (row, &index) in filtered.iter().enumerate() {
+                let Some(layout) = layouts.get(index) else {
+                    continue;
+                };
+                let selection = if row == selected {
+                    LayoutRowSelection::Selected
+                } else {
+                    LayoutRowSelection::Unselected
+                };
+                let response = layout_row(ui, layout, selection);
+                if selection == LayoutRowSelection::Selected {
+                    selected_rect = Some(response.rect);
+                    if selection_move == SelectionMove::Moved {
+                        response.scroll_to_me(None);
+                    }
+                }
+                if response.clicked() {
+                    clicked = Some(index);
+                }
+            }
+            selected_rect
+        });
+    (scroll, clicked)
+}
+
 /// Draw one row (the layout's name, and its description when it has one) and
 /// return its response; a click on it loads the layout.
-fn layout_row(ui: &mut egui::Ui, layout: &LayoutSummary, selected: bool) -> egui::Response {
-    let fill = if selected {
-        ui.visuals().selection.bg_fill
-    } else {
-        Color32::TRANSPARENT
+fn layout_row(
+    ui: &mut egui::Ui,
+    layout: &LayoutSummary,
+    selection: LayoutRowSelection,
+) -> egui::Response {
+    let fill = match selection {
+        LayoutRowSelection::Selected => ui.visuals().selection.bg_fill,
+        LayoutRowSelection::Unselected => Color32::TRANSPARENT,
     };
     Frame::NONE
         .fill(fill)
@@ -707,6 +804,7 @@ mod tests {
             gui.show_layout_picker(
                 ui.ctx(),
                 &mut win,
+                PickerCover::Clear,
                 MenuDropdown::Closed,
                 TabBarPopup::Closed,
             );
@@ -731,6 +829,7 @@ mod tests {
             gui.show_layout_picker(
                 ui.ctx(),
                 &mut win,
+                PickerCover::Clear,
                 MenuDropdown::Closed,
                 TabBarPopup::Closed,
             );
@@ -738,6 +837,137 @@ mod tests {
         output.drop_without_applying_deltas();
         assert!(gui.pending_load_layout.is_some());
         assert!(!win.layout_picker.is_open());
+    }
+
+    #[test]
+    fn escape_that_dismisses_the_save_prompt_does_not_also_close_the_picker() {
+        let (mut gui, _panes, dir) = gui_with_layout_library(&Config::default(), &[1]);
+        let _ = gui.welcome.dismiss();
+        gui.discovered_layouts = vec![library_file(dir.path())];
+        let mut win = gui
+            .windows
+            .remove(&freminal_windowing::WindowId::for_test(1))
+            .expect("window 1 exists");
+        win.layout_picker.open();
+        gui.pending_save_layout = Some(String::new());
+        let ctx = egui::Context::default();
+
+        // One frame as `update()` runs it: sample the cover, draw the prompt,
+        // then the picker.
+        let frame = |gui: &mut FreminalGui, win: &mut PerWindowState, events| {
+            let raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(raw, |ui| {
+                let cover = gui.picker_cover(win);
+                gui.show_save_layout_prompt(ui.ctx());
+                gui.show_layout_picker(
+                    ui.ctx(),
+                    win,
+                    cover,
+                    MenuDropdown::Closed,
+                    TabBarPopup::Closed,
+                );
+            });
+            output.drop_without_applying_deltas();
+        };
+
+        // Let the prompt's window exist, then dismiss it with Escape.
+        frame(&mut gui, &mut win, Vec::new());
+        frame(
+            &mut gui,
+            &mut win,
+            vec![key_event(Key::Escape, Modifiers::NONE)],
+        );
+        assert!(
+            gui.pending_save_layout.is_none(),
+            "Escape closed the prompt"
+        );
+        assert!(win.layout_picker.is_open(), "the picker is still waiting");
+
+        // The next frame draws it again: Enter now loads.
+        frame(
+            &mut gui,
+            &mut win,
+            vec![key_event(Key::Enter, Modifiers::NONE)],
+        );
+        assert!(gui.pending_load_layout.is_some());
+        assert!(!win.layout_picker.is_open());
+    }
+
+    /// `count` layouts, enough to overflow the list's viewport.
+    fn long_library(count: u32) -> Vec<LayoutSummary> {
+        (0..count)
+            .map(|i| layout(&format!("layout-{i:03}")))
+            .collect()
+    }
+
+    /// Draw the list in `ctx` with `selected` highlighted and report the
+    /// scroll viewport and the highlighted row's rectangle.
+    fn draw_list(
+        ctx: &egui::Context,
+        layouts: &[LayoutSummary],
+        selected: usize,
+        selection_move: SelectionMove,
+        time: f64,
+    ) -> (egui::Rect, egui::Rect) {
+        let filtered: Vec<usize> = (0..layouts.len()).collect();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            // Scrolling to a row is animated, so frames need to advance time.
+            time: Some(time),
+            ..Default::default()
+        };
+        let mut seen = None;
+        let output = ctx.run_ui(raw, |ui| {
+            let (scroll, _) = show_rows(ui, layouts, &filtered, selected, selection_move);
+            seen = scroll.inner.map(|row| (scroll.inner_rect, row));
+        });
+        output.drop_without_applying_deltas();
+        seen.expect("the selected row was drawn")
+    }
+
+    #[test]
+    fn keyboard_navigation_scrolls_the_selected_row_into_view() {
+        let layouts = long_library(60);
+        let last = layouts.len() - 1;
+        let ctx = egui::Context::default();
+        draw_list(&ctx, &layouts, 0, SelectionMove::Unchanged, 0.0);
+        draw_list(&ctx, &layouts, 0, SelectionMove::Unchanged, 0.1);
+
+        // Up from the first row wraps to the last, far below the viewport.
+        draw_list(&ctx, &layouts, last, SelectionMove::Moved, 0.2);
+        let mut seen = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+        for step in 1..=30_u8 {
+            let time = f64::from(step).mul_add(0.1, 0.2);
+            seen = draw_list(&ctx, &layouts, last, SelectionMove::Unchanged, time);
+        }
+        let (viewport, row) = seen;
+        assert!(
+            viewport.contains_rect(row),
+            "row {row:?} not inside viewport {viewport:?}"
+        );
+    }
+
+    #[test]
+    fn a_selection_that_did_not_move_by_key_does_not_scroll() {
+        let layouts = long_library(60);
+        let last = layouts.len() - 1;
+        let ctx = egui::Context::default();
+        let mut seen = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+        for step in 0..30_u8 {
+            let time = f64::from(step) * 0.1;
+            seen = draw_list(&ctx, &layouts, last, SelectionMove::Unchanged, time);
+        }
+        let (viewport, row) = seen;
+        assert!(
+            !viewport.contains_rect(row),
+            "the list stays where the user left it"
+        );
     }
 
     #[test]
@@ -762,7 +992,7 @@ mod tests {
             };
             let mut escape_left_for_the_menu = false;
             let output = ctx.run_ui(raw, |ui| {
-                gui.show_layout_picker(ui.ctx(), &mut win, menu, tab_popup);
+                gui.show_layout_picker(ui.ctx(), &mut win, PickerCover::Clear, menu, tab_popup);
                 escape_left_for_the_menu = ui.ctx().input(|i| i.key_pressed(Key::Escape));
             });
             output.drop_without_applying_deltas();

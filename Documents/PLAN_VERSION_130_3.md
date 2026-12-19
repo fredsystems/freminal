@@ -783,6 +783,14 @@ seven dialogs in the modal-predicate test), R9 (the picker also yields to an ope
 dropdown or tab-bar popup), R10 (the background-tab latch is documented), R11 (the test finds
 the picker window by its title-derived id; the fixed id is gone).
 
+### 185.6 — PR #653 review fixes
+
+- **Done (2026-12-18).** Four review findings fixed. Whether another dialog covers the picker
+  is sampled before any dialog draws (`PickerCover`), so the Escape that closes the Save
+  Layout prompt or the tab rename editor no longer also closes the picker. The picker's
+  full-present trigger is documented as boundable with work. Up/Down scroll the highlighted
+  row into view. `layout_row` takes `LayoutRowSelection`, not a bool. Four new tests.
+
 ### Task 185 cleanup entries
 
 - **185.C1 — Queued raw keys can reach the terminal on the frame a dialog closes.**
