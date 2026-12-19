@@ -1985,6 +1985,11 @@ question:
   The cap-full case is tested at admission; that an admitted withdrawal removes the prompt is
   the existing `consent/wire.rs` test (`WindowCommandFeed` asserts admission, so it cannot
   feed through a full cap).
+- **Clarification of R102.1 (maintainer, 2026-12-19).** "Bypasses the budget count" means a
+  matched withdrawal skips the cap check but is still counted, and the GUI releases it like any
+  other command. The Report counter may exceed `MAX_OUTSTANDING_REPORTS` by at most the
+  admitted, unanswered requests. Raised as finding R7 of the Phase 0 adversarial review; no
+  code change.
 
 ### 102.3 — Paced reply stream (Phase 0, shared with 146)
 
@@ -2169,6 +2174,24 @@ listed below.
   - *Recommendation:* the opening status of a no-prompt path goes through the owner's source and
     the handler pumps once right after starting a source, so it precedes a later DA1.
   - *Scheduling:* maintainer ruling; implemented in 146.14 and 102.9.
+- **102.C11 — Adversarial review of Phase 0 (2026-12-19).** No blocking findings. All fixed
+  except R7, which the maintainer accepted as implemented.
+  - **R1:** the paced retry has its own select arm (`paced_deadline_for`, `run_paced_retry`), so
+    a retry no longer runs scrollback compaction. `idle_wake_delay` is back to its pre-102.3
+    form.
+  - **R2:** `PumpTrigger::{Activity, Timer}`. Only a timer-driven blocked pump backs off.
+  - **R3:** `forward_window_command` and `run_paced_retry` are extracted and tested, so reverting
+    either call site fails a test.
+  - **R4:** `MAX_PENDING_CONSENTS` (32). `request` returns
+    `Err(ConsentRefused::{TooManyPending, IdsExhausted})`.
+  - **R5:** the docs now say the paced ceilings are judged against the whole queue.
+  - **R6:** `MAX_PACED_CHUNKS_PER_PUMP` (256). A pump reaching the message ceiling now yields
+    first, and the next pump blocks.
+  - **R7:** see the R102.1 clarification under 102.2.
+  - **R8:** `ConsentOwner` and `PacedOwner` are merged into `ProtocolOwner`
+    (`terminal_handler/protocol_owner.rs`, with `SessionKey` and `RequestKey`).
+  - **R9:** ten `string_caps` seeds for 5113 and 5522.
+  - **R10:** tests that only restated constants became `const` assertions.
 - **S12 (fixed):** CB4 in Task 133's list is master-only text and is now labelled "(master)".
 - **S16:** the 16 KiB cap comment counted the path as 4096 raw bytes; on the wire it is base64
   (5464 bytes), and the cap still holds. Fixed with 102.C2.

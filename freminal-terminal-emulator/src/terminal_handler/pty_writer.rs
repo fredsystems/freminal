@@ -40,7 +40,7 @@ const fn reply_exceeds_byte_budget(queued: usize, len: usize) -> bool {
 }
 
 /// Whether queueing a paced chunk of `len` bytes behind `queued` already-queued
-/// reply bytes would exceed `PACED_REPLY_IN_FLIGHT_BYTES`.
+/// reply bytes (paced or ordinary) would exceed `PACED_REPLY_IN_FLIGHT_BYTES`.
 ///
 /// An empty queue admits any one chunk, however large, like
 /// [`reply_exceeds_byte_budget`].
@@ -244,10 +244,12 @@ impl TerminalHandler {
     /// ever dropping it.
     ///
     /// Framed exactly like [`Self::write_osc_response`].  The chunk is admitted
-    /// only while paced chunks stay within their share of the reply queue:
-    /// `PACED_REPLY_IN_FLIGHT_BYTES` of queued bytes (an empty queue admits any
-    /// one chunk) and fewer than `PACED_REPLY_IN_FLIGHT_MESSAGES` queued
-    /// messages.  A chunk that does not fit is reported as
+    /// only while the whole queue, ordinary replies included, holds no more
+    /// than `PACED_REPLY_IN_FLIGHT_BYTES` of queued bytes once it is added (an
+    /// empty queue admits any one chunk) and fewer than
+    /// `PACED_REPLY_IN_FLIGHT_MESSAGES` messages, so ordinary replies keep the
+    /// rest of the queue.  A flood of unread ordinary replies therefore also
+    /// holds paced streams back.  A chunk that does not fit is reported as
     /// [`PacedWrite::NoRoom`] for the caller to retry; it is never counted in
     /// [`Self::dropped_replies`].  Without a byte budget (headless, tests) only
     /// the message bound applies.

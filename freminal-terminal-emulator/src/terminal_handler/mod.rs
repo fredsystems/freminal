@@ -85,7 +85,7 @@ use chunk_assembler::BoundedChunkAssembler;
 mod color_state;
 use color_state::ColorState;
 mod consent_requests;
-pub use consent_requests::{ConsentOwner, ConsentReceipt, ConsentRequests, RequestKey, SessionKey};
+pub use consent_requests::{ConsentReceipt, ConsentRefused, ConsentRequests, MAX_PENDING_CONSENTS};
 mod cursor_ops;
 mod dcs;
 mod edit_ops;
@@ -104,15 +104,18 @@ mod osc_colors;
 mod osc_pointer;
 mod paced_replies;
 pub use paced_replies::{
-    MAX_PACED_BYTES_PER_PUMP, MAX_PACED_SOURCES, PACED_REPLY_IN_FLIGHT_BYTES,
-    PACED_REPLY_IN_FLIGHT_MESSAGES, PACED_REPLY_RETRY_MAX, PACED_REPLY_RETRY_MIN, PacedOwner,
-    PacedProgress, PacedReplies, PacedSource, PacedStart, PacedStep,
+    MAX_PACED_BYTES_PER_PUMP, MAX_PACED_CHUNKS_PER_PUMP, MAX_PACED_SOURCES,
+    PACED_REPLY_IN_FLIGHT_BYTES, PACED_REPLY_IN_FLIGHT_MESSAGES, PACED_REPLY_RETRY_MAX,
+    PACED_REPLY_RETRY_MIN, PacedProgress, PacedReplies, PacedSource, PacedStart, PacedStep,
+    PumpTrigger,
 };
 mod placement_evictions;
 mod placement_rescale;
 mod pointer_shape_stack;
 mod program_status;
 pub use program_status::{ProgramStatusRecord, ProgramStatusRecords};
+mod protocol_owner;
+pub use protocol_owner::{ProtocolOwner, RequestKey, SessionKey};
 mod pty_writer;
 mod reports;
 mod reset;
@@ -514,14 +517,18 @@ pub struct TerminalHandler {
 impl TerminalHandler {
     /// Ask the user for consent on behalf of `owner`.
     ///
-    /// Queues a consent request for the GUI and returns its id, or `None`,
-    /// queuing nothing, if the id space is used up.
+    /// Queues a consent request for the GUI and returns its id.
+    ///
+    /// # Errors
+    ///
+    /// The [`ConsentRefused`] reason, queuing nothing, when too many requests
+    /// are pending or the id space is used up.
     pub fn request_consent(
         &mut self,
         protocol: ConsentProtocol,
         session: SessionChoice,
-        owner: ConsentOwner,
-    ) -> Option<ConsentId> {
+        owner: ProtocolOwner,
+    ) -> Result<ConsentId, ConsentRefused> {
         self.consent_requests
             .request(protocol, session, owner, &mut self.window_commands)
     }

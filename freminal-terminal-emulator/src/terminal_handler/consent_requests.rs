@@ -18,51 +18,22 @@ use freminal_common::buffer_states::{
     window_manipulation::WindowManipulation,
 };
 
-/// Opaque key of one file-transfer session, allocated by the file-transfer
-/// subsystem.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SessionKey(u64);
+use super::ProtocolOwner;
 
-impl SessionKey {
-    /// The key with raw value `value`.
-    #[must_use]
-    pub const fn new(value: u64) -> Self {
-        Self(value)
-    }
+/// The most consent requests one emulator may have pending at once.
+///
+/// Above the GUI's per-pane prompt limit, so the GUI's limit answers first;
+/// this bounds the registry against a parse batch that asks repeatedly.
+pub const MAX_PENDING_CONSENTS: usize = 32;
 
-    /// The raw value.
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-}
-
-/// Opaque key of one clipboard request, allocated by the clipboard subsystem.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct RequestKey(u64);
-
-impl RequestKey {
-    /// The key with raw value `value`.
-    #[must_use]
-    pub const fn new(value: u64) -> Self {
-        Self(value)
-    }
-
-    /// The raw value.
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-}
-
-/// The subsystem a consent request was made for, and the key it finds its own
-/// state by when the decision arrives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ConsentOwner {
-    /// A file-transfer session.
-    FileTransfer(SessionKey),
-    /// A clipboard request.
-    KittyClipboard(RequestKey),
+/// Why [`ConsentRequests::request`] made no request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsentRefused {
+    /// [`MAX_PENDING_CONSENTS`] requests are already pending.
+    TooManyPending,
+    /// The 64-bit id space is used up. It takes 2^64 requests, so it cannot
+    /// happen in practice; the check exists so an id is never reused.
+    IdsExhausted,
 }
 
 /// What the registry made of a consent decision.
@@ -73,7 +44,7 @@ pub enum ConsentReceipt {
     /// subsystem that made it.
     Delivered {
         /// The subsystem the request was made for.
-        owner: ConsentOwner,
+        owner: ProtocolOwner,
         /// How the user answered.
         decision: ConsentDecision,
     },
@@ -87,7 +58,7 @@ pub struct ConsentRequests {
     /// The id the next request gets. Ids start at 1 and are never reused.
     next: u64,
     /// Requests asked of the GUI and neither answered nor withdrawn.
-    pending: HashMap<ConsentId, ConsentOwner>,
+    pending: HashMap<ConsentId, ProtocolOwner>,
 }
 
 impl Default for ConsentRequests {
@@ -109,17 +80,25 @@ impl ConsentRequests {
     /// Ask the GUI for consent on behalf of `owner`: allocate an id, record
     /// the owner against it and push the request onto `window_commands`.
     ///
-    /// Returns `None`, pushing nothing, once the 64-bit id space is used up.
-    /// That takes 2^64 requests, so it cannot happen in practice; the check
-    /// exists so an id is never reused.
+    /// # Errors
+    ///
+    /// [`ConsentRefused::TooManyPending`] while [`MAX_PENDING_CONSENTS`]
+    /// requests are pending, [`ConsentRefused::IdsExhausted`] once the id space
+    /// is used up. Nothing is pushed or recorded in either case.
     pub fn request(
         &mut self,
         protocol: ConsentProtocol,
         session: SessionChoice,
-        owner: ConsentOwner,
+        owner: ProtocolOwner,
         window_commands: &mut Vec<WindowManipulation>,
-    ) -> Option<ConsentId> {
-        let after = self.next.checked_add(1)?;
+    ) -> Result<ConsentId, ConsentRefused> {
+        if self.pending.len() >= MAX_PENDING_CONSENTS {
+            return Err(ConsentRefused::TooManyPending);
+        }
+        let after = self
+            .next
+            .checked_add(1)
+            .ok_or(ConsentRefused::IdsExhausted)?;
         let id = ConsentId::new(self.next);
         self.next = after;
         self.pending.insert(id, owner);
@@ -128,7 +107,7 @@ impl ConsentRequests {
             protocol,
             session,
         });
-        Some(id)
+        Ok(id)
     }
 
     /// Take back request `id`: forget it and push a withdrawal so the GUI
@@ -161,13 +140,14 @@ impl ConsentRequests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal_handler::{RequestKey, SessionKey};
 
-    fn file_owner(n: u64) -> ConsentOwner {
-        ConsentOwner::FileTransfer(SessionKey::new(n))
+    fn file_owner(n: u64) -> ProtocolOwner {
+        ProtocolOwner::FileTransfer(SessionKey::new(n))
     }
 
-    fn clipboard_owner(n: u64) -> ConsentOwner {
-        ConsentOwner::KittyClipboard(RequestKey::new(n))
+    fn clipboard_owner(n: u64) -> ProtocolOwner {
+        ProtocolOwner::KittyClipboard(RequestKey::new(n))
     }
 
     fn ask(requests: &mut ConsentRequests, out: &mut Vec<WindowManipulation>) -> ConsentId {
@@ -178,7 +158,7 @@ mod tests {
                 file_owner(1),
                 out,
             )
-            .expect("the id space is not used up")
+            .expect("a request is accepted")
     }
 
     #[test]
@@ -208,7 +188,7 @@ mod tests {
                 file_owner(1),
                 &mut out,
             )
-            .expect("an id");
+            .expect("a request is accepted");
 
         assert_eq!(
             out,
@@ -258,7 +238,7 @@ mod tests {
                 file_owner(7),
                 &mut out,
             )
-            .expect("an id");
+            .expect("a request is accepted");
 
         assert_eq!(
             requests.deliver(id, ConsentDecision::AllowedForSession),
@@ -285,7 +265,7 @@ mod tests {
                 clipboard_owner(9),
                 &mut out,
             )
-            .expect("an id");
+            .expect("a request is accepted");
 
         assert_eq!(
             requests.deliver(id, ConsentDecision::Denied),
@@ -349,8 +329,74 @@ mod tests {
             &mut out,
         );
 
-        assert_eq!(id, None);
+        assert_eq!(id, Err(ConsentRefused::IdsExhausted));
         assert_eq!(out, Vec::<WindowManipulation>::new());
         assert!(requests.pending.is_empty());
+    }
+
+    #[test]
+    fn requests_are_accepted_up_to_the_cap_and_refused_past_it() {
+        let mut requests = ConsentRequests::new();
+        let mut out = Vec::new();
+        for _ in 0..MAX_PENDING_CONSENTS {
+            let _ = ask(&mut requests, &mut out);
+        }
+        assert_eq!(out.len(), MAX_PENDING_CONSENTS);
+
+        let refused = requests.request(
+            ConsentProtocol::file_send(),
+            SessionChoice::NotOffered,
+            file_owner(1),
+            &mut out,
+        );
+
+        assert_eq!(refused, Err(ConsentRefused::TooManyPending));
+        assert_eq!(out.len(), MAX_PENDING_CONSENTS, "nothing was pushed");
+        assert_eq!(requests.pending.len(), MAX_PENDING_CONSENTS);
+        assert_eq!(requests.next, 33, "no id was spent on the refusal");
+    }
+
+    #[test]
+    fn delivering_or_withdrawing_one_request_frees_a_slot() {
+        let mut requests = ConsentRequests::new();
+        let mut out = Vec::new();
+        let ids: Vec<ConsentId> = (0..MAX_PENDING_CONSENTS)
+            .map(|_| ask(&mut requests, &mut out))
+            .collect();
+
+        let _ = requests.deliver(ids[0], ConsentDecision::Denied);
+        assert!(
+            requests
+                .request(
+                    ConsentProtocol::file_send(),
+                    SessionChoice::NotOffered,
+                    file_owner(1),
+                    &mut out,
+                )
+                .is_ok(),
+            "a delivery frees a slot"
+        );
+        assert_eq!(
+            requests.request(
+                ConsentProtocol::file_send(),
+                SessionChoice::NotOffered,
+                file_owner(1),
+                &mut out,
+            ),
+            Err(ConsentRefused::TooManyPending)
+        );
+
+        requests.withdraw(ids[1], &mut out);
+        assert!(
+            requests
+                .request(
+                    ConsentProtocol::file_send(),
+                    SessionChoice::NotOffered,
+                    file_owner(1),
+                    &mut out,
+                )
+                .is_ok(),
+            "a withdrawal frees a slot"
+        );
     }
 }

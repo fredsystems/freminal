@@ -20,8 +20,11 @@
 //! so a source resumes when the writer thread has drained the queue even if the
 //! child sends nothing in the meantime.
 //!
-//! Paced chunks are limited to a quarter of the queue's byte and message
-//! bounds, so ordinary replies keep room while a transfer is in flight.
+//! A paced chunk is admitted only while the whole queue (ordinary replies
+//! included) holds less than a quarter of its byte and message bounds, so
+//! ordinary replies keep the rest while a transfer is in flight.  The other
+//! side of that is that a flood of ordinary replies the child does not read
+//! also holds paced streams back until the writer drains it.
 //! Ordinary replies are written directly and may overtake paced chunks that are
 //! queued; both protocols allow that.  Order is kept within each owner, so an
 //! owner that needs a status reply to follow its data must emit it through its
@@ -40,21 +43,29 @@ use std::time::Duration;
 use crate::interface::{MAX_QUEUED_REPLY_BYTES, REPLY_QUEUE_CAPACITY};
 
 use super::pty_writer::PacedWrite;
-use super::{RequestKey, SessionKey, TerminalHandler};
+use super::{ProtocolOwner, TerminalHandler};
 
-/// The most bytes paced chunks may hold in the reply queue at once: a quarter
-/// of [`MAX_QUEUED_REPLY_BYTES`], so ordinary replies keep room.
+/// The queued bytes, ordinary replies included, up to which a paced chunk is
+/// admitted: a quarter of [`MAX_QUEUED_REPLY_BYTES`], so ordinary replies keep
+/// the rest.
 pub const PACED_REPLY_IN_FLIGHT_BYTES: usize = MAX_QUEUED_REPLY_BYTES / 4;
 
-/// The most messages paced chunks may hold in the reply queue at once: a
-/// quarter of [`REPLY_QUEUE_CAPACITY`], so ordinary replies keep room.
+/// The queued messages, ordinary replies included, below which a paced chunk is
+/// admitted: a quarter of [`REPLY_QUEUE_CAPACITY`], so ordinary replies keep
+/// the rest.
 pub const PACED_REPLY_IN_FLIGHT_MESSAGES: usize = REPLY_QUEUE_CAPACITY / 4;
 
 const _: () = assert!(PACED_REPLY_IN_FLIGHT_BYTES < MAX_QUEUED_REPLY_BYTES);
 const _: () = assert!(PACED_REPLY_IN_FLIGHT_MESSAGES < REPLY_QUEUE_CAPACITY);
+const _: () = assert!(PACED_REPLY_IN_FLIGHT_BYTES == 1024 * 1024);
+const _: () = assert!(PACED_REPLY_IN_FLIGHT_MESSAGES == 256);
 
 /// The most paced sources one handler runs at once (one per owner).
 pub const MAX_PACED_SOURCES: usize = 32;
+
+/// The most chunks one pump queues before it yields, so a source of empty or
+/// tiny bodies cannot hold the PTY thread either.
+pub const MAX_PACED_CHUNKS_PER_PUMP: usize = PACED_REPLY_IN_FLIGHT_MESSAGES;
 
 /// The most chunk bytes one pump queues before it yields.
 ///
@@ -70,13 +81,16 @@ pub const PACED_REPLY_RETRY_MIN: Duration = Duration::from_millis(1);
 /// that stops reading therefore costs at most ten wakes per second.
 pub const PACED_REPLY_RETRY_MAX: Duration = Duration::from_millis(100);
 
-/// The subsystem a paced source belongs to, and the key it is found by.
+/// Why the pump is running.
+///
+/// The retry delay backs off only across pumps the timer itself asked for, so
+/// the pump that follows every input or read on a busy pane does not grow it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PacedOwner {
-    /// A file-transfer session.
-    FileTransfer(SessionKey),
-    /// A clipboard request.
-    KittyClipboard(RequestKey),
+pub enum PumpTrigger {
+    /// Input or PTY output arrived.
+    Activity,
+    /// The retry timer ([`TerminalHandler::time_until_paced_retry`]) fired.
+    Timer,
 }
 
 /// What a [`PacedSource`] did when asked for its next chunk.
@@ -135,7 +149,7 @@ pub enum PacedProgress {
 
 /// One running source and the chunk it produced that did not fit yet.
 struct Entry {
-    owner: PacedOwner,
+    owner: ProtocolOwner,
     source: Box<dyn PacedSource>,
     staged: Option<String>,
 }
@@ -146,7 +160,7 @@ pub struct PacedReplies {
     /// The retry delay to report, set only by a pump that ended
     /// [`PacedProgress::Blocked`].
     retry: Option<Duration>,
-    /// The delay the next consecutive blocked pump will report.
+    /// The delay the retry is armed at while a chunk stays staged.
     next_delay: Duration,
     /// A reusable buffer, so a chunk that is queued costs no extra allocation
     /// for its text.
@@ -187,7 +201,7 @@ impl PacedReplies {
     /// Start pumping `source` for `owner`.
     ///
     /// An owner that already has a source is refused, not replaced.
-    pub fn start(&mut self, owner: PacedOwner, source: Box<dyn PacedSource>) -> PacedStart {
+    pub fn start(&mut self, owner: ProtocolOwner, source: Box<dyn PacedSource>) -> PacedStart {
         if self.entries.iter().any(|entry| entry.owner == owner) {
             return PacedStart::OwnerBusy;
         }
@@ -203,7 +217,7 @@ impl PacedReplies {
     }
 
     /// Drop `owner`'s source and the chunk it had staged.
-    pub fn cancel(&mut self, owner: PacedOwner) {
+    pub fn cancel(&mut self, owner: ProtocolOwner) {
         self.entries.retain(|entry| entry.owner != owner);
         if self.entries.is_empty() {
             self.retry = None;
@@ -213,7 +227,7 @@ impl PacedReplies {
     /// `owner`'s running source as type `S`, to add work to it.
     ///
     /// `None` when the owner has no source, or its source is not an `S`.
-    pub fn source_mut<S: PacedSource>(&mut self, owner: PacedOwner) -> Option<&mut S> {
+    pub fn source_mut<S: PacedSource>(&mut self, owner: ProtocolOwner) -> Option<&mut S> {
         let entry = self.entries.iter_mut().find(|entry| entry.owner == owner)?;
         let source: &mut dyn std::any::Any = &mut *entry.source;
         source.downcast_mut::<S>()
@@ -245,9 +259,14 @@ impl PacedReplies {
     /// chunks stay in order. Stops at the first chunk `write` has no room for
     /// (kept staged at the front of the line), when every remaining source is
     /// waiting for input, when [`MAX_PACED_BYTES_PER_PUMP`] bytes have been
-    /// queued (the next source in line goes first on the next pump), or when
+    /// queued or [`MAX_PACED_CHUNKS_PER_PUMP`] chunks have (the next source in
+    /// line goes first on the next pump), or when
     /// `write` reports the channel closed, which drops every source.
-    pub(super) fn pump(&mut self, mut write: impl FnMut(&str) -> PacedWrite) -> PacedProgress {
+    pub(super) fn pump(
+        &mut self,
+        trigger: PumpTrigger,
+        mut write: impl FnMut(&str) -> PacedWrite,
+    ) -> PacedProgress {
         if self.entries.is_empty() {
             self.retry = None;
             return PacedProgress::Idle;
@@ -255,6 +274,7 @@ impl PacedReplies {
 
         let mut queued_any = false;
         let mut queued_bytes = 0_usize;
+        let mut queued_chunks = 0_usize;
         // Consecutive turns that produced nothing: once it covers every
         // source, a whole pass made no progress.
         let mut waiting_streak = 0_usize;
@@ -290,12 +310,15 @@ impl PacedReplies {
             match write(&chunk) {
                 PacedWrite::Queued => {
                     queued_bytes = queued_bytes.saturating_add(chunk.len());
+                    queued_chunks += 1;
                     chunk.clear();
                     self.scratch = chunk;
                     self.entries.push_back(entry);
                     queued_any = true;
                     waiting_streak = 0;
-                    if queued_bytes >= MAX_PACED_BYTES_PER_PUMP {
+                    if queued_bytes >= MAX_PACED_BYTES_PER_PUMP
+                        || queued_chunks >= MAX_PACED_CHUNKS_PER_PUMP
+                    {
                         break PacedProgress::Yielded;
                     }
                 }
@@ -311,12 +334,16 @@ impl PacedReplies {
             }
         };
 
-        self.note_outcome(progress, queued_any);
+        self.note_outcome(progress, trigger, queued_any);
         progress
     }
 
     /// Update the retry delay after a pump.
-    fn note_outcome(&mut self, progress: PacedProgress, queued_any: bool) {
+    ///
+    /// Any queued chunk resets the delay to the minimum. A blocked pump that
+    /// queued nothing arms the retry at the current delay, and only a timer
+    /// pump, whose last retry has just failed, doubles it first.
+    fn note_outcome(&mut self, progress: PacedProgress, trigger: PumpTrigger, queued_any: bool) {
         match progress {
             PacedProgress::Idle => {
                 self.retry = None;
@@ -331,9 +358,10 @@ impl PacedReplies {
             PacedProgress::Blocked => {
                 if queued_any {
                     self.next_delay = PACED_REPLY_RETRY_MIN;
+                } else if trigger == PumpTrigger::Timer {
+                    self.next_delay = self.next_delay.saturating_mul(2).min(PACED_REPLY_RETRY_MAX);
                 }
                 self.retry = Some(self.next_delay);
-                self.next_delay = self.next_delay.saturating_mul(2).min(PACED_REPLY_RETRY_MAX);
             }
         }
     }
@@ -345,14 +373,14 @@ impl TerminalHandler {
     /// The source is pumped by [`Self::pump_paced_replies`].
     pub fn start_paced_replies(
         &mut self,
-        owner: PacedOwner,
+        owner: ProtocolOwner,
         source: Box<dyn PacedSource>,
     ) -> PacedStart {
         self.paced_replies.start(owner, source)
     }
 
     /// Stop `owner`'s source and drop any chunk it had staged.
-    pub fn cancel_paced_replies(&mut self, owner: PacedOwner) {
+    pub fn cancel_paced_replies(&mut self, owner: ProtocolOwner) {
         self.paced_replies.cancel(owner);
     }
 
@@ -362,22 +390,23 @@ impl TerminalHandler {
     /// and is picked up by the next [`Self::pump_paced_replies`]; nothing is
     /// pumped here. `None` when the owner has no source, or its source is not
     /// an `S`.
-    pub fn paced_source_mut<S: PacedSource>(&mut self, owner: PacedOwner) -> Option<&mut S> {
+    pub fn paced_source_mut<S: PacedSource>(&mut self, owner: ProtocolOwner) -> Option<&mut S> {
         self.paced_replies.source_mut::<S>(owner)
     }
 
     /// Write as many paced chunks as the reply queue has room for.
     ///
-    /// Cheap when no source is running, which is the usual case: the consumer
-    /// calls this on every pass.
-    pub fn pump_paced_replies(&mut self) -> PacedProgress {
+    /// `trigger` says why the pump runs; see [`PumpTrigger`]. Cheap when no
+    /// source is running, which is the usual case: the consumer calls this on
+    /// every pass.
+    pub fn pump_paced_replies(&mut self, trigger: PumpTrigger) -> PacedProgress {
         if self.paced_replies.is_empty() {
             return PacedProgress::Idle;
         }
         // The sources are taken out for the pump so the writer can borrow the
         // rest of the handler.
         let mut paced = std::mem::take(&mut self.paced_replies);
-        let progress = paced.pump(|body| self.write_paced_osc(body));
+        let progress = paced.pump(trigger, |body| self.write_paced_osc(body));
         self.paced_replies = paced;
         progress
     }
@@ -402,6 +431,7 @@ mod tests {
     use freminal_common::{buffer_states::modes::s8c1t::S8c1t, pty_write::PtyWrite};
 
     use super::*;
+    use crate::terminal_handler::SessionKey;
     use crate::terminal_handler::reset::ResetKind;
 
     /// One scripted step of a [`Script`].
@@ -460,8 +490,8 @@ mod tests {
         }
     }
 
-    fn owner(n: u64) -> PacedOwner {
-        PacedOwner::FileTransfer(SessionKey::new(n))
+    fn owner(n: u64) -> ProtocolOwner {
+        ProtocolOwner::FileTransfer(SessionKey::new(n))
     }
 
     /// A handler wired to a reply channel with a byte counter, plus the end the
@@ -527,14 +557,6 @@ mod tests {
         body_of(bytes)[..3].parse().expect("a numbered chunk")
     }
 
-    #[test]
-    fn in_flight_ceilings_stay_below_the_totals() {
-        assert_eq!(PACED_REPLY_IN_FLIGHT_BYTES, 1024 * 1024);
-        assert_eq!(PACED_REPLY_IN_FLIGHT_MESSAGES, 256);
-        // The strict inequalities against the totals are the module's
-        // compile-time assertions.
-    }
-
     /// A source that emits `<label><sequence>` bodies of `size` bytes forever.
     struct Endless {
         label: char,
@@ -557,7 +579,7 @@ mod tests {
     /// guard turns a missing per-pump bound into `NoRoom` instead of a hang.
     fn pump_always_queued(replies: &mut PacedReplies, seen: &mut Vec<String>) -> PacedProgress {
         let mut calls = 0_usize;
-        replies.pump(|body| {
+        replies.pump(PumpTrigger::Timer, |body| {
             calls += 1;
             if calls > 10_000 {
                 return PacedWrite::NoRoom;
@@ -640,7 +662,10 @@ mod tests {
             PacedStart::Started
         );
 
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Blocked);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Blocked
+        );
         // Each message is 100 004 bytes framed: ten fit under 1 MiB, an
         // eleventh would not.
         assert_eq!(wire.rx.len(), 10);
@@ -648,13 +673,19 @@ mod tests {
         assert_eq!(wire.handler.dropped_replies(), 0);
 
         // Still stalled: nothing more is emitted.
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Blocked);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Blocked
+        );
         assert_eq!(wire.rx.len(), 10);
 
         let first = wire.drain();
         assert_eq!(first.len(), 10);
         // The other ten chunks now fit.
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Idle);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Idle
+        );
         let second = wire.drain();
         assert_eq!(second.len(), 10);
         assert_eq!(
@@ -677,12 +708,24 @@ mod tests {
         let (source, _) = Script::chunks(numbered(300, 0));
         let _ = wire.handler.start_paced_replies(owner(1), source);
 
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Blocked);
+        // The message ceiling is also the per-pump chunk bound, so the first
+        // pump yields exactly at it and the next finds the queue full.
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Yielded
+        );
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Blocked
+        );
         assert_eq!(wire.rx.len(), PACED_REPLY_IN_FLIGHT_MESSAGES);
         assert_eq!(wire.handler.dropped_replies(), 0);
 
         let first = wire.drain();
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Idle);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Idle
+        );
         let second = wire.drain();
         assert_eq!(first.len(), PACED_REPLY_IN_FLIGHT_MESSAGES);
         assert_eq!(first_index(&second[0]), PACED_REPLY_IN_FLIGHT_MESSAGES);
@@ -699,7 +742,7 @@ mod tests {
 
         let mut received = Vec::new();
         for _ in 0..10 {
-            let _ = wire.handler.pump_paced_replies();
+            let _ = wire.handler.pump_paced_replies(PumpTrigger::Timer);
             assert_eq!(wire.handler.dropped_replies(), 0);
             received.extend(wire.drain());
         }
@@ -713,7 +756,10 @@ mod tests {
         let mut wire = Wire::bounded(REPLY_QUEUE_CAPACITY);
         let (source, _) = Script::chunks(numbered(20, 100_000));
         let _ = wire.handler.start_paced_replies(owner(1), source);
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Blocked);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Blocked
+        );
         assert_eq!(wire.rx.len(), 10);
 
         wire.handler.write_csi_response("?62;c");
@@ -727,7 +773,14 @@ mod tests {
         let mut wire = Wire::bounded(REPLY_QUEUE_CAPACITY);
         let (source, _) = Script::chunks(numbered(300, 0));
         let _ = wire.handler.start_paced_replies(owner(1), source);
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Blocked);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Yielded
+        );
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Blocked
+        );
 
         wire.handler.write_csi_response("?62;c");
 
@@ -739,14 +792,20 @@ mod tests {
     fn retry_delay_is_reported_only_after_a_blocked_pump() {
         let mut wire = Wire::bounded(2);
         assert_eq!(wire.handler.time_until_paced_retry(), None);
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Idle);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Idle
+        );
         assert_eq!(wire.handler.time_until_paced_retry(), None);
 
         // A source that only waits for input needs no timer.
         let _ = wire
             .handler
             .start_paced_replies(owner(9), Box::new(AlwaysWaiting));
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Idle);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Idle
+        );
         assert_eq!(wire.handler.time_until_paced_retry(), None);
         wire.handler.cancel_paced_replies(owner(9));
 
@@ -754,7 +813,10 @@ mod tests {
         let _ = wire.handler.start_paced_replies(owner(1), source);
 
         // Two chunks fit, the third does not: progress, then blocked.
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Blocked);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Blocked
+        );
         assert_eq!(
             wire.handler.time_until_paced_retry(),
             Some(PACED_REPLY_RETRY_MIN)
@@ -763,7 +825,10 @@ mod tests {
         // No progress: the delay doubles up to the cap and stays there.
         let mut seen = Vec::new();
         for _ in 0..9 {
-            assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Blocked);
+            assert_eq!(
+                wire.handler.pump_paced_replies(PumpTrigger::Timer),
+                PacedProgress::Blocked
+            );
             seen.push(wire.handler.time_until_paced_retry().expect("blocked"));
         }
         let millis: Vec<u128> = seen.iter().map(Duration::as_millis).collect();
@@ -771,7 +836,10 @@ mod tests {
 
         // Progress resets it.
         assert_eq!(wire.drain().len(), 2);
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Blocked);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Blocked
+        );
         assert_eq!(
             wire.handler.time_until_paced_retry(),
             Some(PACED_REPLY_RETRY_MIN)
@@ -779,8 +847,98 @@ mod tests {
 
         // Finishing clears it.
         assert_eq!(wire.drain().len(), 2);
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Idle);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Idle
+        );
         assert_eq!(wire.handler.time_until_paced_retry(), None);
+    }
+
+    #[test]
+    fn activity_pumps_keep_the_delay_and_only_timer_pumps_back_off() {
+        let mut wire = Wire::bounded(2);
+        let (source, _) = Script::chunks(numbered(5, 0));
+        let _ = wire.handler.start_paced_replies(owner(1), source);
+
+        // Two chunks fit, the third is staged.
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Activity),
+            PacedProgress::Blocked
+        );
+        for _ in 0..8 {
+            assert_eq!(
+                wire.handler.pump_paced_replies(PumpTrigger::Activity),
+                PacedProgress::Blocked
+            );
+            assert_eq!(
+                wire.handler.time_until_paced_retry(),
+                Some(PACED_REPLY_RETRY_MIN),
+                "input and reads on a busy pane do not grow the delay"
+            );
+        }
+
+        for expected in [2, 4, 8] {
+            assert_eq!(
+                wire.handler.pump_paced_replies(PumpTrigger::Timer),
+                PacedProgress::Blocked
+            );
+            assert_eq!(
+                wire.handler
+                    .time_until_paced_retry()
+                    .map(|delay| delay.as_millis()),
+                Some(expected)
+            );
+        }
+
+        // An activity pump that still cannot write keeps the grown delay.
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Activity),
+            PacedProgress::Blocked
+        );
+        assert_eq!(
+            wire.handler.time_until_paced_retry(),
+            Some(Duration::from_millis(8))
+        );
+
+        // Any queued chunk resets it, whatever the trigger.
+        assert_eq!(wire.drain().len(), 2);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Activity),
+            PacedProgress::Blocked
+        );
+        assert_eq!(
+            wire.handler.time_until_paced_retry(),
+            Some(PACED_REPLY_RETRY_MIN)
+        );
+    }
+
+    /// A source of `count` empty bodies.
+    struct Empties(usize);
+
+    impl PacedSource for Empties {
+        fn next_chunk(&mut self, _out: &mut String) -> PacedStep {
+            if self.0 == 0 {
+                return PacedStep::Done;
+            }
+            self.0 -= 1;
+            PacedStep::Emitted
+        }
+    }
+
+    #[test]
+    fn a_pump_yields_after_the_chunk_bound_even_when_every_body_is_empty() {
+        let mut replies = PacedReplies::new();
+        let _ = replies.start(owner(1), Box::new(Empties(MAX_PACED_CHUNKS_PER_PUMP * 3)));
+
+        let mut written = 0_usize;
+        let progress = replies.pump(PumpTrigger::Timer, |_| {
+            written += 1;
+            PacedWrite::Queued
+        });
+
+        assert_eq!(progress, PacedProgress::Yielded);
+        assert_eq!(written, MAX_PACED_CHUNKS_PER_PUMP);
+        assert_eq!(replies.time_until_retry(), Some(Duration::ZERO));
     }
 
     #[test]
@@ -793,7 +951,10 @@ mod tests {
         let _ = wire.handler.start_paced_replies(owner(1), source_a);
         let _ = wire.handler.start_paced_replies(owner(2), source_b);
 
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Idle);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Idle
+        );
 
         let bodies: Vec<String> = wire.drain().iter().map(|b| body_of(b)).collect();
         assert_eq!(bodies, ["A1", "B1", "A2", "B2", "A3", "B3"]);
@@ -807,7 +968,10 @@ mod tests {
         let _ = wire.handler.start_paced_replies(owner(1), source_a);
         let _ = wire.handler.start_paced_replies(owner(2), source_b);
 
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Idle);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Idle
+        );
 
         let bodies: Vec<String> = wire.drain().iter().map(|b| body_of(b)).collect();
         assert_eq!(bodies, ["B1", "A1", "B2"]);
@@ -839,9 +1003,12 @@ mod tests {
 
         // The waiting step ends the pump; the next one (after more input)
         // asks again.
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Idle);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Idle
+        );
         assert_eq!(wire.drain().len(), 0);
-        let _ = wire.handler.pump_paced_replies();
+        let _ = wire.handler.pump_paced_replies(PumpTrigger::Timer);
 
         let bodies: Vec<String> = wire.drain().iter().map(|b| body_of(b)).collect();
         assert_eq!(bodies, ["ok"]);
@@ -854,7 +1021,10 @@ mod tests {
         let _ = wire.handler.start_paced_replies(owner(1), source);
         let (other, _) = Script::chunks(vec!["B1".into()]);
         let _ = wire.handler.start_paced_replies(owner(2), other);
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Blocked);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Blocked
+        );
         assert!(wire.handler.time_until_paced_retry().is_some());
         let _ = wire.drain();
 
@@ -863,7 +1033,7 @@ mod tests {
 
         // Only the other owner remains, and the staged chunk of the first is
         // gone with it.
-        let _ = wire.handler.pump_paced_replies();
+        let _ = wire.handler.pump_paced_replies(PumpTrigger::Timer);
         let bodies: Vec<String> = wire.drain().iter().map(|b| body_of(b)).collect();
         assert!(
             bodies.iter().all(|b| !b.starts_with('0')),
@@ -876,7 +1046,7 @@ mod tests {
             wire.handler.start_paced_replies(owner(1), again),
             PacedStart::Started
         );
-        let _ = wire.handler.pump_paced_replies();
+        let _ = wire.handler.pump_paced_replies(PumpTrigger::Timer);
         let bodies: Vec<String> = wire.drain().iter().map(|b| body_of(b)).collect();
         assert!(bodies.contains(&"again".to_owned()), "{bodies:?}");
         assert_eq!(wire.handler.time_until_paced_retry(), None);
@@ -922,7 +1092,7 @@ mod tests {
         );
         assert!(second_dropped.load(Ordering::Relaxed));
 
-        let _ = wire.handler.pump_paced_replies();
+        let _ = wire.handler.pump_paced_replies(PumpTrigger::Timer);
         let bodies: Vec<String> = wire.drain().iter().map(|b| body_of(b)).collect();
         assert_eq!(bodies, ["first"]);
     }
@@ -932,7 +1102,7 @@ mod tests {
         let mut wire = Wire::unbounded();
         let (source, dropped) = Script::chunks(vec!["only".into()]);
         let _ = wire.handler.start_paced_replies(owner(1), source);
-        let _ = wire.handler.pump_paced_replies();
+        let _ = wire.handler.pump_paced_replies(PumpTrigger::Timer);
         assert!(dropped.load(Ordering::Relaxed));
         assert!(wire.handler.paced_replies.is_empty());
     }
@@ -947,7 +1117,7 @@ mod tests {
             wire.handler.set_s8c1t_mode(mode);
             let (source, _) = Script::chunks(vec!["5113;x".into()]);
             let _ = wire.handler.start_paced_replies(owner(1), source);
-            let _ = wire.handler.pump_paced_replies();
+            let _ = wire.handler.pump_paced_replies(PumpTrigger::Timer);
             assert_eq!(wire.drain(), vec![expected]);
         }
     }
@@ -958,12 +1128,12 @@ mod tests {
             let mut wire = Wire::unbounded();
             let (source, dropped) = Script::new(vec![Beat::Wait, Beat::Chunk("late".into())]);
             let _ = wire.handler.start_paced_replies(owner(1), source);
-            let _ = wire.handler.pump_paced_replies();
+            let _ = wire.handler.pump_paced_replies(PumpTrigger::Timer);
 
             wire.handler.reset(kind);
 
             assert!(!dropped.load(Ordering::Relaxed), "{kind:?} dropped it");
-            let _ = wire.handler.pump_paced_replies();
+            let _ = wire.handler.pump_paced_replies(PumpTrigger::Timer);
             let bodies: Vec<String> = wire.drain().iter().map(|b| body_of(b)).collect();
             assert_eq!(bodies, ["late"], "{kind:?}");
         }
@@ -981,7 +1151,10 @@ mod tests {
         } = wire;
         drop(rx);
 
-        assert_eq!(handler.pump_paced_replies(), PacedProgress::Idle);
+        assert_eq!(
+            handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Idle
+        );
 
         assert!(a_dropped.load(Ordering::Relaxed));
         assert!(b_dropped.load(Ordering::Relaxed));
@@ -1005,7 +1178,7 @@ mod tests {
         }
     }
 
-    fn push(handler: &mut TerminalHandler, who: PacedOwner, item: &str) {
+    fn push(handler: &mut TerminalHandler, who: ProtocolOwner, item: &str) {
         handler
             .paced_source_mut::<Queue>(who)
             .expect("a running queue")
@@ -1021,11 +1194,17 @@ mod tests {
         let _ = wire.handler.start_paced_replies(owner(1), Box::new(queue));
 
         // The source has emitted "a" and is now waiting.
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Idle);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Idle
+        );
         push(&mut wire.handler, owner(1), "b");
         push(&mut wire.handler, owner(1), "c");
         assert_eq!(wire.rx.len(), 1, "adding work pumps nothing");
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Idle);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Idle
+        );
 
         let bodies: Vec<String> = wire.drain().iter().map(|b| body_of(b)).collect();
         assert_eq!(bodies, ["a", "b", "c"]);
@@ -1041,13 +1220,16 @@ mod tests {
         let _ = wire.handler.start_paced_replies(owner(1), Box::new(queue));
 
         // "0" and "1" fit; "2" is staged.
-        assert_eq!(wire.handler.pump_paced_replies(), PacedProgress::Blocked);
+        assert_eq!(
+            wire.handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Blocked
+        );
         push(&mut wire.handler, owner(1), "3");
 
         let mut bodies: Vec<String> = Vec::new();
         for _ in 0..4 {
             bodies.extend(wire.drain().iter().map(|b| body_of(b)));
-            let _ = wire.handler.pump_paced_replies();
+            let _ = wire.handler.pump_paced_replies(PumpTrigger::Timer);
         }
         bodies.extend(wire.drain().iter().map(|b| body_of(b)));
         assert_eq!(bodies, ["0", "1", "2", "3"]);
@@ -1084,7 +1266,10 @@ mod tests {
         let (source, dropped) = Script::chunks(numbered(2, 0));
         let _ = handler.start_paced_replies(owner(1), source);
 
-        assert_eq!(handler.pump_paced_replies(), PacedProgress::Idle);
+        assert_eq!(
+            handler.pump_paced_replies(PumpTrigger::Timer),
+            PacedProgress::Idle
+        );
 
         assert!(dropped.load(Ordering::Relaxed));
     }

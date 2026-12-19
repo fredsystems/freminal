@@ -409,7 +409,7 @@ mod tests {
 
     #[test]
     fn both_resets_leave_a_pending_consent_request_pending() {
-        use crate::terminal_handler::{ConsentOwner, ConsentReceipt, SessionKey};
+        use crate::terminal_handler::{ConsentReceipt, ProtocolOwner, SessionKey};
         use freminal_common::buffer_states::{
             consent::{ConsentDecision, ConsentProtocol, SessionChoice},
             window_manipulation::WindowManipulation,
@@ -417,14 +417,14 @@ mod tests {
 
         for kind in [ResetKind::Hard, ResetKind::Soft] {
             let mut handler = TerminalHandler::new(80, 24);
-            let owner = ConsentOwner::FileTransfer(SessionKey::new(3));
+            let owner = ProtocolOwner::FileTransfer(SessionKey::new(3));
             let id = handler
                 .request_consent(
                     ConsentProtocol::file_send(),
                     SessionChoice::NotOffered,
                     owner,
                 )
-                .expect("an id");
+                .expect("a request is accepted");
             assert!(matches!(
                 handler.take_window_commands().as_slice(),
                 [WindowManipulation::RequestConsent { .. }]

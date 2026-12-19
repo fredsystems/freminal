@@ -1674,7 +1674,8 @@ fn bench_kitty_place(c: &mut Criterion) {
 fn bench_paced_replies(c: &mut Criterion) {
     use freminal_common::pty_write::PtyWrite;
     use freminal_terminal_emulator::terminal_handler::{
-        PacedOwner, PacedProgress, PacedSource, PacedStep, SessionKey, TerminalHandler,
+        PacedProgress, PacedSource, PacedStep, ProtocolOwner, PumpTrigger, SessionKey,
+        TerminalHandler,
     };
     use std::collections::VecDeque;
 
@@ -1696,7 +1697,7 @@ fn bench_paced_replies(c: &mut Criterion) {
 
     group.bench_function("pump_idle", |b| {
         let mut handler = TerminalHandler::new(80, 24);
-        b.iter(|| std::hint::black_box(handler.pump_paced_replies()));
+        b.iter(|| std::hint::black_box(handler.pump_paced_replies(PumpTrigger::Activity)));
     });
 
     group.throughput(Throughput::Bytes(
@@ -1709,11 +1710,14 @@ fn bench_paced_replies(c: &mut Criterion) {
         let bodies: VecDeque<String> = (0..CHUNKS)
             .map(|i| format!("5113;i={i};{}", "A".repeat(BODY_BYTES)))
             .collect();
-        let owner = PacedOwner::FileTransfer(SessionKey::new(1));
+        let owner = ProtocolOwner::FileTransfer(SessionKey::new(1));
 
         // One pump, outside timing, to confirm the whole run is written.
         let _ = handler.start_paced_replies(owner, Box::new(Bodies(bodies.clone())));
-        assert_eq!(handler.pump_paced_replies(), PacedProgress::Idle);
+        assert_eq!(
+            handler.pump_paced_replies(PumpTrigger::Activity),
+            PacedProgress::Idle
+        );
         assert_eq!(rx.try_iter().count(), CHUNKS);
 
         b.iter_batched(
@@ -1723,7 +1727,7 @@ fn bench_paced_replies(c: &mut Criterion) {
             },
             |source| {
                 let _ = handler.start_paced_replies(owner, Box::new(source));
-                std::hint::black_box(handler.pump_paced_replies())
+                std::hint::black_box(handler.pump_paced_replies(PumpTrigger::Activity))
             },
             BatchSize::SmallInput,
         );

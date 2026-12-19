@@ -111,6 +111,10 @@ pub const MAX_OSC_FILE_TRANSFER_BYTES: usize = 16 * 1024;
 /// packets. A packet over the cap is dropped without being buffered past it.
 pub const MAX_OSC_KITTY_CLIPBOARD_BYTES: usize = 64 * 1024;
 
+const _: () = assert!(MAX_OSC_PROGRAM_STATUS_BYTES < MAX_OSC_FILE_TRANSFER_BYTES);
+const _: () = assert!(MAX_OSC_FILE_TRANSFER_BYTES < MAX_OSC_KITTY_CLIPBOARD_BYTES);
+const _: () = assert!(MAX_OSC_KITTY_CLIPBOARD_BYTES < MAX_OSC_LARGE_BYTES);
+
 /// Which byte cap applies to the OSC sequence being accumulated.
 #[derive(Eq, PartialEq, Debug, Clone, Copy)]
 enum OscLimit {
@@ -2898,14 +2902,7 @@ mod tests {
     ];
 
     #[test]
-    fn kitty_caps_are_between_the_smallest_and_the_largest() {
-        assert_eq!(MAX_OSC_FILE_TRANSFER_BYTES, 16 * 1024);
-        assert_eq!(MAX_OSC_KITTY_CLIPBOARD_BYTES, 64 * 1024);
-        const {
-            assert!(MAX_OSC_PROGRAM_STATUS_BYTES < MAX_OSC_FILE_TRANSFER_BYTES);
-            assert!(MAX_OSC_FILE_TRANSFER_BYTES < MAX_OSC_KITTY_CLIPBOARD_BYTES);
-            assert!(MAX_OSC_KITTY_CLIPBOARD_BYTES < MAX_OSC_LARGE_BYTES);
-        }
+    fn a_pending_body_is_judged_against_the_largest_cap_it_can_still_get() {
         // A pending body is judged against the largest cap it can still get.
         for limit in [OscLimit::KittyFileTransfer, OscLimit::KittyClipboard] {
             assert!(limit.max_bytes() <= OscLimit::LARGEST_PENDING.max_bytes());

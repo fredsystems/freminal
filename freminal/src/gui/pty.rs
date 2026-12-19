@@ -38,7 +38,7 @@ use freminal_terminal_emulator::recording::{
     EventPayload, PtyEchoState, RecordingSwap, redact_input_for_echo,
 };
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
-use freminal_terminal_emulator::terminal_handler::{ConsentReceipt, TerminalHandler};
+use freminal_terminal_emulator::terminal_handler::{ConsentReceipt, PumpTrigger, TerminalHandler};
 use freminal_windowing::{RepaintProxy, WindowId};
 
 use super::pane_exit::{HELD_STATUS_WAIT, PaneDeath, PaneExitPolicy, held_exit_bytes};
@@ -586,20 +586,18 @@ enum CompactionBacklog {
 ///
 /// The wake is the earliest of the compaction cadence (only while a backlog
 /// remains) and the exact remaining time of each pending time-driven deadline:
-/// OSC 9;4 progress staleness, the `?2026` synchronized-update timeout, and the
-/// retry of a paced reply chunk the reply queue had no room for.
+/// OSC 9;4 progress staleness and the `?2026` synchronized-update timeout.
 /// `None` for a deadline means "nothing pending", never "fire now".
 fn idle_wake_delay(
     backlog: CompactionBacklog,
     compaction_interval: std::time::Duration,
     progress_deadline: Option<std::time::Duration>,
     sync_deadline: Option<std::time::Duration>,
-    paced_retry: Option<std::time::Duration>,
 ) -> Option<std::time::Duration> {
-    let time_driven = [progress_deadline, sync_deadline, paced_retry]
-        .into_iter()
-        .flatten()
-        .min();
+    let time_driven = match (progress_deadline, sync_deadline) {
+        (Some(progress), Some(sync)) => Some(progress.min(sync)),
+        (progress, sync) => progress.or(sync),
+    };
     match backlog {
         CompactionBacklog::Pending => Some(time_driven.map_or(compaction_interval, |deadline| {
             deadline.min(compaction_interval)
@@ -609,8 +607,7 @@ fn idle_wake_delay(
 }
 
 /// The idle-arm timer for the emulator's current state: [`idle_wake_delay`]
-/// applied to the live progress, synchronized-update and paced-reply retry
-/// deadlines.
+/// applied to the live progress and synchronized-update deadlines.
 fn idle_deadline_for(
     emulator: &TerminalEmulator,
     backlog: CompactionBacklog,
@@ -621,9 +618,63 @@ fn idle_deadline_for(
         compaction_interval,
         emulator.internal.handler.time_until_progress_stale(),
         emulator.time_until_sync_updates_timeout(),
-        emulator.time_until_paced_retry(),
     )
     .map_or_else(crossbeam_channel::never, crossbeam_channel::after)
+}
+
+/// The paced-reply retry timer for the emulator's current state.
+///
+/// Armed at the delay [`TerminalEmulator::time_until_paced_retry`] reports
+/// while a stream has a chunk staged or yielded (`ZERO` after a yield, which
+/// fires at once), and `never()` otherwise, so a pane with no stream, or whose
+/// streams all wait for input, takes no wake. It has its own select arm rather
+/// than sharing the idle one: a retry writes replies only, so it must not also
+/// run the idle arm's scrollback compaction and tick bookkeeping.
+fn paced_deadline_for(emulator: &TerminalEmulator) -> Receiver<std::time::Instant> {
+    emulator
+        .time_until_paced_retry()
+        .map_or_else(crossbeam_channel::never, crossbeam_channel::after)
+}
+
+/// Run the pump the paced retry timer asked for and return the timer to wait
+/// on next.
+///
+/// Writes replies only: it creates no window command and changes nothing the
+/// GUI draws, so no snapshot is published.
+fn run_paced_retry(emulator: &mut TerminalEmulator) -> Receiver<std::time::Instant> {
+    let _progress = emulator.pump_paced_replies(PumpTrigger::Timer);
+    paced_deadline_for(emulator)
+}
+
+/// Classify one window command the emulator produced, admit it against
+/// `budget`, and send it to the GUI.
+///
+/// A command dropped over its class cap is counted and, when it is a consent
+/// request, answered `Denied` to its owner instead of being sent.
+fn forward_window_command(
+    emulator: &mut TerminalEmulator,
+    budget: &WindowCommandBudget,
+    admitted: &mut AdmittedConsents,
+    cmd: WindowManipulation,
+    window_cmd_tx: &Sender<WindowCommand>,
+    dropped_reports: &AtomicU64,
+    dropped_viewport: &AtomicU64,
+) {
+    let wc = classify_window_command(cmd);
+    // Both classes are capped.  Reports because each one makes the GUI answer
+    // through `input_tx`; Viewport commands because they can carry large
+    // payloads (clipboard writes, notifications) and a GUI that is not
+    // draining must not let them pile up.  Admission counts the command; if
+    // the send then fails the pane is gone and the count no longer matters.
+    if admit_window_command(budget, admitted, &wc) == CommandAdmission::Dropped {
+        let counter = match CommandClass::of(&wc) {
+            CommandClass::Report => dropped_reports,
+            CommandClass::Viewport => dropped_viewport,
+        };
+        let _receipt = refuse_dropped_command(emulator, &wc, counter);
+        return;
+    }
+    send_or_log!(window_cmd_tx, wc, "Failed to send window command to GUI");
 }
 
 /// What an input event did to the scrollback rows the idle tick maintains.
@@ -1931,33 +1982,20 @@ fn spawn_pty_consumer_thread(
                 // Every batch of input and PTY reads ends here, so this is where
                 // paced reply streams get their turn: the pump writes replies
                 // only and creates no window command. A no-op with no stream.
-                emulator.pump_paced_replies();
+                emulator.pump_paced_replies(PumpTrigger::Activity);
 
                 let cmds = std::mem::take(&mut emulator.internal.window_commands);
                 let had_commands = !cmds.is_empty();
                 for cmd in cmds {
-                    let wc = classify_window_command(cmd);
-                    // Both classes are capped.  Reports because each one
-                    // makes the GUI answer through `input_tx`; Viewport commands
-                    // because they can carry large payloads (clipboard
-                    // writes, notifications) and a GUI that is not draining must
-                    // not let them pile up.  Admission counts the command; if the
-                    // send then fails the pane is gone and the count no longer
-                    // matters.
-                    if admit_window_command(
+                    forward_window_command(
+                        emulator,
                         &window_cmd_budget,
                         &mut admitted_consents.borrow_mut(),
-                        &wc,
-                    ) == CommandAdmission::Dropped
-                    {
-                        let counter = match CommandClass::of(&wc) {
-                            CommandClass::Report => &dropped_reports,
-                            CommandClass::Viewport => &dropped_viewport,
-                        };
-                        let _receipt = refuse_dropped_command(emulator, &wc, counter);
-                        continue;
-                    }
-                    send_or_log!(window_cmd_tx, wc, "Failed to send window command to GUI");
+                        cmd,
+                        window_cmd_tx,
+                        &dropped_reports,
+                        &dropped_viewport,
+                    );
                 }
 
                 // Drain finished-command events queued by the FTCS OSC 133 D
@@ -2183,6 +2221,12 @@ fn spawn_pty_consumer_thread(
             let mut idle_deadline: crossbeam_channel::Receiver<std::time::Instant> =
                 crossbeam_channel::after(IDLE_COMPACTION_INTERVAL);
 
+            // The retry timer of a paced reply stream, kept apart from the idle
+            // deadline so a retry never runs scrollback compaction. Re-armed
+            // wherever a pump could have changed it.
+            let mut paced_deadline: crossbeam_channel::Receiver<std::time::Instant> =
+                paced_deadline_for(&emulator);
+
             // Tracks whether any scrollback rows were compacted or compressed
             // since the last time we released freed heap back to the OS.
             // Compaction frees a large amount of small allocations
@@ -2287,6 +2331,7 @@ fn spawn_pty_consumer_thread(
                                             backlog,
                                             IDLE_COMPACTION_INTERVAL,
                                         );
+                                        paced_deadline = paced_deadline_for(&emulator);
                                         continue;
                                     }
                                 }
@@ -2327,9 +2372,18 @@ fn spawn_pty_consumer_thread(
                                         backlog,
                                         IDLE_COMPACTION_INTERVAL,
                                     );
+                                    paced_deadline = paced_deadline_for(&emulator);
                                     continue;
                                 }
                             }
+                        }
+                        recv(paced_deadline) -> _ => {
+                            // A paced reply chunk the reply queue had no room
+                            // for, or a pump that yielded at its bound, is
+                            // due. The pump writes replies only, so nothing
+                            // is published and the idle tick is untouched.
+                            paced_deadline = run_paced_retry(&mut emulator);
+                            continue;
                         }
                         recv(idle_deadline) -> _ => {
                             // Snapshot content is byte-identical after compaction
@@ -2358,11 +2412,6 @@ fn spawn_pty_consumer_thread(
                             // pass reports nothing left to compact — otherwise
                             // compression would scan a scrollback full of `Live`
                             // rows and correctly find nothing, wasting the tick.
-                            // A paced reply chunk the reply queue had no room for
-                            // is retried on this wake; it writes replies only, so
-                            // the byte-identical-snapshot rule above holds.
-                            emulator.pump_paced_replies();
-
                             let buffer = emulator.internal.handler.buffer_mut();
                             let compacted = buffer.compact_idle_scrollback(IDLE_COMPACTION_BUDGET);
                             let compressed = if compacted == 0 {
@@ -2445,6 +2494,7 @@ fn spawn_pty_consumer_thread(
                             arming.ticked(backlog);
                             idle_deadline =
                                 idle_deadline_for(&emulator, backlog, IDLE_COMPACTION_INTERVAL);
+                            paced_deadline = paced_deadline_for(&emulator);
                             continue;
                         }
                     }
@@ -2506,6 +2556,7 @@ fn spawn_pty_consumer_thread(
                                 backlog,
                                 IDLE_COMPACTION_INTERVAL,
                             );
+                            paced_deadline = paced_deadline_for(&emulator);
                             continue;
                         }
                         InputOutcome::Repaint => {
@@ -2532,6 +2583,7 @@ fn spawn_pty_consumer_thread(
                 let backlog = arming.after_event(touch, &emulator);
                 idle_deadline =
                     idle_deadline_for(&emulator, backlog, IDLE_COMPACTION_INTERVAL);
+                paced_deadline = paced_deadline_for(&emulator);
             }
         })
     {
@@ -4086,10 +4138,10 @@ mod tests {
     #[test]
     fn a_dropped_consent_request_is_answered_denied_to_its_owner() {
         use freminal_common::buffer_states::consent::{ConsentProtocol, SessionChoice};
-        use freminal_terminal_emulator::terminal_handler::{ConsentOwner, RequestKey, SessionKey};
+        use freminal_terminal_emulator::terminal_handler::{ProtocolOwner, RequestKey, SessionKey};
         let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
-        let refused_owner = ConsentOwner::FileTransfer(SessionKey::new(1));
-        let other_owner = ConsentOwner::KittyClipboard(RequestKey::new(2));
+        let refused_owner = ProtocolOwner::FileTransfer(SessionKey::new(1));
+        let other_owner = ProtocolOwner::KittyClipboard(RequestKey::new(2));
         let mut ask = |owner| {
             emulator
                 .internal
@@ -4152,9 +4204,9 @@ mod tests {
     #[test]
     fn the_consumer_delivers_a_decision_to_the_handler() {
         use freminal_common::buffer_states::consent::{ConsentProtocol, SessionChoice};
-        use freminal_terminal_emulator::terminal_handler::{ConsentOwner, SessionKey};
+        use freminal_terminal_emulator::terminal_handler::{ProtocolOwner, SessionKey};
         let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
-        let owner = ConsentOwner::FileTransfer(SessionKey::new(8));
+        let owner = ProtocolOwner::FileTransfer(SessionKey::new(8));
         let id = emulator
             .internal
             .handler
@@ -4372,6 +4424,106 @@ mod tests {
         assert_eq!(
             budget.outstanding(CommandClass::Report),
             MAX_OUTSTANDING_REPORTS + 1
+        );
+    }
+
+    /// Ask the emulator for consent and return the id and the command it
+    /// queued.
+    fn emulator_consent_request(
+        emulator: &mut TerminalEmulator,
+    ) -> (
+        freminal_common::buffer_states::consent::ConsentId,
+        WindowManipulation,
+    ) {
+        use freminal_common::buffer_states::consent::{ConsentProtocol, SessionChoice};
+        use freminal_terminal_emulator::terminal_handler::{ProtocolOwner, SessionKey};
+        let id = emulator
+            .internal
+            .handler
+            .request_consent(
+                ConsentProtocol::file_send(),
+                SessionChoice::NotOffered,
+                ProtocolOwner::FileTransfer(SessionKey::new(1)),
+            )
+            .expect("a request is accepted");
+        let mut commands = emulator.internal.handler.take_window_commands();
+        assert_eq!(commands.len(), 1);
+        (id, commands.remove(0))
+    }
+
+    #[test]
+    fn forwarding_sends_the_withdrawal_of_an_admitted_request_at_a_full_cap() {
+        let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
+        let (id, request) = emulator_consent_request(&mut emulator);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (dropped_reports, dropped_viewport) = (AtomicU64::new(0), AtomicU64::new(0));
+        let budget = WindowCommandBudget::default();
+        let mut admitted = AdmittedConsents::default();
+        forward_window_command(
+            &mut emulator,
+            &budget,
+            &mut admitted,
+            request,
+            &tx,
+            &dropped_reports,
+            &dropped_viewport,
+        );
+        while budget.outstanding(CommandClass::Report) < MAX_OUTSTANDING_REPORTS {
+            assert_eq!(budget.admit(&report_command()), CommandAdmission::Admitted);
+        }
+        let _ = rx.try_iter().count();
+
+        forward_window_command(
+            &mut emulator,
+            &budget,
+            &mut admitted,
+            WindowManipulation::WithdrawConsent(id),
+            &tx,
+            &dropped_reports,
+            &dropped_viewport,
+        );
+
+        let sent: Vec<WindowCommand> = rx.try_iter().collect();
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [WindowCommand::Report(WindowManipulation::WithdrawConsent(sent_id))]
+                    if *sent_id == id
+            ),
+            "the withdrawal reaches the GUI past the full cap"
+        );
+        assert_eq!(dropped_reports.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn forwarding_answers_a_dropped_request_denied_and_sends_nothing() {
+        let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
+        let (id, request) = emulator_consent_request(&mut emulator);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (dropped_reports, dropped_viewport) = (AtomicU64::new(0), AtomicU64::new(0));
+        let budget = WindowCommandBudget::default();
+        while budget.outstanding(CommandClass::Report) < MAX_OUTSTANDING_REPORTS {
+            assert_eq!(budget.admit(&report_command()), CommandAdmission::Admitted);
+        }
+        let mut admitted = AdmittedConsents::default();
+
+        forward_window_command(
+            &mut emulator,
+            &budget,
+            &mut admitted,
+            request,
+            &tx,
+            &dropped_reports,
+            &dropped_viewport,
+        );
+
+        assert_eq!(rx.try_iter().count(), 0, "nothing was sent");
+        assert_eq!(dropped_reports.load(Ordering::Relaxed), 1);
+        assert_eq!(admitted.len(), 0, "a dropped request is not recorded");
+        assert_eq!(
+            emulator.receive_consent_decision(id, ConsentDecision::Allowed),
+            ConsentReceipt::Ignored,
+            "the owner was already answered Denied"
         );
     }
 
@@ -4715,7 +4867,7 @@ mod tests {
     #[test]
     fn idle_wake_delay_disarms_with_nothing_pending() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, None, None),
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, None),
             None,
             "no backlog and no deadline must keep the idle arm disarmed"
         );
@@ -4724,7 +4876,7 @@ mod tests {
     #[test]
     fn idle_wake_delay_uses_the_compaction_cadence_while_a_backlog_remains() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Pending, MS_100, None, None, None),
+            idle_wake_delay(CompactionBacklog::Pending, MS_100, None, None),
             Some(MS_100)
         );
         // Deadlines farther out than the next slice do not delay the drain.
@@ -4733,8 +4885,7 @@ mod tests {
                 CompactionBacklog::Pending,
                 MS_100,
                 Some(SEC_15),
-                Some(MS_200),
-                None
+                Some(MS_200)
             ),
             Some(MS_100)
         );
@@ -4743,56 +4894,15 @@ mod tests {
     #[test]
     fn idle_wake_delay_arms_for_the_sync_deadline_alone() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, Some(MS_50), None),
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, Some(MS_50)),
             Some(MS_50)
-        );
-    }
-
-    #[test]
-    fn idle_wake_delay_arms_for_the_paced_retry_alone() {
-        assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, None, Some(MS_50)),
-            Some(MS_50),
-            "a staged paced chunk must wake an otherwise idle pane"
-        );
-    }
-
-    #[test]
-    fn idle_wake_delay_takes_the_earliest_deadline_including_the_paced_retry() {
-        let ms_1 = std::time::Duration::from_millis(1);
-        assert_eq!(
-            idle_wake_delay(
-                CompactionBacklog::Drained,
-                MS_100,
-                Some(SEC_15),
-                Some(MS_200),
-                Some(ms_1)
-            ),
-            Some(ms_1),
-            "the paced retry is sooner than progress and sync"
-        );
-        assert_eq!(
-            idle_wake_delay(
-                CompactionBacklog::Pending,
-                MS_100,
-                Some(MS_50),
-                Some(MS_200),
-                Some(MS_200)
-            ),
-            Some(MS_50),
-            "progress staleness is sooner than a later paced retry"
-        );
-        assert_eq!(
-            idle_wake_delay(CompactionBacklog::Pending, MS_100, None, None, Some(MS_200)),
-            Some(MS_100),
-            "a paced retry later than the compaction slice does not delay the drain"
         );
     }
 
     #[test]
     fn idle_wake_delay_arms_for_the_progress_deadline_alone() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, Some(SEC_15), None, None),
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, Some(SEC_15), None),
             Some(SEC_15)
         );
     }
@@ -4804,8 +4914,7 @@ mod tests {
                 CompactionBacklog::Drained,
                 MS_100,
                 Some(SEC_15),
-                Some(MS_200),
-                None
+                Some(MS_200)
             ),
             Some(MS_200),
             "the sync timeout is sooner than progress staleness"
@@ -4815,8 +4924,7 @@ mod tests {
                 CompactionBacklog::Drained,
                 MS_100,
                 Some(MS_50),
-                Some(MS_200),
-                None
+                Some(MS_200)
             ),
             Some(MS_50),
             "progress staleness is sooner than the sync timeout"
@@ -4826,8 +4934,7 @@ mod tests {
                 CompactionBacklog::Pending,
                 MS_100,
                 Some(MS_200),
-                Some(MS_50),
-                None
+                Some(MS_50)
             ),
             Some(MS_50),
             "a deadline sooner than the compaction slice wins over the cadence"
@@ -4841,8 +4948,7 @@ mod tests {
                 CompactionBacklog::Drained,
                 MS_100,
                 None,
-                Some(std::time::Duration::ZERO),
-                None
+                Some(std::time::Duration::ZERO)
             ),
             Some(std::time::Duration::ZERO),
             "an already-due sync timeout must fire immediately, not disarm"
@@ -4866,49 +4972,124 @@ mod tests {
         );
     }
 
-    #[test]
-    fn idle_deadline_for_arms_only_while_a_paced_chunk_is_staged() {
-        use freminal_terminal_emulator::terminal_handler::{
-            PACED_REPLY_IN_FLIGHT_MESSAGES, PacedOwner, PacedSource, PacedStep, SessionKey,
-        };
+    /// Emits the same small body forever.
+    struct EndlessSmall;
 
-        /// Emits the same small body forever.
-        struct Endless;
-        impl PacedSource for Endless {
-            fn next_chunk(&mut self, out: &mut String) -> PacedStep {
-                out.push_str("5113;x");
-                PacedStep::Emitted
-            }
+    impl freminal_terminal_emulator::terminal_handler::PacedSource for EndlessSmall {
+        fn next_chunk(
+            &mut self,
+            out: &mut String,
+        ) -> freminal_terminal_emulator::terminal_handler::PacedStep {
+            out.push_str("5113;x");
+            freminal_terminal_emulator::terminal_handler::PacedStep::Emitted
         }
+    }
 
-        let (mut emu, write_rx) = TerminalEmulator::new_headless(None);
+    fn paced_owner() -> freminal_terminal_emulator::terminal_handler::ProtocolOwner {
+        use freminal_terminal_emulator::terminal_handler::{ProtocolOwner, SessionKey};
+        ProtocolOwner::FileTransfer(SessionKey::new(1))
+    }
+
+    #[test]
+    fn paced_deadline_for_is_disarmed_without_a_stream_and_after_a_cancel() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
         let _ = emu.build_snapshot();
         assert_eq!(
-            idle_deadline_for(&emu, CompactionBacklog::Drained, MS_100).capacity(),
+            paced_deadline_for(&emu).capacity(),
             Some(0),
             "no stream: no wake"
         );
 
-        let owner = PacedOwner::FileTransfer(SessionKey::new(1));
         let _ = emu
             .internal
             .handler
-            .start_paced_replies(owner, Box::new(Endless));
-        emu.pump_paced_replies();
-        assert_eq!(write_rx.len(), PACED_REPLY_IN_FLIGHT_MESSAGES);
+            .start_paced_replies(paced_owner(), Box::new(EndlessSmall));
+        let _ = emu.pump_paced_replies(PumpTrigger::Activity);
+        emu.internal.handler.cancel_paced_replies(paced_owner());
+        let _ = emu.pump_paced_replies(PumpTrigger::Activity);
         assert_eq!(
-            idle_deadline_for(&emu, CompactionBacklog::Drained, MS_100).capacity(),
-            Some(1),
-            "a staged chunk arms the idle wake"
-        );
-
-        emu.internal.handler.cancel_paced_replies(owner);
-        emu.pump_paced_replies();
-        assert_eq!(
-            idle_deadline_for(&emu, CompactionBacklog::Drained, MS_100).capacity(),
+            paced_deadline_for(&emu).capacity(),
             Some(0),
             "a cancelled stream wakes nothing"
         );
+    }
+
+    #[test]
+    fn paced_deadline_for_is_armed_while_a_chunk_is_staged() {
+        use freminal_terminal_emulator::terminal_handler::{
+            PACED_REPLY_IN_FLIGHT_MESSAGES, PACED_REPLY_RETRY_MIN,
+        };
+        let (mut emu, write_rx) = TerminalEmulator::new_headless(None);
+        let _ = emu
+            .internal
+            .handler
+            .start_paced_replies(paced_owner(), Box::new(EndlessSmall));
+
+        // The first pump yields at its chunk bound; the next finds the queue
+        // at the message ceiling and stages a chunk.
+        let _ = emu.pump_paced_replies(PumpTrigger::Activity);
+        let _ = emu.pump_paced_replies(PumpTrigger::Activity);
+
+        assert_eq!(write_rx.len(), PACED_REPLY_IN_FLIGHT_MESSAGES);
+        assert_eq!(emu.time_until_paced_retry(), Some(PACED_REPLY_RETRY_MIN));
+        assert_eq!(
+            paced_deadline_for(&emu).capacity(),
+            Some(1),
+            "a staged chunk arms the retry"
+        );
+    }
+
+    #[test]
+    fn paced_deadline_for_fires_at_once_after_a_yield() {
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        let _ = emu
+            .internal
+            .handler
+            .start_paced_replies(paced_owner(), Box::new(EndlessSmall));
+
+        // The first pump stops at its per-pump chunk bound with more to send.
+        let progress = emu.pump_paced_replies(PumpTrigger::Activity);
+
+        assert_eq!(
+            progress,
+            freminal_terminal_emulator::terminal_handler::PacedProgress::Yielded
+        );
+        assert_eq!(
+            emu.time_until_paced_retry(),
+            Some(std::time::Duration::ZERO)
+        );
+        assert!(
+            paced_deadline_for(&emu).try_recv().is_ok(),
+            "a yielded pump is due immediately"
+        );
+    }
+
+    #[test]
+    fn the_paced_retry_pumps_and_rearms_without_touching_the_idle_deadline() {
+        use freminal_terminal_emulator::terminal_handler::PACED_REPLY_IN_FLIGHT_MESSAGES;
+        let (mut emu, write_rx) = TerminalEmulator::new_headless(None);
+        let _ = emu
+            .internal
+            .handler
+            .start_paced_replies(paced_owner(), Box::new(EndlessSmall));
+        let _ = emu.pump_paced_replies(PumpTrigger::Activity);
+        assert_eq!(write_rx.len(), PACED_REPLY_IN_FLIGHT_MESSAGES);
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, MS_100).capacity(),
+            Some(0),
+            "a staged chunk does not arm the idle wake"
+        );
+
+        // The writer drains the queue; the retry then writes the staged chunk.
+        while write_rx.try_recv().is_ok() {}
+        let next = run_paced_retry(&mut emu);
+
+        assert_eq!(
+            write_rx.len(),
+            PACED_REPLY_IN_FLIGHT_MESSAGES,
+            "the retry wrote a fresh window of chunks"
+        );
+        assert_eq!(next.capacity(), Some(1), "and re-armed for the next one");
     }
 
     // ---------------------------------------------------------------
@@ -5322,13 +5503,7 @@ mod tests {
         // The idle delay the wake arm would choose is exactly that remaining time.
         let progress = emu.internal.handler.time_until_progress_stale();
         assert_eq!(
-            idle_wake_delay(
-                CompactionBacklog::Drained,
-                MS_100,
-                progress,
-                Some(aged),
-                None
-            ),
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, progress, Some(aged)),
             Some(aged)
         );
         assert_eq!(

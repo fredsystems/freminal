@@ -474,12 +474,12 @@ mod tests {
     fn a_request_from_the_handler_is_prompted_and_its_decision_is_delivered_to_the_owner() {
         use freminal_terminal_emulator::interface::TerminalEmulator;
         use freminal_terminal_emulator::terminal_handler::{
-            ConsentOwner, ConsentReceipt, SessionKey,
+            ConsentReceipt, ProtocolOwner, SessionKey,
         };
 
         let (mut gui, panes) = app(&[1]);
         let (mut emulator, _pty_rx) = TerminalEmulator::new_headless(None);
-        let owner = ConsentOwner::FileTransfer(SessionKey::new(11));
+        let owner = ProtocolOwner::FileTransfer(SessionKey::new(11));
         let id = emulator
             .internal
             .handler

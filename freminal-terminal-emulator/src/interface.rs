@@ -132,7 +132,7 @@ use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite, SelectionShape};
 use crate::reflow_log::{ReflowGeneration, ReflowSince};
 use crate::snapshot::{ProgramStatusEntry, TerminalSnapshot};
 use crate::state::{TerminalSections, internal::TerminalState};
-use crate::terminal_handler::{ConsentReceipt, PacedProgress, PtyResizeSend};
+use crate::terminal_handler::{ConsentReceipt, PacedProgress, PtyResizeSend, PumpTrigger};
 use crossbeam_channel::{Receiver, unbounded};
 use freminal_buffer::buffer::{CommandBlocksGeneration, MappedCell};
 use freminal_buffer::image_store::InlineImage;
@@ -933,11 +933,13 @@ impl TerminalEmulator {
     /// Write as many chunks of the paced reply streams as the reply queue has
     /// room for.
     ///
-    /// Call after every batch of input and PTY reads, and again when
-    /// [`Self::time_until_paced_retry`] elapses. Costs nothing when no stream
-    /// is running.
-    pub fn pump_paced_replies(&mut self) -> PacedProgress {
-        self.internal.handler.pump_paced_replies()
+    /// Call after every batch of input and PTY reads
+    /// ([`PumpTrigger::Activity`]), and again when
+    /// [`Self::time_until_paced_retry`] elapses ([`PumpTrigger::Timer`]); only
+    /// the latter backs the retry delay off. Costs nothing when no stream is
+    /// running.
+    pub fn pump_paced_replies(&mut self, trigger: PumpTrigger) -> PacedProgress {
+        self.internal.handler.pump_paced_replies(trigger)
     }
 
     /// Time until [`Self::pump_paced_replies`] should run again without any
@@ -2253,7 +2255,7 @@ mod tests {
 
     fn ask_consent(
         emu: &mut TerminalEmulator,
-        owner: crate::terminal_handler::ConsentOwner,
+        owner: crate::terminal_handler::ProtocolOwner,
     ) -> freminal_common::buffer_states::consent::ConsentId {
         use freminal_common::buffer_states::consent::{ConsentProtocol, SessionChoice};
         emu.internal
@@ -2263,15 +2265,15 @@ mod tests {
                 SessionChoice::NotOffered,
                 owner,
             )
-            .expect("an id")
+            .expect("a request is accepted")
     }
 
     #[test]
     fn a_decision_for_a_pending_request_is_routed_to_its_owner_once() {
-        use crate::terminal_handler::{ConsentOwner, SessionKey};
+        use crate::terminal_handler::{ProtocolOwner, SessionKey};
         use freminal_common::buffer_states::consent::ConsentDecision;
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
-        let owner = ConsentOwner::FileTransfer(SessionKey::new(4));
+        let owner = ProtocolOwner::FileTransfer(SessionKey::new(4));
         let id = ask_consent(&mut emu, owner);
 
         assert_eq!(
@@ -2290,10 +2292,10 @@ mod tests {
 
     #[test]
     fn a_decision_for_an_id_not_pending_is_ignored() {
-        use crate::terminal_handler::{ConsentOwner, SessionKey};
+        use crate::terminal_handler::{ProtocolOwner, SessionKey};
         use freminal_common::buffer_states::consent::{ConsentDecision, ConsentId};
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
-        let owner = ConsentOwner::FileTransfer(SessionKey::new(4));
+        let owner = ProtocolOwner::FileTransfer(SessionKey::new(4));
         let id = ask_consent(&mut emu, owner);
 
         assert_eq!(
