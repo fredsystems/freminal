@@ -201,6 +201,12 @@ enum HoverSampling {
 }
 
 impl PaneHoverTargets {
+    /// The command-block gutter strip the frame registered, or `None` when it
+    /// registered none. Part of the pane's own area, left of its terminal rect.
+    pub(in crate::gui) const fn gutter_strip(&self) -> Option<Rect> {
+        self.gutter_strip
+    }
+
     /// Replace this description with the current frame's. Reuses the
     /// placeholder allocation across frames.
     pub(super) fn refresh(

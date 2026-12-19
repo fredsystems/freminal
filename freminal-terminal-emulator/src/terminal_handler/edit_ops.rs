@@ -11,6 +11,7 @@
 use super::TerminalHandler;
 use crate::ansi_components::csi_commands::ed::EraseDisplayMode;
 use crate::ansi_components::csi_commands::el::EraseLineMode;
+use freminal_common::buffer_states::buffer_type::BufferType;
 
 /// Largest repeat count REP (CSI Ps b) will honour.
 ///
@@ -33,6 +34,14 @@ impl TerminalHandler {
             EraseDisplayMode::StartToCursor => self.buffer.erase_to_beginning_of_display(),
             EraseDisplayMode::All => self.buffer.erase_display(),
             EraseDisplayMode::AllWithScrollback => self.buffer.erase_scrollback(),
+            EraseDisplayMode::ScreenToScrollback => {
+                // The alternate screen has no scrollback to push into, so it
+                // is a plain ED 2 there.
+                match self.buffer.kind() {
+                    BufferType::Primary => self.buffer.erase_display_to_scrollback(),
+                    BufferType::Alternate => self.buffer.erase_display(),
+                }
+            }
         }
     }
 

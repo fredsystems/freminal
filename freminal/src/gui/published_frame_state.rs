@@ -224,6 +224,27 @@ pub(super) struct PublishedFrameState {
     pane_pointer: std::collections::HashMap<PaneId, PanePointerPublication>,
 }
 
+/// Which part of a pane's area a position is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PaneAreaPart {
+    /// The pane's terminal rect.
+    Terminal,
+    /// Part of the pane drawn outside its terminal rect (the command-block
+    /// gutter strip, the scrollbar).
+    Margin,
+}
+
+/// The pane a position is over, as [`PublishedFrameState::pane_at`] answers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct PaneAreaHit {
+    /// The pane.
+    pub(super) pane_id: PaneId,
+    /// The pane's published pointer geometry.
+    pub(super) inputs: PanePointerReportInputs,
+    /// Which part of the pane's area the position is in.
+    pub(super) part: PaneAreaPart,
+}
+
 /// What one pane published for the out-of-frame pointer paths on the most
 /// recent frame that rendered it. Either half may be absent: each is published
 /// and cleared independently.
@@ -386,6 +407,60 @@ impl PublishedFrameState {
             .and_then(PanePointerPublication::report_inputs)
     }
 
+    /// The pane whose published area contains `pos`, with that pane's
+    /// [`PanePointerReportInputs`] and which part of the area `pos` is in, or
+    /// `None` when `pos` is over no pane (window chrome, a split border, or a
+    /// pane that has not published yet).
+    ///
+    /// A pane's area is its terminal rect plus the parts of the pane drawn
+    /// outside it: the command-block gutter strip and the scrollbar.
+    /// Terminal rects do not overlap, but a margin can reach into a
+    /// neighbouring pane's terminal rect (the scrollbar's hit rect extends
+    /// past the pane's right edge). A pane whose terminal rect holds `pos`
+    /// therefore always wins, and margins are consulted only when none does.
+    /// Two margins holding the same position is not expected; if it happens
+    /// the pane whose terminal rect starts leftmost, then topmost, is chosen,
+    /// so the answer never depends on map iteration order.
+    pub(super) fn pane_at(&self, pos: egui::Pos2) -> Option<PaneAreaHit> {
+        let published = || {
+            self.pane_pointer
+                .iter()
+                .filter_map(|(pane_id, publication)| {
+                    publication
+                        .report_inputs()
+                        .map(|inputs| (*pane_id, publication, inputs))
+                })
+        };
+        let (pane_id, inputs, part) = published()
+            .find(|(_, _, inputs)| inputs.terminal_rect.contains(pos))
+            .map(|(pane_id, _, inputs)| (pane_id, inputs, PaneAreaPart::Terminal))
+            .or_else(|| {
+                published()
+                    .filter(|(_, publication, inputs)| {
+                        inputs.scrollbar_hit_rect.is_some_and(|r| r.contains(pos))
+                            || publication
+                                .hover_targets()
+                                .and_then(PaneHoverTargets::gutter_strip)
+                                .is_some_and(|strip| {
+                                    super::geometry_interop::rect_to_egui(strip).contains(pos)
+                                })
+                    })
+                    .min_by(|(_, _, a), (_, _, b)| {
+                        a.terminal_rect
+                            .min
+                            .x
+                            .total_cmp(&b.terminal_rect.min.x)
+                            .then(a.terminal_rect.min.y.total_cmp(&b.terminal_rect.min.y))
+                    })
+                    .map(|(pane_id, _, inputs)| (pane_id, inputs, PaneAreaPart::Margin))
+            })?;
+        Some(PaneAreaHit {
+            pane_id,
+            inputs,
+            part,
+        })
+    }
+
     /// Everything `pane_id` published for the pointer paths, from one lookup:
     /// its [`PanePointerReportInputs`] and its [`PaneHoverTargets`]. `None`
     /// if the pane has published neither.
@@ -477,7 +552,7 @@ impl PublishedFrameState {
 
 #[cfg(test)]
 mod tests {
-    use super::{PanePointerReportInputs, PublishedFrameState};
+    use super::{PaneAreaHit, PaneAreaPart, PanePointerReportInputs, PublishedFrameState};
     use crate::gui::chrome_damage::ChromeSignals;
     use crate::gui::panes::PaneIdGenerator;
     use crate::gui::pointer_motion::PaneHoverTargets;
@@ -903,6 +978,152 @@ mod tests {
             None,
             "a closed pane's stale pointer-report inputs must not survive the clear"
         );
+    }
+
+    #[test]
+    fn pane_at_resolves_the_pane_whose_terminal_rect_holds_the_position() {
+        let mut id_gen = PaneIdGenerator::new(0);
+        let pane_a = id_gen.next_id();
+        let pane_b = id_gen.next_id();
+        let mut state = PublishedFrameState::new();
+        let mut inputs_a = report_inputs_clean();
+        inputs_a.terminal_rect =
+            egui::Rect::from_min_max(egui::pos2(0.0, 30.0), egui::pos2(50.0, 100.0));
+        let mut inputs_b = report_inputs_clean();
+        inputs_b.terminal_rect =
+            egui::Rect::from_min_max(egui::pos2(50.0, 30.0), egui::pos2(100.0, 100.0));
+        state.publish_pane_pointer_report_inputs(pane_a, inputs_a);
+        state.publish_pane_pointer_report_inputs(pane_b, inputs_b);
+
+        assert_eq!(
+            state.pane_at(egui::pos2(10.0, 60.0)),
+            Some(PaneAreaHit {
+                pane_id: pane_a,
+                inputs: inputs_a,
+                part: PaneAreaPart::Terminal,
+            })
+        );
+        assert_eq!(
+            state.pane_at(egui::pos2(80.0, 60.0)),
+            Some(PaneAreaHit {
+                pane_id: pane_b,
+                inputs: inputs_b,
+                part: PaneAreaPart::Terminal,
+            })
+        );
+        // Over the tab bar: no pane.
+        assert_eq!(state.pane_at(egui::pos2(10.0, 10.0)), None);
+    }
+
+    #[test]
+    fn pane_at_counts_the_gutter_strip_and_scrollbar_as_the_pane() {
+        let mut id_gen = PaneIdGenerator::new(0);
+        let pane = id_gen.next_id();
+        let mut state = PublishedFrameState::new();
+        let mut inputs = report_inputs_clean();
+        inputs.terminal_rect =
+            egui::Rect::from_min_max(egui::pos2(20.0, 30.0), egui::pos2(90.0, 100.0));
+        inputs.scrollbar_hit_rect = Some(egui::Rect::from_min_max(
+            egui::pos2(90.0, 30.0),
+            egui::pos2(100.0, 100.0),
+        ));
+        state.publish_pane_pointer_report_inputs(pane, inputs);
+        let mut targets = PaneHoverTargets::default();
+        targets.refresh(
+            Some(freminal_common::geometry::Rect::from_min_max(
+                freminal_common::geometry::point(0.0, 30.0),
+                freminal_common::geometry::point(19.0, 100.0),
+            )),
+            std::iter::empty(),
+            freminal_common::buffer_states::pointer_shape::PointerShape::Default,
+        );
+        state.publish_pane_hover_targets(pane, &targets);
+
+        let part = |x: f32| state.pane_at(egui::pos2(x, 60.0)).map(|hit| hit.part);
+        assert_eq!(part(5.0), Some(PaneAreaPart::Margin), "gutter strip");
+        assert_eq!(part(95.0), Some(PaneAreaPart::Margin), "scrollbar");
+        assert_eq!(part(50.0), Some(PaneAreaPart::Terminal));
+        assert_eq!(state.pane_at(egui::pos2(5.0, 10.0)), None, "above the pane");
+    }
+
+    #[test]
+    fn pane_at_prefers_a_terminal_rect_over_another_panes_overlapping_margin() {
+        let mut id_gen = PaneIdGenerator::new(0);
+        let pane_a = id_gen.next_id();
+        let pane_b = id_gen.next_id();
+        // A's scrollbar hit rect reaches 10 points into B's terminal rect.
+        let mut inputs_a = report_inputs_clean();
+        inputs_a.terminal_rect =
+            egui::Rect::from_min_max(egui::pos2(0.0, 30.0), egui::pos2(50.0, 100.0));
+        inputs_a.scrollbar_hit_rect = Some(egui::Rect::from_min_max(
+            egui::pos2(45.0, 30.0),
+            egui::pos2(60.0, 100.0),
+        ));
+        let mut inputs_b = report_inputs_clean();
+        inputs_b.terminal_rect =
+            egui::Rect::from_min_max(egui::pos2(50.0, 30.0), egui::pos2(100.0, 100.0));
+
+        for b_first in [false, true] {
+            let mut state = PublishedFrameState::new();
+            if b_first {
+                state.publish_pane_pointer_report_inputs(pane_b, inputs_b);
+                state.publish_pane_pointer_report_inputs(pane_a, inputs_a);
+            } else {
+                state.publish_pane_pointer_report_inputs(pane_a, inputs_a);
+                state.publish_pane_pointer_report_inputs(pane_b, inputs_b);
+            }
+            assert_eq!(
+                state.pane_at(egui::pos2(55.0, 60.0)),
+                Some(PaneAreaHit {
+                    pane_id: pane_b,
+                    inputs: inputs_b,
+                    part: PaneAreaPart::Terminal,
+                }),
+                "b_first = {b_first}"
+            );
+            // Still in A's scrollbar, outside B's terminal rect.
+            assert_eq!(
+                state.pane_at(egui::pos2(47.0, 60.0)).map(|hit| hit.pane_id),
+                Some(pane_a)
+            );
+        }
+    }
+
+    #[test]
+    fn pane_at_resolves_two_overlapping_margins_to_the_leftmost_pane() {
+        let mut id_gen = PaneIdGenerator::new(0);
+        let pane_a = id_gen.next_id();
+        let pane_b = id_gen.next_id();
+        let mut inputs_a = report_inputs_clean();
+        inputs_a.terminal_rect =
+            egui::Rect::from_min_max(egui::pos2(0.0, 30.0), egui::pos2(40.0, 100.0));
+        inputs_a.scrollbar_hit_rect = Some(egui::Rect::from_min_max(
+            egui::pos2(40.0, 30.0),
+            egui::pos2(60.0, 100.0),
+        ));
+        let mut inputs_b = report_inputs_clean();
+        inputs_b.terminal_rect =
+            egui::Rect::from_min_max(egui::pos2(70.0, 30.0), egui::pos2(100.0, 100.0));
+        inputs_b.scrollbar_hit_rect = Some(egui::Rect::from_min_max(
+            egui::pos2(50.0, 30.0),
+            egui::pos2(70.0, 100.0),
+        ));
+
+        for b_first in [false, true] {
+            let mut state = PublishedFrameState::new();
+            if b_first {
+                state.publish_pane_pointer_report_inputs(pane_b, inputs_b);
+                state.publish_pane_pointer_report_inputs(pane_a, inputs_a);
+            } else {
+                state.publish_pane_pointer_report_inputs(pane_a, inputs_a);
+                state.publish_pane_pointer_report_inputs(pane_b, inputs_b);
+            }
+            assert_eq!(
+                state.pane_at(egui::pos2(55.0, 60.0)).map(|hit| hit.pane_id),
+                Some(pane_a),
+                "b_first = {b_first}"
+            );
+        }
     }
 
     // ── `pane_hover_targets` ────────────────────────────────

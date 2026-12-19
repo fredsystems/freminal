@@ -1284,6 +1284,36 @@ fn bench_erase_display_bce(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// Benchmark: push the screen into the scrollback — ED Ps=22
+// ---------------------------------------------------------------
+fn bench_erase_display_to_scrollback(c: &mut Criterion) {
+    // The scrollback is at its cap, so every pushed row evicts the oldest
+    // one; the last case has room, so nothing is evicted.
+    const LIMIT: usize = 1_000;
+
+    let mut group = c.benchmark_group("bench_erase_display_to_scrollback");
+
+    for (width, height, limit, name) in [
+        (200, 50, LIMIT, "to_scrollback_200x50_full"),
+        (80, 24, LIMIT, "to_scrollback_80x24_full"),
+        (80, 24, 10 * LIMIT, "to_scrollback_80x24_room"),
+    ] {
+        group.bench_function(name, |b| {
+            // By reference, so dropping the large buffer is not timed.
+            b.iter_batched_ref(
+                || build_buffer_at_scrollback_capacity(width, height, limit),
+                |buf| {
+                    buf.erase_display_to_scrollback();
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // Benchmark: move_cursor_relative — stress the CUU/CUD/CUF/CUB hot path.
 // This is the path that clamped_offset() runs on; it exercises the
 // usize<->i32 conversions used by relative cursor motion.
@@ -2211,6 +2241,7 @@ criterion_group!(
         bench_erase_display_full,
         bench_lf_heavy_bce,
         bench_erase_display_bce,
+        bench_erase_display_to_scrollback,
         bench_command_block_record,
         bench_image_store_insert_at_quota,
         bench_image_store_teardown,

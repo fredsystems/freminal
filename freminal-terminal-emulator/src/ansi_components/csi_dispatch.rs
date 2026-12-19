@@ -23,7 +23,7 @@
 //! | none   | `$`          | `p` (DECRQM, ANSI)                                                  |
 //! | none   | `!`          | `p` (DECSTR)                                                        |
 //! | none   | SP           | `q` (DECSCUSR)                                                      |
-//! | `?`    | none         | `h l n u S`, and `W` only as `CSI ? 5 W` (DECST8C)                  |
+//! | `?`    | none         | `h l n u S s r`, and `W` only as `CSI ? 5 W` (DECST8C)              |
 //! | `?`    | `$`          | `p` (DECRQM, private)                                               |
 //! | `>`    | none         | `c q m u t T`                                                       |
 //! | `<`    | none         | `u`                                                                 |
@@ -33,27 +33,42 @@ use freminal_common::buffer_states::mode::SetMode;
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
 
 use super::csi_commands::{
-    cbt::ansi_parser_inner_csi_finished_cbt, cha::ansi_parser_inner_csi_finished_cha,
-    cht::ansi_parser_inner_csi_finished_cht, cnl::ansi_parser_inner_csi_finished_cnl,
-    cpl::ansi_parser_inner_csi_finished_cpl, cub::ansi_parser_inner_csi_finished_cub,
-    cud::ansi_parser_inner_csi_finished_cud, cuf::ansi_parser_inner_csi_finished_cuf,
-    cup::ansi_parser_inner_csi_finished_cup, cuu::ansi_parser_inner_csi_finished_cuu,
-    da::ansi_parser_inner_csi_finished_da, dch::ansi_parser_inner_csi_finished_dch,
-    dec_modes::push_split_mode_params, decreqtparm::ansi_parser_inner_csi_finished_decreqtparm,
+    cbt::ansi_parser_inner_csi_finished_cbt,
+    cha::ansi_parser_inner_csi_finished_cha,
+    cht::ansi_parser_inner_csi_finished_cht,
+    cnl::ansi_parser_inner_csi_finished_cnl,
+    cpl::ansi_parser_inner_csi_finished_cpl,
+    cub::ansi_parser_inner_csi_finished_cub,
+    cud::ansi_parser_inner_csi_finished_cud,
+    cuf::ansi_parser_inner_csi_finished_cuf,
+    cup::ansi_parser_inner_csi_finished_cup,
+    cuu::ansi_parser_inner_csi_finished_cuu,
+    da::ansi_parser_inner_csi_finished_da,
+    dch::ansi_parser_inner_csi_finished_dch,
+    dec_modes::push_split_mode_params,
+    decreqtparm::ansi_parser_inner_csi_finished_decreqtparm,
     decrqm::ansi_parser_inner_csi_finished_decrqm,
     decscusr::ansi_parser_inner_csi_finished_decscusr,
     decslpp::ansi_parser_inner_csi_finished_decslpp,
     decslrm::ansi_parser_inner_csi_finished_decslrm,
-    decstbm::ansi_parser_inner_csi_finished_decstbm, decstr::ansi_parser_inner_csi_finished_decstr,
-    dl::ansi_parser_inner_csi_finished_dl, dsr::ansi_parser_inner_csi_finished_dsr,
-    ech::ansi_parser_inner_csi_finished_ech, ed::ansi_parser_inner_csi_finished_ed,
-    el::ansi_parser_inner_csi_finished_el, ich::ansi_parser_inner_csi_finished_ich,
+    decstbm::ansi_parser_inner_csi_finished_decstbm,
+    decstr::ansi_parser_inner_csi_finished_decstr,
+    dl::ansi_parser_inner_csi_finished_dl,
+    dsr::ansi_parser_inner_csi_finished_dsr,
+    ech::ansi_parser_inner_csi_finished_ech,
+    ed::ansi_parser_inner_csi_finished_ed,
+    el::ansi_parser_inner_csi_finished_el,
+    ich::ansi_parser_inner_csi_finished_ich,
     il::ansi_parser_inner_csi_finished_il,
     modify_other_keys::ansi_parser_inner_csi_finished_modify_other_keys,
-    rep::ansi_parser_inner_csi_finished_rep, scorc::ansi_parser_inner_csi_finished_scorc,
-    sd::ansi_parser_inner_csi_finished_sd, sgr::ansi_parser_inner_csi_finished_sgr,
-    su::ansi_parser_inner_csi_finished_su, tbc::ansi_parser_inner_csi_finished_tbc,
+    rep::ansi_parser_inner_csi_finished_rep,
+    scorc::ansi_parser_inner_csi_finished_scorc,
+    sd::ansi_parser_inner_csi_finished_sd,
+    sgr::ansi_parser_inner_csi_finished_sgr,
+    su::ansi_parser_inner_csi_finished_su,
+    tbc::ansi_parser_inner_csi_finished_tbc,
     vpa::ansi_parser_inner_csi_finished_vpa,
+    xtsave::{ansi_parser_inner_csi_finished_xtrestore, ansi_parser_inner_csi_finished_xtsave},
     xtsmgraphics::ansi_parser_inner_csi_finished_xtsmgraphics,
     xtversion::ansi_parser_inner_csi_finished_xtversion,
 };
@@ -214,6 +229,9 @@ fn question(
             output.push(TerminalOutput::ResetTabStops);
             ParserOutcome::Finished
         }
+        // XTSAVE / XTRESTORE.
+        b's' => ansi_parser_inner_csi_finished_xtsave(params, output),
+        b'r' => ansi_parser_inner_csi_finished_xtrestore(params, output),
         _ => return None,
     };
     Some(outcome)

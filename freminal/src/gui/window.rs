@@ -379,6 +379,13 @@ pub(super) struct PerWindowState {
     /// ordinary handling.
     pub(super) last_pointer_pos: Option<egui::Pos2>,
 
+    /// The pane under the pointer and where in it, kept by
+    /// `App::on_pointer_moved` so a pane the pointer leaves (to another pane,
+    /// to chrome, or out of the window) can be told, as the mouse-leave
+    /// report of kitty's misc protocol requires. Window-owned: a pane change
+    /// is a fact about the one pointer, seen by no single pane.
+    pub(super) pointer_hover: super::panes::pointer_hover::PointerHover,
+
     /// Published frame state: cached rects, staged chrome signals, and the
     /// resize-overlay HUD — everything written once per completing
     /// `App::update` and read only from `is_chrome_interactive_at` /
