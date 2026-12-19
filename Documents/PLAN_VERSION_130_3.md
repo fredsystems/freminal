@@ -2799,7 +2799,8 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
 **Order.**
 
 - 146.1 and 146.2 are read-only and come first.
-- 146.3 (OSC 52) may run in parallel with 146.4.
+- 146.3 (OSC 52) may run in parallel with 146.4. *Changed at 146.1 (2026-12-19):* 146.3 runs
+  after 146.9, because binary-safe OSC 52 writes (R146.12) need the content API.
 - The backend subtasks 146.5–146.8 each touch their own backend files after 146.4, so they may
   run in parallel worktrees.
 - 146.9 follows the backends that exist.
@@ -2827,6 +2828,102 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
     - how kitty strips `id`;
     - how it behaves for CU1 and CU2.
 - **Stop:** if an answer contradicts the Design or an accepted recommendation.
+- **Done (2026-12-19).** Sources fetched that day: kitty `docs/clipboard.rst` at master and
+  `v0.51.1`, kitty `v0.51.1` `kitty/clipboard.py` (and its diff to master), `screen.c`,
+  `boss.py`, xterm ctlseqs (patch 413) and xterm's `misc.c` / `button.c`, and the paste-events
+  spec (rockorager.dev, last changed 2026-08-04). kitty and xterm were read for behaviour only.
+  No answer contradicts the Design or a ruling. Where freminal differs from kitty, the record
+  says so, and 146.19 lists it in `KITTY_PROTOCOL_REFERENCE.md`.
+  - **Master against 0.51.1.** The spec differs in one paragraph only: a new `type=write`
+    silently replaces one in progress, and the old one gets no reply (CW7). kitty 0.51.1 already
+    behaves that way. This master-only paragraph is the "CB4 (master)" text Task 133 cites.
+  - **R146.10 — OSC 52 selections.** xterm: an empty `Pc` means `s0`; `c` is CLIPBOARD, `p`
+    PRIMARY, `q` SECONDARY, `s` the configurable "select" target, `0`–`7` cut buffers. kitty
+    (tie-breaker): each character maps on its own; `c` and `s` go to CLIPBOARD, `p` to PRIMARY,
+    and every other character is dropped. Duplicates collapse. freminal follows kitty:
+    - an empty `Pc` is `s0`, so it means CLIPBOARD, as today;
+    - `q` and `0`–`7` are recognised and dropped, because freminal has no secondary selection
+      or cut buffers (differs from xterm);
+    - a write goes to every distinct location named;
+    - a query is answered once per distinct location, with `c` or `p` as the `Pc` of its reply
+      (kitty); `OSC 52 ; c ; ?` keeps today's reply;
+    - when no supported location remains, the sequence does nothing.
+  - **R146.11 — OSC 52 empty data clears.** xterm and kitty agree: data that decodes to nothing
+    clears the location.
+  - **R146.12 — OSC 52 binary data.** xterm and kitty store the decoded bytes unchanged.
+    freminal writes them as `text/plain` bytes through the 146.4 content API, with no lossy
+    conversion. A `TextOnly` backend cannot carry non-UTF-8 bytes, so that write is ignored
+    with a payload-free `debug!`; it is never replaced with U+FFFD. Queries are unchanged: they
+    read text.
+  - **R146.13 — OSC 52 invalid base64.** xterm skips invalid characters; kitty discards the
+    write. freminal keeps its existing lenient decoder (unchanged behaviour; differs from
+    kitty). The strict rule belongs to OSC 5522.
+  - **R146.14 — Packet size.** kitty has no per-packet limit below its own OSC cap (about
+    256 KiB). freminal accepts any packet within its 64 KiB OSC cap. It does not reject a
+    `wdata` over 4096 raw bytes (the 4096 rule binds the sender). An over-cap packet (102.C2),
+    or one cut by CAN or SUB (102.C10, parser half in 146.10), aborts an in-flight write with
+    `EINVAL`: its data is lost, so the write cannot complete intact. With no write in flight,
+    it is ignored.
+  - **R146.15 — Malformed packets.**
+    - An unknown `type` is ignored with no reply (kitty).
+    - Unknown keys are ignored. A repeated key: the last one wins (kitty).
+    - A metadata item without `=`: kitty drops the packet silently. freminal does too, unless a
+      write is in flight, which it aborts with `EINVAL` (spec first: a lost `wdata` corrupts the
+      write; differs from kitty).
+    - Invalid base64 in `mime`, `name` or `pw`: on `wdata` or `walias` the write is aborted with
+      `EINVAL` (kitty and spec); on `read` the packet is ignored (spec). On `type=write` kitty
+      ignores the packet; freminal replies `EINVAL`, because the spec says a rejected write is
+      aborted with `EINVAL` (differs from kitty).
+    - `wdata` or `walias` with no write in flight is ignored (kitty).
+    - `walias` without `mime`, and a `wdata` with data but no `mime`, abort with `EINVAL`
+      (spec: "a missing MIME type").
+  - **R146.16 — Unavailable types in a read** are omitted. The reply is still `OK`, the
+    available types, then `DONE`. With none available it is `OK` then `DONE` (kitty, PE6).
+  - **R146.17 — The MIME list** (`.`) is the distinct types joined by single spaces, with a
+    trailing `\n` when the list is not empty (kitty; the spec example shows it). It is sent as
+    `DATA` with `mime=Lg==`. kitty sends it as one packet; freminal chunks it at 4096 raw bytes
+    like any `DATA`, which only differs for a list longer than 4096 bytes.
+  - **R146.18 — `text/plain` spellings.** Listing reports `text/plain;charset=utf-8`,
+    `UTF8_STRING`, `STRING` and `TEXT` as `text/plain`. A read of `text/plain` tries, in order,
+    `text/plain;charset=utf-8`, `text/plain`, `UTF8_STRING`, `STRING`, `TEXT`. A `text/plain`
+    write is also offered under the text spellings the backend offers today (kitty).
+  - **R146.19 — No PRIMARY.** kitty answers `ENOSYS` to a read and to a `.` listing, and to a
+    `type=write` at once, before any data; the rest of that write is then ignored. freminal
+    does the same. OSC 52 answers a query with an empty payload and ignores a write (kitty).
+  - **R146.20 — `EBUSY`.** kitty 0.51.1 never sends it; a second read while a prompt is open
+    gets `EPERM`. freminal sends `EBUSY` for a second read in flight on the pane (the Design;
+    the spec's "temporary problem"; differs from kitty). A consent request that was not asked
+    (102.C7's `NotAsked`: report budget or prompt queue full) is also answered `EBUSY`, because
+    it is temporary and nobody refused it.
+  - **R146.21 — DECRQM `?5522`.** kitty answers 1 when set and 2 when reset; freminal matches.
+  - **R146.22 — `id`.** kitty strips characters outside `[a-zA-Z0-9-_+.]` and then truncates to
+    512 characters. freminal strips the same set and truncates to `MAX_REQUEST_TAG_BYTES`
+    (256, the Design; differs from kitty).
+  - **R146.23 — CU1 and CU2.** CU1: kitty 0.51.1 already commits a write whose end arrives
+    before permission; under R146.5 freminal does not prompt for writes, so CU1 holds. CU2:
+    kitty master only strips control codes from `name` and still shows it. R146.7 (requester by
+    tab and pane, `name` on the unchecked line) is stricter.
+  - **R146.24 — Reply layout.** A read reply is `type=read:status=<S>`, then `:loc=primary`
+    (only on `OK`, and only for PRIMARY), then `:id=`, then `:mime=` (only on `DATA`), then
+    `:pw=` (paste events), then `;<payload>` only when there is a payload. A write reply is
+    `type=write:status=<S>`, then `:id=`. freminal uses the same order (kitty).
+  - **R146.25 — Paste events.** kitty sends, on its paste-from-clipboard and
+    paste-from-selection actions while the mode is set: `OK` (with `loc=primary` for PRIMARY),
+    one `DATA` with `mime=Lg==` carrying the list, then `DONE`, with no `id`, and with the same
+    `pw` in all three packets. Its `pw` is a base64 UUID4, not scoped to a location, with no
+    timeout, and a read using it is not checked for `name`. Bracketed paste is not sent. freminal:
+    - sends the same three packets, with `pw` in each;
+    - makes every paste action a paste event while the mode is set: the paste binding, the menu,
+      and the middle-click PRIMARY paste (the spec says "a paste action");
+    - uses 16 random bytes for `pw`, scoped to the location, single use, expiring after
+      `PASTE_TOKEN_TTL` (60 s), as the ancillary spec requires (differs from kitty);
+    - serves a read carrying the token and any `name` once without a prompt (the spec: a `pw`
+      without `name` counts as no password). Only a read consumes the token.
+  - **R146.26 — Caps.** kitty caps writes with `clipboard_max_size` (default 512 MB) and has no
+    read cap. freminal uses R146.4's 64 MiB for each (the spec's minimum). A write over the cap
+    gets `EFBIG` and the rest of it is ignored. A type over the read cap is omitted.
+  - **xterm OSC 52 detail kept for 146.3:** a query echoes the normalised `Pc` with the data of
+    the first selection that answers. freminal follows kitty instead (R146.10).
 
 ### 146.2 — Backend capability audit (read-only)
 
@@ -2839,6 +2936,59 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - The MIME↔UTI and MIME↔Windows-format mapping.
   - How the Wayland guest's `mime_types()` would be exposed.
 - **Stop:** if a recommended backend needs new `unsafe`, or a licence `cargo deny` refuses.
+- **Done (2026-12-19).** No stop: no candidate needs `unsafe` in freminal's code, and every
+  licence is on `deny.toml`'s allow list.
+  - **Today.** The API is text only (`lib.rs`: `set_text`, `request_text`, `ReadOutcome::{Text,
+    Empty, Unsupported, Failed}`). The backend is chosen by `freminal-windowing`
+    (`clipboard.rs`, `choose_backend`): the Wayland guest when it starts, otherwise arboard. The
+    guest offers three text spellings (`wayland/source.rs`, `OFFERED_MIME_TYPES`) and reads one
+    of five (`wayland/offer.rs`, `PREFERRED_MIME_TYPES`). `CurrentOffer::mime_types` is only
+    used internally. The only `unsafe` sites are `Clipboard::wayland_guest` and its
+    `from_foreign_display` call (`wayland/mod.rs`), discharged in `freminal-windowing`.
+  - **Capability matrix.**
+
+    | Backend               | Today                                   | With 146.5–146.8                             |
+    | --------------------- | --------------------------------------- | -------------------------------------------- |
+    | Wayland guest         | text; CLIPBOARD and PRIMARY             | any MIME, listing, aliases (`AnyMime`)       |
+    | Wayland arboard       | text through freminal's text-only seam  | unchanged, `TextOnly`                        |
+    | X11 (arboard)         | text; CLIPBOARD and PRIMARY             | `x11rb`: any target, TARGETS, INCR, PRIMARY  |
+    | macOS (arboard)       | text; CLIPBOARD                         | `NSPasteboard`: mapped types, listing        |
+    | Windows (arboard)     | text; CLIPBOARD                         | `clipboard-win`: formats, listing            |
+
+  - **Crates.** All are already in `Cargo.lock` through arboard, winit or glutin, so pinning to
+    the locked version adds no new crate to the graph.
+    - `x11rb` `=0.13.2`, MIT OR Apache-2.0. 0.14.0 exists, but arboard and winit stay on 0.13,
+      so 0.14 would duplicate it. Use `RustConnection` only: the crate forbids `unsafe` unless
+      `allow-unsafe-code` is enabled, and that feature stays off.
+    - `objc2-app-kit` `=0.3.2` (Zlib OR Apache-2.0 OR MIT), with `objc2` `=0.6.5` and
+      `objc2-foundation` `=0.3.2` (MIT), feature `NSPasteboard`. `generalPasteboard`, `types`,
+      `clearContents`, `setData_forType`, `dataForType` and `stringForType` are safe;
+      `declareTypes_owner` and `addTypes_owner` are `unsafe fn` and are not used (write with
+      `clearContents` then `setData_forType` per type). 146.7 confirms that the `NSData` and
+      `NSString` constructors it uses are safe; if not, that is a stop.
+    - `clipboard-win` `=5.5.0`, BSL-1.0 (allowed), Windows only. `Clipboard::new_attempts`,
+      `register_format`, `EnumFormats`, `format_name_big`, `formats::{RawData, Unicode}` and
+      `raw::{empty, set_without_clear}` are safe, and opening needs no window handle.
+  - **MIME to UTI (macOS).** `text/plain` ↔ `public.utf8-plain-text`, `image/png` ↔
+    `public.png`, `text/html` ↔ `public.html`, `text/rtf` ↔ `public.rtf`, `image/tiff` ↔
+    `public.tiff`, `application/pdf` ↔ `com.adobe.pdf`. Any other MIME type uses a reversible
+    private type, `com.freminal.mime.<percent-encoded MIME>`. A foreign UTI with no mapping is
+    listed as the UTI string itself.
+  - **MIME to Windows format.** `text/plain` ↔ `CF_UNICODETEXT`, `image/png` ↔ registered
+    `PNG`, `text/html` ↔ registered `HTML Format` (CF_HTML header added on write and removed on
+    read), anything else ↔ a format registered under the MIME string itself. On read,
+    `format_name_big` maps a registered id back; a standard id with no MIME is not listed.
+  - **Wayland listing.** `request_mime_list` answers from `CurrentOffer::mime_types` on the main
+    thread with no pipe, so it completes at once like `Empty`. A selection freminal owns lists
+    its own entries and aliases. `request_mime` requires an offered type and reads raw bytes
+    under `read_limits`. Over `READ_CAP` the type fails rather than delivering a prefix; the
+    text path keeps its behaviour.
+  - **X11 design.** A dedicated connection, a hidden window and an owner thread blocking on
+    `wait_for_event` (arboard also runs its own server thread, so this is no regression).
+    `set_content` reaches the thread over a channel, woken by a `ClientMessage` sent to the
+    window. Reads ask for `TARGETS`, then the type, and handle INCR under the read limits.
+    Xvfb is in the `gl-pixel` and `wayland-test` dev shells, so a live round trip needs no
+    `flake.nix` change.
 
 ### 146.3 — OSC 52 hardening
 
