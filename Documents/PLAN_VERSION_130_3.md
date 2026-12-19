@@ -1637,19 +1637,19 @@ measurement harness where the bench table names them.
   - **Gate** (interleaved Criterion, minimum of 4–8 passes, base `47e012cf`; load varied
     because the Task 102 lead shared the machine):
 
-    | Row                                                                       | Delta                             |
-    | ------------------------------------------------------------------------- | --------------------------------- |
-    | `buffer_insert_chunks` (5 corpora), `buffer_insert_large_line`            | −1.7 % to +1.6 %                  |
-    | `bench_visible_flatten/visible_200x50`                                    | −0.7 %                            |
-    | `bench_compressed_block_round_trip` compress and decompress (10 rows)     | −5.3 % to +1.6 %                  |
-    | `bench_scroll_into_compressed_region` (2 rows)                            | −10.4 %, −3.8 %                   |
-    | `bench_lf_eviction_at_capacity` (4 rows)                                  | −5.9 % to +2.1 %                  |
-    | `reflow_full_depth` (9 rows)                                              | −6.8 % to +1.2 %                  |
-    | `bench_idle_compaction_tick/compact/1024`                                 | +2.9 % (low cluster: 871 → 896 µs) |
-    | `bench_idle_compression_tick/compress/4096`                               | bimodal; see below                |
-    | `bench_build_snapshot` (8 rows), `bench_build_snapshot_with_scrollback`   | −3.9 % to +0.9 %                  |
-    | `bench_parse_plain_text`, `bench_handle_incoming_data` (10 rows)          | −5.3 % to +0.6 %                  |
-    | `flood_pipeline/seq_batch1`, `seq_batch64`                                | +0.6 %, −0.4 %                    |
+    | Row                                                                     | Delta                              |
+    | ----------------------------------------------------------------------- | ---------------------------------- |
+    | `buffer_insert_chunks` (5 corpora), `buffer_insert_large_line`          | −1.7 % to +1.6 %                   |
+    | `bench_visible_flatten/visible_200x50`                                  | −0.7 %                             |
+    | `bench_compressed_block_round_trip` compress and decompress (10 rows)   | −5.3 % to +1.6 %                   |
+    | `bench_scroll_into_compressed_region` (2 rows)                          | −10.4 %, −3.8 %                    |
+    | `bench_lf_eviction_at_capacity` (4 rows)                                | −5.9 % to +2.1 %                   |
+    | `reflow_full_depth` (9 rows)                                            | −6.8 % to +1.2 %                   |
+    | `bench_idle_compaction_tick/compact/1024`                               | +2.9 % (low cluster: 871 → 896 µs) |
+    | `bench_idle_compression_tick/compress/4096`                             | bimodal; see below                 |
+    | `bench_build_snapshot` (8 rows), `bench_build_snapshot_with_scrollback` | −3.9 % to +0.9 %                   |
+    | `bench_parse_plain_text`, `bench_handle_incoming_data` (10 rows)        | −5.3 % to +0.6 %                   |
+    | `flood_pipeline/seq_batch1`, `seq_batch64`                              | +0.6 %, −0.4 %                     |
 
     `bench_idle_compression_tick` read anywhere from −18 % to +22 % across runs. A fixed-work
     harness settles it: the tick itself is −0.8 % instructions and about +4 % cycles (noisy, +1
