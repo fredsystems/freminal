@@ -956,6 +956,12 @@ holds ~64 characters (guard: 63.7 in both profiles). 14940 tests.
   Program Status spec), `docs/kitty-protocols.md`, `Documents/KITTY_PROTOCOL_REFERENCE.md`, a
   `changelog.d/` fragment, `cargo xtask vt check`, `cargo xtask lint-markdown`.
 
+**Done (2026-12-18).** `osc-7501.toml` (done) and source `program-status` (rev 0.4, URL
+confirmed); `osc-133-a.toml` notes that any A drops working/blocked records; user page and
+reference section (five differences from kitty 0.51.1, including the 128-byte id);
+`changelog.d/program-status-protocol.toml`. `vt check`, `lint-markdown`, `changelog check`
+clean; `site-data` still generates.
+
 ### 186.6 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `186.CN` entry.
