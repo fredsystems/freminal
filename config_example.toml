@@ -311,6 +311,16 @@ limit = 10000
 # Default: "active_pane".
 # allow_clipboard_write = "active_pane"
 
+# Whether applications may read the system clipboard through the kitty
+# clipboard protocol (OSC 5522). Independent of allow_clipboard_read, which
+# covers OSC 52 only.
+#   "ask" -- prompt before each read that is not already allowed (default)
+#   "off" -- refuse every read
+# A read is never silent: the one request answered without a prompt is the
+# list of data types the clipboard holds.
+# Default: "ask".
+# kitty_clipboard_read = "ask"
+
 # Allow applications to make the terminal read local files and shared memory
 # objects via the kitty graphics protocol (t=f, t=t and t=s transmission).
 # Default: false (such transmissions are refused with the same reply as an

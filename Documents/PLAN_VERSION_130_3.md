@@ -3298,6 +3298,22 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   on every change.
 - **Tests:** a round trip through TOML and `apply_partial`; a change reaches a running pane;
   `site-data` still generates.
+- **Done (2026-12-19).** `[security] kitty_clipboard_read = "ask" | "off"` (default `"ask"`,
+  `KittyClipboardReadPolicy`) through the config checklist: `ConfigPartial` already carries the
+  section, `config_example.toml`, a Settings Security-tab combo, the home-manager module (the
+  NixOS module does not enumerate `[security]`), site-data doc comments. `HostCapabilities`
+  gains `KittyClipboardSupport { read_policy, primary: PrimarySelection, mime:
+  ClipboardMimeSupport }` (mirror enums; `freminal-common` does not depend on
+  `freminal-clipboard`), conservative by default. The live facts come from a `WindowHandle`, so
+  `FreminalGui::observe_clipboard_backend` reads them every frame (and before the first spawns),
+  stores them, and broadcasts only when the capabilities change; later spawns and config or
+  daemon changes reuse the stored facts. No behaviour yet. The changelog fragment lands with
+  the handler in 146.14, when the option first has an effect.
+  - **Outside the listed scope (forced by the new argument or field):** `app_impl.rs`, `gui/mod.rs`,
+    `tab_spawning.rs`, `osc99/glue.rs`, `settings_dispatch.rs` tests, two emulator test literals,
+    `fuzz/fuzz_targets/terminal_state.rs`.
+  - **Verification:** `cargo xtask test` (15,887), clippy, `check-windows`, `check-macos`,
+    machete, fuzz-replay, `cargo xtask site-data`. Not on a callgrind-measured path.
 
 ### 146.12 — Write path
 

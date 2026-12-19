@@ -485,6 +485,15 @@ struct FreminalGui {
     /// exists). Single-threaded GUI, so `Cell` suffices.
     osc99_daemon: std::cell::Cell<freminal_notify::LinuxDaemon>,
 
+    /// What the live clipboard backend reports (PRIMARY availability, MIME
+    /// support): the part of the kitty clipboard capability only a window
+    /// handle can answer. Feeds `host_capabilities::host_capabilities`;
+    /// written only by `FreminalGui::observe_clipboard_backend`, which
+    /// re-broadcasts the capabilities when the change alters them. The
+    /// conservative default holds until the first window has been asked.
+    /// Single-threaded GUI, so `Cell` suffices.
+    clipboard_backend: std::cell::Cell<host_capabilities::ClipboardBackend>,
+
     /// The one owner of the operating-system notification backends: the
     /// Linux/BSD desktop-notification service (which carries every Linux/BSD
     /// notification, OSC 99 and plain (OSC 9 / 777, command-finished, error)
@@ -804,6 +813,7 @@ impl FreminalGui {
             deferred_osc99_requests: std::cell::RefCell::new(Vec::new()),
             pending_osc99_filter: std::cell::RefCell::new(None),
             osc99_daemon: std::cell::Cell::new(freminal_notify::LinuxDaemon::assumed()),
+            clipboard_backend: std::cell::Cell::new(host_capabilities::ClipboardBackend::default()),
             notifier: freminal_notify::DesktopNotifier::new(app_icon::notify_assets(), {
                 let wake = notify_wake.clone();
                 move || wake.waker()

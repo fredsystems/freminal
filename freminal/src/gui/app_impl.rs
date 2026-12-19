@@ -1220,6 +1220,10 @@ impl freminal_windowing::App for FreminalGui {
             let initial_size =
                 Self::compute_initial_size(inner_size.0, inner_size.1, cell_w, cell_h);
 
+            // The new pane's capabilities carry the clipboard backend's
+            // answers, so ask before spawning it.
+            self.observe_clipboard_backend(handle, None);
+
             let pane_id = self
                 .pane_id_gen
                 .lock()
@@ -1239,6 +1243,7 @@ impl freminal_windowing::App for FreminalGui {
                     host_capabilities: super::host_capabilities::host_capabilities(
                         &self.config,
                         self.osc99_daemon.get(),
+                        self.clipboard_backend.get(),
                     ),
                     color_scheme: self.config.theme.mode.color_scheme(if os_dark_mode {
                         ColorScheme::Dark
@@ -2547,6 +2552,11 @@ impl freminal_windowing::App for FreminalGui {
             // change would use stale pixel metrics for the resize calculation.
             let ppp = ctx.pixels_per_point();
             let ppp_changed = win.terminal_widget.sync_pixels_per_point(ppp);
+
+            // The panes' kitty clipboard capability follows the same answers,
+            // so a change reaches them (this window's panes included, which
+            // are out of the map for the frame).
+            self.observe_clipboard_backend(handle, Some(&win));
 
             // Whether PRIMARY can be set is the clipboard's to say (it depends
             // on the compositor, not only the platform), so the widget takes
@@ -5361,6 +5371,10 @@ impl FreminalGui {
         let (cell_w, cell_h) = terminal_widget.cell_size();
         let initial_size = Self::compute_initial_size(inner_size.0, inner_size.1, cell_w, cell_h);
 
+        // The new pane's capabilities carry the clipboard backend's answers,
+        // so ask before spawning it.
+        self.observe_clipboard_backend(handle, None);
+
         let pane_id = self
             .pane_id_gen
             .lock()
@@ -5382,6 +5396,7 @@ impl FreminalGui {
                 host_capabilities: super::host_capabilities::host_capabilities(
                     &self.config,
                     self.osc99_daemon.get(),
+                    self.clipboard_backend.get(),
                 ),
                 color_scheme: self.config.theme.mode.color_scheme(if os_dark_mode {
                     ColorScheme::Dark

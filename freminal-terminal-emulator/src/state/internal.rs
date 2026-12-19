@@ -1970,10 +1970,10 @@ mod payload_free_logs {
     use crate::log_capture::capture;
     use freminal_common::base64;
     use freminal_common::host_capabilities::{
-        ClipboardRead, CommandEndModeReset, HostCapabilities, KittyFileTransmission,
-        Osc99ActivationReport, Osc99AutoExpiry, Osc99BodySupport, Osc99ButtonSupport,
-        Osc99CloseEvents, Osc99Features, Osc99FocusSupport, Osc99IconSupport, Osc99SoundNames,
-        Osc99Support, Osc99UrgencySupport,
+        ClipboardRead, CommandEndModeReset, HostCapabilities, KittyClipboardSupport,
+        KittyFileTransmission, Osc99ActivationReport, Osc99AutoExpiry, Osc99BodySupport,
+        Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport, Osc99IconSupport,
+        Osc99SoundNames, Osc99Support, Osc99UrgencySupport,
     };
     use freminal_common::pty_write::PtyWrite;
 
@@ -2028,6 +2028,7 @@ mod payload_free_logs {
                 kitty_file_transmission: KittyFileTransmission::Refused,
                 clipboard_read: ClipboardRead::Denied,
                 command_end_mode_reset: CommandEndModeReset::Disabled,
+                kitty_clipboard: KittyClipboardSupport::CONSERVATIVE,
             },
         };
         state.handler.set_host_capabilities(capabilities);

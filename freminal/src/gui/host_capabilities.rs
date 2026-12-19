@@ -12,23 +12,67 @@
 
 use freminal_common::config::{Config, NotificationRouting, NotificationsConfig};
 use freminal_common::host_capabilities::{
-    ClipboardRead, CommandEndModeReset, HostCapabilities, KittyFileTransmission,
-    Osc99ActivationReport, Osc99AutoExpiry, Osc99BodySupport, Osc99ButtonSupport, Osc99CloseEvents,
-    Osc99Features, Osc99FocusSupport, Osc99IconSupport, Osc99SoundNames, Osc99Support,
-    Osc99UrgencySupport,
+    ClipboardMimeSupport, ClipboardRead, CommandEndModeReset, HostCapabilities,
+    KittyClipboardSupport, KittyFileTransmission, Osc99ActivationReport, Osc99AutoExpiry,
+    Osc99BodySupport, Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport,
+    Osc99IconSupport, Osc99SoundNames, Osc99Support, Osc99UrgencySupport, PrimarySelection,
 };
 
 use freminal_common::send_or_log;
 use freminal_notify::{DaemonSupport, LinuxDaemon, NotifyPlatform, ServiceDemand};
 use freminal_terminal_emulator::io::InputEvent;
+use freminal_windowing::{MimeSupport, SelectionAvailability, SelectionKind, WindowHandle};
 use tracing::error;
 
 use super::FreminalGui;
 use super::tabs::TabManager;
 use super::window::PerWindowState;
 
-/// Resolve the host-dependent capability facts from the config, the platform
-/// and what is known about the Linux/BSD notification daemon.
+/// What the live clipboard backend can do, as far as the kitty clipboard
+/// protocol cares.
+///
+/// Only the windowing layer can say (PRIMARY depends on the compositor, not
+/// only the platform), so the GUI reads it from a window handle and keeps the
+/// last answer in `FreminalGui::clipboard_backend`, where pane spawns and
+/// config changes find it. The [`Default`] is the conservative answer used
+/// before the first window has been asked: no PRIMARY, text only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct ClipboardBackend {
+    /// Whether the PRIMARY selection exists.
+    primary: PrimarySelection,
+    /// Which data types the clipboard carries.
+    mime: ClipboardMimeSupport,
+}
+
+impl ClipboardBackend {
+    /// What `handle`'s window reports. The backend answers MIME support for
+    /// the whole clipboard rather than per selection, so the regular
+    /// clipboard's answer is used for both.
+    pub(super) const fn from_handle(handle: &WindowHandle<'_>) -> Self {
+        Self::from_reports(
+            handle.clipboard_supports(SelectionKind::Primary),
+            handle.clipboard_mime_support(SelectionKind::Clipboard),
+        )
+    }
+
+    /// The backend described by the windowing layer's two answers.
+    const fn from_reports(primary: SelectionAvailability, mime: MimeSupport) -> Self {
+        Self {
+            primary: match primary {
+                SelectionAvailability::Available => PrimarySelection::Available,
+                SelectionAvailability::Unavailable => PrimarySelection::Unavailable,
+            },
+            mime: match mime {
+                MimeSupport::AnyMime => ClipboardMimeSupport::AnyMime,
+                MimeSupport::TextOnly => ClipboardMimeSupport::TextOnly,
+            },
+        }
+    }
+}
+
+/// Resolve the host-dependent capability facts from the config, the platform,
+/// what is known about the Linux/BSD notification daemon and what the live
+/// clipboard backend can do.
 ///
 /// The PTY thread cannot know these itself; the GUI computes this
 /// value at pane spawn and re-sends it via `InputEvent::HostCapabilitiesChange`
@@ -39,12 +83,27 @@ use super::window::PerWindowState;
 /// (`notifications.osc_99`) are both on. Otherwise the features follow
 /// [`combine`]: each leg the `routing_osc99` setting uses has a capability
 /// table, and the routing decides how the legs' tables combine.
-pub(super) fn host_capabilities(config: &Config, daemon: LinuxDaemon) -> HostCapabilities {
+pub(super) fn host_capabilities(
+    config: &Config,
+    daemon: LinuxDaemon,
+    clipboard: ClipboardBackend,
+) -> HostCapabilities {
     HostCapabilities {
         osc99: osc99_support(config, daemon),
         kitty_file_transmission: kitty_file_transmission(config),
         clipboard_read: clipboard_read(config),
         command_end_mode_reset: command_end_mode_reset(config),
+        kitty_clipboard: kitty_clipboard(config, clipboard),
+    }
+}
+
+/// The kitty clipboard facet of [`host_capabilities`]: the configured read
+/// policy together with what the live clipboard backend reports.
+const fn kitty_clipboard(config: &Config, clipboard: ClipboardBackend) -> KittyClipboardSupport {
+    KittyClipboardSupport {
+        read_policy: config.security.kitty_clipboard_read,
+        primary: clipboard.primary,
+        mime: clipboard.mime,
     }
 }
 
@@ -216,15 +275,16 @@ pub(super) fn daemon_state_change(
     config: &Config,
     old: LinuxDaemon,
     new: LinuxDaemon,
+    clipboard: ClipboardBackend,
 ) -> Option<HostCapabilities> {
-    let before = host_capabilities(config, old);
-    let after = host_capabilities(config, new);
+    let before = host_capabilities(config, old, clipboard);
+    let after = host_capabilities(config, new, clipboard);
     (before != after).then_some(after)
 }
 
 /// The capabilities to broadcast when the config goes from `old` to `new` with
-/// the notification daemon in state `daemon`: `Some` exactly when the resolved
-/// [`HostCapabilities`] differ.
+/// the notification daemon in state `daemon` and the clipboard backend
+/// `clipboard`: `Some` exactly when the resolved [`HostCapabilities`] differ.
 ///
 /// A config change that touches nothing [`host_capabilities`] reads (font,
 /// theme, the OSC text routing, ...) returns `None`.
@@ -233,9 +293,28 @@ pub(super) fn config_change(
     old: &Config,
     new: &Config,
     daemon: LinuxDaemon,
+    clipboard: ClipboardBackend,
 ) -> Option<HostCapabilities> {
-    let before = host_capabilities(old, daemon);
-    let after = host_capabilities(new, daemon);
+    let before = host_capabilities(old, daemon, clipboard);
+    let after = host_capabilities(new, daemon, clipboard);
+    (before != after).then_some(after)
+}
+
+/// The capabilities to broadcast when the clipboard backend's answers go from
+/// `old` to `new` under `config`: `Some` exactly when the resolved
+/// [`HostCapabilities`] differ.
+///
+/// With `[security] kitty_clipboard_read = "off"` the backend's facts are
+/// still part of the value, so a change is broadcast regardless.
+#[must_use]
+pub(super) fn clipboard_backend_change(
+    config: &Config,
+    daemon: LinuxDaemon,
+    old: ClipboardBackend,
+    new: ClipboardBackend,
+) -> Option<HostCapabilities> {
+    let before = host_capabilities(config, daemon, old);
+    let after = host_capabilities(config, daemon, new);
     (before != after).then_some(after)
 }
 
@@ -248,8 +327,9 @@ fn broadcast_config_change<'a>(
     old: &Config,
     new: &Config,
     daemon: LinuxDaemon,
+    clipboard: ClipboardBackend,
 ) {
-    if let Some(capabilities) = config_change(old, new, daemon) {
+    if let Some(capabilities) = config_change(old, new, daemon, clipboard) {
         send_host_capabilities(windows, in_flight, capabilities);
     }
 }
@@ -329,7 +409,35 @@ impl FreminalGui {
             old,
             new,
             daemon,
+            self.clipboard_backend.get(),
         );
+    }
+
+    /// Record what `handle`'s clipboard backend reports and, when that
+    /// changes the resolved capabilities, send them to every pane of every
+    /// window. See [`Self::broadcast_host_capabilities`] for `current`.
+    ///
+    /// Called every frame and before a window's first pane is spawned, so a
+    /// pane never starts with the conservative answer once a window exists.
+    /// The answer rarely changes (it can on a Wayland guest when the
+    /// compositor's data-control support is learnt late), and an unchanged
+    /// answer costs one comparison.
+    pub(super) fn observe_clipboard_backend(
+        &self,
+        handle: &WindowHandle<'_>,
+        current: Option<&PerWindowState>,
+    ) {
+        let observed = ClipboardBackend::from_handle(handle);
+        let previous = self.clipboard_backend.replace(observed);
+        if let Some(capabilities) =
+            clipboard_backend_change(&self.config, self.osc99_daemon.get(), previous, observed)
+        {
+            send_host_capabilities(
+                self.windows.values().map(|win| &win.tabs),
+                current.map(|win| &win.tabs),
+                capabilities,
+            );
+        }
     }
 }
 
@@ -623,6 +731,7 @@ pub(super) fn combine(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::config::KittyClipboardReadPolicy;
 
     /// No optional feature: what a leg that cannot be relied on contributes to an
     /// intersection.
@@ -641,6 +750,44 @@ mod tests {
     }
 
     use crate::gui::test_support::window_of;
+
+    // The tests below run against the conservative clipboard backend unless
+    // they say otherwise, so these shadow the production functions with the
+    // two-argument forms.
+
+    fn host_capabilities(config: &Config, daemon: LinuxDaemon) -> HostCapabilities {
+        super::host_capabilities(config, daemon, ClipboardBackend::default())
+    }
+
+    fn config_change(old: &Config, new: &Config, daemon: LinuxDaemon) -> Option<HostCapabilities> {
+        super::config_change(old, new, daemon, ClipboardBackend::default())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn daemon_state_change(
+        config: &Config,
+        old: LinuxDaemon,
+        new: LinuxDaemon,
+    ) -> Option<HostCapabilities> {
+        super::daemon_state_change(config, old, new, ClipboardBackend::default())
+    }
+
+    fn broadcast_config_change<'a>(
+        windows: impl IntoIterator<Item = &'a TabManager>,
+        in_flight: Option<&'a TabManager>,
+        old: &Config,
+        new: &Config,
+        daemon: LinuxDaemon,
+    ) {
+        super::broadcast_config_change(
+            windows,
+            in_flight,
+            old,
+            new,
+            daemon,
+            ClipboardBackend::default(),
+        );
+    }
     use crossbeam_channel::Receiver;
     use freminal_common::pty_write::PtyWrite;
     use freminal_notify::DaemonCapabilities;
@@ -706,6 +853,10 @@ mod tests {
         HostCapabilities {
             osc99,
             command_end_mode_reset: CommandEndModeReset::Enabled,
+            kitty_clipboard: KittyClipboardSupport {
+                read_policy: KittyClipboardReadPolicy::Ask,
+                ..KittyClipboardSupport::default()
+            },
             ..HostCapabilities::default()
         }
     }
@@ -946,6 +1097,227 @@ mod tests {
                 vec![host_capabilities(&new, daemon)],
                 "one event with the new capabilities"
             );
+        }
+    }
+
+    // ── Kitty clipboard facet ─────────────────────────────
+
+    /// A backend with PRIMARY and any MIME type, as X11 reports.
+    fn rich_backend() -> ClipboardBackend {
+        ClipboardBackend::from_reports(SelectionAvailability::Available, MimeSupport::AnyMime)
+    }
+
+    #[test]
+    fn kitty_clipboard_defaults_to_ask_with_a_conservative_backend() {
+        assert_eq!(
+            host_capabilities(&Config::default(), LinuxDaemon::assumed()).kitty_clipboard,
+            KittyClipboardSupport {
+                read_policy: KittyClipboardReadPolicy::Ask,
+                primary: PrimarySelection::Unavailable,
+                mime: ClipboardMimeSupport::TextOnly,
+            }
+        );
+    }
+
+    #[test]
+    fn kitty_clipboard_read_policy_follows_the_security_setting_both_ways() {
+        for daemon in all_daemons() {
+            for policy in [KittyClipboardReadPolicy::Ask, KittyClipboardReadPolicy::Off] {
+                let mut config = Config::default();
+                config.security.kitty_clipboard_read = policy;
+                assert_eq!(
+                    host_capabilities(&config, daemon)
+                        .kitty_clipboard
+                        .read_policy,
+                    policy,
+                    "{daemon:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn kitty_clipboard_read_policy_is_independent_of_the_osc52_read_toggle() {
+        let mut config = Config::default();
+        config.security.allow_clipboard_read = true;
+        config.security.kitty_clipboard_read = KittyClipboardReadPolicy::Off;
+        let caps = host_capabilities(&config, LinuxDaemon::assumed());
+        assert_eq!(caps.clipboard_read, ClipboardRead::Allowed);
+        assert_eq!(
+            caps.kitty_clipboard.read_policy,
+            KittyClipboardReadPolicy::Off
+        );
+
+        config.security.allow_clipboard_read = false;
+        config.security.kitty_clipboard_read = KittyClipboardReadPolicy::Ask;
+        let caps = host_capabilities(&config, LinuxDaemon::assumed());
+        assert_eq!(caps.clipboard_read, ClipboardRead::Denied);
+        assert_eq!(
+            caps.kitty_clipboard.read_policy,
+            KittyClipboardReadPolicy::Ask
+        );
+    }
+
+    #[test]
+    fn the_clipboard_backend_reports_map_to_the_capability_facts() {
+        for (primary, mime, expected_primary, expected_mime) in [
+            (
+                SelectionAvailability::Available,
+                MimeSupport::AnyMime,
+                PrimarySelection::Available,
+                ClipboardMimeSupport::AnyMime,
+            ),
+            (
+                SelectionAvailability::Available,
+                MimeSupport::TextOnly,
+                PrimarySelection::Available,
+                ClipboardMimeSupport::TextOnly,
+            ),
+            (
+                SelectionAvailability::Unavailable,
+                MimeSupport::AnyMime,
+                PrimarySelection::Unavailable,
+                ClipboardMimeSupport::AnyMime,
+            ),
+            (
+                SelectionAvailability::Unavailable,
+                MimeSupport::TextOnly,
+                PrimarySelection::Unavailable,
+                ClipboardMimeSupport::TextOnly,
+            ),
+        ] {
+            let caps = super::host_capabilities(
+                &Config::default(),
+                LinuxDaemon::assumed(),
+                ClipboardBackend::from_reports(primary, mime),
+            );
+            assert_eq!(caps.kitty_clipboard.primary, expected_primary);
+            assert_eq!(caps.kitty_clipboard.mime, expected_mime);
+        }
+    }
+
+    #[test]
+    fn toggling_the_kitty_clipboard_policy_is_a_host_capabilities_change() {
+        let mut off = Config::default();
+        off.security.kitty_clipboard_read = KittyClipboardReadPolicy::Off;
+        let daemon = LinuxDaemon::assumed();
+        assert_eq!(
+            config_change(&Config::default(), &off, daemon)
+                .map(|caps| caps.kitty_clipboard.read_policy),
+            Some(KittyClipboardReadPolicy::Off)
+        );
+        assert_eq!(
+            config_change(&off, &Config::default(), daemon)
+                .map(|caps| caps.kitty_clipboard.read_policy),
+            Some(KittyClipboardReadPolicy::Ask)
+        );
+    }
+
+    #[test]
+    fn a_config_change_keeps_the_live_backend_facts() {
+        // The re-sent capabilities must carry what the backend reported, not
+        // the conservative default.
+        let mut off = Config::default();
+        off.security.kitty_clipboard_read = KittyClipboardReadPolicy::Off;
+        let sent = super::config_change(
+            &Config::default(),
+            &off,
+            LinuxDaemon::assumed(),
+            rich_backend(),
+        )
+        .expect("the policy changed");
+        assert_eq!(
+            sent.kitty_clipboard,
+            KittyClipboardSupport {
+                read_policy: KittyClipboardReadPolicy::Off,
+                primary: PrimarySelection::Available,
+                mime: ClipboardMimeSupport::AnyMime,
+            }
+        );
+    }
+
+    #[test]
+    fn a_daemon_change_keeps_the_live_backend_facts() {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let config = config_with(NotificationRouting::System);
+            let sent = super::daemon_state_change(
+                &config,
+                assumed_daemon(),
+                body_only_daemon(),
+                rich_backend(),
+            )
+            .expect("the daemon change alters the OSC 99 features");
+            assert_eq!(sent.kitty_clipboard.primary, PrimarySelection::Available);
+            assert_eq!(sent.kitty_clipboard.mime, ClipboardMimeSupport::AnyMime);
+        }
+    }
+
+    #[test]
+    fn a_backend_change_is_a_host_capabilities_change_only_when_the_facts_differ() {
+        let config = Config::default();
+        let daemon = LinuxDaemon::assumed();
+        let conservative = ClipboardBackend::default();
+
+        assert_eq!(
+            clipboard_backend_change(&config, daemon, conservative, conservative),
+            None
+        );
+        assert_eq!(
+            clipboard_backend_change(&config, daemon, rich_backend(), rich_backend()),
+            None
+        );
+
+        let gained = clipboard_backend_change(&config, daemon, conservative, rich_backend())
+            .expect("PRIMARY and MIME support were gained");
+        assert_eq!(gained.kitty_clipboard.primary, PrimarySelection::Available);
+        assert_eq!(gained.kitty_clipboard.mime, ClipboardMimeSupport::AnyMime);
+
+        let lost = clipboard_backend_change(&config, daemon, rich_backend(), conservative)
+            .expect("PRIMARY and MIME support were lost");
+        assert_eq!(lost.kitty_clipboard.primary, PrimarySelection::Unavailable);
+        assert_eq!(lost.kitty_clipboard.mime, ClipboardMimeSupport::TextOnly);
+    }
+
+    #[test]
+    fn a_kitty_clipboard_policy_change_reaches_every_pane() {
+        let mut ids = crate::gui::panes::PaneIdGenerator::new(0);
+        let (in_map, rxs_map) = window_of(&mut ids, 2);
+        let (in_flight, rxs_flight) = window_of(&mut ids, 1);
+        let old = Config::default();
+        let mut new = old.clone();
+        new.security.kitty_clipboard_read = KittyClipboardReadPolicy::Off;
+        let daemon = LinuxDaemon::assumed();
+
+        broadcast_config_change([&in_map], Some(&in_flight), &old, &new, daemon);
+
+        for rx in rxs_map.iter().chain(&rxs_flight) {
+            let events = received(rx);
+            assert_eq!(events, vec![host_capabilities(&new, daemon)]);
+            assert_eq!(
+                events[0].kitty_clipboard.read_policy,
+                KittyClipboardReadPolicy::Off
+            );
+        }
+    }
+
+    #[test]
+    fn a_backend_change_reaches_every_pane_with_the_new_facts() {
+        let mut ids = crate::gui::panes::PaneIdGenerator::new(0);
+        let (in_map, rxs_map) = window_of(&mut ids, 2);
+        let (in_flight, rxs_flight) = window_of(&mut ids, 1);
+        let capabilities = clipboard_backend_change(
+            &Config::default(),
+            LinuxDaemon::assumed(),
+            ClipboardBackend::default(),
+            rich_backend(),
+        )
+        .expect("the facts differ");
+
+        send_host_capabilities([&in_map], Some(&in_flight), capabilities);
+
+        for rx in rxs_map.iter().chain(&rxs_flight) {
+            assert_eq!(received(rx), vec![capabilities]);
         }
     }
 
