@@ -1180,7 +1180,7 @@ mod fallback_index_sharing_tests {
 
     #[test]
     fn every_window_resolves_fallback_faces_through_the_one_app_index() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("thai.ttf");
         std::fs::write(&path, THAI).unwrap();
         let mut db = fontdb::Database::new();

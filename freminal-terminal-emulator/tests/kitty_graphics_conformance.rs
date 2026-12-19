@@ -397,7 +397,7 @@ impl TempFile {
     /// special marker.
     fn with_contents(contents: &[u8]) -> Self {
         Self::create(
-            tempfile::tempdir().or_panic("a temporary directory"),
+            freminal_common::test_temp::tempdir().or_panic("a temporary directory"),
             contents,
         )
     }
@@ -405,10 +405,12 @@ impl TempFile {
     /// A file whose path contains `tty-graphics-protocol`, the marker that
     /// lets a `t=t` transmission delete it.
     fn marked(contents: &[u8]) -> Self {
-        let dir = tempfile::Builder::new()
-            .prefix("tty-graphics-protocol-")
-            .tempdir()
-            .or_panic("a temporary directory");
+        let dir = freminal_common::test_temp::retry_on_delete_pending(|| {
+            tempfile::Builder::new()
+                .prefix("tty-graphics-protocol-")
+                .tempdir()
+        })
+        .or_panic("a temporary directory");
         Self::create(dir, contents)
     }
 
@@ -1954,7 +1956,7 @@ mod host_media {
 
     #[test]
     fn every_way_a_file_can_fail_gets_the_identical_reply() {
-        let dir = tempfile::tempdir().or_panic("a temporary directory");
+        let dir = freminal_common::test_temp::tempdir().or_panic("a temporary directory");
         let missing = dir.path().join("missing.bin");
         let not_png = TempFile::with_contents(b"this is not an image");
         let wide_png = TempFile::with_contents(&png_bytes(10_001, 1, RED));

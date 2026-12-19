@@ -478,7 +478,7 @@ mod tests {
 
     /// A repository with one released version and the given fragments.
     fn repository(fragments: &[(&str, String)]) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         fs::create_dir_all(dir.path().join(VERSIONS_DIR)).unwrap();
         fs::create_dir_all(dir.path().join(FRAGMENTS_DIR)).unwrap();
         fs::write(dir.path().join(VERSIONS_DIR).join("v0.13.1.toml"), RELEASED).unwrap();
@@ -491,7 +491,7 @@ mod tests {
 
     #[test]
     fn a_failed_fill_removes_the_new_file_and_returns_the_original_error() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("new.toml");
         let error = write_new_file_with(&path, |file| {
             file.write_all(b"partial")?;
@@ -507,7 +507,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failed_fill_that_cannot_be_cleaned_up_reports_both_failures() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("new.toml");
         let error = write_new_file_with(&path, |_file| {
             // Replace the file with a non-empty directory, which
@@ -530,7 +530,7 @@ mod tests {
 
     #[test]
     fn a_successful_fill_keeps_the_new_file() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("new.toml");
         write_new_file(&path, "text").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "text");
@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn writing_over_an_existing_file_is_refused_and_leaves_it_alone() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("new.toml");
         fs::write(&path, "old").unwrap();
         let error = write_new_file_with(&path, |_| Ok(())).unwrap_err();

@@ -618,7 +618,7 @@ mod tests {
     fn unix_execute_bit_makes_a_file_target_refused() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let file = dir.path().join("payload.txt");
         std::fs::write(&file, b"data").expect("write");
         let url = file_url(&file);
@@ -645,7 +645,7 @@ mod tests {
     fn unix_directories_and_missing_paths_are_not_treated_as_executables() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         // Directories always carry execute bits; they open in the file manager.
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755))
             .expect("chmod");

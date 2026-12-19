@@ -1715,7 +1715,7 @@ mod tests {
 
     #[test]
     fn writer_empty_recording() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("test.frec");
         let metadata = test_metadata();
 
@@ -1736,7 +1736,7 @@ mod tests {
 
     #[test]
     fn writer_round_trip_events() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("test.frec");
         let metadata = test_metadata();
 
@@ -1791,7 +1791,7 @@ mod tests {
 
     #[test]
     fn writer_seek_index_intervals() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("test.frec");
         let metadata = test_metadata();
 
@@ -1824,7 +1824,7 @@ mod tests {
 
     #[test]
     fn writer_event_ordering_preserved() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("test.frec");
         let metadata = test_metadata();
 
@@ -1857,7 +1857,7 @@ mod tests {
     /// round-trip through the writer thread and parser.
     #[test]
     fn integration_mixed_event_types() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("mixed.frec");
         let metadata = test_metadata();
 
@@ -1968,7 +1968,7 @@ mod tests {
     fn recording_file_is_owner_only_on_unix() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("private.frec");
         let (handle, mut join) = start_recording(&path, test_metadata(), 64).unwrap();
         drop(handle);
@@ -1986,7 +1986,7 @@ mod tests {
     fn existing_wide_recording_file_is_tightened_to_owner_only() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("old.frec");
         std::fs::write(&path, b"stale contents from an earlier run").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -2120,7 +2120,7 @@ mod tests {
 
     #[test]
     fn recording_context_emit_input_redacts_only_while_echo_is_off() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("redact.frec");
         let (handle, mut join) = start_recording(&path, test_metadata(), 64).unwrap();
         let echo_off = std::sync::atomic::AtomicBool::new(false);

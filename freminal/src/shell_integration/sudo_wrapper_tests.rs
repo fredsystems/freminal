@@ -94,7 +94,7 @@ fn run_sudo_after(
     postlude: &str,
     args: &[&str],
 ) -> String {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
     let resources = tmp.path().join("resources");
     assert!(!sync_to_disk(&resources).has_errors());
 
@@ -420,7 +420,7 @@ fn fish_does_not_clobber_an_existing_sudo_function() {
 /// The wrapper is freminal's own code: its block cites no third-party source.
 #[test]
 fn sudo_blocks_name_no_third_party_source() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
     assert!(!sync_to_disk(tmp.path()).has_errors());
     for shell in TestShell::ALL {
         let text = std::fs::read_to_string(Path::new(tmp.path()).join(shell.script()))

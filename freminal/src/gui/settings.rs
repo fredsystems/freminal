@@ -4085,12 +4085,11 @@ mod tests {
     fn open_without_managed_by_writable_config_is_not_read_only() {
         // Use a writable temp file as the config path so the writability
         // check passes.
-        let dir = std::env::temp_dir().join("freminal_test_settings_writable");
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("config.toml");
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
         std::fs::write(&path, "version = 1\n").unwrap();
 
-        let mut modal = SettingsModal::new(Some(path.clone()));
+        let mut modal = SettingsModal::new(Some(path));
         let live = Config::default();
         modal.open(&live, Vec::new(), false);
 
@@ -4099,10 +4098,6 @@ mod tests {
             modal.read_only_reason.is_none(),
             "should not be read-only for a writable config"
         );
-
-        // Cleanup
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_dir(&dir);
     }
 
     #[cfg(unix)]
@@ -4110,13 +4105,12 @@ mod tests {
     fn open_with_readonly_config_file_sets_read_only_reason() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join("freminal_test_settings_readonly");
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("readonly.toml");
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let path = dir.path().join("readonly.toml");
         std::fs::write(&path, "version = 1\n").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
 
-        let mut modal = SettingsModal::new(Some(path.clone()));
+        let mut modal = SettingsModal::new(Some(path));
         let live = Config::default();
         modal.open(&live, Vec::new(), false);
 
@@ -4130,11 +4124,6 @@ mod tests {
             reason.contains("read-only"),
             "banner should mention read-only: {reason}"
         );
-
-        // Cleanup: restore permissions so we can delete
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_dir(&dir);
     }
 
     #[test]
@@ -4198,7 +4187,7 @@ mod tests {
     /// Open a modal writing to a throwaway config path, so the commit paths
     /// can be exercised without touching the user's real config.
     fn modal_with_temp_config() -> (SettingsModal, tempfile::TempDir) {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("config.toml");
         let mut modal = SettingsModal::new(Some(path));
         modal.open(&Config::default(), Vec::new(), false);
@@ -4279,7 +4268,7 @@ mod tests {
     /// surface the error -- the same contract the OK path has.
     #[test]
     fn a_failed_apply_keeps_the_dialog_open_and_stays_dirty() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         // A directory where the config file should be: writing must fail.
         let path = dir.path().join("unwritable");
         std::fs::create_dir(&path).expect("create blocking dir");
@@ -4527,7 +4516,7 @@ mod tests {
     /// resolves to that very file, and selects it again.
     #[test]
     fn startup_layout_picker_value_resolves_to_a_file_named_like_a_path() {
-        let dir = tempfile::tempdir().expect("a temp dir");
+        let dir = freminal_common::test_temp::tempdir().expect("a temp dir");
         let path = dir.path().join("dev.toml.toml");
         std::fs::write(&path, "[layout]\nname = \"Dev Layout\"\n").expect("write the layout");
         let mut modal = SettingsModal::new(None);
