@@ -1075,7 +1075,14 @@ fn feature_query_value(
                 KittyTransmission::Direct => None,
                 KittyTransmission::File => Some("f".to_owned()),
                 KittyTransmission::TempFile => Some("t".to_owned()),
+                #[cfg(not(target_os = "openbsd"))]
                 KittyTransmission::SharedMemory => Some("s".to_owned()),
+                // OpenBSD refuses every `t=s` transmission: its libc
+                // `shm_open` opens a predictable path under `/tmp` that can
+                // be pre-created as a FIFO, and rejects `O_NONBLOCK`, so the
+                // open could block forever. A refused medium is not reported.
+                #[cfg(target_os = "openbsd")]
+                KittyTransmission::SharedMemory => None,
             }
         }
         b'v' if loads_image_data(action) || action == AnimationControl => {
@@ -2323,9 +2330,15 @@ mod tests {
                     format!("Gi=31,e={target};OK"),
                     "t={medium} is omitted while file media are refused (e={target})"
                 );
+                // OpenBSD refuses `t=s` whatever the policy says.
+                let expected = if cfg!(target_os = "openbsd") && medium == "s" {
+                    format!("Gi=31,e={target};OK")
+                } else {
+                    format!("Gi=31,e={target},t={letter};OK")
+                };
                 assert_eq!(
                     feature_reply_with(&query, KittyFileTransmission::Allowed),
-                    format!("Gi=31,e={target},t={letter};OK"),
+                    expected,
                     "t={medium} is reported once file media are allowed (e={target})"
                 );
             }

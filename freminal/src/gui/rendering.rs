@@ -20,6 +20,7 @@ use freminal_terminal_emulator::io::{GuiReply, InputEvent, WindowCommand, Window
 
 use crate::gui::chrome_style;
 use crate::gui::clipboard_reads::Osc52Query;
+use crate::gui::consent::{ConsentArrival, ConsentOrigin, ConsentWireEvent, ReplyPath};
 use crate::gui::notifications::{NotificationRequest, Osc99Control};
 use crate::gui::osc99::{
     Osc99ControlRequest, Osc99DisplayRequest, Osc99IconPrime, Osc99PaneContext, Osc99Request,
@@ -147,6 +148,8 @@ pub(super) struct WindowManipFlags {
     /// Where this pane's OSC 99 requests come from and the pane's state this
     /// frame, stamped onto every collected OSC 99 request.
     pub osc99: Osc99PaneContext,
+    /// The tab and pane this pane's consent requests are stamped with.
+    pub consent_origin: ConsentOrigin,
 }
 
 /// Whether window-mutating XTWINOPS operations (`CSI Ps ; Ps ; Ps t`) are
@@ -224,7 +227,9 @@ const fn is_mutating_window_op(op: &WindowManipulation) -> bool {
         | WindowManipulation::Notification { .. }
         | WindowManipulation::Notification99(_)
         | WindowManipulation::Osc99Control { .. }
-        | WindowManipulation::Osc99CacheIcon { .. } => false,
+        | WindowManipulation::Osc99CacheIcon { .. }
+        | WindowManipulation::RequestConsent { .. }
+        | WindowManipulation::WithdrawConsent(_) => false,
     }
 }
 
@@ -574,6 +579,7 @@ pub(super) fn handle_window_manipulation(
     notifications: &mut Vec<NotificationRequest>,
     osc99_requests: &mut Vec<Osc99Request>,
     osc52_events: &mut Osc52Events,
+    consent_events: &mut Vec<ConsentWireEvent>,
 ) -> bool {
     // Whether the shell set (or restored) a title during this frame.  Used
     // by the caller to clear any user-assigned custom tab name, so
@@ -968,6 +974,39 @@ pub(super) fn handle_window_manipulation(
             WindowManipulation::Osc99CacheIcon { key, data } => {
                 osc99_requests.push(Osc99Request::PrimeIcon(Osc99IconPrime { key, data }));
             }
+            // A protocol consent request. Queued in the owning window by the
+            // caller, with a `Weak` path back to this pane so a closed pane's
+            // PTY consumer is not kept alive. A window without focus asks the
+            // OS for the user's attention, since the prompt cannot be seen
+            // otherwise.
+            WindowManipulation::RequestConsent {
+                id,
+                protocol,
+                session,
+            } => {
+                consent_events.push(ConsentWireEvent::Request(ConsentArrival {
+                    origin: flags.consent_origin,
+                    reply: ReplyPath::new(reply_tx),
+                    id,
+                    protocol,
+                    session,
+                }));
+                if !flags.window_focused {
+                    effects.push(ViewportEffect::Command(
+                        egui::ViewportCommand::RequestUserAttention(
+                            egui::UserAttentionType::Informational,
+                        ),
+                    ));
+                }
+            }
+            // The emulator no longer needs an answer: the prompt goes without
+            // one.
+            WindowManipulation::WithdrawConsent(id) => {
+                consent_events.push(ConsentWireEvent::Withdraw {
+                    origin: flags.consent_origin,
+                    id,
+                });
+            }
         }
     }
     shell_set_title
@@ -1121,6 +1160,7 @@ mod window_manipulation_reply_tests {
             window_focused: true,
             is_only_pane: true,
             window_ops: WindowOpsPolicy::Refused,
+            consent_origin: crate::gui::consent::ConsentOrigin::first_for_test(),
             osc99,
         };
         drain_commands_with_flags(commands, &flags)
@@ -1147,6 +1187,7 @@ mod window_manipulation_reply_tests {
         let mut notifications = Vec::new();
         let mut osc99_requests = Vec::new();
         let mut osc52_events = Osc52Events::default();
+        let mut consent_events = Vec::new();
 
         let ctx = egui::Context::default();
         // No painter here, so the egui `TexturesDelta` drop-bomb must be
@@ -1171,6 +1212,7 @@ mod window_manipulation_reply_tests {
                 &mut notifications,
                 &mut osc99_requests,
                 &mut osc52_events,
+                &mut consent_events,
             );
             // A frame applies the effects it drained, so the egui output shows them.
             for effect in effects {
@@ -1234,6 +1276,7 @@ mod window_manipulation_reply_tests {
             window_focused: true,
             is_only_pane: true,
             window_ops: WindowOpsPolicy::Refused,
+            consent_origin: crate::gui::consent::ConsentOrigin::first_for_test(),
             osc99: test_osc99_context(),
         };
         let mut bell_active = false;
@@ -1241,6 +1284,7 @@ mod window_manipulation_reply_tests {
         let mut notifications = Vec::new();
         let mut osc99_requests = Vec::new();
         let mut osc52_events = Osc52Events::default();
+        let mut consent_events = Vec::new();
 
         let ctx = egui::Context::default();
         // No painter here: defuse the `TexturesDelta` drop-bomb (A2 in
@@ -1269,6 +1313,7 @@ mod window_manipulation_reply_tests {
                 &mut notifications,
                 &mut osc99_requests,
                 &mut osc52_events,
+                &mut consent_events,
             );
             // A frame applies the effects it drained, so the egui output shows them.
             for effect in effects {
@@ -1303,6 +1348,7 @@ mod window_manipulation_reply_tests {
             window_focused: focus.is_focused(),
             is_only_pane: true,
             window_ops: WindowOpsPolicy::Refused,
+            consent_origin: crate::gui::consent::ConsentOrigin::first_for_test(),
             osc99: test_osc99_context(),
         };
         let mut title_stack = TitleStack::new();
@@ -1313,6 +1359,7 @@ mod window_manipulation_reply_tests {
         let mut notifications = Vec::new();
         let mut osc99_requests = Vec::new();
         let mut osc52_events = Osc52Events::default();
+        let mut consent_events = Vec::new();
 
         let ctx = egui::Context::default();
         let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -1335,6 +1382,7 @@ mod window_manipulation_reply_tests {
                 &mut notifications,
                 &mut osc99_requests,
                 &mut osc52_events,
+                &mut consent_events,
             );
             // A frame applies the effects it drained, so the egui output shows them.
             for effect in effects {
@@ -1389,6 +1437,7 @@ mod window_manipulation_reply_tests {
             window_focused: true,
             is_only_pane: true,
             window_ops: WindowOpsPolicy::Refused,
+            consent_origin: crate::gui::consent::ConsentOrigin::first_for_test(),
             osc99: test_osc99_context(),
         };
         let mut title_stack = TitleStack::new();
@@ -1399,6 +1448,7 @@ mod window_manipulation_reply_tests {
         let mut notifications = Vec::new();
         let mut osc99_requests = Vec::new();
         let mut osc52_events = Osc52Events::default();
+        let mut consent_events = Vec::new();
 
         let ctx = egui::Context::default();
         let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -1421,6 +1471,7 @@ mod window_manipulation_reply_tests {
                 &mut notifications,
                 &mut osc99_requests,
                 &mut osc52_events,
+                &mut consent_events,
             );
             // A frame applies the effects it drained, so the egui output shows them.
             for effect in effects {
@@ -1512,6 +1563,7 @@ mod window_manipulation_reply_tests {
                 window_focused,
                 is_only_pane: true,
                 window_ops: WindowOpsPolicy::Refused,
+                consent_origin: crate::gui::consent::ConsentOrigin::first_for_test(),
                 osc99: test_osc99_context(),
             };
             assert_eq!(
@@ -1953,6 +2005,7 @@ mod window_manipulation_reply_tests {
             window_focused: true,
             is_only_pane: true,
             window_ops: WindowOpsPolicy::Refused,
+            consent_origin: crate::gui::consent::ConsentOrigin::first_for_test(),
             osc99: test_osc99_context(),
         };
         let drained = drain_commands_with_flags(
@@ -2134,6 +2187,7 @@ mod window_manipulation_reply_tests {
             window_focused: true,
             is_only_pane: true,
             window_ops: policy,
+            consent_origin: crate::gui::consent::ConsentOrigin::first_for_test(),
             osc99: test_osc99_context(),
         };
         let mut title_stack = TitleStack::new();
@@ -2144,6 +2198,7 @@ mod window_manipulation_reply_tests {
         let mut notifications = Vec::new();
         let mut osc99_requests = Vec::new();
         let mut osc52_events = Osc52Events::default();
+        let mut consent_events = Vec::new();
 
         let mut raw = egui::RawInput::default();
         let viewport = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
@@ -2173,6 +2228,7 @@ mod window_manipulation_reply_tests {
                 &mut notifications,
                 &mut osc99_requests,
                 &mut osc52_events,
+                &mut consent_events,
             );
             // A frame applies the effects it drained, so the egui output shows them.
             for effect in effects {
@@ -2809,6 +2865,7 @@ mod empty_channel_tests {
             window_focused: true,
             is_only_pane: true,
             window_ops: WindowOpsPolicy::Refused,
+            consent_origin: crate::gui::consent::ConsentOrigin::first_for_test(),
             osc99: Osc99PaneContext {
                 origin: Osc99Origin {
                     window_id: WindowId::for_test(1),
@@ -2850,6 +2907,7 @@ mod empty_channel_tests {
                 &mut Vec::new(),
                 &mut Vec::new(),
                 &mut Osc52Events::default(),
+                &mut Vec::new(),
             )
         };
 

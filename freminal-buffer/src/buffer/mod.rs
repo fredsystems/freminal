@@ -60,6 +60,8 @@ mod command_block_log;
 mod compression;
 mod cursor;
 mod erase;
+#[cfg(test)]
+mod erase_to_scrollback_tests;
 mod eviction;
 mod flatten;
 #[cfg(test)]

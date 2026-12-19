@@ -8,8 +8,18 @@ description = '''
 The whole body is the notification text; there is no separate title. Routed
 through the `[notifications]` config (the `osc_9` toggle) to the same
 per-platform backend as OSC 777 and OSC 99.
+
+A body that starts with a ConEmu sub-command number from 1 to 12 (without a
+leading zero) followed by `;` or the end of the body is never shown as a
+notification. `9;4` reports progress (see `OSC 9 ; 4`) and `9;9`
+reports the working directory (see `OSC 9 ; 9`); the other
+sub-commands are ignored. Text such as `12ab` or `0;x` is still a notification.
 '''
 
 [[reference]]
 source = "iterm2-escape-codes"
 section = "Post a notification"
+
+[[reference]]
+source = "conemu-ansi-escape-codes"
+anchor = "ConEmu_specific_OSC"

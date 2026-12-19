@@ -1,0 +1,7 @@
+kind = "changed"
+area = "ui"
+summary = "Confirmation prompts now appear one at a time, and a close confirmation appears in front of any other prompt."
+details = """
+Paste, broadcast and close confirmations used to be able to share the screen. They now queue, and
+asking to close a pane, tab or window shows its confirmation at once.
+"""

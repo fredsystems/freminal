@@ -22,14 +22,18 @@
 //! (`9;4;<state>[;<value>]`). A valid progress report produces an
 //! [`AnsiOscType::Progress`] carrying a typed
 //! [`freminal_common::buffer_states::progress::ProgressUpdate`] instead of a
-//! notification; a `4;`-prefixed body that does not match the progress wire
-//! form falls through and remains ordinary OSC 9 notification text.
+//! notification; a malformed `4` sub-command is discarded. Any body that
+//! begins with a `ConEmu` sub-command number (`1`-`12`, alone or followed by
+//! `;`) is never a notification: `9;9;<path>` reports the working directory
+//! as an [`AnsiOscType::ConEmuWorkingDirectory`] and the other numbers are
+//! ignored.
 //!
 //! Wire formats:
 //!
 //! ```text
 //! OSC 9 ; <body>                                        ST   (iTerm2 / WezTerm)
 //! OSC 9 ; 4 ; <state> [ ; <value> ]                     ST   (ConEmu progress)
+//! OSC 9 ; 9 ; <path>                                    ST   (ConEmu working directory)
 //! OSC 777 ; notify ; <title> ; <body>                   ST   (urxvt)
 //! OSC 99  ; <colon-sep key=value metadata> ; <payload>  ST   (kitty)
 //! ```
@@ -51,9 +55,11 @@ use freminal_common::buffer_states::terminal_output::TerminalOutput;
 /// Handle OSC 9 (`iTerm2` / `WezTerm` notification).
 ///
 /// The entire payload after the leading `9;` is the notification body unless
-/// it is the conflicting `ConEmu` progress-report form `9;4;<state>[;<value>]`,
-/// in which case it is parsed into a typed [`ProgressUpdate`] and emitted as
-/// [`AnsiOscType::Progress`] instead. An empty notification body
+/// it begins with a `ConEmu` sub-command number (see [`conemu_sub_command`]).
+/// Sub-commands are never notifications: the progress form
+/// `9;4;<state>[;<value>]` becomes an [`AnsiOscType::Progress`] when valid,
+/// `9;9;<path>` becomes an [`AnsiOscType::ConEmuWorkingDirectory`], and the
+/// rest produce nothing. An empty notification body
 /// is silently consumed (nothing useful to display).
 pub(super) fn handle_osc_notify_9(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
     // raw_params looks like: b"9;Build finished"
@@ -67,14 +73,10 @@ pub(super) fn handle_osc_notify_9(raw_params: &[u8], output: &mut Vec<TerminalOu
     };
 
     let body_bytes = &raw_params[first_semi + 1..];
-    if body_bytes.starts_with(b"4;")
-        && let Some(update) = parse_conemu_progress_report(body_bytes)
-    {
-        output.push(TerminalOutput::OscResponse(AnsiOscType::Progress(update)));
+    if let Some(sub_command) = conemu_sub_command(body_bytes) {
+        handle_conemu_sub_command(sub_command, body_bytes, raw_params, output);
         return;
     }
-    // A `4;`-prefixed body that doesn't match the progress wire form falls
-    // through: it is ordinary notification text.
 
     let Some(body) = decode_utf8(body_bytes, raw_params) else {
         return;
@@ -95,6 +97,73 @@ pub(super) fn handle_osc_notify_9(raw_params: &[u8], output: &mut Vec<TerminalOu
     }));
 }
 
+/// The `ConEmu` sub-command number an OSC 9 body begins with, if any.
+///
+/// A body is a sub-command when it starts with a number in `1..=12` written
+/// without a leading zero, followed by `;` or the end of the body. So `9`,
+/// `9;x` and `12;` are sub-commands, while `12ab`, `13;x`, `0;x`, `01;x` and
+/// the empty body are ordinary notification text.
+fn conemu_sub_command(body: &[u8]) -> Option<u8> {
+    let digits = body.iter().take_while(|b| b.is_ascii_digit()).count();
+    if !matches!(body.get(digits), None | Some(b';')) {
+        return None;
+    }
+    match &body[..digits] {
+        [d @ b'1'..=b'9'] => Some(d - b'0'),
+        b"10" => Some(10),
+        b"11" => Some(11),
+        b"12" => Some(12),
+        _ => None,
+    }
+}
+
+/// Act on a `ConEmu` sub-command carried by an OSC 9 body.
+///
+/// Sub-commands are never notifications. `4` is a progress report when valid
+/// and discarded otherwise, `9` reports the working directory, and every
+/// other number is ignored.
+fn handle_conemu_sub_command(
+    sub_command: u8,
+    body_bytes: &[u8],
+    raw_params: &[u8],
+    output: &mut Vec<TerminalOutput>,
+) {
+    match sub_command {
+        4 => {
+            if let Some(update) = parse_conemu_progress_report(body_bytes) {
+                output.push(TerminalOutput::OscResponse(AnsiOscType::Progress(update)));
+            } else {
+                tracing::debug!(
+                    "OSC 9;4: malformed progress report (ignored): recent='{}'",
+                    lossy_sequence_for_log_bounded(raw_params)
+                );
+            }
+        }
+        9 => {
+            // `9` alone carries no path; `9;` carries an empty one, which the
+            // handler rejects like any other invalid path.
+            let Some(path_bytes) = body_bytes.strip_prefix(b"9;") else {
+                tracing::debug!("OSC 9;9: missing working directory (ignored)");
+                return;
+            };
+            let Some(path) = decode_utf8(path_bytes, raw_params) else {
+                // An undecodable report is dropped without touching the stored
+                // directory, as OSC 7's undecodable text is.
+                return;
+            };
+            output.push(TerminalOutput::OscResponse(
+                AnsiOscType::ConEmuWorkingDirectory(path),
+            ));
+        }
+        _ => {
+            tracing::debug!(
+                "OSC 9;{sub_command}: ConEmu sub-command not supported (ignored): recent='{}'",
+                lossy_sequence_for_log_bounded(raw_params)
+            );
+        }
+    }
+}
+
 /// Parse the `ConEmu` / Windows Terminal progress sub-protocol
 /// `4;<state>[;<value>]` into a typed [`ProgressUpdate`].
 ///
@@ -107,21 +176,19 @@ pub(super) fn handle_osc_notify_9(raw_params: &[u8], output: &mut Vec<TerminalOu
 /// requirement. The ghostty reference documents only `4;<s>` and
 /// `4;<s>;<v>`; Windows Terminal documents `4;<state>;<progress>` and says
 /// state 3 ignores `<progress>`. Neither describes an empty value field.
-/// It is accepted because the alternative, which a stricter rule that rejected
-/// the empty field produced, is to show the raw text `4;1;` as an OSC 9 desktop
-/// notification, and that is never what a sender writing a `4;<state>`
-/// prefix meant. The widening is intentional: do not restore the
-/// rejection on the assumption that this is a regression.
+/// It is accepted because a stricter rule that rejected the empty field would
+/// discard `4;1;`, and a sender writing a `4;<state>;` prefix meant a progress
+/// update. The widening is intentional: do not restore the rejection on the
+/// assumption that this is a regression.
 ///
 /// Leniency stops at the value field. An empty *state* field (`4;`) is
-/// still rejected, so the set of bodies taken away from notification text
-/// stays limited to ones that begin with a valid state digit.
+/// still rejected, and so discarded.
 ///
 /// Returns `None` when the payload does not match the progress-report wire
 /// form — including an empty or out-of-range state field, a trailing field
 /// beyond `s;v`, a non-numeric value, or a value outside `0..=100` — in
-/// which case the caller must treat the entire body as ordinary OSC 9
-/// notification text rather than silently dropping it.
+/// which case the caller discards the sequence: a body that starts with the
+/// progress sub-command is never shown as a notification.
 fn parse_conemu_progress_report(payload: &[u8]) -> Option<ProgressUpdate> {
     let mut fields = payload.split(|&byte| byte == b';');
     let subcommand = fields.next()?;
@@ -456,8 +523,8 @@ mod tests {
     // ── Empty value field spelling (deliberate leniency) ─────────────────
     //
     // Neither the ghostty reference nor the Windows Terminal docs describe
-    // an empty value field (`9;4;<state>;`). We accept it rather than show
-    // it as notification text; see the doc comment on
+    // an empty value field (`9;4;<state>;`). We accept it rather than discard
+    // it; see the doc comment on
     // `parse_conemu_progress_report`. Each test below pairs with the
     // omitted-value test for the same state above, showing both spellings
     // resolve identically.
@@ -515,30 +582,23 @@ mod tests {
     }
 
     #[test]
-    fn osc9_invalid_progress_form_remains_notification_text() {
+    fn osc9_invalid_progress_form_is_discarded() {
         let output = feed_osc(b"9;4;build finished\x07");
-        let (source, title, body) = expect_notify(&output);
-        assert_eq!(source, OscNotifySource::Osc9);
-        assert_eq!(*title, None);
-        assert_eq!(body, "4;build finished");
+        assert!(output.is_empty(), "got: {output:?}");
     }
 
     #[test]
-    fn osc9_progress_above_100_remains_notification_text() {
+    fn osc9_progress_above_100_is_discarded() {
         let output = feed_osc(b"9;4;1;101\x07");
-        let (source, title, body) = expect_notify(&output);
-        assert_eq!(source, OscNotifySource::Osc9);
-        assert_eq!(*title, None);
-        assert_eq!(body, "4;1;101");
+        assert!(output.is_empty(), "got: {output:?}");
+        let output = feed_osc(b"9;4;99\x07");
+        assert!(output.is_empty(), "got: {output:?}");
     }
 
     #[test]
-    fn osc9_progress_state_out_of_range_remains_notification_text() {
+    fn osc9_progress_state_out_of_range_is_discarded() {
         let output = feed_osc(b"9;4;5;10\x07");
-        let (source, title, body) = expect_notify(&output);
-        assert_eq!(source, OscNotifySource::Osc9);
-        assert_eq!(*title, None);
-        assert_eq!(body, "4;5;10");
+        assert!(output.is_empty(), "got: {output:?}");
     }
 
     #[test]
@@ -552,64 +612,165 @@ mod tests {
     }
 
     #[test]
-    fn osc9_progress_extra_field_remains_notification_text() {
+    fn osc9_progress_extra_field_is_discarded() {
         let output = feed_osc(b"9;4;1;50;extra\x07");
-        let (source, title, body) = expect_notify(&output);
-        assert_eq!(source, OscNotifySource::Osc9);
-        assert_eq!(*title, None);
-        assert_eq!(body, "4;1;50;extra");
+        assert!(output.is_empty(), "got: {output:?}");
     }
 
     #[test]
-    fn osc9_progress_numeric_extra_field_remains_notification_text() {
-        // `9;4;1;50;7` — a third, purely numeric field is still one field
-        // too many (`s;v` is the maximum), so it must fall through exactly
-        // like the non-numeric-extra-field case above.
+    fn osc9_progress_numeric_extra_field_is_discarded() {
+        // A third, purely numeric field is still one field too many
+        // (`s;v` is the maximum).
         let output = feed_osc(b"9;4;1;50;7\x07");
-        let (source, title, body) = expect_notify(&output);
-        assert_eq!(source, OscNotifySource::Osc9);
-        assert_eq!(*title, None);
-        assert_eq!(body, "4;1;50;7");
+        assert!(output.is_empty(), "got: {output:?}");
     }
 
     #[test]
-    fn osc9_progress_non_numeric_value_remains_notification_text() {
+    fn osc9_progress_non_numeric_value_is_discarded() {
         let output = feed_osc(b"9;4;1;abc\x07");
-        let (source, title, body) = expect_notify(&output);
-        assert_eq!(source, OscNotifySource::Osc9);
-        assert_eq!(*title, None);
-        assert_eq!(body, "4;1;abc");
+        assert!(output.is_empty(), "got: {output:?}");
+        let output = feed_osc(b"9;4;x\x07");
+        assert!(output.is_empty(), "got: {output:?}");
     }
 
     #[test]
-    fn osc9_progress_absent_state_field_remains_notification_text() {
-        // `9;4` — no second `;` at all, so the notification body is
-        // exactly `"4"`. `body_bytes.starts_with(b"4;")` in
-        // `handle_osc_notify_9` requires the semicolon, so this never even
-        // reaches `parse_conemu_progress_report` — it is ordinary OSC 9
-        // notification text from the start.
+    fn osc9_progress_absent_state_field_is_discarded() {
+        // Bare `9;4` is the progress sub-command with no state.
         let output = feed_osc(b"9;4\x07");
-        let (source, title, body) = expect_notify(&output);
-        assert_eq!(source, OscNotifySource::Osc9);
-        assert_eq!(*title, None);
-        assert_eq!(body, "4");
+        assert!(output.is_empty(), "got: {output:?}");
     }
 
     #[test]
-    fn osc9_progress_empty_state_field_remains_notification_text() {
-        // `9;4;` — the STATE field is present but empty. The empty-field
-        // leniency only applies to the *value* field (e.g. `9;4;1;`,
-        // which is now accepted — see
-        // `osc9_progress_empty_value_field_is_accepted_as_progress`).
-        // `parse_conemu_progress_report` still requires `state` to match
-        // `[b'0'..=b'4']`, exactly one byte in range; an empty slice never
-        // matches, so this falls through to notification text with the
-        // full `"4;"` body preserved.
+    fn osc9_progress_empty_state_field_is_discarded() {
+        // The empty-field leniency only applies to the *value* field
+        // (`9;4;1;`); an empty state never matches.
         let output = feed_osc(b"9;4;\x07");
-        let (source, title, body) = expect_notify(&output);
-        assert_eq!(source, OscNotifySource::Osc9);
-        assert_eq!(*title, None);
-        assert_eq!(body, "4;");
+        assert!(output.is_empty(), "got: {output:?}");
+    }
+
+    // ── ConEmu sub-commands ──────────────────────────────────────────────
+
+    #[test]
+    fn conemu_sub_command_detection_table() {
+        for n in 1..=12_u8 {
+            let bare = n.to_string();
+            assert_eq!(super::conemu_sub_command(bare.as_bytes()), Some(n), "{n}");
+            let semi = format!("{n};");
+            assert_eq!(super::conemu_sub_command(semi.as_bytes()), Some(n), "{n};");
+            let args = format!("{n};arg;more");
+            assert_eq!(
+                super::conemu_sub_command(args.as_bytes()),
+                Some(n),
+                "{args}"
+            );
+        }
+        for text in [
+            "",
+            "0",
+            "0;x",
+            "01;x",
+            "012",
+            "13;x",
+            "13",
+            "12ab",
+            "10x",
+            "1a",
+            "100;x",
+            "Build finished",
+            ";9",
+            " 9;x",
+            "4 ;x",
+        ] {
+            assert_eq!(super::conemu_sub_command(text.as_bytes()), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn osc9_sub_commands_never_notify() {
+        for n in 1..=12_u8 {
+            for body in [format!("{n}"), format!("{n};"), format!("{n};arg;more")] {
+                let raw = format!("9;{body}\x07");
+                let output = feed_osc(raw.as_bytes());
+                for item in &output {
+                    assert!(
+                        !matches!(
+                            item,
+                            TerminalOutput::OscResponse(AnsiOscType::Notify { .. })
+                        ),
+                        "{raw:?} produced a notification: {output:?}"
+                    );
+                }
+                if n != 9 {
+                    // None of these bodies is a valid progress report, and
+                    // only `9` reports a working directory.
+                    assert!(output.is_empty(), "{raw:?} produced: {output:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn osc9_bare_progress_sub_command_is_discarded() {
+        for raw in [&b"9;4\x07"[..], b"9;4;\x07", b"9;4;1;101\x07", b"9;4;x\x07"] {
+            assert!(feed_osc(raw).is_empty(), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn osc9_working_directory_emits_the_raw_path() {
+        let output = feed_osc(b"9;9;/abs/path\x07");
+        assert_eq!(
+            output,
+            [TerminalOutput::OscResponse(
+                AnsiOscType::ConEmuWorkingDirectory("/abs/path".to_owned())
+            )]
+        );
+    }
+
+    #[test]
+    fn osc9_working_directory_keeps_quotes_and_semicolons() {
+        let output = feed_osc(b"9;9;\"/a;b\"\x1b\\");
+        assert_eq!(
+            output,
+            [TerminalOutput::OscResponse(
+                AnsiOscType::ConEmuWorkingDirectory("\"/a;b\"".to_owned())
+            )]
+        );
+    }
+
+    #[test]
+    fn osc9_working_directory_empty_path_is_forwarded_for_rejection() {
+        let output = feed_osc(b"9;9;\x07");
+        assert_eq!(
+            output,
+            [TerminalOutput::OscResponse(
+                AnsiOscType::ConEmuWorkingDirectory(String::new())
+            )]
+        );
+    }
+
+    #[test]
+    fn osc9_working_directory_without_path_is_ignored() {
+        assert_eq!(feed_osc(b"9;9\x07"), []);
+    }
+
+    #[test]
+    fn osc9_working_directory_non_utf8_is_ignored() {
+        let mut output = Vec::new();
+        super::handle_osc_notify_9(b"9;9;/a\xFF", &mut output);
+        assert_eq!(output, []);
+    }
+
+    #[test]
+    fn osc9_text_not_starting_with_a_sub_command_still_notifies() {
+        for text in ["12ab", "13;hello", "0;x", "01;x", "Build finished", "10x"] {
+            let raw = format!("9;{text}\x07");
+            let output = feed_osc(raw.as_bytes());
+            let (source, title, body) = expect_notify(&output);
+            assert_eq!(source, OscNotifySource::Osc9, "{text:?}");
+            assert_eq!(*title, None, "{text:?}");
+            assert_eq!(body, text);
+        }
     }
 
     #[test]

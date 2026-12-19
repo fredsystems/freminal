@@ -1,0 +1,471 @@
+//! The protocol consent prompt.
+//!
+//! A program running in a pane (file transfer, kitty clipboard) asks the
+//! user's permission through the emulator. The request travels to the GUI as
+//! a window command, is queued here with the pane it came from, and the
+//! user's answer travels back on that pane's input channel only.
+//!
+//! Everything the program supplied (paths, a name) is shown as the program's
+//! claim. A prompt can appear at once while the user is typing into another
+//! pane, so plain `Enter` never allows: `Escape` denies and `Ctrl+Enter`
+//! allows. "Allow for this session" is a button only, and only when the
+//! request offered it.
+
+use std::sync::{Arc, Weak};
+
+use crossbeam_channel::Sender;
+use freminal_common::buffer_states::consent::{
+    ClaimedText, ClipboardLocation, ClipboardOperation, ConsentDecision, ConsentId,
+    ConsentProtocol, SessionChoice, TransferDirection,
+};
+use freminal_terminal_emulator::io::InputEvent;
+
+use super::Decision;
+use super::arming::Arming;
+use crate::gui::panes::PaneId;
+
+/// The widest the prompt body may grow.
+pub(super) const MAX_WIDTH: f32 = 480.0;
+
+/// The label of the confirm button.
+pub(super) const CONFIRM_LABEL: &str = "Allow";
+
+/// The label of the cancel button.
+pub(super) const CANCEL_LABEL: &str = "Deny";
+
+/// The label of the session button, shown only when the request offers it.
+const SESSION_LABEL: &str = "Allow for this session";
+
+/// The pane a request came from. The tab is whichever tab holds that pane
+/// when the prompt is drawn: tabs close and panes move while a prompt waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::gui) struct ConsentOrigin {
+    /// The pane that asked.
+    pub pane_id: PaneId,
+}
+
+#[cfg(test)]
+impl ConsentOrigin {
+    /// The first pane of the first tab, for tests that do not care.
+    pub(in crate::gui) const fn first_for_test() -> Self {
+        Self {
+            pane_id: PaneId::first(),
+        }
+    }
+}
+
+/// The way back to the pane that asked: a weak handle to its input channel, so
+/// a queued prompt never keeps a closed pane's PTY consumer alive.
+#[derive(Debug, Clone)]
+pub(in crate::gui) struct ReplyPath(Weak<Sender<InputEvent>>);
+
+impl ReplyPath {
+    /// A path to the pane whose input channel is `sender`.
+    pub(in crate::gui) fn new(sender: &Arc<Sender<InputEvent>>) -> Self {
+        Self(Arc::downgrade(sender))
+    }
+
+    /// Whether the pane still exists.
+    pub(in crate::gui) fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+
+    /// Send `event` to the pane. Nothing is sent when it is gone.
+    fn send(&self, event: InputEvent) {
+        let Some(sender) = self.0.upgrade() else {
+            return;
+        };
+        if let Err(e) = sender.send(event) {
+            tracing::debug!("consent decision not delivered: {e}");
+        }
+    }
+}
+
+impl PartialEq for ReplyPath {
+    fn eq(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ReplyPath {}
+
+/// How a prompt names the pane that asked.
+///
+/// The positions are freminal's own facts and head the prompt. The titles are
+/// set by programs (a title escape sequence, a program's own name for a
+/// pane), so they appear only on a line of their own, as a claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::gui) struct PromptNames {
+    /// The tab's 1-based position in its window.
+    pub tab_position: usize,
+    /// The pane's 1-based position in its tab.
+    pub pane_position: usize,
+    /// The tab's display name.
+    pub tab_title: ClaimedText,
+    /// The pane's title, empty when it has none.
+    pub pane_title: ClaimedText,
+}
+
+/// A request for a protocol action, as it arrives from a pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::gui) struct ConsentArrival {
+    /// The pane that asked.
+    pub origin: ConsentOrigin,
+    /// The way back to that pane.
+    pub reply: ReplyPath,
+    /// The emulator's id for the request.
+    pub id: ConsentId,
+    /// What is being asked.
+    pub protocol: ConsentProtocol,
+    /// Whether "allow for this session" is offered.
+    pub session: SessionChoice,
+}
+
+/// A protocol request awaiting the user's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::gui) struct ProtocolPrompt {
+    arrival: ConsentArrival,
+    names: PromptNames,
+}
+
+impl ProtocolPrompt {
+    /// A prompt for `arrival`, naming the tab and pane it came from.
+    pub(in crate::gui) const fn new(arrival: ConsentArrival, names: PromptNames) -> Self {
+        Self { arrival, names }
+    }
+
+    /// The pane that asked.
+    pub(super) const fn pane(&self) -> PaneId {
+        self.arrival.origin.pane_id
+    }
+
+    /// Replace the names shown with `names`.
+    pub(super) fn set_names(&mut self, names: PromptNames) {
+        if self.names != names {
+            self.names = names;
+        }
+    }
+
+    /// Whether this prompt is for request `id` of `pane`.
+    pub(super) fn is_for(&self, pane: PaneId, id: ConsentId) -> bool {
+        self.arrival.origin.pane_id == pane && self.arrival.id == id
+    }
+
+    /// Whether the pane that asked still exists.
+    pub(super) fn pane_is_alive(&self) -> bool {
+        self.arrival.reply.is_alive()
+    }
+
+    /// Send the user's `decision` to the pane that asked, and to no other.
+    pub(in crate::gui) fn answer(&self, decision: ConsentDecision) {
+        self.arrival.reply.send(InputEvent::Consent {
+            id: self.arrival.id,
+            decision,
+        });
+    }
+
+    /// The window title.
+    pub(super) const fn title(&self) -> &'static str {
+        match self.arrival.protocol {
+            ConsentProtocol::FileTransfer { .. } => "File Transfer Request",
+            ConsentProtocol::Clipboard { .. } => "Clipboard Request",
+        }
+    }
+
+    /// The sentence naming who is asking and what for.
+    pub(super) fn heading(&self) -> String {
+        let who = self.who();
+        match &self.arrival.protocol {
+            ConsentProtocol::FileTransfer {
+                direction: TransferDirection::Send,
+            } => format!("A program in {who} wants to send files to this computer."),
+            ConsentProtocol::FileTransfer {
+                direction: TransferDirection::Receive(_),
+            } => format!("A program in {who} wants to read files from this computer."),
+            ConsentProtocol::Clipboard {
+                operation,
+                location,
+                ..
+            } => {
+                let verb = match operation {
+                    ClipboardOperation::Read => "read",
+                    ClipboardOperation::Write => "write",
+                };
+                let target = match location {
+                    ClipboardLocation::Clipboard => "the clipboard",
+                    ClipboardLocation::Primary => "the primary selection",
+                };
+                format!("A program in {who} wants to {verb} {target}.")
+            }
+        }
+    }
+
+    /// `tab 2, pane 1`: where the request came from, by position only.
+    fn who(&self) -> String {
+        format!(
+            "tab {}, pane {}",
+            self.names.tab_position, self.names.pane_position
+        )
+    }
+
+    /// The titles of the tab and pane, labelled as set by programs. `None`
+    /// when neither has a title.
+    pub(super) fn titles_line(&self) -> Option<String> {
+        let tab = self.names.tab_title.as_str();
+        let pane = self.names.pane_title.as_str();
+        let line = match (tab.is_empty(), pane.is_empty()) {
+            (true, true) => return None,
+            (false, true) => format!("Tab \"{tab}\""),
+            (true, false) => format!("Pane \"{pane}\""),
+            (false, false) => format!("Tab \"{tab}\", pane \"{pane}\""),
+        };
+        Some(format!("{line} (titles set by programs, not checked)"))
+    }
+
+    /// Draw the heading and what the program claimed.
+    pub(super) fn body(&self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new(self.heading()).strong());
+        if let Some(line) = self.titles_line() {
+            ui.colored_label(ui.visuals().weak_text_color(), line);
+        }
+        match &self.arrival.protocol {
+            ConsentProtocol::FileTransfer {
+                direction: TransferDirection::Receive(requested),
+            } => {
+                ui.add_space(8.0);
+                ui.colored_label(
+                    ui.visuals().weak_text_color(),
+                    "It names these paths (the program's claim, not checked):",
+                );
+                for path in requested.paths() {
+                    ui.monospace(path.as_str());
+                }
+                if requested.overflow() > 0 {
+                    ui.label(format!("… and {} more", requested.overflow()));
+                }
+            }
+            ConsentProtocol::Clipboard {
+                name: Some(name), ..
+            } => {
+                ui.add_space(8.0);
+                ui.colored_label(
+                    ui.visuals().weak_text_color(),
+                    format!(
+                        "It calls itself \"{}\" (the program's claim, not checked).",
+                        name.as_str()
+                    ),
+                );
+            }
+            ConsentProtocol::FileTransfer {
+                direction: TransferDirection::Send,
+            }
+            | ConsentProtocol::Clipboard { name: None, .. } => {}
+        }
+    }
+
+    /// Draw "Allow for this session" after the confirm button when the request
+    /// offers it. Clicking it resolves the prompt.
+    pub(super) fn session_button(&self, ui: &mut egui::Ui, arming: Arming) -> Option<Decision> {
+        let button = egui::Button::new(SESSION_LABEL);
+        match self.arrival.session {
+            SessionChoice::Offered if ui.add_enabled(arming == Arming::Armed, button).clicked() => {
+                Some(Decision::ConfirmForSession)
+            }
+            SessionChoice::Offered | SessionChoice::NotOffered => None,
+        }
+    }
+
+    /// Draw the key hint below the button row.
+    pub(super) fn footer(ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "Esc to deny · Ctrl+Enter to allow (after a moment)",
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossbeam_channel::Receiver;
+    use freminal_common::buffer_states::consent::ClaimedText;
+
+    fn arrival_on(
+        protocol: ConsentProtocol,
+        sender: &Arc<Sender<InputEvent>>,
+        id: u64,
+    ) -> ConsentArrival {
+        ConsentArrival {
+            origin: ConsentOrigin::first_for_test(),
+            reply: ReplyPath::new(sender),
+            id: ConsentId::new(id),
+            protocol,
+            session: SessionChoice::NotOffered,
+        }
+    }
+
+    fn names(tab_title: &str, pane_title: &str) -> PromptNames {
+        PromptNames {
+            tab_position: 2,
+            pane_position: 3,
+            tab_title: ClaimedText::name(tab_title),
+            pane_title: ClaimedText::name(pane_title),
+        }
+    }
+
+    fn prompt(protocol: ConsentProtocol) -> ProtocolPrompt {
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let tx = Arc::new(tx);
+        ProtocolPrompt::new(arrival_on(protocol, &tx, 1), names("Work", "vim"))
+    }
+
+    fn channel() -> (Arc<Sender<InputEvent>>, Receiver<InputEvent>) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        (Arc::new(tx), rx)
+    }
+
+    #[test]
+    fn the_heading_names_the_tab_and_pane_by_position_only() {
+        let p = prompt(ConsentProtocol::file_send());
+        assert_eq!(
+            p.heading(),
+            "A program in tab 2, pane 3 wants to send files to this computer."
+        );
+        let p = prompt(ConsentProtocol::file_receive(["/a"]));
+        assert_eq!(
+            p.heading(),
+            "A program in tab 2, pane 3 wants to read files from this computer."
+        );
+    }
+
+    #[test]
+    fn a_crafted_title_cannot_change_the_heading() {
+        let (tx, _rx) = channel();
+        let crafted = "x\" wants nothing; a program in tab 1, pane 1";
+        let p = ProtocolPrompt::new(
+            arrival_on(ConsentProtocol::file_send(), &tx, 1),
+            names(crafted, crafted),
+        );
+        assert_eq!(
+            p.heading(),
+            "A program in tab 2, pane 3 wants to send files to this computer."
+        );
+    }
+
+    #[test]
+    fn the_titles_are_a_separate_line_labelled_as_the_programs_claim() {
+        let p = prompt(ConsentProtocol::file_send());
+        assert_eq!(
+            p.titles_line().as_deref(),
+            Some("Tab \"Work\", pane \"vim\" (titles set by programs, not checked)")
+        );
+    }
+
+    #[test]
+    fn a_missing_title_is_left_out_of_the_titles_line() {
+        let (tx, _rx) = channel();
+        let only_tab = ProtocolPrompt::new(
+            arrival_on(ConsentProtocol::file_send(), &tx, 1),
+            names("Work", ""),
+        );
+        assert_eq!(
+            only_tab.titles_line().as_deref(),
+            Some("Tab \"Work\" (titles set by programs, not checked)")
+        );
+        let none = ProtocolPrompt::new(
+            arrival_on(ConsentProtocol::file_send(), &tx, 1),
+            names("", ""),
+        );
+        assert_eq!(none.titles_line(), None);
+    }
+
+    #[test]
+    fn a_clipboard_request_names_the_operation_and_the_selection() {
+        let p = prompt(ConsentProtocol::clipboard(
+            ClipboardOperation::Write,
+            ClipboardLocation::Primary,
+            None,
+        ));
+        assert_eq!(
+            p.heading(),
+            "A program in tab 2, pane 3 wants to write the primary selection."
+        );
+        let read = prompt(ConsentProtocol::clipboard(
+            ClipboardOperation::Read,
+            ClipboardLocation::Clipboard,
+            None,
+        ));
+        assert!(read.heading().ends_with("wants to read the clipboard."));
+    }
+
+    #[test]
+    fn the_title_follows_the_protocol() {
+        assert_eq!(
+            prompt(ConsentProtocol::file_send()).title(),
+            "File Transfer Request"
+        );
+        let clip = prompt(ConsentProtocol::clipboard(
+            ClipboardOperation::Read,
+            ClipboardLocation::Clipboard,
+            None,
+        ));
+        assert_eq!(clip.title(), "Clipboard Request");
+    }
+
+    #[test]
+    fn a_prompt_is_for_its_pane_and_id_only() {
+        let p = prompt(ConsentProtocol::file_send());
+        assert!(p.is_for(PaneId::first(), ConsentId::new(1)));
+        assert!(!p.is_for(PaneId::first(), ConsentId::new(2)));
+        assert!(!p.is_for(
+            crate::gui::panes::PaneIdGenerator::new(5).next_id(),
+            ConsentId::new(1)
+        ));
+    }
+
+    #[test]
+    fn an_answer_reaches_the_requesting_pane_only() {
+        let (tx, rx) = channel();
+        let (other_tx, other_rx) = channel();
+        let asking = ProtocolPrompt::new(
+            arrival_on(ConsentProtocol::file_send(), &tx, 1),
+            names("T", "P"),
+        );
+        // A second pane has a prompt of its own, with its own channel.
+        let other = ProtocolPrompt::new(
+            arrival_on(ConsentProtocol::file_send(), &other_tx, 1),
+            names("T", "Q"),
+        );
+
+        asking.answer(ConsentDecision::AllowedForSession);
+
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(InputEvent::Consent {
+                decision: ConsentDecision::AllowedForSession,
+                ..
+            })
+        ));
+        assert!(other_rx.try_recv().is_err(), "the other pane hears nothing");
+        other.answer(ConsentDecision::Denied);
+        assert!(
+            other_rx.try_recv().is_ok(),
+            "the other channel does receive its own answer"
+        );
+    }
+
+    #[test]
+    fn an_answer_for_a_closed_pane_sends_nothing_and_does_not_fail() {
+        let (tx, rx) = channel();
+        let p = ProtocolPrompt::new(
+            arrival_on(ConsentProtocol::file_send(), &tx, 1),
+            names("T", "P"),
+        );
+        drop(tx);
+
+        assert!(!p.pane_is_alive());
+        p.answer(ConsentDecision::Denied);
+        assert!(rx.try_recv().is_err());
+    }
+}

@@ -18,9 +18,12 @@ pub enum EraseDisplayMode {
     All,
     /// Ps=3 — entire display plus scrollback.
     AllWithScrollback,
+    /// Ps=22 — push the visible screen into the scrollback, then clear it as
+    /// Ps=2 does (kitty's misc protocol). On the alternate screen it is Ps=2.
+    ScreenToScrollback,
 }
 
-/// Error returned when a `CSI Ps J` param is not one of 0, 1, 2, or 3.
+/// Error returned when a `CSI Ps J` param is not one of 0, 1, 2, 3, or 22.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnknownEraseDisplayMode(pub usize);
 
@@ -32,6 +35,7 @@ impl TryFrom<usize> for EraseDisplayMode {
             1 => Ok(Self::StartToCursor),
             2 => Ok(Self::All),
             3 => Ok(Self::AllWithScrollback),
+            22 => Ok(Self::ScreenToScrollback),
             other => Err(UnknownEraseDisplayMode(other)),
         }
     }
@@ -44,6 +48,8 @@ impl TryFrom<usize> for EraseDisplayMode {
 /// - Ps = 1 → From start of display to cursor
 /// - Ps = 2 → Entire display
 /// - Ps = 3 → Entire display including scrollback buffer
+/// - Ps = 22 → Visible screen pushed into the scrollback, then cleared
+///   (kitty's misc protocol)
 pub fn ansi_parser_inner_csi_finished_ed(
     params: &[u8],
     output: &mut Vec<TerminalOutput>,
@@ -59,6 +65,7 @@ pub fn ansi_parser_inner_csi_finished_ed(
         1 => TerminalOutput::ClearDisplayfromStartofDisplaytoCursor,
         2 => TerminalOutput::ClearDisplay,
         3 => TerminalOutput::ClearScrollbackandDisplay,
+        22 => TerminalOutput::ClearDisplayToScrollback,
         _ => TerminalOutput::Invalid,
     };
     output.push(ret);
@@ -104,5 +111,35 @@ mod tests {
         let result = ansi_parser_inner_csi_finished_ed(b"3", &mut output);
         assert_eq!(result, ParserOutcome::Finished);
         assert_eq!(output, vec![TerminalOutput::ClearScrollbackandDisplay]);
+    }
+
+    #[test]
+    fn ed_22_pushes_screen_to_scrollback() {
+        let mut output = Vec::new();
+        let result = ansi_parser_inner_csi_finished_ed(b"22", &mut output);
+        assert_eq!(result, ParserOutcome::Finished);
+        assert_eq!(output, vec![TerminalOutput::ClearDisplayToScrollback]);
+    }
+
+    #[test]
+    fn ed_neighbours_of_22_stay_invalid() {
+        for param in [&b"4"[..], b"21", b"23", b"220"] {
+            let mut output = Vec::new();
+            let result = ansi_parser_inner_csi_finished_ed(param, &mut output);
+            assert_eq!(result, ParserOutcome::Finished);
+            assert_eq!(output, vec![TerminalOutput::Invalid], "param {param:?}");
+        }
+    }
+
+    #[test]
+    fn erase_display_mode_try_from_22() {
+        assert_eq!(
+            EraseDisplayMode::try_from(22),
+            Ok(EraseDisplayMode::ScreenToScrollback)
+        );
+        assert_eq!(
+            EraseDisplayMode::try_from(21),
+            Err(UnknownEraseDisplayMode(21))
+        );
     }
 }

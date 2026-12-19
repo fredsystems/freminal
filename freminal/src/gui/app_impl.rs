@@ -1377,7 +1377,7 @@ impl freminal_windowing::App for FreminalGui {
             }
             SettingsOwnerCloseDecision::VetoWithPrompt => {
                 if let Some(win) = self.windows.get_mut(&window_id) {
-                    win.close_dialog.open(super::close_guard::PendingClose {
+                    win.consent.open_close(super::consent::ClosePrompt {
                         scope: super::close_guard::CloseScope::WindowUnsavedSettings,
                         running: Vec::new(),
                     });
@@ -2615,6 +2615,12 @@ impl freminal_windowing::App for FreminalGui {
             win.clipboard_reads
                 .queue_osc52_queries(&mut window_manipulation_events.osc52_events);
             super::clipboard_reads::request_queued(&mut win, window_id, handle);
+            // Protocol consent requests join this window's prompt queue, over
+            // whatever tab is active.
+            self.queue_consent_events(
+                &mut win,
+                std::mem::take(&mut window_manipulation_events.consent),
+            );
             self.route_window_manipulation_events(
                 WindowFocus::from_bool(window_focused),
                 window_manipulation_events,
@@ -2739,110 +2745,11 @@ impl freminal_windowing::App for FreminalGui {
                 drawn_tab_bar_popup,
             );
 
-            // Smart paste guard confirm dialog.  Shown whenever a
-            // flagged paste is pending for this window.  On confirm, the
-            // resolved (possibly edited) payload is sent to the active pane;
-            // on cancel the paste is discarded.
-            match win.paste_dialog.show(ctx) {
-                super::paste_guard::PasteDialogOutcome::Paste { payload, target } => {
-                    // Route to the pane captured when the dialog opened, not
-                    // the currently-active pane: focus-follows-mouse can change
-                    // the active pane when the cursor moves onto the dialog
-                    // buttons.
-                    Self::send_paste_to_target(&mut win, target, payload);
-                }
-                super::paste_guard::PasteDialogOutcome::Cancelled => {
-                    self.route_freminal_toast(
-                        freminal_common::config::FreminalToastCategory::PasteBlocked,
-                        crate::gui::toast::ToastKind::Warning,
-                        "Paste blocked",
-                        None,
-                        crate::gui::toast::ToastPlacement::WINDOW_CENTERED,
-                    );
-                }
-                super::paste_guard::PasteDialogOutcome::Idle => {}
-            }
-
-            // Broadcast-input confirm dialog.  Shown when the user
-            // tried to enable broadcast and `[tabs] confirm_broadcast` is set.
-            // On confirm, broadcast is enabled on the dialog's target tab.
-            match win.broadcast_dialog.show(ctx) {
-                super::broadcast_guard::BroadcastDialogOutcome::Confirmed(tab_id) => {
-                    if let Some(tab) = win.tabs.iter_mut().find(|t| t.id == tab_id) {
-                        tab.broadcast_input = true;
-                        let pane_count = tab.pane_tree.iter_panes().map_or(1, |p| p.len());
-                        self.push_info_toast(
-                            "Broadcast input enabled",
-                            Some(format!(
-                                "Keyboard input is now sent to all {pane_count} pane(s) in this tab."
-                            )),
-                        );
-                    }
-                }
-                super::broadcast_guard::BroadcastDialogOutcome::Cancelled
-                | super::broadcast_guard::BroadcastDialogOutcome::Idle => {}
-            }
-
-            // Close-on-running-command guard dialog.  Shown while a
-            // pane / tab / window close is suspended pending confirmation.  On
-            // Force Close the original close is executed with the guard
-            // bypassed; on Cancel the close is abandoned.
-            // A pending ForceClose key action resolves an open close-guard
-            // dialog as Force Close; harmless no-op when nothing is open.
-            let force_close_requested = std::mem::take(&mut win.pending_force_close);
-            if let Some(scope) = win.close_dialog.scope() {
-                let outcome = if force_close_requested {
-                    win.close_dialog.force_close_now();
-                    super::close_guard::CloseDialogOutcome::ForceClose
-                } else {
-                    win.close_dialog.show(ctx)
-                };
-                match outcome {
-                    super::close_guard::CloseDialogOutcome::ForceClose => match scope {
-                        super::close_guard::CloseScope::Pane => {
-                            Self::close_focused_pane(ui, &mut win);
-                            // The pane layout above was computed before the
-                            // pane closed; the next frame lays out the rest.
-                            win.follow_up.request();
-                        }
-                        super::close_guard::CloseScope::Tab(index) => {
-                            win.close_tab(index);
-                            win.follow_up.request();
-                        }
-                        super::close_guard::CloseScope::Window => {
-                            // Mark this window as user-confirmed so the
-                            // on_close_requested guard lets the resulting
-                            // ViewportCommand::Close through without re-prompting.
-                            self.force_close_windows.insert(window_id);
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        super::close_guard::CloseScope::WindowUnsavedSettings => {
-                            // User chose to discard the unsaved settings
-                            // edits. Close the settings OS window directly —
-                            // `handle` is available right here, unlike in
-                            // `on_close_requested` — then re-issue this
-                            // window's close. Clearing `settings_owner` here
-                            // (rather than a separate "confirmed" flag) is
-                            // what makes the retry's `on_close_requested`
-                            // call see `is_owner == false` and skip the
-                            // guard without re-prompting.
-                            self.settings_modal.is_open = false;
-                            self.settings_owner = None;
-                            // The Settings window is closed directly here,
-                            // so its self-close branch never runs: end the
-                            // session now, or the discarded previews stay
-                            // live and written into `self.config`.
-                            self.end_settings_session(handle);
-                            if let Some(sid) = self.settings_window_id.take() {
-                                handle.close_window(sid);
-                            }
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    },
-                    super::close_guard::CloseDialogOutcome::Cancelled
-                    | super::close_guard::CloseDialogOutcome::Idle => {}
-                }
-            }
+            // Consent prompts (broadcast-input confirm, close guard, smart
+            // paste guard).  The head of the window's queue is shown and a
+            // resolved prompt is applied here; a pending ForceClose key
+            // action resolves a queued close prompt as Force Close.
+            self.run_consent_prompts(&mut win, ui, window_id, handle);
 
             // Floating "About Freminal" dialog.  Shown whenever the user
             // clicked "About Freminal" in the Help menu.  Self-dismissing
@@ -4286,9 +4193,9 @@ impl freminal_windowing::App for FreminalGui {
             // `Paste` / `PasteUnsafe` asked for, whose read finished in
             // `on_clipboard_text`. Use the already-read text; do not re-read
             // the clipboard here. Each paste carries the guard mode it is to
-            // run under. A flagged paste opens the confirm dialog, and
-            // `take_pending_paste` yields nothing while it is open, so the
-            // rest wait queued; this drain runs after the dialog is shown, so
+            // run under. A flagged paste opens the paste prompt, and
+            // `take_pending_paste` yields nothing while it is queued, so the
+            // rest wait queued; this drain runs after the prompt is shown, so
             // the frame that resolves it resumes here.
             while let Some(pending) = win.take_pending_paste() {
                 match pending.guard_mode {
@@ -4901,6 +4808,10 @@ impl freminal_windowing::App for FreminalGui {
         // press carries no position, so `on_pointer_button` classifies it
         // from this.
         win.last_pointer_pos = Some(event.pos);
+        // Tell a pane the pointer has just left (the mouse-leave report). This
+        // runs first and leaves the active pane's own motion report below
+        // untouched.
+        panes::pointer_hover::track_pointer_motion(win, event.pos, event.modifiers);
         // The held-button identity is
         // window-owned (`held_pointer_button`), not pane-owned — read it
         // here, before resolving the pane, and pass it through explicitly.
@@ -4998,15 +4909,21 @@ impl freminal_windowing::App for FreminalGui {
             return;
         };
         match reason {
-            freminal_windowing::PointerPresenceLoss::LeftWindow
-            | freminal_windowing::PointerPresenceLoss::FocusLost => {
-                win.held_pointer_button = None;
-                // The last position is as untrustworthy as the held press: a
-                // later press must not be classified from where the pointer
-                // was before it left.
-                win.last_pointer_pos = None;
+            // The pane under the pointer is told it left, before the
+            // held-button state below is reset: a leave is not reported while
+            // a button is held.
+            freminal_windowing::PointerPresenceLoss::LeftWindow => {
+                panes::pointer_hover::report_window_leave(win);
             }
+            // The pointer has not moved, so it is still over its pane: a later
+            // real leave must still find the hover record.
+            freminal_windowing::PointerPresenceLoss::FocusLost => {}
         }
+        win.held_pointer_button = None;
+        // The last position is as untrustworthy as the held press: a later
+        // press must not be classified from where the pointer was before it
+        // left.
+        win.last_pointer_pos = None;
         let pane_id = win.tabs.active_tab().active_pane;
         if let Some(pane) = win.tabs.active_tab_mut().pane_tree.find_mut(pane_id) {
             pane.view_state.immediate_mouse_report.reset();
@@ -5061,24 +4978,22 @@ impl FreminalGui {
 
     /// Whether any dialog or in-window text editor other than the layout
     /// picker is open: the Save Layout prompt, About, Welcome, the tab rename
-    /// editor, and the paste, broadcast and close dialogs.
+    /// editor, and a consent prompt (paste, broadcast, close or protocol).
     ///
     /// The picker yields to these (it is not drawn while one is open), so the
     /// two never contend for Enter, Escape or focus.
-    pub(super) const fn modal_other_than_layout_picker_open(&self, win: &PerWindowState) -> bool {
+    pub(super) fn modal_other_than_layout_picker_open(&self, win: &PerWindowState) -> bool {
         self.pending_save_layout.is_some()
             || self.about_window_open
             || self.welcome.is_open()
             || win.renaming_tab.is_some()
-            || win.paste_dialog.is_open()
-            || win.broadcast_dialog.is_open()
-            || win.close_dialog.is_open()
+            || win.consent.is_open()
     }
 
     /// Whether any dialog or in-window text editor is open, the layout picker
     /// included. While true the terminal must release keyboard focus and
     /// ignore input (`ui_overlay_open`).
-    const fn modal_open(&self, win: &PerWindowState) -> bool {
+    fn modal_open(&self, win: &PerWindowState) -> bool {
         self.modal_other_than_layout_picker_open(win) || win.layout_picker.is_open()
     }
 
@@ -5098,10 +5013,8 @@ impl FreminalGui {
         chrome_damage::DismissiblePresence {
             about: self.about_window_open,
             welcome: self.welcome.is_open(),
-            paste_dialog: win.paste_dialog.is_open(),
+            consent_prompt: win.consent.shown_id(),
             layout_picker: win.layout_picker.is_open(),
-            broadcast_dialog: win.broadcast_dialog.is_open(),
-            close_dialog: win.close_dialog.is_open(),
             save_layout_prompt: self.pending_save_layout.is_some(),
             any_toast: self
                 .toasts
@@ -5351,6 +5264,10 @@ impl FreminalGui {
                 // frame.
                 win.clipboard_reads
                     .queue_osc52_queries(&mut events.osc52_events);
+                // Queued, not answered: the prompt waits for a window that
+                // shows it, and the drain already asked the OS for attention
+                // if the window lacks focus.
+                self.queue_consent_events(&mut win, std::mem::take(&mut events.consent));
                 self.route_window_manipulation_events(window_focus, events, || {
                     system_notifications(self)
                 });
@@ -5372,6 +5289,10 @@ impl FreminalGui {
 
             win.hidden_sizing.release_finished(&win.tabs, now);
         }
+
+        // A pane that closed takes its pending requests with it, answered by
+        // nobody: the emulator that asked is gone.
+        win.consent.drop_closed_pane_prompts();
 
         // Before the window goes back into the map, so the wake skips it.
         self.wake_toast_displays(host);
@@ -5611,6 +5532,7 @@ impl FreminalGui {
             border_drag: None,
             held_pointer_button: None,
             last_pointer_pos: None,
+            pointer_hover: panes::pointer_hover::PointerHover::default(),
             published: super::published_frame_state::PublishedFrameState::new(),
             shader_last_mtime: None,
             window_post,
@@ -5626,11 +5548,9 @@ impl FreminalGui {
             cancelled_press: super::tab_drag::CancelledPress::default(),
             tab_strip_start: 0,
             pending_menu_actions: Vec::new(),
-            paste_dialog: super::paste_guard::PasteDialog::default(),
             layout_picker: super::layout_picker::LayoutPicker::default(),
             clipboard_reads: super::clipboard_reads::ClipboardReads::default(),
-            broadcast_dialog: super::broadcast_guard::BroadcastConfirmDialog::default(),
-            close_dialog: super::close_guard::CloseGuardDialog::default(),
+            consent: super::consent::ConsentQueue::default(),
             pending_force_close: false,
             pending_raw_keys: Vec::new(),
             pending_key_records: Vec::new(),
@@ -7114,28 +7034,12 @@ mod tab_label_damage_tests {
         assert_modal(&gui, &win, "the tab rename editor");
         win.renaming_tab = None;
 
-        let analysis = gui.paste_guard.analyze("a\nb", &gui.config.paste_guard);
-        let tab = win.tabs.active_tab();
-        let target = crate::gui::paste_guard::PasteTarget {
-            tab_id: tab.id,
-            pane_id: tab.active_pane,
-        };
-        win.paste_dialog.open("a\nb".to_owned(), analysis, target);
-        assert_modal(&gui, &win, "the paste dialog");
-        win.paste_dialog = crate::gui::paste_guard::PasteDialog::default();
-
-        let tab_id = win.tabs.active_tab().id;
-        win.broadcast_dialog.open(tab_id, 2);
-        assert_modal(&gui, &win, "the broadcast dialog");
-        win.broadcast_dialog = crate::gui::broadcast_guard::BroadcastConfirmDialog::default();
-
-        win.close_dialog
-            .open(crate::gui::close_guard::PendingClose {
-                scope: crate::gui::close_guard::CloseScope::Pane,
-                running: Vec::new(),
-            });
-        assert_modal(&gui, &win, "the close dialog");
-        win.close_dialog = crate::gui::close_guard::CloseGuardDialog::default();
+        win.consent.open_close(crate::gui::consent::ClosePrompt {
+            scope: crate::gui::close_guard::CloseScope::Pane,
+            running: Vec::new(),
+        });
+        assert_modal(&gui, &win, "a consent prompt");
+        win.consent = crate::gui::consent::ConsentQueue::default();
 
         assert!(!gui.modal_other_than_layout_picker_open(&win));
     }
@@ -8643,6 +8547,358 @@ mod held_pane_pointer_tests {
     fn motion_is_not_reported_to_a_held_pane() {
         let sent = motion_over_pane(PaneLife::Held);
         assert!(sent.is_empty(), "nothing is sent: {sent:?}");
+    }
+}
+
+#[cfg(test)]
+mod mouse_leave_tests {
+    //! The mouse-leave report: a pane whose program selected the SGR-pixel
+    //! encoding is told when the pointer leaves it, to another pane, to window
+    //! chrome, or out of the window; and never on focus loss, while a button
+    //! is held, or on entering a pane.
+
+    use super::window_bench::detached_pane;
+    use crate::gui::panes::{PaneId, PaneIdGenerator, PaneLife, SplitDirection};
+    use crate::gui::pointer_motion::PaneHoverTargets;
+    use crate::gui::published_frame_state::PanePointerReportInputs;
+    use crate::gui::test_support::{gui_with_windows, pane_mut};
+    use crossbeam_channel::Receiver;
+    use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
+    use freminal_common::buffer_states::modes::s8c1t::S8c1t;
+    use freminal_common::config::Config;
+    use freminal_terminal_emulator::io::InputEvent;
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+    use freminal_windowing::{
+        App as _, PointerButton, PointerButtonAction, PointerButtonEvent, PointerMotionEvent,
+        PointerPresenceLoss, WindowId,
+    };
+    use std::sync::Arc;
+
+    /// Over pane A (left half of the area below the tab bar).
+    const IN_A: egui::Pos2 = egui::pos2(20.0, 60.0);
+    /// Another point over pane A.
+    const IN_A_AGAIN: egui::Pos2 = egui::pos2(30.0, 70.0);
+    /// Over pane A's command-block gutter strip, left of its terminal area.
+    const IN_A_GUTTER: egui::Pos2 = egui::pos2(5.0, 60.0);
+    /// Over pane B (right half).
+    const IN_B: egui::Pos2 = egui::pos2(70.0, 60.0);
+    /// Over the tab bar, which belongs to no pane.
+    const IN_TAB_BAR: egui::Pos2 = egui::pos2(20.0, 10.0);
+
+    /// One window with panes A and B side by side below a 30-point tab bar.
+    /// Both programs selected the SGR-pixel encoding with no tracking mode.
+    struct Fixture {
+        gui: crate::gui::FreminalGui,
+        window_id: WindowId,
+        a: PaneId,
+        b: PaneId,
+        rx_a: Receiver<InputEvent>,
+        rx_b: Receiver<InputEvent>,
+    }
+
+    fn snapshot(encoding: &MouseEncoding) -> TerminalSnapshot {
+        let mut snap = TerminalSnapshot::empty();
+        snap.mouse_tracking = MouseTrack::NoTracking;
+        snap.mouse_encoding = encoding.clone();
+        snap
+    }
+
+    fn inputs(min_x: f32, max_x: f32) -> PanePointerReportInputs {
+        PanePointerReportInputs {
+            terminal_rect: egui::Rect::from_min_max(
+                egui::pos2(min_x, 30.0),
+                egui::pos2(max_x, 100.0),
+            ),
+            cell_size: egui::vec2(8.0, 16.0),
+            pixels_per_point: 1.0,
+            modal_or_drag: false,
+            context_menu: false,
+            search_overlay: false,
+            command_history: false,
+            scrollbar_drag: false,
+            scrollbar_hit_rect: None,
+        }
+    }
+
+    fn fixture() -> Fixture {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[1]);
+        let window_id = WindowId::for_test(1);
+        let (a, rx_a) = panes[0][0].clone();
+        let b = PaneIdGenerator::new(100).next_id();
+        let (pane_b, rx_b) = detached_pane(b);
+        let win = gui.windows.get_mut(&window_id).expect("window 1 exists");
+        win.tabs
+            .active_tab_mut()
+            .pane_tree
+            .split_with_id(a, SplitDirection::Horizontal, pane_b)
+            .expect("the split succeeds");
+        win.published
+            .publish_pane_pointer_report_inputs(a, inputs(10.0, 50.0));
+        win.published
+            .publish_pane_pointer_report_inputs(b, inputs(50.0, 100.0));
+        let mut targets_a = PaneHoverTargets::default();
+        targets_a.refresh(
+            Some(freminal_common::geometry::Rect::from_min_max(
+                freminal_common::geometry::point(0.0, 30.0),
+                freminal_common::geometry::point(9.0, 100.0),
+            )),
+            std::iter::empty(),
+            freminal_common::buffer_states::pointer_shape::PointerShape::Default,
+        );
+        win.published.publish_pane_hover_targets(a, &targets_a);
+        win.published
+            .publish_chrome_head_rects(vec![egui::Rect::from_min_max(
+                egui::pos2(0.0, 0.0),
+                egui::pos2(100.0, 30.0),
+            )]);
+        let mut f = Fixture {
+            gui,
+            window_id,
+            a,
+            b,
+            rx_a,
+            rx_b,
+        };
+        f.set_encoding(&MouseEncoding::SgrPixels);
+        f
+    }
+
+    impl Fixture {
+        fn set_encoding(&mut self, encoding: &MouseEncoding) {
+            for id in [self.a, self.b] {
+                pane_mut(&mut self.gui, self.window_id, id)
+                    .arc_swap
+                    .store(Arc::new(snapshot(encoding)));
+            }
+        }
+
+        fn move_to(&mut self, pos: egui::Pos2) {
+            self.move_to_with(pos, egui::Modifiers::NONE);
+        }
+
+        fn move_to_with(&mut self, pos: egui::Pos2, modifiers: egui::Modifiers) {
+            self.gui
+                .on_pointer_moved(self.window_id, PointerMotionEvent { pos, modifiers });
+        }
+
+        fn button(&mut self, action: PointerButtonAction) {
+            self.gui.on_pointer_button(
+                self.window_id,
+                PointerButtonEvent {
+                    button: PointerButton::Left,
+                    action,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            );
+        }
+
+        fn presence_lost(&mut self, reason: PointerPresenceLoss) {
+            self.gui.on_pointer_presence_lost(self.window_id, reason);
+        }
+
+        /// What each pane was sent since the last call, as raw key bytes.
+        fn sent(&self) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+            let bytes = |rx: &Receiver<InputEvent>| {
+                rx.try_iter()
+                    .map(|event| match event {
+                        InputEvent::Key(bytes) => bytes,
+                        other => panic!("expected only mouse reports, got {other:?}"),
+                    })
+                    .collect::<Vec<_>>()
+            };
+            (bytes(&self.rx_a), bytes(&self.rx_b))
+        }
+    }
+
+    /// The leave report of pane A's pointer position `IN_A` (20, 60) with
+    /// the pane's terminal origin at (10, 30): pixel (10, 30), one-based.
+    const LEAVE_FROM_IN_A: &[u8] = b"\x1b[<288;11;31M";
+
+    #[test]
+    fn leaving_the_window_tells_the_hovered_pane_only() {
+        let mut f = fixture();
+        f.move_to(IN_A);
+        assert_eq!(f.sent(), (vec![], vec![]), "entering sends nothing");
+        f.presence_lost(PointerPresenceLoss::LeftWindow);
+        assert_eq!(f.sent(), (vec![LEAVE_FROM_IN_A.to_vec()], vec![]));
+    }
+
+    #[test]
+    fn the_leave_names_the_last_position_in_the_pane() {
+        let mut f = fixture();
+        f.move_to(IN_A);
+        f.move_to(IN_A_AGAIN);
+        f.presence_lost(PointerPresenceLoss::LeftWindow);
+        // (30, 70) from the origin (10, 30): pixel (20, 40), one-based.
+        assert_eq!(f.sent(), (vec![b"\x1b[<288;21;41M".to_vec()], vec![]));
+    }
+
+    #[test]
+    fn moving_from_content_into_the_same_panes_gutter_sends_nothing() {
+        let mut f = fixture();
+        f.move_to(IN_A);
+        f.move_to(IN_A_GUTTER);
+        assert_eq!(f.sent(), (vec![], vec![]));
+    }
+
+    #[test]
+    fn leaving_the_window_from_the_gutter_names_the_last_content_position() {
+        let mut f = fixture();
+        f.move_to(IN_A);
+        f.move_to(IN_A_GUTTER);
+        f.presence_lost(PointerPresenceLoss::LeftWindow);
+        assert_eq!(f.sent(), (vec![LEAVE_FROM_IN_A.to_vec()], vec![]));
+    }
+
+    #[test]
+    fn moving_from_pane_a_s_gutter_to_pane_b_tells_a() {
+        let mut f = fixture();
+        f.move_to(IN_A);
+        f.move_to(IN_A_GUTTER);
+        f.move_to(IN_B);
+        assert_eq!(f.sent(), (vec![LEAVE_FROM_IN_A.to_vec()], vec![]));
+    }
+
+    #[test]
+    fn entering_by_the_gutter_uses_the_point_clamped_into_the_terminal_area() {
+        let mut f = fixture();
+        f.move_to(IN_A_GUTTER);
+        f.presence_lost(PointerPresenceLoss::LeftWindow);
+        // (5, 60) clamps to (10, 60): pixel (0, 30), one-based.
+        assert_eq!(f.sent(), (vec![b"\x1b[<288;1;31M".to_vec()], vec![]));
+    }
+
+    #[test]
+    fn leaving_the_window_twice_tells_the_pane_once() {
+        let mut f = fixture();
+        f.move_to(IN_A);
+        f.presence_lost(PointerPresenceLoss::LeftWindow);
+        f.presence_lost(PointerPresenceLoss::LeftWindow);
+        assert_eq!(f.sent().0.len(), 1);
+    }
+
+    #[test]
+    fn moving_from_pane_a_to_pane_b_tells_a_only() {
+        let mut f = fixture();
+        f.move_to(IN_A);
+        f.move_to(IN_B);
+        assert_eq!(f.sent(), (vec![LEAVE_FROM_IN_A.to_vec()], vec![]));
+    }
+
+    #[test]
+    fn moving_within_a_pane_sends_nothing() {
+        let mut f = fixture();
+        f.move_to(IN_A);
+        f.move_to(IN_A_AGAIN);
+        assert_eq!(f.sent(), (vec![], vec![]));
+    }
+
+    #[test]
+    fn moving_from_a_pane_to_the_tab_bar_tells_the_pane() {
+        let mut f = fixture();
+        f.move_to(IN_A);
+        f.move_to(IN_TAB_BAR);
+        assert_eq!(f.sent(), (vec![LEAVE_FROM_IN_A.to_vec()], vec![]));
+    }
+
+    #[test]
+    fn entering_a_pane_from_chrome_sends_nothing() {
+        let mut f = fixture();
+        f.move_to(IN_TAB_BAR);
+        f.move_to(IN_A);
+        assert_eq!(f.sent(), (vec![], vec![]));
+    }
+
+    #[test]
+    fn the_leave_carries_the_modifiers_of_the_motion() {
+        let mut f = fixture();
+        f.move_to(IN_A);
+        f.move_to_with(IN_B, egui::Modifiers::SHIFT);
+        assert_eq!(f.sent().0, vec![b"\x1b[<292;11;31M".to_vec()]);
+    }
+
+    #[test]
+    fn the_leave_onto_chrome_carries_the_modifiers_of_the_motion_onto_it() {
+        let mut f = fixture();
+        f.move_to(IN_A);
+        f.move_to_with(IN_TAB_BAR, egui::Modifiers::SHIFT);
+        assert_eq!(f.sent().0, vec![b"\x1b[<292;11;31M".to_vec()]);
+    }
+
+    #[test]
+    fn the_leave_follows_the_pane_s_s8c1t_mode() {
+        let mut f = fixture();
+        let mut snap = snapshot(&MouseEncoding::SgrPixels);
+        snap.s8c1t = S8c1t::EightBit;
+        pane_mut(&mut f.gui, f.window_id, f.a)
+            .arc_swap
+            .store(Arc::new(snap));
+        f.move_to(IN_A);
+        f.move_to(IN_B);
+        assert_eq!(f.sent().0, vec![b"\x9b<288;11;31M".to_vec()]);
+    }
+
+    #[test]
+    fn focus_loss_sends_nothing_and_a_later_leave_still_does() {
+        let mut f = fixture();
+        f.move_to(IN_A);
+        f.presence_lost(PointerPresenceLoss::FocusLost);
+        assert_eq!(f.sent(), (vec![], vec![]));
+        f.move_to(IN_B);
+        assert_eq!(f.sent(), (vec![LEAVE_FROM_IN_A.to_vec()], vec![]));
+    }
+
+    #[test]
+    fn a_held_button_sends_nothing_on_a_pane_change() {
+        let mut f = fixture();
+        f.move_to(IN_A);
+        f.button(PointerButtonAction::Pressed);
+        f.move_to(IN_B);
+        assert_eq!(f.sent(), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_held_button_sends_nothing_on_a_window_leave() {
+        let mut f = fixture();
+        f.move_to(IN_A);
+        f.button(PointerButtonAction::Pressed);
+        f.presence_lost(PointerPresenceLoss::LeftWindow);
+        assert_eq!(f.sent(), (vec![], vec![]));
+    }
+
+    #[test]
+    fn other_encodings_send_nothing() {
+        for encoding in [MouseEncoding::X11, MouseEncoding::Utf8, MouseEncoding::Sgr] {
+            let mut f = fixture();
+            f.set_encoding(&encoding);
+            f.move_to(IN_A);
+            f.move_to(IN_B);
+            f.presence_lost(PointerPresenceLoss::LeftWindow);
+            assert_eq!(f.sent(), (vec![], vec![]), "{encoding:?}");
+        }
+    }
+
+    #[test]
+    fn a_pane_whose_child_has_ended_is_sent_nothing() {
+        let mut f = fixture();
+        pane_mut(&mut f.gui, f.window_id, f.a).life = PaneLife::Held;
+        f.move_to(IN_A);
+        f.move_to(IN_B);
+        assert_eq!(f.sent(), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_pane_that_closed_is_dropped_without_a_report() {
+        let mut f = fixture();
+        f.move_to(IN_A);
+        let win = f.gui.windows.get_mut(&f.window_id).expect("window exists");
+        win.tabs
+            .active_tab_mut()
+            .pane_tree
+            .close(f.a)
+            .expect("pane A closes");
+        f.move_to(IN_B);
+        assert_eq!(f.sent(), (vec![], vec![]));
     }
 }
 

@@ -8,10 +8,11 @@ description = '''
 Restores the column count only if DECCOLM had changed it. Also resets IRM,
 DECNRCM, the sixel shared palette, every dynamic colour override, both
 kitty keyboard stacks, any in-flight kitty or iTerm2 file transfer, and
-returns the cursor style to the configured style. Kept across the reset:
-the OSC 7 working directory, already-queued window and command events, and
-a partially received escape sequence or split UTF-8 character that follows
-the RIS in the same read.
+returns the cursor style to the configured style. It also returns to the
+primary screen and discards the contents of the alternate screen. Kept
+across the reset: the working directory reported by OSC 7 or OSC 9;9,
+already-queued window and command events, and a partially received escape
+sequence or split UTF-8 character that follows the RIS in the same read.
 '''
 internal_notes = '''
 `standard.rs:290` dispatches to `TerminalOutput::ResetDevice`;

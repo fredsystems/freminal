@@ -1337,7 +1337,7 @@ impl FreminalGui {
                 }
             }
             SettingsAction::TestPaste => {
-                // Open the confirm dialog with sample content using the draft
+                // Open the paste prompt with sample content using the draft
                 // `[paste_guard]` config, so the user previews exactly what
                 // their current (unsaved) settings produce. Routed to the
                 // terminal window that owns the Settings window.
@@ -1364,7 +1364,12 @@ impl FreminalGui {
                         tab_id: tab.id,
                         pane_id: tab.active_pane,
                     };
-                    win.paste_dialog.open(SAMPLE.to_owned(), analysis, target);
+                    win.consent
+                        .open_paste(crate::gui::consent::PastePrompt::new(
+                            SAMPLE.to_owned(),
+                            analysis,
+                            target,
+                        ));
                     handle.request_repaint(owner);
                 } else {
                     self.push_error_toast(

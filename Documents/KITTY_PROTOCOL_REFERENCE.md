@@ -1,6 +1,12 @@
 # Kitty Protocol Reference (freminal implementation notes)
 
-Last updated: 2026-12-07 — Task 137 — the "Keyboard protocol compliance" section is
+Last updated: 2026-12-18 — Task 141 — new "Miscellaneous protocol extensions" section:
+the simple save and restore of modes (bare and list forms), the mouse-leave report and
+`CSI 22 J`, checked against kitty master's `docs/misc-protocol.rst` on 2026-12-17, with
+the deliberate differences. The roadmap row reads "Filled in; conformant". No other
+section changed.
+
+Earlier: 2026-12-07 — Task 137 — the "Keyboard protocol compliance" section is
 rewritten to the shipped encoder (checked against kitty 0.51.1): the current state, the list
 of places where the spec is silent and freminal follows kitty, and the deliberate differences
 (flag 4 alone, legacy Ctrl+Shift, pure text under flags 8 and 16, `?1036`). No other section
@@ -178,7 +184,7 @@ achievable and verifiable.
 | Keyboard protocol                       | v0.13.1   | 137 (conformance; 35, 101, 114 shipped)               | Filled in                                             |
 | Unicode width and cell splitting        | v0.13.1   | 134 (text-sizing spec, algorithm part)                | Filled in; conformant                                 |
 | Multiple cursors (CSI)                  | v0.13.2   | 103                                                   | Stub                                                  |
-| Misc protocol extensions                | v0.13.2   | 141                                                   | Not covered                                           |
+| Misc protocol extensions                | v0.13.3   | 141                                                   | Filled in; conformant (three sections, see below)     |
 | Unscroll (`CSI Ps + T`)                 | v0.13.2   | 142                                                   | Not covered                                           |
 | DECCARA / DECSACE                       | v0.13.2   | 143                                                   | Not covered                                           |
 | Color control (OSC 21) and colour stack | v0.13.2   | 144                                                   | Not covered                                           |
@@ -1188,6 +1194,161 @@ freminal's own earlier documentation wrongly called them BCE-aware.
 
 ---
 
+## Miscellaneous protocol extensions
+
+Reference for Task 141. The misc-protocol page groups small extensions that do not
+warrant a protocol of their own. The SGR part (bold and faint) is in "Underlines and
+SGR parity" above. This section covers the other three that freminal implements: the
+simple save and restore of terminal modes, the mouse-leave report, and moving the
+screen into the scrollback.
+
+**Baseline: kitty master, `docs/misc-protocol.rst`, checked on 2026-12-17.** The three
+sections here are word for word the same in the published page. freminal conforms to
+them (Task 141, v0.13.3). Where the spec is silent, the explicit-list form of save and
+restore follows xterm (xterm 414, `charproc.c` and `ctlseqs`), and the mouse-leave
+report follows kitty's reference behaviour, read for what it does and not copied
+(kitty is GPLv3, freminal is MIT).
+
+### Saving and restoring modes
+
+```text
+ESC [ ? s          save every side-effect-free mode (kitty)
+ESC [ ? r          restore every side-effect-free mode (kitty)
+ESC [ ? Pm ; ... s save the listed DEC private modes (xterm XTSAVE)
+ESC [ ? Pm ; ... r restore the listed DEC private modes (xterm XTRESTORE)
+```
+
+- **The bare form.** With no modes listed the spec saves or restores "all modes that
+  have no side effects". Modes with side effects, DECOM (`?6`) and DECCOLM (`?3`), are
+  not in it. freminal's set is LNM, IRM, DECARM, `?2004`, `?1004`, `?2031`, `?2048`,
+  DECCKM, DECTCEM, DECAWM, the mouse tracking level (`?9`, `?1000`, `?1002`, `?1003`),
+  the mouse encoding (`?1005`, `?1006`, `?1016`) and DECSCNM. Kitty's list also names
+  `?5522`; freminal does not implement it (DECRQM reports it as not recognised), so it
+  is not in the set.
+- **The list form follows xterm unchanged.** The explicit form honours the DEC
+  private codes xterm's `savemodes()` handles that freminal implements: `?1` `?3` `?5`
+  `?6` `?7` `?9` `?12` `?25` `?40` `?42` `?45` `?47`/`?1047`/`?1049` `?66` `?67` `?69`
+  `?80` `?1000`/`?1002`/`?1003` `?1004` `?1005`/`?1006`/`?1016` `?1007` `?1036` `?1039`
+  `?1045` `?1046` `?1048` `?1070` `?2004`, plus `?2031` and `?2048` from kitty's set.
+  `?2` and `?8` are ignored as xterm ignores them; so are codes freminal does not
+  implement and the freminal-only modes outside kitty's set (`?2026`, `?2027`,
+  `?7727`). LNM, IRM and DECARM have no DEC private number, so only the bare form
+  reaches them.
+- **Shared values.** Codes that share one value in xterm share one saved value:
+  `?9`/`?1000`/`?1002`/`?1003` hold the whole tracking level, `?1005`/`?1006`/`?1016`
+  the encoding, and `?47`/`?1047`/`?1049` which screen is shown (restoring switches
+  screens without clearing, as `?47` does). `?1048` saves and restores the cursor
+  as DECSC and DECRC do instead of a value. `?3` is saved only while column
+  switching (`?40`) is allowed.
+- **One global slot.** There is one saved value per mode, shared by both screens and by
+  the bare and list forms, and a later save replaces it. RIS and DECSTR remove the saved
+  values of the modes in the bare set, which returns that set to its defaults as kitty's
+  `do_screen_reset` does (it runs for hard and soft reset alike); that includes a bare-set
+  mode a list saved, because kitty keeps one saved set. Saved values for other modes
+  survive both, as in xterm, whose `ReallyReset` never touches `save_modes[]`.
+- **Restoring replays the mode.** A restore sets or resets the mode as the program
+  sending it would, so side effects run again: `?6` homes the cursor, `?3` resizes
+  the screen, `?2048` sends a size report.
+- **A mode that was never saved restores differently per form.** The list form applies
+  the mode's reset value, as in xterm, whose slot starts zeroed. The bare form applies
+  freminal's power-on default, as kitty's saved set starts at its defaults (`empty_modes`
+  in `screen.c`: DECAWM, DECTCEM and DECARM on, everything else off) and the bare restore
+  copies the whole set back. So a bare `CSI ? r` with no earlier save leaves the cursor
+  visible, autowrap on and key auto-repeat on, and puts every other mode in the set off.
+  The defaults are read from a freshly built terminal, not written out a second time.
+
+### Reporting when the mouse leaves the window
+
+```text
+ESC [ < 288 ; x ; y M      no modifiers
+ESC [ < 292 ; x ; y M      Shift
+ESC [ < 296 ; x ; y M      Alt
+ESC [ < 304 ; x ; y M      Ctrl
+```
+
+The report is an SGR-pixel (`?1016`) motion report with bit 256 set on the first number
+(the spec's "bit 8", counting from zero: `1 << 8`) and the motion bit 32 set; the remaining bits carry
+modifiers, as for any mouse report. Receivers are told to ignore everything else.
+
+- **When it is sent.** To a pane whose encoding is `?1016`, whatever its mouse
+  tracking mode (the spec does not require one, and kitty does not check), when the
+  pointer leaves the OS window, and when the pointer moves out of the pane into another
+  pane or onto chrome such as the tab bar or a split border. The pane's gutter and
+  scrollbar count as the pane.
+- **Where it is decided.** Leave reports follow the pointer's position over the panes
+  the last frame drew, so they are sent even while a modal overlay (Settings, search) is
+  open over the panes. A pane that stops being shown while hovered (a tab switch, the
+  zoom of another pane, a move to another window) gets no leave report.
+- **When it is not.** Not on focus loss, not while a button is held (a drag or grab owns
+  the pointer), not when the pointer enters a pane, and not for any other encoding.
+- **Contents.** No button bits: the report is only sent with no button held, so the first
+  number is `288` plus the modifier bits (Shift 4, Alt 8, Ctrl 16). The position is the
+  pane's last pointer position, written as an SGR-pixel motion report writes it. The final
+  byte is `M`. The introducer follows S8C1T (a C1 CSI when S8C1T is on) and is never
+  tmux-wrapped.
+
+### Moving the screen into the scrollback
+
+```text
+ESC [ 22 J
+```
+
+- On the primary screen the whole visible screen, text and images, is pushed into the
+  scrollback and the screen is left as `CSI 2 J` leaves it (blank, with the current
+  background colour; the cursor does not move). It does so whatever the margins
+  (DECSTBM, DECLRMM) are. The rows are pushed as a line feed at the bottom of the screen
+  pushes them, so command blocks move into the scrollback with their rows and the
+  scrollback limit evicts the oldest rows.
+- Image placements follow ED 2's rule for the screen: a placement that reaches below the
+  old screen's last row is dropped, as ED 2 drops placements that reach the screen. Only
+  placements wholly on the old screen (or above it) move into the scrollback with their
+  rows.
+- On the alternate screen, which has no scrollback, it is exactly `CSI 2 J`.
+- The GUI's scroll position is not touched.
+- The multiple-cursors protocol lists 22 among the erase values that clear extra
+  cursors.
+
+### Documented differences from kitty and xterm (misc protocol)
+
+1. **`?2004` keeps one saved value** (differs from xterm). xterm keeps a stack of saved
+   bits for bracketed paste; freminal has one global slot, as for every other mode.
+2. **`?5522` is not in the bare set.** Kitty's list names it; freminal does not
+   implement it, and DECRQM reports it as not recognised.
+
+`?1048` is saved and restored only while `?1046` allows the alternate screen, as in xterm,
+for XTSAVE and XTRESTORE as for `CSI ? 1048 h` and `l`.
+
+Not covered by this section: the other sections on upstream master that are not on the
+published page, namely "Requesting XDG activation tokens" (OSC 5524), "Detailed
+reporting of mouse events" (`?5523`, which is saved and restored like the mouse
+tracking modes), "Bidirectional text" and "Glyphs registered by programs"; the program-status protocol
+(OSC 7501) and kitty's private DCS wrapper are likewise not implemented.
+
+### freminal current-state: misc protocol — conformant (Task 141, v0.13.3)
+
+- **Parsing** (`freminal-terminal-emulator/src/ansi_components/csi_commands/xtsave.rs`):
+  `?` routes final bytes `s` and `r` (`csi_dispatch.rs`) to `TerminalOutput::SaveModes` and
+  `RestoreModes`, carrying an `XtModeSelection` (`SideEffectFree`, or the listed
+  `SavedModeKey`s, one per saved value, with ignored codes and duplicates dropped;
+  `freminal-common/src/buffer_states/xtsave.rs`).
+- **The slot** (`freminal-terminal-emulator/src/terminal_handler/saved_modes.rs`):
+  `SavedModes` on `TerminalState` holds one `Mode` per key; `TerminalHandler::mode_to_save`
+  reads each value from `TerminalModes`, the handler or the `Buffer`; a restore replays the
+  stored `Mode` (or its DECRST value) through the handler's normal mode path.
+- **`CSI 22 J`** (`csi_commands/ed.rs`, `freminal-buffer/src/buffer/erase.rs`):
+  `EraseDisplayMode::ScreenToScrollback` and `Buffer::erase_display_to_scrollback`.
+- **Mouse leave** (`freminal/src/gui/mouse.rs`, `freminal/src/gui/panes/pointer_hover.rs`):
+  `encode_sgr_pixel_leave`; `PointerHover` records the pane under the pointer, resolved
+  from the geometry the last frame published (`PublishedFrameState::pane_at`).
+- **Tests:** `freminal-terminal-emulator/tests/xtsave_xtrestore.rs`,
+  `tests/ed_screen_to_scrollback.rs`, the buffer tests in
+  `freminal-buffer/src/buffer/erase_to_scrollback_tests.rs`, the dispatch matrix in
+  `tests/csi_dispatch_matrix.rs`, and `mouse_leave_tests` in `freminal/src/gui/app_impl.rs`.
+- **Benchmark:** `bench_erase_display_to_scrollback` in
+  `freminal-buffer/benches/buffer_row_bench.rs`.
+
+---
+
 ## Graphics protocol completion
 
 Reference for the kitty terminal graphics protocol, refreshed against kitty
@@ -1616,6 +1777,20 @@ Reads from a file or shared-memory object:
   macOS, 260 on Windows). The object is read with positioned reads, never `mmap`,
   so a truncated object cannot raise SIGBUS, and is unlinked afterwards (whatever
   the read's outcome) only if its owner is the terminal's effective uid.
+- The open never blocks and only a genuine shared-memory object is read. Where
+  `shm_open` opens a path in a world-writable directory (Linux glibc and musl,
+  NetBSD, DragonFly BSD) it is called with `O_NONBLOCK`, and the opened
+  descriptor must be a regular file (`fstat`); a FIFO, directory or device
+  planted under the name gets the uniform `EBADF` reply and is neither read nor
+  unlinked. macOS and FreeBSD keep names in a kernel table, so no FIFO can be
+  found there: FreeBSD rejects `O_NONBLOCK` and is opened as before (its objects
+  report as regular files), and macOS is unchanged (XNU's `fstat` reports no file
+  type for a shared-memory object).
+- **OpenBSD refuses `t=s`.** Its libc `shm_open` opens the predictable path
+  `/tmp/<sha256 of the name>.shm`, which another program can pre-create as a
+  FIFO, and rejects `O_NONBLOCK`, so the open could block forever. Every `t=s`
+  transmission there gets the uniform `EBADF` reply without anything being
+  opened, and a feature query never reports `t=s`.
 
 Security (upstream spec): refuse device/socket/special files; may refuse
 `/proc`, `/sys`, `/dev`. freminal: the path must be absolute UTF-8; it is
@@ -2082,6 +2257,9 @@ results only (kitty 0.51.1 and master).
   kitty and the spec's "understood" reading report them unconditionally.
 - **A `..` shared-memory name component is rejected.** The spec and kitty accept
   it; no legitimate name form needs one.
+- **No `t=s` on OpenBSD.** The spec allows shared memory on every POSIX system;
+  freminal refuses it on OpenBSD, where `shm_open` cannot avoid blocking on a
+  FIFO planted at its predictable `/tmp` path (see "Transmission media (`t=`)").
 - **Index 254 is ANSI blue** (palette entry 4 of the pane's active palette,
   following theme and OSC 4). The spec names the colour used to highlight URLs on
   mouse hover; freminal has no such colour.

@@ -9,7 +9,8 @@ description = '''
 `4` (paused); `progress` is a percentage. States `2`-`4` keep the previous
 percentage when it is omitted. The indeterminate state is shown as a static
 band rather than an animation. A bar that goes 15 seconds without an update
-is hidden automatically, and it is cleared on a full reset.
+is hidden automatically, and it is cleared on a full reset. A malformed
+progress report is discarded; it is never shown as a notification.
 '''
 internal_notes = '''
 Typed five-state parsing with the ConEmu value-retention rule; display is

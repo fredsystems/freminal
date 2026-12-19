@@ -33,6 +33,7 @@ use freminal_common::buffer_states::terminal_output::{
     DeviceStatusForm, TabClearMode, TerminalOutput,
 };
 use freminal_common::buffer_states::window_manipulation::{ResizeExtent, WindowManipulation};
+use freminal_common::buffer_states::xtsave::{SavedModeKey, XtModeSelection};
 use freminal_common::buffer_states::xtsmgraphics::{
     GraphicsAttributeAction, GraphicsAttributeItem,
 };
@@ -91,7 +92,7 @@ const fn pos(x: Option<usize>, y: Option<usize>) -> TerminalOutput {
     TerminalOutput::SetCursorPos { x, y }
 }
 
-/// The routed table, in four groups. Counts are `3` wherever a handler maps
+/// The routed table, in five groups. Counts are `3` wherever a handler maps
 /// `0`/`1` to its default of `1`, so a handler that ignored its parameter would
 /// be caught.
 fn routes() -> Vec<Route> {
@@ -274,10 +275,16 @@ fn intermediate_routes() -> Vec<Route> {
     ]
 }
 
-/// Keys with a private-marker prefix (`?`, `>`, `<`, `=`) (15 keys).
+/// Keys with a private-marker prefix (`?`, `>`, `<`, `=`) (18 keys).
 fn private_prefix_routes() -> Vec<Route> {
+    let mut all = question_prefix_routes();
+    all.extend(other_prefix_routes());
+    all
+}
+
+/// Keys with the `?` prefix (9 keys).
+fn question_prefix_routes() -> Vec<Route> {
     vec![
-        // `?` prefix.
         route(
             Some(b'?'),
             b"",
@@ -318,11 +325,42 @@ fn private_prefix_routes() -> Vec<Route> {
         ),
         route(
             Some(b'?'),
+            b"",
+            b'W',
+            b"5",
+            vec![TerminalOutput::ResetTabStops],
+        ),
+        route(
+            Some(b'?'),
+            b"",
+            b's',
+            b"25",
+            vec![TerminalOutput::SaveModes(XtModeSelection::Listed(vec![
+                SavedModeKey::CursorVisible,
+            ]))],
+        ),
+        route(
+            Some(b'?'),
+            b"",
+            b'r',
+            b"25",
+            vec![TerminalOutput::RestoreModes(XtModeSelection::Listed(vec![
+                SavedModeKey::CursorVisible,
+            ]))],
+        ),
+        route(
+            Some(b'?'),
             b"$",
             b'p',
             b"25",
             vec![TerminalOutput::Mode(Mode::Dectem(Dectcem::Query))],
         ),
+    ]
+}
+
+/// Keys with the `>`, `<` and `=` prefixes (9 keys).
+fn other_prefix_routes() -> Vec<Route> {
+    vec![
         // `>` prefix.
         route(
             Some(b'>'),
@@ -461,10 +499,10 @@ fn matrix_prefix_x_intermediate_x_final() {
         }
     }
 
-    // 34 plain + 3 intermediate + 6 `?` + 6 `>` + 1 `<` + 2 `=` = 52 keys.
-    assert_eq!(routes.len(), 52, "routed table size drifted");
+    // 34 plain + 3 intermediate + 9 `?` + 6 `>` + 1 `<` + 2 `=` = 55 keys.
+    assert_eq!(routes.len(), 55, "routed table size drifted");
     assert_eq!(
-        routed_seen, 52,
+        routed_seen, 55,
         "a routed key was not reached by the matrix"
     );
     assert!(unrouted_count > 10_000, "matrix did not cover enough keys");
@@ -489,6 +527,18 @@ fn routed_table_has_no_duplicate_keys() {
 }
 
 #[test]
+fn csi_22_j_is_ed_to_scrollback_not_invalid() {
+    // `J` is one routed key; its parameter picks the output, and 22 is kitty's
+    // push-the-screen-into-the-scrollback form.
+    let (output, outcome) = parse(b"22J");
+    assert_eq!(output, [TerminalOutput::ClearDisplayToScrollback]);
+    assert_eq!(outcome, ParserOutcome::Finished);
+
+    let (output, _) = parse(b"21J");
+    assert_eq!(output, [TerminalOutput::Invalid]);
+}
+
+#[test]
 fn csi_s_with_parameters_is_decslrm() {
     // The one routed key with two handlers: `CSI s` is SCOSC, `CSI Pl ; Pr s`
     // is DECSLRM.
@@ -501,6 +551,34 @@ fn csi_s_with_parameters_is_decslrm() {
         }]
     );
     assert_eq!(outcome, ParserOutcome::Finished);
+}
+
+#[test]
+fn csi_question_w_with_a_single_parameter_of_value_five_is_decst8c() {
+    // Leading zeros do not change a decimal parameter's value.
+    for body in [&b"?5W"[..], b"?05W", b"?005W"] {
+        let (output, outcome) = parse(body);
+        assert_eq!(output, [TerminalOutput::ResetTabStops], "body {body:?}");
+        assert_eq!(outcome, ParserOutcome::Finished, "body {body:?}");
+    }
+}
+
+#[test]
+fn csi_question_w_other_parameters_are_unhandled() {
+    for body in [
+        &b"?W"[..],
+        b"?0W",
+        b"?4W",
+        b"?55W",
+        b"?5;5W",
+        b"?5:1W",
+        b"?99999999999999999999W",
+        b"5W",
+    ] {
+        let (output, outcome) = parse(body);
+        assert_eq!(output, [], "body {body:?}");
+        assert_eq!(outcome, ParserOutcome::Finished, "body {body:?}");
+    }
 }
 
 // ── Regression: each misroute the final-byte-only dispatch produced ──────────
@@ -653,33 +731,39 @@ fn csi_gt_space_c_is_not_da2() {
 }
 
 #[test]
-fn csi_question_s_xtsave_is_not_decslrm_or_invalid() {
-    let (output, outcome) = parse(b"?s");
-    assert!(
-        !output.iter().any(|o| matches!(
-            o,
-            TerminalOutput::SetLeftAndRightMargins { .. }
-                | TerminalOutput::SaveCursor
-                | TerminalOutput::Invalid
-        )),
-        "XTSAVE must not be DECSLRM/SCOSC/Invalid: {output:?}"
-    );
-    assert_eq!(output, []);
-    assert_eq!(outcome, ParserOutcome::Finished);
+fn csi_question_s_is_xtsave_not_decslrm_or_scosc() {
+    for (body, expected) in [
+        (&b"?s"[..], XtModeSelection::SideEffectFree),
+        (
+            b"?1049s",
+            XtModeSelection::Listed(vec![SavedModeKey::AlternateScreen]),
+        ),
+    ] {
+        let (output, outcome) = parse(body);
+        assert_eq!(
+            output,
+            [TerminalOutput::SaveModes(expected)],
+            "body {body:?}"
+        );
+        assert_eq!(outcome, ParserOutcome::Finished, "body {body:?}");
+    }
 }
 
 #[test]
-fn csi_question_r_xtrestore_is_not_decstbm_or_invalid() {
-    for body in [&b"?r"[..], b"?1049r"] {
+fn csi_question_r_is_xtrestore_not_decstbm() {
+    for (body, expected) in [
+        (&b"?r"[..], XtModeSelection::SideEffectFree),
+        (
+            b"?1049r",
+            XtModeSelection::Listed(vec![SavedModeKey::AlternateScreen]),
+        ),
+    ] {
         let (output, outcome) = parse(body);
-        assert!(
-            !output.iter().any(|o| matches!(
-                o,
-                TerminalOutput::SetTopAndBottomMargins { .. } | TerminalOutput::Invalid
-            )),
-            "XTRESTORE {body:?} must not be DECSTBM/Invalid: {output:?}"
+        assert_eq!(
+            output,
+            [TerminalOutput::RestoreModes(expected)],
+            "body {body:?}"
         );
-        assert_eq!(output, [], "body {body:?}");
         assert_eq!(outcome, ParserOutcome::Finished, "body {body:?}");
     }
 }

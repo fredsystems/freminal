@@ -59,6 +59,7 @@
 //! | `?`    | none         | `n`           | DEC private DSR              | `dsr`               |
 //! | `?`    | none         | `u`           | Kitty keyboard: query        | `scorc`             |
 //! | `?`    | none         | `S`           | XTSMGRAPHICS                 | `xtsmgraphics`      |
+//! | `?`    | none         | `W`           | DECST8C (`CSI ? 5 W` only)   | (handled in router) |
 //! | `?`    | `$`          | `p`           | DECRQM (DEC private mode)    | `decrqm`            |
 //! | `>`    | none         | `c`           | DA2                          | `da`                |
 //! | `>`    | none         | `q`           | XTVERSION                    | `xtversion`         |
@@ -106,5 +107,6 @@ pub mod su;
 pub mod tbc;
 pub mod util;
 pub mod vpa;
+pub mod xtsave;
 pub mod xtsmgraphics;
 pub mod xtversion;

@@ -3020,6 +3020,91 @@ frame that closes it is presented as well.
 
 ---
 
+## Shared Consent Prompt (Task 133)
+
+### One shell, one queue
+
+Paste, broadcast and close confirmations were three separate dialogs that
+could be on screen together, each with its own registration in
+`ui_overlay_open` and its own key handling. They are now one shell in
+`gui/consent/` and one per-window queue, which also carries the protocol
+consent prompts. The window registers the queue once in
+`ui_overlay_open`, and `DismissiblePresence` is keyed by the id of the prompt
+being shown, so a change of prompt is a change of presence. Only the head of
+the queue is drawn. A new confirmation is a new request variant, not a new
+registration, which is the mistake the modal-input skill exists to prevent.
+
+### Key policy is per variant
+
+Escape cancels every prompt. The confirming chord differs: Ctrl+Enter for
+close, Cmd/Ctrl+Enter for paste, plain Enter for broadcast. Protocol prompts
+never allow on plain Enter: they can appear while the user is typing in another
+pane, and a stray Enter must not grant access. They allow on Ctrl+Enter only.
+
+A protocol prompt also starts disarmed. A program can replace the prompt under a
+keypress or click, and a held key auto-repeats into whatever appears next, so
+the Allow buttons are disabled and Ctrl+Enter is ignored until the prompt has
+been on screen for half a second and neither Enter nor Escape is being held
+over from before. Key auto-repeat is ignored for protocol prompts, so one held
+key answers at most one. Deny stays available throughout, and Escape denies
+even while disarmed (a first press only, never a repeat), because refusing is
+always safe. The guard prompts keep their immediate, repeat-counting keys.
+
+Every prompt, of any kind, ignores keys and clicks on the frame it first becomes
+the head: a resolution, a force-close or an arriving close prompt can reveal it
+mid-frame, and that frame's Enter was meant for the prompt before. A chord's
+modifiers are read from its own key event, so Enter pressed bare and Ctrl
+pressed afterwards in the same frame is not Ctrl+Enter.
+
+### Close jumps the queue
+
+Each guard has one slot: opening it again replaces its queued prompt where it
+stands, as the old dialogs overwrote themselves. A close confirmation is placed in
+front of any other prompt, because the user asked for it just now and it must
+not wait behind a request from a program. Only a close prompt that is the one
+being shown can be forced closed.
+
+### Protocol requests
+
+Protocol requests queue first in, first out. A request is queued in the window
+that owns the pane, whichever tab is active, and the prompt names the tab and
+pane by position, read when the prompt is drawn from wherever that pane is then (tabs close and move while a prompt waits). Their titles, which programs can set, appear on a separate
+line labelled as the programs' claim, never inside the heading. An unfocused window asks the
+OS for attention. A window that gets no frames keeps the request queued. A
+request whose pane has closed is dropped unanswered, because the emulator that
+asked is gone. A pane may have at most eight protocol prompts queued; a request
+over that is denied on the spot and never queued, so a program cannot bury the
+queue.
+
+The decision is three-valued: allowed, allowed for the session, denied. Whether
+"allow for this session" is offered is the request's choice, so the button
+appears only when it can mean something. A request can be withdrawn by its
+`ConsentId`, which removes a queued or shown prompt with no answer and no toast.
+Only two protocols exist, file transfer and clipboard; adding another is a
+deliberate change to the type.
+
+### The wire
+
+Requests and withdrawals travel as window commands in the Report class, with
+explicit `payload_bytes` arms so the byte budget counts what they carry. The
+GUI holds only a `Weak` path back to the pane's input channel, so a queued
+prompt never keeps a closed pane alive, and the decision goes to that pane's
+channel alone. `ConsentId` is per emulator, so a prompt is keyed by pane and id
+together. The emulator keeps the set of ids it awaits and ignores, with a
+payload-free log, an answer for any other id. A request dropped over the
+budget never reaches the GUI, so the PTY thread answers it denied at once, the
+same path as a user's Deny.
+
+### Claimed text
+
+Everything a program supplies (paths, a name, a title) is untrusted. It is
+stripped of control and format characters (bidirectional controls, zero-width
+characters, the byte-order mark) and capped at construction, with named caps and boundary
+tests, and shown as the program's claim. Paths are capped in number with an
+overflow count, and a send request carries no paths at all.
+
+---
+
 ## Workspace Lint Configuration (issue 552)
 
 ### Where the lints live

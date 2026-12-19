@@ -337,7 +337,7 @@ impl FreminalGui {
     /// Sample whether another dialog or editor covers the picker. Call it
     /// before any of them draws this frame and pass the result to
     /// [`Self::show_layout_picker`].
-    pub(super) const fn picker_cover(&self, win: &PerWindowState) -> PickerCover {
+    pub(super) fn picker_cover(&self, win: &PerWindowState) -> PickerCover {
         if self.modal_other_than_layout_picker_open(win) {
             PickerCover::Covered
         } else {

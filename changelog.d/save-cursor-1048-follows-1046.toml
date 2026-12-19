@@ -1,0 +1,3 @@
+kind = "fixed"
+area = "terminal"
+summary = "`CSI ? 1048 h` and `l` no longer save or restore the cursor while `?1046` forbids the alternate screen, as in xterm."

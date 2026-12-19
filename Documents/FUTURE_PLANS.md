@@ -411,6 +411,20 @@ renderer in xtask, colours from the theme data, one new bundle file).
 
 ---
 
+### B.23 — Test the Settings-Discard Teardown
+
+**Severity: Low** | **Reference: Task 133.C1**
+
+Confirming the close of a window that owns a Settings modal with unsaved edits ends the settings
+session and closes the Settings OS window (`finish_settings_discard` in `gui/consent/outcome.rs`).
+That half has no test, and had none before it moved: it needs a `freminal_windowing::WindowHandle`,
+which borrows a winit `EventLoopProxy` that cannot be built without an event loop, and
+`end_settings_session` needs the handle too. A seam means a handle trait across windowing's API,
+which would also reach `apply_visual_preview`. **Trigger:** a windowing API change that adds a
+handle abstraction for other reasons, or a regression in this path. **Scope:** Medium.
+
+---
+
 ### A.2 — Split Panes
 
 **Status: Subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.**

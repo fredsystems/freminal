@@ -2179,7 +2179,10 @@ mod host_media {
     }
 }
 
-#[cfg(unix)]
+// OpenBSD refuses every `t=s` transmission (its `shm_open` cannot open an
+// object without risking a block on a planted FIFO); that refusal is tested
+// beside `open_kitty_shm_object`.
+#[cfg(all(unix, not(target_os = "openbsd")))]
 mod shared_memory {
     use super::*;
     use nix::fcntl::OFlag;

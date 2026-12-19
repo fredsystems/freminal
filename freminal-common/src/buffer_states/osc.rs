@@ -343,6 +343,11 @@ pub enum AnsiOscType {
     /// omitted" rows of the spec table require the previous value, which
     /// only the handler — not this stateless parser type — holds).
     Progress(ProgressUpdate),
+    /// OSC 9;9 — `ConEmu` working-directory report.
+    ///
+    /// Carries the raw path text exactly as the application sent it (the
+    /// terminal handler validates it before trusting it, as it does for OSC 7).
+    ConEmuWorkingDirectory(String),
 }
 
 /// Which OSC sequence produced a one-way text notification, so the GUI can
@@ -410,6 +415,7 @@ impl std::fmt::Display for AnsiOscType {
                 rejected.id, rejected.chunk_state
             ),
             Self::Progress(update) => write!(f, "Progress({update:?})"),
+            Self::ConEmuWorkingDirectory(path) => write!(f, "ConEmuWorkingDirectory({path:?})"),
         }
     }
 }
@@ -811,6 +817,13 @@ mod tests {
     fn display_ansi_osc_remote_host() {
         let s = AnsiOscType::RemoteHost("user@host".to_string()).to_string();
         assert!(s.contains("RemoteHost"), "got: {s}");
+    }
+
+    #[test]
+    fn display_ansi_osc_conemu_working_directory() {
+        let s = AnsiOscType::ConEmuWorkingDirectory("/home/user".to_string()).to_string();
+        assert!(s.contains("ConEmuWorkingDirectory"), "got: {s}");
+        assert!(s.contains("/home/user"), "got: {s}");
     }
 
     #[test]
