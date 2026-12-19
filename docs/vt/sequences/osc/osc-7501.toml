@@ -1,0 +1,61 @@
+family = "osc"
+name = "Program Status"
+syntax = "OSC 7501 ; key=value : key=value ... ST"
+status = "done"
+summary = "Lets a program report whether it is idle, working, blocked on the user, done or failed, and shows it on the tab."
+concepts = ["osc-parsing"]
+description = '''
+Follows revision 0.4 of the Program Status Protocol, which kitty also
+supports. A program reports with colon-separated `key=value` pairs: `state`
+(required: `idle`, `working`, `blocked`, `done`, `error` or `clear`), and
+optionally `kind` (`permission`, `question` or `auth`, with `blocked`),
+`progress` (0 to 100, with `working` or `blocked`), `app`, `id`, and the
+base64 text values `title` and `msg`. `OSC 7501 ; ? ST` asks whether the
+terminal supports the protocol and is answered with `OSC 7501 ; ? ST`; the
+reply never carries anything a program reported.
+
+Each report replaces the record with the same `id` completely (no `id` is the
+root record), and `/` in an `id` makes a record the child of the one before
+the slash. `clear` removes a record and its children, or every record when it
+names no `id`. A report that breaks a limit, carries bad base64 or has a
+control character in `title` or `msg` is discarded whole. At most 256 records
+are kept; the least recently updated one is dropped to make room.
+
+`working` and `blocked` records are dropped when the shell process exits and
+when a new shell prompt starts (any `OSC 133 ; A`, whether or not it comes from
+freminal's own shell integration). `idle`, `done` and `error` records are kept.
+A full reset removes every record; a soft reset and switching between the
+primary and alternate screen leave them alone.
+
+The most urgent record of each tab's active pane is shown as a badge on the tab
+(error, then blocked, then working, then done), with a tooltip holding the app,
+title and message as plain text. A `done` or `error` badge goes away when you
+switch to the tab, move focus to that pane, or type in it. Nothing is shown outside the freminal
+window, and the separate `OSC 9 ; 4` progress bar is unaffected.
+'''
+internal_notes = '''
+Types and limits: `freminal-common/src/buffer_states/program_status.rs`.
+Parser: `ansi_components/osc_program_status.rs`; the OSC layer caps the body at
+4092 bytes (4096 less the `ESC ]` and `ESC \` framing). Records and lifetime:
+`terminal_handler/program_status.rs`; process exit arrives through
+`TerminalEmulator::note_child_exited` from the held-pane path in
+`freminal/src/gui/pty.rs`. The parser pushes a bare `PromptStartSeen` for every
+`OSC 133 ; A` ahead of the `freminal=1` gate, so a foreign shell integration
+still drops in-flight records while every other OSC 133 consumer keeps the gate.
+The snapshot carries `program_status` (an `Arc` rebuilt only when the record
+generation changes); the tab badge and tooltip are in
+`freminal/src/gui/program_status_badge.rs`. The `id` limit is the spec's 128
+bytes, not kitty's 263. `OSC 9 ; 4` is not mapped onto the root record.
+'''
+
+[[reference]]
+source = "program-status"
+section = "Syntax"
+
+[[reference]]
+source = "kitty-misc-protocol"
+anchor = "reporting-the-status-of-a-program"
+
+[[reference]]
+source = "freminal-kitty-reference"
+section = "Program status (OSC 7501)"

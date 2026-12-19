@@ -18,6 +18,7 @@ use super::chrome_damage::{
 };
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
+use super::program_status_badge::ProgramStatusBadge;
 use super::tab_drag::{CancelledPress, DragPlacement, Slots, TAB_SLIDE_SECONDS, TabDrag, slot_of};
 use super::tab_strip_layout::{
     OVERFLOW_MENU_MAX_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TabStripLayout, layout_tab_strip,
@@ -146,6 +147,8 @@ struct TabFacts {
     activity: TabActivity,
     /// Whether its foreground process has switched terminal echo off.
     echo: EchoState,
+    /// The badge for its active pane's most urgent program-status record.
+    program_status: Option<ProgramStatusBadge>,
 }
 
 /// Whether a tab may take the hovered look from the pointer being over it.
@@ -1172,6 +1175,7 @@ impl super::FreminalGui {
             count,
             activity,
             echo: TabBarSample::lock_of(tab, indicator),
+            program_status: TabBarSample::program_status_of(tab),
         }
     }
 
@@ -1471,17 +1475,103 @@ impl super::FreminalGui {
         }
     }
 
+    /// The colour a program-status badge is drawn in, from the active visuals:
+    /// `plain` (the tab's label colour) for working and done, the warning
+    /// colour for blocked and the error colour for error.
+    fn badge_color(
+        ui: &egui::Ui,
+        badge: ProgramStatusBadge,
+        plain: egui::Color32,
+    ) -> egui::Color32 {
+        match badge {
+            ProgramStatusBadge::Working { .. } | ProgramStatusBadge::Done => plain,
+            ProgramStatusBadge::Blocked { .. } => ui.visuals().warn_fg_color,
+            ProgramStatusBadge::Error => ui.visuals().error_fg_color,
+        }
+    }
+
+    /// Draw a tab's program-status badge: its icon, with the percentage beside
+    /// it when a working program reported one. Not clickable, so it sets no
+    /// cursor; the caller attaches the tooltip to the returned response.
+    fn show_program_status_badge(
+        ui: &mut egui::Ui,
+        badge: ProgramStatusBadge,
+        label_color: egui::Color32,
+    ) -> egui::Response {
+        let color = Self::badge_color(ui, badge, label_color);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.label(badge.icon().rich_text_colored(color));
+            if let Some(caption) = badge.caption() {
+                ui.label(egui::RichText::new(caption).size(10.0).color(color));
+            }
+        })
+        .response
+    }
+
+    /// Draw a tab's status icons ahead of its label, in the order broadcast,
+    /// lock, bell, program-status badge. They are bundled icon glyphs,
+    /// palette-tinted, in the monospace family so they resolve from the
+    /// bundled Nerd Font rather than the proportional UI font. `marks` is the
+    /// tab's echo state, bell dot and badge. Returns the badge's response, for
+    /// its tooltip.
+    ///
+    /// The badge sits in the bell's slot, after the bell when both are
+    /// present, and is drawn on the active tab too.
+    fn show_status_icons(
+        ui: &mut egui::Ui,
+        tab: &Tab,
+        marks: (EchoState, TabBellDot, Option<ProgramStatusBadge>),
+        label_color: egui::Color32,
+    ) -> Option<egui::Response> {
+        let (echo, bell, program_status) = marks;
+        let warn_color = ui.visuals().warn_fg_color;
+        if tab.broadcast_input {
+            // Broadcast indicator: tab is broadcasting keyboard input to all
+            // its panes.
+            ui.label(ChromeIcon::Broadcast.rich_text_colored(label_color));
+        }
+        if echo == EchoState::EchoOff {
+            // Echo disabled (password prompt active).
+            ui.label(ChromeIcon::LockKey.rich_text_colored(warn_color));
+        }
+        if bell == TabBellDot::Shown {
+            // Unacknowledged bell on a non-focused tab.
+            ui.label(ChromeIcon::Bell.rich_text_colored(warn_color));
+        }
+        program_status.map(|badge| Self::show_program_status_badge(ui, badge, label_color))
+    }
+
+    /// Show `tab`'s program-status tooltip over `badge`, when the tab has a
+    /// badge. The text is program supplied: it is built (and sanitised) only
+    /// when the tooltip is shown, and drawn as plain text, never as markup.
+    fn attach_program_status_tooltip(tab: &Tab, badge: Option<egui::Response>) {
+        let Some(badge) = badge else {
+            return;
+        };
+        badge.on_hover_ui(|ui| {
+            if let Some(text) = TabBarSample::program_status_tooltip(tab) {
+                ui.label(egui::RichText::new(text));
+            }
+        });
+    }
+
     /// The atoms of an overflow-menu entry: the bell icon for a belled tab,
     /// then `label`, which a caller marks as the atom that shrinks (or not).
     fn overflow_entry_atoms<'a>(
         ui: &egui::Ui,
         bell: TabBellDot,
+        program_status: Option<ProgramStatusBadge>,
         label: egui::Atom<'a>,
     ) -> egui::Atoms<'a> {
         let mut atoms = egui::Atoms::default();
         if bell == TabBellDot::Shown {
             let warn_color = ui.visuals().warn_fg_color;
             atoms.push_right(ChromeIcon::Bell.rich_text_colored(warn_color));
+        }
+        if let Some(badge) = program_status {
+            let color = Self::badge_color(ui, badge, ui.visuals().text_color());
+            atoms.push_right(badge.icon().rich_text_colored(color));
         }
         atoms.push_right(label);
         atoms
@@ -1524,6 +1614,7 @@ impl super::FreminalGui {
                 let mut atoms = Self::overflow_entry_atoms(
                     &probe,
                     TabBellDot::of(tab, activity),
+                    TabBarSample::program_status_of(tab),
                     egui::Atom::from(label.as_ref()),
                 );
                 atoms.push_right(egui::Atom::grow());
@@ -1558,6 +1649,7 @@ impl super::FreminalGui {
             let mut atoms = Self::overflow_entry_atoms(
                 ui,
                 TabBellDot::of(tab, activity),
+                TabBarSample::program_status_of(tab),
                 egui::AtomExt::atom_shrink(label.as_ref(), true),
             );
             atoms.push_right(egui::Atom::grow());
@@ -1874,6 +1966,7 @@ impl super::FreminalGui {
             count,
             activity,
             echo,
+            program_status,
         } = facts;
         let is_active = activity == TabActivity::Active;
         let is_renaming = edit.renaming == Some(tab.id);
@@ -1940,10 +2033,6 @@ impl super::FreminalGui {
                     ui,
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        // Status indicators, drawn as bundled icon glyphs ahead
-                        // of the label (palette-tinted, monospace family so they
-                        // resolve from the bundled Nerd Font rather than the
-                        // proportional UI font). Order: broadcast, lock, bell.
                         let warn_color = ui.visuals().warn_fg_color;
                         // Text color: legible OnAccent over the active tab's
                         // accent fill; otherwise the normal/bell color.
@@ -1954,19 +2043,14 @@ impl super::FreminalGui {
                         } else {
                             ui.visuals().widgets.inactive.fg_stroke.color
                         };
-                        if tab.broadcast_input {
-                            // Broadcast indicator: tab is broadcasting
-                            // keyboard input to all its panes.
-                            ui.label(ChromeIcon::Broadcast.rich_text_colored(label_color));
-                        }
-                        if echo == EchoState::EchoOff {
-                            // Echo disabled (password prompt active).
-                            ui.label(ChromeIcon::LockKey.rich_text_colored(warn_color));
-                        }
-                        if has_bell {
-                            // Unacknowledged bell on a non-focused tab.
-                            ui.label(ChromeIcon::Bell.rich_text_colored(warn_color));
-                        }
+                        // The badge's tooltip is attached below, once it is known
+                        // whether the label is being dragged.
+                        let badge_response = Self::show_status_icons(
+                            ui,
+                            tab,
+                            (echo, bell, program_status),
+                            label_color,
+                        );
 
                         // The status indicators are separate icon glyphs, not
                         // embedded in the label string: the label uses the
@@ -1987,15 +2071,18 @@ impl super::FreminalGui {
                         // tooltip only on the frames it is asked for, so leaving
                         // the call out closes it.
                         let dragged = response.dragged() || response.drag_stopped();
-                        if response.hovered() {
+                        let badge_hovered =
+                            badge_response.as_ref().is_some_and(egui::Response::hovered);
+                        if response.hovered() || badge_hovered {
                             tab_hovered = true;
                             if !dragged {
-                                // The label carries a tooltip, shown once the
-                                // pointer has rested on it.
+                                // The label and the badge carry tooltips,
+                                // shown once the pointer has rested on them.
                                 interaction.tooltip = TabBarTooltip::MayShow;
                             }
                         }
                         if !dragged {
+                            Self::attach_program_status_tooltip(tab, badge_response);
                             // The full name, for both title kinds, whether or not
                             // the label was cut.
                             response.on_hover_text(label);

@@ -582,6 +582,7 @@ impl FreminalAnsiParser {
                 // OSC (0x9D) ≡ ESC ] — Operating System Command
                 0x9D => {
                     self.inner = ParserInner::Osc(AnsiOscParser::new());
+                    self.seq_trace.begin_string(1);
                 }
                 // APC (0x9F) ≡ ESC _ — Application Program Command
                 0x9F => {
@@ -610,6 +611,10 @@ impl FreminalAnsiParser {
         data_output: &mut Vec<u8>,
         output: &mut Vec<TerminalOutput>,
     ) {
+        // Diagnose only what this byte emitted: an `Invalid` from an earlier
+        // sequence in the same push is not this sequence's failure.
+        let emitted_from = output.len();
+
         // Allow ESC ESC sequences (common in DCS/OSC passthrough)
         if b == 0x1B {
             self.inner = ParserInner::Escape;
@@ -631,6 +636,7 @@ impl FreminalAnsiParser {
             }
             b']' => {
                 self.inner = ParserInner::Osc(AnsiOscParser::new());
+                self.seq_trace.begin_string(2);
             }
             b'P' => {
                 self.inner = ParserInner::Dcs(self.new_dcs_parser());
@@ -650,7 +656,7 @@ impl FreminalAnsiParser {
                         self.inner = ParserInner::Empty;
                         // if the last value pushed to output is terminal Invalid, print out the sequence of characters that caused the error
 
-                        if output.last() == Some(&TerminalOutput::Invalid) {
+                        if output[emitted_from..].contains(&TerminalOutput::Invalid) {
                             debug!(
                                 "Invalid ANSI sequence; recent={}",
                                 self.current_trace_escaped()
@@ -826,7 +832,7 @@ impl FreminalAnsiParser {
                     match parser.standard_parser_inner(b, &mut output) {
                         ParserOutcome::Finished => {
                             self.inner = ParserInner::Empty;
-                            if output.last() == Some(&TerminalOutput::Invalid) {
+                            if output[emitted_from..].contains(&TerminalOutput::Invalid) {
                                 debug!(
                                     "Invalid ANSI sequence; recent={}",
                                     self.current_trace_escaped()
@@ -934,7 +940,7 @@ impl FreminalAnsiParser {
                         ParserOutcome::Finished => {
                             self.recycle_csi_buffers();
                             self.inner = ParserInner::Empty;
-                            if output.last() == Some(&TerminalOutput::Invalid) {
+                            if output[emitted_from..].contains(&TerminalOutput::Invalid) {
                                 debug!(
                                     "Invalid ANSI sequence; recent={}",
                                     self.current_trace_escaped()
@@ -971,14 +977,27 @@ impl FreminalAnsiParser {
                     }
                 }
                 ParserInner::Osc(parser) => {
-                    match if self.string_utf8.is_c1_st(b, self.s8c1t_mode) {
+                    let outcome = if self.string_utf8.is_c1_st(b, self.s8c1t_mode) {
                         parser.terminate_c1_st(&mut output)
                     } else {
                         parser.ansiparser_inner_osc(b, &mut output)
-                    } {
+                    };
+                    // OSC 7501 is never logged, whatever fails next: its bytes
+                    // leave the trace as the sequence ends, before any
+                    // diagnostic can render them. A bare ESC that ended it is
+                    // the start of the next sequence, with `b`, so both stay.
+                    if outcome != ParserOutcome::Continue && parser.is_program_status() {
+                        let keep_tail = if outcome == ParserOutcome::FinishedAtEsc {
+                            2
+                        } else {
+                            0
+                        };
+                        self.seq_trace.redact_string(keep_tail, "OSC 7501");
+                    }
+                    match outcome {
                         ParserOutcome::Finished => {
                             self.inner = ParserInner::Empty;
-                            if output.last() == Some(&TerminalOutput::Invalid) {
+                            if output[emitted_from..].contains(&TerminalOutput::Invalid) {
                                 debug!(
                                     "Invalid ANSI sequence; recent={}",
                                     self.current_trace_escaped()
@@ -4008,5 +4027,151 @@ mod tests {
         let mut p = FreminalAnsiParser::new();
         assert_eq!(p.push(b"\x1b(%"), vec![]);
         assert_eq!(p.push(b"5abc"), vec![data("abc")]);
+    }
+
+    // ── Diagnostics: one step at a time, and OSC 7501 is never logged ───────
+
+    /// Sequences that each end in `TerminalOutput::Invalid`, one per way the
+    /// parser reports it (the OSC, CSI and standard-sequence states).
+    const INVALID_SEQUENCES: [&[u8]; 3] = [
+        b"\x1b]52;c;\xff\x07",
+        b"\x1b[99999999999999999999m",
+        b"\x1b#9",
+    ];
+
+    /// Sequences that emit nothing and are not invalid.
+    const SILENT_SEQUENCES: [&[u8]; 4] = [
+        b"\x1b]5113;x\x07",
+        b"\x1b]7501;state=paused:app=SECRETSECRET\x07",
+        b"\x1b[z",
+        b"\x1b(Z",
+    ];
+
+    /// An OSC 7501 body that is rejected, and ends in the secret marker.
+    const REJECTED_7501: &[u8] = b"\x1b]7501;state=paused:app=SECRETSECRET";
+
+    /// Push `bytes` through `parser`, returning its output and every log
+    /// message emitted while doing so.
+    fn push_logged(
+        parser: &mut FreminalAnsiParser,
+        bytes: &[u8],
+    ) -> (Vec<TerminalOutput>, Vec<String>) {
+        let mut output = Vec::new();
+        let events = crate::log_capture::capture(|| output = parser.push(bytes));
+        (
+            output,
+            events.into_iter().map(|(_, message)| message).collect(),
+        )
+    }
+
+    fn invalid_logs(logs: &[String]) -> usize {
+        logs.iter()
+            .filter(|message| message.contains("Invalid ANSI sequence"))
+            .count()
+    }
+
+    #[test]
+    fn an_invalid_sequence_before_a_silent_one_is_logged_once() {
+        for invalid in INVALID_SEQUENCES {
+            for silent in SILENT_SEQUENCES {
+                let mut bytes = invalid.to_vec();
+                bytes.extend_from_slice(silent);
+                let (output, logs) = push_logged(&mut FreminalAnsiParser::new(), &bytes);
+                assert!(
+                    !output.is_empty() && output.iter().all(|o| *o == TerminalOutput::Invalid),
+                    "{bytes:?}: {output:?}"
+                );
+                assert_eq!(invalid_logs(&logs), 1, "{bytes:?}: {logs:?}");
+                assert!(logs.iter().all(|m| !m.contains("SECRET")), "{logs:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rejected_7501_after_an_invalid_sequence_logs_none_of_its_body() {
+        for invalid in INVALID_SEQUENCES {
+            let mut bytes = invalid.to_vec();
+            bytes.extend_from_slice(REJECTED_7501);
+            bytes.push(0x07);
+            let (_, logs) = push_logged(&mut FreminalAnsiParser::new(), &bytes);
+            assert!(logs.iter().all(|m| !m.contains("SECRET")), "{logs:?}");
+            assert_eq!(invalid_logs(&logs), 1, "{logs:?}");
+        }
+    }
+
+    #[test]
+    fn a_7501_never_reaches_the_log_of_a_later_failure() {
+        // However the 7501 ends, a failure after it renders the trace, which
+        // holds a label for it and none of its bytes.
+        let endings: [&[u8]; 4] = [
+            b"\x07", b"\x1b\\",
+            // A bare ESC: the failing sequence's own ESC ends the 7501.
+            b"", // CAN cancels it.
+            b"\x18",
+        ];
+        for ending in endings {
+            for invalid in INVALID_SEQUENCES {
+                let mut bytes = REJECTED_7501.to_vec();
+                bytes.extend_from_slice(ending);
+                bytes.extend_from_slice(invalid);
+                let (output, logs) = push_logged(&mut FreminalAnsiParser::new(), &bytes);
+                assert!(output.contains(&TerminalOutput::Invalid), "{bytes:?}");
+                assert!(
+                    logs.iter().all(|m| !m.contains("SECRET")),
+                    "{bytes:?}: {logs:?}"
+                );
+                assert!(
+                    logs.iter()
+                        .any(|m| m.contains("OSC 7501 (") && m.contains("bytes, redacted)")),
+                    "{bytes:?}: {logs:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_7501_ended_by_c1_st_never_reaches_the_log_of_a_later_failure() {
+        for invalid in INVALID_SEQUENCES {
+            let mut parser = eight_bit_parser();
+            let mut bytes = b"\x9d7501;state=paused:app=SECRETSECRET\x9c".to_vec();
+            bytes.extend_from_slice(invalid);
+            let (output, logs) = push_logged(&mut parser, &bytes);
+            assert!(output.contains(&TerminalOutput::Invalid), "{bytes:?}");
+            assert!(logs.iter().all(|m| !m.contains("SECRET")), "{logs:?}");
+        }
+    }
+
+    #[test]
+    fn an_overflowed_7501_never_reaches_the_log_of_a_later_failure() {
+        let mut bytes = b"\x1b]7501;state=idle:pad=".to_vec();
+        bytes.resize(bytes.len() + 5000, b'a');
+        bytes.extend_from_slice(b"SECRETSECRET\x07");
+        bytes.extend_from_slice(INVALID_SEQUENCES[1]);
+        let (output, logs) = push_logged(&mut FreminalAnsiParser::new(), &bytes);
+        assert_eq!(output, vec![TerminalOutput::Invalid]);
+        assert!(logs.iter().all(|m| !m.contains("SECRET")), "{logs:?}");
+    }
+
+    #[test]
+    fn a_7501_split_across_pushes_is_redacted_when_it_ends() {
+        let mut parser = FreminalAnsiParser::new();
+        let (_, logs) = push_logged(&mut parser, b"\x1b]7501;state=pau");
+        assert!(logs.iter().all(|m| !m.contains("SECRET")), "{logs:?}");
+        let (_, logs) = push_logged(
+            &mut parser,
+            b"sed:app=SECRETSECRET\x07\x1b[99999999999999999999m",
+        );
+        assert!(logs.iter().all(|m| !m.contains("SECRET")), "{logs:?}");
+        assert!(logs.iter().any(|m| m.contains("redacted")), "{logs:?}");
+    }
+
+    #[test]
+    fn other_osc_numbers_are_traced_as_before() {
+        let (_, logs) = push_logged(
+            &mut FreminalAnsiParser::new(),
+            b"\x1b]0;TITLEMARK\x07\x1b[99999999999999999999m",
+        );
+        assert!(logs.iter().any(|m| m.contains("TITLEMARK")), "{logs:?}");
+        assert!(logs.iter().all(|m| !m.contains("redacted")), "{logs:?}");
     }
 }

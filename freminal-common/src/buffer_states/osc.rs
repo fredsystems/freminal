@@ -11,6 +11,7 @@ use crate::buffer_states::{
     ftcs::FtcsMarker,
     osc_color::{DynamicColorOp, PaletteColorOp, PaletteReset},
     pointer_shape::PointerShapeOp,
+    program_status::ProgramStatusCommand,
     progress::ProgressUpdate,
     url::Url,
 };
@@ -144,6 +145,9 @@ pub enum OscTarget {
     /// and unassigned in any public registry.  Sub-commands follow
     /// `key=value` semantics with raw (un-encoded) values.
     ShellInfo,
+    /// OSC 7501 — the Program Status Protocol: a program reports whether it is
+    /// idle, working, blocked on the user, done or failed.
+    ProgramStatus,
 }
 
 // A list of command we may need to handle. I'm sure there is more.
@@ -196,6 +200,7 @@ impl From<&AnsiOscToken> for OscTarget {
             AnsiOscToken::OscValue(1337) => Self::ITerm2,
             AnsiOscToken::OscValue(1338) => Self::ShellInfo,
             AnsiOscToken::OscValue(777) => Self::Notify777,
+            AnsiOscToken::OscValue(7501) => Self::ProgramStatus,
             _ => Self::Unknown,
         }
     }
@@ -348,6 +353,16 @@ pub enum AnsiOscType {
     /// Carries the raw path text exactly as the application sent it (the
     /// terminal handler validates it before trusting it, as it does for OSC 7).
     ConEmuWorkingDirectory(String),
+    /// OSC 7501 — a validated Program Status Protocol report or query. A
+    /// sequence the parser rejects produces nothing.
+    ProgramStatus(ProgramStatusCommand),
+    /// An `OSC 133 ; A` was seen, from any emitter, tagged or not.
+    ///
+    /// Untrusted and carrying nothing: the shell-integration gate still drops
+    /// an untagged marker for every other purpose. Only the program-status
+    /// records consume it, and the one thing it can do there is remove
+    /// `working` and `blocked` records, so it needs no trust.
+    PromptStartSeen,
 }
 
 /// Which OSC sequence produced a one-way text notification, so the GUI can
@@ -416,6 +431,8 @@ impl std::fmt::Display for AnsiOscType {
             ),
             Self::Progress(update) => write!(f, "Progress({update:?})"),
             Self::ConEmuWorkingDirectory(path) => write!(f, "ConEmuWorkingDirectory({path:?})"),
+            Self::ProgramStatus(command) => write!(f, "ProgramStatus({command})"),
+            Self::PromptStartSeen => write!(f, "PromptStartSeen"),
         }
     }
 }
@@ -1142,6 +1159,49 @@ mod tests {
         let s = AnsiOscType::Progress(ProgressUpdate::InProgress(42)).to_string();
         assert!(s.contains("Progress"), "got: {s}");
         assert!(s.contains("42"), "got: {s}");
+    }
+
+    #[test]
+    fn osc_target_from_token_program_status() {
+        assert_eq!(
+            OscTarget::from(&AnsiOscToken::OscValue(7501)),
+            OscTarget::ProgramStatus
+        );
+        assert_eq!(
+            OscTarget::from(&AnsiOscToken::OscValue(7500)),
+            OscTarget::Unknown
+        );
+        assert_eq!(
+            OscTarget::from(&AnsiOscToken::OscValue(7502)),
+            OscTarget::Unknown
+        );
+    }
+
+    #[test]
+    fn display_ansi_osc_program_status_omits_free_text() {
+        use crate::buffer_states::program_status::{
+            ProgramStatusCommand, ProgramStatusReport, ReportedState,
+        };
+        let s =
+            AnsiOscType::ProgramStatus(ProgramStatusCommand::Report(ProgramStatusReport::Set {
+                id: None,
+                state: ReportedState::Idle,
+                app: None,
+                title: None,
+                msg: Some("hidden words".to_owned()),
+            }))
+            .to_string();
+        assert!(s.starts_with("ProgramStatus(Set("), "got: {s}");
+        assert!(!s.contains("hidden"), "got: {s}");
+        assert_eq!(
+            AnsiOscType::ProgramStatus(ProgramStatusCommand::Query).to_string(),
+            "ProgramStatus(Query)"
+        );
+    }
+
+    #[test]
+    fn display_ansi_osc_prompt_start_seen() {
+        assert_eq!(AnsiOscType::PromptStartSeen.to_string(), "PromptStartSeen");
     }
 
     #[test]

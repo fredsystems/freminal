@@ -102,6 +102,8 @@ mod osc_pointer;
 mod placement_evictions;
 mod placement_rescale;
 mod pointer_shape_stack;
+mod program_status;
+pub use program_status::{ProgramStatusRecord, ProgramStatusRecords};
 mod pty_writer;
 mod reports;
 mod reset;
@@ -476,6 +478,12 @@ pub struct TerminalHandler {
     /// See [`notify_99::PendingOsc99`] and
     /// [`TerminalHandler::reassemble_osc99`].
     pub(in crate::terminal_handler) pending_osc99: notify_99::PendingOsc99,
+    /// Program Status Protocol (OSC 7501) records.
+    ///
+    /// Terminal-scoped, not [`ScreenScoped`]: switching screens leaves them
+    /// alone. RIS clears them; DECSTR keeps them. Read through
+    /// [`TerminalHandler::program_status`].
+    program_status: ProgramStatusRecords,
     /// Extra cursors of the kitty multiple-cursors protocol and their shared
     /// colour pair. Not screen-scoped: a screen switch removes the cursors.
     multi_cursor: multi_cursor::MultiCursorState,
@@ -541,6 +549,7 @@ impl TerminalHandler {
             s8c1t_mode: S8c1t::SevenBit,
             kitty_keyboard_stack: ScreenScoped::default(),
             pending_osc99: notify_99::PendingOsc99::default(),
+            program_status: ProgramStatusRecords::new(),
             multi_cursor: multi_cursor::MultiCursorState::default(),
         }
     }

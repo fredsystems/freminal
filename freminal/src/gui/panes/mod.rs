@@ -408,6 +408,32 @@ impl Pane {
         }
     }
 
+    /// Record that the user has arrived at this pane: its bell stops showing
+    /// and the `done` and `error` program-status records it holds so far stop
+    /// badging its tab. Every place that makes a tab the visible one calls
+    /// this for the tab's active pane.
+    pub fn mark_seen(&mut self) {
+        self.clear_bell();
+        self.acknowledge_program_status();
+    }
+
+    /// Stop showing this pane's bell, and nothing else. For a request to show
+    /// a tab that is already the visible one: the bell clears as it always
+    /// has, but no arrival happened, so program status is left alone.
+    pub const fn clear_bell(&mut self) {
+        self.bell_active = false;
+    }
+
+    /// Record that the user is looking at this pane: the `done` and `error`
+    /// program-status records it holds so far stop badging its tab. Used on
+    /// its own where a pane becomes the visible tab's active pane, which says
+    /// nothing about the bell.
+    pub fn acknowledge_program_status(&mut self) {
+        self.view_state
+            .program_status_ack
+            .acknowledge(&self.arc_swap.load().program_status);
+    }
+
     /// Push a finished `CommandBlock` onto [`Self::recent_commands`],
     /// enforcing the [`RECENT_COMMANDS_CAP`] bound.
     ///

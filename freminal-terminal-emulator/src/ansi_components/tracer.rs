@@ -21,6 +21,11 @@ pub struct SequenceTracer {
     buf: [u8; 8192],
     len: usize,
     idx: usize,
+    /// Every byte ever pushed (wrapping), so a position in the stream can be
+    /// remembered across later pushes and the ring's wrap-around.
+    pushed: usize,
+    /// `pushed` as it was where the string sequence now being traced began.
+    string_start: usize,
 }
 
 impl Default for SequenceTracer {
@@ -35,6 +40,8 @@ impl SequenceTracer {
             buf: [0; 8192],
             len: 0,
             idx: 0,
+            pushed: 0,
+            string_start: 0,
         }
     }
 
@@ -46,8 +53,44 @@ impl SequenceTracer {
     pub(crate) const fn push(&mut self, b: u8) {
         self.buf[self.idx] = b;
         self.idx = (self.idx + 1) % self.buf.len();
+        self.pushed = self.pushed.wrapping_add(1);
         if self.len < self.buf.len() {
             self.len += 1;
+        }
+    }
+
+    /// Remember that a string sequence began `introducer_len` bytes ago (its
+    /// introducer is already pushed), so [`Self::redact_string`] can find it.
+    pub(crate) const fn begin_string(&mut self, introducer_len: usize) {
+        self.string_start = self.pushed.wrapping_sub(introducer_len);
+    }
+
+    /// Replace the bytes of the string sequence begun by [`Self::begin_string`]
+    /// with `name (N bytes, redacted)`, keeping the last `keep_tail` bytes
+    /// as they are.
+    ///
+    /// For a sequence whose content must never reach a log. Nothing of it
+    /// stays in the ring, so no later diagnostic can show it, whichever
+    /// sequence fails next. `N` is the sequence's true length, even past the
+    /// ring's size, which it replaces whole.
+    pub(crate) fn redact_string(&mut self, keep_tail: usize, name: &str) {
+        let all = self.to_bytes();
+        let tail = all
+            .get(all.len().saturating_sub(keep_tail)..)
+            .unwrap_or_default();
+        let string_len = self
+            .pushed
+            .wrapping_sub(self.string_start)
+            .saturating_sub(keep_tail);
+        let in_ring = string_len.min(self.len.saturating_sub(keep_tail));
+        let kept = self.len.saturating_sub(keep_tail).saturating_sub(in_ring);
+        let mut bytes = all.get(..kept).unwrap_or_default().to_vec();
+        bytes.extend_from_slice(format!("{name} ({string_len} bytes, redacted)").as_bytes());
+        bytes.extend_from_slice(tail);
+        self.clear();
+        let from = bytes.len().saturating_sub(self.buf.len());
+        for &b in bytes.get(from..).unwrap_or_default() {
+            self.push(b);
         }
     }
 
@@ -521,5 +564,59 @@ mod tests {
         let rendered = lossy_sequence_for_log_bounded(&raw);
         assert!(rendered.contains("[9744 bytes omitted]"));
         assert!(rendered.len() < 400);
+    }
+
+    #[test]
+    fn redact_string_replaces_the_sequence_and_keeps_what_came_before() {
+        let mut tracer = SequenceTracer::new();
+        for &b in b"before\x1b]" {
+            tracer.push(b);
+        }
+        tracer.begin_string(2);
+        for &b in b"7501;SECRET" {
+            tracer.push(b);
+        }
+        tracer.redact_string(0, "OSC 7501");
+        assert_eq!(tracer.as_str(), "beforeOSC 7501 (13 bytes, redacted)");
+    }
+
+    #[test]
+    fn redact_string_keeps_the_requested_tail() {
+        let mut tracer = SequenceTracer::new();
+        for &b in b"\x1b]7501;SECRET\x1b[" {
+            tracer.push(b);
+        }
+        tracer.begin_string(0);
+        // Nothing pushed since `begin_string`: only the tail is left.
+        tracer.redact_string(2, "X");
+        assert_eq!(
+            tracer.as_str(),
+            "\x1b]7501;SECRETX (0 bytes, redacted)\x1b["
+        );
+
+        let mut tracer = SequenceTracer::new();
+        for &b in b"\x1b]" {
+            tracer.push(b);
+        }
+        tracer.begin_string(2);
+        for &b in b"7501;SECRET\x1b[" {
+            tracer.push(b);
+        }
+        tracer.redact_string(2, "OSC 7501");
+        assert_eq!(tracer.as_str(), "OSC 7501 (13 bytes, redacted)\x1b[");
+    }
+
+    #[test]
+    fn redact_string_past_the_ring_replaces_it_whole() {
+        let mut tracer = SequenceTracer::new();
+        for &b in b"before" {
+            tracer.push(b);
+        }
+        tracer.begin_string(0);
+        for _ in 0..20_000 {
+            tracer.push(b'S');
+        }
+        tracer.redact_string(0, "OSC 7501");
+        assert_eq!(tracer.as_str(), "OSC 7501 (20000 bytes, redacted)");
     }
 }

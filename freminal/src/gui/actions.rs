@@ -84,11 +84,31 @@ pub(super) fn focus_pane_in_tabs(tabs: &mut TabManager, pane: PaneId) -> PaneFoc
         }
     }
 
-    if switched && let Some(new_pane) = tab.pane_tree.find_mut(pane) {
-        new_pane.bell_active = false;
+    // The tab is the visible one now, so the pane the user lands on is seen
+    // whether or not the tab changed; only a tab switch clears its bell.
+    if let Some(new_pane) = tab.pane_tree.find_mut(pane) {
+        if switched {
+            new_pane.mark_seen();
+        } else {
+            new_pane.acknowledge_program_status();
+        }
     }
 
     PaneFocusOutcome::Focused
+}
+
+/// Whether the tab that becomes active when a tab closes is being shown to the
+/// user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TabCloseActivation {
+    /// The closing tab is the one in view, so the tab that takes its place
+    /// becomes visible: its pane is acknowledged and told it is focused.
+    RevealSuccessor,
+    /// The closing tab was only made active temporarily, to operate on a tab
+    /// in the background, and the caller restores the tab that was in view.
+    /// Nothing that slides into the active slot is acknowledged or told it is
+    /// focused, because it never becomes visible.
+    Background,
 }
 
 /// What [`PerWindowState::select_all_in_active_pane`] did.
@@ -123,7 +143,15 @@ impl PerWindowState {
         SelectAllOutcome::Selected
     }
 
+    /// Close the tab at `index`. When it is the visible tab, the tab that
+    /// takes its place is revealed: see [`TabCloseActivation::RevealSuccessor`].
     pub(super) fn close_tab(&mut self, index: usize) {
+        self.close_tab_with(index, TabCloseActivation::RevealSuccessor);
+    }
+
+    /// Close the tab at `index` and, per `activation`, say whether the tab
+    /// that ends up active is being shown to the user.
+    pub(super) fn close_tab_with(&mut self, index: usize, activation: TabCloseActivation) {
         // If the tab being closed is the one currently being renamed,
         // clear the rename state so the inline editor doesn't linger on
         // whichever tab shifts into its position.
@@ -135,8 +163,11 @@ impl PerWindowState {
         }
         // Only the active (visible) tab closing actually transfers focus to a
         // newly-visible pane. Closing a background tab leaves the visible pane
-        // unchanged, so it must NOT receive a spurious focus event.
-        let closing_active_tab = index == self.tabs.active_index();
+        // unchanged, so it must NOT receive a spurious focus event. A caller
+        // that made the tab active only to operate on it says so with
+        // `Background`: the tab that slides into its place is not shown.
+        let closing_active_tab =
+            index == self.tabs.active_index() && activation == TabCloseActivation::RevealSuccessor;
 
         match self.tabs.close_tab(index) {
             Ok(_removed) => {
@@ -161,6 +192,8 @@ impl PerWindowState {
     /// mid-teardown).
     fn notify_active_pane_focused(tab: &mut super::tabs::Tab) {
         if let Some(pane) = tab.active_pane_mut() {
+            // The tab that slid into view is the one the user now sees.
+            pane.mark_seen();
             let pane_id = pane.id;
             if let Err(e) = pane.input_tx.send(InputEvent::FocusChange(true)) {
                 error!("Failed to send FocusChange(true) to pane {pane_id} on tab close: {e}");
@@ -169,12 +202,30 @@ impl PerWindowState {
     }
 
     pub(super) fn switch_to_tab_n(&mut self, index: usize) {
+        let previous = self.tabs.active_index();
         if let Err(e) = self.tabs.switch_to(index) {
             trace!("Cannot switch to tab {index}: {e}");
-        } else if let Some(pane) = self.tabs.active_tab_mut().active_pane_mut() {
-            pane.bell_active = false;
         } else {
-            warn!("switch_to_tab_n: active tab has no active pane");
+            self.settle_tab_switch(previous, "switch_to_tab_n");
+        }
+    }
+
+    /// A request to switch tabs succeeded while the tab at `previous` was
+    /// active. The bell of the active tab's pane clears either way, as it
+    /// always has. Its program-status records are acknowledged only if the
+    /// request really moved to another tab: asking for the tab already in view
+    /// (or stepping to the next one in a window of one) arrives nowhere, so an
+    /// unseen `done` or `error` stays showing.
+    pub(super) fn settle_tab_switch(&mut self, previous: usize, site: &str) {
+        let arrived = self.tabs.active_index() != previous;
+        let Some(pane) = self.tabs.active_tab_mut().active_pane_mut() else {
+            warn!("{site}: active tab has no active pane");
+            return;
+        };
+        if arrived {
+            pane.mark_seen();
+        } else {
+            pane.clear_bell();
         }
     }
 
@@ -229,6 +280,10 @@ impl PerWindowState {
             && let Err(e) = new_pane.input_tx.send(InputEvent::FocusChange(true))
         {
             error!("Failed to send FocusChange(true) to pane {pane}: {e}");
+        }
+        // The active tab is the one in view, so the pane focused is seen.
+        if let Some(new_pane) = tab.pane_tree.find_mut(pane) {
+            new_pane.acknowledge_program_status();
         }
         self.follow_up.request();
     }
@@ -325,6 +380,10 @@ impl super::FreminalGui {
                         error!("Failed to send FocusChange(true) to pane {new_id}: {e}");
                     }
                     tab.active_pane = new_id;
+                    // The pane left in view is the one the user now sees.
+                    if let Some(new_pane) = tab.pane_tree.find_mut(new_id) {
+                        new_pane.acknowledge_program_status();
+                    }
                 }
             }
             Err(super::panes::PaneError::CannotCloseLastPane) => {
@@ -425,12 +484,11 @@ impl super::FreminalGui {
         match action {
             super::TabBarAction::NewTab => self.spawn_new_tab(win),
             super::TabBarAction::SwitchTo(i) => {
+                let previous = win.tabs.active_index();
                 if let Err(e) = win.tabs.switch_to(i) {
                     error!("Failed to switch tab: {e}");
-                } else if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
-                    pane.bell_active = false;
                 } else {
-                    warn!("TabBarAction::SwitchTo: active tab has no active pane");
+                    win.settle_tab_switch(previous, "TabBarAction::SwitchTo");
                 }
             }
             super::TabBarAction::Close(i) => self.guarded_close_tab(win, i),
@@ -687,20 +745,14 @@ impl super::FreminalGui {
             | KeyAction::CopyLastCommandOutput
             | KeyAction::CopyCommandOutputAtCursor => return,
             KeyAction::NextTab => {
+                let previous = win.tabs.active_index();
                 win.tabs.next_tab();
-                if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
-                    pane.bell_active = false;
-                } else {
-                    warn!("NextTab: active tab has no active pane");
-                }
+                win.settle_tab_switch(previous, "NextTab");
             }
             KeyAction::PrevTab => {
+                let previous = win.tabs.active_index();
                 win.tabs.prev_tab();
-                if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
-                    pane.bell_active = false;
-                } else {
-                    warn!("PrevTab: active tab has no active pane");
-                }
+                win.settle_tab_switch(previous, "PrevTab");
             }
             KeyAction::SwitchToTab1 => win.switch_to_tab_n(0),
             KeyAction::SwitchToTab2 => win.switch_to_tab_n(1),
@@ -1351,12 +1403,26 @@ mod tests {
 
     #[test]
     fn focus_pane_in_tabs_unzooms_and_sends_the_focus_pair() {
-        // A split cannot be built headlessly, so the tab's bookkeeping is
-        // pointed at a different pane than the one being focused: `active_pane`
-        // names a missing pane (so no `FocusChange(false)` is deliverable) and
-        // the zoom names another pane.
+        // A real split of tab 0: the zoomed, active pane is the new one, and
+        // focusing the first pane must unzoom and hand focus over.
         let (mut tabs, id0, rx0, _id1, _rx1) = two_tabs_with_input_rx();
-        let other = crate::gui::panes::PaneIdGenerator::new(200).next_id();
+        let mut ids = crate::gui::panes::PaneIdGenerator::new(200);
+        let mut split_rx = None;
+        let other = tabs
+            .active_tab_mut()
+            .pane_tree
+            .split(
+                id0,
+                crate::gui::panes::SplitDirection::Vertical,
+                &mut ids,
+                |id| {
+                    let (pane, rx) = crate::gui::app_impl::window_bench::detached_pane(id);
+                    split_rx = Some(rx);
+                    pane
+                },
+            )
+            .expect("the pane splits");
+        let other_rx = split_rx.expect("the split built its pane");
         {
             let tab = tabs.active_tab_mut();
             tab.zoomed_pane = Some(other);
@@ -1374,6 +1440,11 @@ mod tests {
             other => panic!("expected FocusChange(true), got {other:?}"),
         }
         assert!(rx0.try_recv().is_err(), "exactly one focus event");
+        match other_rx.try_recv() {
+            Ok(InputEvent::FocusChange(false)) => {}
+            other => panic!("expected FocusChange(false), got {other:?}"),
+        }
+        assert!(other_rx.try_recv().is_err(), "exactly one focus event");
     }
 
     #[test]
@@ -1954,9 +2025,10 @@ mod follow_up_tests {
     use freminal_terminal_emulator::io::InputEvent;
     use freminal_windowing::WindowId;
 
-    use super::PendingClosePane;
+    use super::{PaneFocusOutcome, PendingClosePane, focus_pane_in_tabs};
     use crate::gui::follow_up_frame::FollowUpFrame;
-    use crate::gui::panes::PaneIdGenerator;
+    use crate::gui::panes::{PaneId, PaneIdGenerator};
+    use crate::gui::tabs::{Tab, TabManager};
     use crate::gui::test_support::gui_with_windows;
     use crate::gui::view_state::PendingPaste;
     use crate::gui::window::PerWindowState;
@@ -2227,6 +2299,465 @@ mod follow_up_tests {
         }
     }
 
+    // ── Program-status acknowledgement ─────────
+
+    /// Give every tab's active pane an unacknowledged `error` record.
+    fn report_error_on_every_tab(tabs: &TabManager) {
+        use crate::gui::test_support::{publish_program_status, status_entry};
+        use freminal_common::buffer_states::program_status::ReportedState;
+
+        for tab in tabs {
+            let pane = tab.active_pane().expect("every tab has an active pane");
+            publish_program_status(pane, vec![status_entry(ReportedState::Error, 4)]);
+        }
+    }
+
+    /// The badge each tab's bar shows, in tab order.
+    fn badges_of_tabs(
+        tabs: &TabManager,
+    ) -> Vec<Option<crate::gui::program_status_badge::ProgramStatusBadge>> {
+        tabs.iter()
+            .map(crate::gui::chrome_damage::TabBarSample::program_status_of)
+            .collect()
+    }
+
+    #[test]
+    fn every_way_of_switching_tabs_acknowledges_the_tab_switched_to() {
+        use crate::gui::program_status_badge::ProgramStatusBadge::Error;
+
+        type Switch = fn(&mut FreminalGui, &mut PerWindowState);
+        // (site, tab active before, tab active after, how it is switched).
+        let cases: [(&str, usize, usize, Switch); 6] = [
+            ("switch_to_tab_n", 1, 2, |_, win| win.switch_to_tab_n(2)),
+            ("TabBarAction::SwitchTo", 1, 2, |gui, win| {
+                gui.dispatch_tab_bar_action(TabBarAction::SwitchTo(2), win);
+            }),
+            ("SwitchToTab1", 1, 0, |gui, win| {
+                gui.apply_deferred_action(KeyAction::SwitchToTab1, win, window_id());
+            }),
+            ("NextTab", 1, 2, |gui, win| {
+                gui.apply_deferred_action(KeyAction::NextTab, win, window_id());
+            }),
+            ("PrevTab", 1, 0, |gui, win| {
+                gui.apply_deferred_action(KeyAction::PrevTab, win, window_id());
+            }),
+            ("closing the active tab", 1, 1, |_, win| win.close_tab(1)),
+        ];
+        for (site, before, after, switch) in cases {
+            let (mut gui, mut win) = app_with_window(3);
+            win.tabs.switch_to(before).expect("tab exists");
+            report_error_on_every_tab(&win.tabs);
+            assert_eq!(
+                badges_of_tabs(&win.tabs),
+                vec![Some(Error); 3],
+                "{site}: setup, the active tab shows its error too"
+            );
+
+            switch(&mut gui, &mut win);
+
+            assert_eq!(win.tabs.active_index(), after, "{site}: the tab shown");
+            let badges = badges_of_tabs(&win.tabs);
+            for (index, badge) in badges.iter().enumerate() {
+                if index == after {
+                    assert_eq!(*badge, None, "{site}: the tab switched to is acknowledged");
+                } else {
+                    assert_eq!(*badge, Some(Error), "{site}: tab {index} is not");
+                }
+            }
+        }
+    }
+
+    /// Ring the bell of every tab's active pane.
+    fn ring_every_tabs_bell(tabs: &mut TabManager) {
+        for tab in tabs.iter_mut() {
+            tab.active_pane_mut()
+                .expect("every tab has an active pane")
+                .bell_active = true;
+        }
+    }
+
+    /// Whether the active pane of the tab at `index` still has its bell on.
+    fn bell_on_in_tab(tabs: &TabManager, index: usize) -> bool {
+        tabs.iter()
+            .nth(index)
+            .and_then(Tab::active_pane)
+            .is_some_and(|pane| pane.bell_active)
+    }
+
+    #[test]
+    fn a_switch_that_stays_on_the_active_tab_keeps_its_badge_and_clears_its_bell() {
+        use crate::gui::program_status_badge::ProgramStatusBadge::Error;
+
+        type Switch = fn(&mut FreminalGui, &mut PerWindowState);
+        // (site, tabs in the window, how it is switched). The tab active
+        // before is the tab active after, in every case.
+        let cases: [(&str, u64, Switch); 6] = [
+            ("SwitchToTab1 on tab 1", 3, |gui, win| {
+                gui.apply_deferred_action(KeyAction::SwitchToTab1, win, window_id());
+            }),
+            ("switch_to_tab_n on tab 1", 3, |_, win| {
+                win.switch_to_tab_n(0);
+            }),
+            ("TabBarAction::SwitchTo of the active tab", 3, |gui, win| {
+                gui.dispatch_tab_bar_action(TabBarAction::SwitchTo(0), win);
+            }),
+            ("NextTab in a window of one", 1, |gui, win| {
+                gui.apply_deferred_action(KeyAction::NextTab, win, window_id());
+            }),
+            ("PrevTab in a window of one", 1, |gui, win| {
+                gui.apply_deferred_action(KeyAction::PrevTab, win, window_id());
+            }),
+            ("SwitchToTab1 in a window of one", 1, |gui, win| {
+                gui.apply_deferred_action(KeyAction::SwitchToTab1, win, window_id());
+            }),
+        ];
+        for (site, tab_count, switch) in cases {
+            let (mut gui, mut win) = app_with_window(tab_count);
+            win.tabs.switch_to(0).expect("tab 0 exists");
+            report_error_on_every_tab(&win.tabs);
+            ring_every_tabs_bell(&mut win.tabs);
+
+            switch(&mut gui, &mut win);
+
+            assert_eq!(win.tabs.active_index(), 0, "{site}: no tab change");
+            let badges = badges_of_tabs(&win.tabs);
+            assert_eq!(
+                badges,
+                vec![Some(Error); usize::try_from(tab_count).expect("small")],
+                "{site}: nothing is acknowledged without an arrival"
+            );
+            assert!(
+                !bell_on_in_tab(&win.tabs, 0),
+                "{site}: the active tab's bell clears as it always has"
+            );
+            for index in 1..badges.len() {
+                assert!(bell_on_in_tab(&win.tabs, index), "{site}: tab {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_real_switch_still_acknowledges_and_clears_the_bell() {
+        use crate::gui::program_status_badge::ProgramStatusBadge::Error;
+
+        let (mut gui, mut win) = app_with_window(2);
+        win.tabs.switch_to(0).expect("tab 0 exists");
+        report_error_on_every_tab(&win.tabs);
+        ring_every_tabs_bell(&mut win.tabs);
+
+        gui.apply_deferred_action(KeyAction::SwitchToTab2, &mut win, window_id());
+
+        assert_eq!(win.tabs.active_index(), 1);
+        assert_eq!(badges_of_tabs(&win.tabs), vec![Some(Error), None]);
+        assert!(!bell_on_in_tab(&win.tabs, 1));
+        assert!(bell_on_in_tab(&win.tabs, 0));
+    }
+
+    #[test]
+    fn focusing_a_pane_in_another_tab_acknowledges_only_that_pane() {
+        use crate::gui::program_status_badge::ProgramStatusBadge::Error;
+
+        let (_gui, mut win) = app_with_window(2);
+        win.tabs.switch_to(0).expect("tab 0 exists");
+        report_error_on_every_tab(&win.tabs);
+        let second = win
+            .tabs
+            .iter()
+            .nth(1)
+            .and_then(Tab::active_pane)
+            .map(|pane| pane.id)
+            .expect("tab 1 has an active pane");
+
+        assert_eq!(
+            focus_pane_in_tabs(&mut win.tabs, second),
+            PaneFocusOutcome::Focused
+        );
+
+        assert_eq!(badges_of_tabs(&win.tabs), vec![Some(Error), None]);
+    }
+
+    /// Split the active tab's pane and give both panes an unacknowledged
+    /// `error`. Returns `(first, second)`, the first still being active.
+    fn split_active_tab_with_errors(win: &mut PerWindowState) -> (PaneId, PaneId) {
+        use crate::gui::panes::SplitDirection;
+        use crate::gui::test_support::{publish_program_status, status_entry};
+        use freminal_common::buffer_states::program_status::ReportedState;
+
+        let first = win.tabs.active_tab().active_pane;
+        let mut ids = PaneIdGenerator::new(500);
+        let second = win
+            .tabs
+            .active_tab_mut()
+            .pane_tree
+            .split(first, SplitDirection::Vertical, &mut ids, |id| {
+                crate::gui::app_impl::window_bench::detached_pane(id).0
+            })
+            .expect("the pane splits");
+        for id in [first, second] {
+            let pane = win
+                .tabs
+                .active_tab()
+                .pane_tree
+                .find(id)
+                .expect("the pane is in the tree");
+            publish_program_status(pane, vec![status_entry(ReportedState::Error, 4)]);
+        }
+        (first, second)
+    }
+
+    /// Whether `pane` in `tab` still has an unacknowledged `error` showing.
+    fn pane_shows_error(tab: &Tab, pane: PaneId) -> bool {
+        let pane = tab.pane_tree.find(pane).expect("the pane is in the tree");
+        crate::gui::program_status_badge::shown_badge(
+            &pane.arc_swap.load().program_status,
+            pane.view_state.program_status_ack,
+        )
+        .is_some()
+    }
+
+    #[test]
+    fn focusing_another_pane_of_the_visible_tab_acknowledges_that_pane() {
+        let (_gui, mut win) = app_with_window(1);
+        let (first, second) = split_active_tab_with_errors(&mut win);
+
+        // Directional focus and focus by click both end here.
+        win.focus_pane_in_active_tab(second);
+
+        let tab = win.tabs.active_tab();
+        assert!(!pane_shows_error(tab, second), "the focused pane is seen");
+        assert!(pane_shows_error(tab, first), "the pane left is not");
+    }
+
+    #[test]
+    fn focus_pane_in_tabs_within_the_active_tab_acknowledges_but_keeps_the_bell() {
+        let (_gui, mut win) = app_with_window(1);
+        let (first, second) = split_active_tab_with_errors(&mut win);
+        if let Some(pane) = win.tabs.active_tab_mut().pane_tree.find_mut(second) {
+            pane.bell_active = true;
+        }
+
+        assert_eq!(
+            focus_pane_in_tabs(&mut win.tabs, second),
+            PaneFocusOutcome::Focused
+        );
+
+        let tab = win.tabs.active_tab();
+        assert!(!pane_shows_error(tab, second));
+        assert!(pane_shows_error(tab, first));
+        assert!(
+            tab.pane_tree
+                .find(second)
+                .is_some_and(|pane| pane.bell_active),
+            "no tab switch, so the bell rule is unchanged"
+        );
+    }
+
+    #[test]
+    fn closing_the_focused_pane_acknowledges_the_pane_left_in_view() {
+        let (_gui, mut win) = app_with_window(1);
+        let (first, second) = split_active_tab_with_errors(&mut win);
+        win.tabs.active_tab_mut().active_pane = second;
+
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            FreminalGui::close_focused_pane(ui, &mut win);
+        });
+        output.drop_without_applying_deltas();
+
+        let tab = win.tabs.active_tab();
+        assert_eq!(tab.active_pane, first);
+        assert!(!pane_shows_error(tab, first));
+    }
+
+    #[test]
+    fn a_dying_active_pane_acknowledges_the_survivor_only_in_the_visible_tab() {
+        use crate::gui::frame_drain::{DeadPaneOutcome, process_dead_panes};
+
+        for visible in [true, false] {
+            let (_gui, mut win) = app_with_window(2);
+            // Tab 1 holds the split and the dying pane; tab 0 is the other.
+            win.tabs.switch_to(1).expect("tab 1 exists");
+            let (first, second) = split_active_tab_with_errors(&mut win);
+            win.tabs.active_tab_mut().active_pane = second;
+            if let Some(pane) = win.tabs.active_tab_mut().pane_tree.find_mut(second) {
+                pane.life = crate::gui::panes::PaneLife::CloseRequested;
+            }
+            if !visible {
+                win.tabs.switch_to(0).expect("tab 0 exists");
+            }
+
+            let outcome = process_dead_panes(
+                &mut win,
+                &freminal_terminal_emulator::recording::empty_recording_swap(),
+            );
+
+            assert_eq!(outcome, DeadPaneOutcome::Continue, "visible {visible}");
+            let tab = win
+                .tabs
+                .iter()
+                .nth(1)
+                .expect("the split tab is still there");
+            assert_eq!(tab.active_pane, first, "visible {visible}");
+            assert_eq!(
+                pane_shows_error(tab, first),
+                !visible,
+                "the survivor is acknowledged only when its tab is in view"
+            );
+        }
+    }
+
+    /// Three tabs (A, B, C) with their panes' input receivers, the window taken
+    /// out of the app's map as `update()` holds it.
+    fn three_tabs_with_receivers() -> (
+        FreminalGui,
+        PerWindowState,
+        Vec<crossbeam_channel::Receiver<InputEvent>>,
+    ) {
+        let (mut gui, panes) = gui_with_windows(&Config::default(), &[3]);
+        let win = gui.windows.remove(&window_id()).expect("window 1 exists");
+        let receivers = panes
+            .into_iter()
+            .flatten()
+            .map(|(_, receiver)| receiver)
+            .collect();
+        (gui, win, receivers)
+    }
+
+    /// Mark the active pane of tab `index` as dead, so the next sweep closes it.
+    fn kill_tab_pane(win: &mut PerWindowState, index: usize) {
+        let pane = win
+            .tabs
+            .iter_mut()
+            .nth(index)
+            .and_then(Tab::active_pane_mut)
+            .expect("the tab has an active pane");
+        pane.life = crate::gui::panes::PaneLife::CloseRequested;
+    }
+
+    fn focus_gained(receiver: &crossbeam_channel::Receiver<InputEvent>) -> bool {
+        receiver
+            .try_iter()
+            .any(|event| matches!(event, InputEvent::FocusChange(true)))
+    }
+
+    #[test]
+    fn a_background_tab_dying_does_not_acknowledge_the_tab_behind_it() {
+        use crate::gui::frame_drain::{DeadPaneOutcome, process_dead_panes};
+        use crate::gui::program_status_badge::ProgramStatusBadge::Error;
+
+        let (_gui, mut win, receivers) = three_tabs_with_receivers();
+        // A (tab 0) is visible; B (tab 1) dies; C (tab 2) holds an unseen
+        // error and a bell.
+        win.tabs.switch_to(0).expect("tab 0 exists");
+        let visible = win.tabs.active_tab().id;
+        report_error_on_every_tab(&win.tabs);
+        if let Some(pane) = win.tabs.iter_mut().nth(2).and_then(Tab::active_pane_mut) {
+            pane.bell_active = true;
+        }
+        win.tabs
+            .iter_mut()
+            .next()
+            .and_then(Tab::active_pane_mut)
+            .expect("tab 0 has an active pane")
+            .mark_seen();
+        kill_tab_pane(&mut win, 1);
+        for receiver in &receivers {
+            receiver.try_iter().for_each(drop);
+        }
+
+        let outcome = process_dead_panes(
+            &mut win,
+            &freminal_terminal_emulator::recording::empty_recording_swap(),
+        );
+
+        assert_eq!(outcome, DeadPaneOutcome::Continue);
+        assert_eq!(win.tabs.tab_count(), 2, "the dead tab is gone");
+        assert_eq!(win.tabs.active_tab().id, visible, "A is still in view");
+        assert_eq!(badges_of_tabs(&win.tabs), vec![None, Some(Error)]);
+        let third = win
+            .tabs
+            .iter()
+            .nth(1)
+            .and_then(Tab::active_pane)
+            .expect("C has an active pane");
+        assert!(third.bell_active, "C's bell is not cleared");
+        assert!(
+            !focus_gained(&receivers[2]),
+            "C's pane never became visible, so it is not told it is focused"
+        );
+    }
+
+    #[test]
+    fn the_visible_tab_dying_acknowledges_and_focuses_the_tab_that_replaces_it() {
+        use crate::gui::frame_drain::{DeadPaneOutcome, process_dead_panes};
+        use crate::gui::program_status_badge::ProgramStatusBadge::Error;
+
+        let (_gui, mut win, receivers) = three_tabs_with_receivers();
+        win.tabs.switch_to(0).expect("tab 0 exists");
+        report_error_on_every_tab(&win.tabs);
+        for index in [1, 2] {
+            if let Some(pane) = win
+                .tabs
+                .iter_mut()
+                .nth(index)
+                .and_then(Tab::active_pane_mut)
+            {
+                pane.bell_active = true;
+            }
+        }
+        let successor = win.tabs.iter().nth(1).map(|tab| tab.id);
+        kill_tab_pane(&mut win, 0);
+        for receiver in &receivers {
+            receiver.try_iter().for_each(drop);
+        }
+
+        let outcome = process_dead_panes(
+            &mut win,
+            &freminal_terminal_emulator::recording::empty_recording_swap(),
+        );
+
+        assert_eq!(outcome, DeadPaneOutcome::Continue);
+        assert_eq!(win.tabs.tab_count(), 2);
+        assert_eq!(win.tabs.active_index(), 0);
+        assert_eq!(Some(win.tabs.active_tab().id), successor, "B is revealed");
+        let shown = win
+            .tabs
+            .active_tab()
+            .active_pane()
+            .expect("the revealed tab has an active pane");
+        assert!(!shown.bell_active, "the revealed pane's bell is cleared");
+        assert_eq!(
+            badges_of_tabs(&win.tabs),
+            vec![None, Some(Error)],
+            "the revealed tab is acknowledged, the other is not"
+        );
+        assert!(focus_gained(&receivers[1]), "the revealed pane is focused");
+        assert!(!focus_gained(&receivers[2]), "the other tab is not");
+    }
+
+    #[test]
+    fn a_report_after_the_switch_shows_again() {
+        use crate::gui::test_support::{publish_program_status, status_entry};
+        use freminal_common::buffer_states::program_status::ReportedState;
+
+        let (mut gui, mut win) = app_with_window(2);
+        win.tabs.switch_to(0).expect("tab 0 exists");
+        report_error_on_every_tab(&win.tabs);
+        gui.apply_deferred_action(KeyAction::NextTab, &mut win, window_id());
+        assert_eq!(win.tabs.active_index(), 1);
+        assert_eq!(badges_of_tabs(&win.tabs)[1], None);
+
+        // The program reports an error again: a later `updated`.
+        let pane = win
+            .tabs
+            .active_tab()
+            .active_pane()
+            .expect("the active tab has an active pane");
+        publish_program_status(pane, vec![status_entry(ReportedState::Error, 5)]);
+
+        assert!(badges_of_tabs(&win.tabs)[1].is_some());
+    }
+
     /// Queue a paste of `text` (guarded) on the active pane of `win`.
     fn queue_on_active_pane(win: &mut PerWindowState, text: &str) {
         if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
@@ -2437,10 +2968,26 @@ mod follow_up_tests {
         );
         assert!(rx.try_recv().is_err(), "no focus event for no change");
 
-        // A split cannot be built headlessly, so the pane being focused is
-        // one the tree does not hold: the bookkeeping still switches and the
-        // pane that loses focus is told.
-        let other = PaneIdGenerator::new(300).next_id();
+        // Focus a real second pane: the pane that loses focus is told, and
+        // the one that gains it too.
+        let mut ids = PaneIdGenerator::new(300);
+        let mut split_rx = None;
+        let other = win
+            .tabs
+            .active_tab_mut()
+            .pane_tree
+            .split(
+                *current,
+                crate::gui::panes::SplitDirection::Vertical,
+                &mut ids,
+                |id| {
+                    let (pane, rx) = crate::gui::app_impl::window_bench::detached_pane(id);
+                    split_rx = Some(rx);
+                    pane
+                },
+            )
+            .expect("the pane splits");
+        let other_rx = split_rx.expect("the split built its pane");
         win.focus_pane_in_active_tab(other);
 
         assert_eq!(win.follow_up, FollowUpFrame::Needed);
@@ -2448,6 +2995,10 @@ mod follow_up_tests {
         match rx.try_recv() {
             Ok(InputEvent::FocusChange(false)) => {}
             other => panic!("expected FocusChange(false), got {other:?}"),
+        }
+        match other_rx.try_recv() {
+            Ok(InputEvent::FocusChange(true)) => {}
+            other => panic!("expected FocusChange(true), got {other:?}"),
         }
     }
 }

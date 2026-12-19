@@ -3484,7 +3484,7 @@ impl freminal_windowing::App for FreminalGui {
                     // are dropped instead of forwarded to the PTY, so
                     // intercepted keys cannot bypass the overlay or leak
                     // during a resize.
-                    crate::gui::terminal::input::deliver_pending_raw_keys(
+                    let drained = crate::gui::terminal::input::deliver_pending_raw_keys(
                         &mut win.pending_raw_keys,
                         pane.render_cache.raw_key_suppression(&pane.view_state),
                         &pane.input_tx,
@@ -3493,6 +3493,13 @@ impl freminal_windowing::App for FreminalGui {
                         self.config.keyboard.macos_option_as_alt,
                         &mut pane.life,
                     );
+                    // Keys typed into the pane count as the user seeing what
+                    // its program reported; keys that never reached it do not.
+                    if drained == crate::gui::terminal::input::RawKeyDrain::Sent {
+                        pane.view_state
+                            .program_status_ack
+                            .acknowledge(&pane_snap.program_status);
+                    }
                 }
 
                 // ── Command history palette overlay (Ctrl+Shift+M) ───

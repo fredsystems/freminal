@@ -17,6 +17,7 @@ Each section links to the generated reference for the sequence, which lists the 
 | Desktop notifications (OSC 99)     | Works with limits |
 | Underline styles and colours       | Works             |
 | Pointer shapes (OSC 22)            | Works             |
+| Program status (OSC 7501)          | Works             |
 | Miscellaneous extensions           | Works with limits |
 | Text sizing (OSC 66)               | Not supported     |
 | File transfer (OSC 5113)           | Not supported     |
@@ -106,6 +107,21 @@ printf '\e]22;pointer\e\\'
 
 Each screen keeps a stack of up to 16 shapes. The shape applies only over terminal content: hovering a link, a command-block gutter or a fold marker shows freminal's own pointer instead. See [OSC 22](/docs/vt/osc-22/).
 
+## Program status
+
+A program can tell the terminal what it is doing with OSC 7501, kitty's [program-status protocol](https://sw.kovidgoyal.net/kitty/misc-protocol/#reporting-the-status-of-a-program). The state is `idle`, `working`, `blocked`, `done` or `error`, and a report can add a progress percentage, a program name, a title and a one-line message (both base64-encoded). For example, a script can mark itself as working and then finished:
+
+```sh
+printf '\e]7501;state=working:app=backup:progress=40\e\\'
+printf '\e]7501;state=done:app=backup:msg=%s\e\\' "$(printf 'Backup finished' | base64)"
+```
+
+Each tab shows a badge for the most urgent status reported in its active pane: an error first, then blocked, working and done. A working badge shows its percentage when the program gave one. Hover the badge to see the program name, title and message as plain text. The badge appears on every tab, including background tabs, so you can see which of them needs you.
+
+A `done` or `error` badge goes away when you switch to that tab, move focus to that pane, or type in it. A `working` or `blocked` status goes away when the shell exits or a new shell prompt starts, which needs [shell integration](shell-integration.md) or another tool that marks prompts with OSC 133. Freminal does not show desktop notifications for status changes, and the separate `OSC 9;4` progress bar is unaffected by this protocol.
+
+A program can ask whether freminal supports the protocol with `OSC 7501 ; ? ST`, and freminal answers with the same sequence. The reply never contains anything a program reported, and a program cannot read its records back. A report that is too long, has invalid base64 or has control characters in its text is ignored whole. Freminal keeps up to 256 records per pane. The identifier limit is the specification's 128 bytes; kitty accepts longer ones. See [OSC 7501](/docs/vt/osc-7501/).
+
 ## Multiple cursors
 
 Editors that support several cursors can ask freminal to draw extra ones, in addition to the main cursor. This block-cursor example places one at row 3, column 4:
@@ -138,7 +154,6 @@ Kitty groups a few small extensions together. Freminal supports these:
 Freminal does not support the others:
 
 - Kitty's private DCS wrapper for remote control (`kitten @`) and related kitten plumbing such as `kitten ssh`. The wrapper is consumed silently. See [kitten transport](/docs/vt/dcs-kitty-kitten/).
-- The [program-status protocol](https://sw.kovidgoyal.net/kitty/misc-protocol/#reporting-the-status-of-a-program) (OSC 7501). It has no reference entry; freminal's OSC handling does not recognise number 7501, so the sequence is dropped like any other unknown OSC.
 
 ## Not supported
 
@@ -176,4 +191,4 @@ Freminal does not implement kitty's shell integration protocol. The prompt marke
 
 ## How the status of each protocol was decided
 
-The status in the summary table comes from the generated sequence reference, which records one status per sequence, adjusted where what works depends on the platform or route. Desktop notifications are the example: the reference marks OSC 99 as complete, but the table says "Works with limits" because the system notification route on macOS and Windows cannot show buttons, report activation or closing, update in place or expire (see [Desktop notifications](#desktop-notifications)). Where kitty's protocol has no entry of its own, such as the program-status protocol, the status comes from whether freminal's parser has any handler for it: it does not, so it is listed as unsupported. Use the [escape sequence reference](/docs/vt/) to look up any single sequence, or [all sequences](/docs/vt/all/) to scan them.
+The status in the summary table comes from the generated sequence reference, which records one status per sequence, adjusted where what works depends on the platform or route. Desktop notifications are the example: the reference marks OSC 99 as complete, but the table says "Works with limits" because the system notification route on macOS and Windows cannot show buttons, report activation or closing, update in place or expire (see [Desktop notifications](#desktop-notifications)). Use the [escape sequence reference](/docs/vt/) to look up any single sequence, or [all sequences](/docs/vt/all/) to scan them.

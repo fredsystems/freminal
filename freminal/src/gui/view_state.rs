@@ -1435,6 +1435,13 @@ pub struct ViewState {
     /// Automatically cleared once the flash duration has elapsed.
     pub bell_since: Option<Instant>,
 
+    // ── Program status ───────────────────────────────────────────────
+    /// How much of the pane's program status the user has seen. A `done` or
+    /// `error` record at or below it is not badged on the tab. It lives here
+    /// because typing into the pane advances it from the input path, which
+    /// holds this struct and the snapshot but not the pane.
+    pub program_status_ack: crate::gui::program_status_badge::ProgramStatusAck,
+
     // ── Cursor trail animation ───────────────────────────────────────
     /// Current visual cursor position (fractional cell coordinates).
     ///
@@ -1561,6 +1568,7 @@ impl Default for ViewState {
             context_menu_pos: None,
             zoom_delta: 0.0,
             bell_since: None,
+            program_status_ack: crate::gui::program_status_badge::ProgramStatusAck::default(),
             cursor_visual_col: 0.0,
             cursor_visual_row: 0.0,
             cursor_target_col: 0.0,

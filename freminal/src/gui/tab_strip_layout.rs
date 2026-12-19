@@ -45,21 +45,21 @@ pub(super) const TAB_MIN_WIDTH: f32 = 125.0;
 pub(super) const TAB_MAX_WIDTH: f32 = 245.0;
 
 /// Widest the overflow menu is ever drawn, in egui points (the whole entry:
-/// padding, bell icon and name). Scaled with the display, untouched by terminal
-/// zoom.
+/// padding, bell icon, program-status badge icon and name). Scaled with the
+/// display, untouched by terminal zoom.
 ///
 /// The menu is as wide as its widest entry, between [`TAB_MAX_WIDTH`] and this,
 /// and never wider than the window. Chosen so an entry holds about 64 average
 /// characters of its font: twice what a tab shows, because the menu is where
 /// a name that the strip cut is read in full, and it has no close button to
 /// share the room with. Measured as for [`TAB_MIN_WIDTH`], on the entry the menu
-/// lays out (a selectable button of the bell icon, the name and the grow atom,
-/// in the menu popup's style) with the font of a menu entry, which advances
-/// 5.97 pt per average character like the tab label: the padding, the bell icon
-/// and the gap beside it take 19.6 pt in both chrome profiles, so
-/// `400 - 19.6 = 380.4` pt, which is 63.7 characters. The guard test reads both
-/// off a live button.
-pub(super) const OVERFLOW_MENU_MAX_WIDTH: f32 = 400.0;
+/// lays out (a selectable button of the bell icon, the widest badge icon, the
+/// name and the grow atom, in the menu popup's style) with the font of a menu
+/// entry, which advances 5.97 pt per average character like the tab label: the
+/// padding, the two icons and the gaps beside them take 31.25 pt, so
+/// `412 - 31.25 = 380.75` pt, which is 63.7 characters. The guard test reads
+/// both off a live button.
+pub(super) const OVERFLOW_MENU_MAX_WIDTH: f32 = 412.0;
 
 const _: () = assert!(
     OVERFLOW_MENU_MAX_WIDTH > TAB_MAX_WIDTH,
@@ -199,6 +199,8 @@ mod tests {
     use crate::gui::chrome_style::apply_chrome_spacing;
     use crate::gui::fonts::{FontConfig, setup_font_files};
     use crate::gui::icons::ChromeIcon;
+    use crate::gui::program_status_badge::ProgramStatusBadge;
+    use freminal_common::buffer_states::program_status::Progress;
     use freminal_common::gui_theme::StyleProfile;
 
     const MIN: f32 = 100.0;
@@ -524,7 +526,8 @@ mod tests {
     /// Width a menu entry reserves beside its name, and the average advance of
     /// the font it draws the name in, under the chrome profile `profile`.
     /// Measured on the entry the menu lays out: a selectable button with the
-    /// bell icon, the widest entry, in the menu popup's style.
+    /// bell icon, the widest program-status badge icon the menu can draw and
+    /// the name, the widest entry, in the menu popup's style.
     fn menu_entry_metrics(profile: StyleProfile) -> (f32, f32) {
         const TEXT: &str = "The quick brown fox jumps over the lazy dog";
         let theme = profile.defaults();
@@ -547,7 +550,8 @@ mod tests {
         let mut result = (0.0, 1.0);
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
             // The entry the menu draws: a selectable button of the bell icon,
-            // the name and the grow atom, laid out in a sizing pass with room
+            // a badge icon, the name and the grow atom, one probe per badge
+            // icon so the widest counts, laid out in a sizing pass with room
             // for a name wider than the maximum so it is never cut.
             let room = egui::Rect::from_min_size(
                 ui.next_widget_position(),
@@ -560,13 +564,26 @@ mod tests {
                 .sizing_pass()
                 .invisible();
             let mut probe = ui.new_child(builder);
-            let mut atoms = egui::Atoms::default();
-            atoms.push_right(ChromeIcon::Bell.rich_text());
-            atoms.push_right(TEXT);
-            atoms.push_right(egui::Atom::grow());
-            let button =
-                egui::Button::selectable(false, atoms).wrap_mode(egui::TextWrapMode::Extend);
-            let entry = probe.add(button).rect.width();
+            let mut entry = 0.0_f32;
+            for badge_icon in [
+                ProgramStatusBadge::Working {
+                    progress: Progress::Indeterminate,
+                },
+                ProgramStatusBadge::Blocked { kind: None },
+                ProgramStatusBadge::Done,
+                ProgramStatusBadge::Error,
+            ]
+            .map(ProgramStatusBadge::icon)
+            {
+                let mut atoms = egui::Atoms::default();
+                atoms.push_right(ChromeIcon::Bell.rich_text());
+                atoms.push_right(badge_icon.rich_text());
+                atoms.push_right(TEXT);
+                atoms.push_right(egui::Atom::grow());
+                let button =
+                    egui::Button::selectable(false, atoms).wrap_mode(egui::TextWrapMode::Extend);
+                entry = entry.max(probe.add(button).rect.width());
+            }
             let name = egui::WidgetText::from(TEXT)
                 .into_galley(
                     ui,

@@ -255,6 +255,15 @@ impl TerminalHandler {
             // behind the same support gate as every other OSC 99 chunk.
             AnsiOscType::Notify99Rejected(rejected) => self.handle_osc99_rejected(rejected),
 
+            // OSC 7501 — Program Status: apply a validated report, or answer
+            // the query with the bare `?`.
+            AnsiOscType::ProgramStatus(command) => self.handle_program_status(command),
+            // An OSC 133 A from any emitter. It carries nothing and can only
+            // remove in-flight program-status records; this is its one
+            // consumer, and the tagged `PromptStart` arm below must not also
+            // act on it.
+            AnsiOscType::PromptStartSeen => self.program_status.on_prompt_start(),
+
             AnsiOscType::NoOp => {}
         }
     }

@@ -48,6 +48,7 @@ use freminal_terminal_emulator::recording::RecordingSwap;
 use freminal_windowing::WindowId;
 use tracing::{error, trace};
 
+use super::actions::TabCloseActivation;
 use super::consent::ConsentOrigin;
 use super::osc99::{
     Osc99Origin, Osc99PaneContext, Osc99PaneState, Osc99Request, PaneActivity, TabActivity,
@@ -319,6 +320,11 @@ pub(super) fn process_dead_panes(
                         error!("Failed to send FocusChange(true) to pane {new_id}: {e}");
                     }
                     tab.active_pane = new_id;
+                    // Only the tab in view is being looked at; a background
+                    // tab's new active pane keeps what it has not been shown.
+                    if is_active_tab && let Some(new_pane) = tab.pane_tree.find_mut(new_id) {
+                        new_pane.acknowledge_program_status();
+                    }
                 }
             }
             Err(panes::PaneError::CannotCloseLastPane) => {
@@ -328,7 +334,14 @@ pub(super) fn process_dead_panes(
                     // can close the window.
                     return DeadPaneOutcome::CloseWindow;
                 }
-                win.close_tab(tab_idx);
+                // A background tab was only made active above so it could be
+                // operated on; the tab sliding into its slot is not shown.
+                let activation = if is_active_tab {
+                    TabCloseActivation::RevealSuccessor
+                } else {
+                    TabCloseActivation::Background
+                };
+                win.close_tab_with(tab_idx, activation);
             }
             Err(e) => {
                 error!("Failed to close dead pane {pane_id}: {e}");
@@ -721,19 +734,16 @@ mod tests {
 
     // ── WindowFocus / DeadPaneOutcome ───────────────────────
     //
-    // `process_dead_panes` itself is NOT unit-tested here: it takes
-    // `&mut PerWindowState`, and `PerWindowState` cannot be constructed
-    // headlessly in this test module — its `terminal_widget` field is a
-    // `FreminalTerminalWidget`, which (like the `FreminalGui`/`WindowId`
-    // combination already documented above, at the band-shape-range tests)
-    // this codebase deliberately does not attempt to fake for unit tests.
-    // The reverse-order / stable-tab-id-restore invariant it relies on is
-    // covered at the `TabManager` level by `tabs.rs`'s
+    // `process_dead_panes` is not tested in this module: it needs a
+    // `PerWindowState`, which the shared fixtures in `test_support` build
+    // (`gui_with_windows`). Its acknowledgement of the surviving pane, in a
+    // visible and in a background tab, is tested in `actions.rs`
+    // (`follow_up_tests`). Closing a window's last pane or tab through it
+    // (`DeadPaneOutcome::CloseWindow`) and the recording event are not tested
+    // there. The reverse-order / stable-tab-id-restore invariant it relies on
+    // is covered at the `TabManager` level by `tabs.rs`'s
     // `close_tab_before_active_shifts_left` and
-    // `close_tab_at_active_selects_successor`. Extracting a further "pure"
-    // helper purely to make `process_dead_panes` unit-testable would
-    // re-implement the same control flow being pinned rather than test it,
-    // which is the anti-pattern.
+    // `close_tab_at_active_selects_successor`.
 
     #[test]
     fn window_focus_round_trips_through_bool() {

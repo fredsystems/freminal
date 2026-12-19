@@ -1445,6 +1445,13 @@ kitty conformance). Branch `task-186/program-status`, one PR against `main`.
   notifications in this task.
 - **R186.2 — OSC 9;4 stays separate.** Its existing progress display is unchanged and it is
   not mapped onto the root record.
+- **R186.3 — What counts as seen, and where the badge shows (2026-12-18, at review).**
+  `done` and `error` are also acknowledged when a pane of the visible tab becomes active
+  (click, directional focus, a pane closing or dying) and when closing the active tab
+  brings another into view. The badge shows on the active tab too, unlike the bell dot.
+  The glyphs and colours (working U+F252 with the percentage, blocked U+F256 in the
+  warning colour, done U+F00C, error U+F057 in the error colour, no animation) and the
+  overflow menu's 412 pt maximum width are accepted, subject to the visual check.
 
 **Design (orchestrator, within the rulings and the spec).**
 
@@ -1478,6 +1485,68 @@ kitty conformance). Branch `task-186/program-status`, one PR against `main`.
   malformed `id`; missing and unknown `state`; `kind`/`progress` honoured only with their
   states; the 4096-byte cap; the query parses.
 
+**Done (2026-12-18).** Types in `freminal-common/src/buffer_states/program_status.rs`,
+parser `ansi_components/osc_program_status.rs`, `OscLimit::{Unclassified, ProgramStatus}`
+(4092-byte body; every OSC classified once, on first passing the smallest cap). Title and
+msg decode with the one-shot `base64::decode` (`YQ==Yg==` discards). 14857 tests.
+
+**Requirement map (spec rev 0.4, read in full 2026-12-18).** Every normative statement and
+the subtask that owns it:
+
+| #    | Requirement                                                                     | Subtask      |
+| ---- | ------------------------------------------------------------------------------- | ------------ |
+| PS1  | `OSC 7501 ; pairs ST`, `:`-separated, key `[a-z]+`, value set, whitespace trim  | 186.1        |
+| PS2  | Malformed pair (no `=`, empty key, byte outside value set) skipped              | 186.1        |
+| PS3  | Unknown keys MUST be ignored                                                    | 186.1        |
+| PS4  | Last duplicate wins                                                             | 186.1        |
+| PS5  | `msg`/`title` base64 UTF-8, padding optional, MUST refuse C0/DEL/C1             | 186.1        |
+| PS6  | Discard whole on a limit, bad base64 or control char; check before any store    | 186.1, 186.2 |
+| PS7  | Limits: seq 4096, key 16, msg 2732/2048, title 256/192, app 32, id 128/32/8     | 186.1        |
+| PS8  | `id` grammar; malformed id ignores the report, no root fallback                 | 186.1        |
+| PS9  | One record per id; no `id` is the root record; root and children coexist        | 186.2        |
+| PS10 | A report replaces its record completely                                         | 186.2        |
+| PS11 | Parent/child used for clearing and `app` inheritance (MUST)                     | 186.2, 186.3 |
+| PS12 | Alternate-screen switch no effect; RIS removes all; DECSTR keeps                | 186.2        |
+| PS13 | `state` required; missing or unknown ignores the report                         | 186.1        |
+| PS14 | `clear` removes the record and descendants; no `id` removes all                 | 186.2        |
+| PS15 | Process exit and OSC 133 A MUST drop working/blocked; done/error survive        | 186.2        |
+| PS16 | No heartbeat; MUST NOT require re-sending                                       | 186.2        |
+| PS17 | `kind` with `blocked` only; unknown value is absent                             | 186.1        |
+| PS18 | `progress` 0-100 with working/blocked only; else absent (indeterminate)         | 186.1        |
+| PS19 | `app` `[A-Za-z0-9_.+-]{1,32}`, else absent; inherits from nearest ancestor      | 186.1, 186.3 |
+| PS20 | `?` MUST be answered with `?` (lists optional)                                  | 186.2        |
+| PS21 | Reply contains nothing from any report; records cannot be read back             | 186.2        |
+| PS22 | 256 records (at least 64), least-recently-updated evicted                       | 186.2        |
+| PS23 | `msg`/`title` never markup; SHOULD disarm bidi and invisible formatting         | 186.4        |
+| PS24 | What is shown SHOULD say which terminal it came from                            | 186.4        |
+| PS25 | Terminal decides when done/error stop showing                                   | 186.4        |
+| PS26 | SHOULD rate-limit effects outside the terminal                                  | n/a (R186.1) |
+| PS27 | MAY map OSC 9;4 onto the root record                                            | not (R186.2) |
+
+PS24 is met by placement: the badge and tooltip sit on the tab that holds the reporting pane.
+PS26 has nothing to limit while no record causes a notification or sound (R186.1).
+
+**Decisions where the spec leaves room (task lead, 2026-12-18; spec first, no kitty code).**
+
+- **D1 Limits before grammar.** A key over 16 bytes, or an `id`, `app`, `msg` or `title` value
+  over its encoded limit, discards the report even when the pair would otherwise be
+  malformed or unknown (a limit is a hard cap; discarding is the safe direction).
+- **D2 Every occurrence is checked.** Duplicated keys are each checked for limits, base64 and
+  control characters, not only the winning one ("check every pair").
+- **D3 A bad `id` never falls back to root.** An `id` pair whose value has a byte outside the
+  value set is treated as a malformed id (report ignored), not as a skipped pair, because
+  skipping it would address the root record, which the spec forbids. `id=` (empty) is
+  malformed for the same reason.
+- **D4 Empty `msg=` / `title=`** decode to nothing and are stored as absent.
+- **D5 Sequence cap.** The OSC layer caps the stored body (number, `;` and pairs) at 4092
+  bytes: 4096 less the 4 bytes of `ESC ]` and `ESC \`. A lower limit is permitted.
+- **D6 Query** is a body of exactly `?` after whitespace trim; anything else is a report.
+- **D7 Reply** is the bare `?` (no lists), which the spec defines as exactly the five states
+  and three kinds freminal accepts.
+- **D8 `idle` is kept** on process exit and on a new prompt (the spec makes dropping optional).
+- **D9 Prompt start** is any OSC 133 A, tagged or not (see the Design block's revised OSC
+  133 A item); every other OSC 133 consumer keeps the `freminal=1` gate.
+
 ### 186.2 — Records, lifetime and the query reply
 
 - **Scope:** a new `terminal_handler/program_status.rs`, `terminal_handler/osc.rs` (the
@@ -1494,10 +1563,26 @@ kitty conformance). Branch `task-186/program-status`, one PR against `main`.
   the reply never contains report content; an untagged (foreign) OSC 133 A drops `working`
   and `blocked` but changes nothing else freminal does with OSC 133.
 
+**Done (2026-12-18).** `ProgramStatusRecords` on the handler (clock per report, generation per
+change), `AnsiOscType::PromptStartSeen` pushed for any bare `133;A` ahead of the unchanged
+tagged-marker gate, `TerminalEmulator::note_child_exited` called from `hold_pane`, RIS clears
+(`reset_in_flight_transfers` extracted to keep `reset` under the line limit). `effective_app`
+skips ancestors without a record or `app`. The `hold_pane` call is tested in 186.3, once the
+snapshot carries the records. 14899 tests.
+
 ### 186.3 — Snapshot transport
 
 - **Scope:** `snapshot.rs`, `interface.rs` (`build_snapshot`, generation cache), tests.
 - **Tests:** unchanged generation reuses the `Arc`; a report changes it.
+
+**Done (2026-12-18).** `TerminalSnapshot::program_status: Arc<[ProgramStatusEntry]>` (app
+already inherited), cached on the records' generation. Scope widened to
+`freminal/src/gui/pty.rs`: a hidden (background-tab) pane's output now wakes the GUI when
+the program-status generation changed (`ProgramStatusTransition`), since the badge is drawn
+on background tabs; the held-pane child exit is tested there. Bench (interleaved A/B against
+`63ab7eaa..66db06d2` HEAD, two quiet passes, PSI ~0): `build_snapshot_80x24_clean` 105–108
+→ 114–117 ns (+~8 ns, ~7%), `images/clean/0` +1–7%, `images/text_change/0` within ±2%;
+under the 15% gate. 14910 tests.
 
 ### 186.4 — Tab badge and tooltip
 
@@ -1510,15 +1595,120 @@ kitty conformance). Branch `task-186/program-status`, one PR against `main`.
   overrides, zero-width and other invisible formatting characters); a badge change damages
   the tab bar only.
 
+**Done (2026-12-18).** `freminal/src/gui/program_status_badge.rs` (badge choice, ack,
+sanitiser over every Unicode 17 `Cf` range, tooltip text); `TabBadges::program_status`, drawn
+on every tab (active included) after the bell, and in the overflow menu. Glyphs: working
+U+F252 (+ "NN%"), blocked U+F256, done U+F00C, error U+F057; colours from `ui.visuals()`
+(blocked warn, error error, others the label colour); no animation. The acknowledgement lives
+on `ViewState` (the typing path has no `Pane`); `Pane::mark_seen` clears bell and
+acknowledges at every tab-switch site, including the tab revealed by closing the active one;
+typing acknowledges at the three key-sent sites and the raw-key drain, never a broadcast
+recipient. `OVERFLOW_MENU_MAX_WIDTH` 400 → 412 pt so the widest entry (bell + badge) still
+holds ~64 characters (guard: 63.7 in both profiles). 14940 tests.
+
 ### 186.5 — Documentation
 
 - **Scope:** `docs/vt/sequences/osc/osc-7501.toml` (new) and `docs/vt/sources.toml` (the
   Program Status spec), `docs/kitty-protocols.md`, `Documents/KITTY_PROTOCOL_REFERENCE.md`, a
   `changelog.d/` fragment, `cargo xtask vt check`, `cargo xtask lint-markdown`.
 
+**Done (2026-12-18).** `osc-7501.toml` (done) and source `program-status` (rev 0.4, URL
+confirmed); `osc-133-a.toml` notes that any A drops working/blocked records; user page and
+reference section (five differences from kitty 0.51.1, including the 128-byte id);
+`changelog.d/program-status-protocol.toml`. `vt check`, `lint-markdown`, `changelog check`
+clean; `site-data` still generates.
+
 ### 186.6 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `186.CN` entry.
+
+**Done (2026-12-18).** No blocking findings. Dispositions, all fixed in the review-fix
+commit:
+
+- **R1** The sanitiser also removes U+2028/U+2029 and the Hangul fillers (U+115F, U+1160,
+  U+3164, U+FFA0), in a list separate from the UCD `Cf` table.
+- **R2** A pane that becomes the active pane of the visible tab (focus by click or direction,
+  closing a pane, a pane dying) is acknowledged, the pane-level counterpart of switching to
+  the tab (task-lead reading of R186.1; maintainer to confirm).
+- **R3** A 7501 number padded with leading zeros was classified `Default` at the OSC layer and
+  escaped the 4092-byte cap; the handler re-checks the cap.
+- **R4** A broadcast test renamed to what it checks.
+- **R5** The raw-key drain acknowledges only when it sent a key (`RawKeyDrain`).
+- **R6** Paste does not count as typing (literal to R186.1); documented in the reference.
+- **R7** A comment explains why an identical re-report still bumps the generation.
+- **R8, R9** Doc comments re-wrapped.
+
+**186.C1 — Stale "split cannot be built headlessly" test comments.** Surface: 186.6 review
+fixes (R2 tests build real splits with `pane_tree.split`). Impact: two `actions.rs` tests work
+around a limitation that does not exist, and `frame_drain.rs` claims `process_dead_panes` is
+not unit-tested. Fix: rewrite the two tests on real splits, correct the comments. Verify: the
+suite. Scheduled: this task, before the final report. **Done (2026-12-18)**, in the same
+commit as R1-R9: both tests use real splits and now also assert the focus pair the old setup
+could not deliver; the `frame_drain.rs` comment names where `process_dead_panes` is tested.
+14948 tests.
+
+### 186.7 — PR #655 review fixes
+
+**Done (2026-12-18).** Two review findings, both confirmed against the code:
+
+- **OSC cap chosen before the number was complete** (from 186.1). The body was classified the
+  first time it passed 4092 bytes even with no `;` yet, so 4093 leading zeros read as `0` and
+  froze the 1 MiB default: a padded OSC 52 over 1 MiB was dropped (`main` dispatched it), and a
+  padded 7501 was buffered to 1 MiB. Now an unfinished number past 4092 bytes is held as a
+  compact, dispatch-equivalent selector (`OscLimit::Pending`, `canonical_selector`), the dropped
+  bytes count toward the true length, and the cap is chosen when the number completes; a padded
+  7501 is dropped with nothing buffered past the number. Fuzz seed
+  `ansi_parser/osc_padded_selector`.
+- **Background dead-tab cleanup acknowledged a hidden tab** (from 186.4). `process_dead_panes`
+  makes a background tab active only to close it, so `close_tab` revealed its successor:
+  acknowledged it, cleared its bell, sent it `FocusChange(true)`. `close_tab_with` takes a
+  `TabCloseActivation`; cleanup of a background tab passes `Background`.
+
+**186.C2 — Focus event to a hidden tab on background tab close.** The `FocusChange(true)` part
+of the second finding predates this task. Fixed by the same change in 186.7.
+
+**186.C3 — `FocusChange(true)` to a background tab's surviving pane** (`process_dead_panes`, a
+pane dies and its tab survives). Investigated; no change. freminal's focus model is per tab: a
+tab switch sends no focus events, so the active pane of every tab is the one told it is focused.
+Withholding the event would leave the survivor believing it is unfocused when its tab is shown,
+since it received `FocusChange(false)` when the dead pane took focus. Its program status is not
+acknowledged (that part is gated on the visible tab). Changing the model is out of scope.
+
+Verification: 14994 tests, clippy, machete, `check-docs`, `check-windows`, `fuzz-replay`.
+
+### 186.8 — PR #655 review fixes, round 2
+
+**Done (2026-12-18).** Three review findings, all confirmed against the code:
+
+- **A padded number escaped every cap at the terminator** (from 186.7). A body still
+  `Pending` was dispatched by BEL, `ESC \`, C1 ST or a bare ESC without its true length being
+  compared to any cap, so `104` zero-padded past 1 MiB reset the palette (`main` dropped it).
+  `finish_body` now resolves the cap from the finished number at every terminator and drops an
+  over-cap body (a bare ESC still starts the next sequence); a `Pending` body past the largest
+  cap (64 MiB) overflows at once. Fuzz seed `ansi_parser/osc_padded_selector_terminators`.
+- **A debug log could carry a rejected OSC 7501** (from 186.1). The "Invalid ANSI sequence"
+  check read the last item of the whole read's output, so an earlier invalid sequence made a
+  later rejected 7501 log the raw trace. Each step now diagnoses only from its own output, and
+  the trace ring replaces a finished 7501 with `OSC 7501 (N bytes, redacted)` however it ends.
+- **A no-op tab switch acknowledged** (from 186.4). Switching to the active tab, or Next/Prev
+  in a one-tab window, cleared done/error. `settle_tab_switch` acknowledges only when the
+  active tab changed; the bell still clears either way, as before.
+
+The merged `deliver_pending_raw_keys` (`NothingSent` when suppressed) and its test were
+reviewed: correct, and the test fails if suppression reported `Sent`.
+
+**186.C4 — Other sensitive OSC payloads reach debug logs.** Surface: the 186.8 audit. Impact:
+at debug level, an OSC 52 with a non-UTF-8 body logs the trace ring (up to 8 KiB) and 256
+payload bytes; OSC 9/99/777 log 256 payload bytes on non-UTF-8 (`osc_notify.rs`); 5113 and
+5522 log bounded raw bytes via `warn_unknown_osc`; all of them stay in the trace ring for a
+later failure to log; `AnsiOscParser::trace_str` logs the body at trace level. The 7501
+redaction also misses a padded 7501 overflowed past 64 MiB while still `Pending`. Fix:
+generalise `is_program_status` into a sensitive-OSC predicate driving the same ring redaction,
+and make the per-handler logs payload-free. Verify: full-parser log-capture tests per OSC.
+Scheduled: Task 146 (v0.13.3, which adds the OSC 5522 handler and its logging), unless the
+orchestrator widens Task 186.
+
+Verification: 15310 tests, clippy, machete, fmt, `check-docs`, `check-windows`, `fuzz-replay`.
 
 ## Task 187 — Graphics `t=s`: no blocking open, regular objects only (v0.13.3)
 

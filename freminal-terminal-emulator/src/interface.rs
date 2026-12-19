@@ -130,7 +130,7 @@ use crate::io::pane_spawn_env::ResolvedProgram;
 use crate::io::{FreminalPtyInputOutput, GuiReply, PaneSpawnEnv, PtySpawnConfig, ReplyQueue};
 use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite, SelectionShape};
 use crate::reflow_log::{ReflowGeneration, ReflowSince};
-use crate::snapshot::TerminalSnapshot;
+use crate::snapshot::{ProgramStatusEntry, TerminalSnapshot};
 use crate::state::{TerminalSections, internal::TerminalState};
 use crate::terminal_handler::PtyResizeSend;
 use crossbeam_channel::{Receiver, unbounded};
@@ -339,6 +339,13 @@ pub struct TerminalEmulator {
     /// cap, while the blocks change only on OSC 133 events and pruning. While
     /// the generation is unchanged the same `Arc` is handed out again.
     command_blocks_cache: Option<(CommandBlocksGeneration, Arc<[CommandBlock]>)>,
+    /// The `Arc<[ProgramStatusEntry]>` handed to the last snapshot, with the
+    /// program-status record generation it was built from.
+    ///
+    /// The records change only on an OSC 7501 report or a lifetime event, so
+    /// while the generation is unchanged the same `Arc` is handed out again
+    /// and the GUI can tell "nothing new" with `Arc::ptr_eq`.
+    program_status_cache: Option<(u64, Arc<[ProgramStatusEntry]>)>,
     /// The `Arc<ExtraCursors>` handed to the last snapshot, with the key it
     /// was built for: the extras' generation, the resolved-colour `Arc` the
     /// palette lookup used, and whether the view was scrolled back.
@@ -455,6 +462,7 @@ impl TerminalEmulator {
             previous_visible_snap: None,
             awaited_consents: HashSet::new(),
             command_blocks_cache: None,
+            program_status_cache: None,
             extra_cursors_cache: None,
             image_placements_cache: None,
             stashed_visible_snap_other_buffer: None,
@@ -495,6 +503,7 @@ impl TerminalEmulator {
             previous_visible_snap: None,
             awaited_consents: HashSet::new(),
             command_blocks_cache: None,
+            program_status_cache: None,
             extra_cursors_cache: None,
             image_placements_cache: None,
             stashed_visible_snap_other_buffer: None,
@@ -613,6 +622,7 @@ impl TerminalEmulator {
             previous_visible_snap: None,
             awaited_consents: HashSet::new(),
             command_blocks_cache: None,
+            program_status_cache: None,
             extra_cursors_cache: None,
             image_placements_cache: None,
             stashed_visible_snap_other_buffer: None,
@@ -639,6 +649,16 @@ impl TerminalEmulator {
     #[must_use]
     pub fn child_exit_rx(&self) -> Option<crossbeam_channel::Receiver<crate::io::ChildExitStatus>> {
         self.pty_io.as_ref().map(|io| io.child_exit_rx.clone())
+    }
+
+    /// Tell the emulator its child process has exited.
+    ///
+    /// Drops the program-status records that describe a running or blocked
+    /// program (`working`, `blocked`); `idle`, `done` and `error` stay. Called
+    /// by the PTY consumer on the thread that owns the emulator, once it
+    /// learns the child ended.
+    pub fn note_child_exited(&mut self) {
+        self.internal.handler.note_child_exited();
     }
 
     /// Extract text from the full buffer for a selection range.
@@ -1168,6 +1188,7 @@ impl TerminalEmulator {
         let row_base = self.internal.handler.buffer().row_base();
         let prompt_rows = Arc::<[RowNumber]>::from(self.internal.handler.buffer().prompt_rows());
         let command_blocks = self.snapshot_command_blocks();
+        let program_status = self.snapshot_program_status();
         let theme = self.internal.handler.theme();
         let resolved_colors = self.internal.handler.resolved_colors();
         let extra_cursors = self.snapshot_extra_cursors(scroll_offset, &resolved_colors);
@@ -1305,7 +1326,35 @@ impl TerminalEmulator {
             cursor_color_override: self.internal.handler.cursor_color_override(),
             pointer_shape: self.internal.handler.pointer_shape(),
             progress: self.internal.handler.progress(),
+            program_status,
         }
+    }
+
+    /// The program-status entries for a snapshot, reusing the previous slice
+    /// when the record generation has not moved. See
+    /// [`Self::program_status_cache`].
+    fn snapshot_program_status(&mut self) -> Arc<[ProgramStatusEntry]> {
+        let records = self.internal.handler.program_status();
+        let generation = records.generation();
+        if let Some((cached, entries)) = &self.program_status_cache
+            && *cached == generation
+        {
+            return Arc::clone(entries);
+        }
+        let entries: Arc<[ProgramStatusEntry]> = records
+            .iter()
+            .map(|record| ProgramStatusEntry {
+                id: record.id.clone(),
+                state: record.state,
+                app: records.effective_app(record).cloned(),
+                title: record.title.clone(),
+                msg: record.msg.clone(),
+                updated: record.updated,
+            })
+            .collect::<Vec<_>>()
+            .into();
+        self.program_status_cache = Some((generation, Arc::clone(&entries)));
+        entries
     }
 
     /// The command blocks for a snapshot, reusing the previous slice when the
@@ -1606,6 +1655,7 @@ impl TerminalEmulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::buffer_states::program_status::{ProgramStatusApp, ReportedState};
 
     // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -3200,6 +3250,104 @@ mod tests {
         // ED 2 drops blocks anchored on the visible screen.
         emu.handle_incoming_data(b"\x1b[2J");
         assert!(emu.build_snapshot().command_blocks.is_empty());
+    }
+
+    fn program_status_of(emu: &mut TerminalEmulator) -> Arc<[ProgramStatusEntry]> {
+        Arc::clone(&emu.build_snapshot().program_status)
+    }
+
+    #[test]
+    fn program_status_is_empty_and_shared_before_any_report() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let first = program_status_of(&mut emu);
+        let second = program_status_of(&mut emu);
+        assert!(first.is_empty());
+        assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
+    fn an_unchanged_generation_reuses_the_program_status_arc() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b]7501;state=working:app=cargo\x07");
+        let first = program_status_of(&mut emu);
+        // Text output changes the snapshot but not the record set.
+        emu.handle_incoming_data(b"some output");
+        let second = program_status_of(&mut emu);
+        assert_eq!(first.len(), 1);
+        assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
+    fn a_report_replaces_the_program_status_arc() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b]7501;state=working\x07");
+        let working = program_status_of(&mut emu);
+
+        emu.handle_incoming_data(b"\x1b]7501;state=done:title=aGk\x07");
+        let done = program_status_of(&mut emu);
+
+        assert!(!Arc::ptr_eq(&working, &done));
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].state, ReportedState::Done);
+        assert_eq!(done[0].title.as_deref(), Some("hi"));
+        assert!(done[0].updated > working[0].updated);
+    }
+
+    #[test]
+    fn an_entry_carries_the_inherited_app() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b]7501;id=job:state=working:app=cargo\x07");
+        emu.handle_incoming_data(b"\x1b]7501;id=job/test:state=working\x07");
+        emu.handle_incoming_data(b"\x1b]7501;id=other:state=working\x07");
+
+        let entries = program_status_of(&mut emu);
+        let app_of = |wanted: &str| {
+            entries
+                .iter()
+                .find(|e| e.id.as_ref().is_some_and(|id| id.as_str() == wanted))
+                .and_then(|e| e.app.as_ref().map(ProgramStatusApp::as_str))
+        };
+
+        assert_eq!(app_of("job"), Some("cargo"));
+        assert_eq!(app_of("job/test"), Some("cargo"), "inherited from job");
+        assert_eq!(app_of("other"), None, "no ancestor with an app");
+    }
+
+    #[test]
+    fn clear_and_ris_replace_the_program_status_arc() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b]7501;id=a:state=done\x07");
+        emu.handle_incoming_data(b"\x1b]7501;id=b:state=done\x07");
+        let both = program_status_of(&mut emu);
+        assert_eq!(both.len(), 2);
+
+        emu.handle_incoming_data(b"\x1b]7501;id=a:state=clear\x07");
+        let one = program_status_of(&mut emu);
+        assert!(!Arc::ptr_eq(&both, &one));
+        assert_eq!(one.len(), 1);
+
+        emu.handle_incoming_data(b"\x1bc");
+        let none = program_status_of(&mut emu);
+        assert!(!Arc::ptr_eq(&one, &none));
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn a_prompt_start_removing_nothing_keeps_the_program_status_arc() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.handle_incoming_data(b"\x1b]7501;id=d:state=done\x07");
+        let before = program_status_of(&mut emu);
+
+        emu.handle_incoming_data(b"\x1b]133;A\x07");
+        let after_idle_prompt = program_status_of(&mut emu);
+        assert!(Arc::ptr_eq(&before, &after_idle_prompt));
+
+        emu.handle_incoming_data(b"\x1b]7501;id=w:state=working\x07");
+        let with_working = program_status_of(&mut emu);
+        emu.handle_incoming_data(b"\x1b]133;A\x07");
+        let after_prompt = program_status_of(&mut emu);
+        assert!(!Arc::ptr_eq(&with_working, &after_prompt));
+        assert_eq!(after_prompt.len(), 1, "only the done record survives");
     }
 
     #[test]

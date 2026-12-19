@@ -81,6 +81,12 @@ pub enum ChromeIcon {
     /// Down chevron — the button that opens the menu of every tab when the tab
     /// bar has more tabs than fit.
     ChevronDown,
+    /// Half-full hourglass — a program reports it is working.
+    Hourglass,
+    /// Raised hand — a program is blocked waiting for the user.
+    Hand,
+    /// Check mark — a program reports it is done.
+    Check,
 }
 
 impl ChromeIcon {
@@ -106,6 +112,9 @@ impl ChromeIcon {
         Self::SystemMonitor,
         Self::TextEditor,
         Self::ChevronDown,
+        Self::Hourglass,
+        Self::Hand,
+        Self::Check,
     ];
 
     /// The Nerd Font codepoint for this icon.
@@ -153,6 +162,12 @@ impl ChromeIcon {
             Self::TextEditor => '\u{f15c}',
             // nf-fa-chevron_down
             Self::ChevronDown => '\u{f078}',
+            // nf-fa-hourglass_half
+            Self::Hourglass => '\u{f252}',
+            // nf-fa-hand_paper_o
+            Self::Hand => '\u{f256}',
+            // nf-fa-check
+            Self::Check => '\u{f00c}',
         }
     }
 
@@ -251,7 +266,7 @@ mod tests {
             codepoints.len(),
             "duplicate codepoints in ChromeIcon::ALL"
         );
-        assert_eq!(before, 18, "ChromeIcon::ALL must list every variant");
+        assert_eq!(before, 21, "ChromeIcon::ALL must list every variant");
     }
 
     #[test]

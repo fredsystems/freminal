@@ -32,8 +32,8 @@ use freminal_common::buffer_states::{
 };
 
 use super::{
-    KittyKeyboardStack, KittyTransfer, PointerShapeStack, ScreenScoped, TerminalHandler,
-    Vt52SavedModes, cursor_ops::SavedDecscState,
+    KittyKeyboardStack, KittyTransfer, MultipartImageState, PointerShapeStack, ScreenScoped,
+    TerminalHandler, Vt52SavedModes, cursor_ops::SavedDecscState, notify_99::PendingOsc99,
 };
 
 /// Which reset [`TerminalHandler::reset`] performs.
@@ -58,6 +58,19 @@ fn reset_parser_modes(
     *vt52_saved_charset = None;
     *vt52_saved_modes = None;
     *s8c1t_mode = S8c1t::SevenBit;
+}
+
+/// RIS discards the transfers and accumulators the OSC and APC protocols were
+/// holding: the iTerm2 multipart transfer, the Kitty transfer and the OSC 99
+/// accumulators.
+fn reset_in_flight_transfers(
+    multipart_state: &mut Option<MultipartImageState>,
+    kitty_transfer: &mut KittyTransfer,
+    pending_osc99: &mut PendingOsc99,
+) {
+    *multipart_state = None;
+    *kitty_transfer = KittyTransfer::Idle;
+    pending_osc99.clear();
 }
 
 /// Both resets empty the pointer-shape and kitty keyboard stacks of both
@@ -183,6 +196,7 @@ impl TerminalHandler {
             s8c1t_mode,
             kitty_keyboard_stack,
             pending_osc99,
+            program_status,
             multi_cursor,
         } = self;
 
@@ -219,8 +233,9 @@ impl TerminalHandler {
                 *pre_deccolm_width = None;
                 // Foreground, background, cursor and selection overrides.
                 color_state.reset_dynamic_all();
-                *multipart_state = None;
-                *kitty_transfer = KittyTransfer::Idle;
+                reset_in_flight_transfers(multipart_state, kitty_transfer, pending_osc99);
+                // Program Status Protocol, "Records and ids": RIS removes every record.
+                program_status.clear_all();
                 // Both screens' placement stores (relative and virtual
                 // placements included) are emptied by `buffer.full_reset()`.
                 *application_escape_key = ApplicationEscapeKey::Reset;
@@ -229,7 +244,6 @@ impl TerminalHandler {
                 *private_color_registers = PrivateColorRegisters::Private;
                 *sixel_shared_palette = None;
                 reset_parser_modes(vt52_mode, vt52_saved_charset, vt52_saved_modes, s8c1t_mode);
-                pending_osc99.clear();
             }
             ResetKind::Soft => {
                 // DECAWM -> on: xterm's own resource default, and what kitty,
@@ -244,6 +258,10 @@ impl TerminalHandler {
                 // is a CSI sequence, which VT52 mode never dispatches, so no
                 // save is held when it arrives), ?7727, ?2048, OSC 99
                 // accumulators, in-flight image transfers and placements.
+                // It also keeps every program-status record: the Program
+                // Status Protocol's "Records and ids" section says RIS removes them
+                // and DECSTR does not, because the records describe programs
+                // the terminal is hosting, not modes DECSTR resets.
             }
         }
     }

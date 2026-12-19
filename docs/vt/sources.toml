@@ -136,6 +136,12 @@ kind = "de-facto"
 url = "https://sw.kovidgoyal.net/kitty/dnd-protocol/"
 
 [[source]]
+id = "program-status"
+title = "Program Status Protocol (OSC 7501), revision 0.4"
+kind = "de-facto"
+url = "https://www.superlogical.com/rex/docs/build/program-status"
+
+[[source]]
 id = "iterm2-escape-codes"
 title = "iTerm2: Proprietary Escape Codes"
 kind = "de-facto"
