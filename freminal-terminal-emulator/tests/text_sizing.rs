@@ -591,7 +591,7 @@ fn a_wall_of_tall_blocks_ends() {
 }
 
 // ---------------------------------------------------------------------------
-// Wrapping (the protocol's TS11 to TS13)
+// Wrapping (a block that does not fit the line)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1219,4 +1219,550 @@ fn el_blanks_a_tall_blocks_other_row_with_the_current_background() {
             assert_eq!(background_at(&state, y, x), BLUE, "({y}, {x})");
         }
     }
+}
+
+// --- ED, IL, DL, scrolling and line attributes --------------------------------
+
+/// How many cells of the screen belong to a block.
+fn screen_block_cells(state: &TerminalState) -> usize {
+    (0..state.handler.buffer().visible_rows(0).len())
+        .map(|y| block_cell_count(state, y))
+        .sum()
+}
+
+/// How many cells of row `y` of the screen scrolled back by `offset` rows
+/// belong to a block.
+fn block_cells_scrolled_back(state: &TerminalState, offset: usize, y: usize) -> usize {
+    state
+        .handler
+        .buffer()
+        .visible_rows(offset)
+        .get(y)
+        .map_or(0, |row| {
+            row.cells()
+                .iter()
+                .filter(|cell| cell.multicell().is_some())
+                .count()
+        })
+}
+
+/// A 20 by 6 terminal with a block two rows tall whose top-left cell is at the
+/// one-based `row` and `col`, and the cursor left where `go_to` puts it.
+fn with_tall_block_at(row: usize, col: usize, go_to: &str) -> TerminalState {
+    let (mut state, _rx) = make_state(20, 6);
+    feed(&mut state, &format!("\x1b[{row};{col}H"));
+    feed(&mut state, &osc66("s=2", "X"));
+    feed(&mut state, go_to);
+    state
+}
+
+// --- ED ---------------------------------------------------------------------
+
+#[test]
+fn ed_zero_erases_a_block_whole_when_its_lower_row_is_erased() {
+    let mut state = with_tall_block_at(1, 9, "\x1b[2;1H");
+    feed(&mut state, "\x1b[J");
+    assert_eq!(block_cell_count(&state, 0), 0, "the upper row too");
+    assert_eq!(block_cell_count(&state, 1), 0);
+}
+
+#[test]
+fn ed_zero_erases_a_block_whole_when_its_row_below_the_cursor_row_is_erased() {
+    let mut state = with_tall_block_at(2, 9, "\x1b[1;1H");
+    feed(&mut state, "\x1b[J");
+    assert_eq!(screen_block_cells(&state), 0);
+}
+
+#[test]
+fn ed_zero_leaves_a_block_above_the_cursor_alone() {
+    let mut state = with_tall_block_at(1, 9, "\x1b[3;1H");
+    feed(&mut state, "\x1b[J");
+    assert_eq!(block_cell_count(&state, 0), 2);
+    assert_eq!(block_cell_count(&state, 1), 2);
+}
+
+#[test]
+fn ed_zero_erases_a_block_the_cursor_row_cuts() {
+    let mut state = with_tall_block_at(1, 9, "\x1b[1;10H");
+    feed(&mut state, "\x1b[J");
+    assert_eq!(screen_block_cells(&state), 0);
+}
+
+#[test]
+fn ed_one_erases_a_block_whole_when_its_upper_row_is_erased() {
+    let mut state = with_tall_block_at(1, 9, "\x1b[2;1H");
+    feed(&mut state, "\x1b[1J");
+    assert_eq!(block_cell_count(&state, 0), 0);
+    assert_eq!(
+        block_cell_count(&state, 1),
+        0,
+        "the lower row is past the cursor but the block is erased whole"
+    );
+}
+
+#[test]
+fn ed_one_leaves_a_block_below_the_cursor_alone() {
+    let mut state = with_tall_block_at(4, 9, "\x1b[2;1H");
+    feed(&mut state, "\x1b[1J");
+    assert_eq!(block_cell_count(&state, 3), 2);
+    assert_eq!(block_cell_count(&state, 4), 2);
+}
+
+#[test]
+fn ed_two_erases_every_block_on_the_screen() {
+    let mut state = with_tall_block_at(2, 3, "\x1b[5;12H");
+    feed(&mut state, &osc66("w=3", "Y"));
+    assert!(screen_block_cells(&state) > 0);
+    feed(&mut state, "\x1b[2J");
+    assert_eq!(screen_block_cells(&state), 0);
+}
+
+#[test]
+fn ed_blanks_the_other_rows_of_an_erased_block_with_the_current_background() {
+    let mut state = with_tall_block_at(1, 9, "\x1b[2;1H\x1b[44m");
+    feed(&mut state, "\x1b[J");
+    for x in 8..10 {
+        assert_eq!(background_at(&state, 0, x), BLUE, "upper row, column {x}");
+    }
+}
+
+/// A terminal three rows high with a block two rows tall scrolled so that its
+/// top row is in the scrollback and its lower row is the first screen row.
+fn with_block_half_in_the_scrollback() -> TerminalState {
+    let (mut state, _rx) = make_state(20, 3);
+    feed(&mut state, "\x1b[2;9H");
+    feed(&mut state, &osc66("s=2", "X"));
+    feed(&mut state, "\x1b[3;1H\n\n");
+    state
+}
+
+#[test]
+fn a_full_screen_line_feed_moves_a_block_into_the_scrollback_intact() {
+    let state = with_block_half_in_the_scrollback();
+    assert_eq!(
+        block_cells_scrolled_back(&state, 1, 0),
+        2,
+        "top row, history"
+    );
+    assert_eq!(block_cell_count(&state, 0), 2, "lower row, on the screen");
+    assert_eq!(block_at(&state, 0, 8), Some((0, 2)));
+}
+
+#[test]
+fn ed_erases_the_screen_rows_of_a_block_and_leaves_its_scrollback_rows() {
+    let mut state = with_block_half_in_the_scrollback();
+    feed(&mut state, "\x1b[2J");
+    assert_eq!(block_cell_count(&state, 0), 0, "the screen row is erased");
+    assert_eq!(
+        block_cells_scrolled_back(&state, 1, 0),
+        2,
+        "history is not edited"
+    );
+}
+
+#[test]
+fn ed_twenty_two_moves_the_screen_into_the_scrollback_with_blocks_intact() {
+    let mut state = with_tall_block_at(1, 9, "\x1b[3;1H");
+    feed(&mut state, "\x1b[22J");
+    assert_eq!(screen_block_cells(&state), 0, "the new screen is clear");
+    assert_eq!(block_cells_scrolled_back(&state, 6, 0), 2);
+    assert_eq!(block_cells_scrolled_back(&state, 6, 1), 2);
+    let row = &state.handler.buffer().visible_rows(6)[0];
+    let geometry = row.cells()[8].multicell();
+    assert_eq!(
+        geometry.map(|g| (g.rows(), g.dy())),
+        Some((2, 0)),
+        "geometry unchanged"
+    );
+}
+
+// --- IL ---------------------------------------------------------------------
+
+#[test]
+fn il_on_a_blocks_lower_row_erases_the_block() {
+    let mut state = with_tall_block_at(1, 9, "\x1b[2;1H");
+    feed(&mut state, "\x1b[L");
+    assert_eq!(screen_block_cells(&state), 0);
+}
+
+#[test]
+fn il_on_a_blocks_top_row_moves_it_down_intact() {
+    let mut state = with_tall_block_at(2, 9, "\x1b[2;1H");
+    feed(&mut state, "\x1b[L");
+    assert_eq!(block_cell_count(&state, 1), 0);
+    assert_eq!(block_cell_count(&state, 2), 2);
+    assert_eq!(block_cell_count(&state, 3), 2);
+}
+
+#[test]
+fn il_above_a_block_moves_it_down_intact() {
+    let mut state = with_tall_block_at(3, 9, "\x1b[1;1H");
+    feed(&mut state, "\x1b[2L");
+    assert_eq!(block_cell_count(&state, 4), 2);
+    assert_eq!(block_cell_count(&state, 5), 2);
+    assert_eq!(block_at(&state, 5, 8), Some((0, 2)));
+}
+
+#[test]
+fn il_erases_a_block_it_would_push_partly_off_the_bottom() {
+    let mut state = with_tall_block_at(5, 9, "\x1b[1;1H");
+    feed(&mut state, "\x1b[L");
+    assert_eq!(screen_block_cells(&state), 0, "erased at once, not clipped");
+}
+
+#[test]
+fn il_erases_a_block_crossing_the_bottom_margin() {
+    let mut state = with_tall_block_at(4, 9, "\x1b[1;1H");
+    feed(&mut state, "\x1b[1;4r\x1b[L");
+    assert_eq!(screen_block_cells(&state), 0);
+}
+
+#[test]
+fn il_leaves_a_block_wholly_above_the_cursor_row_alone() {
+    let mut state = with_tall_block_at(1, 9, "\x1b[3;1H");
+    feed(&mut state, "\x1b[L");
+    assert_eq!(block_cell_count(&state, 0), 2);
+    assert_eq!(block_cell_count(&state, 1), 2);
+}
+
+// --- DL ---------------------------------------------------------------------
+
+#[test]
+fn dl_erases_a_block_meeting_the_deleted_line_from_either_row() {
+    for go_to in ["\x1b[2;1H", "\x1b[3;1H"] {
+        let mut state = with_tall_block_at(2, 9, go_to);
+        feed(&mut state, "\x1b[M");
+        assert_eq!(screen_block_cells(&state), 0, "{go_to:?}");
+    }
+}
+
+#[test]
+fn dl_above_a_block_moves_it_up_intact() {
+    let mut state = with_tall_block_at(2, 9, "\x1b[1;1H");
+    feed(&mut state, "\x1b[M");
+    assert_eq!(block_cell_count(&state, 0), 2);
+    assert_eq!(block_cell_count(&state, 1), 2);
+    assert_eq!(block_cell_count(&state, 2), 0);
+}
+
+#[test]
+fn dl_erases_every_block_in_the_lines_it_deletes() {
+    let mut state = with_tall_block_at(2, 9, "\x1b[1;1H");
+    feed(&mut state, "\x1b[3M");
+    assert_eq!(screen_block_cells(&state), 0);
+}
+
+#[test]
+fn dl_erases_a_block_crossing_the_bottom_margin() {
+    let mut state = with_tall_block_at(4, 9, "\x1b[1;1H");
+    feed(&mut state, "\x1b[1;4r\x1b[M");
+    assert_eq!(screen_block_cells(&state), 0);
+}
+
+#[test]
+fn dl_blanks_the_other_rows_of_an_erased_block_with_the_current_background() {
+    let mut state = with_tall_block_at(2, 9, "\x1b[3;1H\x1b[44m");
+    feed(&mut state, "\x1b[M");
+    for x in 8..10 {
+        assert_eq!(background_at(&state, 1, x), BLUE, "column {x}");
+    }
+}
+
+// --- Scrolling inside a region ------------------------------------------------
+
+#[test]
+fn su_in_a_partial_region_erases_a_block_crossing_its_bottom_edge() {
+    let mut state = with_tall_block_at(4, 9, "\x1b[1;4r");
+    feed(&mut state, "\x1b[S");
+    assert_eq!(screen_block_cells(&state), 0);
+}
+
+#[test]
+fn su_in_a_partial_region_erases_a_block_it_would_scroll_partly_out() {
+    let mut state = with_tall_block_at(1, 9, "\x1b[1;4r");
+    feed(&mut state, "\x1b[S");
+    assert_eq!(
+        screen_block_cells(&state),
+        0,
+        "one row would leave, one stay"
+    );
+}
+
+#[test]
+fn su_in_a_partial_region_moves_a_block_wholly_inside_it_intact() {
+    let mut state = with_tall_block_at(2, 9, "\x1b[1;4r");
+    feed(&mut state, "\x1b[S");
+    assert_eq!(block_cell_count(&state, 0), 2, "the block moved up a row");
+    assert_eq!(block_cell_count(&state, 1), 2);
+    assert_eq!(block_cell_count(&state, 2), 0);
+}
+
+#[test]
+fn lf_at_the_bottom_of_a_partial_region_erases_a_block_crossing_its_edge() {
+    let mut state = with_tall_block_at(4, 9, "\x1b[1;4r");
+    feed(&mut state, "\x1b[4;1H\n");
+    assert_eq!(screen_block_cells(&state), 0);
+}
+
+#[test]
+fn ri_at_the_top_of_a_partial_region_erases_a_block_crossing_its_top_edge() {
+    let mut state = with_tall_block_at(1, 9, "\x1b[2;5r");
+    feed(&mut state, "\x1b[2;1H\x1bM");
+    assert_eq!(screen_block_cells(&state), 0);
+}
+
+#[test]
+fn a_wrap_at_the_bottom_of_a_partial_region_erases_a_block_crossing_its_edge() {
+    let mut state = with_tall_block_at(4, 9, "\x1b[1;4r");
+    feed(&mut state, "\x1b[4;20Hab");
+    assert_eq!(screen_block_cells(&state), 0);
+}
+
+#[test]
+fn a_block_drawn_at_the_bottom_of_a_partial_region_scrolls_only_that_region() {
+    let (mut state, _rx) = make_state(20, 6);
+    feed(&mut state, "\x1b[1;4r\x1b[1;1H");
+    feed(&mut state, &osc66("s=2", "a"));
+    feed(&mut state, "\x1b[4;9H");
+    feed(&mut state, &osc66("s=2", "b"));
+    assert_eq!(block_cell_count(&state, 2), 2, "the new block's top row");
+    assert_eq!(block_cell_count(&state, 3), 2);
+    assert_eq!(
+        block_cell_count(&state, 0),
+        0,
+        "the older block scrolled out"
+    );
+}
+
+#[test]
+fn sd_of_the_whole_screen_erases_a_block_pushed_partly_off_the_bottom() {
+    let mut state = with_tall_block_at(5, 9, "\x1b[1;1H");
+    feed(&mut state, "\x1b[T");
+    assert_eq!(screen_block_cells(&state), 0, "erased at once, not clipped");
+}
+
+#[test]
+fn sd_of_the_whole_screen_moves_other_blocks_down_intact() {
+    let mut state = with_tall_block_at(1, 9, "\x1b[1;1H");
+    feed(&mut state, "\x1b[T");
+    assert_eq!(block_cell_count(&state, 1), 2);
+    assert_eq!(block_cell_count(&state, 2), 2);
+    assert_eq!(block_at(&state, 2, 8), Some((0, 2)));
+}
+
+#[test]
+fn ri_at_the_top_of_the_screen_erases_a_block_it_pushes_partly_off_the_bottom() {
+    let mut state = with_tall_block_at(5, 9, "\x1b[1;1H");
+    feed(&mut state, "\x1bM");
+    assert_eq!(screen_block_cells(&state), 0);
+}
+
+#[test]
+fn a_scroll_of_rows_without_blocks_leaves_other_rows_alone() {
+    let mut state = with_tall_block_at(1, 9, "\x1b[3;5r");
+    feed(&mut state, "\x1b[S\x1b[T");
+    assert_eq!(block_cell_count(&state, 0), 2);
+    assert_eq!(block_cell_count(&state, 1), 2);
+}
+
+// --- DECLRMM ------------------------------------------------------------------
+
+#[test]
+fn il_inside_margins_erases_a_block_crossing_the_right_margin() {
+    let mut state = with_tall_block_at(1, 12, "");
+    feed(&mut state, "\x1b[?69h\x1b[5;12s\x1b[1;5H\x1b[L");
+    assert_eq!(screen_block_cells(&state), 0);
+}
+
+#[test]
+fn il_inside_margins_erases_a_block_crossing_the_left_margin() {
+    let mut state = with_tall_block_at(1, 4, "");
+    feed(&mut state, "\x1b[?69h\x1b[5;12s\x1b[1;5H\x1b[L");
+    assert_eq!(screen_block_cells(&state), 0);
+}
+
+#[test]
+fn il_inside_margins_moves_a_block_inside_them_intact() {
+    let mut state = with_tall_block_at(1, 7, "");
+    feed(&mut state, "\x1b[?69h\x1b[5;12s\x1b[1;5H\x1b[L");
+    assert_eq!(block_cell_count(&state, 0), 0);
+    assert_eq!(block_cell_count(&state, 1), 2);
+    assert_eq!(block_cell_count(&state, 2), 2);
+}
+
+#[test]
+fn su_inside_margins_erases_a_single_row_block_crossing_a_margin() {
+    let (mut state, _rx) = make_state(20, 6);
+    feed(&mut state, "\x1b[3;12H");
+    feed(&mut state, &osc66("w=3", "X"));
+    feed(&mut state, "\x1b[?69h\x1b[5;12s\x1b[S");
+    assert_eq!(screen_block_cells(&state), 0);
+}
+
+#[test]
+fn su_inside_margins_leaves_a_block_outside_them_alone() {
+    let mut state = with_tall_block_at(1, 16, "");
+    feed(&mut state, "\x1b[?69h\x1b[5;12s\x1b[S");
+    assert_eq!(block_cell_count(&state, 0), 2);
+    assert_eq!(block_cell_count(&state, 1), 2);
+}
+
+#[test]
+fn a_block_wider_than_the_margin_span_is_discarded() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, "\x1b[?69h\x1b[5;8s\x1b[1;5H");
+    feed(&mut state, &osc66("w=5", "X"));
+    assert_eq!(screen_block_cells(&state), 0);
+}
+
+#[test]
+fn a_block_that_does_not_fit_before_the_right_margin_wraps_to_the_left_margin() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, "\x1b[?69h\x1b[5;8s\x1b[1;7H");
+    feed(&mut state, &osc66("w=3", "X"));
+    assert_eq!(block_cell_count(&state, 0), 0);
+    assert_eq!(block_at(&state, 1, 4), Some((0, 3)), "at the left margin");
+}
+
+// --- DECDWL and DECDHL --------------------------------------------------------
+
+#[test]
+fn setting_double_width_erases_a_block_scaled_above_one_on_every_row() {
+    for go_to in ["\x1b[1;1H", "\x1b[2;1H"] {
+        let mut state = with_tall_block_at(1, 9, go_to);
+        feed(&mut state, "\x1b#6");
+        assert_eq!(screen_block_cells(&state), 0, "{go_to:?}");
+    }
+}
+
+#[test]
+fn setting_double_height_erases_a_block_scaled_above_one_on_every_row() {
+    for sequence in ["\x1b#3", "\x1b#4"] {
+        let mut state = with_tall_block_at(1, 9, "\x1b[2;1H");
+        feed(&mut state, sequence);
+        assert_eq!(screen_block_cells(&state), 0, "{sequence:?}");
+    }
+}
+
+#[test]
+fn setting_double_width_leaves_a_block_on_another_row_alone() {
+    let mut state = with_tall_block_at(1, 9, "\x1b[3;1H");
+    feed(&mut state, "\x1b#6");
+    assert_eq!(block_cell_count(&state, 0), 2);
+    assert_eq!(block_cell_count(&state, 1), 2);
+}
+
+#[test]
+fn setting_double_width_keeps_a_block_at_scale_one() {
+    let mut state = with_block(5, 3, "\x1b[1;1H");
+    feed(&mut state, "\x1b#6");
+    assert_eq!(block_cell_count(&state, 0), 3);
+}
+
+#[test]
+fn setting_the_row_back_to_normal_changes_nothing() {
+    let mut state = with_block(5, 3, "\x1b[1;1H\x1b#6");
+    feed(&mut state, "\x1b#5");
+    assert_eq!(block_cell_count(&state, 0), 3);
+}
+
+#[test]
+fn a_block_scaled_above_one_is_discarded_on_a_double_height_row() {
+    for sequence in ["\x1b#3", "\x1b#4"] {
+        let (mut state, _rx) = make_state(20, 4);
+        feed(&mut state, sequence);
+        feed(&mut state, &osc66("s=2", "a"));
+        assert_eq!(screen_block_cells(&state), 0, "{sequence:?}");
+    }
+}
+
+#[test]
+fn a_block_at_scale_one_is_kept_on_a_double_width_row() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, "\x1b#6");
+    feed(&mut state, &osc66("w=2", "a"));
+    assert_eq!(block_cell_count(&state, 0), 2);
+}
+
+#[test]
+fn su_of_the_whole_screen_keeps_a_block_whose_top_row_leaves() {
+    let mut state = with_tall_block_at(1, 9, "\x1b[3;1H");
+    feed(&mut state, "\x1b[S");
+    assert_eq!(
+        block_cell_count(&state, 0),
+        2,
+        "the lower row moved up, intact"
+    );
+    assert_eq!(
+        block_at(&state, 0, 8),
+        Some((0, 2)),
+        "its cells are unchanged"
+    );
+}
+
+// --- Erasing a block whose top row is in the scrollback ---------------------
+
+/// Assert that an erase left the scrollback row of the half-scrolled block
+/// exactly as it was and erased the block's row on the screen.
+fn assert_history_kept_and_screen_row_erased(state: &TerminalState, what: &str) {
+    assert_eq!(
+        block_cell_count(state, 0),
+        0,
+        "{what}: the screen row is erased"
+    );
+    assert_eq!(
+        block_cells_scrolled_back(state, 1, 0),
+        2,
+        "{what}: the scrollback row is untouched"
+    );
+    let geometry = state.handler.buffer().visible_rows(1)[0].cells()[8].multicell();
+    assert_eq!(
+        geometry.map(|g| (g.rows(), g.dy())),
+        Some((2, 0)),
+        "{what}: its geometry is unchanged"
+    );
+    assert_eq!(
+        text_at(state, 0, 8),
+        " ",
+        "{what}: nothing of the block is left on the screen"
+    );
+}
+
+#[test]
+fn editing_controls_erase_only_the_screen_rows_of_a_block_in_the_scrollback() {
+    for (name, sequence) in [
+        ("ECH", "\x1b[1;9H\x1b[1X"),
+        ("EL 0", "\x1b[1;9H\x1b[K"),
+        ("EL 1", "\x1b[1;10H\x1b[1K"),
+        ("EL 2", "\x1b[1;1H\x1b[2K"),
+        ("ICH", "\x1b[1;9H\x1b[1@"),
+        ("DCH", "\x1b[1;9H\x1b[1P"),
+    ] {
+        let mut state = with_block_half_in_the_scrollback();
+        feed(&mut state, sequence);
+        assert_history_kept_and_screen_row_erased(&state, name);
+    }
+}
+
+#[test]
+fn insert_mode_over_a_block_in_the_scrollback_erases_only_its_screen_rows() {
+    let mut state = with_block_half_in_the_scrollback();
+    feed(&mut state, "\x1b[1;9H\x1b[4hz\x1b[4l");
+    assert_eq!(block_cell_count(&state, 0), 0);
+    assert_eq!(block_cells_scrolled_back(&state, 1, 0), 2);
+}
+
+#[test]
+fn double_width_erases_only_the_screen_rows_of_a_block_in_the_scrollback() {
+    let mut state = with_block_half_in_the_scrollback();
+    feed(&mut state, "\x1b[1;1H\x1b#6");
+    assert_history_kept_and_screen_row_erased(&state, "DECDWL");
+}
+
+#[test]
+fn sd_of_the_whole_screen_erases_the_screen_rows_of_a_block_in_the_scrollback() {
+    let mut state = with_block_half_in_the_scrollback();
+    feed(&mut state, "\x1b[T");
+    assert_eq!(screen_block_cells(&state), 0);
+    assert_eq!(block_cells_scrolled_back(&state, 1, 0), 2);
 }

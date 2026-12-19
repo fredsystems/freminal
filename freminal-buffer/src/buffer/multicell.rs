@@ -45,7 +45,7 @@ use crate::{
     row::{BlockContact, Row, RowBlocks, RowJoin, RowOrigin},
 };
 
-use super::{Buffer, WrapLanding, row_wrap_bounds, text_col_span};
+use super::{Buffer, WrapLanding, images::IndexDirection, row_wrap_bounds, text_col_span};
 
 /// One block of a text sizing sequence, before it has a position: its text and
 /// its width in cells (before scaling).
@@ -89,6 +89,16 @@ enum BlockBlanking {
     Erase,
     /// Every cell becomes a space and keeps its own tag.
     Spaces,
+}
+
+/// Where the lines a scroll throws out of its region go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinesLeave {
+    /// Into the scrollback when the region is the whole screen (a scroll up),
+    /// where a block is kept intact; otherwise they are discarded.
+    ToHistory,
+    /// They are discarded (IL and DL).
+    Discarded,
 }
 
 /// Which way an editing control moves the cells to the right of its cut.
@@ -695,9 +705,12 @@ impl Buffer {
         hits
     }
 
-    /// Blank the whole of the block `hit` met, on every row it covers that
-    /// still exists.
+    /// Blank the whole of the block `hit` met, on every row it covers that is
+    /// on the screen. Rows of it in the scrollback are never edited: history
+    /// stays as it was written, and a compressed row is not decompressed for it.
+    /// Every erasure of a block goes through here.
     fn blank_tall_block(&mut self, hit: TallBlockHit, blanking: BlockBlanking) {
+        let first_row = self.visible_window_start(0);
         let erase_tag = self.erase_tag();
         let tag = match blanking {
             BlockBlanking::Erase => Some(&erase_tag),
@@ -711,6 +724,9 @@ impl Buffer {
             if row_idx >= self.rows.len() {
                 break;
             }
+            if row_idx < first_row {
+                continue;
+            }
             let Some(row_geometry) = u8::try_from(offset)
                 .ok()
                 .and_then(|dy| hit.geometry.with_offset(0, dy))
@@ -719,6 +735,242 @@ impl Buffer {
             };
             self.ensure_decompressed(row_idx..row_idx + 1);
             self.rows[row_idx].blank_block_row(hit.start_col, row_geometry, tag);
+        }
+    }
+
+    /// Erase every block more than one row tall that has a cell in `rows`,
+    /// whole rows of the screen about to be cleared. Blocks one row tall go
+    /// with the clear itself. A row that never held a tall block costs one
+    /// comparison.
+    #[inline]
+    pub(in crate::buffer) fn erase_blocks_in_screen_rows(&mut self, rows: Range<usize>) {
+        let end = rows.end.min(self.rows.len());
+        if rows.start >= end {
+            return;
+        }
+        if self.rows[rows.start..end]
+            .iter()
+            .any(|row| row.blocks() == RowBlocks::Tall)
+        {
+            self.erase_tall_blocks_met_in_screen_rows(rows.start..end);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn erase_tall_blocks_met_in_screen_rows(&mut self, rows: Range<usize>) {
+        for row_idx in rows {
+            self.erase_tall_blocks_found_in(row_idx, 0..self.width);
+        }
+    }
+
+    /// Erase the blocks a scroll of the rows `first..=last` by `count` lines
+    /// would tear, before the scroll (SU, SD, LF, IND, RI, a wrap at the
+    /// bottom margin). A scroll up of the whole screen moves blocks intact,
+    /// partly into the scrollback, and is left alone.
+    #[inline]
+    pub(in crate::buffer) fn erase_blocks_torn_by_scroll(
+        &mut self,
+        first: usize,
+        last: usize,
+        direction: IndexDirection,
+        count: usize,
+    ) {
+        self.erase_blocks_torn(first, last, direction, count, LinesLeave::ToHistory);
+    }
+
+    /// Whether the scroll region is the whole screen, rows and columns.
+    #[inline]
+    fn scroll_covers_whole_screen(&self) -> bool {
+        self.scroll_region_top == 0
+            && self.scroll_region_bottom + 1 >= self.height
+            && !self.declrmm_margins_are_partial()
+    }
+
+    /// Erase the blocks that moving the rows `first..=last` by `count` lines
+    /// in `direction` would tear, before the move (also IL and DL).
+    ///
+    /// The lines that leave the region are `first..first + count` going up and
+    /// the last `count` going down. A block meeting them is erased whole, as is
+    /// a block crossing the region's other edge. Under partial DECLRMM margins
+    /// the move is confined to the margin columns, so a block crossing a margin
+    /// on any of the rows is erased too. Rows that hold no block cost one
+    /// comparison each, and only the edge rows and the leaving rows are looked
+    /// at unless margins confine the move.
+    #[inline]
+    pub(in crate::buffer) fn erase_blocks_torn_by_lines(
+        &mut self,
+        first: usize,
+        last: usize,
+        direction: IndexDirection,
+        count: usize,
+    ) {
+        self.erase_blocks_torn(first, last, direction, count, LinesLeave::Discarded);
+    }
+
+    #[inline]
+    fn erase_blocks_torn(
+        &mut self,
+        first: usize,
+        last: usize,
+        direction: IndexDirection,
+        count: usize,
+        leave: LinesLeave,
+    ) {
+        // Callers pass a non-empty span and a count of 1 to its length, as the
+        // scrolls themselves need.
+        debug_assert!(first <= last && (1..=last - first + 1).contains(&count));
+        if self.lines_meet_blocks(first, last, direction, count) == BlockContact::Met {
+            self.erase_blocks_met_by_lines(first, last, direction, count, leave);
+        }
+    }
+
+    /// The rows a move of `first..=last` by `count` lines throws out, and the
+    /// region edge a block may cross while the move is up or down.
+    const fn lines_leaving(
+        first: usize,
+        last: usize,
+        direction: IndexDirection,
+        count: usize,
+    ) -> (usize, usize, usize) {
+        match direction {
+            IndexDirection::Up => (first, first + count - 1, last),
+            IndexDirection::Down => (last + 1 - count, last, first),
+        }
+    }
+
+    /// Whether the move may tear a block (see
+    /// [`Buffer::erase_blocks_torn_by_lines`]). Reads the rows' markers only.
+    #[inline]
+    fn lines_meet_blocks(
+        &self,
+        first: usize,
+        last: usize,
+        direction: IndexDirection,
+        count: usize,
+    ) -> BlockContact {
+        let rows: &[Row] = &self.rows;
+        let tall = |row_idx: usize| {
+            rows.get(row_idx)
+                .is_some_and(|row| row.blocks() == RowBlocks::Tall)
+        };
+        let (leave_first, leave_last, edge) = Self::lines_leaving(first, last, direction, count);
+        if tall(edge) || tall(leave_first) {
+            return BlockContact::Met;
+        }
+        // Only a move of several lines has more leaving rows to look at.
+        let mut row_idx = leave_first + 1;
+        while row_idx <= leave_last {
+            if tall(row_idx) {
+                return BlockContact::Met;
+            }
+            row_idx += 1;
+        }
+        if self.declrmm_enabled == Declrmm::Enabled {
+            return self.lines_meet_blocks_under_margins(first, last);
+        }
+        BlockContact::Clear
+    }
+
+    /// The part of [`Buffer::lines_meet_blocks`] that only DECLRMM needs: with
+    /// margins narrower than the screen the move is confined to columns, and a
+    /// block of any height may cross a margin on any of the rows.
+    #[inline(never)]
+    fn lines_meet_blocks_under_margins(&self, first: usize, last: usize) -> BlockContact {
+        let rows: &[Row] = &self.rows;
+        if self.declrmm_margins_are_partial()
+            && rows
+                .get(first..=last)
+                .is_some_and(|span| span.iter().any(|row| row.blocks() != RowBlocks::Absent))
+        {
+            return BlockContact::Met;
+        }
+        BlockContact::Clear
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn erase_blocks_met_by_lines(
+        &mut self,
+        first: usize,
+        last: usize,
+        direction: IndexDirection,
+        count: usize,
+        leave: LinesLeave,
+    ) {
+        if leave == LinesLeave::ToHistory
+            && direction == IndexDirection::Up
+            && self.scroll_covers_whole_screen()
+        {
+            return;
+        }
+        let partial = self.declrmm_margins_are_partial();
+        let (left, right) = (self.scroll_region_left, self.scroll_region_right);
+        let cols = if partial {
+            left..right + 1
+        } else {
+            0..self.width
+        };
+        let (leave_first, leave_last, edge) = Self::lines_leaving(first, last, direction, count);
+
+        for row_idx in leave_first..=leave_last {
+            self.erase_tall_blocks_found_in(row_idx, cols.clone());
+        }
+        // A block that reaches past the edge opposite the lines that leave.
+        for hit in self.tall_block_hits(edge, cols) {
+            let top = hit.at_row.saturating_sub(usize::from(hit.geometry.dy()));
+            let bottom = top + hit.geometry.rows() - 1;
+            let crosses = match direction {
+                IndexDirection::Up => bottom > last,
+                IndexDirection::Down => top < first,
+            };
+            if crosses {
+                self.blank_tall_block(hit, BlockBlanking::Erase);
+            }
+        }
+        if partial {
+            for row_idx in first..=last {
+                self.erase_blocks_crossing_margins(row_idx, left, right);
+            }
+        }
+    }
+
+    /// Erase the blocks of `row_idx` that cross the left margin (`left`) or the
+    /// right margin (`right`), whole.
+    fn erase_blocks_crossing_margins(&mut self, row_idx: usize, left: usize, right: usize) {
+        if self
+            .rows
+            .get(row_idx)
+            .is_none_or(|row| row.blocks() == RowBlocks::Absent)
+        {
+            return;
+        }
+        for hit in self.tall_block_hits(row_idx, left..left + 1) {
+            if hit.geometry.dx() > 0 {
+                self.blank_tall_block(hit, BlockBlanking::Erase);
+            }
+        }
+        for hit in self.tall_block_hits(row_idx, right..right + 1) {
+            if usize::from(hit.geometry.dx()) + 1 < hit.geometry.columns() {
+                self.blank_tall_block(hit, BlockBlanking::Erase);
+            }
+        }
+        let erase_tag = self.erase_tag();
+        if let Some(row) = self.rows.get_mut(row_idx) {
+            row.blank_blocks_split_at(left, right, &erase_tag);
+        }
+    }
+
+    /// Erase the blocks more than one row tall that touch the row `row_idx`,
+    /// every row of them: DECDWL and DECDHL make the row double-size, and a
+    /// block scaled above one cannot be drawn on it.
+    pub(in crate::buffer) fn erase_scaled_blocks_on_row(&mut self, row_idx: usize) {
+        if self
+            .rows
+            .get(row_idx)
+            .is_some_and(|row| row.blocks() == RowBlocks::Tall)
+        {
+            self.erase_tall_blocks_found_in(row_idx, 0..self.width);
         }
     }
 
@@ -1270,6 +1522,62 @@ mod tests {
                 "row {row} still holds block cells"
             );
         }
+    }
+
+    #[test]
+    fn a_delete_that_erases_a_block_marks_its_row_above_the_deleted_line_dirty() {
+        let mut buf = Buffer::new(20, 6);
+        buf.insert_multicells(scaled(2), &[block(b'a', 1)], Irm::Replace);
+        for row in &mut buf.rows {
+            row.dirty = false;
+        }
+        buf.cursor.pos.x = 0;
+        buf.cursor.pos.y = 1;
+        buf.delete_lines(1);
+        assert!(buf.rows[0].dirty, "row 0 is outside the shifted rows");
+        assert!(buf.rows[0].cells().iter().all(|c| c.multicell().is_none()));
+    }
+
+    #[test]
+    fn ordinary_rows_are_not_looked_into_by_a_scroll() {
+        let mut buf = Buffer::new(20, 6);
+        buf.insert_text(&[TChar::Ascii(b'x'); 10]);
+        assert_eq!(
+            buf.lines_meet_blocks(0, 5, IndexDirection::Up, 1),
+            BlockContact::Clear
+        );
+        assert_eq!(
+            buf.lines_meet_blocks(0, 5, IndexDirection::Down, 3),
+            BlockContact::Clear
+        );
+    }
+
+    #[test]
+    fn a_scroll_meets_a_tall_block_on_a_leaving_or_edge_row_only() {
+        let mut buf = Buffer::new(20, 8);
+        buf.cursor.pos.y = 3;
+        buf.insert_multicells(scaled(2), &[block(b'a', 1)], Irm::Replace);
+        // Rows 3 and 4 hold the block.
+        assert_eq!(
+            buf.lines_meet_blocks(0, 7, IndexDirection::Up, 1),
+            BlockContact::Clear,
+            "neither the leaving row 0 nor the edge row 7"
+        );
+        assert_eq!(
+            buf.lines_meet_blocks(0, 7, IndexDirection::Up, 4),
+            BlockContact::Met,
+            "row 3 leaves"
+        );
+        assert_eq!(
+            buf.lines_meet_blocks(0, 4, IndexDirection::Up, 1),
+            BlockContact::Met,
+            "row 4 is the edge"
+        );
+        assert_eq!(
+            buf.lines_meet_blocks(0, 7, IndexDirection::Down, 4),
+            BlockContact::Met,
+            "row 4 leaves"
+        );
     }
 
     #[test]

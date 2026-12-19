@@ -24,7 +24,10 @@ use crate::{
     row::{Row, RowJoin, RowOrigin},
 };
 
-use crate::buffer::{Buffer, images::TouchedCells};
+use crate::buffer::{
+    Buffer,
+    images::{IndexDirection, TouchedCells},
+};
 
 impl Buffer {
     /// Return the [`LineWidth`](crate::row::LineWidth) for each row in the visible window.
@@ -264,6 +267,7 @@ impl Buffer {
     pub(in crate::buffer) fn scroll_region_up_primary(&mut self) {
         let (t, b) = self.scroll_region_rows();
         if t < b {
+            self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Up, 1);
             self.scroll_slice_up_confined(t, b);
             self.scroll_placements_up(1);
         }
@@ -273,6 +277,7 @@ impl Buffer {
     pub(in crate::buffer) fn scroll_region_down_primary(&mut self) {
         let (t, b) = self.scroll_region_rows();
         if t < b {
+            self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Down, 1);
             self.scroll_slice_down_confined(t, b);
             self.scroll_placements_down(1);
         }
@@ -331,6 +336,12 @@ impl Buffer {
                     // `scrollInMargins` confines the scroll to the DECSLRM
                     // margins. This applies to both screens (WrapLine ->
                     // xtermIndex -> xtermScroll), matching the primary path.
+                    self.erase_blocks_torn_by_scroll(
+                        self.scroll_region_top,
+                        self.scroll_region_bottom,
+                        IndexDirection::Up,
+                        1,
+                    );
                     if self.declrmm_margins_are_partial() {
                         self.scroll_slice_up_confined(
                             self.scroll_region_top,
@@ -356,6 +367,9 @@ impl Buffer {
         // Region indices are inclusive, so region has (b - t + 1) rows.
         let region_size = b - t + 1;
         let clamped = n.min(region_size);
+        if clamped > 0 {
+            self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Up, clamped);
+        }
         for _ in 0..clamped {
             self.scroll_slice_up_confined(t, b);
         }
@@ -373,6 +387,9 @@ impl Buffer {
         // Region indices are inclusive, so region has (b - t + 1) rows.
         let region_size = b - t + 1;
         let clamped = n.min(region_size);
+        if clamped > 0 {
+            self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Down, clamped);
+        }
         self.scroll_slice_down_confined_n(t, b, clamped);
         self.scroll_placements_down(clamped);
     }

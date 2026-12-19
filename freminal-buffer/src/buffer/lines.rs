@@ -426,6 +426,12 @@ impl Buffer {
                     } else {
                         // Confine to DECSLRM margins when DECLRMM is active
                         // (mirrors IL/DL); full-row scroll otherwise.
+                        self.erase_blocks_torn_by_scroll(
+                            self.scroll_region_top,
+                            self.scroll_region_bottom,
+                            IndexDirection::Up,
+                            1,
+                        );
                         self.scroll_slice_up_confined(
                             self.scroll_region_top,
                             self.scroll_region_bottom,
@@ -507,6 +513,12 @@ impl Buffer {
                     } else {
                         // Confine to DECSLRM margins when DECLRMM is active
                         // (mirrors IL/DL); full-row scroll otherwise.
+                        self.erase_blocks_torn_by_scroll(
+                            self.scroll_region_top,
+                            self.scroll_region_bottom,
+                            IndexDirection::Down,
+                            1,
+                        );
                         self.scroll_slice_down_confined(
                             self.scroll_region_top,
                             self.scroll_region_bottom,
@@ -559,6 +571,12 @@ impl Buffer {
                 let max_lines = self.scroll_region_bottom.saturating_sub(y) + 1;
                 let count = n.min(max_lines);
 
+                self.erase_blocks_torn_by_lines(
+                    y,
+                    self.scroll_region_bottom,
+                    IndexDirection::Down,
+                    count,
+                );
                 self.scroll_slice_down_confined_n(y, self.scroll_region_bottom, count);
                 self.shift_placements_for_lines(
                     (y, self.scroll_region_bottom),
@@ -580,6 +598,7 @@ impl Buffer {
                 let row = t + offset;
 
                 let count = n.min(b - row + 1);
+                self.erase_blocks_torn_by_lines(row, b, IndexDirection::Down, count);
                 self.scroll_slice_down_confined_n(row, b, count);
                 self.shift_placements_for_lines((row, b), IndexDirection::Down, count);
 
@@ -606,6 +625,12 @@ impl Buffer {
                 let max_lines = self.scroll_region_bottom.saturating_sub(y) + 1;
                 let count = n.min(max_lines);
 
+                self.erase_blocks_torn_by_lines(
+                    y,
+                    self.scroll_region_bottom,
+                    IndexDirection::Up,
+                    count,
+                );
                 for _ in 0..count {
                     self.scroll_slice_up_confined(y, self.scroll_region_bottom);
                 }
@@ -629,6 +654,7 @@ impl Buffer {
                 let row = t + offset;
 
                 let count = n.min(b - row + 1);
+                self.erase_blocks_torn_by_lines(row, b, IndexDirection::Up, count);
                 for _ in 0..count {
                     self.scroll_slice_up_confined(row, b);
                 }

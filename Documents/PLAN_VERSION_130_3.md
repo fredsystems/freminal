@@ -1836,6 +1836,29 @@ measurement harness where the bench table names them.
   - A partial-region scroll erases torn blocks; a full-screen scroll keeps them.
   - DECLRMM fit and wrap.
   - DECDWL and DECDHL interplay.
+- **Done (2026-12-19).** The helpers live in `buffer/multicell.rs`.
+  - `erase_blocks_torn_by_scroll` handles SU, SD, LF, IND, RI and the wrap scroll in a partial
+    region. A full-screen scroll up is exempt; a full-screen scroll down erases a block pushed
+    partly off the bottom.
+  - `erase_blocks_torn_by_lines` handles IL and DL, and `erase_blocks_crossing_margins` the
+    partial DECLRMM case.
+  - ED 0/1/2 erase every block meeting the region. ED 22 needed no change: the old screen passes
+    into the scrollback with its blocks intact, which a test confirms.
+  - Setting DECDWL or DECDHL erases the `s > 1` blocks on that row.
+  - One history rule for every block erasure (ED, editing controls, IRM, DECDWL, scrolls,
+    overwrites): only the block's rows on the screen are erased, and scrollback rows are never
+    edited or decompacted. The clamp lives in `blank_tall_block`.
+  - Every gate compares the `RowBlocks` marker on the rows that can matter (the rows leaving
+    and the opposite edge row) and keeps the rest out of line.
+  - Tests: 57 end-to-end plus unit tests; break-checks failed 1 to 9 tests each.
+  - **Gate.** Callgrind driver (exact Ir, full stack, 100×30, no blocks) against `ec4a22be`:
+    IL +0.37 %, DL +0.34 %, SU +0.38 %, SD +0.47 %, LF in a region +0.53 %, RI +0.41 %, ED 0/1/2
+    +1.34 % / +1.26 % / +1.66 %, DECDWL +0.51 %; insert, ICH/DCH/ECH/EL, full-screen LF,
+    compaction, reflow and snapshot 0.00 %. The buffer-level harness puts IL, DL and SD in a
+    partial region at +2.0 % to +2.65 % instructions: two row lookups and marker compares, 25 to 45
+    instructions per call. All of them stay 32 % to 46 % faster than the base. Criterion (3 passes,
+    ASLR off, PSI 0.9 to 1.9): `bench_region_scroll`, `bench_lf_heavy` and
+    `bench_lf_eviction_at_capacity` within −3.8 % to +2.2 %.
 
 ### 104.9 — Resize and reflow
 
@@ -2054,6 +2077,20 @@ becomes a scheduled `104.CN` entry.
   give `Cell` a hand-written `Clone` that copies the role and width source as one word, or fill
   blanks with a single prepared cell. Verification: the `ops_*` harness modes within 2 % of the
   base in cycles, plus the `bench_erase_display` rows with ASLR off. Scheduling: 104.15.
+- **104.C5 — Compaction and reflow pay a per-cell multicell check on ordinary rows.** Surface:
+  the callgrind driver (`/tmp/opencode/irdrv104`, exact Ir) at `ec4a22be` against the base:
+  `compact_idle_scrollback` +7.2 % (ASCII) and +6.2 % (CJK), compaction plus compression +5.0 %
+  and +2.8 %, `set_size` reflow +5.5 % and +7.4 %. All other measured paths are flat or faster.
+  The cost came in with 104.4: `CompactRow::from_row` runs `if let CellRole::Multicell(..)` on
+  every cell (about 108 M of the 166 M extra Ir, about 6 instructions per cell), and
+  `reflow_rows` shows the same pattern in its cell iteration. Impact: over the 5 % line on the
+  ordinary path. Scope: `freminal-buffer/src/compact_row.rs` (`from_row`) and
+  `freminal-buffer/src/buffer/resize_and_alt.rs` (`reflow_rows`). Approach: gate the per-cell
+  block work on the row's `RowBlocks` marker, so rows with `Absent` take the base loop. Reflow
+  output must still carry block geometry for rows that have it. Verification: the driver's
+  `compact`, `compress` and `reflow` modes within 2 % Ir of the base, plus the existing compaction,
+  round-trip and reflow tests. Scheduling: after 104.8 is committed and before 104.9 starts, as
+  its own commit.
 
 ## Task 102 — Kitty File Transfer (OSC 5113) (v0.13.3; decomposed 2026-12-18, not started)
 

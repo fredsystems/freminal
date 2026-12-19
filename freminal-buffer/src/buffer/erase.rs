@@ -186,6 +186,11 @@ impl Buffer {
 
         let tag = self.erase_tag();
 
+        // A block that meets the erased cells is erased whole, on the screen
+        // rows it covers; its rows in the scrollback stay.
+        self.erase_blocks_in_range(cursor_y, cursor_x..self.width, &tag);
+        self.erase_blocks_in_screen_rows(cursor_y + 1..visible_end);
+
         // Clear from cursor to end of current row
         if cursor_y < self.rows.len() {
             self.rows[cursor_y].clear_from(cursor_x, &tag);
@@ -213,6 +218,11 @@ impl Buffer {
         self.delete_overwritten_placements(&TouchedCells::whole_rows(visible_start..cursor_y + 1));
 
         let tag = self.erase_tag();
+
+        // A block that meets the erased cells is erased whole, on the screen
+        // rows it covers; its rows in the scrollback stay.
+        self.erase_blocks_in_range(cursor_y, 0..cursor_x + 1, &tag);
+        self.erase_blocks_in_screen_rows(visible_start..cursor_y);
 
         // Clear all rows above cursor in the visible window
         for i in visible_start..cursor_y.min(self.rows.len()) {
@@ -243,6 +253,10 @@ impl Buffer {
         // leave it with no position to judge.
         self.drop_placements_from(self.rows.number_of(visible_start));
         self.free_images_without_placements();
+
+        // A block meeting the screen is erased whole on its screen rows; its
+        // rows in the scrollback stay.
+        self.erase_blocks_in_screen_rows(visible_start..visible_end);
 
         let tag = self.erase_tag();
         for i in visible_start..visible_end.min(self.rows.len()) {
