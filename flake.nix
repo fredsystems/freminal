@@ -534,6 +534,11 @@
               ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
                 pkgs.amdgpu_top
                 pkgs.perf
+                # Exact per-benchmark instruction counts (callgrind) for
+                # layout-sensitive hot-path benchmarks, where wall-clock timing
+                # moves with code alignment and perf cannot attribute counts to
+                # a single benchmark on every CPU.
+                pkgs.valgrind
                 pkgs.fish
                 pkgs.wtype
                 # Windows cross-check toolchain (see `windowsCheck`). Linux-only,
