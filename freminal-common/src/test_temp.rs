@@ -179,4 +179,29 @@ mod tests {
         let file = named_temp_file().expect("named temp file");
         assert!(file.path().exists());
     }
+
+    #[test]
+    fn in_helpers_create_inside_the_given_directory() {
+        let parent = tempdir().expect("parent tempdir");
+
+        let dir = tempdir_in(parent.path()).expect("tempdir_in");
+        assert!(dir.path().is_dir());
+        assert_eq!(dir.path().parent(), Some(parent.path()));
+
+        let file = named_temp_file_in(parent.path()).expect("named_temp_file_in");
+        assert!(file.path().is_file());
+        assert_eq!(file.path().parent(), Some(parent.path()));
+    }
+
+    #[test]
+    fn anonymous_tempfile_round_trips_bytes() {
+        use std::io::{Read, Seek, SeekFrom, Write};
+
+        let mut file = tempfile().expect("tempfile");
+        file.write_all(b"round trip").expect("write");
+        file.seek(SeekFrom::Start(0)).expect("seek");
+        let mut read_back = Vec::new();
+        file.read_to_end(&mut read_back).expect("read");
+        assert_eq!(read_back, b"round trip");
+    }
 }
