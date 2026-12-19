@@ -530,7 +530,10 @@ mod tests {
 
     /// The close prompt shown on the window, if any.
     fn queued_close(gui: &mut super::super::FreminalGui) -> Option<ClosePrompt> {
-        match gui.windows.get_mut(&window())?.consent.take_shown_close()? {
+        let consent = &mut gui.windows.get_mut(&window())?.consent;
+        // A prompt is taken only once it has been drawn.
+        super::super::consent::headless_frame(consent, &egui::Context::default(), Vec::new());
+        match consent.take_shown_close()? {
             super::super::consent::ConsentRequest::Close(prompt) => Some(prompt),
             super::super::consent::ConsentRequest::Broadcast(_)
             | super::super::consent::ConsentRequest::Paste(_)

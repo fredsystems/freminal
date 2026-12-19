@@ -12,7 +12,14 @@
 //! prompt without resolving it), an optional footer under it, and the keys.
 //! `Escape` always cancels; the confirm chord is each request's own
 //! ([`ConfirmChord`]). A button click wins over a key pressed in the same
-//! frame.
+//! frame. A chord's modifiers are those attached to its own key event, not the
+//! modifier state at the end of the frame.
+//!
+//! A prompt cannot be answered on the frame it first appears as the head,
+//! whether it arrived, a resolution revealed it, or a close prompt left in front
+//! of it: the keys and clicks of that frame were meant for what was there
+//! before. It is drawn, the next frame is requested, and it answers from then
+//! on. A protocol prompt waits longer still (see `arming`).
 //!
 //! Like every modal on the terminal surface the queue must be registered in
 //! `ui_overlay_open` (see `app_impl.rs`) so Escape, Enter and clicks do not
@@ -248,22 +255,47 @@ enum KeyRepeat {
     Ignored,
 }
 
-/// Read whether `key` was pressed this frame.
-fn key_state(ctx: &egui::Context, key: egui::Key, repeat: KeyRepeat) -> KeyPress {
-    let pressed = ctx.input(|i| match repeat {
-        KeyRepeat::Counted => i.key_pressed(key),
-        KeyRepeat::Ignored => i.events.iter().any(|event| {
-            matches!(
-                event,
-                egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key
-            )
-        }),
+/// Read whether a press event of `key` arrived this frame whose own modifiers
+/// `held` accepts.
+///
+/// The modifiers are the ones attached to the key event, not the modifier
+/// state at the end of the frame: `Enter` pressed bare and `Ctrl` pressed
+/// afterwards in the same frame is a bare `Enter`.
+fn key_event(
+    ctx: &egui::Context,
+    key: egui::Key,
+    repeat: KeyRepeat,
+    held: impl Fn(egui::Modifiers) -> bool,
+) -> KeyPress {
+    let pressed = ctx.input(|i| {
+        i.events.iter().any(|event| match event {
+            egui::Event::Key {
+                key: k,
+                pressed: true,
+                repeat: is_repeat,
+                modifiers,
+                ..
+            } => {
+                *k == key
+                    && held(*modifiers)
+                    && match repeat {
+                        KeyRepeat::Counted => true,
+                        KeyRepeat::Ignored => !*is_repeat,
+                    }
+            }
+            _ => false,
+        })
     });
     if pressed {
         KeyPress::Pressed
     } else {
         KeyPress::Absent
     }
+}
+
+/// Read whether `key` was pressed this frame, with any modifiers.
+fn key_state(ctx: &egui::Context, key: egui::Key, repeat: KeyRepeat) -> KeyPress {
+    key_event(ctx, key, repeat, |_| true)
 }
 
 /// Read whether `Enter` was pressed this frame with the modifiers `held`
@@ -273,11 +305,7 @@ fn modified_enter(
     held: impl Fn(egui::Modifiers) -> bool,
     repeat: KeyRepeat,
 ) -> KeyPress {
-    if ctx.input(|i| held(i.modifiers)) {
-        key_state(ctx, egui::Key::Enter, repeat)
-    } else {
-        KeyPress::Absent
-    }
+    key_event(ctx, egui::Key::Enter, repeat, held)
 }
 
 /// Whether `Enter` or `Escape` was already down before this frame: down now,
@@ -354,6 +382,9 @@ pub(in crate::gui) struct ConsentQueue {
     entries: VecDeque<ConsentEntry>,
     /// When the shown protocol prompt first appeared.
     arming: ArmingClock,
+    /// The prompt drawn as the head on the last frame. A head that differs
+    /// from it is on screen for the first time and cannot be answered yet.
+    drawn_head: Option<ConsentPromptId>,
     /// The raw value of the next [`ConsentPromptId`].
     next_id: u64,
 }
@@ -453,6 +484,34 @@ impl ConsentQueue {
         });
     }
 
+    /// Bring the shown protocol prompt's tab and pane names up to date, from
+    /// `resolve`, which finds where a pane is now. The tabs and panes move,
+    /// close and retitle while a prompt waits, so the names are read when the
+    /// prompt is drawn, never kept from when it arrived.
+    ///
+    /// A prompt whose pane no tab holds any more is dropped unanswered, like
+    /// one whose pane has closed, and the next prompt is refreshed in its
+    /// place.
+    pub(in crate::gui) fn refresh_protocol_names(
+        &mut self,
+        resolve: impl Fn(PaneId) -> Option<PromptNames>,
+    ) {
+        while let Some(entry) = self.entries.front_mut() {
+            let ConsentRequest::Protocol(prompt) = &mut entry.request else {
+                return;
+            };
+            match resolve(prompt.pane()) {
+                Some(names) => {
+                    prompt.set_names(names);
+                    return;
+                }
+                None => {
+                    self.entries.pop_front();
+                }
+            }
+        }
+    }
+
     /// Drop every protocol prompt whose pane has closed, answering none: the
     /// emulator that asked is gone with its pane.
     pub(in crate::gui) fn drop_closed_pane_prompts(&mut self) {
@@ -465,13 +524,13 @@ impl ConsentQueue {
     }
 
     /// Remove the close prompt and return its request, but only while it is
-    /// the one on screen. `None` when the head is not a close prompt: a close
-    /// prompt that is not shown is never answered by a key.
+    /// the one on screen and has been drawn. `None` otherwise: a close prompt
+    /// that is not shown is never answered by a key.
     pub(in crate::gui) fn take_shown_close(&mut self) -> Option<ConsentRequest> {
-        let shown_is_close = self
-            .entries
-            .front()
-            .is_some_and(|entry| entry.request.kind() == RequestKind::Close);
+        let drawn = self.drawn_head;
+        let shown_is_close = self.entries.front().is_some_and(|entry| {
+            entry.request.kind() == RequestKind::Close && drawn == Some(entry.id)
+        });
         if !shown_is_close {
             return None;
         }
@@ -523,6 +582,12 @@ impl ConsentQueue {
         let Some(head) = self.entries.front_mut() else {
             return ConsentOutcome::Idle;
         };
+
+        // A prompt that has just become the head, however it got there, is
+        // shown but not answerable until it has been on screen for a frame: the
+        // keys and clicks of this frame were meant for whatever came before.
+        let first_draw = self.drawn_head != Some(head.id);
+        self.drawn_head = Some(head.id);
 
         let repeat = head.request.key_repeat();
         let escape = key_state(ctx, egui::Key::Escape, repeat);
@@ -580,6 +645,10 @@ impl ConsentQueue {
                 head.request.footer(ui);
             });
 
+        if first_draw {
+            ctx.request_repaint();
+            return ConsentOutcome::Idle;
+        }
         let Some(decision) = resolve(button, escape, confirm_chord) else {
             return ConsentOutcome::Idle;
         };
@@ -644,11 +713,19 @@ mod tests {
         ConsentRequest::Broadcast(prompt(tab))
     }
 
+    /// One frame with `events`, after a frame without any: a prompt cannot be
+    /// answered on the frame it first appears, so this puts the head on screen
+    /// first. Tests of that rule call `headless_frame` directly.
     fn frame(
         queue: &mut ConsentQueue,
         ctx: &egui::Context,
         events: Vec<egui::Event>,
     ) -> ConsentOutcome {
+        assert_eq!(
+            headless_frame(queue, ctx, Vec::new()),
+            ConsentOutcome::Idle,
+            "an unanswered frame"
+        );
         headless_frame(queue, ctx, events)
     }
 
@@ -975,6 +1052,9 @@ mod tests {
         let mut queue = ConsentQueue::default();
         queue.open_broadcast(prompt(1));
         queue.open_close(close_prompt(CloseScope::Pane));
+        // Taken only once drawn: a prompt not yet on screen is not answered.
+        assert_eq!(queue.take_shown_close(), None);
+        headless_frame(&mut queue, &egui::Context::default(), Vec::new());
 
         assert_eq!(
             queue.take_shown_close(),
@@ -1392,8 +1472,9 @@ mod tests {
         queue.open_protocol(second);
 
         let ctx = egui::Context::default();
+        show_first(&mut queue, &ctx);
         assert_eq!(
-            headless_frame_at(&mut queue, &ctx, vec![key(egui::Key::Escape)], Some(0.0)),
+            headless_frame_at(&mut queue, &ctx, vec![key(egui::Key::Escape)], Some(0.01)),
             ConsentOutcome::Cancelled(ConsentRequest::Protocol(first))
         );
         let repeat = egui::Event::Key {
@@ -1472,7 +1553,6 @@ mod tests {
 
     fn pane_origin(n: u64) -> ConsentOrigin {
         ConsentOrigin {
-            tab_id: crate::gui::tabs::TabId::first(),
             pane_id: crate::gui::panes::PaneIdGenerator::new(n).next_id(),
         }
     }
@@ -1671,5 +1751,109 @@ mod tests {
 
         assert_eq!(queue.entries.len(), 2);
         assert!(gone_rx.try_recv().is_err(), "nothing was sent");
+    }
+
+    /// A bare `Enter` followed, in the same frame, by the modifier going down.
+    fn enter_then_modifier(modifiers: egui::Modifiers) -> Vec<egui::Event> {
+        vec![
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: Some(egui::Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::ModifiersChanged(modifiers),
+        ]
+    }
+
+    #[test]
+    fn a_bare_enter_then_ctrl_in_one_frame_does_not_confirm_a_close_prompt() {
+        let mut queue = ConsentQueue::default();
+        queue.open_close(close_prompt(CloseScope::Window));
+        let ctx = egui::Context::default();
+
+        let outcome = frame(&mut queue, &ctx, enter_then_modifier(egui::Modifiers::CTRL));
+
+        assert_eq!(outcome, ConsentOutcome::Idle);
+        assert!(queue.is_open());
+    }
+
+    #[test]
+    fn a_bare_enter_then_ctrl_in_one_frame_does_not_allow_an_armed_protocol_prompt() {
+        let (prompt, _tx, _rx) = protocol_prompt(not_offered(), 1);
+        let mut queue = ConsentQueue::default();
+        queue.open_protocol(prompt);
+        let ctx = egui::Context::default();
+        show_first(&mut queue, &ctx);
+
+        let outcome = headless_frame_at(
+            &mut queue,
+            &ctx,
+            enter_then_modifier(egui::Modifiers::CTRL),
+            Some(ARMED_AT),
+        );
+
+        assert_eq!(outcome, ConsentOutcome::Idle);
+        assert!(queue.is_open());
+    }
+
+    #[test]
+    fn a_bare_enter_then_command_in_one_frame_does_not_confirm_a_paste_prompt() {
+        let mut queue = ConsentQueue::default();
+        queue.open_paste(Some(paste_prompt("a\nb")));
+        let ctx = egui::Context::default();
+
+        let outcome = frame(
+            &mut queue,
+            &ctx,
+            enter_then_modifier(egui::Modifiers::COMMAND),
+        );
+
+        assert_eq!(outcome, ConsentOutcome::Idle);
+        assert!(queue.has_paste());
+    }
+
+    #[test]
+    fn a_prompt_cannot_be_answered_on_the_frame_it_first_appears() {
+        let mut queue = ConsentQueue::default();
+        queue.open_broadcast(prompt(1));
+        let ctx = egui::Context::default();
+
+        assert_eq!(
+            headless_frame(&mut queue, &ctx, vec![key(egui::Key::Escape)]),
+            ConsentOutcome::Idle,
+            "Escape on the first frame is ignored"
+        );
+        assert!(queue.is_open());
+        assert_eq!(
+            headless_frame(&mut queue, &ctx, tap(egui::Key::Escape)),
+            ConsentOutcome::Cancelled(request(1)),
+            "and answers once the prompt has been on screen"
+        );
+    }
+
+    #[test]
+    fn a_prompt_that_becomes_the_head_is_unanswerable_for_a_frame() {
+        let mut queue = ConsentQueue::default();
+        queue.open_broadcast(prompt(1));
+        queue.open_broadcast(prompt(1));
+        queue.append(request(2));
+        let ctx = egui::Context::default();
+        headless_frame(&mut queue, &ctx, Vec::new());
+        assert_eq!(
+            headless_frame(&mut queue, &ctx, tap(egui::Key::Escape)),
+            ConsentOutcome::Cancelled(request(1))
+        );
+
+        // The next prompt is the head now, but this frame's Enter is not for it.
+        assert_eq!(
+            headless_frame(&mut queue, &ctx, tap(egui::Key::Enter)),
+            ConsentOutcome::Idle
+        );
+        assert_eq!(
+            headless_frame(&mut queue, &ctx, tap(egui::Key::Enter)),
+            ConsentOutcome::Confirmed(request(2))
+        );
     }
 }

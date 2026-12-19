@@ -46,10 +46,13 @@ impl FreminalGui {
         window_id: freminal_windowing::WindowId,
         handle: &freminal_windowing::WindowHandle<'_>,
     ) {
-        // When ForceClose removes the shown close prompt, the next prompt is
-        // drawn in this same frame and reads this frame's keys.
+        // A pane that closed takes its prompts with it, so none is drawn for a
+        // pane that is gone. When ForceClose removes the shown close prompt,
+        // the next prompt is drawn in this frame but cannot be answered until
+        // the following one. Names are read now, from where the pane stands.
         win.consent.drop_closed_pane_prompts();
         let forced = forced_close_outcome(win);
+        self.refresh_protocol_names(win);
         let shown = win.consent.show(ui.ctx());
         for outcome in [forced, shown] {
             if self.apply_consent_outcome(&outcome, win, ui, window_id) == SettingsTeardown::Needed
@@ -423,6 +426,7 @@ mod tests {
         win.consent.open_broadcast(prompt_for(1));
         win.consent.open_close(close_prompt(CloseScope::Window));
         win.pending_force_close = true;
+        super::super::headless_frame(&mut win.consent, &egui::Context::default(), Vec::new());
 
         let outcome = forced_close_outcome(&mut win);
 
@@ -537,5 +541,55 @@ mod tests {
             Some(crate::gui::toast::ToastKind::Warning),
             "the Paste blocked toast is a warning"
         );
+    }
+
+    #[test]
+    fn a_prompt_revealed_by_force_close_does_not_take_that_frames_enter() {
+        let (_gui, mut win) = app_with_two_tabs();
+        win.consent.open_broadcast(prompt_for(1));
+        win.consent.open_close(close_prompt(CloseScope::Window));
+        let ctx = egui::Context::default();
+        super::super::headless_frame(&mut win.consent, &ctx, Vec::new());
+        win.pending_force_close = true;
+        let enter = || {
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: Some(egui::Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+
+        // The same order `run_consent_prompts` uses: force the close, then
+        // draw the head with this frame's keys.
+        let forced = forced_close_outcome(&mut win);
+        let shown = super::super::headless_frame(&mut win.consent, &ctx, enter());
+
+        assert_eq!(
+            forced,
+            ConsentOutcome::Confirmed(ConsentRequest::Close(close_prompt(CloseScope::Window)))
+        );
+        assert_eq!(shown, ConsentOutcome::Idle, "the broadcast prompt waits");
+        assert!(win.consent.is_open());
+
+        let next = super::super::headless_frame(
+            &mut win.consent,
+            &ctx,
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                enter().remove(0),
+            ],
+        );
+        assert!(matches!(
+            next,
+            ConsentOutcome::Confirmed(ConsentRequest::Broadcast(_))
+        ));
     }
 }

@@ -658,6 +658,19 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `133.C
   extracted); R6 consent types moved to `freminal-common/src/buffer_states/consent.rs`.
   133.C1 moved to `FUTURE_PLANS.md` B.23.
 
+### 133.8 — PR #654 review fixes
+
+- **Done (2026-12-18).** Three CodeRabbit findings, all confirmed against the code and fixed:
+  (1) confirm chords now read the modifiers carried by the `Enter` key event, not the
+  frame-end modifier state, so `Enter` then `Ctrl` in one frame no longer confirms (the old
+  close and paste guards had the same flaw); (2) a prompt cannot be answered on the frame it
+  is first drawn as the head, so a prompt revealed by `ForceClose`, by a close jumping ahead,
+  by a resolution or by arriving never takes that frame's keys (`take_shown_close` also
+  requires the close prompt to have been drawn); (3) protocol prompts keep the pane's
+  identity and resolve tab and pane positions and titles at draw time, dropping a prompt
+  unanswered when no tab holds its pane (a closed pane's prompt is already dropped earlier in
+  the frame through its `Weak` reply path). Regression tests for each.
+
 ## Task 104 — Kitty Text Sizing (OSC 66) (stub, v0.13.3; previous breakdown superseded)
 
 **Goal.** Implement `OSC 66 ; metadata ; text ST`.

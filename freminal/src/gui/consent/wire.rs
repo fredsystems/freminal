@@ -9,6 +9,8 @@ use freminal_common::buffer_states::consent::{ClaimedText, ConsentId};
 
 use super::{ConsentArrival, ConsentOrigin, PromptNames, ProtocolPrompt};
 use crate::gui::FreminalGui;
+use crate::gui::panes::PaneId;
+use crate::gui::tabs::TabManager;
 use crate::gui::window::PerWindowState;
 
 /// What a pane's emulator did about consent during one drain.
@@ -51,34 +53,46 @@ impl FreminalGui {
         }
     }
 
-    /// The prompt for `arrival`, naming its tab and pane by position, with
-    /// their titles kept apart as the programs' claims. `None` when the tab or
-    /// pane no longer exists.
+    /// The prompt for `arrival`, named as its pane stands now. `None` when
+    /// no tab holds the pane.
     fn protocol_prompt(
         &self,
         win: &PerWindowState,
         arrival: ConsentArrival,
     ) -> Option<ProtocolPrompt> {
-        let tab_index = win
-            .tabs
-            .iter()
-            .position(|t| t.id == arrival.origin.tab_id)?;
-        let tab = win.tabs.iter().nth(tab_index)?;
-        let panes = tab.pane_tree.iter_panes().ok()?;
-        let pane_index = panes
-            .iter()
-            .position(|pane| pane.id == arrival.origin.pane_id)?;
-        let pane = panes.get(pane_index)?;
-        let names = PromptNames {
-            tab_position: tab_index.saturating_add(1),
-            pane_position: pane_index.saturating_add(1),
-            tab_title: ClaimedText::name(&tab.display_name(
-                self.config.tab_title.policy,
-                &self.config.tab_title.separator,
-            )),
-            pane_title: ClaimedText::name(&pane.title),
-        };
+        let names = self.prompt_names(win, arrival.origin.pane_id)?;
         Some(ProtocolPrompt::new(arrival, names))
+    }
+
+    /// Bring the shown protocol prompt's names up to date with the window's
+    /// tabs and panes, dropping it unanswered if no tab holds its pane.
+    pub(in crate::gui) fn refresh_protocol_names(&self, win: &mut PerWindowState) {
+        let tabs = &win.tabs;
+        win.consent
+            .refresh_protocol_names(|pane| self.names_in(tabs, pane));
+    }
+
+    fn prompt_names(&self, win: &PerWindowState, pane: PaneId) -> Option<PromptNames> {
+        self.names_in(&win.tabs, pane)
+    }
+
+    /// Where `pane` is among `tabs` now: the position of its tab and of the
+    /// pane in that tab, and both titles. `None` when no tab holds it.
+    fn names_in(&self, tabs: &TabManager, pane: PaneId) -> Option<PromptNames> {
+        tabs.iter().enumerate().find_map(|(tab_index, tab)| {
+            let panes = tab.pane_tree.iter_panes().ok()?;
+            let pane_index = panes.iter().position(|p| p.id == pane)?;
+            let held = panes.get(pane_index)?;
+            Some(PromptNames {
+                tab_position: tab_index.saturating_add(1),
+                pane_position: pane_index.saturating_add(1),
+                tab_title: ClaimedText::name(&tab.display_name(
+                    self.config.tab_title.policy,
+                    &self.config.tab_title.separator,
+                )),
+                pane_title: ClaimedText::name(&held.title),
+            })
+        })
     }
 }
 
@@ -540,5 +554,68 @@ mod tests {
                 ConsentDecision::Denied
             )]
         );
+    }
+
+    /// Bring window `n`'s protocol prompt names up to date, as a frame does.
+    fn refresh(gui: &mut FreminalGui, n: u64) {
+        let mut win = gui.windows.remove(&window(n)).expect("window exists");
+        gui.refresh_protocol_names(&mut win);
+        gui.windows.insert(window(n), win);
+    }
+
+    #[test]
+    fn the_names_follow_the_pane_when_an_earlier_tab_closes() {
+        let (mut gui, panes) = app(&[2]);
+        panes[0][1].feed.send(file_request(1));
+        pass(&mut gui, 1, None, &RecordingSink::default());
+        assert!(headings(&gui, 1)[0].contains("tab 2, pane 1"), "setup");
+
+        if let Some(win) = gui.windows.get_mut(&window(1)) {
+            win.close_tab(0);
+        }
+        refresh(&mut gui, 1);
+
+        assert_eq!(
+            headings(&gui, 1),
+            vec!["A program in tab 1, pane 1 wants to send files to this computer.".to_owned()]
+        );
+    }
+
+    #[test]
+    fn the_titles_line_follows_a_retitled_pane() {
+        let (mut gui, panes) = app(&[1]);
+        pane_mut(&mut gui, window(1), panes[0][0].id).title = "before".to_owned();
+        panes[0][0].feed.send(file_request(1));
+        pass(&mut gui, 1, None, &RecordingSink::default());
+        assert!(
+            titles_lines(&gui, 1)[0]
+                .as_deref()
+                .is_some_and(|l| l.contains("\"before\""))
+        );
+
+        pane_mut(&mut gui, window(1), panes[0][0].id).title = "after".to_owned();
+        refresh(&mut gui, 1);
+
+        let line = titles_lines(&gui, 1)[0].clone().expect("a titles line");
+        assert!(
+            line.contains("\"after\"") && !line.contains("before"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_prompt_whose_pane_no_tab_holds_is_dropped_unanswered() {
+        let (mut gui, panes) = app(&[2]);
+        panes[0][1].feed.send(file_request(1));
+        pass(&mut gui, 1, None, &RecordingSink::default());
+        assert_eq!(queued(&gui, 1), 1, "setup");
+
+        if let Some(win) = gui.windows.get_mut(&window(1)) {
+            win.close_tab(1);
+        }
+        refresh(&mut gui, 1);
+
+        assert_eq!(queued(&gui, 1), 0);
+        assert_eq!(decisions(&panes[0][1].input), vec![]);
     }
 }

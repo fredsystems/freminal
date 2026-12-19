@@ -3050,6 +3050,12 @@ key answers at most one. Deny stays available throughout, and Escape denies
 even while disarmed (a first press only, never a repeat), because refusing is
 always safe. The guard prompts keep their immediate, repeat-counting keys.
 
+Every prompt, of any kind, ignores keys and clicks on the frame it first becomes
+the head: a resolution, a force-close or an arriving close prompt can reveal it
+mid-frame, and that frame's Enter was meant for the prompt before. A chord's
+modifiers are read from its own key event, so Enter pressed bare and Ctrl
+pressed afterwards in the same frame is not Ctrl+Enter.
+
 ### Close jumps the queue
 
 Each guard has one slot: opening it again replaces its queued prompt where it
@@ -3062,7 +3068,7 @@ being shown can be forced closed.
 
 Protocol requests queue first in, first out. A request is queued in the window
 that owns the pane, whichever tab is active, and the prompt names the tab and
-pane by position. Their titles, which programs can set, appear on a separate
+pane by position, read when the prompt is drawn from wherever that pane is then (tabs close and move while a prompt waits). Their titles, which programs can set, appear on a separate
 line labelled as the programs' claim, never inside the heading. An unfocused window asks the
 OS for attention. A window that gets no frames keeps the request queued. A
 request whose pane has closed is dropped unanswered, because the emulator that

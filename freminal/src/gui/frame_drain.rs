@@ -535,10 +535,7 @@ pub(super) fn drain_window_manipulation_commands(
                         is_only_pane,
                         window_ops: rendering::WindowOpsPolicy::from_security(&config.security),
                         osc99,
-                        consent_origin: ConsentOrigin {
-                            tab_id: tab.id,
-                            pane_id: pane.id,
-                        },
+                        consent_origin: ConsentOrigin { pane_id: pane.id },
                     },
                     &mut events.osc_notifications,
                     &mut events.osc99_requests,

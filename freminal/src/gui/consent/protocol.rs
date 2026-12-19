@@ -23,7 +23,6 @@ use freminal_terminal_emulator::io::InputEvent;
 use super::Decision;
 use super::arming::Arming;
 use crate::gui::panes::PaneId;
-use crate::gui::tabs::TabId;
 
 /// The widest the prompt body may grow.
 pub(super) const MAX_WIDTH: f32 = 480.0;
@@ -37,11 +36,10 @@ pub(super) const CANCEL_LABEL: &str = "Deny";
 /// The label of the session button, shown only when the request offers it.
 const SESSION_LABEL: &str = "Allow for this session";
 
-/// The tab and pane a request came from.
+/// The pane a request came from. The tab is whichever tab holds that pane
+/// when the prompt is drawn: tabs close and panes move while a prompt waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::gui) struct ConsentOrigin {
-    /// The tab that holds the pane.
-    pub tab_id: TabId,
     /// The pane that asked.
     pub pane_id: PaneId,
 }
@@ -51,7 +49,6 @@ impl ConsentOrigin {
     /// The first pane of the first tab, for tests that do not care.
     pub(in crate::gui) const fn first_for_test() -> Self {
         Self {
-            tab_id: TabId::first(),
             pane_id: PaneId::first(),
         }
     }
@@ -140,6 +137,13 @@ impl ProtocolPrompt {
     /// The pane that asked.
     pub(super) const fn pane(&self) -> PaneId {
         self.arrival.origin.pane_id
+    }
+
+    /// Replace the names shown with `names`.
+    pub(super) fn set_names(&mut self, names: PromptNames) {
+        if self.names != names {
+            self.names = names;
+        }
     }
 
     /// Whether this prompt is for request `id` of `pane`.

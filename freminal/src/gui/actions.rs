@@ -2341,11 +2341,9 @@ mod follow_up_tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         };
-        crate::gui::consent::headless_frame(
-            &mut win.consent,
-            &egui::Context::default(),
-            vec![escape],
-        );
+        let ctx = egui::Context::default();
+        crate::gui::consent::headless_frame(&mut win.consent, &ctx, Vec::new());
+        crate::gui::consent::headless_frame(&mut win.consent, &ctx, vec![escape]);
         assert!(!win.consent.has_paste());
 
         assert_eq!(
