@@ -6,10 +6,15 @@ analysis, reference specs and cross-milestone design decisions live in the overv
 
 **Status:** In progress. Activated on 2026-12-17 for Tasks 141, 103, 133 and 185, each its
 own branch and pull request against `main` (maintainer, 2026-12-17; no integration
-branch). Task 103 follows Task 141, whose `CSI 22 J` it hooks. Tasks 104, 102 and 146 stay enriched
-stubs until activated. Tasks 186 (OSC 7501), 187 (graphics `t=s` fix) and 188 (kitty
-0.51 terminal controls) were added and activated on 2026-12-18 from a re-audit of every
-kitty protocol page against kitty 0.51.1 (maintainer: complete kitty conformance).
+branch). Task 103 follows Task 141, whose `CSI 22 J` it hooks. Tasks 186 (OSC 7501), 187
+(graphics `t=s` fix) and 188 (kitty 0.51 terminal controls) were added and activated on
+2026-12-18 from a re-audit of every kitty protocol page against kitty 0.51.1 (maintainer:
+complete kitty conformance). Tasks 104, 102 and 146 were activated on 2026-12-18
+(maintainer: decomposed, not started). Each now has a per-subtask breakdown, a requirement
+map against kitty 0.51.1 and a numbered list of questions for the maintainer. They stay
+`Planned` until work starts, and no branch exists yet. Their order and shared files are under
+"Execution model for Tasks 104, 102 and 146": the 186.C4 fix lands first, then Task 102's
+Phase 0, which both 102 and 146 build on; 104 runs in parallel.
 
 The shared consent prompt and the three large new protocols that need it or the width work:
 text sizing (OSC 66), file transfer (OSC 5113) and the kitty clipboard (OSC 5522). Tasks 141
@@ -26,7 +31,7 @@ when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`
 | 133 | Shared Consent Prompt            | v0.13.3   | M     | In progress | None                    |
 | 104 | Kitty Text Sizing (OSC 66)       | v0.13.3   | XL    | Planned     | 129, 134, 103           |
 | 102 | Kitty File Transfer (OSC 5113)   | v0.13.3   | XL    | Planned     | 129, 130, 133           |
-| 146 | Kitty Clipboard (OSC 5522)       | v0.13.3   | XL    | Planned     | 129, 130, 133           |
+| 146 | Kitty Clipboard (OSC 5522)       | v0.13.3   | XL    | Planned     | 102.1–102.4, 133        |
 | 185 | Layout Picker                    | v0.13.3   | S     | In progress | 184                     |
 | 186 | Kitty Program Status (OSC 7501)  | v0.13.3   | M     | In progress | 129, 130, 131, 72       |
 | 187 | Graphics `t=s` Non-Blocking Open | v0.13.3   | S     | In progress | 135, 148                |
@@ -967,7 +972,8 @@ the `Osc99Origin` pattern); `TabId` alone is not unique across windows.
   *Fix:* the emitting task re-sends the withdrawal when the budget frees, or withdrawals
   bypass the count (needs a ruling against R133.5). *Verification:* a test that a withdrawal
   dropped at the cap still removes the prompt. *Scheduling:* Task 102, the first task that
-  emits requests and withdrawals.
+  emits requests and withdrawals. **Scheduled at Task 102's activation (2026-12-18):** subtask
+  102.2 in Phase 0, with the ruling it needs asked as Q102.1.
 - **Recon corrections (2026-12-17).** `WindowCommandBudget`, `payload_bytes` and the
   Report/Viewport classifier in `post_event` live in `freminal/src/gui/pty.rs`, not in
   `freminal-terminal-emulator/src/io/pty.rs`; a consent request is reply-producing, so it
@@ -1083,186 +1089,1718 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `133.C
   unanswered when no tab holds its pane (a closed pane's prompt is already dropped earlier in
   the frame through its `Weak` reply path). Regression tests for each.
 
-## Task 104 — Kitty Text Sizing (OSC 66) (stub, v0.13.3; previous breakdown superseded)
+## Execution model for Tasks 104, 102 and 146
 
-**Goal.** Implement `OSC 66 ; metadata ; text ST`.
+Recorded at activation (2026-12-18, maintainer: decomposed, not started). Nothing below starts
+until the maintainer says so. Before each subtask, the maintainer answers the questions it cites.
 
-- Integer scale: `s=1..7` occupies `s*w × s` cells.
-- Explicit width: `w=0..7`.
-- Fractional scale: `n/d`, aligned by `v` (top/bottom/centre) and `h` (left/right/centre).
-- Payload: escape-safe UTF-8, at most 4096 bytes.
-- Rules: 4 overwrite rules, the wrap/discard rules (DECAWM on and off), and erasure rules
-  for 7 editing controls (ICH, DCH, ECH, ED incl. 22, EL, IL, DL), plus IRM.
-- The block should draw as a large cursor.
+- **Prerequisite for all three: the 186.C4 fix is merged** (branch `fix/osc-payload-free-logs`).
+  That fix replaces the per-number `is_program_status` trace redaction in
+  `ansi_components/osc.rs`, `ansi.rs` and `tracer.rs` with a deny-by-default rule: only an OSC
+  for which `is_structural_osc_number` is true keeps its body in the trace. Each task adds an OSC
+  route in the same file, so each branches from a `main` that already holds the fix. The fix
+  covers the trace ring only. Keeping each new handler's own `debug!` lines payload-free is that
+  task's work (104.3, 102.18, 146.17).
+- **Shared foundation first: Task 102 Phase 0 (102.1–102.4)**, on its own branch
+  `task-102/consent-and-pacing` with its own pull request. It holds everything 102 and 146 both
+  need:
+  - routing a consent decision into the handler;
+  - the 133.C4 withdrawal fix;
+  - the paced reply stream;
+  - the OSC 5113 and 5522 routing shells with their caps.
 
-**Corrections to the previous breakdown.**
+  146 does not start until Phase 0 has merged, and the rest of 102 branches from that same
+  `main`.
+- **Then three parallel worktrees.** Each has its own branch and pull request against `main`;
+  there is no integration branch, as for the rest of v0.13.3.
+  - `task-104/text-sizing` does not depend on Phase 0; it needs only the 186.C4 fix. It may start
+    before Phase 0 merges.
+  - `task-102/file-transfer` and `task-146/kitty-clipboard` start after Phase 0.
+- **Files that more than one of them touches.** Whichever merges second rebases and resolves.
 
-- **There is no Contour OSC 66.** Contour's colour-scheme notification is `CSI ? 996 n` /
-  `CSI ? 997 ; Ps n` / `?2031`. The freminal `OscTarget::ColorSchemeNotification` (commit
-  `9c053f4b`) is an unsupported attribution and a warn-logging no-op.
-  - **Decision:** delete the variant and map OSC 66 solely to text sizing. Do not sniff the
-    metadata shape. Keep a regression test that the legacy `66;dark` produces no cells. The
-    old 104.1 audit subtask is therefore discharged by this activation.
-- **Detection needs no terminal reply.** The client measures cursor movement with CPR, so
-  there is no handshake subtask. A width-only stage would pass the `w=2` probe and fail the
-  `s=2` probe, which is truthful.
-- **Width and segmentation are Task 134**, a separate gate. Width cannot be a pure function
-  of a string: explicit `w` wins over VS15/VS16, and SARA AM depends on the previous cell.
-- **The renderer change is smaller than claimed.** Instance geometry is already `f32`. There
-  is a per-row scaling precedent (`x_scale`, `RowGlyphParams` for DECDWL/DECDHL).
-  `GlyphKey` already carries `size_px`.
-  - The real cost is the **model**: multi-row blocks in the shaping run model, and snapshot
-    transport, since continuation cells are skipped from `visible_chars` and `TChar` caps at
-    16 bytes.
+| File                                                                      | Touched by                  | Note                                                                                     |
+| ------------------------------------------------------------------------- | --------------------------- | ---------------------------------------------------------------------------------------- |
+| `freminal-terminal-emulator/src/ansi_components/osc.rs`                   | 104.3, 102.4                | 102.4 adds both the 5113 and the 5522 shell, so 146 never touches `OscLimit`/`OscTarget` |
+| `freminal-common/src/buffer_states/osc.rs`                                | 104.3, 102.4                | separate enum arms                                                                       |
+| `freminal-common/src/config.rs`, `config_example.toml`, `gui/settings.rs` | 102.7, 146.11               | each adds its own `[security]` key; the config-options checklist runs once per key       |
+| `freminal-common/src/host_capabilities.rs`, `gui/host_capabilities.rs`    | 102.7, 146.11               | one new field each                                                                       |
+| `terminal_handler/reset.rs`                                               | 102.1, 102.3, 102.8, 146.12 | the exhaustive destructure binds each new field once                                     |
+| `freminal/src/gui/pty.rs`                                                 | 102.1–102.3, 146.12         | Phase 0 owns the consent and pacing changes; 146.12 adds one admission class             |
+| `Cargo.toml`, `Cargo.lock`                                                | 102.9, 102.13, 146.4–146.8  | `sha2` and `subtle` join `freminal-terminal-emulator` with whichever task lands first    |
+| `fuzz/Cargo.toml`, `fuzz/nightly-plan.txt`                                | 104.16, 102.19, 146.18      | one or two new targets per protocol                                                      |
+| `docs/kitty-protocols.md`, `Documents/KITTY_PROTOCOL_REFERENCE.md`        | 104.17, 102.20, 146.19      | separate sections                                                                        |
+| `docs/vt/sources.toml`                                                    | 102.20, 146.19              | only if a source is new                                                                  |
 
-**Dependencies to add.**
+- **Within each task,** the order and the subtasks that may run in parallel are in that task's
+  own "Order" paragraph.
 
-- Task 125 (stable row numbers);
-- Task 124 (damage: a block mutation is multi-row and must bump every covered row's epoch);
-- Task 136 (cell side-slot precedent);
-- Task 103 (shared cursor geometry for the large cursor).
+Every implementation subtask in the three tasks uses the same contract defaults unless it
+overrides them:
 
-**Corrected staging.**
+- **Verification:** `cargo xtask test` and
+  `cargo clippy --workspace --all-targets --all-features -- -D warnings`, both run through the
+  worktree's dev shell (`cd <worktree> && nix develop . --command ...`). Add `cargo machete`
+  when dependencies change, `cargo xtask check-windows` when a subtask touches `#[cfg(windows)]`
+  code, paths or threads, and `nix develop .#fuzz --command cargo xtask fuzz-replay` when it
+  touches a parser or adds a fuzz seed.
+- **Prohibitions:** touch no file outside the subtask's scope; do not decide anything the
+  subtask, its task's rulings or a cited question have already decided; do not proceed to the
+  next subtask; no new `unsafe`, no new channel and no new crate dependency unless the subtask
+  names it. Every new state value is a named enum (`freminal-state-representation`). Every cap
+  is a named constant, with a test at the cap and one past it (`freminal-trust-boundary`).
+- **Stop:** report the files changed and the verification results, then wait for review. Stop
+  early and report if the code contradicts the subtask, or if the subtask needs a file outside
+  its scope.
 
-1. Parse and route (with the doc fix).
-2. Cell model.
-3. Width-only milestone (`w≠0, s=1`): a ship gate.
-4. Multi-row blocks and editing rules.
-5. Snapshot plus damage.
-6. Renderer, with mandatory benchmarks.
-7. Docs.
+## Task 104 — Kitty Text Sizing (OSC 66) (v0.13.3; decomposed 2026-12-18, not started)
 
-**Absorbs 134.C28 (scheduled 2026-12-06).** Tall stacked combining marks are clipped at the
-cell's vertical extent (Task 134 draws every code point of a cluster but keeps glyphs inside
-the cell). Decide how far a glyph may draw outside its cell, and how that interacts with the
-rows above (damage, clearing, draw order), together with this task's per-cell vertical
-sizing.
+**Goal.** Implement the text sizing protocol as released in kitty 0.51.1
+(`docs/text-sizing-protocol.rst` at tag `v0.51.1`, read in full on 2026-12-18). The sequence is
+`OSC 66 ; metadata ; text ST`, with scale, explicit width, fractional scale and alignment. The
+task covers the wrap and overwrite rules, the editing-control rules and the large cursor.
 
-**Open questions (the spec is silent; do not guess).**
+**Activated on 2026-12-18 (maintainer: decomposed, not started).** Branch
+`task-104/text-sizing`, one pull request against `main`, after the 186.C4 fix (see "Execution
+model for Tasks 104, 102 and 146"). Recon against `c48f6180` found:
 
-- Block behaviour under scrolling, DECSTBM, DECLRMM, backspace, alternate-screen switch,
-  RIS, and resize/reflow.
-- DECDWL/DECDHL interplay.
-- The over-4096-byte payload policy.
-- REP exclusion (kitty does not update `last_graphic_char`).
+- **OSC 66 routing.** OSC 66 still maps to `OscTarget::ColorSchemeNotification`
+  (`freminal-common/src/buffer_states/osc.rs:122`, mapped at `:196`), and
+  `warn_unimplemented_osc` drops it (`ansi_components/osc.rs:862`). Three tests feed OSC 66
+  bodies: `osc.rs:1187` (`66;dark`), `osc.rs:1761` and `terminal_handler/osc.rs:1668`.
+- **The cell model caps a glyph at two columns on one row.**
+  - The roles are `CellRole::{Narrow, WideHead, WideContinuation}`
+    (`freminal-buffer/src/cell.rs:19`) and the widths `CellWidth::{Single, Double}`
+    (`cell_width.rs:12`). Every writer, editing operation and reflow assumes them.
+  - `WidthSource::Explicit` exists but nothing produces it, and `Segmenter::segment` already
+    skips the VS15, VS16 and SARA AM width effects for it.
+  - `CompactRow` keeps the role in a class byte whose bits 3–7 are free (`compact_row.rs:124`).
+- **Cluster size.** `MAX_CLUSTER_BYTES` is 256 (`cluster_table.rs:36`), but one OSC 66
+  multicell may carry 4096 bytes of text.
+- **Row epochs come from comparing re-flattened rows** (`row_epochs_for_merge`,
+  `flatten.rs:1253`; `row_renders_identically`).
+  - Per-cell sizing data must be compared there, and in `tags_same_format`, so that text runs
+    break at block edges. Otherwise the epoch under-reports.
+  - Damage is row-granular (`diff_row_epochs`, `frame_dirty.rs:239`). A block is therefore
+    bounded if every row it covers changes with it.
+- **Renderer.**
+  - `GlyphKey` carries `size_px` (`atlas.rs:43`), but `emit_glyph_instance` always rasterises at
+    `rasterization_ppem()` (`vertex.rs:1428`).
+  - The DECDHL bottom half already draws one glyph across two rows: `RowGlyphParams::y_origin_shift`
+    moves it, and the per-row `cell_y_range` clip (`vertex.rs:1072`, clip at `:1511`) cuts it.
+  - Cursor quads are one cell (`push_cursor_cell`, `vertex.rs:579`).
+- **REP** repeats `last_graphic_char: Option<Cluster>` (`terminal_handler/mod.rs:288`).
 
-**Re-audit additions (2026-12-18, kitty 0.51.1).**
+**Stub decisions kept and corrected.**
 
-- Follow the released 0.51.1 text. Master (unreleased 1.0) changes the IL/DL rule for
-  multi-line characters partly scrolled off the bottom and adds partial-draw keys
-  (`x`/`y`/`c`/`r`), spacing-mark widening and fractional-scale fill; record any divergence
-  as a decision, and take the 1.0 additions only once released (Task 191).
-- freminal's Unicode 17 tables match the release; master's Unicode 18 move is a watch item
-  under `freminal-unicode-tables`, not to be taken ahead of kitty's release.
+- **Kept:**
+  - There is no Contour OSC 66. `OscTarget::ColorSchemeNotification` is deleted, OSC 66 maps
+    only to text sizing, the metadata shape is not sniffed, and a regression test keeps the
+    legacy `66;dark` drawing nothing. Under the new parser that body is a lone metadata item
+    with no text field.
+  - Detection needs no terminal reply; clients use CPR.
+  - The width-only stage is truthful. It is now an internal gate (Design, last item).
+  - Width and segmentation are Task 134, which is complete.
+  - The staging order, which became subtasks 104.3–104.14.
+  - The 0.51.1 rule: kitty master's unreleased 1.0 additions go to Task 191. Those are the
+    partial-draw keys `x`/`y`/`c`/`r`, the new IL rule for characters partly scrolled off,
+    spacing-mark widening, fractional-scale fill, bidi and the Unicode 18 move.
+  - 134.C28 is absorbed, as Q104.9.
+- **Corrected (the code contradicts the stub):**
+  - *"The renderer change is smaller than claimed … the real cost is the model."* The renderer
+    half holds. The model half is bigger than the stub says. `CellWidth`, `CellRole`, the
+    compact form, reflow, every editing operation, selection and `MAX_CLUSTER_BYTES` all assume
+    at most two columns on one row (recon above).
+  - *Dependency "Task 136 (cell side-slot precedent)".* Task 136 added no per-cell side slot:
+    Unicode placeholders are recognised by content (`is_placeholder_cell`, `flatten.rs:2338`).
+    The sizing geometry rides on the cell role instead (Design). Task 136 is not a dependency.
+  - *"Payload: escape-safe UTF-8, at most 4096 bytes."* The 4096-byte limit is on the text
+    field. The OSC body cap adds a bounded metadata allowance (104.3).
+  - *Task 103 "shared cursor geometry for the large cursor".* No shared geometry exists. Task
+    103's extras are runs of one-cell quads (`ExtraCursorDraw`, `vertex.rs:447`). The large
+    cursor is new work (104.14), and the extras stay per cell (Q104.11).
 
-## Task 102 — Kitty File Transfer (OSC 5113) (stub, v0.13.3; previous breakdown superseded)
+**Design (orchestrator; the parts a question can change name the question).**
 
-**Goal.** Implement the full file-transfer protocol in both directions:
+- **Types**, in a new `freminal-common/src/buffer_states/text_sizing.rs`:
+  - `TextScale` (1–7), `ExplicitWidth` (0–7, where 0 is natural), and
+    `FractionalScale { numerator, denominator }`, held as an `Option`.
+  - `VerticalAlign::{Top, Bottom, Centre}` and `HorizontalAlign::{Left, Right, Centre}`.
+  - `TextSizing`, which bundles the five.
+  - `MulticellGeometry`, a packed `NonZeroU32` holding the `TextSizing` fields plus the cell's
+    column offset `dx` (0–48) and row offset `dy` (0–6) inside its block.
+  - Invalid values are handled as 104.1 records.
+- **Cell model.**
+  - A new `CellRole::Multicell(MulticellGeometry)`, carried by every cell a block covers.
+    `CellRole::columns()` is 1 for each such cell; the block's size comes from the geometry.
+  - On each row of a block, the cell with `dx == 0` holds the text: a `TChar`, or
+    `TChar::Cluster` for text over 14 bytes. The other cells hold `TChar::Space`.
+  - Text extraction reads only the cell with `dx == 0` and `dy == 0`.
+  - `w ≠ 0` cells are `WidthSource::Explicit`.
+  - Compact form: role value 3 in the class byte. The geometry goes in a new
+    `CompactRow::multicell: Vec<MulticellGeometry>`, in cell order. That vector is empty for a
+    row with no blocks, so ordinary rows cost nothing extra.
+- **Text storage.** Multicell text is interned in the `ClusterTable` under its own per-entry cap,
+  `MAX_MULTICELL_TEXT_BYTES = 4096`; the table's total caps still apply. If the table refuses
+  the entry, the sequence is discarded, with a payload-free debug log.
+- **Writing.**
+  - A new `Buffer::insert_multicell`, called from a new `terminal_handler/text_sizing.rs`, so
+    `mod.rs` does not grow.
+  - `w = 0`: the text is segmented with `Segmenter`, with the cell before the cursor as the
+    previous cell, so the attach rules hold. Each cluster becomes a block of
+    `s × natural width` columns by `s` rows.
+  - `w ≠ 0`: the whole text is one block of `s*w` by `s`.
+  - `s = 1`, `w = 0` with no fraction is ordinary text and goes through `insert_text`.
+  - Ordinary writes over a multicell apply overwrite rules 1–4 inside `Buffer::insert_clusters`.
+- **Snapshot.**
+  - `visible_widths` carries a block row's column count at its `dx == 0` cell. That count is at
+    most 49, so it fits the existing `u8`.
+  - The other cells are skipped, as wide continuations are.
+  - A sparse `TerminalSnapshot::multicells: Arc<[MulticellSpan]>`, holding row, column,
+    columns, `dy` and `TextSizing`, is cached on the row epochs, following the
+    `snapshot_image_placements` pattern.
+  - `RowCacheEntry` carries the row's spans, and `row_renders_identically` compares them.
+- **Rendering.**
+  - The block's glyphs are rasterised at `ppem × s × n/d`.
+  - Each row of a block draws its own slice of those glyphs, with a `y_origin_shift` of
+    `-dy × cell height`, clipped to that row's `cell_y_range`. This generalises DECDHL-bottom
+    rendering, and it keeps a bounded rebuild of one row correct.
+  - Text wider than its block is scaled down to fit (Q104.2).
+  - Backgrounds stay per cell.
+- **REP** (kitty tie-breaker, recorded in the stub): an OSC 66 sequence does not update
+  `last_graphic_char`, so REP repeats the last ordinary character.
+- **Staging gate.** Until 104.6 lands, a sequence with `s > 1` is ignored whole. The `s=2` CPR
+  probe then shows no movement, which is truthful for a width-only stage.
 
-- files, directories (recursive), symlinks and hard links;
-- `zip=zlib`;
-- rsync deltas (`tt=rsync`) in both directions;
-- `q=` quiet levels, `cancel`, `pw=` bypass;
-- a mandatory consent prompt by default.
+**Requirement map (kitty 0.51.1, every normative statement).**
 
-**Corrections to the previous breakdown.**
+| Req  | Section          | Requirement                                                                                        | Covered by            |
+| ---- | ---------------- | -------------------------------------------------------------------------------------------------- | --------------------- |
+| TS1  | Escape code      | `OSC 66 ; metadata ; text` ended by BEL or `ESC \`; metadata is `:`-separated `key=value`          | 104.3                 |
+| TS2  | Escape code      | Text is escape-safe UTF-8 (no C0, DEL or C1) and at most 4096 bytes                                | 104.3, Q104.3         |
+| TS3  | Keys             | `s` 1–7 (default 1), `w` 0–7 (0), `n`/`d` 0–15 with `d > n` when non-zero, `v`/`h` 0–2 (0)         | 104.3, 104.1          |
+| TS4  | How it works     | The text occupies a block of `s*w` by `s` cells                                                    | 104.5, 104.6          |
+| TS5  | How it works     | `w=0`: split as ordinary text, each cell becoming an `s` by `s` block                              | 104.5, 104.6          |
+| TS6  | How it works     | `w≠0`: all the text in `s*w` cells; the terminal may truncate or shrink text that does not fit     | 104.5, 104.13, Q104.2 |
+| TS7  | Note             | Sizes are relative to the base font size and follow changes to it                                  | 104.12, 104.13        |
+| TS8  | Fractional       | `n/d` changes the rendered size only, never the number of cells                                    | 104.5, 104.13         |
+| TS9  | Fractional       | `v`/`h` place the scaled area inside the block; they apply only when `n < d`                       | 104.13                |
+| TS10 | Width issue      | A terminal may implement only the width part (`s` then defaults to 1)                              | staging gate (Design) |
+| TS11 | Wrapping         | A block larger than the screen in either dimension is discarded; a resize too small loses it       | 104.5, 104.6, 104.9   |
+| TS12 | Wrapping         | DECAWM set and the block does not fit: move to the start of the next line and draw there           | 104.5, 104.6          |
+| TS13 | Wrapping         | DECAWM reset: move the cursor back far enough to fit `s*w` cells, then draw by the overwrite rules | 104.5, 104.6          |
+| TS14 | Overwrite        | Rule 1: a combining character is added to the existing multicell                                   | 104.6                 |
+| TS15 | Overwrite        | Rule 2: overwriting the top-left cell erases the whole multicell                                   | 104.5, 104.6          |
+| TS16 | Overwrite        | Rule 3: overwriting any cell of the top row replaces the multicell with spaces                     | 104.5, 104.6          |
+| TS17 | Overwrite        | Rule 4: writing into a later row moves the cursor past the block's cells on that row, any DECAWM   | 104.6                 |
+| TS18 | Detection        | CPR probe: `w=2` moves the cursor 2 cells; `s=2` moves it 2 more                                   | 104.5, 104.6 (tests)  |
+| TS19 | Cursor movement  | Movement stays in single cells; the cursor may sit on any cell inside a block                      | 104.6 (test)          |
+| TS20 | Cursor movement  | After a multicell, the cursor moves `s*w` cells right on the same row                              | 104.5, 104.6          |
+| TS21 | Cursor movement  | Should draw a large cursor covering the block (block: all cells; bar: first column; and so on)     | 104.14                |
+| TS22 | Editing controls | ICH erases multi-line blocks meeting row `y` at `x` and beyond, and single-line blocks it splits   | 104.7                 |
+| TS23 | Editing controls | DCH, by the same rule as ICH                                                                       | 104.7                 |
+| TS24 | Editing controls | ECH erases every block meeting the erased cells                                                    | 104.7                 |
+| TS25 | Editing controls | ED erases every block meeting the erased region; ED 22 first copies blocks into the history        | 104.8                 |
+| TS26 | Editing controls | EL behaves as ECH                                                                                  | 104.7                 |
+| TS27 | Editing controls | IL erases blocks split at line `y`, and blocks split at the bottom of the screen afterwards        | 104.8                 |
+| TS28 | Editing controls | DL erases every block meeting the deleted lines                                                    | 104.8                 |
+| TS29 | Splitting text   | The cell-splitting algorithm (UAX 29 C1-1 plus the width classes, Unicode 17)                      | Task 134 (complete)   |
+| TS30 | Splitting text   | VS15, VS16 and SARA AM / LAO AM never resize a cell with an explicit width or a scale above 1      | 104.5                 |
 
-- **Wire keys are the short names:** `ac`, `zip`, `ft`, `tt`, `id`, `fid`, `pw`, `q`, `mod`,
-  `prm`, `sz`, `n`, `st`, `pr`, `d`. Not `quiet=` / `compression=` / `bypass=`.
-- **The terminal's own base64 replies must be unpadded**, because the stock kitten uses Go
-  `RawStdEncoding`.
-- **Integer sentinels.** Kitty uses `-1` for unset mtime, permissions and size.
-- **There is no `finished` action.** The spec prose's `finished` is a typo for `finish`.
-- **The send-direction consent prompt cannot show file names.** No metadata exists until the
-  terminal replies `OK`. The receive direction can show paths, if they are buffered.
-- **"Files-only v1" is dropped.** Directories and links are in the spec, and the goal is 1:1.
-- **Security requirements derived from kitty's CVE fixes:**
-  - `O_NOFOLLOW` on destination and signature opens;
-  - unlink an existing symlink or multi-link destination before writing;
-  - rsync only into plain regular files with `nlink == 1`;
-  - a temp file beside the destination, then an atomic rename;
-  - never allow bypass without a configured secret;
-  - compare in constant time.
-- **rsync wire details found only in kitty's `algorithm.c`:**
-  - the `Hash` op is XXH128 over the whole output, as 16 canonical big-endian bytes;
-  - the default block size is 6 KiB, or `round(sqrt(size))` when the size is known;
-  - the weak hash is classic rsync `a + (b << 16)` mod 2^16;
-  - the strong hash is XXH3-64, written little-endian.
-- **Reference limits:**
-  - 10-minute session idle expiry;
-  - at most 10 concurrent sessions per direction;
-  - commands without an id are ignored;
-  - a duplicate `send` on an active id aborts it.
-- **Replies use the handler path** (`write_osc_response`), not the GUI-side `pty_write_tx`
-  idiom (Task 130).
-- **Receive-direction data needs backpressure**, because the write channel is unbounded.
-- **New dependencies are needed.**
-  - XXH3: a direct `twox-hash` dependency with the `xxhash3_64`/`xxhash3_128` features.
-  - SHA-256: no crate is present today.
-  - A constant-time comparison crate (e.g. `subtle`).
-  - `flate2` is already a dependency.
+The spec says nothing about the following, so each has a ruling, a decision or a question:
 
-  Each new dependency follows `rust-best-practices` dependency hygiene.
+- REP: decided in the Design.
+- Scroll regions: Q104.4.
+- DECLRMM: Q104.5.
+- DECDWL and DECDHL: Q104.6.
+- Reflow: Q104.7.
+- IRM: Q104.8.
+- A block that fits the screen but reaches below its bottom row: 104.1.
+- The alternate screen, RIS and DECSTR need nothing extra, because blocks are cells.
+- Backspace is cursor movement (TS19).
 
-**Open questions.**
+Coverage: 30 requirements. TS29 is met by Task 134; the other 29 map to subtasks. There are no
+deviations yet. Any answer to Q104.2–Q104.8 that departs from kitty's observed behaviour (104.1)
+is recorded as "(differs from kitty)".
 
-- Bypass scheme:
-  - `sha256:` only (spec-compliant, but the stock kitten never sends it);
-  - or also kitty's `kitty-1` scheme (ECDH + AES-256-GCM, published via
-    `KITTY_PUBLIC_KEY`).
-- I/O thread model: a worker per session that emits structured replies for the handler to
-  serialise.
-- Whether RIS aborts in-flight transfers (kitty: no).
+**Questions for the maintainer (Task 104).**
 
-**Re-audit additions (2026-12-18, kitty 0.51.1).**
+- **Q104.1 — Rendering scope.** Should this task render everything (integer scale, fractional
+  scale and alignment), or ship width plus integer scale and leave fractional rendering to a
+  follow-up? *Recommendation:* everything here. Glyph geometry is already `f32`, `GlyphKey`
+  carries a size, and DECDHL proves the row-slice technique. 104.2 confirms that the atlas can
+  hold 7× glyphs before 104.12 starts.
+- **Q104.2 — Text wider than `w` cells.** Shrink it uniformly until it fits, or truncate it at
+  the block edge? The spec allows either. *Recommendation:* shrink it, which keeps all the text
+  legible.
+- **Q104.3 — Text over 4096 bytes, or text that is not escape-safe UTF-8.** *Recommendation:*
+  ignore the whole sequence and draw nothing, unless 104.1 shows that kitty draws a prefix, in
+  which case follow kitty. The cap is enforced at the OSC layer, so an over-long body is never
+  buffered.
+- **Q104.4 — Scrolling that would split a block.** This covers SU, SD, LF, IND and RI inside a
+  DECSTBM or DECSLRM region smaller than the screen. *Recommendation:* before such a scroll,
+  erase the blocks that cross the region's edges. A full-screen scroll moves blocks intact, and
+  partly into the scrollback, as ED 22 does.
+- **Q104.5 — DECLRMM.** *Recommendation:* the left-to-right margin span is the line for the fit,
+  wrap and back-up rules (TS11–TS13). A block wider than that span is discarded.
+- **Q104.6 — DECDWL and DECDHL.** kitty has neither, so there is no tie-breaker.
+  *Recommendation:*
+  - A sequence with `s > 1` on a row that is not `LineWidth::Normal` is ignored.
+  - `s = 1` behaves like a wide character in logical columns, doubled on screen.
+  - Setting DECDWL or DECDHL on a row erases any `s > 1` block that touches it.
+- **Q104.7 — Width-changing reflow.** *Recommendation:* a block survives if every one of its
+  rows keeps the block's cells in the same columns after reflow. Otherwise it is erased. A block
+  wider than the new width is dropped (TS11).
+- **Q104.8 — IRM.** *Recommendation:* in insert mode, an OSC 66 sequence inserts `s*w` blank
+  cells on each row it covers, applying ICH's erase rule, and then draws.
+- **Q104.9 — 134.C28, tall stacked marks clipped at the cell.** *Recommendation:* close 134.C28
+  as documented behaviour.
+  - Unscaled cells keep clipping at the cell. Overflow into the row above cannot be bounded by
+    row-epoch damage.
+  - A multicell's glyphs are clipped to the block, slice by slice.
+  - Programs that need tall stacks can use `s=2`.
+- **Q104.10 — Copying a block.** *Recommendation:* a selection, linear or rectangular, copies a
+  block's text once, and only if it includes the block's top-left cell. Otherwise it copies
+  nothing for that block. A block whose top row has been evicted copies nothing.
+- **Q104.11 — Task 103's extra cursors on block cells.** *Recommendation:* they stay per cell.
+  The multiple-cursors protocol addresses cells, so the large-cursor rule (TS21) applies to the
+  main cursor only.
 
-- `pw` is a `base64_string` on the wire.
-- 0.51.1 security fix: a malicious remote must not write outside the destination through
-  symlinks it sent earlier in the same session, in either direction. Treat as a
-  requirement.
+**Order.**
 
-## Task 146 — Kitty Clipboard (OSC 5522) (stub, v0.13.3)
+- 104.1 and 104.2 are read-only and come first.
+- 104.3 (parser, in `freminal-common` and `ansi_components/`) and 104.4 (cell model, in
+  `freminal-buffer` and `cell_width.rs`) touch disjoint files and may run in parallel.
+- 104.5 → 104.6 → 104.7 → 104.8 → 104.9 → 104.10 run strictly in order, because they share
+  `freminal-buffer/src/buffer/`.
+- 104.11 starts after 104.10, since both touch `flatten.rs`.
+- 104.12 → 104.13 → 104.14 follow 104.11, in the GUI crate.
+- 104.15–104.19 close the task.
 
-**Goal.** Implement OSC 5522:
+### 104.1 — Tie-breaker lookup (read-only)
 
-- `type=read|write|wdata|walias`, `mime=`, `loc=primary`, `id=`, `pw=`/`name=`;
-- strict padded base64;
-- chunking at ≤4096 raw bytes;
-- `DONE` and error statuses (`EINVAL`, `ENOSYS`, `EPERM`, `EBUSY`, `EFBIG` at ≥64 MB);
-- listing (`.`) without a prompt;
-- a permission prompt with session-scoped `pw`/`name` allow-lists.
+- **Scope:** no code. The 0.51.1 spec, plus kitty's observable behaviour where the spec is
+  silent (`freminal-kitty-protocol-work`: describe behaviour, copy nothing).
+- **What:** answer each point, citing the spec text or describing kitty's behaviour, and record
+  the answers as R104.1 onward in this section:
+  1. Invalid metadata: out-of-range values, `d ≤ n` with `d ≠ 0`, `n > 0` with `d = 0`, unknown
+     keys, malformed pairs, duplicate keys. Is the whole sequence ignored, or are values clamped?
+  2. Empty text.
+  3. Text with a control character.
+  4. Text over 4096 bytes. Is a prefix drawn?
+  5. `w = 0` with a leading combining mark and no previous cell, with wide characters, and with
+     several graphemes.
+  6. How kitty draws text that does not fit in `w` cells.
+  7. A combining character arriving after a block (TS14), and which cell it attaches through.
+  8. A block that fits the screen but reaches below the bottom row: does kitty scroll first?
+  9. Scrolling inside margins across a block (feeds Q104.4).
+  10. DECLRMM (Q104.5).
+  11. Reflow on resize (Q104.7).
+  12. IRM (Q104.8).
+  13. DECAWM reset when `s*w` exceeds the width.
+  14. Which cursor shapes kitty draws large on a block (TS21).
+- **Stop:** if an answer contradicts the Design or a recommendation the maintainer has accepted.
 
-**Audit findings.**
+### 104.2 — Code audit (read-only)
 
-- Zero code exists.
-- arboard 3.6 supports only text, image and HTML, with no arbitrary MIME types. Full 5522
-  needs per-platform multi-MIME backends (X11/Wayland incl. primary, macOS, Windows). That is
-  a dependency decision.
+- **Scope:** no code; read only.
+- **What:** record, with file and line, the following. 104.4–104.10 take their exact file lists
+  from these findings.
+  - Whether `GlyphAtlas` (`atlas.rs`, its `max_size`) can hold a glyph at 7× the base size, and
+    a two-column one at 14× the cell width, and what happens when it cannot.
+  - How `ClusterTable` behaves for a 4096-byte entry and when its total caps are reached.
+  - `size_of::<Cell>()` and `size_of::<CellRole>()` with a `NonZeroU32` payload (from the type
+    layouts).
+  - Every `match` on `CellRole` and every place that assumes `columns() <= 2` or one row per
+    glyph. That includes reflow (`resize_and_alt.rs:648`), selection and `extract_text`
+    (`flatten.rs:2538`), search, URL detection, `flatten_row`, the compact form, and `Row`'s
+    wide-overwrite clean-up (`row.rs:650`).
+- **Stop:** if the Design's cell model cannot work. For example, if the atlas cannot hold
+  scaled glyphs without a design change.
 
-**Scope sketch.**
+### 104.3 — Types, parser and routing
 
-- The protocol and state machine (on Task 129).
-- The multi-MIME backend.
-- Consent via Task 133.
-- OSC 52 hardening: selection honoured, empty-data clear, binary-safe, framed replies. The
-  `p` selector now has a target: read and write PRIMARY through the freminal-owned
-  clipboard's `SelectionKind::Primary` (Tasks 160 and 161); today every OSC 52 query and
-  write uses CLIPBOARD.
+- **Scope:**
+  - `freminal-common/src/buffer_states/text_sizing.rs` (new) and its `mod` entry.
+  - `freminal-common/src/buffer_states/osc.rs`: delete `ColorSchemeNotification`, add
+    `OscTarget::TextSizing`.
+  - The `AnsiOscType` enum, which gains `TextSizing(TextSizing, text)`.
+  - `freminal-terminal-emulator/src/ansi_components/osc.rs`: an `OscLimit::TextSizing` variant,
+    its `max_bytes`, `for_body` and `canonical_selector` arms, and the dispatch arm.
+  - `ansi_components/osc_text_sizing.rs` (new).
+  - The three existing OSC 66 tests (Activation).
+  - `fuzz/fuzz_targets/string_caps.rs` (a cap arm).
+- **What:**
+  - Split the body at the first `;` after `66`. The metadata comes before the next `;` and the
+    text after it, and the text may itself contain `;`. Tokenise the metadata with
+    `key_value::tokenize(.., KeyValueSeparator::Colon, MAX_TEXT_SIZING_KEYS)`.
+  - Validate per TS2, TS3 and R104.
+  - Caps: `MAX_TEXT_SIZING_TEXT_BYTES = 4096`; `MAX_TEXT_SIZING_METADATA_BYTES = 256` (the
+    longest valid metadata is under 40 bytes, so the rest is headroom for unknown keys);
+    `MAX_OSC_TEXT_SIZING_BYTES` is their sum plus the selector.
+  - The handler ignores the new output until 104.5. A debug log carries the lengths only, never
+    the text.
+- **Tests:**
+  - Each key at its bounds and one past them.
+  - Every 104.1 invalid case.
+  - The first-`;` split.
+  - Empty text, a control character in the text, and text of 4096 and 4097 bytes (Q104.3).
+  - `66;dark` produces no cells.
+  - A log-capture test that no OSC 66 text reaches any log line (replacing
+    `unimplemented_osc_warn_omits_payload`'s OSC 66 use).
 
-**Gate.** The paste-events mode `?5522` (unsolicited MIME list on paste, taking precedence
-over 2004) is **TENTATIVE**: its ancillary spec is third-party and was revised 2026-05 to
-2026-08. Implementing it needs explicit maintainer sign-off at activation. Until then
-DECRQM `?5522` correctly reports 0 (unsupported).
+### 104.4 — Cell model
 
-**Open questions.**
+- **Scope:**
+  - `freminal-common/src/buffer_states/text_sizing.rs` (`MulticellGeometry`).
+  - `freminal-buffer/src/cell.rs` (`CellRole::Multicell`).
+  - `freminal-buffer/src/compact_row.rs` (role value 3, the `multicell` vector).
+  - `freminal-common/src/buffer_states/cluster_table.rs` (multicell interning under
+    `MAX_MULTICELL_TEXT_BYTES`).
+  - Every `CellRole` match that 104.2 listed, made exhaustive.
+  - `fuzz/fuzz_targets/compact_row.rs`.
+- **What:** the Design's cell model and text storage. No behaviour changes: nothing produces a
+  multicell yet.
+- **Tests:**
+  - The compact round trip with geometry, on rows with and without blocks.
+  - An ordinary row's compact form is byte-identical to before.
+  - Size assertions for `Cell` and `CellRole`, documenting the size 104.2 measured.
+  - Interning a 4096-byte text, and refusal when the table is full.
+  - The `compact_row` fuzz target generates geometry.
+- **Benchmark:** `buffer_row_bench` insert and flatten rows, before and after
+  (`performance-benchmarks`). The unscaled path must stay within 15 %.
 
-- Which clipboard backend crate(s) to use.
-- The config surface under `[security]` (prompt/allow/deny).
+### 104.5 — Single-row multicells (the width-only gate)
 
-**Re-audit additions (2026-12-18; unreleased kitty fixes, treated as requirements).**
+- **Scope:**
+  - `terminal_handler/text_sizing.rs` (new) and one dispatch arm in `terminal_handler/osc.rs`.
+  - `freminal-buffer/src/buffer/mod.rs` (`insert_multicell`, and overwrite rules 2 and 3 in
+    `insert_clusters`).
+  - `freminal-buffer/src/row.rs`.
+  - `freminal-common/src/buffer_states/unicode_cells/mod.rs` (TS30: gate the width effects on
+    the scale too).
+  - Tests: a new `freminal-terminal-emulator/tests/text_sizing.rs`.
+- **What:**
+  - `s = 1` with `w = 0` plus a fraction, and with `w ≠ 0`.
+  - TS11–TS13 for a single row.
+  - Overwrite rules 2 and 3, both for a multicell written over a multicell and for ordinary
+    text written over one.
+  - TS20: the cursor advance.
+  - REP is not updated (Design).
+  - IRM per Q104.8.
+  - Any `s > 1` sequence is ignored whole (the staging gate).
+- **Tests:**
+  - The spec's `w=1` examples and `cool- w=2:🐈`.
+  - The CPR probe: `w=2` moves 2 cells, and `s=2` does not move the cursor yet.
+  - Wrap and back-up at the right edge, and discard when `w` exceeds the width.
+  - Each overwrite rule.
+  - VS16, VS15 and SARA AM leave explicit-width cells alone.
+  - REP after OSC 66 repeats the earlier character.
+  - IRM.
 
-- A write must not be lost if permission is granted before all its chunks have arrived.
-- The program name shown in the permission prompt must not be program-controlled.
+### 104.6 — Multi-row blocks
+
+- **Scope:** the same files as 104.5, plus `freminal-buffer/src/buffer/attach.rs` (rule 1).
+- **What:**
+  - `s > 1`: the lower rows of a block, and discard when the block is taller than the screen.
+  - Behaviour at the bottom of the screen, per 104.1 point 8.
+  - Rule 4: skip past the block's cells on a later row, whatever DECAWM says.
+  - Rule 1: a combining character attaches to the block.
+  - Rules 2 and 3 for multi-row blocks.
+  - The staging gate is removed.
+- **Tests:**
+  - The spec's quickstart examples (`s=2`, `s=3`, `n=1:d=2`, `n=1:d=2:w=1`).
+  - The CPR probe: `s=2` now moves 2 more cells.
+  - The cursor placed inside a block by CUP (TS19).
+  - Rule 4 with DECAWM on and off.
+  - Rule 1.
+  - The bottom-of-screen case.
+  - A block taller than the screen is discarded.
+
+### 104.7 — In-line edits: ICH, DCH, ECH, EL
+
+- **Scope:**
+  - `freminal-buffer/src/buffer/lines.rs` (`insert_spaces`, `delete_chars`).
+  - `freminal-buffer/src/buffer/erase.rs` (`erase_chars`, `erase_line_*`).
+  - `freminal-buffer/src/row.rs` (the row primitives 104.2 named).
+  - Tests.
+- **What:** TS22, TS23, TS24 and TS26. Erasing a block clears its cells on every row it covers,
+  so every one of those rows re-flattens.
+- **Tests:**
+  - For each control: a block split at `x`; a block split at `x + n - 1`; a multi-line block
+    meeting the row; and an untouched block left alone.
+  - Erasure reaches the block's other rows.
+  - BCE on the erased cells.
+
+### 104.8 — Lines, screen, scrolling and line attributes
+
+- **Scope:**
+  - `freminal-buffer/src/buffer/lines.rs` (IL, DL).
+  - `erase.rs` (ED 0/1/2/3/22).
+  - `freminal-buffer/src/buffer/scroll.rs` (scrolling within margins, per Q104.4).
+  - The DECDWL/DECDHL setters (per Q104.6).
+  - Tests.
+- **What:** TS25, TS27 and TS28, plus Q104.4, Q104.5 and Q104.6 as ruled.
+- **Tests:**
+  - ED regions that meet blocks.
+  - ED 22 moves blocks intact into the scrollback.
+  - IL and DL splits per the 0.51.1 text.
+  - A partial-region scroll erases torn blocks; a full-screen scroll keeps them.
+  - DECLRMM fit and wrap.
+  - DECDWL and DECDHL interplay.
+
+### 104.9 — Resize and reflow
+
+- **Scope:** `freminal-buffer/src/buffer/resize_and_alt.rs` (`reflow_rows`), its tests, and
+  `reflow_remap.rs` if a block's rows need remapping.
+- **What:** TS11 on resize, and Q104.7 as ruled.
+- **Tests:**
+  - Shrinking below a block's width or height drops it.
+  - A block whose rows keep their columns survives a width change.
+  - A block whose line rewraps is erased.
+  - Behaviour on the alternate screen.
+
+### 104.10 — Copy, search and URL text
+
+- **Scope:** `freminal-buffer/src/buffer/flatten.rs` (`extract_text`, `extract_block_text`), the
+  search and URL-detection readers 104.2 listed, and tests.
+- **What:** Q104.10 as ruled. Search and URL detection see a block's text once, at its top-left
+  cell.
+- **Tests:** a linear and a rectangular selection with and without the top-left cell; a block
+  whose top row has been evicted; search finds text inside a block.
+
+### 104.11 — Snapshot transport and row epochs
+
+- **Scope:**
+  - `freminal-buffer/src/buffer/flatten.rs`: `flatten_row`, `RowCacheEntry`,
+    `row_renders_identically` and `tags_same_format`.
+  - `freminal-terminal-emulator/src/snapshot.rs` (`multicells` and its `empty()` value).
+  - `interface.rs` (`build_snapshot` and the cache, in all three constructors).
+  - Tests.
+- **What:** the Design's snapshot part. `debug_verify_epochs` keeps passing.
+- **Tests:**
+  - Every row of a block changes epoch when the block is written or erased, and no other row
+    does.
+  - An unchanged frame reuses the `Arc` (`Arc::ptr_eq`).
+  - Runs break at block edges.
+  - Scrolled-back views carry the right spans.
+- **Benchmark:** `bench_build_snapshot*` and `bench_visible_flatten`, before and after.
+
+### 104.12 — Shaping and rasterisation at scale
+
+- **Scope:**
+  - `freminal/src/gui/shaping.rs` (`TextRun`, the run cache key).
+  - `shaping/row_keys.rs` and `shaping/visible_content.rs`.
+  - `freminal/src/gui/atlas.rs` (any capacity change 104.2 calls for).
+  - Tests.
+- **What:**
+  - A block's text is one run carrying its `TextSizing`.
+  - The line key, the line hash and the run cache key include the sizing.
+  - Glyphs are rasterised at `rasterization_ppem() × s × n/d`, rounded to a whole pixel size,
+    through `GlyphKey::size_px`.
+  - A base-font change re-sizes blocks (TS7).
+- **Tests:**
+  - A scaled run shapes separately from the same text unscaled.
+  - The cache distinguishes sizes.
+  - A font-size change invalidates.
+- **Benchmark:** `shaping_*`, `bench_shape_partial_dirty` and `bench_shape_scroll_by_one_line`,
+  before and after.
+
+### 104.13 — Draw the blocks
+
+- **Scope:**
+  - `freminal/src/gui/renderer/vertex.rs` (`RowGlyphParams`, `emit_glyph_instance`,
+    `build_foreground_instances`).
+  - `freminal/src/gui/terminal/widget.rs`.
+  - The headless and pixel harnesses.
+  - Tests.
+- **What:**
+  - Row slices, per the Design.
+  - Fractional alignment (TS9).
+  - Shrink-to-fit (Q104.2).
+  - Clipping per Q104.9.
+  - Backgrounds per cell.
+  - No new full-repaint trigger (`freminal-damage-model`). A block's damage is the union of its
+    rows, through row epochs.
+- **Tests:**
+  - Instance geometry for `s=2`, `s=3`, `w=1` with `n=1:d=2` in each alignment, and shrink.
+  - A bounded rebuild of one lower row redraws its slice.
+  - `gl-pixel` readback of a double-size glyph, on Linux.
+- **Benchmark:** `instanced_fg*`, `instanced_bg*` and `render_terminal_text*`, before and
+  after. The unscaled fast path must stay within 15 % (`PLAN_VERSION_130.md`).
+
+### 104.14 — The large cursor
+
+- **Scope:** `freminal/src/gui/renderer/vertex.rs` (`CursorDrawParams`, `push_cursor_quads`),
+  `freminal/src/gui/terminal/frame_dirty.rs` (cursor damage), the snapshot field 104.11 added,
+  and tests.
+- **What:**
+  - TS21 for the main cursor. When the cursor sits on any cell of a block, a block cursor covers
+    the whole block, a bar is drawn down the first column of every row, and an underline under
+    the last row, per 104.1 point 14.
+  - Hollow, steady and hidden follow Task 127's rules.
+  - Cursor damage is the block's rectangle, which stays BOUNDABLE-NOW.
+  - Extras stay per cell (Q104.11).
+- **Tests:** each shape on a block; the cursor on a lower row of a block; damage bounded to the
+  block; blink.
+
+### 104.15 — Confirm the benchmarks on a quiet machine
+
+- **Scope:** no code. Compare against a scratch copy of the branch base (`git archive`), as
+  103.C1 did.
+- **What:** re-run every row 104.4–104.13 named, with interleaved passes and PSI
+  `some avg10` under 2. Record the numbers here.
+- **Verification:** every row is within 15 %, or the regression is explained and fixed before
+  104.19.
+
+### 104.16 — Fuzz seeds
+
+- **Scope:** `fuzz/seeds/terminal_state/`, `fuzz/seeds/ansi_parser/`, a new
+  `fuzz/dict/osc66.dict`, `fuzz/nightly-plan.txt`.
+- **What:**
+  - Seeds for each key, for overwrite rules 1–4, and for every editing control over a block.
+  - A run of `terminal_state` and `ansi_parser` for 300 s each.
+  - Any finding becomes a `104.CN` entry, with its reproducer in `fuzz/regressions/` committed
+    together with its fix.
+
+### 104.17 — Documentation
+
+- **Scope:**
+  - `docs/vt/sequences/osc/osc-66.toml` (to `done`).
+  - `docs/vt/concepts/text-and-width.md` (`w=` now produced).
+  - `docs/kitty-protocols.md` (lines 22 and 162–166).
+  - `Documents/KITTY_PROTOCOL_REFERENCE.md`: the roadmap row at `:207`, the note at `:2695`, and
+    the section moved out of "Future-version protocols", with the list of differences.
+  - A `changelog.d/` fragment.
+  - Then `cargo xtask vt check`, `cargo xtask lint-markdown`, `cargo xtask changelog check` and
+    `cargo xtask site-data`.
+- **What:** `freminal-escape-sequence-docs`, `freminal-user-docs` and `freminal-changelog`. No
+  terminfo or XTGETTCAP change, because no capability describes OSC 66 (`freminal-terminfo`).
+
+### 104.18 — Exerciser and visual check
+
+- **Scope:** `test-scripts/text_sizing.sh` (new; follow `shebang-env-discipline`).
+- **What:**
+  - The script prints the spec's examples, each scale, each fractional alignment, the overwrite
+    rules and each editing control.
+  - The maintainer runs it in freminal and compares the result with kitty 0.51.1.
+  - Differences become `104.CN` entries.
+
+### 104.19 — Review
+
+A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
+becomes a scheduled `104.CN` entry.
+
+## Task 102 — Kitty File Transfer (OSC 5113) (v0.13.3; decomposed 2026-12-18, not started)
+
+**Goal.** Implement the file-transfer protocol in both directions, as released in kitty 0.51.1
+(`docs/file-transfer-protocol.rst` at tag `v0.51.1`, read in full on 2026-12-18; the master text
+is identical). That covers regular files, directories, symlinks and hard links; `zip=zlib`;
+rsync deltas in both directions; quiet levels; cancel; the `pw=` bypass; and a consent prompt
+for every session.
+
+**Activated on 2026-12-18 (maintainer: decomposed, not started).** Phase 0 (102.1–102.4) is the
+foundation shared with Task 146, on `task-102/consent-and-pacing`. The rest of the task is on
+`task-102/file-transfer`. See "Execution model for Tasks 104, 102 and 146". Recon against
+`c48f6180` found:
+
+- **Routing.** OSC 5113 has no `OscTarget`; it falls to `warn_unknown_osc`
+  (`ansi_components/osc.rs:888`), which warns with the number and puts the bounded raw body in a
+  `debug!` line. The default body cap is `MAX_OSC_BYTES` (1 MiB, `osc.rs:44`).
+- **Consent (Task 133).**
+  - The wire is complete on the GUI side, but nothing in the emulator emits a request.
+    `TerminalEmulator::await_consent` and `receive_consent_decision` exist (`interface.rs:739`,
+    `:745`). The PTY consumer discards the receipt (`let _ =`, `freminal/src/gui/pty.rs:2016`),
+    and the handler has no way to receive a decision.
+  - A `WithdrawConsent` dropped by `WindowCommandBudget` is only counted (133.C4).
+- **Replies.**
+  - `write_osc_response` (`terminal_handler/pty_writer.rs:214`) `try_send`s into a queue of 1024
+    messages (`REPLY_QUEUE_CAPACITY`) with a 4 MiB byte budget (`MAX_QUEUED_REPLY_BYTES`,
+    `interface.rs:246`, `:255`).
+  - A reply over budget is dropped and counted, and nothing retries it. Streamed file data
+    therefore needs pacing; it must never be dropped.
+- **No worker threads and no clock abstraction.**
+  - The handler spawns nothing, and it calls `Instant::now()` directly.
+  - The PTY consumer loop (`freminal/src/gui/pty.rs:2091`) already has an idle deadline and a
+    time-driven wake input (`idle_wake_delay`, `:590–617`).
+- **Policy.** `[security] allow_kitty_file_transfer` (`config.rs:750`, default off) gates only
+  graphics `t=f`/`t=t`/`t=s`, through `HostCapabilities::kitty_file_transmission`.
+- **File helpers.** The safe-open helpers are private to `graphics_kitty.rs`:
+  `open_regular_kitty_file`, `require_regular_file`, `FileIdentity` and `is_refused_kitty_path`.
+  They are read-only, and nothing exists for writing.
+- **Wire foundations.**
+  - `key_value::tokenize` supports a `Semicolon` separator.
+  - `base64::decode` (lenient), `decode_strict` and `encode_unpadded` exist; `encode_unpadded`
+    has no production caller yet.
+  - `BoundedChunkAssembler` buffers whole payloads, so it is not a streaming sink.
+- **Dependencies.** `flate2`, `sha2` (workspace) and `tempfile` (workspace) are present. There
+  is no direct `twox-hash` or `subtle`.
+- **Fuzzing.** `terminal_state` keeps host file transmission refused (`HOST_CAPABILITIES`).
+
+**Stub decisions kept and corrected.**
+
+- **Kept:**
+  - The goal covers files, directories, links, zlib, rsync in both directions, `q`, `cancel`,
+    `pw` and the consent prompt.
+  - "Files-only v1" stays dropped.
+  - The short wire key names.
+  - Integer sentinels: `-1` means unspecified. The spec now says so explicitly.
+  - There is no `finished` action.
+  - The send-direction prompt cannot show names. A receive prompt shows the requested paths,
+    capped as `RequestedPaths` caps them (16 paths, 256 bytes each).
+  - Replies go through the handler path, not `pty_write_tx`.
+  - Receive-direction data needs backpressure. That is 102.3, which replaces the stub's "the
+    write channel is unbounded" with the measured cause: the queue is bounded and drops.
+  - The security requirements from kitty's CVE fixes and the 0.51.1 symlink fix (FX1–FX7
+    below).
+  - The rsync wire details (FD3–FD6).
+  - The reference limits (FK1–FK3).
+  - `pw` is a base64 string.
+  - The dependency plan: `twox-hash` with `xxhash3_64` and `xxhash3_128`, plus a constant-time
+    comparison crate (`subtle`), and `flate2`.
+- **Kept, with the reason stated:**
+  - The terminal's own base64 replies are unpadded. The spec says only "standard base64", and
+    its own example is padded (`n=c29tZWZpbGU=`), but the stock kitten decodes with Go's
+    `RawStdEncoding`, which rejects padding. That makes it a kitty tie-breaker for interop,
+    re-checked in 102.5.
+  - Input is accepted padded or unpadded.
+- **Corrected:**
+  - *"SHA-256: no crate is present today."* `sha2 = "0.11.3"` is a workspace dependency already.
+    Only `freminal-terminal-emulator` lacks it.
+  - *Pairs are `;`-separated.* The OSC is `5113 ; key=value ; key=value …`. `tokenize` runs
+    with `KeyValueSeparator::Semicolon`, not the colon used by OSC 66, OSC 7501 and OSC 5522.
+  - *The `st` (status) and `n` (name) values are base64 strings on the wire* (the spec's key
+    table), so a reply reads `ac=status;id=x;st=T0s` with the value unpadded. The stub's
+    examples show the prose form.
+  - *"Bypass scheme: … or also kitty's `kitty-1` scheme."* That is now Q102.3. The stub left it
+    open.
+  - *"I/O thread model: a worker per session."* A worker thread needs a new channel into the
+    PTY consumer, which is an architecture decision. The Design instead uses bounded,
+    synchronous I/O on the PTY thread plus the paced reply stream, which needs no new channel
+    (Q102.7).
+
+**Design (orchestrator; the parts a question can change name the question).**
+
+- **Module.** A new `terminal_handler/file_transfer/` directory (`mod.rs`, `session.rs`,
+  `send.rs`, `receive.rs`, `rsync.rs`, `fs_write.rs`, `fs_read.rs`, `bypass.rs`), held as one
+  `FileTransfers` field on `TerminalHandler`. Wire types go in a new
+  `freminal-common/src/buffer_states/file_transfer.rs`, and the parser in a new
+  `ansi_components/osc_file_transfer.rs`.
+- **Naming.** Directions follow the spec: a *send* session writes local files that the remote
+  sends; a *receive* session reads local files for the remote.
+- **I/O.** Bounded and synchronous on the PTY thread (Q102.7):
+  - A data command writes at most one 4096-byte chunk, after decompression in bounded steps.
+  - Reads for the receive direction, signatures and deltas are produced lazily, one chunk at a
+    time, by the paced reply stream (102.3).
+  - Opens are non-blocking with `O_NOFOLLOW`, and a regular file is required on the opened
+    handle (the `t=f` rules).
+- **Consent** goes through 102.1:
+  - A send session asks with `ConsentProtocol::file_send()`.
+  - A receive session asks with `file_receive(paths)` once its `size` file commands have
+    arrived.
+  - `cancel`, idle expiry and pane close all withdraw the prompt.
+- **Policy and secrets.**
+  - A new `[security]` key (Q102.2) decides between refusing every session and asking.
+  - The bypass password (Q102.3) reaches the PTY thread through a new `InputEvent` variant on
+    the existing pane channel. That is not a new channel.
+  - Its type has a redacting `Debug`, and it is never logged.
+- **Writes.**
+  - Each file goes to a temporary file beside its destination (`tempfile::Builder::tempfile_in`).
+  - At `finish`, temporary files are renamed into place, then hard links are made, then
+    symlinks last. Metadata is applied through file handles, never by path.
+  - Making symlinks last is what makes FX7 hold: no data is written after any link exists.
+
+**Requirement map (kitty 0.51.1, every normative statement, plus the stub's security and limit
+requirements).**
+
+| Req | Section           | Requirement                                                                                                      | Covered by     |
+| --- | ----------------- | ---------------------------------------------------------------------------------------------------------------- | -------------- |
+| FS1 | Overall design    | Every session is approved by the user before data moves, unless a pre-shared password is given                   | 102.8, 102.9   |
+| FS2 | Send              | The terminal drops a session that sends any command before `OK`                                                  | 102.8          |
+| FS3 | Send              | `status=OK`, or `EPERM:User refused the transfer`                                                                | 102.8          |
+| FS4 | Send              | `file` replies `STARTED` (files), `OK` (directories) or an error such as `EPERM`                                 | 102.11         |
+| FS5 | Send              | Data for a file that is not `STARTED` is discarded                                                               | 102.11         |
+| FS6 | Send              | Data chunks are at most 4096 bytes                                                                               | 102.6, 102.11  |
+| FS7 | Send              | `PROGRESS size=` after each data command; `OK size=` after `end_data`                                            | 102.11         |
+| FS8 | Send              | A write error replies an error code; further commands for that file are ignored                                  | 102.11         |
+| FS9 | Send              | `finish` commits: metadata, links; errors are reported                                                           | 102.12         |
+| FR1 | Receive           | `receive size=N`, then N `file` commands; any further command before `OK` is an error                            | 102.8, 102.15  |
+| FR2 | Receive           | `OK` or `EPERM:User refused the transfer`                                                                        | 102.8          |
+| FR3 | Receive           | Recursive listing; symlinks not followed and sent as symlinks; `fid`=client id, `st`=actual id, `pr`             | 102.15         |
+| FR4 | Receive           | The listing ends with `OK` carrying `n=` the home directory                                                      | 102.15         |
+| FR5 | Receive           | A listing error replies per client `fid` (for example `ENOENT`)                                                  | 102.15         |
+| FR6 | Receive           | Data by path; never for directories or absolute symlinks; one file at a time; 4096-byte chunks                   | 102.16         |
+| FR7 | Receive           | A read error replies `EIO` for the file                                                                          | 102.16         |
+| FR8 | Receive           | `finish` ends the session                                                                                        | 102.16         |
+| FC1 | Cancel            | `cancel` drops the session at any time and replies `CANCELED`                                                    | 102.8          |
+| FQ1 | Quiet             | `q=1` suppresses acknowledgements; `q=2` suppresses everything but data                                          | 102.8          |
+| FM1 | Metadata          | UTF-8 POSIX paths; `~/` is HOME; absolute or `~/` only; 255-byte components, 4096 total; `/C:/` form             | 102.6, 102.10  |
+| FM2 | Metadata          | mtime is nanoseconds since the epoch, with the closest approximation the filesystem allows                       | 102.12, 102.15 |
+| FM3 | Metadata          | Permission bits including sticky, setgid and setuid, best effort; the Windows read-only mapping                  | 102.12, 102.15 |
+| FM4 | Metadata          | `-1` means unspecified; omitted permissions and mtime are not applied                                            | 102.6, 102.12  |
+| FL1 | Links (send)      | Hard link: data is the target `fid`; a target not transmitted arrives as a plain file                            | 102.12         |
+| FL2 | Links (send)      | Symlink data `fid:`, `fid_abs:` or `path:`                                                                       | 102.12         |
+| FL3 | Links             | A target that cannot be translated: no symlink, or a broken one                                                  | 102.12, 102.5  |
+| FL4 | Links (receive)   | The listing carries the link type, and `d=` the target's id when the target is listed                            | 102.15         |
+| FL5 | Links (receive)   | A symlink's data is its target as a UTF-8 path; the client does not request hard-link data                       | 102.16         |
+| FD1 | rsync (send)      | `tt=rsync`: `STARTED` carries `tt=rsync` if the file exists; the terminal sends the signature; applies the delta | 102.14         |
+| FD2 | rsync (receive)   | The client sends a signature; the terminal replies with the delta                                                | 102.17         |
+| FD3 | rsync format      | 12-byte little-endian header; every type 0; `block_size`                                                         | 102.13         |
+| FD4 | rsync format      | Block signatures: `u64` index, `u32` weak hash, `u64` strong hash                                                | 102.13         |
+| FD5 | rsync format      | Delta operations `Block`, `Data`, `Hash`, `BlockRange`; the output checked against `Hash`                        | 102.13         |
+| FD6 | rsync format      | Weak hash: the rsync rolling checksum; strong: XXH3-64; checksum: XXH3-128                                       | 102.13         |
+| FZ1 | Compression       | `zip=zlib` (RFC 1950) per file, in both directions                                                               | 102.11, 102.16 |
+| FB1 | Bypass            | `pw` = base64 of `sha256:` + SHA-256(`id;password`); only SHA-256 is defined                                     | 102.9, Q102.3  |
+| FB2 | Bypass            | Prefixes starting `sha` are reserved; a terminal may add its own scheme                                          | 102.9, Q102.3  |
+| FE1 | Encoding          | `OSC 5113 ; key=value ; … ST`; keys `[a-zA-Z0-9_]`; unknown keys ignored                                         | 102.6          |
+| FE2 | Encoding          | The short key names and value types (enum, `safe_string`, integer, `base64_string`, `base64_bytes`)              | 102.6          |
+| FX1 | Security (stub)   | `O_NOFOLLOW` on destination and signature opens                                                                  | 102.10, 102.14 |
+| FX2 | Security (stub)   | Unlink an existing symlink or multi-link destination before writing                                              | 102.10         |
+| FX3 | Security (stub)   | rsync only into plain regular files with `nlink == 1`                                                            | 102.14         |
+| FX4 | Security (stub)   | Temporary file beside the destination, then an atomic rename                                                     | 102.10         |
+| FX5 | Security (stub)   | Never bypass without a configured secret                                                                         | 102.9          |
+| FX6 | Security (stub)   | Compare secrets in constant time                                                                                 | 102.9          |
+| FX7 | Security (0.51.1) | No write outside the destination through symlinks sent earlier in the same session, either direction             | 102.12, 102.16 |
+| FK1 | Limits (stub)     | A session idle for 10 minutes expires                                                                            | 102.9          |
+| FK2 | Limits (stub)     | At most 10 concurrent sessions per direction; commands without an `id` are ignored                               | 102.8          |
+| FK3 | Limits (stub)     | A duplicate `send` on an active id aborts it                                                                     | 102.8          |
+
+Coverage: 49 requirements, every one mapped to a subtask. Recorded deviations, each pending its
+question:
+
+- FB2's kitty-specific `kitty-1` scheme is not implemented (Q102.3). The stock kitten's default
+  bypass therefore prompts (differs from kitty).
+- Destinations are confined to HOME (Q102.4) (differs from kitty, which writes anywhere the user
+  can).
+
+**Questions for the maintainer (Task 102).**
+
+- **Q102.1 — 133.C4, a withdrawal dropped at the Report cap.** R133.5 admits withdrawals through
+  the budget, like requests. *Recommendation:* a `WithdrawConsent` bypasses the count when its id
+  matches an admitted, unanswered request from the same pane. Withdrawals are then bounded by
+  admitted requests and cannot flood. *Alternative:* the consumer keeps dropped withdrawals and
+  retries them when the budget frees.
+- **Q102.2 — Policy and default.** *Recommendation:*
+  - A new key, `[security] kitty_file_transfer = "off" | "ask"`, default `"off"`, following the
+    trust-boundary rule (off or narrowest by default).
+  - It is separate from `allow_kitty_file_transfer`, which keeps gating graphics host media only.
+  - `"off"` replies `EPERM` to every session (subject to `q`), with no prompt and no bypass.
+- **Q102.3 — Bypass.** *Recommendation:*
+  - Implement only the spec's `sha256:` scheme, with the password in
+    `[security] kitty_file_transfer_password`, documented as plain text in the config file.
+  - Do not implement kitty's `kitty-1` public-key scheme. It is kitty-specific, needs
+    `KITTY_PUBLIC_KEY` plumbing and new crypto dependencies, and the spec reserves it for kitty.
+  - The bypass works only when the policy is `"ask"` and a password is configured.
+- **Q102.4 — Where received files may go (send sessions).** The remote picks the destination, and
+  the prompt cannot show it (FS1, the stub's FT2). *Recommendation:* confine destinations to the
+  user's home directory after resolving `~/` and `..`. Refuse paths outside it and the forbidden
+  prefixes (`/proc`, `/sys`, `/dev`), with `EPERM`. *Alternatives:* kitty parity (anywhere the user
+  can write), or a configured root under which remote paths are re-rooted.
+- **Q102.5 — Caps.** *Recommendation:*
+  - 4096 bytes per data chunk (the spec).
+  - At most 10,000 files per send session.
+  - At most 1,024 requested paths per receive session.
+  - At most 100,000 listing entries per receive session.
+  - 64 MiB per rsync signature or delta stream held in memory.
+  - No byte cap on streamed file data: memory stays at one chunk and the disk is the limit.
+    zlib output is inflated in bounded steps.
+  - Each count has a named constant and the uniform error reply.
+- **Q102.6 — RIS and DECSTR.** *Recommendation:* follow kitty. RIS does not abort sessions,
+  because transfers are not screen state. Closing the pane aborts them: temporary files are
+  deleted and prompts dropped.
+- **Q102.7 — I/O model.** *Recommendation:* bounded synchronous I/O on the PTY thread plus the
+  paced reply stream (Design). There is no worker thread and no new channel. The known cost: a
+  slow or network filesystem can stall that one pane for the duration of one chunk operation.
+  *Alternative:* a worker thread per session with a channel back into the consumer loop. That is
+  an architecture change.
+- **Q102.8 — Overwriting in send sessions.** *Recommendation:* overwrite, as kitty does. rsync
+  presumes updating an existing file. FX2 and FX4 make the replacement safe.
+- **Q102.9 — Interop testing.** *Recommendation:* the maintainer runs `kitten transfer` (102.21)
+  with their own kitty. No `flake.nix` change.
+- **Q102.10 — Windows.** *Recommendation:* in scope: `/C:/` paths, the read-only bit, and hard
+  links. Creating a symlink without the privilege replies an error for that file, and nothing
+  else fails.
+
+**Order.**
+
+- **Phase 0:** 102.1–102.4 run in order on `task-102/consent-and-pacing`; 102.3 and 102.4 may run
+  in parallel. Merge before 146.
+- **Phase A:** 102.5 (read-only), then 102.6.
+- **Phase B:** 102.7 → 102.8 → 102.9.
+- **Phase C (send):** 102.10 → 102.11 → 102.12. 102.13 (pure rsync code) may run in parallel
+  with Phase C after 102.6. 102.14 needs both.
+- **Phase D (receive):** 102.15 → 102.16 → 102.17, after 102.12.
+- **Phase E:** 102.18–102.22.
+
+### 102.1 — Consent requests and decision routing (Phase 0, shared with 146)
+
+- **Scope:**
+  - `freminal-terminal-emulator/src/terminal_handler/consent_requests.rs` (new).
+  - `terminal_handler/mod.rs` (the field and one entry point).
+  - `terminal_handler/reset.rs`.
+  - `interface.rs` (`await_consent` and `receive_consent_decision` fold into the handler's
+    registry, the single authority).
+  - `freminal/src/gui/pty.rs:2016` (deliver the receipt instead of discarding it).
+  - Tests.
+- **What:**
+  - `ConsentRequests` allocates `ConsentId`s per emulator. Its
+    `request(protocol, session, owner) -> ConsentId` emits `WindowManipulation::RequestConsent`
+    through the handler's window commands, and `withdraw(id)` emits `WithdrawConsent`.
+  - Each id records a `ConsentOwner::{FileTransfer(SessionKey), KittyClipboard(RequestKey)}`.
+  - `TerminalHandler::deliver_consent(id, decision)` routes to the owner and returns
+    `ConsentReceipt`. An unknown or withdrawn id is ignored and logged without payload.
+  - RIS behaviour of the registry follows Q102.6. Pane close needs nothing, because the emulator
+    is dropped.
+- **Tests:**
+  - Ids are never reused.
+  - A decision reaches its owner exactly once.
+  - Withdraw, then decide: the decision is ignored.
+  - The consumer delivers rather than discards, through `test_support`'s `feed_window_commands`
+    and `gui_with_windows`.
+  - A request refused by the budget is answered `Denied` to its owner.
+
+### 102.2 — Withdrawal survives a full budget (133.C4)
+
+- **Scope:** `freminal/src/gui/pty.rs` (`WindowCommandBudget::admit`, `consent_to_refuse`), its
+  tests, and 133.C4's entry in this document (mark it done).
+- **What:** Q102.1 as ruled.
+- **Tests:**
+  - With the Report cap full, a withdrawal for an admitted request still removes the prompt (the
+    test 133.C4 names).
+  - A withdrawal for an id that was never admitted is still counted.
+  - A flood of withdrawals cannot exceed the admitted requests.
+
+### 102.3 — Paced reply stream (Phase 0, shared with 146)
+
+- **Scope:**
+  - `terminal_handler/paced_replies.rs` (new).
+  - `terminal_handler/pty_writer.rs` (read the free space in `reply_budget`).
+  - `interface.rs` (`TerminalEmulator::pump_paced_replies`).
+  - `freminal/src/gui/pty.rs` (call the pump after each batch of events and PTY reads, and arm
+    the time-driven wake input of `idle_wake_delay` while work remains).
+  - `reset.rs`.
+  - Tests.
+- **What:**
+  - `PacedReplies` holds per-owner `PacedSource`s. A source's
+    `next_chunk(&mut self, out: &mut String) -> PacedStep::{Emitted, Waiting, Done}` produces one
+    framed body at a time.
+  - The pump emits through `write_osc_response` only while the bytes in flight stay under
+    `PACED_REPLY_IN_FLIGHT_BYTES = 1 MiB`. That is a quarter of `MAX_QUEUED_REPLY_BYTES`, so
+    ordinary replies keep room.
+  - A paced chunk is never dropped.
+  - Order is kept within each owner. Ordinary replies (DA1, CPR) may overtake queued paced
+    chunks, which the protocols allow; this is documented in a comment.
+- **Tests:**
+  - A stalled writer stops emission at the ceiling, and emission resumes when the budget frees.
+  - No paced chunk is ever counted in `dropped_replies`.
+  - The wake is armed only while work is pending.
+  - Two owners interleave fairly.
+  - Cancelling an owner drops its pending chunks.
+
+### 102.4 — OSC 5113 and 5522 routing shells (Phase 0, shared with 146)
+
+- **Scope:**
+  - `freminal-common/src/buffer_states/osc.rs`: `OscTarget::KittyFileTransfer` and
+    `OscTarget::KittyClipboard`.
+  - The `AnsiOscType` enum: two raw-body variants, replaced by parsed ones in 102.6 and 146.10.
+  - `ansi_components/osc.rs`: `OscLimit::KittyFileTransfer` with
+    `MAX_OSC_FILE_TRANSFER_BYTES = 16 KiB` (a 4096-byte chunk is 5464 bytes of base64, plus a
+    4096-byte path, plus keys), and `OscLimit::KittyClipboard` with
+    `MAX_OSC_KITTY_CLIPBOARD_BYTES = 64 KiB` (Q146.4). Each gets its `max_bytes`, `for_body` and
+    `canonical_selector` arms and a dispatch arm.
+  - `terminal_handler/osc.rs`: ignore both outputs, with a payload-free debug log.
+  - `fuzz/fuzz_targets/string_caps.rs`.
+  - Tests.
+- **What:** the two numbers no longer reach `warn_unknown_osc`, and a body over its cap is consumed
+  without being buffered.
+- **Tests:**
+  - Each cap at its limit and one past it.
+  - Neither number reaches the unknown-OSC path.
+  - No body byte reaches any log line (log capture).
+
+### 102.5 — Tie-breaker lookup (read-only)
+
+- **Scope:** no code. The spec, plus kitty's and the kitten's observable behaviour (clean room).
+- **What:** record as R102.1 onward:
+  - Whether the kitten accepts padded base64 in replies.
+  - The exact status strings for each error.
+  - The reply, if any, for: an unknown action; a missing required key; a chunk over 4096 bytes; a
+    relative path that does not start with `~/`; a `..` component; an invalid `safe_string`; a
+    duplicate `fid`; `finish` with files unfinished; a `receive` whose file count differs from
+    `size`.
+  - What `tt=rsync` does when the destination is missing (`STARTED` without `tt`?).
+  - zlib combined with rsync.
+  - Whether `q=2` suppresses the `CANCELED` acknowledgement.
+  - How often `PROGRESS` is sent.
+  - The order in which metadata is applied, and the permissions of created directories.
+  - A hard link to an untransmitted `fid`, and an absolute symlink target.
+  - What the 10-session cap and idle expiry reply.
+  - kitty's RIS behaviour (the stub says sessions survive).
+  - Re-check the stub's rsync wire details (FD3–FD6) against the kitten's observable behaviour.
+- **Stop:** if an answer contradicts the Design or an accepted recommendation.
+
+### 102.6 — Wire types, parser and reply serializer
+
+- **Scope:**
+  - `freminal-common/src/buffer_states/file_transfer.rs` (new): `FtAction`, `FtCompression`,
+    `FtFileType`, `FtTransmission`, `SafeString` (validated `[0-9a-zA-Z_:./@-]`, capped at
+    `MAX_FT_SAFE_STRING_BYTES = 256`), `FtCommand`, and `FtReply` with its serializer.
+  - `ansi_components/osc_file_transfer.rs` (new).
+  - The 102.4 `AnsiOscType` variant, which now carries `FtCommand`.
+  - A new fuzz target `fuzz/fuzz_targets/file_transfer_wire.rs`, with its seeds and its
+    `fuzz/Cargo.toml` entry.
+  - Tests.
+- **What:**
+  - Tokenise with `KeyValueSeparator::Semicolon` (`MAX_FT_KEYS = 32`). Keys outside
+    `[a-zA-Z0-9_]` are skipped, and unknown keys are ignored (FE1).
+  - Integers are `Option<i64>`, and `-1` is `None` (FM4).
+  - `base64_string` values accept padded or unpadded input, and must be UTF-8.
+  - `n` follows FM1's limits.
+  - `d` decodes to at most 4096 bytes (FS6).
+  - `FtReply` serialises with `encode_unpadded`, per R102 on padding.
+  - Errors follow R102.
+- **Tests:**
+  - The spec's example `ac=send;id=test;n=c29tZWZpbGU=;sz=3;d=AQID`.
+  - Every key and value type.
+  - Every cap at its limit and one past it.
+  - Unknown and invalid keys.
+  - A round trip of every `FtReply` shape.
+  - The fuzz target runs in `fuzz-replay`.
+
+### 102.7 — Configuration and capability wiring
+
+- **Scope:**
+  - The full `freminal-config-options` checklist: `freminal-common/src/config.rs`
+    (`SecurityConfig` keys per Q102.2 and Q102.3, the `ConfigPartial` section override, which is
+    whole-section, verified by a test), `config_example.toml`, `freminal/src/gui/settings.rs`,
+    `nix/home-manager-module.nix` and `nix/nixos-module.nix` if they enumerate `[security]`, and
+    the doc comments exported by `site-data`.
+  - `freminal-common/src/host_capabilities.rs` (`FileTransferPolicy`).
+  - `freminal/src/gui/host_capabilities.rs`.
+  - A new `InputEvent::FileTransferBypassChange` (`io/mod.rs`, `gui/pty.rs`) carrying the
+    password, with a redacting `Debug`.
+  - Tests.
+- **What:** the options reach the PTY thread at spawn and on every config change, through the
+  existing broadcast paths (`send_host_capabilities`, `broadcast_config_host_capabilities`).
+- **Tests:**
+  - Each key round-trips through TOML and `apply_partial`.
+  - A config change reaches a running pane.
+  - The password never appears in `Debug` output or in any log line.
+  - `cargo xtask site-data` still generates.
+
+### 102.8 — Session lifecycle, consent, cancel and quiet
+
+- **Scope:** `terminal_handler/file_transfer/mod.rs` and `session.rs` (new), the dispatch arm in
+  `terminal_handler/osc.rs`, `reset.rs` (Q102.6), and tests in
+  `freminal-terminal-emulator/tests/file_transfer.rs`.
+- **What:**
+  - Starting a session in either direction, gated by policy.
+  - FK2: ignore commands without an `id`, and cap sessions per direction.
+  - FK3.
+  - FS2.
+  - FR1: buffer the `size` file commands, capped by Q102.5.
+  - FS1 and FR2 through 102.1: `OK`, or `EPERM:User refused the transfer`.
+  - FC1: `CANCELED`, with the prompt withdrawn.
+  - FQ1 applied in one place, the reply writer.
+  - Data, signature and listing work is stubbed for later subtasks.
+- **Tests:**
+  - Each path, with `q` set to 0, 1 and 2.
+  - Commands before `OK` drop a send session and fail a receive session.
+  - A cancel while the prompt is up withdraws it.
+  - A denial replies `EPERM`.
+  - The cap and duplicate rules.
+  - Replies are byte-exact, framed for S8C1T, and unpadded.
+
+### 102.9 — Bypass and expiry
+
+- **Scope:** `terminal_handler/file_transfer/bypass.rs` (new), `session.rs`, and
+  `freminal-terminal-emulator/Cargo.toml` (`sha2` and `subtle`, workspace-pinned per
+  `rust-best-practices`), plus tests.
+- **What:**
+  - FB1, FX5 and FX6, per Q102.3: `pw` decodes to `sha256:<hex>`, compared in constant time with
+    SHA-256(`id;password`). A match skips the prompt.
+  - No configured password means no bypass.
+  - Any other scheme prefix is treated as no bypass and prompts.
+  - FK1: a session idle for 10 minutes expires (`FT_IDLE_EXPIRY`). Expiry is checked on every
+    command and on the pump wake. It withdraws any prompt and deletes temporary files.
+- **Tests:**
+  - The spec's worked example (`mysession` / `mypassword`).
+  - A wrong password, a missing password, and a password configured while the policy is `off`.
+  - The comparison is constant-time: it goes through `subtle`, asserted by type.
+  - Expiry with a test-controlled `Instant`, injected through a session constructor.
+
+### 102.10 — Destinations and safe writes
+
+- **Scope:**
+  - `terminal_handler/file_transfer/fs_write.rs` (new).
+  - A new shared `terminal_handler/host_fs.rs`, which receives `is_refused_kitty_path`,
+    `open_regular_kitty_file`, `require_regular_file` and `FileIdentity`, moved out of
+    `graphics_kitty.rs` unchanged (`freminal-module-cohesion`; graphics keeps calling them).
+  - Tests.
+- **What:**
+  - Path mapping per FM1: `~/` to HOME; Windows `/C:/` through `classify_windows_path`, refusing
+    UNC and device paths.
+  - Confinement per Q102.4.
+  - FX1, FX2 and FX4: directories are created without following symlinks.
+  - Errors are spec codes (`EPERM`, `ENOENT`, `EISDIR`, `EIO`) with no OS message text, so
+    nothing leaks.
+- **Tests:**
+  - Each mapping.
+  - Each refusal, including `..` escapes, a symlinked final component, and a multi-link
+    destination.
+  - The temporary file sits beside the destination, and the rename is atomic.
+  - On Windows, path classification, checked with `check-windows`.
+
+### 102.11 — Send direction: files, directories, compression
+
+- **Scope:** `terminal_handler/file_transfer/send.rs` (new), `fs_write.rs`, and tests.
+- **What:**
+  - FS4–FS8.
+  - FZ1 inbound: `flate2` streaming inflate, in bounded steps per chunk.
+  - Overwrite per Q102.8.
+- **Tests:**
+  - `STARTED` and `OK` per file type.
+  - Data before `STARTED` is discarded.
+  - `PROGRESS` and `OK` sizes.
+  - A write error ignores the rest of that file.
+  - A zlib file, and a zlib bomb inflated in bounded steps without unbounded memory.
+  - Overwriting an existing file.
+
+### 102.12 — Send direction: commit, links and metadata
+
+- **Scope:** `send.rs`, `fs_write.rs`, and tests.
+- **What:**
+  - FS9, in this order: temporary files renamed into place, then hard links (FL1), then symlinks
+    (FL2, FL3), then metadata.
+  - FM2–FM4 are applied through handles: `File::set_modified` and `set_permissions` on the opened
+    file. Symlinks are not chmodded. On Windows, the read-only bit.
+  - FX7.
+- **Tests:**
+  - A tree with a hard link and both kinds of symlink.
+  - An untranslatable target, per R102.
+  - A symlink sent earlier in the session never redirects a later write (FX7).
+  - Metadata is applied, and omitted metadata is not.
+
+### 102.13 — rsync core (pure)
+
+- **Scope:** `terminal_handler/file_transfer/rsync.rs` (new), and
+  `freminal-terminal-emulator/Cargo.toml` (`twox-hash` with features `xxhash3_64` and
+  `xxhash3_128`, workspace-pinned). A new fuzz target `fuzz/fuzz_targets/rsync_delta.rs`, plus
+  tests.
+- **What:**
+  - FD3–FD6, written from the spec and the stub's recorded wire facts:
+    - signature generation over a reader;
+    - delta generation against a parsed signature;
+    - delta application with the `Hash` check.
+  - The default block size is `round(sqrt(size))`, or 6 KiB when the size is unknown.
+  - Every count and size is capped (Q102.5): block indices are bounded by the source block
+    count, and `Data` lengths by the remaining stream cap.
+- **Tests:**
+  - Round trips over identical, appended, prefixed, shuffled and empty files.
+  - A wrong `Hash` fails.
+  - Malformed headers and operations are rejected.
+  - Property tests with random edits.
+  - The fuzz target runs in `fuzz-replay`.
+
+### 102.14 — Send direction: rsync wiring
+
+- **Scope:** `send.rs`, `rsync.rs`, and tests.
+- **What:**
+  - FD1: `STARTED` with `tt=rsync` only for a regular destination with `nlink == 1`, opened with
+    `O_NOFOLLOW` (FX1, FX3).
+  - The signature is streamed through 102.3.
+  - The delta is applied into the temporary file.
+- **Tests:**
+  - An update of an existing file.
+  - A missing destination falls back per R102.
+  - A symlink or multi-link destination is never used as the rsync basis.
+  - The signature is paced under a stalled writer.
+
+### 102.15 — Receive direction: listing
+
+- **Scope:** `terminal_handler/file_transfer/receive.rs` and `fs_read.rs` (new), and tests.
+- **What:**
+  - FR3–FR5 and FL4.
+  - Traversal never follows symlinks (`symlink_metadata`), refuses the forbidden prefixes, and
+    stops at the entry cap.
+  - The listing is emitted through 102.3.
+  - FM2 and FM3 are read, including the Windows mapping.
+- **Tests:**
+  - A tree with directories and both link kinds.
+  - `fid`, `st` and `pr` values.
+  - Per-request `ENOENT`.
+  - The home path in the final `OK`.
+  - The entry cap.
+  - Pacing under a stalled writer.
+
+### 102.16 — Receive direction: data and compression
+
+- **Scope:** `receive.rs`, `fs_read.rs`, and tests.
+- **What:**
+  - FR6–FR8 and FL5.
+  - A data request must name a regular file or relative symlink from this session's listing;
+    anything else replies `EPERM`. That is FX7 on the receive side.
+  - Reads are lazy, 4096 bytes per chunk, through `host_fs` opens, paced.
+  - FZ1 outbound.
+  - FR7.
+- **Tests:**
+  - Data for a listed file, plain and zlib.
+  - An unlisted path is refused.
+  - Directories and absolute symlinks are refused.
+  - One file at a time.
+  - A read error replies `EIO`.
+
+### 102.17 — Receive direction: rsync wiring
+
+- **Scope:** `receive.rs`, `rsync.rs`, and tests.
+- **What:** FD2. The client's signature is capped (Q102.5), and the delta is generated from the
+  local file and paced.
+- **Tests:** an update round trip against a local file; an oversized signature is refused; pacing.
+
+### 102.18 — Payload-free logs
+
+- **Scope:** `terminal_handler/file_transfer/` (every log line), and
+  `freminal-terminal-emulator/tests/` (log-capture tests).
+- **What:**
+  - Confirm that the merged 186.C4 rule redacts OSC 5113 bodies in the trace ring.
+  - Handler logs carry the action, the session id length, counts and error codes only. Never a
+    path, a status text, data or `pw`.
+- **Tests:** a full-parser log capture of every session path finds no name, data or password
+  bytes.
+
+### 102.19 — Fuzz
+
+- **Scope:** `fuzz/seeds/file_transfer_wire/`, `fuzz/seeds/rsync_delta/`,
+  `fuzz/seeds/terminal_state/` (5113 sequences, refused by policy as the target's
+  `HOST_CAPABILITIES` sets them), `fuzz/nightly-plan.txt`, and `fuzz/README.md` (the target
+  table).
+- **What:**
+  - Seeds for every action, and a 300 s run of each new target and of `terminal_state`.
+  - Each finding becomes a `102.CN` entry, with its reproducer committed together with its fix.
+  - No fuzz target touches the real filesystem.
+
+### 102.20 — Documentation
+
+- **Scope:**
+  - `docs/vt/sequences/osc/osc-5113.toml` (to `done`).
+  - `docs/kitty-protocols.md` (lines 23 and 168–170).
+  - `Documents/KITTY_PROTOCOL_REFERENCE.md`: the section moved out of "Future-version
+    protocols", with the deviations.
+  - The user docs page covering the policy, the password, where files may go and the overwrite
+    rule (`freminal-user-docs` decides which page).
+  - A `changelog.d/` fragment.
+  - Then `vt check`, `lint-markdown`, `changelog check` and `site-data`.
+
+### 102.21 — Interop check (maintainer)
+
+- **Scope:** no code.
+- **What:** the maintainer runs `kitten transfer` in both directions with `--transmit-deltas`,
+  compression, a directory tree with links, a refusal, a cancel, and the bypass password (the
+  kitten's `sha256` option, if it has one). Differences become `102.CN` entries.
+
+### 102.22 — Review
+
+A `reviewer` pass over the whole task diff against this section, including Phase 0. Every finding
+is fixed or becomes a scheduled `102.CN` entry.
+
+## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, not started)
+
+**Goal.** Implement OSC 5522 as released in kitty 0.51.1 (`docs/clipboard.rst` at tag
+`v0.51.1`, read in full on 2026-12-18, together with master and the ancillary paste-events
+specification). The task also hardens OSC 52.
+
+**Activated on 2026-12-18 (maintainer: decomposed, not started).** Branch
+`task-146/kitty-clipboard`, one pull request against `main`. It starts after 102 Phase 0 has
+merged (see "Execution model for Tasks 104, 102 and 146"). Recon against `c48f6180` found:
+
+- **No OSC 5522 code exists.** The sequence falls to `warn_unknown_osc`. DECRQM `?5522` reports
+  "not recognised" (`Mode::UnknownQuery`, `mode.rs`).
+- **OSC 52** (`ansi_components/osc_clipboard.rs:21`, `terminal_handler/osc.rs:211`, `:283`):
+  - The selection is passed through opaquely and defaults to `c`. Every write lands on the
+    regular clipboard (`ViewportEffect::CopyText`, `viewport_effects.rs:142`), and every query
+    reads it (`clipboard_reads.rs:342`).
+  - Data is decoded leniently and converted with `from_utf8_lossy`, so it is not binary-safe.
+  - Empty data takes the "missing or invalid payload" arm, so it cannot clear the clipboard.
+  - A selection of `0`–`7`, or an all-digit payload of at most 65535, tokenises as
+    `AnsiOscToken::OscValue` and is lost. The selection falls back to `c`, and the payload is
+    treated as missing. This is a pre-existing bug, fixed in 146.3.
+  - Replies are already handler-framed (`write_gui_reply`, `pty_writer.rs:232`, Task 130).
+- **`freminal-clipboard` handles text only.**
+  - `Clipboard::{set_text, request_text}` take no MIME type.
+  - The Wayland guest offers and reads only text types (`wayland/source.rs:37`,
+    `wayland/offer.rs:35`), but it already lists an offer's MIME types internally
+    (`CurrentOffer::mime_types`, `offer.rs:154`). Its read limits are 64 MiB, a 2 s stall and
+    60 s in total.
+  - arboard 3.7 is used for text only, with PRIMARY on Linux.
+- **GUI-to-PTY reads.**
+  - `GuiReply::Clipboard` carries one OSC 52 reply.
+  - The reply queue (1024 messages, 4 MiB) drops on overflow, so a multi-megabyte read needs the
+    paced stream from 102.3.
+  - `MAX_OUTSTANDING_VIEWPORT_BYTES` (16 MiB, `gui/pty.rs:998`) would drop a large clipboard
+    write on its way to the GUI.
+- **Consent (Task 133).** `ConsentProtocol::Clipboard { operation, location, name }` exists. The
+  prompt names the tab and pane by position, and shows the program-supplied name on a separate
+  "not checked" line (133.7 R3).
+- **Policies.** `[security] allow_clipboard_read: bool` (default `false`) and
+  `allow_clipboard_write: ClipboardWritePolicy` (default `ActivePane`) cover OSC 52 only.
+- **Logs.** The 186.C4 fix redacts OSC 52 and 5522 in the trace ring. Recon did not see it touch
+  `osc_clipboard.rs`'s bounded raw-body `debug!` line, so that line is fixed here (146.3) unless
+  the merged fix already removed it.
+
+**Stub decisions kept and corrected.**
+
+- **Kept:**
+  - The goal list: `type=read|write|wdata|walias`, `mime`, `loc=primary`, `id`, `pw`/`name`;
+    strict padded base64; chunks of at most 4096 raw bytes; `DONE` and the error statuses;
+    listing (`.`) with no prompt; the prompt with session allow-lists.
+  - The backend finding: arboard cannot carry arbitrary MIME types, so the backends are a
+    dependency decision (Q146.1).
+  - The protocol state machine on Task 129's foundations, and consent through Task 133.
+  - The OSC 52 hardening items, including PRIMARY through `SelectionKind::Primary`.
+  - The `?5522` gate. Paste events stay TENTATIVE until the maintainer signs off (Q146.2).
+  - The re-audit's two unreleased requirements (CU1, CU2).
+- **Corrected:**
+  - *"`EFBIG` at ≥64 MB."* The spec says the terminal must accept at least 64 MB, so `EFBIG` is
+    for writes over the terminal's own cap. That cap is set to 64 MiB (Q146.4).
+  - *"Error statuses (`EINVAL`, `ENOSYS`, `EPERM`, `EBUSY`, `EFBIG`)."* The write side also has
+    `EIO`. Reads have only `ENOSYS`, `EPERM` and `EBUSY`, and an invalid read is ignored rather
+    than answered.
+  - *The `?5522` gate is not only about paste events.* The spec makes DECRQM `?5522` the way
+    programs detect OSC 5522 itself ("A Ps value of 0 or 4 means the mode is not supported").
+    Without the mode, a conformant OSC 5522 cannot be discovered (Q146.2).
+  - *"The program name shown in the permission prompt must not be program-controlled"* (CU2).
+    Today's prompt already identifies the requester by tab and pane position and labels `name`
+    as unchecked. Whether that meets CU2 is Q146.7.
+  - *R141.1 left `?5522` out of the bare XTSAVE set* because it was unimplemented. kitty's set
+    includes it, so 146.15 adds it.
+
+**Design (orchestrator; the parts a question can change name the question).**
+
+- **Types and parser.** Types go in a new `freminal-common/src/buffer_states/kitty_clipboard.rs`:
+  `ClipboardPacketType::{Read, Write, WData, WAlias}`, `ClipboardLocation` (shared with Task
+  133's type), a sanitised `RequestTag` for `id`, and `MimeType` (validated, capped at
+  `MAX_MIME_TYPE_BYTES = 256`). The parser goes in a new `ansi_components/osc_kitty_clipboard.rs`.
+  The handler is a new `terminal_handler/kitty_clipboard.rs`.
+- **Writes are assembled on the PTY thread:**
+  - Each MIME type's payload is decoded across packets by a strict streaming decoder: padding is
+    allowed only at the end of the concatenation (`StreamDecoder` with a strict end check).
+  - The total is capped at 64 MiB (Q146.4).
+  - The whole write is handed to the GUI as one `WindowManipulation::SetClipboardContent`. That
+    message is admitted outside the viewport byte budget, one per pane at a time.
+  - The GUI applies the write policy (Q146.5) and replies with a typed `GuiReply`.
+- **Reads.**
+  - The PTY thread decides whether to prompt: the MIME list never prompts; a read allowed for the
+    session, or one carrying the paste-event one-time password, does not prompt; every other read
+    prompts.
+  - The GUI performs the read and returns the bytes as a typed `GuiReply`.
+  - The handler emits `OK`, then `DATA` chunks, then `DONE`, through the paced stream (102.3).
+  - One read per pane is in flight at a time; a second one gets `EBUSY`.
+- **Session allow-list.** It is per pane, held as SHA-256 digests of passwords, compared in
+  constant time, and kept for the pane's life (Q146.9).
+- **Backends.** `freminal-clipboard` gains a MIME layer beside the text API, which stays
+  unchanged. Each backend reports its capability truthfully, as `MimeSupport::{TextOnly, AnyMime}`
+  through `HostCapabilities`. A text-only backend answers reads of non-text types by omitting
+  them, and refuses writes it cannot carry with `EIO` (R146 from 146.1 may refine this).
+
+**Requirement map (kitty 0.51.1 and master, plus the ancillary paste-events spec of 2026-08-04).**
+
+| Req  | Section          | Requirement                                                                                                | Covered by             |
+| ---- | ---------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------- |
+| CE1  | Format           | `OSC 5522 ; metadata ; payload ST`; metadata `:`-separated `key=value`; payload base64                     | 146.10                 |
+| CE2  | Encoding         | Payloads and `mime`/`name`/`pw` use standard padded base64; invalid input rejected, never skipped          | 146.10, 146.12         |
+| CE3  | Encoding         | An invalid write aborts with `EINVAL`; an invalid read is ignored                                          | 146.12, 146.14         |
+| CE4  | Encoding         | Split `wdata`: the concatenation is decoded; a single packet need not be a multiple of 4                   | 146.12                 |
+| CR1  | Read             | `type=read` with a base64, space-separated MIME list; `loc=primary` reads the primary selection            | 146.13, 146.14         |
+| CR2  | Read             | Payload `.` lists the available MIME types, with no permission prompt                                      | 146.13, 146.14         |
+| CR3  | Read             | Reply `OK`, then `DATA:mime=` chunks (≤ 4096 raw, padded), one type at a time, then `DONE`                 | 146.14                 |
+| CR4  | Read             | Instead of `OK`: `ENOSYS` (location unavailable), `EPERM` (denied), `EBUSY` (temporary)                    | 146.14                 |
+| CR5  | Read             | Terminals should ask before a read                                                                         | 146.14, Q146.3         |
+| CW1  | Write            | `type=write`, `wdata:mime=` chunks per type in sequence, an empty `wdata` to end; reply `DONE`             | 146.12                 |
+| CW2  | Write            | Errors at any time: `EIO`, `EINVAL` (discard everything), `ENOSYS`, `EPERM`, `EBUSY`, `EFBIG`              | 146.12                 |
+| CW3  | Write            | `EFBIG` only above the terminal's cap, which is at least 64 MB                                             | 146.12, Q146.4         |
+| CW4  | Write            | After an error, ignore write packets until the next `type=write`                                           | 146.12                 |
+| CW5  | Write            | `loc=primary` on the opening `type=write`                                                                  | 146.12                 |
+| CW6  | Write            | `walias`: the target type plus a space-separated alias list, any time before the end                       | 146.12                 |
+| CW7  | Write (master)   | A new `type=write` replaces an in-progress one silently; the old one gets no reply                         | 146.12                 |
+| CP1  | Repeated prompts | `pw` plus `name`: the terminal may offer to allow future requests with that password on the same tty       | 146.14                 |
+| CP2  | Repeated prompts | `pw` without `name` counts as no password                                                                  | 146.14                 |
+| CM1  | Multiplexers     | `id` is echoed in every response, with characters outside `[a-zA-Z0-9-_+.]` stripped                       | 146.10, 146.12, 146.14 |
+| CM2  | Multiplexers     | `EBUSY` is the abort code for contention                                                                   | 146.14                 |
+| CD1  | Detection        | DECRQM `?5522` detects the protocol; `0` or `4` means unsupported                                          | 146.15, Q146.2         |
+| PE1  | Paste events     | `CSI ? 5522 h` / `l` set and reset the mode; DECRQM reports it                                             | 146.15                 |
+| PE2  | Paste events     | On a paste: unsolicited `OK`, `DATA:mime=Lg==` with the MIME list, `DONE`; `loc=primary` when from PRIMARY | 146.16                 |
+| PE3  | Paste events     | Should carry a one-time `pw`, scoped to the location, single use, invalidated after use or a timeout       | 146.16                 |
+| PE4  | Paste events     | A read with a matching one-time password (and a name) is served without a prompt                           | 146.16                 |
+| PE5  | Paste events     | Mode 5522 takes precedence over 2004; never both for one paste                                             | 146.16                 |
+| PE6  | Paste events     | With some requested types available, the others are ignored and the available ones returned                | 146.14                 |
+| CU1  | Unreleased fix   | A write is not lost if permission is granted before all its chunks arrive                                  | 146.12, Q146.5         |
+| CU2  | Unreleased fix   | The program name shown in the prompt is not program-controlled                                             | Q146.7, 146.14         |
+| O52a | OSC 52 hardening | The selection parameter is honoured (`c`, `p`, `s`, `0`–`7`), including PRIMARY                            | 146.3                  |
+| O52b | OSC 52 hardening | Empty data clears                                                                                          | 146.3                  |
+| O52c | OSC 52 hardening | Binary-safe data                                                                                           | 146.3                  |
+| O52d | OSC 52 hardening | Framed replies (done by Task 130; kept by test)                                                            | 146.3                  |
+
+Coverage: 33 requirements, every one mapped to a subtask. PE1–PE5 and CD1 are conditional on
+Q146.2. If the maintainer declines paste events, those six become recorded deviations, and
+DECRQM `?5522` keeps answering 0 (differs from kitty: OSC 5522 then cannot be detected).
+
+**Questions for the maintainer (Task 146).**
+
+- **Q146.1 — Backends.** *Recommendation:* full multi-MIME support on every platform.
+  - Wayland: extend the existing freminal-owned guest. No new crate.
+  - X11: a new backend on `x11rb`, as its own selection owner, with `TARGETS` and INCR for large
+    data. It replaces arboard on X11.
+  - macOS: `NSPasteboard` through `objc2-app-kit`, with MIME↔UTI mapping.
+  - Windows: `clipboard-win`, with registered formats, `CF_UNICODETEXT` and PNG.
+  - arboard remains only as the Wayland data-control fallback, reported as `TextOnly`.
+
+  146.2 confirms that none of these needs new `unsafe`; if one does, that comes back to you.
+  *Alternative:* full support on Linux; macOS and Windows carry `text/plain` only, reported
+  truthfully, with a later task.
+- **Q146.2 — Paste events (`?5522`, TENTATIVE) sign-off.** *Recommendation:* sign off and
+  implement them (146.15, 146.16). The ancillary spec has not changed since 2026-08-04. kitty has
+  shipped the mode since 0.44.1. Without the mode, DECRQM `?5522` must answer 0, which makes OSC
+  5522 itself undiscoverable (CD1).
+- **Q146.3 — Read policy.** *Recommendation:*
+  - A new `[security] kitty_clipboard_read = "ask" | "off"`, default `"ask"`.
+  - OSC 52's `allow_clipboard_read` is unchanged.
+  - OSC 5522 never reads silently, except for the MIME list (CR2), a session allow-list entry
+    (CP1) and a paste-event one-time password (PE4).
+- **Q146.4 — Caps.** *Recommendation:*
+  - Writes: 64 MiB in total across MIME types, with `EFBIG` above it.
+  - Reads: 64 MiB per read, the Wayland guest's existing limit. A type over the cap is omitted
+    from the reply and logged without payload.
+  - Packets: 64 KiB per OSC body (102.4). A larger packet is dropped at the parser, so an
+    over-size `wdata` surfaces as the following `EINVAL` from the broken base64.
+  - MIME list: 64 types per request.
+- **Q146.5 — Write permission.** *Recommendation:* OSC 5522 writes follow `allow_clipboard_write`
+  (default `ActivePane`), as OSC 52 does, with no prompt. The spec permits this (CB2 in Task 133).
+  The policy is checked when the end packet arrives, so CU1 holds trivially. It is still tested.
+- **Q146.6 — The paste guard with paste events.** *Recommendation:* the smart paste guard does not
+  run when mode 5522 turns a paste into a paste event. No text is sent; the program reads the data
+  itself with the one-time password. This is documented.
+- **Q146.7 — CU2, the name in the prompt.** *Recommendation:* keep Task 133's prompt. The requester
+  is identified by tab and pane position, never by `name`. `name` stays on its "claimed by the
+  program, not checked" line, sanitised by `ClaimedText`. *Alternative:* drop `name` from the
+  prompt entirely.
+- **Q146.8 — A failed write while a write prompt waits.** Not applicable while Q146.5 keeps writes
+  unprompted. If writes are ever prompted, CW7 and CU1 decide it. Recorded so that it is not
+  re-asked.
+- **Q146.9 — Lifetime of the session allow-list.** *Recommendation:* the pane's life (the "same
+  tty"). It is not cleared by RIS or DECSTR, and it is never persisted.
+
+**Order.**
+
+- 146.1 and 146.2 are read-only and come first.
+- 146.3 (OSC 52) may run in parallel with 146.4.
+- The backend subtasks 146.5–146.8 each touch their own backend files after 146.4, so they may
+  run in parallel worktrees.
+- 146.9 follows the backends that exist.
+- 146.10 (parser) may run in parallel with the backend work.
+- 146.11 → 146.12 → 146.13 → 146.14 → 146.15 → 146.16 run in order.
+- 146.17–146.21 close the task.
+
+### 146.1 — Lookups (read-only)
+
+- **Scope:** no code. xterm's `ctlseqs` and `charproc.c` (cited, never copied), the kitty spec, and
+  kitty's observable behaviour (clean room).
+- **What:** record as R146.1 onward:
+  - **OSC 52 in xterm:** how each selection character maps (`c`, `p`, `q`, `s`, `0`–`7`),
+    including the default when `Pc` is empty and what `s` means; whether empty data clears; what
+    invalid base64 and non-UTF-8 data do; and the reply format for several selections.
+  - **OSC 5522 in kitty:**
+    - packets over 4096 raw bytes;
+    - an unknown `type`, and malformed metadata;
+    - a read naming unknown MIME types;
+    - the separator kitty uses in the MIME-list payload;
+    - the `text/plain` aliases kitty offers;
+    - the status for PRIMARY where there is none;
+    - when kitty sends `EBUSY`;
+    - kitty's DECRQM `?5522` answer;
+    - how kitty strips `id`;
+    - how it behaves for CU1 and CU2.
+- **Stop:** if an answer contradicts the Design or an accepted recommendation.
+
+### 146.2 — Backend capability audit (read-only)
+
+- **Scope:** no code. `freminal-clipboard/src/`, and the candidate crates' documentation and
+  licences (`cargo deny` rules).
+- **What:**
+  - A capability matrix for each platform: what it can offer, read and list today, and what each
+    Q146.1 candidate adds.
+  - Whether any candidate needs `unsafe` in freminal's code.
+  - The MIME↔UTI and MIME↔Windows-format mapping.
+  - How the Wayland guest's `mime_types()` would be exposed.
+- **Stop:** if a recommended backend needs new `unsafe`, or a licence `cargo deny` refuses.
+
+### 146.3 — OSC 52 hardening
+
+- **Scope:**
+  - `ansi_components/osc_clipboard.rs` and `ansi_components/osc.rs` (the numeric-token fix: OSC 52
+    parameters are taken as raw bytes, not `AnsiOscToken`).
+  - `terminal_handler/osc.rs`.
+  - `freminal-common/src/buffer_states/window_manipulation.rs`: `SetClipboard` and
+    `QueryClipboard` carry a typed `Osc52Selection`.
+  - `freminal/src/gui/rendering.rs` (the drain).
+  - `freminal/src/gui/viewport_effects.rs` (`CopyText` to the right `SelectionKind`).
+  - `freminal/src/gui/clipboard_reads.rs` (read the right kind).
+  - `docs/vt/sequences/osc/osc-52.toml`.
+  - Tests.
+- **What:**
+  - O52a–O52d per R146.
+  - A selection with no backend support (PRIMARY off Linux): queries reply with an empty payload,
+    and writes are ignored.
+  - The raw-body `debug!` line goes, unless the merged 186.C4 fix already removed it.
+- **Tests:**
+  - Each selection character.
+  - Selections `0`–`7`.
+  - The all-digit payload `1234` is written.
+  - Empty data per R146.
+  - Non-UTF-8 data per R146.
+  - A PRIMARY query and a PRIMARY write.
+  - Framed replies.
+  - No payload in any log line.
+
+### 146.4 — MIME layer in `freminal-clipboard`
+
+- **Scope:** `freminal-clipboard/src/lib.rs` and a new `mime.rs`, the arboard backend
+  (`TextOnly`), and tests.
+- **What:**
+  - `MimeType`.
+  - `ClipboardContent { entries: Vec<(MimeType, Arc<[u8]>)>, aliases: Vec<(MimeType, MimeType)> }`.
+  - `Clipboard::set_content(kind, content)`.
+  - `request_mime_list(kind, ReadToken)` and `request_mime(kind, MimeType, ReadToken)`.
+  - `ReadOutcome::{MimeList(Vec<MimeType>), Bytes(Arc<[u8]>)}` added beside the text outcomes.
+  - `Clipboard::mime_support(kind) -> MimeSupport`.
+  - arboard maps `text/plain` (and the aliases from R146) onto text, and reports `TextOnly`.
+- **Tests:** the arboard mapping; `TextOnly` reporting; the text API unchanged.
+
+### 146.5 — Wayland guest: any MIME
+
+- **Scope:** `freminal-clipboard/src/wayland/` (`source.rs`, `offer.rs`, the read path), the live
+  test under `cargo xtask test-wayland`, and tests.
+- **What:**
+  - The source offers every entry and alias and serves the bytes.
+  - Reads accept any offered type under the existing `read_limits`.
+  - Listing exposes `CurrentOffer::mime_types`.
+  - PRIMARY works the same way.
+  - The backend reports `AnyMime`.
+- **Tests:** unit tests on offer selection, plus a live round trip of `image/png` and an alias under
+  headless sway.
+
+### 146.6 — X11 backend (per Q146.1)
+
+- **Scope:** a new `freminal-clipboard/src/x11/`, the platform selection in `lib.rs`, the
+  workspace `Cargo.toml` (`x11rb` with exact pinning), and tests.
+- **What:**
+  - Selection ownership for CLIPBOARD and PRIMARY.
+  - `TARGETS` listing.
+  - INCR transfers, in both directions, under the read limits.
+  - Text conversions identical to today's arboard behaviour.
+  - Replaces arboard on X11.
+- **Tests:** an Xvfb live round trip if the dev shell has it; otherwise unit tests with the live
+  test recorded as a `146.CN` entry.
+
+### 146.7 — macOS backend (per Q146.1)
+
+- **Scope:** a new `freminal-clipboard/src/macos/`, `Cargo.toml` (`objc2-app-kit`, target-gated),
+  and tests.
+- **What:** `NSPasteboard` read, write and type listing, through the 146.2 MIME↔UTI map. There is
+  no PRIMARY (`ENOSYS`).
+- **Tests:** mapping unit tests; a macOS CI run where available, otherwise a manual check by the
+  maintainer (146.20).
+
+### 146.8 — Windows backend (per Q146.1)
+
+- **Scope:** a new `freminal-clipboard/src/windows/`, `Cargo.toml` (`clipboard-win`, target-gated),
+  and tests.
+- **What:** registered formats per MIME type, `CF_UNICODETEXT` for text, PNG for `image/png`, and
+  listing. There is no PRIMARY.
+- **Tests:** mapping unit tests; the `windows-latest` CI job; `cargo xtask check-windows`.
+
+### 146.9 — Windowing exposure
+
+- **Scope:** `freminal-windowing/src/lib.rs` (`WindowHandle::set_clipboard_content`,
+  `request_clipboard_mime_list`, `request_clipboard_mime`; `WindowOp` variants; the `App` delivery
+  callback; re-exports), and tests.
+- **What:** the 146.4 API, routed through the event loop the way the text API is.
+- **Tests:** the operations reach the clipboard; completions are delivered to the right window.
+
+### 146.10 — Protocol types and parser
+
+- **Scope:**
+  - `freminal-common/src/buffer_states/kitty_clipboard.rs` (new).
+  - `ansi_components/osc_kitty_clipboard.rs` (new).
+  - The 102.4 `AnsiOscType` variant, which now carries the parsed packet.
+  - A new fuzz target `fuzz/fuzz_targets/kitty_clipboard_parse.rs`, with its seeds and Cargo
+    entry.
+  - Tests.
+- **What:**
+  - CE1, CE2 and CM1.
+  - Split at the first `;`; tokenise with `KeyValueSeparator::Colon`
+    (`MAX_KITTY_CLIPBOARD_KEYS = 16`).
+  - `mime`, `name` and `pw` are decoded with `decode_strict`.
+  - The payload is kept raw for the streaming decode.
+  - `id` is stripped of characters outside `[a-zA-Z0-9-_+.]` and capped at
+    `MAX_REQUEST_TAG_BYTES = 256`.
+- **Tests:** every packet type; strict base64 rejection, including whitespace and bad padding;
+  `id` stripping; caps at the limit and one past it; the fuzz target runs in `fuzz-replay`.
+
+### 146.11 — Configuration and capability wiring
+
+- **Scope:**
+  - The `freminal-config-options` checklist for Q146.3's key: `config.rs`, `config_example.toml`,
+    `gui/settings.rs`, the Nix modules if they enumerate `[security]`, and the `site-data` doc
+    comments.
+  - `freminal-common/src/host_capabilities.rs`: `KittyClipboardSupport`, holding the read policy,
+    PRIMARY availability and `MimeSupport`.
+  - `freminal/src/gui/host_capabilities.rs`.
+  - Tests.
+- **What:** the capability is computed from the config and the live clipboard backend, at spawn and
+  on every change.
+- **Tests:** a round trip through TOML and `apply_partial`; a change reaches a running pane;
+  `site-data` still generates.
+
+### 146.12 — Write path
+
+- **Scope:**
+  - `terminal_handler/kitty_clipboard.rs` (new) and its dispatch arm.
+  - `reset.rs`.
+  - `window_manipulation.rs` (`SetClipboardContent`).
+  - `freminal/src/gui/pty.rs` (the admission class: one outstanding per pane, outside the viewport
+    byte budget).
+  - `freminal/src/gui/rendering.rs` (apply through 146.9 under `allow_clipboard_write`).
+  - `io/gui_reply.rs` (`GuiReply::KittyClipboardWrite { tag, status }`) and its framing in
+    `pty_writer.rs`.
+  - Tests in `freminal-terminal-emulator/tests/kitty_clipboard.rs`.
+- **What:**
+  - CW1–CW7, CE3 (write), CE4 and CU1.
+  - `ENOSYS` for `loc=primary` when it is unavailable, and `EIO` for a type the backend cannot
+    carry. Both come from the capability.
+- **Tests:**
+  - The spec's write sequence and its `DONE`.
+  - A payload split at offsets that are not multiples of 4.
+  - Bad base64 gives `EINVAL` and the rest is ignored until the next `write`.
+  - `EFBIG` one byte past the cap.
+  - `walias`.
+  - A new write replaces the old one, with no reply for the old one.
+  - PRIMARY with and without support.
+  - The write policy refuses an inactive pane (`EPERM`).
+  - `id` is echoed.
+  - The reply is S8C1T-framed.
+
+### 146.13 — Read path, GUI side
+
+- **Scope:**
+  - `freminal/src/gui/clipboard_reads.rs` (MIME reads and listing beside `Osc52Query`).
+  - `rendering.rs` (the drain arm for a new `WindowManipulation::ReadClipboardContent`).
+  - `io/gui_reply.rs` (`GuiReply::KittyClipboardData { tag, outcome }`, carrying
+    `Arc<[u8]>` per type, or a listing, or an error).
+  - Tests.
+- **What:**
+  - Perform the read or the listing on the right selection and return the result.
+  - Apply the Q146.4 read cap.
+  - A closed pane drops the result (its `Weak` reply path).
+- **Tests:** listing; one type and several types; a type over the cap is omitted; an unavailable
+  location gives `ENOSYS`; a closed pane gets no send.
+
+### 146.14 — Read path, PTY side: consent, allow-list and emission
+
+- **Scope:** `terminal_handler/kitty_clipboard.rs`, the consent owner from 102.1, the paced source
+  from 102.3, and tests.
+- **What:**
+  - CR1–CR5, CE3 (read), CP1, CP2, CM2, PE6 and CU2.
+  - Prompting follows Q146.3: `.` never prompts.
+  - `pw` plus `name` with an allow-list match skips the prompt. Otherwise the request offers
+    `SessionChoice::Offered` only when both are present, and `AllowedForSession` stores the
+    password's SHA-256, compared in constant time with `subtle`.
+  - Emission: `OK`, then the `DATA` chunks (4096 raw bytes, each padded), one type at a time, then
+    `DONE`, paced.
+  - `EBUSY` for a second read in flight on the pane.
+- **Tests:**
+  - A listing with no prompt.
+  - A prompt, then allow and deny (`EPERM`).
+  - A session allow, after which the next read skips the prompt.
+  - `pw` without `name` prompts with no session button.
+  - Chunk sizes and padding.
+  - A multi-megabyte read is paced under a stalled writer with nothing dropped.
+  - `EBUSY`.
+  - An invalid read is ignored.
+
+### 146.15 — Paste-events mode (conditional on Q146.2)
+
+- **Scope:**
+  - `freminal-common/src/buffer_states/modes/` (a new `PasteEvents` mode enum).
+  - `mode.rs` (set, reset and DECRQM).
+  - `terminal_handler/saved_modes.rs` and `xtsave.rs` (join the bare set, R141.1).
+  - `reset.rs` (RIS and DECSTR reset it).
+  - The snapshot field the GUI reads.
+  - `docs/vt/sequences/csi/csi-xtsave.toml`.
+  - Tests.
+- **What:** PE1 and CD1. DECRQM answers 1 or 2.
+- **Tests:** set, reset and query; the XTSAVE round trip; RIS and DECSTR.
+
+### 146.16 — Paste events and the one-time password (conditional on Q146.2)
+
+- **Scope:**
+  - `freminal/src/gui/actions.rs` (the paste action branches on the mode).
+  - `clipboard_reads.rs` (the listing for the paste).
+  - `io/gui_reply.rs` (`GuiReply::KittyPasteEvent { location, token }`).
+  - `terminal_handler/kitty_clipboard.rs` (issue, scope and consume the token).
+  - `freminal-terminal-emulator/Cargo.toml` (`getrandom`, workspace-pinned, for the token).
+  - Tests.
+- **What:**
+  - PE2–PE5.
+  - The token is 16 random bytes, base64-encoded, scoped to the location, single use, and expires
+    after `PASTE_TOKEN_TTL = 60 s`.
+  - The paste guard per Q146.6.
+  - Bracketed paste is not sent while the mode is set.
+- **Tests:**
+  - The unsolicited sequence, byte-exact, with and without `loc=primary`.
+  - A read with the token and a name is served with no prompt, once.
+  - The token is refused for the other location, after use, and after expiry.
+  - No `?2004` wrapping while the mode is set.
+
+### 146.17 — Payload-free logs
+
+- **Scope:** every log line in `terminal_handler/kitty_clipboard.rs`, `osc_kitty_clipboard.rs`,
+  the OSC 52 path and the GUI read path, plus log-capture tests.
+- **What:** confirm the merged 186.C4 rule redacts OSC 52 and OSC 5522 in the trace ring. Lines
+  carry the packet type, the MIME count, lengths and the status only. Never data, a MIME name, `pw`
+  or `name`.
+- **Tests:** a full-parser log capture of every path finds no payload bytes.
+
+### 146.18 — Fuzz
+
+- **Scope:** `fuzz/seeds/kitty_clipboard_parse/`, `fuzz/seeds/terminal_state/` (5522 sequences;
+  the target keeps reads denied), the `gui_reply` target (the new variants),
+  `fuzz/nightly-plan.txt` and `fuzz/README.md`.
+- **What:** a 300 s run of each affected target. Each finding becomes a `146.CN` entry, with its
+  reproducer committed together with its fix.
+
+### 146.19 — Documentation
+
+- **Scope:**
+  - `docs/vt/sequences/osc/osc-5522.toml` (to `done`) and `osc-52.toml`.
+  - A new `docs/vt/sequences/dec-mode/dec-mode-5522.toml` (if Q146.2 is signed off).
+  - `csi-xtsave.toml`.
+  - `docs/kitty-protocols.md` (lines 24, 172–174 and 208).
+  - A new clipboard section in `Documents/KITTY_PROTOCOL_REFERENCE.md`, with the differences
+    (`?5522` notes at `:1240` and `:1329` updated).
+  - The user docs page for the policies.
+  - A `changelog.d/` fragment.
+  - Then `vt check`, `lint-markdown`, `changelog check` and `site-data`.
+
+### 146.20 — Manual check (maintainer)
+
+- **Scope:** no code.
+- **What:** the maintainer runs `kitten clipboard` (read, write, MIME types, `--use-primary`) and a
+  program that uses paste events, on Wayland, X11, macOS and Windows as available. Differences
+  become `146.CN` entries.
+
+### 146.21 — Review
+
+A `reviewer` pass over the whole task diff against this section. Every finding is fixed or becomes
+a scheduled `146.CN` entry.
 
 ## Task 185 — Layout Picker (stub, v0.13.3)
 
@@ -1706,7 +3244,10 @@ redaction also misses a padded 7501 overflowed past 64 MiB while still `Pending`
 generalise `is_program_status` into a sensitive-OSC predicate driving the same ring redaction,
 and make the per-handler logs payload-free. Verify: full-parser log-capture tests per OSC.
 Scheduled: Task 146 (v0.13.3, which adds the OSC 5522 handler and its logging), unless the
-orchestrator widens Task 186.
+orchestrator widens Task 186. **Rescheduled (2026-12-18):** the orchestrator is fixing it now
+on branch `fix/osc-payload-free-logs`. Tasks 104, 102 and 146 depend on that fix being merged
+and do not duplicate it. 104.3, 102.18 and 146.17 each keep their new handler's logs within
+its redaction rule, with log-capture tests.
 
 Verification: 15310 tests, clippy, machete, fmt, `check-docs`, `check-windows`, `fuzz-replay`.
 
