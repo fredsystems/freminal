@@ -4,7 +4,7 @@
 // https://opensource.org/licenses/MIT.
 
 use crate::ansi::{ParserOutcome, PrevByte, parse_param_as};
-use crate::ansi_components::tracer::lossy_sequence_for_log_bounded;
+use crate::ansi_components::tracer::{Decimal, lossy_sequence_for_log_bounded};
 use crate::error::AnsiParseError;
 use freminal_common::buffer_states::ftcs::{
     MAX_FTCS_ITEMS, is_known_ftcs_marker, parse_ftcs_params,
@@ -205,7 +205,10 @@ pub(crate) enum OscTraceLabel {
 impl std::fmt::Display for OscTraceLabel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Number(number) => write!(f, "OSC {number}"),
+            Self::Number(number) => {
+                f.write_str("OSC ")?;
+                Decimal(usize::from(*number)).fmt(f)
+            }
             Self::UnknownNumber => f.write_str("OSC"),
         }
     }
@@ -226,14 +229,29 @@ enum OscNumberState {
     Unknown,
 }
 
-/// The OSC number of `body`, read exactly as the dispatcher reads it
-/// (`parse_param_as::<AnsiOscToken>` on the text before the first `;`).
+/// The OSC number of `body`: the text before the first `;`, read as the
+/// dispatcher reads it.
+///
+/// The dispatcher goes through `parse_param_as::<AnsiOscToken>`, which yields a
+/// number exactly when the text is non-empty UTF-8 that `u16::from_str`
+/// accepts: an optional `+`, then one or more ASCII digits (any count of
+/// leading zeros), with a value of at most `u16::MAX`. This is the same rule on
+/// bytes, without the UTF-8 check, the string parse, or the `String` an
+/// unparsable token allocates, because it runs at the end of every OSC and
+/// the answer is only a label. A test holds the two together.
 fn osc_number_of(body: &[u8]) -> Option<u16> {
-    let number = body.split(|b| *b == b';').next().unwrap_or_default();
-    match parse_param_as::<AnsiOscToken>(number) {
-        Ok(Some(AnsiOscToken::OscValue(value))) => Some(value),
-        _ => None,
+    let end = body.iter().position(|b| *b == b';').unwrap_or(body.len());
+    let number = body.get(..end).unwrap_or_default();
+    let digits = number.strip_prefix(b"+").unwrap_or(number);
+    if digits.is_empty() {
+        return None;
     }
+    let mut value: u16 = 0;
+    for &b in digits {
+        let digit = b.checked_sub(b'0').filter(|digit| *digit <= 9)?;
+        value = value.checked_mul(10)?.checked_add(u16::from(digit))?;
+    }
+    Some(value)
 }
 
 #[derive(Eq, PartialEq, Debug)]
@@ -3264,6 +3282,52 @@ mod tests {
                 Some(OscTraceLabel::UnknownNumber),
                 "{body:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_trace_number_scan_agrees_with_the_dispatcher_parse() {
+        use super::osc_number_of;
+        use crate::ansi::parse_param_as;
+        use freminal_common::buffer_states::osc::AnsiOscToken;
+
+        let bodies: [&[u8]; 28] = [
+            b"",
+            b";x",
+            b"0",
+            b"0;x",
+            b"52",
+            b"052;x",
+            b"+52;x",
+            b"+052",
+            b"++52",
+            b"+",
+            b"+;x",
+            b"-1;x",
+            b"-0",
+            b"65535;x",
+            b"65536;x",
+            b"99999999999999999999;x",
+            b"000000000000000000000052;x",
+            b"5 2;x",
+            b" 52;x",
+            b"52 ;x",
+            b"5_2",
+            b"abc;x",
+            b"52a",
+            b"\xff;x",
+            b"5\xff",
+            b"\xef\xbc\x95",
+            b"\xd9\xa5",
+            b"1e3",
+        ];
+        for body in bodies {
+            let number = body.split(|b| *b == b';').next().unwrap_or_default();
+            let dispatcher = match parse_param_as::<AnsiOscToken>(number) {
+                Ok(Some(AnsiOscToken::OscValue(value))) => Some(value),
+                _ => None,
+            };
+            assert_eq!(osc_number_of(body), dispatcher, "{body:?}");
         }
     }
 

@@ -21,6 +21,46 @@ use crate::ansi_components::osc::OscTraceLabel;
 /// The most bytes [`SequenceTracer::redact_string`] can keep after the label.
 const MAX_KEEP_TAIL: usize = 8;
 
+/// Pushes everything written to it into the ring, so formatted text lands in
+/// the trace without an intermediate `String`.
+struct RingWriter<'a>(&'a mut SequenceTracer);
+
+impl std::fmt::Write for RingWriter<'_> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.0.push_slice(s.as_bytes());
+        Ok(())
+    }
+}
+
+/// A number rendered in decimal straight into the formatter.
+///
+/// The standard integer `Display` goes through padding and sign handling that
+/// a label never needs; this runs once per redacted sequence.
+pub(crate) struct Decimal(pub(crate) usize);
+
+impl std::fmt::Display for Decimal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Enough for the largest `usize`, 20 digits on a 64-bit target.
+        let mut digits = [b'0'; 20];
+        let mut start = digits.len();
+        let mut rest = self.0;
+        loop {
+            start = start.saturating_sub(1);
+            let digit = u8::try_from(rest % 10).unwrap_or_default();
+            if let Some(slot) = digits.get_mut(start) {
+                *slot = b'0' + digit;
+            }
+            rest /= 10;
+            if rest == 0 || start == 0 {
+                break;
+            }
+        }
+        f.write_str(
+            std::str::from_utf8(digits.get(start..).unwrap_or_default()).unwrap_or_default(),
+        )
+    }
+}
+
 /// What a redacted string sequence is called in the trace.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum StringLabel {
@@ -87,6 +127,29 @@ impl SequenceTracer {
         }
     }
 
+    /// Push `bytes` as if by [`Self::push`] one at a time, in at most two
+    /// copies: the ring is updated once, not per byte.
+    pub(crate) fn push_slice(&mut self, bytes: &[u8]) {
+        let cap = self.buf.len();
+        let total = bytes.len();
+        // Only the newest `cap` bytes can still be in the ring afterwards; the
+        // write position moves past the skipped ones all the same.
+        let skipped = total.saturating_sub(cap);
+        let kept = bytes.get(skipped..).unwrap_or_default();
+        let start = (self.idx + skipped) % cap;
+        let first = kept.len().min(cap - start);
+        let (head, wrapped) = kept.split_at(first);
+        if let Some(dst) = self.buf.get_mut(start..start + first) {
+            dst.copy_from_slice(head);
+        }
+        if let Some(dst) = self.buf.get_mut(..wrapped.len()) {
+            dst.copy_from_slice(wrapped);
+        }
+        self.idx = (self.idx + total) % cap;
+        self.len = (self.len + total).min(cap);
+        self.pushed = self.pushed.wrapping_add(total);
+    }
+
     /// Remember that a string sequence began `introducer_len` bytes ago (its
     /// introducer is already pushed), so [`Self::redact_string`] can find it.
     pub(crate) const fn begin_string(&mut self, introducer_len: usize) {
@@ -110,6 +173,8 @@ impl SequenceTracer {
     /// counting one per byte and a later [`Self::begin_string`] that reaches
     /// back into them still finds its introducer.
     pub(crate) fn redact_string(&mut self, keep_tail: usize, label: impl std::fmt::Display) {
+        use std::fmt::Write as _;
+
         let cap = self.buf.len();
         let keep_tail = keep_tail.min(MAX_KEEP_TAIL);
         let tail_len = keep_tail.min(self.len);
@@ -132,13 +197,16 @@ impl SequenceTracer {
         self.idx = (self.idx + cap - removed) % cap;
         self.len -= removed;
 
-        let text = format!("{label} ({string_len} bytes, redacted)");
-        for &b in text.as_bytes() {
-            self.push(b);
-        }
-        for &b in tail.iter().take(tail_len) {
-            self.push(b);
-        }
+        // Written straight into the ring: a redaction happens for every
+        // title, hyperlink and prompt mark, so it must not allocate.
+        // `RingWriter::write_str` never fails and `label`'s `Display` impls
+        // only forward to it, so there is no error to report.
+        let _ = write!(
+            RingWriter(self),
+            "{label} ({} bytes, redacted)",
+            Decimal(string_len)
+        );
+        self.push_slice(tail.get(..tail_len).unwrap_or_default());
     }
 
     /// Forget the newest byte, as if it had not been pushed.
@@ -797,6 +865,35 @@ mod tests {
             tracer.as_str(),
             "A (6 bytes, redacted)B (6 bytes, redacted)"
         );
+    }
+
+    #[test]
+    fn push_slice_matches_pushing_each_byte() {
+        // Lengths below, at, and past the ring size, from positions before,
+        // on, and after the wrap point.
+        for start in [0_usize, 1, 8000, 8191, 8192, 8193] {
+            for len in [0_usize, 1, 5, 191, 192, 8191, 8192, 8193, 20_000] {
+                let bytes: Vec<u8> = (0..len)
+                    .map(|i| u8::try_from(i % 251).unwrap_or_default())
+                    .collect();
+                let mut one_by_one = SequenceTracer::new();
+                let mut in_bulk = SequenceTracer::new();
+                for _ in 0..start {
+                    one_by_one.push(b'.');
+                    in_bulk.push(b'.');
+                }
+                push_all(&mut one_by_one, &bytes);
+                in_bulk.push_slice(&bytes);
+                assert_eq!(in_bulk, one_by_one, "start {start}, len {len}");
+            }
+        }
+    }
+
+    #[test]
+    fn decimal_renders_like_the_integer_display() {
+        for value in [0_usize, 1, 9, 10, 99, 100, 7501, 65_535, 20_000, usize::MAX] {
+            assert_eq!(super::Decimal(value).to_string(), value.to_string());
+        }
     }
 
     #[test]
