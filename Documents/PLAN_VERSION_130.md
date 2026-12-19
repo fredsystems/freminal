@@ -82,8 +82,8 @@ re-decomposed at activation.
 | 162 | Full-Redraw Shaping Cost                    | v0.13.2   | M     | Complete    | 156                                |
 | 163 | Output-Flood CPU Against Peers              | v0.13.2   | M     | Complete    | 156                                |
 | 133 | Shared Consent Prompt                       | v0.13.3   | M     | Complete    | None                               |
-| 104 | Kitty Text Sizing (OSC 66)                  | v0.13.3   | XL    | Planned     | 129, 134, 103                      |
-| 102 | Kitty File Transfer (OSC 5113)              | v0.13.3   | XL    | Planned     | 129, 130, 133                      |
+| 104 | Kitty Text Sizing (OSC 66)                  | v0.13.3   | XL    | In progress | 129, 134, 103                      |
+| 102 | Kitty File Transfer (OSC 5113)              | v0.13.3   | XL    | In progress | 129, 130, 133                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | v0.13.3   | XL    | Planned     | 129, 130, 133                      |
 | 105 | Kitty Drag & Drop (OSC 72)                  | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
 | 186 | Kitty Program Status (OSC 7501)             | v0.13.3   | M     | Complete    | 129, 130, 131, 72                  |

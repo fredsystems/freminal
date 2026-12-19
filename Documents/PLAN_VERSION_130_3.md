@@ -30,8 +30,8 @@ when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`
 | 141 | Misc Protocol Extensions         | v0.13.3   | M     | Complete    | 128, 131                |
 | 103 | Multiple Cursors                 | v0.13.3   | L     | Complete    | 127, 128, 131, 132, 141 |
 | 133 | Shared Consent Prompt            | v0.13.3   | M     | Complete    | None                    |
-| 104 | Kitty Text Sizing (OSC 66)       | v0.13.3   | XL    | Planned     | 129, 134, 103           |
-| 102 | Kitty File Transfer (OSC 5113)   | v0.13.3   | XL    | Planned     | 129, 130, 133           |
+| 104 | Kitty Text Sizing (OSC 66)       | v0.13.3   | XL    | In progress | 129, 134, 103           |
+| 102 | Kitty File Transfer (OSC 5113)   | v0.13.3   | XL    | In progress | 129, 130, 133           |
 | 146 | Kitty Clipboard (OSC 5522)       | v0.13.3   | XL    | Planned     | 102.1–102.4, 133        |
 | 185 | Layout Picker                    | v0.13.3   | S     | Complete    | 184                     |
 | 186 | Kitty Program Status (OSC 7501)  | v0.13.3   | M     | Complete    | 129, 130, 131, 72       |
@@ -1092,8 +1092,9 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `133.C
 
 ## Execution model for Tasks 104, 102 and 146
 
-Recorded at activation (2026-12-18, maintainer: decomposed, not started). Nothing below starts
-until the maintainer says so. Before each subtask, the maintainer answers the questions it cites.
+Recorded at activation (2026-12-18, maintainer: decomposed, not started). On 2026-12-19 the
+maintainer accepted every recommendation (see each task's rulings) and started the work: 102
+Phase 0 and 104 begin now; the rest of 102, and 146, start once Phase 0 merges.
 
 - **Prerequisite for all three: the 186.C4 fix is merged** (branch `fix/osc-payload-free-logs`).
   That fix replaces the per-number `is_program_status` trace redaction in
@@ -1365,6 +1366,11 @@ is recorded as "(differs from kitty)".
 - **Q104.11 — Task 103's extra cursors on block cells.** *Recommendation:* they stay per cell.
   The multiple-cursors protocol addresses cells, so the large-cursor rule (TS21) applies to the
   main cursor only.
+
+**Maintainer rulings (Task 104), 2026-12-19.** Every recommendation is accepted: R104.1–R104.11
+each adopt the recommendation of Q104.1–Q104.11 above, as written. R104.9 closes 134.C28 as
+documented behaviour. Where 104.1 finds that a ruling departs from kitty's observed behaviour,
+the requirement table marks it "(differs from kitty)".
 
 **Order.**
 
@@ -1920,6 +1926,12 @@ question:
 - **Q102.10 — Windows.** *Recommendation:* in scope: `/C:/` paths, the read-only bit, and hard
   links. Creating a symlink without the privilege replies an error for that file, and nothing
   else fails.
+
+**Maintainer rulings (Task 102), 2026-12-19.** Every recommendation is accepted: R102.1–R102.10
+each adopt the recommendation of Q102.1–Q102.10 above, as written. R102.1 amends R133.5: a
+withdrawal that matches an admitted, unanswered request from the same pane bypasses the budget
+count. R102.3 and R102.4 make the two recorded deviations final (no kitty-1 bypass scheme; writes
+confined to HOME), each marked "(differs from kitty)".
 
 **Order.**
 
@@ -2698,6 +2710,10 @@ DECRQM `?5522` keeps answering 0 (differs from kitty: OSC 5522 then cannot be de
   re-asked.
 - **Q146.9 — Lifetime of the session allow-list.** *Recommendation:* the pane's life (the "same
   tty"). It is not cleared by RIS or DECSTR, and it is never persisted.
+
+**Maintainer rulings (Task 146), 2026-12-19.** Every recommendation is accepted: R146.1–R146.9
+each adopt the recommendation of Q146.1–Q146.9 above, as written. In particular, R146.2 signs off
+paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations.
 
 **Order.**
 
@@ -3482,7 +3498,8 @@ in `font_manager.rs` to make a face's shaper entry `None`, then a log-capture te
 real toast pass. Verification: the test fails with the old `{text:?}` line. Scheduled: the
 orchestrator's review of this branch (approve the hook and do it here, or close it as covered
 by reading, as the final review judged). The `open::that` failure line in `link_open.rs` is the
-same case and needs a real opener to reach, so it is covered by reading.
+same case and needs a real opener to reach, so it is covered by reading. **Closed 2026-12-19 (maintainer): covered by
+reading; no test hook.**
 
 Verification: 15310 tests, clippy, machete, fmt, `check-docs`, `check-windows`, `fuzz-replay`.
 
