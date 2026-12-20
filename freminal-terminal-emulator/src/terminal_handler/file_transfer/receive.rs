@@ -108,7 +108,10 @@ impl Gather {
             };
             match resolved {
                 Ok(path) => match shown {
-                    Some(shown) => self.traversal.add_shown_root(index, path, shown.kind),
+                    Some(shown) => {
+                        self.traversal
+                            .add_shown_root(index, path, shown.kind, shown.parent);
+                    }
                     None => self.traversal.add_root(index, path),
                 },
                 Err(error) => {

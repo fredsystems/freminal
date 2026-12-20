@@ -4750,6 +4750,57 @@ mod listing {
     }
 
     #[test]
+    fn a_link_retargeted_while_an_earlier_spec_is_still_being_walked_is_refused_when_reached() {
+        // The first spec holds 5,000 files, so its walk takes tens of pumps
+        // (512 filesystem calls each, two or more a file). The second spec's
+        // parent is checked when the specs are gathered, in the first pump of
+        // the walk, and again when the walk reaches it.
+        const FILES: usize = 5_000;
+        let mut rig = Rig::asking();
+        let home = rig.home().to_path_buf();
+        fs::create_dir(home.join("big")).unwrap_or_else(|error| panic!("dir: {error}"));
+        for n in 0..FILES {
+            write_file(&home.join("big").join(format!("f{n}")), b"x");
+        }
+        for dir in ["real", "other"] {
+            fs::create_dir(home.join(dir)).unwrap_or_else(|error| panic!("dir: {error}"));
+            write_file(&home.join(dir).join("key"), dir.as_bytes());
+        }
+        symlink("real", home.join("proj")).unwrap_or_else(|error| panic!("symlink: {error}"));
+        let (id, _) = asked_protocol(&mut rig, "r1", &["~/big", "~/proj/key"]);
+
+        rig.answer(id, ConsentDecision::Allowed);
+        let mut early = Vec::new();
+        for _ in 0..5 {
+            rig.pump_once();
+            early.extend(rig.drain());
+        }
+        assert!(
+            early.iter().all(|raw| !is_entry(raw)),
+            "the walk is still gathering, so no entry has been sent yet"
+        );
+        fs::remove_file(home.join("proj")).unwrap_or_else(|error| panic!("remove: {error}"));
+        symlink("other", home.join("proj")).unwrap_or_else(|error| panic!("symlink: {error}"));
+        let mut got = early;
+        got.extend(rig.replies());
+
+        let texts: Vec<String> = got.iter().map(|raw| text(raw)).collect();
+        assert!(
+            texts.contains(&status("r1", Some("f2"), NOT_FOUND)),
+            "the retargeted spec is refused like a missing path"
+        );
+        let entries_of = |fid: &str| {
+            got.iter()
+                .filter(|raw| is_entry(raw))
+                .filter(|raw| pairs(raw).contains(&("fid".to_owned(), fid.to_owned())))
+                .count()
+        };
+        assert_eq!(entries_of("f1"), FILES + 1, "the first spec lists fully");
+        assert_eq!(entries_of("f2"), 0);
+        assert_eq!(texts.last(), Some(&done("r1", &home)));
+    }
+
+    #[test]
     fn a_direct_path_whose_parent_became_a_link_after_consent_is_refused() {
         let mut rig = Rig::asking();
         let home = rig.home().to_path_buf();

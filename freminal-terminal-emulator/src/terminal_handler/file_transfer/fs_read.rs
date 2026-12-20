@@ -374,15 +374,25 @@ pub fn resolve_request_as_shown(
         return Err(FtError::InvalidName);
     };
     let (path, canonical_parent) = resolve_with_parent(text, root)?;
-    let now = match reached_through_link(&path, canonical_parent.as_deref()) {
-        ThroughLink::No => ShownParent::Direct,
-        ThroughLink::To(canonical) => ShownParent::Through(canonical),
-        ThroughLink::Unshowable => return Err(FtError::PathRefused),
-    };
-    if now != *shown {
+    if !parent_is_as_shown(&path, canonical_parent.as_deref(), shown) {
         return Err(FtError::PathRefused);
     }
     Ok(path)
+}
+
+/// Whether the directory part of `path`, whose canonical form is
+/// `canonical_parent`, leads where `shown` says, and not to a prefix that must
+/// never be read. `false` also for a parent that can no longer be shown.
+fn parent_is_as_shown(path: &Path, canonical_parent: Option<&Path>, shown: &ShownParent) -> bool {
+    if resolves_to_refused(path, canonical_parent) {
+        return false;
+    }
+    let now = match reached_through_link(path, canonical_parent) {
+        ThroughLink::No => ShownParent::Direct,
+        ThroughLink::To(canonical) => ShownParent::Through(canonical),
+        ThroughLink::Unshowable => return false,
+    };
+    now == *shown
 }
 
 /// Whether the directory part of a requested path is a symbolic link, and
@@ -810,12 +820,19 @@ struct Frame {
     next: usize,
 }
 
+/// What the user was shown about a requested path, to be checked again when
+/// the walk gets to it.
+struct ShownRoot {
+    kind: RequestedKind,
+    parent: ShownParent,
+}
+
 /// A resumable, bounded, depth-first walk of the requested paths.
 pub struct Traversal {
     limits: ListingLimits,
     /// Requested paths not yet started, in request order, with the kind each
     /// was shown to the user as (`None` when nothing was shown).
-    roots: VecDeque<(usize, PathBuf, Option<RequestedKind>)>,
+    roots: VecDeque<(usize, PathBuf, Option<ShownRoot>)>,
     /// The directories being walked, outermost first.
     stack: Vec<Frame>,
     entries: Vec<ListedEntry>,
@@ -866,10 +883,25 @@ impl Traversal {
     }
 
     /// Walk `path` for requested path `spec` after the ones already added,
-    /// but only if it is still `shown`, the kind the user was told it was when
-    /// asked: a path that has become something else is not listed.
-    pub fn add_shown_root(&mut self, spec: usize, path: PathBuf, shown: RequestedKind) {
-        self.roots.push_back((spec, path, Some(shown)));
+    /// but only if it is still what the user was shown when asked: the kind
+    /// `shown`, and a parent directory that still leads where `parent` says.
+    /// Both are checked when the path is visited, which may be pumps after it
+    /// was added, and a path that has become something else is not listed.
+    pub fn add_shown_root(
+        &mut self,
+        spec: usize,
+        path: PathBuf,
+        shown: RequestedKind,
+        parent: ShownParent,
+    ) {
+        self.roots.push_back((
+            spec,
+            path,
+            Some(ShownRoot {
+                kind: shown,
+                parent,
+            }),
+        ));
     }
 
     /// Requested path `spec` cannot be listed.
@@ -890,6 +922,22 @@ impl Traversal {
                 let Some((spec, path, shown)) = self.roots.pop_front() else {
                     return Advance::Finished;
                 };
+                // The parent is looked at again now, just before the visit
+                // records the identity of the root and before any child is
+                // walked: a link retargeted since the prompt, or since the
+                // path was gathered, must not be followed.
+                if let Some(shown) = &shown {
+                    budget.spend();
+                    let canonical_parent = path
+                        .parent()
+                        .and_then(|parent| fs::canonicalize(parent).ok());
+                    if !parent_is_as_shown(&path, canonical_parent.as_deref(), &shown.parent) {
+                        tracing::debug!("OSC 5113 listing: a parent no longer leads where shown");
+                        self.failed.push(spec);
+                        continue;
+                    }
+                }
+                let shown = shown.map(|shown| shown.kind);
                 if matches!(
                     self.visit(path, spec, None, shown, budget),
                     Err(Skip::Unavailable)
@@ -1853,14 +1901,20 @@ mod tests {
     #[test]
     fn a_root_that_is_no_longer_what_it_was_shown_as_is_not_listed() {
         let home = tempdir().expect("home");
-        let file = home.path().join("f");
-        let dir = home.path().join("d");
+        let base = fs::canonicalize(home.path()).expect("canonical");
+        let file = base.join("f");
+        let dir = base.join("d");
         fs::write(&file, b"x").expect("file");
         fs::create_dir(&dir).expect("dir");
         let mut traversal = Traversal::new(ListingLimits::default());
-        traversal.add_shown_root(0, file.clone(), RequestedKind::Directory);
-        traversal.add_shown_root(1, dir, RequestedKind::Directory);
-        traversal.add_shown_root(2, file, RequestedKind::File);
+        traversal.add_shown_root(
+            0,
+            file.clone(),
+            RequestedKind::Directory,
+            ShownParent::Direct,
+        );
+        traversal.add_shown_root(1, dir, RequestedKind::Directory, ShownParent::Direct);
+        traversal.add_shown_root(2, file, RequestedKind::File, ShownParent::Direct);
 
         let mut budget = StepBudget::new(usize::MAX);
         assert_eq!(traversal.advance(&mut budget), Advance::Finished);
@@ -1868,6 +1922,38 @@ mod tests {
 
         assert_eq!(listing.failed, [0], "a file shown as a directory");
         assert_eq!(names(&listing), ["d", "f"]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_root_whose_parent_was_retargeted_after_it_was_added_is_not_listed() {
+        let home = tempdir().expect("home");
+        let base = fs::canonicalize(home.path()).expect("canonical");
+        for dir in ["real", "other"] {
+            fs::create_dir(base.join(dir)).expect("dir");
+            fs::write(base.join(dir).join("key"), b"x").expect("file");
+        }
+        std::os::unix::fs::symlink("real", base.join("proj")).expect("symlink");
+        let shown = ShownParent::Through(format!("{}/real/key", base.display()));
+        let mut traversal = Traversal::new(ListingLimits::default());
+        traversal.add_shown_root(0, base.join("proj/key"), RequestedKind::File, shown.clone());
+        traversal.add_shown_root(1, base.join("proj/key"), RequestedKind::File, shown);
+
+        // Spend the budget on the first root, then retarget before the second.
+        let mut one = StepBudget::new(1);
+        assert_eq!(traversal.advance(&mut one), Advance::Yielded);
+        fs::remove_file(base.join("proj")).expect("remove");
+        std::os::unix::fs::symlink("other", base.join("proj")).expect("symlink");
+        let mut rest = StepBudget::new(usize::MAX);
+        assert_eq!(traversal.advance(&mut rest), Advance::Finished);
+        let listing = traversal.finish();
+
+        assert_eq!(
+            listing.failed,
+            [1],
+            "only the root visited after the change"
+        );
+        assert_eq!(listing.entries.len(), 1);
     }
 
     #[test]

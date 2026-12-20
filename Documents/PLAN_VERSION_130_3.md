@@ -3554,7 +3554,14 @@ is fixed or becomes a scheduled `102.CN` entry.
     `ShownParent` into the root and check it again when the root is visited (and before its
     children are walked); a mismatch fails the spec with the uniform `ENOENT`.
     *Verification:* a test that retargets the link after gather and before the visit (a large
-    first spec, or a one-step budget). *Scheduling:* this task, next.
+    first spec, or a one-step budget). *Scheduling:* this task, next. *Done (2026-12-20):*
+    `Traversal` roots carry `ShownRoot { kind, parent }`; just before a shown root's identity
+    is recorded, its parent is canonicalised again (one budget step) and compared by
+    `parent_is_as_shown`, shared with the gather check, which now also refuses a parent that
+    resolves under a refused prefix. The walk still uses the written path (a canonical walk
+    would need a separate wire prefix on every entry); the remaining window is between this
+    check and the visit's `symlink_metadata`. A unit test (one-step budget) and an
+    integration test (a 5,000-file first spec) both fail with the check disabled.
   - **102.C37 — Directory keys: Windows case folding, a link swap, inode reuse (R2, R8,
     R9).** *Surface:* `fs_write.rs` `path_hash` lowercases with Unicode rules, which NTFS
     does not use (KELVIN SIGN lowercases to `k`), and per-directory case sensitivity exists,
