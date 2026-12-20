@@ -113,7 +113,7 @@ fn shape_synthetic_grid(
     );
     let spans = frame
         .double_block
-        .map(|at| place_double_block(&mut chars, &mut widths, &mut tags, frame, at))
+        .map(|(at, text)| place_double_block(&mut chars, &mut widths, &mut tags, frame, at, text))
         .unwrap_or_default();
     shaping.shape_visible(
         &VisibleContent {
@@ -133,8 +133,8 @@ fn shape_synthetic_grid(
     )
 }
 
-/// Turn the two-by-two cells at `(col, row)` into one double-size `X`: the
-/// top row's two cells become one entry of two columns holding the `X`, the
+/// Turn the two-by-two cells at `(col, row)` into one double-size block of
+/// `text`: the top row's two cells become one entry of two columns holding it, the
 /// lower row's a blank one, and each carries its slice of the block. Returns
 /// the slices. The cells' own formats are replaced by one plain tag.
 fn place_double_block(
@@ -143,14 +143,19 @@ fn place_double_block(
     tags: &mut Vec<FormatTag>,
     frame: &SyntheticFrame,
     (col, row): (u16, u16),
+    text: DoubleBlockText,
 ) -> Vec<MulticellSpan> {
+    let text = match text {
+        DoubleBlockText::X => TChar::Ascii(b'X'),
+        DoubleBlockText::Blank => TChar::Space,
+    };
     let (col, row) = (usize::from(col), usize::from(row));
     if col + 2 > frame.cols || row + 2 > frame.rows {
         return Vec::new();
     }
     let stride = frame.cols + 1;
     // The lower row first, so the top row's offset is still where it was.
-    for (r, ch) in [(row + 1, TChar::Space), (row, TChar::Ascii(b'X'))] {
+    for (r, ch) in [(row + 1, TChar::Space), (row, text)] {
         let at = r * stride + col;
         chars.splice(at..at + 2, [ch]);
         widths.splice(at..at + 2, [2]);
@@ -174,7 +179,7 @@ fn place_double_block(
             columns: 2,
             dy,
             sizing,
-            text: TChar::Ascii(b'X'),
+            text,
         })
         .collect()
 }
@@ -346,6 +351,15 @@ fn synthetic_extra_text(frame: &SyntheticFrame) -> ExtraCursorTextOverrides {
     )
 }
 
+/// What a synthetic double-size block holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoubleBlockText {
+    /// An `X`.
+    X,
+    /// No text.
+    Blank,
+}
+
 /// Whether the synthetic frame includes a visible cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorPresence {
@@ -492,10 +506,11 @@ pub struct SyntheticFrame {
     /// The extra-cursor runs drawn after the main cursor, in the order they
     /// were added.
     pub extra_runs: [Option<SyntheticExtraRun>; MAX_SYNTHETIC_EXTRA_RUNS],
-    /// The `(col, row)` of a double-size `X` block covering two columns by
-    /// two rows, if any. It replaces the grid's own cells there, and the
-    /// grid's reversed and explicit-background marks do not combine with it.
-    pub double_block: Option<(u16, u16)>,
+    /// The `(col, row)` of a double-size block covering two columns by two
+    /// rows, if any, and what it holds. It replaces the grid's own cells
+    /// there, and the grid's reversed and explicit-background marks do not
+    /// combine with it.
+    pub double_block: Option<((u16, u16), DoubleBlockText)>,
     /// The extra cursors' shared colour pair, `(text, cursor)` (the protocol's
     /// `30` and `40`). Defaults to both unset: the main cursor's colours.
     pub extra_colors: (ResolvedExtraCursorColor, ResolvedExtraCursorColor),
@@ -532,7 +547,18 @@ impl SyntheticFrame {
     #[must_use]
     pub const fn with_double_block(self, col: u16, row: u16) -> Self {
         Self {
-            double_block: Some((col, row)),
+            double_block: Some(((col, row), DoubleBlockText::X)),
+            ..self
+        }
+    }
+
+    /// Replace the two-by-two cells at `(col, row)` with a double-size block
+    /// of no text: the same cells are taken out of the grid as
+    /// [`Self::with_double_block`] takes, and nothing is drawn in them.
+    #[must_use]
+    pub const fn with_blank_double_block(self, col: u16, row: u16) -> Self {
+        Self {
+            double_block: Some(((col, row), DoubleBlockText::Blank)),
             ..self
         }
     }

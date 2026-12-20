@@ -2936,7 +2936,10 @@ mod text_sizing_block_pixel_tests {
         let Some(with) = super::tests::capture_or_skip(&block, "text-sizing-block") else {
             return;
         };
-        let Some(without) = super::tests::capture_or_skip(&plain(), "text-sizing-none") else {
+        // The same block with no text: the grid's letters under it are taken
+        // out in both, so only the block's own glyph can differ.
+        let blank = plain().with_blank_double_block(4, 1);
+        let Some(without) = super::tests::capture_or_skip(&blank, "text-sizing-blank") else {
             return;
         };
         let cw = with.width / u32::try_from(COLS).unwrap();
