@@ -3345,30 +3345,30 @@ is fixed or becomes a scheduled `102.CN` entry.
     example `/home` → `/var/home`), every path carries the marker; on Windows a path typed in a
     different case than the disk's also does. Both are noisy but true. Listing paths are
     unchanged.
-  - **102.C24 — A send approval discloses small files through the signature (R3, needs a
-    ruling).** *Surface:* `send.rs` offers rsync for any existing destination; a 32-byte file
+  - **102.C24 — A send approval discloses small files through the signature (R3,
+    ruled: R102.42).** *Surface:* `send.rs` offers rsync for any existing destination; a 32-byte file
     gets 6-byte blocks with 96 bits of unkeyed hash each, brute-forceable offline, and a cancel
     leaves no trace. *Recommendation:* offer `tt=rsync` only when the existing file is at least
     64 KiB (the client then sends the file whole, which the spec allows); document in
     `docs/kitty-protocols.md` that approving a send lets the program replace any file in HOME.
   - **102.C25 — The bypass password can be guessed online and a captured `pw` replays (R4,
-    needs a ruling).** *Surface:* `mod.rs`, `bypass.rs`: no attempt limit; an id can be reused
+    ruled: R102.43).** *Surface:* `mod.rs`, `bypass.rs`: no attempt limit; an id can be reused
     after its session ends. *Recommendation:* after 3 mismatches in one emulator, `pw` is
     ignored (the prompt is shown) for that emulator's life; an id that has bypassed once cannot
     bypass again in that emulator; the doc comment claiming a captured `pw` is useless for any
     other session is corrected.
-  - **102.C26 — Directory metadata loosens existing directories (R5, needs a ruling).**
+  - **102.C26 — Directory metadata loosens existing directories (R5, ruled: R102.44).**
     *Surface:* `commit.rs`, `fs_metadata.rs`: an existing `~/.ssh` named with `ft=directory`
     and `prm=511` becomes 0777 at `finish`. *Recommendation:* mode and mtime are applied only to
     directories this session created; existing directories are left as they are.
-  - **102.C27 — Child exit finishes held deltas without a bound (R6, needs a ruling; changes
+  - **102.C27 — Child exit finishes held deltas without a bound (R6, ruled: R102.45; changes
     R102.39).** *Surface:* `state/internal.rs` `finish_deferred_work` loops a held copy and
     every later deferred delta to completion on the PTY thread (up to 16 × basis + 64 MiB +
     literals each). *Recommendation:* on child exit, the held file fails as a session end does
     (staged file deleted) and every file-transfer session of the pane ends; the deferred output
     is then applied with OSC 5113 commands ignored, so nothing more can hold.
   - **102.C28 — Specs are probed before consent, unbudgeted, which can trigger automounts (R7,
-    needs a ruling).** *Surface:* `session.rs` `resolve_specs` runs `canonicalize` and
+    ruled: R102.46).** *Surface:* `session.rs` `resolve_specs` runs `canonicalize` and
     `symlink_metadata` on up to 1,024 specs synchronously; on an autofs `-hosts` machine,
     `/net/<host>/x` makes this machine contact a host and can stall the pane before any prompt.
     *Recommendation:* add `/net` and `/misc` (the autofs defaults) to the refused read prefixes,
@@ -3420,6 +3420,25 @@ is fixed or becomes a scheduled `102.CN` entry.
     room. `drop_jobs` also drops a finished listing, so its memory returns when the session
     ends. `KITTY_PROTOCOL_REFERENCE.md` states the per-pane worst cases. Callgrind below
     `a16fc390` on every mode.
+  - **Maintainer rulings on 102.C24–C28 (2026-12-19).** Each follows the entry's
+    recommendation. They are scheduled in this task in order, C24 first, one at a time:
+    - **R102.42 — rsync is offered only for an existing file of at least 64 KiB (differs from
+      kitty) (102.C24).** A named constant; a smaller file gets plain `STARTED` and is sent
+      whole. `docs/kitty-protocols.md` says that approving a send lets the program replace any
+      file in HOME.
+    - **R102.43 — Bypass attempts are limited and an id bypasses once (differs from kitty)
+      (102.C25).** After 3 wrong `sha256:` values in one emulator, `pw` is ignored and the
+      prompt is shown for that emulator's lifetime. A session id that has bypassed once cannot
+      bypass again in that emulator. The doc comment about captured values is corrected.
+    - **R102.44 — Directory mode and mtime apply only to directories this session created
+      (differs from kitty) (102.C26).**
+    - **R102.45 — Child exit ends file transfer (amends R102.39) (102.C27).** On child exit
+      the held file fails (its staged file deleted), the pane's file-transfer sessions end, and
+      the deferred output is applied with OSC 5113 ignored, so the program's last output still
+      appears and nothing can hold again.
+    - **R102.46 — `/net` and `/misc` are refused for reads, and requested paths are resolved in
+      bounded steps before the prompt (differs from kitty) (102.C28).** The paced source
+      resolves the specs with a step budget, then raises the consent request.
 
 ## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, not started)
 
