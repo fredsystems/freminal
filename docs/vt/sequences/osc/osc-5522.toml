@@ -1,20 +1,28 @@
 family = "osc"
 name = "Kitty Clipboard"
 syntax = "OSC 5522 ; metadata ; payload ST"
-status = "missing"
-summary = "Not implemented: copying arbitrary data types (not just text) to the clipboard has no effect."
+status = "done"
+summary = "Reads and writes the clipboard (or PRIMARY selection) in any data type, not just text; every read asks the user first."
 concepts = ["osc-parsing"]
 description = '''
-Kitty's protocol for writing and reading several MIME types to/from the
-system clipboard in one request. Freminal recognises the sequence and
-caps each packet at 64 KiB, but ignores it: the clipboard is not touched
-and no reply is sent.
+Kitty's protocol for writing and reading several MIME types to and from the clipboard in one exchange. The metadata is a list of `key=value` items separated by `:`; the payload is base64.
+
+**Writing.** `type=write` opens a write (`loc=primary` for the PRIMARY selection). Each type then follows as `type=wdata:mime=<base64 name>` packets of base64 data, and an empty `wdata` packet ends the write; `type=walias` names alternative spellings of a type. The write is applied when it ends and answered `type=write:status=DONE`, or with an error status: `EINVAL` (invalid data; everything sent is discarded), `EFBIG` (more than 64 MiB in total, or more than 64 types), `EIO` (the clipboard cannot hold that type), `ENOSYS` (no PRIMARY selection here), `EPERM` (`[security] allow_clipboard_write` refuses the pane) or `EBUSY` (a previous write is still being applied). A new `type=write` replaces one still arriving, silently.
+
+**Reading.** `type=read` with a space-separated, base64 list of MIME types asks for those types (`loc=primary` for PRIMARY). Programs ask for the list of types the clipboard holds with the payload `.`; the list needs no prompt. Reading the contents asks the user each time, unless the user has allowed that program for the session. The reply is `type=read:status=OK`, then `DATA` packets of at most 4096 bytes for one type after another, then `DONE`. Types that are not on the clipboard, or are larger than 64 MiB, are left out. A read is refused with `EPERM` (the user said no, or `[security] kitty_clipboard_read` is `off`), `EBUSY` (another read is in flight, or the prompt could not be shown right now) or `ENOSYS` (no PRIMARY selection here).
+
+A program can detect the protocol with `CSI ? 5522 $ p` and ask to be told about pastes with `CSI ? 5522 h`; see [DEC mode 5522](/docs/vt/dec-mode-5522/). `id` is echoed in every reply, with characters outside `a-z A-Z 0-9 - _ + .` removed and cut at 256 characters.
+
+What the clipboard can carry depends on the platform. Wayland (freminal's own client), X11 and macOS carry any type. Windows carries any type, with HTML read back as a complete CF_HTML document. Where freminal can only reach a text clipboard (Wayland compositors without the data-control protocol), a write of any other type fails with `EIO` and non-text types are left out of reads. macOS and Windows have no PRIMARY selection.
+'''
+internal_notes = '''
+Parser `ansi_components/osc_kitty_clipboard.rs`; types `freminal-common/src/buffer_states/kitty_clipboard.rs`;
+write state machine `terminal_handler/kitty_clipboard.rs`, read side `kitty_clipboard_read.rs`, paste events
+`kitty_paste_event.rs`. The GUI side is `freminal/src/gui/kitty_clipboard.rs` and `clipboard_reads.rs`;
+backends live in `freminal-clipboard`. The differences from kitty and the spec, each with its reason, are listed
+in `Documents/KITTY_PROTOCOL_REFERENCE.md` ("Clipboard (OSC 5522 and OSC 52)"). Not yet run on macOS or Windows.
 '''
 
 [[reference]]
 source = "kitty-clipboard"
 anchor = "copying-all-data-types-to-the-clipboard"
-
-[gap]
-importance = "low"
-planned = "v0.13.3"

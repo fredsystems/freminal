@@ -3606,6 +3606,45 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
 - **What:** the maintainer runs `kitten clipboard` (read, write, MIME types, `--use-primary`) and a
   program that uses paste events, on Wayland, X11, macOS and Windows as available. Differences
   become `146.CN` entries.
+- **Steps (prepared 2026-12-19; not yet run).** Build and start the branch:
+  `cd /home/fred/GitHub/freminal-146 && nix develop . --command cargo run --release`. Get the
+  kitten with `nix shell nixpkgs#kitty` and check its option spellings with
+  `kitten clipboard --help` (the steps use `--get-clipboard`/`-g`, `--mime`/`-m`, `--alias`,
+  `--use-primary`, `--password`, `--human-name`). In each freminal session:
+  1. **Write text:** `echo hooray | kitten clipboard`. Expect no error; pasting in another app
+     gives `hooray`.
+  2. **Read with a prompt:** `kitten clipboard -g`. Expect freminal's prompt naming the tab and
+     pane (not the program). Allow: `hooray` is printed. Run again and Deny: the kitten reports a
+     permission error.
+  3. **Listing without a prompt:** `kitten clipboard -g -m . /dev/stdout`. Expect the type list
+     and no prompt.
+  4. **Images:** `kitten clipboard picture.png`, then paste into an image editor or browser
+     (Wayland: `wl-paste -l` lists `image/png`). Copy an image in a browser, then
+     `kitten clipboard -g out.png`; `out.png` opens. Optionally an alias:
+     `kitten clipboard --mime image/png --alias image/x-test picture.png`, then
+     `wl-paste -t image/x-test | cmp - picture.png` (Wayland).
+  5. **PRIMARY (Linux):** `echo sel | kitten clipboard --use-primary`, then middle-click in another
+     app pastes `sel`; `kitten clipboard -g --use-primary` reads it back after the prompt. On macOS
+     and Windows both report the location as unsupported (`ENOSYS`).
+  6. **Session allow:** `kitten clipboard -g --password secret --human-name test /dev/stdout`.
+     The prompt offers "allow for this session"; choose it. Run the same command again: no prompt.
+     With `--password` but no `--human-name`, the prompt offers no session choice.
+  7. **Read policy off:** set `[security] kitty_clipboard_read = "off"` (Settings, Security tab),
+     then step 2 and step 3: both refused at once, no prompt. Set it back to `"ask"`.
+  8. **OSC 52:** `printf '\e]52;p;%s\a' "$(printf hi | base64)"`, then middle-click pastes `hi`
+     (Linux). Binary: `head -c 64 /dev/urandom > /tmp/b; printf '\e]52;c;%s\a' "$(base64 -w0 < /tmp/b)"`,
+     then `wl-paste | cmp - /tmp/b` (Wayland) or `xclip -o -selection clipboard | cmp - /tmp/b`
+     (X11).
+  9. **Paste events:** `printf '\e[?5522h'; cat -v`, then paste (Ctrl+Shift+V, the menu, and
+     middle-click). Expect `^[]5522;type=read:status=OK:pw=…`, a `DATA` packet with `mime=Lg==`
+     and `DONE`, each with the same `pw` (middle-click adds `loc=primary` on `OK`), and no pasted
+     text. Ctrl+C, then `printf '\e[?5522l'`; a paste is ordinary text again. With the read policy
+     `off`, a paste stays ordinary text even with the mode set.
+  10. **X11 only:** with a clipboard manager running, copy text in freminal (step 1), quit
+      freminal, paste in another app: the text survives.
+  11. **Windows:** steps 1–4 and 6–9 (Notepad and Paint for pasting); this is the first run of the
+      Windows backend on a real machine (null-owner writes in particular).
+  12. **macOS:** steps 1–4 and 6–9 (TextEdit and Preview); the first run of the macOS backend.
 
 ### 146.21 — Review
 
