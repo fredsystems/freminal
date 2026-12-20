@@ -15,7 +15,9 @@ and 146 were activated on 2026-12-18 (maintainer: decomposed, not started). Each
 per-subtask breakdown, a requirement map against kitty 0.51.1 and a numbered list of questions for the maintainer. They stay
 `Planned` until work starts, and no branch exists yet. Their order and shared files are under
 "Execution model for Tasks 104, 102 and 146": the 186.C4 fix lands first, then Task 102's
-Phase 0, which both 102 and 146 build on; 104 runs in parallel.
+Phase 0, which both 102 and 146 build on; 104 runs in parallel. Task 198 (abandoned
+dependencies and vendored-crate hygiene) was added and started on 2026-12-20, its own branch
+and pull request.
 
 The shared consent prompt and the three large new protocols that need it or the width work:
 text sizing (OSC 66), file transfer (OSC 5113) and the kitty clipboard (OSC 5522). Tasks 141
@@ -37,6 +39,7 @@ when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`
 | 186 | Kitty Program Status (OSC 7501)  | v0.13.3   | M     | Complete    | 129, 130, 131, 72       |
 | 187 | Graphics `t=s` Non-Blocking Open | v0.13.3   | S     | Complete    | 135, 148                |
 | 188 | Kitty 0.51 Terminal Controls     | v0.13.3   | S     | Complete    | 76, 21                  |
+| 198 | Abandoned Deps & Vendored Crates | v0.13.3   | M     | In progress | None                    |
 
 ---
 
@@ -4792,3 +4795,289 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `188.C
   merge; if xterm's rule is chosen it lands as a follow-up commit on this branch.
 - **Resolved (2026-12-18) by R188.3.** Maintainer kept the VT510/kitty rule; no code
   change. The xterm difference is recorded in `csi-decst8c.toml`'s `internal_notes`.
+
+## Task 198 — Abandoned Dependencies and Vendored-Crate Hygiene (v0.13.3)
+
+**Goal.** Act on the 2026-12-20 audit of the 20 crates Renovate flagged as abandoned: move
+off the two that are genuinely unmaintained in our graph (`directories`, `winapi`), vendor
+`filedescriptor`, bring `portable-pty` onto `windows-sys` with four upstream fixes that are
+still open as pull requests upstream, and write down the vendoring rule so every vendored
+crate is held to it. Added and activated on 2026-12-20 (maintainer). Branch
+`task-198/abandoned-deps` from `main` `c4a1a6e3`, one PR against `main`, ahead of the
+dependency-refresh PR.
+
+**Audit summary (2026-12-20).** All 20 crates are on their latest crates.io release and have
+no RUSTSEC advisory. Sixteen need nothing (build-tool only, active upstream, or finished).
+`directories` is archived upstream. `winapi` has had no commit since 2021 and reaches us
+four ways: `graphics_kitty.rs`, `portable-pty`, `filedescriptor` (crates.io 0.8.3; upstream
+`main` moved to `windows-sys` in `1300cfb9b`) and `ntapi` via `sysinfo`'s `system` feature,
+which is outside our control. `conv2` is finished but has one maintainer.
+
+**Recon facts (2026-12-20), checked against the code.**
+
+- `freminal-common` uses only `directories::BaseDirs` (`config_dir`, `data_dir`,
+  `data_local_dir`, `home_dir`, `state_dir`) in `config.rs`, `window_state.rs` and
+  `app_state.rs`; no `ProjectDirs`, so no qualifier or organisation is passed. `directories`
+  6.0.0 and `dirs` 7.0.0 both build on `dirs-sys` 0.5.0 and compute each of those directories
+  with the same expression. The one difference is when the answer is `None`: `BaseDirs::new()`
+  is `None` without a home directory (Linux, BSD, macOS) or without any of the profile,
+  roaming and local known folders (Windows), and then every path is `None`; `dirs` answers
+  each directory on its own (for example `config_dir()` is `Some($XDG_CONFIG_HOME)` with no
+  home). The port keeps the `BaseDirs` gate.
+- `xtask`'s `LINT_PACKAGE_SCOPE` is `--workspace --exclude portable-pty`, so no gate
+  (`cargo xtask test`, `check`, clippy, `check-windows`, `check-macos`) builds, lints or tests
+  `portable-pty`, although it opted into `[lints] workspace = true` on 2026-11-21. It is
+  clean today on Linux, Windows and macOS clippy and its tests and doctests pass on Linux. A
+  new top-level member (`filedescriptor/`) falls inside the scope automatically.
+- `portable-pty` is 0.9.3 on `main` (Task 197 moves it to 0.9.4). Its `nix` dependency is used
+  only by unix code but is declared for every target (an unused dependency on Windows).
+- Latest crates.io versions (2026-12-20): `windows-sys` 0.101.0 (already in `Cargo.lock`
+  through `polling`, `dirs-sys` and others), `libc` 0.2.192 (workspace pins 0.2.191),
+  `serial2` 0.2.41 (workspace pins 0.2.40), `thiserror` 2.0.21, `dirs` 7.0.0; every other
+  `portable-pty` and `filedescriptor` dependency is already at latest.
+- Upstream `filedescriptor/` at wezterm `main` `e832d45d` was last changed by `55770be5a`
+  (2026-11-29), after `1300cfb9b`. Its manifest says 0.8.3, edition 2018, and takes
+  `windows-sys` from wezterm's workspace (0.61.2).
+- No benchmark in `freminal-bench-table` reaches `portable-pty` or `filedescriptor`: every
+  PTY-path bench feeds bytes straight into the emulator. The PTY read and write path in
+  production is `filedescriptor`'s `Read`/`Write` on the master descriptor.
+
+**Rulings (maintainer, 2026-12-20).**
+
+- **R198.1:** migrate `directories` to `dirs` 7.0.0.
+- **R198.2:** port `freminal-terminal-emulator/src/terminal_handler/graphics_kitty.rs` from
+  `winapi` to `windows-sys` and drop the direct `winapi` dependency.
+- **R198.3:** vendor `filedescriptor` at WezTerm master HEAD (after `1300cfb9b`, the
+  `windows-sys` port), as a top-level workspace member `filedescriptor/`, with a
+  `filedescriptor/vendored.md` (source, commit, date, why, numbered changes).
+- **R198.4:** port `portable-pty`'s own Windows code from `winapi` to `windows-sys`,
+  following upstream `568f4ffad` as reference, and bring in upstream `55770be5a` (dropping
+  the `authors` field).
+- **R198.5:** also port these `portable-pty` fixes from open upstream PRs. Write our own code
+  and tests; use `gh pr view/diff <n> --repo wezterm/wezterm` as reference and credit each in
+  `vendored.md`:
+  - **#8493/#7743:** `close_random_fds` (`portable-pty/src/unix.rs` around line 162) sets
+    FD_CLOEXEC instead of closing, so a failed exec (for example a missing interpreter) makes
+    `spawn_command` return `Err`. Add a test that fails before the fix. Then check how
+    freminal reports a spawn error: does the pane show it, does `--hold` show it? Report what
+    a user now sees.
+  - **#8499/#8284 (Windows `search_path`):** split `PATHEXT` on `;` and skip empty entries
+    (there's a panic today at `cmdbuilder.rs` around line 665, `&ext[1..]`); try `PATHEXT`
+    extensions before the bare name; append the extension instead of replacing one; accept
+    only regular files.
+  - **#8200:** on Windows, start from the launching process's `PATH`, then append the
+    machine and user registry entries that aren't already present (case-insensitive). Fall
+    back to the registry when there's no `PATH`.
+- **R198.6:** one `windows-sys` version, **0.101.0** (the latest), everywhere we control: the
+  workspace dependency, `filedescriptor`, `portable-pty`, `graphics_kitty.rs`.
+- **R198.7, the vendoring rule (applies to every vendored crate):** (a) bump all of the
+  vendored crate's dependencies to their latest versions; (b) `[lints] workspace = true`,
+  with every finding fixed. **No `#[allow]`s.** Casts go through `conv2`, every `unsafe`
+  block gets a real `// SAFETY:` comment, and `unwrap`/`expect` become errors. This applies
+  to `filedescriptor` (new) and is re-checked for `portable-pty`: confirm all of its
+  dependencies are at latest.
+- **R198.8:** `portable-pty` goes to **0.10.0**. `filedescriptor` gets its own version: bump
+  from upstream's 0.8.3 to 0.9.0, since the lint fixes and error changes alter its API.
+  Record that in its `vendored.md`.
+- **R198.9:** write a new skill `.opencode/skills/freminal-vendored-crates/SKILL.md`, and add
+  its row to the `agents.md` skills table. Match the frontmatter and style of the existing
+  freminal skills. It covers: when a crate is vendored (R198.7, plus a `vendored.md` with
+  source, commit, date and why); when a vendored crate changes (a logic change bumps its
+  version in the same commit, 0.x: patch for fixes and internal changes, minor for a public
+  API change or behaviour a caller can see; comment-, test- and format-only changes are
+  exempt; update `Cargo.lock`; add a numbered `vendored.md` entry that credits any upstream
+  source); ongoing (dependency refreshes include vendored crates); reviewer checks (flag a
+  vendored-crate logic change without a version bump, and any `#[allow]` added inside a
+  vendored crate); porting from upstream (write our own code and credit the upstream PR or
+  commit).
+- **R198.10:** leave `conv2` alone. Add a `Documents/FUTURE_PLANS.md` entry recording the
+  vendoring contingency: if `conv2` is ever abandoned, vendoring is cheap (about 1,600 lines,
+  little lint debt), and the trigger is an `unmaintained` advisory or an archived repository.
+
+**Execution model.** Strictly sequential on the one branch, one commit per subtask (198.11 and
+198.12 are two commits by design; 198.15 and 198.16 may share one `docs:` commit). Each commit
+leaves `cargo xtask test` and clippy green; every commit that touches Windows code also passes
+`cargo xtask check-windows` and `check-macos`. Task 197 (`freminal-197`) changes
+`portable-pty/src/unix.rs` (`UnixMasterWriter` drop), bumps `portable-pty` to 0.9.4 and adds a
+`vendored.md` entry; this task does not touch those lines and keeps its bump at 0.10.0. The
+orchestrator merges `main` into this branch once 197 lands and resolves that conflict.
+
+**Version bumps on this branch.** `portable-pty` moves to 0.10.0 and `filedescriptor` to
+0.9.0 in the first commit that changes each one's logic; later commits on this unmerged
+branch ride on that bump (R198.8 fixes the target versions for the task as a whole).
+
+### 198.1 — Plan
+
+- **Scope:** this section; `Documents/MASTER_PLAN.md` (Task Summary and Completion Tracking
+  rows, v0.13.3 row); `Documents/PLAN_VERSION_130.md` (milestone and task tables).
+- **Done (2026-12-20).**
+
+### 198.2 — Bring `portable-pty` into the gates
+
+- **Scope:** `xtask/src/main.rs` (`LINT_PACKAGE_SCOPE` and the doc comments that describe it).
+- **What:** `LINT_PACKAGE_SCOPE` becomes `["--workspace"]`, so `check`, clippy,
+  `check-windows`, `check-macos`, `test` and the default-features run cover `portable-pty`
+  (and, from 198.5, `filedescriptor`). Doc comments stop calling it excluded. Justification:
+  R198.7(b) holds vendored crates to the workspace lints, and the Windows changes in 198.6 and
+  198.9–198.10 and the regression tests in 198.8–198.10 are only checked if a gate builds them.
+- **Verification:** `cargo xtask test`, `cargo xtask check`, `check-windows`, `check-macos`.
+- **Prohibitions:** no change to any other xtask behaviour. **Stop:** if `portable-pty` fails
+  any gate.
+
+### 198.3 — Workspace dependency versions
+
+- **Scope:** root `Cargo.toml` `[workspace.dependencies]`, `Cargo.lock`.
+- **What:** add `windows-sys = { version = "0.101.0", default-features = false }` (R198.6);
+  `libc` 0.2.191 → 0.2.192 and `serial2` 0.2.40 → 0.2.41 (R198.7(a): dependencies of the
+  vendored crates); update the duplicate-versions comment.
+- **Verification:** the suite, `cargo deny check`, `check-windows`, `check-macos`.
+
+### 198.4 — Vendor `filedescriptor`: plain import
+
+- **Scope:** new `filedescriptor/` (upstream `Cargo.toml`, `LICENSE.md`, `README.md`,
+  `src/lib.rs`, `src/unix.rs`, `src/windows.rs` at wezterm `e832d45d`, byte for byte), new
+  `filedescriptor/vendored.md`, root `Cargo.toml` (`exclude` entry only).
+- **What:** the provenance commit. The crate is not yet a member or a dependency, so the
+  build is unchanged; `vendored.md` records source, commit, date, why (R198.3) and starts an
+  empty numbered change list.
+- **Verification:** the suite (unchanged), pre-commit, `cargo xtask lint-markdown`.
+- **Prohibitions:** no edit to the upstream files in this commit. **Stop:** if a hook rejects
+  an upstream file (that needs a decision, not an edit here).
+
+### 198.5 — `filedescriptor`: workspace lints, dependencies, version 0.9.0
+
+- **Scope:** `filedescriptor/**`, root `Cargo.toml` (member, `filedescriptor` workspace dep as
+  a path dependency, `exclude` entry removed), `portable-pty/Cargo.toml` and the
+  `portable-pty` call sites only as far as the new `filedescriptor` API requires,
+  `portable-pty/vendored.md`, `Cargo.lock`, `fuzz/Cargo.lock`, `deny.toml` only if a licence
+  clarification is needed (stop first; see below).
+- **What:** edition 2024, `[lints] workspace = true`, version 0.9.0, `windows-sys` 0.101.0
+  through the workspace, every other dependency at latest (R198.7(a)). Fix every clippy finding
+  on Linux, Windows and macOS with no `#[allow]` (R198.7(b)): `conv2` for casts (a checked
+  conversion that changes a boundary's behaviour is called out in `vendored.md`), a real
+  `// SAFETY:` on every `unsafe` block (the invariant the call relies on and why it holds,
+  never a restatement), `unwrap`/`expect` replaced by the crate's error type. Add unit tests
+  for every behaviour change, and a pipe-throughput bench (`filedescriptor/benches/`) whose
+  identical source is first measured against crates.io 0.8.3 (198.17). `portable-pty` moves
+  to 0.10.0 here if its code changes (it does: the dependency source changes), with a
+  `vendored.md` entry.
+- **Verification:** the suite, clippy, `check-windows`, `check-macos`, `check-docs`,
+  `cargo deny check`, `cargo machete`.
+- **Stop:** a finding that cannot be fixed without `#[allow]` (report the exact case); a
+  `windows-sys` 0.101 API gap; `cargo deny` needing an exception.
+
+### 198.6 — `portable-pty`: `windows-sys`, upstream `55770be5a`, dependency re-check
+
+- **Scope:** `portable-pty/Cargo.toml`, `portable-pty/src/lib.rs`, `src/cmdbuilder.rs`
+  (the `ExpandEnvironmentStringsW` import only), `src/win/*.rs`, `portable-pty/vendored.md`,
+  `Cargo.lock`, `fuzz/Cargo.lock`.
+- **What:** replace every `winapi` use with `windows-sys` 0.101 (upstream `568f4ffad` as
+  reference, our own code); drop the `winapi` dependency; the manifest's stale "no
+  `[lints]`" comment and the `authors` remark follow upstream `55770be5a`; `nix` moves under
+  `cfg(unix)`; every dependency confirmed at latest (R198.7(a)). `vendored.md`: correct the
+  "Version" line and add the entries for changes already made since vendoring that it lacks
+  (echo-off `5ff39868`, `--hold` `69cac8f9`, home directory `c22978d7`, temp-file test retry
+  `cda4ee88`), plus this subtask's entries.
+- **Verification:** the suite, clippy, `check-windows`, `check-macos`.
+
+### 198.7 — `graphics_kitty.rs`: `windows-sys`, drop `winapi`
+
+- **Scope:** `freminal-terminal-emulator/src/terminal_handler/graphics_kitty.rs` (the
+  `cfg(windows)` production functions and Windows test helpers),
+  `freminal-terminal-emulator/Cargo.toml`, root `Cargo.toml` (`winapi` workspace entry
+  removed once unused), `Cargo.lock`, `fuzz/Cargo.lock`.
+- **What:** each `winapi` item replaced by its `windows-sys` 0.101 equivalent with the same
+  value and type width; the test that pins `FILE_ATTRIBUTE_REPARSE_POINT` pins it against
+  `windows-sys`. No behaviour change.
+- **Verification:** the suite, clippy, `check-windows`, `check-macos`;
+  `cargo tree -i winapi --target all -e normal` shows only `ntapi` via `sysinfo` (and
+  dev-only paths).
+
+### 198.8 — `close_random_fds`: close-on-exec instead of close (#8493/#7743)
+
+- **Scope:** `portable-pty/src/unix.rs` (`close_random_fds` and a test module; not the
+  `UnixMasterWriter` lines Task 197 changes), `portable-pty/vendored.md`, a `changelog.d/`
+  fragment.
+- **What:** set `FD_CLOEXEC` on every descriptor above 2 instead of closing it, so std's
+  exec-error pipe survives and `spawn_command` returns the exec error.
+- **Tests:** spawning an executable script whose interpreter does not exist returns `Err`
+  with `ErrorKind::NotFound`; fails before the fix.
+- **Also:** trace what freminal does with that error (`PtyInitError::Spawn` from
+  `run_terminal`) for a first tab, a new tab or split, and with `--hold`, and record what the
+  user sees here. A defect found is a cleanup entry, not a fix in this subtask.
+
+### 198.9 — Windows `search_path`: `PATHEXT` (#8499/#8284)
+
+- **Scope:** `portable-pty/src/cmdbuilder.rs`, `portable-pty/vendored.md`, a `changelog.d/`
+  fragment.
+- **What:** a pure helper that splits `PATHEXT` on `;` and drops empty entries, compiled on
+  every platform and called by the Windows `search_path`; in each `PATH` directory try
+  `<exe><ext>` for each extension first (appended, not substituted), then the bare name;
+  accept only regular files (`is_file`).
+- **Tests:** the helper on every platform (empty entries, trailing `;`, lone `.`, spaces);
+  a Windows-only `search_path` test with a temp directory (extensionless script beside a
+  `.cmd`, `pip3.12.exe`, a directory named like a candidate, an empty `PATHEXT` entry).
+
+### 198.10 — Windows `PATH`: keep the launching process's (#8200)
+
+- **Scope:** `portable-pty/src/cmdbuilder.rs` (`add_windows_registry_env` and a pure merge
+  helper), `portable-pty/vendored.md`, a `changelog.d/` fragment.
+- **What:** collect the machine and user registry `Path`; the result is the launching
+  process's `PATH` followed by the registry entries not already present, compared
+  case-insensitively, empty entries dropped; with no inherited `PATH`, the registry value.
+  The merge helper works on UTF-16 units so it compiles and is tested on every platform.
+- **Tests:** precedence kept, duplicates dropped case-insensitively, no-`PATH` fallback,
+  empty registry value, malformed UTF-16 entries kept distinct.
+
+### 198.11 — Pin the platform directories (before the `dirs` switch)
+
+- **Scope:** tests in `freminal-common/src/config.rs`, `window_state.rs`, `app_state.rs`.
+- **What:** for every function that resolves a path from `BaseDirs` (user config, log,
+  recordings, layouts, shell-integration fallback, window state, app state), a test of the
+  exact path under a controlled environment: Linux and BSD with `HOME` and each `XDG_*_HOME`
+  set to an absolute temp path, unset, and relative (ignored); macOS with `HOME`; Windows
+  against `%APPDATA%` / `%LOCALAPPDATA%`. Passes against `directories` 6.0.0.
+
+### 198.12 — `directories` → `dirs` 7.0.0 (R198.1)
+
+- **Scope:** new `freminal-common/src/base_dirs.rs` (`pub(crate)`), the three call-site files,
+  `freminal-common/Cargo.toml`, root `Cargo.toml`, `Cargo.lock`, `fuzz/Cargo.lock`.
+- **What:** a `BaseDirs` replacement built from `dirs` functions with the same `None` gate as
+  `directories` (see recon). The 198.11 tests pass unchanged.
+- **Stop:** any path differs.
+
+### 198.13 — The `freminal-vendored-crates` skill (R198.9)
+
+- **Scope:** new `.opencode/skills/freminal-vendored-crates/SKILL.md`, `agents.md` table row.
+
+### 198.14 — `conv2` contingency (R198.10)
+
+- **Scope:** `Documents/FUTURE_PLANS.md` (new B entry).
+
+### 198.15 — Benchmark catalogue
+
+- **Scope:** `.opencode/skills/freminal-bench-table/SKILL.md` (a row for the new
+  `filedescriptor` bench).
+
+### 198.16 — Gates and `winapi` tree
+
+- **What:** the full gate list on the final commit, `cargo tree -i winapi --target all -e
+  normal` recorded here.
+
+### 198.17 — Benchmarks
+
+- **What:** PTY I/O before (crates.io `filedescriptor` 0.8.3, the same bench source outside
+  the repository) and after (vendored 0.9.0), pinned with `taskset -c 12,13`, `setarch -R`,
+  PSI `some avg10` under 2; callgrind instruction counts for the deterministic read/write
+  loop. Gate 5% (`freminal-bench-table`). Results recorded here.
+
+### 198.18 — Review
+
+A `reviewer` pass over the whole branch diff against this section, with attention to
+`SAFETY:` comments that restate the code, cast replacements that change boundary behaviour,
+and error paths that used to panic and now return something a caller ignores. Every finding
+is fixed or becomes a `198.CN` entry.
+
+### Task 198 cleanup entries
+
+None yet.
