@@ -811,7 +811,7 @@ impl FileTransfers {
                 .filter_map(|spec| spec.resolved.as_ref())
                 .map(|resolved| {
                     let requested = RequestedPath::new(&resolved.shown, resolved.kind);
-                    match &resolved.through_link {
+                    match resolved.parent.through() {
                         Some(canonical) => requested.reached_through_link(canonical),
                         None => requested,
                     }

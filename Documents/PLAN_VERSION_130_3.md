@@ -3499,7 +3499,13 @@ is fixed or becomes a scheduled `102.CN` entry.
     the prompt and the listing reads elsewhere. *Fix:* the pending spec keeps the canonical
     parent shown (or that it was not reached through a link); at listing time the spec is
     refused with `ENOENT` if the canonical parent differs. *Verification:* an integration
-    test that retargets the parent after consent. *Scheduling:* after 102.C31.
+    test that retargets the parent after consent. *Scheduling:* after 102.C31. *Done
+    (2026-12-20):* `ResolvedRequest.parent` is `ShownParent::{Direct, Through(String)}`;
+    `resolve_request_as_shown` recomputes it at listing time with the C23 function and
+    refuses a spec whose parent differs (or can no longer be shown) through the uniform
+    `ENOENT`. Bypass sessions use the same path; the rig cannot retarget between their
+    resolve and listing, so only the consented case is tested. One unit test, three
+    integration tests.
   - **102.C33 — `created_directories` grows without a useful bound (R3).** *Surface:*
     `send.rs` keeps full canonical paths in a `Vec` with a linear `contains`; deep names can
     hold gigabytes and make each directory entry scan millions of paths. *Fix:* a `HashSet` of

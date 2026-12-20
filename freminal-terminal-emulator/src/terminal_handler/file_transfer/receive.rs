@@ -50,12 +50,9 @@ use std::{
 
 use conv2::ValueFrom;
 use flate2::{Compress, Compression, FlushCompress, Status};
-use freminal_common::buffer_states::{
-    consent::RequestedKind,
-    file_transfer::{
-        FtCommand, FtCompression, FtData, FtDataEnd, FtError, FtFileType, FtName, FtQuiet, FtReply,
-        FtStatus, FtTransmission, MAX_FT_DATA_BYTES, SafeString,
-    },
+use freminal_common::buffer_states::file_transfer::{
+    FtCommand, FtCompression, FtData, FtDataEnd, FtError, FtFileType, FtName, FtQuiet, FtReply,
+    FtStatus, FtTransmission, MAX_FT_DATA_BYTES, SafeString,
 };
 
 use super::super::host_fs::{HostFileError, open_regular_kitty_file};
@@ -63,7 +60,8 @@ use super::{
     budget::BudgetHold,
     fs_read::{
         Advance, Completeness, FT_LISTING_STEPS_PER_PUMP, ListedEntry, Listing, ListingLimits,
-        StepBudget, Traversal, resolve_request, wire_link_target, wire_path,
+        ResolvedRequest, StepBudget, Traversal, resolve_request, resolve_request_as_shown,
+        wire_link_target, wire_path,
     },
     fs_write::DestinationRoot,
     rsync::{DeltaGenerator, Progress, RsyncError, Signature, SignatureParser},
@@ -87,9 +85,9 @@ pub enum ListingStep {
 
 /// The requested paths of a session, until they have all been walked.
 struct Gather {
-    /// The requests not yet resolved, with their positions and the kind each
-    /// was shown to the user as.
-    pending: VecDeque<(usize, FtName, Option<RequestedKind>)>,
+    /// The requests not yet resolved, with their positions and what each was
+    /// shown to the user as: its kind and where its parent directory led.
+    pending: VecDeque<(usize, FtName, Option<ResolvedRequest>)>,
     /// Where `~` and relative names start; `None` when home is unknown.
     root: Option<DestinationRoot>,
     traversal: Traversal,
@@ -104,9 +102,13 @@ impl Gather {
                 break;
             };
             budget.spend();
-            match resolve_request(&name, self.root.as_ref()) {
+            let resolved = match &shown {
+                Some(shown) => resolve_request_as_shown(&name, self.root.as_ref(), &shown.parent),
+                None => resolve_request(&name, self.root.as_ref()),
+            };
+            match resolved {
                 Ok(path) => match shown {
-                    Some(shown) => self.traversal.add_shown_root(index, path, shown),
+                    Some(shown) => self.traversal.add_shown_root(index, path, shown.kind),
                     None => self.traversal.add_root(index, path),
                 },
                 Err(error) => {
@@ -189,7 +191,7 @@ impl ListingJob {
         let mut pending = VecDeque::with_capacity(specs.len());
         for (index, spec) in specs.into_iter().enumerate() {
             fids.push(spec.file_id);
-            pending.push_back((index, spec.name, spec.resolved.map(|found| found.kind)));
+            pending.push_back((index, spec.name, spec.resolved));
         }
         Self {
             id,

@@ -4710,6 +4710,78 @@ mod listing {
         }
     }
 
+    /// A home with `real/key` and `other/key`, a link `proj` to `real`, and a
+    /// plain file `b`; the prompt for `~/proj/key` and `~/b` has been seen and
+    /// is not yet answered.
+    fn asked_about_a_linked_parent() -> (Rig, PathBuf, ConsentId) {
+        let mut rig = Rig::asking();
+        let home = rig.home().to_path_buf();
+        for dir in ["real", "other"] {
+            fs::create_dir(home.join(dir)).unwrap_or_else(|error| panic!("dir: {error}"));
+            write_file(&home.join(dir).join("key"), dir.as_bytes());
+        }
+        write_file(&home.join("b"), b"2");
+        symlink("real", home.join("proj")).unwrap_or_else(|error| panic!("symlink: {error}"));
+        let (id, _) = asked_protocol(&mut rig, "r1", &["~/proj/key", "~/b"]);
+        (rig, home, id)
+    }
+
+    /// The replies of a listing in which the first request is refused and the
+    /// second is listed.
+    fn assert_only_the_second_is_listed(got: &[String], home: &Path) {
+        assert_eq!(got.len(), 4, "OK, the refusal, one entry, the end: {got:?}");
+        assert_eq!(got[0], status("r1", None, "OK"));
+        assert_eq!(got[1], status("r1", Some("f1"), NOT_FOUND));
+        assert!(is_entry(got[2].as_bytes()));
+        assert!(pairs(got[2].as_bytes()).contains(&("fid".to_owned(), "f2".to_owned())));
+        assert_eq!(got[3], done("r1", home));
+    }
+
+    #[test]
+    fn a_link_retargeted_after_consent_is_refused_and_the_rest_is_listed() {
+        let (mut rig, home, id) = asked_about_a_linked_parent();
+
+        fs::remove_file(home.join("proj")).unwrap_or_else(|error| panic!("remove: {error}"));
+        symlink("other", home.join("proj")).unwrap_or_else(|error| panic!("symlink: {error}"));
+        rig.answer(id, ConsentDecision::Allowed);
+        let got: Vec<String> = rig.replies().iter().map(|raw| text(raw)).collect();
+
+        assert_only_the_second_is_listed(&got, &home);
+    }
+
+    #[test]
+    fn a_direct_path_whose_parent_became_a_link_after_consent_is_refused() {
+        let mut rig = Rig::asking();
+        let home = rig.home().to_path_buf();
+        fs::create_dir(home.join("d")).unwrap_or_else(|error| panic!("dir: {error}"));
+        write_file(&home.join("d/key"), b"1");
+        fs::create_dir(home.join("elsewhere")).unwrap_or_else(|error| panic!("dir: {error}"));
+        write_file(&home.join("elsewhere/key"), b"x");
+        write_file(&home.join("b"), b"2");
+        let (id, _) = asked_protocol(&mut rig, "r1", &["~/d/key", "~/b"]);
+
+        fs::remove_dir_all(home.join("d")).unwrap_or_else(|error| panic!("remove: {error}"));
+        symlink("elsewhere", home.join("d")).unwrap_or_else(|error| panic!("symlink: {error}"));
+        rig.answer(id, ConsentDecision::Allowed);
+        let got: Vec<String> = rig.replies().iter().map(|raw| text(raw)).collect();
+
+        assert_only_the_second_is_listed(&got, &home);
+    }
+
+    #[test]
+    fn a_linked_parent_that_is_unchanged_is_listed_as_written() {
+        let (mut rig, home, id) = asked_about_a_linked_parent();
+
+        rig.answer(id, ConsentDecision::Allowed);
+        let got: Vec<String> = rig.replies().iter().map(|raw| text(raw)).collect();
+
+        assert_eq!(got.len(), 4, "OK, two entries, the end: {got:?}");
+        assert_eq!(
+            decoded(got[1].as_bytes(), "n"),
+            Some(format!("{}/proj/key", home.display()))
+        );
+    }
+
     #[test]
     fn an_existing_path_too_long_to_show_in_full_is_marked_and_refused_at_listing() {
         let mut rig = Rig::asking();

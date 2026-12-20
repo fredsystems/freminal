@@ -242,15 +242,47 @@ pub struct ResolvedRequest {
     pub shown: String,
     /// What was there.
     pub kind: RequestedKind,
-    /// The full path that is really read, when a directory above the path is a
-    /// symbolic link (the canonical parent joined with the final name). `None`
-    /// when the directory part is as written, when the path itself is the link
-    /// (it is sent as a link and not followed), and for a path that is skipped.
-    pub through_link: Option<String>,
+    /// Whether the directory part of the path was a symbolic link, and where
+    /// the path really is when it was.
+    pub parent: ShownParent,
+}
+
+/// Where the parent directory of a requested path led when the user was shown
+/// the request. The listing resolves it again and refuses the path when the
+/// answer is different, so a link retargeted after consent is not followed.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ShownParent {
+    /// The directory part is as written, or the path is the link itself (it is
+    /// sent as a link and not followed), or the path is skipped.
+    Direct,
+    /// A directory above the path is a symbolic link: the full path that is
+    /// really read (the canonical parent joined with the final name).
+    Through(String),
+}
+
+impl ShownParent {
+    /// The real path, when the parent was a link.
+    #[must_use]
+    pub fn through(&self) -> Option<&str> {
+        match self {
+            Self::Direct => None,
+            Self::Through(canonical) => Some(canonical),
+        }
+    }
+}
+
+impl std::fmt::Debug for ShownParent {
+    /// The variant only: the real path is a local path.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Direct => f.write_str("Direct"),
+            Self::Through(_) => f.write_str("Through(..)"),
+        }
+    }
 }
 
 impl std::fmt::Debug for ResolvedRequest {
-    /// The kind only: `shown` and `through_link` are local paths.
+    /// The kind only: `shown` and `parent` are local paths.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ResolvedRequest")
             .field("kind", &self.kind)
@@ -280,8 +312,8 @@ pub fn look_at_request(name: &FtName, root: Option<&DestinationRoot>) -> Option<
     // A path whose escaped form cannot be shown in full is never read: the
     // listing compares against this kind and refuses it.
     let resolved_cut = found
-        .through_link
-        .as_deref()
+        .parent
+        .through()
         .is_some_and(|canonical| ShownPath::new(canonical).fit() == PathFit::Cut);
     if resolved_cut || ShownPath::new(&found.shown).fit() == PathFit::Cut {
         found.kind = RequestedKind::TooLongToShow;
@@ -297,7 +329,7 @@ fn look_at_valid(name: &FtName, root: Option<&DestinationRoot>) -> Option<Resolv
     let skipped = || ResolvedRequest {
         shown: text.clone(),
         kind: RequestedKind::Skipped,
-        through_link: None,
+        parent: ShownParent::Direct,
     };
     let Ok((path, canonical_parent)) = resolve_with_parent(text, root) else {
         return Some(skipped());
@@ -312,20 +344,45 @@ fn look_at_valid(name: &FtName, root: Option<&DestinationRoot>) -> Option<Resolv
             RequestedKind::Skipped
         }
     };
-    let through_link = match (
+    let parent = match (
         kind,
         reached_through_link(&path, canonical_parent.as_deref()),
     ) {
-        (RequestedKind::Skipped, _) | (_, ThroughLink::No) => None,
-        (_, ThroughLink::To(canonical)) => Some(canonical),
+        (RequestedKind::Skipped, _) | (_, ThroughLink::No) => ShownParent::Direct,
+        (_, ThroughLink::To(canonical)) => ShownParent::Through(canonical),
         // Reading it would read a path the user cannot be shown.
         (_, ThroughLink::Unshowable) => return Some(skipped()),
     };
     Some(ResolvedRequest {
         shown,
         kind,
-        through_link,
+        parent,
     })
+}
+
+/// [`resolve_request`] for a path the user was shown: the same path, unless
+/// its parent directory leads somewhere other than `shown` says. A link
+/// retargeted (or put in place) after the prompt would otherwise make the
+/// listing read a file the user never saw. The error is for the debug log;
+/// the client is told only that the path does not exist.
+pub fn resolve_request_as_shown(
+    name: &FtName,
+    root: Option<&DestinationRoot>,
+    shown: &ShownParent,
+) -> Result<PathBuf, FtError> {
+    let FtName::Valid(text) = name else {
+        return Err(FtError::InvalidName);
+    };
+    let (path, canonical_parent) = resolve_with_parent(text, root)?;
+    let now = match reached_through_link(&path, canonical_parent.as_deref()) {
+        ThroughLink::No => ShownParent::Direct,
+        ThroughLink::To(canonical) => ShownParent::Through(canonical),
+        ThroughLink::Unshowable => return Err(FtError::PathRefused),
+    };
+    if now != *shown {
+        return Err(FtError::PathRefused);
+    }
+    Ok(path)
 }
 
 /// Whether the directory part of a requested path is a symbolic link, and
@@ -1636,7 +1693,7 @@ mod tests {
                 Some(ResolvedRequest {
                     shown: format!("{base}/{tail}"),
                     kind,
-                    through_link: None,
+                    parent: ShownParent::Direct,
                 }),
                 "{name}"
             );
@@ -1653,7 +1710,7 @@ mod tests {
             Some(ResolvedRequest {
                 shown: "/proc/self/mem".to_owned(),
                 kind: RequestedKind::Skipped,
-                through_link: None,
+                parent: ShownParent::Direct,
             })
         );
     }
@@ -1681,8 +1738,8 @@ mod tests {
         assert_eq!(found.shown, format!("{}/proj/key", real.display()));
         assert_eq!(found.kind, RequestedKind::File);
         assert_eq!(
-            found.through_link,
-            Some(format!("{}/secret/key", real.display()))
+            found.parent,
+            ShownParent::Through(format!("{}/secret/key", real.display()))
         );
         drop(home);
     }
@@ -1703,7 +1760,7 @@ mod tests {
             let found =
                 look_at_request(&FtName::Valid(name.to_owned()), Some(&root)).expect("looked");
             assert_eq!(found.kind, kind, "{name}");
-            assert_eq!(found.through_link, None, "{name}");
+            assert_eq!(found.parent, ShownParent::Direct, "{name}");
         }
         drop(home);
     }
@@ -1720,7 +1777,50 @@ mod tests {
             look_at_request(&FtName::Valid("~/proj/gone".to_owned()), Some(&root)).expect("looked");
 
         assert_eq!(found.kind, RequestedKind::Skipped);
-        assert_eq!(found.through_link, None);
+        assert_eq!(found.parent, ShownParent::Direct);
+        drop(home);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_request_resolves_as_shown_only_while_its_parent_leads_where_it_did() {
+        let (home, real) = real_home();
+        for dir in ["a", "b"] {
+            fs::create_dir(real.join(dir)).expect("dir");
+            fs::write(real.join(dir).join("key"), b"x").expect("file");
+        }
+        std::os::unix::fs::symlink("a", real.join("proj")).expect("symlink");
+        let root = DestinationRoot::new(&real).expect("root");
+        let name = FtName::Valid("~/proj/key".to_owned());
+        let shown = look_at_request(&name, Some(&root)).expect("looked").parent;
+        assert_eq!(
+            shown,
+            ShownParent::Through(format!("{}/a/key", real.display()))
+        );
+
+        assert!(resolve_request_as_shown(&name, Some(&root), &shown).is_ok());
+        assert_eq!(
+            resolve_request_as_shown(&name, Some(&root), &ShownParent::Direct),
+            Err(FtError::PathRefused),
+            "shown direct, now through a link"
+        );
+
+        fs::remove_file(real.join("proj")).expect("remove");
+        std::os::unix::fs::symlink("b", real.join("proj")).expect("symlink");
+        assert_eq!(
+            resolve_request_as_shown(&name, Some(&root), &shown),
+            Err(FtError::PathRefused),
+            "the link now leads elsewhere"
+        );
+
+        fs::remove_file(real.join("proj")).expect("remove");
+        fs::create_dir(real.join("proj")).expect("dir");
+        fs::write(real.join("proj/key"), b"x").expect("file");
+        assert_eq!(
+            resolve_request_as_shown(&name, Some(&root), &shown),
+            Err(FtError::PathRefused),
+            "shown through a link, now a plain directory"
+        );
         drop(home);
     }
 
@@ -1743,10 +1843,10 @@ mod tests {
         let request = ResolvedRequest {
             shown: "/secret/place".to_owned(),
             kind: RequestedKind::File,
-            through_link: Some("/hidden/place".to_owned()),
+            parent: ShownParent::Through("/hidden/place".to_owned()),
         };
 
-        let text = format!("{request:?}");
+        let text = format!("{request:?} {:?}", request.parent);
         assert!(!text.contains("secret") && !text.contains("hidden"));
     }
 
