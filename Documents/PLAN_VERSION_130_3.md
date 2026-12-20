@@ -4950,6 +4950,9 @@ branch ride on that bump (R198.8 fixes the target versions for the task as a who
 - **Verification:** the suite (unchanged), pre-commit, `cargo xtask lint-markdown`.
 - **Prohibitions:** no edit to the upstream files in this commit. **Stop:** if a hook rejects
   an upstream file (that needs a decision, not an edit here).
+- **Done (2026-12-20).** `src/*.rs` and `Cargo.toml` verbatim except the manifest's
+  `readme` line; `LICENSE.md` kept byte for byte as `LICENSE` and the generated `README.md`
+  left out, because markdownlint and tombi reject them. Both recorded in `vendored.md`.
 
 ### 198.5 — `filedescriptor`: workspace lints, dependencies, version 0.9.0
 
@@ -4972,6 +4975,17 @@ branch ride on that bump (R198.8 fixes the target versions for the task as a who
   `cargo deny check`, `cargo machete`.
 - **Stop:** a finding that cannot be fixed without `#[allow]` (report the exact case); a
   `windows-sys` 0.101 API gap; `cargo deny` needing an exception.
+- **Done (2026-12-20).** Every finding fixed with no `allow` on Linux, Windows and macOS.
+  Behaviour changes, each recorded in `filedescriptor/vendored.md` (11 entries):
+  - poll timeouts saturate;
+  - Windows I/O lengths clamp instead of truncating;
+  - a `WSAStartup` failure is an error rather than a panic;
+  - the macOS `select` path's `unwrap` became an error.
+  No public signature changed, so `portable-pty` needed no call-site edit. It is now 0.10.0.
+  Its `winapi` dependency gained the `processenv` and `winerror` features, which it had only
+  had through the crates.io `filedescriptor`'s feature unification (removed with `winapi` in
+  198.6). 13 unit tests and 6 doctests; break-check done on the timeout saturation. Suite
+  (16,248), clippy, `check-windows`, `check-macos`, `check-docs`, machete and deny green.
 
 ### 198.6 — `portable-pty`: `windows-sys`, upstream `55770be5a`, dependency re-check
 

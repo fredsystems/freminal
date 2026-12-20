@@ -1,6 +1,6 @@
 [package]
 name = "portable-pty"
-version = "0.9.3"
+version = "0.10.0"
 # Originally authored by Wez Furlong as part of wezterm; the `authors` key is
 # deprecated by Cargo, so attribution is retained here as a comment.
 edition.workspace = true
@@ -37,7 +37,9 @@ winapi = { workspace = true, features = [
   "fileapi",
   "handleapi",
   "namedpipeapi",
+  "processenv",
   "synchapi",
+  "winerror",
   "winuser",
 ] }
 winreg.workspace = true

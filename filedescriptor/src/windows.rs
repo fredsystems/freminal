@@ -1,30 +1,32 @@
 use crate::{
     AsRawFileDescriptor, AsRawSocketDescriptor, Error, FileDescriptor, FromRawFileDescriptor,
-    FromRawSocketDescriptor, IntoRawFileDescriptor, IntoRawSocketDescriptor, OwnedHandle, Pipe,
-    Result, StdioDescriptor,
+    FromRawSocketDescriptor, HandleType, IntoRawFileDescriptor, IntoRawSocketDescriptor,
+    OwnedHandle, Pipe, Result, StdioDescriptor, clamp_len_i32, clamp_len_u32,
 };
 use std::io::{self, Error as IoError};
 use std::os::windows::prelude::*;
 use std::ptr;
-use std::sync::Once;
+use std::sync::OnceLock;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Networking::WinSock::{
-    accept, bind, closesocket, connect, getsockname, getsockopt, htonl, ioctlsocket, listen, recv,
-    send, WSAGetLastError, WSAPoll, WSASocketW, WSAStartup, ADDRESS_FAMILY, AF_INET, FIONBIO,
-    INADDR_LOOPBACK, INVALID_SOCKET, SOCKADDR_IN, SOCKET, SOCK_STREAM, SOL_SOCKET, SO_ERROR,
-    WSADATA, WSAENOTSOCK, WSA_FLAG_NO_HANDLE_INHERIT,
+    ADDRESS_FAMILY, AF_INET, FIONBIO, INADDR_LOOPBACK, INVALID_SOCKET, SO_ERROR, SOCK_STREAM,
+    SOCKADDR, SOCKADDR_IN, SOCKET, SOL_SOCKET, WSA_FLAG_NO_HANDLE_INHERIT, WSADATA, WSAENOTSOCK,
+    WSAGetLastError, WSAPoll, WSASocketW, WSAStartup, accept, bind, closesocket, connect,
+    getsockname, getsockopt, htonl, ioctlsocket, listen, recv, send,
 };
 pub use windows_sys::Win32::Networking::WinSock::{
     POLLERR, POLLHUP, POLLIN, POLLOUT, WSAPOLLFD as pollfd,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileType, ReadFile, WriteFile, FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE,
+    FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType, ReadFile, WriteFile,
 };
-use windows_sys::Win32::System::Console::{GetStdHandle, SetStdHandle};
+use windows_sys::Win32::System::Console::{
+    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+};
 use windows_sys::Win32::System::Pipes::{CreatePipe, GetNamedPipeInfo};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -38,23 +40,41 @@ pub type RawFileDescriptor = RawHandle;
 /// for avoiding using `cfg` blocks in platform independent code.
 pub type SocketDescriptor = SOCKET;
 
-const STD_INPUT_HANDLE: u32 = 4294967286; // -10
-const STD_OUTPUT_HANDLE: u32 = 4294967285; // -11
-const STD_ERROR_HANDLE: u32 = 4294967284; // -12
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HandleType {
-    Char,
-    Disk,
-    Pipe,
-    Socket,
-    Unknown,
+/// Reinterprets a handle as a winsock `SOCKET`. A `SOCKET` is a kernel handle
+/// stored as an integer, so the address is exposed rather than cast.
+fn socket_from_handle(handle: RawHandle) -> SOCKET {
+    handle.expose_provenance()
 }
 
-impl Default for HandleType {
-    fn default() -> Self {
-        HandleType::Unknown
-    }
+/// The inverse of [`socket_from_handle`].
+const fn handle_from_socket(socket: SOCKET) -> RawHandle {
+    ptr::with_exposed_provenance_mut(socket)
+}
+
+/// Converts the `u64` std uses for raw sockets into a `SOCKET`. A value that
+/// does not fit cannot name a socket on this target, so it becomes
+/// `INVALID_SOCKET`, which `OwnedHandle` never closes or duplicates.
+fn socket_from_raw_socket(raw: RawSocket) -> SOCKET {
+    SOCKET::try_from(raw).unwrap_or(INVALID_SOCKET)
+}
+
+/// The inverse of [`socket_from_raw_socket`]. A `SOCKET` always fits a
+/// `u64`; the fallback only exists so no conversion can panic.
+fn raw_socket_from_socket(socket: SOCKET) -> RawSocket {
+    RawSocket::try_from(socket).unwrap_or(RawSocket::MAX)
+}
+
+/// The size of `T` as the `u32` a Windows structure-size field takes. The
+/// structures passed here are a few dozen bytes, so the saturating fallback is
+/// unreachable; it exists so no conversion can panic.
+fn size_u32<T>() -> u32 {
+    u32::try_from(std::mem::size_of::<T>()).unwrap_or(u32::MAX)
+}
+
+/// The size of `T` as the `i32` winsock length arguments take; see
+/// [`size_u32`].
+fn size_i32<T>() -> i32 {
+    i32::try_from(std::mem::size_of::<T>()).unwrap_or(i32::MAX)
 }
 
 impl<T: AsRawHandle> AsRawFileDescriptor for T {
@@ -71,29 +91,41 @@ impl<T: IntoRawHandle> IntoRawFileDescriptor for T {
 
 impl<T: FromRawHandle> FromRawFileDescriptor for T {
     unsafe fn from_raw_file_descriptor(handle: RawHandle) -> Self {
-        Self::from_raw_handle(handle)
+        // SAFETY: the caller of this unsafe trait method guarantees `handle`
+        // is an open handle that nothing else closes, which is the contract
+        // `from_raw_handle` requires.
+        unsafe { Self::from_raw_handle(handle) }
     }
 }
 
 impl<T: AsRawSocket> AsRawSocketDescriptor for T {
     fn as_socket_descriptor(&self) -> SocketDescriptor {
-        self.as_raw_socket() as SocketDescriptor
+        socket_from_raw_socket(self.as_raw_socket())
     }
 }
 
 impl<T: IntoRawSocket> IntoRawSocketDescriptor for T {
     fn into_socket_descriptor(self) -> SocketDescriptor {
-        self.into_raw_socket() as SocketDescriptor
+        socket_from_raw_socket(self.into_raw_socket())
     }
 }
 
 impl<T: FromRawSocket> FromRawSocketDescriptor for T {
     unsafe fn from_socket_descriptor(handle: SocketDescriptor) -> Self {
-        Self::from_raw_socket(handle as _)
+        // SAFETY: the caller of this unsafe trait method guarantees `handle`
+        // is an open socket that nothing else closes, which is the contract
+        // `from_raw_socket` requires.
+        unsafe { Self::from_raw_socket(raw_socket_from_socket(handle)) }
     }
 }
 
+// SAFETY: an `OwnedHandle` is a Windows kernel object reference. Handles are
+// process-wide values, not tied to the creating thread, and `CloseHandle` /
+// `closesocket` may be called from any thread, so moving one between threads
+// is sound.
 unsafe impl Send for OwnedHandle {}
+// SAFETY: `OwnedHandle` has no interior mutability; the only operations
+// reachable through `&self` pass the handle value to thread-safe Win32 calls.
 unsafe impl Sync for OwnedHandle {}
 
 impl OwnedHandle {
@@ -105,7 +137,8 @@ impl OwnedHandle {
     }
 
     pub(crate) fn probe_handle_type(handle: RawHandle) -> HandleType {
-        let handle = handle as HANDLE;
+        // SAFETY: `GetFileType` accepts any handle value and reports
+        // `FILE_TYPE_UNKNOWN` for one that is not valid.
         match unsafe { GetFileType(handle) } {
             FILE_TYPE_CHAR => HandleType::Char,
             FILE_TYPE_DISK => HandleType::Disk,
@@ -115,26 +148,38 @@ impl OwnedHandle {
                 let mut out_buf = 0;
                 let mut in_buf = 0;
                 let mut inst = 0;
-                if unsafe {
-                    GetNamedPipeInfo(handle, &mut flags, &mut out_buf, &mut in_buf, &mut inst)
-                } != 0
-                {
+                // SAFETY: the four out-pointers refer to live local integers
+                // of the types `GetNamedPipeInfo` writes.
+                let is_named_pipe = unsafe {
+                    GetNamedPipeInfo(
+                        handle,
+                        &raw mut flags,
+                        &raw mut out_buf,
+                        &raw mut in_buf,
+                        &raw mut inst,
+                    )
+                } != 0;
+                if is_named_pipe {
                     HandleType::Pipe
                 } else {
                     // It's probably a socket, but it may be a special device used
                     // when piping between WSL and native win32 apps.
-                    let mut err = 0;
-                    let mut errsize = std::mem::size_of_val(&err) as _;
-                    if unsafe {
+                    let mut err = 0_i32;
+                    let mut errsize = size_i32::<i32>();
+                    // SAFETY: `optval` points at the live local `err`, which is
+                    // `errsize` bytes long, and `optlen` at the live local
+                    // `errsize`.
+                    let not_a_socket = unsafe {
                         getsockopt(
-                            handle as _,
+                            socket_from_handle(handle),
                             SOL_SOCKET,
                             SO_ERROR,
-                            &mut err as *mut _ as *mut _,
-                            &mut errsize,
+                            (&raw mut err).cast(),
+                            &raw mut errsize,
                         ) != 0
                             && WSAGetLastError() == WSAENOTSOCK
-                    } {
+                    };
+                    if not_a_socket {
                         HandleType::Pipe
                     } else {
                         HandleType::Socket
@@ -156,12 +201,17 @@ impl OwnedHandle {
 
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
-        if self.handle != INVALID_HANDLE_VALUE as _ && !self.handle.is_null() {
+        if self.handle != INVALID_HANDLE_VALUE && !self.handle.is_null() {
+            let is_socket = self.is_socket_handle();
+            // SAFETY: `self.handle` is a valid handle owned by this
+            // `OwnedHandle` (`into_raw_handle` forgets `self` before handing it
+            // out), and drop runs once, so it is closed exactly once, with the
+            // close function matching its kind.
             unsafe {
-                if self.is_socket_handle() {
-                    closesocket(self.handle as _);
+                if is_socket {
+                    closesocket(socket_from_handle(self.handle));
                 } else {
-                    CloseHandle(self.handle as _);
+                    CloseHandle(self.handle);
                 }
             };
         }
@@ -170,7 +220,7 @@ impl Drop for OwnedHandle {
 
 impl FromRawHandle for OwnedHandle {
     unsafe fn from_raw_handle(handle: RawHandle) -> Self {
-        OwnedHandle {
+        Self {
             handle,
             handle_type: Self::probe_handle_type(handle),
         }
@@ -181,8 +231,8 @@ impl OwnedHandle {
     #[inline]
     pub(crate) fn dup_impl<F: AsRawFileDescriptor>(f: &F, handle_type: HandleType) -> Result<Self> {
         let handle = f.as_raw_file_descriptor();
-        if handle == INVALID_HANDLE_VALUE as _ || handle.is_null() {
-            return Ok(OwnedHandle {
+        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            return Ok(Self {
                 handle,
                 handle_type,
             });
@@ -190,14 +240,20 @@ impl OwnedHandle {
 
         let handle_type = Self::probe_handle_type_if_unknown(handle, handle_type);
 
+        // SAFETY: `GetCurrentProcess` returns a pseudo-handle and takes no
+        // arguments.
         let proc = unsafe { GetCurrentProcess() };
-        let mut duped = INVALID_HANDLE_VALUE;
+        let mut duped: HANDLE = INVALID_HANDLE_VALUE;
+        // SAFETY: `handle` was checked above to be neither null nor
+        // `INVALID_HANDLE_VALUE`, both process handles are the current-process
+        // pseudo-handle, and `duped` is a live local the duplicate is written
+        // to.
         let ok = unsafe {
             DuplicateHandle(
                 proc,
-                handle as *mut _,
+                handle,
                 proc,
-                &mut duped,
+                &raw mut duped,
                 0,
                 0, // not inheritable
                 DUPLICATE_SAME_ACCESS,
@@ -206,8 +262,8 @@ impl OwnedHandle {
         if ok == 0 {
             Err(IoError::last_os_error().into())
         } else {
-            Ok(OwnedHandle {
-                handle: duped as *mut _,
+            Ok(Self {
+                handle: duped,
                 handle_type,
             })
         }
@@ -233,6 +289,8 @@ impl FileDescriptor {
     pub(crate) fn as_stdio_impl(&self) -> Result<std::process::Stdio> {
         let duped = self.handle.try_clone()?;
         let handle = duped.into_raw_handle();
+        // SAFETY: `handle` was just released by `into_raw_handle`, so it is
+        // open and owned by nothing else; `Stdio` takes over closing it.
         let stdio = unsafe { std::process::Stdio::from_raw_handle(handle) };
         Ok(stdio)
     }
@@ -240,6 +298,8 @@ impl FileDescriptor {
     #[inline]
     pub(crate) fn into_stdio_impl(self) -> std::process::Stdio {
         let handle = self.into_raw_handle();
+        // SAFETY: `handle` was just released by `into_raw_handle`, so it is
+        // open and owned by nothing else; `Stdio` takes over closing it.
         unsafe { std::process::Stdio::from_raw_handle(handle) }
     }
 
@@ -247,6 +307,8 @@ impl FileDescriptor {
     pub(crate) fn as_file_impl(&self) -> Result<std::fs::File> {
         let duped = self.handle.try_clone()?;
         let handle = duped.into_raw_handle();
+        // SAFETY: `handle` was just released by `into_raw_handle`, so it is
+        // open and owned by nothing else; `File` takes over closing it.
         let stdio = unsafe { std::fs::File::from_raw_handle(handle) };
         Ok(stdio)
     }
@@ -257,12 +319,14 @@ impl FileDescriptor {
             return Err(Error::OnlySocketsNonBlocking);
         }
 
-        let mut on = if non_blocking { 1 } else { 0 };
-        let res = unsafe { ioctlsocket(self.as_raw_socket() as SOCKET, FIONBIO, &mut on) };
-        if res != 0 {
-            Err(Error::FionBio(std::io::Error::last_os_error()))
-        } else {
+        let mut on = u32::from(non_blocking);
+        // SAFETY: the descriptor was just confirmed to be a socket, and
+        // `argp` points at the live local `on`, which `FIONBIO` reads.
+        let res = unsafe { ioctlsocket(self.as_socket_descriptor(), FIONBIO, &raw mut on) };
+        if res == 0 {
             Ok(())
+        } else {
+            Err(Error::FionBio(std::io::Error::last_os_error()))
         }
     }
 
@@ -276,11 +340,19 @@ impl FileDescriptor {
             StdioDescriptor::Stderr => STD_ERROR_HANDLE,
         };
 
-        let raw_std_handle = unsafe { GetStdHandle(std_handle) } as *mut _;
-        let std_original = unsafe { FileDescriptor::from_raw_handle(raw_std_handle) };
+        // SAFETY: `GetStdHandle` takes one of the three standard-stream ids
+        // and returns the process's handle for it, or a null/invalid value.
+        let raw_std_handle = unsafe { GetStdHandle(std_handle) };
+        // SAFETY: this wraps the process's own standard handle so it can be
+        // handed back to the caller, which is the documented behaviour of
+        // `redirect_stdio`; `OwnedHandle` tolerates null and invalid values.
+        let std_original = unsafe { Self::from_raw_handle(raw_std_handle) };
 
         let cloned_handle = OwnedHandle::dup(f)?;
-        if unsafe { SetStdHandle(std_handle, cloned_handle.into_raw_handle() as *mut _) } == 0 {
+        // SAFETY: the handle given to `SetStdHandle` was just released by
+        // `into_raw_handle`, so it is open and now owned by the process's
+        // standard-stream slot.
+        if unsafe { SetStdHandle(std_handle, cloned_handle.into_raw_handle()) } == 0 {
             Err(Error::SetStdHandle(std::io::Error::last_os_error()))
         } else {
             Ok(std_original)
@@ -301,9 +373,11 @@ impl AsRawHandle for FileDescriptor {
 }
 
 impl FromRawHandle for FileDescriptor {
-    unsafe fn from_raw_handle(handle: RawHandle) -> FileDescriptor {
+    unsafe fn from_raw_handle(handle: RawHandle) -> Self {
         Self {
-            handle: OwnedHandle::from_raw_handle(handle),
+            // SAFETY: the caller of this unsafe trait method guarantees
+            // `handle` is an open handle that nothing else closes.
+            handle: unsafe { OwnedHandle::from_raw_handle(handle) },
         }
     }
 }
@@ -312,7 +386,7 @@ impl IntoRawSocket for FileDescriptor {
     fn into_raw_socket(self) -> RawSocket {
         // FIXME: this isn't a guaranteed conversion!
         debug_assert!(self.handle.is_socket_handle());
-        self.handle.into_raw_handle() as RawSocket
+        raw_socket_from_socket(socket_from_handle(self.handle.into_raw_handle()))
     }
 }
 
@@ -320,20 +394,26 @@ impl AsRawSocket for FileDescriptor {
     fn as_raw_socket(&self) -> RawSocket {
         // FIXME: this isn't a guaranteed conversion!
         debug_assert!(self.handle.is_socket_handle());
-        self.handle.as_raw_handle() as RawSocket
+        raw_socket_from_socket(socket_from_handle(self.handle.as_raw_handle()))
     }
 }
 
 impl AsSocket for FileDescriptor {
     fn as_socket(&self) -> BorrowedSocket<'_> {
+        // SAFETY: the socket stays open for as long as `self` lives, and the
+        // returned borrow cannot outlive `&self`.
         unsafe { BorrowedSocket::borrow_raw(self.as_raw_socket()) }
     }
 }
 
 impl FromRawSocket for FileDescriptor {
-    unsafe fn from_raw_socket(handle: RawSocket) -> FileDescriptor {
+    unsafe fn from_raw_socket(handle: RawSocket) -> Self {
         Self {
-            handle: OwnedHandle::from_raw_handle(handle as RawHandle),
+            // SAFETY: the caller of this unsafe trait method guarantees
+            // `handle` is an open socket that nothing else closes.
+            handle: unsafe {
+                OwnedHandle::from_raw_handle(handle_from_socket(socket_from_raw_socket(handle)))
+            },
         }
     }
 }
@@ -344,27 +424,31 @@ impl io::Read for FileDescriptor {
             // It's important to use the winsock functions to read/write
             // even though ReadFile and WriteFile technically work; only
             // the winsock functions respect non-blocking mode.
+            //
+            // SAFETY: the descriptor is an open socket owned by `self`, and
+            // `buf` is a live writable allocation of at least the clamped
+            // length.
             let num_read = unsafe {
                 recv(
                     self.as_socket_descriptor(),
-                    buf.as_mut_ptr() as *mut _,
-                    buf.len() as _,
+                    buf.as_mut_ptr(),
+                    clamp_len_i32(buf.len()),
                     0,
                 )
             };
-            if num_read < 0 {
-                Err(IoError::last_os_error())
-            } else {
-                Ok(num_read as usize)
-            }
+            usize::try_from(num_read).map_err(|_| IoError::last_os_error())
         } else {
-            let mut num_read = 0;
+            let mut num_read = 0_u32;
+            // SAFETY: the handle is an open handle owned by `self`, `buf` is a
+            // live writable allocation of at least the clamped length,
+            // `num_read` is a live local, and a null `OVERLAPPED` selects
+            // synchronous I/O.
             let ok = unsafe {
                 ReadFile(
-                    self.handle.as_raw_handle() as *mut _,
-                    buf.as_mut_ptr() as *mut _,
-                    buf.len() as _,
-                    &mut num_read,
+                    self.handle.as_raw_handle(),
+                    buf.as_mut_ptr(),
+                    clamp_len_u32(buf.len()),
+                    &raw mut num_read,
                     ptr::null_mut(),
                 )
             };
@@ -376,7 +460,7 @@ impl io::Read for FileDescriptor {
                     Err(err)
                 }
             } else {
-                Ok(num_read as usize)
+                usize::try_from(num_read).map_err(|e| IoError::new(io::ErrorKind::InvalidData, e))
             }
         }
     }
@@ -385,34 +469,37 @@ impl io::Read for FileDescriptor {
 impl io::Write for FileDescriptor {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if self.handle.is_socket_handle() {
+            // SAFETY: the descriptor is an open socket owned by `self`, and
+            // `buf` is a live readable allocation of at least the clamped
+            // length.
             let num_wrote = unsafe {
                 send(
                     self.as_socket_descriptor(),
-                    buf.as_ptr() as *const _,
-                    buf.len() as _,
+                    buf.as_ptr(),
+                    clamp_len_i32(buf.len()),
                     0,
                 )
             };
-            if num_wrote < 0 {
-                Err(IoError::last_os_error())
-            } else {
-                Ok(num_wrote as usize)
-            }
+            usize::try_from(num_wrote).map_err(|_| IoError::last_os_error())
         } else {
-            let mut num_wrote = 0;
+            let mut num_wrote = 0_u32;
+            // SAFETY: the handle is an open handle owned by `self`, `buf` is a
+            // live readable allocation of at least the clamped length,
+            // `num_wrote` is a live local, and a null `OVERLAPPED` selects
+            // synchronous I/O.
             let ok = unsafe {
                 WriteFile(
-                    self.handle.as_raw_handle() as *mut _,
-                    buf.as_ptr() as *const _,
-                    buf.len() as u32,
-                    &mut num_wrote,
+                    self.handle.as_raw_handle(),
+                    buf.as_ptr(),
+                    clamp_len_u32(buf.len()),
+                    &raw mut num_wrote,
                     ptr::null_mut(),
                 )
             };
             if ok == 0 {
                 Err(IoError::last_os_error())
             } else {
-                Ok(num_wrote as usize)
+                usize::try_from(num_wrote).map_err(|e| IoError::new(io::ErrorKind::InvalidData, e))
             }
         }
     }
@@ -422,27 +509,34 @@ impl io::Write for FileDescriptor {
 }
 
 impl Pipe {
-    pub fn new() -> Result<Pipe> {
-        let mut sa = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+    /// Creates an anonymous pipe whose handles are not inheritable.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operating system cannot create the pipe.
+    pub fn new() -> Result<Self> {
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: size_u32::<SECURITY_ATTRIBUTES>(),
             lpSecurityDescriptor: ptr::null_mut(),
             bInheritHandle: 0,
         };
-        let mut read: HANDLE = INVALID_HANDLE_VALUE as _;
-        let mut write: HANDLE = INVALID_HANDLE_VALUE as _;
-        if unsafe { CreatePipe(&mut read, &mut write, &mut sa, 0) } == 0 {
+        let mut read: HANDLE = INVALID_HANDLE_VALUE;
+        let mut write: HANDLE = INVALID_HANDLE_VALUE;
+        // SAFETY: `read`, `write` and `sa` are live locals of the types
+        // `CreatePipe` reads and writes.
+        if unsafe { CreatePipe(&raw mut read, &raw mut write, &raw const sa, 0) } == 0 {
             Err(Error::Pipe(IoError::last_os_error()))
         } else {
-            Ok(Pipe {
+            Ok(Self {
                 read: FileDescriptor {
                     handle: OwnedHandle {
-                        handle: read as _,
+                        handle: read,
                         handle_type: HandleType::Pipe,
                     },
                 },
                 write: FileDescriptor {
                     handle: OwnedHandle {
-                        handle: write as _,
+                        handle: write,
                         handle_type: HandleType::Pipe,
                     },
                 },
@@ -451,25 +545,39 @@ impl Pipe {
     }
 }
 
-fn init_winsock() {
-    static START: Once = Once::new();
-    START.call_once(|| unsafe {
-        let mut data: WSADATA = std::mem::zeroed();
-        let ret = WSAStartup(
-            0x202, // version 2.2
-            &mut data,
-        );
-        assert_eq!(ret, 0, "failed to initialize winsock");
+/// Starts winsock the first time it is called, and reports the `WSAStartup`
+/// result on every call.
+fn init_winsock() -> Result<()> {
+    static START: OnceLock<i32> = OnceLock::new();
+    let ret = *START.get_or_init(|| {
+        // SAFETY: every field of `WSADATA` is an integer, array or pointer, so
+        // the all-zero pattern is a valid value, which `WSAStartup` then
+        // overwrites.
+        let mut data: WSADATA = unsafe { std::mem::zeroed() };
+        // SAFETY: `data` is a live local `WSAStartup` writes into.
+        unsafe {
+            WSAStartup(
+                0x202, // version 2.2
+                &raw mut data,
+            )
+        }
     });
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(Error::Socketpair(IoError::from_raw_os_error(ret)))
+    }
 }
 
 fn socket(af: ADDRESS_FAMILY, sock_type: i32, proto: i32) -> Result<FileDescriptor> {
+    // SAFETY: winsock was started by `init_winsock` before any caller reaches
+    // here, and a null protocol-info pointer is allowed.
     let s = unsafe {
         WSASocketW(
-            af as _,
+            i32::from(af),
             sock_type,
             proto,
-            ptr::null_mut(),
+            ptr::null(),
             0,
             WSA_FLAG_NO_HANDLE_INHERIT,
         )
@@ -479,7 +587,7 @@ fn socket(af: ADDRESS_FAMILY, sock_type: i32, proto: i32) -> Result<FileDescript
     } else {
         Ok(FileDescriptor {
             handle: OwnedHandle {
-                handle: s as _,
+                handle: handle_from_socket(s),
                 handle_type: HandleType::Socket,
             },
         })
@@ -488,64 +596,75 @@ fn socket(af: ADDRESS_FAMILY, sock_type: i32, proto: i32) -> Result<FileDescript
 
 #[doc(hidden)]
 pub fn socketpair_impl() -> Result<(FileDescriptor, FileDescriptor)> {
-    init_winsock();
+    init_winsock()?;
 
     let s = socket(AF_INET, SOCK_STREAM, 0)?;
 
+    // SAFETY: all-zero is a valid `SOCKADDR_IN` (integers and a union of
+    // integers).
     let mut in_addr: SOCKADDR_IN = unsafe { std::mem::zeroed() };
     in_addr.sin_family = AF_INET;
+    // SAFETY: `htonl` is a pure byte-order conversion.
     in_addr.sin_addr.S_un.S_addr = unsafe { htonl(INADDR_LOOPBACK) };
 
-    unsafe {
-        if bind(
-            s.as_raw_handle() as _,
-            std::mem::transmute(&in_addr),
-            std::mem::size_of_val(&in_addr) as _,
-        ) != 0
-        {
-            return Err(Error::Bind(IoError::last_os_error()));
-        }
+    // SAFETY: `s` is an open socket, and `name` points at the live local
+    // `in_addr`, which is `size_i32::<SOCKADDR_IN>()` bytes long.
+    let bound = unsafe {
+        bind(
+            s.as_socket_descriptor(),
+            (&raw const in_addr).cast::<SOCKADDR>(),
+            size_i32::<SOCKADDR_IN>(),
+        )
+    };
+    if bound != 0 {
+        return Err(Error::Bind(IoError::last_os_error()));
     }
 
-    let mut addr_len = std::mem::size_of_val(&in_addr) as i32;
+    let mut addr_len = size_i32::<SOCKADDR_IN>();
 
-    unsafe {
-        if getsockname(
-            s.as_raw_handle() as _,
-            std::mem::transmute(&mut in_addr),
-            &mut addr_len,
-        ) != 0
-        {
-            return Err(Error::Getsockname(IoError::last_os_error()));
-        }
+    // SAFETY: `s` is an open socket, `name` points at the live local
+    // `in_addr`, which is `addr_len` bytes long, and `namelen` at the live
+    // local `addr_len`.
+    let named = unsafe {
+        getsockname(
+            s.as_socket_descriptor(),
+            (&raw mut in_addr).cast::<SOCKADDR>(),
+            &raw mut addr_len,
+        )
+    };
+    if named != 0 {
+        return Err(Error::Getsockname(IoError::last_os_error()));
     }
 
-    unsafe {
-        if listen(s.as_raw_handle() as _, 1) != 0 {
-            return Err(Error::Listen(IoError::last_os_error()));
-        }
+    // SAFETY: `s` is an open, bound socket.
+    if unsafe { listen(s.as_socket_descriptor(), 1) } != 0 {
+        return Err(Error::Listen(IoError::last_os_error()));
     }
 
     let client = socket(AF_INET, SOCK_STREAM, 0)?;
 
-    unsafe {
-        if connect(
-            client.as_raw_handle() as _,
-            std::mem::transmute(&in_addr),
+    // SAFETY: `client` is an open socket, and `name` points at the live local
+    // `in_addr`, which is `addr_len` bytes long.
+    let connected = unsafe {
+        connect(
+            client.as_socket_descriptor(),
+            (&raw const in_addr).cast::<SOCKADDR>(),
             addr_len,
-        ) != 0
-        {
-            return Err(Error::Connect(IoError::last_os_error()));
-        }
+        )
+    };
+    if connected != 0 {
+        return Err(Error::Connect(IoError::last_os_error()));
     }
 
-    let server = unsafe { accept(s.as_raw_handle() as _, ptr::null_mut(), ptr::null_mut()) };
+    // SAFETY: `s` is an open listening socket; null address out-parameters are
+    // allowed.
+    let server = unsafe { accept(s.as_socket_descriptor(), ptr::null_mut(), ptr::null_mut()) };
     if server == INVALID_SOCKET {
         return Err(Error::Accept(IoError::last_os_error()));
     }
     let server = FileDescriptor {
         handle: OwnedHandle {
-            handle: server as _,
+            handle: handle_from_socket(server),
             handle_type: HandleType::Socket,
         },
     };
@@ -555,32 +674,35 @@ pub fn socketpair_impl() -> Result<(FileDescriptor, FileDescriptor)> {
 
 #[doc(hidden)]
 pub fn poll_impl(pfd: &mut [pollfd], duration: Option<Duration>) -> Result<usize> {
-    let poll_result = unsafe {
-        WSAPoll(
-            pfd.as_mut_ptr(),
-            pfd.len() as _,
-            duration
-                .map(|wait| wait.as_millis() as libc::c_int)
-                .unwrap_or(-1),
-        )
-    };
-    if poll_result < 0 {
-        Err(std::io::Error::last_os_error().into())
-    } else {
-        Ok(poll_result as usize)
-    }
+    let nfds = u32::try_from(pfd.len())
+        .map_err(|_| Error::Poll(io::Error::from(io::ErrorKind::InvalidInput)))?;
+    // SAFETY: `pfd` is a live, writable slice of `WSAPOLLFD`, and `nfds` is
+    // its length.
+    let poll_result = unsafe { WSAPoll(pfd.as_mut_ptr(), nfds, crate::poll_timeout_ms(duration)) };
+    usize::try_from(poll_result).map_err(|_| Error::from(io::Error::last_os_error()))
 }
 
 #[cfg(test)]
 mod test {
+    use super::*;
     use std::io::{Read, Write};
 
     #[test]
     fn socketpair() {
-        let (mut a, mut b) = super::socketpair_impl().unwrap();
+        let (mut a, mut b) = socketpair_impl().unwrap();
         a.write_all(b"hello").unwrap();
         let mut buf = [0u8; 5];
         assert_eq!(b.read(&mut buf).unwrap(), 5);
         assert_eq!(&buf, b"hello");
+    }
+
+    #[test]
+    fn socket_conversions_round_trip() {
+        let handle = handle_from_socket(0x1234);
+        assert_eq!(socket_from_handle(handle), 0x1234);
+        assert_eq!(
+            socket_from_raw_socket(raw_socket_from_socket(0x1234)),
+            0x1234
+        );
     }
 }

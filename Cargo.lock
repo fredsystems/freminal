@@ -1389,13 +1389,12 @@ dependencies = [
 
 [[package]]
 name = "filedescriptor"
-version = "0.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e40758ed24c9b2eeb76c35fb0aebc66c626084edd827e07e1552279814c6682d"
+version = "0.9.0"
 dependencies = [
+ "criterion",
  "libc",
- "thiserror 1.0.69",
- "winapi",
+ "thiserror 2.0.21",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -3197,7 +3196,7 @@ dependencies = [
 
 [[package]]
 name = "portable-pty"
-version = "0.9.3"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",

@@ -39,3 +39,10 @@
     - Public `CommandBuilder` / `ExitStatus` accessors gained `#[must_use]` and
       `const`; the internal unix and Windows `spawn_command` helpers take
       `&CommandBuilder`.
+14. `Cargo.toml` — version 0.10.0; `filedescriptor` is the vendored workspace member
+    (`filedescriptor/`, see its `vendored.md`) instead of the crates.io 0.8.3 release. No
+    call site needed an adaptation: the vendored crate keeps every public signature
+    `portable-pty` uses. The Windows `winapi` dependency gained the `processenv` and
+    `winerror` features: `cmdbuilder.rs` and `win/pseudocon.rs` import from those modules
+    but had only ever compiled because the crates.io `filedescriptor` enabled them through
+    Cargo's feature unification.

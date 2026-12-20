@@ -1,11 +1,9 @@
 use crate::{
     AsRawFileDescriptor, AsRawSocketDescriptor, Error, FileDescriptor, FromRawFileDescriptor,
-    FromRawSocketDescriptor, IntoRawFileDescriptor, IntoRawSocketDescriptor, OwnedHandle, Pipe,
-    Result, StdioDescriptor,
+    FromRawSocketDescriptor, HandleType, IntoRawFileDescriptor, IntoRawSocketDescriptor,
+    OwnedHandle, Pipe, Result, StdioDescriptor,
 };
 use std::os::unix::prelude::*;
-
-pub(crate) type HandleType = ();
 
 /// `RawFileDescriptor` is a platform independent type alias for the
 /// underlying platform file descriptor type.  It is primarily useful
@@ -31,7 +29,10 @@ impl<T: IntoRawFd> IntoRawFileDescriptor for T {
 
 impl<T: FromRawFd> FromRawFileDescriptor for T {
     unsafe fn from_raw_file_descriptor(fd: RawFileDescriptor) -> Self {
-        Self::from_raw_fd(fd)
+        // SAFETY: the caller of this unsafe trait method guarantees `fd` is an
+        // open descriptor that nothing else closes, which is the contract
+        // `from_raw_fd` requires.
+        unsafe { Self::from_raw_fd(fd) }
     }
 }
 
@@ -49,12 +50,18 @@ impl<T: IntoRawFd> IntoRawSocketDescriptor for T {
 
 impl<T: FromRawFd> FromRawSocketDescriptor for T {
     unsafe fn from_socket_descriptor(fd: SocketDescriptor) -> Self {
-        Self::from_raw_fd(fd)
+        // SAFETY: the caller of this unsafe trait method guarantees `fd` is an
+        // open descriptor that nothing else closes, which is the contract
+        // `from_raw_fd` requires.
+        unsafe { Self::from_raw_fd(fd) }
     }
 }
 
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
+        // SAFETY: `self.handle` is an open descriptor owned by this
+        // `OwnedHandle` (`into_raw_fd` forgets `self` before handing it out),
+        // and drop runs once, so it is closed exactly once.
         unsafe {
             libc::close(self.handle);
         }
@@ -63,6 +70,8 @@ impl Drop for OwnedHandle {
 
 impl std::os::fd::AsFd for OwnedHandle {
     fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        // SAFETY: `self.handle` stays open for as long as `self` lives, and
+        // the returned borrow cannot outlive `&self`.
         unsafe { std::os::fd::BorrowedFd::borrow_raw(self.handle) }
     }
 }
@@ -85,7 +94,7 @@ impl FromRawFd for OwnedHandle {
     unsafe fn from_raw_fd(fd: RawFd) -> Self {
         Self {
             handle: fd,
-            handle_type: (),
+            handle_type: HandleType::Unknown,
         }
     }
 }
@@ -93,10 +102,14 @@ impl FromRawFd for OwnedHandle {
 impl OwnedHandle {
     /// Helper function to set the close-on-exec flag for a raw descriptor
     fn cloexec(&mut self) -> Result<()> {
+        // SAFETY: `self.handle` is an open descriptor owned by `self`;
+        // `F_GETFD` takes no pointer arguments.
         let flags = unsafe { libc::fcntl(self.handle, libc::F_GETFD) };
         if flags == -1 {
             return Err(Error::Fcntl(std::io::Error::last_os_error()));
         }
+        // SAFETY: `self.handle` is an open descriptor owned by `self`;
+        // `F_SETFD` takes an integer flag word, not a pointer.
         let result = unsafe { libc::fcntl(self.handle, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
         if result == -1 {
             Err(Error::Cloexec(std::io::Error::last_os_error()))
@@ -106,6 +119,8 @@ impl OwnedHandle {
     }
 
     fn non_atomic_dup(fd: RawFd) -> Result<Self> {
+        // SAFETY: `dup` only reads the descriptor number; an invalid one is
+        // reported as `EBADF` rather than causing undefined behaviour.
         let duped = unsafe { libc::dup(fd) };
         if duped == -1 {
             Err(Error::Dup {
@@ -113,9 +128,9 @@ impl OwnedHandle {
                 source: std::io::Error::last_os_error(),
             })
         } else {
-            let mut owned = OwnedHandle {
+            let mut owned = Self {
                 handle: duped,
-                handle_type: (),
+                handle_type: HandleType::Unknown,
             };
             owned.cloexec()?;
             Ok(owned)
@@ -123,6 +138,8 @@ impl OwnedHandle {
     }
 
     fn non_atomic_dup2(fd: RawFd, dest_fd: RawFd) -> Result<Self> {
+        // SAFETY: `dup2` only reads the two descriptor numbers; the caller of
+        // the unsafe `dup2_impl` accepts that `dest_fd` is replaced.
         let duped = unsafe { libc::dup2(fd, dest_fd) };
         if duped == -1 {
             Err(Error::Dup2 {
@@ -131,9 +148,9 @@ impl OwnedHandle {
                 source: std::io::Error::last_os_error(),
             })
         } else {
-            let mut owned = OwnedHandle {
+            let mut owned = Self {
                 handle: duped,
-                handle_type: (),
+                handle_type: HandleType::Unknown,
             };
             owned.cloexec()?;
             Ok(owned)
@@ -146,10 +163,12 @@ impl OwnedHandle {
         handle_type: HandleType,
     ) -> Result<Self> {
         let fd = fd.as_raw_file_descriptor();
+        // SAFETY: `F_DUPFD_CLOEXEC` takes an integer minimum descriptor and
+        // only reads `fd`; an invalid descriptor is reported as `EBADF`.
         let duped = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
         if duped == -1 {
             let err = std::io::Error::last_os_error();
-            if let Some(libc::EINVAL) = err.raw_os_error() {
+            if err.raw_os_error() == Some(libc::EINVAL) {
                 // We may be running on eg: WSL or an old kernel that
                 // doesn't support F_DUPFD_CLOEXEC; fall back.
                 Self::non_atomic_dup(fd)
@@ -160,70 +179,78 @@ impl OwnedHandle {
                 })
             }
         } else {
-            Ok(OwnedHandle {
+            Ok(Self {
                 handle: duped,
                 handle_type,
             })
         }
     }
 
+    /// Duplicates `fd` onto `dest_fd`, closing whatever `dest_fd` referred to.
+    ///
+    /// # Safety
+    ///
+    /// The caller must own `dest_fd` or accept that it is silently replaced,
+    /// because anything else using that descriptor number sees the new target.
     #[inline]
     pub(crate) unsafe fn dup2_impl<F: AsRawFileDescriptor>(fd: &F, dest_fd: RawFd) -> Result<Self> {
         let fd = fd.as_raw_file_descriptor();
+        Self::dup2_cloexec(fd, dest_fd)
+    }
 
-        #[cfg(not(target_os = "linux"))]
-        return Self::non_atomic_dup2(fd, dest_fd);
+    #[cfg(not(target_os = "linux"))]
+    fn dup2_cloexec(fd: RawFd, dest_fd: RawFd) -> Result<Self> {
+        Self::non_atomic_dup2(fd, dest_fd)
+    }
 
-        #[cfg(target_os = "linux")]
-        {
-            let duped = libc::dup3(fd, dest_fd, libc::O_CLOEXEC);
+    #[cfg(target_os = "linux")]
+    fn dup2_cloexec(fd: RawFd, dest_fd: RawFd) -> Result<Self> {
+        // SAFETY: `dup3` only reads the two descriptor numbers and the flag
+        // word; the caller of the unsafe `dup2_impl` accepts that `dest_fd`
+        // is replaced.
+        let duped = unsafe { libc::dup3(fd, dest_fd, libc::O_CLOEXEC) };
 
-            if duped == -1 {
-                let err = std::io::Error::last_os_error();
-                if let Some(libc::EINVAL) = err.raw_os_error() {
-                    // We may be running on eg: WSL or an old kernel that
-                    // doesn't support O_CLOEXEC; fall back.
-                    Self::non_atomic_dup2(fd, dest_fd)
-                } else {
-                    Err(Error::Dup2 {
-                        src_fd: fd.into(),
-                        dest_fd: dest_fd.into(),
-                        source: err,
-                    })
-                }
+        if duped == -1 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EINVAL) {
+                // We may be running on eg: WSL or an old kernel that
+                // doesn't support O_CLOEXEC; fall back.
+                Self::non_atomic_dup2(fd, dest_fd)
             } else {
-                Ok(OwnedHandle {
-                    handle: duped,
-                    handle_type: (),
+                Err(Error::Dup2 {
+                    src_fd: fd.into(),
+                    dest_fd: dest_fd.into(),
+                    source: err,
                 })
             }
+        } else {
+            Ok(Self {
+                handle: duped,
+                handle_type: HandleType::Unknown,
+            })
         }
     }
 
-    pub(crate) fn probe_handle_type(_handle: RawFileDescriptor) -> HandleType {
-        ()
+    pub(crate) const fn probe_handle_type(_handle: RawFileDescriptor) -> HandleType {
+        HandleType::Unknown
     }
 }
 
 impl std::io::Read for FileDescriptor {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let size = unsafe { libc::read(self.handle.handle, buf.as_mut_ptr() as *mut _, buf.len()) };
-        if size == -1 {
-            Err(std::io::Error::last_os_error())
-        } else {
-            Ok(size as usize)
-        }
+        // SAFETY: `self.handle.handle` is an open descriptor owned by `self`,
+        // and `buf` is a live writable allocation of `buf.len()` bytes.
+        let size = unsafe { libc::read(self.handle.handle, buf.as_mut_ptr().cast(), buf.len()) };
+        usize::try_from(size).map_err(|_| std::io::Error::last_os_error())
     }
 }
 
 impl std::io::Write for FileDescriptor {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let size = unsafe { libc::write(self.handle.handle, buf.as_ptr() as *const _, buf.len()) };
-        if size == -1 {
-            Err(std::io::Error::last_os_error())
-        } else {
-            Ok(size as usize)
-        }
+        // SAFETY: `self.handle.handle` is an open descriptor owned by `self`,
+        // and `buf` is a live readable allocation of `buf.len()` bytes.
+        let size = unsafe { libc::write(self.handle.handle, buf.as_ptr().cast(), buf.len()) };
+        usize::try_from(size).map_err(|_| std::io::Error::last_os_error())
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
@@ -251,7 +278,9 @@ impl IntoRawFd for FileDescriptor {
 impl FromRawFd for FileDescriptor {
     unsafe fn from_raw_fd(fd: RawFd) -> Self {
         Self {
-            handle: OwnedHandle::from_raw_fd(fd),
+            // SAFETY: the caller of this unsafe trait method guarantees `fd`
+            // is an open descriptor that nothing else closes.
+            handle: unsafe { OwnedHandle::from_raw_fd(fd) },
         }
     }
 }
@@ -261,6 +290,8 @@ impl FileDescriptor {
     pub(crate) fn as_stdio_impl(&self) -> Result<std::process::Stdio> {
         let duped = OwnedHandle::dup(self)?;
         let fd = duped.into_raw_fd();
+        // SAFETY: `fd` was just released by `into_raw_fd`, so it is open and
+        // owned by nothing else; `Stdio` takes over closing it.
         let stdio = unsafe { std::process::Stdio::from_raw_fd(fd) };
         Ok(stdio)
     }
@@ -268,6 +299,8 @@ impl FileDescriptor {
     #[inline]
     pub(crate) fn into_stdio_impl(self) -> std::process::Stdio {
         let fd = self.into_raw_fd();
+        // SAFETY: `fd` was just released by `into_raw_fd`, so it is open and
+        // owned by nothing else; `Stdio` takes over closing it.
         unsafe { std::process::Stdio::from_raw_fd(fd) }
     }
 
@@ -275,18 +308,29 @@ impl FileDescriptor {
     pub(crate) fn as_file_impl(&self) -> Result<std::fs::File> {
         let duped = OwnedHandle::dup(self)?;
         let fd = duped.into_raw_fd();
+        // SAFETY: `fd` was just released by `into_raw_fd`, so it is open and
+        // owned by nothing else; `File` takes over closing it.
         let stdio = unsafe { std::fs::File::from_raw_fd(fd) };
         Ok(stdio)
     }
 
     #[inline]
     pub(crate) fn set_non_blocking_impl(&mut self, non_blocking: bool) -> Result<()> {
-        let on = if non_blocking { 1 } else { 0 };
-        let res = unsafe { libc::ioctl(self.handle.as_raw_file_descriptor(), libc::FIONBIO, &on) };
-        if res != 0 {
-            Err(Error::FionBio(std::io::Error::last_os_error()))
-        } else {
+        let on = libc::c_int::from(non_blocking);
+        // SAFETY: `self.handle` is an open descriptor owned by `self`, and
+        // `FIONBIO` reads one `c_int` through the pointer, which refers to the
+        // live local `on`.
+        let res = unsafe {
+            libc::ioctl(
+                self.handle.as_raw_file_descriptor(),
+                libc::FIONBIO,
+                &raw const on,
+            )
+        };
+        if res == 0 {
             Ok(())
+        } else {
+            Err(Error::FionBio(std::io::Error::last_os_error()))
         }
     }
 
@@ -297,16 +341,33 @@ impl FileDescriptor {
     /// resources that may not be available, this is a potentially fallible operation.
     /// The returned handle has a separate lifetime from the source, but
     /// references the same object at the kernel level.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operating system cannot duplicate the
+    /// descriptor onto `dest_fd`.
+    ///
+    /// # Safety
+    ///
+    /// `dest_fd` is closed and replaced by the duplicate. The caller must own
+    /// `dest_fd`, or accept that every other user of that descriptor number
+    /// now sees a different file.
     pub unsafe fn dup2<F: AsRawFileDescriptor>(f: &F, dest_fd: RawFd) -> Result<Self> {
-        OwnedHandle::dup2_impl(f, dest_fd).map(|handle| Self { handle })
+        // SAFETY: the caller of this function accepts the replacement of
+        // `dest_fd`, which is the only obligation `dup2_impl` has.
+        unsafe { OwnedHandle::dup2_impl(f, dest_fd) }.map(|handle| Self { handle })
     }
 
     /// Helper function to unset the close-on-exec flag for a raw descriptor
     fn no_cloexec(fd: RawFd) -> Result<()> {
+        // SAFETY: `F_GETFD` takes no pointer arguments and only reads `fd`;
+        // an invalid descriptor is reported as `EBADF`.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
         if flags == -1 {
             return Err(Error::Fcntl(std::io::Error::last_os_error()));
         }
+        // SAFETY: `F_SETFD` takes an integer flag word, not a pointer, and
+        // only reads `fd`.
         let result = unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) };
         if result == -1 {
             Err(Error::Cloexec(std::io::Error::last_os_error()))
@@ -325,12 +386,16 @@ impl FileDescriptor {
             StdioDescriptor::Stderr => libc::STDERR_FILENO,
         };
 
-        let std_original = FileDescriptor::dup(&std_descriptor)?;
+        let std_original = Self::dup(&std_descriptor)?;
         // Assign f into std_descriptor, then convert to an fd so that
         // we don't close it when the returned FileDescriptor is dropped.
         // Then we discard/ignore the fd because it is nominally owned by
         // the stdio machinery for the process
-        let _ = unsafe { FileDescriptor::dup2(f, std_descriptor) }?.into_raw_fd();
+        //
+        // SAFETY: redirecting the process's own standard stream is the
+        // documented purpose of `redirect_stdio`; the original stream was
+        // saved in `std_original` above.
+        let _ = unsafe { Self::dup2(f, std_descriptor) }?.into_raw_fd();
         Self::no_cloexec(std_descriptor)?;
 
         Ok(std_original)
@@ -338,9 +403,16 @@ impl FileDescriptor {
 }
 
 impl Pipe {
+    /// Creates a pipe whose two ends are close-on-exec.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operating system cannot create the pipe.
     #[cfg(target_os = "linux")]
-    pub fn new() -> Result<Pipe> {
-        let mut fds = [-1i32; 2];
+    pub fn new() -> Result<Self> {
+        let mut fds = [-1_i32; 2];
+        // SAFETY: `pipe2` writes two descriptors into the two-element array
+        // `fds`, which is live and writable.
         let res = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
         if res == -1 {
             Err(Error::Pipe(std::io::Error::last_os_error()))
@@ -348,22 +420,30 @@ impl Pipe {
             let read = FileDescriptor {
                 handle: OwnedHandle {
                     handle: fds[0],
-                    handle_type: (),
+                    handle_type: HandleType::Unknown,
                 },
             };
             let write = FileDescriptor {
                 handle: OwnedHandle {
                     handle: fds[1],
-                    handle_type: (),
+                    handle_type: HandleType::Unknown,
                 },
             };
-            Ok(Pipe { read, write })
+            Ok(Self { read, write })
         }
     }
 
+    /// Creates a pipe whose two ends are close-on-exec.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operating system cannot create the pipe or
+    /// set the close-on-exec flag.
     #[cfg(not(target_os = "linux"))]
-    pub fn new() -> Result<Pipe> {
-        let mut fds = [-1i32; 2];
+    pub fn new() -> Result<Self> {
+        let mut fds = [-1_i32; 2];
+        // SAFETY: `pipe` writes two descriptors into the two-element array
+        // `fds`, which is live and writable.
         let res = unsafe { libc::pipe(fds.as_mut_ptr()) };
         if res == -1 {
             Err(Error::Pipe(std::io::Error::last_os_error()))
@@ -371,18 +451,18 @@ impl Pipe {
             let mut read = FileDescriptor {
                 handle: OwnedHandle {
                     handle: fds[0],
-                    handle_type: (),
+                    handle_type: HandleType::Unknown,
                 },
             };
             let mut write = FileDescriptor {
                 handle: OwnedHandle {
                     handle: fds[1],
-                    handle_type: (),
+                    handle_type: HandleType::Unknown,
                 },
             };
             read.handle.cloexec()?;
             write.handle.cloexec()?;
-            Ok(Pipe { read, write })
+            Ok(Self { read, write })
         }
     }
 }
@@ -390,7 +470,9 @@ impl Pipe {
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub fn socketpair_impl() -> Result<(FileDescriptor, FileDescriptor)> {
-    let mut fds = [-1i32; 2];
+    let mut fds = [-1_i32; 2];
+    // SAFETY: `socketpair` writes two descriptors into the two-element array
+    // `fds`, which is live and writable.
     let res = unsafe {
         libc::socketpair(
             libc::PF_LOCAL,
@@ -405,13 +487,13 @@ pub fn socketpair_impl() -> Result<(FileDescriptor, FileDescriptor)> {
         let read = FileDescriptor {
             handle: OwnedHandle {
                 handle: fds[0],
-                handle_type: (),
+                handle_type: HandleType::Unknown,
             },
         };
         let write = FileDescriptor {
             handle: OwnedHandle {
                 handle: fds[1],
-                handle_type: (),
+                handle_type: HandleType::Unknown,
             },
         };
         Ok((read, write))
@@ -421,7 +503,9 @@ pub fn socketpair_impl() -> Result<(FileDescriptor, FileDescriptor)> {
 #[cfg(not(target_os = "linux"))]
 #[doc(hidden)]
 pub fn socketpair_impl() -> Result<(FileDescriptor, FileDescriptor)> {
-    let mut fds = [-1i32; 2];
+    let mut fds = [-1_i32; 2];
+    // SAFETY: `socketpair` writes two descriptors into the two-element array
+    // `fds`, which is live and writable.
     let res = unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) };
     if res == -1 {
         Err(Error::Socketpair(std::io::Error::last_os_error()))
@@ -429,13 +513,13 @@ pub fn socketpair_impl() -> Result<(FileDescriptor, FileDescriptor)> {
         let mut read = FileDescriptor {
             handle: OwnedHandle {
                 handle: fds[0],
-                handle_type: (),
+                handle_type: HandleType::Unknown,
             },
         };
         let mut write = FileDescriptor {
             handle: OwnedHandle {
                 handle: fds[1],
-                handle_type: (),
+                handle_type: HandleType::Unknown,
             },
         };
         read.handle.cloexec()?;
@@ -444,33 +528,26 @@ pub fn socketpair_impl() -> Result<(FileDescriptor, FileDescriptor)> {
     }
 }
 
-pub use libc::{pollfd, POLLERR, POLLHUP, POLLIN, POLLOUT};
+pub use libc::{POLLERR, POLLHUP, POLLIN, POLLOUT, pollfd};
 use std::time::Duration;
 
 #[cfg(not(target_os = "macos"))]
 #[doc(hidden)]
 pub fn poll_impl(pfd: &mut [pollfd], duration: Option<Duration>) -> Result<usize> {
-    let poll_result = unsafe {
-        libc::poll(
-            pfd.as_mut_ptr(),
-            pfd.len() as _,
-            duration
-                .map(|wait| wait.as_millis() as libc::c_int)
-                .unwrap_or(-1),
-        )
-    };
-    if poll_result < 0 {
-        Err(Error::Poll(std::io::Error::last_os_error()))
-    } else {
-        Ok(poll_result as usize)
-    }
+    let nfds = libc::nfds_t::try_from(pfd.len())
+        .map_err(|_| Error::Poll(std::io::Error::from(std::io::ErrorKind::InvalidInput)))?;
+    // SAFETY: `pfd` is a live, writable slice of `pollfd`, and `nfds` is its
+    // length.
+    let poll_result =
+        unsafe { libc::poll(pfd.as_mut_ptr(), nfds, crate::poll_timeout_ms(duration)) };
+    usize::try_from(poll_result).map_err(|_| Error::Poll(std::io::Error::last_os_error()))
 }
 
 // macOS has a broken poll(2) implementation, so we introduce a layer to deal with that here
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::*;
-    use libc::{fd_set, timeval, FD_ISSET, FD_SET, FD_SETSIZE, FD_ZERO, POLLERR, POLLIN, POLLOUT};
+    use super::{Duration, Error, Result, pollfd};
+    use libc::{FD_ISSET, FD_SET, FD_SETSIZE, FD_ZERO, POLLERR, POLLIN, POLLOUT, fd_set, timeval};
     use std::os::unix::io::RawFd;
 
     struct FdSet {
@@ -479,19 +556,21 @@ mod macos {
 
     #[inline]
     fn check_fd(fd: RawFd) -> Result<()> {
-        if fd < 0 {
+        let Ok(index) = usize::try_from(fd) else {
             return Err(Error::IllegalFdValue(fd.into()));
-        }
-        if fd as usize >= FD_SETSIZE {
+        };
+        if index >= FD_SETSIZE {
             return Err(Error::FdValueOutsideFdSetSize(fd.into()));
         }
         Ok(())
     }
 
     impl FdSet {
-        pub fn new() -> Self {
+        fn new() -> Self {
+            let mut set = std::mem::MaybeUninit::uninit();
+            // SAFETY: `FD_ZERO` initialises the whole `fd_set` that
+            // `set.as_mut_ptr()` points at, so `assume_init` is sound after it.
             unsafe {
-                let mut set = std::mem::MaybeUninit::uninit();
                 FD_ZERO(set.as_mut_ptr());
                 Self {
                     set: set.assume_init(),
@@ -499,17 +578,21 @@ mod macos {
             }
         }
 
-        pub fn add(&mut self, fd: RawFd) -> Result<()> {
+        fn add(&mut self, fd: RawFd) -> Result<()> {
             check_fd(fd)?;
+            // SAFETY: `fd` is in `0..FD_SETSIZE` (checked above) and
+            // `self.set` is an initialised `fd_set`.
             unsafe {
-                FD_SET(fd, &mut self.set);
+                FD_SET(fd, &raw mut self.set);
             }
             Ok(())
         }
 
-        pub fn contains(&mut self, fd: RawFd) -> bool {
-            check_fd(fd).unwrap();
-            unsafe { FD_ISSET(fd, &mut self.set) }
+        fn contains(&mut self, fd: RawFd) -> Result<bool> {
+            check_fd(fd)?;
+            // SAFETY: `fd` is in `0..FD_SETSIZE` (checked above) and
+            // `self.set` is an initialised `fd_set`.
+            Ok(unsafe { FD_ISSET(fd, &raw mut self.set) })
         }
     }
 
@@ -519,14 +602,19 @@ mod macos {
 
     fn set_ptr(set: &mut Option<FdSet>) -> *mut fd_set {
         set.as_mut()
-            .map(|s| &mut s.set as *mut _)
-            .unwrap_or_else(std::ptr::null_mut)
+            .map_or_else(std::ptr::null_mut, |s| std::ptr::from_mut(&mut s.set))
     }
 
-    fn is_set(set: &mut Option<FdSet>, fd: RawFd) -> bool {
-        set.as_mut().map(|s| s.contains(fd)).unwrap_or(false)
+    fn is_set(set: &mut Option<FdSet>, fd: RawFd) -> Result<bool> {
+        set.as_mut().map_or(Ok(false), |s| s.contains(fd))
     }
 
+    /// Implements `poll` over `select(2)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a descriptor is negative or too large for an fd
+    /// set, or if `select(2)` fails.
     pub fn poll_impl(pfd: &mut [pollfd], duration: Option<Duration>) -> Result<usize> {
         let mut read_set = None;
         let mut write_set = None;
@@ -547,11 +635,22 @@ mod macos {
             materialize(&mut exception_set).add(item.fd)?;
         }
 
-        let mut timeout = duration.map(|d| timeval {
-            tv_sec: d.as_secs() as _,
-            tv_usec: d.subsec_micros() as _,
-        });
+        // `tv_sec` saturates for a duration too long to represent;
+        // `subsec_micros` is below 1_000_000, so `tv_usec` always fits.
+        let mut timeout = match duration {
+            Some(d) => Some(timeval {
+                tv_sec: libc::time_t::try_from(d.as_secs()).unwrap_or(libc::time_t::MAX),
+                tv_usec: libc::suseconds_t::try_from(d.subsec_micros()).map_err(|_| {
+                    Error::Poll(std::io::Error::from(std::io::ErrorKind::InvalidInput))
+                })?,
+            }),
+            None => None,
+        };
 
+        // SAFETY: every non-null set pointer refers to an initialised
+        // `fd_set` that lives in this function, every descriptor in them is
+        // below `FD_SETSIZE` (checked by `add`), `nfds + 1` bounds them, and
+        // the timeout pointer is null or refers to the live local `timeout`.
         let res = unsafe {
             libc::select(
                 nfds + 1,
@@ -560,8 +659,7 @@ mod macos {
                 set_ptr(&mut exception_set),
                 timeout
                     .as_mut()
-                    .map(|t| t as *mut _)
-                    .unwrap_or_else(std::ptr::null_mut),
+                    .map_or_else(std::ptr::null_mut, std::ptr::from_mut),
             )
         };
 
@@ -569,18 +667,18 @@ mod macos {
             Err(std::io::Error::last_os_error().into())
         } else {
             for item in pfd.iter_mut() {
-                if is_set(&mut read_set, item.fd) {
+                if is_set(&mut read_set, item.fd)? {
                     item.revents |= POLLIN;
                 }
-                if is_set(&mut write_set, item.fd) {
+                if is_set(&mut write_set, item.fd)? {
                     item.revents |= POLLOUT;
                 }
-                if is_set(&mut exception_set, item.fd) {
+                if is_set(&mut exception_set, item.fd)? {
                     item.revents |= POLLERR;
                 }
             }
 
-            Ok(res as usize)
+            usize::try_from(res).map_err(|_| std::io::Error::last_os_error().into())
         }
     }
 }
@@ -588,3 +686,92 @@ mod macos {
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub use macos::poll_impl;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{ErrorKind, Read, Write};
+
+    #[test]
+    fn pipe_round_trip() {
+        let mut pipe = Pipe::new().unwrap();
+        pipe.write.write_all(b"hello").unwrap();
+        let mut buf = [0_u8; 5];
+        pipe.read.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"hello");
+    }
+
+    #[test]
+    fn socketpair_round_trip() {
+        let (mut a, mut b) = socketpair_impl().unwrap();
+        a.write_all(b"ping").unwrap();
+        let mut buf = [0_u8; 4];
+        b.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"ping");
+        b.write_all(b"pong").unwrap();
+        a.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"pong");
+    }
+
+    #[test]
+    fn poll_reports_idle_then_readable_socket() {
+        let (a, mut b) = socketpair_impl().unwrap();
+        let mut fds = [pollfd {
+            fd: a.as_raw_fd(),
+            events: POLLIN,
+            revents: 0,
+        }];
+        assert_eq!(
+            poll_impl(&mut fds, Some(Duration::from_millis(10))).unwrap(),
+            0
+        );
+        b.write_all(b"x").unwrap();
+        assert_eq!(
+            poll_impl(&mut fds, Some(Duration::from_millis(1000))).unwrap(),
+            1
+        );
+        assert_ne!(fds[0].revents & POLLIN, 0);
+    }
+
+    #[test]
+    fn dup_gives_an_independent_working_descriptor() {
+        let mut pipe = Pipe::new().unwrap();
+        let mut dup_write = FileDescriptor::dup(&pipe.write).unwrap();
+        assert_ne!(dup_write.as_raw_fd(), pipe.write.as_raw_fd());
+        drop(pipe.write);
+        dup_write.write_all(b"via dup").unwrap();
+        drop(dup_write);
+        let mut s = String::new();
+        pipe.read.read_to_string(&mut s).unwrap();
+        assert_eq!(s, "via dup");
+    }
+
+    #[test]
+    fn owned_handle_dup_gives_an_independent_descriptor() {
+        let pipe = Pipe::new().unwrap();
+        let dup = OwnedHandle::dup(&pipe.write).unwrap();
+        assert_ne!(dup.as_raw_fd(), pipe.write.as_raw_fd());
+        let mut writer = FileDescriptor::new(dup);
+        drop(pipe.write);
+        writer.write_all(b"ok").unwrap();
+    }
+
+    #[test]
+    fn dup_of_a_closed_descriptor_names_it_in_the_error() {
+        let fd = {
+            let pipe = Pipe::new().unwrap();
+            pipe.read.as_raw_fd()
+        };
+        let err = OwnedHandle::dup(&fd).unwrap_err();
+        assert!(matches!(err, Error::Dup { fd: f, .. } if f == i64::from(fd)));
+    }
+
+    #[test]
+    fn set_non_blocking_makes_an_empty_read_would_block() {
+        let (mut a, _b) = socketpair_impl().unwrap();
+        a.set_non_blocking(true).unwrap();
+        let mut buf = [0_u8; 1];
+        let err = a.read(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::WouldBlock);
+    }
+}
