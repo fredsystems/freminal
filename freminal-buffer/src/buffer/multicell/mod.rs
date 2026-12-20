@@ -143,6 +143,13 @@ enum ScrollRoom {
     NoScroll,
 }
 
+// Passes `place_multicell_block` has made on this thread, so a test can bound
+// the work of a call without timing it.
+#[cfg(test)]
+thread_local! {
+    static PLACEMENT_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether placing a block may have moved what the rows hold: a position the
 /// block tried before is then no longer the same place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,6 +274,8 @@ impl Buffer {
         // until a wrap, which lands inside the margins.
         let mut line = self.wrap_bounds_at(self.cursor.pos.x);
         loop {
+            #[cfg(test)]
+            PLACEMENT_PASSES.with(|passes| passes.set(passes.get() + 1));
             let Some(fit) = self.fit_block_top(columns, rows, &mut line) else {
                 return;
             };
@@ -382,8 +391,18 @@ impl Buffer {
             return None;
         }
         if rows > 1 {
+            // Every row the block ends up on, checked before anything moves:
+            // outside the scroll region a block that reaches past the bottom is
+            // moved up, so its rows start above `row_idx`. In the region the
+            // rows scroll up with their widths, so `row_idx..` is the extent.
+            let first = match room.scroll {
+                ScrollRoom::NoScroll => {
+                    row_idx.saturating_sub((row_idx + rows - 1).saturating_sub(room.bottom_idx))
+                }
+                ScrollRoom::Region => row_idx,
+            };
             let last = (row_idx + rows - 1).min(room.bottom_idx);
-            if (row_idx..=last).any(|idx| self.row_is_double_width(idx)) {
+            if (first..=last).any(|idx| self.row_is_double_width(idx)) {
                 return None;
             }
         }
@@ -1515,6 +1534,34 @@ mod tests {
         assert_eq!(buf.rows[2].blocks(), RowBlocks::Tall);
         assert_eq!(buf.rows[3].blocks(), RowBlocks::Tall);
         assert_eq!(buf.rows[1].blocks(), RowBlocks::Absent);
+    }
+
+    #[test]
+    fn a_run_of_blocks_beside_a_wall_costs_one_budget_in_passes_not_one_per_block() {
+        // The cursor is below the scroll region on the last rows, which are a
+        // wall of two by two blocks. Nothing can scroll, so every later block
+        // walks the wall and finds no room.
+        let (cols, rows, count) = (200, 40, 4096);
+        let mut buf = Buffer::new(cols, rows);
+        buf.set_scroll_region(1, 3);
+        buf.set_cursor_pos(Some(0), Some(rows - 2));
+        buf.insert_multicells(scaled(2), &vec![block(b'w', 1); cols / 2], Irm::Replace);
+        buf.set_cursor_pos(Some(0), Some(rows - 1));
+
+        PLACEMENT_PASSES.with(|passes| passes.set(0));
+        buf.insert_multicells(scaled(2), &vec![block(b'a', 1); count], Irm::Replace);
+        let passes = PLACEMENT_PASSES.with(std::cell::Cell::get);
+
+        // One pass per block, plus the passes past blocks, which one budget of
+        // (width + 1) * (height + 1) covers for the whole call.
+        let bound = count + (cols + 1) * (rows + 1);
+        assert!(passes <= bound, "{passes} passes, bound {bound}");
+        assert!(
+            buf.rows[rows - 2..]
+                .iter()
+                .all(|row| row.cells().iter().all(|cell| cell.multicell().is_some())),
+            "the wall is intact"
+        );
     }
 
     /// A 20 by 6 buffer with DECLRMM margins at columns 2 to 8 and four lines

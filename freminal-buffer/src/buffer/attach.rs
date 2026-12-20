@@ -483,6 +483,13 @@ impl Buffer {
         pair: &WidePair,
         shape: Widened,
     ) -> bool {
+        if col + 2 > self.rows[row_idx].width() {
+            return false;
+        }
+        // The pair overwrites two columns of `row_idx`, so a block more than one
+        // row tall that has a cell in either is taken apart first, on every row
+        // it covers (history rows stay as written, as for any other write).
+        self.tear_tall_blocks(row_idx, col..col + 2);
         match shape {
             Widened::Cell => self.rows[row_idx].place_wide_pair(
                 col,
@@ -491,19 +498,13 @@ impl Buffer {
                 pair.source,
                 &pair.continuation_tag,
             ),
-            Widened::Block { origin, .. } => {
-                if col + 2 > self.rows[row_idx].width() {
-                    return false;
-                }
-                self.tear_tall_blocks(row_idx, col..col + 2);
-                self.rows[row_idx].place_multicell_block(
-                    col,
-                    pair.text,
-                    origin,
-                    &pair.head_tag,
-                    pair.source,
-                )
-            }
+            Widened::Block { origin, .. } => self.rows[row_idx].place_multicell_block(
+                col,
+                pair.text,
+                origin,
+                &pair.head_tag,
+                pair.source,
+            ),
         }
     }
 

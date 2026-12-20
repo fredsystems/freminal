@@ -989,12 +989,94 @@ fn a_block_left_of_the_left_margin_is_held_to_the_margin_span() {
     assert_eq!(block_at(&state, 0, 0), Some((0, 2)));
 }
 
+/// A terminal `cols` wide with a scale-2 block at row 0, column 1, and a
+/// narrow heart at column 0 whose variation selector has not arrived.
+fn heart_beside_a_tall_block(cols: usize, setup: &str) -> TerminalState {
+    let (mut state, _rx) = make_state(cols, 6);
+    feed(&mut state, setup);
+    feed(&mut state, "\x1b[1;2H");
+    feed(&mut state, &osc66("s=2", "a"));
+    feed(&mut state, "\x1b[1;1H\u{2764}");
+    state
+}
+
+#[test]
+fn widening_a_cell_over_a_tall_block_erases_the_block_on_every_row() {
+    let mut state = heart_beside_a_tall_block(20, "");
+    assert_eq!(
+        block_cell_count(&state, 1),
+        2,
+        "setup: the block's lower row"
+    );
+    feed(&mut state, "\u{FE0F}");
+    assert_eq!(block_at(&state, 0, 0), None);
+    assert_eq!(text_at(&state, 0, 0), "\u{2764}\u{FE0F}");
+    assert_eq!(block_cell_count(&state, 0), 0);
+    assert_eq!(block_cell_count(&state, 1), 0, "no orphaned lower row");
+    assert_eq!(text_at(&state, 1, 1), " ");
+}
+
+#[test]
+fn widening_a_cell_that_wraps_erases_the_block_on_the_row_it_lands_on() {
+    // The heart is in the last column, so the widened cell moves to the next
+    // row, over a block whose top row is there.
+    let (mut state, _rx) = make_state(10, 6);
+    feed(&mut state, "\x1b[2;2H");
+    feed(&mut state, &osc66("s=2", "a"));
+    feed(&mut state, "\x1b[1;10H\u{2764}");
+    feed(&mut state, "\u{FE0F}");
+    assert_eq!(text_at(&state, 1, 0), "\u{2764}\u{FE0F}", "landed on row 1");
+    assert_eq!(block_cell_count(&state, 1), 0);
+    assert_eq!(block_cell_count(&state, 2), 0, "no orphaned lower row");
+}
+
+#[test]
+fn widening_a_cell_over_the_last_two_columns_erases_the_block_there() {
+    // With autowrap off the widened cell is drawn over the last two columns,
+    // over a block that starts in the second to last.
+    let (mut state, _rx) = make_state(10, 6);
+    feed(&mut state, "\x1b[?7l\x1b[1;8H");
+    feed(&mut state, &osc66("s=2", "a"));
+    feed(&mut state, "\x1b[1;10H\u{2764}");
+    feed(&mut state, "\u{FE0F}");
+    assert_eq!(block_cell_count(&state, 0), 0);
+    assert_eq!(block_cell_count(&state, 1), 0, "no orphaned lower row");
+}
+
+#[test]
+fn a_tall_block_outside_the_region_is_refused_over_a_double_width_row() {
+    // Rows 0 and 1 are the scroll region and the cursor is below it, so the
+    // block cannot scroll and is moved up to rows 4 and 5: onto row 4, which is
+    // double width.
+    let (mut state, _rx) = make_state(10, 6);
+    feed(&mut state, "\x1b[1;2r\x1b[5;1H\x1b#6\x1b[6;1H");
+    feed(&mut state, &osc66("s=2", "a"));
+    for y in 0..6 {
+        assert_eq!(block_cell_count(&state, y), 0, "row {y}");
+    }
+    assert_eq!(
+        text_at(&state, 4, 0),
+        " ",
+        "the double width row is untouched"
+    );
+    assert_eq!(cursor(&state), (0, 5));
+}
+
+#[test]
+fn a_tall_block_outside_the_region_is_moved_up_over_normal_rows() {
+    let (mut state, _rx) = make_state(10, 6);
+    feed(&mut state, "\x1b[1;2r\x1b[6;1H");
+    feed(&mut state, &osc66("s=2", "a"));
+    assert_eq!(block_at(&state, 4, 0), Some((0, 2)));
+    assert_eq!(block_at(&state, 5, 0), Some((0, 2)));
+}
+
 #[test]
 fn a_run_of_blocks_that_cannot_be_placed_beside_a_wall_ends_with_the_wall_intact() {
     // The cursor is below the scroll region on the last rows, which are a wall
     // of two by two blocks. Nothing can scroll, so every later block walks the
-    // wall and wraps back to where it started: each must be discarded, and the
-    // whole sequence must not cost a full search per block.
+    // wall and wraps back to where it started: each must be discarded. The work
+    // bound is asserted where the passes can be counted, in the buffer's tests.
     let (cols, rows) = (200, 40);
     let (mut state, _rx) = make_state(cols, rows);
     feed(&mut state, "\x1b[1;3r");
@@ -1006,15 +1088,7 @@ fn a_run_of_blocks_that_cannot_be_placed_beside_a_wall_ends_with_the_wall_intact
         "the wall exists"
     );
     feed(&mut state, &format!("\x1b[{rows};1H"));
-    // A search per block costs seconds here; one search for the whole
-    // sequence costs milliseconds, so the bound is generous.
-    let started = std::time::Instant::now();
     feed(&mut state, &osc66("s=2", &"a".repeat(4096)));
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(3),
-        "placing the blocks took {:?}",
-        started.elapsed()
-    );
 
     for y in rows - 2..rows {
         for x in 0..cols {
