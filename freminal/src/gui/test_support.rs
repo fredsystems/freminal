@@ -350,6 +350,10 @@ fn pixels_f32(pixels: u32) -> f32 {
     f32::from(u16::try_from(pixels).unwrap_or(u16::MAX))
 }
 
+/// The egui context's scale in the harness: one logical point per physical
+/// pixel, so the pane's physical-pixel rects and its logical ones coincide.
+pub(super) const HARNESS_PIXELS_PER_POINT: f32 = 1.0;
+
 /// A terminal widget that [`FreminalTerminalWidget::show`] can be driven
 /// through, frame by frame, without a window or a GL context.
 ///
@@ -382,11 +386,12 @@ pub(super) struct ShowHarness {
     pub(super) lock_inks: Vec<egui::Rect>,
     /// The command-block gutter's left inset in logical points; zero is off.
     pub(super) gutter_inset: f32,
+    /// Every text the last pass painted through the plain egui painter: the
+    /// rectangle it covers (top-left origin), its text and its colour. The
+    /// lock glyph is excluded.
+    pub(super) text_paints: Vec<(egui::Rect, String, egui::Color32)>,
     /// Every filled rectangle the last pass painted through the plain egui
     /// painter (gutter strips, the progress bar, overlays), top-left origin.
-    /// Every text the last pass painted through the plain egui painter, with
-    /// the rectangle it covers, top-left origin (the lock glyph excluded).
-    pub(super) text_paints: Vec<(egui::Rect, String)>,
     pub(super) rect_paints: Vec<(egui::Rect, egui::Color32)>,
     /// Receives what the pane's input path sends to the PTY.
     pub(super) input_rx: Receiver<InputEvent>,
@@ -663,6 +668,11 @@ impl ShowHarness {
                 egui::Shape::Text(text) if text.galley.text() != lock_glyph => Some((
                     text.galley.rect.translate(text.pos.to_vec2()),
                     text.galley.text().to_string(),
+                    text.galley
+                        .job
+                        .sections
+                        .first()
+                        .map_or(text.fallback_color, |section| section.format.color),
                 )),
                 _ => None,
             })

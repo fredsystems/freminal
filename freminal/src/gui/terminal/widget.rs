@@ -1720,6 +1720,9 @@ pub struct PaneRenderCache {
     /// on `skip_draw`, and is the extent the *next* frame must repaint when the
     /// cursor moves or disappears.
     pub(super) previous_cursor_quad: Option<CursorQuadRect>,
+    /// The unclamped top-left of the cursor's own cell as of the last frame
+    /// that drew one; see [`DrawnCursor::origin`].
+    pub(super) previous_cursor_origin: Option<(f32, f32)>,
     /// How the cursor was drawn in the most recently rendered frame
     /// (visibility and focus-driven shape together: a hidden-to-hollow or
     /// solid-to-hollow switch is a change even when the cursor did not move).
@@ -2055,18 +2058,13 @@ pub struct PaneRenderCache {
     /// decide whether the bar's fixed-geometry damage rect needs merging
     /// into [`Self::last_frame_cursor_damage`]; see `merge_region_damage`.
     pub(super) previous_progress: Option<(ProgressState, u8)>,
-    /// The colour the command-block gutter painted on each screen row in the
-    /// most recently rendered frame (`None` for an unpainted row; empty when
-    /// no gutter was drawn). A strip's colour follows its block's status, which
-    /// can change with no cell changing, so a row whose entry differs from the
-    /// current frame's is damaged; see `gutter_strip_damage`.
-    pub(super) previous_gutter_strips: Vec<Option<egui::Color32>>,
-    /// The duration labels painted in the most recently rendered frame, as
-    /// text and the rectangle it covers. A label appears when a command
-    /// finishes and goes when its block folds or scrolls away, none of which
-    /// changes a cell, so each label that differs from the current frame's is
-    /// damaged at its own rectangle; see `damage_changed_duration_labels`.
-    pub(super) previous_duration_labels: Vec<(String, egui::Rect)>,
+    /// The command-block gutter strips and duration labels as last painted.
+    /// Their colour and text follow the command blocks, which change with no
+    /// cell changing, so each strip or label that differs from this frame's is
+    /// damaged at its own rectangle.
+    pub(super) gutter_strips: super::plain_overlay_paint::GutterStrips,
+    /// See [`Self::gutter_strips`].
+    pub(super) duration_labels: super::plain_overlay_paint::DurationLabels,
 }
 
 /// Whether terminal input is held back for a frame.
@@ -2126,6 +2124,7 @@ impl PaneRenderCache {
             previous_cursor_focus: CursorFocus::Focused,
             previous_cursor_pos: freminal_common::buffer_states::cursor::CursorPos::default(),
             previous_cursor_quad: None,
+            previous_cursor_origin: None,
             previous_cursor_appearance: CursorAppearance::Hidden,
             previous_cursor_color_override: None,
             previous_extra_cursors: ExtraCursorBaseline::none(),
@@ -2169,8 +2168,8 @@ impl PaneRenderCache {
             hover_targets: PaneHoverTargets::default(),
             search_damage: super::search_damage::SearchDamageState::new(),
             previous_progress: None,
-            previous_gutter_strips: Vec::new(),
-            previous_duration_labels: Vec::new(),
+            gutter_strips: super::plain_overlay_paint::GutterStrips::default(),
+            duration_labels: super::plain_overlay_paint::DurationLabels::default(),
         }
     }
 
@@ -4824,24 +4823,40 @@ impl FreminalTerminalWidget {
                     // primary content-change signal.
                     cache.last_rendered_visible = Some(Arc::clone(&snap.visible_chars));
                     cache.last_rendered_reflow = snap.reflow_latest;
-                    let rebuild_cause =
-                        RebuildCause::of(cache.last_rendered_row_epochs.as_ref(), &snap.row_epochs);
+                    let rebuild_cause = RebuildCause::of(&cache.atlas_shortfall, &snap.row_epochs);
                     cache.last_rendered_row_epochs = Some(Arc::clone(&snap.row_epochs));
-                    let (shortfall, response) = cache
-                        .atlas_shortfall
-                        .after_build(rows_left_out.len(), rebuild_cause);
+                    let (shortfall, response) = cache.atlas_shortfall.after_build(
+                        rows_left_out.len(),
+                        rebuild_cause,
+                        &snap.row_epochs,
+                    );
                     cache.atlas_shortfall = shortfall;
                     if response == ShortfallResponse::Retry {
                         // Rows that lost a glyph to the atlas are recorded as
                         // never rendered, so the next frame rebuilds those
-                        // rows (and only those) and asks for that frame.
-                        let mut epochs = snap.row_epochs.to_vec();
-                        for row in &rows_left_out {
-                            if let Some(epoch) = epochs.get_mut(*row) {
-                                *epoch = RENDERED_NOTHING_EPOCH;
+                        // rows (and only those) and asks for that frame. The
+                        // build counts screen rows, which a fold or a scroll
+                        // offset shifts from snapshot rows; a row with no
+                        // snapshot row of its own sends the whole pane round
+                        // again.
+                        let marks = RetryMarks::of(&rows_left_out, |screen| {
+                            match row_map.rendered_to_snapshot(layout.screen_to_rendered(screen)) {
+                                Some(RenderedRow::Snapshot(row)) => Some(row),
+                                _ => None,
                             }
-                        }
-                        cache.last_rendered_row_epochs = Some(Arc::from(epochs));
+                        });
+                        cache.last_rendered_row_epochs = match marks {
+                            RetryMarks::Rows(rows) => {
+                                let mut epochs = snap.row_epochs.to_vec();
+                                for row in rows {
+                                    if let Some(epoch) = epochs.get_mut(row) {
+                                        *epoch = RENDERED_NOTHING_EPOCH;
+                                    }
+                                }
+                                Some(Arc::from(epochs))
+                            }
+                            RetryMarks::WholePane => None,
+                        };
                         cache.request_repaint_after(std::time::Duration::from_millis(16));
                     }
                     cache.previous_theme = Some(snap.theme);
@@ -5013,6 +5028,7 @@ impl FreminalTerminalWidget {
                 appearance: cursor_appearance,
                 color_override: snap.cursor_color_override,
                 quad: drawn_quad,
+                origin: drawn_quad.map(|_| cursor_draw.pixel_origin(cell_w, cell_h)),
             })
         };
 
@@ -5494,13 +5510,10 @@ impl FreminalTerminalWidget {
         // damage is derived from, so the lock needs no position or damage of
         // its own. The quad persists across frames that skip a draw.
         if cache.previous_cursor_appearance == CursorAppearance::Locked
-            && let Some(quad) = cache.previous_cursor_quad
+            && let Some((x, y)) = cache.previous_cursor_origin
         {
-            let lock_pos = egui::pos2(
-                terminal_rect.min.x + quad.x / ppp,
-                terminal_rect.min.y + quad.y / ppp,
-            );
-            password_lock::paint_lock(ui, lock_pos, logical_cell_h, (cell_w_f, row_h_f), ppp);
+            let lock_pos = egui::pos2(terminal_rect.min.x + x / ppp, terminal_rect.min.y + y / ppp);
+            password_lock::paint_lock(ui, lock_pos, logical_cell_h);
         }
 
         // ── Command-block status gutter ──────────────────────────────
@@ -5515,13 +5528,16 @@ impl FreminalTerminalWidget {
         // overlays are: the stored blocks describe primary-screen rows.
         // The 4px strip is OUTSIDE the cell grid (`terminal_rect` was
         // shifted right by the inset), so it never overlaps glyph cells.
-        let mut gutter_strips: Vec<Option<egui::Color32>> = Vec::new();
+        cache.gutter_strips.begin_frame(if gutter_inset > 0.0 {
+            snap.term_height
+        } else {
+            0
+        });
         if gutter_inset > 0.0
             && command_blocks_config.enabled
             && snap.active_screen == BufferType::Primary
             && !snap.command_blocks.is_empty()
         {
-            gutter_strips.resize(snap.term_height, None);
             let win_start = flat_window_start;
             // Running blocks extend only to the cursor's row (the last line of
             // output produced so far), not the bottom of the pane.
@@ -5571,9 +5587,7 @@ impl FreminalTerminalWidget {
                     egui::pos2(gutter_rect.max.x, y0 + logical_cell_h),
                 );
                 ui.painter().rect_filled(row_rect, 0.0, color);
-                if let Some(strip) = gutter_strips.get_mut(screen_row_idx) {
-                    *strip = Some(color);
-                }
+                cache.gutter_strips.paint(screen_row_idx, color);
             }
         }
 
@@ -5581,41 +5595,39 @@ impl FreminalTerminalWidget {
         // which changes (a command finishing, a block scrolling under another)
         // with no cell changing, so no content signal covers it. Every row
         // whose painted colour differs from the last frame's, appearing or
-        // vanishing included, is damaged at its own strip.
-        let strip_rows = gutter_strips.len().max(cache.previous_gutter_strips.len());
-        let changed_rows: Vec<usize> = (0..strip_rows)
-            .filter(|&row| {
-                gutter_strips.get(row).copied().flatten()
-                    != cache.previous_gutter_strips.get(row).copied().flatten()
-            })
-            .collect();
-        if !changed_rows.is_empty() {
-            let (vp_left_px, vp_top_px, fb_height_px) =
-                viewport_framebuffer_geometry(ui, terminal_rect, ppp);
-            for row in changed_rows {
+        // vanishing included, is damaged at its own strip. With the gutter off
+        // the pane's overlay-style change already damages the whole pane, and a
+        // zero-width strip has no rectangle to name.
+        let (vp_left_px, vp_top_px, fb_height_px) =
+            viewport_framebuffer_geometry(ui, terminal_rect, ppp);
+        let mut damage_overlay_rect = |rect: egui::Rect| {
+            let damage = std::mem::take(&mut cache.last_frame_cursor_damage);
+            cache.last_frame_cursor_damage = merge_region_damage(
+                damage,
+                rect_damage_relative_to_terminal(
+                    rect,
+                    terminal_rect,
+                    ppp,
+                    vp_left_px,
+                    vp_top_px,
+                    fb_height_px,
+                ),
+            );
+        };
+        if gutter_inset > 0.0 {
+            cache.gutter_strips.end_frame(|row| {
                 let top = row
                     .approx_as::<f32>()
                     .unwrap_or(0.0)
                     .mul_add(logical_cell_h, terminal_rect.min.y);
-                let strip = egui::Rect::from_min_max(
+                damage_overlay_rect(egui::Rect::from_min_max(
                     egui::pos2(gutter_rect.min.x, top),
                     egui::pos2(gutter_rect.max.x, top + logical_cell_h),
-                );
-                let damage = std::mem::take(&mut cache.last_frame_cursor_damage);
-                cache.last_frame_cursor_damage = merge_region_damage(
-                    damage,
-                    rect_damage_relative_to_terminal(
-                        strip,
-                        terminal_rect,
-                        ppp,
-                        vp_left_px,
-                        vp_top_px,
-                        fb_height_px,
-                    ),
-                );
-            }
+                ));
+            });
+        } else {
+            cache.gutter_strips.end_frame(|_| {});
         }
-        cache.previous_gutter_strips = gutter_strips;
 
         // ── Command-block duration label (gutter-anchored) ─────
         // For each finished block whose duration meets the configured
@@ -5630,7 +5642,7 @@ impl FreminalTerminalWidget {
         // label is positioned against it.  Running blocks (no duration)
         // are skipped.  Suppressed on the alternate screen for the usual
         // reason (stored blocks describe primary-screen rows).
-        let mut duration_labels: Vec<(String, egui::Rect)> = Vec::new();
+        cache.duration_labels.begin_frame();
         if command_blocks_config.show_duration
             && gutter_inset > 0.0
             && crate::gui::command_blocks::command_block_overlays_visible(
@@ -5692,49 +5704,27 @@ impl FreminalTerminalWidget {
                 let screen_f = screen_row.approx_as::<f32>().unwrap_or(0.0);
                 let y = screen_f.mul_add(logical_cell_h, terminal_rect.min.y);
                 let pos = egui::pos2(label_x, y);
-                let label = crate::gui::command_blocks::format_command_duration(elapsed);
-                let painted = ui.painter().text(
-                    pos,
-                    egui::Align2::LEFT_TOP,
-                    label.clone(),
+                let galley = ui.painter().layout_no_wrap(
+                    crate::gui::command_blocks::format_command_duration(elapsed),
                     font_id.clone(),
                     label_color,
                 );
-                duration_labels.push((label, painted));
-            }
-        }
-        // Damage (BOUNDABLE-NOW): every label that appeared, vanished or
-        // changed text or place since the last frame, at its own rectangle.
-        let gone_or_new: Vec<egui::Rect> = cache
-            .previous_duration_labels
-            .iter()
-            .filter(|label| !duration_labels.contains(label))
-            .chain(
-                duration_labels
-                    .iter()
-                    .filter(|label| !cache.previous_duration_labels.contains(label)),
-            )
-            .map(|(_, rect)| *rect)
-            .collect();
-        if !gone_or_new.is_empty() {
-            let (vp_left_px, vp_top_px, fb_height_px) =
-                viewport_framebuffer_geometry(ui, terminal_rect, ppp);
-            for rect in gone_or_new {
-                let damage = std::mem::take(&mut cache.last_frame_cursor_damage);
-                cache.last_frame_cursor_damage = merge_region_damage(
-                    damage,
-                    rect_damage_relative_to_terminal(
-                        rect,
-                        terminal_rect,
-                        ppp,
-                        vp_left_px,
-                        vp_top_px,
-                        fb_height_px,
-                    ),
+                let ink = galley
+                    .rect
+                    .union(galley.mesh_bounds)
+                    .translate(pos.to_vec2());
+                cache.duration_labels.paint(
+                    galley.text(),
+                    label_color,
+                    ink,
+                    &mut damage_overlay_rect,
                 );
+                ui.painter().galley(pos, galley, label_color);
             }
         }
-        cache.previous_duration_labels = duration_labels;
+        // A label that was painted last frame and is not now is damaged where
+        // it was.
+        cache.duration_labels.end_frame(&mut damage_overlay_rect);
 
         // ── OSC 9;4 progress indicator ─────────
         // Ghostty-style: a thin bar across the pane's TOP edge, drawn only
@@ -12651,7 +12641,9 @@ mod keyed_shaping_tests {
 mod atlas_shortfall;
 #[cfg(feature = "frame-profiling")]
 mod pane_diagnostics;
-use atlas_shortfall::{AtlasShortfall, RENDERED_NOTHING_EPOCH, RebuildCause, ShortfallResponse};
+use atlas_shortfall::{
+    AtlasShortfall, RENDERED_NOTHING_EPOCH, RebuildCause, RetryMarks, ShortfallResponse,
+};
 
 #[cfg(test)]
 mod atlas_gpu_texture_tests;

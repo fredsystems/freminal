@@ -17,6 +17,7 @@ use winit::window::Window;
 use crate::error::Error;
 #[cfg(feature = "frame-profiling")]
 use crate::frame_paint::PartialPresentDecision;
+use crate::frame_paint::SwapReport;
 #[cfg(not(feature = "gpu-profiling"))]
 use crate::frame_paint::paint_frame;
 #[cfg(feature = "gpu-profiling")]
@@ -32,9 +33,6 @@ use crate::key_record::{KeyRecord, KeyRecordBatch, KeyRecorder};
 use crate::modifier_tracker::ModifierTracker;
 use crate::monitor_size::{MonitorRefresh, MonitorSize, RefreshCause};
 use crate::paste::FocusedWidget;
-
-/// How long after a failed swap the next frame is asked for.
-const FAILED_SWAP_RETRY: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// Output from a single egui frame.
 pub struct FrameOutput {
@@ -830,7 +828,7 @@ impl EguiState {
         let swap_elapsed = swap_start.elapsed();
         // A frame that failed to swap was recorded as presented; the history
         // must not be used to rebuild the next frame from it.
-        self.damage_history.note_swap_outcome(swap_result.as_ref());
+        let swap_report = self.damage_history.note_swap_outcome(swap_result.as_ref());
         // One line per frame for the partial-present decision, so a stale
         // region on screen can be matched to the buffer age the driver
         // reported and the region that was repainted. Off in default builds.
@@ -864,8 +862,14 @@ impl EguiState {
                 "present"
             );
         }
-        if let Some(Err(e)) = swap_result {
-            tracing::error!("swap_buffers failed: {e}");
+        match (swap_report, &swap_result) {
+            (SwapReport::Failed { consecutive }, Some(Err(e))) => {
+                tracing::error!("swap_buffers failed ({consecutive} in a row): {e}");
+            }
+            (SwapReport::Recovered { after }, _) => {
+                tracing::info!("swap_buffers succeeded again after {after} failures");
+            }
+            _ => {}
         }
 
         let viewport_output = paint_output.viewport_output.get(&egui::ViewportId::ROOT);
@@ -876,7 +880,7 @@ impl EguiState {
         // soon (not at once, so a swap that keeps failing does not spin): the
         // history owes it a full present even if the app reports no damage.
         if self.damage_history.owes_full_present() {
-            repaint_delay = repaint_delay.min(FAILED_SWAP_RETRY);
+            repaint_delay = repaint_delay.min(self.damage_history.swap_retry_delay());
         }
 
         let commands = viewport_output

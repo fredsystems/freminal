@@ -2,5 +2,5 @@ kind = "fixed"
 area = "rendering"
 summary = "After the graphics driver fails to show a frame, the next frame is redrawn in full, so parts of the window can no longer keep old content."
 details = """
-Freminal redraws only what changed when the driver allows it. A frame that failed to reach the screen was still counted as shown, so a later partial redraw could leave stale pixels.
+Freminal redraws only what changed when the driver allows it. A frame that failed to reach the screen was still counted as shown, so a later partial redraw could leave stale pixels. If the driver keeps failing, freminal retries less and less often rather than redrawing at full speed.
 """

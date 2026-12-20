@@ -34,7 +34,7 @@ use crate::gui::frame_damage::{PaneDamageInput, decide_frame_damage};
 use crate::gui::renderer::CURSOR_QUAD_FLOATS;
 use crate::gui::test_support::ShowHarness;
 use crate::gui::view_state::LogicalCell;
-use freminal_windowing::{DamageRect, FrameDamage};
+use freminal_windowing::{DamageHistory, DamageRect, FrameDamage};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -46,8 +46,6 @@ const CASES_VAR: &str = "FREMINAL_DAMAGE_STRESS_CASES";
 const STEPS_PER_CASE: usize = 70;
 /// The exerciser's bytes, with every control byte written as `\xNN`.
 const EXERCISER: &str = include_str!("text_sizing_exerciser.escaped.txt");
-/// The depth of history the presenting layer keeps (`DamageHistory::MAX_DEPTH`).
-const HISTORY_DEPTH: usize = 3;
 
 /// The number of cases to run.
 fn cases() -> u64 {
@@ -327,26 +325,6 @@ fn rect_pixels(r: DamageRect, geo: Geometry) -> Option<(usize, usize, usize, usi
     ))
 }
 
-/// The bounding box of some rects, as a rect.
-fn bbox(rects: &[DamageRect]) -> Option<DamageRect> {
-    let mut it = rects.iter();
-    let first = *it.next()?;
-    let (mut x0, mut y0) = (first.x, first.y);
-    let (mut x1, mut y1) = (first.x + first.width, first.y + first.height);
-    for r in it {
-        x0 = x0.min(r.x);
-        y0 = y0.min(r.y);
-        x1 = x1.max(r.x + r.width);
-        y1 = y1.max(r.y + r.height);
-    }
-    Some(DamageRect {
-        x: x0,
-        y: y0,
-        width: x1 - x0,
-        height: y1 - y0,
-    })
-}
-
 /// What the window's buffers hold and what is on screen.
 struct Surface {
     geo: Geometry,
@@ -354,10 +332,8 @@ struct Surface {
     last_presented: Vec<Option<u64>>,
     displayed: Option<usize>,
     presents: u64,
-    history: Vec<FrameDamage>,
-    history_trusted: bool,
-    /// A swap failed and nothing has been presented since.
-    unsynced: bool,
+    /// The presenting layer's own record of what was shown and what failed.
+    history: DamageHistory,
 }
 
 /// How a frame was painted, for a failure message.
@@ -379,40 +355,24 @@ impl Surface {
             last_presented: vec![None; depth],
             displayed: None,
             presents: 0,
-            history: Vec::new(),
-            history_trusted: true,
-            unsynced: false,
+            history: DamageHistory::new(),
         }
     }
 
     /// The region a frame with `damage` repaints into a buffer `age` old, or
-    /// `None` for a full repaint.
+    /// `None` for a full repaint: what the presenting layer's history says.
     fn region(&self, damage: &FrameDamage, age: u64) -> Option<DamageRect> {
-        let rects = match damage {
-            FrameDamage::None | FrameDamage::Full => return None,
-            FrameDamage::Partial(rects) if rects.is_empty() => return None,
-            FrameDamage::Partial(rects) => rects,
-        };
-        if age == 0 || !self.history_trusted {
+        if matches!(damage, FrameDamage::None | FrameDamage::Full)
+            || matches!(damage, FrameDamage::Partial(rects) if rects.is_empty())
+        {
             return None;
         }
-        let needed = usize::try_from(age - 1).ok()?;
-        if needed > HISTORY_DEPTH || needed > self.history.len() {
-            return None;
-        }
-        let mut union = bbox(rects)?;
-        for entry in self.history.iter().rev().take(needed) {
-            let other = match entry {
-                FrameDamage::None => continue,
-                FrameDamage::Full => return None,
-                FrameDamage::Partial(list) => match bbox(list) {
-                    Some(b) => b,
-                    None => continue,
-                },
-            };
-            union = bbox(&[union, other])?;
-        }
-        Some(union)
+        let size_px = [
+            u32::try_from(self.geo.width).ok()?,
+            u32::try_from(self.geo.height).ok()?,
+        ];
+        self.history
+            .redraw_region(damage, u32::try_from(age).ok()?, size_px)
     }
 
     /// Present one frame. `target` is a full repaint of what the frame shows.
@@ -425,7 +385,7 @@ impl Surface {
     ) -> Option<Presented> {
         // A frame after a failed swap is presented even with nothing to show:
         // the frame the swap lost is not on screen yet.
-        let damage = if matches!(damage, FrameDamage::None) && self.unsynced {
+        let damage = if matches!(damage, FrameDamage::None) && self.history.owes_full_present() {
             FrameDamage::Full
         } else {
             damage
@@ -458,10 +418,6 @@ impl Surface {
             }
         }
         self.history.push(damage);
-        if self.history.len() > HISTORY_DEPTH {
-            self.history.remove(0);
-        }
-        self.history_trusted = true;
         let presented = Presented {
             age,
             kind,
@@ -469,14 +425,12 @@ impl Surface {
             region,
         };
         if swap_fails {
-            self.history.clear();
-            self.history_trusted = false;
+            self.history.note_swap_outcome(Some(&Err::<(), ()>(())));
             self.last_presented[b] = None;
-            self.unsynced = true;
         } else {
+            self.history.note_swap_outcome(Some(&Ok::<(), ()>(())));
             self.last_presented[b] = Some(self.presents);
             self.displayed = Some(b);
-            self.unsynced = false;
         }
         self.presents += 1;
         Some(presented)

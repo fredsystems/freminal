@@ -99,7 +99,7 @@ fn a_duration_label_that_appears_and_goes_is_damaged() {
         harness
             .text_paints
             .iter()
-            .map(|(rect, _)| (*rect, egui::Color32::WHITE))
+            .map(|(rect, _, color)| (*rect, *color))
             .collect()
     };
     let before = texts(&harness);
@@ -119,5 +119,58 @@ fn a_duration_label_that_appears_and_goes_is_damaged() {
         &harness,
         &changed(&appeared, &gone),
         "the label scrolls away",
+    );
+}
+
+/// A label whose text is the same but whose colour changes (the pane's
+/// foreground was recoloured) is repainted, so it is damaged.
+#[test]
+fn a_duration_label_that_only_changes_colour_is_damaged() {
+    let mut harness = ShowHarness::new();
+    harness.gutter_inset = 12.0;
+    harness.command_blocks.show_duration = true;
+    harness.command_blocks.duration_threshold_secs = 0.0;
+    let mark = "freminal=1;fid=t1";
+    let script = format!(
+        "\x1b]133;A;{mark}\x07$ ls\x1b]133;B;{mark}\x07\r\n\x1b]133;C;{mark}\x07out\r\n\x1b]133;D;0;{mark}\x07"
+    );
+    shown(&mut harness, script.as_bytes());
+    let texts = |harness: &ShowHarness| -> Vec<Paint> {
+        harness
+            .text_paints
+            .iter()
+            .map(|(rect, _, color)| (*rect, *color))
+            .collect()
+    };
+    let before = texts(&harness);
+    assert!(!before.is_empty(), "premise: a label is showing");
+    shown(&mut harness, b"\x1b]10;#ff0000\x07");
+    let after = texts(&harness);
+    assert_ne!(before, after, "premise: the label's colour changed");
+    assert_damaged(
+        &harness,
+        &changed(&before, &after),
+        "the label's colour changes",
+    );
+}
+
+/// Turning the gutter off damages the pane's own rectangle, not the whole
+/// surface: a zero-width strip has no rectangle to name and must not turn the
+/// frame into a full repaint.
+#[test]
+fn turning_the_gutter_off_is_a_region_not_a_full_repaint() {
+    let mut harness = ShowHarness::new();
+    harness.gutter_inset = 12.0;
+    let mark = "freminal=1;fid=t1";
+    let script =
+        format!("\x1b]133;A;{mark}\x07$ ls\x1b]133;B;{mark}\x07\r\n\x1b]133;C;{mark}\x07out\r\n");
+    shown(&mut harness, script.as_bytes());
+    assert!(!harness.rect_paints.is_empty(), "premise: strips showing");
+    harness.gutter_inset = 0.0;
+    shown(&mut harness, b"");
+    assert!(
+        damage_rects(&harness).is_some(),
+        "the gutter going away repainted the whole surface: {:?}",
+        harness.cache.last_frame_cursor_damage
     );
 }

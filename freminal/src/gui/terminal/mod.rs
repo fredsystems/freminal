@@ -20,6 +20,7 @@ pub(crate) mod key_identity;
 mod key_input;
 pub(crate) mod middle_click;
 mod password_lock;
+mod plain_overlay_paint;
 pub(crate) mod primary_selection;
 pub(crate) mod pty_mouse_report;
 pub(crate) mod search_damage;

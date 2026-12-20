@@ -122,7 +122,7 @@ pub enum PartialPresentDecision {
 pub const MAX_SWAP_DAMAGE_RECTS: usize = 16;
 
 /// Bounded record of the last few *presented* frames' own declared
-/// [`FrameDamage`], used by [`decide_partial_present`] to reconstruct the
+/// [`FrameDamage`], used by `decide_partial_present` to reconstruct the
 /// redraw region a stale back buffer needs.
 ///
 /// `EGL_EXT_buffer_age`'s `buffer_age() == n` means the back buffer's
@@ -144,6 +144,36 @@ pub const MAX_SWAP_DAMAGE_RECTS: usize = 16;
 pub struct DamageHistory {
     entries: VecDeque<FrameDamage>,
     trust: HistoryTrust,
+    swap_failures: SwapFailures,
+}
+
+/// How many swaps in a row have failed.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum SwapFailures {
+    /// The last swap that was attempted succeeded, or none has failed yet.
+    #[default]
+    None,
+    /// This many swaps in a row failed.
+    Consecutive(u32),
+}
+
+/// What a settled swap asks its caller to report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwapReport {
+    /// Nothing to report: no swap, a success after successes, or a failure
+    /// that repeats one already reported.
+    Quiet,
+    /// A swap failed and this is worth reporting: the first of a run, and
+    /// then once per step of the retry backoff.
+    Failed {
+        /// How many swaps in a row have failed, this one included.
+        consecutive: u32,
+    },
+    /// A swap succeeded after a run of failures.
+    Recovered {
+        /// How many swaps in a row had failed.
+        after: u32,
+    },
 }
 
 /// Whether [`DamageHistory`]'s entries still describe what the surface shows.
@@ -168,6 +198,20 @@ impl DamageHistory {
     /// falling back to a full frame.
     pub const MAX_DEPTH: usize = 3;
 
+    /// The wait before the first retry of a failed swap.
+    pub const SWAP_RETRY_FIRST: std::time::Duration = std::time::Duration::from_millis(16);
+
+    /// The longest wait between retries of a swap that keeps failing.
+    pub const SWAP_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(1);
+
+    /// How many consecutive failures it takes the wait to double from
+    /// [`Self::SWAP_RETRY_FIRST`] up to [`Self::SWAP_RETRY_CAP`].
+    pub const SWAP_RETRY_STEPS: u32 = 6;
+
+    /// Once the wait is at its cap, a failure is reported every this many in a
+    /// row, about once a minute.
+    pub const SWAP_RETRY_REPORT_EVERY: u32 = 64;
+
     /// A fresh, empty history — every window or test harness driver starts
     /// with none recorded.
     #[must_use]
@@ -178,12 +222,12 @@ impl DamageHistory {
     /// Record `damage` as the most recently presented frame's own declared
     /// damage, evicting the oldest entry once more than [`Self::MAX_DEPTH`]
     /// are held. Call once per frame that actually presents — regardless of
-    /// which [`PartialPresentDecision`] a presenting frame reached, even one
+    /// which `PartialPresentDecision` a presenting frame reached, even one
     /// that fell back to a full present, since every presented frame's own
     /// damage is needed to reconstruct a LATER frame's union.
     ///
     /// Do NOT call this for a frame whose decision was
-    /// [`PartialPresentDecision::NoPresentation`] — that frame never swaps,
+    /// `PartialPresentDecision::NoPresentation` — that frame never swaps,
     /// so it is not a "recently presented frame" this history describes at
     /// all, and recording it would let a later frame's buffer-age
     /// reconstruction assume a swap that never happened. See
@@ -211,10 +255,47 @@ impl DamageHistory {
     /// attempted and failed [invalidates](Self::invalidate) it. `None` is a
     /// frame that did not swap, and `Some(Ok(_))` a swap that succeeded; both
     /// leave it as it is.
-    pub fn note_swap_outcome<T, E>(&mut self, outcome: Option<&Result<T, E>>) {
-        if matches!(outcome, Some(Err(_))) {
-            self.invalidate();
+    ///
+    /// Counts the swaps that fail in a row (see [`Self::swap_retry_delay`])
+    /// and says what is worth reporting about the outcome.
+    pub fn note_swap_outcome<T, E>(&mut self, outcome: Option<&Result<T, E>>) -> SwapReport {
+        match outcome {
+            Some(Err(_)) => {
+                self.invalidate();
+                let consecutive = match self.swap_failures {
+                    SwapFailures::None => 1,
+                    SwapFailures::Consecutive(n) => n.saturating_add(1),
+                };
+                self.swap_failures = SwapFailures::Consecutive(consecutive);
+                if consecutive <= Self::SWAP_RETRY_STEPS
+                    || consecutive.is_multiple_of(Self::SWAP_RETRY_REPORT_EVERY)
+                {
+                    SwapReport::Failed { consecutive }
+                } else {
+                    SwapReport::Quiet
+                }
+            }
+            Some(Ok(_)) => match std::mem::take(&mut self.swap_failures) {
+                SwapFailures::None => SwapReport::Quiet,
+                SwapFailures::Consecutive(after) => SwapReport::Recovered { after },
+            },
+            None => SwapReport::Quiet,
         }
+    }
+
+    /// How soon to ask for another frame while a full present is owed: the
+    /// first retry comes after one display refresh, and each further failure in
+    /// a row doubles the wait up to [`Self::SWAP_RETRY_CAP`], so a swap that
+    /// keeps failing does not repaint at the display rate for ever.
+    #[must_use]
+    pub fn swap_retry_delay(&self) -> std::time::Duration {
+        let failures = match self.swap_failures {
+            SwapFailures::None => 0,
+            SwapFailures::Consecutive(n) => n,
+        };
+        Self::SWAP_RETRY_FIRST
+            .saturating_mul(1_u32 << failures.saturating_sub(1).min(Self::SWAP_RETRY_STEPS))
+            .min(Self::SWAP_RETRY_CAP)
     }
 
     /// Whether the next frame must present in full whatever damage it reports,
@@ -282,7 +363,7 @@ impl DamageHistory {
     /// Every returned rect lies inside `region` (the rects are clamped to the
     /// surface, and `region` is the bounding box of the unclamped ones).
     /// Returns `vec![region]` instead of a list when:
-    /// - the rects are more than [`MAX_SWAP_DAMAGE_RECTS`] after exact
+    /// - the rects are more than `MAX_SWAP_DAMAGE_RECTS` after exact
     ///   duplicates are folded together;
     /// - nothing is left after clamping to the surface;
     /// - the rects cannot be derived at all (the same conditions under which
@@ -1070,8 +1151,10 @@ fn tessellate_head_band_tail(
 /// advances its change baselines on every call, so a later pass reports only
 /// what changed since the pass before it: a content change made visible in the
 /// first pass is `Unchanged` in the second. The frame's damage is therefore the
-/// union over every pass; only the last pass's band range and requested delay
-/// describe the frame that is painted.
+/// union over every pass, and the delay the app asked for is the soonest of
+/// them (a one-shot repaint request is taken by the pass that sees it, so a
+/// later pass cannot ask again); only the last pass's band range describes the
+/// frame that is painted.
 ///
 /// `glow` is whatever the app's closure is handed beside the context: the GL
 /// context in production, anything in a test that has none.
@@ -1105,7 +1188,10 @@ where
                     pass.frame_damage,
                 ),
                 band_range: pass.band_range,
-                terminal_requested_delay: pass.terminal_requested_delay,
+                terminal_requested_delay: earliest_delay(
+                    signals.terminal_requested_delay,
+                    pass.terminal_requested_delay,
+                ),
             }
         };
         passes += 1;
@@ -1120,6 +1206,18 @@ where
         );
     }
     (full_output, signals)
+}
+
+/// The sooner of two repaint delays the app asked for; the one that is set
+/// when only one is.
+fn earliest_delay(
+    earlier: Option<std::time::Duration>,
+    later: Option<std::time::Duration>,
+) -> Option<std::time::Duration> {
+    match (earlier, later) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 /// The damage of two passes of one frame: everything either of them reported.
@@ -1473,7 +1571,7 @@ where
 mod tests {
     use super::{
         DamageHistory, FramePresentation, FrameSurface, MAX_SWAP_DAMAGE_RECTS,
-        PartialPresentDecision, PartialPresentSupport, ResolvedPartialPresent,
+        PartialPresentDecision, PartialPresentSupport, ResolvedPartialPresent, SwapReport,
         decide_partial_present, merge_pass_damage, run_ui_pass,
     };
     use crate::{DamageRect, FrameDamage};
@@ -1619,6 +1717,52 @@ mod tests {
             ResolvedPartialPresent::resolve(surface, damage, history, SIZE_PX, 1.0);
             history.note_swap_outcome(outcome.as_ref());
         }
+    }
+
+    /// A swap that keeps failing is retried ever less often, up to a cap, and
+    /// the first success puts the retry back to one refresh.
+    #[test]
+    fn repeated_swap_failures_back_off_to_the_cap_and_a_success_resets_it() {
+        let mut history = DamageHistory::new();
+        let failed: Option<Result<(), &str>> = Some(Err("lost"));
+        let ok: Option<Result<(), &str>> = Some(Ok(()));
+        let mut delays = Vec::new();
+        for _ in 0..10 {
+            history.note_swap_outcome(failed.as_ref());
+            delays.push(history.swap_retry_delay());
+        }
+        let ms = |n: u64| std::time::Duration::from_millis(n);
+        assert_eq!(
+            delays,
+            [16, 32, 64, 128, 256, 512, 1000, 1000, 1000, 1000].map(ms)
+        );
+        assert!(
+            history.owes_full_present(),
+            "the full present is still owed"
+        );
+        assert_eq!(
+            history.note_swap_outcome(ok.as_ref()),
+            SwapReport::Recovered { after: 10 }
+        );
+        assert_eq!(history.swap_retry_delay(), ms(16));
+        history.note_swap_outcome(failed.as_ref());
+        assert_eq!(history.swap_retry_delay(), ms(16), "the run starts over");
+    }
+
+    /// The first failure is reported, then once per backoff step, then rarely.
+    #[test]
+    fn a_failing_swap_is_reported_once_per_backoff_step_not_every_frame() {
+        let mut history = DamageHistory::new();
+        let failed: Option<Result<(), &str>> = Some(Err("lost"));
+        let reported: Vec<u32> = (1..=200)
+            .filter_map(|_| match history.note_swap_outcome(failed.as_ref()) {
+                SwapReport::Failed { consecutive } => Some(consecutive),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reported, [1, 2, 3, 4, 5, 6, 64, 128, 192]);
+        let quiet: Option<Result<(), &str>> = None;
+        assert_eq!(history.note_swap_outcome(quiet.as_ref()), SwapReport::Quiet);
     }
 
     /// A swap that failed never put its frame on the screen, so the next
@@ -2497,6 +2641,43 @@ mod tests {
             shape(&signals.frame_damage),
             Shape::Partial(vec![rect_at(20)])
         );
+    }
+
+    /// An app hands out a one-shot repaint request to the first pass that asks
+    /// for it, so the second pass of the frame reports none: the frame still
+    /// carries the delay the first pass took, and the sooner of two.
+    #[test]
+    fn the_requested_delay_of_a_frame_is_the_soonest_of_its_passes() {
+        let ms = std::time::Duration::from_millis;
+        for (first, second, expected) in [
+            (Some(ms(16)), None, Some(ms(16))),
+            (None, Some(ms(40)), Some(ms(40))),
+            (Some(ms(16)), Some(ms(40)), Some(ms(16))),
+            (Some(ms(40)), Some(ms(16)), Some(ms(16))),
+            (None, None, None),
+        ] {
+            let ctx = egui::Context::default();
+            let mut calls = 0_u32;
+            let (output, signals) = run_ui_pass(&(), &ctx, egui::RawInput::default(), |ctx, ()| {
+                calls += 1;
+                let delay = if calls == 1 {
+                    ctx.request_discard("test: ask for a second pass");
+                    first
+                } else {
+                    second
+                };
+                crate::FrameSignals {
+                    terminal_requested_delay: delay,
+                    ..pass_signals(FrameDamage::None)
+                }
+            });
+            output.drop_without_applying_deltas();
+            assert_eq!(calls, 2, "premise: egui ran a second pass");
+            assert_eq!(
+                signals.terminal_requested_delay, expected,
+                "{first:?} then {second:?}"
+            );
+        }
     }
 
     /// The same, with both passes reporting a rect: the frame covers both.

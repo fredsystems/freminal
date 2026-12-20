@@ -311,6 +311,7 @@ mod cursor_blink_phase_tests {
             pos: CursorPos::default(),
             appearance: CursorAppearance::Hollow,
             color_override: None,
+            origin: None,
             quad: None,
         }));
 

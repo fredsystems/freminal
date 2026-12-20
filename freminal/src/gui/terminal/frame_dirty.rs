@@ -467,6 +467,10 @@ pub(super) struct DrawnCursor {
     pub(super) appearance: CursorAppearance,
     /// The cursor colour override in the snapshot.
     pub(super) color_override: Option<(u8, u8, u8)>,
+    /// The top-left corner of the cursor's own cell in physical pixels, not
+    /// clamped to the pane, when a cursor is drawn: where a lock's glyph is
+    /// painted, whatever part of its extent reaches past the pane's edge.
+    pub(super) origin: Option<(f32, f32)>,
 }
 
 /// Whether a frame drew the cursor, and if so what it drew.
@@ -506,6 +510,7 @@ impl PaneRenderCache {
         self.previous_cursor_focus = drawn.focus;
         self.previous_cursor_pos = drawn.pos;
         self.previous_cursor_quad = drawn.quad;
+        self.previous_cursor_origin = drawn.origin;
         self.previous_cursor_appearance = drawn.appearance;
         self.previous_cursor_color_override = drawn.color_override;
     }
@@ -5002,6 +5007,7 @@ mod evaluate_frame_dirty_state_tests {
             pos: snap.cursor_pos,
             appearance,
             color_override: snap.cursor_color_override,
+            origin: None,
             quad: None,
         })
     }
@@ -5142,6 +5148,7 @@ mod evaluate_frame_dirty_state_tests {
             pos: snap.cursor_pos,
             appearance: CursorAppearance::Hollow,
             color_override: snap.cursor_color_override,
+            origin: None,
             quad: None,
         }));
 
@@ -5394,6 +5401,7 @@ mod evaluate_frame_dirty_state_tests {
                 pos: snap.cursor_pos,
                 appearance: solid(),
                 color_override: None,
+                origin: None,
                 quad,
             })
         };

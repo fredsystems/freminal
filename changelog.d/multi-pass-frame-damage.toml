@@ -1,6 +1,6 @@
 kind = "fixed"
 area = "rendering"
-summary = "Text, emoji and cursor-trail fragments no longer stay on screen after the content under them changes, which happened most often while the computer was busy."
+summary = "A change on screen is no longer left undrawn when the interface lays out a frame twice."
 details = """
 When the interface laid a frame out twice, only the changes seen in the second layout were redrawn, so a change seen in the first could stay off screen until something else redrew that area or the window lost focus.
 """

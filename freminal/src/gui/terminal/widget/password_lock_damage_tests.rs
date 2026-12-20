@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 use super::*;
 use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
 use crate::gui::terminal::cursor_appearance::EchoState;
-use crate::gui::test_support::ShowHarness;
+use crate::gui::test_support::{HARNESS_PIXELS_PER_POINT, ShowHarness};
 
 /// A pane with scrollback and the cursor on screen row 3 (0-based).
 fn prompt_pane(echo: EchoState) -> (ShowHarness, TerminalSnapshot) {
@@ -75,7 +75,10 @@ fn lock_of(harness: &ShowHarness) -> Option<egui::Rect> {
 fn cursor_origin(harness: &ShowHarness) -> Option<egui::Pos2> {
     let quad = harness.cache.previous_cursor_quad?;
     let origin = harness.cache.pointer_report_inputs.terminal_rect.min;
-    Some(egui::pos2(origin.x + quad.x, origin.y + quad.y))
+    Some(egui::pos2(
+        origin.x + quad.x / HARNESS_PIXELS_PER_POINT,
+        origin.y + quad.y / HARNESS_PIXELS_PER_POINT,
+    ))
 }
 
 /// Make each frame arrive one display refresh after the last, so a glide
@@ -302,4 +305,37 @@ fn the_lock_extent_covers_the_ink_at_every_scale() {
         });
         output.drop_without_applying_deltas();
     }
+}
+
+/// The lock's glyph is painted at the top-left of the cursor's own cell, which
+/// is where its extent is measured from, whatever the extent reaches past: at
+/// column 0 no clamped rectangle shifts it.
+#[test]
+fn the_lock_is_painted_at_the_cursors_own_cell_in_column_zero() {
+    let (harness, _) = prompt_pane(EchoState::EchoOff);
+    let (cell_w, cell_h) = harness.cell_size_f32();
+    let terminal = harness.cache.pointer_report_inputs.terminal_rect.min;
+    let lock = lock_of(&harness).expect("the lock was painted");
+    assert_eq!(
+        lock.min,
+        egui::pos2(terminal.x, 3.0_f32.mul_add(cell_h, terminal.y)),
+        "cell width {cell_w}"
+    );
+}
+
+/// On a double-width row the cursor's cell starts at twice the column's x; the
+/// lock is painted there, not at the unscaled column.
+#[test]
+fn the_lock_is_painted_at_the_scaled_origin_on_a_double_width_row() {
+    let mut harness = ShowHarness::new();
+    harness.echo = EchoState::EchoOff;
+    let snap = harness.feed(b"\x1b[2;1H\x1b#6\x1b[2;4H");
+    harness.show_frame(&snap, Vec::new());
+    let (cell_w, cell_h) = harness.cell_size_f32();
+    let terminal = harness.cache.pointer_report_inputs.terminal_rect.min;
+    let lock = lock_of(&harness).expect("the lock was painted");
+    assert_eq!(
+        lock.min,
+        egui::pos2((3.0 * cell_w).mul_add(2.0, terminal.x), terminal.y + cell_h)
+    );
 }

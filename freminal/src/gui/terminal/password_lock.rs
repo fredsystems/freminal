@@ -77,22 +77,9 @@ pub(super) fn lock_extent(
     }
 }
 
-/// Paint the lock inside the cursor's drawn rectangle, whose top-left corner
-/// is `quad_min` (logical pixels): the paint origin sits as many cells in from
-/// that corner as the ink reaches left of and above it.
-pub(super) fn paint_lock(
-    ui: &egui::Ui,
-    quad_min: egui::Pos2,
-    logical_cell_h: f32,
-    cell: (f32, f32),
-    ppp: f32,
-) {
-    let extent = lock_extent(ui.painter(), logical_cell_h, cell, ppp);
-    let origin = quad_min
-        + egui::vec2(
-            gl_count(extent.cells_left) * cell.0 / ppp,
-            gl_count(extent.rows_above) * cell.1 / ppp,
-        );
+/// Paint the lock with its origin (the corner [`lock_extent`] measures from)
+/// at `origin`, in logical pixels: the top-left of the cursor's own cell.
+pub(super) fn paint_lock(ui: &egui::Ui, origin: egui::Pos2, logical_cell_h: f32) {
     // Tinted to the palette's warning colour rather than a hard-coded amber.
     ui.painter().text(
         origin,
@@ -101,9 +88,4 @@ pub(super) fn paint_lock(
         lock_font(logical_cell_h),
         ui.visuals().warn_fg_color,
     );
-}
-
-/// A small cell count as `f32`.
-fn gl_count(n: usize) -> f32 {
-    n.approx_as::<f32>().unwrap_or(0.0)
 }
