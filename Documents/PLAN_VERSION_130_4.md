@@ -15,27 +15,29 @@ Task 199 (wakeable PTY reader) was added on 2026-12-20 from Task 197's review (1
 Task 200 (SGR decoration completion) was added on 2026-12-20 by the maintainer.
 Task 201 (program-status attention) was added on 2026-12-20 by the maintainer.
 Task 202 (kitty file transmission consent) was added on 2026-12-20 by the maintainer.
+Task 203 (triple-click line selection on wide words) was added on 2026-12-20 by the maintainer.
 Every task is an enriched stub, decomposed at activation.
 
 ## Tasks
 
-| #   | Task                                  | Milestone | Scope | Status    | Depends on                         |
-| --- | ------------------------------------- | --------- | ----- | --------- | ---------------------------------- |
-| 142 | Unscroll (`CSI Ps + T`)               | v0.13.4   | M     | Planned   | 128                                |
-| 143 | DECCARA / DECSACE                     | v0.13.4   | M     | Planned   | 128, 140                           |
-| 144 | Color Control (OSC 21) & Colour Stack | v0.13.4   | L     | Planned   | 128, 129, 130, 132                 |
-| 145 | Kitty Shell-Integration Compatibility | v0.13.4   | M     | Planned   | 129; maintainer decision           |
-| 180 | Tab Groups and Tab Bar Revamp         | v0.13.4   | L     | Stub      | 97                                 |
-| 181 | Shell Prompt After Reset Terminal     | v0.13.4   | S     | Stub      | 170                                |
-| 105 | Kitty Drag & Drop (OSC 72)            | v0.13.4   | XL    | Planned   | 102, 133; windowing DnD capability |
-| 189 | Kitty Keyboard: Lock-State Bits       | v0.13.4   | S     | Stub      | 137; winit lock state              |
-| 199 | Wakeable PTY Reader                   | v0.13.4   | M     | Stub      | 197                                |
-| 200 | SGR Decoration Completion             | v0.13.4   | L     | Stub      | 104, 140                           |
-| 201 | Program-Status Attention              | v0.13.4   | M     | Stub      | 76, 186                            |
-| 202 | Kitty File Transmission Consent       | v0.13.4   | M     | Stub      | 133, 146, 148, 187                 |
-| 190 | Kitty 1.0 Input Protocols             | v0.13.4   | L     | Tentative | kitty 1.0; 128–130, 141            |
-| 191 | Kitty 1.0 Text and Rendering          | v0.13.4   | XL    | Tentative | kitty 1.0; 104                     |
-| 192 | Kitty 1.0 Small Additions             | v0.13.4   | M     | Tentative | kitty 1.0; 105, 135                |
+| #   | Task                                      | Milestone | Scope | Status    | Depends on                         |
+| --- | ----------------------------------------- | --------- | ----- | --------- | ---------------------------------- |
+| 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | Planned   | 128                                |
+| 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Planned   | 128, 140                           |
+| 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Planned   | 128, 129, 130, 132                 |
+| 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Planned   | 129; maintainer decision           |
+| 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Stub      | 97                                 |
+| 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Stub      | 170                                |
+| 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned   | 102, 133; windowing DnD capability |
+| 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub      | 137; winit lock state              |
+| 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Stub      | 197                                |
+| 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub      | 104, 140                           |
+| 201 | Program-Status Attention                  | v0.13.4   | M     | Stub      | 76, 186                            |
+| 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Stub      | 133, 146, 148, 187                 |
+| 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Stub      | 104                                |
+| 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative | kitty 1.0; 128–130, 141            |
+| 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative | kitty 1.0; 104                     |
+| 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative | kitty 1.0; 105, 135                |
 
 ---
 
@@ -474,6 +476,30 @@ policy), 148 (the security default) and 187 (`t=s` non-blocking open).
 - The existing path rules (regular files only, sensitive locations refused, uniform failure
   replies) still bound whatever `allow` permits.
 - Nothing in this task changes what a program can learn from replies.
+
+---
+
+## Task 203 — Triple-Click Line Selection on Wide Words (stub, v0.13.4)
+
+**Goal.** A triple-click selects the line on a word more than one column wide, as it does on a
+single-column word. Scheduled on 2026-12-20 (maintainer). Depends on Task 104, whose pinning
+test this replaces.
+
+**The problem.** Found by a Task 104 implementer on 2026-12-20. On a word more than one column
+wide, ordinary text or a Task 104 multicell block, the third click only dismisses the word
+selection, so line selection cannot be reached there. Pre-existing behaviour, not Task 104's.
+The Task 104 branch pins it with
+`a_third_click_on_a_block_dismisses_the_word_like_it_does_for_text`
+(`freminal/src/gui/terminal/input.rs`).
+
+**Scope.**
+
+- Find where the click counter (`ViewState::click_count`, `freminal/src/gui/view_state.rs`) or
+  the word-to-line transition (the `click_count >= 3` branches in `input.rs`) loses the third
+  click for multi-column words.
+- Make the triple-click select the line, matching single-column words.
+- Change the pinning test to assert the fixed behaviour, and add tests for ordinary wide words,
+  CJK, and a multicell block.
 
 ---
 
