@@ -304,8 +304,15 @@ impl From<std::process::ExitStatus> for ExitStatus {
             if let Some(signal) = status.signal() {
                 let signal_number = signal;
                 // SAFETY: `strsignal` takes a plain signal number and returns
-                // null or a NUL-terminated string in libc-owned storage that
-                // stays valid until the next `strsignal` call on this thread.
+                // null or a NUL-terminated string in libc-owned storage. POSIX
+                // does not make it thread-safe: a concurrent `strsignal` or
+                // `setlocale` call in another thread could overwrite that
+                // storage between this call and the copy below. The string is
+                // copied out immediately, so the window is a few instructions,
+                // and the worst outcome is a garbled description (the signal
+                // number is carried separately). The description text
+                // ("Terminated") is user visible, which a thread-safe
+                // alternative such as a signal-name lookup would change.
                 let signame = unsafe { libc::strsignal(signal) };
                 let signal = if signame.is_null() {
                     format!("Signal {signal}")

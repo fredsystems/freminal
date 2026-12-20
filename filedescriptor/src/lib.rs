@@ -563,7 +563,8 @@ pub struct Pipe {
 ///
 /// A `duration` too long to express in milliseconds as a `c_int` waits for
 /// `c_int::MAX` milliseconds instead, and a non-zero `duration` shorter than a
-/// millisecond waits one millisecond rather than not at all (macOS keeps microsecond resolution).
+/// millisecond waits one millisecond rather than not at all (macOS keeps
+/// microsecond resolution).
 ///
 /// # Errors
 ///

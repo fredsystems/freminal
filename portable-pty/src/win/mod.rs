@@ -1,11 +1,11 @@
 use crate::{Child, ChildKiller, ExitStatus};
 use anyhow::Context as _;
-use std::io::{Error as IoError, Result as IoResult};
+use std::io::{Error as IoError, ErrorKind, Result as IoResult};
 use std::os::windows::io::AsRawHandle;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 use windows_sys::Win32::Foundation::{STILL_ACTIVE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, GetProcessId, INFINITE, TerminateProcess, WaitForSingleObject,
@@ -25,8 +25,81 @@ use filedescriptor::OwnedHandle;
 #[derive(Debug)]
 pub struct WinChild {
     proc: Mutex<OwnedHandle>,
-    /// Tracks whether a waiter thread has already been spawned for `Future::poll`.
-    waiter_spawned: Arc<AtomicBool>,
+    /// State shared with the single waiter thread `Future::poll` spawns.
+    waiter: Arc<ProcessWaiter>,
+}
+
+/// State shared between a [`WinChild`] future and its waiter thread.
+#[derive(Debug, Default)]
+struct ProcessWaiter {
+    /// Whether a waiter thread has been spawned. It stays `true` after the
+    /// thread finishes, so a failed wait is reported rather than retried.
+    spawned: AtomicBool,
+    /// The waker and failure slots, behind one lock so they change together.
+    slots: Mutex<WaiterSlots>,
+}
+
+#[derive(Debug, Default)]
+struct WaiterSlots {
+    /// The waker of the task that polled most recently; the waiter thread
+    /// wakes it when the wait ends.
+    waker: Option<Waker>,
+    /// Why waiting on the process failed, when it did. `io::Error` is not
+    /// `Clone`, so the kind and message are kept.
+    failure: Option<(ErrorKind, String)>,
+}
+
+impl WaiterSlots {
+    fn set_waker(&mut self, waker: &Waker) {
+        match &mut self.waker {
+            Some(stored) if stored.will_wake(waker) => {}
+            stored => *stored = Some(waker.clone()),
+        }
+    }
+}
+
+impl ProcessWaiter {
+    /// Locks the slots, converting a poisoned mutex to `std::io::Error`.
+    fn lock(&self) -> IoResult<std::sync::MutexGuard<'_, WaiterSlots>> {
+        self.slots
+            .lock()
+            .map_err(|e| IoError::other(format!("process waiter mutex poisoned: {e}")))
+    }
+
+    /// Records the waker to wake when the wait ends, replacing the stored one
+    /// only when it would not wake the same task.
+    fn register(&self, waker: &Waker) -> IoResult<()> {
+        self.lock()?.set_waker(waker);
+        Ok(())
+    }
+
+    /// The recorded wait failure, if any.
+    fn failure(&self) -> IoResult<Option<IoError>> {
+        Ok(self
+            .lock()?
+            .failure
+            .as_ref()
+            .map(|(kind, message)| IoError::new(*kind, message.clone())))
+    }
+
+    /// Called by the waiter thread when its wait ends: records a failure, if
+    /// any, and wakes the most recently registered waker. A poisoned lock
+    /// still holds usable data, so it is recovered rather than skipped.
+    fn finish(&self, failure: Option<IoError>) {
+        let waker = {
+            let mut slots = self
+                .slots
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(err) = failure {
+                slots.failure = Some((err.kind(), err.to_string()));
+            }
+            slots.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
 }
 
 /// Helper to lock the process handle mutex, converting a poisoned-mutex error
@@ -163,15 +236,39 @@ impl std::future::Future for WinChild {
     type Output = anyhow::Result<ExitStatus>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<anyhow::Result<ExitStatus>> {
+        // Register the waker before checking for an exit, on every poll: an
+        // exit that lands after this point wakes the registered waker, and one
+        // that landed before it is seen by the check below. Registering after
+        // the check would lose a wake-up that arrives in between, and a stale
+        // waker from an earlier poll could belong to a different task.
+        if let Err(err) = self.waiter.register(cx.waker()) {
+            return Poll::Ready(Err(err).context("Failed to register the process-exit waker"));
+        }
         match self.is_complete() {
             Ok(Some(status)) => Poll::Ready(Ok(status)),
             Err(err) => Poll::Ready(Err(err).context("Failed to retrieve process exit status")),
             Ok(None) => {
+                // A failed wait is final: respawning the waiter would fail the
+                // same way and spin, so report the failure instead.
+                match self.waiter.failure() {
+                    Ok(None) => {}
+                    Ok(Some(err)) => {
+                        return Poll::Ready(
+                            Err(err).context("Failed to wait for the process to exit"),
+                        );
+                    }
+                    Err(err) => {
+                        return Poll::Ready(
+                            Err(err).context("Failed to read the process-exit waiter state"),
+                        );
+                    }
+                }
                 // Only spawn a single waiter thread.  Previous code spawned a new
                 // OS thread on every `poll`, which is wasteful and could leak
                 // threads if the future is polled frequently before completion.
                 if self
-                    .waiter_spawned
+                    .waiter
+                    .spawned
                     .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
                 {
@@ -184,13 +281,12 @@ impl std::future::Future for WinChild {
                     {
                         Ok(p) => p,
                         Err(e) => {
-                            self.waiter_spawned.store(false, Ordering::SeqCst);
+                            self.waiter.spawned.store(false, Ordering::SeqCst);
                             return Poll::Ready(Err(e));
                         }
                     };
 
-                    let waker = cx.waker().clone();
-                    let waiter_flag = Arc::clone(&self.waiter_spawned);
+                    let shared = Arc::clone(&self.waiter);
                     match std::thread::Builder::new()
                         .name("freminal-win-proc-waiter".to_string())
                         .spawn(move || {
@@ -199,27 +295,24 @@ impl std::future::Future for WinChild {
                             // `WaitForSingleObject` has no other preconditions.
                             let waited =
                                 unsafe { WaitForSingleObject(proc.as_raw_handle(), INFINITE) };
-                            if waited != WAIT_OBJECT_0 {
-                                log::warn!(
-                                    "waiting for a Windows process to exit failed: {}",
-                                    IoError::last_os_error()
-                                );
-                                // The wait did not observe an exit, so allow the
-                                // poll this wake triggers to start a new waiter;
-                                // otherwise the future could never complete.
-                                waiter_flag.store(false, Ordering::SeqCst);
+                            // The error is read straight after the call, before
+                            // anything else can change the thread's last error.
+                            let failure = (waited != WAIT_OBJECT_0).then(IoError::last_os_error);
+                            if let Some(err) = &failure {
+                                log::warn!("waiting for a Windows process to exit failed: {err}");
                             }
                             // Waking makes the executor poll again, which
-                            // observes the exit code. The handle is closed
-                            // after the wake, when `proc` drops.
-                            waker.wake();
+                            // observes either the exit code or the recorded
+                            // failure. The handle is closed after the wake,
+                            // when `proc` drops.
+                            shared.finish(failure);
                         }) {
                         Ok(_) => {}
                         Err(e) => {
                             // Reset the flag so a subsequent poll can retry.
                             // Leaving it `true` would cause the future to hang
                             // forever because no waker would ever fire.
-                            self.waiter_spawned.store(false, Ordering::SeqCst);
+                            self.waiter.spawned.store(false, Ordering::SeqCst);
                             log::error!("Failed to spawn Windows process-exit waiter: {e}");
                             return Poll::Ready(Err(anyhow::Error::from(e)
                                 .context("Failed to spawn Windows process-exit waiter thread")));

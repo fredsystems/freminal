@@ -26,10 +26,14 @@ pub struct UnixPtySystem {}
 /// from the call site.
 fn ioctl_request<T, R>(code: T) -> io::Result<R>
 where
-    T: ValueInto<R>,
+    T: Copy + std::fmt::Display + ValueInto<R>,
 {
-    code.value_into()
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+    code.value_into().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("ioctl request {code} does not fit this platform's ioctl request type"),
+        )
+    })
 }
 
 fn openpty(size: PtySize) -> anyhow::Result<(UnixMasterPty, UnixSlavePty)> {
@@ -281,10 +285,14 @@ impl PtyFd {
         let tiocsctty = ioctl_request(libc::TIOCSCTTY)?;
 
         // SAFETY: `pre_exec` closures run in the forked child before `exec`,
-        // so they must be async-signal-safe. This one calls only `signal`,
-        // `sigprocmask`, `setsid`, `ioctl`, `fcntl` and `umask`, all of which
-        // are, plus `close_random_fds`, which allocates only when it
-        // enumerates `/dev/fd` and tolerates any failure there. The closure
+        // where POSIX allows only async-signal-safe calls once the parent is
+        // multithreaded. The closure calls `signal`, `sigprocmask`, `setsid`,
+        // `ioctl`, `fcntl` and `umask`, all of which are. It also calls
+        // `close_random_fds`, which is not: it collects the `/dev/fd` entries
+        // into a `Vec`, so it allocates between fork and exec. That is sound
+        // in practice only because glibc, musl and macOS libSystem keep malloc
+        // usable in the child after fork (their fork handlers reset the
+        // allocator locks); it is not guaranteed by POSIX. The closure
         // captures plain `Copy` values, so nothing it touches is shared with
         // another thread of the parent.
         unsafe {
@@ -529,11 +537,9 @@ mod termios_reader_tests {
         // the master fd (a stand-in for what `sudo`/`getpass` does on the slave
         // side — both ends share one termios).
         let raw_fd = pair.master.as_raw_fd().expect("as_raw_fd");
-        let borrowed = unsafe {
-            // SAFETY: raw_fd is a valid, open master fd owned by `pair` for the
-            // duration of this test.
-            std::os::fd::BorrowedFd::borrow_raw(raw_fd)
-        };
+        // SAFETY: raw_fd is a valid, open master fd owned by `pair` for the
+        // duration of this test.
+        let borrowed = unsafe { std::os::fd::BorrowedFd::borrow_raw(raw_fd) };
         let mut t = tcgetattr(borrowed.as_fd()).expect("tcgetattr");
         t.local_flags.remove(LocalFlags::ECHO);
         t.local_flags.insert(LocalFlags::ICANON);

@@ -41,28 +41,21 @@ impl EnvEntry {
 
 #[cfg(unix)]
 fn get_shell() -> String {
-    use nix::unistd::{AccessFlags, access};
-    use std::ffi::CStr;
-    use std::str;
+    use nix::unistd::{AccessFlags, User, access, getuid};
 
-    // SAFETY: `getpwuid` takes a plain uid and returns null or a pointer to a
-    // passwd record in libc-owned storage that stays valid until the next
-    // `getpw*` call on this thread; this function makes no such call before
-    // it has copied what it needs out of the record.
-    let ent = unsafe { libc::getpwuid(libc::getuid()) };
-    if !ent.is_null() {
-        // SAFETY: `ent` is non-null, so `pw_shell` is a NUL-terminated string
-        // inside the record; it is copied to an owned `String` immediately.
-        let shell = unsafe { CStr::from_ptr((*ent).pw_shell) };
-        match shell.to_str().map(str::to_owned) {
-            Err(err) => {
+    // `User::from_uid` uses the re-entrant `getpwuid_r` and returns owned
+    // data, so concurrent lookups in other threads cannot overwrite it. A
+    // failed lookup is treated like a missing entry.
+    if let Ok(Some(user)) = User::from_uid(getuid()) {
+        match user.shell.to_str().map(str::to_owned) {
+            None => {
                 log::warn!(
                     "passwd database shell could not be \
-                     represented as utf-8: {err:#}, \
+                     represented as utf-8, \
                      falling back to /bin/sh"
                 );
             }
-            Ok(shell) => {
+            Some(shell) => {
                 if let Err(err) = access(Path::new(&shell), AccessFlags::X_OK) {
                     log::warn!(
                         "passwd database shell={shell:?} which is \
@@ -721,21 +714,16 @@ impl CommandBuilder {
 /// (deserializable) `CommandBuilder` contains `unsafe`.
 #[cfg(unix)]
 fn passwd_home_dir() -> anyhow::Result<String> {
-    use std::ffi::CStr;
-    use std::str;
+    use nix::unistd::{User, getuid};
 
-    // SAFETY: `getpwuid` takes a plain uid and returns null or a pointer to a
-    // passwd record in libc-owned storage that stays valid until the next
-    // `getpw*` call on this thread; none is made before the copy below.
-    let ent = unsafe { libc::getpwuid(libc::getuid()) };
-    if ent.is_null() {
+    // `User::from_uid` uses the re-entrant `getpwuid_r` and returns owned
+    // data, so concurrent lookups in other threads cannot overwrite it. A
+    // failed lookup is treated like a missing entry.
+    let Ok(Some(user)) = User::from_uid(getuid()) else {
         return Ok("/".into());
-    }
-    // SAFETY: `ent` is non-null, so `pw_dir` is a NUL-terminated string inside
-    // the record; it is copied to an owned `String` before the record can go
-    // stale.
-    let home = unsafe { CStr::from_ptr((*ent).pw_dir) };
-    home.to_str()
+    };
+    user.dir
+        .to_str()
         .map(str::to_owned)
         .context("failed to resolve home dir")
 }

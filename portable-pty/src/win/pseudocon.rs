@@ -10,7 +10,6 @@ use std::io::Error as IoError;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::{mem, ptr};
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, S_OK};
@@ -198,7 +197,7 @@ impl PseudoCon {
 
         Ok(WinChild {
             proc: Mutex::new(proc),
-            waiter_spawned: Arc::new(AtomicBool::new(false)),
+            waiter: Arc::default(),
         })
     }
 }

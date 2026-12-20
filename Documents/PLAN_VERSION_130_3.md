@@ -5352,3 +5352,44 @@ is fixed or becomes a `198.CN` entry.
 - **Done (2026-12-20).** All five fixed. The skill's import checklist now includes
   `rust-version`, the changelog product prefixes and the `agents.md` tree, and says `conv2`
   rather than `try_from`.
+
+#### 198.C8 — Second review pass findings (198.18 S1–S4, N1–N7)
+
+- **Surface:** the second 198.18 review pass over 198.C4–C6.
+  - S1: the macOS `select` `poll_impl` returns `Error::Io`, so the new `EINTR` retry in
+    `serial.rs` never matches there.
+  - S2: the `getpwuid` and `strsignal` `SAFETY:` comments claim per-thread validity; POSIX
+    gives neither, so concurrent spawns can race on the shared record.
+  - S3: the `pre_exec` `SAFETY:` comment does not name the reliance on libc resetting malloc
+    locks at fork.
+  - S4: in the Windows waiter, a persistent wait failure respawns without bound, and the
+    thread keeps the first poll's waker, so a later poll with another waker is never woken.
+  - Nits:
+    - N1: wrong claim about how cmd.exe searches, in `vendored.md` entry 21;
+    - N2: a stale test name;
+    - N3: the redirect test's reliance on process isolation is undocumented;
+    - N4: a doc line too long;
+    - N5: the R17 test needs `sh` (check the Nix `doCheck`);
+    - N6: a `SAFETY:` comment placed inside its block;
+    - N7: `ioctl_request` errors carry no message.
+- **Impact:**
+  - a macOS serial wait returns `EINTR` as an error (S1);
+  - a data race on the passwd record when two panes spawn at once (S2);
+  - inaccurate safety documentation (S2, S3);
+  - a Windows async wait that can busy-loop, or miss its wake-up after a task migrates (S4).
+- **Fix scope:** `filedescriptor/src/unix.rs` and `vendored.md`; `portable-pty/src/**`,
+  `portable-pty/Cargo.toml` (a `nix` feature if needed) and `vendored.md`.
+- **Verification:** threaded and nextest runs of both crates, clippy on all three targets,
+  the suite, and `nix build .#freminal` (N5).
+- **Scheduling:** this task, before 198.17.
+- **Done (2026-12-20).** All eleven items:
+  - S1: macOS `select` errors are `Error::Poll`.
+  - S2: `get_shell` and `passwd_home_dir` use `nix::unistd::User::from_uid`, re-entrant,
+    and lose their `unsafe`. `strsignal` is kept, because it gives the user-visible
+    description, and its comment now states the residual risk.
+  - S3: the `pre_exec` comment names the libc fork-handler reliance.
+  - S4: a shared `ProcessWaiter`. Every poll registers its waker before the exit check, and
+    a failed wait is recorded and reported instead of respawning. No unit test: it runs only
+    on Windows.
+  - N1–N4, N6, N7 fixed. N5: the Nix package sets `doCheck = false`, so no `sh` is needed
+    there.

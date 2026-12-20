@@ -730,6 +730,10 @@ mod test {
 
     #[test]
     fn redirect_stdio_round_trips_through_a_pipe() {
+        // `read_to_end` below assumes no other process holds a copy of the
+        // pipe's write end (a child spawned concurrently with inherited
+        // stdout would keep it open and the read would never see EOF). That
+        // holds under nextest's process-per-test isolation, which CI uses.
         let _guard = STDOUT_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

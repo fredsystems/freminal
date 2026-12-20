@@ -710,7 +710,7 @@ mod macos {
         };
 
         if res < 0 {
-            Err(std::io::Error::last_os_error().into())
+            Err(Error::Poll(std::io::Error::last_os_error()))
         } else {
             for item in pfd.iter_mut() {
                 if is_set(&mut read_set, item.fd)? {
@@ -724,7 +724,7 @@ mod macos {
                 }
             }
 
-            usize::value_from(res).map_err(|_| std::io::Error::last_os_error().into())
+            usize::value_from(res).map_err(|_| Error::Poll(std::io::Error::last_os_error()))
         }
     }
 }
@@ -803,7 +803,7 @@ mod tests {
     }
 
     #[test]
-    fn dup_of_a_closed_descriptor_names_it_in_the_error() {
+    fn dup_of_an_invalid_descriptor_names_it_in_the_error() {
         // No process can have this many descriptors open, so the number can
         // never name a live one.
         let fd = libc::c_int::MAX;

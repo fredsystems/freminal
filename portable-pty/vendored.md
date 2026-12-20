@@ -81,8 +81,9 @@
     entry; `grunt` resolves to `grunt.cmd` rather than an extensionless script beside it;
     `pip3.12` resolves to `pip3.12.exe` instead of `pip3.exe`; a directory is never chosen. The extensions are tried before the bare name even when the
     name already has an extension or is a path, so `C:\tools\foo` with a `foo.exe` beside it
-    resolves to `foo.exe`, and `foo.cmd` probes `foo.cmd.COM` and the like first, as cmd.exe
-    searches.
+    resolves to `foo.exe`, and `foo.cmd` probes `foo.cmd.COM` and the like first. Unlike
+    cmd.exe, which uses a name that already has an extension as it is, this tries the `PATHEXT`
+    extensions first even then.
     Reference: wezterm PRs #8499 and #8284.
 22. `cmdbuilder.rs` — on Windows, `add_windows_registry_env` keeps the `PATH` inherited from
     the launching process instead of replacing it with the registry value. The machine and
@@ -99,10 +100,15 @@
     waiter thread. The thread used to wait on a raw handle taken from a temporary duplicate
     that was dropped right after the spawn, so it waited on a closed or reused handle. A
     caller can now observe: an async wait on a Windows child completes when the child exits.
-    If the wait itself fails, the thread logs a warning, clears the `waiter_spawned` flag (now
-    an `Arc<AtomicBool>` shared with the thread) and wakes the task, so the next poll starts a
-    new waiter instead of leaving the future unwakeable. The `unsafe impl Send` wrapper for a
-    raw handle is gone because `OwnedHandle` is `Send`.
+    If the wait itself fails, the thread logs a warning, records the error (kind and message)
+    in state shared with the future, and wakes the task; the next poll returns that error and
+    no further waiter is spawned, so a persistent failure cannot loop through respawns. Every
+    poll registers its waker in that shared state (replaced unless it would wake the same task)
+    before checking for an exit, and the thread wakes whichever waker is stored when the wait
+    ends, so a future moved to another task is still woken and a wake-up cannot slip between
+    the check and the registration. The shared state replaces the `waiter_spawned`
+    `Arc<AtomicBool>`. The `unsafe impl Send` wrapper for a raw handle is gone because
+    `OwnedHandle` is `Send`.
 24. `serial.rs` — on unix, `Reader::read` no longer discards the result of `poll`: a poll
     interrupted by a signal is retried, and any other failure is returned as an `io::Error`
     instead of falling through to a read on a descriptor that could not be polled.
@@ -118,6 +124,17 @@
       windows-sys' own `HPCON` (an `isize`) instead of a local alias of `HANDLE`;
       `ProcThreadAttributeList::set_pty` passes it to `UpdateProcThreadAttribute` as a
       pointer built with `ptr::with_exposed_provenance`.
+    - `cmdbuilder.rs` looks up the user's shell (`get_shell`) and home directory
+      (`passwd_home_dir`) with `nix::unistd::User::from_uid`, which uses the re-entrant
+      `getpwuid_r` and returns owned data, instead of `libc::getpwuid`, whose result lives in
+      storage any `getpw*` call in another thread can overwrite. Both functions lost their
+      `unsafe`; behaviour is unchanged (a failed or missing entry falls back to `/bin/sh` and
+      `/`). `portable-pty` enables nix's `user` feature for it.
+    - `lib.rs` documents that `strsignal`, used for the signal description, is not
+      thread-safe, and why the small residual window is accepted. `unix.rs` states in the
+      `pre_exec` `SAFETY:` comment that `close_random_fds` allocates between fork and exec,
+      which is sound only because the supported libcs keep malloc usable in the child.
+      `ioctl_request`'s `InvalidInput` error names the request value that did not fit.
     - Every `unsafe` block and `unsafe impl` has a `// SAFETY:` comment naming the
       requirement and why it holds; the comments on the `TerminateProcess`,
       `GetExitCodeProcess`, `GetProcessId` and `WaitForSingleObject` calls state the access

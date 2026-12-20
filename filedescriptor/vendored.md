@@ -111,3 +111,7 @@ import.
     `as_socket_descriptor` and do their own validity check. `AsRawSocket` and `IntoRawSocket`
     stay: they return a value (one that names no socket for a non-socket handle, so winsock
     calls on it fail with `WSAENOTSOCK`) and cannot panic in release builds.
+17. `unix.rs` (macOS `select` path) — a failed `select` and a result that does not convert are
+    returned as `Error::Poll`, like the non-macOS unix `poll_impl`, instead of `Error::Io`, so
+    a caller matches one error variant for a failed poll on every unix (`portable-pty`'s
+    serial reader retries an interrupted poll by matching it).
