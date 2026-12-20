@@ -3571,7 +3571,11 @@ is fixed or becomes a scheduled `102.CN` entry.
     link; document inode reuse (a directory the session made, deleted and its inode reused
     by a new one, can count as created; a directory that existed before the session never
     can) next to the key. *Verification:* the `path_hash` test expects case-only spellings
-    to differ; a unit test that a link gets no key. *Scheduling:* after 102.C36.
+    to differ; a unit test that a link gets no key. *Scheduling:* after 102.C36. *Done
+    (2026-12-20):* `path_hash` hashes the canonical text unchanged under the process-wide
+    `RandomState`; `directory_key` uses `symlink_metadata` on every platform, so a link swapped
+    in after `canonicalize` gets no key; inode reuse is documented on `DirectoryKey`. Tests:
+    case-only spellings differ; a link and a file get no key.
   - **102.C38 — One pump can fail up to 10,000 data requests in a row (R13).** *Surface:*
     `session.rs` `DataStep::Silent => continue` has no per-pump bound; at `q=2` each may be
     an `open()`. *Fix:* count silent steps in the pump and yield after a named bound.

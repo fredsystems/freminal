@@ -332,32 +332,43 @@ pub enum DirectoryOrigin {
 /// What identifies a directory a session made: its device and inode, so a set
 /// of them costs sixteen bytes a directory however long the directory's path
 /// is, and a lookup is a hash and not a scan of paths.
+///
+/// A directory the session made, then deleted, can have its inode reused by a
+/// new directory, which then counts as made by the session. That is the
+/// session's own doing and harmless. A directory that existed before the
+/// session has an inode the session never recorded, so it can never count as
+/// made by it.
 #[cfg(unix)]
 pub(super) type DirectoryKey = FileIdentity;
 
 /// What identifies a directory a session made. `std` has no stable volume and
-/// file index on this platform, so it is a 64-bit hash of the canonical path,
-/// compared as Windows compares paths (without regard to case).
+/// file index on this platform, so it is a 64-bit hash of the canonical path
+/// text, unchanged.
+///
+/// The text is not case-folded: Windows decides case equality per directory
+/// and by rules `std` does not expose, so any folding of ours could equate two
+/// different folders. A spelling that differs only in case therefore gets a
+/// different key and is treated as an existing directory, the safe side.
 ///
 /// The hash is keyed with a random state chosen when the process starts, so
-/// the program on the other end of the terminal, which chooses the names, cannot
-/// compute a name that collides with the path of a folder that already existed.
-/// A collision by chance has a probability of about 2^-64 a pair. If one
-/// happened, a folder that existed before would be counted as made by the
-/// session, and the only thing that costs is that its read-only attribute and
-/// modification time could be applied to it, the two bits of metadata Windows
-/// keeps for a directory.
+/// the program on the other end of the terminal, which chooses the names,
+/// cannot craft two distinct path texts with the same hash. A collision by
+/// chance has a probability of about 2^-64 a pair, and would only let the
+/// read-only attribute and modification time be applied to a directory that
+/// existed before. Distinct texts that name one folder do not collide; they
+/// fall on the safe side described above.
+///
+/// As on unix, a directory the session made and deleted can share its key with
+/// a new one at the same path, which is the session's own doing.
 #[cfg(not(unix))]
 pub(super) type DirectoryKey = u64;
 
 /// The hash of `canonical_text`, a canonical directory path, under `state`.
-///
-/// The path is lower-cased first, as Windows treats `C:\Work` and `c:\work` as
-/// the same folder. Two paths that differ otherwise hash differently except by
-/// chance, and one path hashes differently under two states.
+/// Two different texts hash differently except by chance, and one text hashes
+/// differently under two states.
 #[cfg(any(not(unix), test))]
 fn path_hash(state: &std::hash::RandomState, canonical_text: &str) -> u64 {
-    std::hash::BuildHasher::hash_one(state, canonical_text.to_lowercase())
+    std::hash::BuildHasher::hash_one(state, canonical_text)
 }
 
 /// The random state every directory key of this process is hashed with.
@@ -370,10 +381,10 @@ fn key_state() -> &'static std::hash::RandomState {
 /// The key of the directory at the canonical path `canonical`, as it is now.
 /// `None` when it cannot be looked at: such a directory is then not counted
 /// as the session's, which leaves it with the more careful treatment of an
-/// existing one.
+/// existing one. A link has no key, and nothing is followed to get one.
 #[cfg(unix)]
 pub(super) fn directory_key(canonical: &Path) -> Option<DirectoryKey> {
-    std::fs::metadata(canonical)
+    std::fs::symlink_metadata(canonical)
         .ok()
         .filter(std::fs::Metadata::is_dir)
         .map(|metadata| FileIdentity::of(&metadata))
@@ -383,7 +394,7 @@ pub(super) fn directory_key(canonical: &Path) -> Option<DirectoryKey> {
 /// unix, and also when the path is not UTF-8 and so cannot be compared as text.
 #[cfg(not(unix))]
 pub(super) fn directory_key(canonical: &Path) -> Option<DirectoryKey> {
-    std::fs::metadata(canonical)
+    std::fs::symlink_metadata(canonical)
         .ok()
         .filter(std::fs::Metadata::is_dir)?;
     canonical.to_str().map(|text| path_hash(key_state(), text))
@@ -1023,17 +1034,17 @@ mod tests {
     }
 
     #[test]
-    fn different_paths_have_different_keys_and_spellings_by_case_share_one() {
+    fn different_paths_and_case_only_spellings_have_different_keys() {
         let state = std::hash::RandomState::new();
 
         assert_ne!(
             path_hash(&state, r"\\?\C:\Users\fred\a"),
             path_hash(&state, r"\\?\C:\Users\fred\b")
         );
-        assert_eq!(
+        assert_ne!(
             path_hash(&state, r"\\?\C:\Users\fred\Work"),
             path_hash(&state, r"\\?\c:\users\FRED\work"),
-            "Windows treats the two as one folder"
+            "a case-only spelling is not recognised, which is the safe side"
         );
         assert_eq!(
             path_hash(&state, r"\\?\C:\Users\fred\Work"),
@@ -1045,6 +1056,22 @@ mod tests {
     // Whether two states give one path two keys is chance (about 2^-64 that
     // they agree), so it is not asserted: a test of it would be a coin flip
     // with a fixed bias, and the keying is `RandomState`'s to guarantee.
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_to_a_directory_gets_no_key_and_a_file_gets_none() {
+        let (_dir, root) = fresh_root();
+        let real = root.canonical_home.join("real");
+        std::fs::create_dir(&real).expect("dir");
+        let link = root.canonical_home.join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        let file = root.canonical_home.join("file");
+        std::fs::write(&file, b"x").expect("file");
+
+        assert!(directory_key(&real).is_some());
+        assert_eq!(directory_key(&link), None, "a link is not a directory made");
+        assert_eq!(directory_key(&file), None);
+    }
 
     #[test]
     fn ensure_directory_creates_nested_directories_and_accepts_existing() {
