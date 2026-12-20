@@ -98,6 +98,10 @@ pub use input_reporting_reset::InputReportingReset;
 mod kitty_clipboard;
 use kitty_clipboard::KittyClipboardWrite;
 mod kitty_clipboard_read;
+mod kitty_clipboard_status;
+pub use kitty_clipboard_status::{
+    MAX_QUEUED_KITTY_CLIPBOARD_STATUSES, MAX_STATUSES_BEHIND_A_STREAM,
+};
 mod kitty_paste_event;
 pub use kitty_clipboard::{
     MAX_KITTY_CLIPBOARD_MIME_BYTES, MAX_KITTY_CLIPBOARD_WRITE_BYTES,

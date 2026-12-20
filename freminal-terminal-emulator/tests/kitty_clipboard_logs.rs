@@ -184,7 +184,7 @@ fn a_write_logs_none_of_its_data_names_or_types() {
         rig.feed(&osc5522("type=wdata"));
         rig.state
             .handler
-            .write_gui_reply(&GuiReply::KittyClipboardWrite {
+            .handle_gui_reply(&GuiReply::KittyClipboardWrite {
                 tag: RequestTag::sanitise(b"w1"),
                 status: KittyClipboardStatus::Done,
             });

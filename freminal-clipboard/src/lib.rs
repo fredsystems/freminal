@@ -61,7 +61,8 @@ use windows::WindowsBackend;
 #[cfg(all(unix, not(target_os = "macos")))]
 use x11::X11Backend;
 
-/// The most types one write places on macOS.
+/// The most types one write places on macOS and Windows, the two backends that
+/// bound a write.
 ///
 /// It equals the most entries one kitty clipboard write may carry, so a write
 /// the terminal accepts and answers `DONE` is placed whole; the GUI has a test

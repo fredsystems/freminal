@@ -262,7 +262,8 @@ enum Recorded {
 struct TypesRead<T> {
     /// The selection the types are read from.
     kind: SelectionKind,
-    /// Bytes of the types kept so far, against [`MAX_READ_BYTES`].
+    /// Bytes of the types kept so far, against [`MAX_READ_BYTES`]. It is set to
+    /// the whole budget when a type is left out for passing it.
     kept: usize,
     /// The types, in the order asked for.
     slots: Vec<TypeSlot<T>>,
@@ -277,7 +278,8 @@ impl<T: Copy + Eq> TypesRead<T> {
     }
 
     /// Record the answer `outcome` to the type `token` asked for. A type that
-    /// would take the kept bytes past [`MAX_READ_BYTES`] is left out. A read
+    /// would take the kept bytes past [`MAX_READ_BYTES`] is left out, and so
+    /// is every type after it (see [`Self::advance`]). A read
     /// that failed (see [`TypeAnswer::Failed`]) is reported so the whole read
     /// can end.
     fn record(&mut self, token: T, outcome: ReadOutcome) -> Recorded {
@@ -303,6 +305,9 @@ impl<T: Copy + Eq> TypesRead<T> {
                 true
             } else {
                 debug!("kitty clipboard read: a type would pass the answer cap, left out");
+                // The budget is spent: no later type is asked for, so a read
+                // transfers at most the budget plus this one type.
+                self.kept = MAX_READ_BYTES;
                 false
             }
         });
@@ -1502,7 +1507,7 @@ mod tests {
     }
 
     #[test]
-    fn a_type_that_would_pass_the_total_cap_is_left_out_and_later_types_still_fit() {
+    fn a_type_that_would_pass_the_total_cap_is_left_out_and_no_later_type_is_read() {
         let (tx, rx) = channel();
         let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
         start_read(
@@ -1516,7 +1521,7 @@ mod tests {
         let half = vec![1_u8; MAX_READ_BYTES / 2];
         reads.finish(1, bytes(&big), &mut starter);
         reads.finish(2, bytes(&half), &mut starter);
-        reads.finish(3, bytes(b"x"), &mut starter);
+        assert_eq!(starter.started.len(), 2, "the third type is never read");
 
         let GuiReply::KittyClipboardData {
             outcome: KittyClipboardReadOutcome::Types(types),
@@ -1526,7 +1531,7 @@ mod tests {
             panic!("expected types");
         };
         let kept: Vec<&str> = types.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(kept, ["a/first", "a/third"]);
+        assert_eq!(kept, ["a/first"]);
     }
 
     #[test]
@@ -1786,6 +1791,36 @@ mod tests {
             panic!("expected types");
         };
         assert_eq!(types.len(), 1);
+        assert_eq!(reads.pending_len(), 0);
+    }
+
+    #[test]
+    fn a_type_over_the_budget_is_left_out_and_so_are_the_types_after_it() {
+        let (tx, rx) = channel();
+        let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());
+        start_read(
+            &mut reads,
+            &mut starter,
+            &tx,
+            "o",
+            names(&["a/first", "a/second", "a/third"]),
+        );
+        reads.finish(1, bytes(&vec![0_u8; MAX_READ_BYTES - 1]), &mut starter);
+        // One byte of budget is left: the second type does not fit.
+        reads.finish(2, bytes(b"xy"), &mut starter);
+        assert_eq!(
+            starter.started.len(),
+            2,
+            "the third type is not asked for, though it might have fit"
+        );
+        let GuiReply::KittyClipboardData {
+            outcome: KittyClipboardReadOutcome::Types(types),
+            ..
+        } = only_reply(&rx)
+        else {
+            panic!("expected types");
+        };
+        assert_eq!(types.len(), 1, "only the first type is in the answer");
         assert_eq!(reads.pending_len(), 0);
     }
 

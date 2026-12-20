@@ -193,8 +193,14 @@ impl WriteInFlight {
 
     /// Count `added` decoded bytes, refusing the write one byte past the cap.
     const fn add_bytes(&mut self, added: usize) -> Result<(), WriteError> {
+        self.add_bytes_within(added, MAX_KITTY_CLIPBOARD_WRITE_BYTES)
+    }
+
+    /// [`Self::add_bytes`] against `limit`, so the boundary can be tested
+    /// without feeding the real cap's worth of data.
+    const fn add_bytes_within(&mut self, added: usize, limit: usize) -> Result<(), WriteError> {
         self.total_bytes = self.total_bytes.saturating_add(added);
-        if self.total_bytes > MAX_KITTY_CLIPBOARD_WRITE_BYTES {
+        if self.total_bytes > limit {
             return Err(WriteError::TooBig);
         }
         Ok(())
@@ -293,14 +299,15 @@ impl WriteInFlight {
 }
 
 impl TerminalHandler {
-    /// Answer a write: `status` for the write tagged `tag`, framed like every
+    /// Answer a write: `status` for the write tagged `tag`, queued with the
+    /// pane's other statuses (see `kitty_clipboard_status`), framed like every
     /// other reply (S8C1T-aware, never tmux-wrapped).
     pub(super) fn answer_kitty_clipboard_write(
-        &self,
+        &mut self,
         tag: Option<&RequestTag>,
         status: KittyClipboardStatus,
     ) {
-        self.write_osc_response(&write_answer_body(tag, status));
+        self.queue_kitty_status(write_answer_body(tag, status));
     }
 
     /// Stop the write in flight with `error`: answer it once and ignore the
@@ -449,5 +456,34 @@ impl TerminalHandler {
                 self.kitty_clipboard_write = KittyClipboardWrite::Discarding;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write() -> WriteInFlight {
+        WriteInFlight::new(None, ClipboardLocation::Clipboard)
+    }
+
+    #[test]
+    fn a_total_of_exactly_the_limit_is_accepted_and_one_byte_more_is_too_big() {
+        let mut exact = write();
+        assert_eq!(exact.add_bytes_within(7, 10), Ok(()));
+        assert_eq!(exact.add_bytes_within(3, 10), Ok(()));
+        assert_eq!(exact.add_bytes_within(1, 10), Err(WriteError::TooBig));
+    }
+
+    #[test]
+    fn a_single_addition_past_the_limit_is_too_big() {
+        assert_eq!(write().add_bytes_within(11, 10), Err(WriteError::TooBig));
+    }
+
+    #[test]
+    fn the_real_limit_is_what_a_write_is_held_to() {
+        let mut at_cap = write();
+        assert_eq!(at_cap.add_bytes(MAX_KITTY_CLIPBOARD_WRITE_BYTES), Ok(()));
+        assert_eq!(at_cap.add_bytes(1), Err(WriteError::TooBig));
     }
 }

@@ -3372,6 +3372,10 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
     clippy, `check-windows`, `check-macos`, fuzz-replay. Callgrind against the previous commit:
     `osc52` +0.66% (still −12.8% against the base), `osc_prompts` +0.27%, `parse_prompts`
     +0.12%, the rest within ±3 Ir.
+  - **Correction (2026-12-19, found during 146.C9):** 102.C4 scheduled this subtask to send every
+    status reply through the owner's paced source. It did not: the write statuses (and the read
+    statuses of 146.14) went through the droppable `write_osc_response`. Fixed in 146.C9 per
+    R146.27.
 
 ### 146.13 — Read path, GUI side
 
@@ -3832,6 +3836,53 @@ a scheduled `146.CN` entry.
     check (`idle_pump` 100,016 Ir, below the 190,016 baseline; the other ten unchanged).
     Verification: `cargo xtask test` (16,162), clippy, machete, `check-windows`, `check-macos`,
     `test-x11`, `test-wayland`, `vt check`, `lint-markdown`, fuzz-replay.
+- **146.C9 — review of the 146.C8 fixes.**
+  - *Surface:* a focused `reviewer` pass over `7e9df22d` (2026-12-19).
+  - *Findings and fixes:*
+    - R1: a paste event arriving while another paste event streams started a second stream
+      beside it (interleaved, and `paste_stream` tracked only the newer one, so a held read
+      answer could be released while the older still streamed). Fix: hold it too (the newer
+      replaces a held one); release only when neither a read reply nor a paste event streams.
+    - R2 and the wider case: a kitty read status packet (`EPERM` on the policy re-check,
+      `EBUSY` for a second read, `ENOSYS`, consent `EPERM`/`EBUSY`) is written at once and can
+      land inside a streaming paste event. Fix: while a paste event streams, these wait (bounded)
+      and are sent after its `DONE`, in order.
+    - R3: no test for the policy switched off while an answer is held. Test added.
+    - R4: the GUI's kitty token routing in `finish_clipboard_read` was untested. Fix: factor the
+      routing so a test can drive it with a fake starter.
+    - R5: `MAX_WRITE_TYPES`'s doc named macOS only.
+    - R6: after a type is left out for passing the 64 MiB budget, later types were still read
+      in full and discarded. Fix: no further type is started once one is left out for the
+      budget, so a read transfers at most the budget plus one type.
+    - R7: two tests built 60,000-name listings (about 9 s each). Fix: a blocked writer; three
+      older slow tests of this task likewise.
+    - Fix review: a status can also land inside a plain read reply's stream; and every OSC 5522
+      status went through the droppable reply path, contrary to 102.C4. Fixed per R146.27.
+    - **R146.27 (maintainer ruling, 2026-12-19).** One paced status source per pane carries
+      every OSC 5522 status: read and write, PTY side and the GUI-answered write `DONE`
+      (fulfils 102.C4). Normal case: statuses wait while a read reply or paste-event stream
+      runs, then go out in order. Flood case: past 16 waiting statuses the source starts at once
+      and takes turns with the stream (interleave accepted only then). Hard cap: 4,096 waiting
+      statuses (a named constant); past it a status is dropped and counted like an ordinary
+      reply, with a payload-free warning. The earlier "drop the newest past 16" design was
+      rejected.
+  - *Verification:* tests per fix; full suite; callgrind.
+  - *Scheduling:* this task, before the final report.
+  - **Done (2026-12-19).** R1: a paste event is held while a read reply or another paste event
+    streams; a held one is released only when neither runs. R3, R4 (`route_kitty_read`), R5, R6
+    (after a type left out for the budget, nothing more is read) and R7 (blocked-writer tests)
+    as listed. R146.27: `terminal_handler/kitty_clipboard_status.rs` queues every OSC 5522
+    status (read, PTY write, and the GUI write `DONE`, now handled in `handle_gui_reply`) and
+    writes it through a paced source under `ProtocolOwner::KittyClipboardStatus`
+    (`MAX_STATUSES_BEHIND_A_STREAM` 16, `MAX_QUEUED_KITTY_CLIPBOARD_STATUSES` 4,096, past which
+    `note_dropped_reply` counts and warns). A refused start (`Full`) keeps the statuses and is
+    retried whenever a source ends; a read reply or paste event waits while statuses drain.
+    Tests: a stalled reader gets every status in order; 20 statuses during a stream, each once
+    and in order; the cap at 4,096 and 4,097; RIS, DECSTR, `?5522 l` and a policy change lose
+    none; no slot free. Callgrind unchanged (`idle_pump` 100,016; the rest within ±2 Ir or
+    lower). Verification: `cargo xtask test` (16,178), clippy, machete, `check-windows`,
+    `check-macos`, `test-x11`, `test-wayland`, `vt check`, `lint-markdown`, changelog check,
+    fuzz-replay.
 
 ## Task 185 — Layout Picker (stub, v0.13.3)
 

@@ -169,7 +169,7 @@ impl TerminalHandler {
     }
 
     /// Count a dropped reply and log it, rate-limited.
-    fn note_dropped_reply(&self, reason: &str) {
+    pub(super) fn note_dropped_reply(&self, reason: &str) {
         let dropped = self
             .dropped_replies
             .fetch_add(1, Ordering::Relaxed)
@@ -360,8 +360,12 @@ impl TerminalHandler {
                     .join(",");
                 self.write_osc_response(&format!("99;i={id}:p=alive;{list}"));
             }
-            GuiReply::KittyClipboardWrite { tag, status } => {
-                self.answer_kitty_clipboard_write(tag.as_ref(), *status);
+            // A write answer is a status: it is queued with the pane's other
+            // statuses so it is never dropped and never lands inside a stream,
+            // which needs `&mut self`: `handle_gui_reply` routes it there.
+            // Written here it is not sent.
+            GuiReply::KittyClipboardWrite { .. } => {
+                tracing::debug!("kitty clipboard write answer not written raw");
             }
             // A read answer is not one reply but a paced stream of packets, run
             // by the read state machine, which needs `&mut self`:

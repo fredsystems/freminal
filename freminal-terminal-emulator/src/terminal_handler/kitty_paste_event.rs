@@ -265,7 +265,8 @@ impl TerminalHandler {
     /// a read reply is still streaming, or when none is held.
     pub(super) fn release_held_kitty_paste_event(&mut self) -> HeldReplyRelease {
         if !self.kitty_clipboard_reads.paste_tokens.is_holding()
-            || self.kitty_clipboard_read_streaming()
+            || self.kitty_reply_streaming()
+            || self.kitty_status_draining()
         {
             return HeldReplyRelease::NothingSent;
         }
@@ -290,10 +291,11 @@ impl TerminalHandler {
             return;
         }
         // Paced streams take turns, so an event started now would be
-        // interleaved with a read reply still streaming. It waits for that
-        // reply's `DONE`.
-        if self.kitty_clipboard_read_streaming() {
-            tracing::debug!("kitty paste event held until the read reply in progress ends");
+        // interleaved with a read reply or another paste event still
+        // streaming. It waits for that stream's `DONE`; a newer one replaces
+        // an older one held, because its password is the current one.
+        if self.kitty_reply_streaming() || self.kitty_status_draining() {
+            tracing::debug!("kitty paste event held until the stream in progress ends");
             self.kitty_clipboard_reads
                 .paste_tokens
                 .hold(location, listing);

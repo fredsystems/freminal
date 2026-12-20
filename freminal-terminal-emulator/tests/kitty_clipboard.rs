@@ -36,7 +36,9 @@ use freminal_terminal_emulator::io::{
 use freminal_terminal_emulator::state::internal::TerminalState;
 use freminal_terminal_emulator::terminal_handler::{
     ConsentReceipt, KITTY_CLIPBOARD_DATA_CHUNK_BYTES, MAX_KITTY_CLIPBOARD_READ_TYPES,
-    MAX_KITTY_CLIPBOARD_WRITE_BYTES, MAX_KITTY_CLIPBOARD_WRITE_TYPES, PacedProgress, PumpTrigger,
+    MAX_KITTY_CLIPBOARD_WRITE_BYTES, MAX_KITTY_CLIPBOARD_WRITE_TYPES, MAX_PACED_BYTES_PER_PUMP,
+    MAX_QUEUED_KITTY_CLIPBOARD_STATUSES, PacedProgress, PacedSource, PacedStart, PacedStep,
+    ProtocolOwner, PumpTrigger, SessionKey,
 };
 
 /// A host whose clipboard carries any type and has PRIMARY.
@@ -49,6 +51,10 @@ const ANY_MIME_WITH_PRIMARY: KittyClipboardSupport = KittyClipboardSupport {
 struct Rig {
     state: TerminalState,
     rx: Receiver<PtyWrite>,
+    /// The reply queue's byte count, once a test blocks the writer.
+    queued: Option<Arc<AtomicUsize>>,
+    /// What the count is held at: zero, or full while the writer is blocked.
+    held: usize,
 }
 
 impl Rig {
@@ -59,7 +65,28 @@ impl Rig {
             kitty_clipboard,
             ..HostCapabilities::default()
         });
-        Self { state, rx }
+        Self {
+            state,
+            rx,
+            queued: None,
+            held: 0,
+        }
+    }
+
+    /// Make the reply queue look full, so a paced stream finds no room and
+    /// stays running until [`Self::unblock_writer`].
+    fn block_writer(&mut self) {
+        let queued = Arc::new(AtomicUsize::new(MAX_PACED_BYTES_PER_PUMP));
+        self.state.handler.set_reply_budget(Arc::clone(&queued));
+        self.queued = Some(queued);
+        self.held = MAX_PACED_BYTES_PER_PUMP;
+    }
+
+    fn unblock_writer(&mut self) {
+        self.held = 0;
+        if let Some(queued) = &self.queued {
+            queued.store(0, Ordering::SeqCst);
+        }
     }
 
     fn feed(&mut self, bytes: &[u8]) {
@@ -68,6 +95,9 @@ impl Rig {
 
     /// Every byte written to the PTY since the last call.
     fn out(&self) -> Vec<u8> {
+        if let Some(queued) = &self.queued {
+            queued.store(self.held, Ordering::SeqCst);
+        }
         let mut buf = Vec::new();
         while let Ok(msg) = self.rx.try_recv() {
             if let PtyWrite::Write(bytes) = msg {
@@ -182,7 +212,7 @@ fn spec_write_sequence_queues_the_content_and_the_gui_answers_done() {
     // The GUI's answer, once the clipboard took the data.
     rig.state
         .handler
-        .write_gui_reply(&GuiReply::KittyClipboardWrite {
+        .handle_gui_reply(&GuiReply::KittyClipboardWrite {
             tag: RequestTag::sanitise(b"abc"),
             status: KittyClipboardStatus::Done,
         });
@@ -191,10 +221,10 @@ fn spec_write_sequence_queues_the_content_and_the_gui_answers_done() {
 
 #[test]
 fn done_without_an_id_carries_no_id() {
-    let rig = Rig::new(ANY_MIME_WITH_PRIMARY);
+    let mut rig = Rig::new(ANY_MIME_WITH_PRIMARY);
     rig.state
         .handler
-        .write_gui_reply(&GuiReply::KittyClipboardWrite {
+        .handle_gui_reply(&GuiReply::KittyClipboardWrite {
             tag: None,
             status: KittyClipboardStatus::Done,
         });
@@ -203,7 +233,7 @@ fn done_without_an_id_carries_no_id() {
 
 #[test]
 fn every_status_has_its_protocol_name() {
-    let rig = Rig::new(ANY_MIME_WITH_PRIMARY);
+    let mut rig = Rig::new(ANY_MIME_WITH_PRIMARY);
     for (status, name) in [
         (KittyClipboardStatus::Done, "DONE"),
         (KittyClipboardStatus::Einval, "EINVAL"),
@@ -215,7 +245,7 @@ fn every_status_has_its_protocol_name() {
     ] {
         rig.state
             .handler
-            .write_gui_reply(&GuiReply::KittyClipboardWrite { tag: None, status });
+            .handle_gui_reply(&GuiReply::KittyClipboardWrite { tag: None, status });
         assert_eq!(rig.out(), reply(name));
     }
 }
@@ -486,19 +516,9 @@ fn write_of_size(rig: &mut Rig, total: usize) {
 }
 
 #[test]
-fn a_write_at_the_cap_is_accepted() {
-    let mut rig = Rig::new(ANY_MIME_WITH_PRIMARY);
-    write_of_size(&mut rig, MAX_KITTY_CLIPBOARD_WRITE_BYTES);
-    assert_eq!(rig.out(), b"", "no error at the cap");
-    rig.feed(&end());
-    let commands = rig.writes();
-    let [WindowManipulation::SetClipboardContent { data, .. }] = commands.as_slice() else {
-        panic!("expected one write");
-    };
-    assert_eq!(data.total_bytes(), MAX_KITTY_CLIPBOARD_WRITE_BYTES);
-}
-
-#[test]
+/// The one test that feeds the real cap's worth of data through the parser
+/// (slow in a debug build). The boundary itself, exactly at the limit and one
+/// byte over, is tested at the unit level against a small limit.
 fn a_write_one_byte_past_the_cap_is_efbig_and_the_rest_is_ignored() {
     let mut rig = Rig::new(ANY_MIME_WITH_PRIMARY);
     write_of_size(&mut rig, MAX_KITTY_CLIPBOARD_WRITE_BYTES + 1);
@@ -847,7 +867,7 @@ fn the_reply_is_s8c1t_framed() {
 
     rig.state
         .handler
-        .write_gui_reply(&GuiReply::KittyClipboardWrite {
+        .handle_gui_reply(&GuiReply::KittyClipboardWrite {
             tag: RequestTag::sanitise(b"s1"),
             status: KittyClipboardStatus::Done,
         });
@@ -1412,41 +1432,49 @@ fn a_second_read_is_ebusy_while_a_prompt_is_open_while_the_gui_has_one_and_while
 }
 
 #[test]
-fn a_second_read_is_ebusy_while_the_first_is_still_being_streamed() {
-    let (tx, rx) = crossbeam_channel::bounded::<PtyWrite>(2048);
-    let queued = Arc::new(AtomicUsize::new(0));
-    let mut state = TerminalState::new(tx, None);
-    state.handler.set_reply_budget(Arc::clone(&queued));
-    state.handler.set_host_capabilities(HostCapabilities {
-        kitty_clipboard: ASKING,
-        ..HostCapabilities::default()
-    });
-    state.handle_incoming_data(&osc("type=read:id=big;."));
-    state.window_commands.clear();
-    // 2 MiB of listing text is far more than one pump queues.
-    let names: Vec<String> = (0..60_000)
-        .map(|n| format!("application/x-type-{n:06}"))
-        .collect();
-    let reply = GuiReply::KittyClipboardData {
-        tag: RequestTag::sanitise(b"big"),
-        outcome: KittyClipboardReadOutcome::List(names),
-    };
-    state.handler.handle_gui_reply(&reply);
+fn a_second_read_is_ebusy_after_the_first_ones_answer_has_been_streamed() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&osc("type=read:id=big;."));
+    assert_eq!(rig.read_commands().reads.len(), 1);
+    // The writer has no room, so the answer's stream stays running.
+    rig.block_writer();
+    rig.gui_answers(&listing_reply("big", &["text/plain"]));
     assert_ne!(
-        state.handler.pump_paced_replies(PumpTrigger::Timer),
+        rig.state.handler.pump_paced_replies(PumpTrigger::Timer),
         PacedProgress::Idle,
         "the stream is not finished"
     );
 
-    while rx.try_recv().is_ok() {}
-    queued.store(0, Ordering::Relaxed);
-    state.handle_incoming_data(&osc("type=read:id=late;."));
-    let mut seen = Vec::new();
-    while let Ok(PtyWrite::Write(bytes)) = rx.try_recv() {
-        seen.extend(bytes);
-    }
-    let text = String::from_utf8_lossy(&seen);
-    assert!(text.contains("status=EBUSY:id=late"), "{text:.200}");
+    rig.feed(&osc("type=read:id=late;."));
+    assert!(rig.read_commands().reads.is_empty(), "not served");
+    let mut all = rig.out();
+    all.extend(pump_until_idle(&mut rig));
+    assert_eq!(wire_shape(&all), ["S", "EBUSY"]);
+    assert!(
+        packets_of(&all)
+            .last()
+            .is_some_and(|last| last.ends_with("status=EBUSY:id=late")),
+        "after the read's DONE"
+    );
+}
+
+#[test]
+fn an_ebusy_with_no_id_for_a_second_read_waits_for_the_first_ones_done() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&osc("type=read;."));
+    assert_eq!(rig.read_commands().reads.len(), 1);
+    rig.block_writer();
+    rig.gui_answers(&listing_reply("", &["text/plain"]));
+    rig.feed(&osc("type=read;."));
+    let mut all = rig.out();
+    all.extend(pump_until_idle(&mut rig));
+
+    assert_eq!(wire_shape(&all), ["S", "EBUSY"]);
+    let text = String::from_utf8_lossy(&all);
+    assert!(
+        text.ends_with("status=DONE\x1b\\\x1b]5522;type=read:status=EBUSY\x1b\\"),
+        "{text:?}"
+    );
 }
 
 #[test]
@@ -2145,6 +2173,7 @@ fn start_a_long_read_reply(rig: &mut Rig) -> Vec<u8> {
 
 /// Pump until the paced streams are idle, returning everything written.
 fn pump_until_idle(rig: &mut Rig) -> Vec<u8> {
+    rig.unblock_writer();
     let mut written = Vec::new();
     for _ in 0..200 {
         if rig.state.handler.time_until_paced_retry().is_none() {
@@ -2164,6 +2193,60 @@ fn packets_of(bytes: &[u8]) -> Vec<String> {
         .filter(|packet| !packet.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+/// Walk the packets of `bytes` and check no packet lands inside a stream it
+/// is not part of: a stream is `OK` .. `DONE`, a lone status (`EPERM`, `EBUSY`,
+/// `ENOSYS`) is outside any. Returns what each packet was, in order: `S` for a
+/// stream's `OK`, `P` for a paste event's `OK`, and the status name for a lone
+/// status.
+fn wire_shape(bytes: &[u8]) -> Vec<String> {
+    let mut shape = Vec::new();
+    let mut open = false;
+    for packet in packets_of(bytes) {
+        let status = packet
+            .split(':')
+            .find_map(|part| part.strip_prefix("status="))
+            .map(|status| status.split(';').next().unwrap_or_default().to_owned())
+            .unwrap_or_default();
+        match status.as_str() {
+            "OK" => {
+                assert!(!open, "a stream starts inside another: {shape:?}");
+                open = true;
+                shape.push(if packet.contains(":pw=") { "P" } else { "S" }.to_owned());
+            }
+            "DATA" => assert!(open, "DATA outside a stream: {shape:?}"),
+            "DONE" => {
+                assert!(open, "DONE outside a stream: {shape:?}");
+                open = false;
+            }
+            other => {
+                assert!(!open, "{other} landed inside a stream: {shape:?}");
+                shape.push(other.to_owned());
+            }
+        }
+    }
+    assert!(!open, "a stream never ended: {shape:?}");
+    shape
+}
+
+fn set_policy(rig: &mut Rig, support: KittyClipboardSupport) {
+    rig.state.handler.set_host_capabilities(HostCapabilities {
+        kitty_clipboard: support,
+        ..HostCapabilities::default()
+    });
+}
+
+/// Start a paste event that is still streaming: the writer has no room, so it
+/// stays running until [`pump_until_idle`] frees it.
+fn start_a_long_paste_event(rig: &mut Rig) -> Vec<u8> {
+    rig.block_writer();
+    rig.gui_answers(&paste_event(ClipboardLocation::Clipboard, &["text/plain"]));
+    assert!(
+        rig.state.handler.time_until_paced_retry().is_some(),
+        "the paste event is still streaming"
+    );
+    rig.out()
 }
 
 #[test]
@@ -2254,17 +2337,8 @@ fn a_read_answer_that_becomes_ready_while_a_paste_event_streams_waits_for_its_do
     rig.feed(&osc("type=read;."));
     assert_eq!(rig.read_commands().reads.len(), 1);
 
-    // A paste event whose listing is far more than one pump queues.
-    let many: Vec<String> = (0..60_000)
-        .map(|n| format!("application/x-type-{n:06}"))
-        .collect();
-    let refs: Vec<&str> = many.iter().map(String::as_str).collect();
-    rig.gui_answers(&paste_event(ClipboardLocation::Clipboard, &refs));
-    assert!(
-        rig.state.handler.time_until_paced_retry().is_some(),
-        "the paste event is still streaming"
-    );
-    let mut all = rig.out();
+    // A paste event the writer has no room for yet.
+    let mut all = start_a_long_paste_event(&mut rig);
 
     // The GUI's answer to the read arrives meanwhile.
     rig.gui_answers(&listing_reply("", &["text/plain"]));
@@ -2301,17 +2375,13 @@ fn a_read_answer_held_for_a_paste_event_is_released_when_its_stream_is_cancelled
     rig.feed(&osc("type=read:id=h1;."));
     assert_eq!(rig.read_commands().reads.len(), 1);
 
-    let many: Vec<String> = (0..60_000)
-        .map(|n| format!("application/x-type-{n:06}"))
-        .collect();
-    let refs: Vec<&str> = many.iter().map(String::as_str).collect();
-    rig.gui_answers(&paste_event(ClipboardLocation::Clipboard, &refs));
-    let _ = rig.out();
+    let _ = start_a_long_paste_event(&mut rig);
     rig.gui_answers(&listing_reply("h1", &["text/plain"]));
     assert_eq!(rig.out().len(), 0, "the answer is held behind the event");
 
     // The paste event's stream is the first the pane allocated a key for. Its
     // being dropped without the pump finishing it must not strand the answer.
+    rig.unblock_writer();
     rig.state
         .handler
         .cancel_paced_replies(ProtocolOwner::KittyClipboard(RequestKey::new(0)));
@@ -2320,4 +2390,286 @@ fn a_read_answer_held_for_a_paste_event_is_released_when_its_stream_is_cancelled
     let text = String::from_utf8_lossy(&out);
     assert!(text.contains("status=OK:id=h1"), "{text:.200}");
     assert!(text.contains("status=DONE:id=h1"), "{text:.200}");
+}
+
+#[test]
+fn a_second_paste_event_and_a_read_answer_during_a_paste_event_each_stream_whole_in_turn() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    rig.feed(&osc("type=read:id=h1;."));
+    assert_eq!(rig.read_commands().reads.len(), 1);
+
+    let mut all = start_a_long_paste_event(&mut rig);
+    rig.gui_answers(&listing_reply("h1", &["text/plain"]));
+    rig.gui_answers(&paste_event(ClipboardLocation::Clipboard, &["image/png"]));
+    all.extend(rig.out());
+    all.extend(pump_until_idle(&mut rig));
+
+    assert_eq!(wire_shape(&all), ["P", "P", "S"]);
+    let packets = packets_of(&all);
+    assert!(
+        packets
+            .last()
+            .is_some_and(|last| last.ends_with("status=DONE:id=h1")),
+        "the read answer is last: {:?}",
+        packets.last()
+    );
+    assert!(
+        packets.iter().any(|p| p.ends_with(";aW1hZ2UvcG5nCg==")),
+        "the second paste event's listing was sent"
+    );
+}
+
+#[test]
+fn read_statuses_that_come_due_during_a_paste_event_wait_for_its_done_in_order() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    let mut all = start_a_long_paste_event(&mut rig);
+
+    set_policy(&mut rig, REFUSING);
+    rig.feed(&osc("type=read:id=e1;."));
+    set_policy(&mut rig, ASKING_WITHOUT_PRIMARY);
+    rig.feed(&osc("type=read:loc=primary:id=n1;."));
+    set_policy(&mut rig, ASKING);
+    rig.feed(&osc("type=read:id=b1;."));
+    rig.feed(&osc("type=read:id=b2;."));
+    assert_eq!(rig.read_commands().reads.len(), 1, "b1 is in flight");
+    all.extend(rig.out());
+    all.extend(pump_until_idle(&mut rig));
+
+    assert_eq!(wire_shape(&all), ["P", "EPERM", "ENOSYS", "EBUSY"]);
+    let packets = packets_of(&all);
+    let tail: Vec<&String> = packets.iter().rev().take(3).rev().collect();
+    assert!(tail[0].ends_with("status=EPERM:id=e1"), "{tail:?}");
+    assert!(tail[1].ends_with("status=ENOSYS:id=n1"), "{tail:?}");
+    assert!(tail[2].ends_with("status=EBUSY:id=b2"), "{tail:?}");
+}
+
+#[test]
+fn a_status_held_for_a_paste_event_is_written_when_its_stream_is_cancelled() {
+    use freminal_terminal_emulator::terminal_handler::{ProtocolOwner, RequestKey};
+
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    let _ = start_a_long_paste_event(&mut rig);
+    set_policy(&mut rig, REFUSING);
+    rig.feed(&osc("type=read:id=e1;."));
+    assert!(rig.out().is_empty(), "held behind the event");
+    rig.unblock_writer();
+    rig.state
+        .handler
+        .cancel_paced_replies(ProtocolOwner::KittyClipboard(RequestKey::new(0)));
+    assert_eq!(rig.out(), read_reply("EPERM:id=e1"));
+}
+
+#[test]
+fn a_policy_switched_off_after_an_answer_is_held_is_eperm_after_the_paste_event_with_no_data() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    rig.feed(&osc("type=read:id=h1;."));
+    assert_eq!(rig.read_commands().reads.len(), 1);
+
+    let mut all = start_a_long_paste_event(&mut rig);
+    rig.gui_answers(&listing_reply("h1", &["application/x-held"]));
+    set_policy(&mut rig, REFUSING);
+    all.extend(rig.out());
+    all.extend(pump_until_idle(&mut rig));
+
+    assert_eq!(wire_shape(&all), ["P", "EPERM"]);
+    let text = String::from_utf8_lossy(&all);
+    assert!(text.ends_with("status=EPERM:id=h1\x1b\\"), "{text:.100}");
+    assert!(
+        !text.contains(&encode(b"application/x-held\n")),
+        "no data of the read is sent"
+    );
+}
+
+// ── statuses: queued, never dropped, after the stream in progress ──
+
+/// The ids of the `EPERM` packets of `bytes`, in order.
+fn eperm_ids(bytes: &[u8]) -> Vec<String> {
+    packets_of(bytes)
+        .iter()
+        .filter_map(|packet| {
+            packet
+                .split_once("status=EPERM:id=")
+                .map(|(_, id)| id.to_owned())
+        })
+        .collect()
+}
+
+/// Feed `count` reads, `e0`, `e1`, ..., that the refusing policy answers `EPERM`.
+fn refused_reads(rig: &mut Rig, range: std::ops::Range<usize>) {
+    set_policy(rig, REFUSING);
+    for n in range {
+        rig.feed(&osc(&format!("type=read:id=e{n};.")));
+    }
+}
+
+#[test]
+fn a_stalled_reader_gets_every_status_in_order_when_it_reads_again() {
+    let mut rig = Rig::new(REFUSING);
+    rig.block_writer();
+    // Read statuses, a PTY-side write status and the GUI's write DONE.
+    rig.feed(&osc("type=read:id=r1;."));
+    rig.feed(&osc("type=write:id=w1:name=!!!"));
+    rig.feed(&osc("type=read:id=r2;."));
+    rig.gui_answers(&GuiReply::KittyClipboardWrite {
+        tag: RequestTag::sanitise(b"w2"),
+        status: KittyClipboardStatus::Done,
+    });
+    assert!(rig.out().is_empty(), "the reader is not reading");
+    assert_eq!(rig.state.handler.dropped_replies(), 0);
+
+    let all = pump_until_idle(&mut rig);
+    let text = String::from_utf8_lossy(&all);
+    assert_eq!(packets_of(&all).len(), 4, "{text:?}");
+    let want = [
+        "type=read:status=EPERM:id=r1",
+        "type=write:status=EINVAL:id=w1",
+        "type=read:status=EPERM:id=r2",
+        "type=write:status=DONE:id=w2",
+    ];
+    let mut at = 0;
+    for expected in want {
+        let Some(found) = text[at..].find(expected) else {
+            panic!("{expected} missing or out of order in {text:?}");
+        };
+        at += found + expected.len();
+    }
+}
+
+#[test]
+fn more_than_sixteen_statuses_during_a_stream_take_turns_with_it_each_written_once_in_order() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    let _ = start_a_long_paste_event(&mut rig);
+    // Sixteen wait behind the stream; nothing is written.
+    refused_reads(&mut rig, 0..16);
+    assert!(rig.out().is_empty(), "sixteen wait");
+
+    // The writer has room again; the seventeenth starts them at once.
+    rig.unblock_writer();
+    refused_reads(&mut rig, 16..17);
+    let mut all = rig.out();
+    refused_reads(&mut rig, 17..20);
+    all.extend(rig.out());
+    let first_status = String::from_utf8_lossy(&all).find("status=EPERM");
+    let stream_done = packets_of(&all)
+        .iter()
+        .position(|p| p.contains(":pw=") && p.ends_with("status=DONE"));
+    assert!(first_status.is_some(), "statuses started at the overflow");
+    assert!(stream_done.is_none(), "before the stream's DONE");
+    all.extend(pump_until_idle(&mut rig));
+
+    let ids = eperm_ids(&all);
+    let want: Vec<String> = (0..20).map(|n| format!("e{n}")).collect();
+    assert_eq!(ids, want, "each once, in order");
+}
+
+#[test]
+fn the_waiting_statuses_stay_within_the_bound_behind_a_stream() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    let _ = start_a_long_paste_event(&mut rig);
+    refused_reads(&mut rig, 0..16);
+    let shown = format!("{:?}", rig.state.handler);
+    assert!(shown.contains("len: 16"), "{shown:.400}");
+    assert!(!shown.contains("e15"), "no id is shown: {shown:.400}");
+}
+
+#[test]
+fn exactly_the_cap_of_statuses_are_kept_and_delivered_and_the_next_is_dropped_and_counted() {
+    let mut rig = Rig::new(REFUSING);
+    rig.block_writer();
+    refused_reads(&mut rig, 0..MAX_QUEUED_KITTY_CLIPBOARD_STATUSES);
+    assert_eq!(rig.state.handler.dropped_replies(), 0, "all are kept");
+    refused_reads(
+        &mut rig,
+        MAX_QUEUED_KITTY_CLIPBOARD_STATUSES..MAX_QUEUED_KITTY_CLIPBOARD_STATUSES + 1,
+    );
+    assert_eq!(rig.state.handler.dropped_replies(), 1, "one past the cap");
+
+    let all = pump_until_idle(&mut rig);
+    let ids = eperm_ids(&all);
+    assert_eq!(ids.len(), MAX_QUEUED_KITTY_CLIPBOARD_STATUSES);
+    assert_eq!(ids.first().map(String::as_str), Some("e0"));
+    assert_eq!(ids.last().map(String::as_str), Some("e4095"));
+}
+
+#[test]
+fn resets_the_mode_and_a_policy_change_lose_no_waiting_status() {
+    for (what, bytes) in [
+        ("RIS", &b"\x1bc"[..]),
+        ("DECSTR", &b"\x1b[!p"[..]),
+        ("CSI ? 5522 l", &b"\x1b[?5522l"[..]),
+        ("nothing", &b""[..]),
+    ] {
+        let mut rig = Rig::new(ASKING);
+        rig.feed(b"\x1b[?5522h");
+        let _ = start_a_long_paste_event(&mut rig);
+        refused_reads(&mut rig, 0..3);
+        rig.feed(bytes);
+        // A policy change while they wait.
+        set_policy(&mut rig, ASKING);
+        let all = pump_until_idle(&mut rig);
+        assert_eq!(eperm_ids(&all), ["e0", "e1", "e2"], "{what}");
+    }
+}
+
+/// A source that never has anything to send, to occupy a paced slot.
+struct Idler;
+
+impl PacedSource for Idler {
+    fn next_chunk(&mut self, _out: &mut String) -> PacedStep {
+        PacedStep::Waiting
+    }
+}
+
+#[test]
+fn a_status_with_no_paced_slot_free_is_kept_and_written_when_one_is() {
+    let mut rig = Rig::new(REFUSING);
+    for n in 0..freminal_terminal_emulator::terminal_handler::MAX_PACED_SOURCES {
+        let owner = ProtocolOwner::FileTransfer(SessionKey::new(u64::try_from(n).unwrap_or(0)));
+        assert_eq!(
+            rig.state
+                .handler
+                .start_paced_replies(owner, Box::new(Idler)),
+            PacedStart::Started
+        );
+    }
+    rig.feed(&osc("type=read:id=e0;."));
+    assert!(rig.out().is_empty(), "no slot to write it in yet");
+    assert_eq!(rig.state.handler.dropped_replies(), 0, "kept, not dropped");
+
+    rig.state
+        .handler
+        .cancel_paced_replies(ProtocolOwner::FileTransfer(SessionKey::new(0)));
+    let mut all = rig.out();
+    all.extend(pump_until_idle_ignoring_idlers(&mut rig));
+    assert_eq!(eperm_ids(&all), ["e0"]);
+}
+
+/// Pump once; the idlers never finish, so the pump is not run to idle.
+fn pump_until_idle_ignoring_idlers(rig: &mut Rig) -> Vec<u8> {
+    let _ = rig.state.handler.pump_paced_replies(PumpTrigger::Timer);
+    rig.out()
+}
+
+#[test]
+fn a_read_after_a_status_in_flight_is_not_ebusy_and_its_answer_follows_the_status() {
+    let mut rig = Rig::new(REFUSING);
+    rig.block_writer();
+    rig.feed(&osc("type=read:id=e0;."));
+    set_policy(&mut rig, ASKING);
+    rig.feed(&osc("type=read:id=n1;."));
+    assert_eq!(rig.read_commands().reads.len(), 1, "served, not EBUSY");
+    rig.gui_answers(&listing_reply("n1", &["text/plain"]));
+    assert!(
+        rig.out().is_empty(),
+        "the status is still waiting to be read"
+    );
+
+    let all = pump_until_idle(&mut rig);
+    assert_eq!(wire_shape(&all), ["EPERM", "S"]);
 }

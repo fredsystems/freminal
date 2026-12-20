@@ -66,6 +66,7 @@ use crate::io::{
 };
 
 use super::kitty_clipboard::mime_name;
+use super::kitty_clipboard_status::StatusQueue;
 use super::kitty_paste_event::{PasteTokenUse, PasteTokens};
 use super::paced_replies::{HeldReplyRelease, PacedSource, PacedStart, PacedStep, PumpTrigger};
 use super::{ProtocolOwner, RequestKey, TerminalHandler};
@@ -293,6 +294,9 @@ pub(super) struct KittyClipboardReads {
     /// The paced-stream key of the paste event being sent, while there is one,
     /// so a read answer can wait for it.
     pub(super) paste_stream: Option<RequestKey>,
+    /// Status packets waiting to be written, while no status source is
+    /// running; see `kitty_clipboard_status`.
+    pub(super) statuses: StatusQueue,
 }
 
 impl KittyClipboardReads {
@@ -579,13 +583,17 @@ const fn consent_location(location: ClipboardLocation) -> ConsentLocation {
 }
 
 impl TerminalHandler {
-    /// Answer a read with the single status `status`, in stream order.
+    /// Answer a read with the single status `status`.
+    ///
+    /// The packet is queued with the pane's other statuses: it waits for a
+    /// read reply or paste event in progress and is never dropped (see
+    /// `kitty_clipboard_status`).
     fn answer_kitty_clipboard_read_status(
-        &self,
+        &mut self,
         tag: Option<&RequestTag>,
         status: KittyClipboardStatus,
     ) {
-        self.write_osc_response(&read_packet_body(tag, &ReadPacket::Status(status)));
+        self.queue_kitty_status(read_packet_body(tag, &ReadPacket::Status(status)));
     }
 
     /// Whether a read is in flight: asking the user, with the GUI, or still
@@ -800,6 +808,9 @@ impl TerminalHandler {
                 tracing::debug!(?listing, "kitty paste event received");
                 self.handle_kitty_paste_event(*location, listing.names());
             }
+            GuiReply::KittyClipboardWrite { tag, status } => {
+                self.answer_kitty_clipboard_write(tag.as_ref(), *status);
+            }
             other => self.write_gui_reply(other),
         }
     }
@@ -814,6 +825,18 @@ impl TerminalHandler {
             tracing::debug!("kitty clipboard read answer with no read waiting for it ignored");
             return;
         };
+        // A paste event has no `id` and paced streams take turns, so the
+        // answer waits until the event's packets, and any statuses being
+        // written, are all out.
+        if self.kitty_paste_event_streaming() || self.kitty_status_draining() {
+            tracing::debug!("OSC 5522 read answer held until the stream in progress ends");
+            self.kitty_clipboard_reads.state = ReadState::AnswerHeld {
+                location,
+                tag: tag.cloned(),
+                outcome: outcome.clone(),
+            };
+            return;
+        }
         // The policy may have been switched off while the GUI had the read:
         // what it read is not sent.
         if self.kitty_clipboard_read_policy() == KittyClipboardReadPolicy::Off {
@@ -822,28 +845,18 @@ impl TerminalHandler {
             self.answer_kitty_clipboard_read_status(tag, KittyClipboardStatus::Eperm);
             return;
         }
-        // A paste event has no `id` and paced streams take turns, so the
-        // answer waits until the event's packets are all out.
-        if self.kitty_paste_event_streaming() {
-            tracing::debug!("OSC 5522 read answer held until the paste event in progress ends");
-            self.kitty_clipboard_reads.state = ReadState::AnswerHeld {
-                location,
-                tag: tag.cloned(),
-                outcome: outcome.clone(),
-            };
-            return;
-        }
         self.stream_kitty_clipboard_read(tag, location, outcome);
     }
 
-    /// Stream the read answer held while a paste event was streaming, now
-    /// that the event has ended. Nothing happens while the event is still
+    /// Stream the read answer held while a paste event or statuses were being
+    /// written, now that they are out. Nothing happens while one is still
     /// streaming, or when no answer is held.
     pub(super) fn release_held_kitty_read_answer(&mut self) -> HeldReplyRelease {
         if !matches!(
             self.kitty_clipboard_reads.state,
             ReadState::AnswerHeld { .. }
         ) || self.kitty_paste_event_streaming()
+            || self.kitty_status_draining()
         {
             return HeldReplyRelease::NothingSent;
         }

@@ -552,14 +552,15 @@ impl FreminalGui {
         // A read a kitty clipboard request started is answered by the
         // request's own chain, which asks for its next type through `handle`,
         // not by one of the purposes `complete_clipboard_read` knows.
-        if win.clipboard_reads.kitty_reads.owns(token) {
-            win.clipboard_reads.kitty_reads.finish(
-                token,
-                outcome,
-                &mut HandleStarter { window_id, handle },
-            );
-            return;
-        }
+        let outcome = match route_kitty_read(
+            &mut win.clipboard_reads.kitty_reads,
+            token,
+            outcome,
+            &mut HandleStarter { window_id, handle },
+        ) {
+            KittyRoute::Finished => return,
+            KittyRoute::Unclaimed(outcome) => outcome,
+        };
         if complete_clipboard_read(win, token, outcome, &self.config.security)
             == ReadCompletion::FrameNeeded
         {
@@ -645,6 +646,30 @@ pub(super) fn request_queued(
     win.clipboard_reads
         .request_queued(|kind| handle.request_clipboard_text(window_id, kind));
     toasts
+}
+
+/// What became of a finished read offered to the kitty clipboard reads.
+#[derive(Debug)]
+enum KittyRoute {
+    /// A kitty read was waiting for it and has taken it, asking for its next
+    /// type through the starter or answering its program.
+    Finished,
+    /// No kitty read was waiting for it; the outcome is handed back.
+    Unclaimed(ReadOutcome),
+}
+
+/// Give a finished read to the kitty read waiting for it, if there is one.
+fn route_kitty_read(
+    kitty_reads: &mut KittyReads<ReadToken>,
+    token: ReadToken,
+    outcome: ReadOutcome,
+    starter: &mut impl ReadStarter<ReadToken>,
+) -> KittyRoute {
+    if !kitty_reads.owns(token) {
+        return KittyRoute::Unclaimed(outcome);
+    }
+    kitty_reads.finish(token, outcome, starter);
+    KittyRoute::Finished
 }
 
 /// The windowing layer, as kitty clipboard reads start their reads on it.
@@ -1214,6 +1239,48 @@ mod tests {
                 ]),
             }
         );
+    }
+
+    #[test]
+    fn a_finished_read_is_routed_to_the_kitty_read_that_owns_it_or_handed_back() {
+        use freminal_common::buffer_states::kitty_clipboard::ClipboardBytes;
+        use freminal_common::buffer_states::window_manipulation::KittyClipboardReadRequest;
+
+        let mut win = window();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let tx = Arc::new(tx);
+        kitty_read_on(
+            &mut win,
+            &tx,
+            KittyClipboardReadRequest::Types(vec![
+                ClipboardBytes::new(b"text/plain".to_vec()),
+                ClipboardBytes::new(b"image/png".to_vec()),
+            ]),
+        );
+        let reads = &mut win.clipboard_reads.kitty_reads;
+        let mut next = NumberingStarter(201);
+
+        // A token no kitty read waits for falls through, outcome intact.
+        let stranger = ReadOutcome::Text("t".to_owned());
+        let KittyRoute::Unclaimed(back) =
+            route_kitty_read(reads, ReadToken(999), stranger.clone(), &mut next)
+        else {
+            panic!("a token nobody owns is not claimed");
+        };
+        assert_eq!(back, stranger);
+        assert_eq!(next.0, 201, "nothing was started");
+
+        // The first type's answer is taken and starts the second type.
+        let routed = route_kitty_read(
+            reads,
+            ReadToken(200),
+            ReadOutcome::Bytes(Arc::from(&b"txt"[..])),
+            &mut next,
+        );
+        assert!(matches!(routed, KittyRoute::Finished));
+        assert_eq!(next.0, 202, "the next type was started");
+        assert!(reads.owns(ReadToken(201)));
+        assert!(rx.try_recv().is_err(), "the read is not answered yet");
     }
 
     #[test]

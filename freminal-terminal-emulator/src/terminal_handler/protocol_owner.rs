@@ -54,4 +54,6 @@ pub enum ProtocolOwner {
     FileTransfer(SessionKey),
     /// A clipboard request.
     KittyClipboard(RequestKey),
+    /// The statuses of the kitty clipboard protocol: one source per pane.
+    KittyClipboardStatus,
 }

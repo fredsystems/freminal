@@ -3104,15 +3104,27 @@ OSC 5522 ; key=value : key=value ... ; base64-payload ST
   event has no `id`, and paced streams take turns, so one that arrives while a read reply is
   streaming is held and sent when that reply has ended, its three packets together. At most one
   event is held: a newer paste replaces it, since the newer paste's password is the current one.
-  Turning the mode off drops a held event. The same holds the other way: a read answer that
+  A paste event that arrives while another paste event is still being sent is held in the
+  same way. Turning the mode off drops a held event. The same holds the other way: a read answer that
   becomes ready while a paste event is still being sent waits, whole, until the event's `DONE`
   and is then sent (the read is not dropped, and the pane stays busy for further reads).
+- **Statuses are queued, never lost to a stream.** Every `OSC 5522` status (a read's `EPERM`,
+  `EBUSY`, `ENOSYS`, and a write's `DONE` or error, including the one the GUI answers) is one
+  packet in a per-pane queue, written through the paced path, which retries when the PTY
+  writer has no room, like the streamed packets. A status that comes due while a read reply or
+  paste event is being sent is sent after it, in order, so it does not land inside the stream.
+  Past 16 waiting, the waiting ones and every later one take turns with the stream, so a
+  program that sends that many requests during one stream still gets its answers (possibly
+  inside the stream). Past 4,096 waiting a status is dropped and counted with the other
+  dropped replies; only a program that has stopped reading its replies can reach that. While
+  statuses are being written, a new read reply or paste event waits for them, the same way.
 - **Reads take the types one at a time.** A selection backend serves only a few reads at once
   (X11 four, macOS a queue of sixteen) and fails the rest at once, which would leave the later
   types out of the answer as if the selection lacked them. A read of several types asks the
   backend for the next type when the answer to the one before arrives. The 64 MiB total is kept
-  as a running total: a type that would pass it is omitted, and once 64 MiB has been kept no
-  further type is read. The windowing read API has no per-read size limit, so one type is still
+  as a running total: a type that would pass it is omitted, and no type after it is read
+  (nor after the total reaches exactly 64 MiB). A read thus transfers at
+  most the budget plus one type. The windowing read API has no per-read size limit, so one type is still
   held in memory up to the backend's own cap before it is checked against the remaining budget.
   The one-at-a-time rule is per pane; the backends' limits are global (X11 serves four reads
   at once), so a read that is refused because other panes or OSC 52 queries hold every slot
