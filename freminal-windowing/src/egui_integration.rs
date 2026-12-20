@@ -825,6 +825,9 @@ impl EguiState {
         };
         #[cfg(feature = "frame-profiling")]
         let swap_elapsed = swap_start.elapsed();
+        // A frame that failed to swap was recorded as presented; the history
+        // must not be used to rebuild the next frame from it.
+        self.damage_history.note_swap_outcome(swap_result.as_ref());
         if let Some(Err(e)) = swap_result {
             tracing::error!("swap_buffers failed: {e}");
         }

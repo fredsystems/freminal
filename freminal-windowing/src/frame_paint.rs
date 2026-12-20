@@ -143,6 +143,19 @@ pub const MAX_SWAP_DAMAGE_RECTS: usize = 16;
 #[derive(Debug, Default)]
 pub struct DamageHistory {
     entries: VecDeque<FrameDamage>,
+    trust: HistoryTrust,
+}
+
+/// Whether [`DamageHistory`]'s entries still describe what the surface shows.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum HistoryTrust {
+    /// Every recorded frame reached the screen.
+    #[default]
+    Trusted,
+    /// A swap failed, so the last recorded frame never reached the screen and
+    /// the back buffer's contents are unknown at any age, an age of one
+    /// included. Cleared by the next recorded frame, which presents in full.
+    Invalidated,
 }
 
 impl DamageHistory {
@@ -176,9 +189,31 @@ impl DamageHistory {
     /// reconstruction assume a swap that never happened. See
     /// `ResolvedPartialPresent::resolve`'s call site.
     pub fn push(&mut self, damage: FrameDamage) {
+        self.trust = HistoryTrust::Trusted;
         self.entries.push_back(damage);
         while self.entries.len() > Self::MAX_DEPTH {
             self.entries.pop_front();
+        }
+    }
+
+    /// Forget every recorded frame because a swap failed: the frame just
+    /// recorded never reached the screen, so a union built from it would
+    /// describe pixels that were never shown. The next frame then cannot be
+    /// reconstructed at any buffer age and presents in full, which is the
+    /// category "unreconstructable history" of the damage model (nothing
+    /// smaller is provably complete).
+    pub fn invalidate(&mut self) {
+        self.entries.clear();
+        self.trust = HistoryTrust::Invalidated;
+    }
+
+    /// Settle the history after the frame's buffer swap: a swap that was
+    /// attempted and failed [invalidates](Self::invalidate) it. `None` is a
+    /// frame that did not swap, and `Some(Ok(_))` a swap that succeeded; both
+    /// leave it as it is.
+    pub fn note_swap_outcome<T, E>(&mut self, outcome: Option<&Result<T, E>>) {
+        if matches!(outcome, Some(Err(_))) {
+            self.invalidate();
         }
     }
 
@@ -273,7 +308,7 @@ impl DamageHistory {
     /// lives, shared by the redraw region and the swap rect list so the two
     /// can never cover different frames.
     fn previous_frames(&self, age: u32) -> Option<impl Iterator<Item = &FrameDamage>> {
-        if age == 0 {
+        if age == 0 || self.trust == HistoryTrust::Invalidated {
             return None;
         }
         // `age == 1` needs zero previous frames (just this one's own
@@ -1510,6 +1545,104 @@ mod tests {
             0,
             "a None-decision frame must not be pushed into DamageHistory"
         );
+    }
+
+    /// Present a baseline `Full` frame and a `Partial` one over `surface`,
+    /// settling each with `outcome` as its swap result.
+    fn present_two(
+        history: &mut DamageHistory,
+        surface: &FakeSurface,
+        outcome: Option<Result<(), &'static str>>,
+    ) {
+        for damage in [FrameDamage::Full, FrameDamage::Partial(vec![rect_at(20)])] {
+            ResolvedPartialPresent::resolve(surface, damage, history, SIZE_PX, 1.0);
+            history.note_swap_outcome(outcome.as_ref());
+        }
+    }
+
+    /// A swap that failed never put its frame on the screen, so the next
+    /// frame must not be rebuilt from the history that recorded it, whatever
+    /// age the driver reports -- an age of one included, which needs no
+    /// earlier frame at all.
+    #[test]
+    fn a_failed_swap_makes_the_next_frame_present_in_full_at_every_age() {
+        for age in 1..=3 {
+            let mut history = DamageHistory::new();
+            let surface = FakeSurface {
+                support: PartialPresentSupport::Supported,
+                age,
+            };
+            present_two(&mut history, &surface, Some(Err("swap failed")));
+
+            let next = ResolvedPartialPresent::resolve(
+                &surface,
+                FrameDamage::Partial(vec![rect_at(0)]),
+                &mut history,
+                SIZE_PX,
+                1.0,
+            );
+            assert_eq!(next.presentation, FramePresentation::Full, "age {age}");
+            assert_eq!(next.redraw_clip, None, "age {age}");
+        }
+    }
+
+    /// The history is trusted again once the full frame it forced has been
+    /// recorded, so one failed swap costs one full frame, not every frame.
+    #[test]
+    fn the_frame_after_a_failed_swap_restores_partial_presents() {
+        let mut history = DamageHistory::new();
+        let surface = FakeSurface {
+            support: PartialPresentSupport::Supported,
+            age: 2,
+        };
+        present_two(&mut history, &surface, Some(Err("swap failed")));
+        ResolvedPartialPresent::resolve(
+            &surface,
+            FrameDamage::Partial(vec![rect_at(0)]),
+            &mut history,
+            SIZE_PX,
+            1.0,
+        );
+
+        let after = ResolvedPartialPresent::resolve(
+            &surface,
+            FrameDamage::Partial(vec![rect_at(0)]),
+            &mut history,
+            SIZE_PX,
+            1.0,
+        );
+        assert!(
+            matches!(after.presentation, FramePresentation::Partial { .. }),
+            "{:?}",
+            after.presentation
+        );
+    }
+
+    /// A swap that succeeded, or a frame that did not swap, leaves the
+    /// history alone.
+    #[test]
+    fn a_swap_that_succeeded_or_did_not_happen_keeps_the_history() {
+        for outcome in [Some(Ok(())), None] {
+            let mut history = DamageHistory::new();
+            let surface = FakeSurface {
+                support: PartialPresentSupport::Supported,
+                age: 2,
+            };
+            present_two(&mut history, &surface, outcome);
+
+            let next = ResolvedPartialPresent::resolve(
+                &surface,
+                FrameDamage::Partial(vec![rect_at(0)]),
+                &mut history,
+                SIZE_PX,
+                1.0,
+            );
+            assert!(
+                matches!(next.presentation, FramePresentation::Partial { .. }),
+                "{:?}",
+                next.presentation
+            );
+        }
     }
 
     /// A `Full` or `Partial` decision, by contrast, DOES advance
