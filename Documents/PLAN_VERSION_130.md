@@ -28,7 +28,7 @@ span milestones. Each milestone's tasks live in their own document:
 | v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159                     | `PLAN_VERSION_130_1.md`                               | Complete    |
 | v0.13.2   | Clipboard, Changelog & Website             | 19, 97, 160–179, 182–184             | `PLAN_VERSION_130_2.md`                               | Complete    |
 | v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 102–104, 133, 141, 146, 185–188, 197 | `PLAN_VERSION_130_3.md`                               | In progress |
-| v0.13.4   | Drag & Drop                                | 105, 142–145, 180, 181, 189–192      | `PLAN_VERSION_130_4.md`                               | Planned     |
+| v0.13.4   | Drag & Drop                                | 105, 142–145, 180, 181, 189–192, 199 | `PLAN_VERSION_130_4.md`                               | Planned     |
 
 **Tiered decomposition.** Per `plan-decomposition`, a task carries a full subtask breakdown
 only once its milestone is activated. Every v0.13.0 task was decomposed and is complete.
@@ -94,6 +94,7 @@ re-decomposed at activation.
 | 191 | Kitty 1.0 Text and Rendering                | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions                   | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
 | 197 | Pane Close Submits Typed Input              | v0.13.3   | S     | In progress | None                               |
+| 199 | Wakeable PTY Reader                         | v0.13.4   | M     | Stub        | 197                                |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks

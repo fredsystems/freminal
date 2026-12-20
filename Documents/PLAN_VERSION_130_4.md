@@ -11,6 +11,7 @@ Tasks 142–145 (unscroll, DECCARA/DECSACE, colour control and the colour stack,
 shell-integration compatibility), 180 (tab groups) and 181 (shell prompt after Reset
 Terminal) moved here from v0.13.2 on 2026-12-14, when v0.13.2 was re-scoped. Task 189 and the
 kitty 1.0 watch (Tasks 190–192, TENTATIVE) were added on 2026-12-18 from the kitty re-audit.
+Task 199 (wakeable PTY reader) was added on 2026-12-20 from Task 197's review (197.C2).
 Every task is an enriched stub, decomposed at activation.
 
 ## Tasks
@@ -25,6 +26,7 @@ Every task is an enriched stub, decomposed at activation.
 | 181 | Shell Prompt After Reset Terminal     | v0.13.4   | S     | Stub      | 170                                |
 | 105 | Kitty Drag & Drop (OSC 72)            | v0.13.4   | XL    | Planned   | 102, 133; windowing DnD capability |
 | 189 | Kitty Keyboard: Lock-State Bits       | v0.13.4   | S     | Stub      | 137; winit lock state              |
+| 199 | Wakeable PTY Reader                   | v0.13.4   | M     | Stub      | 197                                |
 | 190 | Kitty 1.0 Input Protocols             | v0.13.4   | L     | Tentative | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering          | v0.13.4   | XL    | Tentative | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions             | v0.13.4   | M     | Tentative | kitty 1.0; 105, 135                |
@@ -280,6 +282,42 @@ stack's pins).
 
 - Whether a platform fallback (for example xkb state on Linux) is worth it before winit
   ships. It may need `unsafe`, which needs explicit maintainer approval.
+
+---
+
+## Task 199 — Wakeable PTY Reader (stub, v0.13.4)
+
+**Goal.** Closing a pane really hangs its terminal up, so nothing that holds the slave open
+outlives the pane with a working terminal, and the pane's reader thread always exits. Added on
+2026-12-20 (maintainer) from Task 197's review entry 197.C2. Depends on Task 197, whose
+teardown it completes.
+
+**The problem (found in Task 197).** Each pane's PTY reader thread
+(`run_terminal`, `freminal-terminal-emulator/src/io/pty.rs`) holds its own clone of the master
+descriptor and blocks in `read()`. It returns only when the child writes or every slave
+descriptor closes. So when the pane closes and the writer thread drops its master, the last
+master descriptor is still open and the kernel performs no hangup. Task 197 works around this by
+signalling: `SIGHUP` and `SIGCONT` to the foreground process group and the child, `SIGKILL` to
+the child after 5 s (`io/pane_teardown.rs`). A process outside the foreground group that
+ignores `SIGHUP` (a `nohup` or disowned job, a job under zsh `NO_HUP`) is not reached: it keeps
+a working terminal, where a real hangup would give it end of file or `EIO`, and the reader
+thread stays parked until it writes. Not a regression: the old newline-and-`VEOF` teardown left
+the same thread and process behind.
+
+**Design direction (decide details at activation).**
+
+- Make the reader wakeable: wait with `poll` on the master descriptor and a self-pipe (or an
+  equivalent such as an `eventfd`) that the writer thread signals at teardown. On the wake the
+  reader drops its clone, so the writer's drop of the master is the last close and the kernel
+  hangs the line up.
+- Keep the reader event-driven: an idle pane must stay at zero CPU (no timeout loop).
+- Decide whether Task 197's explicit signals stay. The foreground-group `SIGHUP` is still needed
+  for a leader that blocks `SIGHUP` (`su`); the `SIGKILL` escalation may become unnecessary.
+- Windows (ConPTY) is unaffected: closing the pseudoconsole already ends the child.
+- On macOS, also close 197.C3 here: wait for the child's exit without reaping it, which nix
+  offers there only through kqueue (`EVFILT_PROC`, `NOTE_EXIT`; nix's `event` feature).
+- Tests: a `nohup` job holding the slave sees end of file or `EIO` after the pane closes, and
+  the reader thread exits.
 
 ---
 
