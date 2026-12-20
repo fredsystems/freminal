@@ -452,6 +452,50 @@ mod tests {
     }
 
     #[test]
+    fn a_block_whose_top_row_was_evicted_is_blanked_by_a_width_change() {
+        use freminal_common::buffer_states::{cursor::StateColors, format_tag::FormatTag};
+        use freminal_common::colors::TerminalColor;
+
+        let mut buf = Buffer::new(20, 4).with_scrollback_limit(1);
+        buf.current_tag = FormatTag {
+            colors: StateColors::default().with_background_color(TerminalColor::Blue),
+            ..FormatTag::default()
+        };
+        buf.set_cursor_pos(Some(12), Some(0));
+        buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
+        buf.current_tag = FormatTag::default();
+        // Two lines scroll off the top; with one line of history kept, the
+        // block's top row is evicted and its lower row is the oldest line.
+        buf.set_cursor_pos(Some(0), Some(3));
+        buf.handle_lf();
+        buf.handle_lf();
+        assert_eq!(
+            block_cells_held(&buf),
+            2,
+            "only the lower row of the block is left"
+        );
+        assert!(
+            buf.rows.iter().all(|row| row.blocks() != RowBlocks::Tall
+                || row
+                    .cells()
+                    .iter()
+                    .all(|cell| cell.multicell().is_none_or(|geometry| geometry.dy() > 0))),
+            "no top row remains"
+        );
+
+        let _ = buf.set_size(30, 4, 0);
+
+        assert_eq!(block_cells_held(&buf), 0, "the remainder is erased");
+        assert!(
+            buf.rows.iter().all(|row| row
+                .cells()
+                .iter()
+                .all(|cell| *cell.tchar() == b' ' && *cell.tag() == FormatTag::default())),
+            "every cell the block held is a default blank"
+        );
+    }
+
+    #[test]
     fn a_compressed_block_row_is_erased_when_the_block_is_too_big() {
         let mut buf = Buffer::new(20, 6);
         buf.insert_multicells(scaled(3), &[block(b'b', 1)], Irm::Replace);
