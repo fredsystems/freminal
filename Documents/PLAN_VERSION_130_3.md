@@ -4988,7 +4988,8 @@ is fixed or becomes a scheduled `102.CN` entry.
     pane, as for CAN/SUB and oversize (C6/C10: nothing is completed from the packets that
     remain). Differs from kitty, which logs and goes on; recorded in the reference. *Test:* the
     sequence leaves an existing destination untouched; a valid three-packet file still lands.
-    *Scheduling:* this task.
+    *Scheduling:* this task. *Done (2026-12-20):* the malformed arm fails the open
+    files with `EINVAL:Packet lost`; the reference lists it as differing from kitty.
   - **102.C45 — Commit ordering and duplicate hard links.** *Surface:* directory metadata is
     applied deepest-first by lexical depth, so an in-HOME alias (R102.35) can put a parent
     before its real child, and a mode of `000` then blocks the child's metadata; two hard-link
@@ -4996,7 +4997,7 @@ is fixed or becomes a scheduled `102.CN` entry.
     links to one inode does nothing. *Fix:* sort by canonical depth; skip a hard link whose
     canonical destination was already linked in this commit. *Tests:* the aliased pair gets the
     child's mode and mtime; two hard links to one destination leave no staged name.
-    *Scheduling:* this task.
+    *Scheduling:* this task. *Done (2026-12-20):* both tests fail without the fix.
   - **102.C46 — Listing: drive-relative link targets, buffered names, unreadable roots.**
     *Surface:* a Windows link target `C:` (drive-relative) becomes `/C:`, the drive root;
     directory names buffered by the walk are not charged to the listing budget, so the stated
@@ -5007,9 +5008,11 @@ is fixed or becomes a scheduled `102.CN` entry.
     root), keeping kitty's silence for unreadable directories inside it. *Tests:* the `C:` row
     refused and `C:\` kept; peak charge stays within a small budget during the walk; a
     `chmod 000` root fails while an empty root lists as complete. *Scheduling:* this task.
+    *Done (2026-12-20):* names are charged their text plus a name-list slot; the text is
+    released as each is visited and the slots when the directory ends or the walk stops.
   - **102.C47 — Two bools in `send.rs`.** `Inflater.ended` and the two bool parameters of
     `count_staged` become named enums (`freminal-state-representation`). *Scheduling:* this
-    task.
+    task. *Done (2026-12-20):* `InflateEnd` and `Staging`.
   - **102.C48 — Wakes after output resumed outside the output path.** *Surface:* an input that
     does not request a repaint can finish a held packet in the activity pump, which discards the
     resumed-output signal, so the GUI is not woken; a consent withdrawal forwarded after a

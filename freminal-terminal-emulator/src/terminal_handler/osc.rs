@@ -256,8 +256,12 @@ impl TerminalHandler {
             AnsiOscType::ProgramStatus(command) => self.handle_program_status(command),
             // OSC 5113 — a kitty file-transfer command: see `file_transfer`.
             AnsiOscType::KittyFileTransfer(command) => self.handle_file_transfer(command),
+            // A command the parser refused. Which file it was for is unknown
+            // and the packets after it would complete the file short, so every
+            // open file fails, as for a cancelled packet (kitty goes on).
             AnsiOscType::KittyFileTransferMalformed => {
-                tracing::debug!("OSC 5113 (kitty file transfer) ignored: malformed command");
+                tracing::debug!("OSC 5113 (kitty file transfer): malformed command");
+                self.fail_open_file_transfers(FtError::PacketLost);
             }
             // A kitty file-transfer packet that went over its cap or was cut by
             // CAN or SUB. Every open session fails so nothing is completed
@@ -1829,7 +1833,7 @@ mod tests {
             ),
             (
                 "\x1b]5113;SECRETMARK\x07",
-                Some("OSC 5113 (kitty file transfer) ignored: malformed command"),
+                Some("OSC 5113 (kitty file transfer): malformed command"),
             ),
             (
                 "\x1b]5113;ac=send;id=SECRETMARK\x18",

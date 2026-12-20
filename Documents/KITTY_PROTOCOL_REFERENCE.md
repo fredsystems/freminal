@@ -3130,6 +3130,9 @@ Security and trust boundary:
 - **A `send` reply to `file` omits `n` and `sz`** (kitty adds the local absolute path and
   the existing size) so no local path leaks.
 - **Every listing failure is `ENOENT:Does not exist`**; kitty varies the code.
+- **A requested directory that cannot be read fails its request** (`ENOENT:Does not exist`),
+  as kitty refuses an unreadable root. A directory inside a requested one that cannot be read is
+  listed as an entry with nothing below it and no error, which is what kitty does.
 - **rsync is offered only for an existing file of at least 64 KiB** (kitty offers it for any
   existing file). A smaller file gets a plain `STARTED` without `tt=rsync` and the client sends
   the new content whole, which the specification allows. A small file's signature has tiny
@@ -3169,8 +3172,11 @@ Caps and resources:
   the whole pane, shared by its receive sessions: each admitted entry is charged its path
   bytes plus a fixed cost for its record and its slot in the path index (the size of the
   entry record plus 8 bytes, 136 bytes on 64-bit Linux), so many tiny names are
-  cut by that cost and long paths by their text. A listing that is walked while others hold
-  memory gets only the room that is left, and gives its share back when its session ends. A
+  cut by that cost and long paths by their text. The names of a directory the walk has read
+  and not yet visited are charged too (their text plus the size of a slot in the name list, 24
+  bytes on 64-bit Linux); the text goes back as each name is visited, the slots when the
+  directory is done, and a name that does not fit cuts the directory as the entry cap does. A
+  listing that is walked while others hold memory gets only the room that is left, and gives its share back when its session ends. A
   capped listing ends with `EINVAL:Too many files` instead of `OK`; kitty has no cap. The
   pane's worst case for listings is that 64 MiB budget, however many sessions hold one.
 - A large delta copy holds the pane's output (and pauses reads from the child) instead of
@@ -3207,6 +3213,10 @@ Wire and parsing:
 - A path with a NUL, or beyond 255 bytes per component or 4096 in total, is `EINVAL` (kitty
   lets the OS fail).
 - A duplicate `fid` in a send session is `EINVAL` for that `fid`; the first is kept.
+- **A packet the parser rejects (an unknown enum value such as `zip=gzip`) fails every file
+  being received in the pane**, as a packet cut by CAN or SUB or over its cap does, with
+  `EINVAL:Packet lost` (kitty logs the packet and goes on, so the file would complete from the
+  packets that remain, missing the dropped one). Nothing is written over the destination.
 - **`cancel` before `OK` replies `CANCELED`** (subject to `q`) and withdraws the prompt; kitty
   drops the session silently.
 - **`finish` drops unfinished files**: their temporary files are deleted; kitty leaves partial

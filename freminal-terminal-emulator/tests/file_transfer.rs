@@ -4443,7 +4443,11 @@ mod listing {
             let dir = home_len(&rig) + "/d".len();
             (dir, dir + "/f000".len())
         };
-        let exact = dir_len + 2 * file_len + 3 * cost;
+        // The slots of the three names stay charged until the directory is
+        // done (see `buffered_name_slot_bytes`), and when the second file is
+        // listed the third name's text is still waiting.
+        let slot = std::mem::size_of::<std::ffi::OsString>();
+        let exact = dir_len + 2 * file_len + 3 * cost + 3 * slot + "f000".len();
         let all = exact + file_len + cost;
 
         for (limit, entries, closes_with_error) in [(exact, 3, true), (all, 4, false)] {
@@ -4485,11 +4489,14 @@ mod listing {
             .unwrap_or_else(|error| panic!("small: {error}"));
         let dir_len = home.as_os_str().len() + "/a".len();
         let file_len = dir_len + "/f000".len();
-        let whole = dir_len + 2 * file_len + 3 * cost;
+        // The slots of a directory's two names stay charged until it is done.
+        let slot = std::mem::size_of::<std::ffi::OsString>();
+        let whole = dir_len + 2 * file_len + 3 * cost + 2 * slot;
         // Room for one whole listing, and then for a directory and one file.
-        rig.state
-            .handler
-            .set_file_transfer_listing_limits(usize::MAX, whole + dir_len + file_len + 2 * cost);
+        rig.state.handler.set_file_transfer_listing_limits(
+            usize::MAX,
+            whole + dir_len + file_len + 2 * cost + 2 * slot,
+        );
 
         let first = listing(&mut rig, "r1", 0, &["~/a"]);
         assert_eq!(first.iter().filter(|r| is_entry(r.as_bytes())).count(), 3);
@@ -7032,4 +7039,99 @@ mod log_audit {
         }
         assert!(log_capture::warnings(&events).is_empty(), "{events:?}");
     }
+}
+
+// ── a packet the parser rejects ─────────────────────────────────────────────
+
+#[test]
+fn a_packet_the_parser_rejects_fails_the_open_file_and_the_destination_keeps_its_content() {
+    let mut rig = Rig::accepted("s1", 2);
+    std::fs::write(rig.home().join("out.txt"), b"old")
+        .unwrap_or_else(|error| panic!("old: {error}"));
+
+    rig.feed(&file("s1", "f1", "out.txt"));
+    rig.feed(&data("s1", "f1", b"A"));
+    // `gzip` is not a compression the protocol knows, so the whole command is
+    // refused before any session sees it.
+    rig.feed("ac=data;id=s1;fid=f1;zip=gzip;d=Qg");
+    rig.feed(&end_data("s1", "f1", b"C"));
+    rig.feed("ac=finish;id=s1");
+
+    assert_eq!(
+        std::fs::read(rig.home().join("out.txt")).unwrap_or_else(|error| panic!("read: {error}")),
+        b"old",
+        "nothing is completed from the packets that remain"
+    );
+    assert_eq!(entries(rig.home()), ["out.txt"], "no staged name remains");
+}
+
+#[test]
+fn three_valid_packets_commit_over_an_existing_destination() {
+    let mut rig = Rig::accepted("s1", 2);
+    std::fs::write(rig.home().join("out.txt"), b"old")
+        .unwrap_or_else(|error| panic!("old: {error}"));
+
+    rig.feed(&file("s1", "f1", "out.txt"));
+    rig.feed(&data("s1", "f1", b"A"));
+    rig.feed(&data("s1", "f1", b"B"));
+    rig.feed(&end_data("s1", "f1", b"C"));
+    rig.feed("ac=finish;id=s1");
+
+    assert_eq!(
+        std::fs::read(rig.home().join("out.txt")).unwrap_or_else(|error| panic!("read: {error}")),
+        b"ABC"
+    );
+    assert_eq!(entries(rig.home()), ["out.txt"]);
+}
+
+// ── commit order ────────────────────────────────────────────────────────────
+
+#[test]
+#[cfg(unix)]
+fn directory_metadata_is_applied_deepest_first_by_where_the_directories_really_are() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut rig = Rig::accepted("s1", 0);
+    let home = rig.home().to_path_buf();
+    // `long/path/alias` is a link inside home to `real`, so the name of the
+    // parent below is longer than the name of its own child.
+    std::fs::create_dir(home.join("real")).expect("seed");
+    std::fs::create_dir_all(home.join("long/path")).expect("seed");
+    std::os::unix::fs::symlink("../../real", home.join("long/path/alias")).expect("seed");
+    put_directory(&mut rig, "p", "long/path/alias/p", "prm=0");
+    put_directory(
+        &mut rig,
+        "c",
+        "real/p/c",
+        &format!("prm={};mod=1500000000000000000", 0o750),
+    );
+    let _ = rig.replies();
+
+    assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+
+    let parent = home.join("real/p");
+    let parent_mode = mode_of(&parent);
+    // Restore search so the temporary home can be removed.
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).expect("restore");
+    assert_eq!(parent_mode, 0, "the parent was set last");
+    assert_eq!(mode_of(&parent.join("c")), 0o750, "the child was set first");
+    assert_eq!(mtime_secs_of(&parent.join("c")), 1_500_000_000);
+}
+
+#[test]
+#[cfg(unix)]
+fn two_hard_links_to_one_destination_leave_no_staged_name() {
+    let mut rig = Rig::accepted("s1", 0);
+    put(&mut rig, "a", "a.txt", b"alpha");
+    put_link(&mut rig, "h1", "dup", "link", "a");
+    put_link(&mut rig, "h2", "dup", "link", "a");
+    let _ = rig.replies();
+
+    let _ = finish(&mut rig);
+
+    assert_eq!(staged_names(rig.home()), Vec::<String>::new());
+    assert_eq!(
+        inode_of(&rig.home().join("dup")),
+        inode_of(&rig.home().join("a.txt"))
+    );
 }

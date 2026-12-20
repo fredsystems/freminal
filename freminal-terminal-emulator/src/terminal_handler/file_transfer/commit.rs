@@ -131,9 +131,15 @@ fn land_files(table: FileTable, failures: &mut CommitFailures) -> Landed {
 
 /// Make the hard links. A link whose target was not renamed into place is not
 /// made. The link replaces what is at its destination and never writes
-/// through it.
+/// through it. A destination named by more than one entry is linked once: a
+/// second link made over the first is a rename between two names of one
+/// inode, which does nothing and leaves its temporary name behind.
 fn make_hard_links(landed: &Landed, failures: &mut CommitFailures) {
+    let mut linked: HashSet<&Path> = HashSet::new();
     for (place, target) in &landed.hard_links {
+        if !linked.insert(place.canonical.as_path()) {
+            continue;
+        }
         let Some(existing) = landed.files.get(target) else {
             failures.note("hard link target missing");
             continue;
@@ -224,7 +230,9 @@ fn make_symlinks<'a>(
 }
 
 /// Apply the metadata that is not set on a file's own handle: directories,
-/// deepest first so a directory's mode never stops its contents being set,
+/// deepest first (by canonical path, so an alias inside home cannot put a
+/// parent ahead of its real child) so a directory's mode never stops its
+/// contents being set,
 /// and the modification time of the symlinks made. Errors are ignored; a
 /// directory is skipped if it is, or lies below, a symlink this session made.
 fn apply_metadata(
@@ -241,7 +249,7 @@ fn apply_metadata(
     let Some(root) = root else { return };
     let links: HashSet<&Path> = session_symlinks.iter().map(PathBuf::as_path).collect();
     let mut directories: Vec<&Placement> = landed.directories.iter().collect();
-    directories.sort_by_key(|place| Reverse(place.lexical.components().count()));
+    directories.sort_by_key(|place| Reverse(place.canonical.components().count()));
     for place in directories {
         if place
             .lexical

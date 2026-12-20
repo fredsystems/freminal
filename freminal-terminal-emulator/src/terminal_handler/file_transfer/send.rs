@@ -98,18 +98,27 @@ pub enum SendStep {
     End,
 }
 
+/// Whether an [`Inflater`] has seen its stream's end marker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InflateEnd {
+    /// The marker has not been seen: more input is expected.
+    Open,
+    /// The marker has been seen: only an empty remainder may follow.
+    Ended,
+}
+
 /// A streaming zlib (RFC 1950) decoder with a fixed output buffer.
 pub(super) struct Inflater {
     decompress: Decompress,
     buffer: Box<[u8]>,
     /// Whether the stream's end marker has been seen.
-    ended: bool,
+    end: InflateEnd,
 }
 
 impl std::fmt::Debug for Inflater {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Inflater")
-            .field("ended", &self.ended)
+            .field("end", &self.end)
             .finish_non_exhaustive()
     }
 }
@@ -119,7 +128,7 @@ impl Inflater {
         Self {
             decompress: Decompress::new(true),
             buffer: vec![0; FT_INFLATE_STEP].into_boxed_slice(),
-            ended: false,
+            end: InflateEnd::Open,
         }
     }
 
@@ -135,7 +144,7 @@ impl Inflater {
         mut sink: impl FnMut(&[u8]) -> Result<(), FtError>,
     ) -> Result<(), FtError> {
         loop {
-            if self.ended {
+            if self.end == InflateEnd::Ended {
                 return if input.is_empty() {
                     Ok(())
                 } else {
@@ -158,7 +167,7 @@ impl Inflater {
                 sink(self.buffer.get(..produced).unwrap_or(&[]))?;
             }
             match status {
-                Status::StreamEnd => self.ended = true,
+                Status::StreamEnd => self.end = InflateEnd::Ended,
                 Status::Ok | Status::BufError => {
                     if consumed == 0 && produced == 0 {
                         // No progress: either more input is needed or the
@@ -178,8 +187,29 @@ impl Inflater {
     }
 
     /// Whether the stream's end marker has been seen.
-    pub(super) const fn has_ended(&self) -> bool {
-        self.ended
+    pub(super) fn has_ended(&self) -> bool {
+        self.end == InflateEnd::Ended
+    }
+}
+
+/// Whether a file holds an open staged temporary file, which counts against
+/// the session's cap on open files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Staging {
+    /// It has one.
+    Staged,
+    /// It has none.
+    NotStaged,
+}
+
+impl Staging {
+    /// What `file` is.
+    const fn of(file: &SendFile) -> Self {
+        if matches!(file, SendFile::Staged { .. }) {
+            Self::Staged
+        } else {
+            Self::NotStaged
+        }
     }
 }
 
@@ -510,7 +540,7 @@ impl SendTransfer {
             self.held = None;
             return InputHold::Flowing;
         };
-        let was_staged = matches!(current, SendFile::Staged { .. });
+        let was_staged = Staging::of(&current);
         let (next, reply) = match current {
             SendFile::Staged {
                 staged,
@@ -520,7 +550,7 @@ impl SendTransfer {
             other => (other, None),
         };
         let still_held = next.is_held();
-        let is_staged = matches!(next, SendFile::Staged { .. });
+        let is_staged = Staging::of(&next);
         self.files.replace(&fid, next);
         self.count_staged(was_staged, is_staged);
         out.extend(reply);
@@ -533,11 +563,15 @@ impl SendTransfer {
     }
 
     /// Keep the count of staged files right after a file changed state.
-    const fn count_staged(&mut self, was_staged: bool, is_staged: bool) {
-        match (was_staged, is_staged) {
-            (false, true) => self.open_staged = self.open_staged.saturating_add(1),
-            (true, false) => self.open_staged = self.open_staged.saturating_sub(1),
-            (true, true) | (false, false) => {}
+    const fn count_staged(&mut self, was: Staging, is: Staging) {
+        match (was, is) {
+            (Staging::NotStaged, Staging::Staged) => {
+                self.open_staged = self.open_staged.saturating_add(1);
+            }
+            (Staging::Staged, Staging::NotStaged) => {
+                self.open_staged = self.open_staged.saturating_sub(1);
+            }
+            (Staging::Staged, Staging::Staged) | (Staging::NotStaged, Staging::NotStaged) => {}
         }
     }
 
@@ -547,7 +581,7 @@ impl SendTransfer {
     pub fn fail_open(&mut self, id: &SafeString, error: FtError, out: &mut Vec<FtReply>) {
         for (fid, file) in self.files.iter_mut() {
             if file.is_open() {
-                if matches!(file, SendFile::Staged { .. }) {
+                if Staging::of(file) == Staging::Staged {
                     self.open_staged = self.open_staged.saturating_sub(1);
                 }
                 *file = SendFile::Failed;
@@ -702,7 +736,7 @@ impl SendTransfer {
             tracing::debug!("OSC 5113 send: data for a file that was not started; discarded");
             return;
         };
-        let was_staged = matches!(current, SendFile::Staged { .. });
+        let was_staged = Staging::of(&current);
         let (next, reply) = match current {
             SendFile::Prepared {
                 parent,
@@ -754,7 +788,7 @@ impl SendTransfer {
                 (other, None)
             }
         };
-        let is_staged = matches!(next, SendFile::Staged { .. });
+        let is_staged = Staging::of(&next);
         if next.is_held() {
             self.held = Some(fid.clone());
         }

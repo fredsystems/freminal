@@ -69,6 +69,13 @@ pub fn entry_record_bytes() -> u64 {
     record.saturating_add(slot)
 }
 
+/// What a name buffered by the walk costs besides its text: its slot in the
+/// directory's name list.
+#[must_use]
+fn buffered_name_slot_bytes() -> u64 {
+    u64::value_from(std::mem::size_of::<OsString>()).unwrap_or(u64::MAX)
+}
+
 /// About how many filesystem calls one pump of a listing makes before it gives
 /// the thread back. A call on a slow or network filesystem can block, so the
 /// work between two yields is bounded by calls, not by output bytes.
@@ -551,6 +558,14 @@ pub(super) fn windows_link_wire_form(text: &str) -> Option<String> {
     if text.is_empty() || text.contains('\0') {
         return None;
     }
+    // `C:` alone is the current directory of drive C, not its root (which
+    // `C:\` is), so it has no wire form as a link target.
+    let mut chars = text.chars();
+    if let (Some(letter), Some(':'), None) = (chars.next(), chars.next(), chars.next())
+        && letter.is_ascii_alphabetic()
+    {
+        return None;
+    }
     if let Some(drive) = windows_wire_form(text) {
         return Some(drive);
     }
@@ -814,6 +829,10 @@ struct Frame {
     /// The names found so far; sorted once the directory has been read, so the
     /// order of a listing does not depend on the filesystem.
     names: Vec<OsString>,
+    /// What the names still buffered are charged to the listing's budget: each
+    /// one's text and [`buffered_name_slot_bytes`], taken as it is read and
+    /// given back as it is visited, or with the frame.
+    charged: u64,
     /// Whether `names` is everything the directory holds.
     coverage: NamesRead,
     /// The next name to visit.
@@ -949,10 +968,20 @@ impl Traversal {
             }
         }
         // A cap stopped the walk: what is held is all there will be.
+        self.release_buffered_names();
         self.stack.clear();
         self.roots.clear();
         self.pending_names = 0;
         Advance::Finished
+    }
+
+    /// Give back what the names still buffered in the open directories were
+    /// charged.
+    fn release_buffered_names(&mut self) {
+        for frame in &mut self.stack {
+            self.hold.release(frame.charged);
+            frame.charged = 0;
+        }
     }
 
     /// One step in the directory at the top of the stack: read one more name,
@@ -975,30 +1004,45 @@ impl Traversal {
                     );
                 }
                 Some(Ok(found)) => {
+                    let name = found.file_name();
+                    let cost = u64::value_from(name.len())
+                        .unwrap_or(u64::MAX)
+                        .saturating_add(buffered_name_slot_bytes());
                     if self.entries.len().saturating_add(self.pending_names)
                         >= self.limits.max_entries
+                        || self.hold.try_take(cost).is_err()
                     {
-                        // No room for another entry: list the names already
-                        // held, then end the walk.
+                        // No room for another entry or another name: list the
+                        // names already held, then end the walk.
                         frame.reader = None;
                         frame.names.sort_unstable();
                         frame.coverage = NamesRead::Cut;
                         return;
                     }
-                    frame.names.push(found.file_name());
+                    frame.charged = frame.charged.saturating_add(cost);
+                    frame.names.push(name);
                     self.pending_names += 1;
                 }
             }
             return;
         }
-        let Some(name) = frame.names.get(frame.next) else {
+        // The text is taken out of the list, so it is freed when the visit is
+        // done and not with the directory.
+        let Some(name) = frame.names.get_mut(frame.next).map(std::mem::take) else {
             if frame.coverage == NamesRead::Cut {
                 self.completeness = Completeness::Truncated;
             }
+            self.hold.release(frame.charged);
             self.stack.pop();
             return;
         };
-        let child = frame.path.join(name);
+        let child = frame.path.join(&name);
+        // The name is visited now: its text goes back to the budget, and what
+        // the visit keeps of it is charged as the entry's path.
+        let text_bytes = u64::value_from(name.len()).unwrap_or(u64::MAX);
+        drop(name);
+        frame.charged = frame.charged.saturating_sub(text_bytes);
+        self.hold.release(text_bytes);
         let (directory, spec) = (frame.directory, frame.spec);
         frame.next += 1;
         self.pending_names = self.pending_names.saturating_sub(1);
@@ -1038,6 +1082,26 @@ impl Traversal {
             tracing::debug!("OSC 5113 listing: a path with no wire form; skipped");
             return Err(Skip::Unavailable);
         }
+        // A requested directory that cannot be read is a failed request, as
+        // for kitty; one inside it is skipped in silence, the walk goes on.
+        let reader = if kind == FtFileType::Directory {
+            budget.spend();
+            match fs::read_dir(&path) {
+                Ok(reader) => Some(reader),
+                Err(error) => {
+                    tracing::debug!(
+                        "OSC 5113 listing: open directory failed: {:?}",
+                        error.kind()
+                    );
+                    if parent.is_none() {
+                        return Err(Skip::Unavailable);
+                    }
+                    None
+                }
+            }
+        } else {
+            None
+        };
         self.admit(&path)?;
 
         let index = self.entries.len();
@@ -1061,19 +1125,6 @@ impl Traversal {
             None
         };
         let size = metadata.len();
-        let reader = if kind == FtFileType::Directory {
-            budget.spend();
-            fs::read_dir(&path)
-                .inspect_err(|error| {
-                    tracing::debug!(
-                        "OSC 5113 listing: open directory failed: {:?}",
-                        error.kind()
-                    );
-                })
-                .ok()
-        } else {
-            None
-        };
         if let Some(reader) = reader {
             self.stack.push(Frame {
                 directory: index,
@@ -1081,6 +1132,7 @@ impl Traversal {
                 path: path.clone(),
                 reader: Some(reader),
                 names: Vec::new(),
+                charged: 0,
                 coverage: NamesRead::All,
                 next: 0,
             });
@@ -1122,6 +1174,7 @@ impl Traversal {
     /// the entry it points at.
     #[must_use]
     pub fn finish(mut self) -> Listing {
+        self.release_buffered_names();
         link_symlink_targets(&mut self.entries);
         self.failed.sort_unstable();
         self.failed.dedup();
@@ -1349,7 +1402,6 @@ mod tests {
             ("target.txt", "target.txt"),
             ("C:\\x\\y", "/C:/x/y"),
             ("d:\\", "/d:/"),
-            ("C:", "/C:"),
         ] {
             assert_eq!(
                 windows_link_wire_form(local).as_deref(),
@@ -1357,6 +1409,13 @@ mod tests {
                 "{local}"
             );
         }
+    }
+
+    #[test]
+    fn a_drive_relative_link_target_is_not_the_drive_root() {
+        assert_eq!(windows_link_wire_form("C:"), None);
+        assert_eq!(windows_link_wire_form("d:"), None);
+        assert_eq!(windows_link_wire_form("C:\\").as_deref(), Some("/C:/"));
     }
 
     #[test]
@@ -2170,8 +2229,9 @@ mod tests {
         let home = tempdir().expect("home");
         let top = directory_of(home.path(), 3);
         // The directory and three files: four entries, each charged its path
-        // bytes plus the record cost.
-        let all = charged(&walk(&[&top]), 4);
+        // bytes plus the record cost, and the three names' slots, which stay
+        // charged until the directory is done.
+        let all = charged(&walk(&[&top]), 4) + 3 * buffered_name_slot_bytes();
 
         let at = walk_within(&top, all);
         assert_eq!(at.entries.len(), 4);
@@ -2213,10 +2273,121 @@ mod tests {
             "the path text of all of them ({path_text}) fits in {three}, so only the records cut"
         );
 
-        let cut = walk_within(&top, three);
+        // Room besides for every name while it waits to be visited (its text
+        // and slot): the budget does not run out on them, so the cut is the
+        // fourth entry's record.
+        let names = u64::value_from(count).expect("fits") * (4 + buffered_name_slot_bytes());
+        let cut = walk_within(&top, three + names);
 
         assert_eq!(cut.completeness, Completeness::Truncated);
         assert_eq!(cut.entries.len(), 3);
+    }
+
+    #[test]
+    fn names_buffered_by_the_walk_are_charged_and_a_failed_charge_cuts_the_directory() {
+        let home = tempdir().expect("home");
+        let top = home.path().join("t");
+        fs::create_dir(&top).expect("dir");
+        let names = 30_usize;
+        for n in 0..names {
+            fs::write(top.join(format!("a_name_of_twenty_{n:03}")), b"").expect("file");
+        }
+        // Room for the directory's own entry and three buffered names, and
+        // for nothing else.
+        let top_len = u64::value_from(top.as_os_str().len()).expect("fits");
+        let name_cost = 20 + u64::value_from(std::mem::size_of::<OsString>()).expect("fits");
+        let cap = top_len + entry_record_bytes() + 3 * name_cost + 8;
+        let budget = ByteBudget::new(cap);
+        let mut traversal = Traversal::with_hold(ListingLimits::default(), budget.hold());
+        traversal.add_root(0, top);
+
+        let mut most_buffered = 0_usize;
+        let mut least_room = u64::MAX;
+        loop {
+            let mut one = StepBudget::new(1);
+            let outcome = traversal.advance(&mut one);
+            most_buffered = most_buffered.max(traversal.pending_names);
+            least_room = least_room.min(budget.room());
+            if outcome == Advance::Finished {
+                break;
+            }
+        }
+        let listing = traversal.finish();
+
+        assert!(least_room < cap, "the names were taken from the budget");
+        assert!(
+            most_buffered <= 3,
+            "{most_buffered} names were held, the budget has room for 3"
+        );
+        assert_eq!(listing.completeness, Completeness::Truncated);
+        assert!(listing.entries.len() < names);
+        drop(listing);
+        assert_eq!(budget.room(), cap, "everything was given back");
+    }
+
+    #[test]
+    fn a_walk_that_ends_gives_back_the_names_it_never_visited() {
+        let home = tempdir().expect("home");
+        let top = directory_of(home.path(), 20);
+        let budget = ByteBudget::new(MAX_FT_LISTING_MEMORY_BYTES);
+        let mut traversal = Traversal::with_hold(ListingLimits { max_entries: 5 }, budget.hold());
+        traversal.add_root(0, top);
+        let mut steps = StepBudget::new(usize::MAX);
+        assert_eq!(traversal.advance(&mut steps), Advance::Finished);
+
+        let listing = traversal.finish();
+
+        assert_eq!(listing.completeness, Completeness::Truncated);
+        assert_eq!(
+            listing.hold.held(),
+            charged(&listing, listing.entries.len()),
+            "only the listed entries are held, no buffered name"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_requested_directory_that_cannot_be_read_fails_and_an_empty_one_lists() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempdir().expect("home");
+        let locked = home.path().join("locked");
+        let empty = home.path().join("empty");
+        fs::create_dir(&locked).expect("dir");
+        fs::create_dir(&empty).expect("dir");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("mode");
+        // A directory that is readable whatever its mode is not one this can
+        // test with (the superuser).
+        let unreadable = fs::read_dir(&locked).is_err();
+
+        let listing = walk(&[&locked, &empty]);
+
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("restore");
+        if !unreadable {
+            return;
+        }
+        assert_eq!(listing.failed, [0], "the unreadable root fails its request");
+        assert_eq!(names(&listing), ["empty"]);
+        assert_eq!(listing.completeness, Completeness::Complete);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_unreadable_directory_inside_a_requested_one_is_listed_in_silence() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempdir().expect("home");
+        let top = home.path().join("t");
+        let locked = top.join("locked");
+        fs::create_dir_all(&locked).expect("dirs");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("mode");
+
+        let listing = walk(&[&top]);
+
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("restore");
+        assert!(listing.failed.is_empty(), "kitty says nothing of it");
+        assert_eq!(names(&listing), ["t", "locked"]);
+        assert_eq!(listing.completeness, Completeness::Complete);
     }
 
     #[test]
