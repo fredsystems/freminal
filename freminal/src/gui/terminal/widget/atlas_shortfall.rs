@@ -7,6 +7,10 @@
 
 use std::sync::Arc;
 
+use freminal_common::buffer_states::command_block::CommandBlockId;
+use freminal_common::buffer_states::row_number::RowNumber;
+use freminal_terminal_emulator::ReflowGeneration;
+
 /// The row epoch recorded for a row whose last build left glyphs out. A real
 /// epoch counts up from zero and never reaches it, so the next diff reports the
 /// row changed.
@@ -47,6 +51,31 @@ pub(in crate::gui::terminal) enum AtlasShortfall {
         /// The snapshot's row epochs that build was made from.
         built_from: Arc<[u64]>,
     },
+    /// A retry did no better, so the rows it left out stay as drawn. They are
+    /// kept so a later build that does draw one can present it: that build's
+    /// damage would otherwise name only the rows whose content changed.
+    Settled(LeftOutRows),
+}
+
+/// What a build leaves out when a glyph has no room in the atlas, by identity
+/// that a fold or the scroll offset cannot misplace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::gui::terminal) enum LeftOutRow {
+    /// A row of the buffer, by its logical number.
+    Row(RowNumber),
+    /// The placeholder line a folded command block is drawn as.
+    Fold(CommandBlockId),
+}
+
+/// The rows a settled build left out, and the reflow generation they were
+/// numbered under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::gui::terminal) struct LeftOutRows {
+    /// The rows, in screen order.
+    pub(super) rows: Box<[LeftOutRow]>,
+    /// The reflow generation of the snapshot the rows were numbered from. A
+    /// reflow renumbers rows, so a later snapshot past it cannot use them.
+    pub(super) reflow: ReflowGeneration,
 }
 
 /// Which rows of the snapshot to rebuild for the rows a build left out.
@@ -91,11 +120,15 @@ impl AtlasShortfall {
     /// progress and retries again; one that leaves out as many or more has
     /// reached what the atlas can hold, so the rows stay as drawn until their
     /// content changes. A rebuild for any other reason starts over.
+    ///
+    /// `settled` names the rows left out; it is called only when the state
+    /// settles, so a pane that never runs short does no per-row work.
     pub(super) fn after_build(
         &self,
         rows_left_out: usize,
         cause: RebuildCause,
         built_from: &Arc<[u64]>,
+        settled: impl FnOnce() -> LeftOutRows,
     ) -> (Self, ShortfallResponse) {
         if rows_left_out == 0 {
             return (Self::None, ShortfallResponse::Settle);
@@ -107,7 +140,7 @@ impl AtlasShortfall {
                     ..
                 },
                 RebuildCause::Retry,
-            ) if rows_left_out >= *before => (Self::None, ShortfallResponse::Settle),
+            ) if rows_left_out >= *before => (Self::Settled(settled()), ShortfallResponse::Settle),
             _ => (
                 Self::Retrying {
                     rows_left_out,
@@ -115,6 +148,17 @@ impl AtlasShortfall {
                 },
                 ShortfallResponse::Retry,
             ),
+        }
+    }
+
+    /// The rows a settled shortfall left out, for a snapshot at `reflow`.
+    /// Empty when nothing settled short, and after a reflow: the rows were
+    /// numbered before it. (A reflow comes with a resize, which repaints the
+    /// whole pane, so nothing is lost by forgetting them.)
+    pub(super) fn left_out(&self, reflow: ReflowGeneration) -> &[LeftOutRow] {
+        match self {
+            Self::Settled(settled) if settled.reflow == reflow => &settled.rows,
+            _ => &[],
         }
     }
 }
@@ -127,6 +171,20 @@ mod tests {
         Arc::from(values.to_vec())
     }
 
+    fn left_out(rows: &[u64]) -> LeftOutRows {
+        LeftOutRows {
+            rows: rows
+                .iter()
+                .map(|r| LeftOutRow::Row(RowNumber::new(*r)))
+                .collect(),
+            reflow: ReflowGeneration::ZERO,
+        }
+    }
+
+    fn settled() -> LeftOutRows {
+        left_out(&[7, 8])
+    }
+
     fn retrying(rows_left_out: usize) -> AtlasShortfall {
         AtlasShortfall::Retrying {
             rows_left_out,
@@ -137,7 +195,7 @@ mod tests {
     #[test]
     fn the_first_shortfall_retries() {
         assert_eq!(
-            AtlasShortfall::None.after_build(3, RebuildCause::Other, &epochs(&[1, 2, 3])),
+            AtlasShortfall::None.after_build(3, RebuildCause::Other, &epochs(&[1, 2, 3]), settled),
             (retrying(3), ShortfallResponse::Retry)
         );
     }
@@ -145,7 +203,7 @@ mod tests {
     #[test]
     fn a_retry_that_leaves_out_fewer_rows_retries_again() {
         assert_eq!(
-            retrying(3).after_build(2, RebuildCause::Retry, &epochs(&[1, 2, 3])),
+            retrying(3).after_build(2, RebuildCause::Retry, &epochs(&[1, 2, 3]), settled),
             (retrying(2), ShortfallResponse::Retry)
         );
     }
@@ -154,16 +212,54 @@ mod tests {
     fn a_retry_that_leaves_out_as_many_or_more_rows_settles() {
         for now in [3, 4] {
             assert_eq!(
-                retrying(3).after_build(now, RebuildCause::Retry, &epochs(&[1, 2, 3])),
-                (AtlasShortfall::None, ShortfallResponse::Settle)
+                retrying(3).after_build(now, RebuildCause::Retry, &epochs(&[1, 2, 3]), settled),
+                (
+                    AtlasShortfall::Settled(settled()),
+                    ShortfallResponse::Settle
+                )
             );
         }
     }
 
     #[test]
+    fn the_rows_are_named_only_when_the_state_settles() {
+        let never = || -> LeftOutRows { panic!("named rows that were not settling") };
+        let none = AtlasShortfall::None;
+        none.after_build(3, RebuildCause::Other, &epochs(&[1]), never);
+        none.after_build(0, RebuildCause::Other, &epochs(&[1]), never);
+        retrying(3).after_build(2, RebuildCause::Retry, &epochs(&[1]), never);
+        retrying(3).after_build(3, RebuildCause::Other, &epochs(&[1]), never);
+    }
+
+    #[test]
+    fn a_settled_state_gives_its_rows_back_until_a_reflow() {
+        let state = AtlasShortfall::Settled(settled());
+        assert_eq!(state.left_out(ReflowGeneration::ZERO).len(), 2);
+        assert_eq!(state.left_out(ReflowGeneration::ZERO.next()), []);
+        assert_eq!(AtlasShortfall::None.left_out(ReflowGeneration::ZERO), []);
+        assert_eq!(retrying(2).left_out(ReflowGeneration::ZERO), []);
+    }
+
+    #[test]
+    fn a_settled_state_does_not_make_the_next_rebuild_a_retry() {
+        let state = AtlasShortfall::Settled(settled());
+        assert_eq!(RebuildCause::of(&state, &[1, 2, 3]), RebuildCause::Other);
+        // Anything that leaves rows out again starts over, and a build that
+        // leaves none clears the rows.
+        assert_eq!(
+            state.after_build(2, RebuildCause::Other, &epochs(&[1, 2, 3]), settled),
+            (retrying(2), ShortfallResponse::Retry)
+        );
+        assert_eq!(
+            state.after_build(0, RebuildCause::Other, &epochs(&[1, 2, 3]), settled),
+            (AtlasShortfall::None, ShortfallResponse::Settle)
+        );
+    }
+
+    #[test]
     fn a_rebuild_for_another_reason_starts_over() {
         assert_eq!(
-            retrying(3).after_build(3, RebuildCause::Other, &epochs(&[1, 2, 3])),
+            retrying(3).after_build(3, RebuildCause::Other, &epochs(&[1, 2, 3]), settled),
             (retrying(3), ShortfallResponse::Retry)
         );
     }
@@ -171,7 +267,7 @@ mod tests {
     #[test]
     fn a_build_that_leaves_nothing_out_clears_the_state() {
         assert_eq!(
-            retrying(3).after_build(0, RebuildCause::Retry, &epochs(&[1, 2, 3])),
+            retrying(3).after_build(0, RebuildCause::Retry, &epochs(&[1, 2, 3]), settled),
             (AtlasShortfall::None, ShortfallResponse::Settle)
         );
     }

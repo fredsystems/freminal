@@ -353,6 +353,26 @@ impl FoldLayout {
         rendered_row.checked_sub(self.render_skip)
     }
 
+    /// What the row drawn at `screen_row` is, by an identity the fold layout
+    /// and the scroll offset do not change: the buffer row's logical number,
+    /// or the folded block a placeholder line stands for. `None` past the
+    /// last rendered row.
+    pub(super) fn left_out_row(
+        &self,
+        snap: &TerminalSnapshot,
+        screen_row: usize,
+    ) -> Option<LeftOutRow> {
+        match self
+            .row_map
+            .rendered_to_snapshot(self.screen_to_rendered(screen_row))?
+        {
+            RenderedRow::Snapshot(row) => Some(LeftOutRow::Row(
+                snap.row_number_at(self.flat_window_start.saturating_add(row)),
+            )),
+            RenderedRow::Placeholder(range) => Some(LeftOutRow::Fold(range.command_block_id)),
+        }
+    }
+
     /// Map an on-screen row to its rendered row.
     const fn screen_to_rendered(&self, screen_row: usize) -> usize {
         screen_row.saturating_add(self.render_skip)
@@ -2921,9 +2941,10 @@ pub(super) fn cursor_only_damage_with_extras(
 #[derive(Clone, Copy)]
 struct BoundedDamageSpans<'a> {
     /// The screen rows whose text the extra cursors recolour differently from
-    /// what is on screen: the rows of the old and the new overrides, sorted
-    /// and deduplicated (`ExtraCursorBaseline::text_damage_rows`). Empty when
-    /// the recoloured text is unchanged.
+    /// what is on screen: the rows of the old and the new overrides
+    /// (`ExtraCursorBaseline::text_damage_rows`), and the rows this build
+    /// drew that an earlier build had left out for want of atlas room. Empty
+    /// when neither applies.
     text_override_rows: &'a [usize],
     /// This frame's selection highlight (derived from
     /// `screen_selection_rendered` at the call site).
@@ -4852,10 +4873,37 @@ impl FreminalTerminalWidget {
                     cache.last_rendered_reflow = snap.reflow_latest;
                     let rebuild_cause = RebuildCause::of(&cache.atlas_shortfall, &snap.row_epochs);
                     cache.last_rendered_row_epochs = Some(Arc::clone(&snap.row_epochs));
+                    // Rows an earlier build settled without room for that this
+                    // one drew: nothing else says their pixels changed, so
+                    // the bounded damage below names them. Empty (no
+                    // allocation, no per-row work) unless a build settled
+                    // short.
+                    let mut revived_rows: Vec<usize> = {
+                        let remembered = cache.atlas_shortfall.left_out(snap.reflow_latest);
+                        if remembered.is_empty() {
+                            Vec::new()
+                        } else {
+                            (0..snap.term_height)
+                                .filter(|screen| !rows_left_out.contains(screen))
+                                .filter(|&screen| {
+                                    layout
+                                        .left_out_row(snap, screen)
+                                        .is_some_and(|row| remembered.contains(&row))
+                                })
+                                .collect()
+                        }
+                    };
                     let (shortfall, response) = cache.atlas_shortfall.after_build(
                         rows_left_out.len(),
                         rebuild_cause,
                         &snap.row_epochs,
+                        || LeftOutRows {
+                            rows: rows_left_out
+                                .iter()
+                                .filter_map(|&screen| layout.left_out_row(snap, screen))
+                                .collect(),
+                            reflow: snap.reflow_latest,
+                        },
                     );
                     cache.atlas_shortfall = shortfall;
                     if response == ShortfallResponse::Retry {
@@ -4962,10 +5010,16 @@ impl FreminalTerminalWidget {
                             // doc comment.
                             let empty_fallback =
                                 empty_bounded_fallback(dirty.observations, &dirty.changed_rows);
+                            let repaint_rows: &[usize] = if revived_rows.is_empty() {
+                                &extra_text_rows
+                            } else {
+                                revived_rows.extend_from_slice(&extra_text_rows);
+                                &revived_rows
+                            };
                             let bounded = build_bounded_damage(
                                 &dirty.changed_rows,
                                 BoundedDamageSpans {
-                                    text_override_rows: &extra_text_rows,
+                                    text_override_rows: repaint_rows,
                                     current_selection: current_selection_screen_rows,
                                     previous_selection: previous_selection_screen_rows,
                                     current_hover: command_block_hover_rows_early,
@@ -12669,7 +12723,8 @@ mod atlas_shortfall;
 #[cfg(feature = "frame-profiling")]
 mod pane_diagnostics;
 use atlas_shortfall::{
-    AtlasShortfall, RENDERED_NOTHING_EPOCH, RebuildCause, RetryMarks, ShortfallResponse,
+    AtlasShortfall, LeftOutRow, LeftOutRows, RENDERED_NOTHING_EPOCH, RebuildCause, RetryMarks,
+    ShortfallResponse,
 };
 
 #[cfg(test)]

@@ -1,0 +1,3 @@
+kind = "fixed"
+area = "rendering"
+summary = "Text that could not be drawn because the glyph cache was full now appears once there is room, without waiting for that line to change."
