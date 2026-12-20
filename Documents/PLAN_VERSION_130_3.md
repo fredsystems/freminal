@@ -2831,6 +2831,68 @@ A final review of `4684570a..HEAD` found nothing blocking:
       −11 %, scroll modes −41 % to −59 %).
     - GUI driver: every ordinary mode is within ±0.6 % (`fg` −0.06 %, `fgwarm` −0.20 %,
       `partial` +0.30 %, `scroll` +0.29 %, `cold` −0.29 %).
+- **104.C31 — Findings from the maintainer's re-run.** Surface: the re-run of
+  `test-scripts/text_sizing.sh` at `9479e2bf`.
+  - A selection that starts inside a block disappears on release, though dragging from outside
+    keeps it.
+  - Partial selection inside an explicit-width block is not possible. That is the spec's model,
+    so it is explained, not changed: with a non-zero `w`, "the resulting multicell contains all
+    the text in the escape code", and the spec tells programs to "split up the text into chunks
+    that fit in `w` cells and send one escape code per chunk". Kitty's documentation says
+    nothing about selecting multicell characters. `docs/kitty-protocols.md` gains one sentence.
+  - Stale pixels, cut-off emoji from page 1, showed for a few frames on page 8 and cleared when
+    the window lost focus. Probably a damage or present-region gap; root-caused under
+    `freminal-damage-model`.
+
+  Verification: tests for drag-in-block release, a click, word and line selection on a block,
+  copy-on-select and PRIMARY; a regression test reproducing the stale pixels; callgrind on the
+  buffer and GUI drivers against `main` `c4a1a6e3`; the full suite. Scheduling: inside Task
+  104, before merge. **Done (2026-12-20):**
+  - Selection (`ccc33d75`). The cause was not the endpoints: the GUI never normalises them to
+    a block, and a drag that crosses a cell inside a block survives release, sending one
+    PRIMARY/copy request. A press that never left its cell is already a one-cell range, and
+    the 104.C30 expansion widened it to the whole block, so it looked selected until release
+    cleared it as a click. A one-cell selection now claims no block; the whole block shows
+    once the drag crosses a cell. Tests cover press-only, a cross-cell drag, a click, word
+    selection and line selection.
+  - Stale pixels: no freminal cause was found with truthful buffer ages. A read-only audit
+    and a replay of page 1, the page clears and page 8 through the damage path show the
+    damage union covers every row page 1 drew a block on. A row-level model of buffer ages 2
+    and 3 matches a full repaint. The likely causes are the driver's buffer age or the
+    compositor. The audit's gaps are fixed:
+    - A failed swap was recorded as presented, so the buffer-age union could describe a frame
+      that never reached the screen. It now invalidates the history, and the next frame
+      presents in full (`3a6e6517`, pre-existing, with a changelog fragment). Classified
+      global: the back buffer's contents are unknown.
+    - An `s=1` explicit-width block on a DECDWL row could draw past the pane, and the cursor
+      damage rect was clamped only on the left and top. Both are clipped to the pane
+      (`bf041fcf`).
+    - A glyph the pinned atlas pass drops stays missing until its row changes. Its row is drawn
+      as background that frame, so no stale pixels: the 104.C29 trade-off, unchanged.
+  - Diagnostics for the maintainer's machine: a `frame-profiling` build's
+    `buffer_age_histogram` (an age of 3 or more just before the glitch points at the driver),
+    "swap failed" warnings in the log, whether the fragments sit at page-1 or page-8
+    positions, and a screenshot taken without changing focus.
+- **104.C32 — PR #670 threads on `9479e2bf`.** Surface: the automated review.
+  - `Row::place_multicell_block` let an overflowing `col + columns` pass its guard;
+    `place_wide_pair` had the same `col + 2`. Real input cannot reach it (the PTY caps the width
+    at 65,535), but production code must not panic.
+  - The test harness's `with_double_block` dropped format marks outside the block.
+  - The 104.C29 atlas test passed if the pinned pass drew nothing.
+
+  Verification: tests that fail before each fix. Scheduling: inside Task 104. **Done
+  (2026-12-20):** `checked_add` in both guards, refusing before any change (`0baba520`); tags
+  outside the block are kept and rebased, and each frame of the atlas test must draw
+  (`bf041fcf`).
+- **104.C33 — A third click on a multi-column word only dismisses the word selection.**
+  Surface: the 104.C31 implementer. The second click's word selection is still active when the
+  third press lands, and the press handler's "a selection exists, so clear it" branch runs
+  before click counting, so line selection is reachable only after a one-column word. Ordinary
+  text behaves the same, so it predates Task 104. Impact: triple-click line selection mostly
+  does not work. Scope: the press handler in `freminal/src/gui/terminal/input.rs`. Approach:
+  count clicks before deciding to clear. Verification: the pinning test reversed, plus the
+  selection suite. Scheduling: raised with the orchestrator for a home outside Task 104; it is
+  pre-existing selection behaviour.
 - **104.C15 — kitty master changes not tracked anywhere.** Surface: 104.18b (master delta).
   Task 191's stub (`PLAN_VERSION_130_4.md`) lists only bidi and partial draw. These are missing:
   - the rewritten IL rule, which keeps blocks partly scrolled off the screen bottom (conflicts
