@@ -623,7 +623,7 @@ mod hang_up_tests {
     use super::{ChildTeardown, Hangup, HangupOutcome};
     use nix::sys::signal::{Signal, kill, killpg};
     use nix::unistd::Pid;
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Read};
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::process::{Command, ExitStatus, Stdio};
     use std::sync::Arc;
@@ -916,15 +916,39 @@ mod hang_up_tests {
             .expect("openpty");
         // `set -m` gives the foreground job its own process group and makes
         // it the terminal's foreground group. A trap with a handler, unlike
-        // an ignored signal, is not inherited by `sleep`.
+        // an ignored signal, is not carried across `exec`, so the job ends on
+        // `SIGHUP`. The job prints `ready` once it has been exec'd: the shell
+        // makes the job's group the foreground group while the forked child
+        // is still a copy of the shell, trap included, and a `SIGHUP` that
+        // lands then is caught and lost at the `exec`.
         let mut cmd = CommandBuilder::new("/bin/sh");
-        cmd.args(["-c", "trap 'exit 0' HUP; set -m; sleep 600; exit 0"])
-            .expect("args");
+        cmd.args([
+            "-c",
+            "trap 'exit 0' HUP; set -m; /bin/sh -c 'echo ready; exec sleep 600'; exit 0",
+        ])
+        .expect("args");
         cmd.cwd("/");
         let mut child = pair.slave.spawn_command(cmd).expect("spawn");
         drop(pair.slave);
         let child_pid = pid_of(child.process_id().expect("pid"));
         leftovers.pids.push(child_pid);
+
+        let mut reader = pair.master.try_clone_reader().expect("reader");
+        let (ready_tx, ready_rx) = crossbeam_channel::bounded(1);
+        std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            let mut buf = [0_u8; 256];
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                seen.extend_from_slice(&buf[..n]);
+                if seen.windows(5).any(|w| w == b"ready") {
+                    let _ = ready_tx.send(());
+                    break;
+                }
+            }
+        });
+        ready_rx
+            .recv_timeout(DEADLINE)
+            .expect("the foreground job is running");
 
         let mut foreground = None;
         wait_until("the foreground job takes the terminal", || {

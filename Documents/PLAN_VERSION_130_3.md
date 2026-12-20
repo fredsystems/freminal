@@ -6345,3 +6345,28 @@ Every finding is fixed or becomes a `197.CN` entry.
   still dropped from the list as soon as it is reaped.
 - **Verification:** the `pane_teardown` tests pass (20 runs), clippy and `check-macos` clean.
 - **Scheduling:** done in this task.
+
+### 197.C5 — macOS CI: the foreground-group test signalled the job before it ran
+
+- **Surface:** PR #672 CI, Test macos-latest: `the_terminals_foreground_group_is_hung_up_too`
+  ended `Killed` instead of `Exited` after the full 10 s deadline.
+- **Root cause (the test, not production).** The test treated "the terminal's foreground group
+  is no longer the child's" as "the foreground job is running". With `set -m` the shell makes
+  the job's group the foreground group while the forked child is still a copy of the shell,
+  before it restores default signal handling and execs `sleep`. A `SIGHUP` sent to the group in
+  that window reaches the copy's `trap 'exit 0' HUP` handler, which only records it, and the
+  `exec` discards it. `sleep 600` then runs untouched, the outer shell keeps waiting for it,
+  and the grace period ends in `SIGKILL`. It shows on macOS (`/bin/sh` is bash 3.2) and not
+  on Linux (bash 5); 320 runs under load and 60 pinned to one busy CPU did not reproduce it
+  on Linux, so the macOS CI run is the confirmation.
+- **Production is unaffected.** On macOS the child-watcher reaps and then records the reap,
+  which wakes `hang_up` at once: `a_child_that_exits_on_sighup_is_reaped_within_the_grace_period`
+  passed there in 22 ms, as did both end-to-end pane-close tests. A pane closing in the same
+  fork window would lose the job's `SIGHUP` in the same way and fall back to the child's
+  `SIGKILL` after 5 s; the job left behind is the 197.C2 / Task 199 case.
+- **Fix.** The foreground job is `/bin/sh -c 'echo ready; exec sleep 600'`: it prints `ready`
+  only after its own `exec`, with default `SIGHUP` handling, and the test waits for that line
+  on the master before it looks up the foreground group. No retry, timeout or platform skip.
+- **Verification:** 20 of 20 runs on Linux; still fails (`Killed`) with the group `SIGHUP`
+  removed; clippy and `check-macos` clean; macOS CI to confirm.
+- **Scheduling:** done in this task.
