@@ -2893,6 +2893,26 @@ A final review of `4684570a..HEAD` found nothing blocking:
   count clicks before deciding to clear. Verification: the pinning test reversed, plus the
   selection suite. Scheduling: raised with the orchestrator for a home outside Task 104; it is
   pre-existing selection behaviour.
+- **104.C34 — Artifacts under load.** Surface: the maintainer's run of `3dfbf353`. As soon as
+  another process loads the machine, cursor-coloured trail slivers and stale emoji fragments
+  stay on screen across pages, and any focus change clears them. So they are stale back-buffer
+  content that a full repaint fixes. Impact: visible garbage during ordinary use. Scope: the
+  GUI damage derivation and the windowing present region. Approach: root-cause with a seeded
+  stress reproduction (skipped snapshots, buffer ages 1 to 4, cursor-only and blink frames,
+  block and emoji edits, the cursor trail), tested at row and pixel level. Candidates: A, the
+  cursor's drawn extent missing from its change check; B, the atlas dropping glyphs in the
+  pinned pass; C, a glyph, background or cursor quad drawing outside its damage rect. No
+  fallback to `Full` unless the trigger is global under the damage model. Verification: a
+  reproducer that fails before the fix, run against `main` `c4a1a6e3`, `9479e2bf` and HEAD;
+  callgrind against `main`; the full suite. Scheduling: inside Task 104, blocking the merge.
+- **104.C35 — PR #670 threads on `3dfbf353`.** Surface: the automated review.
+  - The text-sizing copy paragraph in `docs/kitty-protocols.md` promised that any part of a
+    block copies its text once, but a block whose top row has been evicted copies nothing.
+  - The buffer-age damage test skipped `FrameDamage::None` frames without checking that the
+    presented content still matched, so a wrongly unchanged page would pass.
+
+  Verification: the docs state the exception; the strengthened test fails when a step wrongly
+  reports no damage. Scheduling: inside Task 104.
 - **104.C15 — kitty master changes not tracked anywhere.** Surface: 104.18b (master delta).
   Task 191's stub (`PLAN_VERSION_130_4.md`) lists only bidi and partial draw. These are missing:
   - the rewritten IL rule, which keeps blocks partly scrolled off the screen bottom (conflicts
