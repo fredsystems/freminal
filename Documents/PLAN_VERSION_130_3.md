@@ -3321,8 +3321,8 @@ is fixed or becomes a scheduled `102.CN` entry.
     `fs_read.rs` `look_at_valid` shows the lexical path; a parent that is a symlink (one a
     send session may have created) makes the prompt show `~/Downloads/proj/id_ed25519` while
     `~/.ssh/id_ed25519` is read. *Fix:* when the canonical parent differs from the lexical one,
-    the prompt marks the path "reached through a symbolic link to <canonical path>" (escaped
-    like any path); the listing's paths are unchanged. *Verification:* a spec whose parent is a
+    the prompt marks the path "reached through a symbolic link to" followed by the canonical
+    path (escaped like any path); the listing's paths are unchanged. *Verification:* a spec whose parent is a
     symlink carries the marker and the canonical path; one without does not. *Scheduling:*
     this task, after 102.C22.
   - **102.C24 — A send approval discloses small files through the signature (R3, needs a
