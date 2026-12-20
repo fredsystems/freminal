@@ -11,14 +11,17 @@
 //! bits in [`APPLIED_MODE_BITS`] are ever set, and a value the client left out
 //! is never applied. Failures are best effort and logged by error kind alone.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use conv2::ValueFrom;
 
-use super::fs_write::DestinationRoot;
+#[cfg(unix)]
+use super::super::host_fs::FileIdentity;
 #[cfg(unix)]
 use super::fs_write::confined_canonical;
+use super::fs_write::{DestinationRoot, DirectoryKey};
 
 /// Log a metadata or link step that failed and was not fatal, by the error's
 /// kind alone.
@@ -119,11 +122,22 @@ pub(super) fn apply_read_only(path: &Path, bits: u32) {
 ///
 /// The path is checked against home again and opened without following a
 /// symlink and only if it is a directory, and the changes are made on that
-/// handle, so a directory replaced by a link since it was made is not touched
-/// and nothing outside home is. Errors are only logged; a directory with
-/// neither value given is not opened.
+/// handle. Two things follow: nothing outside home is touched, and a
+/// directory replaced since this session made it is skipped, because the
+/// opened handle's device and inode are looked up in `created`, the
+/// identities of the directories the session made, and the metadata is not
+/// applied when they are absent. The checks before the open are made on the
+/// path's name, so they do not by themselves stop a process running as the
+/// same user from swapping a path component between the check and the open;
+/// the identity comparison is what covers a replaced final directory. Errors
+/// are only logged; a directory with neither value given is not opened.
 #[cfg(unix)]
-pub fn apply_directory_metadata(path: &Path, root: &DestinationRoot, metadata: EntryMetadata) {
+pub fn apply_directory_metadata(
+    path: &Path,
+    root: &DestinationRoot,
+    created: &HashSet<DirectoryKey>,
+    metadata: EntryMetadata,
+) {
     use std::os::unix::fs::OpenOptionsExt;
 
     if metadata == EntryMetadata::default() {
@@ -144,6 +158,16 @@ pub fn apply_directory_metadata(path: &Path, root: &DestinationRoot, metadata: E
             return;
         }
     };
+    let Ok(opened) = directory.metadata() else {
+        return;
+    };
+    if !created.contains(&FileIdentity::of(&opened)) {
+        ignored(
+            "directory identity",
+            &std::io::Error::from(std::io::ErrorKind::NotFound),
+        );
+        return;
+    }
     if let Some(bits) = metadata.permissions.and_then(permission_bits) {
         set_handle_permissions(&directory, bits);
     }
@@ -159,6 +183,7 @@ pub fn apply_directory_metadata(path: &Path, root: &DestinationRoot, metadata: E
 pub const fn apply_directory_metadata(
     _path: &Path,
     _root: &DestinationRoot,
+    _created: &HashSet<DirectoryKey>,
     _metadata: EntryMetadata,
 ) {
 }
@@ -214,7 +239,7 @@ mod tests {
 
     use super::*;
     #[cfg(unix)]
-    use crate::terminal_handler::file_transfer::fs_write::ensure_directory;
+    use crate::terminal_handler::file_transfer::fs_write::{DirectoryOrigin, ensure_directory};
 
     #[cfg(unix)]
     fn fresh_root() -> (tempfile::TempDir, DestinationRoot) {
@@ -226,6 +251,15 @@ mod tests {
     #[cfg(unix)]
     fn dest_of(root: &DestinationRoot, relative: &str) -> PathBuf {
         root.home.join(relative)
+    }
+
+    /// Make the directory `relative` below home as a session would, and the
+    /// set of identities that session recorded.
+    #[cfg(unix)]
+    fn made_directory(root: &DestinationRoot, relative: &str) -> (PathBuf, HashSet<DirectoryKey>) {
+        let made = ensure_directory(&dest_of(root, relative), root, &[]).expect("create");
+        assert_eq!(made.origin, DirectoryOrigin::Created);
+        (made.path, made.key.into_iter().collect())
     }
 
     #[cfg(unix)]
@@ -276,12 +310,11 @@ mod tests {
         use super::apply_directory_metadata;
 
         let (_dir, root) = fresh_root();
-        let made = ensure_directory(&dest_of(&root, "d"), &root, &[])
-            .expect("create")
-            .path;
+        let (made, created) = made_directory(&root, "d");
         apply_directory_metadata(
             &made,
             &root,
+            &created,
             EntryMetadata {
                 mtime: Some(1_600_000_000_000_000_000),
                 permissions: Some(0o750),
@@ -303,15 +336,13 @@ mod tests {
         use super::apply_directory_metadata;
 
         let (_dir, root) = fresh_root();
-        let made = ensure_directory(&dest_of(&root, "d"), &root, &[])
-            .expect("create")
-            .path;
+        let (made, created) = made_directory(&root, "d");
         let before = mode_of(&made);
         let modified = std::fs::metadata(&made)
             .expect("metadata")
             .modified()
             .expect("modified");
-        apply_directory_metadata(&made, &root, EntryMetadata::default());
+        apply_directory_metadata(&made, &root, &created, EntryMetadata::default());
         assert_eq!(mode_of(&made), before);
         assert_eq!(
             std::fs::metadata(&made)
@@ -339,6 +370,7 @@ mod tests {
         apply_directory_metadata(
             &link,
             &root,
+            &HashSet::new(),
             EntryMetadata {
                 mtime: None,
                 permissions: Some(0o700),
@@ -346,5 +378,67 @@ mod tests {
         );
 
         assert_eq!(mode_of(outside.path()), 0o755);
+    }
+    #[test]
+    #[cfg(unix)]
+    fn a_directory_replaced_by_a_link_to_another_directory_in_home_is_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_dir, root) = fresh_root();
+        let (made, created) = made_directory(&root, "d");
+        let other = root.home.join("other");
+        std::fs::create_dir(&other).expect("other");
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let other_modified = std::fs::metadata(&other)
+            .expect("metadata")
+            .modified()
+            .expect("modified");
+        // Before the commit, something running as the user swaps the
+        // directory for a link to another directory inside home.
+        std::fs::remove_dir(&made).expect("remove");
+        std::os::unix::fs::symlink(&other, &made).expect("symlink");
+
+        apply_directory_metadata(
+            &made,
+            &root,
+            &created,
+            EntryMetadata {
+                mtime: Some(1_600_000_000_000_000_000),
+                permissions: Some(0o700),
+            },
+        );
+
+        assert_eq!(mode_of(&other), 0o755);
+        assert_eq!(
+            std::fs::metadata(&other)
+                .expect("metadata")
+                .modified()
+                .expect("modified"),
+            other_modified
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_directory_replaced_by_another_directory_is_skipped() {
+        let (_dir, root) = fresh_root();
+        let (made, created) = made_directory(&root, "d");
+        // The session's directory is moved aside, not removed, so its inode is
+        // still taken and the new one at the path cannot reuse it.
+        std::fs::rename(&made, root.home.join("moved")).expect("move aside");
+        std::fs::create_dir(&made).expect("recreate");
+        let before = mode_of(&made);
+
+        apply_directory_metadata(
+            &made,
+            &root,
+            &created,
+            EntryMetadata {
+                mtime: None,
+                permissions: Some(0o700),
+            },
+        );
+
+        assert_eq!(mode_of(&made), before);
     }
 }

@@ -3243,6 +3243,13 @@ Receive direction:
 - One inode reached through two requested paths is listed twice as `regular`, not once plus a
   `link`.
 - With HOME unknown the closing `OK` carries an empty `n`.
+- **Checks are made against path names, at the time of the check.** Confinement to home, the
+  parent directory shown in a prompt, and a file's identity are each checked on a path and the
+  path is used afterwards. A process running as the user could swap a path component between
+  the check and the use. That is outside what the protocol guards against: the remote side
+  cannot do it, and such a process already has your access. Where an identity is recorded, it
+  is compared (a directory this session made is skipped for metadata if it has been replaced).
+  Off Unix there is no file identity to compare.
 - An absolute name spelled with HOME's canonical form is treated as inside HOME.
 
 Platforms:

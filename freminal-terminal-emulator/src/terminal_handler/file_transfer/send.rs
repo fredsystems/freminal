@@ -802,7 +802,12 @@ impl SendTransfer {
         let files = std::mem::take(&mut self.files);
         self.open_staged = 0;
         self.held = None;
-        if let Err(error) = commit(files, self.root.as_ref(), &mut self.session_symlinks) {
+        if let Err(error) = commit(
+            files,
+            self.root.as_ref(),
+            &self.created_directories,
+            &mut self.session_symlinks,
+        ) {
             out.push(session_error(id, error));
         }
     }

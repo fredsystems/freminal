@@ -4306,16 +4306,18 @@ listed below.
 - **What:**
   - Seeds for every action, and a 300 s run of each new target and of `terminal_state`.
   - Each finding becomes a `102.CN` entry, with its reproducer committed together with its fix.
-  - No fuzz target touches the real filesystem.
+  - The two new targets touch no real filesystem; `terminal_state` refuses OSC 5113 but still
+    needs the sandbox (102.C52).
 - **Done (2026-12-19).** 53 seeds: 23 for `file_transfer_wire` (with the existing ones, every
   action keyword, metadata, links, `tt=rsync`, `zip=zlib`, status forms, quiet levels, padded
   and unpadded base64, an over-long value), 26 for `rsync_delta` (literal, copy, range and hash
   ops, truncations, bad headers, block sizes from zero to past the maximum), and 4 refused OSC
   5113 sequences for `terminal_state` (BEL and ST, a tmux passthrough, a split sequence).
   `nightly-plan.txt` gives each new target 4 minutes (98 in total), and the README's target
-  table has the `rsync_delta` row. None of the three targets touches the filesystem
-  (`file_transfer_wire.rs` and `rsync_delta.rs` are in-memory; `terminal_state.rs` sets the
-  policy `Refused`). 300 s runs on `67d60796` alone, no findings:
+  table has the `rsync_delta` row. `file_transfer_wire.rs` and `rsync_delta.rs` are in-memory.
+  `terminal_state.rs` sets the file-transfer policy `Refused`, which keeps OSC 5113 off the
+  filesystem, but the target as a whole still needs the sandbox (`fuzz/README.md`; corrected by
+  102.C52). 300 s runs on `67d60796` alone, no findings:
 
   | Target               | Executions | exec/s | Final cov / ft   |
   | -------------------- | ---------- | ------ | ---------------- |
@@ -4395,8 +4397,10 @@ listed below.
      `--compress=never`; both files match.
   6. **Deltas, download.** Change a few bytes in the middle of `t/big.bin`
      (`printf 'X' | dd of=t/big.bin bs=1 seek=1500000 conv=notrunc`), then
-     `kitten transfer -x t/big.bin ~/ft-in/big.bin`. Expect a fast transfer and an identical
-     file (`cmp`).
+     `kitten transfer -x t/big.bin ~/ft-in/t/big.bin` (the copy step 2 made). Expect a fast
+     transfer and an identical file (`cmp t/big.bin ~/ft-in/t/big.bin`). (Corrected by 102.C52:
+     the step first named `~/ft-in/big.bin`, which does not exist, so as run on 2026-12-20 it may
+     have been a plain transfer rather than a delta.)
   7. **Upload (receive direction).** `kitten transfer -d upload ~/ft-in/t ./back/` (with
      `back/` existing). Expect: the prompt lists the full resolved path marked "folder, and
      everything inside it"; the copy matches; links come back as links.
@@ -5034,7 +5038,9 @@ is fixed or becomes a scheduled `102.CN` entry.
     of 16 or more bytes is absent from the command's Debug text, but the name
     `compression: None` matches a static field. *Fix:* compare the Debug text of two commands
     that differ only in an equal-length name; commit the reproducer under `fuzz/regressions/`.
-    *Scheduling:* this task.
+    *Scheduling:* this task. *Done (2026-12-20):* reproducer
+    `fuzz/regressions/file_transfer_wire/name-text-matches-a-debug-field` fails the old harness
+    and passes the new one.
   - **102.C52 — Docs, and R102.35 amended to the whole same-user race.** The remote ssh
     examples escape the tilde (`\~/`) so the remote shell does not expand it; step 6 of 102.21
     names `~/ft-in/t/big.bin` (as run, it may not have exercised download deltas); the fuzz
@@ -5043,7 +5049,9 @@ is fixed or becomes a scheduled `102.CN` entry.
     `config.toml`. R102.35 is amended (below) and stated in the reference; the doc comment of
     `apply_directory_metadata` stops overclaiming, and it compares the opened directory with the
     identity recorded when the session made it (C33), skipping metadata when they differ.
-    *Scheduling:* this task.
+    *Scheduling:* this task. *Done (2026-12-20):* the opened directory's identity is looked up in
+    the session's set of directories it created (a swap between two of them is the same-user
+    race of R102.35); the walk's module doc says the shown-parent check is made at the roots.
   - **102.C53 — Cap on queued session replies (Q102.11).** *Fix:* per-session caps on queued
     `ReplyItem::Reply` items, 1,024 items and 1 MiB (named constants, as `MAX_QUEUED_REFUSALS`),
     charged at push and released at take, in both directions; consecutive `PROGRESS` replies for

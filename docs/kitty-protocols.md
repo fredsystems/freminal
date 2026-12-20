@@ -138,11 +138,11 @@ With `"off"`, the default, every transfer is refused with a generic error and no
 Run `kitten transfer` in a freminal pane, usually in an `ssh` session, to use it. The first command copies a file from the host the command runs on into a folder on your local machine, and the second copies a folder from your local machine to the host the command runs on:
 
 ```sh
-kitten transfer report.pdf ~/Downloads/
-kitten transfer -d upload ~/project/ ./project/
+kitten transfer report.pdf \~/Downloads/
+kitten transfer -d upload \~/project/ ./project/
 ```
 
-In a download the last path, where the files land, is on your local machine. In an upload the paths you copy from are on your local machine. `--transmit-deltas` (`-x`) sends only the changed parts of a file that already exists at the destination.
+Type the tilde as `\~` in these commands: the remote shell would otherwise expand a bare `~` to its own home directory, and freminal would be sent that path instead of yours. In a download the last path, where the files land, is on your local machine. In an upload the paths you copy from are on your local machine. `--transmit-deltas` (`-x`) sends only the changed parts of a file that already exists at the destination.
 
 ### Where files may be written
 

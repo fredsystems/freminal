@@ -18,7 +18,7 @@ use freminal_common::buffer_states::file_transfer::{FtError, SafeString};
 
 use super::fs_links::{relative_link_target, replace_with_hard_link, replace_with_symlink};
 use super::fs_metadata::{apply_directory_metadata, apply_symlink_mtime};
-use super::fs_write::{DestinationRoot, DirectoryOrigin};
+use super::fs_write::{DestinationRoot, DirectoryKey, DirectoryOrigin};
 use super::send::{Entry, FileTable, LinkSource, Placement, SendFile};
 
 /// How many steps of a commit failed. Each step is attempted whatever the
@@ -78,13 +78,14 @@ struct Landed {
 pub(super) fn commit(
     table: FileTable,
     root: Option<&DestinationRoot>,
+    created_directories: &HashSet<DirectoryKey>,
     session_symlinks: &mut Vec<PathBuf>,
 ) -> Result<(), FtError> {
     let mut failures = CommitFailures::default();
     let landed = land_files(table, &mut failures);
     make_hard_links(&landed, &mut failures);
     let made = make_symlinks(&landed, session_symlinks, &mut failures);
-    apply_metadata(&landed, &made, root, session_symlinks);
+    apply_metadata(&landed, &made, root, created_directories, session_symlinks);
     failures.into_result()
 }
 
@@ -234,11 +235,13 @@ fn make_symlinks<'a>(
 /// parent ahead of its real child) so a directory's mode never stops its
 /// contents being set,
 /// and the modification time of the symlinks made. Errors are ignored; a
-/// directory is skipped if it is, or lies below, a symlink this session made.
+/// directory is skipped if it is, or lies below, a symlink this session made,
+/// or (on Unix) is no longer a directory this session made.
 fn apply_metadata(
     landed: &Landed,
     made: &[&Placement],
     root: Option<&DestinationRoot>,
+    created_directories: &HashSet<DirectoryKey>,
     session_symlinks: &[PathBuf],
 ) {
     for place in made {
@@ -258,7 +261,7 @@ fn apply_metadata(
         {
             continue;
         }
-        apply_directory_metadata(&place.canonical, root, place.metadata);
+        apply_directory_metadata(&place.canonical, root, created_directories, place.metadata);
     }
 }
 

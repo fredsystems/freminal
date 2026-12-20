@@ -24,6 +24,15 @@
 //! and the listing ends as truncated. Which names those are is up to the
 //! filesystem's own order.
 //!
+//! The walk is checked against what the prompt showed only at its roots: the
+//! parent directory of each requested path is compared with the one the user
+//! was shown ([`resolve_request_as_shown`]). Below a root, each name is
+//! looked at as it is reached, without following links, and the children of a
+//! directory are built from the path being walked. A process running as the
+//! same user could swap a path component between a look and the read that
+//! follows; that is outside what the protocol guards against (see the
+//! file-transfer section of `KITTY_PROTOCOL_REFERENCE.md`).
+//!
 //! Every failure to read something is logged by its error kind alone; no path
 //! or name reaches a log.
 
