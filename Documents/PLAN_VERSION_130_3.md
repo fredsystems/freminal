@@ -2980,6 +2980,23 @@ listed below.
   - Seeds for every action, and a 300 s run of each new target and of `terminal_state`.
   - Each finding becomes a `102.CN` entry, with its reproducer committed together with its fix.
   - No fuzz target touches the real filesystem.
+- **Done (2026-12-19).** 53 seeds: 23 for `file_transfer_wire` (with the existing ones, every
+  action keyword, metadata, links, `tt=rsync`, `zip=zlib`, status forms, quiet levels, padded
+  and unpadded base64, an over-long value), 26 for `rsync_delta` (literal, copy, range and hash
+  ops, truncations, bad headers, block sizes from zero to past the maximum), and 4 refused OSC
+  5113 sequences for `terminal_state` (BEL and ST, a tmux passthrough, a split sequence).
+  `nightly-plan.txt` gives each new target 4 minutes (98 in total), and the README's target
+  table has the `rsync_delta` row. None of the three targets touches the filesystem
+  (`file_transfer_wire.rs` and `rsync_delta.rs` are in-memory; `terminal_state.rs` sets the
+  policy `Refused`). 300 s runs on `67d60796` alone, no findings:
+
+  | Target               | Executions | exec/s | Final cov / ft   |
+  | -------------------- | ---------- | ------ | ---------------- |
+  | `file_transfer_wire` | 18.5 M     | 61,536 | 1,192 / 4,017    |
+  | `rsync_delta`        | 6.5 M      | 21,588 | 732 / 1,937      |
+  | `terminal_state`     | 47,283     | 157    | 24,394 / 105,055 |
+
+  `terminal_state` ran on a clean export of the same tree. `fuzz-replay` passes.
 
 ### 102.20 — Documentation
 
