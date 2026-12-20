@@ -21,13 +21,15 @@
 //! block's top edge sits at `-dy × cell height`.
 //!
 //! * The block's *box* is `columns × cell width` wide and `s × cell height` tall.
-//! * With a fraction `n/d` the *text area* is the box scaled by `n/d` and placed
-//!   in it by `h` and `v` (left, right or centre; top, bottom or centre). Without
-//!   one the area is the whole box.
-//! * Text wider than the block's `w` cells is shrunk uniformly, on both axes,
-//!   until it fits; it is never truncated. The shrunk text keeps the area's
-//!   alignment: it starts at the area's left edge and its line box is placed in
-//!   the box by `v`.
+//! * With a fraction `n/d` the text is drawn at `n/d` of the block's size and
+//!   placed in the box by `h` (the text's real width within the box's width)
+//!   and `v` (its line box within the box's height): left, right or centre; top,
+//!   bottom or centre. Without a fraction `h` and `v` do nothing and the text
+//!   starts at the box's top left.
+//! * Text whose width at the fraction exceeds the block's `w` cells is shrunk
+//!   uniformly, on both axes, until it fits; it is never truncated. Text that
+//!   already fits at the fraction is not shrunk. The shrunk text is aligned
+//!   like any other.
 //! * Glyph offsets from the block's origin come from shaping, already at the
 //!   block's scale. The only scales applied here are the shrink and the ratio
 //!   between the glyph's ideal size and the whole-pixel size it was rasterised
@@ -165,22 +167,28 @@ impl BlockFrame {
         let width = gl_f32(columns) * cell_width;
         let height = scale * cell_height;
 
-        // The text fits when its natural cells fit the `w` cells the block was
-        // given; otherwise every glyph is scaled down by the same ratio.
-        let natural = gl_f32(block.natural_columns);
+        // The text fits when its natural cells, at the fraction, fit the `w`
+        // cells the block was given; otherwise every glyph is scaled down by
+        // the same ratio.
+        let rendered = gl_f32(block.natural_columns) * fraction;
         let wanted = gl_f32(columns) / scale;
-        let shrink = if natural > wanted && natural > 0.0 {
-            wanted / natural
+        let shrink = if rendered > wanted && rendered > 0.0 {
+            wanted / rendered
         } else {
             1.0
         };
 
-        let area_left = width
-            .mul_add(-fraction, width)
-            .mul_add(horizontal_share(sizing.horizontal), left);
+        // Alignment applies only to a fractional scale; without one the text
+        // starts at the block's top left whatever `v` and `h` say.
+        let aligned = |share: f32| sizing.fractional.map_or(0.0, |_| share);
+        let text_width = rendered * shrink * scale * cell_width;
+        let area_left = (width - text_width)
+            .max(0.0)
+            .mul_add(aligned(horizontal_share(sizing.horizontal)), left);
         let line_height = height * fraction * shrink;
         let block_top = -f32::from(block.placement.dy) * cell_height;
-        let text_top = (height - line_height).mul_add(vertical_share(sizing.vertical), block_top);
+        let text_top =
+            (height - line_height).mul_add(aligned(vertical_share(sizing.vertical)), block_top);
 
         let size_px = f32::from(block.size_px.max(1));
         let ppem = base_ppem.max(f32::EPSILON);
@@ -686,18 +694,74 @@ mod tests {
     }
 
     #[test]
-    fn shrinking_keeps_the_vertical_alignment() {
+    fn alignment_is_ignored_without_a_fraction_even_when_text_is_shrunk() {
         let f = frame(
-            sizing(2, 1, None, VerticalAlign::Bottom, HorizontalAlign::Left),
+            sizing(2, 1, None, VerticalAlign::Bottom, HorizontalAlign::Right),
             0,
-            0,
+            3,
             2,
         );
         assert!(near(f.shrink, 0.5));
+        assert!(near(f.text_top, 0.0), "at the block's top");
+        assert!(near(f.area_left, 30.0), "at the block's left");
+    }
+
+    #[test]
+    fn half_size_text_that_fills_the_width_is_not_shrunk() {
+        // `n=1:d=2:w=1;ab`: two cells at half size are one cell wide.
+        let half = |h| sizing(1, 1, Some((1, 2)), VerticalAlign::Top, h);
+        let f = frame(half(HorizontalAlign::Right), 0, 2, 2);
+        assert!(near(f.shrink, 1.0), "{}", f.shrink);
+        assert!(near(f.line_height, 10.0), "half a cell tall");
         assert!(
-            near(f.text_top + f.line_height, 40.0),
-            "ends at the block's bottom"
+            near(f.area_left, 20.0),
+            "it fills the width: `h` moves nothing"
         );
+        assert!(near(f.ascent, 8.0));
+        assert!(near(f.pen_x(30.0), 30.0), "a pen is not scaled");
+    }
+
+    #[test]
+    fn half_size_text_wider_than_its_width_shrinks_to_fit() {
+        // `n=1:d=2:w=1;abc`: three cells at half size are 1.5 cells; shrunk
+        // by two thirds to fit one.
+        let f = frame(
+            sizing(
+                1,
+                1,
+                Some((1, 2)),
+                VerticalAlign::Top,
+                HorizontalAlign::Left,
+            ),
+            0,
+            0,
+            3,
+        );
+        assert!(near(f.shrink, 2.0 / 3.0), "{}", f.shrink);
+        assert!(near(f.line_height, 20.0 * 0.5 * 2.0 / 3.0));
+    }
+
+    #[test]
+    fn a_fractional_block_aligns_the_texts_real_width() {
+        // One character at half size is half a cell wide inside a one-cell block.
+        let at = |h| frame(sizing(1, 1, Some((1, 2)), VerticalAlign::Top, h), 0, 4, 1).area_left;
+        assert!(near(at(HorizontalAlign::Left), 40.0));
+        assert!(near(at(HorizontalAlign::Right), 45.0));
+        assert!(near(at(HorizontalAlign::Centre), 42.5));
+        // A shrunk fractional line box is still placed by `v` in the block.
+        let bottom = frame(
+            sizing(
+                1,
+                1,
+                Some((1, 2)),
+                VerticalAlign::Bottom,
+                HorizontalAlign::Left,
+            ),
+            0,
+            0,
+            3,
+        );
+        assert!(near(bottom.text_top + bottom.line_height, 20.0));
     }
 
     #[test]
