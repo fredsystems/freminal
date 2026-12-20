@@ -4966,6 +4966,27 @@ without the payload. Protocol-visible state and every reply stay unchanged.
   chunked-graphics row and the recording's replay (counts of gap-showing drawn snapshots)
   before and after, recorded here.
 - **Stop:** a row over the gate, confirmed on a re-run, is reported to the orchestrator.
+- **Done (2026-12-20), measured on the final code (`aa767370`) against `c4a1a6e3`.**
+  Callgrind (instructions, 300 iterations; the arbiter):
+
+  | Workload | Before        | After         | Change  |
+  | -------- | ------------- | ------------- | ------- |
+  | ASCII    | 235,480,182   | 235,482,973   | +0.001% |
+  | CJK      | 426,793,071   | 426,795,868   | +0.001% |
+  | SGR      | 1,701,796,354 | 1,692,514,027 | -0.5%   |
+  | Replay   | 5,858,634,110 | 5,861,469,732 | +0.05%  |
+
+  `handle_incoming_data` is unchanged on ASCII and CJK; `build_snapshot` adds about five
+  instructions per call with no transfer in progress (no clock read). Timed (best of two
+  interleaved passes, cores 8,9, `setarch -R`, PSI under 2): every `bench_handle_incoming_data`,
+  `bench_build_snapshot`, `flood_pipeline` and `bench_kitty_chunked_retransmit` row within
+  ±5% except two faster ones (`mixed` -8.0%, `partial_dirty` -6.8%, noise); the largest
+  increases are `dirty_emoji_zwj_flags` +4.5% and `seq_batch1` +4.5%, which callgrind does
+  not reproduce. Recording replay (one snapshot per PTY read): drawn snapshots showing the
+  gap 4,875 -> 103, visible vanish edges 698 -> 5. All remaining gaps follow one of the four
+  transfers the program corrupted, or its own `a=d` on exit (`204.C1`); the rise from 72
+  (before the review fixes) is the transfer after each failure, which replaces nothing and
+  so no longer holds.
 
 ### 204.6 — Documentation
 
