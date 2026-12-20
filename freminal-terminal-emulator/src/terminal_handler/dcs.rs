@@ -130,6 +130,7 @@ impl TerminalHandler {
             inner.len()
         );
         self.tmux_passthrough_queue.push(inner);
+        self.require_batch_attention();
     }
 
     /// Handle DECRQSS — Request Selection or Setting.

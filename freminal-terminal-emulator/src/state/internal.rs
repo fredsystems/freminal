@@ -54,8 +54,8 @@ use conv2::ValueFrom;
 
 use super::deferred_outputs::{DeferredOutputs, Pending, ResumedOutput};
 use crate::terminal_handler::{
-    CommandBlockClosure, InputHold, InputReportingReset, PacedProgress, PumpTrigger,
-    TerminalHandler as NewHandler,
+    BatchAttention, CommandBlockClosure, InputHold, InputReportingReset, PacedProgress,
+    PumpTrigger, TerminalHandler as NewHandler,
 };
 
 /// Deepest tmux DCS passthrough nesting `TerminalState` will process.
@@ -897,14 +897,9 @@ impl TerminalState {
                 &mut wire_modes.vt52_mode,
                 &mut wire_modes.s8c1t_mode,
             );
-            let payload_hold = self.process_tmux_passthrough_queue(depth, wire_modes, suspended);
-            // Only a file-transfer command can leave a packet partly applied,
-            // so only one is asked.
-            if payload_hold == InputHold::Held
-                || (matches!(
-                    output,
-                    TerminalOutput::OscResponse(AnsiOscType::KittyFileTransfer(_))
-                ) && self.handler.file_transfer_hold() == InputHold::Held)
+            // Plain output reads this one field and goes on.
+            if self.handler.batch_attention() == BatchAttention::Needed
+                && self.attend_to_batch(depth, wire_modes, suspended) == InputHold::Held
             {
                 if let Some(rest) = outputs.get(index + 1..).filter(|rest| !rest.is_empty()) {
                     suspended.push(Pending::Outputs {
@@ -916,6 +911,33 @@ impl TerminalState {
             }
         }
         InputHold::Flowing
+    }
+
+    /// The work that follows an output the handler flagged: run the tmux
+    /// payloads it queued, then ask whether a file-transfer packet is still
+    /// partly applied. Kept out of line so that plain output never pays for it.
+    ///
+    /// The flag is cleared before the payloads run, so work a payload flags
+    /// for itself is not lost, and set again while a hold is outstanding.
+    #[inline(never)]
+    fn attend_to_batch(
+        &mut self,
+        depth: usize,
+        wire_modes: &mut ReplayModes,
+        suspended: &mut Vec<Pending>,
+    ) -> InputHold {
+        self.handler.clear_batch_attention();
+        let hold = if self.process_tmux_passthrough_queue(depth, wire_modes, suspended)
+            == InputHold::Held
+        {
+            InputHold::Held
+        } else {
+            self.handler.file_transfer_hold()
+        };
+        if hold == InputHold::Held {
+            self.handler.require_batch_attention();
+        }
+        hold
     }
 
     /// Drain the handler's tmux passthrough queue and process each payload

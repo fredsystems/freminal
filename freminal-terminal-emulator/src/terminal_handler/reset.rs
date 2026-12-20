@@ -60,6 +60,12 @@ fn reset_parser_modes(
     *s8c1t_mode = S8c1t::SevenBit;
 }
 
+/// Both kinds of reset turn the two reverse-wrap modes off.
+fn reset_wrap_modes(reverse_wrap: &mut ReverseWrapAround, xt_rev_wrap2: &mut XtRevWrap2) {
+    *reverse_wrap = ReverseWrapAround::default();
+    *xt_rev_wrap2 = XtRevWrap2::Disabled;
+}
+
 /// RIS discards the transfers and accumulators the OSC and APC protocols were
 /// holding: the iTerm2 multipart transfer, the Kitty transfer and the OSC 99
 /// accumulators.
@@ -194,6 +200,7 @@ impl TerminalHandler {
             cell_pixel_height: _, // font metrics, not terminal state: survives both
             cell_size_knowledge: _, // describes the font metrics above: survives both
             tmux_passthrough_queue: _, // payloads awaiting the parser: survives both
+            batch_attention: _,  // says a payload or a hold is waiting: survives both
             modify_other_keys_level,
             application_escape_key,
             in_band_resize_enabled,
@@ -228,11 +235,9 @@ impl TerminalHandler {
         *modify_other_keys_level = 0;
         *insert_mode = Irm::Replace;
         *nrc_mode = Decnrcm::NrcDisabled;
-        *reverse_wrap = ReverseWrapAround::default();
-        *xt_rev_wrap2 = XtRevWrap2::Disabled;
+        reset_wrap_modes(reverse_wrap, xt_rev_wrap2);
         saved_modes.clear_side_effect_free(); // other saved modes survive: see `saved_modes.rs`
-        // The extra cursors and their colour pair: the spec removes the
-        // cursors on reset, and the colours return to unset with them.
+        // The spec removes the extra cursors on reset; their colours go with them.
         multi_cursor.reset();
 
         // ── Reset per kind ───────────────────────────────────────────────
@@ -249,8 +254,7 @@ impl TerminalHandler {
                 reset_in_flight_transfers(multipart_state, kitty_transfer, pending_osc99);
                 // Program Status Protocol, "Records and ids": RIS removes every record.
                 program_status.clear_all();
-                // Both screens' placement stores (relative and virtual
-                // placements included) are emptied by `buffer.full_reset()`.
+                // Placement stores of both screens are emptied by `buffer.full_reset()`.
                 *application_escape_key = ApplicationEscapeKey::Reset;
                 *in_band_resize_enabled = InBandResizeMode::Reset;
                 *sixel_display_mode = Decsdm::ScrollingMode;

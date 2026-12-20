@@ -709,6 +709,7 @@ impl TerminalHandler {
             paced: &mut self.paced_replies,
         };
         self.file_transfers.handle_command(&mut ctx, env, command);
+        self.require_batch_attention();
         self.pump_paced_replies(PumpTrigger::Activity);
     }
 

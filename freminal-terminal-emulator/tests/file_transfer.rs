@@ -3353,6 +3353,30 @@ mod rsync_send {
     }
 
     #[test]
+    fn the_output_loop_is_flagged_only_for_a_tmux_payload_or_an_outstanding_hold() {
+        use freminal_terminal_emulator::terminal_handler::BatchAttention;
+
+        let (mut rig, _old, delta) = ready_to_copy_a_large_file();
+        rig.feed_bytes(b"plain text\r\n");
+        assert_eq!(rig.state.handler.batch_attention(), BatchAttention::None);
+
+        rig.feed_bytes(b"\x1bPtmux;\x1b\x1b[1m\x1b\\");
+        assert_eq!(
+            rig.state.handler.batch_attention(),
+            BatchAttention::None,
+            "the payload was processed and the flag cleared"
+        );
+
+        rig.feed(&end_data("s1", "f1", &delta));
+        assert_eq!(rig.state.handler.file_transfer_hold(), InputHold::Held);
+        assert_eq!(rig.state.handler.batch_attention(), BatchAttention::Needed);
+
+        pump_until_flowing(&mut rig);
+        rig.feed_bytes(b"plain text\r\n");
+        assert_eq!(rig.state.handler.batch_attention(), BatchAttention::None);
+    }
+
+    #[test]
     fn a_cancel_that_arrives_while_a_packet_is_held_applies_after_it() {
         let (mut rig, old, delta) = ready_to_copy_a_large_file();
         rig.feed(&end_data("s1", "f1", &delta));

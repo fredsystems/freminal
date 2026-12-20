@@ -3064,6 +3064,28 @@ is fixed or becomes a scheduled `102.CN` entry.
     - Callgrind `default_modes` is at or below about +0.5% against `a16fc390`, with the
       per-function table before and after, and the other modes no worse.
   - *Scheduling:* this task, right after 102.C17 and before 102.16.
+  - *Done (2026-12-19):*
+    - `terminal_handler/batch_attention.rs` holds `BatchAttention::{None, Needed}`. It is set
+      where a tmux payload is queued (`dcs.rs`, the only push) and where a 5113 command is
+      handled (the only way a hold begins).
+    - The loop reads that one field per output and calls the out-of-line `attend_to_batch` only
+      when it is `Needed`. `attend_to_batch` runs the tmux queue and the hold check in the same
+      order as before. The per-output `matches!` and the empty `IntoIter` are gone.
+    - The field survives both reset kinds. In `reset.rs` a two-line `reset_wrap_modes` helper
+      keeps `reset` under the line limit; Task 146 also edits that file.
+    - Callgrind against `a16fc390`:
+
+      | Mode            | Change |
+      | --------------- | ------ |
+      | `default_modes` | −1.16% |
+      | `osc`           | −0.76% |
+      | `reply`         | −0.83% |
+      | Other modes     | ±0.02% |
+
+    - Self-cost diff for `default_modes`:
+      - `process_outputs_at_depth` −1,518,042 Ir;
+      - `ansiparser_inner_csi` +750,000 Ir (untouched, layout);
+      - the attention read about 1 Ir per output.
 
 ## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, not started)
 

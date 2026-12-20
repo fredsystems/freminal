@@ -81,6 +81,8 @@ use std::time::Instant;
 
 use freminal_buffer::buffer::{AttachOutcome, Buffer, PrevCellRef};
 
+mod batch_attention;
+pub use batch_attention::BatchAttention;
 mod chunk_assembler;
 use chunk_assembler::BoundedChunkAssembler;
 mod color_state;
@@ -413,6 +415,9 @@ pub struct TerminalHandler {
     /// produced it, parses every payload with a fresh parser and processes
     /// the result in event order.
     tmux_passthrough_queue: Vec<Vec<u8>>,
+    /// Whether the output loop has follow-up work: a queued tmux payload or a
+    /// file-transfer hold.
+    batch_attention: BatchAttention,
     /// Current xterm `modifyOtherKeys` level (0, 1, or 2).
     ///
     /// Set by `CSI > 4 ; Pv m`.  Level 0 is the default (disabled).
@@ -617,6 +622,7 @@ impl TerminalHandler {
             cell_pixel_height: 16,
             cell_size_knowledge: scroll_ops::CellSizeKnowledge::Unknown,
             tmux_passthrough_queue: Vec::new(),
+            batch_attention: BatchAttention::None,
             modify_other_keys_level: 0,
             application_escape_key: ApplicationEscapeKey::Reset,
             in_band_resize_enabled: InBandResizeMode::Reset,
