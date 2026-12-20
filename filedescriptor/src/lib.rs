@@ -215,11 +215,25 @@ pub(crate) enum HandleType {
 /// Converts a poll timeout into the millisecond count `poll(2)` and
 /// `WSAPoll` take: `-1` (wait forever) for `None`, and a duration too long to
 /// represent saturates at `c_int::MAX` instead of wrapping into a short or
-/// negative wait.
+/// negative wait. A non-zero duration shorter than a millisecond rounds up to
+/// one millisecond: truncating it to zero would turn a short wait into a
+/// non-blocking poll and make a caller's wait loop spin.
 #[cfg(not(target_os = "macos"))]
 fn poll_timeout_ms(timeout: Option<Duration>) -> libc::c_int {
+    use conv2::ValueFrom;
     timeout.map_or(-1, |wait| {
-        libc::c_int::try_from(wait.as_millis()).unwrap_or(libc::c_int::MAX)
+        // `conv2` has no `u128` source, so the millisecond total is built in
+        // `u64`, where it cannot overflow without saturating first.
+        let total = wait
+            .as_secs()
+            .saturating_mul(1000)
+            .saturating_add(u64::from(wait.subsec_millis()));
+        let millis = libc::c_int::value_from(total).unwrap_or(libc::c_int::MAX);
+        if millis == 0 && !wait.is_zero() {
+            1
+        } else {
+            millis
+        }
     })
 }
 
@@ -229,14 +243,16 @@ fn poll_timeout_ms(timeout: Option<Duration>) -> libc::c_int {
 /// modulo 2^32.
 #[cfg(any(windows, test))]
 fn clamp_len_u32(len: usize) -> u32 {
-    u32::try_from(len).unwrap_or(u32::MAX)
+    use conv2::ValueFrom;
+    u32::value_from(len).unwrap_or(u32::MAX)
 }
 
 /// Clamps a buffer length to what an `i32` length argument can express; see
 /// [`clamp_len_u32`].
 #[cfg(any(windows, test))]
 fn clamp_len_i32(len: usize) -> i32 {
-    i32::try_from(len).unwrap_or(i32::MAX)
+    use conv2::ValueFrom;
+    i32::value_from(len).unwrap_or(i32::MAX)
 }
 
 /// `AsRawFileDescriptor` is a platform independent trait for returning
@@ -546,7 +562,8 @@ pub struct Pipe {
 /// which of the events were received.
 ///
 /// A `duration` too long to express in milliseconds as a `c_int` waits for
-/// `c_int::MAX` milliseconds instead.
+/// `c_int::MAX` milliseconds instead, and a non-zero `duration` shorter than a
+/// millisecond waits one millisecond rather than not at all (macOS keeps microsecond resolution).
 ///
 /// # Errors
 ///
@@ -583,6 +600,16 @@ mod tests {
     fn poll_timeout_converts_milliseconds() {
         assert_eq!(poll_timeout_ms(Some(Duration::from_millis(20))), 20);
         assert_eq!(poll_timeout_ms(Some(Duration::ZERO)), 0);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn poll_timeout_rounds_a_sub_millisecond_wait_up() {
+        // Truncating to zero would make the poll non-blocking and a caller's
+        // wait loop would spin.
+        assert_eq!(poll_timeout_ms(Some(Duration::from_micros(1))), 1);
+        assert_eq!(poll_timeout_ms(Some(Duration::from_nanos(999_999))), 1);
+        assert_eq!(poll_timeout_ms(Some(Duration::from_millis(1))), 1);
     }
 
     #[cfg(not(target_os = "macos"))]

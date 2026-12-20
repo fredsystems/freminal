@@ -3,6 +3,7 @@ use crate::{
     FromRawSocketDescriptor, HandleType, IntoRawFileDescriptor, IntoRawSocketDescriptor,
     OwnedHandle, Pipe, Result, StdioDescriptor, clamp_len_i32, clamp_len_u32,
 };
+use conv2::ValueFrom;
 use std::io::{self, Error as IoError};
 use std::os::windows::prelude::*;
 use std::ptr;
@@ -21,6 +22,8 @@ pub use windows_sys::Win32::Networking::WinSock::{
     POLLERR, POLLHUP, POLLIN, POLLOUT, WSAPOLLFD as pollfd,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+#[cfg(test)]
+use windows_sys::Win32::Storage::FileSystem::FILE_TYPE_UNKNOWN;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType, ReadFile, WriteFile,
 };
@@ -55,26 +58,26 @@ const fn handle_from_socket(socket: SOCKET) -> RawHandle {
 /// does not fit cannot name a socket on this target, so it becomes
 /// `INVALID_SOCKET`, which `OwnedHandle` never closes or duplicates.
 fn socket_from_raw_socket(raw: RawSocket) -> SOCKET {
-    SOCKET::try_from(raw).unwrap_or(INVALID_SOCKET)
+    SOCKET::value_from(raw).unwrap_or(INVALID_SOCKET)
 }
 
 /// The inverse of [`socket_from_raw_socket`]. A `SOCKET` always fits a
 /// `u64`; the fallback only exists so no conversion can panic.
 fn raw_socket_from_socket(socket: SOCKET) -> RawSocket {
-    RawSocket::try_from(socket).unwrap_or(RawSocket::MAX)
+    RawSocket::value_from(socket).unwrap_or(RawSocket::MAX)
 }
 
 /// The size of `T` as the `u32` a Windows structure-size field takes. The
 /// structures passed here are a few dozen bytes, so the saturating fallback is
 /// unreachable; it exists so no conversion can panic.
 fn size_u32<T>() -> u32 {
-    u32::try_from(std::mem::size_of::<T>()).unwrap_or(u32::MAX)
+    u32::value_from(std::mem::size_of::<T>()).unwrap_or(u32::MAX)
 }
 
 /// The size of `T` as the `i32` winsock length arguments take; see
 /// [`size_u32`].
 fn size_i32<T>() -> i32 {
-    i32::try_from(std::mem::size_of::<T>()).unwrap_or(i32::MAX)
+    i32::value_from(std::mem::size_of::<T>()).unwrap_or(i32::MAX)
 }
 
 impl<T: AsRawHandle> AsRawFileDescriptor for T {
@@ -240,8 +243,9 @@ impl OwnedHandle {
 
         let handle_type = Self::probe_handle_type_if_unknown(handle, handle_type);
 
-        // SAFETY: `GetCurrentProcess` returns a pseudo-handle and takes no
-        // arguments.
+        // SAFETY: `GetCurrentProcess` has no preconditions. It returns the
+        // constant current-process pseudo-handle, which refers to no kernel
+        // object and so is never closed.
         let proc = unsafe { GetCurrentProcess() };
         let mut duped: HANDLE = INVALID_HANDLE_VALUE;
         // SAFETY: `handle` was checked above to be neither null nor
@@ -396,7 +400,9 @@ impl FromRawHandle for FileDescriptor {
 
 impl IntoRawSocket for FileDescriptor {
     fn into_raw_socket(self) -> RawSocket {
-        // FIXME: this isn't a guaranteed conversion!
+        // A handle that is not a socket converts to a value that names no
+        // socket, so winsock calls on it fail with `WSAENOTSOCK`; the
+        // debug assertion catches the mistake in debug builds only.
         debug_assert!(self.handle.is_socket_handle());
         raw_socket_from_socket(socket_from_handle(self.handle.into_raw_handle()))
     }
@@ -404,17 +410,11 @@ impl IntoRawSocket for FileDescriptor {
 
 impl AsRawSocket for FileDescriptor {
     fn as_raw_socket(&self) -> RawSocket {
-        // FIXME: this isn't a guaranteed conversion!
+        // A handle that is not a socket converts to a value that names no
+        // socket, so winsock calls on it fail with `WSAENOTSOCK`; the
+        // debug assertion catches the mistake in debug builds only.
         debug_assert!(self.handle.is_socket_handle());
         raw_socket_from_socket(socket_from_handle(self.handle.as_raw_handle()))
-    }
-}
-
-impl AsSocket for FileDescriptor {
-    fn as_socket(&self) -> BorrowedSocket<'_> {
-        // SAFETY: the socket stays open for as long as `self` lives, and the
-        // returned borrow cannot outlive `&self`.
-        unsafe { BorrowedSocket::borrow_raw(self.as_raw_socket()) }
     }
 }
 
@@ -448,7 +448,7 @@ impl io::Read for FileDescriptor {
                     0,
                 )
             };
-            usize::try_from(num_read).map_err(|_| IoError::last_os_error())
+            usize::value_from(num_read).map_err(|_| IoError::last_os_error())
         } else {
             let mut num_read = 0_u32;
             // SAFETY: the handle is an open handle owned by `self`, `buf` is a
@@ -472,7 +472,7 @@ impl io::Read for FileDescriptor {
                     Err(err)
                 }
             } else {
-                usize::try_from(num_read).map_err(|e| IoError::new(io::ErrorKind::InvalidData, e))
+                usize::value_from(num_read).map_err(|e| IoError::new(io::ErrorKind::InvalidData, e))
             }
         }
     }
@@ -492,7 +492,7 @@ impl io::Write for FileDescriptor {
                     0,
                 )
             };
-            usize::try_from(num_wrote).map_err(|_| IoError::last_os_error())
+            usize::value_from(num_wrote).map_err(|_| IoError::last_os_error())
         } else {
             let mut num_wrote = 0_u32;
             // SAFETY: the handle is an open handle owned by `self`, `buf` is a
@@ -511,7 +511,8 @@ impl io::Write for FileDescriptor {
             if ok == 0 {
                 Err(IoError::last_os_error())
             } else {
-                usize::try_from(num_wrote).map_err(|e| IoError::new(io::ErrorKind::InvalidData, e))
+                usize::value_from(num_wrote)
+                    .map_err(|e| IoError::new(io::ErrorKind::InvalidData, e))
             }
         }
     }
@@ -686,12 +687,12 @@ pub fn socketpair_impl() -> Result<(FileDescriptor, FileDescriptor)> {
 
 #[doc(hidden)]
 pub fn poll_impl(pfd: &mut [pollfd], duration: Option<Duration>) -> Result<usize> {
-    let nfds = u32::try_from(pfd.len())
+    let nfds = u32::value_from(pfd.len())
         .map_err(|_| Error::Poll(io::Error::from(io::ErrorKind::InvalidInput)))?;
     // SAFETY: `pfd` is a live, writable slice of `WSAPOLLFD`, and `nfds` is
     // its length.
     let poll_result = unsafe { WSAPoll(pfd.as_mut_ptr(), nfds, crate::poll_timeout_ms(duration)) };
-    usize::try_from(poll_result).map_err(|_| Error::from(io::Error::last_os_error()))
+    usize::value_from(poll_result).map_err(|_| Error::from(io::Error::last_os_error()))
 }
 
 #[cfg(test)]
@@ -732,9 +733,9 @@ mod test {
         let _guard = STDOUT_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut pipe = Pipe::new().unwrap();
+        let Pipe { mut read, write } = Pipe::new().unwrap();
         let original =
-            FileDescriptor::redirect_stdio_impl(&pipe.write, StdioDescriptor::Stdout).unwrap();
+            FileDescriptor::redirect_stdio_impl(&write, StdioDescriptor::Stdout).unwrap();
 
         let message = b"redirected\n";
         let mut num_wrote = 0_u32;
@@ -757,11 +758,20 @@ mod test {
         let restored = FileDescriptor::redirect_stdio_impl(&original, StdioDescriptor::Stdout);
 
         assert_ne!(wrote, 0);
-        let restored = restored.unwrap();
-        let mut buf = vec![0_u8; message.len()];
-        pipe.read.read_exact(&mut buf).unwrap();
-        assert_eq!(buf, message);
-        drop(restored);
+        // Every writer of the pipe must be closed for the read side to see
+        // end of file: the test's own end and the duplicate that was standard
+        // output until the restore.
+        drop(write);
+        drop(restored.unwrap());
+        let mut output = Vec::new();
+        read.read_to_end(&mut output).unwrap();
+        // Other output may have reached standard output while it was
+        // redirected, so the message must be present, not the whole content.
+        assert!(
+            output
+                .windows(message.len())
+                .any(|window| window == message)
+        );
     }
 
     #[test]
@@ -769,6 +779,12 @@ mod test {
         let _guard = STDOUT_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Install a known, valid handle first so the comparison does not
+        // depend on what the test harness gave the process as standard output.
+        let pipe = Pipe::new().unwrap();
+        let original =
+            FileDescriptor::redirect_stdio_impl(&pipe.write, StdioDescriptor::Stdout).unwrap();
+
         let before = current_stdout();
         // SAFETY: `GetFileType` accepts any handle value.
         let type_before = unsafe { GetFileType(before) };
@@ -780,9 +796,16 @@ mod test {
         let after = current_stdout();
         // SAFETY: as above.
         let type_after = unsafe { GetFileType(after) };
+
+        // Restore before asserting so a failure does not leave stdout
+        // redirected for the rest of the test run.
+        let restored = FileDescriptor::redirect_stdio_impl(&original, StdioDescriptor::Stdout);
+
+        assert_ne!(type_before, FILE_TYPE_UNKNOWN);
         assert!(result.is_err());
         assert_eq!(before, after);
         assert_eq!(type_before, type_after);
+        drop(restored.unwrap());
     }
 
     #[test]

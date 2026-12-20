@@ -3,23 +3,28 @@
 //! freminal's PTY thread reads the pseudo-terminal master in 4 KiB chunks
 //! through `FileDescriptor`'s `Read` impl, and writes input through its
 //! `Write` impl. A pipe exercises the same two calls without a pseudo-terminal
-//! line discipline in the measurement. Each iteration writes four 4 KiB chunks
-//! (well inside the 64 KiB Linux pipe buffer, so no write blocks) and reads
-//! them back.
+//! line discipline in the measurement. Each iteration writes one 4 KiB chunk
+//! and reads it back, four times in turn. Only one chunk is ever in flight, so
+//! no write can block: a chunk fits the default pipe buffer of every platform
+//! (about 4 KiB on Windows, 64 KiB on Linux).
 
 use std::hint::black_box;
 use std::io::{Read, Write};
 
+use conv2::ValueInto;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use filedescriptor::Pipe;
 
 const CHUNK: usize = 4096;
 const CHUNKS: usize = 4;
-const BYTES_PER_ITERATION: u64 = 16_384;
 
 fn bench_pipe_io(c: &mut Criterion) {
+    let bytes_per_iteration: u64 = match (CHUNK * CHUNKS).value_into() {
+        Ok(bytes) => bytes,
+        Err(e) => panic!("the iteration size does not fit a u64: {e}"),
+    };
     let mut group = c.benchmark_group("pipe_io");
-    group.throughput(Throughput::Bytes(BYTES_PER_ITERATION));
+    group.throughput(Throughput::Bytes(bytes_per_iteration));
     let mut pipe = match Pipe::new() {
         Ok(pipe) => pipe,
         Err(e) => panic!("creating the pipe failed: {e}"),
@@ -32,8 +37,6 @@ fn bench_pipe_io(c: &mut Criterion) {
                 if let Err(e) = pipe.write.write_all(black_box(&out)) {
                     panic!("writing the pipe failed: {e}");
                 }
-            }
-            for _ in 0..CHUNKS {
                 if let Err(e) = pipe.read.read_exact(&mut inbuf) {
                     panic!("reading the pipe failed: {e}");
                 }

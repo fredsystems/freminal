@@ -400,6 +400,7 @@ dependencies = [
 name = "filedescriptor"
 version = "0.9.0"
 dependencies = [
+ "conv2",
  "libc",
  "thiserror 2.0.21",
  "windows-sys 0.101.0",

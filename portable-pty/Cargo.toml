@@ -4,6 +4,7 @@ version = "0.10.0"
 # Originally authored by Wez Furlong as part of wezterm; the `authors` key is
 # deprecated by Cargo, so attribution is retained here as a comment.
 edition.workspace = true
+rust-version.workspace = true
 description = "Cross platform pty interface"
 documentation = "https://docs.rs/portable-pty"
 repository = "https://github.com/wezterm/wezterm"

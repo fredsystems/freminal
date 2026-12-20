@@ -3,6 +3,7 @@ use crate::{
     FromRawSocketDescriptor, HandleType, IntoRawFileDescriptor, IntoRawSocketDescriptor,
     OwnedHandle, Pipe, Result, StdioDescriptor,
 };
+use conv2::ValueFrom;
 use std::os::unix::prelude::*;
 
 /// `RawFileDescriptor` is a platform independent type alias for the
@@ -137,9 +138,17 @@ impl OwnedHandle {
         }
     }
 
-    fn non_atomic_dup2(fd: RawFd, dest_fd: RawFd) -> Result<Self> {
-        // SAFETY: `dup2` only reads the two descriptor numbers; the caller of
-        // the unsafe `dup2_impl` accepts that `dest_fd` is replaced.
+    /// Duplicates `fd` onto `dest_fd` with `dup2`, then sets close-on-exec in
+    /// a second step.
+    ///
+    /// # Safety
+    ///
+    /// `dest_fd` is closed and replaced, so the caller must own it or accept
+    /// that every other user of that descriptor number sees a different file.
+    unsafe fn non_atomic_dup2(fd: RawFd, dest_fd: RawFd) -> Result<Self> {
+        // SAFETY: `dup2` is memory-safe for any pair of descriptor numbers (a
+        // bad `fd` is `EBADF`); the one obligation is replacing `dest_fd`,
+        // which this function's contract passes to its caller.
         let duped = unsafe { libc::dup2(fd, dest_fd) };
         if duped == -1 {
             Err(Error::Dup2 {
@@ -195,19 +204,37 @@ impl OwnedHandle {
     #[inline]
     pub(crate) unsafe fn dup2_impl<F: AsRawFileDescriptor>(fd: &F, dest_fd: RawFd) -> Result<Self> {
         let fd = fd.as_raw_file_descriptor();
-        Self::dup2_cloexec(fd, dest_fd)
+        // SAFETY: `dup2_cloexec` requires the caller to own `dest_fd` or
+        // accept its replacement, which is exactly the contract `dup2_impl`
+        // passes on to its own caller.
+        unsafe { Self::dup2_cloexec(fd, dest_fd) }
     }
 
+    /// Duplicates `fd` onto `dest_fd` with close-on-exec set.
+    ///
+    /// # Safety
+    ///
+    /// `dest_fd` is closed and replaced, so the caller must own it or accept
+    /// that every other user of that descriptor number sees a different file.
     #[cfg(not(target_os = "linux"))]
-    fn dup2_cloexec(fd: RawFd, dest_fd: RawFd) -> Result<Self> {
-        Self::non_atomic_dup2(fd, dest_fd)
+    unsafe fn dup2_cloexec(fd: RawFd, dest_fd: RawFd) -> Result<Self> {
+        // SAFETY: the replacement of `dest_fd` is this function's own
+        // contract, which the caller has accepted.
+        unsafe { Self::non_atomic_dup2(fd, dest_fd) }
     }
 
+    /// Duplicates `fd` onto `dest_fd` with close-on-exec set.
+    ///
+    /// # Safety
+    ///
+    /// `dest_fd` is closed and replaced, so the caller must own it or accept
+    /// that every other user of that descriptor number sees a different file.
     #[cfg(target_os = "linux")]
-    fn dup2_cloexec(fd: RawFd, dest_fd: RawFd) -> Result<Self> {
-        // SAFETY: `dup3` only reads the two descriptor numbers and the flag
-        // word; the caller of the unsafe `dup2_impl` accepts that `dest_fd`
-        // is replaced.
+    unsafe fn dup2_cloexec(fd: RawFd, dest_fd: RawFd) -> Result<Self> {
+        // SAFETY: `dup3` is memory-safe for any pair of descriptor numbers (a
+        // bad `fd` is `EBADF`) and a constant flag word; the one obligation
+        // is replacing `dest_fd`, which this function's contract passes to
+        // its caller.
         let duped = unsafe { libc::dup3(fd, dest_fd, libc::O_CLOEXEC) };
 
         if duped == -1 {
@@ -215,7 +242,10 @@ impl OwnedHandle {
             if err.raw_os_error() == Some(libc::EINVAL) {
                 // We may be running on eg: WSL or an old kernel that
                 // doesn't support O_CLOEXEC; fall back.
-                Self::non_atomic_dup2(fd, dest_fd)
+                //
+                // SAFETY: the replacement of `dest_fd` is this function's
+                // own contract, which the caller has accepted.
+                unsafe { Self::non_atomic_dup2(fd, dest_fd) }
             } else {
                 Err(Error::Dup2 {
                     src_fd: fd.into(),
@@ -241,7 +271,7 @@ impl std::io::Read for FileDescriptor {
         // SAFETY: `self.handle.handle` is an open descriptor owned by `self`,
         // and `buf` is a live writable allocation of `buf.len()` bytes.
         let size = unsafe { libc::read(self.handle.handle, buf.as_mut_ptr().cast(), buf.len()) };
-        usize::try_from(size).map_err(|_| std::io::Error::last_os_error())
+        usize::value_from(size).map_err(|_| std::io::Error::last_os_error())
     }
 }
 
@@ -250,7 +280,7 @@ impl std::io::Write for FileDescriptor {
         // SAFETY: `self.handle.handle` is an open descriptor owned by `self`,
         // and `buf` is a live readable allocation of `buf.len()` bytes.
         let size = unsafe { libc::write(self.handle.handle, buf.as_ptr().cast(), buf.len()) };
-        usize::try_from(size).map_err(|_| std::io::Error::last_os_error())
+        usize::value_from(size).map_err(|_| std::io::Error::last_os_error())
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
@@ -392,11 +422,26 @@ impl FileDescriptor {
         // Then we discard/ignore the fd because it is nominally owned by
         // the stdio machinery for the process
         //
-        // SAFETY: redirecting the process's own standard stream is the
-        // documented purpose of `redirect_stdio`; the original stream was
-        // saved in `std_original` above.
+        // SAFETY: `dup2` needs `f` to be an open descriptor and
+        // `std_descriptor` to be a number the caller may replace. `f` is
+        // borrowed and so open for the call; `std_descriptor` is one of the
+        // three standard-stream numbers, which this function exists to
+        // replace, and the stream it held is still reachable through
+        // `std_original`, which the caller gets back.
         let _ = unsafe { Self::dup2(f, std_descriptor) }?.into_raw_fd();
-        Self::no_cloexec(std_descriptor)?;
+        if let Err(err) = Self::no_cloexec(std_descriptor) {
+            // The process is left as it was: put the original stream back
+            // and re-clear close-on-exec, which `dup2` set. Both steps are
+            // best effort because there is no further fallback; the error
+            // from `no_cloexec` is the one reported.
+            //
+            // SAFETY: as above; `std_original` is open and owned by this
+            // function, and `std_descriptor` is the number being restored.
+            let _ =
+                unsafe { Self::dup2(&std_original, std_descriptor) }.map(IntoRawFd::into_raw_fd);
+            let _ = Self::no_cloexec(std_descriptor);
+            return Err(err);
+        }
 
         Ok(std_original)
     }
@@ -534,19 +579,20 @@ use std::time::Duration;
 #[cfg(not(target_os = "macos"))]
 #[doc(hidden)]
 pub fn poll_impl(pfd: &mut [pollfd], duration: Option<Duration>) -> Result<usize> {
-    let nfds = libc::nfds_t::try_from(pfd.len())
+    let nfds = libc::nfds_t::value_from(pfd.len())
         .map_err(|_| Error::Poll(std::io::Error::from(std::io::ErrorKind::InvalidInput)))?;
     // SAFETY: `pfd` is a live, writable slice of `pollfd`, and `nfds` is its
     // length.
     let poll_result =
         unsafe { libc::poll(pfd.as_mut_ptr(), nfds, crate::poll_timeout_ms(duration)) };
-    usize::try_from(poll_result).map_err(|_| Error::Poll(std::io::Error::last_os_error()))
+    usize::value_from(poll_result).map_err(|_| Error::Poll(std::io::Error::last_os_error()))
 }
 
 // macOS has a broken poll(2) implementation, so we introduce a layer to deal with that here
 #[cfg(target_os = "macos")]
 mod macos {
     use super::{Duration, Error, Result, pollfd};
+    use conv2::ValueFrom;
     use libc::{FD_ISSET, FD_SET, FD_SETSIZE, FD_ZERO, POLLERR, POLLIN, POLLOUT, fd_set, timeval};
     use std::os::unix::io::RawFd;
 
@@ -556,7 +602,7 @@ mod macos {
 
     #[inline]
     fn check_fd(fd: RawFd) -> Result<()> {
-        let Ok(index) = usize::try_from(fd) else {
+        let Ok(index) = usize::value_from(fd) else {
             return Err(Error::IllegalFdValue(fd.into()));
         };
         if index >= FD_SETSIZE {
@@ -639,8 +685,8 @@ mod macos {
         // `subsec_micros` is below 1_000_000, so `tv_usec` always fits.
         let mut timeout = match duration {
             Some(d) => Some(timeval {
-                tv_sec: libc::time_t::try_from(d.as_secs()).unwrap_or(libc::time_t::MAX),
-                tv_usec: libc::suseconds_t::try_from(d.subsec_micros()).map_err(|_| {
+                tv_sec: libc::time_t::value_from(d.as_secs()).unwrap_or(libc::time_t::MAX),
+                tv_usec: libc::suseconds_t::value_from(d.subsec_micros()).map_err(|_| {
                     Error::Poll(std::io::Error::from(std::io::ErrorKind::InvalidInput))
                 })?,
             }),
@@ -678,7 +724,7 @@ mod macos {
                 }
             }
 
-            usize::try_from(res).map_err(|_| std::io::Error::last_os_error().into())
+            usize::value_from(res).map_err(|_| std::io::Error::last_os_error().into())
         }
     }
 }
@@ -758,10 +804,9 @@ mod tests {
 
     #[test]
     fn dup_of_a_closed_descriptor_names_it_in_the_error() {
-        let fd = {
-            let pipe = Pipe::new().unwrap();
-            pipe.read.as_raw_fd()
-        };
+        // No process can have this many descriptors open, so the number can
+        // never name a live one.
+        let fd = libc::c_int::MAX;
         let err = OwnedHandle::dup(&fd).unwrap_err();
         assert!(matches!(err, Error::Dup { fd: f, .. } if f == i64::from(fd)));
     }
