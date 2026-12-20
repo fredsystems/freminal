@@ -5021,13 +5021,15 @@ is fixed or becomes a scheduled `102.CN` entry.
     suppressed. *Fix:* return the pump's work to `post_event` and request a repaint when output
     resumed or commands were forwarded; recompute the idle arming after retry-driven output.
     *Tests:* both cases, and a reply-only pump stays quiet. *Scheduling:* this task.
+    *Done (2026-12-20):* `PumpWork` returns the pump's work and `repaint_after_pump` upgrades
+    only `NotRequested`; one `rearm_after_publish` serves the output paths and the retry arm.
   - **102.C49 — Policy and password changes as two events.** *Surface:* a config change sends
     the host capabilities and then the bypass password; a PTY read parsed between them can see
     `ask` with the old password. *Fix:* send the password first, so every interleaving refuses or
-    prompts. *Test:* the order of the two events. *Scheduling:* this task.
+    prompts. *Test:* the order of the two events. *Scheduling:* this task. *Done (2026-12-20).*
   - **102.C50 — The Settings password editor has no tests.** Headless tests for entering,
     replacing and clearing the password, re-syncing after reload or reset, and Apply.
-    *Scheduling:* this task.
+    *Scheduling:* this task. *Done (2026-12-20):* driven through real pointer and key events.
   - **102.C51 — Fuzz harness false positive.** *Surface:* `file_transfer_wire` asserts a name
     of 16 or more bytes is absent from the command's Debug text, but the name
     `compression: None` matches a static field. *Fix:* compare the Debug text of two commands

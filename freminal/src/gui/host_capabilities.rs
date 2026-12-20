@@ -428,6 +428,31 @@ fn broadcast_config_change<'a>(
     }
 }
 
+/// Broadcast everything a config change from `old` to `new` tells the panes:
+/// the bypass password, then the capabilities.
+///
+/// The two are separate events, and a pane's PTY thread can read the program's
+/// output between them. With the password first, that read sees the new
+/// password under the old policy: a policy that is still `off` refuses
+/// whatever the password, and one that is already `ask` prompts or accepts the
+/// new password, which is what the user now has set. Sent the other way round,
+/// a policy just turned to `ask` would be paired with the password the user
+/// had just removed or replaced, and a program that knew it would skip the
+/// prompt.
+fn broadcast_config_changes<'a, W>(
+    windows: W,
+    in_flight: Option<&'a TabManager>,
+    old: &Config,
+    new: &Config,
+    daemon: LinuxDaemon,
+    clipboard: ClipboardBackend,
+) where
+    W: IntoIterator<Item = &'a TabManager> + Clone,
+{
+    broadcast_config_file_transfer_password(windows.clone(), in_flight, old, new);
+    broadcast_config_change(windows, in_flight, old, new, daemon, clipboard);
+}
+
 /// Send `capabilities` to every pane of every tab in `windows` and in
 /// `in_flight` (`InputEvent::HostCapabilitiesChange`).
 ///
@@ -498,19 +523,13 @@ impl FreminalGui {
         daemon: LinuxDaemon,
         current: Option<&PerWindowState>,
     ) {
-        broadcast_config_change(
+        broadcast_config_changes(
             self.windows.values().map(|win| &win.tabs),
             current.map(|win| &win.tabs),
             old,
             new,
             daemon,
             self.clipboard_backend.get(),
-        );
-        broadcast_config_file_transfer_password(
-            self.windows.values().map(|win| &win.tabs),
-            current.map(|win| &win.tabs),
-            old,
-            new,
         );
     }
 
@@ -2594,6 +2613,42 @@ mod tests {
 
         for rx in &rxs {
             assert_eq!(received_passwords(rx), vec![None]);
+        }
+    }
+
+    #[test]
+    fn a_combined_policy_and_password_change_sends_the_password_first() {
+        use freminal_common::config::KittyFileTransferPolicy;
+
+        let mut ids = crate::gui::panes::PaneIdGenerator::new(0);
+        let (in_map, rxs_map) = window_of(&mut ids, 1);
+        let (in_flight, rxs_flight) = window_of(&mut ids, 1);
+        let mut old = config_with_password(Some("old"));
+        old.security.kitty_file_transfer = KittyFileTransferPolicy::Off;
+        let mut new = config_with_password(None);
+        new.security.kitty_file_transfer = KittyFileTransferPolicy::Ask;
+
+        broadcast_config_changes(
+            [&in_map],
+            Some(&in_flight),
+            &old,
+            &new,
+            LinuxDaemon::assumed(),
+            ClipboardBackend::default(),
+        );
+
+        for rx in rxs_map.iter().chain(&rxs_flight) {
+            let events: Vec<InputEvent> = rx.try_iter().collect();
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [
+                        InputEvent::FileTransferBypassChange(None),
+                        InputEvent::HostCapabilitiesChange(_)
+                    ]
+                ),
+                "the password goes first, then the policy: {events:?}"
+            );
         }
     }
 

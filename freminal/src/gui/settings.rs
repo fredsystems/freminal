@@ -4718,4 +4718,194 @@ mod tests {
         );
         assert_eq!(modal.selected_startup_layout(), Some(0));
     }
+    // ── the file-transfer password field ────────────────────────────────────
+
+    /// Draw the password field for one frame under `events`, and return the
+    /// rect of the text `wanted` when it was painted.
+    fn password_frame(
+        ctx: &egui::Context,
+        modal: &mut SettingsModal,
+        events: Vec<egui::Event>,
+        wanted: &str,
+    ) -> Option<egui::Rect> {
+        let raw_input = egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw_input, |ui| modal.show_file_transfer_password_field(ui));
+        let found = output
+            .shapes
+            .iter()
+            .find_map(|clipped| find_text(&clipped.shape, wanted));
+        output.drop_without_applying_deltas();
+        found
+    }
+
+    /// Click into the text box, which is drawn to the right of its label.
+    fn focus_password_box(ctx: &egui::Context, modal: &mut SettingsModal) {
+        const LABEL: &str = "Transfer password:";
+        let label = password_frame(ctx, modal, Vec::new(), LABEL)
+            .unwrap_or_else(|| panic!("{LABEL:?} is drawn"));
+        let pos = egui::pos2(label.right() + 60.0, label.center().y);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        password_frame(ctx, modal, vec![egui::Event::PointerMoved(pos)], LABEL);
+        password_frame(ctx, modal, vec![button(true)], LABEL);
+        password_frame(ctx, modal, vec![button(false)], LABEL);
+    }
+
+    /// Type `text` into the focused box.
+    fn type_into_password_box(ctx: &egui::Context, modal: &mut SettingsModal, text: &str) {
+        password_frame(
+            ctx,
+            modal,
+            vec![egui::Event::Text(text.to_owned())],
+            "Transfer password:",
+        );
+    }
+
+    /// A key press that selects everything in the focused box.
+    fn select_all_in_password_box(ctx: &egui::Context, modal: &mut SettingsModal) {
+        let modifiers = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..egui::Modifiers::NONE
+        };
+        password_frame(
+            ctx,
+            modal,
+            vec![egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: Some(egui::Key::A),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            "Transfer password:",
+        );
+    }
+
+    fn press_backspace_in_password_box(ctx: &egui::Context, modal: &mut SettingsModal) {
+        password_frame(
+            ctx,
+            modal,
+            vec![egui::Event::Key {
+                key: egui::Key::Backspace,
+                physical_key: Some(egui::Key::Backspace),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            "Transfer password:",
+        );
+    }
+
+    fn draft_password(modal: &SettingsModal) -> Option<String> {
+        modal
+            .draft
+            .security
+            .kitty_file_transfer_password
+            .as_ref()
+            .map(|password| password.expose().to_owned())
+    }
+
+    #[test]
+    fn typing_a_password_sets_the_draft() {
+        let mut modal = SettingsModal::new(None);
+        let ctx = egui::Context::default();
+        assert_eq!(draft_password(&modal), None);
+
+        focus_password_box(&ctx, &mut modal);
+        type_into_password_box(&ctx, &mut modal, "hunter2");
+
+        assert_eq!(draft_password(&modal).as_deref(), Some("hunter2"));
+    }
+
+    #[test]
+    fn typing_over_the_password_replaces_it_in_the_draft() {
+        let mut modal = SettingsModal::new(None);
+        modal.draft.security.kitty_file_transfer_password =
+            FileTransferPassword::new("first".to_owned());
+        let ctx = egui::Context::default();
+
+        focus_password_box(&ctx, &mut modal);
+        select_all_in_password_box(&ctx, &mut modal);
+        type_into_password_box(&ctx, &mut modal, "second");
+
+        assert_eq!(draft_password(&modal).as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn emptying_the_box_clears_the_password_in_the_draft() {
+        let mut modal = SettingsModal::new(None);
+        modal.draft.security.kitty_file_transfer_password =
+            FileTransferPassword::new("first".to_owned());
+        let ctx = egui::Context::default();
+
+        focus_password_box(&ctx, &mut modal);
+        select_all_in_password_box(&ctx, &mut modal);
+        press_backspace_in_password_box(&ctx, &mut modal);
+
+        assert_eq!(draft_password(&modal), None);
+        assert_eq!(modal.file_transfer_password_text, "");
+    }
+
+    #[test]
+    fn a_draft_changed_under_the_box_shows_in_the_box() {
+        let mut modal = SettingsModal::new(None);
+        let ctx = egui::Context::default();
+        password_frame(&ctx, &mut modal, Vec::new(), "Transfer password:");
+        assert_eq!(modal.file_transfer_password_text, "");
+
+        // A reload brings a password in.
+        modal.sync_from_config(&{
+            let mut config = Config::default();
+            config.security.kitty_file_transfer_password =
+                FileTransferPassword::new("from-disk".to_owned());
+            config
+        });
+        password_frame(&ctx, &mut modal, Vec::new(), "Transfer password:");
+        assert_eq!(modal.file_transfer_password_text, "from-disk");
+
+        // Restoring defaults takes it out again.
+        modal.sync_from_config(&Config::default());
+        password_frame(&ctx, &mut modal, Vec::new(), "Transfer password:");
+        assert_eq!(modal.file_transfer_password_text, "");
+        assert_eq!(draft_password(&modal), None);
+    }
+
+    #[test]
+    fn apply_writes_the_typed_password_and_clearing_it_removes_it() {
+        let (mut modal, dir) = modal_with_temp_config();
+        let path = dir.path().join("config.toml");
+        let ctx = egui::Context::default();
+
+        focus_password_box(&ctx, &mut modal);
+        type_into_password_box(&ctx, &mut modal, "hunter2");
+        assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
+        let saved = config::load_config(Some(&path)).expect("the saved config loads");
+        assert_eq!(
+            saved
+                .security
+                .kitty_file_transfer_password
+                .as_ref()
+                .map(|password| password.expose().to_owned())
+                .as_deref(),
+            Some("hunter2")
+        );
+
+        select_all_in_password_box(&ctx, &mut modal);
+        press_backspace_in_password_box(&ctx, &mut modal);
+        assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
+        let saved = config::load_config(Some(&path)).expect("the saved config loads");
+        assert_eq!(saved.security.kitty_file_transfer_password, None);
+    }
 }
