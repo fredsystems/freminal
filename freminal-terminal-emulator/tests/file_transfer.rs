@@ -7111,18 +7111,14 @@ fn directory_metadata_is_applied_deepest_first_by_where_the_directories_really_a
 
     let parent = home.join("real/p");
     let parent_mode = mode_of(&parent);
-    // A directory that can be read whatever its mode is not one this can test
-    // with (the superuser): the mode-000 parent cannot block setting the
-    // child, so the order proves nothing.
-    let blocks = std::fs::read_dir(&parent).is_err();
     // Restore search so the temporary home can be removed.
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).expect("restore");
-    if !blocks {
-        return;
-    }
     assert_eq!(parent_mode, 0, "the parent was set last");
-    assert_eq!(mode_of(&parent.join("c")), 0o750, "the child was set first");
+    assert_eq!(mode_of(&parent.join("c")), 0o750, "the child was set");
     assert_eq!(mtime_secs_of(&parent.join("c")), 1_500_000_000);
+    // The superuser can set the child under a mode-000 parent, so as root
+    // these values are right in either order and the test does not prove the
+    // order; for anyone else a parent set first would have blocked the child.
 }
 
 #[test]
@@ -7144,6 +7140,57 @@ fn a_hard_link_to_a_missing_target_does_not_block_a_valid_one_to_the_same_destin
         "the valid link was made"
     );
     assert_eq!(staged_names(rig.home()), Vec::<String>::new());
+}
+
+#[test]
+#[cfg(unix)]
+fn a_hard_link_keeps_the_file_its_target_landed_as_when_an_earlier_link_replaced_the_path() {
+    let mut rig = Rig::accepted("s1", 0);
+    put(&mut rig, "a", "a", b"content of a");
+    put(&mut rig, "b", "b", b"content of b");
+    // `h1` puts b's file over the name `a`; `h2` is to the file that landed
+    // as `a`, which must still be that file and not whatever now has the name.
+    put_link(&mut rig, "h1", "a", "link", "fid:b");
+    put_link(&mut rig, "h2", "c", "link", "fid:a");
+    let _ = rig.replies();
+
+    let _ = finish(&mut rig);
+
+    let home = rig.home();
+    assert_eq!(
+        std::fs::read(home.join("a")).expect("read"),
+        b"content of b"
+    );
+    assert_eq!(
+        std::fs::read(home.join("c")).expect("read"),
+        b"content of a"
+    );
+    assert_eq!(inode_of(&home.join("a")), inode_of(&home.join("b")));
+    assert_eq!(staged_names(home), Vec::<String>::new());
+}
+
+#[test]
+#[cfg(unix)]
+fn two_hard_links_that_swap_two_names_follow_identity_and_leave_no_staged_name() {
+    let mut rig = Rig::accepted("s1", 0);
+    put(&mut rig, "a", "a", b"content of a");
+    put(&mut rig, "b", "b", b"content of b");
+    put_link(&mut rig, "h1", "a", "link", "fid:b");
+    put_link(&mut rig, "h2", "b", "link", "fid:a");
+    let _ = rig.replies();
+
+    let _ = finish(&mut rig);
+
+    let home = rig.home();
+    assert_eq!(
+        std::fs::read(home.join("a")).expect("read"),
+        b"content of b"
+    );
+    assert_eq!(
+        std::fs::read(home.join("b")).expect("read"),
+        b"content of a"
+    );
+    assert_eq!(staged_names(home), Vec::<String>::new());
 }
 
 #[test]

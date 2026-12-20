@@ -20,7 +20,7 @@
 //!
 //! Links and metadata follow the same rule. A hard link or symlink is created
 //! under a temporary name beside its destination and renamed over it
-//! ([`replace_with_hard_link`], [`replace_with_symlink`]), so an existing
+//! ([`stage_hard_link`] and [`land_staged_link`], [`replace_with_symlink`]), so an existing
 //! entry is replaced and never written through. A file's permissions and
 //! modification time are set on its open temporary file before the rename,
 //! and a directory's on a handle opened without following symlinks and

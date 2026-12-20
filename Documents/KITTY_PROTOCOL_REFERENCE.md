@@ -3184,8 +3184,10 @@ Caps and resources:
   bytes on 64-bit Linux); the text goes back as each name is visited, the slots when the
   directory is done, and a name that does not fit cuts the directory as the entry cap does. A
   listing that is walked while others hold memory gets only the room that is left, and gives
-  its share back when its session ends. A capped listing ends with `EINVAL:Too many files` instead of `OK`; kitty has no cap. The
-  pane's worst case for listings is that 64 MiB budget, however many sessions hold one.
+  its share back when its session ends. A capped listing ends with `EINVAL:Too many files`
+  instead of `OK`; kitty has no cap. The budget bounds the bytes charged (path text and the
+  fixed per-entry and per-name costs), however many sessions hold one. The allocator's own
+  overhead and the spare capacity of the lists come on top of it.
 - **Queued replies are capped per session at 1,024 replies and 1 MiB** (the bytes counted
   are what the replies write, `5113;ac=...` without the OSC framing). This is the replies queued
   in answer to the client's commands, such as errors for a duplicate `fid` or a refused data

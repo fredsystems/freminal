@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 
 use freminal_common::buffer_states::file_transfer::{FtError, SafeString};
 
-use super::fs_links::{relative_link_target, replace_with_hard_link, replace_with_symlink};
+use super::fs_links::{
+    StagedLink, land_staged_link, relative_link_target, replace_with_symlink, stage_hard_link,
+};
 use super::fs_metadata::{apply_directory_metadata, apply_symlink_mtime};
 use super::fs_write::{DestinationRoot, DirectoryKey, DirectoryOrigin};
 use super::send::{Entry, FileTable, LinkSource, Placement, SendFile};
@@ -130,13 +132,24 @@ fn land_files(table: FileTable, failures: &mut CommitFailures) -> Landed {
     landed
 }
 
-/// Make the hard links. A link whose target was not renamed into place is not
-/// made, and does not count as naming its destination. The link replaces what is at its destination and never writes
-/// through it. A destination named by more than one entry is linked once: a
-/// second link made over the first is a rename between two names of one
-/// inode, which does nothing and leaves its temporary name behind.
+/// Make the hard links, each to the file its target landed as.
+///
+/// A link whose target was not renamed into place is not made, and does not
+/// count as naming its destination. The link replaces what is at its
+/// destination and never writes through it. A destination named by more than
+/// one entry is linked once: a second link made over the first is a rename
+/// between two names of one inode, which does nothing and leaves its
+/// temporary name behind.
+///
+/// This is done in two passes so that a link keeps the identity of its
+/// target. First every link is made under a temporary name beside its
+/// destination, while each landed path still names its own file; only then are
+/// they renamed into place, in order. Linking each in turn from the path would
+/// let an earlier link that replaced a landed path redirect a later one to the
+/// wrong file.
 fn make_hard_links(landed: &Landed, failures: &mut CommitFailures) {
-    let mut linked: HashSet<&Path> = HashSet::new();
+    let mut claimed: HashSet<&Path> = HashSet::new();
+    let mut staged: Vec<(StagedLink, &Path)> = Vec::new();
     for (place, target) in &landed.hard_links {
         let Some(existing) = landed.files.get(target) else {
             failures.note("hard link target missing");
@@ -144,7 +157,7 @@ fn make_hard_links(landed: &Landed, failures: &mut CommitFailures) {
         };
         // Claimed only once the target is known, so a link to a missing target
         // does not keep a valid one to the same destination from being made.
-        if !linked.insert(place.canonical.as_path()) {
+        if !claimed.insert(place.canonical.as_path()) {
             continue;
         }
         // Renaming a link over the file it links to leaves a stray link
@@ -153,7 +166,13 @@ fn make_hard_links(landed: &Landed, failures: &mut CommitFailures) {
             failures.note("hard link onto its own target");
             continue;
         }
-        if replace_with_hard_link(existing, &place.canonical).is_err() {
+        match stage_hard_link(existing, &place.canonical) {
+            Ok(link) => staged.push((link, place.canonical.as_path())),
+            Err(_) => failures.note("hard link"),
+        }
+    }
+    for (link, destination) in staged {
+        if land_staged_link(link, destination).is_err() {
             failures.note("hard link");
         }
     }

@@ -5122,7 +5122,8 @@ is fixed or becomes a scheduled `102.CN` entry.
     through a link, never fail the save). *Fix:* keep the ruling; after the write, when the
     config holds a password and the opened file grants group or other access, log one `warn!`
     without the path. *Test:* the link case warns, a private file does not (log capture).
-    *Scheduling:* this task.
+    *Scheduling:* this task. *Done (2026-12-20):* tested through the decision function
+    `password_is_exposed` (the crate has no log capture).
   - **102.C58 — Hard links resolve their target by path.** *Surface:* `landed.files` maps a
     `fid` to the path it landed at, and each link is made from that path when its turn comes, so
     an earlier link that replaced the path redirects a later one (`put a`, `put b`, link `h1` at
@@ -5132,22 +5133,27 @@ is fixed or becomes a scheduled `102.CN` entry.
     destination's directory while each landed path still names its own file, then rename them
     into place in order; a staged name whose destination already is that file is deleted
     instead of renamed. *Tests:* both reproducers (content by identity, no staged name left), and
-    the existing hard-link tests unchanged. *Scheduling:* this task.
+    the existing hard-link tests unchanged. *Scheduling:* this task. *Done (2026-12-20):* `stage_hard_link` and
+    `land_staged_link`; both reproducers fail on the old order. Windows renames replace, so a
+    same-file destination leaves no name there either (not run on Windows).
   - **102.C59 — The overflow test does not overflow.** *Surface:* the test of the session ended
     at the cap went through the duplicate-`send` path, which removes the session itself, so it
     passes if `end_overflowed` stops withdrawing the prompt. *Fix:* push the 1,025th reply through
     the real reply path, run `end_overflowed`, assert the session ended and the prompt was
-    withdrawn; keep the duplicate-start case as its own test. *Scheduling:* this task.
+    withdrawn; keep the duplicate-start case as its own test. *Scheduling:* this task. *Done
+    (2026-12-20):* both fail without the withdrawal.
   - **102.C60 — The ordering test's early return skips the metadata assertions.** *Fix:* the
     parent's and child's mode and the child's mtime are asserted unconditionally; only the
     check that the order mattered is skipped when the process can read a mode-`000` directory.
-    *Scheduling:* this task.
+    *Scheduling:* this task. *Done (2026-12-20):* every assertion is unconditional; as root the
+    test still runs and simply does not prove the order (commented).
   - **102.C61 — An iteration error in a requested directory is only logged.** *Surface:* a
     `ReadDir::next` error while listing a requested root ends its entries silently, so the
     request succeeds with entries left out. *Fix:* fail the requested root as a `read_dir`
     failure does (uniform reply); the nested case stays silent (kitty parity, accepted). *Test:*
     through a fault-injection seam on the walk's directory reader if no real error can be
-    produced. *Scheduling:* this task.
+    produced. *Scheduling:* this task. *Done (2026-12-20):* `DirReader` with a `cfg(test)` fault set;
+    frames carry `FrameOrigin`; a failed requested root gives back its charges and is failed.
   - **102.C62 — A config parse error can print the transfer password (outside the diff).**
     *Surface:* `ConfigError::Parse` and `ConfigError::ParseStr` keep `toml::de::Error`, whose
     display includes the offending source line; a line holding `kitty_file_transfer_password`
@@ -5156,7 +5162,15 @@ is fixed or becomes a scheduled `102.CN` entry.
     and the line and column, never the source text, and make sure no deserialisation message
     echoes the password. *Test:* an invalid `kitty_file_transfer` next to a password in an
     inline table, and an invalid password value: the rendered error has the position and no
-    password. *Scheduling:* this task.
+    password. *Scheduling:* this task. *Done (2026-12-20):* `ParseDetail` (message, line, column);
+    the password deserialiser's error is a fixed text (serde's quoted the value). The inline-table
+    test uses `allow_window_ops = "bogus"`, since a bad `kitty_file_transfer` loads leniently.
+  - **102.C63 — The listing budget bounds what is charged, not all memory.** *Surface:* each
+    buffered name is charged its text and one slot, but the name list can hold spare capacity,
+    so the reference's "worst case is that 64 MiB budget" overstates. *Fix:* say the budget
+    bounds the bytes charged (path text and fixed per-entry and per-name costs); allocator and
+    spare capacity come on top. No code change unless one is trivial. *Scheduling:* this task. *Done
+    (2026-12-20):* wording only.
   - **Q102.11 — Cap on queued session replies (CodeRabbit 4995004036; maintainer).** After
     consent, a client that stops reading and keeps sending duplicate `fid`s (send) or refused
     data requests (receive) grows `SessionReplies` without limit, about one byte per byte

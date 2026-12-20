@@ -489,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_over_the_cap_is_ended_like_an_expired_one_and_its_prompt_is_withdrawn() {
+    fn a_duplicate_start_with_a_full_queue_ends_the_session_and_withdraws_its_prompt() {
         let mut rig = BlockedReader::new();
         rig.feed("ac=send;id=s1");
         // Before the user has answered, queue replies by the one route open to
@@ -514,5 +514,52 @@ mod tests {
 
         assert_eq!(rig.sessions(), 0, "the session ended");
         assert_eq!(rig.withdrawals(), 1, "its prompt was taken back");
+    }
+    #[test]
+    fn a_reply_over_the_cap_ends_the_session_and_withdraws_its_prompt() {
+        use freminal_common::buffer_states::file_transfer::FtQuiet;
+
+        use crate::terminal_handler::file_transfer::FtCtx;
+
+        let mut rig = BlockedReader::new();
+        rig.feed("ac=send;id=s1");
+        let key = rig.key.expect("the session has a key");
+        assert_eq!(rig.sessions(), 1, "it waits for the user's answer");
+        assert_eq!(rig.withdrawals(), 0);
+
+        let handler = &mut rig.handler;
+        let mut ctx = FtCtx::new(
+            &mut handler.consent_requests,
+            &mut handler.window_commands,
+            &mut handler.paced_replies,
+        );
+        // Through the path every session reply takes, up to the cap.
+        for n in 0..MAX_QUEUED_REPLIES {
+            ctx.reply(key, FtQuiet::Verbose, error_for(&format!("f{n}")));
+        }
+        assert!(ctx.overflowed.is_empty(), "the cap itself still fits");
+        assert_eq!(handler.file_transfers.sessions.len(), 1);
+
+        // The next one does not, and the session is ended.
+        ctx.reply(key, FtQuiet::Verbose, error_for("one-too-many"));
+        assert_eq!(ctx.overflowed, vec![key]);
+        handler.file_transfers.end_overflowed(&mut ctx);
+
+        assert!(handler.file_transfers.sessions.is_empty());
+        let withdrawn = handler
+            .window_commands
+            .iter()
+            .filter(|command| matches!(command, WindowManipulation::WithdrawConsent(_)))
+            .count();
+        assert_eq!(withdrawn, 1, "its prompt was taken back");
+        let held = handler
+            .paced_replies
+            .source_mut::<SessionReplies>(ProtocolOwner::FileTransfer(key))
+            .map(|source| source.queued_replies().0);
+        assert_eq!(
+            held,
+            Some(MAX_QUEUED_REPLIES),
+            "what was queued still goes out"
+        );
     }
 }

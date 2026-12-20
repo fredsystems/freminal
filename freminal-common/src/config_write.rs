@@ -91,7 +91,28 @@ fn open_and_write(
         tighten(&file, target);
     }
     file.write_all(text.as_bytes())?;
+    // The save is never refused for the mode, so a password that ends up in a
+    // file others can read (a link followed, a mode that could not be
+    // changed) is said once, with neither the path nor the password.
+    if password_is_exposed(&file, contents) {
+        tracing::warn!(
+            "the config file holds the file-transfer password and other users can read it"
+        );
+    }
     Ok(())
+}
+
+/// Whether the open `file` holds a password and grants its group or others any
+/// access. Asked of the handle that was written, so it describes the file the
+/// text went to, whatever the path led through.
+#[cfg(unix)]
+fn password_is_exposed(file: &std::fs::File, contents: ConfigContents) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    contents == ConfigContents::HoldsPassword
+        && file
+            .metadata()
+            .is_ok_and(|meta| meta.permissions().mode() & 0o077 != 0)
 }
 
 /// Make the open `file`, found at `target` before it was opened, readable by
@@ -256,6 +277,43 @@ mod tests {
         )
         .expect("write");
         assert_eq!(mode(&real), 0o644);
+    }
+
+    #[test]
+    fn a_password_in_a_file_others_can_read_is_reported_and_one_in_a_private_file_is_not() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let open = |path: &Path| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .expect("open")
+        };
+        let real = dir.path().join("real.toml");
+        std::fs::write(&real, "").expect("write");
+        set_mode(&real, 0o644);
+        let link = dir.path().join("config.toml");
+        symlink(&real, &link).expect("symlink");
+
+        // Through a link, whose target's mode is never changed.
+        assert!(password_is_exposed(
+            &open(&link),
+            ConfigContents::HoldsPassword
+        ));
+        // Without a password the mode is no concern.
+        assert!(!password_is_exposed(
+            &open(&real),
+            ConfigContents::NoPassword
+        ));
+        set_mode(&real, 0o600);
+        assert!(!password_is_exposed(
+            &open(&real),
+            ConfigContents::HoldsPassword
+        ));
+        set_mode(&real, 0o640);
+        assert!(password_is_exposed(
+            &open(&real),
+            ConfigContents::HoldsPassword
+        ));
     }
 
     #[test]

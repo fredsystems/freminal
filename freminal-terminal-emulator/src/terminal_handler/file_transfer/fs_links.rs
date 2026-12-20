@@ -24,20 +24,57 @@ fn parent_of(destination: &Path) -> Result<&Path, FtError> {
     destination.parent().ok_or(FtError::WriteFailed)
 }
 
-/// Make `destination` a hard link to the existing file `existing`, replacing
-/// whatever is there.
+/// A hard link made under a temporary name beside its destination, not yet in
+/// place. Dropping it deletes the temporary name.
+pub type StagedLink = tempfile::NamedTempFile<()>;
+
+/// Make a hard link to the existing file `existing` under a temporary name in
+/// the directory of `destination`, ready to be put over it by
+/// [`land_staged_link`].
 ///
-/// The link is created under a temporary name in the destination's directory
-/// and renamed over it, so an existing file or symlink at the destination is
-/// replaced and nothing is written through it.
-pub fn replace_with_hard_link(existing: &Path, destination: &Path) -> Result<(), FtError> {
+/// The link holds the file's identity from now on: whatever happens to the
+/// path `existing` afterwards, the link is to the file that was there.
+pub fn stage_hard_link(existing: &Path, destination: &Path) -> Result<StagedLink, FtError> {
     let dir = parent_of(destination)?;
-    let link = tempfile::Builder::new()
+    tempfile::Builder::new()
         .prefix(STAGED_PREFIX)
         .make_in(dir, |temp| std::fs::hard_link(existing, temp))
-        .map_err(|e| write_failed("create hard link", &e))?;
+        .map_err(|e| write_failed("create hard link", &e))
+}
+
+/// Put the staged `link` over `destination`, replacing an existing file or
+/// symlink there and writing through nothing.
+///
+/// Renaming a name over another name of the same file does nothing and leaves
+/// the temporary name behind, so on Unix a destination that already is the
+/// file the link is to is left as it is and the temporary name is deleted.
+pub fn land_staged_link(link: StagedLink, destination: &Path) -> Result<(), FtError> {
+    #[cfg(unix)]
+    if is_same_file(link.path(), destination) {
+        return Ok(());
+    }
     link.persist(destination)
+        .map(|_file| ())
         .map_err(|e| write_failed("rename", &e.error))
+}
+
+/// Whether `staged` and `destination` are the same file (the device and inode
+/// are equal), and `destination` is not a symlink to something else.
+#[cfg(unix)]
+fn is_same_file(staged: &Path, destination: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    match (
+        std::fs::symlink_metadata(staged),
+        std::fs::symlink_metadata(destination),
+    ) {
+        (Ok(staged), Ok(destination)) => {
+            !destination.file_type().is_symlink()
+                && staged.dev() == destination.dev()
+                && staged.ino() == destination.ino()
+        }
+        _ => false,
+    }
 }
 
 /// Make `destination` a symbolic link to `target`, replacing whatever is
@@ -161,6 +198,12 @@ mod tests {
         let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let root = DestinationRoot::new(dir.path()).expect("root");
         (dir, root)
+    }
+
+    /// A hard link made and put in place at once.
+    #[cfg(unix)]
+    fn replace_with_hard_link(existing: &Path, destination: &Path) -> Result<(), FtError> {
+        land_staged_link(stage_hard_link(existing, destination)?, destination)
     }
 
     // ---- link targets ----

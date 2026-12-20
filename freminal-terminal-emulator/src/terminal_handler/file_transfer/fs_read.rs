@@ -826,6 +826,71 @@ enum NamesRead {
     Cut,
 }
 
+/// Whether a directory being walked is one the client asked for or one found
+/// inside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameOrigin {
+    /// A requested path: failing to read it fails the request.
+    Requested,
+    /// Found inside a requested directory: failing to read it is not an error
+    /// of the walk.
+    Nested,
+}
+
+/// An open directory the walk reads names from.
+///
+/// It is [`ReadDir`] and nothing more, except that a test can make the first
+/// read of one directory fail (see `inject_read_fault`), since no portable
+/// way exists to make a real one do that.
+struct DirReader {
+    inner: ReadDir,
+    #[cfg(test)]
+    fault: ReadFault,
+}
+
+/// Whether the next read of a [`DirReader`] is made to fail.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadFault {
+    None,
+    Pending,
+}
+
+impl DirReader {
+    fn open(path: &Path) -> std::io::Result<Self> {
+        Ok(Self {
+            inner: fs::read_dir(path)?,
+            #[cfg(test)]
+            fault: if read_fault_set().contains(path) {
+                ReadFault::Pending
+            } else {
+                ReadFault::None
+            },
+        })
+    }
+
+    fn next(&mut self) -> Option<std::io::Result<fs::DirEntry>> {
+        #[cfg(test)]
+        if self.fault == ReadFault::Pending {
+            self.fault = ReadFault::None;
+            return Some(Err(std::io::Error::other("injected")));
+        }
+        self.inner.next()
+    }
+}
+
+/// The directories, by path, whose first read fails in this test's thread.
+#[cfg(test)]
+fn read_fault_set() -> std::collections::HashSet<PathBuf> {
+    READ_FAULTS.with(|faults| faults.borrow().clone())
+}
+
+#[cfg(test)]
+thread_local! {
+    static READ_FAULTS: std::cell::RefCell<std::collections::HashSet<PathBuf>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
 /// A directory being walked.
 struct Frame {
     /// The position of the directory's own entry.
@@ -834,7 +899,9 @@ struct Frame {
     spec: usize,
     path: PathBuf,
     /// The open directory, while its names are still being read.
-    reader: Option<ReadDir>,
+    reader: Option<DirReader>,
+    /// Whether the client asked for the directory.
+    origin: FrameOrigin,
     /// The names found so far; sorted once the directory has been read, so the
     /// order of a listing does not depend on the filesystem.
     names: Vec<OsString>,
@@ -993,6 +1060,28 @@ impl Traversal {
         }
     }
 
+    /// Fail the requested path whose directory is at the top of the stack,
+    /// because reading its names went wrong: nothing of it is listed.
+    ///
+    /// Its names have only just been read, so none was visited and its own
+    /// entry is the last one listed. What it was charged goes back.
+    fn fail_requested_directory(&mut self) {
+        let Some(frame) = self.stack.pop() else {
+            return;
+        };
+        self.hold.release(frame.charged);
+        self.pending_names = self.pending_names.saturating_sub(frame.names.len());
+        if self.entries.len() == frame.directory.saturating_add(1)
+            && let Some(entry) = self.entries.pop()
+        {
+            let bytes = u64::value_from(entry.path.as_os_str().len())
+                .unwrap_or(u64::MAX)
+                .saturating_add(entry_record_bytes());
+            self.hold.release(bytes);
+        }
+        self.failed.push(frame.spec);
+    }
+
     /// One step in the directory at the top of the stack: read one more name,
     /// or visit the next one, or finish the directory.
     fn step_directory(&mut self, budget: &mut StepBudget) {
@@ -1011,6 +1100,12 @@ impl Traversal {
                         "OSC 5113 listing: read directory failed: {:?}",
                         error.kind()
                     );
+                    // A requested directory that cannot be read through is a
+                    // failed request, as one that cannot be opened is; one
+                    // inside it is skipped in silence, as kitty does.
+                    if frame.origin == FrameOrigin::Requested {
+                        self.fail_requested_directory();
+                    }
                 }
                 Some(Ok(found)) => {
                     let name = found.file_name();
@@ -1095,7 +1190,7 @@ impl Traversal {
         // for kitty; one inside it is skipped in silence, the walk goes on.
         let reader = if kind == FtFileType::Directory {
             budget.spend();
-            match fs::read_dir(&path) {
+            match DirReader::open(&path) {
                 Ok(reader) => Some(reader),
                 Err(error) => {
                     tracing::debug!(
@@ -1140,6 +1235,11 @@ impl Traversal {
                 spec,
                 path: path.clone(),
                 reader: Some(reader),
+                origin: if parent.is_none() {
+                    FrameOrigin::Requested
+                } else {
+                    FrameOrigin::Nested
+                },
                 names: Vec::new(),
                 charged: 0,
                 coverage: NamesRead::All,
@@ -2351,6 +2451,63 @@ mod tests {
             listing.hold.held(),
             charged(&listing, listing.entries.len()),
             "only the listed entries are held, no buffered name"
+        );
+    }
+
+    /// Make the first read of the directory `path` fail, for the walks this
+    /// test thread starts.
+    fn inject_read_fault(path: &Path) {
+        READ_FAULTS.with(|faults| {
+            faults.borrow_mut().insert(path.to_path_buf());
+        });
+    }
+
+    #[test]
+    fn a_requested_directory_whose_reading_fails_part_way_fails_its_request() {
+        let home = tempdir().expect("home");
+        let broken = home.path().join("broken");
+        fs::create_dir_all(broken.join("sub")).expect("dirs");
+        fs::write(broken.join("a.txt"), b"a").expect("file");
+        let fine = home.path().join("fine");
+        fs::create_dir(&fine).expect("dir");
+        fs::write(fine.join("b.txt"), b"b").expect("file");
+        inject_read_fault(&broken);
+
+        let listing = walk(&[&broken, &fine]);
+
+        assert_eq!(listing.failed, [0], "the request whose reading failed");
+        assert_eq!(
+            names(&listing),
+            ["fine", "b.txt"],
+            "nothing of it is listed"
+        );
+        assert_eq!(
+            listing.hold.held(),
+            charged(&listing, listing.entries.len()),
+            "what it was charged went back"
+        );
+        assert_eq!(listing.completeness, Completeness::Complete);
+    }
+
+    #[test]
+    fn a_nested_directory_whose_reading_fails_part_way_stays_silent() {
+        let home = tempdir().expect("home");
+        let top = home.path().join("top");
+        let nested = top.join("nested");
+        fs::create_dir_all(&nested).expect("dirs");
+        fs::write(top.join("a.txt"), b"a").expect("file");
+        fs::write(nested.join("inner.txt"), b"i").expect("file");
+        inject_read_fault(&nested);
+
+        let listing = walk(&[&top]);
+
+        assert!(listing.failed.is_empty(), "the request still succeeds");
+        let listed = names(&listing);
+        assert!(listed.contains(&"a.txt".to_owned()), "{listed:?}");
+        assert!(listed.contains(&"nested".to_owned()), "{listed:?}");
+        assert_eq!(
+            listing.hold.held(),
+            charged(&listing, listing.entries.len())
         );
     }
 

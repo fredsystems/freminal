@@ -771,7 +771,11 @@ fn deserialize_file_transfer_password<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    let raw = Option::<String>::deserialize(deserializer)?;
+    // The serde message for a value of the wrong type quotes the value, and
+    // this one may be a password, so the failure says only what was expected.
+    let raw = Option::<String>::deserialize(deserializer).map_err(|_| {
+        <D::Error as serde::de::Error>::custom("the file-transfer password must be a string")
+    })?;
     Ok(raw.and_then(FileTransferPassword::new))
 }
 
@@ -2118,7 +2122,9 @@ impl Config {
     /// the config schema, or [`ConfigError::Validation`] if the resulting
     /// configuration is out of range.
     pub fn from_toml_str(contents: &str) -> Result<Self, ConfigError> {
-        let partial = parse_partial(contents).map_err(|source| ConfigError::ParseStr { source })?;
+        let partial = parse_partial(contents).map_err(|error| ConfigError::ParseStr {
+            detail: ParseDetail::new(&error, contents),
+        })?;
         let mut cfg = Self::default();
         cfg.apply_partial(partial);
         cfg.shell.sanitize_term(&mut Vec::new());
@@ -2357,6 +2363,48 @@ impl Config {
 // ---------------------------------------------------------------------------------------------
 //  Errors
 // ---------------------------------------------------------------------------------------------
+/// Where in a config text a parse failed, and why, without any of its text.
+///
+/// `toml::de::Error` displays a snippet of the offending line, and a line of a
+/// config can hold the file-transfer password. This keeps the parser's message
+/// and the position and drops the snippet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseDetail {
+    message: String,
+    /// 1-based line and column of the start of the error, when it has a span.
+    position: Option<(usize, usize)>,
+}
+
+impl ParseDetail {
+    fn new(error: &toml::de::Error, source: &str) -> Self {
+        let position = error.span().map(|span| {
+            let mut start = span.start.min(source.len());
+            while !source.is_char_boundary(start) {
+                start -= 1;
+            }
+            let before = &source[..start];
+            let line = before.matches('\n').count() + 1;
+            let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+            (line, before[line_start..].chars().count() + 1)
+        });
+        Self {
+            message: error.message().to_owned(),
+            position,
+        }
+    }
+}
+
+impl std::fmt::Display for ParseDetail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.position {
+            Some((line, column)) => {
+                write!(f, "line {line}, column {column}: {}", self.message)
+            }
+            None => f.write_str(&self.message),
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("I/O error reading {path}: {source}")]
@@ -2366,18 +2414,11 @@ pub enum ConfigError {
         source: std::io::Error,
     },
 
-    #[error("TOML parse error in {path}: {source}")]
-    Parse {
-        path: PathBuf,
-        #[source]
-        source: toml::de::Error,
-    },
+    #[error("TOML parse error in {path}: {detail}")]
+    Parse { path: PathBuf, detail: ParseDetail },
 
-    #[error("TOML parse error: {source}")]
-    ParseStr {
-        #[source]
-        source: toml::de::Error,
-    },
+    #[error("TOML parse error: {detail}")]
+    ParseStr { detail: ParseDetail },
 
     #[error("Invalid configuration: {0}")]
     Validation(String),
@@ -2676,9 +2717,9 @@ fn load_partial(path: &Path, warnings: &mut Vec<String>) -> Result<ConfigPartial
 
     collect_deprecated_key_warnings(path, &contents, warnings);
 
-    parse_partial(&contents).map_err(|source| ConfigError::Parse {
+    parse_partial(&contents).map_err(|error| ConfigError::Parse {
         path: path.to_path_buf(),
-        source,
+        detail: ParseDetail::new(&error, &contents),
     })
 }
 
@@ -4789,6 +4830,31 @@ mode = "both"
                 "expected macos_option_as_alt = {text:?} in:\n{toml_str}"
             );
         }
+    }
+
+    #[test]
+    fn a_parse_error_shows_a_line_and_column_and_never_the_password() {
+        let inline = "version = 1\n\nsecurity = { allow_window_ops = \"bogus\", kitty_file_transfer_password = \"SECRET-PW\" }\n";
+        let err = Config::from_toml_str(inline).expect_err("bogus policy");
+        let shown = err.to_string();
+        assert!(matches!(err, ConfigError::ParseStr { .. }), "{shown}");
+        assert!(shown.contains("line 3, column "), "{shown}");
+        assert!(!shown.contains("SECRET-PW"), "{shown}");
+        assert!(!format!("{err:?}").contains("SECRET-PW"));
+
+        // A password of the wrong type: its value must not be quoted either.
+        let wrong = "[security]\nkitty_file_transfer_password = [\"SECRET-PW\"]\n";
+        let shown = Config::from_toml_str(wrong)
+            .expect_err("an array is not a password")
+            .to_string();
+        assert!(shown.contains("line 2, column "), "{shown}");
+        assert!(!shown.contains("SECRET-PW"), "{shown}");
+
+        let number = "[security]\nkitty_file_transfer_password = 987654\n";
+        let shown = Config::from_toml_str(number)
+            .expect_err("a number is not a password")
+            .to_string();
+        assert!(!shown.contains("987654"), "{shown}");
     }
 
     #[test]
