@@ -6144,6 +6144,8 @@ entry.
   that the id the present record uses equals the counter after the increment.
 - **Prohibitions:** no change to what the counter counts or to the flush cadence.
 - **Stop:** `frame-profiling` clippy and tests green.
+- **Done (2026-12-20, `2eed13d2`).** `FrameProfile::frame_id_in_progress` names the frame in the
+  `present` record; `count_frame` increments and returns the same id for `FrameTimes`.
 
 ### 205.2 — An empty `Partial` pass merges as `Full` (CodeRabbit 4994376368)
 
@@ -6155,6 +6157,8 @@ entry.
   empty-then-empty, empty-then-`None`), failing before the fix.
 - **Prohibitions:** no change to `decide_partial_present` or `DamageHistory`.
 - **Stop:** `freminal-windowing` tests green.
+- **Done (2026-12-20, `2eed13d2`).** An empty `Partial` on either side merges as `Full`; the
+  five-order test failed before the fix (`empty then rects` came out `Partial`).
 
 ### 205.3 — Rows a settled atlas shortfall left out are presented when drawn (CodeRabbit 4994376389)
 
@@ -6170,6 +6174,12 @@ entry.
   and under a scroll offset; an idle settled pane requests no repaint.
 - **Prohibitions:** no `Full` damage for this case; no change to the retry rule itself.
 - **Stop:** `cargo xtask test` green.
+- **Done (2026-12-20, `a799691e`, review fixes `788e3b09`).** `AtlasShortfall::Settled` keeps the
+  left-out rows as `LeftOutRow::{Row(RowNumber), Fold(CommandBlockId)}`, translated through the
+  reflow log; a later build damages the remembered rows it draws through a `revived_rows` span.
+  Tests (unshifted, fold, fold placeholder, fold with history, scroll offset, fold with scroll
+  offset, partial room) failed before the fix; an idle settled pane requests no frame. The
+  reflow-log gap residual is 205.C1.
 
 ### 205.4 — The GPU model paints the way production does (CodeRabbit 4994376395)
 
@@ -6183,6 +6193,11 @@ entry.
 - **Prohibitions:** if the workload exposes a stale foreground on the cursor-only path, stop and
   report before fixing.
 - **Stop:** tests green, or a reported defect.
+- **Done (2026-12-20, `f40a6790`, review fix `788e3b09`).** `#[cfg(test)]`
+  `PaneRenderCache::last_frame_rebuild_branch` (`RebuildBranch`), read by
+  `ShowHarness::rebuild_branch`; the model paints by it. The new workload (a block finishing
+  while only the cursor moves) takes the cursor-only branch with `Region` damage and passes: no
+  production defect. It fails against the old damage-based paint selection.
 
 ### 205.5 — The gutter-off test asserts its region (CodeRabbit 4994376397)
 
@@ -6194,11 +6209,38 @@ entry.
   damage (the style-change merge skipped).
 - **Prohibitions:** no production change.
 - **Stop:** test green.
+- **Done (2026-12-20, `f40a6790`).** Asserts `Region` and strip coverage; fails with the
+  style-change merge skipped (`got Unchanged`), where the old assertion passed.
 
 ### 205.6 — Review
 
 A `reviewer` pass over the task diff. Every finding is fixed or becomes a `205.CN` entry.
 
+- **Done (2026-12-20, fixes in `788e3b09`).** No blocking findings.
+  - R1 (fragment described only this task's piece): rewritten to the change since v0.13.2.
+  - R2 (revived rows rode in `text_override_rows`): own `revived_rows` span and unit test.
+  - R3 (remembered rows forgotten on any reflow; doc claimed a reflow repaints the pane):
+    rows now translated through the reflow log; a log gap still forgets them (205.C1).
+  - R4 (test branch record not reset on skipped frames): reset beside `is_cursor_only`.
+  - R5 (workload could not fail against the old model): `frame()` returns its `Paint`; the
+    widened frame is asserted cursor-only.
+  - R6 (no fold-placeholder or partial-room coverage): both added.
+  - R7 (plan bookkeeping, Task 104 still "In progress"): done notes added; Task 104 marked
+    Complete in `MASTER_PLAN.md`. The v0.13.3 roadmap row is Task 197's to edit.
+  - R8 (205.1 test checks the helpers, not the call sites): no change; the reviewer confirmed
+    nothing returns between the two records.
+
 ### Task 205 cleanup entries
 
-None yet.
+- **205.C1 — Remembered left-out rows are lost across a reflow-log gap.** Surface: 205.6
+  review (R3), against `788e3b09`. Impact: if the reflow log no longer reaches back to the
+  build that settled (a reset invalidated it, or a frame followed reflows on a snapshot that
+  was not rendered and the log was pruned) and the dimensions are unchanged, a row the
+  settled build left out and a later build draws is presented only when its row next
+  changes. That was the behaviour for every settled row before this task, so nothing
+  regresses. Scope of fix: the gap arm of `AtlasShortfall::left_out`. Approach: either accept
+  it, or damage the pane's own rect on the one build after a gap that has remembered rows (a
+  pane-wide region, which the task's stop rule reserves for the maintainer). Verification: a
+  harness test that prunes the log past the settled build. Scheduling: decided at the
+  orchestrator's review of this task's PR, before merge; a fix lands as a follow-up commit on
+  this branch.
