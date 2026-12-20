@@ -3562,8 +3562,8 @@ is fixed or becomes a scheduled `102.CN` entry.
     abort rule. *Verification:* the parser's tests and fuzz-replay unchanged; the `osc`
     callgrind mode and `chunk_parse` improve; no other mode regresses past the gate.
     *Scheduling:* not in this task: it changes the shared hot parser, outside the file
-    transfer scope, and is a performance change with its own gate. Scheduled as a new
-    v0.13.4 performance task; the orchestrator allocates its number.
+    transfer scope, and is a performance change with its own gate. *Moved to Task 196*
+    ("OSC Parser Bulk Terminator Scan", `PLAN_VERSION_130_4.md`, v0.13.4; 2026-12-20).
 
 ## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, started 2026-12-19)
 
