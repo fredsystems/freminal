@@ -115,7 +115,8 @@ pub struct Session {
     /// Whether the user is asked. A receive session needs this once its paths
     /// have all arrived.
     pub prompt: PromptRule,
-    /// When the client last sent a command for the session.
+    /// When the session last had a command from the client, or a reply or
+    /// work from the terminal.
     last_activity: Instant,
 }
 
@@ -166,13 +167,16 @@ impl Session {
         }
     }
 
-    /// Note that the client sent a command for this session at `now`.
-    pub const fn touch(&mut self, now: Instant) {
-        self.last_activity = now;
+    /// Note that the session was active at `now`: the client sent a command,
+    /// or the terminal produced a reply or did work for it. Never moves the
+    /// activity time backwards, so a stale reading of the clock cannot make a
+    /// live session look older.
+    pub fn touch(&mut self, now: Instant) {
+        self.last_activity = self.last_activity.max(now);
     }
 
-    /// Whether the client has been silent for longer than [`FT_IDLE_EXPIRY`]
-    /// as of `now`. Exactly [`FT_IDLE_EXPIRY`] is not yet too long.
+    /// Whether the session has been idle, with neither the client nor the
+    /// terminal active, for longer than [`FT_IDLE_EXPIRY`] as of `now`. Exactly [`FT_IDLE_EXPIRY`] is not yet too long.
     #[must_use]
     pub fn is_idle_past_expiry(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.last_activity) > FT_IDLE_EXPIRY

@@ -3254,7 +3254,14 @@ is fixed or becomes a scheduled `102.CN` entry.
     is refreshed whenever its paced source emits a reply. *Verification:* a test (with the
     injected clock the expiry tests use) that a session streaming past `FT_IDLE_EXPIRY` is not
     dropped, and that one silent in both directions still is. *Scheduling:* this task, after
-    102.C19.
+    102.C19. *Done (2026-12-19):* the pump records each owner whose source queued a chunk or
+    yielded (did bounded work), and `FileTransfers::refresh` touches those sessions with the
+    pump's one clock reading. A step of a held delta packet touches its session too. Waiting,
+    or a chunk that found no room, does not count, so a stalled reader or a missing signature
+    still expires. `Session::touch` never moves the time backwards. Tests with the injected
+    clock: a file stream, a signature stream and a held delta each past `FT_IDLE_EXPIRY`
+    survive; a session waiting for a signature and one with a stalled reader are dropped.
+    Callgrind unchanged, idle pumps included.
   - **102.C21 — Small metadata gaps.** *Surface:* the review's R4, R6, R9 and the atime note.
     *Fix:*
     - Windows: a symlink's target text sent in the receive direction uses `/` (spec line 280),

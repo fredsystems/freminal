@@ -185,6 +185,10 @@ pub struct PacedReplies {
     /// A reusable buffer, so a chunk that is queued costs no extra allocation
     /// for its text.
     scratch: String,
+    /// The owners whose source queued a chunk or yielded (did work that is not
+    /// output) in the last pump, each once. A source that only waited, or
+    /// whose chunk found no room, is not here. At most [`MAX_PACED_SOURCES`].
+    progressed: Vec<ProtocolOwner>,
 }
 
 impl std::fmt::Debug for PacedReplies {
@@ -215,6 +219,19 @@ impl PacedReplies {
             retry: None,
             next_delay: PACED_REPLY_RETRY_MIN,
             scratch: String::new(),
+            progressed: Vec::new(),
+        }
+    }
+
+    /// The owners whose source made progress in the last pump.
+    #[must_use]
+    pub fn progressed(&self) -> &[ProtocolOwner] {
+        &self.progressed
+    }
+
+    fn note_progress(&mut self, owner: ProtocolOwner) {
+        if !self.progressed.contains(&owner) {
+            self.progressed.push(owner);
         }
     }
 
@@ -287,6 +304,7 @@ impl PacedReplies {
         trigger: PumpTrigger,
         mut write: impl FnMut(&str) -> PacedWrite,
     ) -> PacedProgress {
+        self.progressed.clear();
         if self.entries.is_empty() {
             self.retry = None;
             return PacedProgress::Idle;
@@ -326,6 +344,7 @@ impl PacedReplies {
                     }
                     PacedStep::Yielded => {
                         self.scratch = out;
+                        self.note_progress(entry.owner);
                         self.entries.push_back(entry);
                         break PacedProgress::Yielded;
                     }
@@ -338,6 +357,7 @@ impl PacedReplies {
                     queued_chunks += 1;
                     chunk.clear();
                     self.scratch = chunk;
+                    self.note_progress(entry.owner);
                     self.entries.push_back(entry);
                     queued = PumpQueued::AnyChunk;
                     waiting_streak = 0;
@@ -466,16 +486,25 @@ impl TerminalHandler {
     ) -> PacedProgress {
         // A session that has gone quiet is dropped on whichever wake comes
         // first.
-        if self.has_file_transfers() {
-            self.expire_file_transfers_at(clock());
+        let now = if self.has_file_transfers() {
+            let now = clock();
+            self.expire_file_transfers_at(now);
             // A delta packet that is partly applied gets one more bounded
             // step before the replies go out, so its progress is in them.
-            self.advance_file_transfer_holds();
-        }
+            self.advance_file_transfer_holds_at(now);
+            Some(now)
+        } else {
+            None
+        };
         // The sources are taken out for the pump so the writer can borrow the
         // rest of the handler.
         let mut paced = std::mem::take(&mut self.paced_replies);
         let progress = paced.pump(trigger, |body| self.write_paced_osc(body));
+        // A session whose source emitted, or did work, is not idle: the
+        // client is the one being served.
+        if let Some(now) = now {
+            self.refresh_file_transfers(paced.progressed(), now);
+        }
         self.paced_replies = paced;
         progress
     }

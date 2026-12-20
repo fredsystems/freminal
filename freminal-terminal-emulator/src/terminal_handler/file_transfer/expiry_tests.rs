@@ -10,9 +10,13 @@
 //! to the implementation; kitty uses ten minutes). These tests pass the
 //! moment to the handler instead of sleeping.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, unbounded};
+use crossbeam_channel::{Receiver, bounded, unbounded};
 use freminal_common::{
     buffer_states::{
         consent::{ConsentAnswer, ConsentDecision},
@@ -23,8 +27,12 @@ use freminal_common::{
     pty_write::PtyWrite,
 };
 
-use super::{FT_IDLE_EXPIRY, TerminalHandler};
-use crate::terminal_handler::PumpTrigger;
+use super::{
+    FT_IDLE_EXPIRY, InputHold, TerminalHandler,
+    rsync::{DeltaGenerator, Progress, SignatureParser},
+};
+use crate::ansi_components::osc_file_transfer::parse_file_transfer;
+use crate::terminal_handler::{PacedProgress, PumpTrigger};
 
 const ONE_SECOND: Duration = Duration::from_secs(1);
 /// One second short of [`FT_IDLE_EXPIRY`].
@@ -206,4 +214,316 @@ fn an_expired_send_session_deletes_the_files_it_was_staging() {
 
 fn id(text: &str) -> SafeString {
     SafeString::new(text).unwrap_or_else(|| panic!("{text} is a valid id"))
+}
+
+// ── a session the terminal is working for is not idle ───────────────────────
+
+/// Longer than the pump interval of a slow stream, shorter than the expiry.
+const STEP: Duration = Duration::from_secs(240);
+
+/// A handler behind a one-message reply channel, so a stream takes many
+/// pumps, with a clock the test moves.
+struct Streaming {
+    handler: TerminalHandler,
+    rx: Receiver<PtyWrite>,
+    queued: Arc<AtomicUsize>,
+    home: tempfile::TempDir,
+    now: Instant,
+}
+
+impl Streaming {
+    fn new() -> Self {
+        let (tx, rx) = bounded(1);
+        let queued = Arc::new(AtomicUsize::new(0));
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.set_write_tx(tx);
+        handler.set_reply_budget(Arc::clone(&queued));
+        handler.set_host_capabilities(HostCapabilities {
+            file_transfer: FileTransferPolicy::Ask,
+            ..HostCapabilities::default()
+        });
+        let home = freminal_common::test_temp::tempdir().expect("temporary home");
+        handler.set_file_transfer_home(home.path());
+        Self {
+            handler,
+            rx,
+            queued,
+            home,
+            now: Instant::now(),
+        }
+    }
+
+    fn feed(&mut self, body: &str) {
+        let command = parse_file_transfer(body.as_bytes()).expect("a well-formed command");
+        self.handler.handle_file_transfer_at(&command, self.now);
+    }
+
+    fn pump(&mut self) -> PacedProgress {
+        let now = self.now;
+        self.handler
+            .pump_paced_replies_with_clock(PumpTrigger::Timer, || now)
+    }
+
+    /// What the writer thread would read, releasing its bytes.
+    fn drain(&self) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        while let Ok(PtyWrite::Write(bytes)) = self.rx.try_recv() {
+            self.queued.fetch_sub(bytes.len(), Ordering::Relaxed);
+            out.push(bytes);
+        }
+        out
+    }
+
+    /// Let the user agree to the one prompt that is open.
+    fn allow(&mut self) {
+        let consent = self
+            .handler
+            .window_commands
+            .iter()
+            .find_map(|command| match command {
+                WindowManipulation::RequestConsent { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("the user was asked");
+        let _ = self
+            .handler
+            .deliver_consent(consent, ConsentAnswer::Decided(ConsentDecision::Allowed));
+    }
+
+    /// Pump, a second at a time, until nothing more comes out; return what
+    /// did.
+    fn settle(&mut self) -> Vec<Vec<u8>> {
+        let mut heard = Vec::new();
+        for _ in 0..1000 {
+            self.now += ONE_SECOND;
+            let progress = self.pump();
+            let got = self.drain();
+            let quiet = got.is_empty() && progress == PacedProgress::Idle;
+            heard.extend(got);
+            if quiet {
+                return heard;
+            }
+        }
+        panic!("the session never went quiet");
+    }
+
+    /// Pump every [`STEP`], reading what comes out, until `done` says so,
+    /// checking each time that the session is still there.
+    fn run_while_live(&mut self, mut done: impl FnMut(&Self, &[Vec<u8>]) -> bool) -> Duration {
+        let start = self.now;
+        for _ in 0..200 {
+            self.now += STEP;
+            let _ = self.pump();
+            let got = self.drain();
+            assert_eq!(sessions(&self.handler), 1, "the session was dropped");
+            if done(self, &got) {
+                return self.now.saturating_duration_since(start);
+            }
+        }
+        panic!("the work never finished");
+    }
+
+    fn write_home(&self, name: &str, bytes: &[u8]) {
+        std::fs::write(self.home.path().join(name), bytes).expect("write");
+    }
+}
+
+/// `len` bytes that do not compress.
+fn noise(len: usize) -> Vec<u8> {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            u8::try_from(state >> 56).unwrap_or(0)
+        })
+        .collect()
+}
+
+fn name_key(text: &str) -> String {
+    freminal_common::base64::encode_unpadded(text.as_bytes())
+}
+
+fn has_end_data(replies: &[Vec<u8>]) -> bool {
+    replies
+        .iter()
+        .any(|raw| String::from_utf8_lossy(raw).contains("ac=end_data"))
+}
+
+/// A receive session for `~/data.bin` (size `len`), agreed to and listed.
+fn listed_file(len: usize) -> Streaming {
+    let mut rig = Streaming::new();
+    rig.write_home("data.bin", &noise(len));
+    rig.feed("ac=receive;id=r1;sz=1");
+    rig.feed(&format!(
+        "ac=file;id=r1;fid=f1;n={}",
+        name_key("~/data.bin")
+    ));
+    rig.allow();
+    let _ = rig.settle();
+    assert_eq!(sessions(&rig.handler), 1);
+    rig
+}
+
+fn request_data(rig: &mut Streaming, extra: &str) {
+    let path = rig.home.path().join("data.bin");
+    let name = name_key(path.to_str().expect("a UTF-8 path"));
+    rig.feed(&format!("ac=file;id=r1;fid=d1;n={name}{extra}"));
+}
+
+#[test]
+fn a_file_streaming_to_the_client_past_the_limit_is_not_dropped() {
+    let mut rig = listed_file(8 * 4096);
+    request_data(&mut rig, "");
+
+    let mut finished = has_end_data(&rig.drain());
+    let elapsed = if finished {
+        Duration::ZERO
+    } else {
+        rig.run_while_live(|_, got| {
+            finished = has_end_data(got);
+            finished
+        })
+    };
+
+    assert!(finished, "the whole file arrived");
+    assert!(
+        elapsed > FT_IDLE_EXPIRY,
+        "the stream outlasted the limit: {elapsed:?}"
+    );
+}
+
+#[test]
+fn a_signature_streaming_to_the_client_past_the_limit_is_not_dropped() {
+    let mut rig = Streaming::new();
+    rig.feed("ac=send;id=s1");
+    rig.allow();
+    let _ = rig.settle();
+    rig.write_home("big.bin", &noise(3 << 20));
+    rig.feed(&format!(
+        "ac=file;id=s1;fid=f1;n={};tt=rsync",
+        name_key("big.bin")
+    ));
+
+    let mut finished = has_end_data(&rig.drain());
+    let elapsed = if finished {
+        Duration::ZERO
+    } else {
+        rig.run_while_live(|_, got| {
+            finished = has_end_data(got);
+            finished
+        })
+    };
+
+    assert!(finished, "the whole signature arrived");
+    assert!(
+        elapsed > FT_IDLE_EXPIRY,
+        "the stream outlasted the limit: {elapsed:?}"
+    );
+}
+
+#[test]
+fn a_delta_applied_over_many_steps_past_the_limit_is_not_dropped() {
+    let old = noise(8 << 20);
+    let mut rig = Streaming::new();
+    rig.feed("ac=send;id=s1");
+    rig.allow();
+    let _ = rig.settle();
+    rig.write_home("large.bin", &old);
+    rig.feed(&format!(
+        "ac=file;id=s1;fid=f1;n={};tt=rsync",
+        name_key("large.bin")
+    ));
+    let signature: Vec<u8> = rig
+        .settle()
+        .iter()
+        .filter_map(|raw| packet_payload(raw))
+        .flatten()
+        .collect();
+    let delta = delta_against(&signature, &old);
+    assert!(delta.len() < 4096, "one packet");
+
+    rig.feed(&format!(
+        "ac=end_data;id=s1;fid=f1;d={}",
+        freminal_common::base64::encode_unpadded(&delta)
+    ));
+    assert_eq!(rig.handler.file_transfer_hold(), InputHold::Held);
+    let mut steps = 0_usize;
+    let elapsed = rig.run_while_live(|rig, _| {
+        steps += 1;
+        rig.handler.file_transfer_hold() == InputHold::Flowing
+    });
+
+    assert!(steps >= 3, "applying it took {steps} steps");
+    assert!(
+        elapsed > FT_IDLE_EXPIRY,
+        "the work outlasted the limit: {elapsed:?}"
+    );
+}
+
+#[test]
+fn a_session_waiting_for_the_clients_signature_past_the_limit_is_dropped() {
+    let mut rig = listed_file(4096);
+    request_data(&mut rig, ";tt=rsync");
+    let _ = rig.settle();
+    assert_eq!(sessions(&rig.handler), 1, "it waits for the signature");
+
+    // Each pump finds the job waiting, which is no activity.
+    for _ in 0..2 {
+        rig.now += STEP;
+        let _ = rig.pump();
+    }
+    assert_eq!(sessions(&rig.handler), 1, "not yet past the limit");
+    rig.now += STEP;
+    let _ = rig.pump();
+
+    assert_eq!(sessions(&rig.handler), 0);
+}
+
+#[test]
+fn a_session_whose_reader_has_stopped_is_dropped_past_the_limit() {
+    let mut rig = listed_file(8 * 4096);
+    request_data(&mut rig, "");
+    // Nothing is read: the first packet fills the channel and the next one
+    // is staged with no room, so no later pump emits anything.
+
+    for _ in 0..2 {
+        rig.now += STEP;
+        let _ = rig.pump();
+    }
+    assert_eq!(sessions(&rig.handler), 1, "not yet past the limit");
+    rig.now += STEP;
+    let _ = rig.pump();
+
+    assert_eq!(sessions(&rig.handler), 0);
+}
+
+/// The bytes of a `data` or `end_data` reply.
+fn packet_payload(raw: &[u8]) -> Option<Vec<u8>> {
+    let text = String::from_utf8_lossy(raw);
+    let body = text.strip_prefix("\x1b]5113;")?.strip_suffix("\x1b\\")?;
+    let mut items = body.split(';');
+    if !matches!(items.next()?, "ac=data" | "ac=end_data") {
+        return None;
+    }
+    let payload = items.find_map(|item| item.strip_prefix("d="))?;
+    freminal_common::base64::decode(payload.as_bytes()).ok()
+}
+
+/// The delta that turns the file `signature` describes into `new`.
+fn delta_against(signature: &[u8], new: &[u8]) -> Vec<u8> {
+    let mut parser = SignatureParser::new();
+    parser.feed(signature).expect("feed the signature");
+    let parsed = parser.finish().expect("finish the signature");
+    let mut generator =
+        DeltaGenerator::new(parsed, std::io::Cursor::new(new.to_vec())).expect("a generator");
+    let mut delta = Vec::new();
+    loop {
+        match generator.fill(&mut delta, 1 << 20) {
+            Ok(Progress::More) => {}
+            Ok(Progress::Done) => return delta,
+            Err(error) => panic!("delta: {error}"),
+        }
+    }
 }

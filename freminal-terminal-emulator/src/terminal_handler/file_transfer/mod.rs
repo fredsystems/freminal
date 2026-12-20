@@ -19,7 +19,8 @@
 //! replies already queued, a final `CANCELED` or error among them, go out.
 //!
 //! A client that sends the right `pw` skips the prompt ([`bypass`]). A session
-//! whose client goes silent for [`FT_IDLE_EXPIRY`] is dropped, and so is every
+//! that is silent in both directions for [`FT_IDLE_EXPIRY`] is dropped (a reply
+//! or work the terminal does for it counts as activity), and so is every
 //! session when the security policy is turned off: both end through
 //! [`FtCtx::end_session`], the one place a session is taken down.
 //!
@@ -487,9 +488,10 @@ impl FileTransfers {
         ));
     }
 
-    /// Drop every session whose client has been silent for longer than
-    /// [`FT_IDLE_EXPIRY`] as of `now`, without a reply: the client has stopped
-    /// listening, and kitty does the same.
+    /// Drop every session that has been idle for longer than
+    /// [`FT_IDLE_EXPIRY`] as of `now`, without a reply: neither side has done
+    /// anything for it, the client has stopped listening, and kitty does the
+    /// same.
     fn expire(&mut self, ctx: &mut FtCtx<'_>, now: Instant) {
         if !self
             .sessions
@@ -630,9 +632,24 @@ impl FileTransfers {
         }
     }
 
+    /// Note, as of `now`, that the terminal is working for each session whose
+    /// reply source made progress, so a session that streams to the client
+    /// never goes idle. Owners that are not live sessions are ignored.
+    fn refresh(&mut self, owners: &[ProtocolOwner], now: Instant) {
+        for owner in owners {
+            let ProtocolOwner::FileTransfer(key) = owner else {
+                continue;
+            };
+            if let Some(session) = self.sessions.iter_mut().find(|s| s.key == *key) {
+                session.touch(now);
+            }
+        }
+    }
+
     /// Apply one more bounded step of every partly applied packet, and say
-    /// whether any is still left.
-    fn advance_holds(&mut self, ctx: &mut FtCtx<'_>) -> InputHold {
+    /// whether any is still left. A step is the terminal working for the
+    /// session, so it counts as activity at `now`.
+    fn advance_holds(&mut self, ctx: &mut FtCtx<'_>, now: Instant) -> InputHold {
         let mut hold = InputHold::Flowing;
         for session in &mut self.sessions {
             let SessionState::Sending(transfer) = &mut session.state else {
@@ -645,6 +662,7 @@ impl FileTransfers {
             if transfer.resume(&session.id, &mut replies) == InputHold::Held {
                 hold = InputHold::Held;
             }
+            session.touch(now);
             for reply in replies {
                 ctx.reply(session.key, session.quiet, reply);
             }
@@ -822,6 +840,14 @@ impl TerminalHandler {
     /// without pumping the replies it queued. Does nothing unless the input is
     /// held.
     pub(crate) fn advance_file_transfer_holds(&mut self) {
+        // The clock is read only while a packet is partly applied.
+        if self.file_transfer_hold() == InputHold::Held {
+            self.advance_file_transfer_holds_at(Instant::now());
+        }
+    }
+
+    /// [`Self::advance_file_transfer_holds`] with the moment given.
+    pub(super) fn advance_file_transfer_holds_at(&mut self, now: Instant) {
         if self.file_transfers.is_empty() {
             return;
         }
@@ -830,7 +856,13 @@ impl TerminalHandler {
             window_commands: &mut self.window_commands,
             paced: &mut self.paced_replies,
         };
-        self.file_transfers.advance_holds(&mut ctx);
+        self.file_transfers.advance_holds(&mut ctx, now);
+    }
+
+    /// Note, as of `now`, the sessions whose reply source made progress in the
+    /// last pump.
+    pub(super) fn refresh_file_transfers(&mut self, owners: &[ProtocolOwner], now: Instant) {
+        self.file_transfers.refresh(owners, now);
     }
 
     /// Whether any file-transfer session is live. A length check, so the idle
