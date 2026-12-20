@@ -3665,6 +3665,35 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or becomes
 a scheduled `146.CN` entry.
 
+- **Done (2026-12-19).** Conformance review → 146.C7; whole-branch adversarial review → 146.C8;
+  focused reviews of the fixes → 146.C9 (with R146.27) and 146.C10 (with R146.28). Final gate on
+  `fde6bcd6` plus 146.C11: `cargo xtask test` (16,182), `test-wayland`, `test-x11`, clippy, machete,
+  `cargo deny check`, `check-docs`, `check-windows`, `check-macos`, fuzz-replay, `vt check`,
+  changelog check, `lint-markdown`, `cargo fmt --check`; the unsafe scan of `freminal-clipboard` and
+  `freminal-windowing` is unchanged.
+  - **Callgrind (Ir, base `a16fc390` → head):** ascii 873,831 → 873,833; cjk 2,980,491 →
+    2,980,493; emoji 3,235,640 → 3,235,641; parse_prompts 7,830,463 → 7,841,263 (+0.14%);
+    parse_links 3,228,847 → 3,236,647 (+0.24%); osc_prompts 9,731,997 → 9,760,833 (+0.30%);
+    pty_read 33,756,655 → 33,756,655; reply 1,398,080 → 1,397,234; idle_pump 190,016 → 100,016;
+    osc52 5,961,634 → 5,204,964 (−12.7%); key_input 380,315 → 380,315. Exact replicas of the
+    timed `handle_incoming_data` rows (fresh `TerminalState::default()` per iteration, the
+    state dropped inside the timed routine): cjk +813, combining +845, emoji +815, mixed +813,
+    `reply_path/text_only` +474 Ir (all ≤ 0.04%); `handle_incoming_data` itself is equal
+    (2,262,659 → 2,262,660), the constant is the drop of the handler state this task added.
+  - **Timed (Criterion, `taskset -c 14`, `setarch -R`, PSI `some avg10` < 2, idle ≥ 90%, two
+    alternated passes of every row, then three of the rows over 5%):** within ±5% except
+    `encode_key/kkp_mix` (+6.7%), `clipboard_routing/empty` (+9%, ~1 ns), `paced_replies/
+    pump_idle` (+3–6%, sub-ns) and `reply_path/text_only_4096` (+6% best, noisy). None is a
+    regression: key encoding and `route_clipboard_commands` have no diff in this task (layout
+    only); `pump_idle` runs fewer instructions than base; `text_only` is +0.04% Ir. The rows
+    first seen at +56–80% (`handle_incoming_data` emoji, mixed) were within ±1% on the re-run.
+- **146.C11 — rustdoc links broken since 146.10.** *Surface:* `check-docs` in the final gate.
+  *Impact:* two intra-doc links (`KittyClipboardParse` in `freminal-common`'s
+  `kitty_clipboard.rs`, `MAX_REQUEST_TAG_BYTES` in `osc_kitty_clipboard.rs`) did not resolve, so
+  `cargo xtask check-docs` (part of `cargo xtask ci`) failed; the per-subtask gates did not run
+  it. *Fix:* fully qualified link targets. *Verification:* `check-docs` clean. *Scheduling:* this
+  task; done with 146.21.
+
 ### Task 146 cleanup entries
 
 - **146.C1 — CI does not run the live X11 clipboard test.**

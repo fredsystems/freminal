@@ -29,7 +29,8 @@
 //!    ([`KittyClipboardParse::BadBase64`]). Only the value that wins (the last
 //!    of a repeated key) is decoded.
 //! 6. `id` keeps only `[a-zA-Z0-9-_+.]` and at most
-//!    [`MAX_REQUEST_TAG_BYTES`] of those.
+//!    [`MAX_REQUEST_TAG_BYTES`](freminal_common::buffer_states::kitty_clipboard::MAX_REQUEST_TAG_BYTES)
+//!    of those.
 //! 7. `loc=primary` addresses the PRIMARY selection; any other value, or none,
 //!    the clipboard (the specification defines no other location, and kitty
 //!    treats every value but `primary` as the clipboard).
