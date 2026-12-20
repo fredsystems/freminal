@@ -5091,6 +5091,15 @@ branch ride on that bump (R198.8 fixes the target versions for the task as a who
   exact path under a controlled environment: Linux and BSD with `HOME` and each `XDG_*_HOME`
   set to an absolute temp path, unset, and relative (ignored); macOS with `HOME`; Windows
   against `%APPDATA%` / `%LOCALAPPDATA%`. Passes against `directories` 6.0.0.
+- **Done (2026-12-20).** All seven functions are pinned.
+  - Linux/BSD: an absolute `XDG_*_HOME`, the variable unset, and a relative one (ignored).
+  - macOS and Windows: tests that only compile here and run on those CI jobs.
+  - One crate-wide `test_env::ENV_LOCK` and `EnvVarGuard` (`set`/`remove`), plus `with_home`
+    and `with_xdg_base`. The shell-integration lock is now this lock.
+  - The existing `shell_integration_dir_is_some_on_supported_platforms` no longer creates
+    directories in the real home on Unix.
+  - Break-check done. Passes against `directories` 6.0.0 under nextest and threaded
+    `cargo test`.
 
 ### 198.12 — `directories` → `dirs` 7.0.0 (R198.1)
 
