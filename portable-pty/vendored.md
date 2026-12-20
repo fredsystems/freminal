@@ -67,3 +67,9 @@
     claiming the crate has no `[lints] workspace = true` is removed; the `authors` key stays
     absent with the attribution kept as a comment, as in wezterm `55770be5a`. Every
     dependency was confirmed at its latest release.
+20. `unix.rs` — `close_random_fds` marks each open descriptor above stderr close-on-exec
+    instead of closing it. Closing them in the child also closed the pipe the standard
+    library uses to send an exec failure back to the parent, so a program that could not be
+    executed (a script whose interpreter is missing) was reported as spawned successfully.
+    The crate is already at 0.10.0, so there is no version bump. Reference: wezterm PR #8493
+    (the fix for wezterm issue #7743).

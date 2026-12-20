@@ -5040,6 +5040,18 @@ branch ride on that bump (R198.8 fixes the target versions for the task as a who
 - **Also:** trace what freminal does with that error (`PtyInitError::Spawn` from
   `run_terminal`) for a first tab, a new tab or split, and with `--hold`, and record what the
   user sees here. A defect found is a cleanup entry, not a fix in this subtask.
+- **Done (2026-12-20).** The test (`spawn_reports_error_when_script_interpreter_is_missing`)
+  failed before the fix: the spawn returned `Ok`. It now gets an `io::Error` with
+  `NotFound`. `vendored.md` entry 20; fragment `changelog.d/spawn-failure-reported.toml`.
+  What the user sees now:
+  - first window, including `-e` and positional commands: the fatal panel "Failed to start
+    shell";
+  - new tab, split or new window: an error toast;
+  - layout pane: a toast naming the pane id, and "Failed to start session" if no window
+    started.
+  `--hold` does not apply, because there is no pane to hold. The message text is only "The
+  shell could not be started: failed to initialize PTY", with no program and no OS error.
+  That is 198.C3.
 
 ### 198.9 — Windows `search_path`: `PATHEXT` (#8499/#8284)
 
@@ -5115,4 +5127,66 @@ is fixed or becomes a `198.CN` entry.
 
 ### Task 198 cleanup entries
 
-None yet.
+#### 198.C1 — Windows `redirect_stdio` closes the process's standard handle on failure
+
+- **Surface:** `filedescriptor/src/windows.rs`, `FileDescriptor::redirect_stdio_impl`
+  (inherited from upstream, found during 198.5).
+- **Impact:** the process's original standard handle is wrapped in an owning
+  `FileDescriptor` before the steps that can fail. If `OwnedHandle::dup` fails, or
+  `SetStdHandle` fails, that value is dropped and the handle the process still uses as
+  stdin/stdout/stderr is closed. On the `SetStdHandle` failure path the duplicate already
+  released with `into_raw_handle` is also leaked. Nothing in freminal calls
+  `redirect_stdio` today, so this is a latent defect in a public API of the vendored crate.
+- **Fix scope:** that function only. Duplicate `f` before taking ownership of the original
+  handle. If `SetStdHandle` fails, take the duplicate back into an owning value so it is
+  closed, and never drop the original on an error path. Record it in `vendored.md`. The Unix
+  version already saves a duplicate, so it is not affected.
+- **Verification:** Windows clippy (`check-windows` and per-package `--all-targets`), plus a
+  Windows-only test that redirects stdout to a pipe and restores it. That test runs only on
+  the Windows CI job, and the final report lists it.
+- **Scheduling:** this task, after 198.15 and before the review (198.18).
+
+#### 198.C2 — `filedescriptor` missing from the Nix package source and from `ATTRIBUTIONS.md`
+
+- **Surface:** `flake.nix` (`packageSrc` fileset) and `ATTRIBUTIONS.md` (found while drafting
+  198.13). Both were missed when 198.4 imported the crate and 198.5 made it a workspace
+  member.
+- **Impact:** the fileset lists every workspace member except `./filedescriptor`, so
+  `nix build .#freminal` cannot load the workspace (the member's manifest is missing from
+  the source). `ATTRIBUTIONS.md`, the single source of truth for third-party attribution,
+  lists `portable-pty` but not `filedescriptor` (MIT, Wez Furlong), whose licence requires
+  attribution.
+- **Fix scope:** add `./filedescriptor` to `packageSrc`; add a `filedescriptor` entry under
+  "Vendored source code" in `ATTRIBUTIONS.md`, worded like the `portable-pty` entry.
+- **Verification:** `nix build .#freminal` succeeds; `cargo xtask lint-markdown`.
+- **Scheduling:** this task, right after 198.8 is committed (its own `fix:` commit).
+
+#### 198.C3 — Spawn errors reach the user as "failed to initialize PTY"
+
+- **Surface:** found while tracing 198.8.
+  - `freminal-terminal-emulator/src/error.rs:59-61`: `InterfaceError::PtyInit` displays
+    `"failed to initialize PTY"` without its source.
+  - The GUI callers format the `anyhow` error with `{e}`, which prints only the outermost
+    message:
+    - `freminal/src/gui/app_impl.rs:5480` (first window);
+    - `app_impl.rs:1322` (new window);
+    - `freminal/src/gui/tab_spawning.rs:146`, `:257` and `:423` (tab, split, layout pane).
+  - `PtyInitError::Spawn(e.to_string())` (`io/pty.rs:1013-1016`) does not name the program,
+    and std's `NotFound` text does not either.
+- **Impact:** once 198.8 lands, a program that cannot be executed produces the fatal panel
+  or a toast, as intended. But the text says "The shell could not be started: failed to
+  initialize PTY", with no program and no OS error, in both the UI and the log. Separately:
+  - the panel says "shell" when the program came from `-e` or a positional command;
+  - the layout "Failed to start session" panel (`app_impl.rs:5744-5751`) carries no error
+    detail at all.
+- **Fix scope:**
+  - include the source in `InterfaceError::PtyInit`'s Display, or format with `{e:#}` at
+    the callers;
+  - name the program in `PtyInitError::Spawn`;
+  - word the panel and toasts for a command as well as a shell;
+  - give the layout fatal panel the last spawn error.
+- **Verification:** unit tests on the formatted messages (program name and OS error
+  present); a test that a missing-interpreter `-e` program produces that text.
+- **Scheduling:** a new v0.13.4 task, numbered by the orchestrator. It is GUI and emulator
+  error-reporting work in files this dependency-hygiene task does not own (a stop condition
+  for this task); the final report flags it so the orchestrator can choose to pull it in.

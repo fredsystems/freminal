@@ -152,12 +152,20 @@ fn tty_name(fd: RawFd) -> Option<PathBuf> {
 /// also need to make an effort to clean up the mess.
 ///
 /// This function enumerates the open filedescriptors in the current process
-/// and then will forcibly call close(2) on each open fd that is numbered
-/// 3 or higher, effectively closing all descriptors except for the stdio
-/// streams.
+/// and marks each one numbered 3 or higher close-on-exec, so that every
+/// descriptor except the stdio streams is closed when the program is
+/// executed.
+///
+/// The descriptors are marked rather than closed immediately because the
+/// standard library reports an exec failure to the parent through a
+/// close-on-exec pipe.  Closing that pipe here would make the parent see
+/// end-of-file, as if exec had succeeded, and the error (for example a script
+/// whose interpreter does not exist) would be lost.  A descriptor that is
+/// already close-on-exec stays open until exec, so the pipe survives a
+/// failed exec and the parent receives the error.
 ///
 /// The implementation of this function relies on `/dev/fd` being available
-/// to provide the list of open fds.  Any errors in enumerating or closing
+/// to provide the list of open fds.  Any errors in enumerating or marking
 /// the fds are silently ignored.
 pub fn close_random_fds() {
     // FreeBSD, macOS and presumably other BSDish systems have /dev/fd as
@@ -178,8 +186,16 @@ pub fn close_random_fds() {
             }
         }
         for fd in fds {
+            // SAFETY: `fcntl` with `F_GETFD`/`F_SETFD` only reads or changes the
+            // descriptor flags of the fd number it is given; it touches no memory
+            // and does not close or reuse the descriptor. A number that went stale
+            // (such as the directory handle used for enumeration) makes `fcntl`
+            // fail with `EBADF`, which is ignored.
             unsafe {
-                libc::close(fd);
+                let flags = libc::fcntl(fd, libc::F_GETFD);
+                if flags >= 0 {
+                    libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                }
             }
         }
     }
@@ -493,5 +509,44 @@ mod termios_reader_tests {
             updated.local_flags.contains(LocalFlags::ICANON),
             "reader clone should observe ICANON still set"
         );
+    }
+}
+
+#[cfg(test)]
+mod spawn_failure_tests {
+    use crate::{CommandBuilder, PtySize, PtySystem};
+    use std::io::{ErrorKind, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // When the program cannot be executed because its `#!` interpreter does not
+    // exist, the spawn must report that failure to the caller. Closing every
+    // descriptor in the child before exec would also close the pipe the standard
+    // library uses to return the exec error, and the spawn would wrongly succeed.
+    #[test]
+    fn spawn_reports_error_when_script_interpreter_is_missing() {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let script = dir.path().join("broken-interpreter.sh");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&script)
+            .expect("create script");
+        file.write_all(b"#!/nonexistent/interpreter-for-freminal-test\n")
+            .expect("write script");
+        drop(file);
+
+        let pair = super::UnixPtySystem::default()
+            .openpty(PtySize::default())
+            .expect("openpty");
+        let result = pair.slave.spawn_command(CommandBuilder::new(&script));
+
+        let Err(err) = result else {
+            panic!("spawning a script with a missing interpreter must fail");
+        };
+        let io_err = err
+            .downcast_ref::<std::io::Error>()
+            .unwrap_or_else(|| panic!("error is not an io::Error: {err:?}"));
+        assert_eq!(io_err.kind(), ErrorKind::NotFound, "{io_err:?}");
     }
 }
