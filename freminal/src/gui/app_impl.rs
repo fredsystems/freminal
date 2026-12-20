@@ -5756,16 +5756,22 @@ impl FreminalGui {
             // specific per-pane spawn error has already been surfaced as a
             // toast by `spawn_pane_from_leaf`; this is the catch-all that
             // guarantees a visible, actionable failure state.
-            let last = self
-                .last_layout_spawn_error
-                .try_borrow_mut()
-                .ok()
-                .and_then(|mut last| last.take());
-            self.set_fatal_error(
-                "Failed to start session",
-                super::spawn_error::session_failure_detail(last),
-            );
+            self.report_startup_session_failure();
         }
+    }
+
+    /// Record the fatal "Failed to start session" panel, naming the last
+    /// layout pane that failed to start when one did.
+    pub(super) fn report_startup_session_failure(&mut self) {
+        let last = self
+            .last_layout_spawn_error
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut last| last.take());
+        self.set_fatal_error(
+            "Failed to start session",
+            super::spawn_error::session_failure_detail(last),
+        );
     }
 
     /// Resolve the startup layout or session-restore source to a

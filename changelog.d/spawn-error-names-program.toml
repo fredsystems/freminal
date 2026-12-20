@@ -1,5 +1,5 @@
 kind = "fixed"
-area = "tabs-and-panes"
+area = "ui"
 summary = "When a shell or command cannot be started, the error now names the program and the reason."
 details = """
 The startup error panel, the new tab, split and window messages, and the layout error panel all show it.

@@ -58,16 +58,21 @@ impl fmt::Display for SpawnFailureReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Os(error) => fmt::Display::fmt(error, f),
-            Self::NoSuchFile => f.write_str("no such file"),
+            Self::NoSuchFile => f.write_str("does not exist"),
             Self::NotInPath => f.write_str("not found in PATH"),
-            Self::IsDirectory => f.write_str("it is a directory"),
-            Self::NotExecutable => f.write_str("it is not executable"),
+            Self::IsDirectory => f.write_str("is a directory"),
+            Self::NotExecutable => f.write_str("is not executable"),
             Self::Other(text) => f.write_str(text),
         }
     }
 }
 
 /// A shell or command that could not be started.
+///
+/// Every failure of the spawn call is reported this way, including setup
+/// failures that happen before the program is executed (descriptor
+/// duplication, `setsid`, the controlling terminal); the reason is then the
+/// OS error.
 ///
 /// It prints its reason, so it deliberately has no `source()`: a chain
 /// formatter would otherwise print the reason twice.
@@ -196,13 +201,17 @@ enum Candidate {
 
 #[cfg(unix)]
 fn classify(path: &std::path::Path) -> Candidate {
-    use std::os::unix::fs::PermissionsExt;
+    use nix::unistd::{AccessFlags, access};
 
-    match std::fs::metadata(path) {
-        Err(_) => Candidate::Missing,
-        Ok(meta) if meta.is_dir() => Candidate::Directory,
-        Ok(meta) if meta.permissions().mode() & 0o111 == 0 => Candidate::NotExecutable,
-        Ok(_) => Candidate::Executable,
+    // Mirrors `portable-pty`'s own search: directory first, then `access`.
+    if path.is_dir() {
+        Candidate::Directory
+    } else if access(path, AccessFlags::X_OK).is_ok() {
+        Candidate::Executable
+    } else if access(path, AccessFlags::F_OK).is_ok() {
+        Candidate::NotExecutable
+    } else {
+        Candidate::Missing
     }
 }
 
@@ -321,7 +330,7 @@ mod tests {
         );
         assert_eq!(
             failure.to_string(),
-            "could not start the shell \"/opt/missing/fish\": no such file"
+            "could not start the shell \"/opt/missing/fish\": does not exist"
         );
     }
 
@@ -349,18 +358,18 @@ mod tests {
 
     #[test]
     fn reason_display_texts() {
-        assert_eq!(SpawnFailureReason::NoSuchFile.to_string(), "no such file");
+        assert_eq!(SpawnFailureReason::NoSuchFile.to_string(), "does not exist");
         assert_eq!(
             SpawnFailureReason::NotInPath.to_string(),
             "not found in PATH"
         );
         assert_eq!(
             SpawnFailureReason::IsDirectory.to_string(),
-            "it is a directory"
+            "is a directory"
         );
         assert_eq!(
             SpawnFailureReason::NotExecutable.to_string(),
-            "it is not executable"
+            "is not executable"
         );
         assert_eq!(
             SpawnFailureReason::Other(String::from("x")).to_string(),
@@ -407,36 +416,40 @@ mod tests {
         assert!(matches!(failure.reason(), SpawnFailureReason::Os(_)));
     }
 
+    /// A context whose program the probe cannot fault. The directory holding
+    /// the program is returned so it outlives the test.
     #[cfg(unix)]
-    fn executable_context(dir: &std::path::Path) -> ProbeContext {
+    fn executable_context() -> (ProbeContext, Option<freminal_common::test_temp::TempDir>) {
         use std::os::unix::fs::PermissionsExt;
 
-        let program = dir.join("runnable");
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let program = dir.path().join("runnable");
         std::fs::write(&program, b"#!/bin/sh\n").expect("write program");
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
             .expect("chmod program");
-        ProbeContext {
+        let probe = ProbeContext {
             program: program.into_os_string(),
             cwd: None,
             path_var: None,
-        }
+        };
+        (probe, Some(dir))
     }
 
     #[cfg(not(unix))]
-    fn executable_context(dir: &std::path::Path) -> ProbeContext {
-        ProbeContext {
-            program: dir.join("runnable").into_os_string(),
+    fn executable_context() -> (ProbeContext, Option<freminal_common::test_temp::TempDir>) {
+        let probe = ProbeContext {
+            program: OsString::from("runnable"),
             cwd: None,
             path_var: None,
-        }
+        };
+        (probe, None)
     }
 
     #[test]
     fn only_the_first_line_of_an_unexplained_message_is_kept() {
         // An executable program leaves nothing for the probe to explain on
         // Unix; elsewhere the probe never explains anything.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let probe = executable_context(dir.path());
+        let (probe, _dir) = executable_context();
 
         let error =
             anyhow::anyhow!("  unable to start it \n  PATH entries: /secret/one:/secret/two");
@@ -450,8 +463,7 @@ mod tests {
 
     #[test]
     fn an_empty_unexplained_message_still_gives_a_reason() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let probe = executable_context(dir.path());
+        let (probe, _dir) = executable_context();
 
         let error = anyhow::anyhow!("");
         let failure = from_spawn_error(SpawnedProgramKind::Shell, error.chain(), &probe);
@@ -476,7 +488,7 @@ mod tests {
 
         #[test]
         fn absolute_missing_path_is_no_such_file() {
-            let dir = tempfile::tempdir().expect("tempdir");
+            let dir = freminal_common::test_temp::tempdir().expect("tempdir");
             let missing = dir.path().join("absent");
             let reason = probe_program(missing.as_os_str(), None, None);
             assert!(matches!(reason, Some(SpawnFailureReason::NoSuchFile)));
@@ -484,14 +496,14 @@ mod tests {
 
         #[test]
         fn absolute_directory_is_a_directory() {
-            let dir = tempfile::tempdir().expect("tempdir");
+            let dir = freminal_common::test_temp::tempdir().expect("tempdir");
             let reason = probe_program(dir.path().as_os_str(), None, None);
             assert!(matches!(reason, Some(SpawnFailureReason::IsDirectory)));
         }
 
         #[test]
         fn absolute_file_without_execute_bit_is_not_executable() {
-            let dir = tempfile::tempdir().expect("tempdir");
+            let dir = freminal_common::test_temp::tempdir().expect("tempdir");
             let file = dir.path().join("data");
             write_file(&file, 0o644);
             let reason = probe_program(file.as_os_str(), None, None);
@@ -500,15 +512,23 @@ mod tests {
 
         #[test]
         fn absolute_executable_cannot_be_explained() {
-            let dir = tempfile::tempdir().expect("tempdir");
+            let dir = freminal_common::test_temp::tempdir().expect("tempdir");
             let file = dir.path().join("tool");
             write_file(&file, 0o755);
             assert!(probe_program(file.as_os_str(), None, None).is_none());
         }
 
         #[test]
+        fn owner_only_executable_file_is_executable_for_its_owner() {
+            let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+            let file = dir.path().join("tool");
+            write_file(&file, 0o700);
+            assert!(probe_program(file.as_os_str(), None, None).is_none());
+        }
+
+        #[test]
         fn dot_relative_path_is_resolved_against_the_cwd() {
-            let dir = tempfile::tempdir().expect("tempdir");
+            let dir = freminal_common::test_temp::tempdir().expect("tempdir");
             write_file(&dir.path().join("tool"), 0o755);
             assert!(probe_program(OsStr::new("./tool"), Some(dir.path()), None).is_none());
             assert!(matches!(
@@ -524,8 +544,8 @@ mod tests {
 
         #[test]
         fn bare_name_absent_from_path_is_not_in_path_and_does_not_print_path() {
-            let one = tempfile::tempdir().expect("tempdir one");
-            let two = tempfile::tempdir().expect("tempdir two");
+            let one = freminal_common::test_temp::tempdir().expect("tempdir one");
+            let two = freminal_common::test_temp::tempdir().expect("tempdir two");
             let path_var = std::env::join_paths([one.path(), two.path()]).expect("join paths");
 
             let probe = ProbeContext {
@@ -544,8 +564,8 @@ mod tests {
 
         #[test]
         fn bare_name_present_without_execute_bit_is_not_executable() {
-            let one = tempfile::tempdir().expect("tempdir one");
-            let two = tempfile::tempdir().expect("tempdir two");
+            let one = freminal_common::test_temp::tempdir().expect("tempdir one");
+            let two = freminal_common::test_temp::tempdir().expect("tempdir two");
             write_file(&two.path().join("tool"), 0o644);
             let path_var = std::env::join_paths([one.path(), two.path()]).expect("join paths");
             let reason = probe_program(OsStr::new("tool"), None, Some(&path_var));
@@ -554,7 +574,7 @@ mod tests {
 
         #[test]
         fn bare_name_that_is_a_directory_on_path_is_a_directory() {
-            let one = tempfile::tempdir().expect("tempdir one");
+            let one = freminal_common::test_temp::tempdir().expect("tempdir one");
             std::fs::create_dir(one.path().join("tool")).expect("mkdir");
             let path_var = std::env::join_paths([one.path()]).expect("join paths");
             let reason = probe_program(OsStr::new("tool"), None, Some(&path_var));
@@ -563,8 +583,8 @@ mod tests {
 
         #[test]
         fn bare_name_with_a_later_executable_cannot_be_explained() {
-            let one = tempfile::tempdir().expect("tempdir one");
-            let two = tempfile::tempdir().expect("tempdir two");
+            let one = freminal_common::test_temp::tempdir().expect("tempdir one");
+            let two = freminal_common::test_temp::tempdir().expect("tempdir two");
             write_file(&one.path().join("tool"), 0o644);
             write_file(&two.path().join("tool"), 0o755);
             let path_var = std::env::join_paths([one.path(), two.path()]).expect("join paths");
@@ -579,7 +599,7 @@ mod tests {
 
         #[test]
         fn relative_path_entries_are_resolved_against_the_cwd() {
-            let cwd = tempfile::tempdir().expect("tempdir");
+            let cwd = freminal_common::test_temp::tempdir().expect("tempdir");
             std::fs::create_dir(cwd.path().join("bin")).expect("mkdir");
             write_file(&cwd.path().join("bin").join("tool"), 0o755);
             assert!(

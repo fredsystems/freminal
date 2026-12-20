@@ -353,6 +353,10 @@ pub enum PtyInitError {
     Spawn(String),
     /// The shell or command could not be started. The failure names the
     /// program and the reason, and never carries environment contents.
+    ///
+    /// Every failure of the spawn call is reported here, including setup
+    /// failures before the program is executed (descriptor duplication,
+    /// `setsid`, the controlling terminal); the reason is then the OS error.
     #[error(transparent)]
     StartProgram(SpawnFailure),
     /// An I/O error occurred while configuring the PTY (e.g. writing
@@ -376,18 +380,32 @@ impl PtyInitError {
 }
 
 /// The directory the child will start in, as `portable-pty` picks it: the
-/// requested working directory when it exists, else `$HOME` when that exists,
-/// else the root.
+/// requested working directory when it exists, else the home directory when
+/// that exists, else the root. The home directory is `$HOME` when set, and
+/// otherwise (on Unix) the one in the password database, as `portable-pty`
+/// resolves it.
 fn spawn_working_dir(cmd: &CommandBuilder) -> Option<PathBuf> {
     cmd.get_cwd()
         .map(PathBuf::from)
         .filter(|dir| dir.is_dir())
-        .or_else(|| {
-            cmd.get_env("HOME")
-                .map(PathBuf::from)
-                .filter(|dir| dir.is_dir())
-        })
+        .or_else(|| home_dir(cmd).filter(|dir| dir.is_dir()))
         .or_else(|| Some(PathBuf::from("/")))
+}
+
+/// `$HOME` from the command's environment, else the password-database home.
+#[cfg(unix)]
+fn home_dir(cmd: &CommandBuilder) -> Option<PathBuf> {
+    cmd.get_env("HOME").map(PathBuf::from).or_else(|| {
+        nix::unistd::User::from_uid(nix::unistd::getuid())
+            .ok()
+            .flatten()
+            .map(|user| user.dir)
+    })
+}
+
+#[cfg(not(unix))]
+fn home_dir(cmd: &CommandBuilder) -> Option<PathBuf> {
+    cmd.get_env("HOME").map(PathBuf::from)
 }
 
 /// The result of [`run_terminal`], bundling all values that the caller
@@ -1063,7 +1081,7 @@ pub fn run_terminal(
 
     let mut child = pair.slave.spawn_command(cmd).map_err(|e| {
         let failure = from_spawn_error(program_kind, e.chain(), &probe);
-        error!("{failure}");
+        debug!("{failure}");
         PtyInitError::StartProgram(failure)
     })?;
     let child_pid = child.process_id();
@@ -3064,8 +3082,8 @@ mod pty_size_tests {
 
 /// Real-PTY tests for a shell or command that cannot be started.
 ///
-/// Every child starts in `/`: with no working directory it would start in
-/// `$HOME`, which does not exist in a build sandbox.
+/// Every child starts in `/` so the directory the child starts in, and so the
+/// probe's resolution of a relative program, is deterministic.
 #[cfg(all(test, unix))]
 mod start_program_failure_tests {
     use super::{PtyInitError, PtySpawnConfig, PtyWrite, ReplyQueue, run_terminal};
@@ -3085,8 +3103,8 @@ mod start_program_failure_tests {
         }
     }
 
-    /// Run `run_terminal` for `command` from `/` and return the error it must
-    /// fail with.
+    /// Run `run_terminal` for `program` as the command, from `/`, and return
+    /// the error it must fail with.
     fn run_failing_command(program: &str) -> PtyInitError {
         let (_write_tx, write_rx) = crossbeam_channel::unbounded::<PtyWrite>();
         let (_reply_tx, reply_rx) = crossbeam_channel::bounded::<PtyWrite>(1);

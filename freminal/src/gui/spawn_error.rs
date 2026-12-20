@@ -40,6 +40,22 @@ fn find_failure(error: &anyhow::Error) -> Option<&SpawnFailure> {
     })
 }
 
+/// The messages of `error`'s chain joined with ": ", leaving out the internal
+/// "failed to initialize PTY" link. Context links are kept.
+fn chain_without_pty_init(error: &anyhow::Error) -> String {
+    error
+        .chain()
+        .filter(|cause| {
+            !matches!(
+                cause.downcast_ref::<InterfaceError>(),
+                Some(InterfaceError::PtyInit(_))
+            )
+        })
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
 /// Word a spawn error for the user.
 ///
 /// A program that could not be started names its kind, its name and the
@@ -49,7 +65,10 @@ pub(super) fn describe_spawn_error(error: &anyhow::Error) -> SpawnErrorText {
     find_failure(error).map_or_else(
         || SpawnErrorText {
             fatal_title: "Failed to start terminal",
-            detail: format!("The terminal could not be started: {error:#}"),
+            detail: format!(
+                "The terminal could not be started: {}",
+                chain_without_pty_init(error)
+            ),
         },
         |failure| {
             let kind = failure.kind();
@@ -155,7 +174,7 @@ mod tests {
         let text = describe_spawn_error(&error);
 
         assert!(text.detail.contains("/opt/missing/fish"), "{}", text.detail);
-        assert!(text.detail.contains("no such file"), "{}", text.detail);
+        assert!(text.detail.contains("does not exist"), "{}", text.detail);
     }
 
     #[test]
@@ -167,6 +186,15 @@ mod tests {
 
         assert_eq!(text.fatal_title, "Failed to start terminal");
         assert!(text.detail.contains("failed to openpty"), "{}", text.detail);
+        assert!(
+            !text.detail.contains("failed to initialize PTY"),
+            "{}",
+            text.detail
+        );
+        assert_eq!(
+            text.detail,
+            "The terminal could not be started: portable_pty error: failed to openpty"
+        );
     }
 
     #[test]

@@ -454,9 +454,10 @@ struct FreminalGui {
 
     /// The wording of the most recent layout pane that failed to start.
     ///
-    /// The startup catch-all panel shows it when every pane failed. A
-    /// `RefCell` for the same reason as `toasts`: `spawn_pane_from_leaf` takes
-    /// `&self`.
+    /// Only the startup catch-all reads it: it clears the value before the
+    /// startup build and takes it after, so a value left by a later layout
+    /// load is never shown. A `RefCell` for the same reason as `toasts`:
+    /// `spawn_pane_from_leaf` takes `&self`.
     last_layout_spawn_error: std::cell::RefCell<Option<String>>,
 
     /// Session cache of transmitted OSC 99 icon data, keyed by the `g=` cache

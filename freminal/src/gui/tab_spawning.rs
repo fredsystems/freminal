@@ -651,6 +651,45 @@ mod spawn_site_tests {
             .expect("the failure is recorded");
         assert!(recorded.contains(missing), "{recorded}");
         assert!(recorded.contains("shell"), "{recorded}");
-        assert!(recorded.contains("no such file"), "{recorded}");
+        assert!(recorded.contains("does not exist"), "{recorded}");
+    }
+
+    /// The startup "Failed to start session" panel names the layout pane's
+    /// shell that failed and why, and consumes the recorded message.
+    #[test]
+    fn the_session_failure_panel_shows_the_last_layout_pane_error() {
+        let (mut gui, _win) = gui_with_one_window();
+        let missing = "/nonexistent/freminal-test-shell";
+        let leaf = ResolvedLeaf {
+            id: "broken".to_owned(),
+            directory: Some(EXISTING_DIRECTORY.to_owned()),
+            command: None,
+            shell: Some(missing.to_owned()),
+            env: std::collections::HashMap::new(),
+            title: None,
+            active: true,
+        };
+        let repaint_handle = Arc::new(OnceLock::new());
+        let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
+        let size = spawn_size_for_grid(80, 24, 8, 16);
+        let pane = gui.spawn_pane_from_leaf(
+            &leaf,
+            LayoutPaneSpawn {
+                repaint_handle: &repaint_handle,
+                window_post: &window_post,
+                initial_size: &size,
+                theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
+            },
+            PaneSpawnSite::StartupLayoutFirstPane,
+        );
+        assert!(pane.is_none(), "the pane was not created");
+
+        gui.report_startup_session_failure();
+
+        let (title, detail) = gui.fatal_error.clone().expect("a fatal panel");
+        assert_eq!(title, "Failed to start session");
+        assert!(detail.contains(missing), "{detail}");
+        assert!(detail.contains("does not exist"), "{detail}");
+        assert!(gui.last_layout_spawn_error.borrow().is_none(), "consumed");
     }
 }
