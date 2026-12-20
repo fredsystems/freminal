@@ -3113,9 +3113,12 @@ OSC 5522 ; key=value : key=value ... ; base64-payload ST
   packet in a per-pane queue, written through the paced path, which retries when the PTY
   writer has no room, like the streamed packets. A status that comes due while a read reply or
   paste event is being sent is sent after it, in order, so it does not land inside the stream.
-  Past 16 waiting, the waiting ones and every later one take turns with the stream, so a
+  Once 17 are waiting, those waiting are written at once, taking turns with the stream, so a
   program that sends that many requests during one stream still gets its answers (possibly
-  inside the stream). Past 4,096 waiting a status is dropped and counted with the other
+  inside the stream); a later one waits again. A status is written before a following DA1, as
+  every reply is, except while a read reply or paste event is streaming (the status waits for
+  it by design) and while the program has stopped reading its replies (the status waits for
+  room, and a DA1 can be queued first). Past 4,096 waiting a status is dropped and counted with the other
   dropped replies; only a program that has stopped reading its replies can reach that. While
   statuses are being written, a new read reply or paste event waits for them, the same way.
 - **Reads take the types one at a time.** A selection backend serves only a few reads at once

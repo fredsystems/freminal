@@ -993,6 +993,16 @@ mod tests {
     }
 
     #[test]
+    fn a_kitty_clipboard_write_answer_writes_nothing_until_the_status_queue_frames_it() {
+        let (handler, rx) = handler_with_rx(S8c1t::SevenBit);
+        handler.write_gui_reply(&GuiReply::KittyClipboardWrite {
+            tag: None,
+            status: crate::io::KittyClipboardStatus::Done,
+        });
+        assert!(rx.try_recv().is_err(), "the answer is not written raw");
+    }
+
+    #[test]
     fn a_paste_event_writes_nothing_until_the_paste_state_machine_frames_it() {
         use crate::io::KittyMimeListing;
         use freminal_common::buffer_states::kitty_clipboard::ClipboardLocation;

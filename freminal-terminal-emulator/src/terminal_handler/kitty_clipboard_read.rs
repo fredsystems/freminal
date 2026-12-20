@@ -667,11 +667,13 @@ impl TerminalHandler {
         types: Vec<String>,
     ) {
         // Nothing usable was asked for, so nothing can be disclosed: answer
-        // `OK` and `DONE` without a prompt.
+        // `OK` and `DONE` without a prompt. The answer goes through the same
+        // gate as one from the GUI, so it waits for a paste event or the
+        // statuses being written, and the policy is checked once more.
         if types.is_empty() {
-            self.stream_kitty_clipboard_read(
+            self.kitty_clipboard_reads.state = ReadState::AwaitingData { location };
+            self.receive_kitty_clipboard_read_outcome(
                 tag.as_ref(),
-                location,
                 &KittyClipboardReadOutcome::Types(Vec::new()),
             );
             return;

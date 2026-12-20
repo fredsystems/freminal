@@ -2554,13 +2554,18 @@ fn more_than_sixteen_statuses_during_a_stream_take_turns_with_it_each_written_on
     let mut all = rig.out();
     refused_reads(&mut rig, 17..20);
     all.extend(rig.out());
-    let first_status = String::from_utf8_lossy(&all).find("status=EPERM");
-    let stream_done = packets_of(&all)
-        .iter()
-        .position(|p| p.contains(":pw=") && p.ends_with("status=DONE"));
-    assert!(first_status.is_some(), "statuses started at the overflow");
-    assert!(stream_done.is_none(), "before the stream's DONE");
     all.extend(pump_until_idle(&mut rig));
+    let packets = packets_of(&all);
+    let first_status = packets.iter().position(|p| p.contains("status=EPERM"));
+    let stream_done = packets
+        .iter()
+        .position(|p| p.contains("status=DONE") && p.contains(":pw="));
+    assert!(first_status.is_some(), "statuses were written");
+    assert!(stream_done.is_some(), "the paste event finished");
+    assert!(
+        first_status < stream_done,
+        "statuses started at the overflow, before the stream's DONE: {first_status:?} {stream_done:?}"
+    );
 
     let ids = eperm_ids(&all);
     let want: Vec<String> = (0..20).map(|n| format!("e{n}")).collect();
@@ -2672,4 +2677,50 @@ fn a_read_after_a_status_in_flight_is_not_ebusy_and_its_answer_follows_the_statu
 
     let all = pump_until_idle(&mut rig);
     assert_eq!(wire_shape(&all), ["EPERM", "S"]);
+}
+
+#[test]
+fn a_read_with_no_usable_type_waits_for_the_statuses_being_written() {
+    let mut rig = Rig::new(REFUSING);
+    rig.block_writer();
+    rig.feed(&osc("type=read:id=e0;."));
+    set_policy(&mut rig, ASKING);
+    // Not one usable name: answered `OK`, `DONE` without a prompt, but only
+    // once the status in front of it is out.
+    rig.feed(&read_of(":id=z1", &["bad\x01name"]));
+    rig.feed(&osc("type=read:id=b1;."));
+    assert!(rig.out().is_empty(), "the reader is not reading");
+
+    let all = pump_until_idle(&mut rig);
+    assert_eq!(wire_shape(&all), ["EPERM", "EBUSY", "S"]);
+    let packets = packets_of(&all);
+    assert!(packets[0].ends_with("status=EPERM:id=e0"), "{packets:?}");
+    assert!(packets[1].ends_with("status=EBUSY:id=b1"), "{packets:?}");
+}
+
+#[test]
+fn a_status_queued_behind_a_running_status_source_is_written_before_a_following_da1() {
+    let mut rig = Rig::new(REFUSING);
+    // The first status leaves the source running with a chunk staged.
+    rig.block_writer();
+    rig.feed(&osc("type=read:id=e0;."));
+    assert!(rig.out().is_empty(), "the reader is not reading");
+    rig.unblock_writer();
+
+    let mut input = osc("type=read:id=e1;.");
+    input.extend_from_slice(b"\x1b[c");
+    rig.feed(&input);
+    let out = rig.out();
+    let text = String::from_utf8_lossy(&out);
+    let second = text.find("status=EPERM:id=e1");
+    let da1 = text.find("\x1b[?");
+    assert!(second.is_some() && da1.is_some(), "{text:?}");
+    assert!(
+        second < da1,
+        "the status comes before the DA1 reply: {text:?}"
+    );
+    assert!(
+        text.find("status=EPERM:id=e0") < second,
+        "in order: {text:?}"
+    );
 }

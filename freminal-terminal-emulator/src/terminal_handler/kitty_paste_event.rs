@@ -264,6 +264,18 @@ impl TerminalHandler {
     /// the reply has ended. Returns whether one was sent. Nothing happens while
     /// a read reply is still streaming, or when none is held.
     pub(super) fn release_held_kitty_paste_event(&mut self) -> HeldReplyRelease {
+        self.release_held_kitty_paste_event_using(system_random, Instant::now())
+    }
+
+    /// [`Self::release_held_kitty_paste_event`] with the random source and the
+    /// clock supplied, so a test can pin both. [`HeldReplyRelease::Sent`] only
+    /// when the event's stream is running; one that failed to start, or was
+    /// written whole at once, leaves the other held replies free to go.
+    fn release_held_kitty_paste_event_using(
+        &mut self,
+        fill: impl FnOnce(&mut [u8]) -> Result<(), RandomUnavailable>,
+        now: Instant,
+    ) -> HeldReplyRelease {
         if !self.kitty_clipboard_reads.paste_tokens.is_holding()
             || self.kitty_reply_streaming()
             || self.kitty_status_draining()
@@ -273,8 +285,12 @@ impl TerminalHandler {
         let Some(held) = self.kitty_clipboard_reads.paste_tokens.take_held() else {
             return HeldReplyRelease::NothingSent;
         };
-        self.handle_kitty_paste_event(held.location, &held.listing);
-        HeldReplyRelease::Sent
+        self.send_kitty_paste_event(held.location, &held.listing, fill, now);
+        if self.kitty_paste_event_streaming() {
+            HeldReplyRelease::Sent
+        } else {
+            HeldReplyRelease::NothingSent
+        }
     }
 
     /// [`Self::handle_kitty_paste_event`] with the random source and the clock
@@ -619,6 +635,74 @@ mod tests {
         handler.send_kitty_paste_event(CLIPBOARD, &names(&["a/b"]), broken, Instant::now());
         assert_eq!(written(&rx), b"");
         assert_eq!(handler.kitty_clipboard_reads.paste_tokens.len(), 0);
+    }
+
+    #[test]
+    fn a_held_paste_event_that_fails_to_start_leaves_a_held_read_answer_to_go() {
+        use crate::io::{KittyClipboardReadOutcome, KittyMimeListing};
+        use crate::terminal_handler::RequestKey;
+        use freminal_common::host_capabilities::{
+            HostCapabilities, KittyClipboardSupport, PrimarySelection,
+        };
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+
+        let (mut handler, rx) = handler_with_rx(PasteEvents::Enabled);
+        handler.set_host_capabilities(HostCapabilities {
+            kitty_clipboard: KittyClipboardSupport {
+                read_policy: freminal_common::config::KittyClipboardReadPolicy::Ask,
+                primary: PrimarySelection::Available,
+                ..KittyClipboardSupport::CONSERVATIVE
+            },
+            ..HostCapabilities::default()
+        });
+        // A listing read the GUI has: its answer is the one that will be held.
+        let mut listing_read = read_packet(None, None);
+        listing_read.payload = ClipboardBytes::new(b"Lg==".to_vec());
+        handler.handle_kitty_clipboard_read(&listing_read);
+        // A paste event whose stream the full writer keeps running.
+        let queued = Arc::new(AtomicUsize::new(
+            crate::terminal_handler::MAX_PACED_BYTES_PER_PUMP,
+        ));
+        handler.set_reply_budget(Arc::clone(&queued));
+        handler.send_kitty_paste_event(CLIPBOARD, &names(&["a/b"]), fixed(), Instant::now());
+        assert!(handler.kitty_paste_event_streaming());
+        handler.handle_gui_reply(&crate::io::GuiReply::KittyClipboardData {
+            tag: None,
+            outcome: KittyClipboardReadOutcome::List(names(&["text/plain"])),
+        });
+        // A second paste event waits behind the first.
+        handler.handle_gui_reply(&crate::io::GuiReply::KittyPasteEvent {
+            location: CLIPBOARD,
+            listing: KittyMimeListing::new(names(&["c/d"])),
+        });
+        assert!(handler.kitty_clipboard_reads.paste_tokens.is_holding());
+
+        // The first stream goes (as if its packets were all written) and the
+        // held event's random source fails: nothing is sent for it, so the
+        // held read answer is not left waiting for a stream that never came.
+        queued.store(0, std::sync::atomic::Ordering::Relaxed);
+        let owner = ProtocolOwner::KittyClipboard(
+            handler
+                .kitty_clipboard_reads
+                .paste_stream
+                .unwrap_or_else(|| RequestKey::new(0)),
+        );
+        handler.paced_replies.cancel(owner);
+        let _ = written(&rx);
+        assert_eq!(
+            handler.release_held_kitty_paste_event_using(broken, Instant::now()),
+            HeldReplyRelease::NothingSent
+        );
+        assert_eq!(
+            handler.release_held_kitty_read_answer(),
+            HeldReplyRelease::Sent
+        );
+        let out = String::from_utf8_lossy(&written(&rx)).into_owned();
+        assert!(
+            out.contains("status=DONE"),
+            "the read answer went out: {out:?}"
+        );
     }
 
     #[test]

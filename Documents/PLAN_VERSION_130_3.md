@@ -3883,6 +3883,44 @@ a scheduled `146.CN` entry.
     lower). Verification: `cargo xtask test` (16,178), clippy, machete, `check-windows`,
     `check-macos`, `test-x11`, `test-wayland`, `vt check`, `lint-markdown`, changelog check,
     fuzz-replay.
+- **146.C10 — review of the paced status source (146.C9).**
+  - *Surface:* a focused `reviewer` pass over `e27b23b3` (2026-12-19).
+  - *Findings and fixes:*
+    - R1 (blocking): a read whose named types are all unusable took a shortcut straight to
+      streaming, skipping the hold while statuses drain, so a status could land inside its
+      stream with only two waiting (probe: `EBUSY:id=b1` between `OK:id=z1` and `DONE:id=z1`).
+      Fix: the shortcut goes through the same gate as a GUI answer; regression test from the
+      probe.
+    - R2: the 16/17 test's ordering assertion could never fail (its pattern never matched a
+      paste event's `DONE`). Fix: assert the first status precedes that `DONE`.
+    - R3: the docs said every later status also takes turns with the stream after an overflow;
+      the source ends when empty, so later ones wait again until 17 build up. Fix: reword.
+    - R4: releasing a held paste event reported `Sent` even when nothing started, which could
+      leave a held read answer waiting. Fix: report `Sent` only if the event is streaming.
+    - R5: a following DA1 can overtake a queued status (a running source was not pumped inline;
+      paced chunks are admitted below a quarter of the queue's limits). Fix: a status not held
+      behind a stream is always pumped inline, so it precedes a following DA1 as every reply
+      does. Remaining cases per R146.28.
+    - **R146.28 (maintainer ruling, 2026-12-19).** A status may follow a DA1 sent after it in
+      two cases only, both accepted and documented: while a read reply or paste event streams in
+      the pane (the status waits for it per R146.27; support is detected by DECRQM `?5522`, and
+      `kitten clipboard` does not use DA1), and while the program has stopped reading its
+      replies (the status waits for room; DA1 is queued directly). Holding DA1 was rejected as a
+      change to existing replies.
+    - R6: no test pinned that the raw `write_gui_reply` arm writes nothing for
+      `KittyClipboardWrite`. Fix: a test like its siblings.
+  - *Verification:* tests per fix; full suite; callgrind.
+  - *Scheduling:* this task, before the final report.
+  - **Done (2026-12-19).** R1: the empty-types shortcut goes through
+    `receive_kitty_clipboard_read_outcome` (the only other caller of
+    `stream_kitty_clipboard_read` is already past the gate); test from the probe. R2: the
+    overflow test matches the paste `DONE` and asserts the first status precedes it. R3: docs
+    reworded. R4: the release reports `Sent` only when the paste event streams (test with a
+    failing random source). R5: inline pump; test `a_status_queued_behind_a_running_status_
+    source_is_written_before_a_following_da1`; the existing reads-off `EPERM`-before-DA1 tests
+    pass; the module doc, the reference and `osc-5522.toml` state R146.28's two cases. R6: test
+    in `pty_writer.rs`. Verification: `cargo xtask test` (16,182), clippy, `check-windows`,
+    `check-macos`, `vt check`, `lint-markdown`, fuzz-replay; callgrind unchanged.
 
 ## Task 185 — Layout Picker (stub, v0.13.3)
 

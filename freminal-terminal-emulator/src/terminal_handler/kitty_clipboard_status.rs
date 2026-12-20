@@ -16,15 +16,20 @@
 //! Statuses are packets of their own, so one that came due while a read reply
 //! or a paste event is being streamed must not land inside it. They wait for
 //! that stream's `DONE` and are written after it, in order. That holds until
-//! more than [`MAX_STATUSES_BEHIND_A_STREAM`] are waiting; past it they are
-//! written at once, taking turns with the stream, because a program that
+//! more than [`MAX_STATUSES_BEHIND_A_STREAM`] are waiting; then those waiting
+//! are written at once, taking turns with the stream, because a program that
 //! sends that many requests during one stream is better served by an answer
-//! in the middle of it than by none. The streamed `OK`/`DATA`/`DONE` of a read
+//! in the middle of it than by none. A later status waits again. The streamed `OK`/`DATA`/`DONE` of a read
 //! reply and of a paste event are not statuses and stay in their own sources.
 //!
 //! Only a program that has stopped reading its replies can fill the queue to
 //! [`MAX_QUEUED_KITTY_CLIPBOARD_STATUSES`]; past that a status is dropped and
 //! counted in `dropped_replies` like any other reply.
+//!
+//! A status is written before a DA1 that follows it, as every reply is, except
+//! while a read reply or paste event is streaming (it waits for that by
+//! design) and while the program has stopped reading (it waits for room, and a
+//! DA1 can be queued first).
 //!
 //! While the status source is draining, a new read reply or paste event is
 //! held (see the held-reply release in `paced_replies`), so the two never
@@ -112,9 +117,12 @@ impl TerminalHandler {
             tracing::debug!("OSC 5522 status waits for the stream in progress");
             return;
         }
-        if self.start_kitty_status_source() == HeldReplyRelease::Sent {
-            let _progress = self.pump_paced_replies(PumpTrigger::Activity);
-        }
+        // Pumped here whether the source was just started or was already
+        // running (it may have yielded, or hold a chunk the writer now has room
+        // for), so the status is written before anything the program asked
+        // after it, such as a DA1.
+        let _started = self.start_kitty_status_source();
+        let _progress = self.pump_paced_replies(PumpTrigger::Activity);
     }
 
     /// Whether a read reply or a paste event is being streamed to the program.
