@@ -44,9 +44,22 @@ struct WaiterSlots {
     /// The waker of the task that polled most recently; the waiter thread
     /// wakes it when the wait ends.
     waker: Option<Waker>,
-    /// Why waiting on the process failed, when it did. `io::Error` is not
-    /// `Clone`, so the kind and message are kept.
-    failure: Option<(ErrorKind, String)>,
+    /// How the waiter thread's wait ended, once it has.
+    outcome: WaitOutcome,
+}
+
+/// How the waiter thread's wait on the process ended.
+#[derive(Debug, Default)]
+enum WaitOutcome {
+    /// The wait has not ended.
+    #[default]
+    Pending,
+    /// The wait observed the process exit. The exit code is then genuine even
+    /// when it equals `STILL_ACTIVE`.
+    Exited,
+    /// Waiting failed. `io::Error` is not `Clone`, so the kind and message
+    /// are kept.
+    Failed(ErrorKind, String),
 }
 
 impl WaiterSlots {
@@ -73,33 +86,60 @@ impl ProcessWaiter {
         Ok(())
     }
 
-    /// The recorded wait failure, if any.
-    fn failure(&self) -> IoResult<Option<IoError>> {
-        Ok(self
-            .lock()?
-            .failure
-            .as_ref()
-            .map(|(kind, message)| IoError::new(*kind, message.clone())))
+    /// How the wait ended: `None` while it has not, otherwise whether it
+    /// observed the exit or failed.
+    fn outcome(&self) -> IoResult<Option<WaitEnd>> {
+        Ok(match &self.lock()?.outcome {
+            WaitOutcome::Pending => None,
+            WaitOutcome::Exited => Some(WaitEnd::Exited),
+            WaitOutcome::Failed(kind, message) => {
+                Some(WaitEnd::Failed(IoError::new(*kind, message.clone())))
+            }
+        })
     }
 
-    /// Called by the waiter thread when its wait ends: records a failure, if
-    /// any, and wakes the most recently registered waker. A poisoned lock
-    /// still holds usable data, so it is recovered rather than skipped.
+    /// Called by the waiter thread when its wait ends: records the outcome
+    /// (the failure, or that the exit was observed) and wakes the most
+    /// recently registered waker. A poisoned lock still holds usable data,
+    /// so it is recovered rather than skipped.
     fn finish(&self, failure: Option<IoError>) {
         let waker = {
             let mut slots = self
                 .slots
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(err) = failure {
-                slots.failure = Some((err.kind(), err.to_string()));
-            }
+            slots.outcome = failure.map_or(WaitOutcome::Exited, |err| {
+                WaitOutcome::Failed(err.kind(), err.to_string())
+            });
             slots.waker.take()
         };
         if let Some(waker) = waker {
             waker.wake();
         }
     }
+}
+
+/// Reads a process's exit code with `GetExitCodeProcess`. The value is
+/// `STILL_ACTIVE` while the process runs, so it is only an exit code once an
+/// exit is known.
+fn query_exit_code(proc: &OwnedHandle) -> IoResult<u32> {
+    let mut status: u32 = 0;
+    // SAFETY: `GetExitCodeProcess` requires an open process handle with the
+    // `PROCESS_QUERY_LIMITED_INFORMATION` right and a writable `u32`. `proc`
+    // is borrowed for the call, so it stays open, and a `CreateProcessW`
+    // handle has full access; `status` is a local.
+    let res = unsafe { GetExitCodeProcess(proc.as_raw_handle(), &raw mut status) };
+    if res != 0 {
+        Ok(status)
+    } else {
+        Err(IoError::last_os_error())
+    }
+}
+
+/// A finished wait, as reported to a poll.
+enum WaitEnd {
+    Exited,
+    Failed(IoError),
 }
 
 /// Helper to lock the process handle mutex, converting a poisoned-mutex error
@@ -110,25 +150,30 @@ fn lock_proc(proc: &Mutex<OwnedHandle>) -> IoResult<std::sync::MutexGuard<'_, Ow
 }
 
 impl WinChild {
-    fn is_complete(&self) -> IoResult<Option<ExitStatus>> {
-        let mut status: u32 = 0;
-        let proc = lock_proc(&self.proc)?
+    fn clone_proc(&self) -> IoResult<OwnedHandle> {
+        lock_proc(&self.proc)?
             .try_clone()
-            .map_err(|e| IoError::other(format!("failed to clone process handle: {e}")))?;
-        // SAFETY: `GetExitCodeProcess` requires an open process handle with the
-        // `PROCESS_QUERY_LIMITED_INFORMATION` right and a writable `u32`.
-        // `proc` is an owned duplicate that stays open for the call (a
-        // `CreateProcessW` handle has full access), and `status` is a local.
-        let res = unsafe { GetExitCodeProcess(proc.as_raw_handle(), &raw mut status) };
-        if res != 0 {
-            if status == STILL_ACTIVE_CODE {
-                Ok(None)
-            } else {
+            .map_err(|e| IoError::other(format!("failed to clone process handle: {e}")))
+    }
+
+    /// `Ok(None)` when the process looks still running: its exit code is
+    /// `STILL_ACTIVE`, or the code could not be read. A process that really
+    /// exited with 259 is indistinguishable here, which is why the future's
+    /// poll consults the waiter's outcome as well.
+    fn is_complete(&self) -> IoResult<Option<ExitStatus>> {
+        let proc = self.clone_proc()?;
+        match query_exit_code(&proc) {
+            Ok(status) if status != STILL_ACTIVE_CODE => {
                 Ok(Some(ExitStatus::with_exit_code(status)))
             }
-        } else {
-            Ok(None)
+            Ok(_) | Err(_) => Ok(None),
         }
+    }
+
+    /// The exit code of a process the waiter has seen exit, where
+    /// `STILL_ACTIVE` is a genuine code.
+    fn exit_code_after_wait(&self) -> IoResult<u32> {
+        query_exit_code(&self.clone_proc()?)
     }
 
     fn do_kill(&self) -> IoResult<()> {
@@ -248,11 +293,21 @@ impl std::future::Future for WinChild {
             Ok(Some(status)) => Poll::Ready(Ok(status)),
             Err(err) => Poll::Ready(Err(err).context("Failed to retrieve process exit status")),
             Ok(None) => {
-                // A failed wait is final: respawning the waiter would fail the
-                // same way and spin, so report the failure instead.
-                match self.waiter.failure() {
+                // A finished wait is final. A failed one would fail the same way
+                // if respawned, so report it. A successful one means the process
+                // exited, so its exit code is genuine even when it equals
+                // `STILL_ACTIVE` (which `is_complete` treats as running), and a
+                // new waiter would never be woken.
+                match self.waiter.outcome() {
                     Ok(None) => {}
-                    Ok(Some(err)) => {
+                    Ok(Some(WaitEnd::Exited)) => {
+                        return Poll::Ready(
+                            self.exit_code_after_wait()
+                                .map(ExitStatus::with_exit_code)
+                                .context("Failed to retrieve process exit status"),
+                        );
+                    }
+                    Ok(Some(WaitEnd::Failed(err))) => {
                         return Poll::Ready(
                             Err(err).context("Failed to wait for the process to exit"),
                         );

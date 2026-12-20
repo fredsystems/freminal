@@ -5394,3 +5394,22 @@ is fixed or becomes a `198.CN` entry.
     on Windows.
   - N1–N4, N6, N7 fixed. N5: the Nix package sets `doCheck = false`, so no `sh` is needed
     there.
+
+#### 198.C9 — Windows async wait pends forever after an exit `is_complete` cannot see
+
+- **Surface:** `portable-pty/src/win/mod.rs`, `is_complete` together with the 198.C8 waiter
+  (third review pass).
+- **Impact:** a process that exits with code 259 (`STILL_ACTIVE`), or a failed
+  `GetExitCodeProcess`, makes `is_complete` report "running". Before 198.C8 that was a
+  possible hang; with no respawn it is a certain one: the waiter has finished, no failure
+  is recorded, and nothing wakes the task again.
+- **Fix scope:** that file. The waiter records that the wait observed the exit; `poll` then
+  returns `Ready` with exit code 259 when `GetExitCodeProcess` reports 259, and `Ready(Err)`
+  when it fails. `vendored.md` note.
+- **Verification:** Windows clippy (`--all-targets`), `check-windows`, the suite. Runs only on
+  Windows CI.
+- **Scheduling:** this task, before 198.17.
+- **Done (2026-12-20).** The waiter records a `WaitOutcome` (`Pending` / `Exited` / `Failed`).
+  On `Exited`, `poll` reads the exit code directly, so code 259 completes; a failed read is
+  `Ready(Err)`. `query_exit_code` is shared with `is_complete`, whose behaviour is unchanged.
+  Windows clippy is clean on every feature set.

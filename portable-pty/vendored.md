@@ -106,7 +106,11 @@
     poll registers its waker in that shared state (replaced unless it would wake the same task)
     before checking for an exit, and the thread wakes whichever waker is stored when the wait
     ends, so a future moved to another task is still woken and a wake-up cannot slip between
-    the check and the registration. The shared state replaces the `waiter_spawned`
+    the check and the registration. The waiter also records that its wait observed the exit;
+    a poll that finds the process "still running" after that reads the exit code directly, so
+    a process that really exited with 259 (`STILL_ACTIVE`), or whose code could not be read at
+    first, completes with that code or the OS error instead of staying pending forever. The
+    synchronous `try_wait` and `wait` are unchanged. The shared state replaces the `waiter_spawned`
     `Arc<AtomicBool>`. The `unsafe impl Send` wrapper for a raw handle is gone because
     `OwnedHandle` is `Send`.
 24. `serial.rs` — on unix, `Reader::read` no longer discards the result of `poll`: a poll
