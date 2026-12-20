@@ -55,7 +55,7 @@ use freminal_common::buffer_states::text_sizing::{HorizontalAlign, TextSizing, V
 use super::{
     ExtraCursorTextColor, ExtraCursorTextRun, FgRenderOptions, RowGlyphParams,
     cell_effective_bg_undimmed, cell_effective_fg, fit_color_glyph_rect, gl_f32, gl_f32_u32,
-    is_cell_selected, text_override_in,
+    is_cell_highlighted, text_override_in,
 };
 use crate::gui::atlas::{AtlasEntry, GlyphAtlas, GlyphKey};
 use crate::gui::colors::selection_fg_f;
@@ -332,11 +332,12 @@ fn emit_block_row(
         Some(ExtraCursorTextColor::CellBackground) => {
             cell_effective_bg_undimmed(&run.colors, style.opts.screen_inversion, style.colors)
         }
-        None if is_cell_selected(
+        None if is_cell_highlighted(
             style.row_idx,
             col,
             style.opts.selection,
             style.opts.selection_shape,
+            style.opts.selected_blocks,
         ) =>
         {
             selection_fg_f(style.colors)
@@ -1438,6 +1439,39 @@ mod tests {
                     selection_fg_f(&colors),
                     "column 5 selected"
                 );
+            }
+        }
+
+        #[test]
+        fn a_selection_touching_only_the_lower_row_of_a_block_recolours_every_row_of_it() {
+            use crate::gui::colors::selection_fg_f;
+            use crate::gui::renderer::vertex::SelectedBlockRow;
+            let colors = solid_colors();
+            let slice = |row| SelectedBlockRow {
+                row,
+                col_begin: 4,
+                col_end: 5,
+            };
+            // The selection is one cell of row 1; the block covers rows 0 and 1.
+            let own_cell_only = solid_block(&FgRenderOptions {
+                selection: Some((4, 1, 4, 1)),
+                ..FgRenderOptions::all_visible(None)
+            });
+            assert!(
+                own_cell_only[0]
+                    .iter()
+                    .all(|i| i[8..12] != selection_fg_f(&colors)),
+                "premise: row 0 is not selected by the region alone"
+            );
+            let blocks = [slice(0), slice(1)];
+            let whole = solid_block(&FgRenderOptions {
+                selection: Some((4, 1, 4, 1)),
+                selected_blocks: &blocks,
+                ..FgRenderOptions::all_visible(None)
+            });
+            for (row, parts) in whole.iter().enumerate() {
+                assert_eq!(parts.len(), 1, "row {row} is one colour");
+                assert_eq!(parts[0][8..12], selection_fg_f(&colors), "row {row}");
             }
         }
 

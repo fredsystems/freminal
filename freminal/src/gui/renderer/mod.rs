@@ -100,9 +100,9 @@ pub(crate) use vertex::cell_effective_fg;
 pub use vertex::{
     BackgroundFrame, CURSOR_QUAD_FLOATS, CursorBlinkPhase, CursorBlockExtent, CursorDrawParams,
     CursorVertRange, ExtraCursorDraw, ExtraCursorTextColor, ExtraCursorTextOverrides,
-    ExtraCursorTextRun, FgRenderOptions, MatchHighlight, build_background_instances,
-    build_cursor_verts_only, build_foreground_instances, cursor_appearance_is_drawn,
-    snapshot_cursor_block,
+    ExtraCursorTextRun, FgRenderOptions, MatchHighlight, SelectedBlockRow,
+    build_background_instances, build_cursor_verts_only, build_foreground_instances,
+    cursor_appearance_is_drawn, rows_with_blocks, selected_block_rows, snapshot_cursor_block,
 };
 
 /// Per-window GL state for the fully-owned toast overlay.

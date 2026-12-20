@@ -52,7 +52,8 @@ use super::{
             ImageDrawEntry, ImageLayerRanges, ImagePalette, ImagePaletteColors, ImageVertsInput,
             MatchHighlight, PaneBackground, SceneImages, ScreenRows, TerminalRenderer,
             WindowPostRenderer, build_background_instances, build_cursor_verts_only,
-            build_foreground_instances, build_image_verts, gl_facade::Gl, snapshot_cursor_block,
+            build_foreground_instances, build_image_verts, gl_facade::Gl, rows_with_blocks,
+            selected_block_rows, snapshot_cursor_block,
         },
         search::{
             SearchBarAction, matches_to_highlights, run_search, scroll_to_match_and_send,
@@ -4593,8 +4594,35 @@ impl FreminalTerminalWidget {
                     // that value already performed the identical snapshot
                     // -> rendered -> screen translation, and a second
                     // hand-rolled translation is how these go wrong.
-                    let current_selection_screen_rows = screen_selection_rendered
-                        .map(|(_, sr_s, _, er_s)| (sr_s.min(er_s), sr_s.max(er_s)));
+                    //
+                    // A text sizing block the selection covers any cell of is
+                    // selected whole: its slices are painted as selected and
+                    // its rows outside the selection's own rows are in the
+                    // span, so they are repainted too (and, kept as the
+                    // previous frame's rows, cleared when the selection moves
+                    // away). Without a selection or a block this is empty.
+                    let selected_blocks = if screen_selection_rendered.is_some() {
+                        selected_block_rows(
+                            snap.multicells(),
+                            snap.row_number_at(flat_window_start),
+                            screen_selection,
+                            view_state.selection.shape,
+                            |snap_row| {
+                                if row_map.ranges().is_empty() && render_skip == 0 {
+                                    Some(snap_row)
+                                } else {
+                                    layout
+                                        .rendered_to_screen(row_map.snapshot_to_rendered(snap_row)?)
+                                }
+                            },
+                        )
+                    } else {
+                        Vec::new()
+                    };
+                    let current_selection_screen_rows =
+                        screen_selection_rendered.map(|(_, sr_s, _, er_s)| {
+                            rows_with_blocks((sr_s.min(er_s), sr_s.max(er_s)), &selected_blocks)
+                        });
 
                     // ── Command-block hover-row range (current frame) ──
                     //
@@ -4646,6 +4674,7 @@ impl FreminalTerminalWidget {
                             cursor: &cursor_draw,
                             selection: screen_selection_rendered,
                             selection_shape: view_state.selection.shape,
+                            selected_blocks: &selected_blocks,
                             match_highlights: &search_highlights,
                             command_block_hover_rows,
                             term_width_cols: snap.term_width,
@@ -4662,6 +4691,7 @@ impl FreminalTerminalWidget {
                     let fg_opts = FgRenderOptions {
                         selection: screen_selection_rendered,
                         selection_shape: view_state.selection.shape,
+                        selected_blocks: &selected_blocks,
                         text_blink_slow_visible: view_state.text_blink_slow_visible,
                         text_blink_fast_visible: view_state.text_blink_fast_visible,
                         // See the matching `BackgroundFrame`
@@ -6899,6 +6929,7 @@ mod patch_cursor_only_deco_verts_tests {
                 cursor,
                 selection,
                 selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: 0,

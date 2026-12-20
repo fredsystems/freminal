@@ -991,6 +991,7 @@ impl HeadlessRenderer {
                 cursor: &cursor,
                 selection: None,
                 selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: frame.cols,

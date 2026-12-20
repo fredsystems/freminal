@@ -464,15 +464,6 @@ impl RowGraphics {
 /// A Unicode placeholder cell of a row: its column, its text and its format.
 type PlaceholderCell<'a> = (usize, TChar, &'a FormatTag);
 
-/// Whether `cell` is a cell of a text sizing block other than the block's
-/// top-left cell. A block's text is read once, at its top-left cell; every other
-/// cell of the block, on every row, contributes nothing to copied text, to
-/// search or to URL detection.
-fn is_block_remainder(cell: &Cell) -> bool {
-    cell.multicell()
-        .is_some_and(|geometry| geometry.dx() != 0 || geometry.dy() != 0)
-}
-
 /// Split the tag that holds the boundary before character `at` into two, so a
 /// tag ends at `at` and the next starts there. Nothing changes when a tag
 /// boundary is already there, or `at` is outside every tag.
@@ -2898,6 +2889,11 @@ impl Buffer {
     /// The join flag is a plain field of the row, kept when its cells are
     /// compacted or moved into a compressed block, so it is read the same way
     /// for live, compacted and compressed rows.
+    ///
+    /// A range that covers any cell of a text sizing block copies the whole
+    /// block's text, once, where the range first reaches it (at the block's
+    /// top-left cell when that cell is in the range); the block's other cells
+    /// add nothing. A block whose top row was evicted copies nothing.
     #[must_use]
     pub fn extract_text(
         &self,
@@ -2906,8 +2902,6 @@ impl Buffer {
         end_row: RowNumber,
         end_col: usize,
     ) -> String {
-        use std::fmt::Write as _;
-
         let Some(range) = self.resolve_extract_range(start_row, end_row) else {
             return String::new();
         };
@@ -2918,6 +2912,7 @@ impl Buffer {
         };
 
         let mut result = String::new();
+        let mut copied_blocks = CopiedBlocks::new();
 
         for row_idx in start_row..=end_row {
             // `extract_text` takes `&self`, so it cannot call
@@ -2936,22 +2931,14 @@ impl Buffer {
                 cells.len().saturating_sub(1)
             };
 
-            let holds_blocks = self.rows[row_idx].blocks() != RowBlocks::Absent;
             let mut row_text = String::new();
-            for col in col_begin..=col_end {
-                if col >= cells.len() {
-                    break;
-                }
-                let cell = &cells[col];
-                if cell.is_continuation() || (holds_blocks && is_block_remainder(cell)) {
-                    continue;
-                }
-                let tc = cell.tchar();
-                if matches!(tc, TChar::NewLine) {
-                    break;
-                }
-                write!(&mut row_text, "{}", tc.display_with(&self.clusters)).unwrap_or_default();
-            }
+            self.write_selected_cells(
+                &mut row_text,
+                row_idx,
+                &cells,
+                (col_begin, col_end),
+                &mut copied_blocks,
+            );
 
             // Only a hard line end (the end of the range, or a row followed
             // by the start of a new logical line) trims and breaks the line.
@@ -3036,6 +3023,8 @@ impl Buffer {
     /// one row.
     ///
     /// This is the copy behaviour for Alt+drag (block/rectangular) selections.
+    /// A text sizing block that the rectangle touches anywhere is copied once,
+    /// as in [`Self::extract_text`].
     #[must_use]
     pub fn extract_block_text(
         &self,
@@ -3044,8 +3033,6 @@ impl Buffer {
         end_row: RowNumber,
         end_col: usize,
     ) -> String {
-        use std::fmt::Write as _;
-
         let Some(range) = self.resolve_extract_range(start_row, end_row) else {
             return String::new();
         };
@@ -3054,6 +3041,7 @@ impl Buffer {
         let col_max = start_col.max(end_col);
 
         let mut result = String::new();
+        let mut copied_blocks = CopiedBlocks::new();
 
         for row_idx in start_row..=end_row {
             // See the matching comment in `extract_text` — this
@@ -3061,22 +3049,14 @@ impl Buffer {
             // mutating `Buffer` state.
             let cells = self.row_cells_for_read(row_idx);
 
-            let holds_blocks = self.rows[row_idx].blocks() != RowBlocks::Absent;
             let mut row_text = String::new();
-            for col in col_min..=col_max {
-                if col >= cells.len() {
-                    break;
-                }
-                let cell = &cells[col];
-                if cell.is_continuation() || (holds_blocks && is_block_remainder(cell)) {
-                    continue;
-                }
-                let tc = cell.tchar();
-                if matches!(tc, TChar::NewLine) {
-                    break;
-                }
-                write!(&mut row_text, "{}", tc.display_with(&self.clusters)).unwrap_or_default();
-            }
+            self.write_selected_cells(
+                &mut row_text,
+                row_idx,
+                &cells,
+                (col_min, col_max),
+                &mut copied_blocks,
+            );
 
             let trimmed = row_text.trim_end();
             result.push_str(trimmed);
@@ -3088,7 +3068,137 @@ impl Buffer {
 
         result
     }
+
+    /// Append to `out` the text of the selected columns `(first, last)`
+    /// (inclusive) of row `row_idx`, whose cells are `cells`.
+    ///
+    /// A cell of a text sizing block copies the block's text, once, where the
+    /// selection first reaches the block: at its top-left cell when that cell
+    /// is selected, otherwise at the first selected cell in reading order. Every
+    /// other cell of the block copies nothing. `copied` names the blocks whose
+    /// text an earlier row of the same selection already copied.
+    fn write_selected_cells(
+        &self,
+        out: &mut String,
+        row_idx: usize,
+        cells: &[Cell],
+        (col_begin, col_end): (usize, usize),
+        copied: &mut CopiedBlocks,
+    ) {
+        use std::fmt::Write as _;
+
+        // A row that never held a block is copied cell by cell, as ever.
+        if self.rows[row_idx].blocks() != RowBlocks::Absent {
+            self.write_selected_cells_with_blocks(
+                out,
+                row_idx,
+                cells,
+                (col_begin, col_end),
+                copied,
+            );
+            return;
+        }
+        for col in col_begin..=col_end {
+            if col >= cells.len() {
+                break;
+            }
+            let cell = &cells[col];
+            if cell.is_continuation() {
+                continue;
+            }
+            let tc = cell.tchar();
+            if matches!(tc, TChar::NewLine) {
+                break;
+            }
+            write!(out, "{}", tc.display_with(&self.clusters)).unwrap_or_default();
+        }
+    }
+
+    /// [`Self::write_selected_cells`] for a row that holds cells of a text
+    /// sizing block, out of line so the common row does not carry it.
+    #[cold]
+    fn write_selected_cells_with_blocks(
+        &self,
+        out: &mut String,
+        row_idx: usize,
+        cells: &[Cell],
+        (col_begin, col_end): (usize, usize),
+        copied: &mut CopiedBlocks,
+    ) {
+        use std::fmt::Write as _;
+
+        for col in col_begin..=col_end {
+            let Some(cell) = cells.get(col) else {
+                break;
+            };
+            if cell.is_continuation() {
+                continue;
+            }
+            if let Some(geometry) = cell.multicell() {
+                self.write_block_once(out, cells, (row_idx, col), geometry, copied);
+                continue;
+            }
+            let tc = cell.tchar();
+            if matches!(tc, TChar::NewLine) {
+                break;
+            }
+            write!(out, "{}", tc.display_with(&self.clusters)).unwrap_or_default();
+        }
+    }
+
+    /// Append the text of the block that the cell at `at` (`(row index,
+    /// column)`, with `geometry`) belongs to, unless `copied` says it was
+    /// already copied, and record it there.
+    ///
+    /// The text lives in the block's top-left cell. A block whose top row was
+    /// evicted has no such cell and copies nothing. `cells` are the cells of
+    /// the row `at` is on, which is the top-left cell's row for a block's first
+    /// row.
+    fn write_block_once(
+        &self,
+        out: &mut String,
+        cells: &[Cell],
+        at: (usize, usize),
+        geometry: MulticellGeometry,
+        copied: &mut CopiedBlocks,
+    ) {
+        use std::fmt::Write as _;
+
+        let (row_idx, col) = at;
+        let (Some(origin_row), Some(origin_col)) = (
+            row_idx.checked_sub(usize::from(geometry.dy())),
+            col.checked_sub(usize::from(geometry.dx())),
+        ) else {
+            return;
+        };
+        if !copied.insert((origin_row, origin_col)) {
+            return;
+        }
+        let top_row;
+        let origin_cells = if origin_row == row_idx {
+            cells
+        } else {
+            top_row = self.row_cells_for_read(origin_row);
+            &top_row[..]
+        };
+        if let Some(top_left) = origin_cells.get(origin_col)
+            && top_left
+                .multicell()
+                .is_some_and(MulticellGeometry::is_origin)
+        {
+            write!(out, "{}", top_left.tchar().display_with(&self.clusters)).unwrap_or_default();
+        }
+    }
 }
+
+/// The top-left cell of a text sizing block, as `(row index, column)` in the
+/// retained rows: the name of a block while one selection is copied.
+type BlockOrigin = (usize, usize);
+
+/// The blocks one selection has already copied. A set, because terminal output
+/// can fill the screen and the scrollback with blocks, and a selection over
+/// all of them must stay linear in their number.
+type CopiedBlocks = std::collections::HashSet<BlockOrigin>;
 
 /// How the start of an extraction range was resolved.
 ///
@@ -6636,12 +6746,15 @@ mod block_text_tests {
     }
 
     #[test]
-    fn a_linear_selection_without_the_top_left_cell_copies_nothing_of_the_block() {
+    fn a_linear_selection_without_the_top_left_cell_copies_the_block_where_it_reaches_it() {
         let buf = buffer_with_block();
-        assert_eq!(buf.extract_text(row(0), 3, row(1), 19), "cd\nefgh");
-        assert_eq!(buf.extract_text(row(1), 0, row(1), 19), "efgh");
-        assert_eq!(buf.extract_text(row(1), 2, row(1), 3), "");
-        assert_eq!(buf.extract_text(row(0), 3, row(0), 3), "");
+        assert_eq!(buf.extract_text(row(0), 3, row(1), 19), "Xcd\nefgh");
+        assert_eq!(buf.extract_text(row(1), 0, row(1), 19), "efXgh");
+        assert_eq!(buf.extract_text(row(1), 2, row(1), 3), "X");
+        assert_eq!(buf.extract_text(row(0), 3, row(0), 3), "X");
+        // A range that stops short of the block leaves it out.
+        assert_eq!(buf.extract_text(row(1), 0, row(1), 1), "ef");
+        assert_eq!(buf.extract_text(row(0), 4, row(0), 5), "cd");
     }
 
     #[test]
@@ -6656,11 +6769,13 @@ fg"
     }
 
     #[test]
-    fn a_rectangular_selection_without_the_top_left_cell_copies_nothing_of_the_block() {
+    fn a_rectangular_selection_without_the_top_left_cell_copies_the_block_where_it_reaches_it() {
         let buf = buffer_with_block();
-        assert_eq!(buf.extract_block_text(row(0), 3, row(1), 3), "\n");
-        assert_eq!(buf.extract_block_text(row(1), 2, row(1), 3), "");
-        assert_eq!(buf.extract_block_text(row(0), 3, row(1), 4), "c\ng");
+        assert_eq!(buf.extract_block_text(row(0), 3, row(1), 3), "X\n");
+        assert_eq!(buf.extract_block_text(row(1), 2, row(1), 3), "X");
+        assert_eq!(buf.extract_block_text(row(0), 3, row(1), 4), "Xc\ng");
+        // A rectangle clear of the block leaves it out.
+        assert_eq!(buf.extract_block_text(row(0), 4, row(1), 5), "cd\ngh");
     }
 
     #[test]

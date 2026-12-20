@@ -31,8 +31,11 @@ use super::super::{
 
 mod block_glyphs;
 mod cursor_block;
+mod selected_blocks;
 
 pub use cursor_block::{CursorBlockExtent, snapshot_cursor_block};
+use selected_blocks::blocks_cover;
+pub use selected_blocks::{SelectedBlockRow, rows_with_blocks, selected_block_rows};
 
 // ---------------------------------------------------------------------------
 //  GL numeric conversion helpers (used by vertex builders)
@@ -245,6 +248,10 @@ pub struct FgRenderOptions<'a> {
     /// [`SelectionShape::Block`] (Alt+drag) every row in the range uses the
     /// same column boundaries (`start_col`..=`end_col`).
     pub selection_shape: SelectionShape,
+    /// The slices of the text sizing blocks the selection covers any cell of,
+    /// painted as selected whole; empty when the selection touches no block
+    /// (see [`selected_block_rows`]).
+    pub selected_blocks: &'a [SelectedBlockRow],
     /// Whether slow-blink (SGR 5) text is currently in its visible phase.
     pub text_blink_slow_visible: bool,
     /// Whether fast-blink (SGR 6) text is currently in its visible phase.
@@ -267,6 +274,7 @@ impl FgRenderOptions<'_> {
         Self {
             selection,
             selection_shape: SelectionShape::Linear,
+            selected_blocks: &[],
             text_blink_slow_visible: true,
             text_blink_fast_visible: true,
             screen_inversion: ScreenInversion::Normal,
@@ -718,6 +726,9 @@ pub struct BackgroundFrame<'a> {
     pub cursor: &'a CursorDrawParams,
     pub selection: Option<(usize, usize, usize, usize)>,
     pub selection_shape: SelectionShape,
+    /// The slices of the text sizing blocks the selection covers any cell of,
+    /// highlighted whole (see [`selected_block_rows`]).
+    pub selected_blocks: &'a [SelectedBlockRow],
     pub match_highlights: &'a [MatchHighlight],
     /// Inclusive rendered-row range `[start, end]` for the OSC 133
     /// command block currently under the mouse, if any.  Drawn full
@@ -965,6 +976,12 @@ pub fn build_background_instances(
         }
     }
 
+    // --- Selected text sizing blocks, whole ---
+    // Empty (so nothing is drawn) unless the selection touches a block.
+    if !frame.selected_blocks.is_empty() {
+        push_selected_block_quads(deco, frame);
+    }
+
     // --- Cursor quads (always last in deco so cursor-only patches work) ---
     let start = deco.len();
     push_cursor_quads(frame.cursor, cell_width, cell_height, deco);
@@ -998,6 +1015,28 @@ pub fn build_cursor_verts_only(
     let mut verts = Vec::new();
     push_cursor_quads(cursor, cell_width, cell_height, &mut verts);
     verts
+}
+
+/// Highlight the text sizing blocks the selection covers any cell of, on every
+/// row and column they span, not only where the selection's own geometry
+/// reaches.
+///
+/// Out of line: a frame whose selection touches no block never calls it, and
+/// the loop over the rows must not grow around it.
+#[inline(never)]
+fn push_selected_block_quads(deco: &mut Vec<f32>, frame: &BackgroundFrame<'_>) {
+    let cw = gl_f32_u32(frame.cell_width);
+    let ch = gl_f32_u32(frame.cell_height);
+    for slice in frame.selected_blocks {
+        let Some(line) = frame.shaped_lines.get(slice.row) else {
+            continue;
+        };
+        let row_scale = x_scale(line.line_width);
+        let x0 = gl_f32(slice.col_begin) * cw * row_scale;
+        let x1 = gl_f32(slice.col_end + 1) * cw * row_scale;
+        let y0 = gl_f32(slice.row) * ch;
+        push_quad(deco, x0, y0, x1, y0 + ch, selection_bg_f(frame.colors));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1147,12 +1186,14 @@ fn build_foreground_pass(
                     Some(ExtraCursorTextColor::CellBackground) => {
                         cell_effective_bg_undimmed(&run.colors, opts.screen_inversion, colors)
                     }
-                    None if is_cell_selected(
-                        row_idx,
-                        col,
-                        opts.selection,
-                        opts.selection_shape,
-                    ) =>
+                    None if opts.selection.is_some()
+                        && is_cell_highlighted(
+                            row_idx,
+                            col,
+                            opts.selection,
+                            opts.selection_shape,
+                            opts.selected_blocks,
+                        ) =>
                     {
                         selection_fg_f(colors)
                     }
@@ -1823,34 +1864,64 @@ pub(super) fn is_cell_selected(
     selection: Option<(usize, usize, usize, usize)>,
     shape: SelectionShape,
 ) -> bool {
-    let Some((sel_start_col, sel_start_row, sel_end_col, sel_end_row)) = selection else {
-        return false;
-    };
+    selected_columns(row, selection, shape).is_some_and(|columns| columns.contains(&col))
+}
+
+/// The columns of `row` the normalised `selection` covers, or `None` when the
+/// selection does not reach the row. The range is empty when a single-row
+/// selection's end is left of its start.
+///
+/// The single definition of which cells a selection's own geometry covers;
+/// [`is_cell_selected`] and the text sizing block expansion
+/// ([`selected_block_rows`]) both read it.
+pub(super) fn selected_columns(
+    row: usize,
+    selection: Option<(usize, usize, usize, usize)>,
+    shape: SelectionShape,
+) -> Option<std::ops::RangeInclusive<usize>> {
+    let (sel_start_col, sel_start_row, sel_end_col, sel_end_row) = selection?;
 
     if row < sel_start_row || row > sel_end_row {
-        return false;
+        return None;
     }
 
     if shape == SelectionShape::Block {
         // Block selection: same column range on every row.
-        let col_min = sel_start_col.min(sel_end_col);
-        let col_max = sel_start_col.max(sel_end_col);
-        return col >= col_min && col <= col_max;
+        return Some(sel_start_col.min(sel_end_col)..=sel_start_col.max(sel_end_col));
     }
 
     if sel_start_row == sel_end_row {
         // Single-row selection.
-        return col >= sel_start_col && col <= sel_end_col;
+        return Some(sel_start_col..=sel_end_col);
     }
 
     if row == sel_start_row {
-        col >= sel_start_col
+        Some(sel_start_col..=usize::MAX)
     } else if row == sel_end_row {
-        col <= sel_end_col
+        Some(0..=sel_end_col)
     } else {
         // Middle rows are fully selected.
-        true
+        Some(0..=usize::MAX)
     }
+}
+
+/// Whether the cell at `(row, col)` is painted as selected: inside the
+/// selection's own geometry, or on a text sizing block the selection covers
+/// any cell of (`blocks`, see [`selected_block_rows`]).
+///
+/// With no selection nothing is selected, and `blocks` is never looked at.
+/// Out of line: callers that can see there is no selection skip the call, so
+/// the frame without a selection does not carry this body in its glyph loop.
+#[inline(never)]
+pub(super) fn is_cell_highlighted(
+    row: usize,
+    col: usize,
+    selection: Option<(usize, usize, usize, usize)>,
+    shape: SelectionShape,
+    blocks: &[SelectedBlockRow],
+) -> bool {
+    is_cell_selected(row, col, selection, shape)
+        || (selection.is_some() && blocks_cover(blocks, row, col))
 }
 
 /// Extract a rectangular region from the full atlas pixel buffer into a
@@ -2049,6 +2120,7 @@ mod tests {
                 cursor: &cursor,
                 selection: None,
                 selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: 0,
@@ -2086,6 +2158,7 @@ mod tests {
                 cursor: &hidden_cursor(),
                 selection: None,
                 selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: 0,
@@ -3628,6 +3701,7 @@ mod tests {
                 cursor: &hidden_cursor(),
                 selection,
                 selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: 0,
@@ -4181,6 +4255,7 @@ mod tests {
                 cursor: &hidden_cursor(),
                 selection: None,
                 selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
                 match_highlights: &[],
                 command_block_hover_rows: Some((0, 0)),
                 term_width_cols: 4,
@@ -4513,6 +4588,7 @@ mod tests {
                 // A single-row selection spanning the whole shaped line.
                 selection: Some((0, 0, 2, 0)),
                 selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: 0,
@@ -4880,6 +4956,7 @@ mod tests {
                             cursor: &params,
                             selection: None,
                             selection_shape: SelectionShape::Linear,
+                            selected_blocks: &[],
                             match_highlights: &[],
                             command_block_hover_rows: None,
                             term_width_cols: 0,
@@ -5167,6 +5244,7 @@ mod tests {
                     cursor: &params,
                     selection: Some((0, 0, 2, 0)),
                     selection_shape: SelectionShape::Linear,
+                    selected_blocks: &[],
                     match_highlights: &[],
                     command_block_hover_rows: None,
                     term_width_cols: 0,
@@ -5206,6 +5284,7 @@ mod tests {
                     cursor,
                     selection: Some((0, 0, 2, 0)),
                     selection_shape: SelectionShape::Linear,
+                    selected_blocks: &[],
                     match_highlights: &[],
                     command_block_hover_rows: None,
                     term_width_cols: 0,
@@ -5386,6 +5465,193 @@ mod tests {
         assert!(!is_cell_selected(1, 0, sel, SelectionShape::Block));
         // Block: middle row 1, col 4 → selected.
         assert!(is_cell_selected(1, 4, sel, SelectionShape::Block));
+    }
+
+    // -----------------------------------------------------------------------
+    //  Text sizing blocks selected whole
+    // -----------------------------------------------------------------------
+
+    /// The slices of a block two rows tall and three columns wide at columns
+    /// 2 to 4 of the logical rows 10 and 11.
+    fn block_spans() -> Vec<freminal_common::buffer_states::multicell_span::MulticellSpan> {
+        use freminal_common::buffer_states::{
+            multicell_span::MulticellSpan,
+            row_number::RowNumber,
+            tchar::TChar,
+            text_sizing::{TextScale, TextSizing},
+        };
+        (0..2_u8)
+            .map(|dy| MulticellSpan {
+                row: RowNumber::new(10 + u64::from(dy)),
+                col: 2,
+                columns: 3,
+                dy,
+                sizing: TextSizing {
+                    scale: TextScale::clamped(2),
+                    ..TextSizing::default()
+                },
+                text: TChar::Ascii(b'x'),
+            })
+            .collect()
+    }
+
+    /// The slices a selection covers, with the window starting at row 10.
+    fn blocks_for(
+        selection: Option<(usize, usize, usize, usize)>,
+        shape: SelectionShape,
+    ) -> Vec<SelectedBlockRow> {
+        selected_block_rows(
+            &block_spans(),
+            freminal_common::buffer_states::row_number::RowNumber::new(10),
+            selection,
+            shape,
+            Some,
+        )
+    }
+
+    /// The selection quads `build_background_instances` draws for three empty
+    /// rows with `selection`, `shape` and the blocks it covers.
+    fn selection_quads(
+        selection: Option<(usize, usize, usize, usize)>,
+        shape: SelectionShape,
+        blocks: &[SelectedBlockRow],
+    ) -> Vec<[f32; 4]> {
+        let line = Arc::new(ShapedLine {
+            runs: Vec::new(),
+            line_width: LineWidth::Normal,
+        });
+        let lines = [Arc::clone(&line), Arc::clone(&line), line];
+        let mut instances = Vec::new();
+        let mut deco = Vec::new();
+        let _ = build_background_instances(
+            &BackgroundFrame {
+                shaped_lines: &lines,
+                cell_width: 8,
+                cell_height: 16,
+                ascent: 14.0,
+                underline_offset: 13.0,
+                strikeout_offset: 8.0,
+                stroke_size: 1.0,
+                cursor: &hidden_cursor(),
+                selection,
+                selection_shape: shape,
+                selected_blocks: blocks,
+                match_highlights: &[],
+                command_block_hover_rows: None,
+                term_width_cols: 0,
+                colors: &mocha_colors(),
+                screen_inversion: ScreenInversion::Normal,
+            },
+            &mut instances,
+            &mut deco,
+        );
+        quad_rects(&deco)
+            .into_iter()
+            .map(<[f32; 4]>::from)
+            .collect()
+    }
+
+    fn assert_same_rects(got: &[[f32; 4]], expected: &[[f32; 4]]) {
+        let bits = |rects: &[[f32; 4]]| {
+            rects
+                .iter()
+                .map(|r| r.map(f32::to_bits))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            bits(got),
+            bits(expected),
+            "got {got:?}, expected {expected:?}"
+        );
+    }
+
+    #[test]
+    fn a_linear_selection_on_the_lower_row_of_a_block_highlights_every_row_and_column() {
+        let selection = Some((3, 1, 3, 1));
+        let blocks = blocks_for(selection, SelectionShape::Linear);
+        let got = selection_quads(selection, SelectionShape::Linear, &blocks);
+        // The selection's own cell, then each row of the block (columns 2-4).
+        assert_same_rects(
+            &got,
+            &[
+                [24.0, 16.0, 32.0, 32.0],
+                [16.0, 0.0, 40.0, 16.0],
+                [16.0, 16.0, 40.0, 32.0],
+            ],
+        );
+    }
+
+    #[test]
+    fn a_rectangular_selection_on_the_lower_row_of_a_block_highlights_every_row_and_column() {
+        let selection = Some((4, 1, 6, 1));
+        let blocks = blocks_for(selection, SelectionShape::Block);
+        let got = selection_quads(selection, SelectionShape::Block, &blocks);
+        assert_same_rects(
+            &got,
+            &[
+                [32.0, 16.0, 56.0, 32.0],
+                [16.0, 0.0, 40.0, 16.0],
+                [16.0, 16.0, 40.0, 32.0],
+            ],
+        );
+    }
+
+    #[test]
+    fn a_selection_clear_of_every_block_draws_exactly_what_it_did_without_blocks() {
+        let selection = Some((10, 1, 12, 1));
+        let blocks = blocks_for(selection, SelectionShape::Linear);
+        assert_eq!(blocks, []);
+        let with = selection_quads(selection, SelectionShape::Linear, &blocks);
+        assert_same_rects(&with, &[[80.0, 16.0, 104.0, 32.0]]);
+    }
+
+    #[test]
+    fn is_cell_highlighted_adds_the_block_slices_to_the_selection() {
+        let sel = Some((3, 1, 3, 1));
+        let blocks = blocks_for(sel, SelectionShape::Linear);
+        for col in 2..=4 {
+            for row in 0..=1 {
+                assert!(is_cell_highlighted(
+                    row,
+                    col,
+                    sel,
+                    SelectionShape::Linear,
+                    &blocks
+                ));
+            }
+        }
+        assert!(!is_cell_highlighted(
+            0,
+            1,
+            sel,
+            SelectionShape::Linear,
+            &blocks
+        ));
+        assert!(!is_cell_highlighted(
+            0,
+            5,
+            sel,
+            SelectionShape::Linear,
+            &blocks
+        ));
+        assert!(!is_cell_highlighted(
+            2,
+            3,
+            sel,
+            SelectionShape::Linear,
+            &blocks
+        ));
+        // Without the slices only the selection's own cell is selected.
+        assert!(!is_cell_highlighted(0, 3, sel, SelectionShape::Linear, &[]));
+        assert!(is_cell_highlighted(1, 3, sel, SelectionShape::Linear, &[]));
+        // No selection selects nothing, whatever slices are held.
+        assert!(!is_cell_highlighted(
+            0,
+            3,
+            None,
+            SelectionShape::Linear,
+            &blocks
+        ));
     }
 
     // -----------------------------------------------------------------------
@@ -5601,6 +5867,7 @@ mod tests {
                 cursor: &hidden_cursor(),
                 selection: None,
                 selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
                 match_highlights: &[],
                 command_block_hover_rows: Some((0, 0)),
                 term_width_cols: 80,
@@ -5660,6 +5927,7 @@ mod tests {
                 cursor: &hidden_cursor(),
                 selection: None,
                 selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
                 match_highlights: &[],
                 command_block_hover_rows: Some((0, 0)),
                 term_width_cols: 0,

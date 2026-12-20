@@ -2321,14 +2321,84 @@ fn the_text_search_reads_holds_a_block_once() {
 }
 
 #[test]
-fn a_selection_copies_a_block_once_and_only_with_its_top_left_cell() {
+fn a_selection_copies_a_block_once_at_its_top_left_position() {
     let (mut state, _rx) = make_state(20, 6);
     feed(&mut state, &format!("ab{}cd\r\n", osc66("s=2", "X")));
     let buffer = state.handler.buffer();
     let row = buffer.row_base();
     assert_eq!(buffer.extract_text(row, 0, row, 19), "abXcd");
-    assert_eq!(buffer.extract_text(row, 3, row, 19), "cd");
     assert_eq!(buffer.extract_block_text(row, 2, row, 3), "X");
+    // A selection that starts on a cell other than the top-left one still
+    // covers the block, so the block is copied where the selection reaches it.
+    assert_eq!(buffer.extract_text(row, 3, row, 19), "Xcd");
+}
+
+/// `ab`, a block two rows tall and fourteen columns wide holding "Copy me",
+/// then `cd`; below it `xy`, the block's lower row, `ZZ`; two rows down
+/// `below`.
+fn copy_me_block() -> TerminalState {
+    let (mut state, _rx) = make_state(30, 6);
+    feed(
+        &mut state,
+        &format!(
+            "ab{}cd\r\nxy\x1b[17GZZ\r\n\r\nbelow",
+            osc66("s=2:w=7", "Copy me")
+        ),
+    );
+    state
+}
+
+#[test]
+fn a_linear_selection_starting_on_a_lower_row_of_a_block_copies_it_once_in_order() {
+    let state = copy_me_block();
+    let buffer = state.handler.buffer();
+    let top = buffer.row_base();
+    let lower = top.saturating_add(1);
+    let last = top.saturating_add(3);
+    // From the middle of the lower row: the block is reached first, then the
+    // text after it, then the row below.
+    assert_eq!(buffer.extract_text(lower, 5, last, 4), "Copy meZZ\n\nbelow");
+    // Over the whole block, the surrounding text keeps its order.
+    assert_eq!(
+        buffer.extract_text(top, 0, last, 4),
+        "abCopy mecd\nxyZZ\n\nbelow"
+    );
+}
+
+#[test]
+fn a_linear_selection_over_only_non_origin_cells_of_the_top_row_copies_the_block() {
+    let state = copy_me_block();
+    let buffer = state.handler.buffer();
+    let top = buffer.row_base();
+    assert_eq!(buffer.extract_text(top, 10, top, 17), "Copy mecd");
+    assert_eq!(buffer.extract_text(top, 2, top, 2), "Copy me");
+}
+
+#[test]
+fn a_rectangular_selection_touching_only_the_lower_row_of_a_block_copies_it_once() {
+    let state = copy_me_block();
+    let buffer = state.handler.buffer();
+    let lower = buffer.row_base().saturating_add(1);
+    assert_eq!(buffer.extract_block_text(lower, 4, lower, 8), "Copy me");
+    assert_eq!(buffer.extract_block_text(lower, 15, lower, 17), "Copy meZZ");
+    // Both rows of the block in the rectangle: still once.
+    let top = buffer.row_base();
+    assert_eq!(buffer.extract_block_text(top, 4, lower, 8), "Copy me\n");
+}
+
+#[test]
+fn a_block_whose_top_row_was_evicted_copies_nothing() {
+    let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
+    let mut state = TerminalState::new(tx, Some(1));
+    state.set_win_size(20, 4, 8, 16);
+    feed(&mut state, "\x1b[2;1Hab\x1b[1;13H");
+    feed(&mut state, &osc66("s=2", "X"));
+    feed(&mut state, "\x1b[4;1H\n\n");
+    let buffer = state.handler.buffer();
+    let oldest = buffer.row_base();
+    assert_eq!(buffer.extract_text(oldest, 0, oldest, 19), "ab");
+    assert_eq!(buffer.extract_text(oldest, 12, oldest, 13), "");
+    assert_eq!(buffer.extract_block_text(oldest, 12, oldest, 13), "");
 }
 
 #[test]
