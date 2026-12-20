@@ -3096,6 +3096,12 @@ Security and trust boundary:
   that does not match is refused without a prompt, as in kitty; any other scheme, or a
   `pw` when no password is configured, shows the prompt (kitty refuses without asking
   in the latter case; asking is the safer of the two).
+- **Directory mode and modification time apply only to directories the session created**
+  (kitty applies them to every `ft=directory` entry, so an existing `~/.ssh` could be loosened
+  to 0777). An existing directory named by an entry is left exactly as it is. A directory
+  counts as created when the session's own `mkdir` succeeded, whether for the entry itself or
+  on the way to a deeper entry or a file, decided at that moment; one another process made
+  first counts as existing. Intermediate directories that no entry names get no metadata, as before.
 - **Bypass attempts are limited and a session id bypasses once** (kitty has neither limit).
   After three wrong `sha256:` values in one pane, every later `pw`, even a correct one, is
   ignored and the prompt is shown until the pane closes. A session id that has bypassed once

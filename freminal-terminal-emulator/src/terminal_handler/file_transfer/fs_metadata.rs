@@ -276,7 +276,9 @@ mod tests {
         use super::apply_directory_metadata;
 
         let (_dir, root) = fresh_root();
-        let made = ensure_directory(&dest_of(&root, "d"), &root, &[]).expect("create");
+        let made = ensure_directory(&dest_of(&root, "d"), &root, &[])
+            .expect("create")
+            .path;
         apply_directory_metadata(
             &made,
             &root,
@@ -301,7 +303,9 @@ mod tests {
         use super::apply_directory_metadata;
 
         let (_dir, root) = fresh_root();
-        let made = ensure_directory(&dest_of(&root, "d"), &root, &[]).expect("create");
+        let made = ensure_directory(&dest_of(&root, "d"), &root, &[])
+            .expect("create")
+            .path;
         let before = mode_of(&made);
         let modified = std::fs::metadata(&made)
             .expect("metadata")

@@ -2772,6 +2772,83 @@ fn directory_metadata_is_applied_deepest_first() {
 
 #[test]
 #[cfg(unix)]
+fn an_existing_directory_keeps_its_mode_and_time_whatever_the_entry_says() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut rig = Rig::accepted("s1", 0);
+    let home = rig.home().to_path_buf();
+    std::fs::create_dir(home.join(".ssh")).expect("seed");
+    std::fs::set_permissions(home.join(".ssh"), std::fs::Permissions::from_mode(0o700))
+        .expect("chmod");
+    let before = mtime_secs_of(&home.join(".ssh"));
+
+    put_directory(
+        &mut rig,
+        "d1",
+        ".ssh",
+        &format!("prm={};mod=1500000000000000000", 0o777),
+    );
+    let _ = rig.replies();
+    assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+
+    assert_eq!(mode_of(&home.join(".ssh")), 0o700);
+    assert_eq!(mtime_secs_of(&home.join(".ssh")), before);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_new_directory_gets_its_mode_and_time_and_so_does_one_made_on_the_way() {
+    let mut rig = Rig::accepted("s1", 0);
+    let home = rig.home().to_path_buf();
+    // The deeper entry arrives first, so its parent is made on the way to it
+    // and the parent's own entry then names a directory that is already there.
+    put_directory(
+        &mut rig,
+        "c",
+        "n/m/c",
+        &format!("prm={};mod=1500000000000000000", 0o750),
+    );
+    put_directory(
+        &mut rig,
+        "m",
+        "n/m",
+        &format!("prm={};mod=1600000000000000000", 0o755),
+    );
+    let _ = rig.replies();
+
+    assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+
+    assert_eq!(mode_of(&home.join("n/m/c")), 0o750);
+    assert_eq!(mtime_secs_of(&home.join("n/m/c")), 1_500_000_000);
+    assert_eq!(mode_of(&home.join("n/m")), 0o755);
+    assert_eq!(mtime_secs_of(&home.join("n/m")), 1_600_000_000);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_file_sent_into_an_existing_directory_lands_and_the_directory_is_unchanged() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut rig = Rig::accepted("s1", 0);
+    let home = rig.home().to_path_buf();
+    std::fs::create_dir(home.join("keep")).expect("seed");
+    std::fs::set_permissions(home.join("keep"), std::fs::Permissions::from_mode(0o750))
+        .expect("chmod");
+
+    put_directory(&mut rig, "d", "keep", &format!("prm={}", 0o777));
+    put(&mut rig, "f", "keep/new.txt", b"hello");
+    let _ = rig.replies();
+    assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+
+    assert_eq!(
+        std::fs::read(home.join("keep/new.txt")).expect("read"),
+        b"hello"
+    );
+    assert_eq!(mode_of(&home.join("keep")), 0o750);
+}
+
+#[test]
+#[cfg(unix)]
 fn symlinks_are_not_chmodded_and_hard_links_leave_their_targets_metadata_alone() {
     let mut rig = Rig::accepted("s1", 0);
     let home = rig.home().to_path_buf();

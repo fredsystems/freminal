@@ -290,7 +290,8 @@ pub(super) fn confined_canonical(path: &Path, root: &DestinationRoot) -> Result<
 ///
 /// An existing symlink to a directory is allowed, but only because the
 /// canonical path is checked before anything is created below it.
-fn descend_one(dir: &Path, root: &DestinationRoot) -> Result<PathBuf, FtError> {
+fn descend_one(dir: &Path, root: &DestinationRoot) -> Result<(PathBuf, DirectoryOrigin), FtError> {
+    let mut origin = DirectoryOrigin::Existing;
     match std::fs::symlink_metadata(dir) {
         Ok(meta) if meta.is_dir() => {}
         Ok(meta) if meta.file_type().is_symlink() => {
@@ -301,9 +302,10 @@ fn descend_one(dir: &Path, root: &DestinationRoot) -> Result<PathBuf, FtError> {
         }
         Ok(_) => return Err(FtError::WriteFailed),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => match std::fs::create_dir(dir) {
-            Ok(()) => {}
+            Ok(()) => origin = DirectoryOrigin::Created,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                // Someone else made it first; it must be a directory.
+                // Someone else made it first, so it is not this session's; it
+                // must be a directory.
                 if !std::fs::metadata(dir).is_ok_and(|meta| meta.is_dir()) {
                     return Err(FtError::WriteFailed);
                 }
@@ -312,8 +314,21 @@ fn descend_one(dir: &Path, root: &DestinationRoot) -> Result<PathBuf, FtError> {
         },
         Err(e) => return Err(write_failed("stat", &e)),
     }
-    confined_canonical(dir, root)
+    Ok((confined_canonical(dir, root)?, origin))
 }
+
+/// Whether a directory was made by this session or was there already,
+/// decided when `mkdir` was attempted and never by a later look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectoryOrigin {
+    /// This session's `mkdir` made it.
+    Created,
+    /// It existed, or another process made it first.
+    Existing,
+}
+
+/// The canonical paths of the directories one call made, in the order made.
+type CreatedDirectories = Vec<PathBuf>;
 
 /// Check `dest` and walk its parent directories from home downward, creating
 /// the missing ones. Returns the canonical parent and the final component.
@@ -321,7 +336,7 @@ fn walk_to_parent(
     dest: &Path,
     root: &DestinationRoot,
     session_symlinks: &[PathBuf],
-) -> Result<(PathBuf, OsString), FtError> {
+) -> Result<(PathBuf, OsString, CreatedDirectories), FtError> {
     // A symlink this session made, or anything below one, is not a place to
     // write: the session's own link would redirect the write.
     if session_symlinks.iter().any(|link| dest.starts_with(link)) {
@@ -339,14 +354,19 @@ fn walk_to_parent(
 
     let mut current = root.home.clone();
     let mut canonical = root.canonical_home.clone();
+    let mut created = CreatedDirectories::new();
     for component in relative.components() {
         let Component::Normal(part) = component else {
             return Err(FtError::PathRefused);
         };
         current.push(part);
-        canonical = descend_one(&current, root)?;
+        let (path, origin) = descend_one(&current, root)?;
+        if origin == DirectoryOrigin::Created {
+            created.push(path.clone());
+        }
+        canonical = path;
     }
-    Ok((canonical, name.to_os_string()))
+    Ok((canonical, name.to_os_string(), created))
 }
 
 /// The directory a file is about to be written into, ready for it.
@@ -356,9 +376,16 @@ pub struct PreparedParent {
     dir: PathBuf,
     /// The destination's file name.
     file_name: OsString,
+    /// The directories above the file that this call made.
+    created: CreatedDirectories,
 }
 
 impl PreparedParent {
+    /// The directories above the file that this call made, canonical.
+    pub fn created(&self) -> &[PathBuf] {
+        &self.created
+    }
+
     /// The path the file will be at once committed.
     pub fn target(&self) -> PathBuf {
         self.dir.join(&self.file_name)
@@ -381,26 +408,47 @@ pub fn prepare_parent(
     root: &DestinationRoot,
     session_symlinks: &[PathBuf],
 ) -> Result<PreparedParent, FtError> {
-    let (dir, file_name) = walk_to_parent(dest, root, session_symlinks)?;
+    let (dir, file_name, created) = walk_to_parent(dest, root, session_symlinks)?;
     match std::fs::symlink_metadata(dir.join(&file_name)) {
         Ok(meta) if meta.is_dir() => return Err(FtError::IsDirectory),
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(write_failed("stat destination", &e)),
     }
-    Ok(PreparedParent { dir, file_name })
+    Ok(PreparedParent {
+        dir,
+        file_name,
+        created,
+    })
+}
+
+/// A directory named by a `ft=directory` entry, and what this call made of the
+/// way to it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MadeDirectory {
+    /// Its canonical path.
+    pub path: PathBuf,
+    /// Whether this call made the directory itself.
+    pub origin: DirectoryOrigin,
+    /// The directories above it that this call made, canonical.
+    pub created_above: Vec<PathBuf>,
 }
 
 /// Create `dest` itself as a directory, with the same checks as
-/// [`prepare_parent`], and return its canonical path. A directory that already
-/// exists is fine; anything else at `dest` is not.
+/// [`prepare_parent`]. A directory that already exists is fine; anything else
+/// at `dest` is not.
 pub fn ensure_directory(
     dest: &Path,
     root: &DestinationRoot,
     session_symlinks: &[PathBuf],
-) -> Result<PathBuf, FtError> {
-    let (dir, name) = walk_to_parent(dest, root, session_symlinks)?;
-    descend_one(&dir.join(name), root)
+) -> Result<MadeDirectory, FtError> {
+    let (dir, name, created_above) = walk_to_parent(dest, root, session_symlinks)?;
+    let (path, origin) = descend_one(&dir.join(name), root)?;
+    Ok(MadeDirectory {
+        path,
+        origin,
+        created_above,
+    })
 }
 
 /// A file being written to a temporary file beside its destination.
@@ -553,9 +601,10 @@ mod tests {
     use freminal_common::buffer_states::file_transfer::FtError;
 
     use super::{
-        DestinationRoot, EntryMetadata, STAGED_PREFIX, StagedFile, ensure_directory,
-        is_windows_reserved_name, lexical_target, prepare_parent, resolve_destination,
-        windows_component_refused, windows_drive_split, windows_native_name_refused,
+        DestinationRoot, DirectoryOrigin, EntryMetadata, STAGED_PREFIX, StagedFile,
+        ensure_directory, is_windows_reserved_name, lexical_target, prepare_parent,
+        resolve_destination, windows_component_refused, windows_drive_split,
+        windows_native_name_refused,
     };
 
     fn fresh_root() -> (tempfile::TempDir, DestinationRoot) {
@@ -912,12 +961,17 @@ mod tests {
     fn ensure_directory_creates_nested_directories_and_accepts_existing() {
         let (_dir, root) = fresh_root();
         let made = ensure_directory(&dest_of(&root, "x/y/z"), &root, &[]).expect("create");
-        assert_eq!(made, root.canonical_home.join("x").join("y").join("z"));
-        assert!(made.is_dir());
-        assert_eq!(
-            ensure_directory(&dest_of(&root, "x/y/z"), &root, &[]),
-            Ok(made)
-        );
+        let x = root.canonical_home.join("x");
+        let y = x.join("y");
+        let z = y.join("z");
+        assert_eq!(made.path, z);
+        assert!(made.path.is_dir());
+        assert_eq!(made.origin, DirectoryOrigin::Created);
+        assert_eq!(made.created_above, [x, y]);
+        let again = ensure_directory(&dest_of(&root, "x/y/z"), &root, &[]).expect("again");
+        assert_eq!(again.path, z);
+        assert_eq!(again.origin, DirectoryOrigin::Existing);
+        assert_eq!(again.created_above, Vec::<PathBuf>::new());
     }
 
     #[test]

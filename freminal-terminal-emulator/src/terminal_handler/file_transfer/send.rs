@@ -44,8 +44,8 @@ use super::commit::commit;
 use super::fs_links::translate_link_path;
 use super::fs_metadata::EntryMetadata;
 use super::fs_write::{
-    DestinationRoot, PreparedParent, StagedFile, StagedPath, ensure_directory, prepare_parent,
-    resolve_destination,
+    DestinationRoot, DirectoryOrigin, PreparedParent, StagedFile, StagedPath, ensure_directory,
+    prepare_parent, resolve_destination,
 };
 use super::send_rsync::{RsyncBasis, RsyncDelta, delta_chunk, step_delta};
 use super::session::SignatureJob;
@@ -242,8 +242,9 @@ pub(super) enum SendFile {
     /// A link whose target is complete and checked, waiting for `finish` to
     /// make it.
     LinkReady { source: LinkSource },
-    /// A directory, already created.
-    Directory,
+    /// A directory, already there. Only one this session made gets the
+    /// entry's mode and modification time at `finish`.
+    Directory { origin: DirectoryOrigin },
     /// A file that failed. Whatever else arrives for it is ignored.
     Failed,
 }
@@ -436,6 +437,10 @@ pub struct SendTransfer {
     /// guarantee does not depend on when links are made: `finish` fills it
     /// and consults it before touching a directory.
     session_symlinks: Vec<PathBuf>,
+    /// The canonical paths of the directories this session's own `mkdir`
+    /// made, including the ones made on the way to a file or a deeper
+    /// directory.
+    created_directories: Vec<PathBuf>,
     /// The file whose delta has a packet only partly applied, if any. At most
     /// one: the session's input waits until it is done.
     held: Option<SafeString>,
@@ -450,6 +455,7 @@ impl SendTransfer {
             files: FileTable::default(),
             open_staged: 0,
             session_symlinks: Vec::new(),
+            created_directories: Vec::new(),
             held: None,
         }
     }
@@ -600,7 +606,7 @@ impl SendTransfer {
     /// A link's directory is prepared here as a regular file's is, so a link
     /// outside home, or onto a directory, fails at its `file` command.
     fn open(
-        &self,
+        &mut self,
         command: &FtCommand,
         quiet: FtQuiet,
     ) -> Result<(SendFile, FtStatus, Placement), FtError> {
@@ -615,16 +621,31 @@ impl SendTransfer {
         };
         match command.file_type {
             FtFileType::Directory => {
-                let canonical = ensure_directory(&lexical, root, &self.session_symlinks)?;
+                let made = ensure_directory(&lexical, root, &self.session_symlinks)?;
+                // A directory an earlier entry of this session made on its
+                // way to a deeper one is this session's too.
+                let origin = if made.origin == DirectoryOrigin::Created
+                    || self.created_directories.contains(&made.path)
+                {
+                    DirectoryOrigin::Created
+                } else {
+                    DirectoryOrigin::Existing
+                };
+                self.created_directories.extend(made.created_above);
+                if made.origin == DirectoryOrigin::Created {
+                    self.created_directories.push(made.path.clone());
+                }
                 let place = Placement {
                     lexical,
-                    canonical,
+                    canonical: made.path,
                     metadata,
                 };
-                Ok((SendFile::Directory, FtStatus::Ok, place))
+                Ok((SendFile::Directory { origin }, FtStatus::Ok, place))
             }
             FtFileType::Regular => {
                 let prepared = prepare_parent(&lexical, root, &self.session_symlinks)?;
+                self.created_directories
+                    .extend(prepared.created().iter().cloned());
                 let place = Placement {
                     lexical,
                     canonical: prepared.target(),
@@ -649,6 +670,8 @@ impl SendTransfer {
             }
             FtFileType::Symlink | FtFileType::Link => {
                 let prepared = prepare_parent(&lexical, root, &self.session_symlinks)?;
+                self.created_directories
+                    .extend(prepared.created().iter().cloned());
                 let place = Placement {
                     lexical,
                     canonical: prepared.target(),

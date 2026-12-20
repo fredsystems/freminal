@@ -18,7 +18,7 @@ use freminal_common::buffer_states::file_transfer::{FtError, SafeString};
 
 use super::fs_links::{relative_link_target, replace_with_hard_link, replace_with_symlink};
 use super::fs_metadata::{apply_directory_metadata, apply_symlink_mtime};
-use super::fs_write::DestinationRoot;
+use super::fs_write::{DestinationRoot, DirectoryOrigin};
 use super::send::{Entry, FileTable, LinkSource, Placement, SendFile};
 
 /// How many steps of a commit failed. Each step is attempted whatever the
@@ -57,7 +57,7 @@ struct Landed {
     hard_links: Vec<(Placement, SafeString)>,
     /// Symlinks to make.
     symlinks: Vec<(Placement, LinkSource)>,
-    /// Directories, for their metadata.
+    /// Directories this session made, for their metadata.
     directories: Vec<Placement>,
 }
 
@@ -102,9 +102,12 @@ fn land_files(table: FileTable, failures: &mut CommitFailures) -> Landed {
                 }
                 Err(_) => failures.note("rename"),
             },
-            SendFile::Directory => {
+            SendFile::Directory { origin } => {
                 landed.places.insert(fid, place.clone());
-                landed.directories.push(place);
+                // A directory that was there before is left as it is.
+                if origin == DirectoryOrigin::Created {
+                    landed.directories.push(place);
+                }
             }
             SendFile::LinkReady {
                 source: LinkSource::Hard(target),

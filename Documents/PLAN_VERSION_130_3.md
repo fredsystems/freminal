@@ -3440,7 +3440,12 @@ is fixed or becomes a scheduled `102.CN` entry.
       with a used id still counts. The ledger survives RIS and DECSTR with the sessions. Docs
       updated; five integration tests and two unit tests.
     - **R102.44 — Directory mode and mtime apply only to directories this session created
-      (differs from kitty) (102.C26).**
+      (differs from kitty) (102.C26).** *Done (2026-12-20):* `DirectoryOrigin::{Created,
+      Existing}` is decided by the `mkdir` itself (`AlreadyExists`, an existing or symlinked
+      directory is `Existing`). The send session remembers every directory its `mkdir` made,
+      intermediates included, so a directory entry sent after a child that made it still
+      counts as created. Only `Created` entries reach `apply_directory_metadata`; unnamed
+      intermediates still get none. Docs updated; three integration tests.
     - **R102.45 — Child exit ends file transfer (amends R102.39) (102.C27).** On child exit
       the held file fails (its staged file deleted), the pane's file-transfer sessions end, and
       the deferred output is applied with OSC 5113 ignored, so the program's last output still
