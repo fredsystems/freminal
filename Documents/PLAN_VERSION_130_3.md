@@ -5039,6 +5039,22 @@ is fixed or becomes a scheduled `102.CN` entry.
     `apply_directory_metadata` stops overclaiming, and it compares the opened directory with the
     identity recorded when the session made it (C33), skipping metadata when they differ.
     *Scheduling:* this task.
+  - **102.C53 — Cap on queued session replies (Q102.11).** *Fix:* per-session caps on queued
+    `ReplyItem::Reply` items, 1,024 items and 1 MiB (named constants, as `MAX_QUEUED_REFUSALS`),
+    charged at push and released at take, in both directions; consecutive `PROGRESS` replies for
+    one file merge into the latest; overflow ends the session through the one drop path with no
+    reply. *Tests:* a blocked reader with repeated duplicate `fid`s (send) and repeated refused
+    data requests (receive) stays bounded and ends at the cap; 1,023 and 1,024 items, and the
+    byte cap minus and plus one, at the boundary; ordering below the caps unchanged; `PROGRESS`
+    merging. *Scheduling:* this task, after 102.C52.
+  - **102.C54 — The config file's mode (Q102.12).** *Fix:* on Unix `save_config` creates a new
+    file with mode `0600`; an existing file is tightened to `0600` only when the saved config
+    holds `kitty_file_transfer_password`, never through a symlink (checked with
+    `symlink_metadata`), and a mode change that fails is logged at debug level without the path
+    and does not fail the save. Other platforms unchanged. *Tests (Unix):* a new file is `0600`;
+    an existing `0644` file without a password stays `0644`; with a password it becomes `0600`;
+    a config path that is a symlink keeps its target's mode and the save succeeds.
+    *Scheduling:* this task, after 102.C53.
   - **Q102.11 — Cap on queued session replies (CodeRabbit 4995004036; maintainer).** After
     consent, a client that stops reading and keeps sending duplicate `fid`s (send) or refused
     data requests (receive) grows `SessionReplies` without limit, about one byte per byte
@@ -5046,11 +5062,17 @@ is fixed or becomes a scheduled `102.CN` entry.
     per session at 1,024 items and 1 MiB (as `MAX_QUEUED_REFUSALS`), coalesce consecutive
     `PROGRESS` for one file, and on overflow end the session through the one drop path with no
     reply. *Scheduling:* 102.C53, this task, once answered.
+    *Ruled (2026-12-20, maintainer):* accepted as recommended, with boundary tests at both caps
+    and named constants.
   - **Q102.12 — The config file's mode (CodeRabbit review body; maintainer).** `save_config`
     (Settings Apply) writes the file with the default mode (often `0644`), and it can now hold
     `kitty_file_transfer_password`. *Recommendation:* create new files `0600`, and tighten an
     existing file to `0600` only when it holds a password. *Scheduling:* 102.C54, this task, once
     answered.
+    *Ruled (2026-12-20, maintainer):* accepted, with one addition: changing the mode never
+    follows a symlink and never fails the save. If the config path is a symlink (home-manager
+    links it into the read-only store) or the mode cannot be changed, it is left as it is and
+    logged at debug level, without the path. Unix only; elsewhere the mode handling does nothing.
 - **Transfer benchmark (2026-12-20).** None existed. `benches/file_transfer_benches.rs`,
   group `bench_file_transfer`, drives the protocol through `handle_incoming_data` with a
   temporary home (4 MiB files, 4096-byte packets, setup untimed). First run (core 10, ASLR
