@@ -5000,6 +5000,10 @@ branch ride on that bump (R198.8 fixes the target versions for the task as a who
   (echo-off `5ff39868`, `--hold` `69cac8f9`, home directory `c22978d7`, temp-file test retry
   `cda4ee88`), plus this subtask's entries.
 - **Verification:** the suite, clippy, `check-windows`, `check-macos`.
+- **Done (2026-12-20).** No `winapi` left in `portable-pty`. `STILL_ACTIVE` is a signed
+  `NTSTATUS` in `windows-sys`, so it is compared through a `cast_unsigned` constant with the
+  same value; every other constant keeps its `u32` type. Every dependency is at its latest
+  release. `vendored.md` entries 15–19 added and the "Version" line corrected. Gates green.
 
 ### 198.7 — `graphics_kitty.rs`: `windows-sys`, drop `winapi`
 

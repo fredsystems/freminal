@@ -6,11 +6,15 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
-use winapi::shared::minwindef::DWORD;
-use winapi::um::minwinbase::STILL_ACTIVE;
-use winapi::um::processthreadsapi::{GetExitCodeProcess, GetProcessId, TerminateProcess};
-use winapi::um::synchapi::WaitForSingleObject;
-use winapi::um::winbase::INFINITE;
+use windows_sys::Win32::Foundation::STILL_ACTIVE;
+use windows_sys::Win32::System::Threading::{
+    GetExitCodeProcess, GetProcessId, INFINITE, TerminateProcess, WaitForSingleObject,
+};
+
+/// `STILL_ACTIVE` as the unsigned exit code `GetExitCodeProcess` reports.
+/// windows-sys types the constant as the signed `NTSTATUS` (259); the
+/// reinterpretation keeps the value identical.
+const STILL_ACTIVE_CODE: u32 = STILL_ACTIVE.cast_unsigned();
 
 pub mod conpty;
 mod procthreadattr;
@@ -34,13 +38,15 @@ fn lock_proc(proc: &Mutex<OwnedHandle>) -> IoResult<std::sync::MutexGuard<'_, Ow
 
 impl WinChild {
     fn is_complete(&self) -> IoResult<Option<ExitStatus>> {
-        let mut status: DWORD = 0;
+        let mut status: u32 = 0;
         let proc = lock_proc(&self.proc)?
             .try_clone()
             .map_err(|e| IoError::other(format!("failed to clone process handle: {e}")))?;
-        let res = unsafe { GetExitCodeProcess(proc.as_raw_handle().cast(), &raw mut status) };
+        // SAFETY: `proc` is a live cloned process handle and `status` is a valid
+        // `u32` the call writes through for its duration.
+        let res = unsafe { GetExitCodeProcess(proc.as_raw_handle(), &raw mut status) };
         if res != 0 {
-            if status == STILL_ACTIVE {
+            if status == STILL_ACTIVE_CODE {
                 Ok(None)
             } else {
                 Ok(Some(ExitStatus::with_exit_code(status)))
@@ -54,7 +60,8 @@ impl WinChild {
         let proc = lock_proc(&self.proc)?
             .try_clone()
             .map_err(|e| IoError::other(format!("failed to clone process handle: {e}")))?;
-        let res = unsafe { TerminateProcess(proc.as_raw_handle().cast(), 1) };
+        // SAFETY: `proc` is a live process handle owned by this value.
+        let res = unsafe { TerminateProcess(proc.as_raw_handle(), 1) };
         let err = IoError::last_os_error();
         if res == 0 { Err(err) } else { Ok(()) }
     }
@@ -85,7 +92,8 @@ impl ChildKiller for WinChildKiller {
         let Some(proc) = &self.proc else {
             return Err(IoError::other("no process handle available to kill"));
         };
-        let res = unsafe { TerminateProcess(proc.as_raw_handle().cast(), 1) };
+        // SAFETY: `proc` is a live process handle owned by this value.
+        let res = unsafe { TerminateProcess(proc.as_raw_handle(), 1) };
         let err = IoError::last_os_error();
         if res == 0 { Err(err) } else { Ok(()) }
     }
@@ -108,11 +116,15 @@ impl Child for WinChild {
         let proc = lock_proc(&self.proc)?
             .try_clone()
             .map_err(|e| IoError::other(format!("failed to clone process handle: {e}")))?;
+        // SAFETY: `proc` is a live cloned process handle; waiting on it has no
+        // other preconditions.
         unsafe {
-            WaitForSingleObject(proc.as_raw_handle().cast(), INFINITE);
+            WaitForSingleObject(proc.as_raw_handle(), INFINITE);
         }
-        let mut status: DWORD = 0;
-        let res = unsafe { GetExitCodeProcess(proc.as_raw_handle().cast(), &raw mut status) };
+        let mut status: u32 = 0;
+        // SAFETY: `proc` is a live cloned process handle and `status` is a valid
+        // `u32` the call writes through for its duration.
+        let res = unsafe { GetExitCodeProcess(proc.as_raw_handle(), &raw mut status) };
         if res != 0 {
             Ok(ExitStatus::with_exit_code(status))
         } else {
@@ -122,7 +134,8 @@ impl Child for WinChild {
 
     fn process_id(&self) -> Option<u32> {
         let guard = lock_proc(&self.proc).ok()?;
-        let res = unsafe { GetProcessId(guard.as_raw_handle().cast()) };
+        // SAFETY: `guard` holds a live process handle.
+        let res = unsafe { GetProcessId(guard.as_raw_handle()) };
         if res == 0 { None } else { Some(res) }
     }
 

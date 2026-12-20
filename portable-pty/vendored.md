@@ -1,7 +1,7 @@
 # Vendored from WezTerm Portable PTY
 
 - **Source:** <https://github.com/wezterm/wezterm> (crate `pty/`)
-- **Version:** 0.9.1 (as declared in the upstream `Cargo.toml`)
+- **Version:** upstream was 0.9.1 when vendored (as declared in its `Cargo.toml`); freminal's copy is versioned independently (now 0.10.0)
 - **Vendored on:** 2026-04-05
 - **Why:** Upstream `portable-pty` had outdated transitive dependencies and we wanted to bring them up to newer versions.
 
@@ -46,3 +46,24 @@
     `winerror` features: `cmdbuilder.rs` and `win/pseudocon.rs` import from those modules
     but had only ever compiled because the crates.io `filedescriptor` enabled them through
     Cargo's feature unification.
+15. `lib.rs`, `unix.rs`, `serial.rs`, `win/conpty.rs` — event-driven echo-off detection:
+    a `PtyReader` trait (a reader that can report the slave's termios) and
+    `MasterPty::try_clone_reader_termios`, so the reader thread can detect a
+    password prompt after each read burst instead of polling.
+16. `lib.rs` — `ExitStatus::signal_number()` reports the terminating signal's number for a
+    status converted from a Unix `std::process::ExitStatus`; used by `--hold` to show how
+    the startup pane's command ended.
+17. `cmdbuilder.rs` — when the requested working directory is missing, `as_command` falls
+    back to `HOME`, and to `/` when `HOME` does not exist either, since a child with a
+    missing working directory fails to start at all.
+18. `cmdbuilder.rs` — tests create their temporary files and directories through
+    `freminal-common`'s `test_temp` helpers, which retry Windows delete-pending names
+    (`freminal-common` with `test-utils` is a dev-dependency).
+19. Windows code uses `windows-sys` 0.101 instead of `winapi` (reference: wezterm
+    `568f4ffad`, "pty: Replace winapi with windows-sys"; the code is freminal's own because
+    the copy has diverged). The `winapi` dependency is removed, which also removes the
+    `processenv` and `winerror` features item 14 added. `nix` moves to
+    `[target."cfg(unix)".dependencies]` because only unix code uses it. The stale comment
+    claiming the crate has no `[lints] workspace = true` is removed; the `authors` key stays
+    absent with the attribution kept as a comment, as in wezterm `55770be5a`. Every
+    dependency was confirmed at its latest release.

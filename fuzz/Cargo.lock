@@ -837,7 +837,7 @@ dependencies = [
  "serial2",
  "shared_library",
  "shell-words",
- "winapi",
+ "windows-sys 0.101.0",
  "winreg",
 ]
 

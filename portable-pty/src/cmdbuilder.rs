@@ -112,7 +112,7 @@ fn get_base_env() -> BTreeMap<OsString, EnvEntry> {
 #[cfg(windows)]
 fn add_windows_registry_env(env: &mut BTreeMap<OsString, EnvEntry>) {
     use std::os::windows::ffi::OsStringExt;
-    use winapi::um::processenv::ExpandEnvironmentStringsW;
+    use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RegType};
     use winreg::types::FromRegValue;
     use winreg::{RegKey, RegValue};

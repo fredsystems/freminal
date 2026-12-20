@@ -397,9 +397,12 @@ struct ProcessSignaller {
 impl ChildKiller for ProcessSignaller {
     fn kill(&mut self) -> IoResult<()> {
         if let Some(handle) = &self.handle {
+            // SAFETY: `handle` is an owned, open process handle for as long as
+            // `self` lives, so it is valid for the duration of the call;
+            // `TerminateProcess` has no other preconditions.
             unsafe {
-                if winapi::um::processthreadsapi::TerminateProcess(
-                    handle.as_raw_handle().cast(),
+                if windows_sys::Win32::System::Threading::TerminateProcess(
+                    handle.as_raw_handle(),
                     127,
                 ) == 0
                 {
