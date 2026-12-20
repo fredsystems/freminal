@@ -5865,3 +5865,418 @@ mod receive_data {
         }
     }
 }
+
+// ── logs: every session path, through the whole parser ──────────────────────
+
+/// One run of every kind of session at trace level, with a distinctive marker
+/// in every id, file id, name, link target, data body and password. No log
+/// line and no entry of the parser's recent-bytes ring may carry a marker, raw
+/// or as the base64 the wire would have carried it.
+#[cfg(unix)]
+mod log_audit {
+    use std::{fs, io::Cursor, os::unix::fs::symlink};
+
+    use freminal_terminal_emulator::terminal_handler::rsync::{
+        DeltaGenerator, Progress, SignatureWriter, default_block_size,
+    };
+
+    use super::*;
+
+    const PASSWORD: &str = "PWPASSMARK";
+
+    /// The text of every marker, as the stream carries it.
+    const MARKERS: &[&str] = &[
+        "IDBYPASSMARK",
+        "IDWRONGPWMARK",
+        "IDSENDMARK",
+        "IDCANCELMARK",
+        "IDDENYMARK",
+        "IDRECVMARK",
+        "FIDBYPASSMARK",
+        "FIDFILEMARK",
+        "FIDDIRMARK",
+        "FIDSYMMARK",
+        "FIDHARDMARK",
+        "FIDZIPMARK",
+        "FIDBADZIPMARK",
+        "FIDESCMARK",
+        "FIDRSYNCMARK",
+        "FIDGHOSTMARK",
+        "FIDCANCELMARK",
+        "FIDRECVPLAINMARK",
+        "FIDRECVZIPMARK",
+        "FIDRECVRSYNCMARK",
+        "FIDRECVOUTSIDEMARK",
+        "FIDRECVMISSINGMARK",
+        "NAMEBYPASSMARK",
+        "NAMEFILEMARK",
+        "NAMEDIRMARK",
+        "NAMESYMMARK",
+        "NAMEHARDMARK",
+        "NAMEZIPMARK",
+        "NAMEBADZIPMARK",
+        "NAMEESCMARK",
+        "NAMERSYNCMARK",
+        "NAMECANCELMARK",
+        "NAMETREEMARK",
+        "NAMERECVPLAINMARK",
+        "NAMERECVRSYNCMARK",
+        "NAMERECVLINKMARK",
+        "NAMEOUTSIDEMARK",
+        "NAMEMISSINGMARK",
+        "TARGETSYMMARK",
+        "TARGETRECVMARK",
+        "DATABYPASSMARK",
+        "DATAFILEMARK",
+        "DATAZIPMARK",
+        "DATABADZIPMARK",
+        "DATAGHOSTMARK",
+        "DATAOLDMARK",
+        "DATANEWMARK",
+        "DATACANCELMARK",
+        "DATARECVMARK",
+        "DATARECVNEWMARK",
+        "DATARECVOLDMARK",
+        PASSWORD,
+        "PWWRONGMARK",
+    ];
+
+    /// The marker as the wire could have carried it inside a base64 field: the
+    /// bytes whose value does not depend on what surrounds the marker, for
+    /// each of the three alignments.
+    fn base64_forms(marker: &str) -> Vec<String> {
+        (0..3_usize)
+            .map(|lead| {
+                let mut bytes = vec![b'x'; lead];
+                bytes.extend_from_slice(marker.as_bytes());
+                let text = base64::encode_unpadded(&bytes);
+                let from = lead * 8 / 6;
+                let to = text.len().saturating_sub(2);
+                text.get(from..to).unwrap_or_default().to_owned()
+            })
+            .collect()
+    }
+
+    /// A session driver that records the parser's recent-bytes ring after every
+    /// command.
+    struct Audited {
+        rig: Rig,
+        ring: Vec<String>,
+    }
+
+    impl Audited {
+        fn new() -> Self {
+            Self {
+                rig: Rig::asking_with_password(PASSWORD),
+                ring: Vec::new(),
+            }
+        }
+
+        fn feed(&mut self, body: &str) {
+            self.rig.feed(body);
+            self.ring.push(self.rig.state.parser.current_trace_str());
+        }
+
+        /// Let the user answer the oldest prompt, then read what the client
+        /// hears.
+        fn answer_and_read(&mut self, decision: ConsentDecision) -> Vec<Vec<u8>> {
+            let ids = self.rig.requested_ids();
+            self.rig.answer(ids[0], decision);
+            self.rig.replies()
+        }
+
+        /// Start send session `id` and let the user allow it.
+        fn open_send(&mut self, id: &str) {
+            self.feed(&send(id, 0));
+            let _ = self.answer_and_read(ConsentDecision::Allowed);
+        }
+    }
+
+    /// `len` bytes that do not repeat, after `head`.
+    fn noise_after(head: &[u8], len: usize) -> Vec<u8> {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut out = head.to_vec();
+        out.extend((0..len).map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[3]
+        }));
+        out
+    }
+
+    fn signature_of(old: &[u8]) -> Vec<u8> {
+        let mut writer = SignatureWriter::new(
+            Cursor::new(old.to_vec()),
+            default_block_size(u64::try_from(old.len()).unwrap_or(u64::MAX)),
+        )
+        .unwrap_or_else(|error| panic!("signature writer: {error}"));
+        let mut out = Vec::new();
+        loop {
+            match writer.fill(&mut out, 1 << 20) {
+                Ok(Progress::More) => {}
+                Ok(Progress::Done) => return out,
+                Err(error) => panic!("signature: {error}"),
+            }
+        }
+    }
+
+    /// The delta that turns the file `signature` describes into `new`.
+    fn delta_against(signature: &[u8], new: &[u8]) -> Vec<u8> {
+        let mut parser =
+            freminal_terminal_emulator::terminal_handler::rsync::SignatureParser::new();
+        parser
+            .feed(signature)
+            .unwrap_or_else(|error| panic!("parse signature: {error}"));
+        let parsed = parser
+            .finish()
+            .unwrap_or_else(|error| panic!("finish signature: {error}"));
+        let mut generator = DeltaGenerator::new(parsed, Cursor::new(new.to_vec()))
+            .unwrap_or_else(|error| panic!("delta generator: {error}"));
+        let mut delta = Vec::new();
+        loop {
+            match generator.fill(&mut delta, 1 << 20) {
+                Ok(Progress::More) => {}
+                Ok(Progress::Done) => return delta,
+                Err(error) => panic!("delta: {error}"),
+            }
+        }
+    }
+
+    /// The bytes of the `data` and `end_data` replies among `replies`.
+    fn data_bytes(replies: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for raw in replies {
+            let text = String::from_utf8_lossy(raw);
+            let Some(body) = text
+                .strip_prefix("\x1b]5113;")
+                .and_then(|rest| rest.strip_suffix("\x1b\\"))
+            else {
+                continue;
+            };
+            let is_data = body.starts_with("ac=data;") || body.starts_with("ac=end_data;");
+            let payload = body.split(';').find_map(|item| item.strip_prefix("d="));
+            if let (true, Some(payload)) = (is_data, payload) {
+                out.extend(
+                    base64::decode(payload.as_bytes())
+                        .unwrap_or_else(|error| panic!("reply data: {error:?}")),
+                );
+            }
+        }
+        out
+    }
+
+    /// The client's signature for a receive session, as 4096-byte packets.
+    fn feed_signature(session: &mut Audited, id: &str, fid: &str, signature: &[u8]) {
+        let chunks: Vec<&[u8]> = signature.chunks(4096).collect();
+        for (n, chunk) in chunks.iter().enumerate() {
+            if n + 1 == chunks.len() {
+                session.feed(&end_data(id, fid, chunk));
+            } else {
+                session.feed(&data(id, fid, chunk));
+            }
+        }
+    }
+
+    /// Every send path: the password bypass and a wrong password, a consent
+    /// that is allowed, one that is denied and one that is cancelled; a file,
+    /// a directory, symlinks, hard links, compressed data, an rsync delta,
+    /// a refused path and error replies.
+    fn drive_send(session: &mut Audited) {
+        // A matching password skips the prompt.
+        let pw = pw_for("IDBYPASSMARK", PASSWORD);
+        session.feed(&format!("ac=send;id=IDBYPASSMARK;q=0;pw={pw}"));
+        session.feed(&file("IDBYPASSMARK", "FIDBYPASSMARK", "NAMEBYPASSMARK.txt"));
+        session.feed(&end_data(
+            "IDBYPASSMARK",
+            "FIDBYPASSMARK",
+            b"DATABYPASSMARK",
+        ));
+        session.feed("ac=finish;id=IDBYPASSMARK");
+        let _ = session.rig.replies();
+
+        // A wrong password is refused, and does not start a session.
+        let wrong = b64("sha256:PWWRONGMARK");
+        session.feed(&format!("ac=send;id=IDWRONGPWMARK;q=0;pw={wrong}"));
+        let _ = session.rig.replies();
+
+        // A consent the user denies.
+        session.feed(&send("IDDENYMARK", 0));
+        let _ = session.answer_and_read(ConsentDecision::Denied);
+
+        // A consent the user allows, with one of everything.
+        session.open_send("IDSENDMARK");
+        let id = "IDSENDMARK";
+        session.feed(&file(id, "FIDFILEMARK", "NAMEFILEMARK.txt"));
+        session.feed(&data(id, "FIDFILEMARK", b"DATAFILEMARK"));
+        session.feed(&end_data(id, "FIDFILEMARK", b"DATAFILEMARK"));
+        session.feed(&file_with(id, "FIDDIRMARK", "NAMEDIRMARK", "ft=directory"));
+        session.feed(&file_with(
+            id,
+            "FIDSYMMARK",
+            "NAMEDIRMARK/NAMESYMMARK",
+            "ft=symlink",
+        ));
+        session.feed(&end_data(id, "FIDSYMMARK", b"path:TARGETSYMMARK"));
+        session.feed(&file_with(
+            id,
+            "FIDHARDMARK",
+            "NAMEDIRMARK/NAMEHARDMARK",
+            "ft=link",
+        ));
+        session.feed(&end_data(id, "FIDHARDMARK", b"fid:FIDFILEMARK"));
+        session.feed(&file_with(id, "FIDZIPMARK", "NAMEZIPMARK", "zip=zlib"));
+        session.feed(&end_data(
+            id,
+            "FIDZIPMARK",
+            &zlib(b"DATAZIPMARK DATAZIPMARK"),
+        ));
+        session.feed(&file_with(
+            id,
+            "FIDBADZIPMARK",
+            "NAMEBADZIPMARK",
+            "zip=zlib",
+        ));
+        session.feed(&end_data(id, "FIDBADZIPMARK", b"not zlib DATABADZIPMARK"));
+        session.feed(&file(id, "FIDESCMARK", "../NAMEESCMARK"));
+        session.feed(&data(id, "FIDGHOSTMARK", b"DATAGHOSTMARK"));
+        session.feed(&file(id, "FIDFILEMARK", "NAMEFILEMARK.txt"));
+        let _ = session.rig.replies();
+
+        // An rsync update of a file that is already there.
+        let old = noise_after(b"DATAOLDMARK", 30_000);
+        fs::write(session.rig.home().join("NAMERSYNCMARK.bin"), &old)
+            .unwrap_or_else(|error| panic!("write the old file: {error}"));
+        session.feed(&file_with(
+            id,
+            "FIDRSYNCMARK",
+            "NAMERSYNCMARK.bin",
+            "tt=rsync",
+        ));
+        let signature = data_bytes(&session.rig.replies());
+        assert!(!signature.is_empty(), "the client was offered a signature");
+        let mut new = old;
+        new.extend_from_slice(b"DATANEWMARK");
+        let delta = delta_against(&signature, &new);
+        for (n, chunk) in delta.chunks(4096).enumerate() {
+            let last = (n + 1) * 4096 >= delta.len();
+            session.feed(&if last {
+                end_data(id, "FIDRSYNCMARK", chunk)
+            } else {
+                data(id, "FIDRSYNCMARK", chunk)
+            });
+        }
+        let _ = session.rig.replies();
+        session.feed("ac=finish;id=IDSENDMARK");
+        let _ = session.rig.replies();
+
+        // A session cancelled with a file half sent.
+        session.open_send("IDCANCELMARK");
+        session.feed(&file("IDCANCELMARK", "FIDCANCELMARK", "NAMECANCELMARK"));
+        session.feed(&data("IDCANCELMARK", "FIDCANCELMARK", b"DATACANCELMARK"));
+        session.feed("ac=cancel;id=IDCANCELMARK");
+        let _ = session.rig.replies();
+    }
+
+    /// Receive: a listing, plain, compressed and rsync data, a path outside
+    /// the allowed root, a missing path, and finish.
+    fn drive_receive(session: &mut Audited) {
+        let tree = session.rig.home().join("NAMETREEMARK");
+        fs::create_dir(&tree).unwrap_or_else(|error| panic!("dir: {error}"));
+        fs::write(tree.join("NAMERECVPLAINMARK"), b"DATARECVMARK")
+            .unwrap_or_else(|error| panic!("write: {error}"));
+        let old = noise_after(b"DATARECVOLDMARK", 30_000);
+        let mut new = old.clone();
+        new.extend_from_slice(b"DATARECVNEWMARK");
+        fs::write(tree.join("NAMERECVRSYNCMARK"), &new)
+            .unwrap_or_else(|error| panic!("write: {error}"));
+        symlink("TARGETRECVMARK", tree.join("NAMERECVLINKMARK"))
+            .unwrap_or_else(|error| panic!("symlink: {error}"));
+
+        let id = "IDRECVMARK";
+        session.feed(&receive(id, "2", 0));
+        session.feed(&file(id, "FIDRECVSPEC1", "~/NAMETREEMARK"));
+        session.feed(&file(id, "FIDRECVSPEC2", "~/NAMEMISSINGMARK"));
+        let _ = session.answer_and_read(ConsentDecision::Allowed);
+
+        let request = |session: &mut Audited, fid: &str, path: &Path, extra: &str| {
+            let path = path
+                .to_str()
+                .unwrap_or_else(|| panic!("a UTF-8 path in the test"));
+            session.feed(&format!("{}{extra}", file(id, fid, path)));
+            let _ = session.rig.replies();
+        };
+        request(
+            session,
+            "FIDRECVPLAINMARK",
+            &tree.join("NAMERECVPLAINMARK"),
+            "",
+        );
+        request(
+            session,
+            "FIDRECVZIPMARK",
+            &tree.join("NAMERECVPLAINMARK"),
+            ";zip=zlib",
+        );
+        request(
+            session,
+            "FIDRECVRSYNCMARK",
+            &tree.join("NAMERECVRSYNCMARK"),
+            ";tt=rsync",
+        );
+        feed_signature(session, id, "FIDRECVRSYNCMARK", &signature_of(&old));
+        let _ = session.rig.replies();
+        request(
+            session,
+            "FIDRECVOUTSIDEMARK",
+            Path::new("/NAMEOUTSIDEMARK"),
+            "",
+        );
+        request(
+            session,
+            "FIDRECVMISSINGMARK",
+            &tree.join("NAMEMISSINGMARK"),
+            "",
+        );
+        session.feed("ac=finish;id=IDRECVMARK");
+        let _ = session.rig.replies();
+    }
+
+    #[test]
+    fn no_session_path_puts_a_name_data_id_or_password_in_a_log_or_the_trace_ring() {
+        let mut session = Audited::new();
+        let events = log_capture::capture(|| {
+            drive_send(&mut session);
+            drive_receive(&mut session);
+        });
+
+        assert!(
+            events.iter().any(|(_, text)| text.contains("OSC 5113")),
+            "the handler logs what it did: {events:?}"
+        );
+        assert!(
+            session.ring.iter().any(|ring| ring.contains("redacted")),
+            "the trace ring was observed holding redacted sequences: {:?}",
+            session.ring
+        );
+
+        let home = session.rig.home().to_string_lossy().into_owned();
+        let mut secrets: Vec<String> = MARKERS.iter().map(|marker| (*marker).to_owned()).collect();
+        secrets.push(home);
+        secrets.push(pw_for("IDBYPASSMARK", PASSWORD));
+        for marker in MARKERS {
+            secrets.extend(base64_forms(marker));
+        }
+
+        let lines = events
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .chain(session.ring.iter().map(String::as_str));
+        for line in lines {
+            for secret in &secrets {
+                assert!(!line.contains(secret.as_str()), "{secret} in {line:?}");
+            }
+        }
+        assert!(log_capture::warnings(&events).is_empty(), "{events:?}");
+    }
+}

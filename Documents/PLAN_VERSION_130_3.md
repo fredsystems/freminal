@@ -2959,6 +2959,16 @@ listed below.
     path, a status text, data or `pw`.
 - **Tests:** a full-parser log capture of every session path finds no name, data or password
   bytes.
+- **Done (2026-12-19).** The audit found every log line already payload-free: they carry action
+  names, counts, sizes, `FtError` variants, `io::ErrorKind`, the fixed-text `RsyncError`, and
+  `io::Error` displays (an OS error string without the path). `SafeString`'s `Debug` prints only
+  its length. The 186.C4 rule redacts OSC 5113 bodies in the trace ring
+  (`ansi_components/tracer.rs` `redact_string`, called from `ansi.rs` `redact_ended_string`,
+  with 5113 in the `ansi.rs` redaction test list). One new test drives every send and receive
+  path through `TerminalState::handle_incoming_data` with marked ids, fids, names, link
+  targets, data and password. It finds no marker (raw or base64 at each alignment), no `pw`
+  value and no HOME path in any captured line or trace-ring snapshot. A break-check that logs
+  a fid fails it.
 
 ### 102.19 — Fuzz
 
@@ -2992,6 +3002,46 @@ listed below.
 - **What:** the maintainer runs `kitten transfer` in both directions with `--transmit-deltas`,
   compression, a directory tree with links, a refusal, a cancel, and the bypass password (the
   kitten's `sha256` option, if it has one). Differences become `102.CN` entries.
+- **Steps (prepared 2026-12-19).** Build the branch (`cargo build --release`) and run
+  `kitten transfer` (kitty 0.51.x) in a freminal pane, locally or over `ssh`. The kitten's
+  `download` (the default) writes into this machine (freminal's send direction); `upload` reads
+  from it (freminal's receive direction). Destinations on this machine must be under HOME.
+  1. **Setup.** In `config.toml`, set `[security] kitty_file_transfer = "ask"` and
+     `kitty_file_transfer_password = "interop-pw"`. Make a test tree on the kitten's side:
+     `mkdir -p t/sub && head -c 3M /dev/urandom > t/big.bin && seq 1 200000 > t/text.txt &&
+     ln -s text.txt t/rel-link && ln -s /etc/hostname t/abs-link && ln t/text.txt t/hard &&
+     chmod 4755 t/text.txt && touch -d 2001-02-03 t/sub/old`.
+  2. **Download a tree.** `kitten transfer --confirm-paths t ~/ft-in/` (create `~/ft-in` first).
+     Approve the prompt. Expect: an identical tree (`diff -r`, `stat`), both symlinks as links
+     with their targets unchanged, `hard` a hard link of `text.txt` (same inode), `sub/old`'s
+     mtime kept, `text.txt` mode `0755` (setuid dropped by design).
+  3. **Refusal.** Repeat step 2 and press Deny. Expect the kitten to report the refusal
+     (`EPERM:User refused the transfer`) and nothing written.
+  4. **Bypass.** `kitten transfer -p interop-pw t/big.bin ~/ft-in/` runs with no prompt. A wrong
+     password (`-p nope`) shows the prompt.
+  5. **Compression.** `kitten transfer --compress=always t/text.txt ~/ft-in/c.txt` and
+     `--compress=never`; both files match.
+  6. **Deltas, download.** Change a few bytes in the middle of `t/big.bin`
+     (`printf 'X' | dd of=t/big.bin bs=1 seek=1500000 conv=notrunc`), then
+     `kitten transfer -x t/big.bin ~/ft-in/big.bin`. Expect a fast transfer and an identical
+     file (`cmp`).
+  7. **Upload (receive direction).** `kitten transfer -d upload ~/ft-in/t ./back/` (with
+     `back/` existing). Expect: the prompt lists the full resolved path marked "folder, and
+     everything inside it"; the copy matches; links come back as links.
+  8. **Deltas, upload.** Change `~/ft-in/t/big.bin` as in step 6, then
+     `kitten transfer -d upload -x ~/ft-in/t/big.bin back/t/big.bin`; `cmp` matches.
+  9. **Cancel.** Start `kitten transfer t/big.bin ~/ft-in/cancel.bin` on a large file (use
+     `head -c 2G /dev/zero` over ssh to slow it) and press Ctrl-C. Expect the kitten to exit,
+     no `cancel.bin` and no leftover temporary file in `~/ft-in`, and the pane still usable.
+  10. **Policy off.** Set `kitty_file_transfer = "off"`, reload, repeat step 4. Expect
+      `EPERM:File transfer is disabled` and no prompt.
+  11. **Outside HOME.** `kitten transfer t/text.txt /tmp/x.txt` is refused with
+      `EPERM:Path not allowed`.
+
+  What to look for besides the expectations: any kitten error text, a hang (the pane stops
+  responding while a transfer is held), keys not reaching the shell during a transfer, or a
+  prompt that names a path differently from what was asked. Report each difference; it becomes
+  a `102.CN` entry.
 
 ### 102.22 — Review
 
