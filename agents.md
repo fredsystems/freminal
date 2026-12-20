@@ -53,6 +53,8 @@ freminal (binary -- GUI application)
   ├── freminal-terminal-emulator (terminal emulation logic)
   │   ├── freminal-buffer (cell-based terminal buffer model)
   │   │   └── freminal-common (shared types and utilities)
+  │   ├── portable-pty (vendored: PTY spawning, ConPTY on Windows)
+  │   │   └── filedescriptor (vendored: fd/handle ownership and I/O)
   │   └── freminal-common
   ├── freminal-notify (OS desktop-notification backends)
   │   └── freminal-common

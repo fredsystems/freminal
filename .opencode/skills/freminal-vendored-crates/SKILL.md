@@ -42,6 +42,12 @@ maintainer decision: propose it, do not do it on the side.
 3. **Register the crate everywhere a workspace member must appear.** Missing one of these
    breaks a build or a gate that the local suite does not run:
    - root `Cargo.toml` `members` (and a workspace dependency entry if other members use it);
+   - the crate's `Cargo.toml`: `[lints] workspace = true` and `rust-version.workspace = true`
+     (the MSRV and clippy's `msrv` setting apply to it like any member);
+   - `PRODUCT_PREFIXES` in `xtask/src/changelog/require.rs` and the product-path list in the
+     `freminal-changelog` skill, if the crate is on a shipped path (a user-visible fix inside
+     it must need a changelog fragment);
+   - the workspace-layout tree in `agents.md`;
    - `flake.nix` `packageSrc` fileset, or `nix build .#freminal` cannot load the workspace;
    - `ATTRIBUTIONS.md` "Vendored source code" (MIT and similar licences require it);
    - `codecov.yml` `ignore`, matching the existing vendored entries;
@@ -61,7 +67,8 @@ Every vendored crate, at import and at every later change:
 - **`[lints] workspace = true`, with every finding fixed. No `#[allow]` or `#[expect]`.** If a
   finding genuinely cannot be fixed, stop and bring the exact case (lint, file and line,
   target, what was tried) to the maintainer.
-- **Casts through `conv2`** (`freminal-numeric-conversions`). Where the upstream code relied
+- **Casts through `conv2`** (`freminal-numeric-conversions`), not std `try_from` and never
+  `as`. Where the upstream code relied
   on a wrapping or truncating cast at an OS boundary, choose the behaviour deliberately
   (saturate, clamp to a valid short read or write, or return an error) and record it in
   `vendored.md`.

@@ -12,7 +12,7 @@ the in-app About dialog both point here rather than duplicating license text.
 ### filedescriptor
 
 - **Upstream:** WezTerm — <https://github.com/wezterm/wezterm> (crate `filedescriptor/`)
-- **Version:** 0.8.3 (upstream `main` at commit `e832d45d`)
+- **Version:** upstream 0.8.3 (`main` at commit `e832d45d`); freminal's copy is 0.9.0
 - **License:** MIT — Copyright (c) 2018 Wez Furlong
 - **Location:** vendored in-tree at [`filedescriptor/`](filedescriptor/); the full
   license text is in [`filedescriptor/LICENSE`](filedescriptor/LICENSE) and the
@@ -22,7 +22,7 @@ the in-app About dialog both point here rather than duplicating license text.
 ### portable-pty
 
 - **Upstream:** WezTerm — <https://github.com/wezterm/wezterm> (crate `pty/`)
-- **Version:** 0.9.1
+- **Version:** upstream 0.9.1; freminal's copy is 0.10.0
 - **License:** MIT — Copyright (c) 2018 Wez Furlong
 - **Location:** vendored in-tree at [`portable-pty/`](portable-pty/); the full
   license text is in [`portable-pty/LICENSE`](portable-pty/LICENSE) and the

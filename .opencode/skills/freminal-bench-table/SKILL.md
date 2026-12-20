@@ -316,12 +316,14 @@ crate's `Read` / `Write` implementations (`portable-pty` hands the master side
 out as a `FileDescriptor`). The group times that layer alone over an anonymous
 pipe, so a change to the crate's I/O path (the length conversions, the error
 handling, a `libc` or `windows-sys` upgrade) is measured without a PTY or a
-child process. No other benchmark reaches this crate. Run it with
+child process. One chunk is written and drained at a time so the loop fits
+every platform's default pipe buffer (about 4 KiB on Windows). No other
+benchmark reaches this crate. Run it with
 `cargo bench -p filedescriptor pipe_io`.
 
-| Group ID  | ID                | What it isolates                                                       |
-| --------- | ----------------- | ---------------------------------------------------------------------- |
-| `pipe_io` | `write_read_4x4k` | Four 4 KiB `write` calls and the `read` calls that drain them, per run |
+| Group ID  | ID                | What it isolates                                                               |
+| --------- | ----------------- | ------------------------------------------------------------------------------ |
+| `pipe_io` | `write_read_4x4k` | One 4 KiB `write_all` then the `read_exact` that drains it, four times per run |
 
 ## Gate rules in this repo
 

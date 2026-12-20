@@ -5114,6 +5114,9 @@ branch ride on that bump (R198.8 fixes the target versions for the task as a who
   - Windows: any of profile, roaming or local AppData missing.
   Only accessors freminal reads exist, each gated to the platforms that read them. The 198.11
   pin tests pass unchanged. `directories` is gone from both lockfiles. Gates green.
+  The `None` gate has no test, and this is accepted. On Linux an unset `HOME` falls back to
+  the passwd entry, and a Windows known folder cannot be removed from a test. Equivalence
+  rests on reading both crates' sources, which call the same `dirs-sys` 0.5.0 functions.
 
 ### 198.13 — The `freminal-vendored-crates` skill (R198.9)
 
@@ -5225,3 +5228,94 @@ is fixed or becomes a `198.CN` entry.
 - **Scheduling:** a new v0.13.4 task, numbered by the orchestrator. It is GUI and emulator
   error-reporting work in files this dependency-hygiene task does not own (a stop condition
   for this task); the final report flags it so the orchestrator can choose to pull it in.
+
+#### 198.C4 — Review findings in `filedescriptor` and the changelog gate (198.18 R2–R10, R12, R16, R19, R22)
+
+- **Surface:** the 198.18 review.
+  - `filedescriptor` uses std `try_from` where the vendoring rule and
+    `freminal-numeric-conversions` require `conv2` (R3).
+  - `benches/pipe_io.rs` writes 16 KiB before reading, which deadlocks on the Windows
+    default ~4 KiB pipe buffer (R5).
+  - Unix `redirect_stdio` drops the saved original when `no_cloexec` fails after `dup2`
+    (R6).
+  - `dup_of_a_closed_descriptor_names_it_in_the_error` races descriptor reuse under
+    threaded `cargo test`, which the nightly job runs (R7).
+  - Two Windows `redirect_stdio` tests are fragile: harness output can reach the pipe
+    (R8), and with no stdout the failed-redirect test passes vacuously (R9).
+  - Some `SAFETY:` comments restate the call or sit on safe functions (R10).
+  - `filedescriptor/src/` is not a changelog product path (R2).
+  - The crate lacks `rust-version.workspace = true` (R19, together with `portable-pty`).
+  - `vendored.md` wording on API impact, the cached `WSAStartup` failure and
+    sub-millisecond poll timeouts (R12, R16, R22).
+- **Impact:** contract mismatch (R3); a bench that cannot run on Windows (R5); a lost
+  standard stream on a rare error (R6); flaky tests under threaded runs (R7, R8); a test that
+  can pass without exercising the fix (R9); weak safety documentation (R10); a user-visible
+  change to `filedescriptor` that could merge without a fragment (R2).
+- **Fix scope:** `filedescriptor/` (src, bench, `Cargo.toml`, `vendored.md`),
+  `portable-pty/Cargo.toml` (`rust-version` only), and `xtask/src/changelog/require.rs` plus
+  the `freminal-changelog` skill description.
+- **Verification:** suite, threaded `cargo test -p filedescriptor`, clippy on all three
+  targets, `check-docs`; the 198.17 baseline is captured with the fixed bench (the "before"
+  copy updated identically).
+- **Scheduling:** this task, before 198.17.
+- **Done (2026-12-20).** Every item fixed.
+  - `conv2` replaces `try_from` throughout.
+  - The bench writes and reads one chunk at a time.
+  - Unix `redirect_stdio` restores the original stream. It has no test, because `fcntl`
+    cannot be made to fail after a successful `dup2`.
+  - Test fixes: `c_int::MAX` in place of a reused descriptor, a pipe drain, and a
+    known-handle precondition.
+  - `dup2` helpers are now `unsafe fn`.
+  - Poll timeouts round sub-millisecond waits up.
+  - `rust-version` added to both crates; `filedescriptor/src/` is a changelog product path.
+  - Follow-up: `impl AsSocket for FileDescriptor` removed. It could panic (`borrow_raw` on
+    `INVALID_SOCKET`) and nothing used it. That public API removal rides on the unmerged
+    0.9.0 bump.
+  - `vendored.md` items 13–16.
+
+#### 198.C5 — `portable-pty` brought to the vendoring rule (198.18 R1, R4, R10, R11, R13–R15, R17, R23)
+
+- **Surface:** the 198.18 review.
+  - `win/mod.rs` `poll` hands the waiter thread a raw handle from a clone that is dropped
+    as soon as the thread is spawned, so `WaitForSingleObject` waits on a closed or reused
+    handle. The `SAFETY:` comment claims otherwise (R1).
+  - Four pre-existing `#[allow]`s, some `unsafe` blocks without `SAFETY:` comments, and
+    std `try_from` where `conv2` is required (R4).
+  - Thin `SAFETY:` comments in `win/mod.rs` (R10).
+  - `vendored.md` notes still needed:
+    - `PATHEXT` is now tried before a name that already has an extension or is a path
+      (R14);
+    - `PATH` dedupe folds with lowercase rather than Windows upcase (R15);
+  - The spawn-failure fragment needs `platforms` (R13).
+  - The missing-interpreter test's `ETXTBSY` exposure under threaded runs (R17).
+  - `serial.rs` discards `poll`'s result (R23).
+  - Windows pin tests create `%APPDATA%\Freminal\shell-integration` in the real profile
+    (R11).
+- **Impact:**
+  - an async `wait` on a Windows child can return early, then never be woken again (R1);
+  - the crate breaks the rule the new skill states (R4).
+- **Fix scope:**
+  - `portable-pty/src/**`, `portable-pty/vendored.md`;
+  - `changelog.d/spawn-failure-reported.toml`;
+  - the Windows pin-test comments in `freminal-common/src/config.rs`.
+  Any `allow` that cannot be removed is a stop with the exact case.
+- **Verification:** suite, clippy on all three targets (Windows with `--all-targets`).
+- **Scheduling:** this task, after 198.C4.
+
+#### 198.C6 — Documentation findings (198.18 R18, R20, R21, R24 and skill gaps)
+
+- **Surface:** the 198.18 review.
+  - The untestable `BaseDirs` `None` gate is undocumented as accepted (R18).
+  - The `agents.md` workspace tree lacks the vendored crates (R20).
+  - `ATTRIBUTIONS.md` versions do not mention freminal's copies (R21).
+  - The bench-table row miscounts calls (R24).
+  - The new skill lacks the changelog prefix, `rust-version` and workspace-tree
+    registration points (R2, R19, R20).
+- **Impact:** stale or inaccurate reference documentation.
+- **Fix scope:** `Documents/PLAN_VERSION_130_3.md` (198.12 note), `agents.md`,
+  `ATTRIBUTIONS.md`, the `freminal-bench-table` and `freminal-vendored-crates` skills.
+- **Verification:** `cargo xtask lint-markdown`.
+- **Scheduling:** this task, with 198.C4 and 198.C5.
+- **Done (2026-12-20).** All five fixed. The skill's import checklist now includes
+  `rust-version`, the changelog product prefixes and the `agents.md` tree, and says `conv2`
+  rather than `try_from`.
