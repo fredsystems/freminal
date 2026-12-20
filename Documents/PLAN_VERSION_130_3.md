@@ -1365,6 +1365,12 @@ is recorded as "(differs from kitty)".
 - **Q104.10 — Copying a block.** *Recommendation:* a selection, linear or rectangular, copies a
   block's text once, and only if it includes the block's top-left cell. Otherwise it copies
   nothing for that block. A block whose top row has been evicted copies nothing.
+  **Revised 2026-12-20 after the visual run (maintainer, 104.C30):** a selection, linear or
+  rectangular, that covers any cell of a block includes the whole block. Its text is copied
+  once, where the selection first reaches the block in reading order (the top-left cell, when
+  that is selected), and the selection highlight covers the
+  block's whole rectangle. A block whose top row has been evicted still copies nothing. Kitty's
+  documentation does not describe how it selects multicell characters.
 - **Q104.11 — Task 103's extra cursors on block cells.** *Recommendation:* they stay per cell.
   The multiple-cursors protocol addresses cells, so the large-cursor rule (TS21) applies to the
   main cursor only.
@@ -2764,6 +2770,67 @@ A final review of `4684570a..HEAD` found nothing blocking:
   - Each new test failed before its fix. Ir: ordinary and uniform-block modes are within 0.25 %
     of `8392916c` (block emission within 0.65 %, run to run), and the buffer driver is within
     0.003 %.
+- **104.C29 — PR #670 full review threads.** Surface: the automated full review of PR #670.
+  Each thread was checked against the code:
+  - Lower-row skipping wins over the top-row overwrite rules. The spec ranks them the other way.
+  - ICH applies the deletion-end cut to blocks.
+  - The column-confined scroll path skips the destination-row DECDWL/DECDHL check.
+  - The final rebuild pass can still return stale atlas UVs.
+  - A URL inside a block that is followed by more text goes undetected.
+  - The compact width is silently clamped to `u32::MAX`.
+  - Docs: the reference history note, and the `--no-clear` scroll in the exerciser.
+  - Declined: underscore emphasis in this file. The repository's `lint-markdown` (MD049,
+    `consistent`) rejects it, because the file's other emphasis spans use asterisks, and
+    changing them all would reformat the whole plan document.
+
+  Verification: a regression test per bug that fails before the fix, callgrind on the buffer
+  and GUI drivers against `main` `c4a1a6e3`, and the full suite. Scheduling: inside Task 104,
+  before merge. **Done (2026-12-20):**
+  - Buffer (`4bdb7e67`):
+    - A block is skipped only when it is touched below its top row and the incoming rectangle
+      does not cover that top row; ordinary text already followed the same precedence.
+    - ICH and IRM insertion cut only before the cursor; DCH keeps both cuts.
+    - A column-confined DECLRMM scroll checks the rows the block lands on.
+    - A URL match ending inside one entry takes the entry whole, which is one link for a block.
+    - The compact width is capped at 65,535, the PTY's `u16` column limit: `from_bytes` rejects
+      wider, `Row::compact` keeps a wider row live, and `from_row` debug-asserts the cap.
+      `CompactRow` keeps its size and ordinary rows their bytes.
+    - Three emulator tests that encoded the old ICH and skip behaviour now follow the spec's
+      precedence.
+  - Atlas (`28514dee`): the third foreground pass pins the layout. Shelves touched since the
+    pin are not evicted, and growing or clearing is refused, so a glyph that cannot be placed
+    is dropped. The retries are out of line, and a stable frame pays one compare.
+  - Docs: the reference history note and the exerciser's `--no-clear` scroll.
+- **104.C30 — Findings from the maintainer's visual run (104.18).** Surface: the maintainer ran
+  `test-scripts/text_sizing.sh` under the `cdaebf4c` release build.
+  - Selecting a block works only from its top row, and the highlight never spans both rows.
+    Q104.10 is revised: any covered cell selects the whole block.
+  - `s=2` with a VS16 heart draws at about half the rocket's size.
+  - Shrunk text sits at the top of its block instead of being centred vertically.
+  - Exerciser cosmetics: the page 2 labels collide, and on pages 6a and 7f the cursor is left
+    over the title.
+
+  Verification: tests for the selection copy and highlight, the block width and glyph extent,
+  and the shrink centring; callgrind with the C29 gates. Scheduling: inside Task 104, before
+  merge. **Done (2026-12-20):**
+  - Selection (`e3618881`): the copy writes a block's text once, where the selection first
+    reaches it in reading order. The GUI widens the highlight to the block's rectangle with one
+    shared function, and damage covers the widened rows. Both sides stay linear in the number
+    of blocks: the copy uses a set, and the highlight uses a sorted slice list searched per
+    cell. A fully selected 200x60 screen of single-cell blocks costs 4.02 times the 100x30 one,
+    down from 15.3 times.
+  - Shrunk text is centred vertically (`863970f8`), confined to the shrink path.
+  - The VS16 heart is not a bug. The spec's VS16 rule widens only "a single, unscaled cell",
+    as TS30 and R104.15 record, so a heart at `s=2` is a 2x2 block drawn at half the rocket's
+    size. The exerciser's page 1 expected 4x2 and is corrected, and tests pin the width and face
+    (`25829dea`).
+  - Exerciser: the page 2 labels are spaced, and pages 6a and 7f leave the cursor below their
+    content.
+  - Gate for C29 and C30 together, callgrind against `main` `c4a1a6e3` at `e3618881`:
+    - Buffer driver: the same figures as before C29 (`ascii` +0.75 %, `combining` +1.07 %, ICH
+      −11 %, scroll modes −41 % to −59 %).
+    - GUI driver: every ordinary mode is within ±0.6 % (`fg` −0.06 %, `fgwarm` −0.20 %,
+      `partial` +0.30 %, `scroll` +0.29 %, `cold` −0.29 %).
 - **104.C15 — kitty master changes not tracked anywhere.** Surface: 104.18b (master delta).
   Task 191's stub (`PLAN_VERSION_130_4.md`) lists only bidi and partial draw. These are missing:
   - the rewritten IL rule, which keeps blocks partly scrolled off the screen bottom (conflicts

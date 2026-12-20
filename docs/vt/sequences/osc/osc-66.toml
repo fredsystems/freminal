@@ -27,7 +27,7 @@ inside margins erase the blocks they would split. Copying a selection copies a
 block's text once, and a search finds it once. A window resize keeps a block
 only if every row of it keeps its columns.
 
-Text wider than its `w` cells is shrunk to fit. When the cursor is on any cell
+Text wider than its `w` cells is shrunk to fit and centred vertically. When the cursor is on any cell
 of a block, it is drawn over the whole block. Freminal does not reply to this
 sequence: a program detects support by asking for the cursor position before
 and after drawing a test string.

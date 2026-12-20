@@ -128,6 +128,9 @@ page_begin() {
 		printf '\033[H\033[2J'
 	else
 		local i
+		# CSI r above homes the cursor; line feeds from the bottom row
+		# scroll the whole old page into the scrollback.
+		at "$ROWS" 1
 		for ((i = 0; i < ROWS; i++)); do printf '\n'; done
 		printf '\033[H'
 	fi
@@ -160,7 +163,7 @@ pause() {
 # ---------------------------------------------------------------------------
 section_1() {
 	page_begin '1. The protocol examples'
-	expect 'every line below is the example from the protocol text, in order. Double and triple sized text, half-height text with one cell per character, then the same half-height text with two characters per cell (Ha lf), then the width and fractional-scale examples. The last two lines are not from the protocol text: a flag, a ZWJ sequence (woman technologist) and a heart with VS16 must each fill their block like the rocket beside them, neither shrunk nor shifted right.'
+	expect 'every line below is the example from the protocol text, in order. Double and triple sized text, half-height text with one cell per character, then the same half-height text with two characters per cell (Ha lf), then the width and fractional-scale examples. The last two lines are not from the protocol text: a flag and a ZWJ sequence (woman technologist) must each fill their block like the rocket beside them, neither shrunk nor shifted right. A heart with VS16 at s=2 stays a 2x2 block (VS16 widens only unscaled cells), so it is drawn half the size of the rocket, filling its own block.'
 	differs 'the legacy body "66;dark" (no text field) draws nothing in freminal; nothing to compare here.'
 	printf '\n'
 
@@ -208,6 +211,8 @@ section_1() {
 	osc66 's=2' "$ROCKET"
 	osc66 's=2' "$FLAG"
 	osc66 's=2' "$CODER"
+	printf '\n\n'
+	printf 'a heart with VS16 at s=2 is a 2x2 block, half the rocket (VS16 widens only unscaled cells): '
 	osc66 's=2' "$HEART$VS16"
 	printf '\n\n'
 	printf 'the same in w=2 blocks, then text-style grin (VS15) in w=1: '
@@ -228,7 +233,9 @@ section_2() {
 	differs 'none.'
 	local b s col
 	b=$(base_row)
-	local cols=(2 5 10 17 26 37 50)
+	# Each block is 2s columns wide; a 2-column gap keeps the 3-character
+	# labels under neighbouring blocks apart.
+	local cols=(2 6 12 20 30 42 56)
 	for s in 1 2 3 4 5 6 7; do
 		col=${cols[$((s - 1))]}
 		at "$b" "$col"
@@ -433,7 +440,8 @@ section_6() {
 	osc66 's=3:w=1' 'K'
 	reset_sgr
 	printf '\033[r'
-	pause
+	# CSI r homes the cursor; leave it below the page instead.
+	pause $((b + 14)) 1
 
 	page_begin '6b. A block at the bottom row'
 	expect 'five numbered lines at the bottom, then an s=3 block written on the last row. The screen scrolls up two lines, the block is drawn on the last three rows with its top row where the cursor was moved to, and nothing is discarded.'
@@ -576,7 +584,8 @@ section_7() {
 	printf '\033[%d;%dr' $((b + 9)) $((b + 11))
 	printf '\033[1T'
 	printf '\033[r'
-	pause
+	# CSI r homes the cursor; leave it below the cards instead.
+	pause $((b + 13)) 1
 
 	page_begin '7g. Full-screen scroll'
 	expect 'SU 2 on the whole screen: the card moves up intact. Then more lines are scrolled so the top rows of A and B leave the screen. The part still visible should look right and, if you scroll back through history, the whole blocks reappear.'
@@ -701,7 +710,7 @@ section_9() {
 # ---------------------------------------------------------------------------
 section_10() {
 	page_begin '10. Copy and search'
-	expect 'a 14x2 block reading "Copy me" between two lines of ordinary text. Select from the start of the line above to the end of the line below with the mouse and paste elsewhere: the block text is copied once, in place, ("Copy me" once). A selection that starts below the block top-left cell copies nothing for the block. Search for "Copy me" in the terminal search: it should be found.'
+	expect 'a 14x2 block reading "Copy me" between two lines of ordinary text. Select from the start of the line above to the end of the line below with the mouse and paste elsewhere: the block text is copied once, in place, ("Copy me" once). A selection that touches any cell of the block, on either row, highlights the whole 14x2 block and copies "Copy me" once; try one that starts on the lower row. Search for "Copy me" in the terminal search: it should be found.'
 	differs 'none known.'
 	local b
 	b=$(base_row)

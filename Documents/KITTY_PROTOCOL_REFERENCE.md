@@ -5,8 +5,8 @@ the future-version stubs and checked against kitty 0.51.1: the keys and limits, 
 and the wrap rules, the four overwrite rules, the editing controls, scrolling, resize,
 copy and search, the large cursor, rendering (per-row slices, shrink-to-fit, fractional
 alignment), and the deliberate differences from kitty and from the spec text. The roadmap
-row reads "Filled in; conformant", and the note in "Splitting text into cells" about
-explicit width now points at the section. No other section changed.
+row reads "Filled in; visual check against kitty pending", and the note in "Splitting text
+into cells" about explicit width now points at the section. No other section changed.
 
 Earlier: 2026-12-18 — Task 186 — new "Program status (OSC 7501)" section, checked
 against the Program Status Protocol revision 0.4 and kitty 0.51.1: the envelope, the
@@ -3156,8 +3156,10 @@ decreasing precedence:
 
 ### Copy, search and links
 
-A selection, linear or rectangular, copies a block's text once, and only if it includes
-the block's top-left cell. A block whose top row has been evicted copies nothing.
+A selection, linear or rectangular, that covers any cell of a block includes the whole
+block: the highlight covers every row and column of it, and its text is copied once, where
+the selection first reaches the block in reading order (its top-left cell, when that is
+selected). A block whose top row has been evicted copies nothing.
 Search and URL detection see a block's text once, at its top-left cell; a match covers
 the block's top row, and a URL inside a block is one link. The multiple-cursors extras
 stay per cell.
@@ -3174,8 +3176,8 @@ stay per cell.
   within the block and clipped to that row's cells, so a bounded rebuild of one row
   redraws only its slice and the slices tile.
 - With a fraction (`n < d`), `h` places the text's rendered width and `v` the scaled line
-  box inside the block. Without a fraction, `v` and `h` are ignored, even for shrunk
-  text, which sits at the block's top left.
+  box inside the block. Without a fraction, `v` and `h` are ignored. Text that fits sits
+  at the block's top left; shrunk text sits at its left, centred vertically.
 - Text whose natural width at the fractional scale exceeds the block's width is
   shrunk uniformly on both axes. Colour emoji are fitted to the block and never
   enlarged; box-drawing and block-element glyphs stretch over it; backgrounds and
@@ -3207,8 +3209,8 @@ Where freminal differs from kitty:
   `66;;a\x01b` draws "ab" in both.
 - **Long text.** Text over 4096 bytes drops the whole sequence. Kitty has no 4096-byte limit,
   but with `w` set it keeps only the first 24 code points.
-- **Text wider than `w`.** It is shrunk uniformly until it fits. Kitty draws it at full size
-  and clips it. The spec allows either.
+- **Text wider than `w`.** It is shrunk uniformly until it fits, and centred vertically in
+  the block. Kitty draws it at full size and clips it. The spec allows either.
 - **A block pushed off the bottom.** When SD, RI or IL pushes part of a block off the bottom of
   the screen, freminal erases it at once. Kitty leaves it drawn, clipped, until the next line
   scrolls in.
