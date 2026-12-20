@@ -137,9 +137,10 @@ fn land_files(table: FileTable, failures: &mut CommitFailures) -> Landed {
 /// A link whose target was not renamed into place is not made, and does not
 /// count as naming its destination. The link replaces what is at its
 /// destination and never writes through it. A destination named by more than
-/// one entry is linked once: a second link made over the first is a rename
-/// between two names of one inode, which does nothing and leaves its
-/// temporary name behind.
+/// one entry is linked once, the first whose target is known. A link is made
+/// under a temporary name, and one put over a name of the file it is to is
+/// left out and its temporary name deleted, so no temporary name is left
+/// behind.
 ///
 /// This is done in two passes so that a link keeps the identity of its
 /// target. First every link is made under a temporary name beside its

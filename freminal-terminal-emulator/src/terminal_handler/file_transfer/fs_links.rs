@@ -49,6 +49,9 @@ pub fn stage_hard_link(existing: &Path, destination: &Path) -> Result<StagedLink
 /// the temporary name behind, so on Unix a destination that already is the
 /// file the link is to is left as it is and the temporary name is deleted.
 pub fn land_staged_link(link: StagedLink, destination: &Path) -> Result<(), FtError> {
+    // Defensive: `make_hard_links` already drops a second link to one
+    // destination and a link onto its own target, so this only guards a
+    // caller that does not.
     #[cfg(unix)]
     if is_same_file(link.path(), destination) {
         return Ok(());
@@ -79,7 +82,7 @@ fn is_same_file(staged: &Path, destination: &Path) -> bool {
 
 /// Make `destination` a symbolic link to `target`, replacing whatever is
 /// there, by the same temporary-name-then-rename as
-/// [`replace_with_hard_link`].
+/// [`stage_hard_link`] and [`land_staged_link`].
 pub fn replace_with_symlink(target: &Path, destination: &Path) -> Result<(), FtError> {
     let dir = parent_of(destination)?;
     let link = tempfile::Builder::new()
@@ -204,6 +207,40 @@ mod tests {
     #[cfg(unix)]
     fn replace_with_hard_link(existing: &Path, destination: &Path) -> Result<(), FtError> {
         land_staged_link(stage_hard_link(existing, destination)?, destination)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_staged_link_onto_another_name_of_the_same_file_leaves_no_staged_name() {
+        use std::os::unix::fs::MetadataExt;
+
+        let (_dir, root) = fresh_root();
+        let existing = root.home.join("x");
+        std::fs::write(&existing, b"x").expect("write");
+        let destination = root.home.join("other-name");
+        std::fs::hard_link(&existing, &destination).expect("link");
+
+        land_staged_link(
+            stage_hard_link(&existing, &destination).expect("stage"),
+            &destination,
+        )
+        .expect("land");
+
+        let staged: Vec<_> = std::fs::read_dir(&root.home)
+            .expect("read")
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(STAGED_PREFIX)
+            })
+            .collect();
+        assert!(staged.is_empty(), "{staged:?}");
+        assert_eq!(
+            std::fs::metadata(&destination).expect("meta").ino(),
+            std::fs::metadata(&existing).expect("meta").ino()
+        );
     }
 
     // ---- link targets ----

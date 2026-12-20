@@ -2376,7 +2376,7 @@ pub struct ParseDetail {
 }
 
 impl ParseDetail {
-    fn new(error: &toml::de::Error, source: &str) -> Self {
+    pub(crate) fn new(error: &toml::de::Error, source: &str) -> Self {
         let position = error.span().map(|span| {
             let mut start = span.start.min(source.len());
             while !source.is_char_boundary(start) {
@@ -4855,6 +4855,16 @@ mode = "both"
             .expect_err("a number is not a password")
             .to_string();
         assert!(!shown.contains("987654"), "{shown}");
+    }
+
+    #[test]
+    fn the_column_of_a_parse_error_counts_characters_not_bytes() {
+        // Two-byte characters before the error on its line: the `;` is the
+        // 15th character and the 17th byte.
+        let text = "[font]\nfamily = \"éé\" ; size = x\n";
+        let err = Config::from_toml_str(text).expect_err("not toml");
+        let shown = err.to_string();
+        assert!(shown.contains("line 2, column 15"), "{shown}");
     }
 
     #[test]

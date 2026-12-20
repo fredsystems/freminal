@@ -515,6 +515,7 @@ mod tests {
         assert_eq!(rig.sessions(), 0, "the session ended");
         assert_eq!(rig.withdrawals(), 1, "its prompt was taken back");
     }
+
     #[test]
     fn a_reply_over_the_cap_ends_the_session_and_withdraws_its_prompt() {
         use freminal_common::buffer_states::file_transfer::FtQuiet;

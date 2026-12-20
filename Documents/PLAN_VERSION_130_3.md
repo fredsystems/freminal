@@ -5181,7 +5181,9 @@ is fixed or becomes a scheduled `102.CN` entry.
     non-ASCII text. *R5 (layouts):* `LayoutError::Parse` still keeps `toml::de::Error` with its
     source line, and a layout's `env` values can hold secrets; render it as C62 does. *R6:* a
     missing blank line between tests. *R7:* the `make_hard_links` doc gives the old reason for
-    the dedup. *Scheduling:* this task.
+    the dedup. *Scheduling:* this task. *Done (2026-12-20):* the fault fires after a count of good
+    reads (`ReadFault::After`) and the test fails without either refund; `ParseDetail` is shared
+    with `LayoutError::Parse`; the column test counts characters.
   - **102.C65 — Parse messages quote the failing key's own value (R5; maintainer).** serde's
     and toml's messages quote the value that failed (``unknown variant `bogus` ``), so a password
     typed into the wrong key would be shown in the error. Only the password key's own message is

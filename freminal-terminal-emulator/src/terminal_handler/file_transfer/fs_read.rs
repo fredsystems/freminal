@@ -840,7 +840,8 @@ enum FrameOrigin {
 /// An open directory the walk reads names from.
 ///
 /// It is [`ReadDir`] and nothing more, except that a test can make the first
-/// read of one directory fail (see `inject_read_fault`), since no portable
+/// read of one directory fail after a number of good ones (see
+/// `inject_read_fault`), since no portable
 /// way exists to make a real one do that.
 struct DirReader {
     inner: ReadDir,
@@ -848,12 +849,13 @@ struct DirReader {
     fault: ReadFault,
 }
 
-/// Whether the next read of a [`DirReader`] is made to fail.
+/// Whether a read of a [`DirReader`] is made to fail.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadFault {
     None,
-    Pending,
+    /// This many reads succeed, and the one after them fails.
+    After(usize),
 }
 
 impl DirReader {
@@ -861,34 +863,37 @@ impl DirReader {
         Ok(Self {
             inner: fs::read_dir(path)?,
             #[cfg(test)]
-            fault: if read_fault_set().contains(path) {
-                ReadFault::Pending
-            } else {
-                ReadFault::None
-            },
+            fault: read_fault_set()
+                .get(path)
+                .map_or(ReadFault::None, |good| ReadFault::After(*good)),
         })
     }
 
     fn next(&mut self) -> Option<std::io::Result<fs::DirEntry>> {
         #[cfg(test)]
-        if self.fault == ReadFault::Pending {
-            self.fault = ReadFault::None;
-            return Some(Err(std::io::Error::other("injected")));
+        match self.fault {
+            ReadFault::After(0) => {
+                self.fault = ReadFault::None;
+                return Some(Err(std::io::Error::other("injected")));
+            }
+            ReadFault::After(left) => self.fault = ReadFault::After(left - 1),
+            ReadFault::None => {}
         }
         self.inner.next()
     }
 }
 
-/// The directories, by path, whose first read fails in this test's thread.
+/// The directories, by path, whose reading fails in this test's thread, with
+/// how many reads succeed first.
 #[cfg(test)]
-fn read_fault_set() -> std::collections::HashSet<PathBuf> {
+fn read_fault_set() -> std::collections::HashMap<PathBuf, usize> {
     READ_FAULTS.with(|faults| faults.borrow().clone())
 }
 
 #[cfg(test)]
 thread_local! {
-    static READ_FAULTS: std::cell::RefCell<std::collections::HashSet<PathBuf>> =
-        std::cell::RefCell::new(std::collections::HashSet::new());
+    static READ_FAULTS: std::cell::RefCell<std::collections::HashMap<PathBuf, usize>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 /// A directory being walked.
@@ -2454,16 +2459,16 @@ mod tests {
         );
     }
 
-    /// Make the first read of the directory `path` fail, for the walks this
-    /// test thread starts.
-    fn inject_read_fault(path: &Path) {
+    /// Make the read of the directory `path` fail after `good` reads succeed,
+    /// for the walks this test thread starts.
+    fn inject_read_fault(path: &Path, good: usize) {
         READ_FAULTS.with(|faults| {
-            faults.borrow_mut().insert(path.to_path_buf());
+            faults.borrow_mut().insert(path.to_path_buf(), good);
         });
     }
 
     #[test]
-    fn a_requested_directory_whose_reading_fails_part_way_fails_its_request() {
+    fn a_requested_directory_whose_reading_fails_after_names_were_read_fails_its_request() {
         let home = tempdir().expect("home");
         let broken = home.path().join("broken");
         fs::create_dir_all(broken.join("sub")).expect("dirs");
@@ -2471,9 +2476,17 @@ mod tests {
         let fine = home.path().join("fine");
         fs::create_dir(&fine).expect("dir");
         fs::write(fine.join("b.txt"), b"b").expect("file");
-        inject_read_fault(&broken);
+        // The file and the subdirectory are read, and are held as names the
+        // walk has not visited, before the third read fails.
+        inject_read_fault(&broken, 2);
 
-        let listing = walk(&[&broken, &fine]);
+        let mut traversal = Traversal::new(ListingLimits::default());
+        traversal.add_root(0, broken);
+        traversal.add_root(1, fine);
+        let mut budget = StepBudget::new(usize::MAX);
+        assert_eq!(traversal.advance(&mut budget), Advance::Finished);
+        assert_eq!(traversal.pending_names, 0, "the names it held went back");
+        let listing = traversal.finish();
 
         assert_eq!(listing.failed, [0], "the request whose reading failed");
         assert_eq!(
@@ -2490,14 +2503,14 @@ mod tests {
     }
 
     #[test]
-    fn a_nested_directory_whose_reading_fails_part_way_stays_silent() {
+    fn a_nested_directory_whose_reading_fails_stays_silent() {
         let home = tempdir().expect("home");
         let top = home.path().join("top");
         let nested = top.join("nested");
         fs::create_dir_all(&nested).expect("dirs");
         fs::write(top.join("a.txt"), b"a").expect("file");
         fs::write(nested.join("inner.txt"), b"i").expect("file");
-        inject_read_fault(&nested);
+        inject_read_fault(&nested, 0);
 
         let listing = walk(&[&top]);
 
