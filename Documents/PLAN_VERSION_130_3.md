@@ -3474,6 +3474,39 @@ is fixed or becomes a scheduled `102.CN` entry.
       `canonicalize` has resolved it, which can still trigger the mount; that is one bounded
       batch step, before consent, and accepted. Four new tests; the 1,024-path consent test
       now pumps until asked.
+- **Focused review of the fixes (2026-12-20).** A `reviewer` attacked `df9e05e3..HEAD`
+  (102.C19–C30 and the ruled C24–C28); findings R1–R7. Every other fix was found sound.
+  - **102.C31 — One pump can still do unbounded hashing in a receive delta (R1, blocking;
+    R4).** *Surface:* `receive.rs` `DeltaStream::next_packet` calls `fill` until 1 MiB of input
+    or a packet of output; with one 1 MiB-block entry of weak 0 against zeros, each `fill`
+    stops after one step but neither exit fires for about 65,536 steps, about 64 GiB of
+    hashing in one pump. The C22 test of `fill` alone passes with the hole open, and its
+    many-collisions test asserts wall-clock time. *Fix:* `DeltaGenerator` keeps a running work
+    counter (input plus strong-hashed bytes); the delta stream (plain and zlib) yields on it
+    instead of on `input_read`. *Verification:* a `DeltaStream`-level test with that signature
+    and a source of at least 4 MiB asserts one `next_packet` does bounded work; the collisions
+    test asserts work, not time; the send direction is checked for the same pattern.
+    *Scheduling:* this task, next.
+  - **102.C32 — The listing does not check the parent the prompt showed (R2).** *Surface:*
+    `receive.rs` compares only the kind at listing time; a symlinked parent retargeted between
+    the prompt and the listing reads elsewhere. *Fix:* the pending spec keeps the canonical
+    parent shown (or that it was not reached through a link); at listing time the spec is
+    refused with `ENOENT` if the canonical parent differs. *Verification:* an integration
+    test that retargets the parent after consent. *Scheduling:* after 102.C31.
+  - **102.C33 — `created_directories` grows without a useful bound (R3).** *Surface:*
+    `send.rs` keeps full canonical paths in a `Vec` with a linear `contains`; deep names can
+    hold gigabytes and make each directory entry scan millions of paths. *Fix:* a `HashSet` of
+    `FileIdentity` (device, inode), compared by identity. *Verification:* the C26 tests, and a
+    unit test that a deep chain costs one identity per directory. *Scheduling:* after
+    102.C32.
+  - **102.C34 — Signature memory charge and exit wording (R5, R7).** *Fix:* each signature
+    entry charges the parsed memory it can occupy (`size_of::<BlockEntry>()` × 2 for vector
+    growth) when that exceeds its wire size, and `KITTY_PROTOCOL_REFERENCE.md` states it; the
+    child-exit docs say no new replies are sent (queued ones drain to a closed PTY).
+    *Scheduling:* after 102.C33.
+  - **R6 (accepted).** `SignatureParser::finish` sorts up to about 3.35M entries once per
+    signature in the command handler. It is bounded, happens once, and the code before C22
+    sorted as much; per-pump work is what C22 and C31 bound.
 
 ## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, not started)
 
