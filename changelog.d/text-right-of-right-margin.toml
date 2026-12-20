@@ -1,0 +1,6 @@
+kind = "fixed"
+area = "terminal"
+summary = "With left and right margins set, text printed two or more columns right of the right margin now runs to the screen edge before wrapping, as in xterm."
+details = """
+It used to wrap at the right margin. After the wrap, text continues from the left margin.
+"""

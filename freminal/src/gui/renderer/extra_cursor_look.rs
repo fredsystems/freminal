@@ -39,9 +39,10 @@ impl ExtraCursorCover {
             CursorAppearance::Solid(
                 CursorVisualStyle::BlockCursorBlink | CursorVisualStyle::BlockCursorSteady,
             ) => Self::SolidBlock,
-            CursorAppearance::Solid(_) | CursorAppearance::Hollow | CursorAppearance::Hidden => {
-                Self::Thin
-            }
+            CursorAppearance::Solid(_)
+            | CursorAppearance::Hollow
+            | CursorAppearance::Hidden
+            | CursorAppearance::Locked => Self::Thin,
         }
     }
 }

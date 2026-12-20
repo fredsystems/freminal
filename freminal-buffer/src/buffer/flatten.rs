@@ -42,8 +42,10 @@ use freminal_common::buffer_states::{
     buffer_type::BufferType,
     cluster_table::ClusterTable,
     format_tag::FormatTag,
+    multicell_span::MulticellSpan,
     row_number::RowNumber,
     tchar::TChar,
+    text_sizing::{ExplicitWidth, MulticellGeometry, TextSizing},
     unicode_placeholder::{
         PLACEHOLDER_LEAD_BYTE, PlaceholderCellInput, ResolvedPlaceholder, is_placeholder,
         resolve_placeholder_row,
@@ -56,7 +58,7 @@ use crate::placement_store::{
     PlaceholderRun, PlacementInstance, PlacementSize, PlacementsGeneration, ResolvedPlacement,
     RowClip,
 };
-use crate::row::{LineWidth, Row, RowJoin};
+use crate::row::{LineWidth, Row, RowBlocks, RowJoin};
 use crate::url_detect;
 
 use super::images::resolved_touched_rows;
@@ -154,6 +156,86 @@ pub struct RowCacheEntry {
     /// word: the cache holds an entry for every retained row, so its size is a
     /// hot-path cost (see the size test).
     graphics: Option<Box<RowGraphics>>,
+    /// The text sizing blocks this row's cells belong to, or `None` for the
+    /// nearly-all rows that hold none. See [`RowMulticell`].
+    ///
+    /// Behind one pointer for the same reason as `graphics`.
+    multicells: Option<Box<RowMulticells>>,
+}
+
+/// One row's slice of a text sizing block, as the row's flatten sees it: the
+/// part of a [`MulticellSpan`] that does not depend on which row the entry is
+/// for, with the entry's own position of the slice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowMulticell {
+    /// The index in the entry's `chars` of the slice's one entry.
+    pub char_idx: usize,
+    /// The column of the slice's first cell.
+    pub col: usize,
+    /// The columns the block covers on this row.
+    pub columns: u8,
+    /// Which row of the block this is.
+    pub dy: u8,
+    /// The block's sizing.
+    pub sizing: TextSizing,
+    /// The block's text.
+    pub text: TChar,
+}
+
+impl RowMulticell {
+    /// The slice of the block that `geometry` describes at `col`, whose cell
+    /// holds `text`, with its entry at `char_idx`.
+    fn of(char_idx: usize, col: usize, geometry: MulticellGeometry, text: TChar) -> Self {
+        let width = ExplicitWidth::new(geometry.width());
+        Self {
+            char_idx,
+            col,
+            // At most 49 (7 x 7), which fits; the saturation is not reachable.
+            columns: u8::try_from(geometry.columns()).unwrap_or(u8::MAX),
+            dy: geometry.dy(),
+            sizing: TextSizing {
+                scale: geometry.scale(),
+                width: width.unwrap_or_default(),
+                fractional: geometry.fractional(),
+                vertical: geometry.vertical(),
+                horizontal: geometry.horizontal(),
+            },
+            text,
+        }
+    }
+
+    /// The span of this slice on `row`.
+    #[must_use]
+    pub const fn on_row(&self, row: RowNumber) -> MulticellSpan {
+        MulticellSpan {
+            row,
+            col: self.col,
+            columns: self.columns,
+            dy: self.dy,
+            sizing: self.sizing,
+            text: self.text,
+        }
+    }
+}
+
+/// The text sizing parts of a [`RowCacheEntry`], present only for a row that
+/// holds a block cell with `dx == 0`.
+#[derive(Debug, Clone)]
+struct RowMulticells {
+    /// The row's slices, ascending by column. Never empty.
+    slices: Box<[RowMulticell]>,
+}
+
+impl RowMulticells {
+    /// The block slices of a row, or `None` when it has none.
+    #[inline]
+    fn of(slices: Vec<RowMulticell>) -> Option<Box<Self>> {
+        (!slices.is_empty()).then(|| {
+            Box::new(Self {
+                slices: slices.into_boxed_slice(),
+            })
+        })
+    }
 }
 
 /// The graphics-related parts of a [`RowCacheEntry`], present only for a row
@@ -188,6 +270,7 @@ impl RowCacheEntry {
             tail_could_be_wrapped_scheme: false,
             line_width: LineWidth::Normal,
             graphics: None,
+            multicells: None,
         }
     }
 
@@ -196,6 +279,13 @@ impl RowCacheEntry {
     #[must_use]
     pub fn placeholders(&self) -> &[ResolvedPlaceholder] {
         self.graphics.as_ref().map_or(&[], |g| &g.placeholders)
+    }
+
+    /// The row's slices of text sizing blocks, ascending by column; empty for
+    /// a row that holds none.
+    #[must_use]
+    pub fn multicells(&self) -> &[RowMulticell] {
+        self.multicells.as_ref().map_or(&[], |m| &m.slices)
     }
 }
 
@@ -373,6 +463,94 @@ impl RowGraphics {
 
 /// A Unicode placeholder cell of a row: its column, its text and its format.
 type PlaceholderCell<'a> = (usize, TChar, &'a FormatTag);
+
+/// Split the tag that holds the boundary before character `at` into two, so a
+/// tag ends at `at` and the next starts there. Nothing changes when a tag
+/// boundary is already there, or `at` is outside every tag.
+fn split_tag_at(tags: &mut Vec<FormatTag>, at: usize) {
+    let Some(index) = tags.iter().position(|tag| tag.start < at && at < tag.end) else {
+        return;
+    };
+    let Some(head) = tags.get_mut(index) else {
+        return;
+    };
+    let mut tail = head.clone();
+    head.end = at;
+    tail.start = at;
+    tags.insert(index + 1, tail);
+}
+
+/// Whether the tags of a row may be merged with a neighbour of the same
+/// format when a merge lays rows end to end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TagJoin {
+    /// Adjacent tags of the same format are one tag.
+    Allowed,
+    /// The row holds a text sizing block, or follows a row that does: a block
+    /// is a run of its own, so its tag stays apart.
+    Apart,
+}
+
+/// Append a row's `spliced` tags, rebased onto `global_offset`, to `tags`,
+/// joining a tag to the previous one when the format and the range allow it.
+///
+/// An empty tag joins whatever it touches, as it holds nothing to keep apart.
+fn append_row_tags(
+    tags: &mut Vec<FormatTag>,
+    spliced: &[FormatTag],
+    global_offset: usize,
+    join: TagJoin,
+) {
+    for row_tag in spliced {
+        let rebased = FormatTag {
+            start: global_offset + row_tag.start,
+            end: global_offset + row_tag.end,
+            colors: row_tag.colors,
+            font_weight: row_tag.font_weight,
+            font_decorations: row_tag.font_decorations,
+            url: row_tag.url.clone(),
+            blink: row_tag.blink,
+        };
+
+        // Merge with the previous tag when format is identical and the ranges
+        // are contiguous.
+        if let Some(last) = tags.last_mut() {
+            if last.end == rebased.start
+                && (join == TagJoin::Allowed || rebased.start == rebased.end)
+                && tags_same_format(last, &rebased)
+            {
+                last.end = rebased.end;
+            } else {
+                tags.push(rebased);
+            }
+        } else {
+            tags.push(rebased);
+        }
+    }
+}
+
+/// What the one entry of a block's row flattens as: the block's text on its
+/// top row, where search and URL detection read it once, and a space on every
+/// lower row, which keeps the text after the block at the right column without
+/// repeating it.
+#[inline(never)]
+fn block_entry_text(geometry: MulticellGeometry, text: TChar) -> TChar {
+    if geometry.dy() == 0 {
+        text
+    } else {
+        TChar::Space
+    }
+}
+
+/// Split `tags` so that each block entry of `slices` is a tag of its own: a
+/// format tag never spans a block and its neighbour.
+#[inline(never)]
+fn split_tags_around(tags: &mut Vec<FormatTag>, slices: &[RowMulticell]) {
+    for slice in slices {
+        split_tag_at(tags, slice.char_idx);
+        split_tag_at(tags, slice.char_idx + 1);
+    }
+}
 
 /// Whether `text` is a cell whose cluster starts with U+10EEEE.
 ///
@@ -630,6 +808,13 @@ pub(in crate::buffer) struct MergeCache {
     /// list and deliberately not part of the per-row cache entries, because a
     /// placement change dirties no row.
     row_placements: RowPlacementMarks,
+    /// The text sizing block slices of this merge's rows, ascending by row.
+    ///
+    /// The previous-frame half of the epoch comparison for blocks (a block can
+    /// change what a row draws while its characters and tags stay the same),
+    /// and what the snapshot hands out. The shared empty list when no row
+    /// holds a block.
+    multicells: Arc<[MulticellSpan]>,
     /// The [`PlacementStore`](crate::placement_store::PlacementStore) generation
     /// `row_placements` was built from. A store whose generation differs has
     /// changed since this merge, which makes the window dirty even when no
@@ -763,9 +948,49 @@ struct RowRenderBasis<'a> {
     window: MergedWindow<'a>,
     line_widths: &'a [LineWidth],
     placements: &'a [Vec<PlacementMark>],
+    /// The block slices of the window's rows, ascending by row number.
+    multicells: &'a [MulticellSpan],
+    /// The logical number of the window's first row, which `multicells` is
+    /// addressed by.
+    first_row: RowNumber,
+}
+
+/// Whether either window of a row comparison holds a text sizing block.
+///
+/// Decided once per merge, so the comparison of each row of the nearly-every
+/// merge that sees no block does not look for one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockPresence {
+    /// Neither window holds a block: there is nothing to compare.
+    Neither,
+    /// A window holds a block: every row compares its block slices.
+    Either,
+}
+
+impl BlockPresence {
+    const fn of(a: RowRenderBasis<'_>, b: RowRenderBasis<'_>) -> Self {
+        if a.multicells.is_empty() && b.multicells.is_empty() {
+            Self::Neither
+        } else {
+            Self::Either
+        }
+    }
 }
 
 impl RowRenderBasis<'_> {
+    /// The block slices of window row `row`: empty for nearly every row, and
+    /// found without a search when the window holds no block at all.
+    fn blocks(&self, row: usize) -> &[MulticellSpan] {
+        if self.multicells.is_empty() {
+            return &[];
+        }
+        let number = self.first_row.saturating_add(row);
+        let from = self.multicells.partition_point(|span| span.row < number);
+        let rest = self.multicells.get(from..).unwrap_or(&[]);
+        let len = rest.partition_point(|span| span.row == number);
+        rest.get(..len).unwrap_or(&[])
+    }
+
     /// The placement marks of window row `row`; none for a row past the end of
     /// `placements`, which is how a window no placement touches is stored.
     fn marks(&self, row: usize) -> &[PlacementMark] {
@@ -778,7 +1003,7 @@ impl RowRenderBasis<'_> {
     /// over-report costs a repaint). Returning `true` when they differ is
     /// silent visual corruption, so every component of the rendered output
     /// must be covered here.
-    fn row_renders_identically(self, other: Self, row: usize) -> bool {
+    fn row_renders_identically(self, other: Self, row: usize, blocks: BlockPresence) -> bool {
         let (Some((a_start, a_end)), Some((b_start, b_end))) =
             (self.window.row_span(row), other.window.row_span(row))
         else {
@@ -791,6 +1016,15 @@ impl RowRenderBasis<'_> {
 
         if self.marks(row) != other.marks(row) {
             return false;
+        }
+
+        if blocks == BlockPresence::Either {
+            let (a_blocks, b_blocks) = (self.blocks(row), other.blocks(row));
+            if a_blocks.len() != b_blocks.len()
+                || !a_blocks.iter().zip(b_blocks).all(|(a, b)| a.draws_like(b))
+            {
+                return false;
+            }
         }
 
         let a_chars = self.window.chars.get(a_start..a_end).unwrap_or(&[]);
@@ -1189,6 +1423,58 @@ impl Buffer {
             .collect()
     }
 
+    /// The text sizing block slices of the visible window, one per row a block
+    /// covers, ascending by row. The shared empty list when the window holds no
+    /// block.
+    ///
+    /// Each slice's `row` is a logical [`RowNumber`], the addressing image
+    /// placements use, so a scrolled-back window carries the spans of exactly
+    /// the rows it shows.
+    ///
+    /// Callers invoke this right after the flatten of the same window, when
+    /// the merge cache already holds the answer and this is a refcount bump
+    /// that hands out the same list as long as no row of the window changed. A
+    /// call for a window the cache does not hold reads the slices from the
+    /// rows' cells instead, which a row that never held a block skips on one
+    /// comparison.
+    #[must_use]
+    pub fn visible_multicell_spans(
+        &mut self,
+        scroll_offset: usize,
+        extra_rows: usize,
+    ) -> Arc<[MulticellSpan]> {
+        let (visible_start, visible_end) = self.visible_window_bounds(scroll_offset, extra_rows);
+        let fp = self.merge_window_fp(visible_start, visible_end);
+
+        if let Some(cached) = self.merge_cache.as_ref()
+            && cached.fp == fp
+        {
+            return Arc::clone(&cached.multicells);
+        }
+
+        self.ensure_decompressed(visible_start..visible_end);
+        let mut spans: Vec<MulticellSpan> = Vec::new();
+        for index in visible_start..visible_end {
+            let row = &self.rows[index];
+            if row.blocks() == RowBlocks::Absent {
+                continue;
+            }
+            let number = self.rows.number_of(index);
+            for (col, cell) in row.characters().iter().enumerate() {
+                if let Some(geometry) = cell.multicell()
+                    && geometry.dx() == 0
+                {
+                    spans.push(RowMulticell::of(0, col, geometry, *cell.tchar()).on_row(number));
+                }
+            }
+        }
+        if spans.is_empty() {
+            MulticellSpan::none()
+        } else {
+            Arc::from(spans)
+        }
+    }
+
     /// The [`MergeWindowFp`] of the flatten window spanning retained row
     /// indices `[start, end)` (the bounds from
     /// [`Self::visible_window_bounds`]).
@@ -1216,18 +1502,44 @@ impl Buffer {
         *counter
     }
 
-    /// The [`LineWidth`] of each populated row cache entry, in window order.
+    /// The [`LineWidth`] of each populated row cache entry, in window order,
+    /// and the block slices of the window's rows, ascending by row and
+    /// addressed by logical row number from `first_row`.
     ///
-    /// Aligned with `row_offsets`: [`Self::merge_rows_range`] pushes a
-    /// `row_offsets` entry only for `Some` cache entries, and this skips
-    /// `None` entries for the same reason, so index `r` refers to the same
-    /// row in both.
-    fn collect_row_line_widths(cache: &[RowCacheSlot]) -> Vec<LineWidth> {
-        cache
-            .iter()
-            .flatten()
-            .map(|entry| entry.line_width)
-            .collect()
+    /// The line widths are aligned with `row_offsets`: [`Self::merge_rows_range`]
+    /// pushes a `row_offsets` entry only for `Some` cache entries, and this
+    /// skips `None` entries for the same reason, so index `r` refers to the same
+    /// row in both. The block slices come out of the same pass, so a window that
+    /// holds no block pays one test per row for them.
+    ///
+    /// The slices are the shared empty list when no row holds a block, and
+    /// `previous` itself when they are those it already holds, so a snapshot can
+    /// tell an unchanged list with `Arc::ptr_eq`.
+    fn collect_row_facts(
+        cache: &[RowCacheSlot],
+        first_row: RowNumber,
+        previous: Option<&Arc<[MulticellSpan]>>,
+    ) -> (Vec<LineWidth>, Arc<[MulticellSpan]>) {
+        let mut line_widths: Vec<LineWidth> = Vec::with_capacity(cache.len());
+        let mut spans: Vec<MulticellSpan> = Vec::new();
+        for (row, slot) in cache.iter().enumerate() {
+            let Some(entry) = slot.as_ref() else {
+                continue;
+            };
+            line_widths.push(entry.line_width);
+            if let Some(blocks) = entry.multicells.as_deref() {
+                let number = first_row.saturating_add(row);
+                spans.extend(blocks.slices.iter().map(|slice| slice.on_row(number)));
+            }
+        }
+        if spans.is_empty() {
+            return (line_widths, MulticellSpan::none());
+        }
+        let multicells = match previous {
+            Some(previous) if previous.as_ref() == spans.as_slice() => Arc::clone(previous),
+            _ => Arc::from(spans),
+        };
+        (line_widths, multicells)
     }
 
     /// Stamp each row of a freshly-built merge with a content
@@ -1258,10 +1570,13 @@ impl Buffer {
     ) -> Vec<u64> {
         let row_count = next.window.row_offsets.len();
         let mut epochs = Vec::with_capacity(row_count);
+        let blocks = previous.map_or(BlockPresence::Either, |(prev, _)| {
+            BlockPresence::of(prev, next)
+        });
         for row in 0..row_count {
             let carried = previous.and_then(|(prev, prev_epochs)| {
                 let prev_epoch = prev_epochs.get(row).copied()?;
-                (row < carried_prefix || prev.row_renders_identically(next, row))
+                (row < carried_prefix || prev.row_renders_identically(next, row, blocks))
                     .then_some(prev_epoch)
             });
             epochs.push(carried.unwrap_or_else(|| Self::next_row_epoch(counter)));
@@ -1296,10 +1611,11 @@ impl Buffer {
         let Some((prev, prev_epochs)) = previous else {
             return;
         };
+        let blocks = BlockPresence::of(prev, next);
         for (row, epoch) in epochs.iter().enumerate() {
             if prev_epochs.get(row) == Some(epoch) {
                 assert!(
-                    prev.row_renders_identically(next, row),
+                    prev.row_renders_identically(next, row, blocks),
                     "{context} carried row {row}'s content epoch forward, \
                      but that row's rendered content changed — the damage signal \
                      would under-report and the GUI would show stale pixels"
@@ -1580,7 +1896,11 @@ impl Buffer {
             first_changed_marks(&cached.row_placements, &placements.marks, carried_prefix)
         });
 
-        let row_line_widths = Self::collect_row_line_widths(cache);
+        let (row_line_widths, multicells) = Self::collect_row_facts(
+            cache,
+            fp.start,
+            merge_cache.as_ref().map(|cached| &cached.multicells),
+        );
         let next_basis = RowRenderBasis {
             window: MergedWindow {
                 chars: &chars,
@@ -1590,6 +1910,8 @@ impl Buffer {
             },
             line_widths: &row_line_widths,
             placements: &placements.marks,
+            multicells: &multicells,
+            first_row: fp.start,
         };
         let previous_basis = merge_cache.as_ref().map(|cached| {
             (
@@ -1597,6 +1919,8 @@ impl Buffer {
                     window: MergedWindow::from_cache(cached),
                     line_widths: &cached.row_line_widths,
                     placements: &cached.row_placements,
+                    multicells: &cached.multicells,
+                    first_row: cached.fp.start,
                 },
                 &cached.row_epochs[..],
             )
@@ -1620,6 +1944,7 @@ impl Buffer {
             url_tag_indices: Arc::clone(&url_tag_indices),
             row_epochs: Arc::from(row_epochs),
             row_line_widths,
+            multicells,
             placements_generation: placements.generation,
             row_placements: placements.marks,
         });
@@ -1918,6 +2243,13 @@ impl Buffer {
         chars.reserve(incoming);
         widths.reserve(incoming);
         row_offsets.reserve(row_count.saturating_sub(start_row));
+        // Whether the row merged just before holds a block, which keeps the
+        // first tag of the next row from joining the block's.
+        let mut after_blocks = start_row
+            .checked_sub(1)
+            .and_then(|previous| cache.get(previous))
+            .and_then(|slot| slot.as_ref())
+            .is_some_and(|entry| entry.multicells.is_some());
         let mut refined_cursor = 0usize;
         // Advance the cursor past any refined entries whose row_idx is
         // before `start_row`, so a partial merge (start_row > 0) begins
@@ -1958,31 +2290,18 @@ impl Buffer {
                     _ => &row_entry.auto_urls[..],
                 };
                 let spliced = splice_auto_urls(&row_entry.tags, row_auto_urls);
+                // A block is its own run, so the tags of a row that holds one
+                // (and the first tag of the row after it) are kept apart.
+                let blocks = row_entry.multicells.as_deref();
+                let join = if blocks.is_some() || after_blocks {
+                    TagJoin::Apart
+                } else {
+                    TagJoin::Allowed
+                };
+                after_blocks = blocks.is_some();
 
                 // Append this row's characters, adjusting tag offsets.
-                for row_tag in &spliced {
-                    let rebased = FormatTag {
-                        start: global_offset + row_tag.start,
-                        end: global_offset + row_tag.end,
-                        colors: row_tag.colors,
-                        font_weight: row_tag.font_weight,
-                        font_decorations: row_tag.font_decorations,
-                        url: row_tag.url.clone(),
-                        blink: row_tag.blink,
-                    };
-
-                    // Merge with the previous tag when format is identical and
-                    // the ranges are contiguous (same logic as the original helper).
-                    if let Some(last) = tags.last_mut() {
-                        if last.end == rebased.start && tags_same_format(last, &rebased) {
-                            last.end = rebased.end;
-                        } else {
-                            tags.push(rebased);
-                        }
-                    } else {
-                        tags.push(rebased);
-                    }
-                }
+                append_row_tags(tags, &spliced, global_offset, join);
 
                 chars.extend_from_slice(&row_entry.chars);
                 // One column per entry, then the wide heads marked.
@@ -1991,6 +2310,14 @@ impl Buffer {
                 for &head in &row_entry.wide_heads {
                     if let Some(span) = widths.get_mut(span_start + head) {
                         *span = 2;
+                    }
+                }
+                // A block's entry spans the columns of the block on this row.
+                if let Some(blocks) = blocks {
+                    for slice in &blocks.slices {
+                        if let Some(span) = widths.get_mut(span_start + slice.char_idx) {
+                            *span = slice.columns;
+                        }
                     }
                 }
             }
@@ -2326,40 +2653,39 @@ impl Buffer {
         let mut byte_to_char: Vec<u32> = Vec::with_capacity(mirror_capacity);
         let mut placeholder_cells: Vec<PlaceholderCell<'_>> = Vec::new();
 
-        for (col, cell) in row.characters().iter().enumerate() {
-            // Skip wide-glyph continuation cells.
-            if cell.is_continuation() {
-                continue;
-            }
-
-            let char_idx = chars.len();
-            let tc = *cell.tchar();
-            chars.push(tc);
-            if is_placeholder_cell(&tc, clusters) {
-                placeholder_cells.push((col, tc, cell.tag()));
-            }
-            if cell.is_head() {
-                wide_heads.push(char_idx);
-            }
-
-            // Build the byte mirror in the same pass when auto-detect is on.
-            if auto_detect {
-                let tc_bytes = tc.as_bytes_with(clusters);
-                // `char_idx` fits in u32 for any reasonable row width; saturate
-                // defensively. Rows never exceed a few thousand cells.
-                let char_idx_u32 = u32::try_from(char_idx).unwrap_or(u32::MAX);
-                for &b in tc_bytes {
-                    bytes.push(b);
-                    byte_to_char.push(char_idx_u32);
+        // The flatten of one cell, in the walk below. Written once and used by
+        // both walks so the row that never held a block keeps its loop exactly.
+        macro_rules! flatten_cell {
+            ($col:ident, $cell:ident, $text:expr) => {{
+                let (col, cell) = ($col, $cell);
+                let char_idx = chars.len();
+                let tc = $text;
+                chars.push(tc);
+                if is_placeholder_cell(&tc, clusters) {
+                    placeholder_cells.push((col, tc, cell.tag()));
                 }
-            }
+                if cell.is_head() {
+                    wide_heads.push(char_idx);
+                }
 
-            let cell_tag = cell.tag();
-            if let Some(last) = tags.last_mut() {
-                if last.end == char_idx && tags_same_format(last, cell_tag) {
-                    last.end += 1;
-                } else {
-                    tags.push(FormatTag {
+                // Build the byte mirror in the same pass when auto-detect is on.
+                if auto_detect {
+                    let tc_bytes = tc.as_bytes_with(clusters);
+                    // `char_idx` fits in u32 for any reasonable row width; saturate
+                    // defensively. Rows never exceed a few thousand cells.
+                    let char_idx_u32 = u32::try_from(char_idx).unwrap_or(u32::MAX);
+                    for &b in tc_bytes {
+                        bytes.push(b);
+                        byte_to_char.push(char_idx_u32);
+                    }
+                }
+
+                let cell_tag = cell.tag();
+                match tags.last_mut() {
+                    Some(last) if last.end == char_idx && tags_same_format(last, cell_tag) => {
+                        last.end += 1;
+                    }
+                    _ => tags.push(FormatTag {
                         start: char_idx,
                         end: char_idx + 1,
                         colors: cell_tag.colors,
@@ -2367,20 +2693,48 @@ impl Buffer {
                         font_decorations: cell_tag.font_decorations,
                         url: cell_tag.url.clone(),
                         blink: cell_tag.blink,
-                    });
+                    }),
                 }
-            } else {
-                tags.push(FormatTag {
-                    start: char_idx,
-                    end: char_idx + 1,
-                    colors: cell_tag.colors,
-                    font_weight: cell_tag.font_weight,
-                    font_decorations: cell_tag.font_decorations,
-                    url: cell_tag.url.clone(),
-                    blink: cell_tag.blink,
-                });
-            }
+            }};
         }
+
+        // The block slices of the row: a row that never held a block has none
+        // and does no work for them.
+        let multicells = if row.blocks() == RowBlocks::Absent {
+            for (col, cell) in row.characters().iter().enumerate() {
+                // Skip wide-glyph continuation cells.
+                if cell.is_continuation() {
+                    continue;
+                }
+                flatten_cell!(col, cell, *cell.tchar());
+            }
+            None
+        } else {
+            let mut multicells: Vec<RowMulticell> = Vec::new();
+            for (col, cell) in row.characters().iter().enumerate() {
+                // Skip wide-glyph continuation cells.
+                if cell.is_continuation() {
+                    continue;
+                }
+                let Some(geometry) = cell.multicell() else {
+                    flatten_cell!(col, cell, *cell.tchar());
+                    continue;
+                };
+                // A block is one entry per row, at its `dx == 0` cell: its
+                // text on the top row, where search and URL detection read it
+                // once, and a space on every lower row, which keeps the text
+                // after the block at the right column without repeating it.
+                if geometry.dx() != 0 {
+                    continue;
+                }
+                multicells.push(RowMulticell::of(chars.len(), col, geometry, *cell.tchar()));
+                flatten_cell!(col, cell, block_entry_text(geometry, *cell.tchar()));
+            }
+            // A block is its own run: a format tag never spans a block and
+            // its neighbour.
+            split_tags_around(&mut tags, &multicells);
+            RowMulticells::of(multicells)
+        };
 
         // Guarantee at least one tag even for an empty row.
         if tags.is_empty() {
@@ -2416,6 +2770,7 @@ impl Buffer {
             tail_could_be_wrapped_scheme,
             line_width: row.line_width,
             graphics: RowGraphics::of(resolve_placeholder_cells(&placeholder_cells, clusters)),
+            multicells,
         }
     }
 
@@ -2534,6 +2889,11 @@ impl Buffer {
     /// The join flag is a plain field of the row, kept when its cells are
     /// compacted or moved into a compressed block, so it is read the same way
     /// for live, compacted and compressed rows.
+    ///
+    /// A range that covers any cell of a text sizing block copies the whole
+    /// block's text, once, where the range first reaches it (at the block's
+    /// top-left cell when that cell is in the range); the block's other cells
+    /// add nothing. A block whose top row was evicted copies nothing.
     #[must_use]
     pub fn extract_text(
         &self,
@@ -2542,8 +2902,6 @@ impl Buffer {
         end_row: RowNumber,
         end_col: usize,
     ) -> String {
-        use std::fmt::Write as _;
-
         let Some(range) = self.resolve_extract_range(start_row, end_row) else {
             return String::new();
         };
@@ -2554,6 +2912,7 @@ impl Buffer {
         };
 
         let mut result = String::new();
+        let mut copied_blocks = CopiedBlocks::new();
 
         for row_idx in start_row..=end_row {
             // `extract_text` takes `&self`, so it cannot call
@@ -2573,20 +2932,13 @@ impl Buffer {
             };
 
             let mut row_text = String::new();
-            for col in col_begin..=col_end {
-                if col >= cells.len() {
-                    break;
-                }
-                let cell = &cells[col];
-                if cell.is_continuation() {
-                    continue;
-                }
-                let tc = cell.tchar();
-                if matches!(tc, TChar::NewLine) {
-                    break;
-                }
-                write!(&mut row_text, "{}", tc.display_with(&self.clusters)).unwrap_or_default();
-            }
+            self.write_selected_cells(
+                &mut row_text,
+                row_idx,
+                &cells,
+                (col_begin, col_end),
+                &mut copied_blocks,
+            );
 
             // Only a hard line end (the end of the range, or a row followed
             // by the start of a new logical line) trims and breaks the line.
@@ -2671,6 +3023,8 @@ impl Buffer {
     /// one row.
     ///
     /// This is the copy behaviour for Alt+drag (block/rectangular) selections.
+    /// A text sizing block that the rectangle touches anywhere is copied once,
+    /// as in [`Self::extract_text`].
     #[must_use]
     pub fn extract_block_text(
         &self,
@@ -2679,8 +3033,6 @@ impl Buffer {
         end_row: RowNumber,
         end_col: usize,
     ) -> String {
-        use std::fmt::Write as _;
-
         let Some(range) = self.resolve_extract_range(start_row, end_row) else {
             return String::new();
         };
@@ -2689,6 +3041,7 @@ impl Buffer {
         let col_max = start_col.max(end_col);
 
         let mut result = String::new();
+        let mut copied_blocks = CopiedBlocks::new();
 
         for row_idx in start_row..=end_row {
             // See the matching comment in `extract_text` — this
@@ -2697,20 +3050,13 @@ impl Buffer {
             let cells = self.row_cells_for_read(row_idx);
 
             let mut row_text = String::new();
-            for col in col_min..=col_max {
-                if col >= cells.len() {
-                    break;
-                }
-                let cell = &cells[col];
-                if cell.is_continuation() {
-                    continue;
-                }
-                let tc = cell.tchar();
-                if matches!(tc, TChar::NewLine) {
-                    break;
-                }
-                write!(&mut row_text, "{}", tc.display_with(&self.clusters)).unwrap_or_default();
-            }
+            self.write_selected_cells(
+                &mut row_text,
+                row_idx,
+                &cells,
+                (col_min, col_max),
+                &mut copied_blocks,
+            );
 
             let trimmed = row_text.trim_end();
             result.push_str(trimmed);
@@ -2722,7 +3068,137 @@ impl Buffer {
 
         result
     }
+
+    /// Append to `out` the text of the selected columns `(first, last)`
+    /// (inclusive) of row `row_idx`, whose cells are `cells`.
+    ///
+    /// A cell of a text sizing block copies the block's text, once, where the
+    /// selection first reaches the block: at its top-left cell when that cell
+    /// is selected, otherwise at the first selected cell in reading order. Every
+    /// other cell of the block copies nothing. `copied` names the blocks whose
+    /// text an earlier row of the same selection already copied.
+    fn write_selected_cells(
+        &self,
+        out: &mut String,
+        row_idx: usize,
+        cells: &[Cell],
+        (col_begin, col_end): (usize, usize),
+        copied: &mut CopiedBlocks,
+    ) {
+        use std::fmt::Write as _;
+
+        // A row that never held a block is copied cell by cell, as ever.
+        if self.rows[row_idx].blocks() != RowBlocks::Absent {
+            self.write_selected_cells_with_blocks(
+                out,
+                row_idx,
+                cells,
+                (col_begin, col_end),
+                copied,
+            );
+            return;
+        }
+        for col in col_begin..=col_end {
+            if col >= cells.len() {
+                break;
+            }
+            let cell = &cells[col];
+            if cell.is_continuation() {
+                continue;
+            }
+            let tc = cell.tchar();
+            if matches!(tc, TChar::NewLine) {
+                break;
+            }
+            write!(out, "{}", tc.display_with(&self.clusters)).unwrap_or_default();
+        }
+    }
+
+    /// [`Self::write_selected_cells`] for a row that holds cells of a text
+    /// sizing block, out of line so the common row does not carry it.
+    #[cold]
+    fn write_selected_cells_with_blocks(
+        &self,
+        out: &mut String,
+        row_idx: usize,
+        cells: &[Cell],
+        (col_begin, col_end): (usize, usize),
+        copied: &mut CopiedBlocks,
+    ) {
+        use std::fmt::Write as _;
+
+        for col in col_begin..=col_end {
+            let Some(cell) = cells.get(col) else {
+                break;
+            };
+            if cell.is_continuation() {
+                continue;
+            }
+            if let Some(geometry) = cell.multicell() {
+                self.write_block_once(out, cells, (row_idx, col), geometry, copied);
+                continue;
+            }
+            let tc = cell.tchar();
+            if matches!(tc, TChar::NewLine) {
+                break;
+            }
+            write!(out, "{}", tc.display_with(&self.clusters)).unwrap_or_default();
+        }
+    }
+
+    /// Append the text of the block that the cell at `at` (`(row index,
+    /// column)`, with `geometry`) belongs to, unless `copied` says it was
+    /// already copied, and record it there.
+    ///
+    /// The text lives in the block's top-left cell. A block whose top row was
+    /// evicted has no such cell and copies nothing. `cells` are the cells of
+    /// the row `at` is on, which is the top-left cell's row for a block's first
+    /// row.
+    fn write_block_once(
+        &self,
+        out: &mut String,
+        cells: &[Cell],
+        at: (usize, usize),
+        geometry: MulticellGeometry,
+        copied: &mut CopiedBlocks,
+    ) {
+        use std::fmt::Write as _;
+
+        let (row_idx, col) = at;
+        let (Some(origin_row), Some(origin_col)) = (
+            row_idx.checked_sub(usize::from(geometry.dy())),
+            col.checked_sub(usize::from(geometry.dx())),
+        ) else {
+            return;
+        };
+        if !copied.insert((origin_row, origin_col)) {
+            return;
+        }
+        let top_row;
+        let origin_cells = if origin_row == row_idx {
+            cells
+        } else {
+            top_row = self.row_cells_for_read(origin_row);
+            &top_row[..]
+        };
+        if let Some(top_left) = origin_cells.get(origin_col)
+            && top_left
+                .multicell()
+                .is_some_and(MulticellGeometry::is_origin)
+        {
+            write!(out, "{}", top_left.tchar().display_with(&self.clusters)).unwrap_or_default();
+        }
+    }
 }
+
+/// The top-left cell of a text sizing block, as `(row index, column)` in the
+/// retained rows: the name of a block while one selection is copied.
+type BlockOrigin = (usize, usize);
+
+/// The blocks one selection has already copied. A set, because terminal output
+/// can fill the screen and the scrollback with blocks, and a selection over
+/// all of them must stay linear in their number.
+type CopiedBlocks = std::collections::HashSet<BlockOrigin>;
 
 /// How the start of an extraction range was resolved.
 ///
@@ -2782,7 +3258,17 @@ fn byte_range_to_char_range(
             .copied()
             .map_or(0, |c| c.saturating_add(1))
     } else {
-        *byte_to_char.get(byte_end)?
+        let next = *byte_to_char.get(byte_end)?;
+        // A match that stops inside one entry (the text of a block is several
+        // bytes in a single entry) takes that entry whole, as a match that
+        // starts inside one does. This reads two map entries per match, never
+        // per cell.
+        let inside_entry = byte_end > byte_start && byte_to_char.get(byte_end - 1) == Some(&next);
+        if inside_entry {
+            next.saturating_add(1)
+        } else {
+            next
+        }
     };
 
     let char_start = usize::try_from(start_u32).ok()?;
@@ -6193,5 +6679,432 @@ mod extract_wrapped_line_tests {
         assert!(!buf.rows[2].is_evicted());
 
         assert_eq!(buf.extract_text(row(0), 0, row(2), WIDTH - 1), LONG);
+    }
+}
+
+#[cfg(test)]
+mod block_text_tests {
+    use super::*;
+    use crate::buffer::multicell::MulticellBlock;
+    use freminal_common::buffer_states::{
+        cell_width::WidthSource,
+        modes::irm::Irm,
+        text_sizing::{TextScale, TextSizing},
+    };
+
+    fn row(n: u64) -> RowNumber {
+        RowNumber::new(n)
+    }
+
+    fn text(s: &str) -> Vec<TChar> {
+        s.chars().map(TChar::from).collect()
+    }
+
+    fn tall() -> TextSizing {
+        TextSizing {
+            scale: TextScale::new(2).unwrap(),
+            ..TextSizing::default()
+        }
+    }
+
+    /// Write the block `X`, 2 columns by 2 rows, with its top-left cell at
+    /// (`col`, `row`).
+    fn put_block(buf: &mut Buffer, col: usize, row: usize) {
+        buf.set_cursor_pos(Some(col), Some(row));
+        buf.insert_multicells(
+            tall(),
+            &[MulticellBlock {
+                text: TChar::Ascii(b'X'),
+                width: 1,
+                source: WidthSource::Explicit,
+            }],
+            Irm::Replace,
+        );
+    }
+
+    /// `ab` then the block at columns 2 and 3 of rows 0 and 1, then `cd` after
+    /// it on row 0 and `ef`, `gh` on either side of its lower row.
+    fn buffer_with_block() -> Buffer {
+        let mut buf = Buffer::new(20, 6);
+        buf.set_cursor_pos(Some(0), Some(0));
+        buf.insert_text(&text("ab"));
+        put_block(&mut buf, 2, 0);
+        buf.insert_text(&text("cd"));
+        buf.set_cursor_pos(Some(0), Some(1));
+        buf.insert_text(&text("ef"));
+        buf.set_cursor_pos(Some(4), Some(1));
+        buf.insert_text(&text("gh"));
+        buf
+    }
+
+    #[test]
+    fn a_linear_selection_with_the_top_left_cell_copies_the_text_once() {
+        let buf = buffer_with_block();
+        assert_eq!(buf.extract_text(row(0), 0, row(1), 19), "abXcd\nefgh");
+        assert_eq!(buf.extract_text(row(0), 2, row(0), 2), "X");
+        assert_eq!(buf.extract_text(row(0), 2, row(0), 3), "X");
+    }
+
+    #[test]
+    fn a_linear_selection_without_the_top_left_cell_copies_the_block_where_it_reaches_it() {
+        let buf = buffer_with_block();
+        assert_eq!(buf.extract_text(row(0), 3, row(1), 19), "Xcd\nefgh");
+        assert_eq!(buf.extract_text(row(1), 0, row(1), 19), "efXgh");
+        assert_eq!(buf.extract_text(row(1), 2, row(1), 3), "X");
+        assert_eq!(buf.extract_text(row(0), 3, row(0), 3), "X");
+        // A range that stops short of the block leaves it out.
+        assert_eq!(buf.extract_text(row(1), 0, row(1), 1), "ef");
+        assert_eq!(buf.extract_text(row(0), 4, row(0), 5), "cd");
+    }
+
+    #[test]
+    fn a_rectangular_selection_with_the_top_left_cell_copies_the_text_once() {
+        let buf = buffer_with_block();
+        assert_eq!(buf.extract_block_text(row(0), 2, row(1), 3), "X\n");
+        assert_eq!(
+            buf.extract_block_text(row(0), 1, row(1), 4),
+            "bXc
+fg"
+        );
+    }
+
+    #[test]
+    fn a_rectangular_selection_without_the_top_left_cell_copies_the_block_where_it_reaches_it() {
+        let buf = buffer_with_block();
+        assert_eq!(buf.extract_block_text(row(0), 3, row(1), 3), "X\n");
+        assert_eq!(buf.extract_block_text(row(1), 2, row(1), 3), "X");
+        assert_eq!(buf.extract_block_text(row(0), 3, row(1), 4), "Xc\ng");
+        // A rectangle clear of the block leaves it out.
+        assert_eq!(buf.extract_block_text(row(0), 4, row(1), 5), "cd\ngh");
+    }
+
+    #[test]
+    fn a_block_whose_top_row_was_evicted_copies_nothing() {
+        let mut buf = Buffer::new(20, 3).with_scrollback_limit(2);
+        put_block(&mut buf, 2, 0);
+        while buf.rows.base() == RowNumber::ZERO {
+            buf.handle_lf();
+        }
+        assert_eq!(buf.rows.base(), row(1));
+        let last = u64::try_from(buf.rows.len()).unwrap();
+        assert!(
+            buf.extract_text(row(1), 0, row(last), 19)
+                .chars()
+                .all(|c| c == '\n')
+        );
+        assert!(
+            buf.extract_block_text(row(1), 0, row(last), 19)
+                .chars()
+                .all(|c| c == '\n')
+        );
+        let (chars, ..) = buf.visible_as_tchars_and_tags_full_merge(0);
+        assert!(!chars.contains(&TChar::Ascii(b'X')));
+    }
+
+    #[test]
+    fn a_block_in_compressed_scrollback_copies_once() {
+        let mut buf = buffer_with_block();
+        for _ in 0..40 {
+            buf.handle_lf();
+        }
+        let _ = buf.compact_idle_scrollback(usize::MAX);
+        let visible_start = buf.visible_window_start(0);
+        assert!(buf.compress_scrollback_block(0, visible_start.min(256)));
+        assert_eq!(buf.extract_text(row(0), 0, row(1), 19), "abXcd\nefgh");
+    }
+
+    #[test]
+    fn the_flattened_text_of_a_block_is_its_top_left_cell_only() {
+        let mut buf = buffer_with_block();
+        let (chars, _, offsets, ..) = buf.visible_as_tchars_and_tags_full_merge(0);
+        let x = chars.iter().filter(|c| **c == TChar::Ascii(b'X')).count();
+        assert_eq!(x, 1, "the text appears once in the corpus");
+        // Row 0 is a, b, X, c, d: five entries before its end.
+        assert_eq!(offsets[1] - offsets[0], 6);
+        let (_, _, _, _, widths) = buf.visible_as_tchars_tags_widths_full_merge(0);
+        assert_eq!(widths.len(), chars.len());
+    }
+
+    #[test]
+    fn rows_without_blocks_flatten_and_copy_as_before() {
+        let mut buf = Buffer::new(20, 3);
+        buf.insert_text(&text("plain text"));
+        assert_eq!(buf.extract_text(row(0), 0, row(0), 19), "plain text");
+        assert_eq!(buf.extract_block_text(row(0), 2, row(0), 4), "ain");
+        let (chars, ..) = buf.visible_as_tchars_and_tags_full_merge(0);
+        assert_eq!(chars.iter().filter(|c| **c != TChar::NewLine).count(), 10);
+    }
+}
+
+#[cfg(test)]
+mod block_span_tests {
+    use super::*;
+    use crate::buffer::multicell::MulticellBlock;
+    use freminal_common::buffer_states::{
+        cell_width::WidthSource,
+        modes::irm::Irm,
+        text_sizing::{FractionalScale, TextScale, TextSizing},
+    };
+
+    fn row(n: u64) -> RowNumber {
+        RowNumber::new(n)
+    }
+
+    fn text(s: &str) -> Vec<TChar> {
+        s.chars().map(TChar::from).collect()
+    }
+
+    fn tall(fraction: Option<FractionalScale>) -> TextSizing {
+        TextSizing {
+            scale: TextScale::new(2).unwrap(),
+            fractional: fraction,
+            ..TextSizing::default()
+        }
+    }
+
+    /// Write the block `X`, 2 columns by 2 rows, with its top-left cell at
+    /// (`col`, `row`).
+    fn put_block(buf: &mut Buffer, col: usize, row: usize, fraction: Option<FractionalScale>) {
+        buf.set_cursor_pos(Some(col), Some(row));
+        buf.insert_multicells(
+            tall(fraction),
+            &[MulticellBlock {
+                text: TChar::Ascii(b'X'),
+                width: 1,
+                source: WidthSource::Explicit,
+            }],
+            Irm::Replace,
+        );
+    }
+
+    /// Text on rows 0 to 4, so the epochs of a block written over rows 1 and 2
+    /// have rows on both sides to stay unchanged.
+    fn buffer_of_text() -> Buffer {
+        let mut buf = Buffer::new(12, 5);
+        for line in 0..5 {
+            buf.set_cursor_pos(Some(0), Some(line));
+            buf.insert_text(&text("abcdefgh"));
+        }
+        buf
+    }
+
+    /// Flatten the visible window the way a snapshot does and return its row
+    /// epochs.
+    fn epochs(buf: &mut Buffer) -> Arc<[u64]> {
+        let _ = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+        buf.visible_row_epochs(0, 0)
+    }
+
+    /// The columns before entry `index` of window row `row`, from the widths.
+    fn column_of(buf: &mut Buffer, row: usize, index: usize) -> usize {
+        let (_, _, offsets, _, widths) = buf.visible_as_tchars_tags_widths_full_merge(0);
+        let first = offsets[row];
+        widths[first..first + index]
+            .iter()
+            .map(|w| usize::from(*w))
+            .sum()
+    }
+
+    #[test]
+    fn the_block_entry_spans_its_columns_on_every_row_and_text_after_it_lands_right() {
+        let mut buf = Buffer::new(20, 4);
+        buf.insert_text(&text("ab"));
+        put_block(&mut buf, 2, 0, None);
+        buf.insert_text(&text("cd"));
+        buf.set_cursor_pos(Some(0), Some(1));
+        buf.insert_text(&text("ef"));
+        buf.set_cursor_pos(Some(4), Some(1));
+        buf.insert_text(&text("gh"));
+
+        let (chars, _, offsets, _, widths) = buf.visible_as_tchars_tags_widths_full_merge(0);
+        // Top row: the text, two columns wide.
+        assert_eq!(chars[offsets[0] + 2], TChar::Ascii(b'X'));
+        assert_eq!(widths[offsets[0] + 2], 2);
+        // Lower row: one space, two columns wide, never the text again.
+        assert_eq!(chars[offsets[1] + 2], TChar::Space);
+        assert_eq!(widths[offsets[1] + 2], 2);
+        // The text after the block starts at column 4 on both rows.
+        assert_eq!(chars[offsets[0] + 3], TChar::Ascii(b'c'));
+        assert_eq!(column_of(&mut buf, 0, 3), 4);
+        assert_eq!(chars[offsets[1] + 3], TChar::Ascii(b'g'));
+        assert_eq!(column_of(&mut buf, 1, 3), 4);
+    }
+
+    #[test]
+    fn a_block_has_one_span_per_row_it_covers() {
+        let mut buf = Buffer::new(20, 4);
+        buf.insert_text(&text("ab"));
+        put_block(&mut buf, 2, 0, None);
+        let _ = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+        let spans = buf.visible_multicell_spans(0, 0);
+        assert_eq!(spans.len(), 2);
+        for (dy, span) in spans.iter().enumerate() {
+            assert_eq!(span.row, row(u64::try_from(dy).unwrap()));
+            assert_eq!(usize::from(span.dy), dy);
+            assert_eq!(span.col, 2);
+            assert_eq!(span.columns, 2);
+            assert_eq!(span.text, TChar::Ascii(b'X'));
+            assert_eq!(span.sizing.scale, TextScale::new(2).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_window_without_a_block_carries_the_shared_empty_list() {
+        let mut buf = buffer_of_text();
+        let _ = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+        assert!(Arc::ptr_eq(
+            &buf.visible_multicell_spans(0, 0),
+            &MulticellSpan::none()
+        ));
+    }
+
+    #[test]
+    fn writing_and_erasing_a_block_changes_the_epoch_of_each_of_its_rows_and_no_other() {
+        let mut buf = buffer_of_text();
+        let before = epochs(&mut buf);
+
+        put_block(&mut buf, 3, 1, None);
+        let written = epochs(&mut buf);
+        for r in 0..5 {
+            let changed = before[r] != written[r];
+            assert_eq!(changed, r == 1 || r == 2, "row {r} after the write");
+        }
+
+        // Ordinary text over the block's top-left cell erases it on every row.
+        buf.set_cursor_pos(Some(3), Some(1));
+        buf.insert_text(&text("Z"));
+        let erased = epochs(&mut buf);
+        for r in 0..5 {
+            let changed = written[r] != erased[r];
+            assert_eq!(changed, r == 1 || r == 2, "row {r} after the erase");
+        }
+        assert!(buf.visible_multicell_spans(0, 0).is_empty());
+    }
+
+    #[test]
+    fn rewriting_a_block_to_another_size_with_the_same_text_changes_each_row() {
+        let mut buf = buffer_of_text();
+        put_block(&mut buf, 3, 1, None);
+        let first = epochs(&mut buf);
+        let (chars_a, _, _, _, widths_a) = buf.visible_as_tchars_tags_widths_full_merge(0);
+
+        // The same characters and widths, drawn at another fractional scale.
+        // A block drawn over another moves past it, so the first is erased
+        // (before any frame is flattened) and the second takes its place.
+        buf.set_cursor_pos(Some(3), Some(1));
+        buf.insert_text(&text("Z"));
+        put_block(&mut buf, 3, 1, FractionalScale::new(1, 2));
+        let second = epochs(&mut buf);
+        let (chars_b, _, _, _, widths_b) = buf.visible_as_tchars_tags_widths_full_merge(0);
+
+        assert_eq!(chars_a, chars_b);
+        assert_eq!(widths_a, widths_b);
+        for r in 0..5 {
+            let changed = first[r] != second[r];
+            assert_eq!(changed, r == 1 || r == 2, "row {r}");
+        }
+    }
+
+    #[test]
+    fn an_unchanged_window_hands_out_the_same_list() {
+        let mut buf = buffer_of_text();
+        put_block(&mut buf, 3, 1, None);
+        let _ = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+        let first = buf.visible_multicell_spans(0, 0);
+        assert_eq!(first.len(), 2);
+
+        // Nothing changed.
+        let _ = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+        assert!(Arc::ptr_eq(&first, &buf.visible_multicell_spans(0, 0)));
+
+        // A row elsewhere changed, so the window was merged again, and the
+        // block slices are the same ones.
+        buf.set_cursor_pos(Some(0), Some(4));
+        buf.insert_text(&text("zzz"));
+        let _ = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+        assert!(Arc::ptr_eq(&first, &buf.visible_multicell_spans(0, 0)));
+
+        // A change to the block itself is a new list.
+        put_block(&mut buf, 5, 1, None);
+        let _ = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+        assert!(!Arc::ptr_eq(&first, &buf.visible_multicell_spans(0, 0)));
+    }
+
+    #[test]
+    fn a_format_tag_never_spans_a_block_and_its_neighbour() {
+        let mut buf = Buffer::new(20, 4);
+        buf.insert_text(&text("ab"));
+        put_block(&mut buf, 2, 0, None);
+        buf.insert_text(&text("cd"));
+        buf.set_cursor_pos(Some(0), Some(1));
+        buf.insert_text(&text("efghij"));
+
+        let (_, tags, offsets, ..) = buf.visible_as_tchars_and_tags_full_merge(0);
+        // Row 0 is a, b, X, c, d: the block is entry 2.
+        assert!(
+            tags.iter().any(|t| t.start == 2 && t.end == 3),
+            "the block is a run of its own: {tags:?}"
+        );
+        // The row after a block row starts a run of its own.
+        assert!(
+            tags.iter().any(|t| t.start == offsets[1]),
+            "row 1 starts a run: {tags:?}"
+        );
+        // Every format here is the default one: with no block, one tag would
+        // cover the whole row.
+        let mut plain = Buffer::new(20, 4);
+        plain.insert_text(&text("abXcd"));
+        let (_, plain_tags, ..) = plain.visible_as_tchars_and_tags_full_merge(0);
+        assert_eq!(plain_tags.iter().filter(|t| t.start < 5).count(), 1);
+    }
+
+    #[test]
+    fn a_scrolled_back_window_carries_the_spans_of_the_rows_it_shows() {
+        let mut buf = Buffer::new(20, 3).with_scrollback_limit(50);
+        put_block(&mut buf, 2, 0, None);
+        for _ in 0..8 {
+            buf.handle_lf();
+            buf.handle_cr();
+            buf.insert_text(&text("line"));
+        }
+        let first = buf.rows.base();
+
+        // Live: the block scrolled out of the window.
+        let _ = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+        assert!(buf.visible_multicell_spans(0, 0).is_empty());
+
+        // Scrolled to the top: the block is on the first two rows shown.
+        let offset = buf.max_scroll_offset();
+        let _ = buf.visible_as_tchars_and_tags_extended_arc(offset, 0);
+        let spans = buf.visible_multicell_spans(offset, 0);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].row, first);
+        assert_eq!(spans[1].row, first.saturating_add(1));
+        assert_eq!((spans[0].dy, spans[1].dy), (0, 1));
+
+        // Scrolled so that only the block's lower row is shown.
+        let _ = buf.visible_as_tchars_and_tags_extended_arc(offset - 1, 0);
+        let spans = buf.visible_multicell_spans(offset - 1, 0);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].dy, 1);
+        assert_eq!(spans[0].row, first.saturating_add(1));
+    }
+
+    #[test]
+    fn spans_survive_compression_of_the_scrollback() {
+        let mut buf = Buffer::new(20, 3).with_scrollback_limit(50);
+        put_block(&mut buf, 2, 0, None);
+        for _ in 0..8 {
+            buf.handle_lf();
+            buf.handle_cr();
+            buf.insert_text(&text("line"));
+        }
+        let _ = buf.compact_idle_scrollback(usize::MAX);
+        let offset = buf.max_scroll_offset();
+        // The fallback path (no merge of this window yet) reads the cells.
+        let spans = buf.visible_multicell_spans(offset, 0);
+        assert_eq!(spans.len(), 2);
+        let _ = buf.visible_as_tchars_and_tags_extended_arc(offset, 0);
+        assert_eq!(buf.visible_multicell_spans(offset, 0), spans);
     }
 }

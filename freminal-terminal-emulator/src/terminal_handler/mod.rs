@@ -144,6 +144,7 @@ mod scroll_ops;
 pub use scroll_ops::PtyResizeSend;
 mod sgr;
 mod shell_integration;
+mod text_sizing;
 mod vt52_saved_modes;
 use vt52_saved_modes::Vt52SavedModes;
 mod window_ops;
@@ -1199,7 +1200,20 @@ impl TerminalHandler {
                 unicode_cells::Segmenter::segment(None, decoded, self.buffer.clusters_mut());
             return (segmented, None);
         };
-        let segmented = if let Some(bytes) = cell.text.inline_bytes() {
+        let segmented = if cell.multicell.is_some() {
+            // A block's text can be far longer than a cell's: segment against
+            // its tail only, so the per-cell cap does not stop a code point
+            // joining the block. The caller appends what attached.
+            let owned = std::str::from_utf8(cell.text.as_bytes_with(self.buffer.clusters()))
+                .ok()
+                .map(str::to_owned);
+            let prev = owned.as_deref().map(|text| unicode_cells::PrevCell {
+                text: unicode_cells::attach_tail(text),
+                width: cell.width,
+                source: cell.source,
+            });
+            unicode_cells::Segmenter::segment(prev, decoded, self.buffer.clusters_mut())
+        } else if let Some(bytes) = cell.text.inline_bytes() {
             let prev = std::str::from_utf8(bytes)
                 .ok()
                 .map(|text| unicode_cells::PrevCell {
