@@ -1029,6 +1029,36 @@ pub fn build_foreground_instances(
     colors: &ResolvedColors,
     instances: &mut Vec<f32>,
 ) {
+    // Making room in the atlas for a glyph can move, overwrite or rescale
+    // glyphs that instances already pushed in this build point at. Such a
+    // build is repeated against the settled layout; a working set larger than
+    // the atlas can keep moving it, so the repeats are bounded and the last
+    // build stands.
+    const REPEATS: usize = 2;
+    for attempt in 0..=REPEATS {
+        let epoch = atlas.layout_epoch();
+        build_foreground_pass(
+            shaped_lines,
+            (&mut *atlas, font_manager),
+            (cell_height, ascent),
+            (opts, colors),
+            instances,
+        );
+        if atlas.layout_epoch() == epoch || attempt == REPEATS {
+            return;
+        }
+    }
+}
+
+/// One build of the foreground instances; see [`build_foreground_instances`].
+fn build_foreground_pass(
+    shaped_lines: &[Arc<ShapedLine>],
+    surroundings: (&mut GlyphAtlas, &FontManager),
+    (cell_height, ascent): (u32, f32),
+    (opts, colors): (&FgRenderOptions<'_>, &ResolvedColors),
+    instances: &mut Vec<f32>,
+) {
+    let (atlas, font_manager) = surroundings;
     // Reuse existing heap allocation — clear but keep capacity.
     instances.clear();
 
@@ -3003,6 +3033,89 @@ mod tests {
             0,
             "foreground instance count must be a multiple of one instance ({FG_INSTANCE_FLOATS} floats)",
         );
+    }
+
+    /// Atlas clears, shelf evictions and growth move glyphs that instances
+    /// built earlier in the same pass already point at; the pass is built
+    /// again so none is left sampling old pixels.
+    #[test]
+    fn an_atlas_reset_in_the_middle_of_a_build_leaves_no_instance_pointing_at_old_glyphs() {
+        use crate::gui::atlas::GlyphKey;
+        use crate::gui::font_manager::GlyphStyle;
+        use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+
+        let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+        let (cell_h, ascent) = (fm.cell_height(), fm.ascent());
+        let chars: Vec<TChar> = b"aWg".iter().map(|&b| TChar::Ascii(b)).collect();
+        let tag = FormatTag {
+            start: 0,
+            end: chars.len(),
+            ..FormatTag::default()
+        };
+        let lines = crate::gui::shaping::ShapingCache::new().shape_visible(
+            &VisibleContent {
+                chars: &chars,
+                widths: &crate::gui::test_support::natural_widths(&chars),
+                tags: &[tag],
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
+            &mut fm,
+            cell_w,
+            LigatureShaping::Disabled,
+        );
+        // Shelves of every height up to the glyphs' own fill a small atlas,
+        // so the taller glyphs of the line find no room and clear it.
+        let (face_id, glyph_id) = fm.resolve_glyph('x', GlyphStyle::new(false, false));
+        let ppem: u16 = conv2::ConvUtil::approx_as::<u16>(fm.rasterization_ppem()).unwrap_or(16);
+        for atlas_size in [32, 48] {
+            let mut atlas = GlyphAtlas::new(atlas_size, atlas_size);
+            for size_px in [ppem / 4, ppem / 3, ppem / 2, ppem * 2 / 3] {
+                let _ = atlas.get_or_insert(
+                    GlyphKey {
+                        glyph_id,
+                        face_id,
+                        size_px: size_px.max(2),
+                    },
+                    &fm,
+                );
+            }
+            let before = atlas.layout_epoch();
+            let mut instances = Vec::new();
+            build_foreground_instances(
+                &lines,
+                &mut atlas,
+                &fm,
+                cell_h,
+                ascent,
+                &FgRenderOptions::all_visible(None),
+                &mocha_colors(),
+                &mut instances,
+            );
+            assert!(
+                atlas.layout_epoch() > before,
+                "premise: {atlas_size} px resets"
+            );
+            let held = atlas.entry_uv_rects();
+            let (chunks, rest) = instances.as_chunks::<FG_INSTANCE_FLOATS>();
+            assert!(
+                rest.is_empty() && chunks.len() == 3,
+                "{} instances",
+                chunks.len()
+            );
+            for i in chunks {
+                assert!(
+                    held.iter().any(|h| {
+                        let e = 1e-4;
+                        i[4] >= h[0] - e && i[5] >= h[1] - e && i[6] <= h[2] + e && i[7] <= h[3] + e
+                    }),
+                    "an instance samples a glyph the atlas no longer holds ({atlas_size} px): {i:?}"
+                );
+            }
+        }
     }
 
     /// Foreground instances of the line `"ABC"` drawn with `tag`'s colours and

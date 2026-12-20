@@ -164,6 +164,11 @@ pub struct GlyphAtlas {
     shelves: Vec<Shelf>,
     /// Global LRU generation counter, incremented on each lookup/insert.
     generation: u64,
+    /// Bumped whenever a glyph already in the atlas may no longer be where
+    /// its entry said it was: a clear, a shelf eviction, or growth (which
+    /// rescales every UV). An instance built from an entry before such a
+    /// change samples the wrong pixels afterwards.
+    layout_epoch: u64,
     /// Swash scale context for rasterisation (one per atlas instance).
     scale_ctx: ScaleContext,
     /// Regions modified since the last call to [`Self::take_dirty_rects`].
@@ -195,10 +200,19 @@ impl GlyphAtlas {
             procedural_entries: FxHashMap::default(),
             shelves: Vec::new(),
             generation: 0,
+            layout_epoch: 0,
             scale_ctx: ScaleContext::new(),
             dirty_rects: Vec::new(),
             full_reupload: true, // First frame needs a full upload.
         }
+    }
+
+    /// A counter that changes whenever glyphs already placed may have moved,
+    /// been overwritten or been rescaled (clear, shelf eviction, growth).
+    /// Instances built from entries read before a change are stale.
+    #[must_use]
+    pub const fn layout_epoch(&self) -> u64 {
+        self.layout_epoch
     }
 
     /// Return the current atlas texture size in pixels (square).
@@ -217,6 +231,17 @@ impl GlyphAtlas {
     #[must_use]
     pub fn entry_count(&self) -> usize {
         self.entries.len()
+    }
+
+    /// The UV rectangle of every glyph the atlas holds, for tests that check
+    /// where drawn instances point.
+    #[cfg(test)]
+    pub(crate) fn entry_uv_rects(&self) -> Vec<[f32; 4]> {
+        self.entries
+            .values()
+            .chain(self.procedural_entries.values())
+            .map(|entry| entry.uv_rect)
+            .collect()
     }
 
     /// Look up a glyph in the cache.  Returns `None` on cache miss.
@@ -302,6 +327,7 @@ impl GlyphAtlas {
 
     /// Invalidate the entire atlas (e.g. on font change).
     pub fn clear(&mut self) {
+        self.layout_epoch += 1;
         self.entries.clear();
         self.procedural_entries.clear();
         self.shelves.clear();
@@ -478,8 +504,9 @@ impl GlyphAtlas {
     ///    cached glyph.
     /// 4. At the maximum size with no shelf tall enough: [`Self::clear`] the
     ///    atlas and start over, because the vertical space is spent on shelves
-    ///    that are all too short. Glyphs already handed out this frame then
-    ///    sample cleared pixels until the next frame re-rasterises them.
+    ///    that are all too short. Glyphs already handed out then sample
+    ///    cleared pixels, which is what [`Self::layout_epoch`] reports so a
+    ///    caller can build again.
     fn shelf_for(&mut self, padded_w: u32, padded_h: u32) -> Option<usize> {
         if let Some(idx) = self.fit_shelf(padded_w, padded_h) {
             return Some(idx);
@@ -695,6 +722,7 @@ impl GlyphAtlas {
 
     /// Evict all glyphs from a shelf, freeing its horizontal space.
     fn evict_shelf(&mut self, shelf_idx: usize) {
+        self.layout_epoch += 1;
         // Remove all entries that belong to this shelf. Both the font-glyph map
         // and the procedural-glyph map pack into the shared shelf
         // pool, so both must be purged or a stale procedural entry would later
@@ -781,6 +809,7 @@ impl GlyphAtlas {
         }
 
         self.size = new_size;
+        self.layout_epoch += 1;
         self.full_reupload = true;
         true
     }
