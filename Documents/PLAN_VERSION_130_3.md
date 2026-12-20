@@ -2862,6 +2862,9 @@ listed below.
   - FR6–FR8 and FL5.
   - A data request must name a regular file or relative symlink from this session's listing;
     anything else replies `EPERM`. That is FX7 on the receive side.
+  - The file is opened without following its final component and must have the (device, inode)
+    the listing recorded; otherwise `EPERM` (102.C17). An intermediate directory replaced by a
+    symlink after the listing therefore cannot redirect the read.
   - Reads are lazy, 4096 bytes per chunk, through `host_fs` opens, paced.
   - FZ1 outbound.
   - FR7.
@@ -2955,6 +2958,49 @@ is fixed or becomes a scheduled `102.CN` entry.
     new files: `commit.rs`, `fs_links.rs`, `fs_metadata.rs`, and `send_rsync.rs` (the delta path
     and `RsyncBasis`). The items used across them are `pub(super)` within `file_transfer`;
     nothing is wider. `send.rs` is now 1,433 lines and `fs_write.rs` 1,250.
+- **102.C17 — The receive prompt does not show what will be read.**
+  - *Surface:* orchestrator review, 2026-12-19. Reads are not confined to HOME (R102.4 covers
+    writes only), so receive-direction safety rests on the consent prompt. Checked against Task
+    133's prompt (`freminal-common/src/buffer_states/consent.rs`, `freminal/src/gui/consent/`):
+    - The prompt carries only the first 16 paths (`MAX_CONSENT_PATHS`), each cut at 256 bytes
+      (`MAX_CONSENT_PATH_BYTES`), with the rest only counted ("… and N more"). There is no
+      scrolling.
+    - Paths are shown as the program sent them: `~/…` and HOME-relative names are not expanded.
+    - Nothing says a directory is sent with everything inside it, so a request for `~` does not
+      read as the whole home folder.
+    - Control and format characters (bidi controls, zero-width) are removed, not shown. A
+      path holding one therefore displays as a different path, which could be one that exists.
+  - *Impact:* a user can approve reading files they were not shown, or a disguised path.
+  - *Fix:*
+    - The terminal resolves each spec as the listing will (`~` and HOME-relative expansion,
+      lexical normalisation, the Windows mapping) and looks at it with `symlink_metadata` before
+      asking. The prompt carries every requested path in full: up to the 1,024 cap (Q102.5), each
+      up to `MAX_FT_PATH_BYTES`. A request holds at most 4 MiB of path text, and the ten receive
+      sessions a pane allows hold at most 40 MiB.
+    - Each path is marked with what it is: a folder "and everything inside it", a symbolic link
+      "sent as a link, not followed", missing or refused "skipped". The list is in a scroll area
+      of bounded height.
+    - For paths, control and format characters are shown as visible escapes (`\u{202E}`) instead
+      of being removed. Clipboard names keep today's sanitising.
+    - At listing time a spec whose kind differs from what the prompt showed (a file that became a
+      directory or a link, say) is refused with `ENOENT:Does not exist`.
+  - *Verification:*
+    - Unit tests: escaping in `consent.rs`, including bidi, zero-width and C0/C1 characters; 1,024
+      paths of 4,096 bytes carried in full.
+    - A `freminal/src/gui/consent` body test: each marking appears, `~` appears as the expanded
+      HOME path, and the list is scrollable.
+    - Integration tests: a directory spec is marked recursive; a spec whose kind changed after
+      consent is refused.
+  - *Scheduling:* this task, right after 102.15 and before 102.16. It touches Task 133's consent
+    files (`consent.rs`, `gui/consent/protocol.rs`), which Task 146 also uses for clipboard
+    prompts. The clipboard name path is left unchanged, so the overlap is confined to the
+    file-receive arm.
+  - *Symlinks in a requested tree:* the listing never follows one, the top-level path included;
+    a link is listed as a link and its data is its target text (102.15, FL5). The read side adds
+    the guard in 102.16: a data request is served only for an entry of this session's listing,
+    opened without following its final component, and only when its (device, inode) matches the
+    listing's. A directory swapped for a symlink between listing and read therefore cannot
+    redirect a read outside the paths shown.
 
 ## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, not started)
 
