@@ -4927,6 +4927,16 @@ pinned to cores 14 and 15 (`taskset -c 14,15`). 195.1 first. Then 195.2 → 195.
 - **Deliverable:** the module and its unit tests (decoder totality on arbitrary bytes, each
   builder, each oracle failing on a hand-made violation).
 - **Verification:** contract defaults (fuzz-replay runs these unit tests).
+- **Done (2026-12-20).** `fuzz/src/kitty_clipboard_session/` (`ops`, `packets`, `ledger`,
+  `oracles`, `session`; only `Op`, `decode_ops`, `OracleFailure` and `Session` are public).
+  Exceptions as listed, plus: a GUI answer to a read nobody waits for, or a consent answer for
+  an unknown or answered id, must be ignored; a raw-bytes operation exempts the write left
+  open and lifts the upper bound on untagged statuses; missing statuses are excused only up to
+  `dropped_replies` (a full status queue). A write cancelled by CAN or SUB mid-packet is owed
+  one status (`EINVAL`), as the code does. Review: the provisional exemption for the consent
+  request's `name` was removed by fixing 195.C1; the overflow exemption was narrowed to the
+  dropped count; the module was split by concept. 87 fuzz-crate tests; fuzz-replay,
+  `cargo xtask test` and clippy pass.
 
 ### 195.3 — `kitty_clipboard_session`: the target, seeds and run
 

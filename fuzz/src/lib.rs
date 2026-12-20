@@ -5,6 +5,7 @@
 //! that needs unit tests (the fuzz binaries are `test = false`).
 
 pub mod host_media;
+pub mod kitty_clipboard_session;
 
 /// The terminal widths, in columns, a header byte selects.
 ///
