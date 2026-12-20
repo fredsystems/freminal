@@ -12,6 +12,7 @@ shell-integration compatibility), 180 (tab groups) and 181 (shell prompt after R
 Terminal) moved here from v0.13.2 on 2026-12-14, when v0.13.2 was re-scoped. Task 189 and the
 kitty 1.0 watch (Tasks 190–192, TENTATIVE) were added on 2026-12-18 from the kitty re-audit.
 Task 199 (wakeable PTY reader) was added on 2026-12-20 from Task 197's review (197.C2).
+Task 200 (SGR decoration completion) was added on 2026-12-20 by the maintainer.
 Every task is an enriched stub, decomposed at activation.
 
 ## Tasks
@@ -27,6 +28,7 @@ Every task is an enriched stub, decomposed at activation.
 | 105 | Kitty Drag & Drop (OSC 72)            | v0.13.4   | XL    | Planned   | 102, 133; windowing DnD capability |
 | 189 | Kitty Keyboard: Lock-State Bits       | v0.13.4   | S     | Stub      | 137; winit lock state              |
 | 199 | Wakeable PTY Reader                   | v0.13.4   | M     | Stub      | 197                                |
+| 200 | SGR Decoration Completion             | v0.13.4   | L     | Stub      | 104, 140                           |
 | 190 | Kitty 1.0 Input Protocols             | v0.13.4   | L     | Tentative | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering          | v0.13.4   | XL    | Tentative | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions             | v0.13.4   | M     | Tentative | kitty 1.0; 105, 135                |
@@ -318,6 +320,49 @@ the same thread and process behind.
   offers there only through kqueue (`EVFILT_PROC`, `NOTE_EXIT`; nix's `event` feature).
 - Tests: a `nohup` job holding the slave sees end of file or `EIO` after the pane closes, and
   the reader thread exits.
+
+---
+
+## Task 200 — SGR Decoration Completion (stub, v0.13.4)
+
+**Goal.** Implement every SGR attribute in 50–65 and 73–75 that `docs/vt/sequences/sgr/` still
+lists as a stub: 53/55 overline; 51/52/54 framed, encircled, neither; 60–65 ideogram lines and
+stress marking; 73/74/75 superscript, subscript, neither (mintty). Added on 2026-12-20
+(maintainer). Depends on Task 104 (fractional-scale rendering) and Task 140 (underline and SGR
+parity).
+
+**Spec status.**
+
+- ECMA-48 8.3.117 defines 50–65. The semantics are settled; only the drawing geometry is a
+  freminal decision.
+- 73–75 are mintty extensions, documented only in mintty's Tips wiki. mintty's source is GPLv3:
+  clean room, documentation only, no reading of its code.
+
+**Durable decisions (already made).**
+
+- **SGR 50** (disable proportional spacing) stays a no-op: freminal is a monospace terminal and
+  SGR 26 is not implemented. No work beyond keeping its entry accurate.
+- **No mintty private forms.** `CSI ? 4 m` / `CSI ? 5 m` are not implemented: `CSI ? Ps m` is
+  xterm's XTQMODKEYS.
+- **Superscript and subscript** reuse Task 104's fractional-scale drawing within a single cell,
+  not multicell blocks. Recommended: half size, top- or bottom-aligned, matching kitty's own
+  `n=1:d=2:w=1` superscript example. Needs a maintainer ruling at activation.
+- **Overline** uses the underline decoration path (`freminal/src/gui/renderer/decorations.rs`).
+- **Storage.** `FontDecorationFlags` (`freminal-common/src/buffer_states/fonts.rs`) is a `u8`
+  with only bits 6–7 free; the full set needs more. At activation, check whether widening to
+  `u16` grows `Cell` or `Row`. Any growth is a stop for the maintainer.
+- **State representation.** Each attribute is a named enum carried through the snapshot, never
+  a `bool`.
+- **Completion steps.** `docs/vt` entries (status and gaps), changelog fragment, an XTGETTCAP and
+  terminfo check, and callgrind on the ordinary foreground build.
+
+**Activation plan.**
+
+1. Read-only survey: which terminals implement each code (from their documentation), the
+   storage layout and its size impact, and the geometry rulings to put to the maintainer
+   (frame, circle, ideogram lines, stress mark, super/subscript size).
+2. Decompose, cheapest first: superscript, subscript and overline, then framed, encircled and
+   the ideogram attributes.
 
 ---
 
