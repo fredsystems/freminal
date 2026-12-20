@@ -120,7 +120,7 @@
     {
       "groupName": "windows platform apis",
       "matchManagers": ["cargo"],
-      "matchPackageNames": ["winapi", "winreg", "shared_library"]
+      "matchPackageNames": ["windows-sys", "winreg", "shared_library"]
     },
     {
       "groupName": "rust test tooling",

@@ -5017,6 +5017,16 @@ branch ride on that bump (R198.8 fixes the target versions for the task as a who
 - **Verification:** the suite, clippy, `check-windows`, `check-macos`;
   `cargo tree -i winapi --target all -e normal` shows only `ntapi` via `sysinfo` (and
   dev-only paths).
+- **Done (2026-12-20).** The `winapi` dependency and its workspace entry are gone.
+  - `FILE_DISPOSITION_INFO.DeleteFile` is a byte set to 1, as before.
+  - `MapViewOfFile` now returns an address struct; its `Value` is null-checked and the struct
+    is passed back to `UnmapViewOfFile`.
+  - The local `FILE_NAME_NORMALIZED` constant is replaced by the `windows-sys` one (also 0).
+
+  Two leftover references were fixed in the same commit: the Renovate group in `renovate.json`
+  now names `windows-sys`, and a comment in `freminal/src/gui/platform.rs` no longer names
+  `winapi`. Windows clippy with `--all-targets` (which compiles the Windows tests) is clean,
+  and `cargo tree -i winapi` shows only `ntapi` via `sysinfo`.
 
 ### 198.8 — `close_random_fds`: close-on-exec instead of close (#8493/#7743)
 

@@ -42,7 +42,12 @@ tracing.workspace = true
 nix = { workspace = true, features = ["fs", "hostname", "mman", "signal", "term", "user"] }
 
 [target.'cfg(windows)'.dependencies]
-winapi = { workspace = true, features = ["fileapi", "handleapi", "memoryapi", "minwinbase", "winbase", "winnt"] }
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Memory",
+] }
 
 # dev dependencies
 [dev-dependencies]
