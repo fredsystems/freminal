@@ -1684,6 +1684,17 @@ fn maybe_log_live_render_profile_flush(
     );
 }
 
+/// Which rebuild branch a frame took, as the paint callback sees it: the
+/// cursor-only upload, or anything else.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RebuildBranch {
+    /// Only the cursor quad was rebuilt; the foreground is the last upload's.
+    CursorOnly,
+    /// The foreground was rebuilt or reused through the ordinary path.
+    Other,
+}
+
 /// Per-pane dirty-tracking cache for the terminal render pipeline.
 ///
 /// Each pane needs its own set of "previous frame" state to support
@@ -2011,6 +2022,12 @@ pub struct PaneRenderCache {
     /// [`PaneFrameDamage`]: crate::gui::renderer::PaneFrameDamage
     /// [`PaneFrameDamage::Unchanged`]: crate::gui::renderer::PaneFrameDamage::Unchanged
     pub(crate) last_frame_cursor_damage: crate::gui::renderer::PaneFrameDamage,
+    /// Which rebuild branch the last frame took. Unlike
+    /// [`Self::last_frame_cursor_damage`], later merges never change it, so
+    /// it says what the paint callback uploads when the damage was widened
+    /// after the cursor-only decision. Recorded for tests only.
+    #[cfg(test)]
+    pub(crate) last_frame_rebuild_branch: RebuildBranch,
     /// Repaint delay this pane's `show()` needs, folded to the shortest across
     /// every in-frame requester. Drained by `central_body` after `show()`
     /// returns and folded into `shortest_repaint_delay`, so the need is visible
@@ -2163,6 +2180,8 @@ impl PaneRenderCache {
             last_rendered_image_pixel_ptrs: std::collections::HashMap::new(),
             last_rebuild_cursor_colors: None,
             last_frame_cursor_damage: crate::gui::renderer::PaneFrameDamage::Unchanged,
+            #[cfg(test)]
+            last_frame_rebuild_branch: RebuildBranch::Other,
             pending_repaint_delay: None,
             pointer_report_inputs: PanePointerReportInputs::default(),
             hover_targets: PaneHoverTargets::default(),
@@ -4312,6 +4331,10 @@ impl FreminalTerminalWidget {
             // The cursor-only and full-rebuild branches below overwrite this
             // with the appropriate `PaneFrameDamage`.
             cache.last_frame_cursor_damage = crate::gui::renderer::PaneFrameDamage::Unchanged;
+            #[cfg(test)]
+            {
+                cache.last_frame_rebuild_branch = RebuildBranch::Other;
+            }
 
             // Hoisted out of the cursor-only arm (it is shared with the bounded-damage arm):
             // the bounded-damage full-rebuild arm below needs the same
@@ -4400,6 +4423,10 @@ impl FreminalTerminalWidget {
                 // Fast path: build just the cursor quad and stash it.
                 let cursor_verts = build_cursor_verts_only(cell_w, cell_h, &cursor_draw);
                 is_cursor_only = true;
+                #[cfg(test)]
+                {
+                    cache.last_frame_rebuild_branch = RebuildBranch::CursorOnly;
+                }
 
                 // The frame-damage rect: the region that actually changed
                 // this frame, so the windowing layer can skip the full clear
