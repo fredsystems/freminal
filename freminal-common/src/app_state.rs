@@ -41,7 +41,7 @@
 
 use std::path::{Path, PathBuf};
 
-use directories::BaseDirs;
+use crate::base_dirs::BaseDirs;
 use serde::{Deserialize, Serialize};
 
 /// Persisted application state.

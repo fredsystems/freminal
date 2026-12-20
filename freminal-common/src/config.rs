@@ -12,11 +12,11 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::base_dirs::BaseDirs;
 use crate::buffer_states::modes::theme::ColorScheme;
 use crate::keybindings::{BindingMap, KeyAction, KeyCombo};
 use crate::term_name::{TermPlatform, validate_term_name};
 use crate::themes;
-use directories::BaseDirs;
 
 // ---------------------------------------------------------------------------------------------
 //  Top-level Config Structure

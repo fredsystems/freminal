@@ -5108,6 +5108,12 @@ branch ride on that bump (R198.8 fixes the target versions for the task as a who
 - **What:** a `BaseDirs` replacement built from `dirs` functions with the same `None` gate as
   `directories` (see recon). The 198.11 tests pass unchanged.
 - **Stop:** any path differs.
+- **Done (2026-12-20).** `base_dirs.rs` builds each accessor from the `dirs` function that
+  computes the same expression on the same `dirs-sys` 0.5.0, and keeps the old `None` gate:
+  - Linux, BSD and macOS: no home directory;
+  - Windows: any of profile, roaming or local AppData missing.
+  Only accessors freminal reads exist, each gated to the platforms that read them. The 198.11
+  pin tests pass unchanged. `directories` is gone from both lockfiles. Gates green.
 
 ### 198.13 — The `freminal-vendored-crates` skill (R198.9)
 

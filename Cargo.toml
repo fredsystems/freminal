@@ -40,7 +40,7 @@ color-eyre = "0.6.5"
 conv2 = "0.4.2"
 criterion = "0.8.2"
 crossbeam-channel = "0.5.17"
-directories = "6.0.0"
+dirs = "7.0.0"
 downcast-rs = "2.0.2"
 duct = "1.1.2"
 # Exact-pinned (`=`) as a matched set: the chrome cache relies on egui_glow's
@@ -244,7 +244,7 @@ cast_possible_wrap = "deny"
 #     0.4/0.5/0.9, jni-sys 0.3/0.4 (ndk), downcast-rs 1 (wayland-backend);
 #   - thiserror 1 via conv2 and calloop;
 #   - windows-sys and windows-link 0.101 on Windows via polling (async-io),
-#     async-signal, dirs-sys (directories), os_pipe (duct) and clap's
+#     async-signal, dirs-sys (dirs), os_pipe (duct) and clap's
 #     anstyle-query / anstyle-wincon;
 #   - miniz_oxide 0.8 via png vs 0.9 via flate2 and backtrace;
 #   - syn 2 via older proc-macros (tracing-attributes, thiserror-impl 1,
