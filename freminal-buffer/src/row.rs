@@ -1182,7 +1182,10 @@ impl Row {
         source: WidthSource,
     ) -> bool {
         let columns = origin.columns();
-        if origin.dx() != 0 || columns == 0 || col.saturating_add(columns) > self.width {
+        let Some(end) = col.checked_add(columns) else {
+            return false;
+        };
+        if origin.dx() != 0 || columns == 0 || end > self.width {
             return false;
         }
         let Some(geometries) = (0..columns)
@@ -1199,7 +1202,6 @@ impl Row {
         self.ensure_live();
         self.dirty = true;
         self.blocks = self.blocks.max(RowBlocks::for_block_rows(origin.rows()));
-        let end = col + columns;
         if self.cells_vec_mut().len() < end {
             self.cells_vec_mut()
                 .resize(end, Cell::blank_with_tag(FormatTag::default()));
@@ -1232,7 +1234,7 @@ impl Row {
         source: WidthSource,
         continuation_tag: &FormatTag,
     ) -> bool {
-        if col + 2 > self.width {
+        if col.checked_add(2).is_none_or(|end| end > self.width) {
             return false;
         }
         self.ensure_live();
@@ -4003,5 +4005,42 @@ mod tests {
         ));
         assert_eq!(row.cells().len(), 5);
         assert_eq!(row.cells()[4], tagged_cell(b'x', &tag));
+    }
+
+    // -----------------------------------------------------------------------
+    // Ends past `usize::MAX` are refused, not wrapped
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn a_block_whose_end_would_pass_the_largest_column_is_refused_and_changes_nothing() {
+        use freminal_common::buffer_states::text_sizing::{MulticellGeometry, TextSizing};
+
+        let mut row = Row::new(usize::MAX);
+        row.mark_clean();
+        let origin = MulticellGeometry::origin(TextSizing::default(), 1).unwrap();
+        assert!(!row.place_multicell_block(
+            usize::MAX,
+            TChar::Ascii(b'a'),
+            origin,
+            &FormatTag::default(),
+            WidthSource::Explicit,
+        ));
+        assert_eq!(row.cells(), &[] as &[Cell]);
+        assert!(!row.dirty);
+    }
+
+    #[test]
+    fn a_wide_pair_whose_end_would_pass_the_largest_column_is_refused_and_changes_nothing() {
+        let mut row = Row::new(usize::MAX);
+        row.mark_clean();
+        assert!(!row.place_wide_pair(
+            usize::MAX - 1,
+            TChar::Ascii(b'a'),
+            FormatTag::default(),
+            WidthSource::Natural,
+            &FormatTag::default(),
+        ));
+        assert_eq!(row.cells(), &[] as &[Cell]);
+        assert!(!row.dirty);
     }
 }
