@@ -27,6 +27,11 @@ compact_row 4
 kitty_graphics_parse 4
 # The GUI-originated reply serialiser: tiny, so a short run saturates it.
 gui_reply 2
+# Untrusted wire input from the file-transfer protocol (OSC 5113 metadata, and
+# the rsync signature and delta streams). New and unmeasured, so a few minutes
+# each until their `cov` / `ft` growth is known; both are in-memory only.
+file_transfer_wire 4
+rsync_delta 4
 # Parser size caps through a short spec; each input can take a second or two.
 string_caps 2
 # Plateaued: no new coverage over seven nightly runs. Their gains will come
