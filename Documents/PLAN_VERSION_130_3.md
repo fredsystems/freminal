@@ -5093,6 +5093,21 @@ is fixed or becomes a scheduled `102.CN` entry.
     criterion benches build the crate with `test-utils`, a different compile, and were noisy
     in both directions): raw parse +3.6%, `handle_incoming_data` ascii +0.8%, osc −3.7%, best
     of four alternated runs on core 10 at PSI 0.00; all under 5%. *Done (2026-12-20).*
+  - **102.C56 — Final review of the PR #673 round (R1–R6, none blocking).** *R1:* the C48
+    tests call the helpers directly, so removing either call from the consumer loop would pass
+    them; move the retry arm's work and the post-event repaint decision into functions the loop
+    calls, and test those (a retry that applies a deferred `?2026h` arms the idle deadline; a
+    non-repainting input whose pump resumes output requests a wake). *R2:* the hard-link dedup
+    claims a destination before its target is found, so a first link to a missing target blocks
+    a valid second one; claim it only once the target is found. *R3:* the canonical-depth
+    ordering test proves nothing as root; detect root and say so, as the unreadable-root test
+    does. *R4:* the reference's same-user bullet sits under the receive direction but covers
+    both; move it to the trust-boundary list and reflow the long budget line. *R5:* a file that
+    appears between the check and the create is written without tightening; when saving a
+    password, tighten whenever the path is not a link (the identity check stays). *R6:* the
+    home-manager text adds that Settings Apply saves the whole merged config into the file it
+    loaded, so a password from a `FREMINAL_CONFIG` file is copied into a writable `config.toml`
+    (made owner-only). *Scheduling:* this task.
   - **Q102.11 — Cap on queued session replies (CodeRabbit 4995004036; maintainer).** After
     consent, a client that stops reading and keeps sending duplicate `fid`s (send) or refused
     data requests (receive) grows `SessionReplies` without limit, about one byte per byte
