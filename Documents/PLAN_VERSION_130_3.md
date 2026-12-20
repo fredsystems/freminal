@@ -3012,6 +3012,17 @@ listed below.
     with `--transmit-deltas`) fails, and sending it again without deltas works.
   - A `changelog.d/` fragment.
   - Then `vt check`, `lint-markdown`, `changelog check` and `site-data`.
+- **Done (2026-12-19).** `osc-5113.toml` is `done`. `docs/kitty-protocols.md` has a "File
+  transfer" section (the page that already covers the kitty protocols and the graphics file
+  option): the policy, `kitten transfer` examples, where files may be written, the replace rule,
+  the permission bits kept, both prompts, the `sha256:` password and why `kitten transfer -p`
+  cannot use it, the delta copy cap, and other differences. `KITTY_PROTOCOL_REFERENCE.md` has
+  the full section with every divergence and its reason. `changelog.d/kitty-file-transfer.toml`
+  names both keys. Also fixed:
+  - `esc-ris.toml` said RIS ends "any in-flight kitty … file transfer"; it means the kitty
+    graphics transfer, and OSC 5113 sessions are kept. Coverage files regenerated.
+  - `check-docs` failed on this task's code: the outer `///` on `pub mod file_transfer` made
+    rustdoc resolve the module doc's links in the parent; the outer line is removed.
 
 ### 102.21 — Interop check (maintainer)
 

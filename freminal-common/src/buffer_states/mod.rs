@@ -24,7 +24,6 @@ pub mod consent;
 pub mod cursor;
 /// Error types for terminal cell and character operations.
 pub mod error;
-/// Wire types of the kitty file-transfer protocol (OSC 5113).
 pub mod file_transfer;
 /// Font weight, decoration, and blink-state types.
 pub mod fonts;
