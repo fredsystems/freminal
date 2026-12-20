@@ -27,7 +27,7 @@ use super::{
     FT_IDLE_EXPIRY,
     fs_read::{Listing, ListingLimits, ResolvedRequest, look_at_request},
     fs_write::DestinationRoot,
-    receive::{ListingJob, ListingStep},
+    receive::{DataJob, DataRequests, DataStep, ListingJob, ListingStep, plan_data, refusal},
     rsync::{Progress, SignatureWriter},
     send::{SendTransfer, resolve_root},
     send_rsync::RsyncBasis,
@@ -126,6 +126,9 @@ pub enum SessionStep {
     /// A command for the files a send session is receiving: the handler
     /// applies it to them.
     SendCommand,
+    /// An accepted receive session asked for the data of a listed file: the
+    /// handler hands the request to the session's reply source.
+    DataRequest,
     /// The command broke the protocol: answer with an error and end the
     /// session.
     Violation,
@@ -173,8 +176,9 @@ impl Session {
     /// Before the user has agreed, a send session drops on any command and a
     /// receive session accepts only the `file` commands it announced; anything
     /// else is a violation. Once a send session is accepted its file commands
-    /// go to the handler; for an accepted receive session the data, signature
-    /// and listing actions are not handled yet and are logged and ignored.
+    /// go to the handler; an accepted receive session answers a `file` command
+    /// as a request for data, and its other commands, which the receive
+    /// direction does not use yet, are logged and ignored.
     pub fn on_command(&mut self, command: &FtCommand) -> SessionStep {
         match (&mut self.state, self.direction) {
             (SessionState::Sending(_), _) => match command.action {
@@ -187,7 +191,8 @@ impl Session {
             },
             (SessionState::Accepted { .. }, _) => match command.action {
                 FtAction::Finish => SessionStep::Abandon,
-                FtAction::File | FtAction::Data | FtAction::EndData => {
+                FtAction::File => SessionStep::DataRequest,
+                FtAction::Data | FtAction::EndData => {
                     tracing::debug!(
                         "OSC 5113 {} for an accepted session; not handled yet",
                         command.action.wire()
@@ -427,8 +432,9 @@ enum SignatureStep {
 /// block size, so the pump's bound on output bytes does not limit this work.
 const SIGNATURE_INPUT_PER_YIELD: u64 = 1 << 20;
 
-/// One thing a session has to say: a status, the signature of a file, or the
-/// listing of the paths a receive session asked for.
+/// One thing a session has to say: a status, the signature of a file, the
+/// listing of the paths a receive session asked for, or the data of one of
+/// them.
 #[derive(Debug)]
 enum ReplyItem {
     /// A reply that is ready.
@@ -439,6 +445,8 @@ enum ReplyItem {
     Streaming(Box<SignatureStream>),
     /// A listing that is being gathered and sent.
     Listing(Box<ListingJob>),
+    /// A file's data, waiting its turn or being sent.
+    Data(Box<DataJob>),
 }
 
 /// The replies one session has queued, as a paced source.
@@ -448,7 +456,9 @@ enum ReplyItem {
 /// queued after it waits until its last packet is out, and the packets
 /// themselves are produced only as the writer takes them, so a client that is
 /// slow to read holds the signature back instead of the signature piling up in
-/// memory. A listing job is queued the same way. After [`Self::close`] the
+/// memory. A listing job and a data job are queued the same way, so the files
+/// a client asks for are sent one at a time, in the order it asked. After
+/// [`Self::close`] the
 /// source finishes once the queue is empty, so a final `CANCELED` or error is
 /// still delivered after the session itself is gone.
 #[derive(Debug)]
@@ -458,16 +468,19 @@ pub struct SessionReplies {
     /// What the session's last finished listing found, kept so the session can
     /// check later requests against it.
     listing: Option<Listing>,
+    /// The ids the client has asked for data under.
+    data_requests: DataRequests,
 }
 
 impl SessionReplies {
     /// An empty, open source.
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             queue: VecDeque::new(),
             intake: ReplyIntake::Open,
             listing: None,
+            data_requests: DataRequests::default(),
         }
     }
 
@@ -486,9 +499,42 @@ impl SessionReplies {
         self.queue.push_back(ReplyItem::Listing(Box::new(job)));
     }
 
+    /// Take a request for the data of a listed file, from `command`, for
+    /// session `id` whose client wants `quiet` replies.
+    ///
+    /// The file's job is queued behind everything already queued. A request
+    /// that is refused is answered with an error for its `fid` (unless `q`
+    /// hides errors) in the same place in the order. A command with no `fid`
+    /// names nothing to answer and is ignored.
+    pub fn request_data(&mut self, id: &SafeString, quiet: FtQuiet, command: &FtCommand) {
+        let Some(fid) = command.file_id.as_ref() else {
+            tracing::debug!("OSC 5113 data request without a file id; ignored");
+            return;
+        };
+        let planned = self
+            .data_requests
+            .admit(fid)
+            .and_then(|()| plan_data(self.listing.as_ref(), command));
+        match planned {
+            Ok(position) => self.queue.push_back(ReplyItem::Data(Box::new(DataJob::new(
+                id.clone(),
+                fid.clone(),
+                quiet,
+                position,
+                command.compression,
+            )))),
+            Err(error) => {
+                tracing::debug!("OSC 5113 data request refused");
+                if let Some(reply) = refusal(id, fid, quiet, error) {
+                    self.push(reply);
+                }
+            }
+        }
+    }
+
     /// Drop every signature, started or not, closing the file of the one being
-    /// streamed, and every listing that has not finished. Replies already
-    /// queued are kept, in order.
+    /// streamed, every data job, and every listing that has not finished.
+    /// Replies already queued are kept, in order.
     pub fn drop_jobs(&mut self) {
         self.queue
             .retain(|item| matches!(item, ReplyItem::Reply(_)));
@@ -576,6 +622,18 @@ impl PacedSource for SessionReplies {
                         self.listing = Some(listing);
                         continue;
                     }
+                },
+                Some(ReplyItem::Data(mut job)) => match job.step(self.listing.as_ref()) {
+                    DataStep::Reply(reply) => {
+                        self.queue.push_front(ReplyItem::Data(job));
+                        reply
+                    }
+                    DataStep::Last(reply) => reply,
+                    DataStep::Yield => {
+                        self.queue.push_front(ReplyItem::Data(job));
+                        return PacedStep::Yielded;
+                    }
+                    DataStep::Silent => continue,
                 },
                 None => {
                     return match self.intake {

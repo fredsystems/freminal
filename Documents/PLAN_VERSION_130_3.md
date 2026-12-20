@@ -2901,6 +2901,30 @@ listed below.
   - Directories and absolute symlinks are refused.
   - One file at a time.
   - A read error replies `EIO`.
+- **Done (2026-12-19).** In an accepted receive session, `ac=file` with the client's new `fid` and
+  `n` naming a listed entry is a data request. Allowed are a listed regular file or a listed
+  relative symlink. Anything else replies `EPERM:Path not allowed`: unlisted, a request before
+  the listing completes, a directory, an absolute symlink, a hard-link entry (FL5). Other
+  errors:
+  - a duplicate data `fid` is `EINVAL:Duplicate file id`;
+  - `MAX_FT_DATA_REQUESTS` (10,000), the send side's cap, is `EINVAL:Too many files` past it;
+  - `tt=rsync` is `EINVAL:Invalid delta` until 102.17.
+
+  Requests are served one at a time in order, by a data job on `SessionReplies`; only the job at
+  the front holds a descriptor. A file is opened safely (no follow, regular) and must have the
+  listing's (device, inode); otherwise `EPERM`. A stat, open or read failure is
+  `EIO:Could not read` (FR7). Data goes out in packets of at most 4,096 bytes, the last as
+  `end_data`, and an empty file is a bare `end_data`. With `zip=zlib`:
+  - one zlib stream spans the file's packets;
+  - input is bounded at about 1 MiB per pump (`Yielded`);
+  - a symlink's target text is compressed too, because the client decompresses whatever it
+    receives for that fid.
+
+  A symlink is re-checked (same identity, still relative) and sent as its target text; a
+  non-UTF-8 target is `EPERM`. `finish` ends the session and drops queued jobs. On Windows, std
+  exposes no (device, inode): the kind is re-checked, but a swap between the check and the open
+  is not caught there. Callgrind: no ordinary path above `a16fc390` (`default_modes` −2.0%,
+  `osc` −0.8%, `reply` −0.9%, the rest ±0.02%).
 
 ### 102.17 — Receive direction: rsync wiring
 

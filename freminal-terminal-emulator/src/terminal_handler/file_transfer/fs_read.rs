@@ -39,6 +39,8 @@ use freminal_common::buffer_states::{
     file_transfer::{FtError, FtFileType, FtName, MAX_FT_PATH_BYTES},
 };
 
+#[cfg(unix)]
+use super::super::host_fs::FileIdentity;
 use super::super::host_fs::is_refused_kitty_path;
 use super::fs_write::{DestinationRoot, lexical_target};
 
@@ -108,9 +110,43 @@ pub struct ListedEntry {
     /// For a link, the position of the entry it points at, when that entry is
     /// listed.
     pub link_target: Option<usize>,
+    /// The device and inode the entry had when it was listed, so a later read
+    /// can tell that the path still names the same object. Unix only: other
+    /// platforms have no such pair in `std`.
+    #[cfg(unix)]
+    pub(super) identity: FileIdentity,
+    /// How a symlink's target is written, when it can be sent as text; `None`
+    /// for anything that is not a symlink.
+    pub(super) link_form: Option<LinkForm>,
     /// What a symlink points at, until [`Traversal::finish`] has matched it
     /// against the listed paths.
     symlink_target: Option<PathBuf>,
+}
+
+/// How a symlink's target is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkForm {
+    /// A path relative to the link's directory: its text may be sent as the
+    /// link's data.
+    Relative,
+    /// A path with a root or a drive: the client must not ask for its data.
+    Absolute,
+}
+
+impl LinkForm {
+    /// The form of `target`, or `None` when it is not UTF-8 and so cannot be
+    /// sent as text.
+    pub fn of(target: &Path) -> Option<Self> {
+        target.to_str()?;
+        let rooted = target
+            .components()
+            .any(|part| matches!(part, Component::Prefix(_) | Component::RootDir));
+        Some(if rooted {
+            Self::Absolute
+        } else {
+            Self::Relative
+        })
+    }
 }
 
 /// What a walk found.
@@ -124,6 +160,36 @@ pub struct Listing {
     pub failed: Vec<usize>,
     /// Whether a cap stopped the walk.
     pub completeness: Completeness,
+    /// The positions of `entries`, ordered by path, so a request can find its
+    /// entry without a walk through all of them.
+    by_path: Vec<usize>,
+}
+
+impl Listing {
+    /// The entry listed at the absolute wire path `wire`, with its position.
+    ///
+    /// Nothing is checked against the filesystem: the text is mapped to a path
+    /// the way a requested name is and compared with the listed paths, so a
+    /// spelling that means the same path (`/a//b`) finds the same entry, and
+    /// nothing that was not listed is found.
+    pub fn find(&self, wire: &str) -> Option<(usize, &ListedEntry)> {
+        if !wire.starts_with('/') {
+            return None;
+        }
+        let wanted = lexical_target(wire, Path::new("")).ok()?;
+        let slot = self
+            .by_path
+            .binary_search_by(|&position| {
+                self.entries
+                    .get(position)
+                    .map_or(std::cmp::Ordering::Less, |entry| {
+                        entry.path.as_path().cmp(wanted.as_path())
+                    })
+            })
+            .ok()?;
+        let position = *self.by_path.get(slot)?;
+        Some((position, self.entries.get(position)?))
+    }
 }
 
 impl std::fmt::Debug for Listing {
@@ -133,7 +199,7 @@ impl std::fmt::Debug for Listing {
             .field("entries", &self.entries.len())
             .field("failed", &self.failed.len())
             .field("completeness", &self.completeness)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -719,6 +785,7 @@ impl Traversal {
         } else {
             None
         };
+        let link_form = symlink_target.as_deref().and_then(LinkForm::of);
         let size = match kind {
             FtFileType::Directory => 0,
             FtFileType::Regular | FtFileType::Symlink | FtFileType::Link => metadata.len(),
@@ -758,6 +825,9 @@ impl Traversal {
             permissions,
             kind,
             link_target,
+            #[cfg(unix)]
+            identity: FileIdentity::of(&metadata),
+            link_form,
             symlink_target,
         });
         Ok(())
@@ -787,10 +857,16 @@ impl Traversal {
             self.failed.len(),
             self.path_bytes
         );
+        let mut by_path: Vec<usize> = (0..self.entries.len()).collect();
+        by_path.sort_unstable_by(|&a, &b| {
+            let path = |position: usize| self.entries.get(position).map(|entry| &entry.path);
+            path(a).cmp(&path(b))
+        });
         Listing {
             entries: self.entries,
             failed: self.failed,
             completeness: self.completeness,
+            by_path,
         }
     }
 }
@@ -1486,5 +1562,86 @@ mod tests {
             "one call made {most_per_call} steps of progress"
         );
         assert_eq!(traversal.finish().entries.len(), 101);
+    }
+
+    // ── finding what a request names ────────────────────────────────────────
+
+    #[test]
+    #[cfg(unix)]
+    fn a_listed_path_is_found_by_its_wire_path_and_nothing_else_is() {
+        let home = tempdir().expect("home");
+        let top = home.path().join("top");
+        fs::create_dir_all(top.join("sub")).expect("dirs");
+        fs::write(top.join("a"), b"a").expect("file");
+        fs::write(top.join("sub/b"), b"b").expect("file");
+        fs::write(home.path().join("outside"), b"x").expect("file");
+        let listing = walk(&[&top]);
+        let wire = |tail: &str| format!("{}{tail}", top.display());
+
+        let (position, entry) = listing.find(&wire("/sub/b")).expect("a listed file");
+        assert_eq!(entry.path, top.join("sub/b"));
+        assert_eq!(listing.entries[position].path, entry.path);
+        assert!(listing.find(&wire("")).is_some(), "the directory itself");
+        assert!(
+            listing.find(&wire("//sub/./b")).is_some(),
+            "an equivalent spelling of a listed path"
+        );
+
+        for missing in [
+            wire("/missing"),
+            wire("/sub/../../outside"),
+            format!("{}/outside", home.path().display()),
+            "sub/b".to_owned(),
+            String::new(),
+            "/".to_owned(),
+        ] {
+            assert!(listing.find(&missing).is_none(), "{missing}");
+        }
+        assert!(Listing::default().find("/a").is_none(), "an empty listing");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_listed_entry_remembers_the_object_it_was() {
+        use std::os::unix::fs::MetadataExt;
+
+        let home = tempdir().expect("home");
+        fs::write(home.path().join("a"), b"a").expect("file");
+        let listing = walk(&[&home.path().join("a")]);
+
+        let metadata = fs::symlink_metadata(home.path().join("a")).expect("lstat");
+        assert_eq!(
+            listing.entries[0].identity,
+            FileIdentity::of(&metadata),
+            "device {} inode {}",
+            metadata.dev(),
+            metadata.ino()
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_symlinks_target_is_relative_absolute_or_unsendable() {
+        use std::os::unix::{ffi::OsStrExt, fs::symlink};
+
+        let home = tempdir().expect("home");
+        let link = |name: &str, target: &Path| {
+            symlink(target, home.path().join(name)).expect("symlink");
+        };
+        link("rel", Path::new("a/b"));
+        link("up", Path::new("../x"));
+        link("abs", Path::new("/etc"));
+        link("bad", Path::new(std::ffi::OsStr::from_bytes(b"\xff\xfe")));
+        fs::write(home.path().join("plain"), b"p").expect("file");
+        let forms = |name: &str| {
+            let listing = walk(&[&home.path().join(name)]);
+            listing.entries[0].link_form
+        };
+
+        assert_eq!(forms("rel"), Some(LinkForm::Relative));
+        assert_eq!(forms("up"), Some(LinkForm::Relative));
+        assert_eq!(forms("abs"), Some(LinkForm::Absolute));
+        assert_eq!(forms("bad"), None, "not UTF-8: it cannot be sent as text");
+        assert_eq!(forms("plain"), None, "not a symlink");
     }
 }

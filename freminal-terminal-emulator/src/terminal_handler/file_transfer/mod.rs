@@ -173,6 +173,27 @@ impl FtCtx<'_> {
         }
     }
 
+    /// Hand a request for the data of a listed file to session `key`'s paced
+    /// source, which queues it or answers it with an error. The data is what
+    /// the client asked for, so it is never suppressed by `q`; the source
+    /// applies `q` to an error.
+    fn request_data(
+        &mut self,
+        key: SessionKey,
+        id: &SafeString,
+        quiet: FtQuiet,
+        command: &FtCommand,
+    ) {
+        if let Some(source) = self
+            .paced
+            .source_mut::<SessionReplies>(ProtocolOwner::FileTransfer(key))
+        {
+            source.request_data(id, quiet, command);
+        } else {
+            tracing::debug!("OSC 5113 data request for a session with no reply source; dropped");
+        }
+    }
+
     /// Let session `key`'s queued replies go out and then end its source.
     fn close_replies(&mut self, key: SessionKey) {
         if let Some(source) = self
@@ -533,6 +554,9 @@ impl FileTransfers {
             SessionStep::Stay => {}
             SessionStep::SpecsComplete => self.ask_for_receive(ctx, pos),
             SessionStep::SendCommand => self.apply_send(ctx, pos, command),
+            SessionStep::DataRequest => {
+                ctx.request_data(session.key, &session.id, session.quiet, command);
+            }
             SessionStep::Violation => {
                 let session = self.sessions.remove(pos);
                 ctx.reply(

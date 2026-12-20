@@ -19,18 +19,38 @@
 //! as the writer takes them. A request that cannot be listed is answered with
 //! one uniform `ENOENT` carrying its `fid`, ahead of every entry. A walk that a
 //! cap stopped sends the entries it gathered and then an error instead of `OK`.
+//!
+//! After the listing the client asks for the data of the entries it was told
+//! about, one `file` command per entry with a new `fid`. A [`DataJob`] serves
+//! one such request inside the same paced source, behind everything queued
+//! before it, so files go out one at a time in request order. A request is
+//! only ever answered from the session's listing: it must name a listed
+//! regular file or a listed relative symlink, never a directory, a hard-link
+//! entry or an absolute symlink. The job opens nothing until it reaches the
+//! front of the queue, opens without following a symlink, and sends the data
+//! only if what it opened is the object the listing recorded.
 
-use std::collections::VecDeque;
-
-use freminal_common::buffer_states::{
-    consent::RequestedKind,
-    file_transfer::{FtError, FtName, FtQuiet, FtReply, FtStatus, SafeString},
+use std::{
+    collections::{HashSet, VecDeque},
+    fs::{self, File, Metadata},
+    io::Read,
 };
 
+use conv2::ValueFrom;
+use flate2::{Compress, Compression, FlushCompress, Status};
+use freminal_common::buffer_states::{
+    consent::RequestedKind,
+    file_transfer::{
+        FtCommand, FtCompression, FtDataEnd, FtError, FtFileType, FtName, FtQuiet, FtReply,
+        FtStatus, FtTransmission, MAX_FT_DATA_BYTES, SafeString,
+    },
+};
+
+use super::super::host_fs::{HostFileError, open_regular_kitty_file};
 use super::{
     fs_read::{
-        Advance, Completeness, FT_LISTING_STEPS_PER_PUMP, ListedEntry, Listing, ListingLimits,
-        StepBudget, Traversal, resolve_request, wire_path,
+        Advance, Completeness, FT_LISTING_STEPS_PER_PUMP, LinkForm, ListedEntry, Listing,
+        ListingLimits, StepBudget, Traversal, resolve_request, wire_path,
     },
     fs_write::DestinationRoot,
     session::FtReceiveSpec,
@@ -289,5 +309,673 @@ impl ListingJob {
                 name: None,
             },
         }
+    }
+}
+
+// ── data ────────────────────────────────────────────────────────────────────
+
+/// The most data requests one session may make. Each is remembered by its
+/// `fid` so a repeated one can be refused, and each waiting request holds a
+/// job in the session's queue. This is the send direction's cap on files, and
+/// the same size of tree.
+pub const MAX_FT_DATA_REQUESTS: usize = 10_000;
+
+/// About how many bytes of a file a compressed transfer reads before it yields
+/// its turn in the pump. Deflating is the cost of a packet and does not shrink
+/// with it: a file that compresses very well takes a great deal of input to
+/// fill one packet, so the pump's bound on output bytes does not limit this
+/// work.
+const DATA_INPUT_PER_YIELD: u64 = 1 << 20;
+
+/// The `fid`s a session has asked for data under, so that one is never used
+/// twice.
+#[derive(Debug, Default)]
+pub struct DataRequests {
+    fids: HashSet<SafeString>,
+}
+
+impl DataRequests {
+    /// Remember `fid`, or say why a request under it is refused: it was used
+    /// before, or the session has made [`MAX_FT_DATA_REQUESTS`] requests.
+    pub fn admit(&mut self, fid: &SafeString) -> Result<(), FtError> {
+        if self.fids.contains(fid) {
+            return Err(FtError::DuplicateFileId);
+        }
+        if self.fids.len() >= MAX_FT_DATA_REQUESTS {
+            return Err(FtError::TooManyFiles);
+        }
+        self.fids.insert(fid.clone());
+        Ok(())
+    }
+}
+
+/// The position in `listing` of the entry a data request names, or the error
+/// that answers it.
+///
+/// Only a listed regular file or a listed symlink whose target is relative
+/// may be asked for. A path that was not listed (or any path, before the
+/// listing is complete) is refused like a path that is not allowed, so a
+/// client cannot tell the two apart. `tt=rsync` is not served yet.
+pub fn plan_data(listing: Option<&Listing>, command: &FtCommand) -> Result<usize, FtError> {
+    let FtName::Valid(text) = &command.name else {
+        return Err(FtError::InvalidName);
+    };
+    let (position, entry) = listing
+        .and_then(|listing| listing.find(text))
+        .ok_or(FtError::PathRefused)?;
+    match (entry.kind, entry.link_form) {
+        (FtFileType::Regular, _) | (FtFileType::Symlink, Some(LinkForm::Relative)) => {}
+        _ => return Err(FtError::PathRefused),
+    }
+    // A delta against a file the client already holds is not implemented in
+    // this direction yet; it is answered as a delta that cannot be used.
+    if command.transmission == FtTransmission::Rsync {
+        return Err(FtError::InvalidDelta);
+    }
+    Ok(position)
+}
+
+/// The status that fails file `fid` with `error`.
+fn failure(id: &SafeString, fid: &SafeString, error: FtError) -> FtReply {
+    FtReply::Status {
+        id: id.clone(),
+        file_id: Some(fid.clone()),
+        status: FtStatus::Error(error),
+        size: None,
+        transmission: None,
+        name: None,
+    }
+}
+
+/// Whether `metadata`, taken from a path or a handle, describes the object
+/// `entry` was when it was listed.
+///
+/// Only unix gives a device and an inode; elsewhere nothing more than the
+/// kind of file is compared, and a path swapped between that check and the
+/// open is not caught.
+#[cfg(unix)]
+fn same_object(metadata: &Metadata, entry: &ListedEntry) -> bool {
+    super::super::host_fs::FileIdentity::of(metadata) == entry.identity
+}
+
+/// See the unix function: there is nothing to compare here.
+#[cfg(not(unix))]
+const fn same_object(_metadata: &Metadata, _entry: &ListedEntry) -> bool {
+    true
+}
+
+/// Reads a file in chunks of [`MAX_FT_DATA_BYTES`].
+struct ChunkReader<R> {
+    source: R,
+}
+
+impl<R: Read> ChunkReader<R> {
+    /// The next chunk: [`MAX_FT_DATA_BYTES`] bytes unless the file ends first,
+    /// and empty once it has. A read that fails is [`FtError::ReadFailed`].
+    fn chunk(&mut self) -> Result<Vec<u8>, FtError> {
+        let mut chunk = vec![0; MAX_FT_DATA_BYTES];
+        let mut filled = 0;
+        while let Some(room) = chunk.get_mut(filled..).filter(|room| !room.is_empty()) {
+            match self.source.read(room) {
+                Ok(0) => break,
+                Ok(read) => filled += read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    tracing::debug!("OSC 5113 receive: read failed: {:?}", error.kind());
+                    return Err(FtError::ReadFailed);
+                }
+            }
+        }
+        chunk.truncate(filled);
+        Ok(chunk)
+    }
+}
+
+/// What asking a file's stream for its next packet came to.
+#[derive(Debug, PartialEq, Eq)]
+enum StreamStep {
+    /// A packet, and whether it is the last.
+    Packet(Vec<u8>, FtDataEnd),
+    /// The stream has done its share of reading for now.
+    Yield,
+}
+
+/// A file sent as it is: each packet is the next chunk, and the chunk after it
+/// is read first so the last one is known to be the last.
+struct PlainStream<R> {
+    reader: ChunkReader<R>,
+    /// The chunk read ahead, once the first has been read.
+    held: Option<Vec<u8>>,
+}
+
+impl<R: Read> PlainStream<R> {
+    fn next_packet(&mut self) -> Result<StreamStep, FtError> {
+        let current = match self.held.take() {
+            Some(chunk) => chunk,
+            None => self.reader.chunk()?,
+        };
+        let ahead = self.reader.chunk()?;
+        let end = if ahead.is_empty() {
+            FtDataEnd::Last
+        } else {
+            self.held = Some(ahead);
+            FtDataEnd::More
+        };
+        Ok(StreamStep::Packet(current, end))
+    }
+}
+
+/// Whether a compressed stream has all of its input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputState {
+    /// The file has more to read.
+    More,
+    /// The file has been read to its end.
+    Ended,
+}
+
+/// Whether the compressor has written its closing bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeflateState {
+    /// There is more to write.
+    Running,
+    /// The stream (RFC 1950) is complete.
+    Finished,
+}
+
+/// A file sent as one zlib stream across its packets, each holding at most
+/// [`MAX_FT_DATA_BYTES`] compressed bytes.
+struct ZlibStream<R> {
+    reader: ChunkReader<R>,
+    deflate: Compress,
+    /// The chunk being compressed, and how much of it the compressor has
+    /// taken.
+    input: Vec<u8>,
+    taken: usize,
+    input_state: InputState,
+    deflate_state: DeflateState,
+    /// Compressed bytes not yet sent: at most one packet and one step more.
+    pending: Vec<u8>,
+    scratch: Box<[u8]>,
+    /// How much of the file has been read since the stream last yielded.
+    read_since_yield: u64,
+}
+
+impl<R: Read> ZlibStream<R> {
+    fn new(reader: ChunkReader<R>) -> Self {
+        Self {
+            reader,
+            deflate: Compress::new(Compression::default(), true),
+            input: Vec::new(),
+            taken: 0,
+            input_state: InputState::More,
+            deflate_state: DeflateState::Running,
+            pending: Vec::new(),
+            scratch: vec![0; MAX_FT_DATA_BYTES].into_boxed_slice(),
+            read_since_yield: 0,
+        }
+    }
+
+    /// Read a chunk if the last has been taken, and give the compressor one
+    /// step's worth of it.
+    fn deflate_step(&mut self) -> Result<(), FtError> {
+        if self.taken >= self.input.len() && self.input_state == InputState::More {
+            self.input = self.reader.chunk()?;
+            self.taken = 0;
+            self.read_since_yield = self
+                .read_since_yield
+                .saturating_add(u64::try_from(self.input.len()).unwrap_or(u64::MAX));
+            if self.input.is_empty() {
+                self.input_state = InputState::Ended;
+            }
+        }
+        let flush = match self.input_state {
+            InputState::More => FlushCompress::None,
+            InputState::Ended => FlushCompress::Finish,
+        };
+        let rest = self.input.get(self.taken..).unwrap_or(&[]);
+        let (before_in, before_out) = (self.deflate.total_in(), self.deflate.total_out());
+        let status = self
+            .deflate
+            .compress(rest, &mut self.scratch, flush)
+            .map_err(|_| FtError::ReadFailed)?;
+        let consumed = usize::value_from(self.deflate.total_in().saturating_sub(before_in))
+            .map_err(|_| FtError::ReadFailed)?;
+        let produced = usize::value_from(self.deflate.total_out().saturating_sub(before_out))
+            .map_err(|_| FtError::ReadFailed)?;
+        self.taken += consumed;
+        self.pending
+            .extend_from_slice(self.scratch.get(..produced).unwrap_or(&[]));
+        match status {
+            Status::StreamEnd => self.deflate_state = DeflateState::Finished,
+            Status::Ok | Status::BufError => {
+                if consumed == 0 && produced == 0 {
+                    // Neither input taken nor output made: the compressor is
+                    // stuck, and looping would never end.
+                    return Err(FtError::ReadFailed);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The next packet of at most [`MAX_FT_DATA_BYTES`] bytes and whether it
+    /// is the last, or a yield once about [`DATA_INPUT_PER_YIELD`] bytes of
+    /// the file have been read since the last one and the packet is still not
+    /// complete.
+    fn next_packet(&mut self) -> Result<StreamStep, FtError> {
+        while self.pending.len() <= MAX_FT_DATA_BYTES && self.deflate_state == DeflateState::Running
+        {
+            if self.read_since_yield >= DATA_INPUT_PER_YIELD {
+                self.read_since_yield = 0;
+                return Ok(StreamStep::Yield);
+            }
+            self.deflate_step()?;
+        }
+        let (chunk, end) = if self.pending.len() <= MAX_FT_DATA_BYTES {
+            (std::mem::take(&mut self.pending), FtDataEnd::Last)
+        } else {
+            let rest = self.pending.split_off(MAX_FT_DATA_BYTES);
+            (std::mem::replace(&mut self.pending, rest), FtDataEnd::More)
+        };
+        Ok(StreamStep::Packet(chunk, end))
+    }
+}
+
+/// An open file, being sent.
+enum DataStream {
+    Plain(PlainStream<File>),
+    Zlib(Box<ZlibStream<File>>),
+    /// A symlink's target text, compressed.
+    ZlibText(Box<ZlibStream<std::io::Cursor<Vec<u8>>>>),
+}
+
+impl DataStream {
+    fn next_packet(&mut self) -> Result<StreamStep, FtError> {
+        match self {
+            Self::Plain(stream) => stream.next_packet(),
+            Self::Zlib(stream) => stream.next_packet(),
+            Self::ZlibText(stream) => stream.next_packet(),
+        }
+    }
+}
+
+/// What a data request opened.
+enum Opened {
+    /// A file, ready to be read.
+    File(DataStream),
+    /// A symlink's target, as text.
+    Text(Vec<u8>),
+}
+
+/// Open the entry a data request named, after checking that the path still
+/// names the object that was listed.
+///
+/// The path is looked at without following a symlink, and the handle that is
+/// opened is looked at again, so an object swapped in after the listing, or a
+/// directory on the way replaced by a link that leads to some other file, is
+/// refused ([`FtError::PathRefused`]) and nothing of it is read. A path that
+/// cannot be looked at or opened is [`FtError::ReadFailed`].
+fn open_entry(entry: &ListedEntry, compression: FtCompression) -> Result<Opened, FtError> {
+    let metadata = fs::symlink_metadata(&entry.path).map_err(|error| {
+        tracing::debug!("OSC 5113 receive: stat failed: {:?}", error.kind());
+        FtError::ReadFailed
+    })?;
+    if !same_object(&metadata, entry) {
+        tracing::debug!("OSC 5113 receive: a path no longer names what was listed");
+        return Err(FtError::PathRefused);
+    }
+    match entry.kind {
+        FtFileType::Regular if metadata.file_type().is_file() => {
+            open_file(entry, compression).map(Opened::File)
+        }
+        FtFileType::Symlink if metadata.file_type().is_symlink() => link_text(entry, compression),
+        _ => {
+            tracing::debug!("OSC 5113 receive: a path is no longer the kind that was listed");
+            Err(FtError::PathRefused)
+        }
+    }
+}
+
+/// Open the listed regular file for reading.
+fn open_file(entry: &ListedEntry, compression: FtCompression) -> Result<DataStream, FtError> {
+    let file = open_regular_kitty_file(&entry.path).map_err(|error| {
+        tracing::debug!("OSC 5113 receive: open failed: {error}");
+        match error {
+            HostFileError::NotRegularFile => FtError::PathRefused,
+            HostFileError::Open(_) => FtError::ReadFailed,
+        }
+    })?;
+    let metadata = file.metadata().map_err(|error| {
+        tracing::debug!(
+            "OSC 5113 receive: stat of the open file failed: {:?}",
+            error.kind()
+        );
+        FtError::ReadFailed
+    })?;
+    if !same_object(&metadata, entry) {
+        tracing::debug!("OSC 5113 receive: the opened file is not what was listed");
+        return Err(FtError::PathRefused);
+    }
+    let reader = ChunkReader { source: file };
+    Ok(match compression {
+        FtCompression::None => DataStream::Plain(PlainStream { reader, held: None }),
+        FtCompression::Zlib => DataStream::Zlib(Box::new(ZlibStream::new(reader))),
+    })
+}
+
+/// The target of the listed symlink as text, if it is still a relative path.
+/// Uncompressed it must fit in one packet.
+fn link_text(entry: &ListedEntry, compression: FtCompression) -> Result<Opened, FtError> {
+    let target = fs::read_link(&entry.path).map_err(|error| {
+        tracing::debug!("OSC 5113 receive: read link failed: {:?}", error.kind());
+        FtError::ReadFailed
+    })?;
+    let (Some(LinkForm::Relative), Some(text)) = (LinkForm::of(&target), target.to_str()) else {
+        return Err(FtError::PathRefused);
+    };
+    match compression {
+        FtCompression::None => {
+            if text.len() > MAX_FT_DATA_BYTES {
+                return Err(FtError::ReadFailed);
+            }
+            Ok(Opened::Text(text.as_bytes().to_vec()))
+        }
+        // A client that asked for zlib inflates whatever it receives for the
+        // file, so the text is compressed like file data: one packet when the
+        // stream fits in one, more otherwise.
+        FtCompression::Zlib => {
+            let reader = ChunkReader {
+                source: std::io::Cursor::new(text.as_bytes().to_vec()),
+            };
+            Ok(Opened::File(DataStream::ZlibText(Box::new(
+                ZlibStream::new(reader),
+            ))))
+        }
+    }
+}
+
+/// Where a data job has got to.
+enum DataPhase {
+    /// Not started: nothing is open.
+    Waiting,
+    /// The file is open and its packets are being produced.
+    Reading(Box<DataStream>),
+    /// Everything has been sent, or the file has failed.
+    Done,
+}
+
+/// What a data job did when it was asked to go on.
+#[derive(Debug)]
+pub enum DataStep {
+    /// A reply to send; the job has more.
+    Reply(FtReply),
+    /// The reply that ends the job.
+    Last(FtReply),
+    /// The job has done its share of work for this turn.
+    Yield,
+    /// The job is over and has nothing to say (its error is one the client's
+    /// `q` level suppresses).
+    Silent,
+}
+
+/// The data of one listed entry, as work for a session's paced source.
+///
+/// The job holds the entry's position in the session's listing and no file:
+/// the file is opened when the job reaches the front of the queue, and closed
+/// when its last packet is out, so a session holds at most one.
+pub struct DataJob {
+    id: SafeString,
+    fid: SafeString,
+    quiet: FtQuiet,
+    position: usize,
+    compression: FtCompression,
+    phase: DataPhase,
+}
+
+impl std::fmt::Debug for DataJob {
+    /// Names nothing: the job stands for a local file.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DataJob").finish_non_exhaustive()
+    }
+}
+
+impl DataJob {
+    /// The data of entry `position` of the session's listing, for file `fid`
+    /// of session `id`, whose client wants `quiet` replies.
+    #[must_use]
+    pub const fn new(
+        id: SafeString,
+        fid: SafeString,
+        quiet: FtQuiet,
+        position: usize,
+        compression: FtCompression,
+    ) -> Self {
+        Self {
+            id,
+            fid,
+            quiet,
+            position,
+            compression,
+            phase: DataPhase::Waiting,
+        }
+    }
+
+    /// Go on: open the file, or produce its next packet. `listing` is the
+    /// session's.
+    pub fn step(&mut self, listing: Option<&Listing>) -> DataStep {
+        loop {
+            match std::mem::replace(&mut self.phase, DataPhase::Done) {
+                DataPhase::Done => return DataStep::Silent,
+                DataPhase::Waiting => {
+                    let opened = listing
+                        .and_then(|listing| listing.entries.get(self.position))
+                        .ok_or(FtError::PathRefused)
+                        .and_then(|entry| open_entry(entry, self.compression));
+                    match opened {
+                        Ok(Opened::File(stream)) => {
+                            self.phase = DataPhase::Reading(Box::new(stream));
+                        }
+                        Ok(Opened::Text(text)) => {
+                            return DataStep::Last(self.packet(text, FtDataEnd::Last));
+                        }
+                        Err(error) => return self.fail(error),
+                    }
+                }
+                DataPhase::Reading(mut stream) => match stream.next_packet() {
+                    Ok(StreamStep::Packet(chunk, FtDataEnd::More)) => {
+                        self.phase = DataPhase::Reading(stream);
+                        return DataStep::Reply(self.packet(chunk, FtDataEnd::More));
+                    }
+                    Ok(StreamStep::Packet(chunk, FtDataEnd::Last)) => {
+                        return DataStep::Last(self.packet(chunk, FtDataEnd::Last));
+                    }
+                    Ok(StreamStep::Yield) => {
+                        self.phase = DataPhase::Reading(stream);
+                        return DataStep::Yield;
+                    }
+                    Err(error) => return self.fail(error),
+                },
+            }
+        }
+    }
+
+    fn packet(&self, chunk: Vec<u8>, end: FtDataEnd) -> FtReply {
+        FtReply::Data {
+            id: self.id.clone(),
+            file_id: self.fid.clone(),
+            chunk,
+            end,
+        }
+    }
+
+    /// End the job with `error` for its file, unless `q` hides errors.
+    fn fail(&self, error: FtError) -> DataStep {
+        let reply = failure(&self.id, &self.fid, error);
+        if self.quiet.allows(reply.class()) {
+            DataStep::Last(reply)
+        } else {
+            DataStep::Silent
+        }
+    }
+}
+
+/// The status a refused data request is answered with, or `None` when the
+/// client's `q` level hides errors.
+#[must_use]
+pub fn refusal(
+    id: &SafeString,
+    fid: &SafeString,
+    quiet: FtQuiet,
+    error: FtError,
+) -> Option<FtReply> {
+    let reply = failure(id, fid, error);
+    quiet.allows(reply.class()).then_some(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reader that yields what it holds `step` bytes at a time, then fails.
+    struct Flaky {
+        left: Vec<u8>,
+        step: usize,
+        interrupt_first: bool,
+    }
+
+    impl Read for Flaky {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.interrupt_first {
+                self.interrupt_first = false;
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            if self.left.is_empty() {
+                return Err(std::io::Error::other("the disk is gone"));
+            }
+            let take = self.step.min(buf.len()).min(self.left.len());
+            let rest = self.left.split_off(take);
+            buf[..take].copy_from_slice(&self.left);
+            self.left = rest;
+            Ok(take)
+        }
+    }
+
+    fn flaky(len: usize, step: usize) -> Flaky {
+        Flaky {
+            left: vec![7; len],
+            step,
+            interrupt_first: false,
+        }
+    }
+
+    /// A reader of `len` bytes that ends cleanly.
+    struct Finite(std::io::Cursor<Vec<u8>>);
+
+    impl Read for Finite {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+
+    #[test]
+    fn a_chunk_is_filled_across_short_reads_and_an_interrupted_one() {
+        let mut reader = ChunkReader {
+            source: Flaky {
+                left: vec![7; MAX_FT_DATA_BYTES + 10],
+                step: 3,
+                interrupt_first: true,
+            },
+        };
+
+        let chunk = reader.chunk().expect("a full chunk");
+
+        assert_eq!(chunk.len(), MAX_FT_DATA_BYTES, "short reads are joined");
+    }
+
+    #[test]
+    fn a_read_error_fails_the_plain_stream_with_read_failed() {
+        // The first chunk and the one read ahead both succeed; the file then
+        // fails in the middle of its data.
+        let mut stream = PlainStream {
+            reader: ChunkReader {
+                source: flaky(MAX_FT_DATA_BYTES, 1000),
+            },
+            held: None,
+        };
+
+        // The error is met reading ahead, so it is reported before any packet
+        // is handed out: the client never gets data it cannot finish.
+        assert_eq!(stream.next_packet().err(), Some(FtError::ReadFailed));
+    }
+
+    #[test]
+    fn a_read_error_after_a_packet_still_fails_the_file() {
+        let mut stream = PlainStream {
+            reader: ChunkReader {
+                source: flaky(2 * MAX_FT_DATA_BYTES, 1 << 20),
+            },
+            held: None,
+        };
+
+        let first = stream.next_packet().expect("the first packet");
+        assert!(matches!(first, StreamStep::Packet(_, FtDataEnd::More)));
+        assert_eq!(stream.next_packet().err(), Some(FtError::ReadFailed));
+    }
+
+    #[test]
+    fn a_read_error_fails_the_zlib_stream_with_read_failed() {
+        let mut stream = ZlibStream::new(ChunkReader {
+            source: flaky(0, 1),
+        });
+
+        assert_eq!(stream.next_packet().err(), Some(FtError::ReadFailed));
+    }
+
+    #[test]
+    fn the_last_chunk_of_a_file_is_known_to_be_the_last_without_a_trailing_empty_one() {
+        for (len, packets) in [(0, 1), (1, 1), (4096, 1), (4097, 2), (8192, 2), (8193, 3)] {
+            let mut stream = PlainStream {
+                reader: ChunkReader {
+                    source: Finite(std::io::Cursor::new(vec![1; len])),
+                },
+                held: None,
+            };
+            let mut seen = Vec::new();
+            loop {
+                match stream.next_packet().expect("a packet") {
+                    StreamStep::Packet(chunk, FtDataEnd::More) => seen.push(chunk.len()),
+                    StreamStep::Packet(chunk, FtDataEnd::Last) => {
+                        seen.push(chunk.len());
+                        break;
+                    }
+                    StreamStep::Yield => panic!("a plain stream does not yield"),
+                }
+            }
+            assert_eq!(seen.len(), packets, "{len} bytes");
+            assert_eq!(seen.iter().sum::<usize>(), len);
+            assert!(seen.iter().all(|&n| n <= MAX_FT_DATA_BYTES));
+        }
+    }
+
+    #[test]
+    fn data_requests_are_capped_and_a_repeated_id_is_refused_even_at_the_cap() {
+        let fid = |n: usize| SafeString::new(&format!("d{n}")).expect("a fid");
+        let mut requests = DataRequests::default();
+
+        for n in 0..MAX_FT_DATA_REQUESTS {
+            assert_eq!(requests.admit(&fid(n)), Ok(()), "request {n}");
+        }
+
+        assert_eq!(
+            requests.admit(&fid(MAX_FT_DATA_REQUESTS)),
+            Err(FtError::TooManyFiles),
+            "one past the cap"
+        );
+        assert_eq!(
+            requests.admit(&fid(0)),
+            Err(FtError::DuplicateFileId),
+            "a repeat is a duplicate, not a cap error"
+        );
     }
 }

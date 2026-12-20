@@ -4376,3 +4376,755 @@ mod listing {
         );
     }
 }
+
+// ── receive sessions: the data ──────────────────────────────────────────────
+
+#[cfg(unix)]
+mod receive_data {
+    use std::{
+        fs,
+        io::Read,
+        os::unix::fs::{PermissionsExt, symlink},
+        path::PathBuf,
+    };
+
+    use super::*;
+
+    const PATH_REFUSED: &str = "EPERM:Path not allowed";
+    const DUPLICATE: &str = "EINVAL:Duplicate file id";
+    const INVALID_DELTA: &str = "EINVAL:Invalid delta";
+    const READ_FAILED: &str = "EIO:Could not read";
+    const INVALID_NAME: &str = "EINVAL:Invalid file name";
+    const CHUNK: usize = 4096;
+
+    /// The exact bytes of a 7-bit-framed `data` (`last` false) or `end_data`
+    /// reply.
+    fn reply_wire(last: bool, id: &str, fid: &str, bytes: &[u8]) -> Vec<u8> {
+        let action = if last { "end_data" } else { "data" };
+        let payload = if bytes.is_empty() {
+            String::new()
+        } else {
+            format!(";d={}", base64::encode_unpadded(bytes))
+        };
+        format!("\x1b]5113;ac={action};id={id};fid={fid}{payload}\x1b\\").into_bytes()
+    }
+
+    /// One `data` or `end_data` reply, taken apart.
+    #[derive(Debug)]
+    struct Packet {
+        last: bool,
+        fid: String,
+        bytes: Vec<u8>,
+    }
+
+    fn is_packet(raw: &[u8]) -> bool {
+        raw.starts_with(b"\x1b]5113;ac=data;") || raw.starts_with(b"\x1b]5113;ac=end_data;")
+    }
+
+    fn packet(raw: &[u8]) -> Packet {
+        let text = String::from_utf8_lossy(raw);
+        let body = text
+            .strip_prefix("\x1b]5113;")
+            .and_then(|rest| rest.strip_suffix("\x1b\\"))
+            .unwrap_or_else(|| panic!("not a 7-bit OSC 5113 reply: {text:?}"));
+        let mut action = "";
+        let mut fid = String::new();
+        let mut bytes = Vec::new();
+        for item in body.split(';') {
+            match item.split_once('=') {
+                Some(("ac", value)) => action = value,
+                Some(("fid", value)) => value.clone_into(&mut fid),
+                Some(("d", value)) => {
+                    assert!(!value.contains('='), "padding in {body:?}");
+                    bytes = base64::decode(value.as_bytes())
+                        .unwrap_or_else(|_| panic!("d is not base64 in {body:?}"));
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            action == "data" || action == "end_data",
+            "not a data reply: {body:?}"
+        );
+        Packet {
+            last: action == "end_data",
+            fid,
+            bytes,
+        }
+    }
+
+    fn packets(raw: &[Vec<u8>]) -> Vec<Packet> {
+        raw.iter().map(|raw| packet(raw)).collect()
+    }
+
+    /// `len` bytes that do not compress.
+    fn noise(len: usize) -> Vec<u8> {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                u8::try_from(state >> 56).unwrap_or(0)
+            })
+            .collect()
+    }
+
+    fn write_file(path: &Path, content: &[u8]) {
+        fs::write(path, content).unwrap_or_else(|error| panic!("write file: {error}"));
+    }
+
+    /// Start receive session `id` for `paths` (client ids `f1`, `f2`, ...),
+    /// let the user agree and read the listing.
+    fn start(rig: &mut Rig, id: &str, q: u8, paths: &[&str]) -> Vec<Vec<u8>> {
+        rig.feed(&receive(id, &paths.len().to_string(), q));
+        for (n, path) in paths.iter().enumerate() {
+            rig.feed(&file(id, &format!("f{}", n + 1), path));
+        }
+        let ids = rig.requested_ids();
+        rig.answer(ids[0], ConsentDecision::Allowed);
+        rig.replies()
+    }
+
+    /// A rig with `home/tree` (built by `build`) listed under session `r1` at
+    /// quiet level `q`.
+    fn listed(q: u8, build: impl FnOnce(&Path)) -> Rig {
+        let mut rig = Rig::asking();
+        let tree = rig.home().join("tree");
+        fs::create_dir(&tree).unwrap_or_else(|error| panic!("dir: {error}"));
+        build(&tree);
+        let _ = start(&mut rig, "r1", q, &["~/tree"]);
+        rig
+    }
+
+    /// Ask session `r1` for the data of `path`, below home, under `fid`;
+    /// `extra` is more keys.
+    fn request(rig: &mut Rig, fid: &str, path: &str, extra: &str) {
+        let path = rig.home().join(path);
+        request_at(rig, fid, &path, extra);
+    }
+
+    /// As [`request`], for a path that is not below home.
+    fn request_at(rig: &mut Rig, fid: &str, path: &Path, extra: &str) {
+        let path = path
+            .to_str()
+            .unwrap_or_else(|| panic!("a UTF-8 path in the test"));
+        rig.feed(&format!("{}{extra}", file("r1", fid, path)));
+    }
+
+    fn tree_file(rig: &Rig, name: &str) -> PathBuf {
+        rig.home().join("tree").join(name)
+    }
+
+    /// Everything the writer has for one data request.
+    fn fetch(rig: &mut Rig, fid: &str, path: &str, extra: &str) -> Vec<Vec<u8>> {
+        request(rig, fid, path, extra);
+        rig.replies()
+    }
+
+    /// As [`fetch`], for a path that is not below home.
+    fn fetch_at(rig: &mut Rig, fid: &str, path: &Path, extra: &str) -> Vec<Vec<u8>> {
+        request_at(rig, fid, path, extra);
+        rig.replies()
+    }
+
+    /// Whether `replies` is exactly one error status for `fid`.
+    fn assert_refused(replies: &[Vec<u8>], fid: &str, error: &str) {
+        assert_eq!(
+            replies,
+            [status_bytes("r1", Some(fid), error, None)],
+            "one error for {fid}"
+        );
+    }
+
+    /// How many open descriptors point below `dir`.
+    #[cfg(target_os = "linux")]
+    fn descriptors_below(dir: &Path) -> usize {
+        let dir = fs::canonicalize(dir).unwrap_or_else(|error| panic!("canonical: {error}"));
+        fs::read_dir("/proc/self/fd")
+            .unwrap_or_else(|error| panic!("fd directory: {error}"))
+            .filter_map(Result::ok)
+            .filter_map(|entry| fs::read_link(entry.path()).ok())
+            .filter(|target| target.starts_with(&dir))
+            .count()
+    }
+
+    // ── a listed file ───────────────────────────────────────────────────────
+
+    #[test]
+    fn a_listed_file_is_sent_in_chunks_of_four_thousand_ninety_six_with_the_last_in_end_data() {
+        let content = noise(2 * CHUNK + 1808);
+        let mut rig = listed(0, |tree| write_file(&tree.join("a"), &content));
+
+        let got = fetch(&mut rig, "d1", "tree/a", "");
+
+        assert_eq!(
+            got,
+            [
+                reply_wire(false, "r1", "d1", &content[..CHUNK]),
+                reply_wire(false, "r1", "d1", &content[CHUNK..2 * CHUNK]),
+                reply_wire(true, "r1", "d1", &content[2 * CHUNK..]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_file_of_whole_chunks_ends_with_a_full_end_data_and_never_an_empty_one() {
+        let content = noise(2 * CHUNK);
+        let mut rig = listed(0, |tree| write_file(&tree.join("a"), &content));
+
+        let got = fetch(&mut rig, "d1", "tree/a", "");
+
+        assert_eq!(
+            got,
+            [
+                reply_wire(false, "r1", "d1", &content[..CHUNK]),
+                reply_wire(true, "r1", "d1", &content[CHUNK..]),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_file_is_a_bare_end_data() {
+        let mut rig = listed(0, |tree| write_file(&tree.join("empty"), b""));
+
+        let got = fetch(&mut rig, "d1", "tree/empty", "");
+
+        assert_eq!(
+            got,
+            [b"\x1b]5113;ac=end_data;id=r1;fid=d1\x1b\\".to_vec()],
+            "no d key, and nothing else"
+        );
+    }
+
+    #[test]
+    fn a_file_may_be_asked_for_by_an_equivalent_spelling_of_its_listed_path() {
+        let mut rig = listed(0, |tree| write_file(&tree.join("a"), b"abc"));
+        let home = rig.home().to_string_lossy().into_owned();
+
+        let got = fetch_at(&mut rig, "d1", Path::new(&format!("{home}//tree/./a")), "");
+
+        assert_eq!(got, [reply_wire(true, "r1", "d1", b"abc")]);
+    }
+
+    // ── compression ─────────────────────────────────────────────────────────
+
+    fn inflate(compressed: &[u8]) -> std::io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        flate2::read::ZlibDecoder::new(compressed).read_to_end(&mut out)?;
+        Ok(out)
+    }
+
+    #[test]
+    fn a_zlib_file_is_one_stream_in_packets_of_at_most_four_thousand_ninety_six_bytes() {
+        let content = noise(300_000);
+        let mut rig = listed(0, |tree| write_file(&tree.join("a"), &content));
+
+        let got = packets(&fetch(&mut rig, "d1", "tree/a", ";zip=zlib"));
+
+        assert!(got.len() > 2, "{} packets", got.len());
+        assert!(got.iter().all(|p| p.fid == "d1"));
+        assert!(
+            got.iter().all(|p| p.bytes.len() <= CHUNK),
+            "no packet over the cap"
+        );
+        let (last, earlier) = got.split_last().unwrap_or_else(|| panic!("packets"));
+        assert!(last.last, "the last packet is end_data");
+        assert!(earlier.iter().all(|p| !p.last), "and only the last");
+        let joined: Vec<u8> = got.iter().flat_map(|p| p.bytes.iter().copied()).collect();
+        assert_eq!(inflate(&joined).expect("a whole zlib stream"), content);
+        assert!(
+            inflate(&joined[..joined.len() - last.bytes.len()]).is_err(),
+            "without the last packet the stream is cut short: it ends in the last packet"
+        );
+    }
+
+    #[test]
+    fn a_zlib_stream_starts_with_a_zlib_header() {
+        let mut rig = listed(0, |tree| write_file(&tree.join("a"), b"hello hello hello"));
+
+        let got = packets(&fetch(&mut rig, "d1", "tree/a", ";zip=zlib"));
+
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].bytes.first(), Some(&0x78), "RFC 1950 CMF byte");
+        assert_eq!(
+            inflate(&got[0].bytes).expect("stream"),
+            b"hello hello hello"
+        );
+    }
+
+    #[test]
+    fn an_empty_zlib_file_is_one_end_data_holding_a_complete_stream() {
+        let mut rig = listed(0, |tree| write_file(&tree.join("empty"), b""));
+
+        let got = packets(&fetch(&mut rig, "d1", "tree/empty", ";zip=zlib"));
+
+        assert_eq!(got.len(), 1);
+        assert!(got[0].last);
+        assert_eq!(inflate(&got[0].bytes).expect("stream"), b"");
+    }
+
+    #[test]
+    fn a_highly_compressible_file_is_read_in_bounded_pumps() {
+        const LEN: usize = 16 << 20;
+        let mut rig = listed(0, |tree| write_file(&tree.join("zeros"), &vec![0; LEN]));
+        request(&mut rig, "d1", "tree/zeros", ";zip=zlib");
+
+        // The request itself pumped once; keep pumping and count how often the
+        // source gave the thread back instead of reading the whole file.
+        let mut yields = 0;
+        let mut raw = rig.drain();
+        for _ in 0..1000 {
+            let progress = rig.pump_once();
+            raw.extend(rig.drain());
+            match progress {
+                PacedProgress::Yielded => yields += 1,
+                PacedProgress::Idle | PacedProgress::Blocked => break,
+            }
+        }
+
+        assert!(
+            yields >= 14,
+            "16 MiB read in {yields} yields: one pump read without bound"
+        );
+        let got = packets(&raw);
+        let joined: Vec<u8> = got.iter().flat_map(|p| p.bytes.iter().copied()).collect();
+        let plain = inflate(&joined).expect("a whole stream");
+        assert_eq!(plain.len(), LEN);
+        assert!(plain.iter().all(|&byte| byte == 0));
+        assert!(got.last().is_some_and(|p| p.last));
+    }
+
+    // ── links ───────────────────────────────────────────────────────────────
+
+    #[test]
+    fn a_relative_symlink_is_sent_as_its_target_text_in_one_end_data() {
+        let mut rig = listed(0, |tree| {
+            write_file(&tree.join("a.txt"), b"x");
+            symlink("a.txt", tree.join("rel")).unwrap_or_else(|error| panic!("symlink: {error}"));
+        });
+
+        let got = fetch(&mut rig, "d1", "tree/rel", "");
+
+        assert_eq!(got, [reply_wire(true, "r1", "d1", b"a.txt")]);
+    }
+
+    #[test]
+    fn a_symlink_requested_with_zlib_inflates_to_its_target_text() {
+        let mut rig = listed(0, |tree| {
+            write_file(&tree.join("a.txt"), b"x");
+            symlink("a.txt", tree.join("rel")).unwrap_or_else(|error| panic!("symlink: {error}"));
+        });
+
+        let got = packets(&fetch(&mut rig, "d1", "tree/rel", ";zip=zlib"));
+
+        assert_eq!(got.len(), 1, "a short target compresses into one packet");
+        assert!(got[0].last);
+        assert_eq!(inflate(&got[0].bytes).expect("stream"), b"a.txt");
+    }
+
+    #[test]
+    fn a_near_four_kib_poorly_compressing_target_arrives_within_the_packet_cap_and_inflates() {
+        // Random printable ASCII (about seven bits a byte, so it barely
+        // compresses), in components short enough for the filesystem.
+        let target: String = noise(4000)
+            .iter()
+            .enumerate()
+            .map(|(n, byte)| {
+                if n % 100 == 99 {
+                    '/'
+                } else {
+                    char::from(b'!' + byte % 90)
+                }
+            })
+            .collect();
+        let mut rig = listed(0, |tree| {
+            symlink(&target, tree.join("rel")).unwrap_or_else(|error| panic!("symlink: {error}"));
+        });
+
+        let got = packets(&fetch(&mut rig, "d1", "tree/rel", ";zip=zlib"));
+
+        assert!(!got.is_empty());
+        assert!(got.iter().all(|p| p.bytes.len() <= CHUNK));
+        assert!(got.last().is_some_and(|p| p.last));
+        assert!(got[..got.len() - 1].iter().all(|p| !p.last));
+        let joined: Vec<u8> = got.iter().flat_map(|p| p.bytes.iter().copied()).collect();
+        assert_eq!(inflate(&joined).expect("stream"), target.as_bytes());
+    }
+
+    #[test]
+    fn a_symlink_that_changed_target_is_sent_with_the_target_it_has_now_only_if_it_is_the_same_link()
+     {
+        let mut rig = listed(0, |tree| {
+            symlink("old", tree.join("rel")).unwrap_or_else(|error| panic!("symlink: {error}"));
+        });
+        let link = tree_file(&rig, "rel");
+        // A different link at the same path: a new inode.
+        symlink("new", tree_file(&rig, "rel.next"))
+            .unwrap_or_else(|error| panic!("symlink: {error}"));
+        fs::rename(tree_file(&rig, "rel.next"), &link)
+            .unwrap_or_else(|error| panic!("rename: {error}"));
+
+        let got = fetch_at(&mut rig, "d1", &link, "");
+
+        assert_refused(&got, "d1", PATH_REFUSED);
+    }
+
+    // ── what is refused ─────────────────────────────────────────────────────
+
+    #[test]
+    fn a_path_that_was_not_listed_is_refused_and_not_read() {
+        let mut rig = listed(0, |tree| write_file(&tree.join("a"), b"x"));
+        write_file(&rig.home().join("secret"), b"SECRET");
+
+        for (fid, path) in [
+            ("d1", rig.home().join("secret")),
+            ("d2", rig.home().join("tree/missing")),
+            ("d3", rig.home().join("tree/../secret")),
+            ("d4", PathBuf::from("/etc/hostname")),
+        ] {
+            let got = fetch_at(&mut rig, fid, &path, "");
+            assert_refused(&got, fid, PATH_REFUSED);
+        }
+    }
+
+    #[test]
+    fn a_relative_name_is_not_a_listed_path() {
+        let mut rig = listed(0, |tree| write_file(&tree.join("a"), b"x"));
+
+        let got = fetch_at(&mut rig, "d1", Path::new("tree/a"), "");
+
+        assert_refused(&got, "d1", PATH_REFUSED);
+    }
+
+    #[test]
+    fn a_directory_an_absolute_symlink_and_a_hard_link_entry_are_refused() {
+        let mut rig = listed(0, |tree| {
+            fs::create_dir(tree.join("sub")).unwrap_or_else(|error| panic!("dir: {error}"));
+            write_file(&tree.join("a"), b"x");
+            fs::hard_link(tree.join("a"), tree.join("hard"))
+                .unwrap_or_else(|error| panic!("hard link: {error}"));
+            symlink(tree.join("a"), tree.join("abs"))
+                .unwrap_or_else(|error| panic!("symlink: {error}"));
+        });
+
+        for (fid, name) in [("d1", "sub"), ("d2", "abs"), ("d3", "hard"), ("d4", "")] {
+            let got = fetch(&mut rig, fid, &format!("tree/{name}"), "");
+            assert_refused(&got, fid, PATH_REFUSED);
+        }
+        // The first name of a hard-linked file is an ordinary entry.
+        let got = fetch(&mut rig, "d5", "tree/a", "");
+        assert_eq!(got, [reply_wire(true, "r1", "d5", b"x")]);
+    }
+
+    #[test]
+    fn a_request_before_the_listing_is_complete_is_refused_even_for_a_path_it_will_list() {
+        // Room for one reply: the listing has not run when the request comes.
+        let mut rig = Rig::with(FileTransferPolicy::Ask, 1);
+        let tree = rig.home().join("tree");
+        fs::create_dir(&tree).unwrap_or_else(|error| panic!("dir: {error}"));
+        write_file(&tree.join("a"), b"x");
+        rig.feed(&receive("r1", "1", 0));
+        rig.feed(&file("r1", "f1", "~/tree"));
+        let ids = rig.requested_ids();
+        rig.answer(ids[0], ConsentDecision::Allowed);
+        assert_eq!(rig.pump_once(), PacedProgress::Blocked);
+
+        request_at(&mut rig, "d1", &tree.join("a"), "");
+        let got = rig.replies();
+
+        assert_eq!(
+            got.last(),
+            Some(&status_bytes("r1", Some("d1"), PATH_REFUSED, None)),
+            "the refusal follows the listing"
+        );
+        assert!(
+            got.iter().all(|raw| !is_packet(raw)),
+            "no data for a request made too early"
+        );
+    }
+
+    #[test]
+    fn a_file_id_used_twice_is_refused_the_second_time_and_the_first_is_served() {
+        let mut rig = listed(0, |tree| write_file(&tree.join("a"), b"x"));
+        request(&mut rig, "d1", "tree/a", "");
+        request(&mut rig, "d1", "tree/a", "");
+
+        let got = rig.replies();
+
+        assert_eq!(
+            got,
+            [
+                reply_wire(true, "r1", "d1", b"x"),
+                status_bytes("r1", Some("d1"), DUPLICATE, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_data_request_without_a_name_is_invalid_and_without_a_file_id_is_ignored() {
+        let mut rig = listed(0, |tree| write_file(&tree.join("a"), b"x"));
+
+        rig.feed("ac=file;id=r1;fid=d1");
+        assert_eq!(
+            rig.replies(),
+            [status_bytes("r1", Some("d1"), INVALID_NAME, None)]
+        );
+
+        let name = b64(tree_file(&rig, "a").to_str().unwrap_or_default());
+        rig.feed(&format!("ac=file;id=r1;n={name}"));
+        assert_silent(&mut rig, "nothing to answer a request that has no fid");
+    }
+
+    #[test]
+    fn an_rsync_request_is_not_served_yet() {
+        let mut rig = listed(0, |tree| write_file(&tree.join("a"), b"x"));
+
+        let got = fetch(&mut rig, "d1", "tree/a", ";tt=rsync");
+
+        assert_refused(&got, "d1", INVALID_DELTA);
+    }
+
+    // ── one file at a time ──────────────────────────────────────────────────
+
+    #[test]
+    fn files_are_served_one_at_a_time_in_the_order_they_were_asked_for() {
+        let big = noise(3 * CHUNK + 5);
+        let mut rig = listed(0, |tree| {
+            write_file(&tree.join("big"), &big);
+            write_file(&tree.join("small"), b"s");
+            write_file(&tree.join("mid"), &noise(CHUNK + 1));
+        });
+        request(&mut rig, "d2", "tree/big", "");
+        request(&mut rig, "d1", "tree/small", "");
+        request(&mut rig, "d3", "tree/mid", "");
+
+        let got = packets(&rig.replies());
+
+        let order: Vec<&str> = got.iter().map(|p| p.fid.as_str()).collect();
+        assert_eq!(
+            order,
+            ["d2", "d2", "d2", "d2", "d1", "d3", "d3"],
+            "each file ends before the next begins"
+        );
+        let ends: Vec<bool> = got.iter().map(|p| p.last).collect();
+        assert_eq!(ends, [false, false, false, true, true, false, true]);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn only_the_file_being_sent_is_open() {
+        // Room for a few replies: the reader stalls with the first file half
+        // sent and the second waiting.
+        let mut rig = Rig::with(FileTransferPolicy::Ask, 4);
+        let tree = rig.home().join("tree");
+        fs::create_dir(&tree).unwrap_or_else(|error| panic!("dir: {error}"));
+        write_file(&tree.join("one"), &noise(40 * CHUNK));
+        write_file(&tree.join("two"), &noise(40 * CHUNK));
+        let _ = start(&mut rig, "r1", 0, &["~/tree"]);
+        assert_eq!(descriptors_below(rig.home()), 0, "a listing holds none");
+
+        request_at(&mut rig, "d1", &tree.join("one"), "");
+        request_at(&mut rig, "d2", &tree.join("two"), "");
+
+        assert_eq!(
+            descriptors_below(rig.home()),
+            1,
+            "one file open, the other not yet"
+        );
+        let got = packets(&rig.replies());
+        assert_eq!(got.len(), 80);
+        assert!(got[..40].iter().all(|p| p.fid == "d1"));
+        assert!(got[40..].iter().all(|p| p.fid == "d2"));
+        assert_eq!(descriptors_below(rig.home()), 0, "a sent file is closed");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn finish_ends_the_session_and_drops_the_files_still_queued() {
+        let mut rig = Rig::with(FileTransferPolicy::Ask, 3);
+        let tree = rig.home().join("tree");
+        fs::create_dir(&tree).unwrap_or_else(|error| panic!("dir: {error}"));
+        write_file(&tree.join("one"), &noise(40 * CHUNK));
+        write_file(&tree.join("two"), &noise(40 * CHUNK));
+        let _ = start(&mut rig, "r1", 0, &["~/tree"]);
+        request_at(&mut rig, "d1", &tree.join("one"), "");
+        request_at(&mut rig, "d2", &tree.join("two"), "");
+        assert_eq!(descriptors_below(rig.home()), 1);
+
+        rig.feed("ac=finish;id=r1");
+
+        assert_eq!(descriptors_below(rig.home()), 0, "the open file is closed");
+        let got = rig.replies();
+        // The three the channel holds and the one staged behind them.
+        assert!(
+            got.len() <= 4,
+            "only what was already queued: {}",
+            got.len()
+        );
+        assert!(
+            got.iter()
+                .all(|raw| is_packet(raw) && packet(raw).fid == "d1"),
+            "nothing of the second file, and no reply for finish"
+        );
+        assert!(
+            got.iter().all(|raw| !packet(raw).last),
+            "the first file was cut off"
+        );
+        request_at(&mut rig, "d3", &tree.join("one"), "");
+        assert_silent(&mut rig, "the session is gone");
+    }
+
+    // ── what changed since the listing ──────────────────────────────────────
+
+    #[test]
+    fn a_file_replaced_after_the_listing_is_refused() {
+        let mut rig = listed(0, |tree| write_file(&tree.join("a"), b"listed"));
+        let path = tree_file(&rig, "a");
+        // Made while the old file still exists, so it has another inode.
+        write_file(&tree_file(&rig, "a.next"), b"REPLACED");
+        fs::rename(tree_file(&rig, "a.next"), &path)
+            .unwrap_or_else(|error| panic!("rename: {error}"));
+
+        let got = fetch_at(&mut rig, "d1", &path, "");
+
+        assert_refused(&got, "d1", PATH_REFUSED);
+    }
+
+    #[test]
+    fn a_file_replaced_by_a_symlink_is_refused_and_the_target_is_not_read() {
+        let mut rig = listed(0, |tree| write_file(&tree.join("a"), b"listed"));
+        let path = tree_file(&rig, "a");
+        write_file(&rig.home().join("other"), b"OTHER");
+        symlink(rig.home().join("other"), tree_file(&rig, "a.next"))
+            .unwrap_or_else(|error| panic!("symlink: {error}"));
+        fs::rename(tree_file(&rig, "a.next"), &path)
+            .unwrap_or_else(|error| panic!("rename: {error}"));
+
+        let got = fetch_at(&mut rig, "d1", &path, "");
+
+        assert_refused(&got, "d1", PATH_REFUSED);
+    }
+
+    #[test]
+    fn a_file_replaced_by_a_directory_is_refused() {
+        let mut rig = listed(0, |tree| write_file(&tree.join("a"), b"listed"));
+        let path = tree_file(&rig, "a");
+        fs::remove_file(&path).unwrap_or_else(|error| panic!("remove: {error}"));
+        fs::create_dir(&path).unwrap_or_else(|error| panic!("dir: {error}"));
+
+        let got = fetch_at(&mut rig, "d1", &path, "");
+
+        assert_refused(&got, "d1", PATH_REFUSED);
+    }
+
+    #[test]
+    fn a_directory_replaced_by_a_symlink_cannot_redirect_the_read() {
+        let mut rig = listed(0, |tree| {
+            fs::create_dir(tree.join("sub")).unwrap_or_else(|error| panic!("dir: {error}"));
+            write_file(&tree.join("sub/inner"), b"listed");
+        });
+        // Another directory holds a file of the same name.
+        let elsewhere = rig.home().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap_or_else(|error| panic!("dir: {error}"));
+        write_file(&elsewhere.join("inner"), b"OUTSIDE");
+        fs::rename(tree_file(&rig, "sub"), tree_file(&rig, "sub.moved"))
+            .unwrap_or_else(|error| panic!("rename: {error}"));
+        symlink(&elsewhere, tree_file(&rig, "sub"))
+            .unwrap_or_else(|error| panic!("symlink: {error}"));
+
+        let got = fetch(&mut rig, "d1", "tree/sub/inner", "");
+
+        assert_refused(&got, "d1", PATH_REFUSED);
+        assert!(
+            got.iter()
+                .all(|raw| !String::from_utf8_lossy(raw)
+                    .contains(&base64::encode_unpadded(b"OUTSIDE"))),
+            "nothing from outside the listed tree was sent"
+        );
+    }
+
+    #[test]
+    fn a_file_that_has_gone_is_a_read_error() {
+        let mut rig = listed(0, |tree| write_file(&tree.join("a"), b"listed"));
+        let path = tree_file(&rig, "a");
+        fs::remove_file(&path).unwrap_or_else(|error| panic!("remove: {error}"));
+
+        let got = fetch_at(&mut rig, "d1", &path, "");
+
+        assert_refused(&got, "d1", READ_FAILED);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_opened_is_a_read_error_not_a_refusal() {
+        let mut rig = listed(0, |tree| write_file(&tree.join("a"), b"listed"));
+        let path = tree_file(&rig, "a");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000))
+            .unwrap_or_else(|error| panic!("chmod: {error}"));
+        if fs::File::open(&path).is_ok() {
+            // A privileged user reads any file, so no read can be made to
+            // fail this way; the failing-reader unit tests cover the reply.
+            return;
+        }
+
+        let got = fetch_at(&mut rig, "d1", &path, "");
+
+        assert_refused(&got, "d1", READ_FAILED);
+    }
+
+    // ── quiet levels ────────────────────────────────────────────────────────
+
+    #[test]
+    fn data_flows_at_quiet_two_and_errors_are_hidden_there_but_not_at_quiet_one() {
+        let mut quiet = listed(2, |tree| write_file(&tree.join("a"), b"data"));
+        let got = fetch(&mut quiet, "d1", "tree/a", "");
+        assert_eq!(got, [reply_wire(true, "r1", "d1", b"data")]);
+        let missing = quiet.home().join("nope");
+        let got = fetch_at(&mut quiet, "d2", &missing, "");
+        assert_eq!(got, Vec::<Vec<u8>>::new(), "errors are hidden at q=2");
+
+        let mut errors = listed(1, |tree| write_file(&tree.join("a"), b"data"));
+        let missing = errors.home().join("nope");
+        let got = fetch_at(&mut errors, "d1", &missing, "");
+        assert_refused(&got, "d1", PATH_REFUSED);
+        let got = fetch(&mut errors, "d2", "tree/a", "");
+        assert_eq!(got, [reply_wire(true, "r1", "d2", b"data")]);
+    }
+
+    // ── logs ────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn nothing_from_serving_data_reaches_a_log_line() {
+        let mut rig = Rig::asking();
+        let tree = rig.home().join("treeSECRETDIR");
+        fs::create_dir(&tree).unwrap_or_else(|error| panic!("dir: {error}"));
+        write_file(&tree.join("fileSECRETNAME"), b"CONTENTSECRET");
+        symlink("targetSECRETLINK", tree.join("linkSECRETNAME"))
+            .unwrap_or_else(|error| panic!("symlink: {error}"));
+        let events = log_capture::capture(|| {
+            let _ = start(&mut rig, "r1", 0, &["~/treeSECRETDIR"]);
+            for (fid, name, extra) in [
+                ("FIDSECRET1", "fileSECRETNAME", ""),
+                ("FIDSECRET2", "fileSECRETNAME", ";zip=zlib"),
+                ("FIDSECRET3", "linkSECRETNAME", ""),
+                ("FIDSECRET1", "fileSECRETNAME", ""),
+                ("FIDSECRET4", "missingSECRETNAME", ""),
+            ] {
+                request_at(&mut rig, fid, &tree.join(name), extra);
+                let _ = rig.replies();
+            }
+            rig.feed("ac=finish;id=r1");
+        });
+        assert_ne!(events.len(), 0);
+        for (_, text) in &events {
+            for secret in ["SECRET", "r1"] {
+                assert!(!text.contains(secret), "{secret} in log line {text:?}");
+            }
+            assert!(
+                !text.contains(&rig.home().to_string_lossy().into_owned()),
+                "the home path in {text:?}"
+            );
+        }
+        assert!(log_capture::warnings(&events).is_empty(), "{events:?}");
+    }
+}
