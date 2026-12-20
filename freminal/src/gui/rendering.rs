@@ -1643,6 +1643,57 @@ mod window_manipulation_reply_tests {
         }
     }
 
+    #[test]
+    fn draining_kitty_clipboard_commands_logs_none_of_the_data_or_type_names() {
+        use freminal_common::buffer_states::kitty_clipboard::{
+            ClipboardBytes, ClipboardLocation, RequestTag,
+        };
+        use freminal_common::buffer_states::window_manipulation::{
+            KittyClipboardReadRequest, KittyClipboardWriteData,
+        };
+
+        let commands = || {
+            vec![
+                WindowManipulation::SetClipboardContent {
+                    tag: RequestTag::sanitise(b"w1"),
+                    location: ClipboardLocation::Clipboard,
+                    data: KittyClipboardWriteData::new(
+                        vec![("x-marker/type".to_owned(), b"MARKERDATA".to_vec())],
+                        vec![("x-marker/alias".to_owned(), "x-marker/type".to_owned())],
+                    ),
+                },
+                WindowManipulation::ReadClipboardContent {
+                    tag: RequestTag::sanitise(b"r1"),
+                    location: ClipboardLocation::Clipboard,
+                    request: KittyClipboardReadRequest::Types(vec![ClipboardBytes::new(
+                        b"x-marker/type".to_vec(),
+                    )]),
+                },
+            ]
+        };
+        let mut logged = Vec::new();
+        for policy in [ClipboardWritePolicy::Off, ClipboardWritePolicy::ActivePane] {
+            let flags = flags_for(policy, PaneRole::Active, WindowFocus::Focused);
+            logged.extend(freminal_terminal_emulator::log_capture::capture(|| {
+                let _ = drain_commands_with_flags(commands(), &flags);
+            }));
+        }
+        assert!(
+            logged
+                .iter()
+                .any(|(_, message)| message.contains("dropped by policy")),
+            "the refused write is logged: {logged:?}"
+        );
+        for (level, message) in &logged {
+            for marker in ["MARKER", "x-marker", "TUFSS0VS"] {
+                assert!(
+                    !message.contains(marker),
+                    "{level} log holds {marker:?}: {message}"
+                );
+            }
+        }
+    }
+
     fn flags_for(
         policy: ClipboardWritePolicy,
         role: PaneRole,

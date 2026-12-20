@@ -324,7 +324,8 @@ impl WaylandBackend {
             );
             return None;
         }
-        tracing::debug!(?kind, mime, "guest clipboard asked for the selection");
+        // The format name is chosen by a program and is not logged.
+        tracing::debug!(?kind, "guest clipboard asked for the selection");
         Some(reader)
     }
 

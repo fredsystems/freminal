@@ -44,9 +44,16 @@ pub enum InvalidMimeType {
 /// The name of a clipboard format, such as `text/plain` or `image/png`.
 ///
 /// A name is 1 to [`MAX_MIME_TYPE_BYTES`] bytes of printable ASCII with no
-/// space. It describes a format, not content, so it may be logged.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// space. A program running in the terminal chooses it, so it is untrusted
+/// text: `Debug` shows the length only, and no log line prints the name.
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct MimeType(Box<str>);
+
+impl fmt::Debug for MimeType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "MimeType(<{} bytes>)", self.0.len())
+    }
+}
 
 impl MimeType {
     /// Validates and wraps `name`.
@@ -353,5 +360,21 @@ mod tests {
         let shown = format!("{content:?}");
         assert!(!shown.contains("hunter2"), "{shown}");
         assert!(shown.contains('7'), "{shown}");
+    }
+
+    #[test]
+    fn debug_of_a_name_and_of_its_content_shows_lengths_only() {
+        let name = mime("x-marker/type");
+        let shown = format!("{name:?}");
+        assert!(!shown.contains("x-marker"), "{shown}");
+        assert!(shown.contains("13 bytes"), "{shown}");
+
+        let content = ClipboardContent {
+            entries: vec![(name.clone(), bytes(b"MARKERDATA"))],
+            aliases: vec![(mime("x-marker/alias"), name)],
+        };
+        let shown = format!("{content:?}");
+        assert!(!shown.contains("x-marker"), "{shown}");
+        assert!(!shown.contains("MARKERDATA"), "{shown}");
     }
 }

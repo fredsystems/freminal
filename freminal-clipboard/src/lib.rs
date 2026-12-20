@@ -20,6 +20,8 @@ mod error;
 mod fd_wait;
 #[cfg(any(unix, windows))]
 mod formats;
+#[cfg(all(test, unix, not(target_os = "macos")))]
+mod log_capture;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(target_os = "macos", test))]

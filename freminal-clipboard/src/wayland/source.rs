@@ -362,7 +362,8 @@ pub fn serve(
     slots: &ThreadSlots,
 ) {
     let Some(text) = content.and_then(|content| bytes_to_serve(&content, mime)) else {
-        tracing::debug!(?kind, mime, "guest clipboard refused a send request");
+        // The format name is chosen by a program and is not logged.
+        tracing::debug!(?kind, "guest clipboard refused a send request");
         return;
     };
     let fd = match pipe.as_fd().try_clone_to_owned() {
@@ -955,6 +956,29 @@ mod tests {
             pipe,
             &slots(),
         );
+        assert_eq!(read_all(reader).join().expect("reader"), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn a_refused_send_logs_none_of_the_requested_type_name() {
+        let (reader, pipe) = write_pipe();
+        let lines = crate::log_capture::capture(|| {
+            serve(
+                SelectionKind::Clipboard,
+                "x-marker/type",
+                Some(text("MARKERDATA")),
+                pipe,
+                &slots(),
+            );
+        });
+        assert!(
+            lines.iter().any(|line| line.contains("refused a send")),
+            "the refusal is logged: {lines:?}"
+        );
+        for line in &lines {
+            assert!(!line.contains("x-marker"), "{line}");
+            assert!(!line.contains("MARKERDATA"), "{line}");
+        }
         assert_eq!(read_all(reader).join().expect("reader"), Vec::<u8>::new());
     }
 

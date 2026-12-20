@@ -3547,6 +3547,18 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   carry the packet type, the MIME count, lengths and the status only. Never data, a MIME name, `pw`
   or `name`.
 - **Tests:** a full-parser log capture of every path finds no payload bytes.
+- **Done (2026-12-19).** Scope widened by the task lead to the read, paste-event and GUI modules
+  written since, and to the clipboard backends (MIME names there come from programs in the
+  terminal). The trace ring already redacts OSC 52 and OSC 5522 (only the structural numbers are
+  allow-listed in `ansi_components/osc.rs`). Fixed: two Wayland `debug!` lines printed the
+  requested MIME name; `MimeType`'s and `PastePlan::Receive`'s `Debug` printed it (now
+  length-only). Tests: `tests/kitty_clipboard_logs.rs` drives every OSC 5522 path (writes,
+  damaged writes, reads through each consent outcome, policy refusals, listing, paste event and
+  token read) and OSC 52 at trace level with marker bytes, checking raw, base64, hex and decimal
+  forms (mutation-checked); a drain capture in `rendering.rs`; a test-only `log_capture` helper
+  in `freminal-clipboard` (no new dependency) for the Wayland lines. X11, macOS and Windows log
+  lines were audited by reading. Verified: `cargo xtask test` (16,129), clippy,
+  `check-windows`, `check-macos`, `test-wayland`.
 
 ### 146.18 — Fuzz
 

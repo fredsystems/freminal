@@ -156,13 +156,14 @@ pub enum PastePlan {
     Receive(String),
 }
 
-// Hand-written so that logging a plan never prints clipboard content.
+// Hand-written so that logging a plan never prints clipboard content or a
+// format name, which a program in the terminal chooses.
 impl fmt::Debug for PastePlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Local(text) => write!(f, "Local(<{} bytes>)", text.len()),
             Self::Nothing => f.write_str("Nothing"),
-            Self::Receive(mime) => f.debug_tuple("Receive").field(mime).finish(),
+            Self::Receive(mime) => write!(f, "Receive(<{} bytes>)", mime.len()),
         }
     }
 }
@@ -1082,9 +1083,10 @@ mod tests {
         let shown = format!("{:?}", PastePlan::Local(text("hunter2")));
         assert!(!shown.contains("hunter2"), "{shown}");
         assert!(shown.contains("7 bytes"), "reports the length: {shown}");
-        // The MIME type is not clipboard content.
-        let shown = format!("{:?}", PastePlan::Receive("UTF8_STRING".to_owned()));
-        assert!(shown.contains("UTF8_STRING"), "{shown}");
+        // The MIME type is chosen by a program, so it is not printed either.
+        let shown = format!("{:?}", PastePlan::Receive("x-marker/type".to_owned()));
+        assert!(!shown.contains("x-marker"), "{shown}");
+        assert!(shown.contains("13 bytes"), "reports the length: {shown}");
         assert_eq!(format!("{:?}", PastePlan::Nothing), "Nothing");
     }
 
