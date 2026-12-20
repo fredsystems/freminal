@@ -16,6 +16,7 @@ use super::effective_theme::EffectiveTheme;
 use super::layout_ops::LayoutPaneSpawn;
 use super::pane_spawn_site::{PaneSpawnSite, pane_spawn_choice};
 use super::settings_dispatch::option_as_alt_for;
+use super::spawn_error::describe_spawn_error;
 use super::window::PerWindowState;
 use super::{FreminalGui, panes, pty, tabs};
 
@@ -144,10 +145,10 @@ impl FreminalGui {
                 win.tabs.add_tab(tab);
             }
             Err(e) => {
-                error!("Failed to spawn new tab: {e}");
+                error!("Failed to spawn new tab: {e:#}");
                 self.push_error_toast(
                     "Failed to open new tab",
-                    Some(format!("The shell could not be started: {e}")),
+                    Some(describe_spawn_error(&e).detail),
                 );
             }
         }
@@ -255,10 +256,10 @@ impl FreminalGui {
         ) {
             Ok(ch) => ch,
             Err(e) => {
-                error!("Failed to spawn split pane: {e}");
+                error!("Failed to spawn split pane: {e:#}");
                 self.push_error_toast(
                     "Failed to split pane",
-                    Some(format!("The shell could not be started: {e}")),
+                    Some(describe_spawn_error(&e).detail),
                 );
                 return;
             }
@@ -421,10 +422,14 @@ impl FreminalGui {
         ) {
             Ok(ch) => ch,
             Err(e) => {
-                error!("layout: failed to spawn pane '{}': {e}", leaf.id);
+                error!("layout: failed to spawn pane '{}': {e:#}", leaf.id);
+                let detail = describe_spawn_error(&e).detail;
+                if let Ok(mut last) = self.last_layout_spawn_error.try_borrow_mut() {
+                    *last = Some(detail.clone());
+                }
                 self.push_error_toast(
                     format!("Layout pane '{}' failed to start", leaf.id),
-                    Some(format!("The shell could not be started: {e}")),
+                    Some(detail),
                 );
                 return None;
             }
@@ -605,5 +610,47 @@ mod spawn_site_tests {
                 "{site:?}"
             );
         }
+    }
+
+    /// A layout pane whose shell does not exist is not created, raises one
+    /// error toast, and records a message naming the shell and the reason.
+    #[test]
+    fn a_layout_leaf_with_a_missing_shell_records_why() {
+        let (gui, _win) = gui_with_one_window();
+        let missing = "/nonexistent/freminal-test-shell";
+        let leaf = ResolvedLeaf {
+            id: "broken".to_owned(),
+            directory: Some(EXISTING_DIRECTORY.to_owned()),
+            command: None,
+            shell: Some(missing.to_owned()),
+            env: std::collections::HashMap::new(),
+            title: None,
+            active: true,
+        };
+        let repaint_handle = Arc::new(OnceLock::new());
+        let window_post = Arc::new(Mutex::new(WindowPostRenderer::new()));
+        let size = spawn_size_for_grid(80, 24, 8, 16);
+
+        let pane = gui.spawn_pane_from_leaf(
+            &leaf,
+            LayoutPaneSpawn {
+                repaint_handle: &repaint_handle,
+                window_post: &window_post,
+                initial_size: &size,
+                theme: EffectiveTheme::resolve(&ThemeConfig::default(), ColorScheme::Dark),
+            },
+            PaneSpawnSite::LayoutPane,
+        );
+
+        assert!(pane.is_none(), "the pane was not created");
+        assert_eq!(gui.toasts.borrow().len(), 1, "one error toast");
+        let recorded = gui
+            .last_layout_spawn_error
+            .borrow()
+            .clone()
+            .expect("the failure is recorded");
+        assert!(recorded.contains(missing), "{recorded}");
+        assert!(recorded.contains("shell"), "{recorded}");
+        assert!(recorded.contains("no such file"), "{recorded}");
     }
 }

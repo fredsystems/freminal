@@ -85,6 +85,7 @@ mod rendering;
 mod run;
 mod session;
 mod settings_dispatch;
+mod spawn_error;
 #[doc(hidden)]
 pub mod tab_bar_bench;
 mod tab_drag;
@@ -451,6 +452,13 @@ struct FreminalGui {
     /// entire GUI runs on a single thread, so `RefCell` is sufficient.
     toasts: std::cell::RefCell<toast::ToastStack>,
 
+    /// The wording of the most recent layout pane that failed to start.
+    ///
+    /// The startup catch-all panel shows it when every pane failed. A
+    /// `RefCell` for the same reason as `toasts`: `spawn_pane_from_leaf` takes
+    /// `&self`.
+    last_layout_spawn_error: std::cell::RefCell<Option<String>>,
+
     /// Session cache of transmitted OSC 99 icon data, keyed by the `g=` cache
     /// key. Populated when a notification transmits icon bytes with a `g=`; later
     /// notifications sending `g=` alone reuse the cached bytes. Bounded, with
@@ -809,6 +817,7 @@ impl FreminalGui {
             welcome: welcome_overlay,
             pending_open_keybindings: false,
             toasts: std::cell::RefCell::new(toast::ToastStack::default()),
+            last_layout_spawn_error: std::cell::RefCell::new(None),
             osc99_icon_cache: std::cell::RefCell::new(osc99::Osc99IconCache::default()),
             osc99_registry: std::cell::RefCell::new(osc99_registry),
             osc99_focus_requests: std::cell::RefCell::new(Vec::new()),
