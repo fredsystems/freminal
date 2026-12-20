@@ -219,7 +219,7 @@ pub struct Row {
     /// This is deliberately **not** a third [`RowStorage`] variant: `Row`
     /// itself has no access to `Buffer`'s block store, so it cannot
     /// self-decompress. The flag exists purely so the read-only accessors
-    /// (`cells()`/`characters()`/`cells_mut()`, via [`Row::cells_ref`] /
+    /// (`cells()`/`characters()`, via [`Row::cells_ref`] /
     /// [`Row::cells_vec_mut`]) `debug_assert!` on an accidental direct read
     /// instead of silently returning blank content — the caller must go
     /// through `Buffer::ensure_decompressed` first.
@@ -347,7 +347,7 @@ impl Row {
     /// Internal seam: ensure storage is `Live` and return a mutable reference
     /// to the backing `Vec<Cell>`. Every cell-mutating method in this file
     /// funnels through this (directly, or via [`Row::ensure_live`] /
-    /// [`Row::cells_mut`]).
+    /// [`Row::put_cell`]).
     ///
     /// This is the accessor the text insert path runs for every cell it
     /// writes, so it stays tiny and `#[inline]`: the decompaction is a call to
@@ -750,14 +750,19 @@ impl Row {
         self.cells_ref()
     }
 
-    /// Returns the cells in this row as a mutable slice.
-    ///
-    /// The caller may put any cell in the slice, including cells of blocks it
-    /// copied from another row, so the row is marked as holding a tall block:
-    /// that is the mark that makes every block check look at the cells.
-    pub fn cells_mut(&mut self) -> &mut [Cell] {
-        self.blocks = RowBlocks::Tall;
-        self.cells_vec_mut().as_mut_slice()
+    /// Replace the stored cell at `col` with `cell`, which may be a cell of a
+    /// block copied from another row. The row's block mark is raised to what
+    /// `cell` needs, and no further: a row that only ever receives plain cells
+    /// stays `Absent` and keeps off the block paths. Returns `false`, changing
+    /// nothing, when no cell is stored at `col`.
+    pub fn put_cell(&mut self, col: usize, cell: Cell) -> bool {
+        let needed = RowBlocks::of_cells(std::slice::from_ref(&cell));
+        let Some(slot) = self.cells_vec_mut().get_mut(col) else {
+            return false;
+        };
+        *slot = cell;
+        self.blocks = self.blocks.max(needed);
+        true
     }
 
     /// Returns the logical width of this row.

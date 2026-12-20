@@ -537,21 +537,33 @@ fn screen(state: &TerminalState) -> Screen {
     (rows, cursor(state))
 }
 
-/// Draw `base` as an OSC 66 sequence with `metadata`, then `selector`, either
-/// in one write or in two, on a terminal set up by `setup`.
+/// How a base and its selector reach the terminal.
+#[derive(Debug, Clone, Copy)]
+enum Writes {
+    /// The selector is inside the OSC 66 text.
+    One,
+    /// The selector arrives as ordinary text after the sequence.
+    Two,
+}
+
+/// Draw `base` as an OSC 66 sequence with `metadata`, then `selector`, in one
+/// write or in two, on a terminal set up by `setup`.
 fn base_and_selector(
     (cols, rows): (usize, usize),
     setup: &str,
     (metadata, base, selector): (&str, &str, &str),
-    split: bool,
+    writes: Writes,
 ) -> TerminalState {
     let (mut state, _rx) = make_state(cols, rows);
     feed(&mut state, setup);
-    if split {
-        feed(&mut state, &osc66(metadata, base));
-        feed(&mut state, selector);
-    } else {
-        feed(&mut state, &osc66(metadata, &format!("{base}{selector}")));
+    match writes {
+        Writes::Two => {
+            feed(&mut state, &osc66(metadata, base));
+            feed(&mut state, selector);
+        }
+        Writes::One => {
+            feed(&mut state, &osc66(metadata, &format!("{base}{selector}")));
+        }
     }
     state
 }
@@ -575,8 +587,8 @@ fn a_width_effect_gives_the_same_cells_in_one_write_or_two() {
         ] {
             for metadata in ["n=1:d=2", "n=1:d=2:v=1", "s=1:n=1:d=2"] {
                 let case = (metadata, base, selector);
-                let whole = base_and_selector(size, setup, case, false);
-                let split = base_and_selector(size, setup, case, true);
+                let whole = base_and_selector(size, setup, case, Writes::One);
+                let split = base_and_selector(size, setup, case, Writes::Two);
                 assert_eq!(
                     screen(&whole),
                     screen(&split),
@@ -622,11 +634,11 @@ fn a_later_widening_selector_overwrites_the_cell_after_the_block() {
 #[test]
 fn a_widening_selector_never_widens_an_explicit_width_or_scaled_block_in_either_write() {
     for metadata in ["w=1", "s=2", "s=2:n=1:d=3", "s=2:w=1"] {
-        for split in [false, true] {
-            let state = base_and_selector((10, 4), "", (metadata, "\u{2764}", "\u{FE0F}"), split);
+        for writes in [Writes::One, Writes::Two] {
+            let state = base_and_selector((10, 4), "", (metadata, "\u{2764}", "\u{FE0F}"), writes);
             let columns = block_at(&state, 0, 0).map(|(_, columns)| columns);
             let expected = if metadata.starts_with("s=2") { 2 } else { 1 };
-            assert_eq!(columns, Some(expected), "{metadata} split {split}");
+            assert_eq!(columns, Some(expected), "{metadata} {writes:?}");
         }
     }
 }
@@ -899,6 +911,81 @@ fn wide_text_beside_a_block_on_a_row_that_cannot_scroll_ends_without_looping() {
     // The terminal still works afterwards.
     feed(&mut state, "\x1b[1;1Hz");
     assert_eq!(text_at(&state, 0, 0), "z");
+}
+
+#[test]
+fn a_block_that_wraps_from_right_of_the_right_margin_lands_on_the_left_margin() {
+    // xterm: a cursor moved right of the right margin has no right margin until
+    // the text wraps, and a wrap returns to the left margin.
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, "\x1b[?69h\x1b[4;5s\x1b[1;20H");
+    feed(&mut state, &osc66("w=2", "a"));
+    assert_eq!(text_at(&state, 1, 3), "a");
+    assert_eq!(block_at(&state, 1, 3), Some((0, 2)));
+    assert_eq!(block_at(&state, 0, 18), None);
+}
+
+#[test]
+fn a_block_right_of_the_right_margin_that_fits_stays_on_the_line() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, "\x1b[?69h\x1b[4;5s\x1b[1;10H");
+    feed(&mut state, &osc66("w=2", "a"));
+    assert_eq!(block_at(&state, 0, 9), Some((0, 2)));
+    assert_eq!(cursor(&state), (11, 0));
+}
+
+#[test]
+fn a_block_left_of_the_left_margin_is_held_to_the_margin_span() {
+    // Margins at columns 3 and 4: the right margin applies from column 0, so a
+    // block three columns wide is wider than the line and is dropped, where one
+    // that fits the span is drawn.
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, "\x1b[?69h\x1b[4;5s\x1b[1;1H");
+    feed(&mut state, &osc66("w=3", "a"));
+    assert_eq!(block_cell_count(&state, 0), 0, "wider than the margin span");
+    feed(&mut state, &osc66("w=2", "b"));
+    assert_eq!(block_at(&state, 0, 0), Some((0, 2)));
+}
+
+#[test]
+fn a_run_of_blocks_that_cannot_be_placed_beside_a_wall_ends_with_the_wall_intact() {
+    // The cursor is below the scroll region on the last rows, which are a wall
+    // of two by two blocks. Nothing can scroll, so every later block walks the
+    // wall and wraps back to where it started: each must be discarded, and the
+    // whole sequence must not cost a full search per block.
+    let (cols, rows) = (200, 40);
+    let (mut state, _rx) = make_state(cols, rows);
+    feed(&mut state, "\x1b[1;3r");
+    feed(&mut state, &format!("\x1b[{};1H", rows - 1));
+    feed(&mut state, &osc66("s=2", &"w".repeat(cols / 2)));
+    assert_eq!(
+        block_at(&state, rows - 2, 0),
+        Some((0, 2)),
+        "the wall exists"
+    );
+    feed(&mut state, &format!("\x1b[{rows};1H"));
+    // A search per block costs seconds here; one search for the whole
+    // sequence costs milliseconds, so the bound is generous.
+    let started = std::time::Instant::now();
+    feed(&mut state, &osc66("s=2", &"a".repeat(4096)));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "placing the blocks took {:?}",
+        started.elapsed()
+    );
+
+    for y in rows - 2..rows {
+        for x in 0..cols {
+            assert_eq!(
+                offset_at(&state, y, x),
+                Some((x % 2, y - (rows - 2))),
+                "({y}, {x}) is still the wall"
+            );
+        }
+        assert_eq!(text_at(&state, y, 0), "w");
+    }
+    feed(&mut state, "\x1b[1;1Hz");
+    assert_eq!(text_at(&state, 0, 0), "z", "the terminal still works");
 }
 
 #[test]

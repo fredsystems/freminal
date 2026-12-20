@@ -28,7 +28,7 @@
 //! once it has held a tall block (`RowBlocks`), so text on a screen that never
 //! saw one takes the same path as before.
 
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
@@ -143,6 +143,16 @@ enum ScrollRoom {
     NoScroll,
 }
 
+/// Whether placing a block may have moved what the rows hold: a position the
+/// block tried before is then no longer the same place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScreenMotion {
+    /// The rows of the screen may have scrolled or been added.
+    Scrolled,
+    /// Nothing was shifted.
+    Still,
+}
+
 /// How far down a block placed on a row may reach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BlockRoom {
@@ -169,16 +179,20 @@ fn lower_row_block_end(cells: &[Cell], cols: Range<usize>) -> Option<usize> {
 impl Buffer {
     /// The `(wrap_col, wrap_start_col)` of the line a block is placed on.
     ///
-    /// With DECLRMM active and the cursor inside the left and right margins
-    /// (the column after the right margin counts: it is the pending-wrap
-    /// position), the line is the margin span. Otherwise it is the whole width.
+    /// With DECLRMM active the line ends at the right margin (the column after
+    /// it counts: it is the pending-wrap position), and a wrap returns to the
+    /// left margin. This follows xterm's `dotext` and `WrapLine`: the right
+    /// margin applies wherever the cursor is, left of the left margin included,
+    /// except that a cursor moved right of it has no right margin until the
+    /// text wraps, so the line runs to the screen edge. Without DECLRMM the
+    /// line is the whole width.
     const fn multicell_line_bounds(&self) -> (usize, usize) {
         if matches!(self.declrmm_enabled, Declrmm::Enabled) {
             let (left, right) = (self.scroll_region_left, self.scroll_region_right);
-            let x = self.cursor.pos.x;
-            if x >= left && x <= right + 1 {
-                return (right + 1, left);
+            if self.cursor.pos.x > right + 1 {
+                return (self.width, left);
             }
+            return (right + 1, left);
         }
         (self.width, 0)
     }
@@ -215,8 +229,18 @@ impl Buffer {
     ) {
         self.open_first_row();
 
+        // One budget of passes past blocks for the whole call, so a crafted run
+        // of blocks that all walk the same wall pays for it once, not once per
+        // block; see `place_multicell_block`.
+        let mut skips_left = self
+            .width
+            .saturating_add(1)
+            .saturating_mul(self.height.saturating_add(1));
         for block in blocks {
-            self.place_multicell_block(sizing, *block, insert_mode);
+            if skips_left == 0 {
+                break;
+            }
+            self.place_multicell_block(sizing, *block, insert_mode, &mut skips_left);
         }
         // PTY always at scroll_offset=0; return value is always 0 here.
         let _ = self.enforce_scrollback_limit(0);
@@ -233,7 +257,22 @@ impl Buffer {
     }
 
     /// Place one block; see [`Buffer::insert_multicells`].
-    fn place_multicell_block(&mut self, sizing: TextSizing, block: MulticellBlock, irm: Irm) {
+    ///
+    /// Each pass either places the block or moves the cursor past a block that
+    /// is in the way, to the right or to a later line. Passes that move past a
+    /// block are the only ones that can repeat, and they are bounded twice:
+    /// each spends one of `skips_left`, which `insert_multicells` sets to the
+    /// number of cells on the screen plus a line for the whole call; and a pass
+    /// that comes back to a position this block already tried, with no scroll
+    /// since, would repeat for ever, so the block is discarded at once. Every
+    /// other pass places the block or discards it.
+    fn place_multicell_block(
+        &mut self,
+        sizing: TextSizing,
+        block: MulticellBlock,
+        irm: Irm,
+        skips_left: &mut usize,
+    ) {
         let Some(origin) = MulticellGeometry::origin(sizing, block.width) else {
             return;
         };
@@ -242,30 +281,32 @@ impl Buffer {
             return;
         }
 
-        // Each pass either places the block or moves the cursor past a block
-        // that is in the way, to the right or to a later line; the bound is
-        // the number of cells on the screen, plus a line, so it is never
-        // reached unless the screen is a wall of such blocks.
-        let steps = self
-            .width
-            .saturating_add(1)
-            .saturating_mul(self.height.saturating_add(1));
-        for _ in 0..steps {
+        // Positions of the top-left cell tried since the screen last scrolled.
+        let mut tried: HashSet<(usize, usize)> = HashSet::new();
+        loop {
             let Some(fit) = self.fit_block_top(columns, rows) else {
                 return;
             };
             self.push_missing_insert_row(fit.row_idx, fit.col, fit.wrap_start_col);
-            let Some(top) = self.make_room_below(fit.row_idx, rows) else {
+            let Some((top, room)) = self.make_room_below(fit.row_idx, rows) else {
                 return;
             };
-            if let Some(resume) = self.block_lower_row_end(top, rows, fit.col, columns) {
-                if self.skip_past_block(top, resume, columns).is_none() {
-                    return;
-                }
-                continue;
+            if room == ScreenMotion::Scrolled {
+                tried.clear();
             }
-            self.draw_block(top, fit.col, origin, block, irm);
-            return;
+            let Some(resume) = self.block_lower_row_end(top, rows, fit.col, columns) else {
+                self.draw_block(top, fit.col, origin, block, irm);
+                return;
+            };
+            if !tried.insert((top, fit.col)) || *skips_left == 0 {
+                return;
+            }
+            *skips_left = skips_left.saturating_sub(1);
+            match self.skip_past_block(top, resume, columns) {
+                None => return,
+                Some(ScreenMotion::Scrolled) => tried.clear(),
+                Some(ScreenMotion::Still) => {}
+            }
         }
     }
 
@@ -345,7 +386,7 @@ impl Buffer {
     ///
     /// Outside the scroll region nothing scrolls: a block that reaches past the
     /// bottom of the screen is moved up instead.
-    fn make_room_below(&mut self, row_idx: usize, rows: usize) -> Option<usize> {
+    fn make_room_below(&mut self, row_idx: usize, rows: usize) -> Option<(usize, ScreenMotion)> {
         let room = self.block_room(row_idx);
         if rows > room.region_rows {
             return None;
@@ -363,10 +404,15 @@ impl Buffer {
         } else {
             self.scroll_for_block(row_idx, room, missing)?
         };
+        let motion = if missing > 0 && room.scroll == ScrollRoom::Region {
+            ScreenMotion::Scrolled
+        } else {
+            ScreenMotion::Still
+        };
         while self.rows.len() < top + rows {
             self.push_row(RowOrigin::HardBreak, RowJoin::NewLogicalLine);
         }
-        Some(top)
+        Some((top, motion))
     }
 
     /// Scroll the region the block is in up by `missing` rows, as that many line
@@ -427,8 +473,14 @@ impl Buffer {
     /// Move the cursor on `row_idx` to `resume`, past a block that is in the
     /// way of one of `columns` columns. When too little room is left on the
     /// line, it goes to the start of the next line instead, whatever DECAWM
-    /// says. `None` when the block cannot be placed on that line.
-    fn skip_past_block(&mut self, row_idx: usize, resume: usize, columns: usize) -> Option<()> {
+    /// says. `None` when the block cannot be placed on that line; otherwise
+    /// whether the move may have shifted the rows.
+    fn skip_past_block(
+        &mut self,
+        row_idx: usize,
+        resume: usize,
+        columns: usize,
+    ) -> Option<ScreenMotion> {
         self.cursor.pos.x = resume;
         self.cursor.pos.y = row_idx;
         let (base_wrap_col, base_wrap_start_col) = self.multicell_line_bounds();
@@ -438,15 +490,21 @@ impl Buffer {
             base_wrap_start_col,
         );
         if resume + columns <= wrap_col.min(self.width) {
-            return Some(());
+            return Some(ScreenMotion::Still);
         }
         let landing_span =
             self.landing_row_span_for_wrap(row_idx, base_wrap_col, base_wrap_start_col);
         if columns > landing_span {
             return None;
         }
+        // A wrap onto a fresh row pushes or scrolls; one onto an existing row
+        // only moves the cursor.
+        let motion = match self.wrap_landing_row(row_idx) {
+            WrapLanding::Fresh => ScreenMotion::Scrolled,
+            WrapLanding::Existing(_) => ScreenMotion::Still,
+        };
         self.advance_row_for_wrap(row_idx, wrap_start_col);
-        Some(())
+        Some(motion)
     }
 
     /// Write a block whose top row is on `top`, at `col`, once its place is
@@ -769,8 +827,12 @@ impl Buffer {
 
     /// Erase the blocks a scroll of the rows `first..=last` by `count` lines
     /// would tear, before the scroll (SU, SD, LF, IND, RI, a wrap at the
-    /// bottom margin). A scroll up of the whole screen moves blocks intact,
-    /// partly into the scrollback, and is left alone.
+    /// bottom margin). A scroll up of the whole screen is left alone, and the
+    /// two ways it happens differ: LF, IND and a wrap at the bottom push the
+    /// top row into the scrollback, so a block that reaches it is kept whole
+    /// (its top rows in the scrollback, the rest on the screen). SU drops the
+    /// top row without keeping it, so a block that reaches it keeps only its
+    /// lower rows, as it does when scrollback eviction removes its top row.
     #[inline]
     pub(in crate::buffer) fn erase_blocks_torn_by_scroll(
         &mut self,
@@ -1459,6 +1521,80 @@ mod tests {
         assert_eq!(buf.rows[2].blocks(), RowBlocks::Tall);
         assert_eq!(buf.rows[3].blocks(), RowBlocks::Tall);
         assert_eq!(buf.rows[1].blocks(), RowBlocks::Absent);
+    }
+
+    /// A 20 by 6 buffer with DECLRMM margins at columns 2 to 8 and four lines
+    /// of plain text on rows 0 to 3.
+    fn declrmm_buffer_of_text() -> Buffer {
+        let mut buf = Buffer::new(20, 6);
+        for row in 0..4 {
+            buf.set_cursor_pos(Some(0), Some(row));
+            buf.insert_text(&[TChar::Ascii(b'x'); 12]);
+        }
+        buf.declrmm_enabled = Declrmm::Enabled;
+        buf.scroll_region_left = 2;
+        buf.scroll_region_right = 8;
+        buf
+    }
+
+    /// A 20 by 4 buffer with a block two rows tall on rows 0 and 1, and the
+    /// cursor on the last row.
+    fn buffer_with_block_on_the_top_rows() -> Buffer {
+        let mut buf = Buffer::new(20, 4);
+        buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
+        buf.set_cursor_pos(Some(0), Some(3));
+        buf
+    }
+
+    #[test]
+    fn a_line_feed_at_the_bottom_keeps_a_block_whole_with_its_top_row_in_the_scrollback() {
+        let mut buf = buffer_with_block_on_the_top_rows();
+        buf.handle_lf();
+        assert_eq!(geometries(&buf).len(), 4, "both rows of the block remain");
+        assert_eq!(buf.rows[0].blocks(), RowBlocks::Tall);
+        assert!(
+            buf.rows[0]
+                .cells()
+                .iter()
+                .filter_map(Cell::multicell)
+                .all(|geometry| geometry.dy() == 0),
+            "the top row went into the scrollback"
+        );
+    }
+
+    #[test]
+    fn scroll_up_on_the_whole_screen_drops_the_top_row_and_keeps_only_the_lower_rows_of_a_block() {
+        let mut buf = buffer_with_block_on_the_top_rows();
+        buf.scroll_region_up_n(1);
+        let kept = geometries(&buf);
+        assert_eq!(kept.len(), 2, "only the lower row of the block is left");
+        assert!(kept.iter().all(|geometry| geometry.dy() == 1));
+        assert_eq!(buf.rows.len(), 4, "nothing went into the scrollback");
+    }
+
+    #[test]
+    fn a_column_scroll_of_plain_rows_leaves_them_marked_free_of_blocks() {
+        let mut buf = declrmm_buffer_of_text();
+        buf.scroll_slice_up_columns(0, 3, 2, 8);
+        buf.scroll_slice_down_columns(0, 3, 2, 8);
+        for row in 0..4 {
+            assert_eq!(buf.rows[row].blocks(), RowBlocks::Absent, "row {row}");
+        }
+    }
+
+    #[test]
+    fn a_column_scroll_marks_the_rows_that_receive_a_block_cell() {
+        let mut buf = declrmm_buffer_of_text();
+        buf.set_cursor_pos(Some(3), Some(1));
+        buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
+        buf.scroll_slice_up_columns(0, 3, 2, 8);
+        assert_marks_cover_cells(&buf);
+        assert_eq!(
+            buf.rows[0].blocks(),
+            RowBlocks::Tall,
+            "received a block cell"
+        );
+        assert_eq!(buf.rows[3].blocks(), RowBlocks::Absent, "received none");
     }
 
     #[test]

@@ -48,9 +48,21 @@ pub const MAX_TEXT_SIZING_METADATA_BYTES: usize = 256;
 /// allowance covers a key given more than once.
 pub const MAX_TEXT_SIZING_KEYS: usize = 16;
 
-/// The bytes of an OSC 66 body that are neither metadata nor text: the
-/// selector `66;` and the `;` that ends the metadata.
-pub const OSC_TEXT_SIZING_SELECTOR_BYTES: usize = "66;;".len();
+/// The most bytes the OSC number of an OSC 66 body may take.
+///
+/// The number is read as a `u16`, which accepts a leading `+` and any count of
+/// leading zeros, so `0066` and `+66` are OSC 66 too. Sixteen bytes is a `+` and
+/// fifteen digits:
+/// `66` with thirteen zeros of padding, far more than any real sender writes.
+/// The allowance is fixed, so the cap below stays a constant however the
+/// number is padded; a number longer than this eats into the metadata and text
+/// room and can push a sequence over the cap.
+pub const MAX_OSC_TEXT_SIZING_NUMBER_BYTES: usize = 16;
+
+/// The bytes of an OSC 66 body that are neither metadata nor text: the number
+/// (at most [`MAX_OSC_TEXT_SIZING_NUMBER_BYTES`]), the `;` after it and the `;`
+/// that ends the metadata.
+pub const OSC_TEXT_SIZING_SELECTOR_BYTES: usize = MAX_OSC_TEXT_SIZING_NUMBER_BYTES + ";;".len();
 
 /// Maximum size of the body of an OSC 66 sequence, in bytes: the selector,
 /// the largest metadata and the largest text.
@@ -195,7 +207,7 @@ mod tests {
     fn caps_are_consistent() {
         assert_eq!(MAX_TEXT_SIZING_TEXT_BYTES, 4096);
         assert_eq!(MAX_TEXT_SIZING_METADATA_BYTES, 256);
-        assert_eq!(MAX_OSC_TEXT_SIZING_BYTES, 4 + 256 + 4096);
+        assert_eq!(MAX_OSC_TEXT_SIZING_BYTES, 16 + 2 + 256 + 4096);
         assert!("s=7:w=7:n=14:d=15:v=2:h=2".len() < 40);
     }
 

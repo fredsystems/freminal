@@ -2731,7 +2731,7 @@ mod tests {
 
     #[test]
     fn text_sizing_cap_is_its_selector_metadata_and_text() {
-        assert_eq!(MAX_OSC_TEXT_SIZING_BYTES, 4 + 256 + 4096);
+        assert_eq!(MAX_OSC_TEXT_SIZING_BYTES, 16 + 2 + 256 + 4096);
         // The cap is past the smallest cap, so classification is exercised.
         const {
             assert!(MAX_OSC_TEXT_SIZING_BYTES > MAX_OSC_PROGRAM_STATUS_BYTES);
@@ -2750,6 +2750,36 @@ mod tests {
         assert_eq!(text.len(), 4096);
         assert_eq!(sizing.scale.get(), 7);
         assert_eq!(sizing.width.get(), 7);
+    }
+
+    #[test]
+    fn a_padded_number_with_the_widest_metadata_and_longest_text_is_accepted() {
+        // The longest number the cap allows: a `+` and fifteen digits.
+        for number in ["0066", "+000000000000066", "0000000000000066"] {
+            let metadata = format!("s={}2", "0".repeat(256 - 3));
+            let mut bytes = format!("\x1b]{number};{metadata};").into_bytes();
+            bytes.extend(std::iter::repeat_n(b'a', 4096));
+            bytes.push(0x07);
+            let output = FreminalAnsiParser::new().push(&bytes);
+            assert!(
+                matches!(
+                    output.as_slice(),
+                    [TerminalOutput::OscResponse(AnsiOscType::TextSizing(..))]
+                ),
+                "{number}: {output:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_number_padded_past_the_allowance_is_dropped_when_the_rest_is_full() {
+        // Metadata padded to its own cap, so the number is the only slack.
+        let metadata = format!("s={}2", "0".repeat(256 - 3));
+        let number = format!("{}66", "0".repeat(16));
+        let mut bytes = format!("\x1b]{number};{metadata};").into_bytes();
+        bytes.extend(std::iter::repeat_n(b'a', 4096));
+        bytes.push(0x07);
+        assert_eq!(FreminalAnsiParser::new().push(&bytes), []);
     }
 
     #[test]

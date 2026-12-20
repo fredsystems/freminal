@@ -2455,7 +2455,12 @@ becomes a scheduled `104.CN` entry.
   `multicell/mod.rs` and tests. Approach: one budget shared by the whole call, plus discarding a
   block at once when a pass returns to a (row, column) it already tried. Verification: a
   worst-case test (the wall, 4096 blocks) that finishes in bounded work, plus the existing
-  placement tests. Scheduling: before the final review.
+  placement tests. Scheduling: before the final review. **Done (2026-12-19).** One budget of
+  `(W+1)(H+1)` passes covers the whole `insert_multicells` call, and once it runs out the
+  remaining blocks are discarded. `place_multicell_block` also discards a block as soon as a
+  pass returns to a (row, column) it already tried. The tried set is cleared when the screen
+  scrolls: `make_room_below` and `skip_past_block` return a `ScreenMotion`. The worst-case test
+  (a 200×40 wall and 4096 blocks) takes 0.018 s, against 9.1 s before.
 - **104.C19 — Drawing cost grows with the length of a block's text.** Surface: 104.19 (R2). A
   `w≠0` block keeps up to 4096 bytes. Every row slice emits every glyph, and each glyph is
   rasterised at the unshrunk size. A screen of `w=1` blocks with 4096-byte text emits
@@ -2480,20 +2485,37 @@ becomes a scheduled `104.CN` entry.
   and on RIS and ED 3, or keep reference counts. Stop and report if this needs an
   architectural change. Verification: a test that rewrites a long block many times past the
   budget and still draws, plus the compaction round-trip tests. Scheduling: before the final
-  review.
+  review. **Investigated (2026-12-19); raised with the orchestrator.**
+  - The cluster table is append-only by design ("never shrinks"), so ordinary clusters have the
+    same limit. Their fallback is U+FFFD, while a block's text vanishes.
+  - Cluster ids live in live cells, `CompactRow` bytes, LZ4-compressed scrollback, snapshots
+    the GUI holds, and saved state. The table is shared with the GUI through `ClusterTableView`.
+  - A correct sweep must decompress all compressed scrollback and coordinate with
+    GUI-held snapshots. That is an architectural change, so it was not implemented.
+  - Options:
+    - (a) Reference counts or a generation mark at the idle tick, with a decompress pass and a
+      GUI snapshot epoch.
+    - (b) Block text in its own table, reclaimed on RIS, ED 3 or empty scrollback. This does
+      not fix a long session.
+    - (c) A per-pane cap with an eviction policy for `w≠0` texts.
 - **104.C22 — A scroll with DECLRMM marks every row it touches as holding tall blocks.**
   Surface: 104.19 (R5). `Row::cells_mut` (`row.rs`), used only by the column-copy scroll in
   `scroll.rs`, sets the marker to `Tall` unconditionally. Those rows then take the cold block
   paths for ever. Scope: `row.rs`, `scroll.rs`. Approach: derive the marker from the copied
   cells, or from the source rows. Verification: a test that the marker stays `Absent` after a
   DECLRMM scroll of plain rows, and the block scroll tests. Scheduling: before the final review.
+  **Done (2026-12-19).** `cells_mut` is replaced by `Row::put_cell`, which raises the marker only
+  as far as the cell needs. There are tests for plain rows (marker stays `Absent`) and for rows
+  that receive a block cell.
 - **104.C23 — SU on the full screen does not move blocks into the scrollback.** Surface: 104.19
   (R6). SU is exempted as if its rows went to history, but `scroll_slice_up` drops the top
   row, so a tall block keeps only its lower rows. That state is tolerated (eviction produces
   it too), but the reference and a comment say these scrolls move blocks "partly into
   scrollback". Scope: the comment in `multicell/mod.rs`, `KITTY_PROTOCOL_REFERENCE.md`, a test.
   Approach: correct the wording and pin the behaviour. Verification: the test. Scheduling:
-  before the final review.
+  before the final review. **Done (2026-12-19).** The comment is corrected. Two tests pin the
+  behaviour: LF keeps a block whole, with its top row in the scrollback, and SU leaves only the
+  block's lower rows.
 - **104.C24 — Smaller review items (104.19 R10–R14).**
   - R10: the test helper's `split: bool` becomes a two-value enum.
   - R11: `MAX_OSC_TEXT_SIZING_BYTES` refuses a zero-padded selector with long metadata and full
@@ -2505,7 +2527,26 @@ becomes a scheduled `104.CN` entry.
   - R13: segment a block's text once per cache miss, not twice.
   - R14: test a block's cursor with a fold above it.
 
-  Scheduling: before the final review.
+  Scheduling: before the final review. **R10–R12 done (2026-12-19):**
+  - R10: `enum Writes { One, Two }`.
+  - R11: the cap allows a 16-byte number (`+` and 15 digits), so it is 4370 bytes. There are
+    tests for the widest accepted sequence and for padding past the allowance.
+  - R12: blocks follow xterm (`charproc.c`, `dotext`/`WrapLine`). The right margin applies
+    unless the cursor is right of it; then the line runs to the screen edge, and a wrap goes
+    to the left margin. Three tests.
+
+  R13 and R14 are with the GUI fixes.
+- **104.C25 — Ordinary text right of the right margin wraps at the margin (pre-existing).**
+  Surface: 104.C24 R12. xterm's `dotext` uses the screen's last column as the right edge while
+  the cursor is right of the right margin ("the right-margin is ineffective until the text
+  (may) wrap and get within the margins"). `insert_clusters` (`buffer/mod.rs`) wraps at the
+  margin whenever DECLRMM is on, and `writing_outside_the_margins_cannot_reach_the_screen_edge`
+  (`reverse_wrap_tests.rs`) pins that. Blocks now follow xterm, so the two disagree. Impact: rare
+  (DECLRMM with the cursor right of the margin), but text and blocks wrap at different columns.
+  Scope: the line bounds in `insert_clusters`, and that test. Approach: use the same bounds as
+  `multicell_line_bounds`, and reverse the test to xterm's behaviour. Verification: the
+  reverse-wrap tests, the vttest suite, and ordinary insert Ir within 1 %. Scheduling: Task 104,
+  after 104.C19–C20, so blocks and text agree before merge.
 - **104.C15 — kitty master changes not tracked anywhere.** Surface: 104.18b (master delta).
   Task 191's stub (`PLAN_VERSION_130_4.md`) lists only bidi and partial draw. These are missing:
   - the rewritten IL rule, which keeps blocks partly scrolled off the screen bottom (conflicts

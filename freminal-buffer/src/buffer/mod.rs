@@ -9122,11 +9122,14 @@ mod resize_and_insert_tests {
         // Insert enough text to have cells at indices 0-4.
         buf.insert_text(&t("ABXYZ"));
         // Manually overwrite cell 2 with NewLine.
-        buf.rows[0].cells_mut()[2] = Cell::new(
-            TChar::NewLine,
-            FormatTag::default(),
-            CellWidth::Single,
-            WidthSource::Natural,
+        buf.rows[0].put_cell(
+            2,
+            Cell::new(
+                TChar::NewLine,
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
         );
 
         let text = buf.extract_text(RowNumber::new(0), 0, RowNumber::new(0), 9);

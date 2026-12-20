@@ -559,16 +559,16 @@ impl Buffer {
                 .collect();
             let row = &mut self.rows[row_idx];
             // Ensure storage.
-            if row.cells_mut().len() < right_col + 1 {
+            if row.cells().len() < right_col + 1 {
                 let width = row.width();
-                while row.cells_mut().len() < (right_col + 1).min(width) {
+                while row.cells().len() < (right_col + 1).min(width) {
                     row.cells_mut_push(Cell::blank_with_tag(FormatTag::default()));
                 }
             }
             for (offset, cell) in src_cells.into_iter().enumerate() {
                 let dst = left_col + offset;
-                if dst <= right_col && dst < row.cells().len() {
-                    row.cells_mut()[dst] = cell;
+                if dst <= right_col {
+                    row.put_cell(dst, cell);
                 }
             }
             row.mark_dirty();
@@ -610,16 +610,16 @@ impl Buffer {
                 .map(|col| self.rows[row_idx - 1].resolve_cell(col))
                 .collect();
             let row = &mut self.rows[row_idx];
-            if row.cells_mut().len() < right_col + 1 {
+            if row.cells().len() < right_col + 1 {
                 let width = row.width();
-                while row.cells_mut().len() < (right_col + 1).min(width) {
+                while row.cells().len() < (right_col + 1).min(width) {
                     row.cells_mut_push(Cell::blank_with_tag(FormatTag::default()));
                 }
             }
             for (offset, cell) in src_cells.into_iter().enumerate() {
                 let dst = left_col + offset;
-                if dst <= right_col && dst < row.cells().len() {
-                    row.cells_mut()[dst] = cell;
+                if dst <= right_col {
+                    row.put_cell(dst, cell);
                 }
             }
             row.mark_dirty();
