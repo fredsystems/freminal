@@ -57,6 +57,8 @@ use freminal_common::buffer_states::{
 mod alt_wrap_below_margin_tests;
 mod attach;
 #[cfg(test)]
+mod block_url_tests;
+#[cfg(test)]
 mod cluster_table_tests;
 mod command_block_log;
 mod compression;

@@ -3148,7 +3148,17 @@ fn byte_range_to_char_range(
             .copied()
             .map_or(0, |c| c.saturating_add(1))
     } else {
-        *byte_to_char.get(byte_end)?
+        let next = *byte_to_char.get(byte_end)?;
+        // A match that stops inside one entry (the text of a block is several
+        // bytes in a single entry) takes that entry whole, as a match that
+        // starts inside one does. This reads two map entries per match, never
+        // per cell.
+        let inside_entry = byte_end > byte_start && byte_to_char.get(byte_end - 1) == Some(&next);
+        if inside_entry {
+            next.saturating_add(1)
+        } else {
+            next
+        }
     };
 
     let char_start = usize::try_from(start_u32).ok()?;

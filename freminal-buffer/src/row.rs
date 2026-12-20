@@ -17,7 +17,7 @@ use freminal_common::buffer_states::{
 
 use crate::{
     cell::{Cell, CellRole, natural_cluster},
-    compact_row::CompactRow,
+    compact_row::{CompactRow, MAX_COMPACT_ROW_WIDTH},
     response::InsertResponse,
 };
 
@@ -446,10 +446,13 @@ impl Row {
     /// Returns `false` (no-op) when the row is already compact, `true` when
     /// the row was converted.
     ///
+    /// A row wider than [`MAX_COMPACT_ROW_WIDTH`] columns (wider than any
+    /// terminal) is left as it is and reports `false`.
+    ///
     /// Compact rows are never mutated in place: every mutating method
     /// decompacts back to `Live` first via [`Row::ensure_live`].
     pub fn compact(&mut self) -> bool {
-        if self.is_compact() {
+        if self.is_compact() || self.max_width() > MAX_COMPACT_ROW_WIDTH {
             return false;
         }
         let compact = CompactRow::from_row(self);

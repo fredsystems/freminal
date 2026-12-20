@@ -286,10 +286,25 @@ fn decode_geometries(
     Some(Box::new(GeometryTable(geometries)))
 }
 
+/// The widest row, in columns, that a [`CompactRow`] holds.
+///
+/// It is `u16::MAX`, the largest column count the kernel's window size
+/// (`TIOCSWINSZ`) carries, which is also the largest the PTY layer accepts for
+/// a terminal (a larger size is refused there). [`Row::compact`] leaves a
+/// wider row as it is, and decoding refuses a width above it, so no width is
+/// ever clamped to fit.
+pub const MAX_COMPACT_ROW_WIDTH: usize = 65_535;
+
 impl CompactRow {
-    /// Build a `CompactRow` from `row`. Every row is representable.
+    /// Build a `CompactRow` from `row`. Every row no wider than
+    /// [`MAX_COMPACT_ROW_WIDTH`] is representable; [`Row::compact`] never
+    /// passes a wider one.
     #[must_use]
     pub fn from_row(row: &Row) -> Self {
+        debug_assert!(
+            row.max_width() <= MAX_COMPACT_ROW_WIDTH,
+            "a row wider than the widest terminal cannot be compacted"
+        );
         let cells = row.cells();
 
         let mut chars = Vec::with_capacity(cells.len());
@@ -583,7 +598,12 @@ impl CompactRow {
             class_runs.push((class, len));
         }
 
-        let width = u32::value_from(read_u64(bytes, &mut pos)?).unwrap_or(u32::MAX);
+        // A width past the widest terminal is malformed input, not a width to
+        // clamp.
+        let width = u32::value_from(read_u64(bytes, &mut pos)?).ok()?;
+        if usize::value_from(width).map_or(true, |w| w > MAX_COMPACT_ROW_WIDTH) {
+            return None;
+        }
         let origin = decode_row_origin(read_u8(bytes, &mut pos)?)?;
         let join = decode_row_join(read_u8(bytes, &mut pos)?)?;
         let line_width = decode_line_width(read_u8(bytes, &mut pos)?)?;
@@ -2109,6 +2129,71 @@ mod tests {
     fn a_row_stays_128_bytes() {
         assert!(size_of::<Row>() <= 128, "Row is {} bytes", size_of::<Row>());
         assert!(size_of::<CompactRow>() <= 88, "CompactRow grew");
+    }
+
+    /// The offset of the 8-byte width in the bytes of a row with no block: it
+    /// is followed by the origin, join and line-width bytes alone.
+    fn width_offset(bytes: &[u8]) -> usize {
+        bytes.len() - (8 + 3)
+    }
+
+    #[test]
+    fn from_bytes_rejects_a_width_past_the_widest_terminal() {
+        let row = ascii_row(10, "abc", &FormatTag::default());
+        let bytes = CompactRow::from_row(&row).to_bytes();
+        let at = width_offset(&bytes);
+        let cap = u64::try_from(MAX_COMPACT_ROW_WIDTH).unwrap();
+        for width in [
+            cap + 1,
+            u64::from(u32::MAX),
+            u64::from(u32::MAX) + 1,
+            u64::MAX,
+        ] {
+            let mut broken = bytes.clone();
+            broken[at..at + 8].copy_from_slice(&width.to_le_bytes());
+            assert!(
+                CompactRow::from_bytes(&broken).is_none(),
+                "width {width} is malformed"
+            );
+        }
+        let mut widest = bytes;
+        widest[at..at + 8].copy_from_slice(&cap.to_le_bytes());
+        let (decoded, _) = CompactRow::from_bytes(&widest).unwrap();
+        assert_eq!(decoded.to_row().max_width(), MAX_COMPACT_ROW_WIDTH);
+    }
+
+    #[test]
+    fn ordinary_widths_round_trip_with_the_same_bytes() {
+        for width in [10, 80, 200, 4096, MAX_COMPACT_ROW_WIDTH] {
+            let row = ascii_row(width, "abc", &FormatTag::default());
+            let bytes = CompactRow::from_row(&row).to_bytes();
+            let at = width_offset(&bytes);
+            assert_eq!(
+                bytes[at..at + 8],
+                u64::try_from(width).unwrap().to_le_bytes(),
+                "width {width} is written as it is"
+            );
+            let (decoded, used) = CompactRow::from_bytes(&bytes).unwrap();
+            assert_eq!(used, bytes.len());
+            assert_eq!(decoded.to_bytes(), bytes, "width {width}");
+            assert_eq!(decoded.to_row().max_width(), width);
+        }
+    }
+
+    #[test]
+    fn the_widest_compactable_row_is_the_widest_pty_size() {
+        assert_eq!(MAX_COMPACT_ROW_WIDTH, usize::from(u16::MAX));
+    }
+
+    #[test]
+    fn a_row_wider_than_the_widest_terminal_stays_live() {
+        let mut row = Row::new(MAX_COMPACT_ROW_WIDTH + 1);
+        assert!(!row.compact());
+        assert!(!row.is_compact());
+        assert_eq!(row.max_width(), MAX_COMPACT_ROW_WIDTH + 1);
+
+        let mut widest = Row::new(MAX_COMPACT_ROW_WIDTH);
+        assert!(widest.compact());
     }
 
     #[test]

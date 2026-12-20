@@ -942,11 +942,13 @@ fn a_block_moved_past_one_that_ends_right_of_the_margin_keeps_the_margin_line() 
     let (mut state, _rx) = make_state(20, 6);
     feed(&mut state, "\x1b[1;8H");
     feed(&mut state, &osc66("s=2", "a"));
-    feed(&mut state, "\x1b[?69h\x1b[4;8s\x1b[1;7H");
+    // The new block starts on the old block's second row, so it is moved past
+    // the old block rather than replacing it.
+    feed(&mut state, "\x1b[?69h\x1b[4;8s\x1b[2;7H");
     feed(&mut state, &osc66("s=2", "b"));
-    assert_eq!(text_at(&state, 0, 9), " ", "not placed right of the margin");
-    assert_eq!(text_at(&state, 1, 3), "b");
-    assert_eq!(block_at(&state, 1, 3), Some((0, 2)));
+    assert_eq!(text_at(&state, 1, 9), " ", "not placed right of the margin");
+    assert_eq!(text_at(&state, 2, 3), "b");
+    assert_eq!(block_at(&state, 2, 3), Some((0, 2)));
 }
 
 // A pending wrap at the right margin is stored as the cursor being in the
@@ -1074,27 +1076,29 @@ fn a_tall_block_outside_the_region_is_moved_up_over_normal_rows() {
 #[test]
 fn a_run_of_blocks_that_cannot_be_placed_beside_a_wall_ends_with_the_wall_intact() {
     // The cursor is below the scroll region on the last rows, which are a wall
-    // of two by two blocks. Nothing can scroll, so every later block walks the
-    // wall and wraps back to where it started: each must be discarded. The work
-    // bound is asserted where the passes can be counted, in the buffer's tests.
-    let (cols, rows) = (200, 40);
+    // of three by three blocks. Nothing can scroll, and a two by two block
+    // moved up to the last two rows meets the wall below its top row only, so
+    // every later block walks the wall and wraps back to where it started: each
+    // must be discarded. The work bound is asserted where the passes can be
+    // counted, in the buffer's tests.
+    let (cols, rows) = (198, 40);
     let (mut state, _rx) = make_state(cols, rows);
     feed(&mut state, "\x1b[1;3r");
-    feed(&mut state, &format!("\x1b[{};1H", rows - 1));
-    feed(&mut state, &osc66("s=2", &"w".repeat(cols / 2)));
+    feed(&mut state, &format!("\x1b[{};1H", rows - 2));
+    feed(&mut state, &osc66("s=3", &"w".repeat(cols / 3)));
     assert_eq!(
-        block_at(&state, rows - 2, 0),
-        Some((0, 2)),
+        block_at(&state, rows - 3, 0),
+        Some((0, 3)),
         "the wall exists"
     );
     feed(&mut state, &format!("\x1b[{rows};1H"));
     feed(&mut state, &osc66("s=2", &"a".repeat(4096)));
 
-    for y in rows - 2..rows {
+    for y in rows - 3..rows {
         for x in 0..cols {
             assert_eq!(
                 offset_at(&state, y, x),
-                Some((x % 2, y - (rows - 2))),
+                Some((x % 3, y - (rows - 3))),
                 "({y}, {x}) is still the wall"
             );
         }
@@ -1376,12 +1380,16 @@ fn ich_erases_a_block_the_cursor_falls_inside() {
 }
 
 #[test]
-fn ich_erases_a_block_the_last_inserted_cell_falls_inside() {
-    // Three cells opened at column 3 end on the block's first cell, so the
-    // block is split there.
+fn ich_moves_a_block_the_last_inserted_cell_lands_beside_intact() {
+    // Three cells opened at column 3 end on the block's first cell. An
+    // insertion cuts only before the cursor, so the cells after it, the whole
+    // block, move together.
     let mut state = with_block(5, 3, "\x1b[1;3H");
     feed(&mut state, "\x1b[3@");
-    assert_eq!(block_cell_count(&state, 0), 0);
+    assert_eq!(block_at(&state, 0, 7), Some((0, 3)));
+    assert_eq!(block_at(&state, 0, 9), Some((2, 3)));
+    assert_eq!(block_cell_count(&state, 0), 3);
+    assert_eq!(text_at(&state, 0, 7), "X");
 }
 
 #[test]

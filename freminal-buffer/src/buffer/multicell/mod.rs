@@ -175,10 +175,14 @@ struct BlockRoom {
 /// The column after the right edge of the first lower-row cell of a block in
 /// `cols` of `cells`: where to resume to get past that block. `None` when no
 /// cell in `cols` is a lower-row cell.
-fn lower_row_block_end(cells: &[Cell], cols: Range<usize>) -> Option<usize> {
+///
+/// `rows_above` is how many rows of the write that covers `cols` lie above this
+/// row (0 for text, which is one row). A block whose top row is among those rows
+/// is not skipped: the write covers its top row too, which replaces the block.
+fn lower_row_block_end(cells: &[Cell], cols: Range<usize>, rows_above: usize) -> Option<usize> {
     cols.into_iter().find_map(|col| {
         let geometry = cells.get(col).and_then(Cell::multicell)?;
-        (geometry.dy() > 0)
+        (usize::from(geometry.dy()) > rows_above)
             .then(|| col.saturating_sub(usize::from(geometry.dx())) + geometry.columns())
     })
 }
@@ -393,15 +397,21 @@ impl Buffer {
         if rows > 1 {
             // Every row the block ends up on, checked before anything moves:
             // outside the scroll region a block that reaches past the bottom is
-            // moved up, so its rows start above `row_idx`. In the region the
-            // rows scroll up with their widths, so `row_idx..` is the extent.
-            let first = match room.scroll {
-                ScrollRoom::NoScroll => {
-                    row_idx.saturating_sub((row_idx + rows - 1).saturating_sub(room.bottom_idx))
+            // moved up, so its rows start above `row_idx`. In the region, whole
+            // rows scroll up with their widths, so `row_idx..` is the extent; a
+            // scroll confined to the left and right margins moves only cells,
+            // each destination row keeps its own width, and the extent is the
+            // rows the block lands on.
+            let moved_up = (row_idx + rows - 1).saturating_sub(room.bottom_idx);
+            let (first, last) = match room.scroll {
+                ScrollRoom::Region if !self.scroll_keeps_row_widths() => {
+                    (row_idx, (row_idx + rows - 1).min(room.bottom_idx))
                 }
-                ScrollRoom::Region => row_idx,
+                ScrollRoom::Region | ScrollRoom::NoScroll => {
+                    let first = row_idx.saturating_sub(moved_up);
+                    (first, first + rows - 1)
+                }
             };
-            let last = (row_idx + rows - 1).min(room.bottom_idx);
             if (first..=last).any(|idx| self.row_is_double_width(idx)) {
                 return None;
             }
@@ -422,6 +432,18 @@ impl Buffer {
             self.push_row(RowOrigin::HardBreak, RowJoin::NewLogicalLine);
         }
         Some((top, motion))
+    }
+
+    /// Whether the scroll that line feeds at the bottom margin make moves only
+    /// the cells between the left and right margins, so every row keeps its own
+    /// width (DECDWL, DECDHL) instead of moving with its cells. DECLRMM
+    /// confines the scroll; the one exception is a primary screen whose region
+    /// is the whole screen, where a line feed pushes a whole new row.
+    fn scroll_keeps_row_widths(&self) -> bool {
+        let whole_screen_push = self.kind == BufferType::Primary
+            && self.scroll_region_top == 0
+            && self.scroll_region_bottom + 1 >= self.height;
+        self.declrmm_enabled == Declrmm::Enabled && !whole_screen_push
     }
 
     /// Scroll the region the block is in up by `missing` rows, as that many line
@@ -463,6 +485,10 @@ impl Buffer {
     /// The column after the right edge of the first lower-row cell of an
     /// existing block that a block of `columns` by `rows` with its top-left at
     /// (`top`, `col`) would cover, if there is one.
+    ///
+    /// An existing block whose top row the new block also covers is not
+    /// counted: writing over a block's top row replaces the block, and only a
+    /// write that reaches a block below its top row has to move past it.
     fn block_lower_row_end(
         &self,
         top: usize,
@@ -475,7 +501,7 @@ impl Buffer {
             if row.blocks() != RowBlocks::Tall {
                 return None;
             }
-            lower_row_block_end(row.cells(), col..col + columns)
+            lower_row_block_end(row.cells(), col..col + columns, row_idx - top)
         })
     }
 
@@ -591,9 +617,10 @@ impl Buffer {
     ///
     /// - every block more than one row tall that meets the row at `col` or
     ///   beyond (up to `right_limit`), on all the rows it covers;
-    /// - a block one row tall that the cut at `col` falls inside, or that the
-    ///   cut after the last cell the control names (`col + n - 1`) falls
-    ///   inside;
+    /// - a block one row tall that the cut at `col` falls inside; and, for a
+    ///   deletion only, one that the cut after the last cell deleted
+    ///   (`col + n - 1`) falls inside (an insertion opens no such cut: the
+    ///   cells after `col` move together);
     /// - a block one row tall that has cells on both sides of `right_limit`,
     ///   when that is a margin;
     /// - for an insertion, a block one row tall that is only partly pushed past
@@ -670,12 +697,20 @@ impl Buffer {
         erase_tag: &FormatTag,
     ) {
         self.erase_tall_blocks_found_in(row_idx, col..limit);
-        let last = col.saturating_add(n - 1).min(limit - 1);
         let is_margin = limit < self.width;
         let Some(row) = self.rows.get_mut(row_idx) else {
             return;
         };
-        row.blank_blocks_split_at(col, last, erase_tag);
+        match shift {
+            // Opening cells cuts only before `col`: the cells after it move
+            // whole, so a block that starts at `col` is moved intact.
+            CellShift::Right => row.blank_block_across(col, erase_tag),
+            // Deleting cuts before `col` and after the last cell deleted.
+            CellShift::Left => {
+                let last = col.saturating_add(n - 1).min(limit - 1);
+                row.blank_blocks_split_at(col, last, erase_tag);
+            }
+        }
         if is_margin {
             row.blank_block_across(limit, erase_tag);
         }
@@ -1122,7 +1157,7 @@ impl Buffer {
         };
         wide_before.into_iter().chain(Some(last)).any(|cluster| {
             let start = limit.saturating_sub(cluster.width.columns());
-            lower_row_block_end(row.cells(), start..limit).is_some()
+            lower_row_block_end(row.cells(), start..limit, 0).is_some()
         })
     }
 
@@ -1166,7 +1201,7 @@ impl Buffer {
             if at + width > wrap_col {
                 break;
             }
-            if let Some(resume_col) = lower_row_block_end(cells, at..at + width) {
+            if let Some(resume_col) = lower_row_block_end(cells, at..at + width, 0) {
                 return Some(LowerRowSkip {
                     prefix_len: index,
                     resume_col,
@@ -1178,7 +1213,13 @@ impl Buffer {
     }
 }
 
+#[cfg(test)]
+mod overwrite_tests;
 mod resize;
+#[cfg(test)]
+mod scroll_room_tests;
+#[cfg(test)]
+mod shift_tests;
 pub(in crate::buffer) use resize::{ScreenLimit, erase_unsound_blocks, moved_block_cells};
 
 #[cfg(test)]
@@ -1539,13 +1580,14 @@ mod tests {
     #[test]
     fn a_run_of_blocks_beside_a_wall_costs_one_budget_in_passes_not_one_per_block() {
         // The cursor is below the scroll region on the last rows, which are a
-        // wall of two by two blocks. Nothing can scroll, so every later block
-        // walks the wall and finds no room.
-        let (cols, rows, count) = (200, 40, 4096);
+        // wall of three by three blocks. Nothing can scroll, and a two by two
+        // block moved up to the last two rows meets the wall below its top row
+        // only, so every later block walks the wall and finds no room.
+        let (cols, rows, count) = (198, 40, 4096);
         let mut buf = Buffer::new(cols, rows);
         buf.set_scroll_region(1, 3);
-        buf.set_cursor_pos(Some(0), Some(rows - 2));
-        buf.insert_multicells(scaled(2), &vec![block(b'w', 1); cols / 2], Irm::Replace);
+        buf.set_cursor_pos(Some(0), Some(rows - 3));
+        buf.insert_multicells(scaled(3), &vec![block(b'w', 1); cols / 3], Irm::Replace);
         buf.set_cursor_pos(Some(0), Some(rows - 1));
 
         PLACEMENT_PASSES.with(|passes| passes.set(0));
@@ -1556,12 +1598,14 @@ mod tests {
         // (width + 1) * (height + 1) covers for the whole call.
         let bound = count + (cols + 1) * (rows + 1);
         assert!(passes <= bound, "{passes} passes, bound {bound}");
-        assert!(
-            buf.rows[rows - 2..]
-                .iter()
-                .all(|row| row.cells().iter().all(|cell| cell.multicell().is_some())),
-            "the wall is intact"
-        );
+        for row in &buf.rows[rows - 3..] {
+            for cell in row.cells() {
+                let geometry = cell.multicell().unwrap();
+                if geometry.is_origin() {
+                    assert_eq!(cell.tchar(), &TChar::Ascii(b'w'), "the wall is intact");
+                }
+            }
+        }
     }
 
     /// A 20 by 6 buffer with DECLRMM margins at columns 2 to 8 and four lines
