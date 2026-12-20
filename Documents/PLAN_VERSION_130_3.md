@@ -3545,6 +3545,41 @@ is fixed or becomes a scheduled `102.CN` entry.
   (consent delivery, prompts from the paced resolution). Without these checks, either would
   wait until the next PTY read. The handler-level idle pump is 40% below `main` (1.8M vs
   3.0M Ir), and `default_modes` is 2.4% below.
+- **Final review (2026-12-20).** A `reviewer` attacked the not-yet-reviewed parts: fixes
+  102.C31–C34, the merge of `main` (`fb80ede4`) and the transfer benchmark; findings R1–R13,
+  none blocking. The merge was found to lose nothing from either side.
+  - **102.C36 — A shown parent can still be retargeted between gather and visit (R1).**
+    *Surface:* `receive.rs` checks `ShownParent` when the spec is gathered, but the root is
+    visited and walked through the written path, possibly pumps later. *Fix:* carry
+    `ShownParent` into the root and check it again when the root is visited (and before its
+    children are walked); a mismatch fails the spec with the uniform `ENOENT`.
+    *Verification:* a test that retargets the link after gather and before the visit (a large
+    first spec, or a one-step budget). *Scheduling:* this task, next.
+  - **102.C37 — Directory keys: Windows case folding, a link swap, inode reuse (R2, R8,
+    R9).** *Surface:* `fs_write.rs` `path_hash` lowercases with Unicode rules, which NTFS
+    does not use (KELVIN SIGN lowercases to `k`), and per-directory case sensitivity exists,
+    so a client can make two different folders share a key; `directory_key` follows links.
+    *Fix:* hash the canonical path text unchanged (a case mismatch then falls on the safe
+    side, treated as existing); take the key with `symlink_metadata` and give no key to a
+    link; document inode reuse (a directory the session made, deleted and its inode reused
+    by a new one, can count as created; a directory that existed before the session never
+    can) next to the key. *Verification:* the `path_hash` test expects case-only spellings
+    to differ; a unit test that a link gets no key. *Scheduling:* after 102.C36.
+  - **102.C38 — One pump can fail up to 10,000 data requests in a row (R13).** *Surface:*
+    `session.rs` `DataStep::Silent => continue` has no per-pump bound; at `q=2` each may be
+    an `open()`. *Fix:* count silent steps in the pump and yield after a named bound.
+    *Verification:* a test with many failing requests at `q=2` that counts yields.
+    *Scheduling:* after 102.C37.
+  - **102.C39 — Merge and wording leftovers (R3, R10, R11, R12).** *Fix:* delete the now
+    unused `OscRawBody` and its test; state the transient reallocation peak (about 48 bytes
+    per entry while a signature table grows or shrinks) next to the signature worst case in
+    `KITTY_PROTOCOL_REFERENCE.md`; reflow the ragged comments (`state/internal.rs`,
+    `file_transfer/mod.rs`, the reference near the exit note); the `deliver_consent` doc
+    names the clipboard-read settling. *Scheduling:* after 102.C38.
+  - **102.C40 — Benchmark robustness (R4–R7).** *Fix:* `receive_serve` builds its request in
+    the wire form or is Unix-only like the rsync IDs; it asserts the served bytes equal the
+    file; `chunk_parse` asserts once that the packet is accepted; `Rig::replies` pumps until
+    nothing is deferred and no retry is due. *Scheduling:* after 102.C39.
 - **Transfer benchmark (2026-12-20).** None existed. `benches/file_transfer_benches.rs`,
   group `bench_file_transfer`, drives the protocol through `handle_incoming_data` with a
   temporary home (4 MiB files, 4096-byte packets, setup untimed). First run (core 10, ASLR
