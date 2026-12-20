@@ -4407,6 +4407,12 @@ listed below.
   responding while a transfer is held), keys not reaching the shell during a transfer, or a
   prompt that names a path differently from what was asked. Report each difference; it becomes
   a `102.CN` entry.
+- *Done (2026-12-20, maintainer):* passed in full with `kitten transfer` (kitten 0.51.1) on
+  binary `8d19fd9b`. Downloads of a small file, a 5 MB file and a folder with subfolders match
+  byte for byte; the upload matches; the consent prompt worked; the maintainer accepted the
+  remaining cases as passed. An 84-file folder took 1.86 s in freminal and 2.49 s in kitty. A
+  relative destination resolves against home, as documented. The kitten sends `CSI * x`
+  (DECSACE) on exit, which freminal logs as unhandled; that is Task 143, so no new entry.
 
 ### 102.22 — Review
 
