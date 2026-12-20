@@ -19,7 +19,7 @@ Each section links to the generated reference for the sequence, which lists the 
 | Pointer shapes (OSC 22)            | Works             |
 | Program status (OSC 7501)          | Works             |
 | Miscellaneous extensions           | Works with limits |
-| Text sizing (OSC 66)               | Not supported     |
+| Text sizing (OSC 66)               | Works             |
 | File transfer (OSC 5113)           | Not supported     |
 | Clipboard (OSC 5522)               | Not supported     |
 | Colour control (OSC 21)            | Not supported     |
@@ -134,6 +134,29 @@ Extra cursors can be blocks, beams, underlines, or follow whatever shape the mai
 
 Extra cursors stay on their cells when the screen scrolls, and are not drawn while you are scrolled back in history. Clearing the screen (`CSI 2 J`, `CSI 3 J` or `CSI 22 J`), switching between the main and alternate screens, and resetting the terminal remove them, and shrinking the window removes any that fall outside it. The colour of the text under an extra cursor applies only to a solid block. See [multiple cursors](/docs/vt/csi-multiple-cursors/) and [set cursor style](/docs/vt/csi-decscusr/).
 
+## Text sizing
+
+Programs can draw text larger or smaller than the rest of the screen with OSC 66. The text is drawn in a block of cells, and the cursor moves past the whole block. This prints a word at double size and one at half size:
+
+```sh
+printf '\e]66;s=2;Big\a\n\n'
+printf '\e]66;n=1:d=2:w=1;Ha\a\e]66;n=1:d=2:w=1;lf\a\n'
+```
+
+The scale `s` goes from 1 to 7, the width `w` fixes how many cells the text takes, and the fraction `n` and `d` with the alignments `v` and `h` give sub- and superscripts and other fractional sizes. Sizes follow the font size you configure, so changing it resizes the blocks too. Text that is wider than its `w` cells is shrunk to fit.
+
+Blocks follow the kitty specification when the screen is edited. Writing over a block's top row removes it, while text written on one of its lower rows is placed after it. Inserting, deleting or erasing characters or lines through a block, and scrolling inside margins that cut across it, remove it. Selecting a block copies its text once, and search and link detection see it once. When the cursor sits on a block, it is drawn over the whole block. Resizing the window keeps a block only when each of its rows stays in the same columns; otherwise the block is erased, and a block larger than the window is discarded.
+
+Programs detect support the way kitty describes: they print a test string and ask for the cursor position before and after. Freminal answers the position request, and the cursor moves by the block width, so the probe finds support. Freminal follows the version 0.51.1 specification and none of kitty's later additions, such as partial draw. It differs from kitty in a few places you might notice:
+
+- Text wider than its `w` cells is shrunk to fit, where kitty clips it.
+- A block that is erased by a resize, or pushed off the bottom of the screen by an insert-line, scroll-down or reverse-index control, is removed at once. Kitty moves a block on resize and leaves a pushed block drawn until the next line arrives.
+- The large cursor shows on every cell of a block, where kitty shows it only on the top-left cell, and the unfocused outline covers the whole block.
+- Alignment values above 2 count as 2, and a scaled block on a double-width line is ignored.
+- Text with C1 control characters or invalid UTF-8 is ignored whole, where kitty draws what is left. Text over 4096 bytes, the limit the specification sets, is ignored too; kitty has no such limit, but keeps only the first 24 characters of text with a width.
+
+Freminal also splits all ordinary text into cells using the algorithm from kitty's text sizing specification, so wide characters, emoji and combining marks line up the way kitty lays them out. The [text and width](vt/concepts/text-and-width.md) page has the details, and the sequence is on the [OSC 66](/docs/vt/osc-66/) reference page.
+
 ## Miscellaneous extensions
 
 Kitty groups a few small extensions together. Freminal supports these:
@@ -158,12 +181,6 @@ Freminal does not support the others:
 ## Not supported
 
 For each protocol below, freminal does not act on the sequence: it is consumed, and nothing is shown or replied.
-
-### Text sizing (OSC 66)
-
-Freminal does not draw text at other sizes, so scaled, sub- and superscript text and multi-cell glyphs do not appear. The text carried inside an OSC 66 sequence is dropped rather than shown at normal size. Kitty's way to detect support is to draw a test string and ask for the cursor position before and after; freminal answers the position request, but the cursor does not move, so a program that probes this way concludes the terminal does not support the protocol and should fall back to plain text. See [OSC 66](/docs/vt/osc-66/).
-
-Separately, freminal splits all ordinary text into cells using the algorithm from kitty's text sizing specification, so wide characters, emoji and combining marks line up the way kitty lays them out. The [text and width](vt/concepts/text-and-width.md) page has the details.
 
 ### File transfer (OSC 5113)
 

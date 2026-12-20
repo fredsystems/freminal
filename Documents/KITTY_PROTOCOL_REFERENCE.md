@@ -1,6 +1,14 @@
 # Kitty Protocol Reference (freminal implementation notes)
 
-Last updated: 2026-12-18 — Task 186 — new "Program status (OSC 7501)" section, checked
+Last updated: 2026-12-19 — Task 104 — new "Text sizing (OSC 66)" section, moved out of
+the future-version stubs and checked against kitty 0.51.1: the keys and limits, placement
+and the wrap rules, the four overwrite rules, the editing controls, scrolling, resize,
+copy and search, the large cursor, rendering (per-row slices, shrink-to-fit, fractional
+alignment), and the deliberate differences from kitty and from the spec text. The roadmap
+row reads "Filled in; conformant", and the note in "Splitting text into cells" about
+explicit width now points at the section. No other section changed.
+
+Earlier: 2026-12-18 — Task 186 — new "Program status (OSC 7501)" section, checked
 against the Program Status Protocol revision 0.4 and kitty 0.51.1: the envelope, the
 limits (the specification's 128-byte `id`, not kitty's 263), the lifetime rules, the
 choices where the specification leaves room, the tab badge and tooltip, and the five
@@ -163,7 +171,8 @@ prose, rationale, or examples.
   - <https://sw.kovidgoyal.net/kitty/graphics-protocol/>
   - <https://sw.kovidgoyal.net/kitty/keyboard-protocol/>
   - <https://sw.kovidgoyal.net/kitty/text-sizing-protocol/> (the cell-splitting
-    algorithm only; see "Splitting text into cells")
+    algorithm, see "Splitting text into cells", and OSC 66 itself, see
+    "Text sizing (OSC 66)")
   - <https://sw.kovidgoyal.net/kitty/multiple-cursors-protocol/>
 - Distilled from upstream as of **2026-07-05** (keyboard key tables reconfirmed
   during Task 101 and Task 114 — the functional-key codepoint table was
@@ -204,7 +213,7 @@ achievable and verifiable.
 | Color control (OSC 21) and colour stack | v0.13.2   | 144                                                   | Not covered                                           |
 | Shell integration compatibility         | v0.13.2   | 145                                                   | Not covered                                           |
 | File transfer over TTY (OSC 5113)       | v0.13.3   | 102                                                   | Stub                                                  |
-| Text sizing (OSC 66)                    | v0.13.3   | 104                                                   | Stub                                                  |
+| Text sizing (OSC 66)                    | v0.13.3   | 104                                                   | Filled in; visual check against kitty pending         |
 | Clipboard (OSC 5522)                    | v0.13.3   | 146                                                   | Not covered                                           |
 | Drag and drop (OSC 72)                  | v0.13.4   | 105                                                   | Stub (stable upstream; blocked locally by winit 0.30) |
 
@@ -2692,8 +2701,8 @@ listed under "Documented differences from kitty (text cells)" below.
   pending-wrap.
 - **Explicit width.** The cell records whether its width is natural or explicit
   (`WidthSource`), and the VS15 / VS16 / SARA AM rules above already leave an
-  explicit width alone. OSC 66 `w=` is the only thing that would set one, and
-  nothing does yet: freminal has no OSC 66 producer (Task 104).
+  explicit width alone. OSC 66 `w=` (non-zero) is the only thing that sets one;
+  see "Text sizing (OSC 66)".
 
 ### Documented differences from kitty (text cells)
 
@@ -3036,27 +3045,152 @@ its animation and reverse-video footnotes (they describe kitty features).
 
 ---
 
-## Future-version protocols (stubs)
+## Text sizing (OSC 66)
 
-These are decomposed at their own version's activation, against the code as it
-then exists. Durable pointers only.
+Reference for Task 104. The protocol draws text in a block of cells at a larger,
+smaller or fractional size, or in an explicit number of cells: `OSC 66 ; metadata ;
+text ST`. The earlier claim that OSC 66 collides with Contour's ColorScheme
+notification was wrong: Contour does not use OSC 66 (its notification is
+`CSI ? 996 n` / `?2031`). The spec's algorithm for splitting ordinary text into
+cells is covered separately under "Splitting text into cells".
 
-### File transfer over TTY — OSC 5113 (v0.13.3, Task 102)
+**Baseline: kitty 0.51.1** (`docs/text-sizing-protocol.rst` at that tag, read in
+full on 2026-12-18; kitty master differs from it only by unreleased 1.0 material,
+which is not implemented). freminal follows the spec text, and uses kitty's observable
+behaviour only to decide what the spec leaves open (kitty is GPLv3 and freminal is
+MIT, so its behaviour was read for what it does and nothing was copied). Where
+freminal deliberately differs, the difference is listed under "Documented
+differences from kitty and the spec (text sizing)" below.
 
-Stateful bidirectional transfer with a mandatory user-consent prompt; reuses the
-reverse-write path. Spec: <https://sw.kovidgoyal.net/kitty/file-transfer-protocol/>.
+### Wire format (text sizing)
 
-### Text sizing — OSC 66 (v0.13.3, Task 104)
+```text
+ESC ] 66 ; key=value : key=value ... ; text ST
+```
 
-Highest-risk rendering item (multicell blocks, fractional scaling). The earlier
-claim that OSC 66 collides with Contour's ColorScheme notification was wrong:
-Contour does not use OSC 66 (its notification is `CSI ? 996 n` / `?2031`), and
-freminal's current OSC 66 handler is a vestigial no-op. Spec:
-<https://sw.kovidgoyal.net/kitty/text-sizing-protocol/>. The spec's algorithm for
-splitting ordinary text into cells is implemented (Task 134); see "Splitting text
-into cells". OSC 66 itself, including explicit width (`w=`), is not.
+- The metadata is `:`-separated `key=value` pairs; the text follows the first `;` after
+  `66` and may itself contain `;`. `ST` is BEL or `ESC \`.
+- Keys: `s` scale 1 to 7 (default 1); `w` width in cells 0 to 7 (0: the terminal splits
+  the text as ordinary text); `n` and `d` fractional scale, each 0 to 15, with `d > n`
+  when non-zero; `v` and `h` alignment 0 to 2 (`v`: top, bottom, centre; `h`: left,
+  right, centre).
+- The text is escape-safe UTF-8, at most 4096 bytes. Metadata is capped at 256 bytes
+  and 16 pairs, and the whole body at 4356 bytes, so an over-long body is never
+  buffered.
+- Invalid input: an unknown key, a pair with no `=`, an empty or non-numeric value or
+  a number that does not fit a `u32` drops the whole sequence. For a duplicate key the
+  last one wins. A parseable out-of-range value is clamped (`s` to 1 to 7, `w`, `n` and
+  `d` to their maxima, `v` and `h` to 2). An inconsistent fraction (`d <= n` with
+  `d != 0`, or exactly one of `n` and `d` zero) is treated as no fraction. Empty text,
+  or metadata with no text field (`66;s=2`, and the legacy `66;dark`), draws nothing and
+  does not move the cursor. C1 controls and ill-formed UTF-8 in the text drop the
+  sequence; the OSC layer has already removed C0 and DEL.
+- No reply is sent. Support is detected with CPR: print `w=2` and `s=2` test strings
+  and compare the three cursor positions.
+- OSC 66 never updates the character REP repeats.
 
-#### Differences from kitty and the spec (v0.51.1)
+### Placement
+
+- The text occupies a block `s*w` cells wide and `s` rows tall. With `w=0` the text is
+  segmented as ordinary text, with no previous cell (a leading zero-width code point is
+  dropped), and each cluster becomes its own block of its natural width times `s`, by
+  `s` rows; zero-width clusters are skipped. With `w != 0` the whole text is one block.
+  `s=1`, `w=0` with no fraction is ordinary text.
+- The block is discarded if it is wider than the line (the left and right margins when
+  DECLRMM is set) or taller than the screen or the scroll region the cursor is in.
+- DECAWM set and the block does not fit on the line: it is drawn at the start of the next
+  line. DECAWM reset: the cursor backs up to fit it. If the block does not fit below the
+  cursor, the cursor's scroll region scrolls up by the missing rows first, and the block
+  is drawn with its top row on the cursor's moved-up row.
+- The cursor ends on the block's top row, `s*w` columns to the right. The current SGR
+  attributes go to every cell of the block; backgrounds stay per cell.
+- IRM inserts `s*w` blank cells on each row the block covers, with ICH's erase rule,
+  and then draws.
+- A scaled block (`s > 1`) on a row that is not single width (DECDWL, DECDHL) is
+  ignored, and setting DECDWL or DECDHL on a row erases the scaled blocks on it.
+
+### Overwriting
+
+Text drawn over a block, ordinary or from OSC 66, follows the spec's four rules in
+decreasing precedence:
+
+1. A combining character joins the block's text (the block's previous cell is its
+   rightmost top-row cell). VS15 after a natural-width two-column block halves it.
+   VS16 and SARA AM / LAO AM widen only an `s=1` block with no explicit width; a block
+   with `s > 1` or an explicit `w` never changes size. Only `s` counts as scaling, so a
+   fraction does not stop an `s=1` block from widening, and the rule is the same
+   whether the selector arrives in the same write or a later one.
+2. Overwriting the top-left cell erases the whole block.
+3. Overwriting any other cell of the top row turns the whole block into spaces.
+4. Text that lands on a lower row of a block moves past the block's cells on that row
+   first, whatever DECAWM says. With no room it wraps.
+
+### Editing controls, scrolling and the screen
+
+- ICH and DCH erase every tall block that meets the row at the cursor or to its right,
+  and every single-row block split by the shifted cells. Under DECLRMM they also erase a
+  block straddling the right margin.
+- ECH and EL erase every block meeting the erased cells.
+- ED 0, 1 and 2 erase every block meeting the region. ED 22 moves the old screen into
+  scrollback with its blocks intact.
+- IL and DL erase every block split by the line, and every block the shift pushes partly
+  off the bottom of the screen.
+- SU, SD, LF, IND, RI and the wrap scroll in a partial scroll region erase the blocks
+  crossing the region's edges. A full-screen line feed (LF, IND, wrap) moves blocks intact,
+  partly into scrollback. A full-screen SU discards its top rows, as it does for ordinary text,
+  so a block it crosses keeps only its rows left on screen. A block pushed partly off the
+  bottom by a scroll down is erased at once.
+- Erasing a block clears its cells on every row it covers on screen; scrollback rows are
+  never edited.
+- Cursor movement stays in single cells and may place the cursor on any cell of a block.
+
+### Resize and reflow
+
+- On any resize, a block larger than the new screen in either dimension is erased.
+- A width-changing reflow keeps a block only if every one of its cells keeps its column,
+  its rows land on consecutive new rows in order, and it fits. Otherwise it is erased on
+  every row, to default blanks.
+- On the alternate screen, a width shrink erases blocks crossing or beyond the new edge
+  and a height shrink erases a block split by the dropped rows. A primary-screen height
+  change is a scroll and keeps blocks.
+
+### Copy, search and links
+
+A selection, linear or rectangular, copies a block's text once, and only if it includes
+the block's top-left cell. A block whose top row has been evicted copies nothing.
+Search and URL detection see a block's text once, at its top-left cell; a match covers
+the block's top row, and a URL inside a block is one link. The multiple-cursors extras
+stay per cell.
+
+### Rendering
+
+- A block's text is shaped as one run carrying its sizing, and rasterised at
+  `ppem x s x n/d`, rounded to a whole pixel size. Sizes follow the configured font
+  size, so a font change resizes blocks.
+- Each row of a block draws its own slice of the glyphs, shifted up by the row's offset
+  within the block and clipped to that row's cells, so a bounded rebuild of one row
+  redraws only its slice and the slices tile.
+- With a fraction (`n < d`), `h` places the text's rendered width and `v` the scaled line
+  box inside the block. Without a fraction, `v` and `h` are ignored, even for shrunk
+  text, which sits at the block's top left.
+- Text whose natural width at the fractional scale exceeds the block's width is
+  shrunk uniformly on both axes. Colour emoji are fitted to the block and never
+  enlarged; box-drawing and block-element glyphs stretch over it; backgrounds and
+  decorations stay per cell.
+- A block's glyphs are clipped to the block, slice by slice. Unscaled cells still clip at
+  the cell, so overflow into the row above is never drawn; a program that needs tall
+  stacked marks can use `s=2`.
+- A block's damage is the union of its rows, through row epochs; it adds no
+  full-repaint trigger.
+
+### The large cursor
+
+When the main cursor is on any cell of a block it covers the block: a block cursor every
+cell, a bar the first column of every row, an underline under the last row at full
+width, and the unfocused hollow cursor outlines the whole block. Steady, blinking and
+hidden cursors follow the usual rules, and cursor damage is the block's rectangle.
+
+### Documented differences from kitty and the spec (text sizing)
 
 Freminal follows the text of kitty v0.51.1's spec, and uses kitty's behaviour only to decide
 what the spec leaves open. These are the deliberate departures.
@@ -3092,6 +3226,42 @@ Where freminal follows kitty rather than the spec text:
 One undefined term, settled for freminal: only `s > 1` makes a cell "scaled" for the VS16 and
 SARA AM / LAO AM widening rules. A fraction does not count, so an `s=1` block with no explicit
 width widens.
+
+Not implemented: kitty master's unreleased 1.0 additions (the partial-draw keys `x`, `y`, `c`
+and `r`, a rewritten IL rule, spacing-mark widening beyond two columns and bidi).
+
+### Where it lives (text sizing)
+
+- **Types:** `freminal-common/src/buffer_states/text_sizing.rs` (`TextSizing`,
+  `MulticellGeometry`, the limit constants) and `multicell_span.rs` (`MulticellSpan`).
+- **Parser:** `freminal-terminal-emulator/src/ansi_components/osc_text_sizing.rs`, with the
+  body cap in the OSC layer (`OscLimit::TextSizing`).
+- **Handler:** `freminal-terminal-emulator/src/terminal_handler/text_sizing.rs`.
+- **Buffer:** `freminal-buffer/src/buffer/multicell/` (placement, the editing and scroll
+  erasures, `resize.rs`), the overwrite rules in `Row::cleanup_wide_overwrite` and
+  `buffer/attach.rs`. Each covered cell is `CellRole::Multicell(MulticellGeometry)`, and
+  the cell with `dx == 0` holds the text. Multicell text has its own 256 KiB budget in
+  the cluster table.
+- **Snapshot:** `TerminalSnapshot::multicells` is an optional `Arc<[MulticellSpan]>`,
+  cached on the row epochs, which compare each row's spans.
+- **GUI:** `freminal/src/gui/shaping/block_runs.rs` (runs and pixel sizes),
+  `renderer/vertex/block_glyphs.rs` (the row slices) and `renderer/vertex/cursor_block.rs`
+  (the large cursor).
+- **Exerciser:** `test-scripts/text_sizing.sh`.
+- **Reference data:** `docs/vt/sequences/osc/osc-66.toml`. No terminfo capability
+  describes OSC 66.
+
+---
+
+## Future-version protocols (stubs)
+
+These are decomposed at their own version's activation, against the code as it
+then exists. Durable pointers only.
+
+### File transfer over TTY — OSC 5113 (v0.13.3, Task 102)
+
+Stateful bidirectional transfer with a mandatory user-consent prompt; reuses the
+reverse-write path. Spec: <https://sw.kovidgoyal.net/kitty/file-transfer-protocol/>.
 
 ### Drag and drop — OSC 72 (v0.13.4, Task 105)
 

@@ -1476,8 +1476,8 @@ measurement harness where the bench table names them.
     becomes blank). VS16 and SARA AM / LAO AM never widen a block with `s > 1` or an explicit `w`.
     Discarding a mark after a lower row differs from the text of the spec's rule 1 (R104.13;
     differs from spec text). A
-    selector that arrives in a later write never widens a block, not even an `s = 1` block of
-    natural width; 104.C11 makes that path follow the same rule as a single write.
+    selector that arrives in a later write widens a one-column `s = 1` block of natural width,
+    with or without a fraction, exactly as a single write does (R104.15, fixed by 104.C11).
   - **F104.8 Block reaching below the bottom row (kitty followed).** Before drawing, a block is
     discarded if `s*w` exceeds the line (R104.5) or `s` exceeds the height of the scroll region
     the cursor is in (the screen height when there is none). Otherwise the region scrolls up by
@@ -2135,6 +2135,21 @@ measurement harness where the bench table names them.
     `cargo xtask site-data`.
 - **What:** `freminal-escape-sequence-docs`, `freminal-user-docs` and `freminal-changelog`. No
   terminfo or XTGETTCAP change, because no capability describes OSC 66 (`freminal-terminfo`).
+- **Done (2026-12-19).** Changes:
+  - `osc-66.toml` is `done`, with the differences from kitty listed.
+  - `text-and-width.md` says `w=` is produced.
+  - `docs/kitty-protocols.md` gains a "Text sizing" section with examples and the
+    differences a user may notice.
+  - `KITTY_PROTOCOL_REFERENCE.md` has a full "Text sizing (OSC 66)" section, moved before
+    "Future-version protocols", with the differences list. Its roadmap row says the visual
+    check is pending until 104.18's run.
+  - The changelog fragment `changelog.d/kitty-text-sizing.toml`.
+  - `ESCAPE_SEQUENCE_COVERAGE.md` and `ESCAPE_SEQUENCE_GAPS.md` regenerated with `cargo xtask vt
+    render`.
+
+  The task lead corrected two claims on the user page: text on a lower row is placed after
+  the block, and kitty has no 4096-byte limit. `vt check`, `lint-markdown`, `changelog check`
+  and `site-data` pass.
 
 ### 104.18 — Exerciser and visual check
 
@@ -2324,7 +2339,7 @@ becomes a scheduled `104.CN` entry.
   a box scaled by `n/d`. Verification: tests for `n=1:d=2:w=1;ab` (half size, full width, no
   shrink), for `n=1:d=2:w=1;abc` (shrinks), and for the existing fraction tests. A break-check
   restores the old condition and watches the new tests fail. Scheduling: before 104.19.
-  **Done (2026-12-19), with 104.C12.** The text fits when `natural × n/d ≤ w/s`. `h` places the
+  **Done (2026-12-19), with 104.C12.** The text fits when `natural × n/d ≤ w`. `h` places the
   real rendered width inside the block, and `v` places the scaled line box. Without a fraction
   both are ignored (104.C12). New tests cover `w=1;ab` at half size (no shrink, full width),
   `w=1;abc` (shrink 2/3), and alignment of the real width. Restoring the old condition fails 4
@@ -2431,6 +2446,66 @@ becomes a scheduled `104.CN` entry.
 
   Disabling the forgiveness fails the reproduction. Removing the budget makes the worst-case
   test hang. Ordinary Ir is within +0.3 %.
+- **104.C18 — Placing blocks can loop for a long time on crafted input.** Surface: 104.19 (R1).
+  Each block in `insert_multicells` (`buffer/multicell/mod.rs`) gets its own step budget of
+  `(W+1)(H+1)`. The trigger: the cursor below a scroll region, and a wall of `s=2` blocks on the
+  last two rows. Then `make_room_below` cannot scroll, rule 4 walks the wall, and the wrap
+  returns to the same row, so every block spends the whole budget. A 4.3 KB sequence costs
+  about 4096 × (W+1)(H+1) passes: seconds of PTY-thread stall, repeatable. Scope:
+  `multicell/mod.rs` and tests. Approach: one budget shared by the whole call, plus discarding a
+  block at once when a pass returns to a (row, column) it already tried. Verification: a
+  worst-case test (the wall, 4096 blocks) that finishes in bounded work, plus the existing
+  placement tests. Scheduling: before the final review.
+- **104.C19 — Drawing cost grows with the length of a block's text.** Surface: 104.19 (R2). A
+  `w≠0` block keeps up to 4096 bytes. Every row slice emits every glyph, and each glyph is
+  rasterised at the unshrunk size. A screen of `w=1` blocks with 4096-byte text emits
+  millions of instances per frame. One `s=7` block of shrunk CJK can overflow the atlas and
+  clear it every frame. Scope: `renderer/vertex/block_glyphs.rs`, `shaping/block_runs.rs`.
+  Approach: rasterise at the drawn size (`max(1, round(size_px × shrink))`), and drop glyphs
+  narrower than one pixel. Glyphs drawn per slice are then bounded by the block's pixel width.
+  Verification: a test bounding the instance count of a 4096-byte block, the fit and alignment
+  tests, and ordinary-path GUI Ir. Scheduling: before the final review.
+- **104.C20 — A whole block is shaped with the font of its first character.** Surface: 104.19
+  (R3). `block_run` picks one face for the block. In `w=4;Hi 😀` or `w=3;A日本`, characters
+  that face lacks draw as `.notdef`. Scope: `shaping/block_runs.rs` (and block drawing if a block
+  carries several runs). Approach: split the block's text into one run per face, as ordinary
+  rows do, all in the same block frame. Verification: mixed-script and emoji tests (each glyph
+  from a face that has it), and the existing block tests. Scheduling: before the final review.
+- **104.C21 — The block-text budget is never given back.** Surface: 104.19 (R4). Every block
+  text over the inline size, and every mark attached to a block, interns a new entry in the
+  256 KiB multicell budget of the cluster table, and nothing frees it. After about 13 000
+  updates of a 20-byte `w≠0` clock, every later long `w≠0` sequence is silently dropped for the
+  session. Scope: `freminal-buffer` cluster table and its owner. Approach: reclaim unused
+  entries: mark the entries live rows use (screen, scrollback, compact rows) and sweep at idle
+  and on RIS and ED 3, or keep reference counts. Stop and report if this needs an
+  architectural change. Verification: a test that rewrites a long block many times past the
+  budget and still draws, plus the compaction round-trip tests. Scheduling: before the final
+  review.
+- **104.C22 — A scroll with DECLRMM marks every row it touches as holding tall blocks.**
+  Surface: 104.19 (R5). `Row::cells_mut` (`row.rs`), used only by the column-copy scroll in
+  `scroll.rs`, sets the marker to `Tall` unconditionally. Those rows then take the cold block
+  paths for ever. Scope: `row.rs`, `scroll.rs`. Approach: derive the marker from the copied
+  cells, or from the source rows. Verification: a test that the marker stays `Absent` after a
+  DECLRMM scroll of plain rows, and the block scroll tests. Scheduling: before the final review.
+- **104.C23 — SU on the full screen does not move blocks into the scrollback.** Surface: 104.19
+  (R6). SU is exempted as if its rows went to history, but `scroll_slice_up` drops the top
+  row, so a tall block keeps only its lower rows. That state is tolerated (eviction produces
+  it too), but the reference and a comment say these scrolls move blocks "partly into
+  scrollback". Scope: the comment in `multicell/mod.rs`, `KITTY_PROTOCOL_REFERENCE.md`, a test.
+  Approach: correct the wording and pin the behaviour. Verification: the test. Scheduling:
+  before the final review.
+- **104.C24 — Smaller review items (104.19 R10–R14).**
+  - R10: the test helper's `split: bool` becomes a two-value enum.
+  - R11: `MAX_OSC_TEXT_SIZING_BYTES` refuses a zero-padded selector with long metadata and full
+    text. Give the cap slack for the selector, and add a test.
+  - R12: blocks and ordinary text wrap at different columns when DECLRMM is on and the cursor
+    is right of the right margin. Check xterm's rule and make both follow it. If ordinary text
+    is the one that is wrong, that is pre-existing: fix it here if it is local, otherwise record
+    it as its own entry.
+  - R13: segment a block's text once per cache miss, not twice.
+  - R14: test a block's cursor with a fold above it.
+
+  Scheduling: before the final review.
 - **104.C15 — kitty master changes not tracked anywhere.** Surface: 104.18b (master delta).
   Task 191's stub (`PLAN_VERSION_130_4.md`) lists only bidi and partial draw. These are missing:
   - the rewritten IL rule, which keeps blocks partly scrolled off the screen bottom (conflicts
