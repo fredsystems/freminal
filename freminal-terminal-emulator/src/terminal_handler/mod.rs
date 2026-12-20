@@ -92,7 +92,7 @@ mod dcs;
 mod edit_ops;
 mod file_transfer;
 use file_transfer::FileTransfers;
-pub use file_transfer::{MAX_FT_RECEIVE_SPECS, MAX_FT_SESSIONS_PER_DIRECTION};
+pub use file_transfer::{InputHold, MAX_FT_RECEIVE_SPECS, MAX_FT_SESSIONS_PER_DIRECTION};
 // The rsync core is pure; the fuzz harness drives it directly.
 #[cfg(any(test, feature = "test-utils"))]
 pub use file_transfer::rsync;

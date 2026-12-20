@@ -23,6 +23,18 @@ pub(super) enum HostFileError {
     NotRegularFile,
 }
 
+/// Why a host file could not be opened as a regular file with one link.
+///
+/// Never sent to a client; it exists for the debug log.
+#[cfg(unix)]
+#[derive(Debug, thiserror::Error)]
+pub(super) enum SingleLinkError {
+    #[error("{0}")]
+    Host(#[from] HostFileError),
+    #[error("not a file with exactly one link")]
+    NotSingleLink,
+}
+
 /// The identity of a filesystem object: device and inode.
 ///
 /// Two handles refer to the same object exactly when their identities are
@@ -89,6 +101,46 @@ pub(super) fn open_regular_kitty_file(
     require_regular_file(file)
 }
 
+/// A regular file with exactly one link, opened without following a symlink,
+/// and what identifies it.
+///
+/// Unix only: `std` has no stable link count on other platforms, so there a
+/// file is never known to have a single link.
+#[cfg(unix)]
+#[derive(Debug)]
+pub(super) struct SingleLinkFile {
+    /// The open, read-only handle.
+    pub(super) file: std::fs::File,
+    /// The device and inode of the file, as opened.
+    pub(super) identity: FileIdentity,
+    /// The length of the file, as opened.
+    pub(super) len: u64,
+}
+
+/// Open `path` as [`open_regular_kitty_file`] does and require the opened
+/// file to have exactly one hard link.
+///
+/// The link count is read from the handle, so it describes the file that was
+/// opened and cannot be raced. A file with other links shares its content with
+/// names this session did not choose.
+#[cfg(unix)]
+pub(super) fn open_single_link_file(
+    path: &std::path::Path,
+) -> Result<SingleLinkFile, SingleLinkError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let file = open_regular_kitty_file(path)?;
+    let metadata = file.metadata().map_err(HostFileError::Open)?;
+    if metadata.nlink() != 1 {
+        return Err(SingleLinkError::NotSingleLink);
+    }
+    Ok(SingleLinkFile {
+        identity: FileIdentity::of(&metadata),
+        len: metadata.len(),
+        file,
+    })
+}
+
 /// Confirm that `file` is a regular file, judging by the handle itself.
 fn require_regular_file(file: std::fs::File) -> Result<std::fs::File, HostFileError> {
     let metadata = file.metadata().map_err(HostFileError::Open)?;
@@ -133,5 +185,53 @@ mod tests {
 
         assert_eq!(id_a1, id_a2, "the same file has one identity");
         assert_ne!(id_a1, id_b, "different files have different identities");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_single_link_file_opens_and_reports_what_it_is() {
+        use super::{FileIdentity, open_single_link_file};
+
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let path = dir.path().join("one");
+        std::fs::write(&path, b"abcd").expect("write");
+
+        let found = open_single_link_file(&path).expect("a lone file opens");
+
+        assert_eq!(found.len, 4);
+        assert_eq!(
+            found.identity,
+            FileIdentity::of(&std::fs::metadata(&path).expect("metadata"))
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_file_with_a_second_link_or_that_is_a_symlink_or_a_directory_is_refused() {
+        use super::{SingleLinkError, open_single_link_file};
+
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let path = dir.path().join("one");
+        std::fs::write(&path, b"abcd").expect("write");
+        let other = dir.path().join("two");
+        std::fs::hard_link(&path, &other).expect("hard link");
+        assert!(
+            matches!(
+                open_single_link_file(&path),
+                Err(SingleLinkError::NotSingleLink)
+            ),
+            "the name has a second link"
+        );
+
+        let lone = dir.path().join("lone");
+        std::fs::write(&lone, b"x").expect("write");
+        let link = dir.path().join("sym");
+        std::os::unix::fs::symlink(&lone, &link).expect("symlink");
+        assert!(open_single_link_file(&link).is_err(), "a symlink");
+        assert!(open_single_link_file(dir.path()).is_err(), "a directory");
+        assert!(
+            open_single_link_file(&dir.path().join("missing")).is_err(),
+            "nothing there"
+        );
     }
 }

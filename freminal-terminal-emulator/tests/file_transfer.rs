@@ -172,7 +172,7 @@ impl Rig {
     }
 
     fn pump_once(&mut self) -> PacedProgress {
-        self.state.handler.pump_paced_replies(PumpTrigger::Activity)
+        self.state.pump_paced_replies(PumpTrigger::Activity)
     }
 
     /// Everything on the reply channel, releasing its bytes the way the
@@ -2725,4 +2725,744 @@ fn no_log_line_from_links_and_metadata_carries_a_name_or_target() {
         }
     }
     assert!(log_capture::warnings(&events).is_empty(), "{events:?}");
+}
+
+// ── rsync: updating a file that already exists ──────────────────────────────
+
+#[cfg(unix)]
+mod rsync_send {
+    use std::time::Duration;
+
+    use freminal_terminal_emulator::terminal_handler::{
+        InputHold,
+        rsync::{DeltaGenerator, Progress, SignatureParser, SignatureWriter, default_block_size},
+    };
+
+    use super::*;
+
+    /// `len` bytes that do not repeat, the same every time for one `seed`.
+    fn noise(len: usize, seed: u64) -> Vec<u8> {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state.to_le_bytes()[3]
+            })
+            .collect()
+    }
+
+    /// The reply that announces a delta for file `fid`.
+    fn rsync_started(fid: &str) -> Vec<u8> {
+        format!(
+            "\x1b]5113;ac=status;id=s1;fid={fid};st={};tt=rsync\x1b\\",
+            b64("STARTED")
+        )
+        .into_bytes()
+    }
+
+    /// The `data` and `end_data` replies among `replies`: whether each ends
+    /// the stream, and its decoded bytes.
+    fn data_packets(replies: &[Vec<u8>]) -> Vec<(bool, Vec<u8>)> {
+        replies
+            .iter()
+            .filter_map(|raw| {
+                let text = String::from_utf8_lossy(raw);
+                let body = text.strip_prefix("\x1b]5113;")?.strip_suffix("\x1b\\")?;
+                let mut items = body.split(';');
+                let end = match items.next()? {
+                    "ac=data" => false,
+                    "ac=end_data" => true,
+                    _ => return None,
+                };
+                let payload = items.find_map(|item| item.strip_prefix("d="))?;
+                Some((end, base64::decode(payload.as_bytes()).ok()?))
+            })
+            .collect()
+    }
+
+    /// The signature of `old`, as the client would receive it.
+    fn signature_of(old: &[u8]) -> Vec<u8> {
+        let mut writer = SignatureWriter::new(
+            std::io::Cursor::new(old.to_vec()),
+            default_block_size(u64::try_from(old.len()).unwrap_or(u64::MAX)),
+        )
+        .unwrap_or_else(|error| panic!("signature writer: {error}"));
+        let mut out = Vec::new();
+        loop {
+            match writer.fill(&mut out, 1 << 20) {
+                Ok(Progress::More) => {}
+                Ok(Progress::Done) => return out,
+                Err(error) => panic!("signature: {error}"),
+            }
+        }
+    }
+
+    /// The delta that turns the file `signature` describes into `new`.
+    fn delta_against(signature: &[u8], new: &[u8]) -> Vec<u8> {
+        let mut parser = SignatureParser::new();
+        parser
+            .feed(signature)
+            .unwrap_or_else(|error| panic!("parse signature: {error}"));
+        let parsed = parser
+            .finish()
+            .unwrap_or_else(|error| panic!("finish signature: {error}"));
+        let mut generator = DeltaGenerator::new(parsed, std::io::Cursor::new(new.to_vec()))
+            .unwrap_or_else(|error| panic!("delta generator: {error}"));
+        let mut delta = Vec::new();
+        loop {
+            match generator.fill(&mut delta, 1 << 20) {
+                Ok(Progress::More) => {}
+                Ok(Progress::Done) => return delta,
+                Err(error) => panic!("delta: {error}"),
+            }
+        }
+    }
+
+    /// The signature bytes carried by the packets of `replies`.
+    fn received_signature(replies: &[Vec<u8>]) -> Vec<u8> {
+        data_packets(replies)
+            .into_iter()
+            .flat_map(|(_, bytes)| bytes)
+            .collect()
+    }
+
+    fn sz(len: usize) -> Option<u64> {
+        u64::try_from(len).ok()
+    }
+
+    /// A session with `old` already at `name`, and file `f1` offered as a
+    /// delta. Returns what the client heard in answer to the `file` command.
+    fn begin(rig: &mut Rig, name: &str, old: &[u8], extra: &str) -> Vec<Vec<u8>> {
+        std::fs::write(rig.home().join(name), old)
+            .unwrap_or_else(|error| panic!("write the old file: {error}"));
+        rig.feed(&file_with("s1", "f1", name, extra));
+        rig.replies()
+    }
+
+    fn read(rig: &Rig, name: &str) -> Vec<u8> {
+        std::fs::read(rig.home().join(name)).unwrap_or_else(|error| panic!("read {name}: {error}"))
+    }
+
+    fn edited(old: &[u8]) -> Vec<u8> {
+        let mut new = old.to_vec();
+        let middle = new.len() / 2;
+        new[middle..middle + 100].fill(0xAA);
+        new.extend_from_slice(b"a tail that was not there");
+        new
+    }
+
+    #[test]
+    fn an_existing_file_is_offered_as_a_delta_with_a_paced_signature_and_updated() {
+        let old = noise(300_000, 1);
+        let new = edited(&old);
+        let mut rig = Rig::accepted("s1", 0);
+        let before = {
+            std::fs::write(rig.home().join("a.bin"), &old)
+                .unwrap_or_else(|error| panic!("write: {error}"));
+            inode_of(&rig.home().join("a.bin"))
+        };
+        rig.feed(&file_with("s1", "f1", "a.bin", "tt=rsync"));
+        let replies = rig.replies();
+
+        assert_eq!(replies[0], rsync_started("f1"));
+        let packets = data_packets(&replies[1..]);
+        assert_eq!(replies.len(), 1 + packets.len(), "nothing else was said");
+        assert!(packets.len() > 1, "the signature spans several packets");
+        assert!(packets.iter().all(|(_, bytes)| bytes.len() <= 4096));
+        let (last, rest) = packets
+            .split_last()
+            .unwrap_or_else(|| panic!("no signature"));
+        assert!(last.0, "the last packet is end_data");
+        assert!(
+            rest.iter().all(|(end, _)| !end),
+            "no earlier packet ends it"
+        );
+
+        let delta = delta_against(&received_signature(&replies[1..]), &new);
+        assert!(delta.len() < new.len() / 4, "the delta is small");
+        stream(&mut rig, "s1", "f1", &delta);
+        let heard = rig.replies();
+        assert_eq!(
+            heard.last(),
+            Some(&status_bytes("s1", Some("f1"), "OK", sz(new.len())))
+        );
+        assert_eq!(
+            read(&rig, "a.bin"),
+            old,
+            "the old file stays until the session finishes"
+        );
+
+        assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+        assert_eq!(read(&rig, "a.bin"), new);
+        assert_ne!(inode_of(&rig.home().join("a.bin")), before);
+        assert_eq!(staged_names(rig.home()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_compressed_delta_updates_the_file_too() {
+        let old = noise(200_000, 2);
+        let new = edited(&old);
+        let mut rig = Rig::accepted("s1", 0);
+        let replies = begin(&mut rig, "z.bin", &old, "tt=rsync;zip=zlib");
+        assert_eq!(replies[0], rsync_started("f1"));
+
+        let delta = delta_against(&received_signature(&replies[1..]), &new);
+        stream(&mut rig, "s1", "f1", &zlib(&delta));
+        assert_eq!(
+            rig.replies().last(),
+            Some(&status_bytes("s1", Some("f1"), "OK", sz(new.len())))
+        );
+        assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+        assert_eq!(read(&rig, "z.bin"), new);
+    }
+
+    #[test]
+    fn a_file_with_no_usable_old_version_is_sent_whole() {
+        let old = noise(50_000, 3);
+        let new = noise(70_000, 4);
+        for case in [
+            "missing",
+            "symlink",
+            "two links",
+            "not asked for",
+            "directory",
+        ] {
+            let mut rig = Rig::accepted("s1", 0);
+            let home = rig.home().to_path_buf();
+            let mut extra = "tt=rsync";
+            match case {
+                "symlink" => {
+                    std::fs::write(home.join("real"), &old)
+                        .unwrap_or_else(|error| panic!("write: {error}"));
+                    std::os::unix::fs::symlink(home.join("real"), home.join("t.bin"))
+                        .unwrap_or_else(|error| panic!("symlink: {error}"));
+                }
+                "two links" => {
+                    std::fs::write(home.join("real"), &old)
+                        .unwrap_or_else(|error| panic!("write: {error}"));
+                    std::fs::hard_link(home.join("real"), home.join("t.bin"))
+                        .unwrap_or_else(|error| panic!("hard link: {error}"));
+                }
+                "not asked for" => {
+                    std::fs::write(home.join("t.bin"), &old)
+                        .unwrap_or_else(|error| panic!("write: {error}"));
+                    extra = "";
+                }
+                "directory" => {
+                    std::fs::create_dir(home.join("t.bin"))
+                        .unwrap_or_else(|error| panic!("mkdir: {error}"));
+                }
+                _ => {}
+            }
+            if case == "directory" {
+                // A directory is not a file to update; the destination is
+                // refused as it always was, with no signature.
+                rig.feed(&file_with("s1", "f1", "t.bin", extra));
+                let heard = rig.replies();
+                assert!(data_packets(&heard).is_empty(), "{case}");
+                continue;
+            }
+            rig.feed(&file_with("s1", "f1", "t.bin", extra));
+            assert_eq!(
+                rig.replies(),
+                vec![status_bytes("s1", Some("f1"), "STARTED", None)],
+                "{case}: a plain STARTED and no signature"
+            );
+            stream(&mut rig, "s1", "f1", &new);
+            assert_eq!(
+                rig.replies().last(),
+                Some(&status_bytes("s1", Some("f1"), "OK", sz(new.len()))),
+                "{case}"
+            );
+            assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+            assert_eq!(read(&rig, "t.bin"), new, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_client_that_asked_for_fewer_replies_is_sent_the_file_whole() {
+        let old = noise(50_000, 5);
+        let new = noise(60_000, 6);
+        for q in [1_u8, 2] {
+            let mut rig = Rig::accepted("s1", q);
+            std::fs::write(rig.home().join("q.bin"), &old)
+                .unwrap_or_else(|error| panic!("write: {error}"));
+            rig.feed(&file_with("s1", "f1", "q.bin", "tt=rsync"));
+            assert_eq!(rig.replies(), Vec::<Vec<u8>>::new(), "q={q}: no signature");
+            // Whole bytes would fail as a delta; they are accepted as a file.
+            stream(&mut rig, "s1", "f1", &new);
+            assert_eq!(rig.replies(), Vec::<Vec<u8>>::new(), "q={q}: no error");
+            assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+            assert_eq!(read(&rig, "q.bin"), new, "q={q}");
+        }
+    }
+
+    #[test]
+    fn a_basis_that_changed_after_the_signature_fails_the_file_and_keeps_the_old_one() {
+        let old = noise(80_000, 7);
+        let new = edited(&old);
+        for change in ["longer", "replaced", "removed"] {
+            let mut rig = Rig::accepted("s1", 0);
+            let replies = begin(&mut rig, "c.bin", &old, "tt=rsync");
+            let delta = delta_against(&received_signature(&replies[1..]), &new);
+            let path = rig.home().join("c.bin");
+            let kept = match change {
+                "longer" => {
+                    let longer = noise(80_001, 8);
+                    std::fs::write(&path, &longer).unwrap_or_else(|error| panic!("write: {error}"));
+                    Some(longer)
+                }
+                "replaced" => {
+                    let other = noise(80_000, 9);
+                    std::fs::write(rig.home().join("other"), &other)
+                        .unwrap_or_else(|error| panic!("write: {error}"));
+                    std::fs::rename(rig.home().join("other"), &path)
+                        .unwrap_or_else(|error| panic!("rename: {error}"));
+                    Some(other)
+                }
+                _ => {
+                    std::fs::remove_file(&path).unwrap_or_else(|error| panic!("remove: {error}"));
+                    None
+                }
+            };
+            stream(&mut rig, "s1", "f1", &delta);
+            assert_eq!(
+                rig.replies(),
+                vec![status_bytes(
+                    "s1",
+                    Some("f1"),
+                    "EIO:Failed to write to file",
+                    None
+                )],
+                "{change}"
+            );
+            assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+            assert_eq!(staged_names(rig.home()), Vec::<String>::new(), "{change}");
+            match kept {
+                Some(content) => assert_eq!(read(&rig, "c.bin"), content, "{change}"),
+                None => assert!(!path.exists(), "{change}"),
+            }
+        }
+    }
+
+    /// A delta of `ops` copies of the whole old file, which asks for far more
+    /// than the old file may be copied for.
+    fn copy_everything_repeatedly(old_len: usize, ops: usize) -> Vec<u8> {
+        let size = u64::try_from(old_len).unwrap_or(u64::MAX);
+        let block = u64::from(default_block_size(size));
+        let last = u32::try_from(size.div_ceil(block) - 1).unwrap_or(u32::MAX);
+        let mut delta = Vec::new();
+        for _ in 0..ops {
+            delta.push(3);
+            delta.extend_from_slice(&0_u64.to_le_bytes());
+            delta.extend_from_slice(&last.to_le_bytes());
+        }
+        delta
+    }
+
+    #[test]
+    fn a_delta_that_is_wrong_fails_that_file_with_einval_and_another_file_still_lands() {
+        let old = noise(4096, 10);
+        let new = edited(&old);
+        let block = u64::from(default_block_size(4096));
+        let beyond = 4096_u64.div_ceil(block) + 5;
+        for case in ["bad hash", "block out of range", "copies without bound"] {
+            let mut rig = Rig::accepted("s1", 0);
+            let replies = begin(&mut rig, "w.bin", &old, "tt=rsync");
+            let signature = received_signature(&replies[1..]);
+            let delta = match case {
+                "bad hash" => {
+                    let mut delta = delta_against(&signature, &new);
+                    let last = delta.len() - 1;
+                    delta[last] ^= 1;
+                    delta
+                }
+                "block out of range" => {
+                    let mut delta = vec![0];
+                    delta.extend_from_slice(&beyond.to_le_bytes());
+                    delta
+                }
+                _ => copy_everything_repeatedly(4096, 20_000),
+            };
+            put(&mut rig, "f2", "fine.txt", b"still here");
+            rig.replies();
+            stream(&mut rig, "s1", "f1", &delta);
+            let heard = rig.replies();
+            assert_eq!(
+                heard.last(),
+                Some(&status_bytes(
+                    "s1",
+                    Some("f1"),
+                    "EINVAL:Invalid delta",
+                    None
+                )),
+                "{case}"
+            );
+            assert!(
+                heard[..heard.len() - 1]
+                    .iter()
+                    .all(|raw| status_text(raw) == "PROGRESS"),
+                "{case}: only progress comes before the error"
+            );
+            assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new(), "{case}");
+            assert_eq!(read(&rig, "w.bin"), old, "{case}: the old file is kept");
+            assert_eq!(read(&rig, "fine.txt"), b"still here", "{case}");
+            assert_eq!(staged_names(rig.home()), Vec::<String>::new(), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_signature_is_produced_only_as_fast_as_the_client_reads_it() {
+        let old = noise(3 << 20, 11);
+        let mut rig = Rig::with(FileTransferPolicy::Ask, 1);
+        rig.accept("s1", 0);
+        std::fs::write(rig.home().join("big.bin"), &old)
+            .unwrap_or_else(|error| panic!("write: {error}"));
+        rig.feed(&file_with("s1", "f1", "big.bin", "tt=rsync"));
+        // A reply that follows the file is queued behind its signature.
+        rig.feed(&file("s1", "f2", "next.txt"));
+
+        assert_eq!(rig.rx.len(), 1, "the writer has room for one message");
+        let heard = rig.replies();
+        assert_eq!(heard[0], rsync_started("f1"));
+        let packets = data_packets(&heard);
+        assert!(packets.len() > 8, "a long signature: {}", packets.len());
+        assert_eq!(heard.len(), packets.len() + 2);
+        assert_eq!(
+            heard.last(),
+            Some(&status_bytes("s1", Some("f2"), "STARTED", None)),
+            "the reply after the job comes after its end_data"
+        );
+        assert!(
+            data_packets(&heard[heard.len() - 2..heard.len() - 1])[0].0,
+            "and directly after the last packet"
+        );
+        assert_eq!(
+            received_signature(&heard),
+            signature_of(&old),
+            "the stream is the signature of the file"
+        );
+    }
+
+    #[test]
+    fn the_signature_of_a_large_old_file_takes_several_pumps_and_is_still_exact() {
+        // About 8 MiB: the signature itself is small, so only the work of
+        // reading the file can make it take more than one pump.
+        let old = noise(8 << 20, 14);
+        let mut rig = Rig::asking();
+        rig.accept("s1", 0);
+        std::fs::write(rig.home().join("huge.bin"), &old)
+            .unwrap_or_else(|error| panic!("write: {error}"));
+        rig.feed(&file_with("s1", "f1", "huge.bin", "tt=rsync"));
+        rig.feed(&file("s1", "f2", "next.txt"));
+
+        let mut heard = Vec::new();
+        let mut pumps = 0_usize;
+        let mut yields = 0_usize;
+        loop {
+            let progress = rig.pump_once();
+            pumps += 1;
+            heard.extend(rig.drain());
+            match progress {
+                PacedProgress::Idle => break,
+                PacedProgress::Yielded => yields += 1,
+                PacedProgress::Blocked => {}
+            }
+            assert!(pumps < 200, "the signature never ends");
+        }
+
+        // The command that announced the file already pumped once or twice
+        // before the count started, so not all eight megabytes are left.
+        assert!(
+            yields >= 4,
+            "8 MiB of reading took {yields} yielding pumps of {pumps}"
+        );
+        assert_eq!(heard[0], rsync_started("f1"));
+        assert_eq!(
+            received_signature(&heard),
+            signature_of(&old),
+            "the stream is still the signature of the file"
+        );
+        assert_eq!(
+            heard.last(),
+            Some(&status_bytes("s1", Some("f2"), "STARTED", None)),
+            "and what was queued behind it still follows it"
+        );
+    }
+
+    #[test]
+    fn a_cancel_stops_a_signature_after_the_one_packet_already_on_its_way() {
+        let old = noise(1 << 20, 12);
+        let total = signature_of(&old).len().div_ceil(4096);
+        assert!(total > 3, "a signature of {total} packets");
+        let mut rig = Rig::with(FileTransferPolicy::Ask, 1);
+        rig.accept("s1", 0);
+        std::fs::write(rig.home().join("c.bin"), &old)
+            .unwrap_or_else(|error| panic!("write: {error}"));
+        rig.feed(&file_with("s1", "f1", "c.bin", "tt=rsync"));
+        rig.feed("ac=cancel;id=s1");
+
+        let heard = rig.replies();
+        assert_eq!(heard[0], rsync_started("f1"));
+        // The writer took STARTED; the first packet was made and is waiting
+        // for room, and the rest of the signature was never made.
+        assert_eq!(data_packets(&heard).len(), 1);
+        assert_eq!(
+            heard
+                .iter()
+                .map(|raw| status_text_or_data(raw))
+                .collect::<Vec<_>>(),
+            ["STARTED", "data", "CANCELED"]
+        );
+        assert!(rig.state.handler.time_until_paced_retry().is_none());
+    }
+
+    #[test]
+    fn a_cancel_stops_a_signature_that_is_half_sent() {
+        let old = noise(1 << 20, 13);
+        let total = signature_of(&old).len().div_ceil(4096);
+        let mut rig = Rig::with(FileTransferPolicy::Ask, 1);
+        rig.accept("s1", 0);
+        std::fs::write(rig.home().join("c.bin"), &old)
+            .unwrap_or_else(|error| panic!("write: {error}"));
+        rig.feed(&file_with("s1", "f1", "c.bin", "tt=rsync"));
+        assert_eq!(rig.drain(), vec![rsync_started("f1")]);
+        assert_eq!(rig.pump_once(), PacedProgress::Blocked);
+        rig.feed("ac=cancel;id=s1");
+
+        let heard = rig.replies();
+        assert_eq!(
+            heard
+                .iter()
+                .map(|raw| status_text_or_data(raw))
+                .collect::<Vec<_>>(),
+            ["data", "data", "CANCELED"],
+            "one packet written, one waiting for room, then nothing"
+        );
+        assert!(data_packets(&heard).len() < total);
+    }
+
+    /// `data` for a data packet, otherwise the status text.
+    fn status_text_or_data(raw: &[u8]) -> String {
+        if data_packets(&[raw.to_vec()]).is_empty() {
+            status_text(raw)
+        } else {
+            "data".to_owned()
+        }
+    }
+
+    // ── a delta applied a step at a time ────────────────────────────────────
+
+    /// A session whose file `f1` is about to receive a delta that copies a
+    /// large old file whole: applying it takes several steps.
+    fn ready_to_copy_a_large_file() -> (Rig, Vec<u8>, Vec<u8>) {
+        let old = noise(8 << 20, 14);
+        let mut rig = Rig::accepted("s1", 0);
+        let replies = begin(&mut rig, "large.bin", &old, "tt=rsync");
+        let delta = delta_against(&received_signature(&replies[1..]), &old);
+        assert!(delta.len() < 4096, "one packet");
+        (rig, old, delta)
+    }
+
+    fn pump_until_flowing(rig: &mut Rig) -> usize {
+        let mut pumps = 0;
+        while rig.state.handler.file_transfer_hold() == InputHold::Held {
+            rig.pump_once();
+            pumps += 1;
+            assert!(pumps < 200, "the packet is never finished");
+        }
+        pumps
+    }
+
+    #[test]
+    fn a_large_delta_holds_the_output_after_it_and_resumes_it_in_order() {
+        let (mut rig, old, delta) = ready_to_copy_a_large_file();
+        rig.feed(&end_data("s1", "f1", &delta));
+
+        assert_eq!(rig.state.handler.file_transfer_hold(), InputHold::Held);
+        assert_eq!(
+            rig.state.handler.time_until_paced_retry(),
+            Some(Duration::ZERO),
+            "the next step is due at once"
+        );
+        // A query that arrives meanwhile is read and kept, not answered.
+        rig.feed_bytes(DA1);
+        assert_eq!(rig.drain(), Vec::<Vec<u8>>::new());
+
+        let pumps = pump_until_flowing(&mut rig);
+        assert!(pumps >= 3, "the work took {pumps} steps");
+        let heard = rig.drain();
+        assert_eq!(heard.len(), 2, "{heard:?}");
+        assert_eq!(
+            heard[0],
+            status_bytes("s1", Some("f1"), "OK", sz(old.len())),
+            "the file's reply comes first"
+        );
+        assert!(
+            heard[1].starts_with(b"\x1b[?"),
+            "then the answer to the query"
+        );
+        assert!(rig.state.handler.time_until_paced_retry().is_none());
+
+        assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+        assert_eq!(read(&rig, "large.bin"), old);
+    }
+
+    #[test]
+    fn a_cancel_that_arrives_while_a_packet_is_held_applies_after_it() {
+        let (mut rig, old, delta) = ready_to_copy_a_large_file();
+        rig.feed(&end_data("s1", "f1", &delta));
+        assert_eq!(rig.state.handler.file_transfer_hold(), InputHold::Held);
+        rig.feed("ac=cancel;id=s1");
+        assert_eq!(rig.drain(), Vec::<Vec<u8>>::new(), "not acted on yet");
+
+        pump_until_flowing(&mut rig);
+        let heard = rig.replies();
+        let mut statuses: Vec<String> = Vec::new();
+        statuses.extend(heard.iter().map(|raw| status_text(raw)));
+        assert_eq!(statuses.last().map(String::as_str), Some("CANCELED"));
+        assert_eq!(read(&rig, "large.bin"), old, "nothing was committed");
+        assert_eq!(staged_names(rig.home()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_read_that_waited_is_parsed_under_the_modes_the_output_before_it_set() {
+        let (mut rig, _old, delta) = ready_to_copy_a_large_file();
+        // One read: the packet, then S8C1T set inside a tmux payload (which
+        // the outer parser never sees). The next read is a bare 0x9B DSR,
+        // which is a CSI only once S8C1T is in force.
+        let inner = "\x1b\x1b G";
+        let read = format!(
+            "\x1b]5113;{}\x1b\\\x1bPtmux;{inner}\x1b\\",
+            end_data("s1", "f1", &delta)
+        );
+        rig.feed_bytes(read.as_bytes());
+        assert_eq!(rig.state.handler.file_transfer_hold(), InputHold::Held);
+        rig.feed_bytes(b"\x9b5n");
+        assert_eq!(
+            rig.drain(),
+            Vec::<Vec<u8>>::new(),
+            "nothing is answered yet"
+        );
+
+        pump_until_flowing(&mut rig);
+        let heard = rig.drain();
+        assert_eq!(
+            heard.last(),
+            Some(&b"\x9b0n".to_vec()),
+            "the DSR was read as a CSI and answered in 8-bit framing: {heard:?}"
+        );
+    }
+
+    #[test]
+    fn a_session_that_ends_while_a_packet_is_held_releases_it_and_the_output_behind() {
+        let (mut rig, old, delta) = ready_to_copy_a_large_file();
+        rig.feed(&end_data("s1", "f1", &delta));
+        assert_eq!(rig.state.handler.file_transfer_hold(), InputHold::Held);
+        rig.feed_bytes(DA1);
+        assert_eq!(rig.drain(), Vec::<Vec<u8>>::new());
+
+        rig.set_policy(FileTransferPolicy::Refused);
+        assert_eq!(rig.state.handler.file_transfer_hold(), InputHold::Flowing);
+        assert_eq!(
+            staged_names(rig.home()),
+            Vec::<String>::new(),
+            "the temporary file went with the session"
+        );
+
+        rig.pump_once();
+        let heard = rig.replies();
+        let texts: Vec<String> = heard
+            .iter()
+            .filter(|raw| raw.starts_with(b"\x1b]5113;"))
+            .map(|raw| status_text(raw))
+            .collect();
+        assert_eq!(texts, [DISABLED]);
+        assert!(
+            heard.iter().any(|raw| raw.starts_with(b"\x1b[?")),
+            "the query that waited is answered: {heard:?}"
+        );
+        assert_eq!(read(&rig, "large.bin"), old);
+    }
+
+    #[test]
+    fn a_packet_inside_a_tmux_wrapper_holds_and_the_output_after_it_follows_in_order() {
+        let (mut rig, old, delta) = ready_to_copy_a_large_file();
+        // Inside the payload: the packet, a DA1 query, then S8C1T. After the
+        // payload, in the same read: a DSR, which is answered in 8-bit framing
+        // because S8C1T is in force by then.
+        let inner = format!(
+            "\x1b]5113;{}\x1b\\\x1b[c\x1b G",
+            end_data("s1", "f1", &delta)
+        );
+        let wrapped = format!(
+            "\x1bPtmux;{}\x1b\\\x1b[5n",
+            inner.replace('\x1b', "\x1b\x1b")
+        );
+        rig.feed_bytes(wrapped.as_bytes());
+
+        assert_eq!(
+            rig.state.handler.file_transfer_hold(),
+            InputHold::Held,
+            "a payload holds like any other output"
+        );
+        assert_eq!(
+            rig.state.handler.time_until_paced_retry(),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(rig.drain(), Vec::<Vec<u8>>::new(), "nothing after it yet");
+        // A later read, waiting too.
+        rig.feed_bytes(b"\x9b5n");
+        assert_eq!(rig.drain(), Vec::<Vec<u8>>::new());
+
+        let pumps = pump_until_flowing(&mut rig);
+        assert!(pumps >= 3, "the work took {pumps} steps");
+        let heard: Vec<Vec<u8>> = rig
+            .drain()
+            .into_iter()
+            .filter(|raw| !raw.windows(4).any(|window| window == b"5113"))
+            .collect();
+        assert_eq!(heard.len(), 3, "{heard:?}");
+        assert!(
+            heard[0].starts_with(b"\x1b[?") && heard[0].ends_with(b"c"),
+            "the query inside the payload, in 7-bit framing: {:?}",
+            heard[0]
+        );
+        assert_eq!(heard[1], b"\x9b0n", "after the payload, 8-bit framing");
+        assert_eq!(
+            heard[2], b"\x9b0n",
+            "the later raw read is a CSI: S8C1T set in the payload is in force"
+        );
+        assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+        assert_eq!(read(&rig, "large.bin"), old);
+    }
+
+    #[test]
+    fn vt52_entered_inside_a_payload_after_a_held_packet_governs_a_later_read() {
+        let (mut rig, _old, delta) = ready_to_copy_a_large_file();
+        let inner = format!("\x1b]5113;{}\x1b\\\x1b[?2l", end_data("s1", "f1", &delta));
+        let wrapped = format!("\x1bPtmux;{}\x1b\\", inner.replace('\x1b', "\x1b\x1b"));
+        rig.feed_bytes(wrapped.as_bytes());
+        assert_eq!(rig.state.handler.file_transfer_hold(), InputHold::Held);
+        // VT52 direct cursor address: row 2, column 5.
+        rig.feed_bytes(b"\x1bY\"%");
+
+        pump_until_flowing(&mut rig);
+        let cursor = rig.state.handler.cursor_pos();
+        assert_eq!((cursor.x, cursor.y), (5, 2));
+    }
+
+    #[test]
+    fn a_small_delta_holds_nothing() {
+        let old = noise(30_000, 15);
+        let new = edited(&old);
+        let mut rig = Rig::accepted("s1", 0);
+        let replies = begin(&mut rig, "s.bin", &old, "tt=rsync");
+        let delta = delta_against(&received_signature(&replies[1..]), &new);
+        rig.feed(&end_data("s1", "f1", &delta));
+        assert_eq!(rig.state.handler.file_transfer_hold(), InputHold::Flowing);
+        assert!(rig.state.handler.time_until_paced_retry().is_none());
+    }
 }

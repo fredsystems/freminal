@@ -29,15 +29,7 @@
 
 mod bypass;
 mod fs_write;
-// Visible outside the crate only to the fuzz harness (through `test-utils`);
-// the receive and send halves that call it are wired by a later change.
-#[cfg_attr(
-    not(any(test, feature = "test-utils")),
-    expect(
-        dead_code,
-        reason = "TODO(102.14): the rsync halves are not wired in yet"
-    )
-)]
+// Visible outside the crate only to the fuzz harness (through `test-utils`).
 pub mod rsync;
 mod send;
 mod session;
@@ -61,7 +53,9 @@ use freminal_common::{
 };
 use fs_write::DestinationRoot;
 use send::{SendStep, resolve_root};
-use session::{FtDirection, PromptRule, Session, SessionReplies, SessionState, SessionStep};
+use session::{
+    FtDirection, PromptRule, Session, SessionReplies, SessionState, SessionStep, SignatureJob,
+};
 
 use super::{
     ConsentReceipt, ConsentRequests, PacedReplies, PacedStart, ProtocolOwner, PumpTrigger,
@@ -80,6 +74,23 @@ pub const MAX_FT_RECEIVE_SPECS: usize = 1024;
 /// How long a session may go without a command from the client before it is
 /// dropped. kitty expires an idle session after the same ten minutes.
 pub const FT_IDLE_EXPIRY: Duration = Duration::from_secs(600);
+
+/// Whether the terminal may take more of the program's output now.
+///
+/// A delta packet is applied a bounded step at a time, so that a packet that
+/// makes the terminal copy a great deal from an old file does not stall the
+/// thread that also serves the window. While the packet is partly applied the
+/// output that follows it must not be acted on, since it may be the next
+/// packet of the same file or a command that cancels it: it is read and kept,
+/// and acted on, in order, once the packet is done.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InputHold {
+    /// Output is acted on as it arrives.
+    #[default]
+    Flowing,
+    /// A packet is partly applied: output waits for it.
+    Held,
+}
 
 /// What a command is applied under: the host's policy and password, and the
 /// moment it arrived.
@@ -127,6 +138,20 @@ impl FtCtx<'_> {
         }
     }
 
+    /// Queue the signature `job` on session `key`'s paced source, behind
+    /// everything already queued. A signature is data the client asked for, so
+    /// the session's `q` level never suppresses it.
+    fn queue_signature(&mut self, key: SessionKey, job: SignatureJob) {
+        if let Some(source) = self
+            .paced
+            .source_mut::<SessionReplies>(ProtocolOwner::FileTransfer(key))
+        {
+            source.push_signature(job);
+        } else {
+            tracing::debug!("OSC 5113 signature for a session with no reply source; dropped");
+        }
+    }
+
     /// Let session `key`'s queued replies go out and then end its source.
     fn close_replies(&mut self, key: SessionKey) {
         if let Some(source) = self
@@ -141,11 +166,19 @@ impl FtCtx<'_> {
     /// close its replies so what is queued still flushes.
     ///
     /// This is the one place a session is taken down, so anything a session
-    /// owns beyond its prompt and replies (the temporary files a transfer
-    /// writes) is released here too.
+    /// owns beyond its prompt and replies is released here too: the temporary
+    /// files a transfer writes go when the session is dropped, and the
+    /// signatures not yet sent, with the old file one of them has open, are
+    /// dropped here. Replies already queued still go out.
     fn end_session(&mut self, session: &Session) {
         if let SessionState::AwaitingConsent { consent, .. } = session.state {
             self.consent.withdraw(consent, self.window_commands);
+        }
+        if let Some(source) = self
+            .paced
+            .source_mut::<SessionReplies>(ProtocolOwner::FileTransfer(session.key))
+        {
+            source.drop_signatures();
         }
         self.close_replies(session.key);
     }
@@ -481,14 +514,53 @@ impl FileTransfers {
             return;
         };
         let mut replies = Vec::new();
-        let step = transfer.apply(&session.id, command, &mut replies);
+        let mut jobs = Vec::new();
+        let step = transfer.apply(&session.id, command, session.quiet, &mut replies, &mut jobs);
         for reply in replies {
             ctx.reply(session.key, session.quiet, reply);
+        }
+        for job in jobs {
+            ctx.queue_signature(session.key, job);
         }
         if step == SendStep::End {
             let session = self.sessions.remove(pos);
             ctx.end_session(&session);
         }
+    }
+
+    /// Whether any session has a delta packet partly applied.
+    fn hold(&self) -> InputHold {
+        let held = self.sessions.iter().any(|session| match &session.state {
+            SessionState::Sending(transfer) => transfer.hold() == InputHold::Held,
+            _ => false,
+        });
+        if held {
+            InputHold::Held
+        } else {
+            InputHold::Flowing
+        }
+    }
+
+    /// Apply one more bounded step of every partly applied packet, and say
+    /// whether any is still left.
+    fn advance_holds(&mut self, ctx: &mut FtCtx<'_>) -> InputHold {
+        let mut hold = InputHold::Flowing;
+        for session in &mut self.sessions {
+            let SessionState::Sending(transfer) = &mut session.state else {
+                continue;
+            };
+            if transfer.hold() == InputHold::Flowing {
+                continue;
+            }
+            let mut replies = Vec::new();
+            if transfer.resume(&session.id, &mut replies) == InputHold::Held {
+                hold = InputHold::Held;
+            }
+            for reply in replies {
+                ctx.reply(session.key, session.quiet, reply);
+            }
+        }
+        hold
     }
 
     /// A packet of an open file was lost: every send session fails the files
@@ -626,6 +698,31 @@ impl TerminalHandler {
     #[cfg(any(test, feature = "test-utils"))]
     pub fn set_file_transfer_home(&mut self, home: &std::path::Path) {
         self.file_transfers.fixed_root = DestinationRoot::new(home);
+    }
+
+    /// Whether a delta packet is partly applied, so that the program's output
+    /// must wait: see [`InputHold`]. A length check when no session is live.
+    #[must_use]
+    pub fn file_transfer_hold(&self) -> InputHold {
+        if self.file_transfers.is_empty() {
+            return InputHold::Flowing;
+        }
+        self.file_transfers.hold()
+    }
+
+    /// Apply one more bounded step of each partly applied delta packet,
+    /// without pumping the replies it queued. Does nothing unless the input is
+    /// held.
+    pub(crate) fn advance_file_transfer_holds(&mut self) {
+        if self.file_transfers.is_empty() {
+            return;
+        }
+        let mut ctx = FtCtx {
+            consent: &mut self.consent_requests,
+            window_commands: &mut self.window_commands,
+            paced: &mut self.paced_replies,
+        };
+        self.file_transfers.advance_holds(&mut ctx);
     }
 
     /// Whether any file-transfer session is live. A length check, so the idle

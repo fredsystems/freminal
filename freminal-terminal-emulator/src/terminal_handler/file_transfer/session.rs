@@ -13,16 +13,20 @@
 //! for `OK`, `PROGRESS` and `CANCELED`, so each session owns a
 //! [`SessionReplies`] source that the handler pumps without dropping a chunk.
 
-use std::{collections::VecDeque, time::Instant};
+use std::{collections::VecDeque, fs::File, time::Instant};
 
 use freminal_common::buffer_states::{
     consent::ConsentId,
-    file_transfer::{FtAction, FtCommand, FtName, FtQuiet, FtReply, SafeString},
+    file_transfer::{
+        FtAction, FtCommand, FtDataEnd, FtError, FtName, FtQuiet, FtReply, FtStatus,
+        MAX_FT_DATA_BYTES, SafeString,
+    },
 };
 
 use super::{
     FT_IDLE_EXPIRY,
-    fs_write::DestinationRoot,
+    fs_write::{DestinationRoot, RsyncBasis},
+    rsync::{Progress, SignatureWriter},
     send::{SendTransfer, resolve_root},
 };
 use crate::terminal_handler::{PacedSource, PacedStep, SessionKey};
@@ -251,14 +255,155 @@ enum ReplyIntake {
     Closed,
 }
 
+/// The signature of one file's existing destination, to be streamed to the
+/// client so it can send only what changed.
+///
+/// The job holds no file: the basis is opened when the job reaches the front
+/// of its session's replies, so a transfer that announces many files holds no
+/// descriptors for the signatures still waiting their turn.
+#[derive(Debug)]
+pub struct SignatureJob {
+    id: SafeString,
+    fid: SafeString,
+    basis: RsyncBasis,
+}
+
+impl SignatureJob {
+    /// The signature of `basis`, for file `fid` of session `id`.
+    #[must_use]
+    pub const fn new(id: SafeString, fid: SafeString, basis: RsyncBasis) -> Self {
+        Self { id, fid, basis }
+    }
+}
+
+/// A signature that is being streamed: the open basis and what has been
+/// computed and not yet sent.
+struct SignatureStream {
+    id: SafeString,
+    fid: SafeString,
+    writer: SignatureWriter<File>,
+    /// Entries computed but not yet sent: at most one packet and one batch of
+    /// whole entries more.
+    pending: Vec<u8>,
+    progress: Progress,
+    /// How much of the file had been read when the stream last yielded.
+    yield_mark: u64,
+}
+
+impl std::fmt::Debug for SignatureStream {
+    /// Names nothing from the stream: a signature describes a local file.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignatureStream")
+            .field("pending", &self.pending.len())
+            .field("progress", &self.progress)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SignatureStream {
+    /// Open the basis of `job` and begin its signature.
+    ///
+    /// A basis that is no longer the file the client was told about, or that
+    /// cannot be read, is [`FtError::ReadFailed`].
+    fn open(job: SignatureJob) -> Result<Self, FtError> {
+        let file = job.basis.open(FtError::ReadFailed)?;
+        let writer =
+            SignatureWriter::new(file, job.basis.block_size()).map_err(|_| FtError::ReadFailed)?;
+        Ok(Self {
+            id: job.id,
+            fid: job.fid,
+            writer,
+            pending: Vec::new(),
+            progress: Progress::More,
+            yield_mark: 0,
+        })
+    }
+
+    /// The next packet of at most [`MAX_FT_DATA_BYTES`] bytes and whether it
+    /// is the last. A read failure is [`FtError::ReadFailed`].
+    ///
+    /// Whole entries are computed until more than a packet is held (or the
+    /// file ends), so the last packet is known to be the last and the
+    /// signature never ends in an empty packet.
+    ///
+    /// Reading and hashing the file is the cost of a packet, and it does not
+    /// shrink with the packet, so once about [`SIGNATURE_INPUT_PER_YIELD`]
+    /// bytes of the file have been read since the last yield and the packet is
+    /// still not complete, this gives [`SignatureStep::Yield`] instead.
+    fn next_packet(&mut self) -> Result<SignatureStep, FtError> {
+        while self.pending.len() <= MAX_FT_DATA_BYTES && self.progress == Progress::More {
+            let used = self.writer.input_read().saturating_sub(self.yield_mark);
+            if used >= SIGNATURE_INPUT_PER_YIELD {
+                self.yield_mark = self.writer.input_read();
+                return Ok(SignatureStep::Yield);
+            }
+            self.progress = self
+                .writer
+                .fill_within(
+                    &mut self.pending,
+                    MAX_FT_DATA_BYTES,
+                    SIGNATURE_INPUT_PER_YIELD - used,
+                )
+                .map_err(|error| {
+                    tracing::debug!("OSC 5113 rsync: signature read failed: {error}");
+                    FtError::ReadFailed
+                })?;
+        }
+        let (chunk, end) = if self.pending.len() <= MAX_FT_DATA_BYTES {
+            (std::mem::take(&mut self.pending), FtDataEnd::Last)
+        } else {
+            let rest = self.pending.split_off(MAX_FT_DATA_BYTES);
+            (std::mem::replace(&mut self.pending, rest), FtDataEnd::More)
+        };
+        Ok(SignatureStep::Packet(
+            FtReply::Data {
+                id: self.id.clone(),
+                file_id: self.fid.clone(),
+                chunk,
+                end,
+            },
+            end,
+        ))
+    }
+}
+
+/// What asking a [`SignatureStream`] for its next packet came to.
+enum SignatureStep {
+    /// A packet, and whether it ends the signature.
+    Packet(FtReply, FtDataEnd),
+    /// The stream has done its share of reading for now.
+    Yield,
+}
+
+/// About how many bytes of the old file a signature reads and hashes before it
+/// yields its turn in the pump. A signature entry is twenty bytes whatever the
+/// block size, so the pump's bound on output bytes does not limit this work.
+const SIGNATURE_INPUT_PER_YIELD: u64 = 1 << 20;
+
+/// One thing a session has to say: a status, or the signature of a file.
+#[derive(Debug)]
+enum ReplyItem {
+    /// A reply that is ready.
+    Reply(FtReply),
+    /// A signature that has not been started.
+    Waiting(SignatureJob),
+    /// A signature that is being streamed.
+    Streaming(Box<SignatureStream>),
+}
+
 /// The replies one session has queued, as a paced source.
 ///
-/// Replies leave in the order they were queued. After [`Self::close`] the
-/// source finishes once the queue is empty, so a final `CANCELED` or error is
-/// still delivered after the session itself is gone.
+/// Replies leave in the order they were queued. A signature job queued among
+/// them is a run of data packets that takes its place in that order: what is
+/// queued after it waits until its last packet is out, and the packets
+/// themselves are produced only as the writer takes them, so a client that is
+/// slow to read holds the signature back instead of the signature piling up in
+/// memory. After [`Self::close`] the source finishes once the queue is empty,
+/// so a final `CANCELED` or error is still delivered after the session itself
+/// is gone.
 #[derive(Debug)]
 pub struct SessionReplies {
-    queue: VecDeque<FtReply>,
+    queue: VecDeque<ReplyItem>,
     intake: ReplyIntake,
 }
 
@@ -274,12 +419,61 @@ impl SessionReplies {
 
     /// Queue `reply` behind everything already queued.
     pub fn push(&mut self, reply: FtReply) {
-        self.queue.push_back(reply);
+        self.queue.push_back(ReplyItem::Reply(reply));
+    }
+
+    /// Queue the signature `job` behind everything already queued.
+    pub fn push_signature(&mut self, job: SignatureJob) {
+        self.queue.push_back(ReplyItem::Waiting(job));
+    }
+
+    /// Drop every signature, started or not, closing the file of the one being
+    /// streamed. Replies already queued are kept, in order.
+    pub fn drop_signatures(&mut self) {
+        self.queue
+            .retain(|item| matches!(item, ReplyItem::Reply(_)));
     }
 
     /// Accept no more work: the source ends once its queue drains.
     pub const fn close(&mut self) {
         self.intake = ReplyIntake::Closed;
+    }
+
+    /// The next reply of a signature, which was taken off the front of the
+    /// queue: the packet it produces, with the signature put back at the front
+    /// when it has more.
+    ///
+    /// A basis that cannot be opened, or a read that fails, ends the signature
+    /// with an error for its file; the client hears of it in place of the
+    /// packets that will not come.
+    fn signature_reply(
+        &mut self,
+        stream: Result<SignatureStream, FtError>,
+        id: SafeString,
+        fid: SafeString,
+    ) -> Option<FtReply> {
+        let step = stream.and_then(|mut stream| stream.next_packet().map(|step| (stream, step)));
+        match step {
+            Ok((stream, SignatureStep::Packet(reply, FtDataEnd::More))) => {
+                self.queue
+                    .push_front(ReplyItem::Streaming(Box::new(stream)));
+                Some(reply)
+            }
+            Ok((_, SignatureStep::Packet(reply, FtDataEnd::Last))) => Some(reply),
+            Ok((stream, SignatureStep::Yield)) => {
+                self.queue
+                    .push_front(ReplyItem::Streaming(Box::new(stream)));
+                None
+            }
+            Err(error) => Some(FtReply::Status {
+                id,
+                file_id: Some(fid),
+                status: FtStatus::Error(error),
+                size: None,
+                transmission: None,
+                name: None,
+            }),
+        }
     }
 }
 
@@ -291,7 +485,25 @@ impl Default for SessionReplies {
 
 impl PacedSource for SessionReplies {
     fn next_chunk(&mut self, out: &mut String) -> PacedStep {
-        if let Some(reply) = self.queue.pop_front() {
+        let reply = match self.queue.pop_front() {
+            Some(ReplyItem::Reply(reply)) => Some(reply),
+            Some(ReplyItem::Waiting(job)) => {
+                let (id, fid) = (job.id.clone(), job.fid.clone());
+                match self.signature_reply(SignatureStream::open(job), id, fid) {
+                    Some(reply) => Some(reply),
+                    None => return PacedStep::Yielded,
+                }
+            }
+            Some(ReplyItem::Streaming(stream)) => {
+                let (id, fid) = (stream.id.clone(), stream.fid.clone());
+                match self.signature_reply(Ok(*stream), id, fid) {
+                    Some(reply) => Some(reply),
+                    None => return PacedStep::Yielded,
+                }
+            }
+            None => None,
+        };
+        if let Some(reply) = reply {
             reply.serialize_into(out);
             return PacedStep::Emitted;
         }
@@ -299,5 +511,66 @@ impl PacedSource for SessionReplies {
             ReplyIntake::Open => PacedStep::Waiting,
             ReplyIntake::Closed => PacedStep::Done,
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::terminal_handler::file_transfer::rsync::default_block_size;
+
+    /// How much of the file the front signature has read, `0` when none is
+    /// streaming.
+    fn input_read(replies: &SessionReplies) -> u64 {
+        match replies.queue.front() {
+            Some(ReplyItem::Streaming(stream)) => stream.writer.input_read(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn a_signature_reads_at_most_the_bound_of_the_file_between_yields() {
+        const FILE_LEN: usize = 8 << 20;
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let path = dir.path().join("old.bin");
+        let content: Vec<u8> = (0..FILE_LEN)
+            .map(|n| u8::try_from(n % 251).unwrap_or(0))
+            .collect();
+        std::fs::write(&path, &content).expect("write");
+        let basis = RsyncBasis::probe(&path).expect("a single-link file");
+        let block = u64::from(default_block_size(basis.size()));
+        let mut replies = SessionReplies::new();
+        replies.push_signature(SignatureJob::new(
+            SafeString::new("s1").expect("id"),
+            SafeString::new("f1").expect("fid"),
+            basis,
+        ));
+
+        let mut yields = 0_u32;
+        let mut read_at_last_yield = 0_u64;
+        let mut packets = 0_u32;
+        loop {
+            let mut out = String::new();
+            match replies.next_chunk(&mut out) {
+                PacedStep::Emitted => packets += 1,
+                PacedStep::Yielded => {
+                    yields += 1;
+                    let read = input_read(&replies);
+                    assert!(
+                        read - read_at_last_yield <= SIGNATURE_INPUT_PER_YIELD + block,
+                        "read {} between yields",
+                        read - read_at_last_yield
+                    );
+                    assert!(read > read_at_last_yield, "a yield follows real work");
+                    read_at_last_yield = read;
+                }
+                PacedStep::Waiting => break,
+                PacedStep::Done => panic!("an open source does not finish"),
+            }
+            assert!(yields < 100, "never ends");
+        }
+
+        assert!(yields >= 7, "8 MiB took {yields} yields");
+        assert!(packets >= 1, "and still produced its packets");
     }
 }

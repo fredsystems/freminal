@@ -31,21 +31,25 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use conv2::ValueFrom;
 use flate2::{Decompress, FlushDecompress, Status};
 use freminal_common::buffer_states::file_transfer::{
-    FtAction, FtCommand, FtCompression, FtData, FtError, FtFileType, FtName, FtReply, FtStatus,
-    MAX_FT_PATH_BYTES, SafeString,
+    FtAction, FtCommand, FtCompression, FtData, FtError, FtFileType, FtName, FtQuiet, FtReply,
+    FtStatus, FtTransmission, MAX_FT_PATH_BYTES, SafeString,
 };
 
+use super::InputHold;
 use super::fs_write::{
-    DestinationRoot, EntryMetadata, PreparedParent, StagedFile, StagedPath,
+    DestinationRoot, EntryMetadata, PreparedParent, RsyncBasis, StagedFile, StagedPath,
     apply_directory_metadata, apply_symlink_mtime, ensure_directory, prepare_parent,
     relative_link_target, replace_with_hard_link, replace_with_symlink, resolve_destination,
     translate_link_path,
 };
+use super::rsync::{DeltaApplier, DeltaStep, PendingDelta, RsyncError};
+use super::session::SignatureJob;
 
 /// The most files one send session may name. A client that names more gets
 /// `EINVAL` for each one past the limit and nothing is created for it.
@@ -209,11 +213,16 @@ enum SendFile {
         parent: PreparedParent,
         compression: FtCompression,
         metadata: EntryMetadata,
+        /// The existing destination, when the client's data is a delta
+        /// against it.
+        rsync: Option<RsyncBasis>,
     },
     /// A regular file being written to a temporary file.
     Staged {
         staged: StagedFile,
         inflater: Option<Inflater>,
+        /// The delta being applied to the old file, when the data is one.
+        delta: Option<Box<RsyncDelta>>,
     },
     /// A regular file whose data is complete, waiting for `finish`.
     Finished { staged: StagedPath },
@@ -247,6 +256,124 @@ impl SendFile {
             self,
             Self::Prepared { .. } | Self::Staged { .. } | Self::Finished { .. }
         )
+    }
+
+    /// Whether a packet of delta is only partly applied, waiting for the
+    /// pump to apply the rest.
+    fn is_held(&self) -> bool {
+        matches!(
+            self,
+            Self::Staged { delta: Some(delta), .. } if delta.packet.is_some()
+        )
+    }
+
+    /// The existing destination the file's data is a delta against, if it is
+    /// one.
+    const fn rsync_basis(&self) -> Option<&RsyncBasis> {
+        match self {
+            Self::Prepared {
+                rsync: Some(basis), ..
+            } => Some(basis),
+            _ => None,
+        }
+    }
+}
+
+/// One packet of a delta that is not yet fully applied, and whether it is the
+/// last of its file.
+#[derive(Debug)]
+struct HeldPacket {
+    pending: PendingDelta,
+    end: ChunkEnd,
+}
+
+/// The delta being applied to a file's old content.
+///
+/// The old file stays open for as long as the delta is being applied, and is
+/// closed with it; the temporary file the output goes to is the file's
+/// [`StagedFile`], so one staged slot covers both descriptors.
+struct RsyncDelta {
+    applier: DeltaApplier,
+    basis: File,
+    /// The packet being applied, while some of it is left.
+    packet: Option<HeldPacket>,
+}
+
+impl std::fmt::Debug for RsyncDelta {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RsyncDelta")
+            .field("packet", &self.packet)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What one step of applying a delta packet came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeltaOutcome {
+    /// Work is left in the packet.
+    Pending,
+    /// The packet is fully applied; it was the last of its file or not.
+    Applied(ChunkEnd),
+    /// The file fails with this error.
+    Failed(FtError),
+}
+
+/// The error a failed delta earns. A write or read that failed is the file
+/// system's; everything else is a delta that is not valid for its old file.
+fn delta_error(error: RsyncError) -> FtError {
+    tracing::debug!("OSC 5113 rsync: delta failed: {error}");
+    match error {
+        RsyncError::Io(_) => FtError::WriteFailed,
+        RsyncError::BadHeader
+        | RsyncError::BadEntry
+        | RsyncError::BadOp
+        | RsyncError::BlockOutOfRange
+        | RsyncError::TooLarge
+        | RsyncError::OutputTooLarge
+        | RsyncError::HashMismatch
+        | RsyncError::MissingHash
+        | RsyncError::Truncated => FtError::InvalidDelta,
+    }
+}
+
+impl RsyncDelta {
+    /// Open the old file and start a delta against it. A basis that is no
+    /// longer the file the signature described is a failed write: the delta
+    /// would be applied to something else.
+    fn open(basis: &RsyncBasis) -> Result<Self, FtError> {
+        let file = basis.open(FtError::WriteFailed)?;
+        let applier = DeltaApplier::new(basis.size(), basis.block_size()).map_err(delta_error)?;
+        Ok(Self {
+            applier,
+            basis: file,
+            packet: None,
+        })
+    }
+
+    /// Apply one bounded step (about a megabyte of copying at most) of the
+    /// current packet, writing the output to `staged`.
+    fn step(&mut self, staged: &mut StagedFile) -> DeltaOutcome {
+        let Some(packet) = &mut self.packet else {
+            return DeltaOutcome::Failed(FtError::InvalidData);
+        };
+        let mut sink = |bytes: &[u8]| {
+            staged
+                .write_all(bytes)
+                .map(|_| ())
+                .map_err(|_| RsyncError::Io(std::io::ErrorKind::Other))
+        };
+        match packet
+            .pending
+            .step(&mut self.applier, &mut self.basis, &mut sink)
+        {
+            Ok(DeltaStep::More) => DeltaOutcome::Pending,
+            Ok(DeltaStep::Done) => {
+                let end = packet.end;
+                self.packet = None;
+                DeltaOutcome::Applied(end)
+            }
+            Err(error) => DeltaOutcome::Failed(delta_error(error)),
+        }
     }
 }
 
@@ -394,6 +521,9 @@ pub struct SendTransfer {
     /// guarantee does not depend on when links are made: `finish` fills it
     /// and consults it before touching a directory.
     session_symlinks: Vec<PathBuf>,
+    /// The file whose delta has a packet only partly applied, if any. At most
+    /// one: the session's input waits until it is done.
+    held: Option<SafeString>,
 }
 
 impl SendTransfer {
@@ -405,19 +535,37 @@ impl SendTransfer {
             files: FileTable::default(),
             open_staged: 0,
             session_symlinks: Vec::new(),
+            held: None,
+        }
+    }
+
+    /// Whether a packet is partly applied, so that the program's output must
+    /// wait for [`Self::resume`] to finish it.
+    #[must_use]
+    pub const fn hold(&self) -> InputHold {
+        if self.held.is_some() {
+            InputHold::Held
+        } else {
+            InputHold::Flowing
         }
     }
 
     /// Apply a `file`, `data`, `end_data` or `finish` command, appending the
-    /// replies it earns to `out`.
+    /// replies it earns to `out` and the signatures it asks for to `jobs`.
+    ///
+    /// `quiet` is the session's `q` level: a delta is offered only when the
+    /// client hears every reply, since a client that asked for silence has no
+    /// way to be told the transfer is a delta.
     pub fn apply(
         &mut self,
         id: &SafeString,
         command: &FtCommand,
+        quiet: FtQuiet,
         out: &mut Vec<FtReply>,
+        jobs: &mut Vec<SignatureJob>,
     ) -> SendStep {
         match command.action {
-            FtAction::File => self.start_file(id, command, out),
+            FtAction::File => self.start_file(id, command, quiet, out, jobs),
             FtAction::Data => self.receive_chunk(id, command, ChunkEnd::More, out),
             FtAction::EndData => self.receive_chunk(id, command, ChunkEnd::Last, out),
             FtAction::Finish => {
@@ -427,6 +575,48 @@ impl SendTransfer {
             FtAction::Send | FtAction::Receive | FtAction::Cancel | FtAction::Status => {}
         }
         SendStep::Continue
+    }
+
+    /// Apply one more bounded step of the packet that is partly applied,
+    /// appending any reply it earns to `out`. Returns whether work is still
+    /// left.
+    pub fn resume(&mut self, id: &SafeString, out: &mut Vec<FtReply>) -> InputHold {
+        let Some(fid) = self.held.clone() else {
+            return InputHold::Flowing;
+        };
+        let Some(current) = self.files.replace(&fid, SendFile::Failed) else {
+            self.held = None;
+            return InputHold::Flowing;
+        };
+        let was_staged = matches!(current, SendFile::Staged { .. });
+        let (next, reply) = match current {
+            SendFile::Staged {
+                staged,
+                inflater,
+                delta: Some(delta),
+            } => step_delta(id, &fid, staged, inflater, delta),
+            other => (other, None),
+        };
+        let still_held = next.is_held();
+        let is_staged = matches!(next, SendFile::Staged { .. });
+        self.files.replace(&fid, next);
+        self.count_staged(was_staged, is_staged);
+        out.extend(reply);
+        if still_held {
+            InputHold::Held
+        } else {
+            self.held = None;
+            InputHold::Flowing
+        }
+    }
+
+    /// Keep the count of staged files right after a file changed state.
+    const fn count_staged(&mut self, was_staged: bool, is_staged: bool) {
+        match (was_staged, is_staged) {
+            (false, true) => self.open_staged = self.open_staged.saturating_add(1),
+            (true, false) => self.open_staged = self.open_staged.saturating_sub(1),
+            (true, true) | (false, false) => {}
+        }
     }
 
     /// A packet of the session was lost (over the size cap, or cut short):
@@ -442,9 +632,17 @@ impl SendTransfer {
                 out.push(file_error(id, fid, error));
             }
         }
+        self.held = None;
     }
 
-    fn start_file(&mut self, id: &SafeString, command: &FtCommand, out: &mut Vec<FtReply>) {
+    fn start_file(
+        &mut self,
+        id: &SafeString,
+        command: &FtCommand,
+        quiet: FtQuiet,
+        out: &mut Vec<FtReply>,
+        jobs: &mut Vec<SignatureJob>,
+    ) {
         let Some(fid) = command.file_id.as_ref() else {
             tracing::debug!("OSC 5113 send: file command without a file id; ignored");
             return;
@@ -457,10 +655,23 @@ impl SendTransfer {
             out.push(file_error(id, fid, FtError::TooManyFiles));
             return;
         }
-        match self.open(command) {
+        match self.open(command, quiet) {
             Ok((file, status, place)) => {
+                let basis = file.rsync_basis().cloned();
+                let transmission = basis.as_ref().map(|_| FtTransmission::Rsync);
                 self.files.push(fid.clone(), file, Some(place));
-                out.push(file_status(id, fid, status, None));
+                out.push(FtReply::Status {
+                    id: id.clone(),
+                    file_id: Some(fid.clone()),
+                    status,
+                    size: None,
+                    transmission,
+                    name: None,
+                });
+                // The signature follows the reply that announces it.
+                if let Some(basis) = basis {
+                    jobs.push(SignatureJob::new(id.clone(), fid.clone(), basis));
+                }
             }
             Err(error) => {
                 self.files.push(fid.clone(), SendFile::Failed, None);
@@ -473,7 +684,11 @@ impl SendTransfer {
     ///
     /// A link's directory is prepared here as a regular file's is, so a link
     /// outside home, or onto a directory, fails at its `file` command.
-    fn open(&self, command: &FtCommand) -> Result<(SendFile, FtStatus, Placement), FtError> {
+    fn open(
+        &self,
+        command: &FtCommand,
+        quiet: FtQuiet,
+    ) -> Result<(SendFile, FtStatus, Placement), FtError> {
         let FtName::Valid(name) = &command.name else {
             return Err(FtError::InvalidName);
         };
@@ -500,10 +715,20 @@ impl SendTransfer {
                     canonical: prepared.target(),
                     metadata,
                 };
+                // A delta needs an old file to work from. Without one, or
+                // when the client asked for no acknowledgements, the file is
+                // sent whole and the reply does not name a transmission.
+                let rsync = match (command.transmission, quiet) {
+                    (FtTransmission::Rsync, FtQuiet::Verbose) => {
+                        RsyncBasis::probe(&place.canonical)
+                    }
+                    _ => None,
+                };
                 let file = SendFile::Prepared {
                     parent: prepared,
                     compression: command.compression,
                     metadata,
+                    rsync,
                 };
                 Ok((file, FtStatus::Started, place))
             }
@@ -544,15 +769,35 @@ impl SendTransfer {
                 parent,
                 compression,
                 metadata,
+                rsync,
             } => match open_staged_file(self.open_staged, &parent, compression, metadata) {
-                Ok((staged, inflater)) => {
-                    stage_chunk(id, fid, staged, inflater, &command.data, end)
-                }
+                Ok((staged, inflater)) => match rsync {
+                    None => stage_chunk(id, fid, staged, inflater, &command.data, end),
+                    Some(basis) => match RsyncDelta::open(&basis) {
+                        Ok(delta) => delta_chunk(
+                            id,
+                            fid,
+                            staged,
+                            inflater,
+                            Box::new(delta),
+                            &command.data,
+                            end,
+                        ),
+                        Err(error) => (SendFile::Failed, Some(file_error(id, fid, error))),
+                    },
+                },
                 Err(error) => (SendFile::Failed, Some(file_error(id, fid, error))),
             },
-            SendFile::Staged { staged, inflater } => {
-                stage_chunk(id, fid, staged, inflater, &command.data, end)
-            }
+            SendFile::Staged {
+                staged,
+                inflater,
+                delta: None,
+            } => stage_chunk(id, fid, staged, inflater, &command.data, end),
+            SendFile::Staged {
+                staged,
+                inflater,
+                delta: Some(delta),
+            } => delta_chunk(id, fid, staged, inflater, delta, &command.data, end),
             SendFile::Link { kind, target_bytes } => {
                 let (next, reply) = collect_target(id, fid, kind, target_bytes, &command.data, end);
                 // The table does not hold this entry while it is being
@@ -571,12 +816,11 @@ impl SendTransfer {
             }
         };
         let is_staged = matches!(next, SendFile::Staged { .. });
-        self.files.replace(fid, next);
-        match (was_staged, is_staged) {
-            (false, true) => self.open_staged = self.open_staged.saturating_add(1),
-            (true, false) => self.open_staged = self.open_staged.saturating_sub(1),
-            (true, true) | (false, false) => {}
+        if next.is_held() {
+            self.held = Some(fid.clone());
         }
+        self.files.replace(fid, next);
+        self.count_staged(was_staged, is_staged);
         out.extend(reply);
     }
 
@@ -584,6 +828,7 @@ impl SendTransfer {
     fn finish(&mut self, id: &SafeString, out: &mut Vec<FtReply>) {
         let files = std::mem::take(&mut self.files);
         self.open_staged = 0;
+        self.held = None;
         if let Err(error) = commit(files, self.root.as_ref(), &mut self.session_symlinks) {
             out.push(session_error(id, error));
         }
@@ -630,7 +875,11 @@ fn stage_chunk(
     let written = staged.written();
     match end {
         ChunkEnd::More => (
-            SendFile::Staged { staged, inflater },
+            SendFile::Staged {
+                staged,
+                inflater,
+                delta: None,
+            },
             Some(file_status(id, fid, FtStatus::Progress, Some(written))),
         ),
         ChunkEnd::Last => {
@@ -641,6 +890,108 @@ fn stage_chunk(
                 Ok(staged) => (
                     SendFile::Finished { staged },
                     Some(file_status(id, fid, FtStatus::Ok, Some(written))),
+                ),
+                Err(error) => failed(error),
+            }
+        }
+    }
+}
+
+/// Take one packet of a delta, apply the first bounded step of it, and say how
+/// the file stands.
+///
+/// A compressed delta is one zlib stream across the file's packets; each
+/// packet is inflated whole here (a packet holds at most [`MAX_FT_DATA_BYTES`]
+/// compressed bytes, so at most about a thousand times that: roughly 4 MiB held
+/// at once, which is the bound on this buffer) and the result is applied in
+/// steps. What the first step does not finish stays in the file for
+/// [`SendTransfer::resume`].
+fn delta_chunk(
+    id: &SafeString,
+    fid: &SafeString,
+    staged: StagedFile,
+    mut inflater: Option<Inflater>,
+    mut delta: Box<RsyncDelta>,
+    data: &FtData,
+    end: ChunkEnd,
+) -> (SendFile, Option<FtReply>) {
+    let failed = |error| (SendFile::Failed, Some(file_error(id, fid, error)));
+    let bytes: &[u8] = match data {
+        FtData::Absent => &[],
+        FtData::Bytes(bytes) => bytes,
+        FtData::Invalid => return failed(FtError::InvalidData),
+    };
+    if delta.packet.is_some() {
+        // The session's input is held while a packet is partly applied, so
+        // this is a packet that should not have been delivered.
+        return failed(FtError::ProtocolViolation);
+    }
+    let piece = match inflater.as_mut() {
+        None => bytes.to_vec(),
+        Some(stream) => {
+            let mut plain = Vec::new();
+            let result = stream.inflate(bytes, |step| {
+                plain.extend_from_slice(step);
+                Ok(())
+            });
+            if let Err(error) = result {
+                return failed(error);
+            }
+            plain
+        }
+    };
+    delta.packet = Some(HeldPacket {
+        pending: PendingDelta::new(piece),
+        end,
+    });
+    step_delta(id, fid, staged, inflater, delta)
+}
+
+/// Apply one bounded step of the packet a delta holds, and say how the file
+/// stands: still holding the packet, ready for more, or finished or failed.
+fn step_delta(
+    id: &SafeString,
+    fid: &SafeString,
+    mut staged: StagedFile,
+    inflater: Option<Inflater>,
+    mut delta: Box<RsyncDelta>,
+) -> (SendFile, Option<FtReply>) {
+    let failed = |error| (SendFile::Failed, Some(file_error(id, fid, error)));
+    match delta.step(&mut staged) {
+        DeltaOutcome::Pending => (
+            SendFile::Staged {
+                staged,
+                inflater,
+                delta: Some(delta),
+            },
+            None,
+        ),
+        DeltaOutcome::Failed(error) => failed(error),
+        DeltaOutcome::Applied(ChunkEnd::More) => {
+            let written = staged.written();
+            (
+                SendFile::Staged {
+                    staged,
+                    inflater,
+                    delta: Some(delta),
+                },
+                Some(file_status(id, fid, FtStatus::Progress, Some(written))),
+            )
+        }
+        DeltaOutcome::Applied(ChunkEnd::Last) => {
+            if inflater.as_ref().is_some_and(|stream| !stream.has_ended()) {
+                return failed(FtError::InvalidData);
+            }
+            let RsyncDelta { applier, basis, .. } = *delta;
+            drop(basis);
+            let length = match applier.finish() {
+                Ok(length) => length,
+                Err(error) => return failed(delta_error(error)),
+            };
+            match staged.finish_data() {
+                Ok(staged) => (
+                    SendFile::Finished { staged },
+                    Some(file_status(id, fid, FtStatus::Ok, Some(length))),
                 ),
                 Err(error) => failed(error),
             }
@@ -971,6 +1322,17 @@ mod tests {
 
     use super::*;
 
+    /// Apply `command` to `transfer` as a client that wants every reply and is
+    /// offered no signature.
+    fn apply_plain(
+        transfer: &mut SendTransfer,
+        id: &SafeString,
+        command: &FtCommand,
+        out: &mut Vec<FtReply>,
+    ) -> SendStep {
+        transfer.apply(id, command, FtQuiet::Verbose, out, &mut Vec::new())
+    }
+
     fn sid(text: &str) -> SafeString {
         SafeString::new(text).expect("safe string")
     }
@@ -1218,7 +1580,8 @@ mod tests {
     fn without_a_home_every_file_is_refused() {
         let mut transfer = SendTransfer::new(None);
         let mut out = Vec::new();
-        transfer.apply(
+        apply_plain(
+            &mut transfer,
             &sid("s"),
             &file_command("f", "a", FtFileType::Regular),
             &mut out,
@@ -1234,7 +1597,8 @@ mod tests {
         let (dir, mut transfer) = fresh();
         let mut out = Vec::new();
         for n in 0..MAX_FT_SEND_FILES {
-            transfer.apply(
+            apply_plain(
+                &mut transfer,
                 &sid("s"),
                 &file_command(&format!("f{n}"), &format!("d{n}"), FtFileType::Directory),
                 &mut out,
@@ -1247,7 +1611,8 @@ mod tests {
             "every file up to the limit is accepted"
         );
         out.clear();
-        transfer.apply(
+        apply_plain(
+            &mut transfer,
             &sid("s"),
             &file_command("over", "over", FtFileType::Directory),
             &mut out,
@@ -1264,12 +1629,14 @@ mod tests {
         let (dir, mut transfer) = fresh();
         let mut out = Vec::new();
         let id = sid("s");
-        transfer.apply(
+        apply_plain(
+            &mut transfer,
             &id,
             &file_command("l", "link", FtFileType::Symlink),
             &mut out,
         );
-        transfer.apply(
+        apply_plain(
+            &mut transfer,
             &id,
             &data_command(FtAction::EndData, "l", b"path:target"),
             &mut out,
@@ -1281,10 +1648,25 @@ mod tests {
         assert!(!dir.path().join("link").exists());
 
         out.clear();
-        transfer.apply(&id, &file_command("m", "link2", FtFileType::Link), &mut out);
+        apply_plain(
+            &mut transfer,
+            &id,
+            &file_command("m", "link2", FtFileType::Link),
+            &mut out,
+        );
         let at_cap = vec![b'a'; MAX_FT_LINK_TARGET_BYTES];
-        transfer.apply(&id, &data_command(FtAction::Data, "m", &at_cap), &mut out);
-        transfer.apply(&id, &data_command(FtAction::Data, "m", b"a"), &mut out);
+        apply_plain(
+            &mut transfer,
+            &id,
+            &data_command(FtAction::Data, "m", &at_cap),
+            &mut out,
+        );
+        apply_plain(
+            &mut transfer,
+            &id,
+            &data_command(FtAction::Data, "m", b"a"),
+            &mut out,
+        );
         assert_eq!(
             statuses(&out),
             vec![
@@ -1305,17 +1687,27 @@ mod tests {
         let (dir, mut transfer) = fresh();
         let mut out = Vec::new();
         let id = sid("s");
-        transfer.apply(
+        apply_plain(
+            &mut transfer,
             &id,
             &file_command("f", "full", FtFileType::Regular),
             &mut out,
         );
         // The first packet creates the temporary file.
-        transfer.apply(&id, &data_command(FtAction::Data, "f", b""), &mut out);
+        apply_plain(
+            &mut transfer,
+            &id,
+            &data_command(FtAction::Data, "f", b""),
+            &mut out,
+        );
         let Some(entry) = transfer.files.get_mut(&sid("f")) else {
             panic!("no such file");
         };
-        let SendFile::Staged { staged, inflater } = std::mem::replace(entry, SendFile::Failed)
+        let SendFile::Staged {
+            staged,
+            inflater,
+            delta,
+        } = std::mem::replace(entry, SendFile::Failed)
         else {
             panic!("not staged");
         };
@@ -1326,19 +1718,40 @@ mod tests {
         *entry = SendFile::Staged {
             staged: staged.with_file_replaced(full),
             inflater,
+            delta,
         };
 
         out.clear();
-        transfer.apply(&id, &data_command(FtAction::Data, "f", b"abc"), &mut out);
-        transfer.apply(&id, &data_command(FtAction::Data, "f", b"def"), &mut out);
-        transfer.apply(&id, &data_command(FtAction::EndData, "f", b"ghi"), &mut out);
+        apply_plain(
+            &mut transfer,
+            &id,
+            &data_command(FtAction::Data, "f", b"abc"),
+            &mut out,
+        );
+        apply_plain(
+            &mut transfer,
+            &id,
+            &data_command(FtAction::Data, "f", b"def"),
+            &mut out,
+        );
+        apply_plain(
+            &mut transfer,
+            &id,
+            &data_command(FtAction::EndData, "f", b"ghi"),
+            &mut out,
+        );
         assert_eq!(
             statuses(&out),
             vec![(FtStatus::Error(FtError::WriteFailed), None)],
             "one error, then the file is ignored"
         );
 
-        transfer.apply(&id, &FtCommand::new(FtAction::Finish), &mut out);
+        apply_plain(
+            &mut transfer,
+            &id,
+            &FtCommand::new(FtAction::Finish),
+            &mut out,
+        );
         assert!(!dir.path().join("full").exists());
     }
 
@@ -1360,16 +1773,31 @@ mod tests {
         let (dir, mut transfer) = fresh();
         let mut out = Vec::new();
         let id = sid("s");
-        transfer.apply(&id, &file_command("f", "a", FtFileType::Regular), &mut out);
+        apply_plain(
+            &mut transfer,
+            &id,
+            &file_command("f", "a", FtFileType::Regular),
+            &mut out,
+        );
         assert_eq!(statuses(&out), vec![(FtStatus::Started, None)]);
         assert_eq!(staged_in(dir.path()), 0);
         assert_eq!(transfer.open_staged, 0);
 
-        transfer.apply(&id, &data_command(FtAction::Data, "f", b"x"), &mut out);
+        apply_plain(
+            &mut transfer,
+            &id,
+            &data_command(FtAction::Data, "f", b"x"),
+            &mut out,
+        );
         assert_eq!(staged_in(dir.path()), 1);
         assert_eq!(transfer.open_staged, 1);
 
-        transfer.apply(&id, &data_command(FtAction::EndData, "f", b"y"), &mut out);
+        apply_plain(
+            &mut transfer,
+            &id,
+            &data_command(FtAction::EndData, "f", b"y"),
+            &mut out,
+        );
         assert_eq!(transfer.open_staged, 0);
     }
 
@@ -1379,7 +1807,8 @@ mod tests {
         let mut out = Vec::new();
         let id = sid("s");
         for n in 0..=MAX_FT_OPEN_STAGED_PER_SESSION {
-            transfer.apply(
+            apply_plain(
+                &mut transfer,
                 &id,
                 &file_command(&format!("f{n}"), &format!("a{n}"), FtFileType::Regular),
                 &mut out,
@@ -1387,7 +1816,8 @@ mod tests {
         }
         out.clear();
         for n in 0..MAX_FT_OPEN_STAGED_PER_SESSION {
-            transfer.apply(
+            apply_plain(
+                &mut transfer,
                 &id,
                 &data_command(FtAction::Data, &format!("f{n}"), b"x"),
                 &mut out,
@@ -1403,7 +1833,12 @@ mod tests {
 
         out.clear();
         let last = format!("f{MAX_FT_OPEN_STAGED_PER_SESSION}");
-        transfer.apply(&id, &data_command(FtAction::Data, &last, b"x"), &mut out);
+        apply_plain(
+            &mut transfer,
+            &id,
+            &data_command(FtAction::Data, &last, b"x"),
+            &mut out,
+        );
         assert_eq!(
             statuses(&out),
             vec![(FtStatus::Error(FtError::TooManyFiles), None)]
@@ -1412,7 +1847,12 @@ mod tests {
 
         // The others are untouched, and finishing one makes room.
         out.clear();
-        transfer.apply(&id, &data_command(FtAction::EndData, "f0", b"y"), &mut out);
+        apply_plain(
+            &mut transfer,
+            &id,
+            &data_command(FtAction::EndData, "f0", b"y"),
+            &mut out,
+        );
         assert_eq!(statuses(&out), vec![(FtStatus::Ok, Some(2))]);
         assert_eq!(transfer.open_staged, MAX_FT_OPEN_STAGED_PER_SESSION - 1);
     }
@@ -1422,7 +1862,8 @@ mod tests {
         let (dir, mut transfer) = fresh();
         let mut out = Vec::new();
         let id = sid("s");
-        transfer.apply(
+        apply_plain(
+            &mut transfer,
             &id,
             &file_command("f", "sub/a", FtFileType::Regular),
             &mut out,
@@ -1430,8 +1871,18 @@ mod tests {
         std::fs::remove_dir(dir.path().join("sub")).expect("remove");
         out.clear();
 
-        transfer.apply(&id, &data_command(FtAction::Data, "f", b"x"), &mut out);
-        transfer.apply(&id, &data_command(FtAction::Data, "f", b"x"), &mut out);
+        apply_plain(
+            &mut transfer,
+            &id,
+            &data_command(FtAction::Data, "f", b"x"),
+            &mut out,
+        );
+        apply_plain(
+            &mut transfer,
+            &id,
+            &data_command(FtAction::Data, "f", b"x"),
+            &mut out,
+        );
 
         assert_eq!(
             statuses(&out),
@@ -1449,7 +1900,8 @@ mod tests {
         let mut out = Vec::new();
         let id = sid("s");
         for n in 0..300 {
-            transfer.apply(
+            apply_plain(
+                &mut transfer,
                 &id,
                 &file_command(&format!("f{n}"), &format!("a{n}"), FtFileType::Regular),
                 &mut out,

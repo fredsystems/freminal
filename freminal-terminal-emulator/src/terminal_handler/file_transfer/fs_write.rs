@@ -41,6 +41,10 @@ use freminal_common::buffer_states::file_transfer::FtError;
 use tempfile::{NamedTempFile, TempPath};
 
 use super::super::host_fs::is_refused_kitty_path;
+#[cfg(unix)]
+use super::super::host_fs::{FileIdentity, open_single_link_file};
+#[cfg(unix)]
+use super::rsync::default_block_size;
 
 /// The name prefix of a staged file, so a stray one is recognisable.
 const STAGED_PREFIX: &str = ".freminal-ft-";
@@ -597,6 +601,106 @@ impl StagedPath {
             apply_read_only(&self.target, bits);
         }
         Ok(())
+    }
+}
+
+/// The existing destination file an rsync transfer works from, as it stood
+/// when the transfer began.
+///
+/// Only a regular file with exactly one link that is not a symlink qualifies
+/// ([`Self::probe`]): updating a file in place of a name that shares its
+/// content with other names, or that points somewhere else, would read from
+/// (and, through the signature, describe) a file the client did not name.
+/// The file is not kept open. It is opened again, without following a
+/// symlink, every time it is needed ([`Self::open`]), and each open requires
+/// the same device, inode and length, so a basis swapped or changed in the
+/// meantime is refused rather than read.
+///
+/// The check needs the link count and the device and inode of an open handle,
+/// which `std` offers on unix only. Elsewhere no file qualifies and this type
+/// has no value.
+#[cfg(unix)]
+#[derive(Debug, Clone)]
+pub struct RsyncBasis {
+    path: PathBuf,
+    identity: FileIdentity,
+    len: u64,
+}
+
+#[cfg(unix)]
+impl RsyncBasis {
+    /// The basis at `path`, or `None` when nothing there may be one: it is
+    /// missing, is a symlink, is not a regular file, has more than one link,
+    /// or cannot be read. The file is closed again.
+    pub fn probe(path: &Path) -> Option<Self> {
+        match open_single_link_file(path) {
+            Ok(found) => Some(Self {
+                path: path.to_path_buf(),
+                identity: found.identity,
+                len: found.len,
+            }),
+            Err(error) => {
+                tracing::debug!("OSC 5113 rsync: no basis: {error}");
+                None
+            }
+        }
+    }
+
+    /// The length of the basis as the transfer began.
+    pub const fn size(&self) -> u64 {
+        self.len
+    }
+
+    /// The block size to sign the basis with.
+    pub fn block_size(&self) -> u32 {
+        default_block_size(self.len)
+    }
+
+    /// Open the basis for reading, or fail with `failure` when it is not the
+    /// file it was: another object, another length, a symlink, a file with
+    /// more links, or unreadable.
+    pub fn open(&self, failure: FtError) -> Result<std::fs::File, FtError> {
+        let found = open_single_link_file(&self.path).map_err(|error| {
+            tracing::debug!("OSC 5113 rsync: basis cannot be opened: {error}");
+            failure
+        })?;
+        if found.identity != self.identity || found.len != self.len {
+            tracing::debug!("OSC 5113 rsync: basis changed since the transfer began");
+            return Err(failure);
+        }
+        Ok(found.file)
+    }
+}
+
+/// No file qualifies as a basis here (see the unix type), so this has no
+/// value.
+#[cfg(not(unix))]
+#[derive(Debug, Clone)]
+pub struct RsyncBasis {
+    /// Holds no value, so a basis cannot be made.
+    never: std::convert::Infallible,
+}
+
+#[cfg(not(unix))]
+impl RsyncBasis {
+    /// Never a basis: a link count is not available.
+    pub const fn probe(_path: &Path) -> Option<Self> {
+        None
+    }
+
+    /// Unreachable: there is no value to ask.
+    pub const fn size(&self) -> u64 {
+        match self.never {}
+    }
+
+    /// Unreachable: there is no value to ask.
+    pub const fn block_size(&self) -> u32 {
+        match self.never {}
+    }
+
+    /// Unreachable: there is no value to ask.
+    pub const fn open(&self, _failure: FtError) -> Result<std::fs::File, FtError> {
+        match self.never {}
     }
 }
 

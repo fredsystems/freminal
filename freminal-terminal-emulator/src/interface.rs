@@ -131,7 +131,7 @@ use crate::io::{FreminalPtyInputOutput, GuiReply, PaneSpawnEnv, PtySpawnConfig, 
 use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite, SelectionShape};
 use crate::reflow_log::{ReflowGeneration, ReflowSince};
 use crate::snapshot::{ProgramStatusEntry, TerminalSnapshot};
-use crate::state::{TerminalSections, internal::TerminalState};
+use crate::state::{ResumedOutput, TerminalSections, internal::TerminalState};
 use crate::terminal_handler::{ConsentReceipt, PacedProgress, PtyResizeSend, PumpTrigger};
 use crossbeam_channel::{Receiver, unbounded};
 use freminal_buffer::buffer::{CommandBlocksGeneration, MappedCell};
@@ -950,21 +950,51 @@ impl TerminalEmulator {
         // window command waiting it is two length checks.
         if !self.internal.handler.has_paced_replies()
             && !self.internal.handler.has_window_commands()
+            && !self.internal.has_deferred_outputs()
         {
             return PacedProgress::Idle;
         }
         self.pump_paced_replies_busy(trigger)
     }
 
-    /// [`Self::pump_paced_replies`] once a stream is running or a window
-    /// command is waiting. Out of line so the idle check stays small.
+    /// [`Self::pump_paced_replies`] once a stream is running, a window
+    /// command is waiting, or output is waiting for a file-transfer packet to
+    /// be applied. Out of line so the idle check stays small.
     #[inline(never)]
     fn pump_paced_replies_busy(&mut self, trigger: PumpTrigger) -> PacedProgress {
-        let progress = self.internal.handler.pump_paced_replies(trigger);
+        // The pump gives a partly applied packet its next step; if that
+        // finished it, the output that waited behind it is acted on now.
+        let progress = self.internal.pump_paced_replies(trigger);
         if self.internal.handler.has_window_commands() {
             self.move_handler_window_commands();
         }
         progress
+    }
+
+    /// Whether output is waiting for a file-transfer packet to be applied.
+    #[must_use]
+    pub const fn has_deferred_output(&self) -> bool {
+        self.internal.has_deferred_outputs()
+    }
+
+    /// Finish a file-transfer packet that is partly applied and act on all the
+    /// output that waited behind it, now rather than a step per pump.
+    ///
+    /// For a consumer whose program has ended: nothing else competes for the
+    /// terminal, and the program's last output must reach the screen before the
+    /// pane is closed or held.
+    pub fn finish_deferred_output(&mut self) {
+        self.internal.finish_deferred_work();
+        if self.internal.handler.has_window_commands() {
+            self.move_handler_window_commands();
+        }
+    }
+
+    /// Whether output that had waited for a file-transfer packet was acted on
+    /// since this was last called. The consumer publishes a new snapshot when
+    /// it was: the screen changed without any input having been handed in.
+    pub const fn take_resumed_output(&mut self) -> ResumedOutput {
+        self.internal.take_resumed_output()
     }
 
     /// [`Self::pump_paced_replies`] as of `now`, so a test can age a
@@ -976,6 +1006,7 @@ impl TerminalEmulator {
             .internal
             .handler
             .pump_paced_replies_with_clock(trigger, || now);
+        self.internal.resume_deferred_outputs();
         if self.internal.handler.has_window_commands() {
             self.move_handler_window_commands();
         }
@@ -1000,7 +1031,7 @@ impl TerminalEmulator {
     /// otherwise: an emulator with no streams, or whose streams all wait for
     /// input, asks for no wake.
     #[must_use]
-    pub const fn time_until_paced_retry(&self) -> Option<Duration> {
+    pub fn time_until_paced_retry(&self) -> Option<Duration> {
         self.internal.handler.time_until_paced_retry()
     }
 

@@ -2795,6 +2795,48 @@ listed below.
   - A missing destination falls back per the 102.5 records.
   - A symlink or multi-link destination is never used as the rsync basis.
   - The signature is paced under a stalled writer.
+- **Done (2026-12-19).** A regular file with `tt=rsync` gets `STARTED tt=rsync` only when the
+  session is `q=0` and the destination opens without following a symlink as a regular file with
+  `nlink == 1` (`host_fs::open_single_link_file`). Its identity and length are recorded and the
+  file is closed. Otherwise the reply is a plain `STARTED`. Windows is never offered rsync,
+  because stable `std` has no link count there. `SessionReplies` is a FIFO of replies and
+  signature jobs:
+  - A job opens the old file when it reaches the front, re-checks its identity, length and link
+    count, and emits `data` packets of at most 4096 bytes, the last as `end_data`.
+  - It yields after `SIGNATURE_INPUT_PER_YIELD` (1 MiB) of input through the new
+    `PacedStep::Yielded`, so a pump never hashes an unbounded amount.
+  - An open or read failure is `EIO:Could not read` for that fid.
+
+  The delta opens the old file again on its first packet and re-checks it (a change is `EIO`).
+  zlib is inflated per packet (at most about 4 MiB) before it is applied. Delta errors are
+  `EINVAL:Invalid delta`, and the session's other files are unaffected. `PROGRESS` is sent once a
+  packet is fully applied, and `OK sz=<output>` after `finish()`. The rsync module's
+  receive-only items keep a narrowed `expect(dead_code, reason = "TODO(102.17) ...")`.
+  - **R102.39 — A large delta copy holds the pane's output instead of blocking it.** The core
+    pauses after about 1 MiB of copying. The handler then enters `InputHold::Held`:
+    - The dispatch loop stops right after the 5113 output, at any tmux depth. The rest of the
+      batch, including the rest of a tmux payload, is kept in order in
+      `state/deferred_outputs.rs`, with the parser modes travelling with it.
+    - Reads that reach the emulator while held are kept raw and parsed after the hold, under the
+      modes the deferred output set.
+    - The existing paced pump advances the held copy one bounded step per pass, and
+      `time_until_paced_retry` returns zero while held, so the consumer's existing retry arm
+      drives it. There is no new timer, channel or thread.
+    - The consumer stops taking PTY reads while held, which throttles the child; keys, Ctrl-C,
+      resize and focus still go through.
+    - When the copy completes, the deferred output is applied, which may hold again, and the
+      consumer publishes a snapshot as after a read.
+    - A session that ends (cancel, expiry, policy off, pane close) drops its held work and
+      releases the hold.
+    - A child exit, or a read channel that closes, finishes the held work synchronously so the
+      program's last output still lands.
+
+    kitty applies each packet synchronously.
+  - Callgrind against `a16fc390`:
+    - `default_modes` +1.2%. In `process_outputs_at_depth` that is 1 Ir per output for the
+      5113 check, and the rest is code layout in its callees.
+    - `osc` +0.06%, `reply` +0.4%, the rest within ±0.01%.
+    - The idle pumps are 6 Ir (handler, base 19) and 11 Ir (emulator, base 19) per call.
 
 ### 102.15 — Receive direction: listing
 

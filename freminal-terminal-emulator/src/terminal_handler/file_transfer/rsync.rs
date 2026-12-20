@@ -41,6 +41,10 @@ use twox_hash::{XxHash3_64, XxHash3_128};
 ///
 /// A parsed signature is held in memory, one 20-byte entry per block, so this
 /// bounds that table. A delta is streamed and has no such limit.
+#[cfg_attr(
+    not(any(test, feature = "test-utils")),
+    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
+)]
 pub const MAX_FT_RSYNC_STREAM_BYTES: u64 = 64 * 1024 * 1024;
 
 /// How many times the old file's size an applied delta may copy out of it,
@@ -69,9 +73,17 @@ pub const MAX_RSYNC_BLOCK_SIZE: u32 = 1024 * 1024;
 pub const UNKNOWN_SIZE_BLOCK_SIZE: u32 = 6144;
 
 /// The length of a signature header.
+#[cfg_attr(
+    not(any(test, feature = "test-utils")),
+    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
+)]
 const SIGNATURE_HEADER_LEN: usize = 12;
 
 /// The length of one signature entry: index, weak hash, strong hash.
+#[cfg_attr(
+    not(any(test, feature = "test-utils")),
+    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
+)]
 const SIGNATURE_ENTRY_LEN: usize = 20;
 
 /// The length of the `Hash` operation's digest (XXH3-128).
@@ -79,14 +91,26 @@ const DIGEST_LEN: usize = 16;
 
 /// The most literal bytes one `Data` operation carries when generating a
 /// delta. Keeps the generator's memory independent of the file's size.
+#[cfg_attr(
+    not(any(test, feature = "test-utils")),
+    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
+)]
 const MAX_DATA_RUN: usize = 64 * 1024;
 
 /// The size of the generator's read buffer.
+#[cfg_attr(
+    not(any(test, feature = "test-utils")),
+    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
+)]
 const READ_BUFFER_LEN: usize = 64 * 1024;
 
 /// The most source bytes one [`DeltaGenerator::fill`] call examines before it
 /// returns, whether or not it produced output. A source that matches the
 /// basis entirely produces almost no output, so output alone cannot pace it.
+#[cfg_attr(
+    not(any(test, feature = "test-utils")),
+    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
+)]
 const MAX_INPUT_PER_FILL: usize = 1024 * 1024;
 
 /// The most bytes one [`DeltaApplier::feed`] call copies out of the basis
@@ -114,6 +138,10 @@ pub enum RsyncError {
     BadHeader,
     /// A signature entry is out of order.
     #[error("invalid signature entry")]
+    #[cfg_attr(
+        not(any(test, feature = "test-utils")),
+        expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
+    )]
     BadEntry,
     /// A delta operation is unknown or malformed.
     #[error("invalid delta operation")]
@@ -239,6 +267,10 @@ impl WeakHash {
     }
 
     /// Remove the first byte of the window, `byte`.
+    #[cfg_attr(
+        not(any(test, feature = "test-utils")),
+        expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
+    )]
     fn pop_front(&mut self, byte: u8) {
         self.a = self.a.wrapping_sub(u32::from(byte));
         self.b = self.b.wrapping_sub(self.len.wrapping_mul(u32::from(byte)));
@@ -275,9 +307,17 @@ pub struct SignatureWriter<R: Read> {
     block: Vec<u8>,
     next_index: u64,
     stage: WriterStage,
+    /// Bytes of the file read so far.
+    input_read: u64,
 }
 
 impl<R: Read> SignatureWriter<R> {
+    /// How many bytes of the file have been read and hashed so far.
+    #[must_use]
+    pub const fn input_read(&self) -> u64 {
+        self.input_read
+    }
+
     /// A writer that signs `reader`'s bytes in blocks of `block_size`.
     ///
     /// # Errors
@@ -294,6 +334,7 @@ impl<R: Read> SignatureWriter<R> {
             block: vec![0; len],
             next_index: 0,
             stage: WriterStage::Header,
+            input_read: 0,
         })
     }
 
@@ -304,8 +345,32 @@ impl<R: Read> SignatureWriter<R> {
     /// # Errors
     ///
     /// [`RsyncError::Io`] if the reader fails.
+    ///
+    /// Compiled only for tests: the session reads the file in bounded steps
+    /// with [`Self::fill_within`].
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn fill(&mut self, out: &mut Vec<u8>, budget: usize) -> Result<Progress, RsyncError> {
+        self.fill_within(out, budget, u64::MAX)
+    }
+
+    /// Like [`Self::fill`], and also stops once `input_budget` bytes of the
+    /// file have been read by this call (the block that crosses it is whole).
+    ///
+    /// A signature entry is twenty bytes however large its block is, so the
+    /// output budget alone does not bound how much of the file one call reads
+    /// and hashes.
+    ///
+    /// # Errors
+    ///
+    /// [`RsyncError::Io`] if the reader fails.
+    pub fn fill_within(
+        &mut self,
+        out: &mut Vec<u8>,
+        budget: usize,
+        input_budget: u64,
+    ) -> Result<Progress, RsyncError> {
         let start = out.len();
+        let mut read = 0_u64;
         if self.stage == WriterStage::Header {
             let block_size = u32::try_from(self.block.len()).map_err(|_| RsyncError::TooLarge)?;
             out.extend_from_slice(&[0; 8]);
@@ -323,9 +388,13 @@ impl<R: Read> SignatureWriter<R> {
             out.extend_from_slice(&WeakHash::of(block).value().to_le_bytes());
             out.extend_from_slice(&strong_hash(block).to_le_bytes());
             self.next_index += 1;
+            self.input_read = self
+                .input_read
+                .saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
+            read = read.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
             if filled < self.block.len() {
                 self.stage = WriterStage::Finished;
-            } else if out.len() - start >= budget {
+            } else if out.len() - start >= budget || read >= input_budget {
                 return Ok(Progress::More);
             }
         }
@@ -339,6 +408,10 @@ impl<R: Read> SignatureWriter<R> {
 
 /// A parsed signature: what the other side's file looks like, block by block.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(test, feature = "test-utils")),
+    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
+)]
 pub struct Signature {
     block_size: u32,
     /// `(weak, index)` for every block, sorted, so the candidates for a weak
@@ -348,6 +421,10 @@ pub struct Signature {
     strong: Vec<u64>,
 }
 
+#[cfg_attr(
+    not(any(test, feature = "test-utils")),
+    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
+)]
 impl Signature {
     /// The block size the signature was made with.
     #[must_use]
@@ -385,6 +462,10 @@ impl Signature {
 
 /// Accumulates a signature fed in pieces of any size.
 #[derive(Debug)]
+#[cfg_attr(
+    not(any(test, feature = "test-utils")),
+    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
+)]
 pub struct SignatureParser {
     cap: u64,
     consumed: u64,
@@ -401,6 +482,10 @@ impl Default for SignatureParser {
     }
 }
 
+#[cfg_attr(
+    not(any(test, feature = "test-utils")),
+    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
+)]
 impl SignatureParser {
     /// A parser that accepts [`MAX_FT_RSYNC_STREAM_BYTES`].
     #[must_use]
@@ -501,6 +586,10 @@ impl SignatureParser {
 
 /// Where a [`DeltaGenerator`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(test, feature = "test-utils")),
+    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
+)]
 enum GeneratorStage {
     Scanning,
     Finished,
@@ -508,6 +597,10 @@ enum GeneratorStage {
 
 /// Whether the generator's reader has been read to its end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(test, feature = "test-utils")),
+    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
+)]
 enum SourceState {
     Open,
     Drained,
@@ -515,6 +608,10 @@ enum SourceState {
 
 /// Consecutive basis blocks waiting to be written as one operation.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(
+    not(any(test, feature = "test-utils")),
+    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
+)]
 struct BlockRun {
     start: u64,
     /// Blocks after the first.
@@ -528,6 +625,10 @@ struct BlockRun {
 /// rolling weak hash; a weak match is confirmed with the strong hash. Bytes
 /// that leave the window unmatched become literal `Data`. Memory is a block
 /// size, a literal run and a read buffer, whatever the size of the file.
+#[cfg_attr(
+    not(any(test, feature = "test-utils")),
+    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
+)]
 pub struct DeltaGenerator<R: Read> {
     signature: Signature,
     source: R,
@@ -545,6 +646,10 @@ pub struct DeltaGenerator<R: Read> {
     stage: GeneratorStage,
 }
 
+#[cfg_attr(
+    not(any(test, feature = "test-utils")),
+    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
+)]
 impl<R: Read> DeltaGenerator<R> {
     /// A generator that reads `source` against `signature`.
     ///
@@ -962,6 +1067,10 @@ impl DeltaApplier {
     /// # Errors
     ///
     /// As [`DeltaApplier::feed`].
+    #[cfg_attr(
+        not(any(test, feature = "test-utils")),
+        expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
+    )]
     pub fn feed_all<B, S>(
         &mut self,
         bytes: &[u8],
@@ -1112,6 +1221,62 @@ impl DeltaApplier {
             }
         };
         Ok(written.max(1))
+    }
+}
+
+/// Whether a [`PendingDelta`] has been used up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeltaStep {
+    /// Work is left: step again.
+    More,
+    /// Every byte of the piece is applied and no block copy is paused.
+    Done,
+}
+
+/// One piece of a delta that is applied a bounded step at a time.
+///
+/// [`DeltaApplier::feed`] stops after about a megabyte of copying and says how
+/// much of its input it used. A caller that must not spend more than that at
+/// once keeps the piece here and calls [`Self::step`] again later, so the
+/// unused bytes are fed again and a paused copy resumes.
+#[derive(Debug)]
+pub struct PendingDelta {
+    bytes: Vec<u8>,
+    /// How many bytes of `bytes` the applier has used.
+    used: usize,
+}
+
+impl PendingDelta {
+    /// A piece that has not been applied at all.
+    #[must_use]
+    pub const fn new(bytes: Vec<u8>) -> Self {
+        Self { bytes, used: 0 }
+    }
+
+    /// Feed `applier` once with what is left of the piece.
+    ///
+    /// # Errors
+    ///
+    /// As [`DeltaApplier::feed`]. After an error the applier and the piece must
+    /// be discarded.
+    pub fn step<B, S>(
+        &mut self,
+        applier: &mut DeltaApplier,
+        basis: &mut B,
+        sink: &mut S,
+    ) -> Result<DeltaStep, RsyncError>
+    where
+        B: BlockSource,
+        S: FnMut(&[u8]) -> Result<(), RsyncError>,
+    {
+        let rest = self.bytes.get(self.used..).unwrap_or_default();
+        let fed = applier.feed(rest, basis, sink)?;
+        self.used = self.used.saturating_add(fed.consumed).min(self.bytes.len());
+        if self.used == self.bytes.len() && fed.copy == CopyProgress::Idle {
+            Ok(DeltaStep::Done)
+        } else {
+            Ok(DeltaStep::More)
+        }
     }
 }
 
@@ -2026,5 +2191,70 @@ mod tests {
         ) {
             let _ = parse_signature(&bytes, piece);
         }
+    }
+
+    /// Step `pending` until it is used up, counting the steps.
+    fn run_to_the_end(
+        pending: &mut PendingDelta,
+        applier: &mut DeltaApplier,
+        basis: &mut Cursor<Vec<u8>>,
+        out: &mut Vec<u8>,
+    ) -> usize {
+        let mut steps = 0;
+        loop {
+            steps += 1;
+            let step = pending
+                .step(applier, basis, &mut |bytes: &[u8]| {
+                    out.extend_from_slice(bytes);
+                    Ok(())
+                })
+                .unwrap();
+            if step == DeltaStep::Done {
+                return steps;
+            }
+            assert!(steps < 100, "the piece is never used up");
+        }
+    }
+
+    #[test]
+    fn a_piece_that_copies_a_lot_takes_several_steps_and_gives_the_same_output() {
+        let basis = pattern(3 << 20, 40);
+        let block_size = default_block_size(len_u64(basis.len()));
+        let sig = parse_signature(&signature_of(&basis, block_size, 1 << 20), 4096).unwrap();
+        let delta = delta_of(sig, &basis, 1 << 20);
+
+        let mut applier = DeltaApplier::new(len_u64(basis.len()), block_size).unwrap();
+        let mut pending = PendingDelta::new(delta);
+        let mut out = Vec::new();
+        let steps = run_to_the_end(
+            &mut pending,
+            &mut applier,
+            &mut Cursor::new(basis.clone()),
+            &mut out,
+        );
+
+        assert!(steps >= 3, "a 3 MiB copy took {steps} steps");
+        assert_eq!(out, basis);
+        assert_eq!(applier.finish().unwrap(), len_u64(basis.len()));
+    }
+
+    #[test]
+    fn an_empty_piece_is_done_at_once_and_a_bad_one_fails_on_its_step() {
+        let basis = pattern(1000, 41);
+        let mut applier = DeltaApplier::new(len_u64(basis.len()), 100).unwrap();
+        let mut source = Cursor::new(basis);
+        let mut nowhere = |_: &[u8]| Ok(());
+
+        let mut empty = PendingDelta::new(Vec::new());
+        assert_eq!(
+            empty.step(&mut applier, &mut source, &mut nowhere),
+            Ok(DeltaStep::Done)
+        );
+
+        let mut bad = PendingDelta::new(vec![0xee]);
+        assert_eq!(
+            bad.step(&mut applier, &mut source, &mut nowhere),
+            Err(RsyncError::BadOp)
+        );
     }
 }

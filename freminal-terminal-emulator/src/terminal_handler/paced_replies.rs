@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 use crate::interface::{MAX_QUEUED_REPLY_BYTES, REPLY_QUEUE_CAPACITY};
 
 use super::pty_writer::PacedWrite;
-use super::{ProtocolOwner, TerminalHandler};
+use super::{InputHold, ProtocolOwner, TerminalHandler};
 
 /// The queued bytes, ordinary replies included, up to which a paced chunk is
 /// admitted: a quarter of [`MAX_QUEUED_REPLY_BYTES`], so ordinary replies keep
@@ -103,6 +103,13 @@ pub enum PacedStep {
     Waiting,
     /// The source is finished and is dropped.
     Done,
+    /// There is more to produce, but the source has done its share of work
+    /// for this pump (work that is not output bytes, such as reading a file).
+    /// `out` is discarded. The source goes to the back of the line and the pump
+    /// ends as if it had reached its per-pump bound: it is due again at once,
+    /// after the consumer has serviced anything else that is ready. The next
+    /// pump asks this source again.
+    Yielded,
 }
 
 /// A producer of reply chunks for one owner.
@@ -118,6 +125,10 @@ pub trait PacedSource: std::any::Any + Send {
     ///
     /// Text written to `out` is discarded unless the result is
     /// [`PacedStep::Emitted`].
+    ///
+    /// A source whose chunks cost more than their size to make returns
+    /// [`PacedStep::Yielded`] once it has done a bounded amount of work, so
+    /// one pump never does an unbounded amount.
     fn next_chunk(&mut self, out: &mut String) -> PacedStep;
 }
 
@@ -313,6 +324,11 @@ impl PacedReplies {
                         self.scratch = out;
                         continue;
                     }
+                    PacedStep::Yielded => {
+                        self.scratch = out;
+                        self.entries.push_back(entry);
+                        break PacedProgress::Yielded;
+                    }
                 }
             };
 
@@ -452,6 +468,9 @@ impl TerminalHandler {
         // first.
         if self.has_file_transfers() {
             self.expire_file_transfers_at(clock());
+            // A delta packet that is partly applied gets one more bounded
+            // step before the replies go out, so its progress is in them.
+            self.advance_file_transfer_holds();
         }
         // The sources are taken out for the pump so the writer can borrow the
         // rest of the handler.
@@ -464,9 +483,14 @@ impl TerminalHandler {
     /// How long until the pump should run again on its own: zero after a pump
     /// that yielded at its per-pump bound, the retry delay while a chunk is
     /// staged on a full queue, and `None` when nothing is pending or every
-    /// source is waiting for input.
+    /// source is waiting for input. Also zero while a delta packet is partly
+    /// applied: the next step of it is due at once, and the consumer services
+    /// anything else that is ready first.
     #[must_use]
-    pub const fn time_until_paced_retry(&self) -> Option<Duration> {
+    pub fn time_until_paced_retry(&self) -> Option<Duration> {
+        if self.file_transfer_hold() == InputHold::Held {
+            return Some(Duration::ZERO);
+        }
         self.paced_replies.time_until_retry()
     }
 }
@@ -670,6 +694,83 @@ mod tests {
             assert_eq!(&body[..7], format!("A{i:06}"), "no gap or repeat at {i}");
         }
         assert_eq!(replies.time_until_retry(), Some(Duration::ZERO));
+    }
+
+    /// Emits `001`, `002`, ... and yields its turn after every `per_turn`
+    /// chunks, before the next one.
+    struct Yielding {
+        label: char,
+        next: usize,
+        per_turn: usize,
+        left: usize,
+        total: usize,
+    }
+
+    impl PacedSource for Yielding {
+        fn next_chunk(&mut self, out: &mut String) -> PacedStep {
+            if self.next == self.total {
+                return PacedStep::Done;
+            }
+            if self.left == 0 {
+                self.left = self.per_turn;
+                // Text written on a yield is discarded.
+                out.push_str("discarded");
+                return PacedStep::Yielded;
+            }
+            self.left -= 1;
+            let _ = write!(out, "{}{:03}", self.label, self.next);
+            self.next += 1;
+            PacedStep::Emitted
+        }
+    }
+
+    #[test]
+    fn a_source_that_yields_ends_the_pump_due_at_once_and_continues_on_the_next() {
+        let mut replies = PacedReplies::new();
+        for (n, label) in [(1, 'A'), (2, 'B')] {
+            let source = Yielding {
+                label,
+                next: 0,
+                per_turn: 2,
+                left: 2,
+                total: 6,
+            };
+            let _ = replies.start(owner(n), Box::new(source));
+        }
+
+        let mut first = Vec::new();
+        assert_eq!(
+            pump_always_queued(&mut replies, &mut first),
+            PacedProgress::Yielded
+        );
+        // A and B each emit two chunks in turn, then A asks again and yields.
+        assert_eq!(first, ["A000", "B000", "A001", "B001"]);
+        assert_eq!(
+            replies.time_until_retry(),
+            Some(Duration::ZERO),
+            "due at once, with no timer"
+        );
+
+        let mut rest = Vec::new();
+        let mut pumps = 1;
+        while replies.time_until_retry().is_some() {
+            let _ = pump_always_queued(&mut replies, &mut rest);
+            pumps += 1;
+            assert!(pumps < 20, "the sources never finish");
+        }
+        let a: Vec<&String> = first
+            .iter()
+            .chain(&rest)
+            .filter(|body| body.starts_with('A'))
+            .collect();
+        assert_eq!(a, ["A000", "A001", "A002", "A003", "A004", "A005"]);
+        let b: Vec<&String> = first
+            .iter()
+            .chain(&rest)
+            .filter(|body| body.starts_with('B'))
+            .collect();
+        assert_eq!(b, ["B000", "B001", "B002", "B003", "B004", "B005"]);
+        assert!(replies.is_empty(), "both ran to the end");
     }
 
     #[test]

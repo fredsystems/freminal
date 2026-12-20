@@ -38,7 +38,10 @@ use freminal_terminal_emulator::recording::{
     EventPayload, PtyEchoState, RecordingSwap, redact_input_for_echo,
 };
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
-use freminal_terminal_emulator::terminal_handler::{ConsentReceipt, PumpTrigger, TerminalHandler};
+use freminal_terminal_emulator::state::ResumedOutput;
+use freminal_terminal_emulator::terminal_handler::{
+    ConsentReceipt, InputHold, PumpTrigger, TerminalHandler,
+};
 use freminal_windowing::{RepaintProxy, WindowId};
 
 use super::pane_exit::{HELD_STATUS_WAIT, PaneDeath, PaneExitPolicy, held_exit_bytes};
@@ -648,6 +651,10 @@ enum PacedRetryOutcome {
     /// The pump queued window commands (a session ended and took its consent
     /// prompt back), which the GUI only learns of when they are forwarded.
     WindowCommandsQueued,
+    /// The pump finished a file-transfer packet that had held the program's
+    /// output back, and acted on that output: the screen changed without any
+    /// input having been handed in, so a snapshot is published.
+    OutputResumed,
 }
 
 /// Run the pump the paced retry timer asked for and return the timer to wait
@@ -656,17 +663,44 @@ enum PacedRetryOutcome {
 /// A pump normally writes replies only: it changes nothing the GUI draws, so no
 /// snapshot is published. It can also expire an idle file-transfer session,
 /// which withdraws that session's consent prompt; the caller forwards that
-/// command.
+/// command. And it can finish the packet that was holding output back, which
+/// acts on that output.
 fn run_paced_retry(
     emulator: &mut TerminalEmulator,
 ) -> (Receiver<std::time::Instant>, PacedRetryOutcome) {
     let _progress = emulator.pump_paced_replies(PumpTrigger::Timer);
-    let outcome = if emulator.internal.window_commands.is_empty() {
+    let outcome = if emulator.take_resumed_output() == ResumedOutput::Applied {
+        PacedRetryOutcome::OutputResumed
+    } else if emulator.internal.window_commands.is_empty() {
         PacedRetryOutcome::RepliesOnly
     } else {
         PacedRetryOutcome::WindowCommandsQueued
     };
     (paced_deadline_for(emulator), outcome)
+}
+
+/// The receiver the PTY-read arm of the consumer loop waits on.
+///
+/// While a file-transfer packet is partly applied the loop does not read the
+/// program's output (it would only be kept back), so the pump's next step and
+/// the GUI's input are served first; `idle` is a receiver that never yields.
+fn read_arm_for<'a>(
+    emulator: &TerminalEmulator,
+    reads: &'a Receiver<PtyRead>,
+    idle: &'a Receiver<PtyRead>,
+) -> &'a Receiver<PtyRead> {
+    match emulator.internal.handler.file_transfer_hold() {
+        InputHold::Held => idle,
+        InputHold::Flowing => reads,
+    }
+}
+
+/// Before a pane whose program has ended is closed or held: finish the
+/// file-transfer packet that was holding the program's output back and act on
+/// that output, so its last words reach the snapshot instead of being dropped
+/// with the pane.
+fn finish_before_pane_ends(emulator: &mut TerminalEmulator) {
+    emulator.finish_deferred_output();
 }
 
 /// Forward every window command the emulator has queued to the GUI, and say
@@ -710,6 +744,9 @@ fn pump_and_forward_window_commands(
     dropped_viewport: &AtomicU64,
 ) -> DrainedOutput {
     let _progress = emulator.pump_paced_replies(PumpTrigger::Activity);
+    // The caller publishes a snapshot next, so output this pump acted on is
+    // published with it and need not be signalled again by a later retry.
+    let _ = emulator.take_resumed_output();
     forward_queued_window_commands(
         emulator,
         budget,
@@ -2341,14 +2378,19 @@ fn spawn_pty_consumer_thread(
             // means the drain found the channel closed.
             let mut carried_input: Option<Result<InputEvent, RecvError>> = None;
 
+            // Stands in for `pty_read_rx` while the program's output is held
+            // back; it never yields.
+            let no_reads = crossbeam_channel::never::<PtyRead>();
+
             // Primary loop: service PTY reads, GUI input events, child-exit
             // signals, and the idle scrollback-compaction tick.
             loop {
                 let input_msg = if let Some(carried) = carried_input.take() {
                     Some(carried)
                 } else {
+                    let read_arm = read_arm_for(&emulator, &pty_read_rx, &no_reads);
                     crossbeam_channel::select! {
-                        recv(pty_read_rx) -> msg => {
+                        recv(read_arm) -> msg => {
                             if let Ok(read) = msg {
                                 // Batch-drain: a single visual redraw
                                 // from a full-screen TUI (btop, htop, vim, less)
@@ -2389,6 +2431,7 @@ fn spawn_pty_consumer_thread(
                                 // trailing `post_event` at the bottom of the loop.
                                 None
                             } else {
+                                finish_before_pane_ends(&mut emulator);
                                 match exit_policy {
                                     PaneExitPolicy::Close => {
                                         info!("PTY read channel closed; signaling tab death");
@@ -2434,6 +2477,7 @@ fn spawn_pty_consumer_thread(
                                     &read.buf[0..read.read_amount],
                                 );
                             }
+                            finish_before_pane_ends(&mut emulator);
 
                             match exit_policy {
                                 PaneExitPolicy::Close => {
@@ -2472,9 +2516,11 @@ fn spawn_pty_consumer_thread(
                             // is published and the idle tick is untouched.
                             let (next, outcome) = run_paced_retry(&mut emulator);
                             paced_deadline = next;
-                            if outcome == PacedRetryOutcome::WindowCommandsQueued {
-                                // A session expired and took its prompt back:
-                                // forward that and wake the GUI to show it.
+                            if outcome != PacedRetryOutcome::RepliesOnly {
+                                // A session expired and took its prompt back,
+                                // or output that had waited behind a packet
+                                // was acted on: forward and publish, and wake
+                                // the GUI to show it.
                                 post_event(
                                     &mut emulator,
                                     &window_cmd_tx,
@@ -5348,6 +5394,203 @@ mod tests {
             Some(freminal_terminal_emulator::terminal_handler::PACED_REPLY_RETRY_MIN),
             "a blocked pump after progress retries at the minimum delay"
         );
+    }
+
+    /// Bytes of one OSC 5113 command: `body` is the `key=value;...` text.
+    fn file_transfer_osc(body: &str) -> Vec<u8> {
+        format!("\x1b]5113;{body}\x1b\\").into_bytes()
+    }
+
+    /// An emulator whose file-transfer session has just been given a delta
+    /// that copies a large old file whole, so the packet is partly applied and
+    /// the program's output is being held back. The directory standing in for
+    /// home, and the reply channel, are returned to keep them alive.
+    fn emulator_holding_a_large_delta() -> (
+        TerminalEmulator,
+        tempfile::TempDir,
+        crossbeam_channel::Receiver<PtyWrite>,
+    ) {
+        use freminal_common::base64;
+        use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision};
+        use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+        use freminal_common::host_capabilities::{FileTransferPolicy, HostCapabilities};
+        use freminal_terminal_emulator::terminal_handler::rsync::{
+            DeltaGenerator, Progress, SignatureParser, SignatureWriter, default_block_size,
+        };
+
+        // An old file of several megabytes, and the delta that copies it
+        // whole: a tiny packet that takes several steps to apply.
+        let old: Vec<u8> = (0..4_u32 << 20)
+            .map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()[2])
+            .collect();
+        let size = u64::try_from(old.len()).expect("length fits");
+        let mut writer =
+            SignatureWriter::new(std::io::Cursor::new(old.clone()), default_block_size(size))
+                .expect("signature writer");
+        let mut signature = Vec::new();
+        while writer.fill(&mut signature, 1 << 20).expect("signature") == Progress::More {}
+        let mut parser = SignatureParser::new();
+        parser.feed(&signature).expect("parse signature");
+        let mut generator = DeltaGenerator::new(
+            parser.finish().expect("finish signature"),
+            std::io::Cursor::new(old.clone()),
+        )
+        .expect("delta generator");
+        let mut delta = Vec::new();
+        while generator.fill(&mut delta, 1 << 20).expect("delta") == Progress::More {}
+        assert!(delta.len() < 4096);
+
+        let home = tempfile::tempdir().expect("temporary home");
+        std::fs::write(home.path().join("large.bin"), &old).expect("write the old file");
+        let (mut emu, write_rx) = TerminalEmulator::new_headless(None);
+        emu.internal.handler.set_file_transfer_home(home.path());
+        emu.internal
+            .handler
+            .set_host_capabilities(HostCapabilities {
+                file_transfer: FileTransferPolicy::Ask,
+                ..HostCapabilities::default()
+            });
+        emu.handle_incoming_data(&file_transfer_osc("ac=send;id=s1;q=0"));
+        let consent = emu
+            .internal
+            .window_commands
+            .iter()
+            .find_map(|command| match command {
+                WindowManipulation::RequestConsent { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("the user is asked");
+        let _ = emu
+            .internal
+            .handler
+            .deliver_consent(consent, ConsentAnswer::Decided(ConsentDecision::Allowed));
+        // The prompt was forwarded to the GUI, as the consumer would.
+        emu.internal.window_commands.clear();
+        emu.handle_incoming_data(&file_transfer_osc(&format!(
+            "ac=file;id=s1;fid=f1;n={};tt=rsync",
+            base64::encode_unpadded(b"large.bin")
+        )));
+        emu.handle_incoming_data(&file_transfer_osc(&format!(
+            "ac=end_data;id=s1;fid=f1;d={}",
+            base64::encode_unpadded(&delta)
+        )));
+        (emu, home, write_rx)
+    }
+
+    #[test]
+    fn a_held_delta_stops_the_pty_read_arm_and_the_retry_that_finishes_it_publishes() {
+        let (mut emu, _home, _write_rx) = emulator_holding_a_large_delta();
+        let reads = unbounded::<PtyRead>().1;
+        let idle = crossbeam_channel::never::<PtyRead>();
+        assert_eq!(
+            emu.internal.handler.file_transfer_hold(),
+            InputHold::Held,
+            "the packet is only partly applied"
+        );
+        assert!(
+            std::ptr::eq(read_arm_for(&emu, &reads, &idle), &raw const idle),
+            "while held, the output is not read"
+        );
+        assert_eq!(
+            emu.time_until_paced_retry(),
+            Some(std::time::Duration::ZERO),
+            "the next step is due at once"
+        );
+
+        // Output that arrives anyway is kept, and acted on when the packet is
+        // done: the retry that finishes it reports that, so it is published.
+        emu.handle_incoming_data(b"\x1b]0;after\x07");
+        let mut outcomes = Vec::new();
+        for _ in 0..200 {
+            let (_, outcome) = run_paced_retry(&mut emu);
+            outcomes.push(outcome);
+            if emu.internal.handler.file_transfer_hold() == InputHold::Flowing {
+                break;
+            }
+        }
+        assert_eq!(
+            outcomes.last(),
+            Some(&PacedRetryOutcome::OutputResumed),
+            "{outcomes:?}"
+        );
+        assert!(
+            outcomes[..outcomes.len() - 1]
+                .iter()
+                .all(|outcome| *outcome == PacedRetryOutcome::RepliesOnly),
+            "{outcomes:?}"
+        );
+        assert!(
+            std::ptr::eq(read_arm_for(&emu, &reads, &idle), &raw const reads),
+            "once done, the output is read again"
+        );
+    }
+
+    #[test]
+    fn the_end_of_the_program_finishes_a_held_packet_and_applies_the_output_behind_it() {
+        let (mut emu, home, _write_rx) = emulator_holding_a_large_delta();
+        // Output read before the child exited, kept behind the packet.
+        emu.handle_incoming_data(b"last");
+        assert_eq!(emu.internal.handler.file_transfer_hold(), InputHold::Held);
+        assert_eq!(
+            emu.internal.handler.cursor_pos().x,
+            0,
+            "not acted on while the packet is held"
+        );
+
+        finish_before_pane_ends(&mut emu);
+
+        assert_eq!(
+            emu.internal.handler.file_transfer_hold(),
+            InputHold::Flowing
+        );
+        assert_eq!(
+            emu.internal.handler.cursor_pos().x,
+            4,
+            "the program's last output is on the screen"
+        );
+        assert!(!emu.has_deferred_output(), "nothing is left waiting");
+        assert!(
+            std::fs::metadata(home.path().join("large.bin")).is_ok(),
+            "the file the packet was for is still there"
+        );
+    }
+
+    #[test]
+    fn an_activity_pump_that_resumes_held_output_leaves_no_latch_for_a_later_retry() {
+        let (mut emu, _home, _write_rx) = emulator_holding_a_large_delta();
+        emu.handle_incoming_data(b"last");
+        let budget = WindowCommandBudget::default();
+        let mut admitted = AdmittedConsents::default();
+        let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
+        let dropped = AtomicU64::new(0);
+        let dropped_viewport = AtomicU64::new(0);
+
+        for _ in 0..200 {
+            let _ = pump_and_forward_window_commands(
+                &mut emu,
+                &budget,
+                &mut admitted,
+                &window_cmd_tx,
+                &dropped,
+                &dropped_viewport,
+            );
+            if emu.internal.handler.file_transfer_hold() == InputHold::Flowing {
+                break;
+            }
+        }
+
+        assert_eq!(
+            emu.internal.handler.cursor_pos().x,
+            4,
+            "the output was acted on"
+        );
+        assert_eq!(
+            emu.take_resumed_output(),
+            ResumedOutput::None,
+            "the publish that follows the pump already covers it"
+        );
+        let (_, outcome) = run_paced_retry(&mut emu);
+        assert_eq!(outcome, PacedRetryOutcome::RepliesOnly);
     }
 
     // ---------------------------------------------------------------
