@@ -309,6 +309,20 @@ and IDs:
 | `clipboard_routing` | `empty`   | Routing an empty command list: the steady-frame cost every drawn frame pays                                     |
 | `clipboard_routing` | `typical` | One `CopyText` among three `OpenUrl` commands: the split into a selection write and the commands left for winit |
 
+## filedescriptor/benches/pipe_io.rs
+
+The PTY thread's reads and writes go through the vendored `filedescriptor`
+crate's `Read` / `Write` implementations (`portable-pty` hands the master side
+out as a `FileDescriptor`). The group times that layer alone over an anonymous
+pipe, so a change to the crate's I/O path (the length conversions, the error
+handling, a `libc` or `windows-sys` upgrade) is measured without a PTY or a
+child process. No other benchmark reaches this crate. Run it with
+`cargo bench -p filedescriptor pipe_io`.
+
+| Group ID  | ID                | What it isolates                                                       |
+| --------- | ----------------- | ---------------------------------------------------------------------- |
+| `pipe_io` | `write_read_4x4k` | Four 4 KiB `write` calls and the `read` calls that drain them, per run |
+
 ## Gate rules in this repo
 
 The generic regression threshold lives in `performance-benchmarks`; the gate actually run in

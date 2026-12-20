@@ -5118,15 +5118,22 @@ branch ride on that bump (R198.8 fixes the target versions for the task as a who
 ### 198.13 — The `freminal-vendored-crates` skill (R198.9)
 
 - **Scope:** new `.opencode/skills/freminal-vendored-crates/SKILL.md`, `agents.md` table row.
+- **Done (2026-12-20).** The skill covers what R198.9 lists, plus the registration points
+  the import missed (`flake.nix` `packageSrc`, `ATTRIBUTIONS.md`, `codecov.yml`, Renovate;
+  198.C2), the verbatim-import-first rule, and the bump-once-per-branch rule. `agents.md` row
+  added.
 
 ### 198.14 — `conv2` contingency (R198.10)
 
 - **Scope:** `Documents/FUTURE_PLANS.md` (new B entry).
+- **Done (2026-12-20).** B.24, "Vendor `conv2` If It Is Abandoned".
 
 ### 198.15 — Benchmark catalogue
 
 - **Scope:** `.opencode/skills/freminal-bench-table/SKILL.md` (a row for the new
   `filedescriptor` bench).
+- **Done (2026-12-20).** A `filedescriptor/benches/pipe_io.rs` section with the `pipe_io` /
+  `write_read_4x4k` row.
 
 ### 198.16 — Gates and `winapi` tree
 
