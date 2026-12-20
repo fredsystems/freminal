@@ -84,10 +84,20 @@ const MAX_DATA_RUN: usize = 64 * 1024;
 /// The size of the generator's read buffer.
 const READ_BUFFER_LEN: usize = 64 * 1024;
 
-/// The most source bytes one [`DeltaGenerator::fill`] call examines before it
-/// returns, whether or not it produced output. A source that matches the
-/// basis entirely produces almost no output, so output alone cannot pace it.
-const MAX_INPUT_PER_FILL: usize = 1024 * 1024;
+/// The most work one [`DeltaGenerator::fill`] call does before it returns,
+/// whether or not it produced output: source bytes examined plus bytes
+/// strong-hashed. A source that matches the basis entirely produces almost no
+/// output, so output alone cannot pace it, and a signature that makes every
+/// window a weak candidate makes hashing, not reading, the cost. A call
+/// finishes the step that crosses the limit, so it can overshoot by one step:
+/// at most a block read and a block hashed.
+///
+/// Reading and hashing both count, so a source that matches the basis block
+/// for block spends half its work on each. The limit is small against the
+/// amount of input the send session lets a pump read before it yields (one
+/// MiB), so the session's own pacing, which counts input, stays close to that
+/// amount instead of overshooting it by a whole call.
+const MAX_WORK_PER_FILL: usize = 128 * 1024;
 
 /// The most bytes one [`DeltaApplier::feed`] call copies out of the basis
 /// before it returns. A short `BlockRange` can name the whole basis.
@@ -374,15 +384,38 @@ impl<R: Read> SignatureWriter<R> {
 // Signature: parsing
 // ---------------------------------------------------------------------------
 
+/// One block of a signature. The field order is the sort order: by weak hash,
+/// then strong hash, then block index.
+///
+/// Sixteen bytes, the same as the separate `(weak, index)` pair and strong
+/// hash a block took before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct BlockEntry {
+    weak: u32,
+    strong: u64,
+    index: u32,
+}
+
+/// The result of looking a window up in a [`Signature`].
+#[derive(Debug, Clone, Copy)]
+struct Lookup {
+    /// The block the window matches, if any.
+    block: Option<u64>,
+    /// How many bytes were strong-hashed to find out; zero when no block has
+    /// the window's weak hash.
+    hashed: usize,
+}
+
 /// A parsed signature: what the other side's file looks like, block by block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signature {
     block_size: u32,
-    /// `(weak, index)` for every block, sorted, so the candidates for a weak
-    /// hash are one contiguous run in index order.
-    by_weak: Vec<(u32, u32)>,
-    /// The strong hash of each block, by index.
-    strong: Vec<u64>,
+    /// How many blocks the signed file has, duplicates included.
+    blocks: u64,
+    /// Every distinct `(weak, strong)` pair once, sorted. A lookup is a
+    /// binary search, so the cost of one does not depend on how many blocks
+    /// share a weak hash.
+    entries: Vec<BlockEntry>,
 }
 
 impl Signature {
@@ -395,29 +428,42 @@ impl Signature {
     /// How many blocks the signed file has. Compiled only for tests.
     #[cfg(any(test, feature = "test-utils"))]
     #[must_use]
-    pub fn block_count(&self) -> u64 {
-        len_u64(self.strong.len())
+    pub const fn block_count(&self) -> u64 {
+        self.blocks
     }
 
-    /// The lowest block whose weak hash is `weak` and whose strong hash is
-    /// that of `window`, if any. The strong hash is computed only when a weak
-    /// candidate exists.
-    fn find(&self, weak: u32, window: &[u8]) -> Option<u64> {
-        let first = self.by_weak.partition_point(|&(w, _)| w < weak);
-        let candidates = self
-            .by_weak
-            .get(first..)?
-            .iter()
-            .take_while(|&&(w, _)| w == weak);
-        let mut strong = None;
-        for &(_, index) in candidates {
-            let wanted = *strong.get_or_insert_with(|| strong_hash(window));
-            let slot = usize::try_from(index).ok()?;
-            if self.strong.get(slot) == Some(&wanted) {
-                return Some(u64::from(index));
-            }
+    /// The block whose weak hash is `weak` and whose strong hash is that of
+    /// `window`. The strong hash is computed at most once, and only when some
+    /// block has the weak hash.
+    ///
+    /// When several blocks share both hashes the entry kept is the one with
+    /// the lowest index, which is the block a match copies: the same bytes
+    /// either way, and the lowest keeps consecutive matches in a run.
+    fn find(&self, weak: u32, window: &[u8]) -> Lookup {
+        let first = self.entries.partition_point(|entry| entry.weak < weak);
+        if self
+            .entries
+            .get(first)
+            .is_none_or(|entry| entry.weak != weak)
+        {
+            return Lookup {
+                block: None,
+                hashed: 0,
+            };
         }
-        None
+        let strong = strong_hash(window);
+        let at = self
+            .entries
+            .partition_point(|entry| (entry.weak, entry.strong) < (weak, strong));
+        let block = self
+            .entries
+            .get(at)
+            .filter(|entry| entry.weak == weak && entry.strong == strong)
+            .map(|entry| u64::from(entry.index));
+        Lookup {
+            block,
+            hashed: window.len(),
+        }
     }
 }
 
@@ -429,8 +475,7 @@ pub struct SignatureParser {
     block_size: Option<u32>,
     /// The record being assembled: the header, then each entry.
     record: Vec<u8>,
-    by_weak: Vec<(u32, u32)>,
-    strong: Vec<u64>,
+    entries: Vec<BlockEntry>,
 }
 
 impl Default for SignatureParser {
@@ -454,8 +499,7 @@ impl SignatureParser {
             consumed: 0,
             block_size: None,
             record: Vec::with_capacity(SIGNATURE_ENTRY_LEN),
-            by_weak: Vec::new(),
-            strong: Vec::new(),
+            entries: Vec::new(),
         }
     }
 
@@ -503,12 +547,15 @@ impl SignatureParser {
         let index = u64::from_le_bytes(array_at(&self.record, 0)?);
         let weak = u32::from_le_bytes(array_at(&self.record, 8)?);
         let strong = u64::from_le_bytes(array_at(&self.record, 12)?);
-        if index != len_u64(self.strong.len()) {
+        if index != len_u64(self.entries.len()) {
             return Err(RsyncError::BadEntry);
         }
         let slot = u32::try_from(index).map_err(|_| RsyncError::TooLarge)?;
-        self.by_weak.push((weak, slot));
-        self.strong.push(strong);
+        self.entries.push(BlockEntry {
+            weak,
+            strong,
+            index: slot,
+        });
         Ok(())
     }
 
@@ -524,11 +571,18 @@ impl SignatureParser {
         if !self.record.is_empty() {
             return Err(RsyncError::Truncated);
         }
-        self.by_weak.sort_unstable();
+        let blocks = len_u64(self.entries.len());
+        // Sorted with the index last, so of blocks sharing both hashes the
+        // lowest comes first and is the one `dedup_by` keeps.
+        self.entries.sort_unstable();
+        self.entries.dedup_by(|later, earlier| {
+            later.weak == earlier.weak && later.strong == earlier.strong
+        });
+        self.entries.shrink_to_fit();
         Ok(Signature {
             block_size,
-            by_weak: self.by_weak,
-            strong: self.strong,
+            blocks,
+            entries: self.entries,
         })
     }
 }
@@ -620,7 +674,7 @@ impl<R: Read> DeltaGenerator<R> {
     }
 
     /// Append operations to `out` until at least `budget` bytes were added,
-    /// about a megabyte of source was examined, or the source ends. Always
+    /// 128 KiB of source were examined or hashed, or the source ends. Always
     /// makes progress.
     ///
     /// # Errors
@@ -631,7 +685,7 @@ impl<R: Read> DeltaGenerator<R> {
         let mut work = 0usize;
         while self.stage == GeneratorStage::Scanning {
             work = work.saturating_add(self.step(out)?);
-            if out.len() - start >= budget || work >= MAX_INPUT_PER_FILL {
+            if out.len() - start >= budget || work >= MAX_WORK_PER_FILL {
                 break;
             }
         }
@@ -675,8 +729,9 @@ impl<R: Read> DeltaGenerator<R> {
     }
 
     /// One unit of work: refill the window, then either emit a matched block
-    /// or move one byte out of the window into the literal run. The number of
-    /// source bytes it consumed, at least one.
+    /// or move one byte out of the window into the literal run. The work it
+    /// did, at least one: the source bytes it consumed plus the bytes it
+    /// strong-hashed.
     fn step(&mut self, out: &mut Vec<u8>) -> Result<usize, RsyncError> {
         let mut consumed = 1usize;
         while self.window_bytes().len() < self.block_size {
@@ -689,7 +744,9 @@ impl<R: Read> DeltaGenerator<R> {
             self.finish_scan(out);
             return Ok(consumed);
         }
-        if let Some(index) = self.signature.find(self.weak.value(), self.window_bytes()) {
+        let found = self.signature.find(self.weak.value(), self.window_bytes());
+        consumed = consumed.saturating_add(found.hashed);
+        if let Some(index) = found.block {
             self.emit_block(index, out);
             self.window.clear();
             self.window_start = 0;
@@ -1409,6 +1466,77 @@ mod tests {
 
         let mut over = SignatureParser::with_cap(31);
         assert_eq!(over.feed(&bytes).unwrap_err(), RsyncError::TooLarge);
+    }
+
+    #[test]
+    fn many_blocks_sharing_one_weak_hash_cost_one_lookup_each() {
+        const ENTRIES: u64 = 200_000;
+        let weak_of_space = WeakHash::of(b" ").value();
+        let absent = strong_hash(b" ");
+        let mut bytes = header([0; 4], 1);
+        for i in 0..ENTRIES {
+            // None of these is the strong hash of a space.
+            bytes.extend_from_slice(&entry(i, weak_of_space, absent ^ (i + 1)));
+        }
+        let sig = parse_signature(&bytes, 4096).unwrap();
+        assert_eq!(sig.block_count(), ENTRIES);
+
+        let source = vec![b' '; 4096];
+        let mut generator = DeltaGenerator::new(sig, Cursor::new(source)).unwrap();
+        let mut out = Vec::new();
+        let started = std::time::Instant::now();
+        let progress = generator.fill(&mut out, usize::MAX).unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(progress, Progress::Done);
+        assert_eq!(generator.input_read(), 4096);
+        // Walking every candidate per position took seconds here; a binary
+        // search takes microseconds. The bound is generous on purpose.
+        assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+    }
+
+    #[test]
+    fn hashing_work_bounds_one_fill() {
+        let block = usize::try_from(MAX_RSYNC_BLOCK_SIZE).unwrap();
+        let wrong = strong_hash(&vec![0; block]).wrapping_add(1);
+        let mut bytes = header([0; 4], MAX_RSYNC_BLOCK_SIZE);
+        bytes.extend_from_slice(&entry(0, 0, wrong));
+        let sig = parse_signature(&bytes, 4096).unwrap();
+
+        let source = vec![0u8; block * 8];
+        let mut generator = DeltaGenerator::new(sig, Cursor::new(source)).unwrap();
+        let mut out = Vec::new();
+
+        // Filling the window is a block of work and hashing it another.
+        assert_eq!(
+            generator.fill(&mut out, usize::MAX).unwrap(),
+            Progress::More
+        );
+        assert_eq!(generator.input_read(), u64::from(MAX_RSYNC_BLOCK_SIZE));
+        assert_eq!(generator.literal.len(), 1, "one step");
+
+        // From here every step hashes a whole block and so ends the call.
+        assert_eq!(
+            generator.fill(&mut out, usize::MAX).unwrap(),
+            Progress::More
+        );
+        assert_eq!(generator.literal.len(), 2, "one step");
+        assert!(
+            generator.input_read() <= u64::from(MAX_RSYNC_BLOCK_SIZE) + len_u64(READ_BUFFER_LEN)
+        );
+    }
+
+    #[test]
+    fn a_window_matching_duplicate_blocks_copies_the_lowest() {
+        let basis = b"abcdwxyzabcdabcd";
+        let sig = parse_signature(&signature_of(basis, 4, 64), 7).unwrap();
+        assert_eq!(sig.block_count(), 4, "duplicates still count as blocks");
+        assert_eq!(sig.entries.len(), 2, "one entry per distinct block");
+
+        let delta = delta_of(sig, b"abcd", 64);
+        let mut expected = vec![OP_BLOCK];
+        expected.extend_from_slice(&0u64.to_le_bytes());
+        assert_eq!(&delta[..expected.len()], expected.as_slice());
+        assert_eq!(apply(basis, 4, &delta, 5).unwrap(), b"abcd");
     }
 
     #[test]

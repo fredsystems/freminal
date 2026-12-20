@@ -3316,7 +3316,18 @@ is fixed or becomes a scheduled `102.CN` entry.
     input. *Verification:* the reviewer's two signatures as unit tests: one `fill` returns
     `Progress::More` after bounded work, with `input_read` far below the file length; the delta
     still round-trips for normal signatures; callgrind and the rsync fuzz target. *Scheduling:*
-    this task, next.
+    this task, next. *Done (2026-12-19):* `Signature` holds one sorted `Vec<BlockEntry>`
+    (weak, strong, index; 16 bytes an entry, as before) with duplicate (weak, strong) pairs
+    dropped, keeping the lowest index, the block a match copies. A lookup is a binary search
+    on weak, then, only on a hit, one strong hash and a binary search on (weak, strong). `fill`
+    counts strong-hashed bytes as work and stops at `MAX_WORK_PER_FILL` (128 KiB; at 1 MiB a
+    block-matching source read too little per `fill` for the sessions' 1 MiB yield, and two
+    pacing tests saw 6 yields instead of 7). The reviewer's reproducer: 200,000 entries went
+    from 221 ms to 190 µs per 4 KiB, and 3,350,000 entries take 238 µs. Three unit tests
+    cover the colliding entries, the hashing bound and the lowest duplicate. Fuzz replay and a
+    120 s `rsync_delta` run pass. A source whose every window hits a weak value still costs one
+    block hash per byte; that slows only that one transfer, across many bounded pumps, and is
+    accepted.
   - **102.C23 — The receive prompt shows a path through a symlinked parent (R2).** *Surface:*
     `fs_read.rs` `look_at_valid` shows the lexical path; a parent that is a symlink (one a
     send session may have created) makes the prompt show `~/Downloads/proj/id_ed25519` while
