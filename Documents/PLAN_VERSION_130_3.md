@@ -37,6 +37,7 @@ when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`
 | 186 | Kitty Program Status (OSC 7501)  | v0.13.3   | M     | Complete    | 129, 130, 131, 72       |
 | 187 | Graphics `t=s` Non-Blocking Open | v0.13.3   | S     | Complete    | 135, 148                |
 | 188 | Kitty 0.51 Terminal Controls     | v0.13.3   | S     | Complete    | 76, 21                  |
+| 197 | Pane Close Submits Typed Input   | v0.13.3   | S     | In progress | None                    |
 
 ---
 
@@ -4792,3 +4793,109 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `188.C
   merge; if xterm's rule is chosen it lands as a follow-up commit on this branch.
 - **Resolved (2026-12-18) by R188.3.** Maintainer kept the VT510/kitty rule; no code
   change. The xterm difference is recorded in `csi-decst8c.toml`'s `internal_notes`.
+
+## Task 197 — Closing a Pane Must Not Submit Typed Input (v0.13.3)
+
+**Goal.** Closing a pane, tab or window must never run a line the user typed but did not
+enter. Added and started on 2026-12-20. Branch `task-197/pane-close-teardown`, one PR
+against `main`.
+
+**Findings (recon 2026-12-20).**
+
+- **The bug.** `impl Drop for UnixMasterWriter` (`portable-pty/src/unix.rs`) writes `\n`
+  followed by the terminal's `VEOF` character when the writer is dropped. freminal's PTY
+  writer thread (`run_terminal`, `freminal-terminal-emulator/src/io/pty.rs`) drops the writer
+  when the pane's write channel disconnects, which is every pane, tab or window close. The
+  newline completes whatever line sits in the shell's line editor, so the shell runs it; the
+  `VEOF` on the now-empty line then ends the shell.
+- **There is no hangup to fall back on.** Closing the master is supposed to hang up the
+  terminal, but the master is not closed at teardown: the reader thread holds its own clone
+  of the master fd (`try_clone_reader_termios`) and is parked in `read()`. It only returns
+  when the child writes output (its `send` then fails and it exits) or every slave fd
+  closes. Today the shell's reaction to the `\n` + `VEOF` is what unblocks it. Removing the
+  write alone would leave the shell and the reader thread alive forever after a pane closes.
+  WezTerm hit the same thing (its reader thread also holds the pty open) and its fix adds a
+  `SIGHUP` to the foreground process group.
+- **Upstream reference.** WezTerm PR #8490 (open, 2026-12-17) removes the `Drop` impl and,
+  in its mux, also sends `SIGHUP` to the pty's foreground process group when a pane is
+  killed. WezTerm is MIT; freminal writes its own fix and tests and credits #8490.
+- **Windows** has no such `Drop`: the ConPTY writer is a plain pipe handle, and dropping the
+  master runs `ClosePseudoConsole`, which ends the attached processes. Nothing changes there.
+- **The exit log.** The child-watcher thread logs `portable-pty`'s raw `ExitStatus` with
+  `{:?}`. For a signal death that type fabricates `code: 1`, which reads like an exit code
+  (zsh really does exit 1 on `SIGHUP`; bash dies from the signal). It logs at `info` even when
+  freminal itself ended the child by closing its pane.
+
+**Rulings (task lead, delegated by the orchestrator, 2026-12-20).**
+
+- **R197.1 — Freminal hangs up the child itself.** When the write channel disconnects while
+  the child is still running and its output has not ended, the writer thread sends `SIGHUP`
+  to the pty's foreground process group (when it is not the child's own) and to the child,
+  what the kernel does on a real hangup. It then waits, on the writer thread, a bounded grace
+  period for the child to be reaped and sends `SIGKILL` to the child if it is still running
+  (a shell that ignores `SIGHUP`). Nothing waits on the GUI thread.
+- **R197.2 — Natural exits are not signalled.** A child that was reaped, or whose output
+  reached end of file, before the write channel disconnected is left alone; the reaper
+  records it under the same lock the writer checks, so a reaped pid is never signalled by
+  freminal's own bookkeeping.
+
+### 197.1 — Plan
+
+- **Scope:** this section, `MASTER_PLAN.md`, `PLAN_VERSION_130.md`.
+- **Done (2026-12-20).** Section and index rows added.
+
+### 197.2 — Failing tests first
+
+- **Scope:** `portable-pty/src/unix.rs` (test module), `freminal-terminal-emulator/src/io/`
+  (test module).
+- **Tests:**
+  - `portable-pty`: dropping the writer leaves a partly typed line untouched (no bytes reach
+    the slave).
+  - freminal's path: spawn an interactive `bash --norc --noprofile`, type `touch <dir>/ran`
+    without Enter, wait for the echo, tear down the way the consumer thread does (shutdown
+    flag, drop the read receiver and every write sender), wait for the child with a deadline,
+    assert the file was never created and the child is gone.
+- Both must fail on the unfixed code; evidence recorded here.
+
+### 197.3 — The fix
+
+- **Scope:** `portable-pty/src/unix.rs`, `portable-pty/src/lib.rs` (the `take_writer` doc),
+  `freminal-terminal-emulator/src/io/`.
+- **What:** remove the `Drop` impl; add the teardown of R197.1 and R197.2 behind a small
+  shared state between the reader, writer and child-watcher threads.
+- **Tests:** the 197.2 tests pass; a child that ignores `SIGHUP` is killed after the grace
+  period; a child that already exited is not signalled.
+
+### 197.4 — Exit log
+
+- **Scope:** `freminal-terminal-emulator/src/io/`.
+- **What:** log `ChildExitStatus::status_line()` instead of the raw `ExitStatus`; a child
+  freminal hung up logs at `debug`, any other exit at `info`. The marker is a named enum.
+  `portable-pty`'s `ExitStatus` is unchanged.
+- **Tests:** the level choice, and the marker recorded for each kind of exit.
+
+### 197.5 — `portable-pty` 0.9.4
+
+- **Scope:** `portable-pty/Cargo.toml`, `Cargo.lock`, `portable-pty/vendored.md`.
+- **What:** patch bump (a behaviour fix with no API change) and a numbered "Changes from
+  upstream" entry crediting WezTerm PR #8490.
+
+### 197.6 — Changelog
+
+- **Scope:** one `changelog.d/` fragment, `kind = "fixed"`.
+
+### 197.7 — Gates
+
+`cargo xtask test`; clippy `--workspace --all-targets --all-features -D warnings`;
+`cargo machete`; `cargo xtask check-windows`; `cargo xtask check-macos`;
+`cargo xtask changelog check`; `cargo xtask lint-markdown`. Not a hot path: no benchmarks.
+
+### 197.8 — Review
+
+An adversarial `reviewer` pass over the whole diff, and a spec check of the teardown against
+POSIX hangup semantics and bash and zsh `SIGHUP` handling (`huponexit`, job forwarding).
+Every finding is fixed or becomes a `197.CN` entry.
+
+### Task 197 cleanup entries
+
+None yet.

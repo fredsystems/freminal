@@ -22,13 +22,13 @@ milestones that ship as point releases. This document is the overview: goal, tas
 reference specs, the compliance audit, the common-work analysis and the design decisions that
 span milestones. Each milestone's tasks live in their own document:
 
-| Milestone | Codename                                   | Tasks                           | Plan document                                         | Status      |
-| --------- | ------------------------------------------ | ------------------------------- | ----------------------------------------------------- | ----------- |
-| v0.13.0   | Foundations, Safety & Small Conformance    | 126–132, 138–140, 147–151       | `PLAN_VERSION_130_0.md` and `PLAN_VERSION_130_0_b.md` | Complete    |
-| v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159                | `PLAN_VERSION_130_1.md`                               | Complete    |
-| v0.13.2   | Clipboard, Changelog & Website             | 19, 97, 160–179, 182–184        | `PLAN_VERSION_130_2.md`                               | Complete    |
-| v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 102–104, 133, 141, 146, 185–188 | `PLAN_VERSION_130_3.md`                               | In progress |
-| v0.13.4   | Drag & Drop                                | 105, 142–145, 180, 181, 189–192 | `PLAN_VERSION_130_4.md`                               | Planned     |
+| Milestone | Codename                                   | Tasks                                | Plan document                                         | Status      |
+| --------- | ------------------------------------------ | ------------------------------------ | ----------------------------------------------------- | ----------- |
+| v0.13.0   | Foundations, Safety & Small Conformance    | 126–132, 138–140, 147–151            | `PLAN_VERSION_130_0.md` and `PLAN_VERSION_130_0_b.md` | Complete    |
+| v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159                     | `PLAN_VERSION_130_1.md`                               | Complete    |
+| v0.13.2   | Clipboard, Changelog & Website             | 19, 97, 160–179, 182–184             | `PLAN_VERSION_130_2.md`                               | Complete    |
+| v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 102–104, 133, 141, 146, 185–188, 197 | `PLAN_VERSION_130_3.md`                               | In progress |
+| v0.13.4   | Drag & Drop                                | 105, 142–145, 180, 181, 189–192      | `PLAN_VERSION_130_4.md`                               | Planned     |
 
 **Tiered decomposition.** Per `plan-decomposition`, a task carries a full subtask breakdown
 only once its milestone is activated. Every v0.13.0 task was decomposed and is complete.
@@ -93,6 +93,7 @@ re-decomposed at activation.
 | 190 | Kitty 1.0 Input Protocols                   | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering                | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions                   | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
+| 197 | Pane Close Submits Typed Input              | v0.13.3   | S     | In progress | None                               |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks
