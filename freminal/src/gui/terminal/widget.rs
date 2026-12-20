@@ -52,7 +52,7 @@ use super::{
             ImageDrawEntry, ImageLayerRanges, ImagePalette, ImagePaletteColors, ImageVertsInput,
             MatchHighlight, PaneBackground, SceneImages, ScreenRows, TerminalRenderer,
             WindowPostRenderer, build_background_instances, build_cursor_verts_only,
-            build_foreground_instances, build_image_verts, gl_facade::Gl,
+            build_foreground_instances, build_image_verts, gl_facade::Gl, snapshot_cursor_block,
         },
         search::{
             SearchBarAction, matches_to_highlights, run_search, scroll_to_match_and_send,
@@ -4262,6 +4262,7 @@ impl FreminalTerminalWidget {
                 color: cursor_color,
                 x_scale: cursor_x_scale,
                 blink_on: dirty.cursor_blink_phase,
+                block: snapshot_cursor_block(snap, layout.flat_window_start),
                 extras: extra_draws,
             };
             // The extras on screen after this frame, set by whichever arm below
@@ -6833,6 +6834,7 @@ mod patch_cursor_only_deco_verts_tests {
             color: cursor_f(&CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on,
+            block: None,
             extras: Vec::new(),
         }
     }
@@ -10893,6 +10895,7 @@ mod pane_cursor_focus_geometry_tests {
             color: cursor_f(&CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
+            block: None,
             extras: Vec::new(),
         };
         build_cursor_verts_only(8, 16, &params)

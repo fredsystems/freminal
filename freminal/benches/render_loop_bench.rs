@@ -1670,6 +1670,7 @@ fn bench_bg_instances(c: &mut Criterion) {
             color: cursor_f(&CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
+            block: None,
             extras: Vec::new(),
         };
 
@@ -1732,6 +1733,7 @@ fn bench_bg_instances_full_extras(c: &mut Criterion) {
             color: cursor_f(&CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
+            block: None,
             extras: Vec::new(),
         };
         // Every cell of the grid an extra cursor, one run per row.
@@ -1863,6 +1865,7 @@ fn bench_bg_instances_decorated_group(
             color: cursor_f(&CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
+            block: None,
             extras: Vec::new(),
         };
 
@@ -2028,6 +2031,7 @@ fn bench_bg_instances_indexed(c: &mut Criterion) {
             color: cursor_f(&CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
+            block: None,
             extras: Vec::new(),
         };
 
@@ -2135,6 +2139,7 @@ fn bench_bg_instances_partial_dirty(c: &mut Criterion) {
         color: cursor_f(&CATPPUCCIN_MOCHA, None),
         x_scale: 1.0,
         blink_on: CursorBlinkPhase::On,
+        block: None,
         extras: Vec::new(),
     };
 

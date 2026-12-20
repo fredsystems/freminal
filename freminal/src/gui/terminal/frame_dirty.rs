@@ -394,14 +394,25 @@ impl CursorQuadRect {
     /// DECDWL/DECDHL row's magnified cursor is fully covered.
     #[must_use]
     pub(super) fn of(params: &CursorDrawParams, cell_width: u32, cell_height: u32) -> Self {
-        let (x, y) = params.pixel_origin(cell_width, cell_height);
-        let cell_w = cell_width.approx_as::<f32>().unwrap_or(0.0);
-        let cell_h = cell_height.approx_as::<f32>().unwrap_or(0.0);
+        let (x, y, width, height) = params.drawn_rect(cell_width, cell_height);
+        if x >= 0.0 && y >= 0.0 {
+            return Self {
+                x,
+                y,
+                width,
+                height,
+            };
+        }
+        // A block whose top rows are above the pane (or whose first columns
+        // are left of it) extends past the viewport. Only the part inside the
+        // pane is drawn, and only that part is damage: the rest would name
+        // pixels of the chrome around the pane.
+        let (left, top) = (x.max(0.0), y.max(0.0));
         Self {
-            x,
-            y,
-            width: cell_w * params.x_scale,
-            height: cell_h,
+            x: left,
+            y: top,
+            width: (x + width - left).max(0.0),
+            height: (y + height - top).max(0.0),
         }
     }
 
@@ -5154,6 +5165,7 @@ mod evaluate_frame_dirty_state_tests {
             color: [1.0, 1.0, 1.0, 1.0],
             x_scale,
             blink_on: CursorBlinkPhase::On,
+            block: None,
             extras: Vec::new(),
         }
     }
@@ -5185,6 +5197,115 @@ mod evaluate_frame_dirty_state_tests {
         assert_eq!(rect.y.to_bits(), 25.0_f32.to_bits());
         assert_eq!(rect.width.to_bits(), 20.0_f32.to_bits());
         assert_eq!(rect.height.to_bits(), 20.0_f32.to_bits());
+    }
+
+    /// The draw params of a cursor on a cell of a block four columns wide and
+    /// two rows tall whose top-left cell is column 4 of row 6, at cell size
+    /// 10 by 20: the block is x 40 to 80, y 120 to 160.
+    fn block_params(at: (usize, usize), top_row: f32) -> CursorDrawParams {
+        CursorDrawParams {
+            appearance: solid(),
+            col: f32::from(u8::try_from(4 + at.0).unwrap()),
+            row: top_row + f32::from(u8::try_from(at.1).unwrap()),
+            color: [1.0, 1.0, 1.0, 1.0],
+            x_scale: 1.0,
+            blink_on: CursorBlinkPhase::On,
+            block: Some(crate::gui::renderer::CursorBlockExtent {
+                cells_left: at.0,
+                rows_above: at.1,
+                columns: 4,
+                rows: 2,
+            }),
+            extras: Vec::new(),
+        }
+    }
+
+    fn ordinary_params(col: f32, row: f32) -> CursorDrawParams {
+        CursorDrawParams {
+            col,
+            row,
+            ..quad_params(1.0)
+        }
+    }
+
+    /// The rect of a cursor on any cell of a block is the whole block's.
+    #[test]
+    fn cursor_quad_rect_of_a_block_cell_is_the_whole_block() {
+        for at in [(0, 0), (3, 0), (0, 1), (2, 1)] {
+            let rect = CursorQuadRect::of(&block_params(at, 6.0), 10, 20);
+            assert_eq!(rect.as_damage_cell(), (40.0, 120.0, 40.0, 40.0), "{at:?}");
+        }
+    }
+
+    /// A block whose top row is above the pane damages only the part inside it.
+    #[test]
+    fn cursor_quad_rect_of_a_block_partly_above_the_pane_is_clamped_to_it() {
+        let rect = CursorQuadRect::of(&block_params((0, 1), -1.0), 10, 20);
+        assert_eq!(rect.as_damage_cell(), (40.0, 0.0, 40.0, 20.0));
+    }
+
+    /// Moving the cursor off a block damages the whole block it left, so the
+    /// large cursor leaves no residue.
+    #[test]
+    fn moving_off_a_block_damages_the_whole_previous_block() {
+        use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
+        let mut cache = PaneRenderCache::new();
+        let range = CursorVertRange { start: 0, len: 6 };
+        let on_block = block_params((2, 1), 6.0);
+        cache.previous_cursor_quad = CursorQuadRect::drawn(&on_block, 10, 20, range);
+
+        let current = CursorQuadRect::of(&ordinary_params(1.0, 1.0), 10, 20);
+        let damage = super::super::widget::cursor_only_damage(
+            current,
+            cache.previous_cursor_quad,
+            0.0,
+            0.0,
+            800,
+        );
+
+        let whole_block = PaneDamageRect::from_cursor_cells(
+            0.0,
+            0.0,
+            800,
+            &[current.as_damage_cell(), (40.0, 120.0, 40.0, 40.0)],
+        );
+        assert_eq!(damage, PaneFrameDamage::CursorOnly(whole_block));
+        // One cell of the block would not have covered it.
+        let one_cell = PaneDamageRect::from_cursor_cells(
+            0.0,
+            0.0,
+            800,
+            &[current.as_damage_cell(), (60.0, 140.0, 10.0, 20.0)],
+        );
+        assert_ne!(whole_block, one_cell);
+    }
+
+    /// Damage for a cursor that stays in its block is that block's rectangle
+    /// and no more: bounded, never the pane.
+    #[test]
+    fn damage_for_a_cursor_on_a_block_is_bounded_to_the_block() {
+        use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
+        let rect = CursorQuadRect::of(&block_params((1, 0), 6.0), 10, 20);
+        let damage = super::super::widget::cursor_only_damage(rect, Some(rect), 0.0, 0.0, 800);
+        let bounded =
+            PaneDamageRect::from_cursor_cells(0.0, 0.0, 800, &[(40.0, 120.0, 40.0, 40.0)]);
+        assert_eq!(damage, PaneFrameDamage::CursorOnly(bounded));
+        assert!(bounded.is_some(), "a rect, not the whole window");
+    }
+
+    /// A blinked-off large cursor draws no quad, so nothing is recorded as on
+    /// screen to erase; the on phase records the block.
+    #[test]
+    fn the_blink_phase_decides_whether_the_block_is_recorded() {
+        let mut params = block_params((0, 0), 6.0);
+        let on = CursorVertRange { start: 0, len: 6 };
+        let off = CursorVertRange { start: 0, len: 0 };
+        assert_eq!(CursorQuadRect::drawn(&params, 10, 20, off), None);
+        params.blink_on = CursorBlinkPhase::On;
+        assert_eq!(
+            CursorQuadRect::drawn(&params, 10, 20, on).map(CursorQuadRect::as_damage_cell),
+            Some((40.0, 120.0, 40.0, 40.0))
+        );
     }
 
     /// A quad is reported only when the builder emitted cursor floats.
@@ -5444,6 +5565,7 @@ mod evaluate_frame_dirty_state_tests {
             color: [1.0, 1.0, 1.0, 1.0],
             x_scale: outcome.cursor_x_scale,
             blink_on: outcome.cursor_blink_phase,
+            block: None,
             extras: Vec::new(),
         };
         CursorQuadRect::of(&params, 10, 20)

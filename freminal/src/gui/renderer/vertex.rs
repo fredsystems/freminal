@@ -30,6 +30,9 @@ use super::super::{
 };
 
 mod block_glyphs;
+mod cursor_block;
+
+pub use cursor_block::{CursorBlockExtent, snapshot_cursor_block};
 
 // ---------------------------------------------------------------------------
 //  GL numeric conversion helpers (used by vertex builders)
@@ -433,9 +436,14 @@ pub struct CursorDrawParams {
     pub x_scale: f32,
     /// Current blink phase; only consulted by solid blinking styles.
     pub blink_on: CursorBlinkPhase,
+    /// The text sizing block the cursor's cell belongs to, if any. The main
+    /// cursor is then drawn large, over the whole block; `None` is an
+    /// ordinary cell, drawn as one cell.
+    pub block: Option<CursorBlockExtent>,
     /// The extra cursors (kitty multiple-cursors protocol) drawn after the
     /// main one, in run order. Empty when there are none, in which case the
-    /// output is exactly the main cursor's.
+    /// output is exactly the main cursor's. Extras stay on single cells even
+    /// inside a block.
     pub extras: Vec<ExtraCursorDraw>,
 }
 
@@ -500,6 +508,29 @@ impl CursorDrawParams {
             self.row * gl_f32_u32(cell_height),
         )
     }
+
+    /// The rectangle the main cursor is drawn in, `(x, y, width, height)` in
+    /// pixels: its own cell, or the whole block when it is on a block's cell.
+    ///
+    /// The single definition of the cursor's extent, shared by the quad
+    /// builder and the damage rect, so the pixels drawn and the pixels
+    /// declared dirty cannot drift apart. The rectangle may reach past the
+    /// pane (a block whose top row has scrolled out): the viewport clips what
+    /// is drawn and the damage consumers clamp what is declared.
+    #[must_use]
+    pub fn drawn_rect(&self, cell_width: u32, cell_height: u32) -> (f32, f32, f32, f32) {
+        let cw = gl_f32_u32(cell_width) * self.x_scale;
+        let ch = gl_f32_u32(cell_height);
+        let (cx, cy) = self.pixel_origin(cell_width, cell_height);
+        self.block.map_or((cx, cy, cw, ch), |block| {
+            (
+                gl_f32(block.cells_left).mul_add(-cw, cx),
+                gl_f32(block.rows_above).mul_add(-ch, cy),
+                gl_f32(block.columns) * cw,
+                gl_f32(block.rows) * ch,
+            )
+        })
+    }
 }
 
 /// The exact float range the cursor occupies inside a decoration buffer.
@@ -535,7 +566,6 @@ fn push_cursor_quads(
     out: &mut Vec<f32>,
 ) {
     let ch = gl_f32_u32(cell_height);
-    let (cx, cy) = params.pixel_origin(cell_width, cell_height);
     let cw = gl_f32_u32(cell_width) * params.x_scale;
     push_cursor_cell(
         CursorLook {
@@ -543,7 +573,8 @@ fn push_cursor_quads(
             blink_on: params.blink_on,
             color: params.color,
         },
-        (cx, cy, cw, ch),
+        params.drawn_rect(cell_width, cell_height),
+        (cw, ch),
         out,
     );
 
@@ -559,6 +590,7 @@ fn push_cursor_quads(
             push_cursor_cell(
                 look,
                 (gl_f32(cell).mul_add(cell_w, run_x), run_y, cell_w, ch),
+                (cell_w, ch),
                 out,
             );
         }
@@ -577,10 +609,15 @@ struct CursorLook<'a> {
     color: [f32; 4],
 }
 
-/// Append the quads of one cursor cell at `(cx, cy)` of size `(cw, ch)` pixels.
+/// Append the quads of one cursor at `(cx, cy)` covering `(cw, ch)` pixels.
+///
+/// `(unit_w, unit_h)` is the size of one cell: the thickness of a bar, an underline or a
+/// hollow border comes from it, so a cursor over a whole block keeps the
+/// thickness it has on one cell.
 fn push_cursor_cell(
     look: CursorLook<'_>,
     (cx, cy, cw, ch): (f32, f32, f32, f32),
+    (unit_w, unit_h): (f32, f32),
     out: &mut Vec<f32>,
 ) {
     let color = look.color;
@@ -597,25 +634,27 @@ fn push_cursor_cell(
                 }
                 CursorVisualStyle::UnderlineCursorBlink
                 | CursorVisualStyle::UnderlineCursorSteady => {
-                    let bar_h = (ch * 0.1).max(2.0);
+                    let bar_h = (unit_h * 0.1).max(2.0);
                     push_quad(out, cx, cy + ch - bar_h, cx + cw, cy + ch, color);
                 }
                 CursorVisualStyle::VerticalLineCursorBlink
                 | CursorVisualStyle::VerticalLineCursorSteady => {
-                    let bar_w = (cw * 0.1).max(1.0);
+                    let bar_w = (unit_w * 0.1).max(1.0);
                     push_quad(out, cx, cy, cx + bar_w, cy + ch, color);
                 }
             }
         }
-        CursorAppearance::Hollow => push_hollow_cursor_quads(out, cx, cy, cw, ch, color),
+        CursorAppearance::Hollow => {
+            push_hollow_cursor_quads(out, (cx, cy, cw, ch), unit_w, color);
+        }
     }
 }
 
 /// Append a hollow-box cursor: four inset border quads (top, bottom, left,
 /// right) that tile the border without overlapping.
 ///
-/// The border thickness is `t = max(cw * 0.1, 1.0)` rounded to whole pixels
-/// (and at least one pixel), where `cw` is the cursor's drawn width
+/// The border thickness is `t = max(unit_w * 0.1, 1.0)` rounded to whole pixels
+/// (and at least one pixel), where `unit_w` is one cell's drawn width
 /// (`cell_width * x_scale`), so a DECDWL cursor gets a proportionally thicker
 /// border. The top and bottom quads span the full width; the left and right
 /// quads span only the interior height (`cy + t .. cy + ch - t`), so the
@@ -624,13 +663,11 @@ fn push_cursor_cell(
 /// filled quad covering the cell.
 fn push_hollow_cursor_quads(
     out: &mut Vec<f32>,
-    cx: f32,
-    cy: f32,
-    cw: f32,
-    ch: f32,
+    (cx, cy, cw, ch): (f32, f32, f32, f32),
+    unit_w: f32,
     color: [f32; 4],
 ) {
-    let t = (cw * 0.1).max(1.0).round().max(1.0);
+    let t = (unit_w * 0.1).max(1.0).round().max(1.0);
     let x0 = cx;
     let y0 = cy;
     let x1 = cx + cw;
@@ -1865,6 +1902,7 @@ mod tests {
             color: cursor_f(&themes::CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::Off,
+            block: None,
             extras: Vec::new(),
         }
     }
@@ -1883,6 +1921,7 @@ mod tests {
             color: cursor_f(&themes::CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on,
+            block: None,
             extras: Vec::new(),
         }
     }
@@ -4215,6 +4254,7 @@ mod tests {
             color: cursor_f(&themes::CATPPUCCIN_MOCHA, None),
             x_scale,
             blink_on,
+            block: None,
             extras: Vec::new(),
         }
     }
@@ -4406,6 +4446,7 @@ mod tests {
                 color: [0.1, 0.2, 0.3, 1.0],
                 x_scale: scale,
                 blink_on: CursorBlinkPhase::On,
+                block: None,
                 extras: Vec::new(),
             };
             let verts = build_cursor_verts_only(cell_w, cell_h, &params);
@@ -4473,6 +4514,7 @@ mod tests {
                 color: [1.0, 0.0, 0.0, 1.0],
                 x_scale: 1.0,
                 blink_on: CursorBlinkPhase::On,
+                block: None,
                 extras: Vec::new(),
             };
             let verts = build_cursor_verts_only(cell_w, cell_h, &params);
@@ -4586,6 +4628,7 @@ mod tests {
             color: [0.0, 0.0, 1.0, 1.0],
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
+            block: None,
             extras: Vec::new(),
         }
     }

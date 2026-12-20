@@ -2070,6 +2070,30 @@ measurement harness where the bench table names them.
   - Extras stay per cell (Q104.11).
 - **Tests:** each shape on a block; the cursor on a lower row of a block; damage bounded to the
   block; blink.
+- **Done (2026-12-19).** The new `renderer/vertex/cursor_block.rs` finds the block under the
+  main cursor from the snapshot's spans (`snapshot_cursor_block`, about 46 Ir per frame with no
+  blocks). `CursorDrawParams::drawn_rect` is the one extent shared by the quads and the damage
+  rect.
+  - Shapes: block covers every cell; bar runs down the first column of every row; underline
+    sits under the last row at full width; hollow outlines the whole block. Bar, underline and
+    border thickness come from one cell. Hidden, steady and blink follow the existing rules.
+    Extra cursors stay on single cells.
+  - Damage: the block's rectangle, clamped to the pane when the block's top row is scrolled
+    above it (drawn from where the block begins and clipped by the viewport). Moving off a
+    block damages the whole previous block.
+  - Plumbing outside the listed files: `widget.rs` (one call site), `renderer/mod.rs`
+    (re-exports), and `block: None` in `decorations.rs`, `headless.rs` and
+    `benches/render_loop_bench.rs`.
+  - A server restart killed the first implementer mid-subtask. A second one finished from the
+    tree; the first confirmed it made no edits after the restart, and the diff was checked for
+    duplicates.
+  - Tests: 15 in `cursor_block.rs`, 5 in `frame_dirty.rs`; break-checks failed 1 to 11 tests each.
+  - **Gate.** Exact Ir against `d464e77b`: cursor quads −4.8 % (+0.19 % against main),
+    foreground 0 %, background +0.19 % (about 6 Ir), partial −0.23 %, scroll +0.44 %, cursor
+    damage 0 %. GL call recording (cursor-only and steady frames, 80×24 and 200×50) is identical,
+    including the call-sequence hash. Criterion (4 passes, ASLR off, PSI 0.3 to 1.3):
+    `build_bg_instances/80x24` +1.2 % to +3.8 % (1 to 2 ns, matching the Ir change), damage
+    decisions within noise.
 
 ### 104.15 — Confirm the benchmarks on a quiet machine
 

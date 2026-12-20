@@ -277,6 +277,7 @@ pub fn synthetic_cursor(frame: &SyntheticFrame) -> CursorDrawParams {
         color: cursor_f(&CATPPUCCIN_MOCHA, None),
         x_scale: 1.0,
         blink_on: CursorBlinkPhase::On,
+        block: None,
         extras: frame
             .extra_runs
             .iter()
