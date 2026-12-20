@@ -2356,7 +2356,14 @@ becomes a scheduled `104.CN` entry.
   says the cursor moves past it. Scope: `buffer/mod.rs`, `buffer/multicell/mod.rs` and tests.
   Approach: apply the same rule-4 decision the other insert paths use (move past the block,
   then wrap or clamp). Verification: end-to-end tests for both reproductions, with DECAWM on and
-  off. Scheduling: before 104.19.
+  off. Scheduling: before 104.19. **Done (2026-12-19).** The new `overwrite_meets_lower_row_block`
+  checks the clusters the last-column path would draw. If they would land on a lower row of a
+  block, the text wraps to the next line whatever DECAWM says, the same outcome
+  `resume_past_block` already gives when there is no room after a block. The decision lives in
+  `draw_over_last_columns_if_off`, called from both sites in `insert_clusters`. In freminal LF and
+  CUD clamp to the last column, so the tests reach the pending-wrap state with DECSC/DECRC. Both
+  reproductions are tested with DECAWM on and off, and both tests fail when the check is
+  removed.
 - **104.C11 — VS16 and SARA AM widen an `s=1` natural block only when they arrive in the same
   write.** Surface: 104.18b (R5). `segment_scaled` gates width effects on the scale. A later
   write goes through `attach_to_block` (`freminal-buffer/src/buffer/attach.rs`), which never
@@ -2366,6 +2373,14 @@ becomes a scheduled `104.CN` entry.
   needed, and tests. Approach: one rule for both paths. The rule is R104.15: only `s > 1`
   counts as scaled, so `s = 1` blocks with no explicit `w` widen, with or without a fraction. Correct F104.7 to match. Verification: tests that write the base and the
   selector in one sequence and across two, and get the same cells. Scheduling: before 104.19.
+  **Done (2026-12-19).** `attach_to_block` widens a one-column, one-row block of natural width
+  to two on a later VS16 or SARA AM / LAO AM, through the ordinary widening path. The next
+  cell is overwritten and the cursor advances. At the last column the text wraps, or with
+  autowrap off is drawn over the last two columns. The call returns `JoinedBlock`, so REP does
+  not repeat it. An end-to-end test compares whole screens for one write and for two: VS16 and
+  SARA AM, three fraction forms, mid-line, and the last column with autowrap on and off.
+  `only_a_scale_above_one_counts_as_scaled_so_a_fraction_alone_still_widens` pins R104.15.
+  Explicit-width and `s > 1` blocks never widen. Removing the fix fails 9 tests.
 - **104.C12 — Vertical alignment applies without a fraction when text is shrunk.** Surface:
   104.18b (R6). The spec says alignment applies only when `n < d`. The test
   `shrinking_keeps_the_vertical_alignment` pins the opposite. Scope: `block_glyphs.rs` and its
@@ -2377,12 +2392,23 @@ becomes a scheduled `104.CN` entry.
   `tests/text_sizing.rs` sends CR then `s=2:w=2`. Its name says the block moves "not at all",
   but it asserts that it moves. Scope: that test. Approach: send the spec's exact sequence (CR,
   CPR, OSC 66 `w=2` with a space as text, CPR, OSC 66 `s=2` with a space, CPR) and assert columns 1, 3 and 5 in the replies. Verification:
-  the test fails when the `s` key is ignored. Scheduling: before 104.19.
+  the test fails when the `s` key is ignored. Scheduling: before 104.19. **Done (2026-12-19):**
+  `the_spec_cpr_probe_reports_columns_one_three_and_five`.
 - **104.C14 — A width-changing reflow that erases a block without its top row is untested.**
   Surface: 104.18b (R10). `multicell/resize.rs` blanks every block that is not sound, including
   one whose top row was evicted. That follows R104.7, but no test covers it. Scope: tests in
   `resize.rs`. Verification: a test where a block's top row is evicted, the width changes, and
-  the remaining rows become default blanks. Scheduling: before 104.19.
+  the remaining rows become default blanks. Scheduling: before 104.19. **Done (2026-12-19).**
+  The test is in `resize.rs`, and it fails when `erase_unsound_blocks` returns early.
+- **104.C17 — A wide character with no room beside a tall block is dropped (autowrap on).**
+  Surface: the 104.C10 implementer. The first wrap lands on a block's lower row.
+  `resume_past_block` then forces a second wrap with the same start column, and
+  `wrap_unless_stalled` reads that as a stalled wrap and drops the glyph. Impact: lost text.
+  Scope: `freminal-buffer/src/buffer/mod.rs` (`last_wrap_start` handling) and tests. Approach:
+  reset the stall guard when the text moves past a block, so only a real stall drops a glyph.
+  Verification: an end-to-end test where a wide character wraps onto a block's lower row and is
+  drawn after the block, with the stall-guard tests still passing. Scheduling: before 104.19,
+  with 104.C16.
 - **104.C15 — kitty master changes not tracked anywhere.** Surface: 104.18b (master delta).
   Task 191's stub (`PLAN_VERSION_130_4.md`) lists only bidi and partial draw. These are missing:
   - the rewritten IL rule, which keeps blocks partly scrolled off the screen bottom (conflicts

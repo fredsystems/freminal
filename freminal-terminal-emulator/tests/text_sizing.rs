@@ -211,25 +211,21 @@ fn a_leading_mark_never_joins_the_block_before_the_cursor() {
 }
 
 #[test]
-fn the_cpr_probe_a_width_two_block_moves_two_and_a_scale_two_block_not_at_all() {
+fn the_spec_cpr_probe_reports_columns_one_three_and_five() {
+    // The protocol page's detection sequence: a terminal that supports the
+    // protocol advances two columns for `w=2` and two more for `s=2` (a
+    // one-column block at scale 2).
     let (mut state, rx) = make_state(20, 4);
     feed(&mut state, "\r");
     assert_eq!(cpr(&mut state, &rx), "\x1b[1;1R");
     feed(&mut state, &osc66("w=2", " "));
-    assert_eq!(cpr(&mut state, &rx), "\x1b[1;3R");
-    feed(&mut state, "\r");
-    feed(&mut state, &osc66("s=2:w=2", " "));
+    assert_eq!(cpr(&mut state, &rx), "\x1b[1;3R", "w=2 moves two columns");
+    feed(&mut state, &osc66("s=2", " "));
     assert_eq!(
         cpr(&mut state, &rx),
         "\x1b[1;5R",
-        "a scale of 2 makes the block twice as wide: two more cells than w=2"
+        "s=2 moves two more columns; a terminal that ignores s moves one"
     );
-    assert_eq!(
-        block_cell_count(&state, 0),
-        4,
-        "the four-column block replaced the two-column one"
-    );
-    assert_eq!(block_cell_count(&state, 1), 4);
 }
 
 // ---------------------------------------------------------------------------
@@ -503,6 +499,138 @@ fn variation_selector_fifteen_halves_a_natural_block_on_every_row() {
     }
 }
 
+/// A cell as its text and packed block geometry.
+type ScreenCell = (String, Option<u32>);
+
+/// Every visible row of cells, and the cursor.
+type Screen = (Vec<Vec<ScreenCell>>, (usize, usize));
+
+/// Every visible cell as its text and block geometry, with the cursor, so two
+/// screens can be compared whole.
+fn screen(state: &TerminalState) -> Screen {
+    let buffer = state.handler.buffer();
+    let rows = buffer
+        .visible_rows(0)
+        .iter()
+        .map(|row| {
+            let mut cells: Vec<ScreenCell> = row
+                .cells()
+                .iter()
+                .map(|cell| {
+                    (
+                        cell.into_utf8(buffer.clusters()),
+                        cell.multicell().map(MulticellGeometry::to_bits),
+                    )
+                })
+                .collect();
+            // A row that was padded with blanks and one that was not look the
+            // same on screen.
+            while cells
+                .last()
+                .is_some_and(|cell| *cell == (" ".to_string(), None))
+            {
+                cells.pop();
+            }
+            cells
+        })
+        .collect();
+    (rows, cursor(state))
+}
+
+/// Draw `base` as an OSC 66 sequence with `metadata`, then `selector`, either
+/// in one write or in two, on a terminal set up by `setup`.
+fn base_and_selector(
+    (cols, rows): (usize, usize),
+    setup: &str,
+    (metadata, base, selector): (&str, &str, &str),
+    split: bool,
+) -> TerminalState {
+    let (mut state, _rx) = make_state(cols, rows);
+    feed(&mut state, setup);
+    if split {
+        feed(&mut state, &osc66(metadata, base));
+        feed(&mut state, selector);
+    } else {
+        feed(&mut state, &osc66(metadata, &format!("{base}{selector}")));
+    }
+    state
+}
+
+#[test]
+fn a_width_effect_gives_the_same_cells_in_one_write_or_two() {
+    // A fraction with no explicit width makes natural-width blocks of scale 1,
+    // which a variation selector 16 or SARA AM widens however the application
+    // splits its writes: in the middle of a line, in the last column with
+    // autowrap on, and in the last column with autowrap off.
+    let selectors = [
+        ("\u{2764}", "\u{FE0F}"),
+        ("\u{0E01}", "\u{0E33}"),
+        ("\u{2764}", "\u{FE0E}"),
+    ];
+    for (base, selector) in selectors {
+        for (setup, size) in [
+            ("", (10, 3)),
+            ("\x1b[1;4H", (4, 3)),
+            ("\x1b[?7l\x1b[1;4H", (4, 3)),
+        ] {
+            for metadata in ["n=1:d=2", "n=1:d=2:v=1", "s=1:n=1:d=2"] {
+                let case = (metadata, base, selector);
+                let whole = base_and_selector(size, setup, case, false);
+                let split = base_and_selector(size, setup, case, true);
+                assert_eq!(
+                    screen(&whole),
+                    screen(&split),
+                    "{metadata} {base:?} {selector:?} setup {setup:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_later_variation_selector_widens_a_fractional_block_to_two_columns() {
+    let (mut state, _rx) = make_state(10, 3);
+    feed(&mut state, &osc66("n=1:d=2", "\u{2764}"));
+    assert_eq!(block_at(&state, 0, 0), Some((0, 1)));
+    feed(&mut state, "\u{FE0F}");
+    assert_eq!(text_at(&state, 0, 0), "\u{2764}\u{FE0F}");
+    assert_eq!(block_at(&state, 0, 0), Some((0, 2)));
+    assert_eq!(block_at(&state, 0, 1), Some((1, 2)));
+    assert_eq!(cursor(&state), (2, 0));
+}
+
+#[test]
+fn a_later_sara_am_widens_a_fractional_block_to_two_columns() {
+    let (mut state, _rx) = make_state(10, 3);
+    feed(&mut state, &osc66("n=1:d=2", "\u{0E01}"));
+    feed(&mut state, "\u{0E33}");
+    assert_eq!(text_at(&state, 0, 0), "\u{0E01}\u{0E33}");
+    assert_eq!(block_at(&state, 0, 0), Some((0, 2)));
+    assert_eq!(cursor(&state), (2, 0));
+}
+
+#[test]
+fn a_later_widening_selector_overwrites_the_cell_after_the_block() {
+    let (mut state, _rx) = make_state(10, 3);
+    feed(&mut state, &osc66("n=1:d=2", "\u{2764}"));
+    feed(&mut state, "z\x1b[1;2H\u{FE0F}");
+    assert_eq!(text_at(&state, 0, 1), " ", "z is overwritten");
+    assert_eq!(block_at(&state, 0, 1), Some((1, 2)));
+    assert_eq!(cursor(&state), (2, 0));
+}
+
+#[test]
+fn a_widening_selector_never_widens_an_explicit_width_or_scaled_block_in_either_write() {
+    for metadata in ["w=1", "s=2", "s=2:n=1:d=3", "s=2:w=1"] {
+        for split in [false, true] {
+            let state = base_and_selector((10, 4), "", (metadata, "\u{2764}", "\u{FE0F}"), split);
+            let columns = block_at(&state, 0, 0).map(|(_, columns)| columns);
+            let expected = if metadata.starts_with("s=2") { 2 } else { 1 };
+            assert_eq!(columns, Some(expected), "{metadata} split {split}");
+        }
+    }
+}
+
 #[test]
 fn rep_after_a_tall_block_repeats_the_earlier_character() {
     let (mut state, _rx) = make_state(20, 4);
@@ -657,6 +785,90 @@ fn a_block_that_ends_at_the_right_edge_leaves_the_cursor_pending_wrap() {
     feed(&mut state, "q");
     assert_eq!(text_at(&state, 1, 0), "q", "the next character wraps");
     assert_eq!(cursor(&state), (1, 1));
+}
+
+// ---------------------------------------------------------------------------
+// Text written at the last column over a block's lower row
+// ---------------------------------------------------------------------------
+
+/// A 4 by 4 terminal with an `s=2` block at columns 2 and 3 (it ends at the
+/// right margin) and the cursor on the block's lower row in the pending-wrap
+/// state, with autowrap as `autowrap` says.
+fn pending_wrap_on_a_lower_row(autowrap: &str) -> (TerminalState, Receiver<PtyWrite>) {
+    let (mut state, rx) = make_state(4, 4);
+    // Fill the last column of row 2, save the pending-wrap cursor there, draw
+    // the block over it and restore the cursor.
+    feed(&mut state, "\x1b[2;4Hx\x1b7\x1b[1;3H");
+    feed(&mut state, &osc66("s=2", "a"));
+    feed(&mut state, "\x1b8");
+    assert_eq!(cursor(&state), (4, 1), "pending wrap on the lower row");
+    feed(&mut state, autowrap);
+    (state, rx)
+}
+
+#[test]
+fn text_in_the_pending_wrap_state_on_a_lower_row_moves_past_the_block_whatever_autowrap_says() {
+    for autowrap in ["\x1b[?7h", "\x1b[?7l"] {
+        let (mut state, _rx) = pending_wrap_on_a_lower_row(autowrap);
+        feed(&mut state, "x");
+        for y in 0..2 {
+            assert_eq!(
+                offset_at(&state, y, 2),
+                Some((0, y)),
+                "{autowrap:?} row {y}"
+            );
+            assert_eq!(
+                offset_at(&state, y, 3),
+                Some((1, y)),
+                "{autowrap:?} row {y}"
+            );
+        }
+        assert_eq!(text_at(&state, 0, 2), "a", "{autowrap:?}: the block text");
+        assert_eq!(text_at(&state, 1, 2), "a", "{autowrap:?}: the block text");
+        assert_eq!(text_at(&state, 2, 0), "x", "{autowrap:?}: moved past");
+        assert_eq!(cursor(&state), (1, 2), "{autowrap:?}");
+    }
+}
+
+#[test]
+fn a_wide_character_with_no_room_beside_a_block_goes_past_it_whatever_autowrap_says() {
+    for autowrap in ["\x1b[?7h", "\x1b[?7l"] {
+        let (mut state, _rx) = make_state(4, 4);
+        feed(&mut state, autowrap);
+        // A block at columns 1 and 2; column 3 is free on its rows.
+        feed(&mut state, "\x1b[1;2H");
+        feed(&mut state, &osc66("s=2", "a"));
+        // A wide character at column 3 of the block's lower row has no room
+        // beside the block, and drawing it over the last two columns would
+        // cover the block's lower row.
+        feed(&mut state, "\x1b[2;4H\u{3042}");
+        for y in 0..2 {
+            for x in 1..3 {
+                assert_eq!(
+                    offset_at(&state, y, x),
+                    Some((x - 1, y)),
+                    "{autowrap:?} ({y}, {x}) is intact"
+                );
+            }
+        }
+        assert_eq!(text_at(&state, 0, 1), "a", "{autowrap:?}");
+        assert_eq!(text_at(&state, 1, 1), "a", "{autowrap:?}");
+        assert_eq!(text_at(&state, 2, 0), "\u{3042}", "{autowrap:?}: wrapped");
+        assert_eq!(cursor(&state), (2, 2), "{autowrap:?}");
+    }
+}
+
+#[test]
+fn text_in_the_pending_wrap_state_beside_a_block_is_still_drawn_over_the_last_column() {
+    // The block ends one column before the margin: there is nothing to move
+    // past, so autowrap off draws over the last column as it always does.
+    let (mut state, _rx) = make_state(5, 4);
+    feed(&mut state, "\x1b[?7l\x1b[1;3H");
+    feed(&mut state, &osc66("s=2", "a"));
+    feed(&mut state, "\x1b[2;5Hxy");
+    assert_eq!(text_at(&state, 1, 4), "y");
+    assert_eq!(offset_at(&state, 1, 2), Some((0, 1)), "the block is intact");
+    assert_eq!(cursor(&state), (5, 1));
 }
 
 #[test]

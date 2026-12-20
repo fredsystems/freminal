@@ -746,6 +746,27 @@ fn text_col_span(text: &[Cluster], col: usize, wrap_col: usize) -> usize {
     span
 }
 
+/// The clusters of `remaining` that drawing over the last columns of a row
+/// (DECAWM off) leaves a trace of, among those no wider than `span`: the last
+/// one, preceded when it is narrow by the last wide one. `None` when nothing is
+/// placeable. See [`Buffer::overwrite_last_columns`].
+fn drawn_over_last_columns(
+    remaining: &[Cluster],
+    span: usize,
+) -> Option<(Option<Cluster>, Cluster)> {
+    let mut placeable = remaining
+        .iter()
+        .copied()
+        .filter(|cluster| cluster.width.columns() <= span);
+    let last = placeable.next_back()?;
+    let wide_before = if last.width == CellWidth::Single {
+        placeable.rfind(|cluster| cluster.width == CellWidth::Double)
+    } else {
+        None
+    };
+    Some((wide_before, last))
+}
+
 impl Buffer {
     /// Return a new buffer with the given scrollback limit instead of the
     /// default (10000).  This is a builder-style method intended for
@@ -1085,14 +1106,15 @@ impl Buffer {
             // └─────────────────────────────────────────────┘
             if col >= wrap_col {
                 let rule = std::mem::replace(&mut wrap_rule, WrapRule::Decawm);
-                if self.wrap_enabled == Decawm::NoAutoWrap && rule == WrapRule::Decawm {
-                    // DECAWM NoAutoWrap: every remaining cluster is drawn over
-                    // the last column(s) instead of wrapping.
-                    self.overwrite_last_columns(
+                // DECAWM NoAutoWrap: every remaining cluster is drawn over the
+                // last column(s) instead of wrapping.
+                if rule == WrapRule::Decawm
+                    && self.draw_over_last_columns_if_off(
                         &text[start..],
                         row_idx,
                         (wrap_col, wrap_start_col),
-                    );
+                    )
+                {
                     return;
                 }
 
@@ -1170,21 +1192,19 @@ impl Buffer {
                     self.cursor.pos.x = final_col;
                     self.cursor.pos.y = row_idx;
 
-                    if self.wrap_enabled == Decawm::NoAutoWrap {
-                        // DECAWM NoAutoWrap: the overflow is drawn over the
-                        // last column(s) — do not continue onto the next row.
-                        // `leftover_start` is relative to `&text[start..]`.
-                        self.overwrite_last_columns(
-                            &text[start + leftover_start..],
-                            row_idx,
-                            (wrap_col, wrap_start_col),
-                        );
-                        return;
-                    }
-
                     // Advance the cursor into the original text slice.
                     // `leftover_start` is relative to `&text[start..]`.
                     start += leftover_start;
+
+                    // DECAWM NoAutoWrap: the overflow is drawn over the last
+                    // column(s) — do not continue onto the next row.
+                    if self.draw_over_last_columns_if_off(
+                        &text[start..],
+                        row_idx,
+                        (wrap_col, wrap_start_col),
+                    ) {
+                        return;
+                    }
 
                     // Scroll-region-aware wrap: same logic as PRE-WRAP, unless
                     // nothing remaining is placeable on the landing row.
@@ -1203,6 +1223,27 @@ impl Buffer {
                 }
             }
         }
+    }
+
+    /// Draw `remaining`, which does not fit before the wrap column of
+    /// `row_idx`, over the last column(s) when DECAWM is off (see
+    /// [`Self::overwrite_last_columns`]), and say whether it did. Text that
+    /// would land on a lower row of a block is left to wrap instead, whatever
+    /// DECAWM says: it moves past the block, as text does when it is moved past
+    /// a block with no room left.
+    fn draw_over_last_columns_if_off(
+        &mut self,
+        remaining: &[Cluster],
+        row_idx: usize,
+        wrap: (usize, usize),
+    ) -> bool {
+        if self.wrap_enabled != Decawm::NoAutoWrap
+            || self.overwrite_meets_lower_row_block(row_idx, remaining, wrap)
+        {
+            return false;
+        }
+        self.overwrite_last_columns(remaining, row_idx, wrap);
+        true
     }
 
     /// Draw clusters that do not fit before the wrap column over the last
@@ -1228,18 +1269,9 @@ impl Buffer {
     ) {
         let limit = wrap_col.min(self.width);
         let span = self.fresh_span_of(wrap_col, wrap_start_col);
-        let mut placeable = remaining
-            .iter()
-            .copied()
-            .filter(|cluster| cluster.width.columns() <= span);
-        let Some(last) = placeable.next_back() else {
+        let Some((wide_before, last)) = drawn_over_last_columns(remaining, span) else {
             let _ = self.enforce_scrollback_limit(0);
             return;
-        };
-        let wide_before = if last.width == CellWidth::Single {
-            placeable.rfind(|cluster| cluster.width == CellWidth::Double)
-        } else {
-            None
         };
 
         for cluster in wide_before.into_iter().chain(Some(last)) {

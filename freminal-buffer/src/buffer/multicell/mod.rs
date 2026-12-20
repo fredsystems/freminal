@@ -45,7 +45,10 @@ use crate::{
     row::{BlockContact, Row, RowBlocks, RowJoin, RowOrigin},
 };
 
-use super::{Buffer, WrapLanding, images::IndexDirection, row_wrap_bounds, text_col_span};
+use super::{
+    Buffer, WrapLanding, drawn_over_last_columns, images::IndexDirection, row_wrap_bounds,
+    text_col_span,
+};
 
 /// One block of a text sizing sequence, before it has a position: its text and
 /// its width in cells (before scaling).
@@ -1018,6 +1021,34 @@ impl Buffer {
         let span = text_col_span(chunk, col, wrap_col);
         self.tear_tall_blocks(row_idx, col..col + span);
         skip
+    }
+
+    /// Whether drawing `remaining` over the last columns of `row_idx` (DECAWM
+    /// off, text past the right margin) would land on a lower-row cell of a
+    /// block. Text must not be drawn over such a cell: it moves past the block,
+    /// and with no room left on the line it goes to the next line, whatever
+    /// DECAWM says, as [`Buffer::resume_past_block`] does.
+    pub(super) fn overwrite_meets_lower_row_block(
+        &self,
+        row_idx: usize,
+        remaining: &[Cluster],
+        (wrap_col, wrap_start_col): (usize, usize),
+    ) -> bool {
+        let Some(row) = self.rows.get(row_idx) else {
+            return false;
+        };
+        if row.blocks() != RowBlocks::Tall {
+            return false;
+        }
+        let limit = wrap_col.min(self.width);
+        let span = self.fresh_span_of(wrap_col, wrap_start_col);
+        let Some((wide_before, last)) = drawn_over_last_columns(remaining, span) else {
+            return false;
+        };
+        wide_before.into_iter().chain(Some(last)).any(|cluster| {
+            let start = limit.saturating_sub(cluster.width.columns());
+            lower_row_block_end(row.cells(), start..limit).is_some()
+        })
     }
 
     /// Move the cursor on `row_idx` past the block `skip` stopped text at, and
