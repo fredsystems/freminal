@@ -67,10 +67,9 @@ pub struct ShapedBlock {
     pub size_px: u16,
     /// The width of the whole block's text at the block's own scale, in
     /// unscaled columns: the sum of the widths of the cells the segmenter
-    /// splits it into (see [`cell_char_widths`]), across every run the text
-    /// is split into. Text wider than
-    /// the block's `columns / scale` does not fit and is shrunk by the
-    /// renderer.
+    /// splits it into (see `cell_char_widths`), across every run the text
+    /// is split into. Text whose width at the block's fraction exceeds the
+    /// block's `columns / scale` does not fit and is shrunk by the renderer.
     pub natural_columns: usize,
 }
 
