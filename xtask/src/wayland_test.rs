@@ -208,7 +208,7 @@ fn find_on_path(tool: &str, path: &OsStr) -> Option<PathBuf> {
 }
 
 /// The members of `tools` that are not on `path`.
-fn missing_tools<'a>(tools: &[&'a str], path: &OsStr) -> Vec<&'a str> {
+pub fn missing_tools<'a>(tools: &[&'a str], path: &OsStr) -> Vec<&'a str> {
     tools
         .iter()
         .copied()

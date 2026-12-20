@@ -3625,6 +3625,12 @@ a scheduled `146.CN` entry.
   - *Verification:* the CI job runs it and fails when the test is broken on purpose (checked
     locally).
   - *Scheduling:* this task, before 146.21.
+  - **Done (2026-12-19):** `cargo xtask test-x11` (`xtask/src/test_x11.rs`; refuses without
+    `xvfb-run`, naming the shells) runs the test under `xvfb-run`; a step after `test-wayland` in
+    `wayland-test.yml` runs it in `.#wayland-test` (which carries Xvfb). Locally: passes (exit 0);
+    with one assertion flipped it fails (exit 1). Note: `wayland-test.yml` is
+    `workflow_dispatch`-only and advisory, like the Wayland test it joins, so the X11 test runs
+    when that workflow is dispatched, not on every PR.
 - **146.C2 — X11 atoms are created without a bound across writes.**
   - *Surface:* 146.6 (`x11/owner.rs`, `intern_many` on every `set_content`); found while
     reviewing 146.8's registration budget.
@@ -3650,6 +3656,8 @@ a scheduled `146.CN` entry.
     clipboard belongs to the job), together with 146.C1.
   - *Verification:* the job runs the test and it passes.
   - *Scheduling:* this task, with 146.C1, before 146.21.
+  - **Done (2026-12-19):** `ci.yml`'s `test` step sets `FREMINAL_WINDOWS_CLIPBOARD_TEST=1` on
+    `windows-latest` only (empty elsewhere, which skips). Proven only by the PR's CI run.
 - **146.C4 — the macOS test build does not compile.**
   - *Surface:* 146.8 (`freminal-clipboard/src/lib.rs`): `windows_formats` is compiled under
     `cfg(test)` on every platform, but the `formats` module it imports was gated off on macOS.
@@ -3666,6 +3674,8 @@ a scheduled `146.CN` entry.
     and 146.C3 (a GitHub-hosted macOS runner has a login session and a general pasteboard).
   - *Verification:* the job runs the test and it passes.
   - *Scheduling:* this task, with 146.C1 and 146.C3, before 146.21.
+  - **Done (2026-12-19):** `ci.yml`'s `test` step sets `FREMINAL_MACOS_CLIPBOARD_TEST=1` on
+    `macos-latest` only. Proven only by the PR's CI run.
 - **146.C6 — the Wayland guest records a foreign offer's MIME names without a bound.**
   - *Surface:* 146.5 (`freminal-clipboard/src/wayland/`, the offer's recorded names, listed by
     `formats()` through `fold_for_listing`); found in 146.13's review.

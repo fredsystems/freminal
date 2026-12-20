@@ -26,6 +26,10 @@
 # Outside that command the test skips itself, so `cargo xtask test` stays green
 # on every platform.
 #
+# It then runs `cargo xtask test-x11`, which runs
+# `freminal-clipboard/tests/x11_clipboard.rs` under `xvfb-run` (the X11
+# clipboard backend's owner thread, INCR, read limits and manager handoff).
+#
 # COVERAGE
 #
 # The workflow passes `--coverage`, which builds the test instrumented and
@@ -92,6 +96,16 @@ jobs:
           nix develop --impure .#wayland-test --command bash -e -c '
             set -euxo pipefail
             cargo xtask test-wayland --coverage
+          '
+
+      # The live X11 clipboard test needs `xvfb-run`, which `.#wayland-test`
+      # carries (it includes the gl-pixel tools). It shares this job because
+      # `ci.yml`'s `test` matrix has no X server. A failure here fails the job.
+      - name: Run the live X11 clipboard test
+        run: |
+          nix develop --impure .#wayland-test --command bash -e -c '
+            set -euxo pipefail
+            cargo xtask test-x11
           '
 
       # Runs outside the dev shell: the action needs only bash, git, curl and

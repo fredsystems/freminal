@@ -17,6 +17,7 @@ mod fuzz;
 mod published_text;
 mod site_data;
 mod terminfo;
+mod test_x11;
 mod unicode_tables;
 mod vt;
 mod wayland_test;
@@ -195,6 +196,14 @@ enum Command {
         #[arg(long)]
         coverage: bool,
     },
+
+    /// Run the live X11 clipboard test under a virtual display
+    ///
+    /// Needs `xvfb-run` on `PATH`: run it in `nix develop .#gl-pixel` or
+    /// `.#wayland-test`. Runs `freminal-clipboard/tests/x11_clipboard.rs` under
+    /// `xvfb-run -a` with `FREMINAL_X11_TEST=1`. Not part of `test`: that test
+    /// skips itself without the variable.
+    TestX11,
 
     /// Run lib tests
     #[command(visible_alias = "tl")]
@@ -424,6 +433,7 @@ impl Command {
             } else {
                 wayland_test::CoverageMode::Off
             }),
+            Self::TestX11 => test_x11::test_x11(),
             Self::TestLibs => test_libs(),
             Self::BenchCompile => bench_compile(),
             Self::Precommit => precommit(),
@@ -1555,6 +1565,12 @@ mod tests {
             measured.command,
             Command::TestWayland { coverage: true }
         ));
+    }
+
+    #[test]
+    fn test_x11_takes_no_arguments() {
+        let args = Args::try_parse_from(["cargo xtask", "test-x11"]).unwrap();
+        assert!(matches!(args.command, Command::TestX11));
     }
 
     #[test]
