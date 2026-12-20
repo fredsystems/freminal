@@ -4937,7 +4937,15 @@ is fixed or becomes a scheduled `102.CN` entry.
     stages a file, holds a delta, drops the input channel, joins the PTY thread, and asserts the
     temporary file is gone and the thread returned; a `tests/file_transfer.rs` test that feeds a
     held delta, then an OSC 66 block and a combining mark, and asserts nothing is drawn while held
-    and both land in order after it. *Scheduling:* this task, next.
+    and both land in order after it. *Scheduling:* this task, next. *Done (2026-12-20):* tests
+    only, all passing against the merged code (20 runs each). In `gui/pty.rs`, the real consumer
+    thread with the input sender dropped: one over a held large delta (whether the paced retry
+    finishes the delta first varies, and the assertions hold either way since nothing commits
+    without `finish`) and a deterministic one over a half-received plain file. Both assert the
+    thread exits, `reader_shutdown` is raised, no temporary file is left and the destination is
+    untouched. In `tests/file_transfer.rs`, an OSC 66 block and a combining mark behind a held
+    delta are not drawn while held and land in order after it (rows 0 and 1 read `X` plus
+    U+0301, cursor at column 2).
   - **102.C42 — A child exit with the pane set to close leaves the reader unaware (R2;
     unverified, predates 102 and 197).** *Surface:* `gui/pty.rs`, the child-exit Close branch,
     returns without storing `reader_shutdown`; a background job still writing to the terminal

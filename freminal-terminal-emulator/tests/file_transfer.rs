@@ -3656,6 +3656,54 @@ mod rsync_send {
         assert_eq!(read(&rig, "large.bin"), old);
     }
 
+    /// The text of the cell at column `x` of row `y` of the visible screen.
+    fn screen_text_at(rig: &Rig, y: usize, x: usize) -> String {
+        let buffer = rig.state.handler.buffer();
+        buffer
+            .visible_rows(0)
+            .get(y)
+            .and_then(|row| row.cells().get(x))
+            .map_or_else(|| " ".to_string(), |cell| cell.into_utf8(buffer.clusters()))
+    }
+
+    #[test]
+    fn a_text_sizing_block_after_a_held_delta_lands_after_it() {
+        let (mut rig, old, delta) = ready_to_copy_a_large_file();
+        rig.state.set_win_size(20, 4, 8, 16);
+        // One read: the packet that holds the output, then a 2x2 block and a
+        // combining mark that must wait behind it.
+        let one_read = format!(
+            "\x1b]5113;{}\x1b\\\x1b]66;s=2;X\x07\u{0301}",
+            end_data("s1", "f1", &delta)
+        );
+        rig.feed_bytes(one_read.as_bytes());
+
+        assert_eq!(rig.state.handler.file_transfer_hold(), InputHold::Held);
+        let held_cursor = rig.state.handler.buffer().cursor().pos;
+        assert_eq!(
+            (held_cursor.x, held_cursor.y),
+            (0, 0),
+            "the cursor has not moved while held"
+        );
+        for (y, x) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            assert_eq!(screen_text_at(&rig, y, x), " ", "({y}, {x}) while held");
+        }
+
+        pump_until_flowing(&mut rig);
+        let _ = rig.drain();
+
+        // The block is placed, the mark joined its text on both rows, and the
+        // cursor is past the block.
+        for y in 0..2 {
+            assert_eq!(screen_text_at(&rig, y, 0), "X\u{0301}", "row {y}");
+            assert_eq!(screen_text_at(&rig, y, 1), " ", "row {y}");
+        }
+        let pos = rig.state.handler.buffer().cursor().pos;
+        assert_eq!((pos.x, pos.y), (2, 0), "the cursor is after the block");
+        assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+        assert_eq!(read(&rig, "large.bin"), old);
+    }
+
     #[test]
     fn the_output_loop_is_flagged_only_for_a_tmux_payload_or_an_outstanding_hold() {
         use freminal_terminal_emulator::terminal_handler::BatchAttention;

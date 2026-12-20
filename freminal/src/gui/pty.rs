@@ -5903,6 +5903,155 @@ mod tests {
         assert_eq!(emu.internal.handler.cursor_pos().x, 8);
     }
 
+    /// Start the real consumer thread over `emu`, close the pane's input
+    /// channel, and wait for the thread to exit. Returns the reader-shutdown
+    /// flag the thread was given, so the caller can see it was raised.
+    ///
+    /// The emulator owns every sender of `write_rx`, so the channel
+    /// disconnects exactly when the thread has exited and dropped it.
+    fn close_the_input_channel_and_wait_for_the_thread(
+        emu: TerminalEmulator,
+        write_rx: &crossbeam_channel::Receiver<PtyWrite>,
+    ) -> Arc<AtomicBool> {
+        let (pty_read_tx, pty_read_rx) = unbounded::<PtyRead>();
+        let (input_tx, input_rx) = unbounded::<InputEvent>();
+        let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
+        let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
+        let (search_buffer_tx, _search_buffer_rx) = crossbeam_channel::bounded::<SearchCorpus>(1);
+        let (pty_dead_tx, _pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
+        let (command_event_tx, _command_event_rx) = unbounded::<CommandFinishedEvent>();
+        let reader_shutdown = Arc::new(AtomicBool::new(false));
+
+        spawn_pty_consumer_thread(
+            emu,
+            pty_read_rx,
+            input_rx,
+            window_cmd_tx,
+            clipboard_tx,
+            search_buffer_tx,
+            None,
+            Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty())),
+            Arc::new(OnceLock::new()),
+            pty_dead_tx,
+            freminal_terminal_emulator::recording::empty_recording_swap(),
+            7,
+            PaneExitPolicy::Close,
+            command_event_tx,
+            Arc::clone(&reader_shutdown),
+            Arc::new(AtomicBool::new(false)),
+            WindowCommandBudget::default(),
+            PaneVisibilityHandle::default(),
+        );
+
+        // The read channel stays open, so the only way out is the input path.
+        drop(input_tx);
+        loop {
+            match write_rx.recv_timeout(std::time::Duration::from_secs(30)) {
+                Ok(_) => {}
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                    panic!("consumer thread did not exit after the input channel closed")
+                }
+            }
+        }
+        drop(pty_read_tx);
+        reader_shutdown
+    }
+
+    /// The names in `dir` that are not `keep`.
+    fn names_other_than(dir: &std::path::Path, keep: &str) -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(dir)
+            .expect("read the directory")
+            .map(|entry| entry.expect("entry").file_name())
+            .filter(|name| name != keep)
+            .collect()
+    }
+
+    #[test]
+    fn closing_the_input_channel_mid_transfer_deletes_the_staged_file_and_ends_the_thread() {
+        let (emu, home, write_rx) = emulator_holding_a_large_delta();
+        let before = std::fs::metadata(home.path().join("large.bin")).expect("the old file");
+        assert_eq!(emu.internal.handler.file_transfer_session_count(), 1);
+        assert_eq!(
+            names_other_than(home.path(), "large.bin").len(),
+            1,
+            "the transfer has staged a temporary file"
+        );
+
+        let reader_shutdown = close_the_input_channel_and_wait_for_the_thread(emu, &write_rx);
+
+        assert!(
+            reader_shutdown.load(Ordering::Acquire),
+            "the reader is told the teardown is expected"
+        );
+        assert_eq!(
+            names_other_than(home.path(), "large.bin"),
+            Vec::<std::ffi::OsString>::new(),
+            "the staged temporary file went with the emulator"
+        );
+        let after = std::fs::metadata(home.path().join("large.bin")).expect("the old file");
+        assert_eq!(
+            (before.len(), before.modified().expect("mtime")),
+            (after.len(), after.modified().expect("mtime")),
+            "the destination was not touched"
+        );
+    }
+
+    #[test]
+    fn closing_the_input_channel_with_a_plain_file_half_received_deletes_it_and_ends_the_thread() {
+        use freminal_common::base64;
+        use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision};
+        use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+        use freminal_common::host_capabilities::{FileTransferPolicy, HostCapabilities};
+
+        let home = tempfile::tempdir().expect("temporary home");
+        let (mut emu, write_rx) = TerminalEmulator::new_headless(None);
+        emu.internal.handler.set_file_transfer_home(home.path());
+        emu.internal
+            .handler
+            .set_host_capabilities(HostCapabilities {
+                file_transfer: FileTransferPolicy::Ask,
+                ..HostCapabilities::default()
+            });
+        emu.handle_incoming_data(&file_transfer_osc("ac=send;id=s1;q=0"));
+        let consent = emu
+            .internal
+            .window_commands
+            .iter()
+            .find_map(|command| match command {
+                WindowManipulation::RequestConsent { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("the user is asked");
+        let _ = emu
+            .internal
+            .handler
+            .deliver_consent(consent, ConsentAnswer::Decided(ConsentDecision::Allowed));
+        emu.internal.window_commands.clear();
+        emu.handle_incoming_data(&file_transfer_osc(&format!(
+            "ac=file;id=s1;fid=f1;n={}",
+            base64::encode_unpadded(b"partial")
+        )));
+        emu.handle_incoming_data(&file_transfer_osc(&format!(
+            "ac=data;id=s1;fid=f1;d={}",
+            base64::encode_unpadded(b"abc")
+        )));
+        assert_eq!(
+            names_other_than(home.path(), "").len(),
+            1,
+            "a temporary file holds the bytes so far"
+        );
+
+        let reader_shutdown = close_the_input_channel_and_wait_for_the_thread(emu, &write_rx);
+
+        assert!(reader_shutdown.load(Ordering::Acquire));
+        assert_eq!(
+            names_other_than(home.path(), ""),
+            Vec::<std::ffi::OsString>::new(),
+            "nothing is left, and no `partial` file was created"
+        );
+    }
+
     #[test]
     fn the_end_of_the_program_ends_every_session_of_the_pane_and_withdraws_prompts() {
         use freminal_common::base64;
