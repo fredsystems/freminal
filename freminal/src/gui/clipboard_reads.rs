@@ -454,12 +454,6 @@ pub(super) fn complete_clipboard_read(
     outcome: ReadOutcome,
     security: &SecurityConfig,
 ) -> ReadCompletion {
-    // A read a kitty clipboard request started is answered by the request's
-    // own aggregation, not by one of the purposes below.
-    if win.clipboard_reads.kitty_reads.owns(token) {
-        win.clipboard_reads.kitty_reads.finish(token, outcome);
-        return ReadCompletion::NothingToShow;
-    }
     match win.clipboard_reads.finish(token) {
         None => {
             debug!("clipboard read finished that this window did not ask for");
@@ -555,6 +549,17 @@ impl FreminalGui {
             debug!("clipboard read finished after its window closed");
             return;
         };
+        // A read a kitty clipboard request started is answered by the
+        // request's own chain, which asks for its next type through `handle`,
+        // not by one of the purposes `complete_clipboard_read` knows.
+        if win.clipboard_reads.kitty_reads.owns(token) {
+            win.clipboard_reads.kitty_reads.finish(
+                token,
+                outcome,
+                &mut HandleStarter { window_id, handle },
+            );
+            return;
+        }
         if complete_clipboard_read(win, token, outcome, &self.config.security)
             == ReadCompletion::FrameNeeded
         {
@@ -1160,7 +1165,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kitty_read_token_is_routed_to_its_aggregation_and_answers_once_complete() {
+    fn a_kitty_read_asks_for_its_types_in_turn_and_answers_once_complete() {
         use freminal_common::buffer_states::kitty_clipboard::ClipboardBytes;
         use freminal_common::buffer_states::window_manipulation::KittyClipboardReadRequest;
         use freminal_terminal_emulator::io::KittyClipboardReadOutcome;
@@ -1182,17 +1187,21 @@ mod tests {
             "not a recorded purpose"
         );
 
-        let first = complete(
-            &mut win,
-            ReadToken(201),
-            ReadOutcome::Bytes(Arc::from(&b"png"[..])),
-        );
-        assert_eq!(first, ReadCompletion::NothingToShow);
-        assert!(rx.try_recv().is_err(), "one type is still outstanding");
-        complete(
-            &mut win,
+        // The first type is out; the second is asked for when it is answered.
+        let mut next = NumberingStarter(201);
+        assert!(win.clipboard_reads.kitty_reads.owns(ReadToken(200)));
+        assert!(!win.clipboard_reads.kitty_reads.owns(ReadToken(201)));
+        win.clipboard_reads.kitty_reads.finish(
             ReadToken(200),
             ReadOutcome::Bytes(Arc::from(&b"txt"[..])),
+            &mut next,
+        );
+        assert!(rx.try_recv().is_err(), "one type is still outstanding");
+        assert!(win.clipboard_reads.kitty_reads.owns(ReadToken(201)));
+        win.clipboard_reads.kitty_reads.finish(
+            ReadToken(201),
+            ReadOutcome::Bytes(Arc::from(&b"png"[..])),
+            &mut next,
         );
 
         assert_eq!(
@@ -1217,8 +1226,11 @@ mod tests {
         kitty_read_on(&mut win, &tx, KittyClipboardReadRequest::List);
         drop(tx);
 
-        let completion = complete(&mut win, ReadToken(200), ReadOutcome::Empty);
-        assert_eq!(completion, ReadCompletion::NothingToShow);
+        win.clipboard_reads.kitty_reads.finish(
+            ReadToken(200),
+            ReadOutcome::Empty,
+            &mut NumberingStarter(201),
+        );
         assert!(rx.try_recv().is_err(), "nothing was sent");
         assert!(!win.clipboard_reads.kitty_reads.owns(ReadToken(200)));
     }

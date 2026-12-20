@@ -505,6 +505,26 @@ mod live {
             .expect("text is exempt");
     }
 
+    /// Eight types read one after another, each asked for when the one before
+    /// is answered (how the terminal's GUI reads several types): all eight
+    /// arrive. Reading them all at once would fail every read past the
+    /// backend's concurrent-read limit, so the GUI never does.
+    fn many_types_read_in_turn((writer, reader): Pair<'_>) {
+        let names: Vec<String> = (0..8).map(|n| format!("application/x-turn-{n}")).collect();
+        let entries: Vec<(&str, Vec<u8>)> = names
+            .iter()
+            .enumerate()
+            .map(|(n, name)| (name.as_str(), pattern(100 + n)))
+            .collect();
+        writer
+            .set_content(SelectionKind::Clipboard, &content(&entries, &[]))
+            .expect("copy");
+        for (n, name) in names.iter().enumerate() {
+            let got = bytes_in(read_mime(reader, SelectionKind::Clipboard, name), name);
+            assert_eq!(got.as_ref(), pattern(100 + n).as_slice(), "{name}");
+        }
+    }
+
     pub fn run() {
         let mut writer = clipboard();
         let mut reader = clipboard();
@@ -513,6 +533,7 @@ mod live {
         own_copy_and_ownership_moves((&mut writer, &mut reader));
         any_format_alias_and_listing((&mut writer, &mut reader));
         series_transfers((&mut writer, &mut reader));
+        many_types_read_in_turn((&mut writer, &mut reader));
         the_read_limit((&mut writer, &mut reader));
         atom_budget_bounds_new_names((&mut writer, &mut reader));
         clipboard_manager_handoff(reader, writer);

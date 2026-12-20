@@ -94,8 +94,8 @@ pub use clipboard::SelectionAvailability;
 pub use error::Error;
 pub use event_loop::run;
 pub use freminal_clipboard::{
-    ClipboardContent, ClipboardError, InvalidMimeType, MAX_MIME_TYPE_BYTES, MimeSupport, MimeType,
-    ReadOutcome, ReadToken, SelectionKind,
+    BackendFailure, ClipboardContent, ClipboardError, InvalidMimeType, MAX_MIME_TYPE_BYTES,
+    MAX_WRITE_TYPES, MimeSupport, MimeType, ReadOutcome, ReadToken, SelectionKind,
 };
 pub use key_record::{
     ClipboardEvent, EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition,

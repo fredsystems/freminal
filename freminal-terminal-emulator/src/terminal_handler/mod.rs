@@ -2124,6 +2124,10 @@ impl TerminalHandler {
                 }
                 Mode::PasteEvents(PasteEvents::Disabled) => {
                     self.paste_events = PasteEvents::Disabled;
+                    // A program that turned paste events off no longer expects
+                    // a paste's password to be used, so none stays live and no
+                    // paste event is left waiting to be sent.
+                    self.kitty_clipboard_reads.paste_tokens.clear();
                 }
                 Mode::PasteEvents(PasteEvents::Query) => {
                     self.write_csi_response(&self.paste_events.report(None));

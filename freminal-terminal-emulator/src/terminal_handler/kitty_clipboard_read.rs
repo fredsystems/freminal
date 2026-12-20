@@ -36,9 +36,11 @@
 //! policy.
 //!
 //! The session allow-list holds SHA-256 digests of passwords, never the
-//! passwords, compared in constant time. It lives as long as the pane and is
-//! not cleared by a reset. Nothing in a request's payload, `name`, `pw` or `id`
-//! is logged above debug level, and no log line carries a MIME name or data.
+//! passwords, compared in constant time, each with the location the prompt
+//! named: a password allowed for CLIPBOARD still prompts for PRIMARY. It lives
+//! as long as the pane and is not cleared by a reset. Nothing in a request's
+//! payload, `name`, `pw` or `id` is logged above debug level, and no log line
+//! carries a MIME name or data.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -65,7 +67,7 @@ use crate::io::{
 
 use super::kitty_clipboard::mime_name;
 use super::kitty_paste_event::{PasteTokenUse, PasteTokens};
-use super::paced_replies::{PacedSource, PacedStart, PacedStep, PumpTrigger};
+use super::paced_replies::{HeldReplyRelease, PacedSource, PacedStart, PacedStep, PumpTrigger};
 use super::{ProtocolOwner, RequestKey, TerminalHandler};
 
 /// Most MIME types one read is served for. The first this many distinct valid
@@ -109,45 +111,48 @@ impl std::fmt::Debug for PasswordDigest {
     }
 }
 
-/// The passwords the user allowed for the rest of the pane's life.
+/// The passwords the user allowed for the rest of the pane's life, each for the
+/// location the prompt named: allowing a password for CLIPBOARD does not allow
+/// it for PRIMARY.
 #[derive(Default)]
 pub(super) struct SessionAllowList {
-    digests: VecDeque<PasswordDigest>,
+    entries: VecDeque<(PasswordDigest, ClipboardLocation)>,
 }
 
 impl std::fmt::Debug for SessionAllowList {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "SessionAllowList(<{} passwords>)", self.digests.len())
+        write!(f, "SessionAllowList(<{} passwords>)", self.entries.len())
     }
 }
 
 impl SessionAllowList {
-    /// Whether `digest` is on the list. Every entry is compared, so the time
-    /// taken does not say which entry matched or whether one did.
-    pub(super) fn contains(&self, digest: &PasswordDigest) -> bool {
+    /// Whether `digest` is on the list for `location`. Every entry is
+    /// compared, so the time taken does not say which entry matched or whether
+    /// one did. The location is not secret; only the digest is.
+    pub(super) fn contains(&self, digest: &PasswordDigest, location: ClipboardLocation) -> bool {
         let mut found = Choice::from(0);
-        for entry in &self.digests {
-            found |= entry.matches(digest);
+        for (entry, entry_location) in &self.entries {
+            found |= entry.matches(digest) & Choice::from(u8::from(*entry_location == location));
         }
         found.into()
     }
 
-    /// Add `digest`; a digest already present is not added twice, and the
-    /// oldest entry goes when the list is at its cap.
-    pub(super) fn insert(&mut self, digest: PasswordDigest) {
-        if self.contains(&digest) {
+    /// Add `digest` for `location`; a pair already present is not added twice,
+    /// and the oldest entry goes when the list is at its cap.
+    pub(super) fn insert(&mut self, digest: PasswordDigest, location: ClipboardLocation) {
+        if self.contains(&digest, location) {
             return;
         }
-        if self.digests.len() >= MAX_KITTY_CLIPBOARD_ALLOWED_PASSWORDS {
-            self.digests.pop_front();
+        if self.entries.len() >= MAX_KITTY_CLIPBOARD_ALLOWED_PASSWORDS {
+            self.entries.pop_front();
         }
-        self.digests.push_back(digest);
+        self.entries.push_back((digest, location));
     }
 
-    /// How many passwords are on the list.
+    /// How many entries are on the list.
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
-        self.digests.len()
+        self.entries.len()
     }
 }
 
@@ -259,6 +264,14 @@ enum ReadState {
     AwaitingData { location: ClipboardLocation },
     /// The answer is being streamed to the program under `key`.
     Emitting { key: RequestKey },
+    /// The GUI answered while a paste event was still streaming. The answer
+    /// waits, whole, until the paste event's packets are out, so the two are
+    /// not interleaved.
+    AnswerHeld {
+        location: ClipboardLocation,
+        tag: Option<RequestTag>,
+        outcome: KittyClipboardReadOutcome,
+    },
 }
 
 /// A pane's kitty clipboard reads: the read in flight and the allow-list.
@@ -277,6 +290,9 @@ pub(super) struct KittyClipboardReads {
     /// The raw value of the next [`RequestKey`]. Keys are never reused, so a
     /// stale consent answer or paced stream cannot be taken for a new read's.
     next_key: u64,
+    /// The paced-stream key of the paste event being sent, while there is one,
+    /// so a read answer can wait for it.
+    pub(super) paste_stream: Option<RequestKey>,
 }
 
 impl KittyClipboardReads {
@@ -577,7 +593,9 @@ impl TerminalHandler {
     fn kitty_clipboard_read_in_flight(&mut self) -> bool {
         match &self.kitty_clipboard_reads.state {
             ReadState::Idle => false,
-            ReadState::AwaitingConsent(_) | ReadState::AwaitingData { .. } => true,
+            ReadState::AwaitingConsent(_)
+            | ReadState::AwaitingData { .. }
+            | ReadState::AnswerHeld { .. } => true,
             ReadState::Emitting { key } => {
                 let owner = ProtocolOwner::KittyClipboard(*key);
                 if self.paced_source_mut::<ReadReplySource>(owner).is_some() {
@@ -659,7 +677,10 @@ impl TerminalHandler {
         }
         let credentials = ReadCredentials::of(packet);
         if let Some(digest) = &credentials.password
-            && self.kitty_clipboard_reads.allowed.contains(digest)
+            && self
+                .kitty_clipboard_reads
+                .allowed
+                .contains(digest, location)
         {
             tracing::debug!("OSC 5522 read allowed by the session allow-list");
             self.send_kitty_clipboard_read(tag, location, types_request(&types));
@@ -734,7 +755,7 @@ impl TerminalHandler {
                 if decision == ConsentDecision::AllowedForSession
                     && let SessionMemory::Password(digest) = session
                 {
-                    self.kitty_clipboard_reads.allowed.insert(digest);
+                    self.kitty_clipboard_reads.allowed.insert(digest, location);
                 }
                 // The policy may have been switched off while the prompt was
                 // open.
@@ -793,7 +814,60 @@ impl TerminalHandler {
             tracing::debug!("kitty clipboard read answer with no read waiting for it ignored");
             return;
         };
+        // The policy may have been switched off while the GUI had the read:
+        // what it read is not sent.
+        if self.kitty_clipboard_read_policy() == KittyClipboardReadPolicy::Off {
+            self.kitty_clipboard_reads.state = ReadState::Idle;
+            tracing::debug!("OSC 5522 read answer withheld: the policy is off now: EPERM");
+            self.answer_kitty_clipboard_read_status(tag, KittyClipboardStatus::Eperm);
+            return;
+        }
+        // A paste event has no `id` and paced streams take turns, so the
+        // answer waits until the event's packets are all out.
+        if self.kitty_paste_event_streaming() {
+            tracing::debug!("OSC 5522 read answer held until the paste event in progress ends");
+            self.kitty_clipboard_reads.state = ReadState::AnswerHeld {
+                location,
+                tag: tag.cloned(),
+                outcome: outcome.clone(),
+            };
+            return;
+        }
         self.stream_kitty_clipboard_read(tag, location, outcome);
+    }
+
+    /// Stream the read answer held while a paste event was streaming, now
+    /// that the event has ended. Nothing happens while the event is still
+    /// streaming, or when no answer is held.
+    pub(super) fn release_held_kitty_read_answer(&mut self) -> HeldReplyRelease {
+        if !matches!(
+            self.kitty_clipboard_reads.state,
+            ReadState::AnswerHeld { .. }
+        ) || self.kitty_paste_event_streaming()
+        {
+            return HeldReplyRelease::NothingSent;
+        }
+        let ReadState::AnswerHeld {
+            location,
+            tag,
+            outcome,
+        } = std::mem::take(&mut self.kitty_clipboard_reads.state)
+        else {
+            return HeldReplyRelease::NothingSent;
+        };
+        // As if the GUI had just answered: the policy is checked once more.
+        self.kitty_clipboard_reads.state = ReadState::AwaitingData { location };
+        self.receive_kitty_clipboard_read_outcome(tag.as_ref(), &outcome);
+        HeldReplyRelease::Sent
+    }
+
+    /// Whether the answer to a read is being streamed to the program right now.
+    pub(super) fn kitty_clipboard_read_streaming(&mut self) -> bool {
+        let ReadState::Emitting { key } = self.kitty_clipboard_reads.state else {
+            return false;
+        };
+        self.paced_source_mut::<ReadReplySource>(ProtocolOwner::KittyClipboard(key))
+            .is_some()
     }
 
     /// Start the paced stream that answers a read, and give it its first turn
@@ -973,42 +1047,71 @@ mod tests {
     #[test]
     fn the_allow_list_finds_a_stored_digest_and_nothing_else() {
         let mut list = SessionAllowList::default();
-        assert!(!list.contains(&PasswordDigest::of(b"a")));
-        list.insert(PasswordDigest::of(b"a"));
-        list.insert(PasswordDigest::of(b"b"));
-        assert!(list.contains(&PasswordDigest::of(b"a")));
-        assert!(list.contains(&PasswordDigest::of(b"b")));
-        assert!(!list.contains(&PasswordDigest::of(b"c")));
+        assert!(!list.contains(&PasswordDigest::of(b"a"), ClipboardLocation::Clipboard));
+        list.insert(PasswordDigest::of(b"a"), ClipboardLocation::Clipboard);
+        list.insert(PasswordDigest::of(b"b"), ClipboardLocation::Clipboard);
+        assert!(list.contains(&PasswordDigest::of(b"a"), ClipboardLocation::Clipboard));
+        assert!(list.contains(&PasswordDigest::of(b"b"), ClipboardLocation::Clipboard));
+        assert!(!list.contains(&PasswordDigest::of(b"c"), ClipboardLocation::Clipboard));
     }
 
     #[test]
     fn a_digest_is_stored_once() {
         let mut list = SessionAllowList::default();
-        list.insert(PasswordDigest::of(b"a"));
-        list.insert(PasswordDigest::of(b"a"));
+        list.insert(PasswordDigest::of(b"a"), ClipboardLocation::Clipboard);
+        list.insert(PasswordDigest::of(b"a"), ClipboardLocation::Clipboard);
         assert_eq!(list.len(), 1);
+    }
+
+    #[test]
+    fn an_allowed_digest_matches_only_the_location_it_was_allowed_for() {
+        let mut list = SessionAllowList::default();
+        list.insert(PasswordDigest::of(b"a"), ClipboardLocation::Clipboard);
+        assert!(list.contains(&PasswordDigest::of(b"a"), ClipboardLocation::Clipboard));
+        assert!(!list.contains(&PasswordDigest::of(b"a"), ClipboardLocation::Primary));
+        list.insert(PasswordDigest::of(b"a"), ClipboardLocation::Primary);
+        assert_eq!(list.len(), 2, "the same password for the other location");
+        assert!(list.contains(&PasswordDigest::of(b"a"), ClipboardLocation::Primary));
     }
 
     #[test]
     fn the_allow_list_forgets_the_oldest_digest_past_its_cap() {
         let mut list = SessionAllowList::default();
         for n in 0..MAX_KITTY_CLIPBOARD_ALLOWED_PASSWORDS {
-            list.insert(PasswordDigest::of(format!("pw{n}").as_bytes()));
+            list.insert(
+                PasswordDigest::of(format!("pw{n}").as_bytes()),
+                ClipboardLocation::Clipboard,
+            );
         }
         assert_eq!(list.len(), MAX_KITTY_CLIPBOARD_ALLOWED_PASSWORDS);
-        assert!(list.contains(&PasswordDigest::of(b"pw0")), "at the cap");
+        assert!(
+            list.contains(&PasswordDigest::of(b"pw0"), ClipboardLocation::Clipboard),
+            "at the cap"
+        );
 
-        list.insert(PasswordDigest::of(b"one-more"));
+        list.insert(
+            PasswordDigest::of(b"one-more"),
+            ClipboardLocation::Clipboard,
+        );
         assert_eq!(list.len(), MAX_KITTY_CLIPBOARD_ALLOWED_PASSWORDS);
-        assert!(!list.contains(&PasswordDigest::of(b"pw0")), "oldest went");
-        assert!(list.contains(&PasswordDigest::of(b"pw1")));
-        assert!(list.contains(&PasswordDigest::of(b"one-more")));
+        assert!(
+            !list.contains(&PasswordDigest::of(b"pw0"), ClipboardLocation::Clipboard),
+            "oldest went"
+        );
+        assert!(list.contains(&PasswordDigest::of(b"pw1"), ClipboardLocation::Clipboard));
+        assert!(list.contains(
+            &PasswordDigest::of(b"one-more"),
+            ClipboardLocation::Clipboard
+        ));
     }
 
     #[test]
     fn debug_shows_no_password_or_digest() {
         let mut list = SessionAllowList::default();
-        list.insert(PasswordDigest::of(b"SECRETPW"));
+        list.insert(
+            PasswordDigest::of(b"SECRETPW"),
+            ClipboardLocation::Clipboard,
+        );
         let shown = format!("{list:?} {:?}", PasswordDigest::of(b"SECRETPW"));
         assert!(!shown.contains("SECRET"), "got {shown}");
         assert!(shown.contains("1 passwords"), "got {shown}");

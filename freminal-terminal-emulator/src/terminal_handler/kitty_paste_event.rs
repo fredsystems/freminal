@@ -34,8 +34,18 @@
 //!   passwords for that same location;
 //! - **bounded**: at most [`MAX_LIVE_PASTE_TOKENS`] are live, and the oldest
 //!   goes first;
-//! - **dropped by a reset**: RIS and DECSTR turn the mode off, and an
+//! - **dropped when the mode goes off**: RIS and DECSTR turn the mode off, and
+//!   so does `CSI ? 5522 l` (or an XTRESTORE that restores it off); an
 //!   outstanding paste goes with it.
+//!
+//! # Waiting for a read reply
+//!
+//! A paste event has no `id`, so it could not be told apart from an `id`-less
+//! read reply streaming at the same moment, and paced streams take turns. A
+//! paste event that arrives while a read reply is streaming is therefore held
+//! and sent when that reply has ended, its packets contiguous. At most one is
+//! held: a newer paste replaces it, since the newer paste's password is the
+//! current one. Turning the mode off drops a held event.
 //!
 //! A password that does not match, or has expired, or was used, is treated
 //! exactly as no password: the read goes on to the ordinary prompt. It is not
@@ -62,7 +72,7 @@ use freminal_common::buffer_states::modes::paste_events::PasteEvents;
 use subtle::ConstantTimeEq;
 
 use super::kitty_clipboard_read::ReadReplySource;
-use super::paced_replies::{PacedStart, PumpTrigger};
+use super::paced_replies::{HeldReplyRelease, PacedStart, PumpTrigger};
 use super::{ProtocolOwner, TerminalHandler};
 
 /// How long a paste event's password stays valid.
@@ -110,10 +120,22 @@ pub(super) enum PasteTokenUse {
     Refused,
 }
 
-/// The live paste-event passwords of a pane.
+/// A paste event waiting for the read reply that is streaming to end.
+struct HeldPasteEvent {
+    location: ClipboardLocation,
+    listing: Vec<String>,
+}
+
+/// The live paste-event passwords of a pane, and the one paste event that may
+/// be waiting to be sent.
 #[derive(Default)]
 pub(super) struct PasteTokens {
     live: VecDeque<PasteToken>,
+    /// The paste event that arrived while a read reply was streaming. At most
+    /// one is held: a newer paste replaces it, because the newer paste is the
+    /// one whose password is current (a new paste event retires the older
+    /// passwords for its location).
+    held: Option<HeldPasteEvent>,
 }
 
 impl std::fmt::Debug for PasteTokens {
@@ -123,6 +145,25 @@ impl std::fmt::Debug for PasteTokens {
 }
 
 impl PasteTokens {
+    /// Hold a paste event of `location` listing `listing` until the read reply
+    /// now streaming has ended, replacing any event already held.
+    fn hold(&mut self, location: ClipboardLocation, listing: &[String]) {
+        self.held = Some(HeldPasteEvent {
+            location,
+            listing: listing.to_vec(),
+        });
+    }
+
+    /// The held paste event, if there is one, leaving none held.
+    const fn take_held(&mut self) -> Option<HeldPasteEvent> {
+        self.held.take()
+    }
+
+    /// Whether a paste event is held.
+    pub(super) const fn is_holding(&self) -> bool {
+        self.held.is_some()
+    }
+
     /// Remember `bytes` as a password for `location`, issued at `now`. Expired
     /// passwords are dropped first, then every older password for the same
     /// location (only the current paste's password works), then the oldest
@@ -169,9 +210,10 @@ impl PasteTokens {
         }
     }
 
-    /// Forget every password.
+    /// Forget every password, and any paste event held.
     pub(super) fn clear(&mut self) {
         self.live.clear();
+        self.held = None;
     }
 
     /// How many passwords are live (expired ones included until the next use).
@@ -204,6 +246,36 @@ impl TerminalHandler {
         self.send_kitty_paste_event(location, listing, system_random, Instant::now());
     }
 
+    /// Whether the packets of a paste event are still being sent.
+    pub(super) fn kitty_paste_event_streaming(&mut self) -> bool {
+        let Some(key) = self.kitty_clipboard_reads.paste_stream else {
+            return false;
+        };
+        let running = self
+            .paced_source_mut::<ReadReplySource>(ProtocolOwner::KittyClipboard(key))
+            .is_some();
+        if !running {
+            self.kitty_clipboard_reads.paste_stream = None;
+        }
+        running
+    }
+
+    /// Send the paste event held while a read reply was streaming, now that
+    /// the reply has ended. Returns whether one was sent. Nothing happens while
+    /// a read reply is still streaming, or when none is held.
+    pub(super) fn release_held_kitty_paste_event(&mut self) -> HeldReplyRelease {
+        if !self.kitty_clipboard_reads.paste_tokens.is_holding()
+            || self.kitty_clipboard_read_streaming()
+        {
+            return HeldReplyRelease::NothingSent;
+        }
+        let Some(held) = self.kitty_clipboard_reads.paste_tokens.take_held() else {
+            return HeldReplyRelease::NothingSent;
+        };
+        self.handle_kitty_paste_event(held.location, &held.listing);
+        HeldReplyRelease::Sent
+    }
+
     /// [`Self::handle_kitty_paste_event`] with the random source and the clock
     /// supplied, so a test can pin both.
     fn send_kitty_paste_event(
@@ -217,6 +289,16 @@ impl TerminalHandler {
             tracing::debug!("kitty paste event dropped: the mode is off");
             return;
         }
+        // Paced streams take turns, so an event started now would be
+        // interleaved with a read reply still streaming. It waits for that
+        // reply's `DONE`.
+        if self.kitty_clipboard_read_streaming() {
+            tracing::debug!("kitty paste event held until the read reply in progress ends");
+            self.kitty_clipboard_reads
+                .paste_tokens
+                .hold(location, listing);
+            return;
+        }
         let mut bytes = [0_u8; PASTE_TOKEN_BYTES];
         if fill(&mut bytes).is_err() {
             tracing::debug!("kitty paste event dropped: no random bytes for its password");
@@ -226,6 +308,7 @@ impl TerminalHandler {
         let key = self.kitty_clipboard_reads.allocate_key();
         match self.start_paced_replies(ProtocolOwner::KittyClipboard(key), Box::new(source)) {
             PacedStart::Started => {
+                self.kitty_clipboard_reads.paste_stream = Some(key);
                 // The password is kept before the first packet can be written,
                 // so a read that answers it cannot arrive first.
                 self.kitty_clipboard_reads

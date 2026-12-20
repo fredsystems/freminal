@@ -17,7 +17,7 @@
 use std::sync::Arc;
 
 use crate::formats::fold_for_listing;
-use crate::{ClipboardContent, ClipboardError, MimeType};
+use crate::{ClipboardContent, ClipboardError, MAX_WRITE_TYPES, MimeType};
 
 /// The standard format for ANSI text.
 pub const CF_TEXT: u32 = 1;
@@ -51,12 +51,6 @@ pub const MAX_WINDOWS_READ_BYTES: usize = 64 * 1024 * 1024;
 /// The most formats a listing reads. The clipboard's owner decides how many
 /// formats it offers; the listing stops after this many.
 pub const MAX_LISTED_FORMATS: usize = 1024;
-
-/// The most formats one write places. Registering a name uses one of the
-/// roughly 16 thousand ids Windows hands out for the whole login session and
-/// never gives it back, and the names in a write come from a program running
-/// in the terminal, so a single write may not register without bound.
-pub const MAX_WRITE_FORMATS: usize = 32;
 
 /// The most distinct non-standard format names the process ever registers.
 /// Windows hands out registered-format ids from one session-wide range of
@@ -200,7 +194,7 @@ impl WritePart {
 /// Names that map to the same format (every text spelling, an alias of an
 /// entry) place it once. A part that cannot be placed is skipped: text or
 /// HTML that is not UTF-8, a format with no bytes, a name too long to
-/// register, and anything past [`MAX_WRITE_FORMATS`].
+/// register, and anything past [`MAX_WRITE_TYPES`].
 ///
 /// # Errors
 ///
@@ -220,7 +214,7 @@ pub fn plan_write(content: &ClipboardContent) -> Result<Vec<WritePart>, Clipboar
         let Some(bytes) = content.bytes_for(&name) else {
             continue;
         };
-        if parts.len() >= MAX_WRITE_FORMATS {
+        if parts.len() >= MAX_WRITE_TYPES {
             skipped += 1;
             continue;
         }
@@ -703,7 +697,7 @@ mod tests {
 
     #[test]
     fn a_write_places_at_most_the_format_cap() {
-        let names: Vec<String> = (0..=MAX_WRITE_FORMATS).map(|n| format!("x/{n}")).collect();
+        let names: Vec<String> = (0..=MAX_WRITE_TYPES).map(|n| format!("x/{n}")).collect();
         let many = ClipboardContent {
             entries: names
                 .iter()
@@ -713,20 +707,38 @@ mod tests {
         };
         assert_eq!(
             plan_write(&many).expect("representable").len(),
-            MAX_WRITE_FORMATS
+            MAX_WRITE_TYPES
         );
         let exact = ClipboardContent {
-            entries: many
-                .entries
-                .iter()
-                .take(MAX_WRITE_FORMATS)
-                .cloned()
-                .collect(),
+            entries: many.entries.iter().take(MAX_WRITE_TYPES).cloned().collect(),
             aliases: Vec::new(),
         };
         assert_eq!(
             plan_write(&exact).expect("representable").len(),
-            MAX_WRITE_FORMATS
+            MAX_WRITE_TYPES
+        );
+    }
+
+    #[test]
+    fn a_write_of_the_most_types_a_kitty_write_may_carry_is_placed_whole() {
+        // Text and HTML each take one part like any other type, so no fixed
+        // extra format is added on top of the types themselves.
+        let mut entries: Vec<(String, Vec<u8>)> = vec![
+            ("text/plain".to_owned(), b"t".to_vec()),
+            ("text/html".to_owned(), b"<b>h</b>".to_vec()),
+        ];
+        entries.extend((0..MAX_WRITE_TYPES - 2).map(|n| (format!("x/{n}"), b"d".to_vec())));
+        assert_eq!(entries.len(), MAX_WRITE_TYPES);
+        let whole = ClipboardContent {
+            entries: entries
+                .iter()
+                .map(|(name, data)| (mime(name), Arc::from(data.as_slice())))
+                .collect(),
+            aliases: Vec::new(),
+        };
+        assert_eq!(
+            plan_write(&whole).expect("representable").len(),
+            MAX_WRITE_TYPES
         );
     }
 

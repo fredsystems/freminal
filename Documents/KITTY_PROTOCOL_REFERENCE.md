@@ -3078,13 +3078,20 @@ OSC 5522 ; key=value : key=value ... ; base64-payload ST
   `text/plain`, `UTF8_STRING`, `STRING`, `TEXT`. A `text/plain` write is also offered under the
   text spellings the backend offers.
 - A requested type the clipboard does not hold is omitted; with none available the reply is `OK`
-  then `DONE`.
+  then `DONE`. "Does not hold" means the backend said the type is empty, unsupported or not
+  offered (`Empty`, `Unsupported`, or a failure of kind unsupported, not representable, content
+  not available or conversion failure), or that it is over the 64 MiB read limit. A read that
+  _failed_ in a way that may pass (a timeout, backend unavailable, no input serial, the clipboard
+  occupied or another backend failure) is not an absent type: the whole read is answered `EBUSY`
+  and no data is sent, so a program never mistakes a failed read for a missing type.
 - Status codes: writes `DONE`, `EINVAL`, `EFBIG`, `EIO`, `ENOSYS`, `EPERM`, `EBUSY`; reads `OK`,
   `DONE`, `ENOSYS`, `EPERM`, `EBUSY` and no other status (an invalid read is ignored, not
   answered; a selection that cannot be listed or read right now is `EBUSY`).
 - Mode `?5522`: `CSI ? 5522 h` and `l` set and reset it, DECRQM answers 1 or 2 (a terminal
   without it answers 0 or 4, which is how a program detects the protocol), XTSAVE and XTRESTORE
-  keep it, and RIS and DECSTR reset it.
+  keep it, and RIS and DECSTR reset it. Turning the mode off, by `CSI ? 5522 l`, RIS, DECSTR or
+  an XTRESTORE that restores it off, drops every live paste password and any paste event held
+  (see below).
 - **Paste events.** While the mode is set, a paste action (the binding, the menu, the context
   menu, a middle click that pastes PRIMARY) sends the program, instead of text and with no
   bracketed-paste markers, three unsolicited packets: `OK` (`loc=primary` for PRIMARY), one
@@ -3092,20 +3099,41 @@ OSC 5522 ; key=value : key=value ... ; base64-payload ST
   `pw`. A read carrying that `pw` and a `name` is served once without a prompt. The smart paste
   guard does not run for such a pane. In a broadcast paste, a pane with the mode off gets text.
   An empty or unlistable selection still sends the event, with an empty listing (one empty
-  `DATA:mime=Lg==`).
+  `DATA:mime=Lg==`). The password reads the selection as it is when the read happens, not as it
+  was when the paste was reported (the spec's behaviour; the 60 s lifetime bounds it). A paste
+  event has no `id`, and paced streams take turns, so one that arrives while a read reply is
+  streaming is held and sent when that reply has ended, its three packets together. At most one
+  event is held: a newer paste replaces it, since the newer paste's password is the current one.
+  Turning the mode off drops a held event. The same holds the other way: a read answer that
+  becomes ready while a paste event is still being sent waits, whole, until the event's `DONE`
+  and is then sent (the read is not dropped, and the pane stays busy for further reads).
+- **Reads take the types one at a time.** A selection backend serves only a few reads at once
+  (X11 four, macOS a queue of sixteen) and fails the rest at once, which would leave the later
+  types out of the answer as if the selection lacked them. A read of several types asks the
+  backend for the next type when the answer to the one before arrives. The 64 MiB total is kept
+  as a running total: a type that would pass it is omitted, and once 64 MiB has been kept no
+  further type is read. The windowing read API has no per-read size limit, so one type is still
+  held in memory up to the backend's own cap before it is checked against the remaining budget.
+  The one-at-a-time rule is per pane; the backends' limits are global (X11 serves four reads
+  at once), so a read that is refused because other panes or OSC 52 queries hold every slot
+  fails with `EBUSY` as above, and the program can try again.
 
 ### Consent and policy
 
 - Reads: `[security] kitty_clipboard_read = "ask" | "off"` (default `ask`), independent of
   OSC 52's `allow_clipboard_read`. A read is never silent, except the listing, a session
   allow-list match and a paste-event password. `off` refuses every read and the listing with
-  `EPERM`. The policy is checked again after the user answers, before the read goes to the GUI.
+  `EPERM`. The policy is checked again after the user answers, before the read goes to the GUI,
+  and once more when the GUI's answer arrives: a policy switched off while the GUI had the read
+  is `EPERM` and nothing of the clipboard is sent.
 - The prompt (Task 133's) names the requester by tab and pane position; `name` appears only on a
   separate line marked as claimed by the program, never checked, and sanitised.
 - "Allow for this session" is offered only when the read carries a non-empty `pw` and a `name`.
-  It stores the SHA-256 of `pw`, compared in constant time, for the pane's life; at most 64
-  entries (the oldest is forgotten); RIS and DECSTR keep it; it is never persisted. A read with a
-  stored `pw` and a `name` skips the prompt.
+  It stores the SHA-256 of `pw` together with the location the prompt named (CLIPBOARD or
+  PRIMARY), compared in constant time, for the pane's life; at most 64 entries (the oldest is
+  forgotten); RIS and DECSTR keep it; it is never persisted. A read with a stored `pw` and a
+  `name` for the same location skips the prompt; the same password asked for the other location
+  prompts.
 - Writes follow `allow_clipboard_write` (OSC 52's policy) with no prompt; `EPERM` when it refuses
   the pane. The policy is evaluated when the write ends, so a write is not lost if permission
   arrives before all its chunks.
@@ -3119,6 +3147,7 @@ OSC 5522 ; key=value : key=value ... ; base64-payload ST
 | Types or aliases in one write       | 64; more is `EFBIG`                                                |
 | Read, one type                      | 64 MiB; a larger type is omitted and logged without payload        |
 | Read, total                         | 64 MiB across the types of one read; a type past it is omitted     |
+| Reads in flight per pane            | 1; the types of a read are asked for one at a time                 |
 | Types requested in one read         | 64; the first 64 distinct usable names are kept, the rest omitted  |
 | `id`                                | 256 characters after stripping                                     |
 | MIME name                           | 256 printable ASCII characters                                     |

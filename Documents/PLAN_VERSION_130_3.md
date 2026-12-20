@@ -3782,6 +3782,56 @@ a scheduled `146.CN` entry.
     relaunch reviewed and kept those edits (no duplicates; the task lead re-checked the diff).
     Verification: `cargo xtask test` (16,147), clippy, machete, `check-windows`, `check-macos`,
     `vt check`, `lint-markdown`, changelog check, fuzz-replay.
+- **146.C8 — adversarial review findings (146.21).**
+  - *Surface:* the whole-branch `reviewer` pass of 146.21 (2026-12-19).
+  - *Findings and fixes:*
+    - R1 (blocking): the GUI starts every requested type's read at once, but X11 allows 4
+      concurrent reads and macOS queues 16; the rest fail at once with `TimedOut` and are left
+      out as if absent (confirmed live under Xvfb: 8 types, 4 dropped). Fix: a read's types are
+      read one after another; regression tests with a bounded fake starter and an 8-type read
+      in `tests/x11_clipboard.rs`.
+    - R2: the 64 MiB read cap is applied only after every type is read, so one read can hold
+      up to 64 × 64 MiB. Fix: with sequential reads, stop once the budget is spent and give each
+      type the budget left as its limit where the windowing API takes one.
+    - R3: turning `kitty_clipboard_read` off while a read is with the GUI did not stop its
+      data. Fix: re-check at the outcome; `EPERM`.
+    - R4: "Allow for this session" was not tied to the location the prompt named. Fix: the
+      allow-list keys on password and location.
+    - R5: a stale "reads are not handled yet" comment in `osc.rs`.
+    - R6: `CSI ? 5522 l` left paste passwords live. Fix: turning the mode off drops them.
+    - R7: a paste event arriving while an `id`-less read reply streams was interleaved with it.
+      Fix: the paste event waits until that stream ends.
+    - R8: macOS places at most 32 types but the write path accepts 64 and answers `DONE`. Fix:
+      the caps agree (or the GUI answers `EFBIG`), whichever the 32's reason allows.
+    - R9: a paste password reads the selection as it is at read time (spec behaviour, 60 s
+      bound). Fix: documented in the user docs and the reference.
+  - *Verification:* tests per fix; full suite; `test-x11`, `test-wayland`; callgrind.
+  - *Scheduling:* this task, before the final report.
+  - **Done (2026-12-19).** R1: `KittyReads` reads a request's types one after another (each
+    `finish` starts the next; a closed pane stops the chain); kitty read tokens are routed by
+    `FreminalGui::finish_clipboard_read`, which has the window handle the starter needs. R2: a
+    running total; once 64 MiB is kept no further type is started. The windowing API takes no
+    per-read limit, so peak memory is the kept total plus one type at the backend's own cap.
+    R3: the policy is re-checked when the GUI answers (`EPERM`). R4: the session allow-list
+    keys on password and location. R5: comment. R6: `CSI ? 5522 l` (and XTRESTORE) drops
+    passwords and a held event. R7: a paste event arriving while a read reply streams is held
+    (at most one; a newer replaces it) and sent after that reply's `DONE`; symmetrically a read
+    answer arriving while a paste event streams waits for it (`ReadState::AnswerHeld`, the
+    policy re-checked on release); the hook is in `pump_paced_replies` (`HeldReplyRelease`).
+    R8: the macOS 32-type cap had no platform reason; Windows had the same one (each type is one
+    format). Both now use the shared `freminal_clipboard::MAX_WRITE_TYPES` (64), pinned to the
+    handler's cap by a GUI test (the Windows history above, `MAX_WRITE_FORMATS` 32, is
+    superseded). R9: documented. Follow-up from the fix review: a type whose read *failed*
+    (`TimedOut`, `Unavailable`, `NoSerial`, `Backend(Occupied | Other)`, e.g. X11's
+    process-wide 4 reader slots used by other panes) ends the whole read with `EBUSY` and no
+    data; a type that is absent or can never be given (`Empty`, `Unsupported`, `TooLarge`,
+    `NotRepresentable`, `ContentNotAvailable`, `ConversionFailure`) is still left out. Docs: the
+    reference, `osc-5522.toml`, `dec-mode-5522.toml`, `docs/kitty-protocols.md`. The release
+    hook first ran on every pump (`idle_pump` +179% in callgrind); it now runs only when a stream
+    ended in the pump or through `cancel_paced_replies`, and the idle path is a bare emptiness
+    check (`idle_pump` 100,016 Ir, below the 190,016 baseline; the other ten unchanged).
+    Verification: `cargo xtask test` (16,162), clippy, machete, `check-windows`, `check-macos`,
+    `test-x11`, `test-wayland`, `vt check`, `lint-markdown`, fuzz-replay.
 
 ## Task 185 — Layout Picker (stub, v0.13.3)
 

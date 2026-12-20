@@ -2050,3 +2050,274 @@ fn nothing_of_a_paste_event_is_shown_by_debug() {
     assert!(!shown.contains(&pw), "got {shown:.300}");
     assert!(!shown.contains("secret"), "got {shown:.300}");
 }
+
+// ── review follow-ups: policy at the answer, per-location allow, mode off, held paste ──
+
+#[test]
+fn a_policy_switched_off_while_the_gui_has_the_read_withholds_the_answer() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&osc("type=read:id=g1;."));
+    assert_eq!(rig.read_commands().reads.len(), 1);
+    rig.state.handler.set_host_capabilities(HostCapabilities {
+        kitty_clipboard: REFUSING,
+        ..HostCapabilities::default()
+    });
+    rig.gui_answers(&listing_reply("g1", &["text/plain"]));
+    assert_eq!(rig.out(), read_reply("EPERM:id=g1"), "no data is sent");
+
+    // The pane is idle again: the next read is not EBUSY.
+    rig.state.handler.set_host_capabilities(HostCapabilities {
+        kitty_clipboard: ASKING,
+        ..HostCapabilities::default()
+    });
+    rig.feed(&osc("type=read:id=g2;."));
+    assert_eq!(rig.read_commands().reads.len(), 1);
+}
+
+/// A read of `text/plain` from `location_meta` (`""` or `":loc=primary"`) with
+/// the password `hunter2`, run to its prompt.
+fn read_with_session_password(rig: &mut Rig, location_meta: &str) -> ReadCommands {
+    rig.feed(&read_of(
+        &format!("{location_meta}:id=s{}", credentials("app", "hunter2")),
+        &["text/plain"],
+    ));
+    rig.read_commands()
+}
+
+#[test]
+fn a_session_allow_is_for_the_location_the_prompt_named() {
+    for (allowed, other) in [(":loc=clipboard", ":loc=primary"), (":loc=primary", "")] {
+        let mut rig = Rig::new(ASKING);
+        let seen = read_with_session_password(&mut rig, allowed);
+        assert_eq!(seen.consents.len(), 1);
+        let _ = rig.answer_consent(seen.consents[0].0, ConsentDecision::AllowedForSession);
+        assert_eq!(rig.read_commands().reads.len(), 1);
+        rig.gui_answers(&data_reply("s", &[("text/plain", b"x")]));
+        let _ = rig.out();
+
+        // The same location is silent.
+        let again = read_with_session_password(&mut rig, allowed);
+        assert!(again.consents.is_empty(), "{allowed}: no prompt again");
+        assert_eq!(again.reads.len(), 1, "{allowed}");
+        rig.gui_answers(&data_reply("s", &[("text/plain", b"x")]));
+        let _ = rig.out();
+
+        // The other location prompts, though the password is the same.
+        let seen = read_with_session_password(&mut rig, other);
+        assert_eq!(seen.consents.len(), 1, "{other} still prompts");
+        assert!(seen.reads.is_empty(), "{other}");
+    }
+}
+
+#[test]
+fn turning_paste_events_off_drops_the_live_passwords() {
+    for (what, off) in [
+        ("CSI ? 5522 l", &b"\x1b[?5522l"[..]),
+        // Saved while off, restored after the paste: off again.
+        ("XTRESTORE", &b"\x1b[?5522r"[..]),
+    ] {
+        let mut rig = Rig::new(ASKING);
+        rig.feed(b"\x1b[?5522s\x1b[?5522h");
+        let pw = paste_into(&mut rig, ClipboardLocation::Clipboard, &["text/plain"]);
+        rig.feed(off);
+        let _ = rig.out();
+
+        rig.feed(&read_with_password(&pw, "app", "r1"));
+        let seen = rig.read_commands();
+        assert_eq!(seen.consents.len(), 1, "{what}: the password is gone");
+        assert!(seen.reads.is_empty(), "{what}");
+    }
+}
+
+/// Start an `id`-less read whose answer is long enough that one pump does not
+/// finish it, and return what the first pump wrote.
+fn start_a_long_read_reply(rig: &mut Rig) -> Vec<u8> {
+    let _ = ask_and_answer(rig, "", ConsentDecision::Allowed);
+    assert_eq!(rig.read_commands().reads.len(), 1);
+    let big = vec![b'A'; KITTY_CLIPBOARD_DATA_CHUNK_BYTES * 300];
+    rig.gui_answers(&data_reply("", &[("text/plain", big.as_slice())]));
+    assert!(
+        rig.state.handler.time_until_paced_retry().is_some(),
+        "the reply is still streaming"
+    );
+    rig.out()
+}
+
+/// Pump until the paced streams are idle, returning everything written.
+fn pump_until_idle(rig: &mut Rig) -> Vec<u8> {
+    let mut written = Vec::new();
+    for _ in 0..200 {
+        if rig.state.handler.time_until_paced_retry().is_none() {
+            break;
+        }
+        let _ = rig.state.handler.pump_paced_replies(PumpTrigger::Timer);
+        written.extend(rig.out());
+    }
+    assert!(rig.state.handler.time_until_paced_retry().is_none());
+    written
+}
+
+/// The `OSC 5522` packet bodies of `bytes`, in order.
+fn packets_of(bytes: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(bytes)
+        .split("\x1b\\")
+        .filter(|packet| !packet.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_paste_event_during_a_streaming_read_comes_after_its_done_with_its_packets_together() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    let first = start_a_long_read_reply(&mut rig);
+
+    rig.gui_answers(&paste_event(ClipboardLocation::Clipboard, &["text/plain"]));
+    let mut all = first;
+    all.extend(rig.out());
+    assert!(
+        !String::from_utf8_lossy(&all).contains("pw="),
+        "the event is held while the reply streams"
+    );
+    all.extend(pump_until_idle(&mut rig));
+
+    let packets = packets_of(&all);
+    let done = packets
+        .iter()
+        .position(|packet| packet.ends_with("status=DONE"))
+        .unwrap_or_else(|| panic!("the read reply ends in DONE"));
+    assert_eq!(
+        packets.iter().filter(|p| p.contains(":pw=")).count(),
+        3,
+        "OK, DATA, DONE of the paste event"
+    );
+    assert_eq!(packets.len(), done + 1 + 3, "the event follows the DONE");
+    assert!(
+        packets[done + 1..]
+            .iter()
+            .all(|packet| packet.contains(":pw=")),
+        "its packets are contiguous"
+    );
+    assert!(packets[done + 1].contains("status=OK"));
+    assert!(packets[done + 2].contains("status=DATA"));
+    assert!(packets[done + 3].contains("status=DONE"));
+}
+
+#[test]
+fn a_newer_held_paste_event_replaces_the_older_and_only_its_password_works() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    let _ = start_a_long_read_reply(&mut rig);
+
+    rig.gui_answers(&paste_event(ClipboardLocation::Clipboard, &["text/plain"]));
+    rig.gui_answers(&paste_event(ClipboardLocation::Clipboard, &["image/png"]));
+    let tail = pump_until_idle(&mut rig);
+
+    let packets = packets_of(&tail);
+    let events: Vec<&String> = packets.iter().filter(|p| p.contains(":pw=")).collect();
+    assert_eq!(events.len(), 3, "one paste event, not two: {packets:?}");
+    // The listing of the second paste: "image/png\n".
+    assert!(
+        events[1].ends_with(";aW1hZ2UvcG5nCg=="),
+        "the newer listing: {:?}",
+        events[1]
+    );
+    let Some((_, after)) = events[0].split_once(":pw=") else {
+        panic!("the event carries a password: {:?}", events[0]);
+    };
+    let pw = after.split(';').next().unwrap_or_default().to_owned();
+    rig.feed(&read_with_password(&pw, "app", "r1"));
+    assert!(
+        rig.read_commands().consents.is_empty(),
+        "the released event's password is the live one"
+    );
+}
+
+#[test]
+fn turning_paste_events_off_drops_a_held_paste_event() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    let _ = start_a_long_read_reply(&mut rig);
+    rig.gui_answers(&paste_event(ClipboardLocation::Clipboard, &["text/plain"]));
+    rig.feed(b"\x1b[?5522l");
+    let tail = pump_until_idle(&mut rig);
+    assert!(
+        !String::from_utf8_lossy(&tail).contains("pw="),
+        "no paste event is sent after the mode went off"
+    );
+}
+
+#[test]
+fn a_read_answer_that_becomes_ready_while_a_paste_event_streams_waits_for_its_done() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    rig.feed(&osc("type=read;."));
+    assert_eq!(rig.read_commands().reads.len(), 1);
+
+    // A paste event whose listing is far more than one pump queues.
+    let many: Vec<String> = (0..60_000)
+        .map(|n| format!("application/x-type-{n:06}"))
+        .collect();
+    let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+    rig.gui_answers(&paste_event(ClipboardLocation::Clipboard, &refs));
+    assert!(
+        rig.state.handler.time_until_paced_retry().is_some(),
+        "the paste event is still streaming"
+    );
+    let mut all = rig.out();
+
+    // The GUI's answer to the read arrives meanwhile.
+    rig.gui_answers(&listing_reply("", &["text/plain"]));
+    all.extend(rig.out());
+    all.extend(pump_until_idle(&mut rig));
+
+    let packets = packets_of(&all);
+    let first_read = packets
+        .iter()
+        .position(|p| !p.contains(":pw="))
+        .unwrap_or_else(|| panic!("the read answer was sent, not dropped"));
+    assert!(
+        packets[..first_read].iter().all(|p| p.contains(":pw=")),
+        "nothing of the read is inside the paste event"
+    );
+    assert!(packets[first_read - 1].contains("status=DONE"));
+    assert_eq!(
+        packets[first_read..],
+        [
+            "\x1b]5522;type=read:status=OK",
+            "\x1b]5522;type=read:status=DATA:mime=Lg==;dGV4dC9wbGFpbgo=",
+            "\x1b]5522;type=read:status=DONE",
+        ],
+        "the read answer's packets are contiguous after the paste event"
+    );
+}
+
+#[test]
+fn a_read_answer_held_for_a_paste_event_is_released_when_its_stream_is_cancelled() {
+    use freminal_terminal_emulator::terminal_handler::{ProtocolOwner, RequestKey};
+
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    rig.feed(&osc("type=read:id=h1;."));
+    assert_eq!(rig.read_commands().reads.len(), 1);
+
+    let many: Vec<String> = (0..60_000)
+        .map(|n| format!("application/x-type-{n:06}"))
+        .collect();
+    let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+    rig.gui_answers(&paste_event(ClipboardLocation::Clipboard, &refs));
+    let _ = rig.out();
+    rig.gui_answers(&listing_reply("h1", &["text/plain"]));
+    assert_eq!(rig.out().len(), 0, "the answer is held behind the event");
+
+    // The paste event's stream is the first the pane allocated a key for. Its
+    // being dropped without the pump finishing it must not strand the answer.
+    rig.state
+        .handler
+        .cancel_paced_replies(ProtocolOwner::KittyClipboard(RequestKey::new(0)));
+    let mut out = rig.out();
+    out.extend(pump_until_idle(&mut rig));
+    let text = String::from_utf8_lossy(&out);
+    assert!(text.contains("status=OK:id=h1"), "{text:.200}");
+    assert!(text.contains("status=DONE:id=h1"), "{text:.200}");
+}

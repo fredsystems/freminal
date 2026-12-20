@@ -22,7 +22,7 @@
 use std::sync::Arc;
 
 use crate::formats::fold_for_listing;
-use crate::{ClipboardContent, ClipboardError, MAX_MIME_TYPE_BYTES, MimeType};
+use crate::{ClipboardContent, ClipboardError, MAX_MIME_TYPE_BYTES, MAX_WRITE_TYPES, MimeType};
 
 /// The pasteboard type for UTF-8 plain text.
 pub const UTI_PLAIN_TEXT: &str = "public.utf8-plain-text";
@@ -50,11 +50,6 @@ pub const MAX_MACOS_READ_BYTES: usize = 64 * 1024 * 1024;
 /// The most pasteboard types a listing reads. The pasteboard's owner decides
 /// how many types it offers; the listing stops after this many.
 pub const MAX_LISTED_TYPES: usize = 1024;
-
-/// The most pasteboard types one write places. The names in a write come from
-/// a program running in the terminal, so a single write may not place
-/// without bound.
-pub const MAX_WRITE_TYPES: usize = 32;
 
 /// The longest percent-encoded name that can decode to a valid MIME type:
 /// every byte of a name at its longest, written as `%XX`.
@@ -225,7 +220,7 @@ impl std::fmt::Debug for WritePart {
 /// Names that map to the same pasteboard type (every text spelling, an alias
 /// of an entry) place it once. A part that cannot be placed is skipped: text
 /// that is not UTF-8, a non-text type with no bytes, and anything past
-/// [`MAX_WRITE_TYPES`].
+/// [`MAX_WRITE_TYPES`], which is the most a kitty clipboard write may carry.
 ///
 /// # Errors
 ///

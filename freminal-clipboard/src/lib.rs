@@ -61,6 +61,13 @@ use windows::WindowsBackend;
 #[cfg(all(unix, not(target_os = "macos")))]
 use x11::X11Backend;
 
+/// The most types one write places on macOS.
+///
+/// It equals the most entries one kitty clipboard write may carry, so a write
+/// the terminal accepts and answers `DONE` is placed whole; the GUI has a test
+/// that the two agree.
+pub const MAX_WRITE_TYPES: usize = 64;
+
 /// Which system selection an operation addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SelectionKind {

@@ -254,7 +254,8 @@ impl TerminalHandler {
             // the query with the bare `?`.
             AnsiOscType::ProgramStatus(command) => self.handle_program_status(command),
             // OSC 5522 — kitty clipboard. A parsed packet drives the write
-            // state machine (reads are not handled yet). A packet over its cap
+            // state machine, or is a read (a listing, or types) answered
+            // through the GUI. A packet over its cap
             // or cut by CAN or SUB cannot complete a write in flight, so it
             // aborts one; with none in flight it is ignored. Nothing of a
             // packet is logged: the payload, `mime`, `name` and `pw` may be
