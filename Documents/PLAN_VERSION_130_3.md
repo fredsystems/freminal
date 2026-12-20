@@ -2324,13 +2324,30 @@ becomes a scheduled `104.CN` entry.
   a box scaled by `n/d`. Verification: tests for `n=1:d=2:w=1;ab` (half size, full width, no
   shrink), for `n=1:d=2:w=1;abc` (shrinks), and for the existing fraction tests. A break-check
   restores the old condition and watches the new tests fail. Scheduling: before 104.19.
+  **Done (2026-12-19), with 104.C12.** The text fits when `natural × n/d ≤ w/s`. `h` places the
+  real rendered width inside the block, and `v` places the scaled line box. Without a fraction
+  both are ignored (104.C12). New tests cover `w=1;ab` at half size (no shrink, full width),
+  `w=1;abc` (shrink 2/3), and alignment of the real width. Restoring the old condition fails 4
+  tests. The ordinary-path GUI Ir is unchanged (within 0.15 %).
 - **104.C9 — A block's natural width is the sum of its code points' widths.** Surface: 104.18b
   (R2). `freminal/src/gui/shaping/block_runs.rs` adds up `codepoint_width` over the code points.
   So a flag counts as 4 columns, a ZWJ family as 6, and 😀︎ (VS15) as 2, and each is shrunk.
   Impact: emoji sequences in blocks draw at half size or smaller. Scope: `block_runs.rs` (it may
   call the `freminal-common` segmenter). Approach: measure with the cluster widths of the same
   segmenter the buffer uses. Verification: tests for a flag, a ZWJ sequence, VS15 and VS16 text
-  in a block, and for plain ASCII and CJK. Scheduling: before 104.19.
+  in a block, and for plain ASCII and CJK. Scheduling: before 104.19. **Done (2026-12-19).**
+  `natural_columns` calls `Segmenter::segment_scaled`, as the handler does, with no previous cell
+  and the block's scale. A flag and a ZWJ family each count 2, VS15 narrows to 1, and VS16 widens
+  only at `s = 1`. A test through `shaped_block_run` fails when the old sum is restored.
+- **104.C16 — Glyph advances in a block still use per-code-point widths.** Surface: the
+  104.C9 implementer. `block_run` builds `char_widths` from `codepoint_width` per code point,
+  so a flag gets `[1, 1]`, and `shaping/placement.rs` sums those widths over a cluster. It is
+  not known whether this misplaces or misfits a flag's or a ZWJ sequence's glyph inside a block.
+  Impact: possibly a wrongly sized or offset emoji in a block. Scope: `shaping/block_runs.rs`
+  and `shaping/placement.rs` where they serve blocks. Approach: test a flag and a ZWJ family in
+  `s=2` and `w=2` blocks through the block glyph path (advance, fit, pen position). If the result
+  is wrong, give block runs cluster widths from the segmenter. Verification: those tests, plus a
+  pixel check of the exerciser's emoji lines. Scheduling: before 104.19, after the buffer fixes.
 - **104.C10 — Rule 3 instead of rule 4 on the autowrap-off, last-column path.** Surface:
   104.18b (R3). `overwrite_last_columns` (`freminal-buffer/src/buffer/mod.rs`) calls
   `tear_tall_blocks` without the rule-4 check. With DECAWM reset, printing in the pending-wrap
@@ -2354,7 +2371,8 @@ becomes a scheduled `104.CN` entry.
   `shrinking_keeps_the_vertical_alignment` pins the opposite. Scope: `block_glyphs.rs` and its
   tests. Approach: without a fraction, shrunk text sits at the block's top, the position the
   defaults give, whatever `v` and `h` say. Verification: replace the test with one asserting
-  that `v` is ignored without a fraction. Scheduling: with 104.C8.
+  that `v` is ignored without a fraction. Scheduling: with 104.C8. **Done (2026-12-19)** in the
+  same commit: `alignment_is_ignored_without_a_fraction_even_when_text_is_shrunk`.
 - **104.C13 — The CPR detection test does not send the spec's probe.** Surface: 104.18b (R7).
   `tests/text_sizing.rs` sends CR then `s=2:w=2`. Its name says the block moves "not at all",
   but it asserts that it moves. Scope: that test. Approach: send the spec's exact sequence (CR,

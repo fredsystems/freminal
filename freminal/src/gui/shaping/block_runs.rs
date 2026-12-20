@@ -22,12 +22,12 @@
 use conv2::{ApproxFrom, RoundToNearest};
 
 use freminal_common::buffer_states::{
-    cluster_table::ClusterLookup,
+    cluster_table::{ClusterLookup, ClusterTable},
     format_tag::FormatTag,
     multicell_span::MulticellSpan,
     tchar::TChar,
     text_sizing::TextSizing,
-    unicode_cells::{CodepointWidth, codepoint_width},
+    unicode_cells::{CodepointWidth, Segmenter, codepoint_width},
 };
 
 use super::placement::{TemplateGlyph, build_shaped_run_from_template};
@@ -57,7 +57,8 @@ pub struct ShapedBlock {
     /// `GlyphKey::size_px`.
     pub size_px: u16,
     /// The width of the block's text at the block's own scale, in unscaled
-    /// columns: the sum of the code points' natural widths. Text wider than
+    /// columns: the sum of the widths of the cells the segmenter splits it
+    /// into (see [`natural_columns`]). Text wider than
     /// the block's `columns / scale` does not fit and is shrunk by the
     /// renderer.
     pub natural_columns: usize,
@@ -291,9 +292,26 @@ pub(super) fn shaped_block_run(
     shaped.block = Some(ShapedBlock {
         placement: block,
         size_px: scaled_size_px(base_ppem, block.sizing),
-        natural_columns: run.char_widths.iter().sum(),
+        natural_columns: natural_columns(&run.text, block.sizing),
     });
     shaped
+}
+
+/// The width of a block's text in unscaled columns: the sum of the widths of
+/// the cells the terminal's own segmenter splits it into, as the buffer
+/// measures text that has no explicit width. A flag, a ZWJ sequence or a
+/// text-presentation emoji is one cell, not one per code point. Text with no
+/// cell (only zero-width code points) still takes the one column its origin
+/// needs.
+fn natural_columns(text: &str, sizing: TextSizing) -> usize {
+    let mut scratch = ClusterTable::new();
+    let segmented = Segmenter::segment_scaled(None, sizing.scale, text, &mut scratch);
+    let columns: usize = segmented
+        .clusters
+        .iter()
+        .map(|cluster| cluster.width.columns())
+        .sum();
+    if text.is_empty() { 0 } else { columns.max(1) }
 }
 
 #[cfg(test)]
@@ -345,6 +363,63 @@ mod tests {
     #[test]
     fn a_huge_size_saturates() {
         assert_eq!(scaled_size_px(1.0e9, sizing(7, None)), u16::MAX);
+    }
+
+    #[test]
+    fn plain_text_counts_one_column_per_ascii_character_and_two_per_cjk() {
+        let one = sizing(1, None);
+        assert_eq!(natural_columns("", one), 0);
+        assert_eq!(natural_columns("a", one), 1);
+        assert_eq!(natural_columns("abc", one), 3);
+        assert_eq!(natural_columns("\u{4E2D}\u{6587}", one), 4);
+        assert_eq!(natural_columns("a\u{4E2D}", one), 3);
+    }
+
+    #[test]
+    fn an_emoji_sequence_is_one_cell_not_one_per_code_point() {
+        let one = sizing(1, None);
+        assert_eq!(natural_columns("\u{1F1FA}\u{1F1F8}", one), 2, "a flag");
+        assert_eq!(
+            natural_columns(
+                "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}",
+                one
+            ),
+            2,
+            "a ZWJ family"
+        );
+        assert_eq!(natural_columns("\u{1F680}", one), 2);
+    }
+
+    #[test]
+    fn variation_selectors_set_the_width_as_the_buffer_does() {
+        let one = sizing(1, None);
+        assert_eq!(natural_columns("\u{1F600}\u{FE0E}", one), 1, "VS15 narrows");
+        assert_eq!(natural_columns("\u{2764}\u{FE0F}", one), 2, "VS16 widens");
+        assert_eq!(natural_columns("\u{2764}", one), 1);
+        assert_eq!(
+            natural_columns("\u{2764}\u{FE0F}", sizing(2, None)),
+            1,
+            "a scaled block's VS16 leaves the width alone"
+        );
+    }
+
+    #[test]
+    fn a_shaped_block_carries_the_segmented_width_of_its_text() {
+        // The run's per-code-point widths add up to four columns for a flag;
+        // the block's natural width is the one two-column cell it forms.
+        let run = crate::gui::test_support::text_run("\u{1F1FA}\u{1F1F8}", &[2, 2]);
+        let placement = BlockPlacement {
+            sizing: sizing(1, None),
+            columns: 2,
+            dy: 0,
+        };
+        let shaped = shaped_block_run(&run, placement, &[], 10.0, 16.0);
+        assert_eq!(shaped.block.map(|b| b.natural_columns), Some(2));
+    }
+
+    #[test]
+    fn text_of_only_zero_width_code_points_still_takes_a_column() {
+        assert_eq!(natural_columns("\u{0301}", sizing(1, None)), 1);
     }
 
     #[test]
