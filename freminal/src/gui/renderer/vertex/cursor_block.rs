@@ -66,19 +66,16 @@ pub fn cursor_block_extent(
 /// The block under the snapshot's main cursor, or `None` when the cursor is on
 /// an ordinary cell.
 ///
-/// `flat_window_start` is the retained buffer index of the snapshot window's
-/// first line, so line `i` of the window is the buffer row numbered
-/// `row_number_at(flat_window_start + i)`; the cursor's line is its row plus the
-/// extra rows above the normal window.
+/// The cursor's row is relative to the top of the live window, the one the PTY
+/// operates on, whatever the GUI has scrolled to and however many extra rows a
+/// fold put above the window: it is the buffer row numbered
+/// `row_number_at(total_rows - term_height + cursor y)`.
 #[must_use]
-pub fn snapshot_cursor_block(
-    snap: &TerminalSnapshot,
-    flat_window_start: usize,
-) -> Option<CursorBlockExtent> {
-    let line = snap.cursor_pos.y.saturating_add(snap.window_extra_rows);
+pub fn snapshot_cursor_block(snap: &TerminalSnapshot) -> Option<CursorBlockExtent> {
+    let live_start = snap.total_rows.saturating_sub(snap.term_height);
     cursor_block_extent(
         snap.multicells(),
-        snap.row_number_at(flat_window_start).saturating_add(line),
+        snap.row_number_at(live_start.saturating_add(snap.cursor_pos.y)),
         snap.cursor_pos.x,
     )
 }
@@ -118,24 +115,57 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_cursors_row_is_a_logical_row_past_the_window_origin() {
+    /// A snapshot of `total_rows` buffer rows (row numbers start at `base`),
+    /// a window of `term_height`, the cursor at `(x, y)` of the live window,
+    /// and `spans` as its blocks.
+    fn snapshot(
+        (total_rows, term_height, base): (usize, usize, u64),
+        cursor: (usize, usize),
+        spans: Vec<MulticellSpan>,
+    ) -> TerminalSnapshot {
         use freminal_common::buffer_states::cursor::CursorPos;
         let mut snap = TerminalSnapshot::empty();
-        // The window starts at retained index 10 and shows two extra rows
-        // above the normal window; the cursor is on its row 3, column 5.
-        snap.window_extra_rows = 2;
-        snap.cursor_pos = CursorPos { x: 5, y: 3 };
-        let row = snap.row_number_at(10).saturating_add(5);
-        snap.multicells = Some(vec![span(row.get(), 4, 1, 2, 3)].into());
-        let found = snapshot_cursor_block(&snap, 10).unwrap();
+        snap.total_rows = total_rows;
+        snap.term_height = term_height;
+        snap.row_base = RowNumber::new(base);
+        snap.cursor_pos = CursorPos {
+            x: cursor.0,
+            y: cursor.1,
+        };
+        snap.multicells = Some(spans.into());
+        snap
+    }
+
+    #[test]
+    fn the_cursors_row_is_a_logical_row_in_the_live_window() {
+        // 100 rows from row number 1000, a 10-row window: the live window
+        // starts at index 90, row number 1090; the cursor is on its row 5.
+        let mut snap = snapshot((100, 10, 1000), (5, 5), vec![span(1095, 4, 1, 2, 3)]);
+        let found = snapshot_cursor_block(&snap).unwrap();
         assert_eq!((found.cells_left, found.rows_above), (1, 1));
         // The same cursor one column past the block is on no block.
         snap.cursor_pos.x = 7;
-        assert_eq!(snapshot_cursor_block(&snap, 10), None);
+        assert_eq!(snapshot_cursor_block(&snap), None);
         // And so is one on a row the block does not cover.
-        snap.cursor_pos = CursorPos { x: 5, y: 2 };
-        assert_eq!(snapshot_cursor_block(&snap, 10), None);
+        snap.cursor_pos = freminal_common::buffer_states::cursor::CursorPos { x: 5, y: 4 };
+        assert_eq!(snapshot_cursor_block(&snap), None);
+    }
+
+    #[test]
+    fn a_fold_above_the_window_and_a_scrolled_view_do_not_move_the_cursors_block() {
+        // The block is under the cursor, on live row 5 (row number 1095).
+        let on_block = |extra_rows: usize, scroll_offset: usize| {
+            let mut snap = snapshot((100, 10, 1000), (5, 5), vec![span(1095, 4, 1, 2, 3)]);
+            snap.window_extra_rows = extra_rows;
+            snap.scroll_offset = scroll_offset;
+            snapshot_cursor_block(&snap).map(|b| (b.cells_left, b.rows_above))
+        };
+        // A fold collapsing rows above puts extra rows into the window.
+        assert_eq!(on_block(0, 0), Some((1, 1)));
+        assert_eq!(on_block(3, 0), Some((1, 1)), "a fold above");
+        // The cursor stays in the live window while the view is scrolled back.
+        assert_eq!(on_block(0, 4), Some((1, 1)), "scrolled back");
+        assert_eq!(on_block(3, 4), Some((1, 1)), "both");
     }
 
     #[test]

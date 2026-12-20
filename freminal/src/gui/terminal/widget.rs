@@ -4262,7 +4262,7 @@ impl FreminalTerminalWidget {
                 color: cursor_color,
                 x_scale: cursor_x_scale,
                 blink_on: dirty.cursor_blink_phase,
-                block: snapshot_cursor_block(snap, layout.flat_window_start),
+                block: snapshot_cursor_block(snap),
                 extras: extra_draws,
             };
             // The extras on screen after this frame, set by whichever arm below

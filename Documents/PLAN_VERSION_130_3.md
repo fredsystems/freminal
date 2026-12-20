@@ -2469,13 +2469,27 @@ becomes a scheduled `104.CN` entry.
   Approach: rasterise at the drawn size (`max(1, round(size_px × shrink))`), and drop glyphs
   narrower than one pixel. Glyphs drawn per slice are then bounded by the block's pixel width.
   Verification: a test bounding the instance count of a 4096-byte block, the fit and alignment
-  tests, and ordinary-path GUI Ir. Scheduling: before the final review.
+  tests, and ordinary-path GUI Ir. Scheduling: before the final review. **Done (2026-12-19).**
+  Glyphs are rasterised at `max(1, round(size_px × shrink))`. `shaped_block_run` drops glyphs
+  under one drawn pixel, together with their marks, once per line-cache miss, and keeps at most
+  8 marks per base (`MAX_ATTACHED_GLYPHS`, so a stack of zero-advance marks is bounded too).
+  - Bound: instances per slice are at most the block's width in pixels × 9. A 4096-byte `w=1`
+    text at `s=2` draws nothing. The atlas is not cleared and holds at most 4 entries.
+  - Shaping was already bounded: one template per distinct text, shared by every row.
+  - Removing the filter fails 3 tests. Rasterising at the unshrunk size fails 2.
 - **104.C20 — A whole block is shaped with the font of its first character.** Surface: 104.19
   (R3). `block_run` picks one face for the block. In `w=4;Hi 😀` or `w=3;A日本`, characters
   that face lacks draw as `.notdef`. Scope: `shaping/block_runs.rs` (and block drawing if a block
   carries several runs). Approach: split the block's text into one run per face, as ordinary
   rows do, all in the same block frame. Verification: mixed-script and emoji tests (each glyph
   from a face that has it), and the existing block tests. Scheduling: before the final review.
+  **Done (2026-12-19).** `block_runs` splits a block's text into one run per face. As in
+  ordinary rows, each cell's face comes from its first code point. All runs share one frame
+  through `offset_columns` and `trailing_columns` on `BlockPlacement`, and the shrink is
+  computed over the whole block. Only the last run reports the block's columns to
+  `run_col_count`, so backgrounds and decorations are drawn once. `Hi 😀!` gives three runs
+  (Primary, Emoji, Primary) with the emoji drawn as the colour glyph. Merging the runs back
+  into one fails 3 tests.
 - **104.C21 — The block-text budget is never given back.** Surface: 104.19 (R4). Every block
   text over the inline size, and every mark attached to a block, interns a new entry in the
   256 KiB multicell budget of the cluster table, and nothing frees it. After about 13 000
@@ -2498,6 +2512,10 @@ becomes a scheduled `104.CN` entry.
     - (b) Block text in its own table, reclaimed on RIS, ED 3 or empty scrollback. This does
       not fix a long session.
     - (c) A per-pane cap with an eviction policy for `w≠0` texts.
+  - **Closed (maintainer, 2026-12-19): documented; reclamation moved to Task 193.** The limit,
+    including the long-running clock case, is documented in the `intern_multicell` comment,
+    `KITTY_PROTOCOL_REFERENCE.md`'s differences list and `docs/kitty-protocols.md`. Task 193 is
+    an enriched stub in `PLAN_VERSION_130_4.md`, listed in `MASTER_PLAN.md`.
 - **104.C22 — A scroll with DECLRMM marks every row it touches as holding tall blocks.**
   Surface: 104.19 (R5). `Row::cells_mut` (`row.rs`), used only by the column-copy scroll in
   `scroll.rs`, sets the marker to `Tall` unconditionally. Those rows then take the cold block
@@ -2535,7 +2553,14 @@ becomes a scheduled `104.CN` entry.
     unless the cursor is right of it; then the line runs to the screen edge, and a wrap goes
     to the left margin. Three tests.
 
-  R13 and R14 are with the GUI fixes.
+  **R13 and R14 done (2026-12-19), with the GUI fixes:**
+  - R13: the text is segmented once, in `block_runs`. `natural_columns` is gone.
+  - R14 found a real bug. `snapshot_cursor_block` mapped the cursor through
+    `flat_window_start`, which is right only at scroll offset 0, so a scrolled-back view looked
+    up the wrong block. It now uses the live window row, as `coords::cursor_buffer_row` does.
+    The tests cover a fold above (0 and 3 extra rows) and scroll offsets 0 and 4.
+
+  Ordinary GUI Ir after the GUI fixes is within 1 % (`fgwarm` +0.42 %, layout).
 - **104.C25 — Ordinary text right of the right margin wraps at the margin (pre-existing).**
   Surface: 104.C24 R12. xterm's `dotext` uses the screen's last column as the right edge while
   the cursor is right of the right margin ("the right-margin is ineffective until the text

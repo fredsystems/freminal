@@ -36,7 +36,7 @@ mod placement;
 mod row_keys;
 mod visible_content;
 
-pub use block_runs::{BlockPlacement, ShapedBlock, scale_factor, scaled_size_px};
+pub use block_runs::{BlockPlacement, ShapedBlock, fit_shrink, scale_factor, scaled_size_px};
 use block_runs::{LineCells, segment_line_with_blocks, shaped_block_run};
 use placement::{
     GlyphScratch, GlyphTemplate, ShaperOutput, TemplateGlyph, build_shaped_glyphs,
@@ -5257,6 +5257,8 @@ mod block_sizing {
             sizing: sizing(scale, width),
             columns: scale * width,
             dy,
+            offset_columns: 0,
+            trailing_columns: 0,
         }
     }
 

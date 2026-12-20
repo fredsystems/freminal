@@ -30,6 +30,10 @@
 //!   uniformly, on both axes, until it fits; it is never truncated. Text that
 //!   already fits at the fraction is not shrunk. The shrunk text is aligned
 //!   like any other.
+//! * Glyphs are rasterised at the size they are drawn at (the block's size
+//!   scaled by the shrink), so text shrunk to fit costs atlas space and
+//!   instances in proportion to what is visible. Shaping keeps only the glyphs
+//!   a pixel wide or more (see `shaping::block_runs`).
 //! * Glyph offsets from the block's origin come from shaping, already at the
 //!   block's scale. The only scales applied here are the shrink and the ratio
 //!   between the glyph's ideal size and the whole-pixel size it was rasterised
@@ -45,7 +49,7 @@
 //! * Glyphs of a fallback face are mapped from that face's cell to the area's
 //!   line box with independent per-axis ratios, as in a single cell.
 
-use conv2::{ApproxFrom, RoundToZero};
+use conv2::{ApproxFrom, RoundToNearest, RoundToZero};
 use freminal_common::buffer_states::text_sizing::{HorizontalAlign, TextSizing, VerticalAlign};
 
 use super::{
@@ -56,7 +60,9 @@ use super::{
 use crate::gui::atlas::{AtlasEntry, GlyphAtlas, GlyphKey};
 use crate::gui::colors::selection_fg_f;
 use crate::gui::font_manager::FontManager;
-use crate::gui::shaping::{ShapedBlock, ShapedGlyph, ShapedLine, ShapedRun, scale_factor};
+use crate::gui::shaping::{
+    ShapedBlock, ShapedGlyph, ShapedLine, ShapedRun, fit_shrink, scale_factor,
+};
 use freminal_common::buffer_states::fonts::BlinkState;
 use freminal_common::colors::ResolvedColors;
 use std::sync::Arc;
@@ -90,11 +96,18 @@ pub(super) struct BlockFrame {
     ascent: f32,
     /// The uniform scale that makes text wider than the block fit it (at most 1).
     shrink: f32,
-    /// How many ideal pixels one pixel of the rasterised glyph stands for.
+    /// The whole-pixel size glyphs are rasterised at: the block's size scaled
+    /// by the shrink, so shrunk text costs atlas space at the size it is drawn.
+    draw_size_px: u16,
+    /// How many drawn pixels one pixel of the rasterised glyph stands for.
     raster_ratio: f32,
     /// How many pixels one pixel of the base-size font stands for in the
     /// rasterised glyph: the rasterised size over the base size.
     raster_scale: f32,
+    /// How many pixels of the block's unshrunk size one pixel of the
+    /// rasterised glyph stands for, times the shrink: `1` when nothing is
+    /// shrunk and close to `1` otherwise (the size is a whole pixel count).
+    bitmap_shrink: f32,
     /// The base cell's width.
     cell_width: f32,
     /// The base cell's height.
@@ -171,12 +184,7 @@ impl BlockFrame {
         // cells the block was given; otherwise every glyph is scaled down by
         // the same ratio.
         let rendered = gl_f32(block.natural_columns) * fraction;
-        let wanted = gl_f32(columns) / scale;
-        let shrink = if rendered > wanted && rendered > 0.0 {
-            wanted / rendered
-        } else {
-            1.0
-        };
+        let shrink = fit_shrink(block.natural_columns, block.placement.columns, sizing);
 
         // Alignment applies only to a fractional scale; without one the text
         // starts at the block's top left whatever `v` and `h` say.
@@ -191,6 +199,10 @@ impl BlockFrame {
             (height - line_height).mul_add(aligned(vertical_share(sizing.vertical)), block_top);
 
         let size_px = f32::from(block.size_px.max(1));
+        let draw_size_px =
+            <u16 as ApproxFrom<f32, RoundToNearest>>::approx_from((size_px * shrink).max(1.0))
+                .unwrap_or(u16::MAX);
+        let draw_px = f32::from(draw_size_px);
         let ppem = base_ppem.max(f32::EPSILON);
         Self {
             left,
@@ -200,8 +212,10 @@ impl BlockFrame {
             line_height,
             ascent: ascent * factor * shrink,
             shrink,
-            raster_ratio: factor * ppem / size_px,
-            raster_scale: size_px / ppem,
+            draw_size_px,
+            raster_ratio: factor * ppem * shrink / draw_px,
+            raster_scale: draw_px / ppem,
+            bitmap_shrink: shrink * size_px / draw_px,
             cell_width,
             cell_height,
             columns,
@@ -349,7 +363,7 @@ fn emit_block_run(
     });
     for glyph in &run.glyphs {
         let pen = frame.pen_x(glyph.x_px);
-        let Some(quad) = glyph_quad(&frame, glyph, pen, block, atlas, font_manager) else {
+        let Some(quad) = glyph_quad(&frame, glyph, pen, atlas, font_manager) else {
             continue;
         };
         let fg = fg_at(run.col_start + frame.column_at(pen));
@@ -363,7 +377,6 @@ fn glyph_quad(
     frame: &BlockFrame,
     glyph: &ShapedGlyph,
     pen: f32,
-    block: ShapedBlock,
     atlas: &mut GlyphAtlas,
     font_manager: &FontManager,
 ) -> Option<Quad> {
@@ -374,7 +387,7 @@ fn glyph_quad(
     let key = GlyphKey {
         glyph_id: glyph.glyph_id,
         face_id: glyph.face_id,
-        size_px: block.size_px,
+        size_px: frame.draw_size_px,
     };
     let entry = atlas.get_or_insert(key, font_manager)?.clone();
     if entry.width == 0 || entry.height == 0 {
@@ -402,11 +415,11 @@ fn glyph_quad(
 
 /// A glyph of the primary face, on the area's baseline.
 fn primary_quad(frame: &BlockFrame, glyph: &ShapedGlyph, pen: f32, entry: &AtlasEntry) -> Quad {
-    let unit = frame.raster_ratio * frame.shrink;
-    let above_baseline = f32::from(entry.bearing_y).mul_add(frame.raster_ratio, glyph.y_offset);
+    let unit = frame.raster_ratio;
+    let above_baseline = f32::from(entry.bearing_y).mul_add(unit, glyph.y_offset * frame.shrink);
     Quad {
         x: f32::from(entry.bearing_x).mul_add(unit, pen),
-        y: (frame.ascent / frame.shrink - above_baseline).mul_add(frame.shrink, frame.text_top),
+        y: frame.text_top + frame.ascent - above_baseline,
         width: f32::from(entry.width) * unit,
         height: f32::from(entry.height) * unit,
         uv: entry.uv_rect,
@@ -484,10 +497,10 @@ fn fallback_quad(
     // Bitmap pixels to box pixels. The bitmap is `raster_scale` times the base
     // size and the line box is that much taller than a base cell, so the ratio
     // is the single-cell one, then the shrink.
-    let sx = frame.cell_width / fb_cell_w * frame.shrink;
-    let sy = frame.cell_height / fb_cell_h * frame.shrink;
+    let sx = frame.cell_width / fb_cell_w * frame.bitmap_shrink;
+    let sy = frame.cell_height / fb_cell_h * frame.bitmap_shrink;
     let natural_top = fb_baseline.mul_add(frame.raster_scale, -f32::from(entry.bearing_y))
-        - glyph.y_offset / frame.raster_ratio;
+        - glyph.y_offset * frame.shrink / frame.raster_ratio;
     Quad {
         x: f32::from(entry.bearing_x).mul_add(sx, pen),
         y: natural_top.mul_add(sy, frame.text_top),
@@ -589,6 +602,8 @@ mod tests {
                     sizing,
                     columns,
                     dy,
+                    offset_columns: 0,
+                    trailing_columns: 0,
                 },
                 size_px: crate::gui::shaping::scaled_size_px(CELL.3, sizing),
                 natural_columns: natural,
@@ -1096,6 +1111,226 @@ mod tests {
             assert!((a[2].max(b[2]) - fit_w).abs() < 0.5);
         }
 
+        /// The instances of a block of `text`, `scale` high and `width` cells
+        /// of text wide, drawn into `atlas`; one list per row of the block.
+        fn long_scene(
+            text: &str,
+            scale: u8,
+            width: u8,
+            atlas: &mut GlyphAtlas,
+        ) -> (Vec<Vec<[f32; 13]>>, f32) {
+            use freminal_common::buffer_states::cluster_table::ClusterTable;
+            let columns = scale * width;
+            let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+            let mut table = ClusterTable::new();
+            let block_text = TChar::from_multicell_text(text, &mut table).unwrap();
+            let sizing = TextSizing {
+                scale: TextScale::clamped(u32::from(scale)),
+                width: ExplicitWidth::clamped(u32::from(width)),
+                ..TextSizing::default()
+            };
+            let rows = usize::from(scale);
+            let mut chars = Vec::new();
+            let mut widths = Vec::new();
+            let mut spans = Vec::new();
+            for dy in 0..scale {
+                if dy > 0 {
+                    chars.push(TChar::NewLine);
+                    widths.push(0);
+                }
+                chars.extend([
+                    TChar::Ascii(b'a'),
+                    if dy == 0 { block_text } else { TChar::Space },
+                    TChar::Ascii(b'b'),
+                ]);
+                widths.extend([1, columns, 1]);
+                spans.push(MulticellSpan {
+                    row: RowNumber::new(u64::from(dy)),
+                    col: 1,
+                    columns,
+                    dy,
+                    sizing,
+                    text: block_text,
+                });
+            }
+            let epochs = vec![1; rows];
+            let tags = [FormatTag {
+                start: 0,
+                end: chars.len(),
+                ..FormatTag::default()
+            }];
+            let cell_w: f32 = f32::from(u16::try_from(fm.cell_width()).unwrap());
+            let view = table.view();
+            let lines = ShapingCache::new().shape_visible(
+                &VisibleContent {
+                    chars: &chars,
+                    widths: &widths,
+                    tags: &tags,
+                    clusters: &view,
+                    term_width: 80,
+                    line_widths: &[],
+                    row_keys: VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(&spans),
+                },
+                &mut fm,
+                cell_w,
+                LigatureShaping::Disabled,
+            );
+            let colors = ResolvedColors::resolve(
+                &themes::CATPPUCCIN_MOCHA,
+                &ColorPalette::default(),
+                &DynamicColorOverrides::default(),
+            );
+            let mut out = Vec::new();
+            build_foreground_instances(
+                &lines,
+                atlas,
+                &fm,
+                fm.cell_height(),
+                fm.ascent(),
+                &FgRenderOptions::all_visible(None),
+                &colors,
+                &mut out,
+            );
+            let cell_h: f32 = f32::from(u16::try_from(fm.cell_height()).unwrap());
+            let mut per_row = vec![Vec::new(); rows];
+            for instance in out.as_chunks::<FG_INSTANCE_FLOATS>().0.iter().copied() {
+                let in_block =
+                    instance[0] >= cell_w - 0.5 && instance[0] < f32::from(columns + 1) * cell_w;
+                if in_block {
+                    let row = (instance[1] / cell_h).floor().max(0.0);
+                    if let Ok(row) = usize::try_from(
+                        <u32 as conv2::ApproxFrom<f32, conv2::RoundToZero>>::approx_from(row)
+                            .unwrap_or(0),
+                    ) && let Some(slot) = per_row.get_mut(row)
+                    {
+                        slot.push(instance);
+                    }
+                }
+            }
+            (per_row, cell_w)
+        }
+
+        /// `len` bytes of two-byte Latin letters, 400 distinct ones in turn.
+        fn latin_text(len: usize) -> String {
+            (0..len / 2)
+                .map(|i| char::from_u32(0xC0 + u32::try_from(i % 400).unwrap()).unwrap())
+                .collect()
+        }
+
+        #[test]
+        fn a_long_text_draws_no_more_glyphs_than_the_block_has_pixels_across() {
+            // A 4096-byte text in a block one cell wide at `s = 2`: each glyph
+            // would be a few thousandths of a cell wide.
+            let text = latin_text(4096);
+            assert_eq!(text.len(), 4096);
+            let mut atlas = GlyphAtlas::new(1024, 1024);
+            let _ = atlas.needs_full_reupload();
+            let (rows, cell_w) = long_scene(&text, 2, 1, &mut atlas);
+            let bound = 2.0 * cell_w;
+            for (row, instances) in rows.iter().enumerate() {
+                assert!(
+                    f32::from(u16::try_from(instances.len()).unwrap()) <= bound,
+                    "row {row}: {} instances in a block {bound} px wide",
+                    instances.len()
+                );
+            }
+            assert!(
+                !atlas.needs_full_reupload() && atlas.entry_count() <= 4,
+                "the glyphs of a shrunk text are not rasterised: {} entries",
+                atlas.entry_count()
+            );
+        }
+
+        #[test]
+        fn a_shrunk_text_of_pixel_wide_glyphs_draws_them_all_and_one_narrower_draws_none() {
+            let mut atlas = GlyphAtlas::new(1024, 1024);
+            // 12 letters in four cells at `s = 2`: a block of 8 columns, each
+            // letter shrunk to a third of a double cell.
+            let (rows, cell_w) = long_scene("abcdefghijkl", 2, 4, &mut atlas);
+            assert!(cell_w >= 6.0, "premise: the cell is wide enough");
+            // The text is a third of a double cell tall, so it sits in the top row.
+            assert_eq!(rows.iter().map(Vec::len).sum::<usize>(), 12);
+            // The same count of letters in a block a twentieth as wide draws
+            // glyphs under a pixel across: none.
+            let narrow = latin_text(2 * 400);
+            let (rows, _) = long_scene(&narrow, 2, 1, &mut atlas);
+            assert!(rows.iter().all(Vec::is_empty), "{rows:?}");
+        }
+
+        #[test]
+        fn each_character_of_a_mixed_block_is_drawn_from_a_face_that_has_it() {
+            // `Hi ` then an emoji, in one block four cells wide at `s = 2`: the
+            // text is five cells, shrunk to four fifths. The emoji must be the
+            // colour glyph of the emoji face, in the cells the text gave it.
+            let (rows, cell_w) = long_scene("Hi \u{1F600}", 2, 4, &mut GlyphAtlas::new(512, 1024));
+            let drawn: Vec<[f32; 13]> = rows.into_iter().flatten().collect();
+            // The emoji is one glyph cut into a slice per row.
+            let colour: Vec<&[f32; 13]> = drawn.iter().filter(|i| i[12] > 0.5).collect();
+            assert!(!colour.is_empty(), "the emoji is drawn: {drawn:?}");
+            let (left, shrink) = (cell_w, 0.8_f32);
+            // Text columns 3 to 5, two block cells each, at the shrink.
+            let (from, to) = (
+                (3.0 * 2.0 * shrink).mul_add(cell_w, left),
+                (5.0 * 2.0 * shrink).mul_add(cell_w, left),
+            );
+            for slice in &colour {
+                let centre = slice[0] + slice[2] / 2.0;
+                assert!(
+                    centre > from && centre < to,
+                    "emoji centre {centre} not in {from}..{to}"
+                );
+            }
+            // `H` and `i` are drawn from the primary face, and the space is not.
+            let mut letters: Vec<i32> = drawn
+                .iter()
+                .filter(|i| i[12] < 0.5)
+                .map(|i| {
+                    <i32 as conv2::ApproxFrom<f32, conv2::RoundToNearest>>::approx_from(i[0])
+                        .unwrap()
+                })
+                .collect();
+            letters.sort_unstable();
+            letters.dedup();
+            assert_eq!(letters.len(), 2, "{letters:?}");
+        }
+
+        #[test]
+        fn a_shrunk_glyph_is_drawn_at_the_size_it_would_have_been_scaled_to() {
+            // `H` alone fills its cell at `s = 2`; two of them in the same
+            // block are shrunk to half. The first is half as tall, sits on
+            // the scaled baseline, and its bitmap was rasterised at the half
+            // size too (the atlas holds the size it is drawn at).
+            let measure = |text: &str| {
+                let mut atlas = GlyphAtlas::new(512, 1024);
+                let (rows, _) = long_scene(text, 2, 1, &mut atlas);
+                let first =
+                    |row: &Vec<[f32; 13]>| row.iter().copied().min_by(|a, b| a[0].total_cmp(&b[0]));
+                let slices: Vec<[f32; 13]> = rows.iter().filter_map(first).collect();
+                let top = slices.iter().map(|s| s[1]).fold(f32::MAX, f32::min);
+                let bottom = slices.iter().map(|s| s[1] + s[3]).fold(0.0, f32::max);
+                let bitmap_rows: f32 = slices.iter().map(|s| (s[7] - s[5]).abs()).sum();
+                (
+                    bottom - top,
+                    bottom,
+                    bitmap_rows * f32::from(u16::try_from(atlas.size()).unwrap()),
+                )
+            };
+            let (full_h, full_bottom, full_bitmap) = measure("H");
+            let (half_h, half_bottom, half_bitmap) = measure("HH");
+            assert!(
+                (half_h - full_h / 2.0).abs() <= 1.5,
+                "height {half_h} against {full_h}"
+            );
+            assert!(
+                (half_bottom - full_bottom / 2.0).abs() <= 1.5,
+                "bottom {half_bottom} against {full_bottom}"
+            );
+            assert!(
+                (half_bitmap - full_bitmap / 2.0).abs() <= 1.5,
+                "bitmap {half_bitmap} px against {full_bitmap} px"
+            );
+        }
+
         #[test]
         fn an_emoji_sequence_is_centred_in_its_own_cells_like_a_single_emoji() {
             // (text, the columns the text is `s = 2` blocks of, wide)
@@ -1191,19 +1426,26 @@ mod tests {
                 let run = s.lines[0].runs.iter().find(|r| r.block.is_some()).unwrap();
                 let (glyph, block) = (&run.glyphs[0], run.block.unwrap());
                 let mut atlas = GlyphAtlas::new(512, 1024);
+                // Glyphs are rasterised at the size they are drawn at.
+                let draw_px = <u16 as conv2::ApproxFrom<f32, conv2::RoundToNearest>>::approx_from(
+                    f32::from(block.size_px) * shrink,
+                )
+                .unwrap();
+                let size = f32::from(draw_px);
                 let entry = atlas
                     .get_or_insert(
                         GlyphKey {
                             glyph_id: glyph.glyph_id,
                             face_id: FaceId::Emoji,
-                            size_px: block.size_px,
+                            size_px: draw_px,
                         },
                         &fm,
                     )
                     .expect("the glyph rasterises")
                     .clone();
-                let expect_w = f32::from(entry.width) * s.cell_w / fb_w * shrink;
-                let expect_h = f32::from(entry.height) * s.cell_h / fb_h * shrink;
+                let bitmap_shrink = shrink * f32::from(block.size_px) / size;
+                let expect_w = f32::from(entry.width) * s.cell_w / fb_w * bitmap_shrink;
+                let expect_h = f32::from(entry.height) * s.cell_h / fb_h * bitmap_shrink;
                 let (a, b) = (&s.rows[0], &s.rows[1]);
                 let drawn_h: f32 = a.iter().chain(b).map(|i| i[3]).sum();
                 let drawn_w = a.iter().chain(b).map(|i| i[2]).fold(0.0, f32::max);
