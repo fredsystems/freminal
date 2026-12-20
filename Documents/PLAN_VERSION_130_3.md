@@ -1835,7 +1835,7 @@ requirements).**
 | FR3 | Receive           | Recursive listing; symlinks not followed and sent as symlinks; `fid`=client id, `st`=actual id, `pr`             | 102.15         |
 | FR4 | Receive           | The listing ends with `OK` carrying `n=` the home directory                                                      | 102.15         |
 | FR5 | Receive           | A listing error replies per client `fid` (for example `ENOENT`)                                                  | 102.15         |
-| FR6 | Receive           | Data by path; never for directories or absolute symlinks; one file at a time; 4096-byte chunks                   | 102.16         |
+| FR6 | Receive           | Data by path; never for directories (any symlink is served, R102.40); one file at a time; 4096-byte chunks       | 102.16, C19    |
 | FR7 | Receive           | A read error replies `EIO` for the file                                                                          | 102.16         |
 | FR8 | Receive           | `finish` ends the session                                                                                        | 102.16         |
 | FC1 | Cancel            | `cancel` drops the session at any time and replies `CANCELED`                                                    | 102.8          |
@@ -3017,8 +3017,25 @@ listed below.
      mtime kept, `text.txt` mode `0755` (setuid dropped by design).
   3. **Refusal.** Repeat step 2 and press Deny. Expect the kitten to report the refusal
      (`EPERM:User refused the transfer`) and nothing written.
-  4. **Bypass.** `kitten transfer -p interop-pw t/big.bin ~/ft-in/` runs with no prompt. A wrong
-     password (`-p nope`) shows the prompt.
+  4. **Bypass.** kitty's kitten cannot send a `sha256:` bypass (its `-p` needs kitty's
+     `KITTY_PUBLIC_KEY`), so `kitten transfer -p interop-pw …` is expected to fail before it
+     sends anything. Send one file with the spec's bypass from the shell instead, on this
+     machine, and print the replies:
+
+     ```sh
+     ftpw() { printf 'sha256:%s' "$(printf '%s;%s' "$1" "$2" | sha256sum | cut -d' ' -f1)" | base64 -w0; }
+     b64() { printf '%s' "$1" | base64 -w0; }
+     id=interop1
+     printf '\e]5113;ac=send;id=%s;pw=%s\e\\' "$id" "$(ftpw "$id" interop-pw)"
+     printf '\e]5113;ac=file;id=%s;fid=f1;n=%s\e\\' "$id" "$(b64 "$HOME/ft-in/bypass.txt")"
+     printf '\e]5113;ac=end_data;id=%s;fid=f1;d=%s\e\\' "$id" "$(b64 hello)"
+     printf '\e]5113;ac=finish;id=%s\e\\' "$id"
+     stty -echo; timeout 1 cat -v; stty echo
+     ```
+
+     Expect no prompt, replies `OK`, `STARTED` and `OK` (with `sz=5`), and `~/ft-in/bypass.txt`
+     holding `hello`. Run it again with `id=interop2` and `ftpw "$id" nope`: expect no prompt, a
+     refusal for the session, and no file written.
   5. **Compression.** `kitten transfer --compress=always t/text.txt ~/ft-in/c.txt` and
      `--compress=never`; both files match.
   6. **Deltas, download.** Change a few bytes in the middle of `t/big.bin`
@@ -3033,8 +3050,9 @@ listed below.
   9. **Cancel.** Start `kitten transfer t/big.bin ~/ft-in/cancel.bin` on a large file (use
      `head -c 2G /dev/zero` over ssh to slow it) and press Ctrl-C. Expect the kitten to exit,
      no `cancel.bin` and no leftover temporary file in `~/ft-in`, and the pane still usable.
-  10. **Policy off.** Set `kitty_file_transfer = "off"`, reload, repeat step 4. Expect
-      `EPERM:File transfer is disabled` and no prompt.
+  10. **Policy off.** Set `kitty_file_transfer = "off"`, reload, and repeat step 4's script with
+      the right password and a new `id`. Expect `EPERM:File transfer is disabled`, no prompt and
+      no file.
   11. **Outside HOME.** `kitten transfer t/text.txt /tmp/x.txt` is refused with
       `EPERM:Path not allowed`.
 
@@ -3176,6 +3194,61 @@ is fixed or becomes a scheduled `102.CN` entry.
       - `process_outputs_at_depth` −1,518,042 Ir;
       - `ansiparser_inner_csi` +750,000 Ir (untouched, layout);
       - the attention read about 1 Ir per output.
+- **Spec-conformance review (2026-12-19).** A `reviewer` compared the spec with the branch,
+  statement by statement. Every normative statement is implemented and tested, or recorded as a
+  divergence, except the findings below (R1–R10). Their dispositions:
+  - **R102.40 — An absolute symlink's target is sent (ruling, from the review's R1).** Spec line
+    174 says the client must not request absolute symlinks; lines 331–332 say the terminal must
+    send a symbolic link's target. kitty (the tie-breaker) serves any symlink, and its kitten
+    requests absolute ones, then waits for `end_data` and ignores status replies, so refusing
+    hangs `kitten transfer -d upload` on a tree holding one. The terminal therefore sends the
+    target text of any listed symlink. Nothing is followed: only the link's own text is read,
+    after the same identity re-check. FR6's "never for absolute symlinks" is withdrawn. Fixed by
+    102.C19.
+  - **R102.41 — Recorded divergences (from the review's R5, R7, R8, R10 and two more).** Each
+    is kept, for the reason given (differs from kitty):
+    - A `pw` arriving when no password is configured shows the prompt; kitty refuses without
+      asking. Asking is the safer of the two and costs a legitimate client nothing.
+    - A listed symlink's `d` is matched by its lexical target; kitty uses `realpath`, which
+      follows links, and the listing never follows one. A chain of links, or `..` through a
+      symlinked directory, gets no `d`; the client then creates the link from its target text,
+      which is correct.
+    - One inode reached through two requested paths is listed twice as `regular`, not once plus
+      a `link`. The client receives the bytes twice; the result is the same files.
+    - With HOME unknown the closing `OK` carries an empty `n`. Every HOME-relative spec has
+      failed by then; there is no true value to send.
+    - A capped listing ends with `EINVAL:Too many files` instead of `OK` (Q102.5); kitty has no
+      cap.
+  - **102.C19 — Absolute symlinks are refused in the receive direction.** *Surface:* the
+    review's R1 (blocking, interop). *Impact:* `kitten transfer -d upload` hangs on a tree with
+    an absolute symlink. *Fix:* serve any listed symlink's target text (R102.40), in
+    `receive.rs` `plan_data` and `link_text`; the request stays refused for directories and
+    hard-link entries. *Verification:* the refusal test becomes a test that an absolute symlink
+    arrives as its target text, plain and zlib; a swapped link is still refused. *Scheduling:*
+    this task, next.
+  - **102.C20 — A session can expire while the terminal is streaming.** *Surface:* the review's
+    R2. Only a client command refreshes a session, so a receive-direction file or a long
+    signature that streams for longer than `FT_IDLE_EXPIRY` without a client command is dropped
+    without a word. kitty counts its own writes as activity. *Fix:* the session's activity time
+    is refreshed whenever its paced source emits a reply. *Verification:* a test (with the
+    injected clock the expiry tests use) that a session streaming past `FT_IDLE_EXPIRY` is not
+    dropped, and that one silent in both directions still is. *Scheduling:* this task, after
+    102.C19.
+  - **102.C21 — Small metadata gaps.** *Surface:* the review's R4, R6, R9 and the atime note.
+    *Fix:*
+    - Windows: a symlink's target text sent in the receive direction uses `/` (spec line 280),
+      as the send direction already does.
+    - A listed directory carries its `st_size` in `sz`, as kitty does.
+    - An absolute name spelled with HOME's canonical form (HOME itself a symlink) is inside
+      HOME: the HOME check accepts HOME as given or canonicalised.
+    - A received regular file gets its atime set to the given mtime too, as symlinks already
+      do and as kitty does.
+
+    *Verification:* a unit test per item (the Windows mapping as a pure function on every
+    platform). *Scheduling:* this task, after 102.C20.
+  - **The review's R3 (interop steps).** kitty's kitten cannot send a `sha256:` bypass (its `-p`
+    needs kitty's `KITTY_PUBLIC_KEY`), and a wrong `sha256:` value is refused without a prompt.
+    Steps 4 and 10 of 102.21 are rewritten to send the bypass from a shell script.
 
 ## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, not started)
 
