@@ -140,6 +140,13 @@ impl ClusterTable {
     /// empty or longer than [`MAX_MULTICELL_TEXT_BYTES`], when adding it would
     /// take the multicell text past [`MAX_MULTICELL_TABLE_BYTES`], or when the
     /// entry count would no longer fit.
+    ///
+    /// Like every entry in this table, block text is never reclaimed: each
+    /// distinct text a session draws stays counted against the budget. A
+    /// program that redraws a long block with ever-changing text, such as a
+    /// clock with an explicit width updating every second, eventually exhausts
+    /// it, and from then on new block texts longer than an inline cluster are
+    /// dropped (an ordinary cluster falls back to U+FFFD instead).
     pub fn intern_multicell(&mut self, text: &str) -> Option<ClusterId> {
         if let Some(id) = self.ids.get(text) {
             return Some(*id);

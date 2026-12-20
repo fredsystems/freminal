@@ -3216,6 +3216,13 @@ Where freminal differs from kitty:
   kitty outlines one cell.
 - **Double-width lines.** Kitty has no DECDWL or DECDHL. Freminal ignores a scaled block written
   on a double-width line, and a double-width line erases blocks that touch it.
+- **A session limit on block text.** Block text longer than an inline cluster is stored in the
+  pane's cluster table, which has a 256 KiB budget for block text and never frees entries. Each
+  distinct text a session draws counts against the budget for good. A program that keeps
+  redrawing a block with changing text, such as a clock with an explicit width updating every
+  second, can use it up after a few hours. From then on, new long block texts are dropped,
+  while blocks already on screen keep drawing. Kitty has no such limit. Reclaiming unused
+  entries, for block text and ordinary clusters alike, is Task 193.
 
 Where freminal follows kitty rather than the spec text:
 

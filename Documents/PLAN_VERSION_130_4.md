@@ -11,6 +11,7 @@ Tasks 142–145 (unscroll, DECCARA/DECSACE, colour control and the colour stack,
 shell-integration compatibility), 180 (tab groups) and 181 (shell prompt after Reset
 Terminal) moved here from v0.13.2 on 2026-12-14, when v0.13.2 was re-scoped. Task 189 and the
 kitty 1.0 watch (Tasks 190–192, TENTATIVE) were added on 2026-12-18 from the kitty re-audit.
+Task 193 (cluster-table reclamation) was added on 2026-12-19 from Task 104's review.
 Every task is an enriched stub, decomposed at activation.
 
 ## Tasks
@@ -28,6 +29,7 @@ Every task is an enriched stub, decomposed at activation.
 | 190 | Kitty 1.0 Input Protocols             | v0.13.4   | L     | Tentative | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering          | v0.13.4   | XL    | Tentative | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions             | v0.13.4   | M     | Tentative | kitty 1.0; 105, 135                |
+| 193 | Cluster and Block-Text Reclamation    | v0.13.4   | L     | Stub      | 104                                |
 
 ---
 
@@ -280,6 +282,64 @@ stack's pins).
 
 - Whether a platform fallback (for example xkb state on Linux) is worth it before winit
   ships. It may need `unsafe`, which needs explicit maintainer approval.
+
+---
+
+## Task 193 — Cluster and Block-Text Table Reclamation (stub, v0.13.4)
+
+**Goal.** Free the entries of a pane's cluster table that no row uses any more, so a
+long session never runs out of room for grapheme clusters or text sizing block text. Added on
+2026-12-19 by maintainer ruling, from Task 104's review (104.19, finding R4; entry 104.C21).
+
+**Problem.**
+
+- The cluster table (`freminal-common/src/buffer_states/cluster_table.rs`) is append-only and
+  deduplicated by design: it never shrinks.
+- Every distinct multi-code-point cluster, and every distinct block text longer than an inline
+  cluster, stays counted for the life of the pane. Block text has its own 256 KiB budget
+  (`MAX_MULTICELL_TABLE_BYTES`), and the entry count is shared.
+- When the table is full the two kinds fail differently:
+  - an ordinary cluster falls back to U+FFFD;
+  - a block's text is dropped and the block vanishes.
+- A realistic trigger: a program that redraws a 20-byte `w≠0` clock every second runs out after
+  about 13 000 distinct texts (a few hours). Every mark attached to a long block also interns a
+  whole new copy of its text.
+- Task 104 documents the limit (the code comment on `intern_multicell`,
+  `KITTY_PROTOCOL_REFERENCE.md`'s text-sizing differences list, `docs/kitty-protocols.md`).
+
+**Where ids live** (any sweep has to see all of them):
+
+- live cells;
+- `CompactRow` bytes;
+- LZ4-compressed scrollback blocks;
+- `Arc` snapshots the GUI holds, which read the table through `ClusterTableView`;
+- saved cursor and other saved state.
+
+**Likely design: option (a), reference counts or a generation mark at the idle tick.**
+
+- Mark every id that a row on screen or in the scrollback uses, and free the rest.
+- Costs:
+  - A pass that decompresses all compressed scrollback (or a per-block id summary, written at
+    compression time, so the pass can skip decompression).
+  - A GUI snapshot epoch, so an id is not reused while a snapshot that names it is still
+    held.
+  - Id reuse must not change the meaning of a cell that survives the sweep.
+- It runs on the PTY thread's existing idle tick, and must add no per-cell cost to the
+  ordinary write path.
+
+**Recorded alternatives.**
+
+- (b) Block text in its own table, freed on RIS, ED 3 or empty scrollback. Simple, but it does
+  not help a long session, and it leaves ordinary clusters unchanged.
+- (c) A per-pane cap with an eviction policy for `w≠0` texts. This needs a decision on what an
+  evicted block shows.
+
+**Open questions (decide at activation).**
+
+- Whether the sweep frees ids eagerly or only when the table is near full.
+- Whether block text should fall back to something visible, as U+FFFD does for clusters, while
+  the budget is exhausted.
+- Benchmarks: the idle compaction and compression ticks (`freminal-bench-table`) gate the sweep.
 
 ---
 
