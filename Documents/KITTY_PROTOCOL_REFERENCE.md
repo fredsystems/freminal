@@ -3120,7 +3120,14 @@ Caps and resources:
   on a file's first data packet, not at `STARTED`, so a 10,000-file transfer cannot
   exhaust the process's descriptors. A packet that would open a 17th fails that file with
   `EINVAL:Too many files`. kitty has no such cap; the kitten sends one file's data at a time.
-- **rsync copy cap.** A signature held in memory is capped at 64 MiB. A delta has no total
+- **rsync copy cap.** The signatures held in memory are capped at 64 MiB of signature
+  stream for the whole pane, not per session: every receive session of a pane draws on one
+  budget, takes what it holds from it when a signature's first packet arrives, and gives it
+  back when that file's delta has been sent or failed, or when the session ends in any way.
+  A packet that does not fit in what is left fails that file with `EINVAL:Signature too
+  large`. Each 20 bytes of signature stream become a 16-byte table entry, so the pane's worst
+  case is 64 MiB of stream, which parses to at most 51.2 MiB of entries (the entry vector's
+  spare capacity can double that while a signature is still arriving). A delta has no total
   byte cap, but the bytes it copies from the old file may not exceed 16 times the old
   file's size plus 64 MiB plus the literal bytes received; past that the file fails with
   `EINVAL`, the session's other files are unaffected, and sending that file again without
@@ -3129,8 +3136,14 @@ Caps and resources:
   matched block as a separate op, so the allowance is needed for legitimate repetitive
   content.
 - **Listing caps:** 10,000 files per send session, 1,024 requested paths and 100,000
-  listing entries (and 64 MiB of path text) per receive session. A capped listing ends
-  with `EINVAL:Too many files` instead of `OK`; kitty has no cap.
+  listing entries per receive session. The memory of the listings is capped at 64 MiB for
+  the whole pane, shared by its receive sessions: each admitted entry is charged its path
+  bytes plus a fixed cost for its record and its slot in the path index (the size of the
+  entry record plus 8 bytes, 136 bytes on 64-bit Linux), so many tiny names are
+  cut by that cost and long paths by their text. A listing that is walked while others hold
+  memory gets only the room that is left, and gives its share back when its session ends. A
+  capped listing ends with `EINVAL:Too many files` instead of `OK`; kitty has no cap. The
+  pane's worst case for listings is that 64 MiB budget, however many sessions hold one.
 - A large delta copy holds the pane's output (and pauses reads from the child) instead of
   blocking the thread; kitty applies each packet synchronously.
 

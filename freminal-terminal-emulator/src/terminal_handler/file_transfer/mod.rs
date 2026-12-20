@@ -28,6 +28,7 @@
 //! the paths a receive session may name are capped, and nothing a command
 //! carries (an id, a name, data, the bypass password) is ever logged.
 
+mod budget;
 mod bypass;
 mod commit;
 mod fs_links;
@@ -47,6 +48,7 @@ mod expiry_tests;
 
 use std::time::{Duration, Instant};
 
+use budget::{BudgetHold, ByteBudget};
 use bypass::{BypassOutcome, check_bypass};
 use freminal_common::{
     buffer_states::{
@@ -57,7 +59,7 @@ use freminal_common::{
     config::FileTransferPassword,
     host_capabilities::FileTransferPolicy,
 };
-use fs_read::ListingLimits;
+use fs_read::{ListingLimits, MAX_FT_LISTING_MEMORY_BYTES};
 use fs_write::DestinationRoot;
 use receive::ListingJob;
 use refusals::RefusalReplies;
@@ -322,6 +324,7 @@ fn begin_accepted(
     session: &mut Session,
     fixed_root: Option<&DestinationRoot>,
     limits: ListingLimits,
+    hold: BudgetHold,
 ) {
     session.accept(fixed_root);
     ctx.reply(
@@ -329,7 +332,7 @@ fn begin_accepted(
         session.quiet,
         status_reply(&session.id, FtStatus::Ok),
     );
-    if let Some(job) = session.take_listing_job(resolve_root(fixed_root), limits) {
+    if let Some(job) = session.take_listing_job(resolve_root(fixed_root), limits, hold) {
         ctx.queue_listing(session.key, job);
     }
 }
@@ -349,7 +352,7 @@ fn announced_specs(size: Option<i64>) -> Result<usize, FtError> {
 ///
 /// Terminal-scoped and not reset: a transfer is not screen state, so RIS and
 /// DECSTR leave it running.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct FileTransfers {
     /// At most [`MAX_FT_SESSIONS_PER_DIRECTION`] per direction.
     sessions: Vec<Session>,
@@ -359,9 +362,25 @@ pub struct FileTransfers {
     fixed_root: Option<DestinationRoot>,
     /// The caps a receive listing is held to; the defaults except in tests.
     listing_limits: ListingLimits,
-    /// The most bytes of rsync signature a receive session holds, set only by
-    /// tests; `None` means [`rsync::MAX_FT_RSYNC_STREAM_BYTES`].
-    signature_cap: Option<u64>,
+    /// The bytes of path text and entry records all the receive listings of this terminal hold
+    /// together: [`fs_read::MAX_FT_LISTING_MEMORY_BYTES`] except in tests.
+    listing_budget: ByteBudget,
+    /// The bytes of rsync signature all the receive sessions of this terminal
+    /// hold together: [`rsync::MAX_FT_RSYNC_STREAM_BYTES`] except in tests.
+    signature_budget: ByteBudget,
+}
+
+impl Default for FileTransfers {
+    fn default() -> Self {
+        Self {
+            sessions: Vec::new(),
+            next_key: 0,
+            fixed_root: None,
+            listing_limits: ListingLimits::default(),
+            listing_budget: ByteBudget::new(MAX_FT_LISTING_MEMORY_BYTES),
+            signature_budget: ByteBudget::new(MAX_FT_RSYNC_STREAM_BYTES),
+        }
+    }
 }
 
 impl FileTransfers {
@@ -474,9 +493,7 @@ impl FileTransfers {
             tracing::debug!("OSC 5113 session keys exhausted; start ignored");
             return;
         };
-        let replies = SessionReplies::with_signature_cap(
-            self.signature_cap.unwrap_or(MAX_FT_RSYNC_STREAM_BYTES),
-        );
+        let replies = SessionReplies::with_signature_budget(&self.signature_budget);
         let started = ctx
             .paced
             .start(ProtocolOwner::FileTransfer(key), Box::new(replies));
@@ -704,7 +721,13 @@ impl FileTransfers {
         // has become something else since.
         session.resolve_specs(resolve_root(self.fixed_root.as_ref()).as_ref());
         if session.prompt == PromptRule::Bypassed {
-            begin_accepted(ctx, session, self.fixed_root.as_ref(), self.listing_limits);
+            begin_accepted(
+                ctx,
+                session,
+                self.fixed_root.as_ref(),
+                self.listing_limits,
+                self.listing_budget.hold(),
+            );
             return;
         }
         let specs = session.take_specs();
@@ -743,7 +766,13 @@ impl FileTransfers {
         }
         match outcome {
             ConsentOutcome::Allowed => {
-                begin_accepted(ctx, session, self.fixed_root.as_ref(), self.listing_limits);
+                begin_accepted(
+                    ctx,
+                    session,
+                    self.fixed_root.as_ref(),
+                    self.listing_limits,
+                    self.listing_budget.hold(),
+                );
             }
             ConsentOutcome::Refused | ConsentOutcome::NotAsked => {
                 let error = match outcome {
@@ -818,27 +847,32 @@ impl TerminalHandler {
         self.file_transfers.fixed_root = DestinationRoot::new(home);
     }
 
-    /// Hold receive listings from now on to at most `max_entries` entries and
-    /// `max_path_bytes` bytes of path text, instead of the real caps. For
-    /// tests: a tree large enough to reach the real caps is not practical.
+    /// Hold receive listings from now on to at most `max_entries` entries each
+    /// and `max_bytes` bytes of path text and entry records in all, instead of
+    /// the real caps (see [`Self::file_transfer_listing_entry_cost`]). For tests: a tree large enough to reach the real caps is not
+    /// practical. Listings that already exist keep the budget they drew from.
     #[cfg(any(test, feature = "test-utils"))]
-    pub const fn set_file_transfer_listing_limits(
-        &mut self,
-        max_entries: usize,
-        max_path_bytes: usize,
-    ) {
-        self.file_transfers.listing_limits = ListingLimits {
-            max_entries,
-            max_path_bytes,
-        };
+    pub fn set_file_transfer_listing_limits(&mut self, max_entries: usize, max_bytes: usize) {
+        self.file_transfers.listing_limits = ListingLimits { max_entries };
+        self.file_transfers.listing_budget =
+            ByteBudget::new(u64::try_from(max_bytes).unwrap_or(u64::MAX));
     }
 
-    /// Hold the rsync signatures of receive sessions started from now on to
-    /// `cap` bytes in all, instead of the real cap. For tests: sending a
-    /// signature as large as the real cap is slow.
+    /// What a listed entry costs the listing budget besides its path bytes.
+    /// For tests that size the budget exactly.
     #[cfg(any(test, feature = "test-utils"))]
-    pub const fn set_file_transfer_signature_cap(&mut self, cap: u64) {
-        self.file_transfers.signature_cap = Some(cap);
+    #[must_use]
+    pub fn file_transfer_listing_entry_cost() -> u64 {
+        fs_read::entry_record_bytes()
+    }
+
+    /// Hold the rsync signatures of all receive sessions started from now on
+    /// to `cap` bytes together, instead of the real cap. For tests: sending a
+    /// signature as large as the real cap is slow. Sessions that already
+    /// exist keep the budget they drew from.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn set_file_transfer_signature_cap(&mut self, cap: u64) {
+        self.file_transfers.signature_budget = ByteBudget::new(cap);
     }
 
     /// Whether a delta packet is partly applied, so that the program's output

@@ -29,6 +29,7 @@ use freminal_common::buffer_states::{
 
 use super::{
     FT_IDLE_EXPIRY,
+    budget::{BudgetHold, ByteBudget},
     fs_read::{Listing, ListingLimits, ResolvedRequest, look_at_request},
     fs_write::DestinationRoot,
     receive::{
@@ -285,11 +286,13 @@ impl Session {
     /// asked for, taken out of the session. `None` for any other session.
     ///
     /// `root` is where `~` and relative names start, and `limits` are the caps
-    /// the listing is held to.
+    /// the listing is held to, `hold` drawing its path text from the pane's
+    /// budget.
     pub fn take_listing_job(
         &mut self,
         root: Option<DestinationRoot>,
         limits: ListingLimits,
+        hold: BudgetHold,
     ) -> Option<ListingJob> {
         if self.direction != FtDirection::Receive
             || !matches!(self.state, SessionState::Accepted { .. })
@@ -302,6 +305,7 @@ impl Session {
             self.take_specs(),
             root,
             limits,
+            hold,
         ))
     }
 }
@@ -480,12 +484,12 @@ pub struct SessionReplies {
     /// The ids the client has asked for data under.
     data_requests: DataRequests,
     /// Bytes of signature the session's data jobs hold in memory, from the
-    /// first packet of each until the job ends. A signature is held until its
-    /// delta has been sent, and any number may be waiting at once, so the
-    /// total is capped like one.
-    signature_held: u64,
-    /// The most bytes of signature the session holds in all.
-    signature_cap: u64,
+    /// first packet of each until the job ends, taken from the pane's
+    /// signature budget. A signature is held until its delta has been sent,
+    /// and any number may be waiting at once across all of the pane's
+    /// sessions, so the total is capped like one. Whatever the session still
+    /// holds goes back when the source is dropped.
+    signature: BudgetHold,
     /// Where each queued data job is, by its `fid`, as a count from the first
     /// item ever queued (see [`Self::taken`]). A packet of a signature finds
     /// its job here instead of scanning a queue that may hold thousands.
@@ -500,20 +504,19 @@ impl SessionReplies {
     /// An empty, open source.
     #[must_use]
     pub fn new() -> Self {
-        Self::with_signature_cap(MAX_FT_RSYNC_STREAM_BYTES)
+        Self::with_signature_budget(&ByteBudget::new(MAX_FT_RSYNC_STREAM_BYTES))
     }
 
-    /// An empty, open source whose signatures may hold `signature_cap` bytes
-    /// in all.
+    /// An empty, open source whose signatures are taken from `budget`, which
+    /// the pane's other sessions share.
     #[must_use]
-    pub fn with_signature_cap(signature_cap: u64) -> Self {
+    pub fn with_signature_budget(budget: &ByteBudget) -> Self {
         Self {
             queue: VecDeque::new(),
             intake: ReplyIntake::Open,
             listing: None,
             data_requests: DataRequests::default(),
-            signature_held: 0,
-            signature_cap,
+            signature: budget.hold(),
             data_slots: HashMap::new(),
             taken: 0,
         }
@@ -606,7 +609,7 @@ impl SessionReplies {
                         quiet,
                         position,
                         command.compression,
-                        self.signature_cap,
+                        self.signature.cap(),
                     ),
                 };
                 self.push_data(fid, job);
@@ -633,7 +636,8 @@ impl SessionReplies {
             FtAction::EndData => FtDataEnd::Last,
             _ => FtDataEnd::More,
         };
-        let room = self.signature_cap.saturating_sub(self.signature_held);
+        // The room is the pane's: what its other sessions hold is gone from it.
+        let room = self.signature.room();
         let Some(job) = self.collecting_job(fid) else {
             tracing::debug!("OSC 5113 data for a file that is not waiting for a signature");
             return;
@@ -641,10 +645,9 @@ impl SessionReplies {
         let before = job.signature_held();
         let intake = job.take_signature(&command.data, end, room);
         let after = job.signature_held();
-        self.signature_held = self
-            .signature_held
-            .saturating_sub(before)
-            .saturating_add(after);
+        // The job took no more than `room`, so the charge fits.
+        self.signature.release(before);
+        self.signature.charge(after);
         if intake == SignatureIntake::Refused {
             tracing::debug!("OSC 5113 a signature was refused");
         }
@@ -653,12 +656,15 @@ impl SessionReplies {
     /// Drop every signature, started or not, closing the file of the one being
     /// streamed, every data job (with the signature it was collecting or
     /// holding), and every listing that has not finished. Replies already
-    /// queued are kept, in order.
+    /// queued are kept, in order. What the session held of the pane's budgets
+    /// goes back: the signatures and the finished listing, which nothing can
+    /// ask about once the data jobs are gone.
     pub fn drop_jobs(&mut self) {
         self.queue
             .retain(|item| matches!(item, ReplyItem::Reply(_)));
         self.data_slots.clear();
-        self.signature_held = 0;
+        self.signature.release_all();
+        self.listing = None;
     }
 
     /// Accept no more work: the source ends once its queue drains.
@@ -667,8 +673,8 @@ impl SessionReplies {
     }
 
     /// A data job has ended: the session no longer holds its signature.
-    const fn release_signature(&mut self, job: &DataJob) {
-        self.signature_held = self.signature_held.saturating_sub(job.signature_held());
+    fn release_signature(&mut self, job: &DataJob) {
+        self.signature.release(job.signature_held());
     }
 
     /// The next reply of a signature, which was taken off the front of the
@@ -801,7 +807,7 @@ mod tests {
     #[test]
     fn a_new_source_holds_signatures_to_the_protocol_cap() {
         assert_eq!(
-            SessionReplies::new().signature_cap,
+            SessionReplies::new().signature.cap(),
             MAX_FT_RSYNC_STREAM_BYTES,
             "64 MiB"
         );
@@ -819,7 +825,7 @@ mod tests {
         command.file_id = None;
         replies.signature_packet(&command);
 
-        assert_eq!(replies.signature_held, 0);
+        assert_eq!(replies.signature.held(), 0);
         assert!(replies.queue.is_empty());
     }
 

@@ -42,38 +42,50 @@ use freminal_common::buffer_states::{
 #[cfg(unix)]
 use super::super::host_fs::FileIdentity;
 use super::super::host_fs::is_refused_kitty_path;
+use super::budget::BudgetHold;
 #[cfg(any(windows, test))]
 use super::fs_write::windows_native_name_refused;
 use super::fs_write::{DestinationRoot, lexical_target};
 
 /// The most entries one listing holds. Every entry is kept in memory until the
-/// listing has been sent, so the walk stops here; a walk that would go past it
+/// listing has been sent, so the walk stops here (the pane's byte budget may stop it sooner); a walk that would go past it
 /// ends the listing with an error.
 pub const MAX_FT_LISTING_ENTRIES: usize = 100_000;
 
-/// The most bytes of path text one listing holds. An entry's path can be 4096
-/// bytes, so the entry cap alone would allow hundreds of megabytes.
-pub const MAX_FT_LISTING_BYTES: usize = 64 * 1024 * 1024;
+/// The most bytes of path text and entry records all the listings of one pane
+/// hold together. An entry's path can be 4096 bytes and its record is a
+/// hundred bytes or more, so the entry cap alone would allow hundreds of
+/// megabytes, and several sessions each held to the cap alone would hold that
+/// many times over. Each admitted entry is charged its path bytes plus
+/// [`entry_record_bytes`].
+pub const MAX_FT_LISTING_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
+
+/// What an entry costs besides its path text: its [`ListedEntry`] record and
+/// its slot in the listing's path index.
+#[must_use]
+pub fn entry_record_bytes() -> u64 {
+    let record = u64::value_from(std::mem::size_of::<ListedEntry>()).unwrap_or(u64::MAX);
+    let slot = u64::value_from(std::mem::size_of::<usize>()).unwrap_or(u64::MAX);
+    record.saturating_add(slot)
+}
 
 /// About how many filesystem calls one pump of a listing makes before it gives
 /// the thread back. A call on a slow or network filesystem can block, so the
 /// work between two yields is bounded by calls, not by output bytes.
 pub const FT_LISTING_STEPS_PER_PUMP: usize = 512;
 
-/// The caps a listing is held to.
+/// The caps a listing is held to besides the pane's byte budget (see
+/// [`MAX_FT_LISTING_MEMORY_BYTES`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListingLimits {
     /// The most entries.
     pub max_entries: usize,
-    /// The most bytes of path text across all entries.
-    pub max_path_bytes: usize,
 }
 
 impl Default for ListingLimits {
     fn default() -> Self {
         Self {
             max_entries: MAX_FT_LISTING_ENTRIES,
-            max_path_bytes: MAX_FT_LISTING_BYTES,
         }
     }
 }
@@ -137,6 +149,9 @@ pub struct Listing {
     /// The positions of `entries`, ordered by path, so a request can find its
     /// entry without a walk through all of them.
     by_path: Vec<usize>,
+    /// The path text and records of `entries`, taken from the pane's byte budget and given
+    /// back when the listing is dropped.
+    hold: BudgetHold,
 }
 
 impl Listing {
@@ -173,6 +188,7 @@ impl std::fmt::Debug for Listing {
             .field("entries", &self.entries.len())
             .field("failed", &self.failed.len())
             .field("completeness", &self.completeness)
+            .field("path_bytes", &self.hold.held())
             .finish_non_exhaustive()
     }
 }
@@ -746,8 +762,9 @@ pub struct Traversal {
     /// The directories being walked, outermost first.
     stack: Vec<Frame>,
     entries: Vec<ListedEntry>,
-    /// Bytes of path text in `entries`.
-    path_bytes: usize,
+    /// Bytes of path text and entry records in `entries`, taken from the
+    /// pane's budget.
+    hold: BudgetHold,
     /// Names read from directories and not yet visited. They count against the
     /// entry cap before they are entries, so a huge directory is refused as it
     /// is read instead of after it has all been held.
@@ -758,15 +775,27 @@ pub struct Traversal {
 }
 
 impl Traversal {
-    /// A walk with nothing to walk yet, held to `limits`.
+    /// A walk with nothing to walk yet, held to `limits` and to the default
+    /// byte cap on a budget of its own.
+    #[cfg(test)]
     #[must_use]
     pub fn new(limits: ListingLimits) -> Self {
+        Self::with_hold(
+            limits,
+            super::budget::ByteBudget::new(MAX_FT_LISTING_MEMORY_BYTES).hold(),
+        )
+    }
+
+    /// A walk with nothing to walk yet, held to `limits` and to the room
+    /// `hold`'s budget has left: it takes the path text it lists from `hold`.
+    #[must_use]
+    pub fn with_hold(limits: ListingLimits, hold: BudgetHold) -> Self {
         Self {
             limits,
             roots: VecDeque::new(),
             stack: Vec::new(),
             entries: Vec::new(),
-            path_bytes: 0,
+            hold,
             pending_names: 0,
             failed: Vec::new(),
             hard_links: HardLinks::default(),
@@ -940,7 +969,6 @@ impl Traversal {
         } else {
             None
         };
-        self.path_bytes += path.as_os_str().len();
         if let Some(reader) = reader {
             self.stack.push(Frame {
                 directory: index,
@@ -969,11 +997,16 @@ impl Traversal {
         Ok(())
     }
 
-    /// Check that an entry for `path` fits the caps, and stop the walk when it
-    /// does not.
+    /// Check that an entry for `path` fits the caps, take its path text from
+    /// the budget, and stop the walk when either does not allow it.
+    ///
+    /// Nothing after this can refuse the entry, so what is taken is held by
+    /// an entry that will be listed.
     fn admit(&mut self, path: &Path) -> Result<(), Skip> {
-        let bytes = self.path_bytes.saturating_add(path.as_os_str().len());
-        if self.entries.len() >= self.limits.max_entries || bytes > self.limits.max_path_bytes {
+        let bytes = u64::value_from(path.as_os_str().len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(entry_record_bytes());
+        if self.entries.len() >= self.limits.max_entries || self.hold.try_take(bytes).is_err() {
             self.completeness = Completeness::Truncated;
             return Err(Skip::Capped);
         }
@@ -991,7 +1024,7 @@ impl Traversal {
             "OSC 5113 listing: {} entries, {} failed requests, {} path bytes",
             self.entries.len(),
             self.failed.len(),
-            self.path_bytes
+            self.hold.held()
         );
         let mut by_path: Vec<usize> = (0..self.entries.len()).collect();
         by_path.sort_unstable_by(|&a, &b| {
@@ -1003,6 +1036,7 @@ impl Traversal {
             failed: self.failed,
             completeness: self.completeness,
             by_path,
+            hold: self.hold,
         }
     }
 }
@@ -1043,6 +1077,7 @@ fn link_symlink_targets(entries: &mut [ListedEntry]) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::budget::ByteBudget;
     use super::*;
     use freminal_common::test_temp::tempdir;
 
@@ -1803,10 +1838,7 @@ mod tests {
     fn the_entry_cap_stops_the_walk_one_past_it_and_not_at_it() {
         let home = tempdir().expect("home");
         let top = directory_of(home.path(), 9);
-        let limits = |max_entries| ListingLimits {
-            max_entries,
-            ..ListingLimits::default()
-        };
+        let limits = |max_entries| ListingLimits { max_entries };
 
         let at = walk_with(limits(10), &[&top]);
         assert_eq!(at.entries.len(), 10);
@@ -1823,40 +1855,94 @@ mod tests {
         let home = tempdir().expect("home");
         let top = directory_of(home.path(), 4);
 
-        let listing = walk_with(
-            ListingLimits {
-                max_entries: 7,
-                ..ListingLimits::default()
-            },
-            &[&top, &top],
-        );
+        let listing = walk_with(ListingLimits { max_entries: 7 }, &[&top, &top]);
 
         assert_eq!(listing.completeness, Completeness::Truncated);
         assert_eq!(listing.entries.len(), 7);
         assert!(listing.failed.is_empty(), "a cap is not a missing path");
     }
 
-    #[test]
-    fn the_path_byte_cap_stops_the_walk_one_byte_past_it_and_not_at_it() {
-        let home = tempdir().expect("home");
-        let top = directory_of(home.path(), 3);
-        let all: usize = walk(&[&top])
+    /// Walk `top` against a pane budget of `cap` bytes.
+    fn walk_within(top: &Path, cap: u64) -> Listing {
+        let mut traversal =
+            Traversal::with_hold(ListingLimits::default(), ByteBudget::new(cap).hold());
+        traversal.add_root(0, top.to_path_buf());
+        let mut budget = StepBudget::new(usize::MAX);
+        assert_eq!(traversal.advance(&mut budget), Advance::Finished);
+        traversal.finish()
+    }
+
+    /// What the first `count` entries of `listing` are charged: each one's
+    /// path bytes plus the fixed per-entry cost.
+    fn charged(listing: &Listing, count: usize) -> u64 {
+        listing
             .entries
             .iter()
-            .map(|entry| entry.path.as_os_str().len())
-            .sum();
-        let limits = |max_path_bytes| ListingLimits {
-            max_path_bytes,
-            ..ListingLimits::default()
-        };
+            .take(count)
+            .map(|entry| {
+                u64::value_from(entry.path.as_os_str().len()).expect("fits") + entry_record_bytes()
+            })
+            .sum()
+    }
 
-        let at = walk_with(limits(all), &[&top]);
+    #[test]
+    fn the_byte_budget_stops_the_walk_one_byte_past_it_and_not_at_it() {
+        let home = tempdir().expect("home");
+        let top = directory_of(home.path(), 3);
+        // The directory and three files: four entries, each charged its path
+        // bytes plus the record cost.
+        let all = charged(&walk(&[&top]), 4);
+
+        let at = walk_within(&top, all);
         assert_eq!(at.entries.len(), 4);
         assert_eq!(at.completeness, Completeness::Complete);
 
-        let over = walk_with(limits(all - 1), &[&top]);
+        let over = walk_within(&top, all - 1);
         assert_eq!(over.completeness, Completeness::Truncated);
         assert_eq!(over.entries.len(), 3, "the last entry did not fit");
+    }
+
+    #[test]
+    fn many_tiny_names_are_cut_by_the_record_cost_and_not_the_path_text() {
+        let home = tempdir().expect("home");
+        let top = directory_of(home.path(), 10);
+        let listed = walk(&[&top]);
+        assert_eq!(listed.entries.len(), 11);
+        let path_text: u64 = listed
+            .entries
+            .iter()
+            .map(|entry| u64::value_from(entry.path.as_os_str().len()).expect("fits"))
+            .sum();
+        // A budget that holds three entries whole: the directory and two files.
+        let three = charged(&listed, 3);
+        assert!(
+            path_text <= three,
+            "the path text of all eleven ({path_text}) fits in {three}, so only the records cut"
+        );
+
+        let cut = walk_within(&top, three);
+
+        assert_eq!(cut.completeness, Completeness::Truncated);
+        assert_eq!(cut.entries.len(), 3);
+    }
+
+    #[test]
+    fn a_dropped_listing_gives_its_path_text_back_to_the_budget() {
+        let home = tempdir().expect("home");
+        let top = directory_of(home.path(), 3);
+        let budget = ByteBudget::new(MAX_FT_LISTING_MEMORY_BYTES);
+        let mut traversal = Traversal::with_hold(ListingLimits::default(), budget.hold());
+        traversal.add_root(0, top);
+        let mut steps = StepBudget::new(usize::MAX);
+        assert_eq!(traversal.advance(&mut steps), Advance::Finished);
+
+        let listing = traversal.finish();
+        assert!(
+            budget.room() < MAX_FT_LISTING_MEMORY_BYTES,
+            "the text is held"
+        );
+        drop(listing);
+        assert_eq!(budget.room(), MAX_FT_LISTING_MEMORY_BYTES);
     }
 
     #[test]

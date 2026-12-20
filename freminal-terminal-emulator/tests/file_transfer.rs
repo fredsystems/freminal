@@ -4071,18 +4071,23 @@ mod listing {
     }
 
     #[test]
-    fn the_path_byte_cap_stops_the_listing_one_byte_past_it() {
-        // `d` and two of its files fit; the third file does not.
+    fn the_listing_byte_budget_stops_the_listing_one_byte_past_it() {
+        // Each entry is charged its path bytes plus a fixed cost for its
+        // record. `d` and two of its files fit; the third file does not.
+        let cost = usize::try_from(
+            freminal_terminal_emulator::terminal_handler::TerminalHandler::file_transfer_listing_entry_cost(),
+        )
+            .unwrap_or_else(|error| panic!("small: {error}"));
         let home_len = |rig: &Rig| rig.home().as_os_str().len();
         let (dir_len, file_len) = {
             let rig = Rig::asking();
             let dir = home_len(&rig) + "/d".len();
             (dir, dir + "/f000".len())
         };
-        let exact = dir_len + 2 * file_len;
+        let exact = dir_len + 2 * file_len + 3 * cost;
+        let all = exact + file_len + cost;
 
-        for (limit, entries, closes_with_error) in [(exact, 3, true), (exact + file_len, 4, false)]
-        {
+        for (limit, entries, closes_with_error) in [(exact, 3, true), (all, 4, false)] {
             let mut rig = Rig::asking();
             let home = rig.home().to_path_buf();
             directory_of(&home, "d", 3);
@@ -4104,6 +4109,46 @@ mod listing {
                 assert_eq!(last, &done("r1", &home), "all of it fits exactly");
             }
         }
+    }
+
+    #[test]
+    fn the_listing_byte_budget_is_shared_by_the_sessions_of_a_pane_and_given_back_when_one_ends() {
+        let mut rig = Rig::asking();
+        let home = rig.home().to_path_buf();
+        directory_of(&home, "a", 2);
+        directory_of(&home, "b", 2);
+        // Each entry is charged its path bytes plus a fixed cost for its
+        // record. A directory of two files is three entries, and so is either
+        // of the two directories here.
+        let cost = usize::try_from(
+            freminal_terminal_emulator::terminal_handler::TerminalHandler::file_transfer_listing_entry_cost(),
+        )
+            .unwrap_or_else(|error| panic!("small: {error}"));
+        let dir_len = home.as_os_str().len() + "/a".len();
+        let file_len = dir_len + "/f000".len();
+        let whole = dir_len + 2 * file_len + 3 * cost;
+        // Room for one whole listing, and then for a directory and one file.
+        rig.state
+            .handler
+            .set_file_transfer_listing_limits(usize::MAX, whole + dir_len + file_len + 2 * cost);
+
+        let first = listing(&mut rig, "r1", 0, &["~/a"]);
+        assert_eq!(first.iter().filter(|r| is_entry(r.as_bytes())).count(), 3);
+        assert_eq!(first.last(), Some(&done("r1", &home)));
+
+        // The first session's listing is still held, so the second gets only
+        // what is left of the pane's room.
+        let second = listing(&mut rig, "r2", 0, &["~/b"]);
+        assert_eq!(second.iter().filter(|r| is_entry(r.as_bytes())).count(), 2);
+        assert_eq!(second.last(), Some(&status("r2", None, TOO_MANY_FILES)));
+
+        // Ending the first session gives its room back: a third listing as
+        // large as the first fits again.
+        rig.feed("ac=cancel;id=r1");
+        let _ = rig.replies();
+        let third = listing(&mut rig, "r3", 0, &["~/a"]);
+        assert_eq!(third.iter().filter(|r| is_entry(r.as_bytes())).count(), 3);
+        assert_eq!(third.last(), Some(&done("r3", &home)));
     }
 
     // ── pacing ──────────────────────────────────────────────────────────────
@@ -5760,6 +5805,93 @@ mod receive_data {
             );
             let first = delta_of(&packets(&got[..got.len() - 1]), "d1");
             assert!(first.len() >= 16, "the first file's delta was sent whole");
+        }
+
+        /// A rig with `r1` and `r2` both listing `home/tree` (files `a` and
+        /// `b`), whose sessions together hold at most [`TEST_CAP`] bytes of
+        /// signature.
+        fn two_sessions_listed() -> Rig {
+            let mut rig = Rig::asking();
+            rig.state
+                .handler
+                .set_file_transfer_signature_cap(u64::try_from(TEST_CAP).unwrap_or(u64::MAX));
+            let tree = rig.home().join("tree");
+            fs::create_dir(&tree).unwrap_or_else(|error| panic!("dir: {error}"));
+            write_file(&tree.join("a"), b"local a");
+            write_file(&tree.join("b"), b"local b");
+            for id in ["r1", "r2"] {
+                let _ = start(&mut rig, id, 0, &["~/tree"]);
+            }
+            rig
+        }
+
+        /// Ask session `id` for `name` of the tree by rsync, as `fid`.
+        fn request_rsync(rig: &mut Rig, id: &str, fid: &str, name: &str) {
+            let path = rig.home().join("tree").join(name);
+            let path = path
+                .to_str()
+                .unwrap_or_else(|| panic!("a UTF-8 path in the test"))
+                .to_owned();
+            rig.feed(&format!("{};tt=rsync", file(id, fid, &path)));
+        }
+
+        /// Send `signature` for `fid` of session `id`, without ending it.
+        fn send_part(rig: &mut Rig, id: &str, fid: &str, signature: &[u8]) {
+            for chunk in signature.chunks(CHUNK) {
+                rig.feed(&data(id, fid, chunk));
+            }
+        }
+
+        /// Session `r1` holds more than half the pane's signature room.
+        fn first_holds_over_half(rig: &mut Rig) {
+            request_rsync(rig, "r1", "d1", "a");
+            send_part(rig, "r1", "d1", &long_signature(TEST_CAP / 2 + 4096));
+            assert!(rig.replies().is_empty(), "the first is taken and waits");
+        }
+
+        #[test]
+        fn a_second_sessions_signature_is_refused_once_the_first_holds_the_pane_cap() {
+            let mut rig = two_sessions_listed();
+            first_holds_over_half(&mut rig);
+
+            request_rsync(&mut rig, "r2", "d1", "b");
+            send_part(&mut rig, "r2", "d1", &long_signature(TEST_CAP / 2 + 4096));
+            let got = rig.replies();
+
+            assert_eq!(got, [status_bytes("r2", Some("d1"), TOO_LARGE, None)]);
+        }
+
+        #[test]
+        fn a_second_sessions_signature_is_taken_once_the_first_job_has_ended() {
+            let mut rig = two_sessions_listed();
+            first_holds_over_half(&mut rig);
+            rig.feed(&end_data("r1", "d1", &[]));
+            let first = rig.replies();
+            assert!(!first.is_empty() && first.iter().all(|raw| is_packet(raw)));
+
+            request_rsync(&mut rig, "r2", "d1", "b");
+            send_part(&mut rig, "r2", "d1", &long_signature(TEST_CAP / 2 + 4096));
+            rig.feed(&end_data("r2", "d1", &[]));
+            let got = rig.replies();
+
+            assert!(!got.is_empty(), "the delta of the second file was sent");
+            assert!(got.iter().all(|raw| is_packet(raw)), "and not refused");
+        }
+
+        #[test]
+        fn a_second_sessions_signature_is_taken_once_the_first_session_has_ended() {
+            let mut rig = two_sessions_listed();
+            first_holds_over_half(&mut rig);
+            rig.feed("ac=cancel;id=r1");
+            let _ = rig.replies();
+
+            request_rsync(&mut rig, "r2", "d1", "b");
+            send_part(&mut rig, "r2", "d1", &long_signature(TEST_CAP / 2 + 4096));
+            rig.feed(&end_data("r2", "d1", &[]));
+            let got = rig.replies();
+
+            assert!(!got.is_empty(), "the delta of the second file was sent");
+            assert!(got.iter().all(|raw| is_packet(raw)), "and not refused");
         }
 
         // ── what changed since the listing ──────────────────────────────────

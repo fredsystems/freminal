@@ -3410,7 +3410,16 @@ is fixed or becomes a scheduled `102.CN` entry.
     byte caps become per-pane budgets shared by the pane's sessions (the session's share is
     whatever remains), and `KITTY_PROTOCOL_REFERENCE.md` states the per-pane worst case.
     *Verification:* a second session's signature is refused once the first holds the cap.
-    *Scheduling:* this task, after 102.C29.
+    *Scheduling:* this task, after 102.C29. *Done (2026-12-19):* `file_transfer/budget.rs`
+    holds `ByteBudget` (a pool shared by the pane's sessions; an atomic only because the paced
+    source must be `Send`) and `BudgetHold`, which gives back what it holds when dropped, so
+    every end path releases. Signatures draw on a 64 MiB pane budget, and a job is offered the
+    pane's remaining room. Listings draw on `MAX_FT_LISTING_MEMORY_BYTES` (64 MiB per pane):
+    each entry charges its path bytes plus its record (`size_of::<ListedEntry>()` and an index
+    slot, 136 bytes on 64-bit Linux), and the walk ends with `EINVAL:Too many files` at the
+    room. `drop_jobs` also drops a finished listing, so its memory returns when the session
+    ends. `KITTY_PROTOCOL_REFERENCE.md` states the per-pane worst cases. Callgrind below
+    `a16fc390` on every mode.
 
 ## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, not started)
 

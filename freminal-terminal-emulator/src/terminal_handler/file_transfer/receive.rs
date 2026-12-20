@@ -60,6 +60,7 @@ use freminal_common::buffer_states::{
 
 use super::super::host_fs::{HostFileError, open_regular_kitty_file};
 use super::{
+    budget::BudgetHold,
     fs_read::{
         Advance, Completeness, FT_LISTING_STEPS_PER_PUMP, ListedEntry, Listing, ListingLimits,
         StepBudget, Traversal, resolve_request, wire_link_target, wire_path,
@@ -169,7 +170,8 @@ impl std::fmt::Debug for ListingJob {
 
 impl ListingJob {
     /// The listing of `specs`, for session `id` whose client wants `quiet`
-    /// replies, relative to `root` and held to `limits`.
+    /// replies, relative to `root` and held to `limits` and to the room
+    /// `hold`'s budget has left.
     #[must_use]
     pub fn new(
         id: SafeString,
@@ -177,6 +179,7 @@ impl ListingJob {
         specs: Vec<FtReceiveSpec>,
         root: Option<DestinationRoot>,
         limits: ListingLimits,
+        hold: BudgetHold,
     ) -> Self {
         let home = root
             .as_ref()
@@ -196,7 +199,7 @@ impl ListingJob {
             phase: Phase::Gathering(Box::new(Gather {
                 pending,
                 root,
-                traversal: Traversal::new(limits),
+                traversal: Traversal::with_hold(limits, hold),
             })),
         }
     }
