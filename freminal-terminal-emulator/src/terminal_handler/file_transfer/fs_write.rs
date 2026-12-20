@@ -40,6 +40,8 @@ use conv2::ValueFrom;
 use freminal_common::buffer_states::file_transfer::FtError;
 use tempfile::{NamedTempFile, TempPath};
 
+#[cfg(unix)]
+use super::super::host_fs::FileIdentity;
 use super::super::host_fs::is_refused_kitty_path;
 #[cfg(windows)]
 use super::fs_metadata::apply_read_only;
@@ -327,8 +329,40 @@ pub enum DirectoryOrigin {
     Existing,
 }
 
-/// The canonical paths of the directories one call made, in the order made.
-type CreatedDirectories = Vec<PathBuf>;
+/// What identifies a directory a session made: its device and inode, so a set
+/// of them costs sixteen bytes a directory however long the directory's path
+/// is, and a lookup is a hash and not a scan of paths.
+#[cfg(unix)]
+pub(super) type DirectoryKey = FileIdentity;
+
+/// What identifies a directory a session made. `std` has no stable volume and
+/// file index on this platform, so it is the canonical path.
+#[cfg(not(unix))]
+pub(super) type DirectoryKey = PathBuf;
+
+/// The key of the directory at the canonical path `canonical`, as it is now.
+/// `None` when it cannot be looked at: such a directory is then not counted
+/// as the session's, which leaves it with the more careful treatment of an
+/// existing one.
+#[cfg(unix)]
+pub(super) fn directory_key(canonical: &Path) -> Option<DirectoryKey> {
+    std::fs::metadata(canonical)
+        .ok()
+        .filter(std::fs::Metadata::is_dir)
+        .map(|metadata| FileIdentity::of(&metadata))
+}
+
+/// The key of the directory at the canonical path `canonical`.
+#[cfg(not(unix))]
+pub(super) fn directory_key(canonical: &Path) -> Option<DirectoryKey> {
+    std::fs::metadata(canonical)
+        .ok()
+        .filter(std::fs::Metadata::is_dir)
+        .map(|_| canonical.to_path_buf())
+}
+
+/// The keys of the directories one call made, in the order made.
+type CreatedDirectories = Vec<DirectoryKey>;
 
 /// Check `dest` and walk its parent directories from home downward, creating
 /// the missing ones. Returns the canonical parent and the final component.
@@ -362,7 +396,7 @@ fn walk_to_parent(
         current.push(part);
         let (path, origin) = descend_one(&current, root)?;
         if origin == DirectoryOrigin::Created {
-            created.push(path.clone());
+            created.extend(directory_key(&path));
         }
         canonical = path;
     }
@@ -381,8 +415,8 @@ pub struct PreparedParent {
 }
 
 impl PreparedParent {
-    /// The directories above the file that this call made, canonical.
-    pub fn created(&self) -> &[PathBuf] {
+    /// The keys of the directories above the file that this call made.
+    pub(super) fn created(&self) -> &[DirectoryKey] {
         &self.created
     }
 
@@ -430,8 +464,10 @@ pub struct MadeDirectory {
     pub path: PathBuf,
     /// Whether this call made the directory itself.
     pub origin: DirectoryOrigin,
-    /// The directories above it that this call made, canonical.
-    pub created_above: Vec<PathBuf>,
+    /// The key of the directory itself, as it is now.
+    pub(super) key: Option<DirectoryKey>,
+    /// The keys of the directories above it that this call made.
+    pub(super) created_above: Vec<DirectoryKey>,
 }
 
 /// Create `dest` itself as a directory, with the same checks as
@@ -445,6 +481,7 @@ pub fn ensure_directory(
     let (dir, name, created_above) = walk_to_parent(dest, root, session_symlinks)?;
     let (path, origin) = descend_one(&dir.join(name), root)?;
     Ok(MadeDirectory {
+        key: directory_key(&path),
         path,
         origin,
         created_above,
@@ -601,8 +638,8 @@ mod tests {
     use freminal_common::buffer_states::file_transfer::FtError;
 
     use super::{
-        DestinationRoot, DirectoryOrigin, EntryMetadata, STAGED_PREFIX, StagedFile,
-        ensure_directory, is_windows_reserved_name, lexical_target, prepare_parent,
+        DestinationRoot, DirectoryKey, DirectoryOrigin, EntryMetadata, STAGED_PREFIX, StagedFile,
+        directory_key, ensure_directory, is_windows_reserved_name, lexical_target, prepare_parent,
         resolve_destination, windows_component_refused, windows_drive_split,
         windows_native_name_refused,
     };
@@ -967,11 +1004,15 @@ mod tests {
         assert_eq!(made.path, z);
         assert!(made.path.is_dir());
         assert_eq!(made.origin, DirectoryOrigin::Created);
-        assert_eq!(made.created_above, [x, y]);
+        assert_eq!(
+            made.created_above,
+            [directory_key(&x).expect("x"), directory_key(&y).expect("y")]
+        );
+        assert_eq!(made.key, directory_key(&z));
         let again = ensure_directory(&dest_of(&root, "x/y/z"), &root, &[]).expect("again");
         assert_eq!(again.path, z);
         assert_eq!(again.origin, DirectoryOrigin::Existing);
-        assert_eq!(again.created_above, Vec::<PathBuf>::new());
+        assert_eq!(again.created_above, Vec::<DirectoryKey>::new());
     }
 
     #[test]

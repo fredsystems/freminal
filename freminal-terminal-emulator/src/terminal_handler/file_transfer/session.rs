@@ -100,7 +100,7 @@ pub enum SessionState {
     },
     /// A send session the user agreed to, and which was told `OK`: the files
     /// it is receiving.
-    Sending(SendTransfer),
+    Sending(Box<SendTransfer>),
 }
 
 /// Whether a resolving session has paths left to look at.
@@ -319,7 +319,9 @@ impl Session {
     /// when there is none).
     pub fn accept(&mut self, fixed_root: Option<&DestinationRoot>) {
         self.state = match self.direction {
-            FtDirection::Send => SessionState::Sending(SendTransfer::new(resolve_root(fixed_root))),
+            FtDirection::Send => {
+                SessionState::Sending(Box::new(SendTransfer::new(resolve_root(fixed_root))))
+            }
             FtDirection::Receive => SessionState::Accepted {
                 specs: self.take_specs(),
             },

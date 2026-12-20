@@ -544,9 +544,9 @@ impl FileTransfers {
             }
             (FtDirection::Send, PromptRule::Bypassed) => {
                 ctx.reply(key, command.quiet, status_reply(id, FtStatus::Ok));
-                SessionState::Sending(send::SendTransfer::new(resolve_root(
+                SessionState::Sending(Box::new(send::SendTransfer::new(resolve_root(
                     self.fixed_root.as_ref(),
-                )))
+                ))))
             }
             (FtDirection::Receive, _) => SessionState::CollectingSpecs {
                 expected,

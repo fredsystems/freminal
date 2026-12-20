@@ -3511,12 +3511,19 @@ is fixed or becomes a scheduled `102.CN` entry.
     hold gigabytes and make each directory entry scan millions of paths. *Fix:* a `HashSet` of
     `FileIdentity` (device, inode), compared by identity. *Verification:* the C26 tests, and a
     unit test that a deep chain costs one identity per directory. *Scheduling:* after
-    102.C32.
+    102.C32. *Done (2026-12-20):* `DirectoryKey` is `FileIdentity` (16 bytes) on unix, taken
+    right after `create_dir` succeeds; a directory whose key cannot be read is treated as
+    existing. `created_directories` is a `HashSet<DirectoryKey>`. `SessionState::Sending`
+    boxes its `SendTransfer` (clippy `large_enum_variant` on Windows). On Windows std has no
+    file identity, so the key is still the canonical path there; 102.C34 replaces it with a
+    64-bit hash of that path.
   - **102.C34 — Signature memory charge and exit wording (R5, R7).** *Fix:* each signature
     entry charges the parsed memory it can occupy (`size_of::<BlockEntry>()` × 2 for vector
     growth) when that exceeds its wire size, and `KITTY_PROTOCOL_REFERENCE.md` states it; the
-    child-exit docs say no new replies are sent (queued ones drain to a closed PTY).
-    *Scheduling:* after 102.C33.
+    child-exit docs say no new replies are sent (queued ones drain to a closed PTY). On
+    Windows `DirectoryKey` becomes an XXH3-64 hash of the canonical path (a collision can
+    only apply the read-only attribute and mtime to an existing directory, the bits Windows
+    keeps). *Scheduling:* after 102.C33.
   - **R6 (accepted).** `SignatureParser::finish` sorts up to about 3.35M entries once per
     signature in the command handler. It is bounded, happens once, and the code before C22
     sorted as much; per-pump work is what C22 and C31 bound.

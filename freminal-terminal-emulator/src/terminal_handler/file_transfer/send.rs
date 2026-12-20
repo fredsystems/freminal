@@ -29,7 +29,7 @@
 //! name is capped at [`MAX_FT_SEND_FILES`]. Nothing a command carries (a name,
 //! a path, data) is logged or sent back.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use conv2::ValueFrom;
@@ -44,8 +44,8 @@ use super::commit::commit;
 use super::fs_links::translate_link_path;
 use super::fs_metadata::EntryMetadata;
 use super::fs_write::{
-    DestinationRoot, DirectoryOrigin, PreparedParent, StagedFile, StagedPath, ensure_directory,
-    prepare_parent, resolve_destination,
+    DestinationRoot, DirectoryKey, DirectoryOrigin, PreparedParent, StagedFile, StagedPath,
+    ensure_directory, prepare_parent, resolve_destination,
 };
 use super::send_rsync::{RsyncBasis, RsyncDelta, delta_chunk, step_delta};
 use super::session::SignatureJob;
@@ -437,10 +437,11 @@ pub struct SendTransfer {
     /// guarantee does not depend on when links are made: `finish` fills it
     /// and consults it before touching a directory.
     session_symlinks: Vec<PathBuf>,
-    /// The canonical paths of the directories this session's own `mkdir`
-    /// made, including the ones made on the way to a file or a deeper
-    /// directory.
-    created_directories: Vec<PathBuf>,
+    /// The identities of the directories this session's own `mkdir` made,
+    /// including the ones made on the way to a file or a deeper directory.
+    /// An identity, not a path: a deep name makes a long path for every
+    /// directory on the way, and each lookup would scan them all.
+    created_directories: HashSet<DirectoryKey>,
     /// The file whose delta has a packet only partly applied, if any. At most
     /// one: the session's input waits until it is done.
     held: Option<SafeString>,
@@ -455,7 +456,7 @@ impl SendTransfer {
             files: FileTable::default(),
             open_staged: 0,
             session_symlinks: Vec::new(),
-            created_directories: Vec::new(),
+            created_directories: HashSet::new(),
             held: None,
         }
     }
@@ -624,16 +625,18 @@ impl SendTransfer {
                 let made = ensure_directory(&lexical, root, &self.session_symlinks)?;
                 // A directory an earlier entry of this session made on its
                 // way to a deeper one is this session's too.
-                let origin = if made.origin == DirectoryOrigin::Created
-                    || self.created_directories.contains(&made.path)
-                {
+                let made_earlier = made
+                    .key
+                    .as_ref()
+                    .is_some_and(|key| self.created_directories.contains(key));
+                let origin = if made.origin == DirectoryOrigin::Created || made_earlier {
                     DirectoryOrigin::Created
                 } else {
                     DirectoryOrigin::Existing
                 };
                 self.created_directories.extend(made.created_above);
                 if made.origin == DirectoryOrigin::Created {
-                    self.created_directories.push(made.path.clone());
+                    self.created_directories.extend(made.key);
                 }
                 let place = Placement {
                     lexical,
@@ -644,8 +647,7 @@ impl SendTransfer {
             }
             FtFileType::Regular => {
                 let prepared = prepare_parent(&lexical, root, &self.session_symlinks)?;
-                self.created_directories
-                    .extend(prepared.created().iter().cloned());
+                self.created_directories.extend(prepared.created().to_vec());
                 let place = Placement {
                     lexical,
                     canonical: prepared.target(),
@@ -670,8 +672,7 @@ impl SendTransfer {
             }
             FtFileType::Symlink | FtFileType::Link => {
                 let prepared = prepare_parent(&lexical, root, &self.session_symlinks)?;
-                self.created_directories
-                    .extend(prepared.created().iter().cloned());
+                self.created_directories.extend(prepared.created().to_vec());
                 let place = Placement {
                     lexical,
                     canonical: prepared.target(),
@@ -976,6 +977,52 @@ mod tests {
 
     fn source(kind: FtFileType, text: &str) -> Result<LinkSource, FtError> {
         parse_link_source(kind, text.as_bytes())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_deep_chain_of_new_directories_costs_one_identity_each_and_no_path_text() {
+        const DEPTH: usize = 40;
+        let (_dir, mut transfer) = fresh();
+        let chain = vec!["d".repeat(50); DEPTH]
+            .iter()
+            .enumerate()
+            .map(|(n, part)| format!("{part}{n}"))
+            .collect::<Vec<_>>();
+
+        let mut out = Vec::new();
+        for depth in 1..=DEPTH {
+            let name = chain[..depth].join("/");
+            apply_plain(
+                &mut transfer,
+                &sid("s"),
+                &file_command(&format!("f{depth}"), &name, FtFileType::Directory),
+                &mut out,
+            );
+            assert_eq!(
+                transfer.created_directories.len(),
+                depth,
+                "one identity more for each directory made"
+            );
+        }
+
+        assert_eq!(
+            std::mem::size_of::<DirectoryKey>(),
+            16,
+            "device and inode, not a path"
+        );
+        let all_at_once = chain.join("/");
+        apply_plain(
+            &mut transfer,
+            &sid("s"),
+            &file_command("again", &all_at_once, FtFileType::Directory),
+            &mut out,
+        );
+        assert_eq!(
+            transfer.created_directories.len(),
+            DEPTH,
+            "a directory already made adds nothing"
+        );
     }
 
     #[test]

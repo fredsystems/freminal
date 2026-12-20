@@ -42,7 +42,7 @@ pub(super) enum SingleLinkError {
 /// need none, because the prefixes this module refuses (`/proc`, `/sys`,
 /// `/dev`) only exist on unix.
 #[cfg(unix)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct FileIdentity {
     dev: u64,
     ino: u64,
