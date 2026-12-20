@@ -6220,7 +6220,8 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `205.C
   - R1 (fragment described only this task's piece): rewritten to the change since v0.13.2.
   - R2 (revived rows rode in `text_override_rows`): own `revived_rows` span and unit test.
   - R3 (remembered rows forgotten on any reflow; doc claimed a reflow repaints the pane):
-    rows now translated through the reflow log; a log gap still forgets them (205.C1).
+    rows now translated through the reflow log; a log gap still forgets them (205.C1,
+    accepted).
   - R4 (test branch record not reset on skipped frames): reset beside `is_cursor_only`.
   - R5 (workload could not fail against the old model): `frame()` returns its `Paint`; the
     widened frame is asserted cursor-only.
@@ -6244,3 +6245,5 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `205.C
   harness test that prunes the log past the settled build. Scheduling: decided at the
   orchestrator's review of this task's PR, before merge; a fix lands as a follow-up commit on
   this branch.
+- **Accepted (maintainer, 2026-12-20).** Kept as is: after a reflow-log gap the remembered rows
+  are forgotten, as before this task, with no whole-pane fallback. No code change.
