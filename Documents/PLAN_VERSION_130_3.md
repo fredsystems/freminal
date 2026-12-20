@@ -4961,6 +4961,18 @@ Every finding is fixed or becomes a `197.CN` entry.
 - **Scheduling:** orchestrator decision at the review of this task's PR: either approve the
   one-line `Cargo.toml` feature here as a follow-up subtask, or fold it into the dependency PR
   that takes `portable-pty` to 0.10.0.
+- **Ruling (maintainer, 2026-12-20):** approved inside Task 197.
+- **Done (2026-12-20).** nix's `process` feature added. The child-watcher now runs
+  `ChildTeardown::wait_and_reap`: `waitid(WEXITED | WNOWAIT)` waits for the exit without
+  reaping, then the reap (`Child::wait`, immediate on a zombie) and its record happen under the
+  teardown lock that `hang_up` signals under. A signalled pid is therefore running or a zombie,
+  and a zombie's pid cannot be reused. Deterministic test
+  `an_exited_child_stays_a_zombie_until_its_reap_is_recorded`: with the lock held, the watcher
+  reports the exit and `kill(pid, 0)` still succeeds; it fails with the old reap-then-record
+  order (forced through the fallback path). 20 of 20 runs pass. nix offers `waitid` only on
+  Linux, Android and FreeBSD. macOS keeps the previous order, recorded as 197.C3; Windows needs
+  nothing, since it sends no signals and its reap must stay outside the lock (the child ends
+  only once the writer thread, which takes the lock, drops the master).
 
 ### 197.C2 — A process that keeps the slave open keeps a parked reader thread
 
@@ -4978,3 +4990,21 @@ Every finding is fixed or becomes a `197.CN` entry.
   after the pane closes, and that the reader thread exits.
 - **Scheduling:** a new v0.13.4 task, numbered by the orchestrator at the review of this PR;
   it changes the reader's blocking model and is too large for this fix.
+- **Moved to Task 199** (maintainer, 2026-12-20): "Wakeable PTY Reader", `PLAN_VERSION_130_4.md`.
+
+### 197.C3 — macOS: the reap-and-record window stays open
+
+- **Surface:** 197.C1 (this task), task lead.
+- **Impact:** nix offers `waitid` with `WNOWAIT` only on Linux, Android and FreeBSD. On macOS
+  the child-watcher still reaps before it takes the teardown lock, so a pane closing in that
+  instant can signal a pid that was just freed. macOS hands out pids in sequence up to 99999,
+  so reuse that fast is unlikely, but the guarantee is missing.
+- **Scope of fix:** `wait_for_exit_without_reaping` in `io/pane_teardown.rs`; nix's `event`
+  feature in `freminal-terminal-emulator/Cargo.toml` (not approved in this task).
+- **Approach:** register `EVFILT_PROC` with `NOTE_EXIT` on a kqueue and wait for the event
+  (`ESRCH` on registration means the child has already exited and is a zombie), then reap
+  under the lock as on Linux.
+- **Verification:** `an_exited_child_stays_a_zombie_until_its_reap_is_recorded` enabled on
+  macOS, run by the macOS CI job.
+- **Scheduling:** Task 199 (v0.13.4), which reworks the same teardown and may use kqueue for
+  the wakeable reader on macOS as well; listed in its stub.

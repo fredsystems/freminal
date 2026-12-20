@@ -126,18 +126,59 @@ impl ChildTeardown {
     /// The child-watcher thread has reaped the child; returns whether freminal
     /// had hung it up.
     pub fn mark_reaped(&self) -> Hangup {
-        let hangup = {
-            let mut stage = self.lock();
-            let hangup = if *stage == ChildStage::HungUp {
-                Hangup::SentOnClose
-            } else {
-                Hangup::NotSent
-            };
-            *stage = ChildStage::Reaped;
-            hangup
-        };
+        let hangup = Self::record_reap(&mut self.lock());
         self.reaped.notify_all();
         hangup
+    }
+
+    /// Move to [`ChildStage::Reaped`]; returns whether freminal had hung the
+    /// child up.
+    fn record_reap(stage: &mut ChildStage) -> Hangup {
+        let hangup = if *stage == ChildStage::HungUp {
+            Hangup::SentOnClose
+        } else {
+            Hangup::NotSent
+        };
+        *stage = ChildStage::Reaped;
+        hangup
+    }
+
+    /// The child-watcher thread's whole job: wait for the child to exit, reap
+    /// it with `reap`, and record the reap. Returns what `reap` returned and
+    /// whether freminal had hung the child up.
+    ///
+    /// Where the platform can wait for an exit without reaping (`waitid` with
+    /// `WNOWAIT`: Linux, Android, FreeBSD), the child stays a zombie until
+    /// `reap` runs under the teardown lock. A zombie's pid cannot be given to
+    /// another process, and [`Self::hang_up`] signals only under that lock and
+    /// only before the reap is recorded, so it never signals a freed pid.
+    /// `exit_seen` runs between the two steps (a test hook; production passes
+    /// a no-op).
+    ///
+    /// Elsewhere (macOS, Windows) `reap` blocks until the exit and runs before
+    /// the lock is taken, so a pane closing in that instant can signal a pid
+    /// that was just freed. `reap` must not run under the lock there: on
+    /// Windows the child ends only once the writer thread, which needs the
+    /// lock, has dropped the master.
+    pub fn wait_and_reap<T>(
+        &self,
+        child_pid: Option<u32>,
+        reap: impl FnOnce() -> T,
+        exit_seen: impl FnOnce(),
+    ) -> (T, Hangup) {
+        if wait_for_exit_without_reaping(child_pid) {
+            exit_seen();
+            let (reaped, hangup) = {
+                let mut stage = self.lock();
+                let reaped = reap();
+                (reaped, Self::record_reap(&mut stage))
+            };
+            self.reaped.notify_all();
+            return (reaped, hangup);
+        }
+        let reaped = reap();
+        exit_seen();
+        (reaped, self.mark_reaped())
     }
 
     /// Record that the pane closed while the child was still running and its
@@ -186,15 +227,12 @@ impl ChildTeardown {
     /// Each also gets `SIGCONT`, as the kernel pairs the two, so a stopped
     /// process can act on the `SIGHUP`.
     ///
-    /// Signals go out under the lock the child-watcher thread takes to record
-    /// the reap, so a child recorded as reaped is never signalled. The watcher
-    /// reaps before it takes that lock, though, so between its return from
-    /// `wait` and its record, which can include waiting out this function's
-    /// signalling, the pid is free but not yet recorded as such; the same holds
-    /// for the `SIGKILL` after the grace period. On Linux a freed pid is not
-    /// handed out again that fast, since pids are allocated cyclically up to the
-    /// system maximum. Waiting without reaping (`waitid` with `WNOWAIT`) or a
-    /// pidfd would close the window.
+    /// Signals go out under the lock the child-watcher thread holds while it
+    /// reaps and records the reap (see [`Self::wait_and_reap`]), so the child
+    /// signalled is running or a zombie, never a freed pid, wherever the
+    /// platform can wait without reaping. On macOS the watcher reaps before
+    /// it takes the lock, which leaves an instant in which a just-freed pid
+    /// can be signalled.
     #[cfg(unix)]
     pub fn hang_up(
         &self,
@@ -221,6 +259,44 @@ impl ChildTeardown {
         send_hangup(child, foreground);
         kill_unless_reaped(self.wait_for_reap(stage, grace), child, grace)
     }
+}
+
+/// Block until the child exits without reaping it, where the platform can
+/// (`waitid` with `WNOWAIT`). Returns `false` when it cannot, or the wait
+/// failed, and the caller must reap without the guarantee.
+#[cfg(any(
+    target_os = "android",
+    target_os = "freebsd",
+    all(target_os = "linux", not(target_env = "uclibc"))
+))]
+fn wait_for_exit_without_reaping(child_pid: Option<u32>) -> bool {
+    use nix::errno::Errno;
+    use nix::sys::wait::{Id, WaitPidFlag, waitid};
+
+    let Some(pid) = child_pid.and_then(|pid| i32::try_from(pid).ok()) else {
+        return false;
+    };
+    let pid = nix::unistd::Pid::from_raw(pid);
+    loop {
+        match waitid(Id::Pid(pid), WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT) {
+            Ok(_) => return true,
+            Err(Errno::EINTR) => {}
+            Err(e) => {
+                debug!("waiting for the child without reaping failed: {e}");
+                return false;
+            }
+        }
+    }
+}
+
+/// This platform cannot wait for an exit without reaping.
+#[cfg(not(any(
+    target_os = "android",
+    target_os = "freebsd",
+    all(target_os = "linux", not(target_env = "uclibc"))
+)))]
+const fn wait_for_exit_without_reaping(_child_pid: Option<u32>) -> bool {
+    false
 }
 
 /// Send `SIGHUP` and `SIGCONT` to the foreground process group when it is not
@@ -694,6 +770,68 @@ mod hang_up_tests {
         assert_eq!(
             teardown.hang_up(Some(pid), None, DEADLINE),
             HangupOutcome::NotNeeded
+        );
+    }
+
+    // The watcher reaps under the teardown lock, so while a pane closing
+    // holds that lock, a child that has exited stays a zombie: its pid still
+    // names it and cannot be given to another process. Reaping first and
+    // taking the lock afterwards would free the pid before the record.
+    #[cfg(any(
+        target_os = "android",
+        target_os = "freebsd",
+        all(target_os = "linux", not(target_env = "uclibc"))
+    ))]
+    #[test]
+    fn an_exited_child_stays_a_zombie_until_its_reap_is_recorded() {
+        let mut leftovers = Leftovers::default();
+        let teardown = Arc::new(ChildTeardown::default());
+        let Ok(mut child) = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+        else {
+            panic!("failed to spawn /bin/sh");
+        };
+        let pid = pid_of(child.id());
+        leftovers.pids.push(pid);
+
+        // Held as a closing pane holds it while it signals.
+        let held = teardown.lock();
+        let (seen_tx, seen_rx) = crossbeam_channel::bounded(1);
+        let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+        let watcher = Arc::clone(&teardown);
+        std::thread::spawn(move || {
+            let (status, hangup) = watcher.wait_and_reap(
+                Some(child.id()),
+                || child.wait(),
+                || {
+                    let _ = seen_tx.send(());
+                },
+            );
+            let _ = done_tx.send((status.is_ok_and(|s| s.success()), hangup));
+        });
+
+        seen_rx
+            .recv_timeout(DEADLINE)
+            .expect("the watcher sees the exit");
+        assert_eq!(
+            kill(pid, None),
+            Ok(()),
+            "the exited child must still be a zombie"
+        );
+        assert_ne!(*held, super::ChildStage::Reaped);
+        drop(held);
+
+        let (success, hangup) = done_rx.recv_timeout(DEADLINE).expect("reaped");
+        leftovers.pids.clear();
+        assert!(success);
+        assert_eq!(hangup, Hangup::NotSent);
+        assert_eq!(
+            kill(pid, None),
+            Err(nix::errno::Errno::ESRCH),
+            "the pid is released once the reap is recorded"
         );
     }
 

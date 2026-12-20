@@ -1058,11 +1058,11 @@ pub fn run_terminal(
     std::thread::Builder::new()
         .name(format!("freminal-child-watcher-{pane_id}"))
         .spawn(move || {
-            // `child.wait()` blocks until the child process exits.
-            let waited = child.wait();
-            // Recorded straight after the reap, so the writer thread never
-            // signals a pid this thread has already released.
-            let hangup = teardown_watcher.mark_reaped();
+            // Blocks until the child exits; the reap and its record happen
+            // under the teardown lock, so the writer thread never signals a
+            // pid this thread has already released (see `pane_teardown`).
+            let (waited, hangup) =
+                teardown_watcher.wait_and_reap(child_pid, || child.wait(), || {});
             let exit = match waited {
                 Ok(status) => {
                     let exit = ChildExitStatus::from_exit_status(&status);
