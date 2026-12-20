@@ -5081,4 +5081,25 @@ a `195.CN` entry.
 
 ### Task 195 cleanup entries
 
-None yet.
+#### 195.C1 — `ClaimedText`'s `Debug` prints the program-supplied text
+
+- **Surface:** 195.2, building `check_no_payload`. A `WindowManipulation::RequestConsent` for
+  an OSC 5522 read carries `ConsentProtocol::Clipboard { name: Option<ClaimedText>, .. }`, and
+  `ClaimedText` (`freminal-common/src/buffer_states/consent.rs`) derives `Debug`, so any
+  `{:?}` of the command prints the program's `name` (and, for file transfer, the claimed
+  paths) in full.
+- **Impact:** no production log formats a consent request today (the one `{window_event:?}`
+  line in `freminal/src/gui/rendering.rs` is reached only by mutating XTWINOPS), so nothing
+  leaks now; but the payload-free rule (`freminal-trust-boundary`) covers `Debug` output, and
+  146.17 made `MimeType`'s `Debug` length-only for the same reason.
+- **Scope of fix:** `freminal-common/src/buffer_states/consent.rs` (a manual `Debug` for
+  `ClaimedText` printing only its length) and a unit test there.
+- **Approach:** as `MimeType` in 146.17: `ClaimedText(<n> bytes)`. Display for the prompt is
+  unchanged.
+- **Verification:** the unit test (a marker in the text never appears in `{:?}`), contract
+  defaults; `kitty_clipboard_session` checks the `name` marker in consent requests with no
+  exemption. No callgrind: `Debug` is not on any measured path.
+- **Scheduling:** this task, committed before 195.2.
+- **Fixed (2026-12-20).** Manual `Debug` printing `ClaimedText(<n bytes>)`; two unit tests
+  (exact output, and a marker absent from clipboard and file-receive `ConsentProtocol` and
+  `RequestedPaths`). No test depended on the old text. Not user-visible: no changelog fragment.

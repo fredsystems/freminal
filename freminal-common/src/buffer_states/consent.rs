@@ -8,6 +8,7 @@
 //! What a program in a pane asks permission for, how the request is bounded,
 //! and how the user answered.
 
+use std::fmt;
 use std::ops::RangeInclusive;
 
 /// Most requested paths a file-transfer consent request carries; the rest are
@@ -74,8 +75,17 @@ pub enum SessionChoice {
 /// Text a program supplied, shown to the user as the program's claim: control and
 /// format characters are removed and the length is capped when it is built, so
 /// nothing later has to remember to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` prints only the length: the text is whatever the program chose, and
+/// a log line must not carry it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ClaimedText(String);
+
+impl fmt::Debug for ClaimedText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ClaimedText(<{} bytes>)", self.0.len())
+    }
+}
 
 impl ClaimedText {
     /// A requested path: sanitised and capped at [`MAX_CONSENT_PATH_BYTES`].
@@ -290,6 +300,30 @@ pub enum ConsentAnswer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claimed_text_debug_prints_only_the_length() {
+        let text = ClaimedText::name("SECRET-MARKER-xyz");
+        assert_eq!(format!("{text:?}"), "ClaimedText(<17 bytes>)");
+    }
+
+    #[test]
+    fn a_marker_never_reaches_the_debug_output_of_a_consent_request() {
+        let marker = "SECRET-MARKER-xyz";
+        let clipboard = ConsentProtocol::clipboard(
+            ClipboardOperation::Read,
+            ClipboardLocation::Clipboard,
+            Some(marker),
+        );
+        let files = ConsentProtocol::file_receive([marker, "/tmp/other"]);
+        for protocol in [&clipboard, &files] {
+            let text = format!("{protocol:?}");
+            assert!(!text.contains("MARKER"), "{text}");
+            assert!(!text.contains("xyz"), "{text}");
+        }
+        let paths = RequestedPaths::new([marker]);
+        assert!(!format!("{paths:?}").contains("MARKER"));
+    }
 
     #[test]
     fn a_path_exactly_at_the_cap_is_kept_whole() {
