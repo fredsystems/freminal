@@ -5197,7 +5197,8 @@ is fixed or becomes a `198.CN` entry.
   "Vendored source code" in `ATTRIBUTIONS.md`, worded like the `portable-pty` entry.
 - **Verification:** `nix build .#freminal` succeeds; `cargo xtask lint-markdown`.
 - **Scheduling:** this task, right after 198.8 is committed (its own `fix:` commit).
-- **Done (2026-12-20).** Both added; `nix build .#freminal` (including its `doCheck` run) succeeds.
+- **Done (2026-12-20).** Both added; `nix build .#freminal` succeeds (the package sets
+  `doCheck = false`, so that build compiles but runs no tests).
 
 #### 198.C3 — Spawn errors reach the user as "failed to initialize PTY"
 
