@@ -1,0 +1,1166 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! Foreground instances for text sizing blocks.
+//!
+//! A block is `s × w` columns by `s` rows of cells. Its text is shaped once, as
+//! a run of its own (see `shaping::block_runs`), and every row of the block
+//! draws its own slice of that run: the block's glyphs, positioned in the
+//! block's box and clipped to the row's cell rectangle. A slice never draws
+//! outside its row and its columns, so a row that is redrawn alone (a bounded
+//! rebuild, or a block whose top row has scrolled away) draws exactly the pixels
+//! that row owns, and damage by row epoch is complete.
+//!
+//! # Geometry
+//!
+//! All lengths here are pixels before the row's own scaling (double width and
+//! height lines), which [`push_clipped`] applies last, as the ordinary glyph
+//! path does. `y` is measured down from the top of the row being drawn, so the
+//! block's top edge sits at `-dy × cell height`.
+//!
+//! * The block's *box* is `columns × cell width` wide and `s × cell height` tall.
+//! * With a fraction `n/d` the *text area* is the box scaled by `n/d` and placed
+//!   in it by `h` and `v` (left, right or centre; top, bottom or centre). Without
+//!   one the area is the whole box.
+//! * Text wider than the block's `w` cells is shrunk uniformly, on both axes,
+//!   until it fits; it is never truncated. The shrunk text keeps the area's
+//!   alignment: it starts at the area's left edge and its line box is placed in
+//!   the box by `v`.
+//! * Glyph offsets from the block's origin come from shaping, already at the
+//!   block's scale. The only scales applied here are the shrink and the ratio
+//!   between the glyph's ideal size and the whole-pixel size it was rasterised
+//!   at.
+//!
+//! # Kinds of glyph
+//!
+//! * Ordinary glyphs of the primary face are placed on the area's baseline.
+//! * Colour glyphs (emoji) are fitted to the glyph's advance and the area's line
+//!   box, as in a single cell, never enlarged past their bitmap.
+//! * Box-drawing and block-element glyphs are one stretched cell bitmap per
+//!   glyph, filling the glyph's advance by the area's line box exactly.
+//! * Glyphs of a fallback face are mapped from that face's cell to the area's
+//!   line box with independent per-axis ratios, as in a single cell.
+
+use conv2::{ApproxFrom, RoundToZero};
+use freminal_common::buffer_states::text_sizing::{HorizontalAlign, TextSizing, VerticalAlign};
+
+use super::{
+    ExtraCursorTextColor, ExtraCursorTextRun, FgRenderOptions, RowGlyphParams,
+    cell_effective_bg_undimmed, cell_effective_fg, fit_color_glyph_rect, gl_f32, gl_f32_u32,
+    is_cell_selected, text_override_in,
+};
+use crate::gui::atlas::{AtlasEntry, GlyphAtlas, GlyphKey};
+use crate::gui::colors::selection_fg_f;
+use crate::gui::font_manager::FontManager;
+use crate::gui::shaping::{ShapedBlock, ShapedGlyph, ShapedLine, ShapedRun, scale_factor};
+use freminal_common::buffer_states::fonts::BlinkState;
+use freminal_common::colors::ResolvedColors;
+use std::sync::Arc;
+
+/// One glyph's quad before clipping: top-left and size in pixels, texture
+/// coordinates, and the shader's colour flag.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Quad {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    uv: [f32; 4],
+    is_color: f32,
+}
+
+/// Where a block's text goes within one row of the block.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct BlockFrame {
+    /// Left edge of the block's box; the origin the shaped offsets count from.
+    left: f32,
+    /// Width of the block's box.
+    width: f32,
+    /// Left edge of the text area.
+    area_left: f32,
+    /// Top of the text's line box, measured from the top of this row.
+    text_top: f32,
+    /// Height of the text's line box.
+    line_height: f32,
+    /// Distance from the top of the line box to its baseline.
+    ascent: f32,
+    /// The uniform scale that makes text wider than the block fit it (at most 1).
+    shrink: f32,
+    /// How many ideal pixels one pixel of the rasterised glyph stands for.
+    raster_ratio: f32,
+    /// How many pixels one pixel of the base-size font stands for in the
+    /// rasterised glyph: the rasterised size over the base size.
+    raster_scale: f32,
+    /// The base cell's width.
+    cell_width: f32,
+    /// The base cell's height.
+    cell_height: f32,
+    /// How many columns the block covers on this row.
+    columns: usize,
+}
+
+/// What [`BlockFrame::new`] needs about the run, the font and the row.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BlockInputs {
+    /// The block's sizing, size and natural text width.
+    pub block: ShapedBlock,
+    /// The column of the block's first cell.
+    pub col_start: usize,
+    /// The base cell width, in pixels.
+    pub cell_width: f32,
+    /// The base cell height, in pixels.
+    pub cell_height: f32,
+    /// Distance from the top of a base cell to its baseline.
+    pub ascent: f32,
+    /// The base font's pixels per em.
+    pub base_ppem: f32,
+}
+
+/// The share of the area's width or height before the area: `0` for left or
+/// top, `1` for right or bottom, one half for the centre.
+const fn horizontal_share(align: HorizontalAlign) -> f32 {
+    match align {
+        HorizontalAlign::Left => 0.0,
+        HorizontalAlign::Right => 1.0,
+        HorizontalAlign::Centre => 0.5,
+    }
+}
+
+/// See [`horizontal_share`].
+const fn vertical_share(align: VerticalAlign) -> f32 {
+    match align {
+        VerticalAlign::Top => 0.0,
+        VerticalAlign::Bottom => 1.0,
+        VerticalAlign::Centre => 0.5,
+    }
+}
+
+/// The fraction `n/d` of a sizing as a number, or `1` when it has none.
+fn fraction(sizing: TextSizing) -> f32 {
+    sizing.fractional.map_or(1.0, |f| {
+        f32::from(f.numerator()) / f32::from(f.denominator())
+    })
+}
+
+impl BlockFrame {
+    /// The frame of the row slice `inputs` describes.
+    pub(super) fn new(inputs: &BlockInputs) -> Self {
+        let BlockInputs {
+            block,
+            col_start,
+            cell_width,
+            cell_height,
+            ascent,
+            base_ppem,
+        } = *inputs;
+        let sizing = block.placement.sizing;
+        let scale = f32::from(sizing.scale.get());
+        let columns = usize::from(block.placement.columns);
+        let factor = scale_factor(sizing);
+        let fraction = fraction(sizing);
+
+        let left = gl_f32(col_start) * cell_width;
+        let width = gl_f32(columns) * cell_width;
+        let height = scale * cell_height;
+
+        // The text fits when its natural cells fit the `w` cells the block was
+        // given; otherwise every glyph is scaled down by the same ratio.
+        let natural = gl_f32(block.natural_columns);
+        let wanted = gl_f32(columns) / scale;
+        let shrink = if natural > wanted && natural > 0.0 {
+            wanted / natural
+        } else {
+            1.0
+        };
+
+        let area_left = width
+            .mul_add(-fraction, width)
+            .mul_add(horizontal_share(sizing.horizontal), left);
+        let line_height = height * fraction * shrink;
+        let block_top = -f32::from(block.placement.dy) * cell_height;
+        let text_top = (height - line_height).mul_add(vertical_share(sizing.vertical), block_top);
+
+        let size_px = f32::from(block.size_px.max(1));
+        let ppem = base_ppem.max(f32::EPSILON);
+        Self {
+            left,
+            width,
+            area_left,
+            text_top,
+            line_height,
+            ascent: ascent * factor * shrink,
+            shrink,
+            raster_ratio: factor * ppem / size_px,
+            raster_scale: size_px / ppem,
+            cell_width,
+            cell_height,
+            columns,
+        }
+    }
+
+    /// Where a glyph the shaper put at `x_px` has its pen.
+    fn pen_x(&self, x_px: f32) -> f32 {
+        (x_px - self.left).mul_add(self.shrink, self.area_left)
+    }
+
+    /// The block column (counted from the block's first) the pen at `pen` is in.
+    fn column_at(&self, pen: f32) -> usize {
+        let index = ((pen - self.left) / self.cell_width).floor().max(0.0);
+        <usize as ApproxFrom<f32, RoundToZero>>::approx_from(index)
+            .unwrap_or(0)
+            .min(self.columns.saturating_sub(1))
+    }
+
+    /// The pixels a glyph of `cells` cells advances, at the text's scale.
+    fn advance(&self, cells: usize) -> f32 {
+        gl_f32(cells.max(1)) * self.cell_width * self.line_height / self.cell_height
+    }
+}
+
+/// Emit every block run of `shaped_lines`, row by row.
+///
+/// Kept out of line and cold: the ordinary pass only notes that a window has
+/// blocks, and the loop over ordinary runs does not carry the block drawing.
+#[cold]
+#[inline(never)]
+pub(super) fn emit_block_pass(
+    instances: &mut Vec<f32>,
+    surroundings: (&mut GlyphAtlas, &FontManager),
+    shaped_lines: &[Arc<ShapedLine>],
+    (cell_height, ascent): (u32, f32),
+    opts: &FgRenderOptions<'_>,
+    colors: &ResolvedColors,
+) {
+    let (atlas, font_manager) = surroundings;
+    for (row_idx, line) in shaped_lines.iter().enumerate() {
+        let row_params =
+            RowGlyphParams::new(line.line_width, gl_f32_u32(cell_height), row_idx, ascent);
+        let row_text = opts
+            .extra_text
+            .map_or(&[][..], |overrides| overrides.row_runs(row_idx));
+        for run in &line.runs {
+            let Some(block) = run.block else {
+                continue;
+            };
+            emit_block_row(
+                instances,
+                run,
+                block,
+                (&mut *atlas, font_manager, &row_params),
+                &BlockStyle {
+                    row_idx,
+                    row_text,
+                    opts,
+                    colors,
+                },
+            );
+        }
+    }
+}
+
+/// How the text of a block run on one row is coloured.
+pub(super) struct BlockStyle<'a> {
+    /// The row being drawn.
+    pub row_idx: usize,
+    /// The extra cursors' text colours on this row.
+    pub row_text: &'a [ExtraCursorTextRun],
+    /// The frame's foreground options.
+    pub opts: &'a FgRenderOptions<'a>,
+    /// The resolved palette.
+    pub colors: &'a ResolvedColors,
+}
+
+/// Emit one row's slice of a block run, coloured cell by cell as ordinary text
+/// is: an extra cursor's text colour first, then the selection, then the run's.
+///
+/// Kept out of line and cold, with the colour logic, so the loop over ordinary
+/// runs does not carry it.
+fn emit_block_row(
+    instances: &mut Vec<f32>,
+    run: &ShapedRun,
+    block: ShapedBlock,
+    surroundings: (&mut GlyphAtlas, &FontManager, &RowGlyphParams),
+    style: &BlockStyle<'_>,
+) {
+    let run_visible = match run.blink {
+        BlinkState::None => true,
+        BlinkState::Slow => style.opts.text_blink_slow_visible,
+        BlinkState::Fast => style.opts.text_blink_fast_visible,
+    };
+    if !run_visible {
+        return;
+    }
+    let normal_fg = cell_effective_fg(
+        &run.colors,
+        run.font_decorations,
+        style.opts.screen_inversion,
+        style.colors,
+    );
+    let fg_at = |col: usize| match text_override_in(style.row_text, col, 1) {
+        Some(ExtraCursorTextColor::Color(rgba)) => rgba,
+        Some(ExtraCursorTextColor::CellBackground) => {
+            cell_effective_bg_undimmed(&run.colors, style.opts.screen_inversion, style.colors)
+        }
+        None if is_cell_selected(
+            style.row_idx,
+            col,
+            style.opts.selection,
+            style.opts.selection_shape,
+        ) =>
+        {
+            selection_fg_f(style.colors)
+        }
+        None => normal_fg,
+    };
+    emit_block_run(instances, run, block, surroundings, &fg_at);
+}
+
+/// Emit one row's slice of a block run: one instance per glyph that reaches
+/// the row. `fg_at` gives the text colour for a column of the row.
+///
+/// Kept out of line and cold: a window with blocks is the exception, and the
+/// ordinary per-run loop must not grow around it.
+fn emit_block_run(
+    instances: &mut Vec<f32>,
+    run: &ShapedRun,
+    block: ShapedBlock,
+    surroundings: (&mut GlyphAtlas, &FontManager, &RowGlyphParams),
+    fg_at: &dyn Fn(usize) -> [f32; 4],
+) {
+    let (atlas, font_manager, row_params) = surroundings;
+    let [cell_top, cell_bottom] = row_params.cell_y_range;
+    let frame = BlockFrame::new(&BlockInputs {
+        block,
+        col_start: run.col_start,
+        cell_width: gl_f32_u32(font_manager.cell_width()),
+        cell_height: cell_bottom - cell_top,
+        ascent: row_params.baseline_y - cell_top,
+        base_ppem: font_manager.rasterization_ppem(),
+    });
+    for glyph in &run.glyphs {
+        let pen = frame.pen_x(glyph.x_px);
+        let Some(quad) = glyph_quad(&frame, glyph, pen, block, atlas, font_manager) else {
+            continue;
+        };
+        let fg = fg_at(run.col_start + frame.column_at(pen));
+        push_clipped(instances, &quad, fg, &frame, row_params);
+    }
+}
+
+/// The unclipped quad for `glyph`, whose pen is at `pen`, or `None` when it has
+/// nothing to draw.
+fn glyph_quad(
+    frame: &BlockFrame,
+    glyph: &ShapedGlyph,
+    pen: f32,
+    block: ShapedBlock,
+    atlas: &mut GlyphAtlas,
+    font_manager: &FontManager,
+) -> Option<Quad> {
+    if crate::gui::box_drawing::is_procedural(glyph.source_char) && glyph.cell_width == 1 {
+        return procedural_quad(frame, glyph, pen, atlas, font_manager);
+    }
+
+    let key = GlyphKey {
+        glyph_id: glyph.glyph_id,
+        face_id: glyph.face_id,
+        size_px: block.size_px,
+    };
+    let entry = atlas.get_or_insert(key, font_manager)?.clone();
+    if entry.width == 0 || entry.height == 0 {
+        return None;
+    }
+
+    if glyph.is_color {
+        return color_quad(frame, glyph, pen, &entry);
+    }
+    if let Some((fb_cell_h, fb_baseline, fb_cell_w)) =
+        font_manager.fallback_cell_metrics(glyph.face_id)
+        && fb_cell_h > 0.0
+        && fb_cell_w > 0.0
+    {
+        return Some(fallback_quad(
+            frame,
+            glyph,
+            pen,
+            &entry,
+            (fb_cell_w, fb_cell_h, fb_baseline),
+        ));
+    }
+    Some(primary_quad(frame, glyph, pen, &entry))
+}
+
+/// A glyph of the primary face, on the area's baseline.
+fn primary_quad(frame: &BlockFrame, glyph: &ShapedGlyph, pen: f32, entry: &AtlasEntry) -> Quad {
+    let unit = frame.raster_ratio * frame.shrink;
+    let above_baseline = f32::from(entry.bearing_y).mul_add(frame.raster_ratio, glyph.y_offset);
+    Quad {
+        x: f32::from(entry.bearing_x).mul_add(unit, pen),
+        y: (frame.ascent / frame.shrink - above_baseline).mul_add(frame.shrink, frame.text_top),
+        width: f32::from(entry.width) * unit,
+        height: f32::from(entry.height) * unit,
+        uv: entry.uv_rect,
+        is_color: 0.0,
+    }
+}
+
+/// A colour glyph, fitted to its advance and the area's line box.
+fn color_quad(
+    frame: &BlockFrame,
+    glyph: &ShapedGlyph,
+    pen: f32,
+    entry: &AtlasEntry,
+) -> Option<Quad> {
+    let fitted = fit_color_glyph_rect(
+        f32::from(entry.width),
+        f32::from(entry.height),
+        pen,
+        frame.advance(glyph.cell_width),
+        frame.text_top,
+        frame.line_height,
+    );
+    (fitted.width > 0.0 && fitted.height > 0.0).then_some(Quad {
+        x: fitted.x0,
+        y: fitted.y0,
+        width: fitted.width,
+        height: fitted.height,
+        uv: entry.uv_rect,
+        is_color: 1.0,
+    })
+}
+
+/// A box-drawing or block-element glyph: the cell-sized bitmap stretched over
+/// the glyph's advance and the area's line box.
+fn procedural_quad(
+    frame: &BlockFrame,
+    glyph: &ShapedGlyph,
+    pen: f32,
+    atlas: &mut GlyphAtlas,
+    font_manager: &FontManager,
+) -> Option<Quad> {
+    use conv2::RoundToNearest;
+    let bearing_y =
+        <i16 as ApproxFrom<f32, RoundToNearest>>::approx_from(frame.ascent / frame.shrink)
+            .unwrap_or(0);
+    let entry = atlas
+        .get_or_insert_procedural(
+            glyph.source_char,
+            font_manager.cell_width(),
+            font_manager.cell_height(),
+            bearing_y,
+        )?
+        .clone();
+    (entry.width != 0 && entry.height != 0).then_some(Quad {
+        x: pen,
+        y: frame.text_top,
+        width: frame.advance(glyph.cell_width),
+        height: frame.line_height,
+        uv: entry.uv_rect,
+        is_color: 0.0,
+    })
+}
+
+/// A glyph of a fallback face, mapped from that face's cell to the area's line
+/// box. `face` is the fallback face's cell `(width, height, baseline)` at the
+/// base size.
+fn fallback_quad(
+    frame: &BlockFrame,
+    glyph: &ShapedGlyph,
+    pen: f32,
+    entry: &AtlasEntry,
+    face: (f32, f32, f32),
+) -> Quad {
+    let (fb_cell_w, fb_cell_h, fb_baseline) = face;
+    // Bitmap pixels to box pixels. The bitmap is `raster_scale` times the base
+    // size and the line box is that much taller than a base cell, so the ratio
+    // is the single-cell one, then the shrink.
+    let sx = frame.cell_width / fb_cell_w * frame.shrink;
+    let sy = frame.cell_height / fb_cell_h * frame.shrink;
+    let natural_top = fb_baseline.mul_add(frame.raster_scale, -f32::from(entry.bearing_y))
+        - glyph.y_offset / frame.raster_ratio;
+    Quad {
+        x: f32::from(entry.bearing_x).mul_add(sx, pen),
+        y: natural_top.mul_add(sy, frame.text_top),
+        width: f32::from(entry.width) * sx,
+        height: f32::from(entry.height) * sy,
+        uv: entry.uv_rect,
+        is_color: 0.0,
+    }
+}
+
+/// Apply the row's scaling to `quad`, clip it to the row's cell rectangle and
+/// the block's columns, and append what is left as one instance.
+fn push_clipped(
+    instances: &mut Vec<f32>,
+    quad: &Quad,
+    fg: [f32; 4],
+    frame: &BlockFrame,
+    row_params: &RowGlyphParams,
+) {
+    let x = quad.x * row_params.x_scale;
+    let width = quad.width * row_params.x_scale;
+    let y = row_params.y_scale.mul_add(
+        quad.y,
+        row_params.cell_y_range[0] + row_params.y_origin_shift,
+    );
+    let height = quad.height * row_params.y_scale;
+    if width <= 0.0 || height <= 0.0 {
+        return;
+    }
+
+    let min_x = frame.left * row_params.x_scale;
+    let max_x = (frame.left + frame.width) * row_params.x_scale;
+    let [min_y, max_y] = row_params.cell_y_range;
+    let x0 = x.max(min_x);
+    let x1 = (x + width).min(max_x);
+    let y0 = y.max(min_y);
+    let y1 = (y + height).min(max_y);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+
+    let [u0, v0, u1, v1] = quad.uv;
+    let (du, dv) = (u1 - u0, v1 - v0);
+    let across = |from: f32, to: f32| ((from - x) / width, (to - x) / width);
+    let down = |from: f32, to: f32| ((from - y) / height, (to - y) / height);
+    let (left, right) = across(x0, x1);
+    let (top, bottom) = down(y0, y1);
+    instances.extend_from_slice(&[
+        x0,
+        y0,
+        x1 - x0,
+        y1 - y0,
+        left.mul_add(du, u0),
+        top.mul_add(dv, v0),
+        right.mul_add(du, u0),
+        bottom.mul_add(dv, v0),
+        fg[0],
+        fg[1],
+        fg[2],
+        fg[3],
+        quad.is_color,
+    ]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gui::shaping::BlockPlacement;
+    use freminal_common::buffer_states::text_sizing::{ExplicitWidth, FractionalScale, TextScale};
+
+    /// A 10 × 20 pixel cell with its baseline 16 pixels down, at 16 pixels per em.
+    const CELL: (f32, f32, f32, f32) = (10.0, 20.0, 16.0, 16.0);
+
+    fn sizing(
+        scale: u8,
+        width: u8,
+        fraction: Option<(u8, u8)>,
+        vertical: VerticalAlign,
+        horizontal: HorizontalAlign,
+    ) -> TextSizing {
+        TextSizing {
+            scale: TextScale::clamped(u32::from(scale)),
+            width: ExplicitWidth::clamped(u32::from(width)),
+            fractional: fraction.and_then(|(n, d)| FractionalScale::new(n, d)),
+            vertical,
+            horizontal,
+        }
+    }
+
+    /// The frame of row `dy` of a block at column `col_start`, whose text is
+    /// `natural` columns wide.
+    fn frame(sizing: TextSizing, dy: u8, col_start: usize, natural: usize) -> BlockFrame {
+        let columns =
+            u8::try_from(usize::from(sizing.scale.get()) * usize::from(sizing.width.get().max(1)))
+                .unwrap_or(1);
+        BlockFrame::new(&BlockInputs {
+            block: ShapedBlock {
+                placement: BlockPlacement {
+                    sizing,
+                    columns,
+                    dy,
+                },
+                size_px: crate::gui::shaping::scaled_size_px(CELL.3, sizing),
+                natural_columns: natural,
+            },
+            col_start,
+            cell_width: CELL.0,
+            cell_height: CELL.1,
+            ascent: CELL.2,
+            base_ppem: CELL.3,
+        })
+    }
+
+    fn plain(scale: u8) -> TextSizing {
+        sizing(scale, 1, None, VerticalAlign::Top, HorizontalAlign::Left)
+    }
+
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
+    #[test]
+    fn a_double_block_is_two_cells_wide_and_two_tall_from_its_origin() {
+        let f = frame(plain(2), 0, 3, 1);
+        assert!(near(f.left, 30.0) && near(f.width, 20.0));
+        assert!(near(f.area_left, 30.0), "the area is the whole box");
+        assert!(near(f.text_top, 0.0));
+        assert!(near(f.line_height, 40.0), "two cell heights");
+        assert!(near(f.ascent, 32.0), "the baseline scales with the size");
+        assert!(near(f.shrink, 1.0));
+    }
+
+    #[test]
+    fn a_triple_block_scales_by_three() {
+        let f = frame(plain(3), 0, 0, 1);
+        assert!(near(f.width, 30.0) && near(f.line_height, 60.0) && near(f.ascent, 48.0));
+    }
+
+    #[test]
+    fn a_lower_row_sees_the_block_shifted_up_by_its_row_number() {
+        for dy in 0..3u8 {
+            let f = frame(plain(3), dy, 0, 1);
+            assert!(
+                near(f.text_top, -f32::from(dy) * 20.0),
+                "row {dy}: {}",
+                f.text_top
+            );
+        }
+    }
+
+    #[test]
+    fn a_fraction_scales_the_area_and_not_the_cells() {
+        let f = frame(
+            sizing(
+                1,
+                1,
+                Some((1, 2)),
+                VerticalAlign::Top,
+                HorizontalAlign::Left,
+            ),
+            0,
+            0,
+            1,
+        );
+        assert!(near(f.width, 10.0), "the block still covers one cell");
+        assert!(near(f.line_height, 10.0), "the text is half a cell tall");
+        assert!(near(f.ascent, 8.0));
+    }
+
+    #[test]
+    fn vertical_alignment_places_the_area_in_the_block() {
+        let at = |v| {
+            frame(
+                sizing(2, 1, Some((1, 2)), v, HorizontalAlign::Left),
+                0,
+                0,
+                1,
+            )
+            .text_top
+        };
+        // The block is 40 tall, the area 20.
+        assert!(near(at(VerticalAlign::Top), 0.0));
+        assert!(near(at(VerticalAlign::Bottom), 20.0));
+        assert!(near(at(VerticalAlign::Centre), 10.0));
+    }
+
+    #[test]
+    fn horizontal_alignment_places_the_area_in_the_block() {
+        let at = |h| frame(sizing(2, 1, Some((1, 2)), VerticalAlign::Top, h), 0, 4, 1).area_left;
+        // The block is 20 wide from x = 40, the area 10.
+        assert!(near(at(HorizontalAlign::Left), 40.0));
+        assert!(near(at(HorizontalAlign::Right), 50.0));
+        assert!(near(at(HorizontalAlign::Centre), 45.0));
+    }
+
+    #[test]
+    fn text_wider_than_the_block_shrinks_uniformly() {
+        // `w = 1` holding three cells of text: a third.
+        let f = frame(plain(2), 0, 0, 3);
+        assert!(near(f.shrink, 1.0 / 3.0));
+        assert!(near(f.line_height, 40.0 / 3.0), "both axes shrink");
+        // A pen two cells in lands two thirds of a cell, at the block's scale.
+        assert!(near(f.pen_x(2.0 * 20.0), 40.0 / 3.0));
+    }
+
+    #[test]
+    fn shrinking_keeps_the_vertical_alignment() {
+        let f = frame(
+            sizing(2, 1, None, VerticalAlign::Bottom, HorizontalAlign::Left),
+            0,
+            0,
+            2,
+        );
+        assert!(near(f.shrink, 0.5));
+        assert!(
+            near(f.text_top + f.line_height, 40.0),
+            "ends at the block's bottom"
+        );
+    }
+
+    #[test]
+    fn text_that_fits_is_not_shrunk() {
+        assert!(near(frame(plain(2), 0, 0, 1).shrink, 1.0));
+        let wide = sizing(2, 2, None, VerticalAlign::Top, HorizontalAlign::Left);
+        assert!(near(frame(wide, 0, 0, 2).shrink, 1.0));
+        assert!(near(frame(wide, 0, 0, 0).shrink, 1.0), "empty text");
+    }
+
+    #[test]
+    fn the_column_of_a_pen_is_clamped_to_the_block() {
+        let f = frame(
+            sizing(2, 2, None, VerticalAlign::Top, HorizontalAlign::Left),
+            0,
+            5,
+            2,
+        );
+        assert_eq!(f.column_at(50.0), 0);
+        assert_eq!(f.column_at(75.0), 2);
+        assert_eq!(f.column_at(1.0e6), 3, "past the block: its last column");
+        assert_eq!(f.column_at(-5.0), 0, "before it: its first");
+    }
+
+    fn row(dy_rows: f32) -> RowGlyphParams {
+        RowGlyphParams {
+            x_scale: 1.0,
+            y_scale: 1.0,
+            y_origin_shift: 0.0,
+            baseline_y: dy_rows.mul_add(20.0, 16.0),
+            cell_y_range: [dy_rows * 20.0, dy_rows.mul_add(20.0, 20.0)],
+        }
+    }
+
+    const UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+    fn quad(x: f32, y: f32, width: f32, height: f32) -> Quad {
+        Quad {
+            x,
+            y,
+            width,
+            height,
+            uv: UV,
+            is_color: 0.0,
+        }
+    }
+
+    fn pushed(quad: &Quad, row_index: f32, f: &BlockFrame) -> Vec<f32> {
+        let mut out = Vec::new();
+        push_clipped(&mut out, quad, [1.0; 4], f, &row(row_index));
+        out
+    }
+
+    #[test]
+    fn a_slice_is_clipped_to_its_row() {
+        // A 40 tall glyph at the block's top, over a two-row block at row 5.
+        let f = frame(plain(2), 1, 0, 1);
+        let q = quad(0.0, f.text_top, 20.0, 40.0);
+        let out = pushed(&q, 6.0, &f);
+        // Row 6 spans y 120..140; the block began at 100 (`dy` is 1).
+        assert_eq!(out.len(), 13);
+        assert!(
+            near(out[1], 120.0) && near(out[3], 20.0),
+            "y {} h {}",
+            out[1],
+            out[3]
+        );
+        assert!(
+            near(out[5], 0.5) && near(out[7], 1.0),
+            "the lower half of the texture"
+        );
+    }
+
+    #[test]
+    fn the_slices_of_a_block_tile_its_glyph_without_overlap_or_gap() {
+        let top = frame(plain(2), 0, 0, 1);
+        let lower = frame(plain(2), 1, 0, 1);
+        let a = pushed(&quad(0.0, top.text_top, 20.0, 40.0), 0.0, &top);
+        let b = pushed(&quad(0.0, lower.text_top, 20.0, 40.0), 1.0, &lower);
+        assert!(
+            near(a[1] + a[3], b[1]),
+            "the first ends where the second begins"
+        );
+        assert!(near(a[7], b[5]), "and so does the texture");
+        assert!(near(a[3] + b[3], 40.0));
+    }
+
+    #[test]
+    fn nothing_is_drawn_outside_the_block_columns() {
+        let f = frame(plain(2), 0, 2, 1);
+        // A glyph overhanging both sides of the block (x 20..40).
+        let out = pushed(&quad(10.0, 0.0, 40.0, 20.0), 0.0, &f);
+        assert!(near(out[0], 20.0) && near(out[2], 20.0));
+        assert!(near(out[4], 0.25) && near(out[6], 0.75));
+    }
+
+    #[test]
+    fn a_quad_wholly_in_another_row_draws_nothing() {
+        let f = frame(plain(2), 0, 0, 1);
+        assert_eq!(
+            pushed(&quad(0.0, 25.0, 10.0, 10.0), 0.0, &f),
+            Vec::<f32>::new()
+        );
+        assert_eq!(
+            pushed(&quad(0.0, -15.0, 10.0, 10.0), 0.0, &f),
+            Vec::<f32>::new()
+        );
+    }
+
+    #[test]
+    fn a_double_height_row_scales_the_slice_as_it_scales_text() {
+        let f = frame(plain(1), 0, 0, 1);
+        let mut params = row(0.0);
+        params.x_scale = 2.0;
+        params.y_scale = 2.0;
+        let mut out = Vec::new();
+        push_clipped(&mut out, &quad(0.0, 0.0, 10.0, 10.0), [1.0; 4], &f, &params);
+        assert!(near(out[2], 20.0) && near(out[3], 20.0));
+    }
+
+    mod drawn {
+        use super::super::super::{
+            FG_INSTANCE_FLOATS, FgRenderOptions, build_foreground_instances,
+        };
+        use crate::gui::atlas::GlyphAtlas;
+        use crate::gui::font_manager::{FaceId, FontManager};
+        use crate::gui::ligature_shaping::LigatureShaping;
+        use crate::gui::shaping::{ShapingCache, VisibleContent, VisibleRowKeys};
+        use freminal_common::buffer_states::{
+            cluster_table::ClusterTableView,
+            format_tag::FormatTag,
+            multicell_span::MulticellSpan,
+            row_number::RowNumber,
+            tchar::TChar,
+            text_sizing::{ExplicitWidth, TextScale, TextSizing},
+        };
+        use freminal_common::colors::{ColorPalette, DynamicColorOverrides, ResolvedColors};
+        use freminal_common::config::Config;
+        use freminal_common::themes;
+
+        /// A two-row block of a double-size `X` between `a` and `b`, at
+        /// columns 1 and 2, with the rows' instances split by row.
+        struct Scene {
+            cell_w: f32,
+            cell_h: f32,
+            rows: [Vec<[f32; 13]>; 2],
+            lines: Vec<std::sync::Arc<crate::gui::shaping::ShapedLine>>,
+        }
+
+        fn spans(text: TChar, width: u8) -> [MulticellSpan; 2] {
+            let sizing = TextSizing {
+                scale: TextScale::clamped(2),
+                width: ExplicitWidth::clamped(u32::from(width)),
+                ..TextSizing::default()
+            };
+            [0u8, 1].map(|dy| MulticellSpan {
+                row: RowNumber::new(u64::from(dy)),
+                col: 1,
+                columns: 2 * width,
+                dy,
+                sizing,
+                text,
+            })
+        }
+
+        fn scene(epochs: [u64; 2], cache: &mut ShapingCache) -> Scene {
+            scene_of(TChar::Ascii(b'X'), 1, epochs, cache)
+        }
+
+        /// The scene of a double-size block of `text`, `width` cells of text
+        /// wide, so `2 * width` columns.
+        fn scene_of(text: TChar, width: u8, epochs: [u64; 2], cache: &mut ShapingCache) -> Scene {
+            scene_with(text, width, None, epochs, cache)
+        }
+
+        /// [`scene_of`], with the block's glyphs drawn from `face` instead of
+        /// the face they were shaped from, as monochrome glyphs.
+        fn scene_with(
+            text: TChar,
+            width: u8,
+            face: Option<FaceId>,
+            epochs: [u64; 2],
+            cache: &mut ShapingCache,
+        ) -> Scene {
+            let columns = 2 * width;
+            let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+            let mut atlas = GlyphAtlas::new(512, 1024);
+            let chars = vec![
+                TChar::Ascii(b'a'),
+                text,
+                TChar::Ascii(b'b'),
+                TChar::NewLine,
+                TChar::Ascii(b'a'),
+                TChar::Space,
+                TChar::Ascii(b'b'),
+            ];
+            let widths = vec![1, columns, 1, 0, 1, columns, 1];
+            let tags = [FormatTag {
+                start: 0,
+                end: chars.len(),
+                ..FormatTag::default()
+            }];
+            let spans = spans(text, width);
+            let cell_w: f32 = f32::from(u16::try_from(fm.cell_width()).unwrap());
+            let cell_h: f32 = f32::from(u16::try_from(fm.cell_height()).unwrap());
+            let lines = cache.shape_visible(
+                &VisibleContent {
+                    chars: &chars,
+                    widths: &widths,
+                    tags: &tags,
+                    clusters: &ClusterTableView::default(),
+                    term_width: 80,
+                    line_widths: &[],
+                    row_keys: VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(&spans),
+                },
+                &mut fm,
+                cell_w,
+                LigatureShaping::Disabled,
+            );
+            let lines = match face {
+                None => lines,
+                Some(face) => lines
+                    .iter()
+                    .map(|line| {
+                        let mut line = (**line).clone();
+                        for run in line.runs.iter_mut().filter(|run| run.block.is_some()) {
+                            for glyph in &mut run.glyphs {
+                                glyph.face_id = face;
+                                glyph.is_color = false;
+                            }
+                        }
+                        std::sync::Arc::new(line)
+                    })
+                    .collect(),
+            };
+            let colors = ResolvedColors::resolve(
+                &themes::CATPPUCCIN_MOCHA,
+                &ColorPalette::default(),
+                &DynamicColorOverrides::default(),
+            );
+            let mut out = Vec::new();
+            build_foreground_instances(
+                &lines,
+                &mut atlas,
+                &fm,
+                fm.cell_height(),
+                fm.ascent(),
+                &FgRenderOptions::all_visible(None),
+                &colors,
+                &mut out,
+            );
+            let mut rows = [Vec::new(), Vec::new()];
+            for instance in out.as_chunks::<FG_INSTANCE_FLOATS>().0.iter().copied() {
+                // The block's cells are columns 1 and 2; `a` and `b` are outside.
+                if instance[0] >= cell_w - 0.5 && instance[0] < f32::from(columns + 1) * cell_w {
+                    let row = usize::from(instance[1] >= cell_h);
+                    rows[row].push(instance);
+                }
+            }
+            Scene {
+                cell_w,
+                cell_h,
+                rows,
+                lines,
+            }
+        }
+
+        /// The instances of both rows of a scene, top row first.
+        fn both(s: &Scene) -> (Vec<[f32; 13]>, Vec<[f32; 13]>) {
+            (s.rows[0].clone(), s.rows[1].clone())
+        }
+
+        #[test]
+        fn a_colour_emoji_is_fitted_to_the_block_never_enlarged_and_clipped_per_row() {
+            use crate::gui::atlas::GlyphKey;
+            let emoji = TChar::from('\u{1F680}');
+            let s = scene_of(emoji, 2, [1, 1], &mut ShapingCache::new());
+            let (top, lower) = both(&s);
+            assert_eq!((top.len(), lower.len()), (1, 1), "one slice per row");
+            let (a, b) = (top[0], lower[0]);
+            assert!(
+                (a[12] - 1.0).abs() < 1e-6 && (b[12] - 1.0).abs() < 1e-6,
+                "colour glyph"
+            );
+
+            // The rows' slices end and begin at the row boundary and stay
+            // inside the block's four columns.
+            assert!((a[1] + a[3] - s.cell_h).abs() < 1e-3 && (b[1] - s.cell_h).abs() < 1e-3);
+            let right_edge = 5.0 * s.cell_w;
+            for i in [a, b] {
+                assert!(i[0] >= s.cell_w - 1e-3 && i[0] + i[2] - 1e-3 <= right_edge);
+            }
+            assert!((a[7] - b[5]).abs() < 1e-4, "the texture is continuous");
+
+            // The glyph is the block text area's height at most (the block is
+            // two cells tall less the margin), and no larger than its bitmap.
+            let area = 2.0 * s.cell_h;
+            let height = a[3] + b[3];
+            let target = area * (1.0 - crate::gui::renderer::vertex::COLOR_GLYPH_CELL_MARGIN);
+            assert!(height <= target + 1e-2, "{height}");
+            let fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+            let run = s.lines[0].runs.iter().find(|r| r.block.is_some()).unwrap();
+            let (glyph, block) = (&run.glyphs[0], run.block.unwrap());
+            let mut atlas = GlyphAtlas::new(512, 1024);
+            let entry = atlas
+                .get_or_insert(
+                    GlyphKey {
+                        glyph_id: glyph.glyph_id,
+                        face_id: glyph.face_id,
+                        size_px: block.size_px,
+                    },
+                    &fm,
+                )
+                .unwrap()
+                .clone();
+            assert!(
+                height <= f32::from(entry.height) + 1e-2,
+                "not enlarged: {height} vs {}",
+                entry.height
+            );
+            assert!(a[2].max(b[2]) <= f32::from(entry.width) + 1e-2);
+            // It fills the text area: the one scale that fits the bitmap to the
+            // area's height (less the margin) and to its advance of two
+            // block cells, never above one.
+            let advance = 2.0 * s.cell_w * 2.0;
+            let fit = (area * (1.0 - crate::gui::renderer::vertex::COLOR_GLYPH_CELL_MARGIN)
+                / f32::from(entry.height))
+            .min(advance / f32::from(entry.width))
+            .min(1.0);
+            let (fit_h, fit_w) = (fit * f32::from(entry.height), fit * f32::from(entry.width));
+            assert!((height - fit_h).abs() < 0.5, "{height} vs {fit_h}");
+            assert!((a[2].max(b[2]) - fit_w).abs() < 0.5);
+        }
+
+        #[test]
+        fn a_box_drawing_glyph_is_stretched_over_the_block_and_its_slices_tile() {
+            for ch in ['\u{2588}', '\u{2500}'] {
+                let s = scene_of(TChar::from(ch), 1, [1, 1], &mut ShapingCache::new());
+                let (top, lower) = both(&s);
+                assert_eq!((top.len(), lower.len()), (1, 1), "{ch:?}");
+                let (a, b) = (top[0], lower[0]);
+                // The block is two columns by two rows from column 1.
+                let two_cells = 2.0 * s.cell_w;
+                for i in [a, b] {
+                    assert!((i[0] - s.cell_w).abs() < 1e-3, "{ch:?} starts at the block");
+                    assert!(
+                        (i[2] - two_cells).abs() < 1e-3,
+                        "{ch:?} spans its two columns"
+                    );
+                    assert!((i[3] - s.cell_h).abs() < 1e-3, "{ch:?} fills its row");
+                }
+                assert!(a[1].abs() < 1e-3 && (b[1] - s.cell_h).abs() < 1e-3);
+                assert!(
+                    (a[7] - b[5]).abs() < 1e-4,
+                    "{ch:?}: the halves meet in the texture"
+                );
+                assert!(a[12].abs() < 1e-6, "an alpha mask");
+            }
+        }
+
+        #[test]
+        fn a_fallback_face_glyph_is_mapped_to_the_areas_line_box() {
+            use crate::gui::atlas::GlyphKey;
+            // The emoji face is the one fallback face every machine has; a
+            // glyph id from the primary face, drawn from it as a monochrome
+            // glyph, takes the fallback path with that face's own cell.
+            let fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+            let (fb_h, _, fb_w) = fm
+                .fallback_cell_metrics(FaceId::Emoji)
+                .expect("premise: the emoji face is mapped as a fallback");
+            // A two-cell glyph fits a block two cells wide, and is shrunk to
+            // half to fit one cell wide.
+            for (shrink, width) in [(1.0_f32, 2u8), (0.5, 1)] {
+                let text = TChar::from('\u{1F680}');
+                let s = scene_with(
+                    text,
+                    width,
+                    Some(FaceId::Emoji),
+                    [1, 1],
+                    &mut ShapingCache::new(),
+                );
+                let run = s.lines[0].runs.iter().find(|r| r.block.is_some()).unwrap();
+                let (glyph, block) = (&run.glyphs[0], run.block.unwrap());
+                let mut atlas = GlyphAtlas::new(512, 1024);
+                let entry = atlas
+                    .get_or_insert(
+                        GlyphKey {
+                            glyph_id: glyph.glyph_id,
+                            face_id: FaceId::Emoji,
+                            size_px: block.size_px,
+                        },
+                        &fm,
+                    )
+                    .expect("the glyph rasterises")
+                    .clone();
+                let expect_w = f32::from(entry.width) * s.cell_w / fb_w * shrink;
+                let expect_h = f32::from(entry.height) * s.cell_h / fb_h * shrink;
+                let (a, b) = (&s.rows[0], &s.rows[1]);
+                let drawn_h: f32 = a.iter().chain(b).map(|i| i[3]).sum();
+                let drawn_w = a.iter().chain(b).map(|i| i[2]).fold(0.0, f32::max);
+                assert!(
+                    (drawn_h - expect_h).abs() < 0.5 && (drawn_w - expect_w).abs() < 0.5,
+                    "{text:?}: drew {drawn_w}x{drawn_h}, expected {expect_w}x{expect_h}"
+                );
+                for i in a.iter().chain(b) {
+                    assert!(i[12].abs() < 1e-6, "a monochrome glyph");
+                }
+            }
+        }
+
+        #[test]
+        fn each_row_draws_its_own_slice_inside_its_cells() {
+            let s = scene([1, 1], &mut ShapingCache::new());
+            assert!(
+                !s.rows[0].is_empty() && !s.rows[1].is_empty(),
+                "both rows draw"
+            );
+            for (row, instances) in s.rows.iter().enumerate() {
+                let top = f32::from(u16::try_from(row).unwrap()) * s.cell_h;
+                for i in instances {
+                    assert!(
+                        i[1] >= top - 1e-3 && i[1] + i[3] <= top + s.cell_h + 1e-3,
+                        "{i:?}"
+                    );
+                    assert!(i[0] >= s.cell_w - 1e-3 && i[0] + i[2] - 1e-3 <= 3.0 * s.cell_w);
+                }
+            }
+        }
+
+        #[test]
+        fn the_slices_meet_at_the_row_boundary() {
+            let s = scene([1, 1], &mut ShapingCache::new());
+            let (a, b) = (s.rows[0][0], s.rows[1][0]);
+            assert!(
+                (a[1] + a[3] - s.cell_h).abs() < 1e-3,
+                "the top slice ends at the row's bottom: {a:?}"
+            );
+            assert!(
+                (b[1] - s.cell_h).abs() < 1e-3,
+                "the lower slice starts at its row's top: {b:?}"
+            );
+            assert!((a[7] - b[5]).abs() < 1e-4, "and the texture continues");
+        }
+
+        #[test]
+        fn backgrounds_and_decorations_see_the_blocks_columns_on_every_row() {
+            let s = scene([1, 1], &mut ShapingCache::new());
+            for line in &s.lines {
+                let block = line.runs.iter().find(|r| r.block.is_some()).unwrap();
+                assert_eq!(crate::gui::renderer::vertex::run_col_count(block), 2);
+            }
+        }
+
+        #[test]
+        fn a_bounded_rebuild_of_the_lower_row_redraws_its_slice() {
+            let mut cache = ShapingCache::new();
+            let before = scene([1, 1], &mut cache);
+            // Only the lower row's epoch moved: its line is shaped again; the
+            // rest of the window is served from the cache.
+            let after = scene([1, 2], &mut cache);
+            assert_eq!(before.rows[1], after.rows[1], "the same slice is drawn");
+            assert_eq!(before.rows[0], after.rows[0]);
+            assert_ne!(after.rows[1], Vec::<[f32; 13]>::new());
+        }
+    }
+}

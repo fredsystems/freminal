@@ -342,6 +342,7 @@ impl FoldLayout {
     /// shaping cache last saw it is reused without hashing its characters.
     pub(super) fn row_keys<'a>(&self, snap: &'a TerminalSnapshot) -> VisibleRowKeys<'a> {
         VisibleRowKeys::new(snap.row_number_at(self.flat_window_start), &snap.row_epochs)
+            .with_multicells(snap.multicells())
     }
 
     /// Map a rendered row to an on-screen row, or `None` if it is scrolled off

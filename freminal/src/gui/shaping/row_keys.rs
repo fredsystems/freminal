@@ -137,6 +137,20 @@ impl<'a> VisibleRowKeys<'a> {
         Self { multicells, ..self }
     }
 
+    /// These keys without any line's epoch: no line has a key, so every line
+    /// is found by hashing its content, but the block slices stay, addressed
+    /// by row number from the window's first row.
+    ///
+    /// For a window whose epochs do not line up with its lines: the epochs
+    /// cannot be trusted, the block slices (one list, by row) still can.
+    #[must_use]
+    pub(super) const fn without_epochs(self) -> Self {
+        Self {
+            epochs: &[],
+            ..self
+        }
+    }
+
     /// How many lines have a key.
     pub(super) const fn len(&self) -> usize {
         self.epochs.len()
@@ -241,6 +255,18 @@ mod tests {
         assert_eq!(keys.blocks(2), NO_SPANS);
         assert_eq!(keys.blocks(3), &spans[2..]);
         assert_eq!(keys.blocks(4), NO_SPANS, "past the window");
+    }
+
+    #[test]
+    fn without_epochs_drops_every_key_but_keeps_the_blocks() {
+        let epochs = [1, 2];
+        let spans = [span(11, 0, 2)];
+        let keys = VisibleRowKeys::new(RowNumber::new(10), &epochs)
+            .with_multicells(&spans)
+            .without_epochs();
+        assert_eq!(keys.len(), 0);
+        assert_eq!(keys.key(1), None);
+        assert_eq!(keys.blocks(1), &spans[..]);
     }
 
     #[test]

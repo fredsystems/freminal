@@ -29,6 +29,8 @@ use super::super::{
     terminal::cursor_appearance::CursorAppearance,
 };
 
+mod block_glyphs;
+
 // ---------------------------------------------------------------------------
 //  GL numeric conversion helpers (used by vertex builders)
 // ---------------------------------------------------------------------------
@@ -993,6 +995,7 @@ pub fn build_foreground_instances(
     // Reuse existing heap allocation — clear but keep capacity.
     instances.clear();
 
+    let mut has_blocks = false;
     for (row_idx, line) in shaped_lines.iter().enumerate() {
         let cell_h_f = gl_f32_u32(cell_height);
         let row_params = RowGlyphParams::new(line.line_width, cell_h_f, row_idx, ascent);
@@ -1003,6 +1006,11 @@ pub fn build_foreground_instances(
             .map_or(&[][..], |overrides| overrides.row_runs(row_idx));
 
         for run in &line.runs {
+            if run.block.is_some() {
+                has_blocks = true;
+                continue;
+            }
+
             // Effective foreground composes per-cell SGR-7
             // (already resolved in `colors.color()`) with whole-screen
             // DECSCNM by XOR via `effective_fg`.
@@ -1059,6 +1067,19 @@ pub fn build_foreground_instances(
                 col += glyph.cell_width;
             }
         }
+    }
+
+    // Text sizing blocks are drawn after the ordinary text, in a pass of their
+    // own that most frames never enter.
+    if has_blocks {
+        block_glyphs::emit_block_pass(
+            instances,
+            (atlas, font_manager),
+            shaped_lines,
+            (cell_height, ascent),
+            opts,
+            colors,
+        );
     }
 }
 
@@ -1661,6 +1682,9 @@ fn emit_bg_cells(
 }
 
 pub(super) fn run_col_count(run: &super::super::shaping::ShapedRun) -> usize {
+    if let Some(block) = run.block {
+        return usize::from(block.placement.columns);
+    }
     run.glyphs.iter().map(|g| g.cell_width).sum()
 }
 

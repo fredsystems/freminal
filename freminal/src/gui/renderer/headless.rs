@@ -68,8 +68,10 @@ use freminal_common::buffer_states::fonts::FontDecorationFlags;
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
 use freminal_common::buffer_states::multi_cursor::{ExtraCursors, ResolvedExtraCursorColor};
+use freminal_common::buffer_states::multicell_span::MulticellSpan;
 use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::buffer_states::tchar::TChar;
+use freminal_common::buffer_states::text_sizing::{ExplicitWidth, TextScale, TextSizing};
 use freminal_common::colors::{ColorPalette, DynamicColorOverrides, ResolvedColors, TerminalColor};
 use freminal_common::config::BackgroundImageMode;
 use freminal_common::cursor::CursorVisualStyle;
@@ -103,12 +105,16 @@ fn shape_synthetic_grid(
     frame: &SyntheticFrame,
     cell_width: f32,
 ) -> Vec<Arc<ShapedLine>> {
-    let (chars, widths, tags) = synthetic_grid(
+    let (mut chars, mut widths, mut tags) = synthetic_grid(
         frame.cols,
         frame.rows,
         frame.reversed_cell,
         frame.explicit_background_cell,
     );
+    let spans = frame
+        .double_block
+        .map(|at| place_double_block(&mut chars, &mut widths, &mut tags, frame, at))
+        .unwrap_or_default();
     shaping.shape_visible(
         &VisibleContent {
             chars: &chars,
@@ -117,12 +123,60 @@ fn shape_synthetic_grid(
             clusters: &ClusterTableView::default(),
             term_width: frame.cols,
             line_widths: &[],
-            row_keys: VisibleRowKeys::none(),
+            // No epochs, so every line is hashed; the block slices are
+            // addressed by row from the first row.
+            row_keys: VisibleRowKeys::none().with_multicells(&spans),
         },
         font_manager,
         cell_width,
         LigatureShaping::Disabled,
     )
+}
+
+/// Turn the two-by-two cells at `(col, row)` into one double-size `X`: the
+/// top row's two cells become one entry of two columns holding the `X`, the
+/// lower row's a blank one, and each carries its slice of the block. Returns
+/// the slices. The cells' own formats are replaced by one plain tag.
+fn place_double_block(
+    chars: &mut Vec<TChar>,
+    widths: &mut Vec<u8>,
+    tags: &mut Vec<FormatTag>,
+    frame: &SyntheticFrame,
+    (col, row): (u16, u16),
+) -> Vec<MulticellSpan> {
+    let (col, row) = (usize::from(col), usize::from(row));
+    if col + 2 > frame.cols || row + 2 > frame.rows {
+        return Vec::new();
+    }
+    let stride = frame.cols + 1;
+    // The lower row first, so the top row's offset is still where it was.
+    for (r, ch) in [(row + 1, TChar::Space), (row, TChar::Ascii(b'X'))] {
+        let at = r * stride + col;
+        chars.splice(at..at + 2, [ch]);
+        widths.splice(at..at + 2, [2]);
+    }
+    *tags = vec![FormatTag {
+        start: 0,
+        end: chars.len(),
+        colors: StateColors::default().with_reverse_video(ReverseVideo::Off),
+        ..FormatTag::default()
+    }];
+    let sizing = TextSizing {
+        scale: TextScale::clamped(2),
+        width: ExplicitWidth::clamped(1),
+        ..TextSizing::default()
+    };
+    [0u8, 1]
+        .into_iter()
+        .map(|dy| MulticellSpan {
+            row: RowNumber::new(u64::try_from(row).unwrap_or(0) + u64::from(dy)),
+            col,
+            columns: 2,
+            dy,
+            sizing,
+            text: TChar::Ascii(b'X'),
+        })
+        .collect()
 }
 
 /// `reversed_cell` is the `(col, row)` of one cell drawn with SGR 7
@@ -437,6 +491,10 @@ pub struct SyntheticFrame {
     /// The extra-cursor runs drawn after the main cursor, in the order they
     /// were added.
     pub extra_runs: [Option<SyntheticExtraRun>; MAX_SYNTHETIC_EXTRA_RUNS],
+    /// The `(col, row)` of a double-size `X` block covering two columns by
+    /// two rows, if any. It replaces the grid's own cells there, and the
+    /// grid's reversed and explicit-background marks do not combine with it.
+    pub double_block: Option<(u16, u16)>,
     /// The extra cursors' shared colour pair, `(text, cursor)` (the protocol's
     /// `30` and `40`). Defaults to both unset: the main cursor's colours.
     pub extra_colors: (ResolvedExtraCursorColor, ResolvedExtraCursorColor),
@@ -461,10 +519,20 @@ impl SyntheticFrame {
             cursor_position_centicells: (0, 0),
             images: [None; MAX_SYNTHETIC_IMAGES],
             extra_runs: [None; MAX_SYNTHETIC_EXTRA_RUNS],
+            double_block: None,
             extra_colors: (
                 ResolvedExtraCursorColor::Unset,
                 ResolvedExtraCursorColor::Unset,
             ),
+        }
+    }
+
+    /// Draw a double-size `X` over the two-by-two cells at `(col, row)`.
+    #[must_use]
+    pub const fn with_double_block(self, col: u16, row: u16) -> Self {
+        Self {
+            double_block: Some((col, row)),
+            ..self
         }
     }
 

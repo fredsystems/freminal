@@ -2031,6 +2031,30 @@ measurement harness where the bench table names them.
   - `gl-pixel` readback of a double-size glyph, on Linux.
 - **Benchmark:** `instanced_fg*`, `instanced_bg*` and `render_terminal_text*`, before and
   after. The unscaled fast path must stay within 15 % (`PLAN_VERSION_130.md`).
+- **Done (2026-12-19).** The new `renderer/vertex/block_glyphs.rs` draws blocks in a cold pass
+  after the ordinary glyph loop (a branch inside the loop cost +3.2 % Ir).
+  - Each row draws its slice of the block: glyphs at `size_px` in the block's box, shifted up by
+    `dy` cell heights, clipped to that row's cells. The texture coordinates are clipped with the
+    quad, so slices tile. When `n < d`, `v` and `h` place the scaled area inside the block. Text
+    wider than its area shrinks uniformly on both axes.
+  - Colour emoji are fitted to the area and never enlarged. Box-drawing and block-element glyphs
+    stretch over the area. Fallback-face glyphs map to the area's line box. Backgrounds and
+    decorations stay per cell, using the block's columns on each row.
+  - Damage: no new trigger. Each block row redraws through its own row epoch, and a bounded
+    rebuild of one lower row redraws the same slice (tested).
+  - `widget.rs` passes the snapshot's spans to the row keys.
+  - **104.C7 done:** a row-key fallback now keeps the spans and drops only the epochs
+    (`VisibleRowKeys::without_epochs`). It fires for the empty snapshot and whenever the epochs
+    do not match the line count.
+  - Tests: 22 in `block_glyphs.rs` (geometry, alignment, shrink, clipping, emoji, procedural and
+    fallback glyphs, bounded rebuild), 3 shaping and row-key, and one `gl-pixel` readback of a
+    double-size glyph. Break-checks failed 1 to 6 tests each.
+  - **Gate.** Exact Ir against `80b3f9a7`: warm foreground build −0.8 %, foreground with a
+    fresh atlas −0.2 %, background 0 %; shaping rows 0 to +0.2 %. The GL call-recording harness
+    (`headless_workloads`, frames with no blocks) shows identical calls, draws, state changes,
+    uploads and bytes at 80×24 and 200×50, for 1 and 5 frames, and for a cursor-only frame.
+    Criterion (base `bad96124`, 2 passes, ASLR off, PSI 0.0 to 0.13): `instanced_fg` within
+    ±1.4 %; `instanced_bg` within noise. `frame-profiling` builds and lints clean.
 
 ### 104.14 — The large cursor
 

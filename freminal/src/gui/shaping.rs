@@ -542,7 +542,7 @@ impl ShapingCache {
         let row_keys = if content.row_keys.len() == line_count {
             content.row_keys
         } else {
-            VisibleRowKeys::none()
+            content.row_keys.without_epochs()
         };
 
         // Resize cache to match line count.
@@ -5455,6 +5455,39 @@ mod block_sizing {
             "origin {}, expected {expected}",
             shaped.glyphs[0].x_px
         );
+    }
+
+    #[test]
+    fn blocks_are_shaped_when_the_epochs_do_not_line_up_with_the_lines() {
+        let mut fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        let window = join(&[row_with_block(b'a', Some(b'X'), b'b', 2)]);
+        let spans = [span(0, 1, 0, 2, 1, b'X')];
+        // Three epochs for one line: the keys belong to another window.
+        let epochs = [1, 2, 3];
+        let keys = VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(&spans);
+
+        let lines = shape(&mut cache, &mut fm, &window, keys);
+
+        assert_eq!(block_of(&lines[0]).len(), 1, "the block is still drawn");
+        assert_eq!(lines[0].runs.len(), 3);
+    }
+
+    #[test]
+    fn a_lower_row_of_a_block_is_shaped_with_its_row_number() {
+        let mut fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        let top = row_with_block(b'a', Some(b'X'), b'b', 2);
+        let lower = row_with_block(b'a', None, b'b', 2);
+        let window = join(&[top, lower]);
+        let spans = [span(0, 1, 0, 2, 1, b'X'), span(1, 1, 1, 2, 1, b'X')];
+        let epochs = [1, 1];
+        let keys = VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(&spans);
+
+        let lines = shape(&mut cache, &mut fm, &window, keys);
+
+        assert_eq!(block_of(&lines[0])[0].placement.dy, 0);
+        assert_eq!(block_of(&lines[1])[0].placement.dy, 1);
     }
 
     #[test]
