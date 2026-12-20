@@ -4966,12 +4966,22 @@ without the payload. Protocol-visible state and every reply stay unchanged.
   limit), a `changelog.d/` fragment (`fix`: images updated rapidly by a program no longer
   flicker), `docs/kitty-protocols.md` if it covers graphics behaviour of this kind.
 - **Stop:** `cargo xtask changelog check` and `cargo xtask lint-markdown` clean.
+- **Done (2026-12-20).** New "Frames during a chunked transfer" subsection in the graphics
+  part of the reference (not listed as a difference: no kitty comparison was made), fragment
+  `changelog.d/kitty-graphics-retransmit-flicker.toml` (`fixed`, `graphics`), one sentence in
+  `docs/kitty-protocols.md`. `apc-kitty-graphics.toml` unchanged: what the sequence supports
+  did not change, only when frames are drawn.
 
 ### 204.7 — Fuzzing
 
 - **Deliverable:** confirm whether a fuzz target drives `build_snapshot` across a chunked
   transfer; if none does, extend the closest target so the hold path runs under fuzzing.
   `fuzz-replay` green.
+- **Decision (2026-12-20).** No new target: `terminal_state` builds up to 16 snapshots per
+  input between chunks, and its seeds include chunked graphics (`apc_kitty_graphics_chunked`,
+  `kitty_retransmit_same_id_and_number`, `kitty_session_tiny_chunks`), so `DrawHold::decide`
+  runs on every transfer state the fuzzer reaches. The transfer state machine itself only
+  gained a serial. `fuzz-replay` is run in the final gate.
 
 ### 204.8 — Reviews
 
@@ -4982,4 +4992,18 @@ without the payload. Protocol-visible state and every reply stay unchanged.
 
 ### Task 204 cleanup entries
 
-None yet.
+**204.C1 — Four of the recording's transfers fail, leaving 72 drawn gap snapshots.**
+
+- *Surface:* the 204.5 replay of the recording after 204.3 (`fa906f33`).
+- *Impact:* 72 drawn snapshots still lack image 1 (5 visible vanish edges). Four transfers
+  end with `EINVAL: zlib decompression failed`; the fifth edge is the program's own `a=d`
+  on exit.
+- *Cause:* the program writes one of its `?2026` text frames into the middle of an APC
+  payload (two writers sharing the tty). freminal ends an APC at a bare ESC and dispatches
+  the body so far (`ansi_components/apc.rs`, `apc_parser_inner`; deliberate, documented in
+  `docs/vt/concepts/dcs-apc-limits.md` and `osc-parsing.md`), so the chunk is truncated and
+  the image fails to decode. The image is then genuinely absent in protocol state, in any
+  terminal.
+- *Scope of fix:* none in freminal; the corrupt stream is the program's.
+- *Verification:* the replay's remaining gaps all follow an `EINVAL` reply or the `a=d`.
+- *Scheduling:* closed in this task as not a freminal defect (2026-12-20).

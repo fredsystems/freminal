@@ -2017,6 +2017,27 @@ released by an uppercase delete, a re-transmit, quota eviction, or ED 2 and ED 3
 cannot name (an id from the terminal's own counter) is released as soon as its
 last placement goes (scrolled out, evicted or deleted).
 
+### Frames during a chunked transfer
+
+A chunked transfer (`m=1` ... `m=0`) that replaces an image deletes the old image
+and its placements at the first chunk, as the spec requires. freminal does not
+present a frame while such a transfer is still receiving, so a program that
+re-sends an image many times a second never shows the gap. The hold is the one
+synchronized output (`?2026`) uses: terminal state and every reply are
+unchanged, and only the redraw waits.
+
+- It covers transfers whose completion can change the display: `a=t`, `a=T`,
+  `a=p` and `a=f`. A chunked `a=q` and the swallowed tail of an abandoned
+  transfer do not hold. A single unchunked command is handled in one step and
+  needs no hold.
+- It is bounded at 200 ms, the same limit as synchronized output. The limit is
+  measured from the first held frame and ended only by a drawn frame, so
+  back-to-back transfers still draw at least every 200 ms.
+- A transfer still receiving at the limit is presented as it stands (the image
+  absent) and is not held again. The release is logged at `debug` level, without
+  payload.
+- Replies (`q=`) are written as chunks are processed and are never delayed.
+
 ### Window size reports
 
 The client sizes images from these; they all answer in physical pixels.
