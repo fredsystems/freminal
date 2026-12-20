@@ -1719,16 +1719,26 @@ fn emit_bg_cells(
 }
 
 pub(super) fn run_col_count(run: &super::super::shaping::ShapedRun) -> usize {
-    if let Some(block) = run.block {
-        // A block's text can be several runs (one per font face); the run
-        // that ends the text owns the block's cells.
-        return if block.placement.trailing_columns == 0 {
+    if run.block.is_some() {
+        return block_run_col_count(run);
+    }
+    run.glyphs.iter().map(|g| g.cell_width).sum()
+}
+
+/// The columns a text sizing block's run owns. A block's text can be several
+/// runs (one per font face); the run that ends the text owns the block's
+/// cells. Out of line: ordinary text, which is nearly every run, takes the
+/// glyph sum above without this body in its way.
+#[cold]
+#[inline(never)]
+fn block_run_col_count(run: &super::super::shaping::ShapedRun) -> usize {
+    run.block.map_or(0, |block| {
+        if block.placement.trailing_columns == 0 {
             usize::from(block.placement.columns)
         } else {
             0
-        };
-    }
-    run.glyphs.iter().map(|g| g.cell_width).sum()
+        }
+    })
 }
 
 /// Check whether a cell at `(row, col)` falls within the normalised selection

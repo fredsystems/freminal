@@ -2111,6 +2111,43 @@ measurement harness where the bench table names them.
   `some avg10` under 2. Record the numbers here.
 - **Verification:** every row is within 15 %, or the regression is explained and fixed before
   104.19.
+- **Done (2026-12-19).** The gate ran after every 104.C fix, against main `bad96124` (not the
+  original branch base, which main has since moved past). It covered the whole widened set plus
+  the render rows: 3 interleaved Criterion passes, ASLR off, core 6, each group starting at PSI
+  `some avg10` under 2. No row is over 15 %. Each row over 5 % was re-measured with exact Ir
+  (fixed-work callgrind drivers that reproduce the bench's timed work) and 5–7 ASLR-off passes
+  at PSI 0.1–0.9:
+
+  | Row                                   | Gate    | Ir vs main     | ASLR-off rerun | Disposition |
+  | ------------------------------------- | ------- | -------------- | -------------- | ----------- |
+  | `erase_to_end_of_display_80x24`       | +9.8 %  | −0.6 %         | +4.1 %         | noise       |
+  | `compress_cjk/256`                    | +5.5 %  | −2.4 %         | +1.0 %         | layout      |
+  | `lf_eviction_at_capacity/compressed`  | +9.0 %  | −3.3 %         | +3.6 %         | noise       |
+  | `reflow_width_cjk/40`                 | +5.3 %  | +2.63 %        | −3.4 %         | explained   |
+  | `reflow_width_combining/40`           | +6.2 %  | +0.36 %        | −0.2 %         | noise       |
+  | `shrink_height/20`                    | +14.5 % | −0.19 %        | +1.9 %         | noise       |
+  | `build_snapshot_80x24_partial_dirty`  | +5.6 %  | −0.35 %        | −3.7 %         | noise       |
+  | `build_bg_instances_all_rows/…sparse` | +6.0 %  | +1.3 → −0.06 % | +4.0 to +6.5 % | layout      |
+  | `feed_data_ansi_heavy` 24 / 240       | +10 %   | +0.75 / −1.5 % | −13 %          | noise       |
+  | `arcswap/store_and_load`              | +7.5 %  | 0 %            | +7.1 % (38 ns) | layout      |
+  | `shape_visible_clusters`              | +7.6 %  | +0.5 %         | +0.9 %         | noise       |
+  | `shape_visible_cache_hit`             | +9.1 %  | +21.8 → +3.6 % | +1.0 to +2 %   | fixed       |
+  | `shape_visible_identical_redraw`      | +10.7 % | +23.9 → +6.8 % | +1.4 to +1.8 % | fixed       |
+
+  - **Fixed (real regression on a per-frame path).** The keyed shaping cache hit had stopped
+    inlining `VisibleRowKeys::key` into `reuse_all_keyed` after 104.11/104.12. The block-slice
+    search is now an out-of-line `blocks_of_line`, and `key` exits early when the window has no
+    blocks. The background builder's block branch in `run_col_count` is now an out-of-line cold
+    `block_run_col_count`. About 7 Ir per row remain on the keyed path: the three-field key and
+    the empty check. Folding the block digest into the epoch would remove them, but it changes
+    how keys are built, and the timed cost is under 2 %.
+  - **Explained.** `reflow_width_cjk` is 104.C5's recorded `CellRole` residual.
+  - **`build_bg_instances_all_rows/200x50_sparse_1`.** Ir equals main, but the timed result
+    stays at +4 % to +6.5 %. `ShapedRun` grew from 64 to 112 bytes with the block field, yet a
+    boxed 72-byte variant timed the same, so its size is probably not the cause. Recorded as
+    a layout-dependent residual under 15 %; it was profiled (Ir), not fixed.
+  - Tried and reverted: a two-pass sized encoder for non-ASCII compaction was +35 % to +73 %
+    slower (104.C3), and boxing `ShapedRun::block`.
 
 ### 104.16 — Fuzz seeds
 
@@ -2260,7 +2297,10 @@ becomes a scheduled `104.CN` entry.
   5 %, size the output once per row (two passes: length, then write) so the loop no longer does
   a capacity check and a length store per push. Verification: the compress rows with ASLR off,
   and the byte-identity test `encoding_a_row_of_cells_equals_encoding_each_cell_alone`.
-  Scheduling: 104.15.
+  Scheduling: 104.15. **Closed (2026-12-19) at 104.15: layout, no change.** Ir is −2.4 % against
+  main. The gate-built binary read +5.6 %, and a rebuild of the same source reads +1.0 %. The
+  two-pass sized encoder was tried and was +35 % to +73 % slower (+11.5 % Ir) on every
+  non-ASCII compress row, so it was reverted.
 - **104.C4 — Cell copies and erase-gate cost on the ordinary path.** Surface: 104.7 gate.
   1. Since 104.4 widened `CellRole` to a 4-byte payload enum, the derived `Cell::clone` copies the
      role piecewise and clones the format's refcount. 104.7 removed the clones from the ICH/DCH
@@ -2276,6 +2316,11 @@ becomes a scheduled `104.CN` entry.
   give `Cell` a hand-written `Clone` that copies the role and width source as one word, or fill
   blanks with a single prepared cell. Verification: the `ops_*` harness modes within 2 % of the
   base in cycles, plus the `bench_erase_display` rows with ASLR off. Scheduling: 104.15.
+  **Closed (2026-12-19) at 104.15: below the threshold, no change.**
+  `erase_to_end_of_display_80x24` is −0.6 % Ir against main and +4.1 % with ASLR off. Dropping
+  24 rows takes 72 % of the timed region, and that work is identical in both trees. The erase
+  itself is +23 Ir out of about 22 000 per iteration. The DCH gate cost is within the ops
+  modes' 1 % against prev.
 - **104.C5 — Compaction and reflow pay a per-cell multicell check on ordinary rows.** Surface:
   the callgrind driver (`/tmp/opencode/irdrv104`, exact Ir) at `ec4a22be` against the base:
   `compact_idle_scrollback` +7.2 % (ASCII) and +6.2 % (CJK), compaction plus compression +5.0 %

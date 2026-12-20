@@ -158,10 +158,19 @@ impl<'a> VisibleRowKeys<'a> {
 
     /// The block slices on line `line`, in column order; empty for a line with
     /// none, which is every line of a window without blocks.
+    #[inline]
     pub(super) fn blocks(&self, line: usize) -> &'a [MulticellSpan] {
         if self.multicells.is_empty() {
             return &[];
         }
+        self.blocks_of_line(line)
+    }
+
+    /// The search behind [`Self::blocks`], out of line: a window with blocks
+    /// is the rare case, and keeping this body out of the callers keeps the
+    /// per-line key lookup small enough to inline into the cache-hit loop.
+    #[inline(never)]
+    fn blocks_of_line(&self, line: usize) -> &'a [MulticellSpan] {
         let row = self.first_row.saturating_add(line);
         let start = self.multicells.partition_point(|span| span.row < row);
         let rest = self.multicells.get(start..).unwrap_or_default();
@@ -170,12 +179,18 @@ impl<'a> VisibleRowKeys<'a> {
     }
 
     /// The key of line `line`, or `None` when the line has none.
+    #[inline]
     pub(super) fn key(&self, line: usize) -> Option<LineKey> {
         let epoch = *self.epochs.get(line)?;
+        let blocks = if self.multicells.is_empty() {
+            0
+        } else {
+            block_shape_digest(self.blocks_of_line(line))
+        };
         Some(LineKey {
             row: self.first_row.saturating_add(line),
             epoch,
-            blocks: block_shape_digest(self.blocks(line)),
+            blocks,
         })
     }
 }
