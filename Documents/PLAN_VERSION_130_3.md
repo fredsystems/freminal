@@ -3567,6 +3567,25 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   `fuzz/nightly-plan.txt` and `fuzz/README.md`.
 - **What:** a 300 s run of each affected target. Each finding becomes a `146.CN` entry, with its
   reproducer committed together with its fix.
+- **Done (2026-12-19).** Seeds: 9 `terminal_state` (OSC 5522 writes with `walias` and splits at
+  non-multiple-of-4 offsets, aborts by bad base64, CAN and SUB, an over-cap MIME name, reads and
+  listing denied under the target's `read_policy: Off`, `?5522` set/reset/DECRQM/RIS, OSC 52
+  selections, empty, binary and all-digit data) and 14 `gui_reply` (every `KittyClipboardWrite`
+  status, hostile and missing tags, every `KittyClipboardData` shape). The 64 KiB packet cap is
+  exercised by `string_caps` (it has an OSC 5522 case), not by a seed over `terminal_state`'s
+  32 KiB `max_len`; the paste-event path runs through `gui_reply` (the `terminal_state` harness
+  drops window commands). README rows for `terminal_state` and `gui_reply` updated; nightly plan
+  unchanged.
+
+  | Target                  | Execs      | exec/s  | cov    | ft      | Findings |
+  | ----------------------- | ---------- | ------- | ------ | ------- | -------- |
+  | `kitty_clipboard_parse` | 55,201,292 | 183,392 | 401    | 1,140   | none     |
+  | `terminal_state`        | 64,080     | 212     | 24,554 | 109,879 | none     |
+  | `gui_reply`             | 4,735,944  | 15,734  | 1,571  | 3,131   | none     |
+  | `ansi_parser`           | 244,685    | 812     | 5,961  | 33,377  | none     |
+  | `string_caps`           | 2,055      | 6       | 3,878  | 11,171  | none     |
+
+  300 s each, no crash, timeout or OOM, so no `146.CN` entry. fuzz-replay passes (14 targets).
 
 ### 146.19 — Documentation
 
