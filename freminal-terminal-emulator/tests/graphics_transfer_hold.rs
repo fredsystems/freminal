@@ -564,7 +564,11 @@ fn synchronized_updates_started_near_the_end_of_a_graphics_hold_keep_their_own_t
     // The graphics limit passes; the synchronized update still holds.
     emu.backdate_time_driven_clocks(Duration::from_millis(15));
     assert!(emu.build_snapshot().skip_draw);
-    assert_eq!(emu.graphics_hold_expiries(), 1);
+    assert_eq!(
+        emu.graphics_hold_expiries(),
+        0,
+        "no drawn snapshot shows the release yet, so no wake is owed"
+    );
     assert_eq!(
         emu.time_until_graphics_hold_expires(),
         None,
@@ -572,9 +576,11 @@ fn synchronized_updates_started_near_the_end_of_a_graphics_hold_keep_their_own_t
     );
     assert!(emu.time_until_sync_updates_timeout().is_some());
 
-    // The synchronized-update timeout then presents the frame.
+    // The synchronized-update timeout then presents the frame, and that
+    // drawn snapshot is where the release is counted.
     emu.backdate_time_driven_clocks(PAST_THE_LIMIT);
     assert!(!emu.build_snapshot().skip_draw);
+    assert_eq!(emu.graphics_hold_expiries(), 1);
 }
 
 #[test]
@@ -611,4 +617,23 @@ fn switching_screens_in_the_middle_of_a_transfer_follows_the_transfer() {
         emu.handle_incoming_data(chunk);
     }
     assert!(!emu.build_snapshot().skip_draw, "the transfer completed");
+}
+
+// ── which transmits hold ────────────────────────────────────────────────
+
+#[test]
+fn a_chunked_transmit_only_retransmission_holds() {
+    let (mut emu, _rx) = with_image_drawn();
+    emu.handle_incoming_data(&apc("a=t,f=32,s=4,v=3,i=1,m=1,q=2", PIECE));
+    assert!(emu.build_snapshot().skip_draw);
+    assert!(emu.time_until_graphics_hold_expires().is_some());
+}
+
+#[test]
+fn a_chunked_transmit_by_image_number_does_not_hold() {
+    let (mut emu, _rx) = with_image_drawn();
+    // `I=` asks the terminal for a new image id, so nothing stored is replaced.
+    emu.handle_incoming_data(&apc("a=T,f=32,s=4,v=3,I=1,p=1,m=1,q=2", PIECE));
+    assert!(!emu.build_snapshot().skip_draw);
+    assert_eq!(emu.time_until_graphics_hold_expires(), None);
 }

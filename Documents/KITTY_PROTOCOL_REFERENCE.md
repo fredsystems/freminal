@@ -2029,15 +2029,21 @@ synchronized output (`?2026`) uses: terminal state and every reply are unchanged
 and only the redraw waits.
 
 - It applies only to a chunked transfer that replaced a stored image: `a=t` or
-  `a=T` naming an image that was stored. Only then is there a gap to hide. A
-  first-time transmit, `a=f`, `a=p`, a chunked `a=q`, the swallowed tail of an
-  abandoned transfer, and a single unchunked command (handled in one step) do not
-  hold.
+  `a=T` naming a stored image by `i=`. Only then is there a gap to hide. A
+  first-time transmit, a transmit by image number (`I=`, which creates a new
+  image), `a=f`, `a=p`, a chunked `a=q`, the swallowed tail of an abandoned
+  transfer, and a single unchunked command (handled in one step) do not hold.
 - The hold is bounded at 200 ms, measured from the first held frame of a run and
   ended only by a drawn frame, the same figure as synchronized output's timeout.
-  After a release by the limit there is a 50 ms cooldown during which transfers are
-  not held, so a stream of back-to-back transfers still draws: a hostile stream
-  can hold at most 200 ms in every 250 ms.
+  The 50 ms cooldown starts when a run that held for a transfer and lasted the full
+  limit ends in a drawn frame (whether the limit released the transfer or a
+  synchronized update carried the run past it). A transfer that starts
+  during the cooldown is not held at all, so a stream of back-to-back transfers
+  still draws: a hostile stream can hold at most 200 ms in every 250 ms. The same
+  cadence applies to a program that re-sends one image back to back faster than
+  freminal drains its output (every frame is built mid-transfer): it alternates
+  200 ms held and 50 ms drawn. This is accepted; the alternative would be to delay
+  the old image's deletion to the final chunk.
 - A transfer still receiving at the limit is presented as it stands (the image
   absent) and is not held again. The release is logged at `debug` level, without
   payload.

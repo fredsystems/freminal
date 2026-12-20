@@ -89,6 +89,32 @@ enum GraphicsTransferHold {
     Released(KittyTransferSerial),
 }
 
+/// Whether the limit has released a transfer in the current run without a
+/// drawn snapshot yet showing it.
+///
+/// A synchronized update can keep holding the frame after the graphics limit
+/// fires, so the release only counts (and the cooldown only starts) at the
+/// drawn snapshot that ends the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum LimitRelease {
+    /// The limit has not fired in this run, or its release was already shown.
+    #[default]
+    NotFired,
+    /// The limit fired in this run; no drawn snapshot has followed yet.
+    Unpresented,
+}
+
+/// Whether the current run of held snapshots included one a graphics transfer
+/// held (alone or together with a synchronized update).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum GraphicsInRun {
+    /// No snapshot of the run was held for a transfer, or no run is in progress.
+    #[default]
+    Absent,
+    /// At least one snapshot of the run was held for a transfer.
+    Present,
+}
+
 /// The hold state for one terminal emulator.
 #[derive(Debug, Default)]
 pub struct DrawHold {
@@ -99,11 +125,16 @@ pub struct DrawHold {
     /// Only a drawn snapshot ends a run, so back-to-back transfers cannot
     /// extend one past the limit.
     run_started_at: Option<Instant>,
-    /// Until when transfers are not held, after the limit released one.
+    /// Until when transfers are not held, after a run that the limit released
+    /// ended in a drawn snapshot.
     cooldown_until: Option<Instant>,
+    /// Whether the limit has fired in the current run and not yet been shown.
+    limit_release: LimitRelease,
+    /// Whether a transfer held any snapshot of the current run.
+    graphics_in_run: GraphicsInRun,
     /// The synchronized-update state of the last decision.
     last_sync: SyncHold,
-    /// How many holds the limit has released. Monotonic.
+    /// How many holds the limit has released into a drawn snapshot. Monotonic.
     expiries: u64,
 }
 
@@ -120,7 +151,11 @@ impl DrawHold {
         transfer: Option<KittyTransferSerial>,
     ) -> FrameHold {
         self.last_sync = sync;
-        if sync == SyncHold::Drawing && transfer.is_none() {
+        if sync == SyncHold::Drawing
+            && transfer.is_none()
+            && self.limit_release == LimitRelease::NotFired
+            && self.graphics_in_run == GraphicsInRun::Absent
+        {
             self.graphics = GraphicsTransferHold::Inactive;
             self.run_started_at = None;
             return FrameHold::Draw;
@@ -141,8 +176,7 @@ impl DrawHold {
                 let run_started_at = *self.run_started_at.get_or_insert(now);
                 if now.saturating_duration_since(run_started_at) >= GRAPHICS_TRANSFER_HOLD_LIMIT {
                     self.graphics = GraphicsTransferHold::Released(serial);
-                    self.cooldown_until = now.checked_add(GRAPHICS_TRANSFER_HOLD_COOLDOWN);
-                    self.expiries = self.expiries.wrapping_add(1);
+                    self.limit_release = LimitRelease::Unpresented;
                     tracing::debug!(
                         "Kitty graphics: transfer hold released after {} ms",
                         GRAPHICS_TRANSFER_HOLD_LIMIT.as_millis(),
@@ -157,9 +191,31 @@ impl DrawHold {
 
         if sync == SyncHold::Holding || graphics_holds {
             self.run_started_at.get_or_insert(now);
+            if graphics_holds {
+                self.graphics_in_run = GraphicsInRun::Present;
+            }
             FrameHold::Hold
         } else {
-            self.run_started_at = None;
+            let run_started_at = self.run_started_at.take();
+            let ran_the_full_limit = run_started_at.is_some_and(|started| {
+                now.saturating_duration_since(started) >= GRAPHICS_TRANSFER_HOLD_LIMIT
+            });
+            if self.limit_release == LimitRelease::Unpresented {
+                // The run ends here, in a drawn snapshot: this is where the
+                // release becomes visible, so the count and the cooldown
+                // follow it rather than the moment the limit fired.
+                self.limit_release = LimitRelease::NotFired;
+                self.expiries = self.expiries.wrapping_add(1);
+                self.cooldown_until = now.checked_add(GRAPHICS_TRANSFER_HOLD_COOLDOWN);
+            } else if self.graphics_in_run == GraphicsInRun::Present && ran_the_full_limit {
+                // A transfer held part of a run that a synchronized update
+                // carried past the limit: the limit never fired, but the
+                // single drawn snapshot ending the run needs the same
+                // protection from a transfer starting at once. Nothing was
+                // released by the limit, so it is not counted.
+                self.cooldown_until = now.checked_add(GRAPHICS_TRANSFER_HOLD_COOLDOWN);
+            }
+            self.graphics_in_run = GraphicsInRun::Absent;
             FrameHold::Draw
         }
     }
@@ -184,7 +240,7 @@ impl DrawHold {
         )
     }
 
-    /// How many holds the limit has released so far.
+    /// How many holds the limit has released into a drawn snapshot so far.
     pub const fn expiries(&self) -> u64 {
         self.expiries
     }
@@ -430,8 +486,88 @@ mod tests {
             hold.decide(|| due, SyncHold::Holding, Some(serial(1))),
             FrameHold::Hold
         );
-        assert_eq!(hold.expiries(), 1);
+        assert_eq!(
+            hold.expiries(),
+            0,
+            "a release no drawn snapshot shows is not counted yet"
+        );
         assert_eq!(hold.graphics, GraphicsTransferHold::Released(serial(1)));
+        // The drawn snapshot that ends the run counts it, once.
+        let drawn = due + Duration::from_millis(10);
+        assert_eq!(
+            hold.decide(|| drawn, SyncHold::Drawing, Some(serial(1))),
+            FrameHold::Draw
+        );
+        assert_eq!(hold.expiries(), 1);
+        hold.decide(|| drawn, SyncHold::Drawing, Some(serial(1)));
+        assert_eq!(hold.expiries(), 1);
+    }
+
+    #[test]
+    fn a_run_a_synchronized_update_extended_still_ends_with_a_cooldown() {
+        let ms = Duration::from_millis;
+        let mut hold = DrawHold::default();
+        let t0 = base();
+        hold.decide(|| t0, SyncHold::Drawing, Some(serial(1)));
+        hold.decide(|| t0 + ms(150), SyncHold::Holding, Some(serial(1)));
+        // The limit passes under the synchronized update.
+        assert_eq!(
+            hold.decide(|| t0 + ms(200), SyncHold::Holding, Some(serial(1))),
+            FrameHold::Hold
+        );
+        assert_eq!(hold.expiries(), 0);
+        // The synchronized-update timeout draws one snapshot.
+        assert_eq!(
+            hold.decide(|| t0 + ms(350), SyncHold::Drawing, Some(serial(1))),
+            FrameHold::Draw
+        );
+        assert_eq!(hold.expiries(), 1);
+        // The next transfer does not replace that snapshot with a held one.
+        assert_eq!(
+            hold.decide(|| t0 + ms(351), SyncHold::Drawing, Some(serial(2))),
+            FrameHold::Draw
+        );
+        assert_eq!(
+            hold.decide(|| t0 + ms(399), SyncHold::Drawing, Some(serial(2))),
+            FrameHold::Draw
+        );
+        assert_eq!(
+            hold.decide(|| t0 + ms(400), SyncHold::Drawing, Some(serial(3))),
+            FrameHold::Hold,
+            "holding resumes once the cooldown has passed"
+        );
+    }
+
+    #[test]
+    fn a_transfer_completing_under_sync_after_a_release_starts_the_cooldown_when_drawn() {
+        let ms = Duration::from_millis;
+        let mut hold = DrawHold::default();
+        let t0 = base();
+        hold.decide(|| t0, SyncHold::Drawing, Some(serial(1)));
+        hold.decide(|| t0 + ms(100), SyncHold::Holding, Some(serial(1)));
+        assert_eq!(
+            hold.decide(|| t0 + ms(200), SyncHold::Holding, Some(serial(1))),
+            FrameHold::Hold
+        );
+        // The transfer completes while the synchronized update still holds.
+        assert_eq!(
+            hold.decide(|| t0 + ms(210), SyncHold::Holding, None),
+            FrameHold::Hold
+        );
+        assert_eq!(
+            hold.decide(|| t0 + ms(300), SyncHold::Drawing, None),
+            FrameHold::Draw,
+            "a drawn build after a pending release reads the clock"
+        );
+        assert_eq!(hold.expiries(), 1);
+        assert_eq!(
+            hold.decide(|| t0 + ms(330), SyncHold::Drawing, Some(serial(2))),
+            FrameHold::Draw
+        );
+        assert_eq!(
+            hold.decide(|| t0 + ms(350), SyncHold::Drawing, Some(serial(3))),
+            FrameHold::Hold
+        );
     }
 
     #[test]
@@ -467,6 +603,71 @@ mod tests {
         assert_eq!(
             hold.decide(|| t, SyncHold::Drawing, Some(serial(1))),
             FrameHold::Draw
+        );
+    }
+
+    #[test]
+    fn a_run_a_synchronized_update_carried_past_the_limit_gets_a_cooldown_without_a_release() {
+        let ms = Duration::from_millis;
+        let mut hold = DrawHold::default();
+        let t0 = base();
+        hold.decide(|| t0, SyncHold::Drawing, Some(serial(1)));
+        hold.decide(|| t0 + ms(150), SyncHold::Holding, Some(serial(1)));
+        // The transfer completes under the synchronized update, so the limit
+        // never fires.
+        assert_eq!(
+            hold.decide(|| t0 + ms(160), SyncHold::Holding, None),
+            FrameHold::Hold
+        );
+        assert_eq!(
+            hold.decide(|| t0 + ms(350), SyncHold::Drawing, None),
+            FrameHold::Draw
+        );
+        assert_eq!(hold.expiries(), 0, "no limit release happened");
+        assert_eq!(
+            hold.decide(|| t0 + ms(351), SyncHold::Drawing, Some(serial(2))),
+            FrameHold::Draw
+        );
+        assert_eq!(
+            hold.decide(|| t0 + ms(399), SyncHold::Drawing, Some(serial(2))),
+            FrameHold::Draw
+        );
+        assert_eq!(
+            hold.decide(|| t0 + ms(400), SyncHold::Drawing, Some(serial(3))),
+            FrameHold::Hold
+        );
+    }
+
+    #[test]
+    fn a_graphics_only_run_that_completes_inside_the_limit_gets_no_cooldown() {
+        let ms = Duration::from_millis;
+        let mut hold = DrawHold::default();
+        let t0 = base();
+        hold.decide(|| t0, SyncHold::Drawing, Some(serial(1)));
+        assert_eq!(
+            hold.decide(|| t0 + ms(100), SyncHold::Drawing, None),
+            FrameHold::Draw
+        );
+        assert_eq!(
+            hold.decide(|| t0 + ms(101), SyncHold::Drawing, Some(serial(2))),
+            FrameHold::Hold
+        );
+    }
+
+    #[test]
+    fn a_sync_only_run_longer_than_the_limit_gets_no_cooldown() {
+        let ms = Duration::from_millis;
+        let mut hold = DrawHold::default();
+        let t0 = base();
+        hold.decide(|| t0, SyncHold::Holding, None);
+        assert_eq!(
+            hold.decide(|| t0 + ms(250), SyncHold::Drawing, None),
+            FrameHold::Draw
+        );
+        assert_eq!(
+            hold.decide(|| t0 + ms(251), SyncHold::Drawing, Some(serial(1))),
+            FrameHold::Hold,
+            "no transfer was part of that run"
         );
     }
 }

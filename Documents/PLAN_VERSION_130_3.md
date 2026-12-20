@@ -5031,6 +5031,20 @@ without the payload. Protocol-visible state and every reply stay unchanged.
     drawn snapshot after a release was overwritten before the GUI loaded it. Fixed: the
     50 ms cooldown, with unit and cadence tests. The remaining throttling of a benign
     back-to-back same-id stream is `204.C3`.
+
+  Final whole-branch review dispositions (all fixed in the 204.9 commit):
+  - F1 (should-fix): the cooldown started at the limit release even while `?2026` held, so
+    a run a synchronized update extended could end in one short-lived drawn snapshot with
+    no cooldown. Fixed: the cooldown starts at the drawn build that ends a run in which the
+    limit fired (`LimitRelease`), and also after any run that held for a transfer and
+    lasted the full limit (`GraphicsInRun`), including a transfer that completed under sync.
+  - F2: the reference did not say the replacement is named by `i=`. Fixed.
+  - F3: a transfer that starts in the cooldown is never held; now stated.
+  - F4: a limit release under `?2026` counted an expiry and woke the GUI for a held frame.
+    Fixed: the expiry is counted at the drawn build.
+  - F5: the real-pty test's child cleanup was unchecked. Checked: no `sleep 30` remains
+    after the test.
+  - F6: tests added for a chunked `a=t` replacement (holds) and an `I=` transmit (does not).
   - R2 (should-fix): transfers with no gap held the pane. Fixed: only a transfer whose start
     removed a stored image holds (`ReplacedImage`), with tests for first-time `a=T`, `a=f`
     and `a=p`.
@@ -5051,6 +5065,12 @@ without the payload. Protocol-visible state and every reply stay unchanged.
   - R9: an orphaned comment and the lost "crashes" rationale. Fixed.
   - R10: a held frame during a drag-resize repaints the old buffers at the new size, now on
     every replacing transfer rather than only inside `?2026` blocks: `204.C2`.
+
+### 204.9 — Final review fixes
+
+- **Done (2026-12-20).** The final whole-branch review's findings (listed under 204.8),
+  with unit tests for the mixed `?2026` sequences; each new cooldown test fails with its
+  production change reverted, except the two that pin unchanged no-cooldown behaviour.
 
 ### Task 204 cleanup entries
 
@@ -5081,8 +5101,8 @@ without the payload. Protocol-visible state and every reply stay unchanged.
   through the hold (a GUI-side damage decision, `freminal-damage-model`).
 - *Verification:* drag-resize a freminal window while the recorded game runs; look for
   artefacts beyond what `?2026` programs already show.
-- *Scheduling:* the maintainer's manual check of this task's pull request, before merge
-  (it opens a window on the desktop, so an agent does not run it).
+- *Scheduling:* the maintainer runs the check before merge (ruling 2026-12-20) on a release
+  binary of the final branch; it opens a window on the desktop, so an agent does not run it.
 
 **204.C3 — A benign back-to-back stream of replacing transfers is throttled.**
 
@@ -5097,5 +5117,5 @@ without the payload. Protocol-visible state and every reply stay unchanged.
   the final chunk (a protocol-timing change that needs a ruling).
 - *Verification:* a bench or test with a continuous same-id stream drawing at every
   completion.
-- *Scheduling:* decided at the orchestrator's review of this task's pull request: accept as
-  is, or open a follow-up task in v0.13.4.
+- *Scheduling:* accepted as is (maintainer, 2026-12-20): no follow-up task. The cadence is
+  stated in the reference's "Frames during a chunked transfer".
