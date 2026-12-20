@@ -3950,6 +3950,42 @@ a scheduled `146.CN` entry.
     pass; the module doc, the reference and `osc-5522.toml` state R146.28's two cases. R6: test
     in `pty_writer.rs`. Verification: `cargo xtask test` (16,182), clippy, `check-windows`,
     `check-macos`, `vt check`, `lint-markdown`, fuzz-replay; callgrind unchanged.
+- **146.C12 — PR #667 CI failures and review threads.**
+  - *Surface:* PR #667 at `7d2cfcb3`: `Test windows-latest`, CodeQL (26 alerts), `codecov/patch`
+    (82.69% against 92.75%), 31 CodeRabbit threads.
+  - *CI items:*
+    - **W** — `Clipboard::windows` returns `Unavailable` on the runner. Root cause: the
+      reachability probe is `GetClipboardSequenceNumber() != 0`, and that number is 0 in a
+      session where nothing has been copied yet (a fresh runner; a user's machine right after
+      login). Fix: probe by opening the clipboard; only an access-denied open is `Unavailable`.
+      `choose_backend` already falls back to arboard on `Unavailable` (`WindowsFailed`).
+    - **Q1** — 24 "hard-coded cryptographic value" alerts in `kitty_clipboard_read.rs` tests;
+      **Q2** — SHA-256 on the paste password (spec-mandated); **Q3** — "cleartext logging" in a
+      `window_manipulation.rs` test assertion message.
+    - **V** — patch coverage: 1,078 of the 1,169 missed lines are the live X11 and Wayland code,
+      reached only by `test-x11` / `test-wayland`. Fix: `test-x11 --coverage`, uploaded under the
+      existing carry-forward `wayland` flag by `wayland-test.yml`.
+  - *Threads* (CodeRabbit comment ids): R1 `=` pins (…5564); R2 macOS read candidates (…5568);
+    R3 macOS live-test sleeps (…5571); R4 macOS timed-out write applied later (…5574); R5 Wayland
+    offer-test sleep (…5576); R6 `STRING` served as UTF-8 (…5578); R7 Windows empties before
+    resolving formats (…5583); R8 X11 sweep before `next_command` (…5586); R9 X11 timestamp wrap
+    (…5587); R10 X11 `MULTIPLE` (…5589); R11 config doc "every read prompts" (…5592); R12 config
+    intra-doc link (…5594); R13 `WriteEntry` / `WriteInFlight` `Debug` (…5596); R14 log test uses
+    the issued password (…5598); R15 RIS emits no reply (…5599); R16 windowing doc omits macOS
+    (…5603); R17 GUI completion dropped on a full pane queue (…5626); R18 changelog wording
+    (…8719); R19 `dec-mode-5522.toml` empty list (…8723); R20 reference heading (…8726); R21 DA1
+    note (…8728); R22 X11 read past its total timeout (…8730); R23 LF inside OSC 5522 base64
+    (…8734); R24 status at the 16-status boundary (…8739); R25 paste dropped when `?5522` turns
+    on (…8743); R26 kitty and OSC 52 write order (…8748); R27 layout panes start with the
+    conservative capability (…8754); R28 refused-write status dropped (…8757); R29 settings
+    tooltip (…8761); R30 `gui_reply` fuzz has no pending read (…8764); R31 home-manager wording
+    (…8767).
+  - *Approach:* three batches, one implementer at a time: (A) `freminal-clipboard`, windowing
+    doc and the pins: W, R1–R10, R16, R22; (B) emulator, GUI, docs, tests: Q1–Q3, R11–R15,
+    R17–R21, R23–R31; (C) V.
+  - *Verification:* tests per fix; full final gate; callgrind no regression from the 146.21
+    numbers; `test-x11`, `test-wayland`.
+  - *Scheduling:* this task, before the PR merges.
 
 ## Task 185 — Layout Picker (stub, v0.13.3)
 

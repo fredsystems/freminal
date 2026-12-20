@@ -39,6 +39,8 @@ mod wayland;
 mod windows;
 #[cfg(any(windows, test))]
 mod windows_formats;
+#[cfg(any(unix, test))]
+mod write_gate;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod x11;
 

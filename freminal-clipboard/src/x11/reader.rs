@@ -24,7 +24,7 @@ use x11rb::{CURRENT_TIME, NONE};
 
 use super::conn::{Failure, HiddenWindow, Interning, intern_all, open_hidden_window};
 use super::targets::{Decoding, MAX_LISTED_TARGETS, TEXT_READ_ATTEMPTS, listing, plan_mime_read};
-use super::wait::Deadlines;
+use super::wait::{Deadlines, next_within};
 use crate::fd_wait::wait_readable;
 use crate::read_limits::{READ_CAP, READ_STALL_TIMEOUT, READ_TOTAL_TIMEOUT};
 use crate::{BackendFailure, ClipboardError, MimeType, ReadOutcome, SelectionKind};
@@ -122,21 +122,28 @@ impl Session {
         })
     }
 
-    /// The next event, waiting for one within the clocks.
+    /// The next event, waiting for one within the clocks. The clocks are
+    /// checked before each event is taken, so a stream of unrelated events
+    /// cannot keep a read alive past its total limit.
     fn next_event(&self) -> Result<Event, Stop> {
-        loop {
-            if let Some(event) = self.conn.poll_for_event()? {
-                return Ok(event);
-            }
-            let Some(wait) = self.clocks.remaining(Instant::now()) else {
-                return Err(Stop::TimedOut);
-            };
-            self.conn.flush()?;
-            wait_readable(self.conn.stream().as_fd(), wait).map_err(|errno| {
-                tracing::debug!(%errno, "X11 clipboard read could not wait on its connection");
-                Stop::Failed
-            })?;
-        }
+        next_within(
+            &self.clocks,
+            Instant::now,
+            || Ok(self.conn.poll_for_event()?),
+            |wait| {
+                self.conn.flush()?;
+                wait_readable(self.conn.stream().as_fd(), wait)
+                    .map(drop)
+                    .map_err(|errno| {
+                        tracing::debug!(
+                            %errno,
+                            "X11 clipboard read could not wait on its connection"
+                        );
+                        Stop::Failed
+                    })
+            },
+        )?
+        .ok_or(Stop::TimedOut)
     }
 
     /// Asks the owner to convert the selection to `target` and returns what

@@ -24,6 +24,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::completion::CompletionQueue;
+use crate::write_gate::WriteGate;
 use crate::{
     Backend, BackendFailure, Clipboard, ClipboardContent, ClipboardError, CompletedRead,
     MimeSupport, MimeType, ReadOutcome, ReadToken, SelectionKind, Waker,
@@ -135,7 +136,7 @@ impl MacosBackend {
     /// ended, [`ClipboardError::NotRepresentable`] when nothing in `content`
     /// can be placed, and [`ClipboardError::Backend`] when the pasteboard
     /// rejects the write, the queue is full or the thread does not answer in
-    /// time.
+    /// time. A write that timed out before the thread started it never runs.
     pub fn set_content(
         &self,
         kind: SelectionKind,
@@ -145,9 +146,11 @@ impl MacosBackend {
             return Err(ClipboardError::Unsupported);
         }
         let (reply, answer) = mpsc::sync_channel(1);
+        let gate = Arc::new(WriteGate::new());
         self.requests
             .try_send(Request::Write {
                 content: content.clone(),
+                gate: Arc::clone(&gate),
                 reply,
             })
             .map_err(|error| match error {
@@ -157,7 +160,13 @@ impl MacosBackend {
         match answer.recv_timeout(WRITE_REPLY_TIMEOUT) {
             Ok(result) => result,
             Err(RecvTimeoutError::Timeout) => {
-                tracing::warn!("macOS clipboard write got no answer from the pasteboard thread");
+                // A write still queued is cancelled and never runs; one the
+                // thread has already started cannot be taken back.
+                let cancel = gate.cancel();
+                tracing::warn!(
+                    ?cancel,
+                    "macOS clipboard write got no answer from the pasteboard thread"
+                );
                 Err(ClipboardError::Backend(BackendFailure::Other))
             }
             Err(RecvTimeoutError::Disconnected) => Err(ClipboardError::Unavailable),

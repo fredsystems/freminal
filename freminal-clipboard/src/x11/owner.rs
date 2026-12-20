@@ -29,9 +29,13 @@ use super::conn::{Failure, Interning, intern_all, intern_many};
 use super::handoff::{HANDOFF_TIMEOUT, Handoff, decide, is_excluded};
 use super::incr::{IncrSend, MAX_INCR_SENDS, chunk_size, needs_incr, size_hint};
 use super::own::OwnState;
-use super::serve::{Answer, OwnedSelection, ProtocolAtoms, answer};
+use super::serve::{
+    Answer, MAX_MULTIPLE_PAIRS, OwnedSelection, ProtocolAtoms, answer, answer_multiple, is_older,
+    parse_pairs,
+};
 use super::targets::offered_names;
 use crate::fd_wait::{wait_readable, wait_readable_forever};
+use crate::write_gate::{StartWrite, WriteGate};
 use crate::{BackendFailure, ClipboardContent, ClipboardError, SelectionKind};
 
 /// How long taking ownership may wait for the server's timestamp before it is
@@ -45,6 +49,8 @@ pub struct OwnerAtoms {
     pub clipboard: Atom,
     pub protocol: ProtocolAtoms,
     pub incr: Atom,
+    /// The type of a `MULTIPLE` request's property.
+    pub atom_pair: Atom,
     pub clipboard_manager: Atom,
     pub save_targets: Atom,
     /// The property the clipboard manager is asked to answer on.
@@ -67,6 +73,8 @@ impl OwnerAtoms {
             clipboard,
             targets,
             timestamp,
+            multiple,
+            atom_pair,
             incr,
             time_property,
             wake,
@@ -79,6 +87,8 @@ impl OwnerAtoms {
                 "CLIPBOARD",
                 "TARGETS",
                 "TIMESTAMP",
+                "MULTIPLE",
+                "ATOM_PAIR",
                 "INCR",
                 "FREMINAL_CLIPBOARD_TIME",
                 "FREMINAL_CLIPBOARD_WAKE",
@@ -93,9 +103,11 @@ impl OwnerAtoms {
             protocol: ProtocolAtoms {
                 targets,
                 timestamp,
+                multiple,
                 save_targets: None,
             },
             incr,
+            atom_pair,
             clipboard_manager,
             save_targets,
             handoff_property,
@@ -130,6 +142,9 @@ pub enum Command {
     Set {
         kind: SelectionKind,
         content: Arc<ClipboardContent>,
+        /// Whether the caller is still waiting; checked when the thread first
+        /// acts on the command, so a copy whose caller gave up never lands.
+        gate: Arc<WriteGate>,
         reply: SyncSender<Result<(), ClipboardError>>,
     },
     /// Stop the thread.
@@ -213,6 +228,9 @@ impl Owner {
             if self.drain_events().is_err() {
                 break;
             }
+            // An acquisition that has run out of time is dropped first, so a
+            // copy queued behind it starts now and not on some later wake.
+            self.sweep(Instant::now());
             match self.next_command() {
                 Next::Stop => {
                     self.hand_off();
@@ -221,7 +239,6 @@ impl Owner {
                 Next::Busy => continue,
                 Next::Idle => {}
             }
-            self.sweep(Instant::now());
             if self.wait_for_activity().is_err() {
                 break;
             }
@@ -266,8 +283,13 @@ impl Owner {
             Ok(Command::Set {
                 kind,
                 content,
+                gate,
                 reply,
             }) => {
+                if gate.start() == StartWrite::Skip {
+                    tracing::debug!(?kind, "X11 clipboard copy skipped: its caller gave up");
+                    return Next::Busy;
+                }
                 self.begin_set(kind, content, reply);
                 Next::Busy
             }
@@ -455,7 +477,7 @@ impl Owner {
         };
         let current = self
             .owned(kind)
-            .is_some_and(|owned| clear.time == CURRENT_TIME || clear.time >= owned.time);
+            .is_some_and(|owned| clear.time == CURRENT_TIME || !is_older(clear.time, owned.time));
         if current {
             *self.slot(kind) = None;
             self.own.set(kind, None);
@@ -494,14 +516,16 @@ impl Owner {
         let Some(kind) = self.atoms.kind_of(request.selection) else {
             return Ok(false);
         };
+        if request.target == self.atoms.protocol.multiple {
+            return self.respond_multiple(request, kind, property);
+        }
         let decision = self.owned(kind).map_or(Answer::Refuse, |owned| {
-            // Only CLIPBOARD is handed to a manager, and a sensitive copy is not.
-            let hands_over = kind == SelectionKind::Clipboard && !is_excluded(&owned.content);
-            let protocol = ProtocolAtoms {
-                save_targets: hands_over.then_some(self.atoms.save_targets),
-                ..self.atoms.protocol
-            };
-            answer(owned, protocol, request.target, request.time)
+            answer(
+                owned,
+                self.protocol_for(kind, owned),
+                request.target,
+                request.time,
+            )
         });
         match decision {
             Answer::Refuse => Ok(false),
@@ -540,6 +564,104 @@ impl Owner {
                 }
             }
         }
+    }
+
+    /// The protocol atoms for `owned`: only CLIPBOARD is handed to a manager,
+    /// and a sensitive copy is not.
+    fn protocol_for(&self, kind: SelectionKind, owned: &OwnedSelection) -> ProtocolAtoms {
+        let hands_over = kind == SelectionKind::Clipboard && !is_excluded(&owned.content);
+        ProtocolAtoms {
+            save_targets: hands_over.then_some(self.atoms.save_targets),
+            ..self.atoms.protocol
+        }
+    }
+
+    /// Answers a `MULTIPLE` request (ICCCM 2.6.2): the property holds
+    /// (target, property) pairs; each is answered as its own request, a
+    /// refused pair has its target replaced by `None` in the list written
+    /// back, and the whole is then acknowledged. A pair whose data would need
+    /// an `INCR` series is refused, as a series cannot run inside one request.
+    fn respond_multiple(
+        &self,
+        request: &SelectionRequestEvent,
+        kind: SelectionKind,
+        property: Atom,
+    ) -> Result<bool, Failure> {
+        let reply = self
+            .conn
+            .get_property(
+                false,
+                request.requestor,
+                property,
+                self.atoms.atom_pair,
+                0,
+                u32::try_from(MAX_MULTIPLE_PAIRS * 2 + 1).unwrap_or(u32::MAX),
+            )?
+            .reply()?;
+        let Some(pairs) = reply
+            .value32()
+            .filter(|_| reply.bytes_after == 0 && reply.type_ == self.atoms.atom_pair)
+            .and_then(|values| parse_pairs(&values.collect::<Vec<_>>()))
+        else {
+            return Ok(false);
+        };
+        let chunk = self.chunk;
+        let answers = match self.owned(kind) {
+            Some(owned) => answer_multiple(
+                owned,
+                self.protocol_for(kind, owned),
+                &pairs,
+                request.time,
+                |len| needs_incr(len, chunk),
+            ),
+            None => return Ok(false),
+        };
+        let mut written: Vec<Atom> = Vec::with_capacity(pairs.len() * 2);
+        for pair in &answers {
+            let done = match &pair.answer {
+                Answer::Data { type_, bytes } => self
+                    .conn
+                    .change_property8(
+                        PropMode::REPLACE,
+                        request.requestor,
+                        pair.property,
+                        *type_,
+                        bytes,
+                    )
+                    .is_ok(),
+                Answer::Targets(atoms) => self
+                    .conn
+                    .change_property32(
+                        PropMode::REPLACE,
+                        request.requestor,
+                        pair.property,
+                        AtomEnum::ATOM,
+                        atoms,
+                    )
+                    .is_ok(),
+                Answer::Timestamp(time) => self
+                    .conn
+                    .change_property32(
+                        PropMode::REPLACE,
+                        request.requestor,
+                        pair.property,
+                        AtomEnum::INTEGER,
+                        &[*time],
+                    )
+                    .is_ok(),
+                Answer::Refuse => false,
+            };
+            written.push(if done { pair.target } else { NONE });
+            written.push(pair.property);
+        }
+        self.conn.change_property32(
+            PropMode::REPLACE,
+            request.requestor,
+            property,
+            self.atoms.atom_pair,
+            &written,
+        )?;
+        Ok(true)
     }
 
     /// Announces a series, and registers it to be continued as the requestor

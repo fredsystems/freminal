@@ -23,6 +23,22 @@ pub fn fold_for_listing<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<Mim
     listed
 }
 
+/// The ISO 8859-1 bytes of the UTF-8 `text`, or `None` when `text` is not
+/// UTF-8 or has a character past U+00FF, which Latin-1 cannot carry.
+///
+/// The X11 atom `STRING` is Latin-1 (ICCCM section 2.6.2), so text served under
+/// that name is converted, and a request whose text does not fit is refused:
+/// sending the UTF-8 bytes under that name would mislabel them, and replacing
+/// a character would change what the program copied.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn utf8_to_latin1(text: &[u8]) -> Option<Vec<u8>> {
+    std::str::from_utf8(text)
+        .ok()?
+        .chars()
+        .map(|c| u8::try_from(u32::from(c)).ok())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -42,6 +58,20 @@ mod tests {
             "image/png",
         ]);
         assert_eq!(listed, [mime("text/plain"), mime("image/png")]);
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn latin1_conversion_carries_ascii_and_the_latin1_supplement_and_refuses_the_rest() {
+        assert_eq!(utf8_to_latin1(b"abc"), Some(b"abc".to_vec()));
+        assert_eq!(
+            utf8_to_latin1("h\u{e9}llo \u{ff}".as_bytes()),
+            Some(vec![b'h', 0xe9, b'l', b'l', b'o', b' ', 0xff])
+        );
+        assert_eq!(utf8_to_latin1("\u{100}".as_bytes()), None, "past U+00FF");
+        assert_eq!(utf8_to_latin1("a\u{20ac}".as_bytes()), None, "euro sign");
+        assert_eq!(utf8_to_latin1(&[0xff, 0xfe]), None, "not UTF-8");
+        assert_eq!(utf8_to_latin1(b""), Some(Vec::new()));
     }
 
     #[test]

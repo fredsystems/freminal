@@ -36,6 +36,7 @@ use x11rb::rust_connection::RustConnection;
 use crate::completion::CompletionQueue;
 use crate::formats::fold_for_listing;
 use crate::thread_slots::ThreadSlots;
+use crate::write_gate::WriteGate;
 use crate::{
     Backend, BackendFailure, Clipboard, ClipboardContent, ClipboardError, CompletedRead,
     MimeSupport, MimeType, ReadOutcome, ReadToken, SelectionKind, Waker,
@@ -170,10 +171,12 @@ impl X11Backend {
         content: &ClipboardContent,
     ) -> Result<(), ClipboardError> {
         let (reply, answer) = mpsc::sync_channel(1);
+        let gate = Arc::new(WriteGate::new());
         self.commands
             .try_send(Command::Set {
                 kind,
                 content: Arc::new(content.clone()),
+                gate: Arc::clone(&gate),
                 reply,
             })
             .map_err(|error| match error {
@@ -187,7 +190,14 @@ impl X11Backend {
         match answer.recv_timeout(SET_REPLY_TIMEOUT) {
             Ok(result) => result,
             Err(RecvTimeoutError::Timeout) => {
-                tracing::warn!(?kind, "X11 clipboard copy got no answer from the X server");
+                // A copy the owner thread has not started never will; one it
+                // has started cannot be taken back.
+                let cancel = gate.cancel();
+                tracing::warn!(
+                    ?kind,
+                    ?cancel,
+                    "X11 clipboard copy got no answer from the X server"
+                );
                 Err(ClipboardError::Backend(BackendFailure::Other))
             }
             Err(RecvTimeoutError::Disconnected) => Err(ClipboardError::Unavailable),

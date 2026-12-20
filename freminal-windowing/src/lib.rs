@@ -1180,7 +1180,7 @@ impl WindowHandle<'_> {
     }
 
     /// How much content the selection `kind` can carry, as of this callback:
-    /// any format on the Wayland guest, X11 and Windows backends, plain text
+    /// any format on the Wayland guest, X11, Windows and macOS backends, plain text
     /// only elsewhere and before the first window exists.
     #[must_use]
     pub const fn clipboard_mime_support(&self, kind: SelectionKind) -> MimeSupport {

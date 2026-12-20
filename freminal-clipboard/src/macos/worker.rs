@@ -5,6 +5,7 @@
 //! through the completion queue; a write answers on the bounded reply channel
 //! its request carries.
 
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender};
 
 use objc2::rc::autoreleasepool;
@@ -12,6 +13,7 @@ use objc2_app_kit::NSPasteboard;
 
 use super::ops;
 use crate::completion::CompletionQueue;
+use crate::write_gate::{StartWrite, WriteGate};
 use crate::{ClipboardContent, ClipboardError, CompletedRead, MimeType, ReadToken, SelectionKind};
 
 /// What a read asks of the pasteboard.
@@ -32,9 +34,10 @@ pub enum Request {
         token: ReadToken,
         what: ReadWhat,
     },
-    /// A write, answered on `reply`.
+    /// A write, answered on `reply`. It runs only if `gate` still lets it.
     Write {
         content: ClipboardContent,
+        gate: Arc<WriteGate>,
         reply: SyncSender<Result<(), ClipboardError>>,
     },
     /// Stop the thread.
@@ -80,7 +83,17 @@ pub fn run(requests: &Receiver<Request>, ready: &SyncSender<()>, completed: &Com
                     outcome,
                 });
             }
-            Request::Write { content, reply } => {
+            Request::Write {
+                content,
+                gate,
+                reply,
+            } => {
+                // A caller that stopped waiting has been told the write
+                // failed: it must not change the pasteboard now.
+                if gate.start() == StartWrite::Skip {
+                    tracing::debug!("macOS clipboard write skipped: its caller gave up");
+                    continue;
+                }
                 let result = autoreleasepool(|_| ops::write_content(&pasteboard, &content));
                 if reply.send(result).is_err() {
                     tracing::debug!("macOS clipboard write finished after its caller gave up");

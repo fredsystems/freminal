@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::formats::fold_for_listing;
+use crate::formats::{fold_for_listing, utf8_to_latin1};
 use crate::{ClipboardContent, MimeType, TEXT_PLAIN_READ_ORDER};
 
 /// The spellings of plain text a copy with a plain-text form is offered
@@ -59,13 +59,22 @@ pub fn offered_names(content: &ClipboardContent) -> Vec<String> {
 /// A spelling of plain text is answered with the content's plain-text form,
 /// whichever spelling it was stored under; any other name with its own entry,
 /// or the entry its alias points at.
+///
+/// `STRING` is ISO Latin-1: the text is converted, and when it has a
+/// character Latin-1 cannot carry the request is refused (`None`) rather than
+/// answered with UTF-8 bytes the name does not describe. Every other spelling
+/// of text is served as UTF-8, as stored.
 pub fn bytes_to_serve(content: &ClipboardContent, name: &str) -> Option<Arc<[u8]>> {
     if !offered_names(content).iter().any(|offered| offered == name) {
         return None;
     }
     let mime = MimeType::new(name).ok()?;
     if mime.is_text_plain_spelling() {
-        content.text_plain().cloned()
+        let text = content.text_plain()?;
+        if name == "STRING" {
+            return utf8_to_latin1(text).map(Arc::from);
+        }
+        Some(Arc::clone(text))
     } else {
         content.bytes_for(&mime).cloned()
     }
@@ -276,6 +285,26 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn string_is_served_as_latin1_when_every_character_fits_and_refused_otherwise() {
+        let fits = content(&[("STRING", "h\u{e9}llo".as_bytes())], &[]);
+        assert_eq!(
+            bytes_to_serve(&fits, "STRING").as_deref(),
+            Some(&[b'h', 0xe9, b'l', b'l', b'o'][..])
+        );
+        assert_eq!(
+            bytes_to_serve(&fits, "UTF8_STRING").as_deref(),
+            Some("h\u{e9}llo".as_bytes()),
+            "UTF-8 spellings are served as stored"
+        );
+        let wide = content(&[("STRING", "price \u{20ac}5".as_bytes())], &[]);
+        assert_eq!(bytes_to_serve(&wide, "STRING"), None, "past U+00FF");
+        assert_eq!(
+            bytes_to_serve(&wide, "text/plain").as_deref(),
+            Some("price \u{20ac}5".as_bytes())
+        );
     }
 
     #[test]

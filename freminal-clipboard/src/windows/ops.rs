@@ -16,8 +16,9 @@ use clipboard_win::{Clipboard as OpenClipboard, EnumFormats, ErrorCode, options,
 
 use crate::windows_formats::{
     CF_UNICODETEXT, HTML_FORMAT_NAME, MAX_LISTED_FORMATS, REGISTERED_FORMAT_FIRST,
-    REGISTERED_FORMAT_LAST, RegistrationBudget, WindowsFormat, WritePart, check_read_size,
-    format_for_mime, list_formats, plan_write, strip_cf_html,
+    REGISTERED_FORMAT_LAST, RegistrationBudget, ResolvedPart, WindowsFormat, WritePart,
+    check_read_size, format_for_mime, list_formats, open_failure_means_unreachable, plan_write,
+    resolve_write_parts, strip_cf_html,
 };
 use crate::{BackendFailure, ClipboardContent, ClipboardError, MimeType, ReadOutcome};
 
@@ -46,10 +47,22 @@ fn open() -> Result<OpenClipboard, ClipboardError> {
     })
 }
 
-/// Whether the clipboard can be reached at all from this process. It cannot
-/// when the process has no access to the window station's clipboard.
+/// Whether the clipboard can be reached at all from this process.
+///
+/// Found by opening it, with the usual attempts, and closing it at once. It
+/// cannot be reached when the window station refuses the open (access denied).
+/// Any other failure, such as another program holding the clipboard, is a
+/// problem of one operation and leaves the backend usable: later operations
+/// report their own errors. The clipboard's sequence number is no guide: it is
+/// zero in a session where nothing has been copied yet.
 pub fn is_reachable() -> bool {
-    raw::seq_num().is_some()
+    match OpenClipboard::new_attempts(OPEN_ATTEMPTS) {
+        Ok(_closed_on_drop) => true,
+        Err(error) => {
+            log_os_failure("probe", &error);
+            !open_failure_means_unreachable(error.raw_code())
+        }
+    }
 }
 
 /// The id Windows reports for the registered format `name`, found among the
@@ -170,21 +183,11 @@ fn read_capped_text() -> Result<Option<Vec<u8>>, ClipboardError> {
 }
 
 /// Places one part on the clipboard, which is already open and emptied.
-fn write_part(part: &WritePart) -> Result<(), ()> {
-    let result = match part {
+fn write_part(resolved: &ResolvedPart) -> Result<(), ()> {
+    let result = match &resolved.part {
         WritePart::UnicodeText(text) => raw::set_string_with(text, options::NoClear),
-        WritePart::Html(html) => {
-            let Some(format) = clipboard_win::register_format(HTML_FORMAT_NAME) else {
-                return Err(());
-            };
-            raw::set_html(format.get(), html)
-        }
-        WritePart::Registered { name, data } => {
-            let Some(format) = clipboard_win::register_format(name) else {
-                return Err(());
-            };
-            raw::set_without_clear(format.get(), data)
-        }
+        WritePart::Html(html) => raw::set_html(resolved.format, html),
+        WritePart::Registered { data, .. } => raw::set_without_clear(resolved.format, data),
     };
     result.map_err(|error| log_os_failure("write", &error))
 }
@@ -192,7 +195,10 @@ fn write_part(part: &WritePart) -> Result<(), ()> {
 /// Replaces the clipboard's content with `content`.
 ///
 /// The formats that map to a Windows format are placed (see
-/// [`plan_write`]); the write succeeds when at least one was placed.
+/// [`plan_write`]); the write succeeds when at least one was placed. Every
+/// format is resolved, registering names as needed, before the clipboard is
+/// emptied, so a write that cannot place anything leaves the clipboard as it
+/// was.
 ///
 /// # Errors
 ///
@@ -209,6 +215,12 @@ pub fn write_content(content: &ClipboardContent) -> Result<(), ClipboardError> {
         .filter(parts, |name| find_registered(name).is_some());
     if parts.is_empty() {
         return Err(ClipboardError::NotRepresentable);
+    }
+    let parts = resolve_write_parts(parts, |name| {
+        clipboard_win::register_format(name).map(std::num::NonZeroU32::get)
+    });
+    if parts.is_empty() {
+        return Err(ClipboardError::Backend(BackendFailure::Other));
     }
     raw::empty().map_err(|error| {
         log_os_failure("empty", &error);

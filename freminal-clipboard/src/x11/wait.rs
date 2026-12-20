@@ -49,6 +49,28 @@ impl Deadlines {
     }
 }
 
+/// The loop behind a read's next event: the clocks are checked first on every
+/// pass, so events that keep arriving cannot hold a read open past its limits.
+///
+/// `poll` takes one event if one is ready, `wait` blocks for at most the given
+/// time for more to arrive. `Ok(None)` means a clock ran out.
+pub fn next_within<E, X>(
+    clocks: &Deadlines,
+    now: impl Fn() -> Instant,
+    mut poll: impl FnMut() -> Result<Option<E>, X>,
+    mut wait: impl FnMut(Duration) -> Result<(), X>,
+) -> Result<Option<E>, X> {
+    loop {
+        let Some(left) = clocks.remaining(now()) else {
+            return Ok(None);
+        };
+        if let Some(event) = poll()? {
+            return Ok(Some(event));
+        }
+        wait(left)?;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,6 +78,66 @@ mod tests {
     const EPSILON: Duration = Duration::from_millis(1);
     const STALL: Duration = Duration::from_secs(2);
     const TOTAL: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn events_that_never_stop_arriving_still_end_at_the_total_limit() {
+        use std::cell::Cell;
+        let start = Instant::now();
+        let clocks = Deadlines::new(start, STALL, TOTAL);
+        // Every poll finds an event and takes a second.
+        let elapsed = Cell::new(Duration::ZERO);
+        let result: Result<Option<()>, ()> = next_within(
+            &clocks,
+            || start + elapsed.get(),
+            || Ok(Some(())),
+            |_| Ok(()),
+        );
+        assert_eq!(result, Ok(Some(())), "an event ready at once is returned");
+        // The clocks have run out: the ready event is not taken.
+        elapsed.set(TOTAL);
+        let result: Result<Option<()>, ()> = next_within(
+            &clocks,
+            || start + elapsed.get(),
+            || {
+                panic!("polled after the clocks ran out");
+            },
+            |_| Ok(()),
+        );
+        assert_eq!(result, Ok(None));
+    }
+
+    #[test]
+    fn a_wait_is_bounded_by_what_the_clocks_have_left() {
+        use std::cell::Cell;
+        let start = Instant::now();
+        let clocks = Deadlines::new(start, STALL, TOTAL);
+        let elapsed = Cell::new(Duration::ZERO);
+        let waited = Cell::new(Duration::ZERO);
+        let result: Result<Option<()>, ()> = next_within(
+            &clocks,
+            || start + elapsed.get(),
+            || Ok(None),
+            |left| {
+                waited.set(waited.get() + left);
+                elapsed.set(elapsed.get() + left);
+                Ok(())
+            },
+        );
+        assert_eq!(result, Ok(None));
+        assert_eq!(waited.get(), STALL, "waits the stall limit, then gives up");
+    }
+
+    #[test]
+    fn steady_progress_cannot_carry_a_read_past_its_total_limit() {
+        let start = Instant::now();
+        let mut clocks = Deadlines::new(start, STALL, TOTAL);
+        let mut now = start;
+        while now < start + TOTAL {
+            now += STALL / 2;
+            clocks.progress(now);
+        }
+        assert_eq!(clocks.remaining(now), None, "stall clock was just reset");
+    }
 
     #[test]
     fn a_fresh_clock_has_the_shorter_limit_left() {

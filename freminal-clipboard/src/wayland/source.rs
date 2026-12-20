@@ -21,6 +21,7 @@ use smithay_client_toolkit::primary_selection::selection::PrimarySelectionSource
 use wayland_client::protocol::wl_data_source::WlDataSource;
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1;
 
+use crate::formats::utf8_to_latin1;
 use crate::thread_slots::ThreadSlots;
 use crate::{ClipboardContent, MimeType, SelectionKind};
 
@@ -74,13 +75,22 @@ pub fn offered_names(content: &ClipboardContent) -> Vec<String> {
 /// A spelling of plain text is answered with the content's plain-text form,
 /// whichever spelling it was stored under; any other name with its own entry,
 /// or the entry its alias points at.
+///
+/// `STRING` is ISO Latin-1: the text is converted, and when it has a
+/// character Latin-1 cannot carry the request is refused (`None`) rather than
+/// answered with UTF-8 bytes the name does not describe. Every other spelling
+/// of text is served as UTF-8, as stored.
 pub fn bytes_to_serve(content: &ClipboardContent, mime: &str) -> Option<Arc<[u8]>> {
     if !offered_names(content).iter().any(|name| name == mime) {
         return None;
     }
     let name = MimeType::new(mime).ok()?;
     if name.is_text_plain_spelling() {
-        content.text_plain().cloned()
+        let text = content.text_plain()?;
+        if mime == "STRING" {
+            return utf8_to_latin1(text).map(Arc::from);
+        }
+        Some(Arc::clone(text))
     } else {
         content.bytes_for(&name).cloned()
     }
@@ -506,6 +516,32 @@ mod tests {
         for spelling in OFFERED_MIME_TYPES {
             assert_eq!(served(spelling), Some(b"hi".to_vec()), "{spelling}");
         }
+    }
+
+    #[test]
+    fn string_is_served_as_latin1_when_every_character_fits_and_refused_otherwise() {
+        let fits = ClipboardContent {
+            entries: vec![entry("STRING", "h\u{e9}llo".as_bytes())],
+            aliases: Vec::new(),
+        };
+        assert_eq!(
+            bytes_to_serve(&fits, "STRING").map(|bytes| bytes.to_vec()),
+            Some(vec![b'h', 0xe9, b'l', b'l', b'o'])
+        );
+        // The UTF-8 spellings are served as stored.
+        assert_eq!(
+            bytes_to_serve(&fits, "UTF8_STRING").map(|bytes| bytes.to_vec()),
+            Some("h\u{e9}llo".as_bytes().to_vec())
+        );
+        let wide = ClipboardContent {
+            entries: vec![entry("STRING", "price \u{20ac}5".as_bytes())],
+            aliases: Vec::new(),
+        };
+        assert_eq!(bytes_to_serve(&wide, "STRING"), None, "past U+00FF");
+        assert_eq!(
+            bytes_to_serve(&wide, "text/plain").map(|bytes| bytes.to_vec()),
+            Some("price \u{20ac}5".as_bytes().to_vec())
+        );
     }
 
     #[test]

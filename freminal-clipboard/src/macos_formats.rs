@@ -127,14 +127,32 @@ pub fn uti_for_mime(mime: &MimeType) -> String {
     )
 }
 
+/// The pasteboard types, other than [`UTI_PLAIN_TEXT`], that listing folds to
+/// `text/plain`: another program may put text on the pasteboard under any of
+/// them, and a read of text must find it there.
+const FOREIGN_TEXT_TYPES: [&str; 5] = [
+    "text/plain",
+    "text/plain;charset=utf-8",
+    "UTF8_STRING",
+    "STRING",
+    "TEXT",
+];
+
 /// The pasteboard types to try, in order, when reading `mime`.
 ///
-/// That is [`uti_for_mime`], and for a name with no standard type also the
-/// name itself, because a pasteboard type this backend did not write is
+/// That is [`uti_for_mime`]; for a spelling of plain text then each foreign
+/// spelling listing folds to `text/plain` ([`FOREIGN_TEXT_TYPES`]), so the
+/// text a listing reports can be read; and for a name with no standard type
+/// the name itself, because a pasteboard type this backend did not write is
 /// listed under its own identifier.
 #[must_use]
 pub fn read_candidates(mime: &MimeType) -> Vec<String> {
     let primary = uti_for_mime(mime);
+    if mime.is_text_plain_spelling() {
+        let mut candidates = vec![primary];
+        candidates.extend(FOREIGN_TEXT_TYPES.iter().map(|name| (*name).to_owned()));
+        return candidates;
+    }
     if primary.starts_with(PRIVATE_PREFIX) {
         vec![primary, mime.as_str().to_owned()]
     } else {
@@ -448,15 +466,33 @@ mod tests {
             ["public.png".to_owned()]
         );
         assert_eq!(
-            read_candidates(&mime("UTF8_STRING")),
-            [UTI_PLAIN_TEXT.to_owned()]
-        );
-        assert_eq!(
             read_candidates(&mime("public.jpeg")),
             [
                 "com.freminal.mime.public.jpeg".to_owned(),
                 "public.jpeg".to_owned()
             ]
+        );
+    }
+
+    #[test]
+    fn every_spelling_listing_folds_to_plain_text_is_a_read_candidate_after_the_native_type() {
+        for spelling in FOREIGN_TEXT_TYPES {
+            assert_eq!(
+                list_types([spelling.to_owned()]),
+                [mime("text/plain")],
+                "{spelling} is listed as text"
+            );
+            let candidates = read_candidates(&mime("text/plain"));
+            assert_eq!(candidates.first().map(String::as_str), Some(UTI_PLAIN_TEXT));
+            assert!(
+                candidates.iter().any(|c| c == spelling),
+                "{spelling} is read: {candidates:?}"
+            );
+        }
+        // Every other spelling of text reads the same candidates.
+        assert_eq!(
+            read_candidates(&mime("UTF8_STRING")),
+            read_candidates(&mime("text/plain"))
         );
     }
 

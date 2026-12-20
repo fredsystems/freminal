@@ -310,6 +310,56 @@ impl RegistrationBudget {
     }
 }
 
+/// The operating-system error for an open that the window station refuses.
+pub const ERROR_ACCESS_DENIED: i32 = 5;
+
+/// Whether a failed attempt to open the clipboard means this process cannot
+/// use the clipboard at all.
+///
+/// Only an access-denied failure does: the window station does not let the
+/// process at its clipboard. Anything else, such as another program holding
+/// the clipboard for a moment, is a failure of one operation, and the backend
+/// is still the right one. A session in which nothing has been copied yet has
+/// a clipboard sequence number of zero, so that number says nothing about
+/// whether the clipboard can be reached.
+#[must_use]
+pub const fn open_failure_means_unreachable(os_code: i32) -> bool {
+    os_code == ERROR_ACCESS_DENIED
+}
+
+/// A write part and the Windows format id it is placed under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedPart {
+    /// The format id: standard, or the one Windows registered for the name.
+    pub format: u32,
+    /// What to place under it.
+    pub part: WritePart,
+}
+
+/// The parts of a write that have a format id, each with it.
+///
+/// `register` gives the id of a registered format name (registering it when
+/// Windows has not seen it), or `None` when it cannot. A write resolves every
+/// part before it empties the clipboard, so a write in which no part can be
+/// placed leaves the clipboard as it was. Text needs no registration. A part
+/// whose name cannot be registered is left out.
+pub fn resolve_write_parts(
+    parts: Vec<WritePart>,
+    mut register: impl FnMut(&str) -> Option<u32>,
+) -> Vec<ResolvedPart> {
+    parts
+        .into_iter()
+        .filter_map(|part| {
+            let format = match &part {
+                WritePart::UnicodeText(_) => Some(CF_UNICODETEXT),
+                WritePart::Html(_) => register(HTML_FORMAT_NAME),
+                WritePart::Registered { name, .. } => register(name),
+            }?;
+            Some(ResolvedPart { format, part })
+        })
+        .collect()
+}
+
 /// The header keys `CF_HTML` defines that [`strip_cf_html`] reads.
 struct HtmlOffsets {
     start_html: Option<usize>,
@@ -378,6 +428,53 @@ pub fn strip_cf_html(data: &[u8]) -> Option<&[u8]> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_an_access_denied_open_means_the_clipboard_is_unreachable() {
+        assert!(open_failure_means_unreachable(ERROR_ACCESS_DENIED));
+        // Failures that are not a refusal by the window station: another
+        // program holding the clipboard, or no code at all.
+        for contention in [0, 1, 1418, 1400, 170] {
+            assert!(!open_failure_means_unreachable(contention), "{contention}");
+        }
+    }
+
+    #[test]
+    fn a_write_resolves_every_part_and_leaves_out_one_that_cannot_register() {
+        let parts = vec![
+            WritePart::UnicodeText("t".to_owned()),
+            WritePart::Html("<b>h</b>".to_owned()),
+            WritePart::Registered {
+                name: "x/ok".to_owned(),
+                data: Arc::from(&b"d"[..]),
+            },
+            WritePart::Registered {
+                name: "x/refused".to_owned(),
+                data: Arc::from(&b"d"[..]),
+            },
+        ];
+        let mut asked = Vec::new();
+        let resolved = resolve_write_parts(parts, |name| {
+            asked.push(name.to_owned());
+            (name != "x/refused").then_some(0xC100 + u32::try_from(asked.len()).unwrap_or(0))
+        });
+        assert_eq!(
+            asked,
+            [HTML_FORMAT_NAME, "x/ok", "x/refused"],
+            "text needs none"
+        );
+        let formats: Vec<u32> = resolved.iter().map(|r| r.format).collect();
+        assert_eq!(formats, [CF_UNICODETEXT, 0xC101, 0xC102]);
+    }
+
+    #[test]
+    fn a_write_in_which_nothing_resolves_has_nothing_to_place() {
+        let parts = vec![WritePart::Registered {
+            name: "x/refused".to_owned(),
+            data: Arc::from(&b"d"[..]),
+        }];
+        assert_eq!(resolve_write_parts(parts, |_| None).len(), 0);
+    }
+
     use super::*;
 
     fn mime(name: &str) -> MimeType {

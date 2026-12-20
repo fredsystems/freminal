@@ -32,10 +32,10 @@ cargo_metadata = "0.23.1"
 clap = { version = "4.6.10", features = ["derive"] }
 clap-cargo = { version = "0.19.1", features = ["cargo_metadata"] }
 clap-verbosity-flag = "3.0.4"
-# The Windows clipboard backend's API. Pinned exactly and to the version arboard
-# already pulls in, so the graph holds one copy. Only its safe functions are
-# used; the `unsafe fn` items stay unused.
-clipboard-win = "=5.5.0"
+# The Windows clipboard backend's API. The version arboard already pulls in, so
+# the graph holds one copy. Only its safe functions are used; the `unsafe fn`
+# items stay unused.
+clipboard-win = "5.5.0"
 color-eyre = "0.6.5"
 conv2 = "0.4.2"
 criterion = "0.8.2"
@@ -74,8 +74,8 @@ futures = "0.3.34"
 # Linux/BSD notification service.
 futures-lite = "2.7.0"
 # The operating system's random bytes, for the kitty clipboard paste event's
-# one-time password. Pinned to the version already in the graph (0.4.4).
-getrandom = "=0.4.4"
+# one-time password. The version already in the graph (0.4.4).
+getrandom = "0.4.4"
 # Held at 0.17 deliberately: `egui_glow` 0.38.0 declares `glow = "0.17.0"`, and
 # upstream cannot move to 0.18 because wgpu 30's `wgpu-hal` pins glow 0.17 (a
 # bump would split glow into two versions in egui's own graph). We hand
@@ -107,13 +107,13 @@ nix = "0.32.0"
 # to -0372), and the `images` features are unused (icons are decoded
 # with the workspace `image` crate).
 notify-rust = { version = "4.19.0", default-features = false }
-# The macOS clipboard backend's bindings. Pinned exactly and to the versions the
-# winit 0.30 stack already pulls in, so the graph holds one copy of each. Only
+# The macOS clipboard backend's bindings. The versions the winit 0.30 stack
+# already pulls in, so the graph holds one copy of each. Only
 # safe functions are used: `declareTypes:owner:`, `addTypes:owner:`, the
 # `NSPasteboardType*` statics and `NSData::as_bytes_unchecked` stay unused.
-objc2 = "=0.6.5"
-objc2-app-kit = { version = "=0.3.2", default-features = false }
-objc2-foundation = { version = "=0.3.2", default-features = false }
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false }
+objc2-foundation = { version = "0.3.2", default-features = false }
 open = "5.4.5"
 percent-encoding = "2.3.2"
 predicates = "3.1.4"
@@ -135,8 +135,8 @@ signal-hook = "0.4.6"
 smithay-client-toolkit = { version = "=0.19.2", default-features = false }
 smol = "2.0.2"
 # Constant-time comparison of the kitty clipboard session allow-list's password
-# digests. Pinned exactly: a comparison primitive is not something to float.
-subtle = "=2.6.1"
+# digests.
+subtle = "2.6.1"
 swash = "0.2.10"
 sys-locale = "0.3.2"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
@@ -181,11 +181,11 @@ winapi = "0.3.9"
 # off (see its entry above); re-enabling its defaults reintroduces ttf-parser.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "wayland", "wayland-csd-adwaita-notitle", "wayland-dlopen", "x11"] }
 winreg = "0.56.0"
-# The X11 clipboard backend's protocol library. Pinned exactly and to the
-# version winit and arboard already pull in, so the graph holds one copy. Only
+# The X11 clipboard backend's protocol library. The version winit and arboard
+# already pull in, so the graph holds one copy. Only
 # `RustConnection` is used (the pure-Rust connection); the `allow-unsafe-code`
 # feature, and with it the libxcb connection, stays off.
-x11rb = "=0.13.2"
+x11rb = "0.13.2"
 # Direct dependency for the Linux/BSD notification service: one D-Bus
 # connection carries every Linux/BSD notification (OSC 99, OSC 9 / 777,
 # OSC 133 D and the Settings "Test Notification" button). It owns

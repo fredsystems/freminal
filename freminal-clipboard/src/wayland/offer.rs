@@ -760,7 +760,7 @@ mod tests {
 
     #[test]
     fn a_mime_read_thread_delivers_raw_bytes_through_the_queue() {
-        let (queue, _probe) = counting_queue();
+        let (queue, probe) = counting_queue();
         let (reader, mut writer) = pipe();
         writer.write_all(&[0x89, b'P', 0x00, 0xff]).expect("write");
         drop(writer);
@@ -772,12 +772,8 @@ mod tests {
             Arc::clone(&queue),
         )
         .expect("spawn");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut done = Vec::new();
-        while done.is_empty() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-            done = queue.take();
-        }
+        probe.wait_for_wake();
+        let done = queue.take();
         assert_eq!(
             done,
             vec![CompletedRead {
@@ -1201,13 +1197,9 @@ mod tests {
             Arc::clone(&queue),
         )
         .expect("spawn");
-        // The thread is detached: wait for its completion.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut done = Vec::new();
-        while done.is_empty() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-            done = queue.take();
-        }
+        // The thread is detached: its completion wakes the probe.
+        probe.wait_for_wake();
+        let done = queue.take();
         assert_eq!(
             done,
             vec![CompletedRead {
@@ -1216,7 +1208,6 @@ mod tests {
                 outcome: ReadOutcome::Text("pasted".to_owned()),
             }]
         );
-        probe.wait_for_wake();
         assert_eq!(probe.count(), 1);
     }
 }

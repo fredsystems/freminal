@@ -4,7 +4,9 @@
 //! `FREMINAL_MACOS_CLIPBOARD_TEST=1` is set. They are one test on purpose:
 //! the pasteboard is global, and separate tests would race each other.
 
+use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use crate::{
@@ -16,6 +18,37 @@ const ENABLE_VARIABLE: &str = "FREMINAL_MACOS_CLIPBOARD_TEST";
 
 /// How long a read may take to reach the completion queue.
 const READ_WAIT: Duration = Duration::from_secs(5);
+
+/// A clipboard and the channel its waker sends on: a finished read wakes the
+/// test, which waits on the channel and not by polling.
+struct Live {
+    clipboard: Clipboard,
+    woken: Receiver<()>,
+}
+
+impl Live {
+    fn start() -> Result<Self, ClipboardError> {
+        let (wake, woken) = mpsc::channel();
+        let clipboard = Clipboard::macos(Box::new(move || {
+            let _ = wake.send(());
+        }))?;
+        Ok(Self { clipboard, woken })
+    }
+}
+
+impl Deref for Live {
+    type Target = Clipboard;
+
+    fn deref(&self) -> &Clipboard {
+        &self.clipboard
+    }
+}
+
+impl DerefMut for Live {
+    fn deref_mut(&mut self) -> &mut Clipboard {
+        &mut self.clipboard
+    }
+}
 
 fn mime(name: &str) -> MimeType {
     MimeType::new(name).expect("valid mime type")
@@ -35,30 +68,31 @@ fn content(entries: &[(&str, &[u8])], aliases: &[(&str, &str)]) -> ClipboardCont
 }
 
 /// Runs one read to completion and returns its outcome.
-fn outcome(
-    clipboard: &mut Clipboard,
-    start: impl FnOnce(&mut Clipboard, ReadToken),
-) -> ReadOutcome {
-    start(clipboard, ReadToken(1));
+///
+/// Waits on the waker's channel until an absolute deadline, then drains the
+/// completion queue.
+fn outcome(live: &mut Live, start: impl FnOnce(&mut Live, ReadToken)) -> ReadOutcome {
+    start(live, ReadToken(1));
     let deadline = Instant::now() + READ_WAIT;
     loop {
-        let mut done = clipboard.take_completed();
+        let left = deadline.saturating_duration_since(Instant::now());
+        let woken = live.woken.recv_timeout(left).is_ok();
+        let mut done = live.clipboard.take_completed();
         if !done.is_empty() {
             assert_eq!(done.len(), 1, "one read was started");
             return done.remove(0).outcome;
         }
-        assert!(Instant::now() < deadline, "the read never completed");
-        std::thread::sleep(Duration::from_millis(5));
+        assert!(woken, "the read never completed");
     }
 }
 
-fn read_mime(clipboard: &mut Clipboard, name: &str) -> ReadOutcome {
+fn read_mime(clipboard: &mut Live, name: &str) -> ReadOutcome {
     outcome(clipboard, |clipboard, token| {
         clipboard.request_mime(SelectionKind::Clipboard, &mime(name), token);
     })
 }
 
-fn listed(clipboard: &mut Clipboard) -> Vec<String> {
+fn listed(clipboard: &mut Live) -> Vec<String> {
     let ReadOutcome::MimeList(types) = outcome(clipboard, |clipboard, token| {
         clipboard.request_mime_list(SelectionKind::Clipboard, token);
     }) else {
@@ -73,7 +107,7 @@ fn the_real_pasteboard_round_trips_every_kind_of_content() {
         eprintln!("skipped: set {ENABLE_VARIABLE}=1 to run against the real pasteboard");
         return;
     }
-    let mut clipboard = Clipboard::macos(Box::new(|| {})).expect("the pasteboard is reachable");
+    let mut clipboard = Live::start().expect("the pasteboard is reachable");
     assert_eq!(clipboard.backend(), BackendKind::Macos);
     assert!(!clipboard.supports(SelectionKind::Primary));
     assert!(clipboard.supports(SelectionKind::Clipboard));
@@ -170,7 +204,7 @@ fn the_real_pasteboard_round_trips_every_kind_of_content() {
 
     // Dropping the clipboard ends its thread, and a new one starts cleanly.
     drop(clipboard);
-    let mut again = Clipboard::macos(Box::new(|| {})).expect("a second backend starts");
+    let mut again = Live::start().expect("a second backend starts");
     assert_eq!(
         read_mime(&mut again, "application/x-freminal-test"),
         ReadOutcome::Bytes(Arc::from(&b"\x00\x01\x02"[..]))
