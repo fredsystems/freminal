@@ -3274,6 +3274,19 @@ is fixed or becomes a scheduled `102.CN` entry.
 
     *Verification:* a unit test per item (the Windows mapping as a pure function on every
     platform). *Scheduling:* this task, after 102.C20.
+
+    *Done (2026-12-19):*
+    - `fs_read::wire_link_target` sends a Windows target in the inverse of the send side's
+      `path:` mapping: `C:\x\y` as `/C:/x/y`, `..\a\b` as `../a/b`. UNC, verbatim,
+      drive-relative and rooted targets are refused (`EPERM`), as the send side refuses them.
+      A round-trip test runs both directions on every platform.
+    - A listed directory's `sz` is its `st_size`.
+    - `DestinationRoot::in_given_spelling` maps a name under HOME's canonical form (computed
+      once with the root) onto HOME as given. Siblings, HOME itself and `..` escapes stay
+      refused, and R102.35 is unchanged.
+    - A received regular file's atime and mtime are both set with `File::set_times`.
+
+    Callgrind unchanged.
   - **The review's R3 (interop steps).** kitty's kitten cannot send a `sha256:` bypass (its `-p`
     needs kitty's `KITTY_PUBLIC_KEY`), and a wrong `sha256:` value is refused without a prompt.
     Steps 4 and 10 of 102.21 are rewritten to send the bypass from a shell script.

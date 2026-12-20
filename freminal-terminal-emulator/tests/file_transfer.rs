@@ -3631,6 +3631,12 @@ mod listing {
         metadata.mtime() * 1_000_000_000 + metadata.mtime_nsec()
     }
 
+    fn lstat_size(path: &Path) -> u64 {
+        fs::symlink_metadata(path)
+            .unwrap_or_else(|error| panic!("lstat: {error}"))
+            .len()
+    }
+
     fn lstat_mode(path: &Path) -> u32 {
         fs::symlink_metadata(path)
             .unwrap_or_else(|error| panic!("lstat: {error}"))
@@ -3760,7 +3766,15 @@ mod listing {
         let directory = |st: usize, pr: Option<usize>, tail: &str, mtime: i64, prm: u32| Expect {
             pr,
             ft: Some("directory"),
-            ..plain(st, 0, tail, 0, mtime, prm)
+            // A directory's own `st_size`, which depends on the filesystem.
+            ..plain(
+                st,
+                0,
+                tail,
+                lstat_size(&top.join(tail.trim_start_matches('/'))),
+                mtime,
+                prm,
+            )
         };
         let hard = Expect {
             ft: Some("link"),
@@ -3847,7 +3861,7 @@ mod listing {
             st: 0,
             pr: None,
             name: home.to_str().unwrap_or_else(|| panic!("UTF-8")).to_owned(),
-            sz: 0,
+            sz: lstat_size(&home),
             mtime: lstat_nanos(&home),
             prm: lstat_mode(&home),
             ft: Some("directory"),
@@ -3912,7 +3926,7 @@ mod listing {
                 st,
                 pr,
                 name,
-                sz: 0,
+                sz: lstat_size(path),
                 mtime: lstat_nanos(path),
                 prm: lstat_mode(path),
                 ft,

@@ -32,6 +32,7 @@
 //! log; the path and the message never do.
 
 use std::ffi::OsString;
+use std::fs::FileTimes;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
@@ -79,6 +80,22 @@ impl DestinationRoot {
             home: home.to_path_buf(),
             canonical_home,
         })
+    }
+
+    /// `path`, a normalised absolute path, spelled with home as the
+    /// environment gave it. A path under the canonical form of home (home
+    /// itself being a symlink) names a place inside home too, and is moved
+    /// onto the given spelling; any other path is returned as it was.
+    ///
+    /// Home is canonicalised once, when the root is made: a home that is
+    /// replaced by a different link during a session is not followed, and
+    /// every later step is checked against the same canonical form anyway.
+    fn in_given_spelling(&self, path: PathBuf) -> PathBuf {
+        if path.starts_with(&self.home) {
+            return path;
+        }
+        path.strip_prefix(&self.canonical_home)
+            .map_or_else(|_| path.clone(), |rest| self.home.join(rest))
     }
 }
 
@@ -238,11 +255,13 @@ fn strictly_inside(path: &Path, home: &Path) -> bool {
 ///
 /// The result is confined to the root's home directory by its normalised
 /// components, so a `..` escape, an absolute path elsewhere, and home itself
-/// are refused as [`FtError::PathRefused`]. Whether a directory on the way is
-/// a symlink is decided later, when the directories are made
+/// are refused as [`FtError::PathRefused`]. An absolute name spelled with
+/// home's canonical form is inside home too and is mapped to the same
+/// destination as the name spelled with home as given. Whether a directory on
+/// the way is a symlink is decided later, when the directories are made
 /// ([`prepare_parent`]).
 pub fn resolve_destination(name: &str, root: &DestinationRoot) -> Result<PathBuf, FtError> {
-    let path = lexical_target(name, &root.home)?;
+    let path = root.in_given_spelling(lexical_target(name, &root.home)?);
     if !strictly_inside(&path, &root.home) || is_refused_kitty_path(&path) {
         return Err(FtError::PathRefused);
     }
@@ -463,8 +482,11 @@ impl StagedFile {
             }
             None => inherit_replaced_permissions(file, &self.target),
         }
+        // The access time is set to the same moment, as a symlink's is and as
+        // kitty does.
         if let Some(time) = self.metadata.mtime.and_then(system_time_from_nanos)
-            && let Err(error) = file.set_modified(time)
+            && let Err(error) =
+                file.set_times(FileTimes::new().set_accessed(time).set_modified(time))
         {
             ignored("set modification time", &error);
         }
@@ -592,6 +614,65 @@ mod tests {
         let inside = root.home.join("in").join("side");
         let name = inside.to_str().expect("utf-8");
         assert_eq!(resolve_destination(name, &root), Ok(inside.clone()));
+    }
+
+    /// A root whose home is a symlink to a real directory, and that real
+    /// directory.
+    #[cfg(unix)]
+    fn root_behind_a_symlink() -> (tempfile::TempDir, DestinationRoot, PathBuf) {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let real = std::fs::canonicalize(dir.path())
+            .expect("canonical")
+            .join("real");
+        std::fs::create_dir(&real).expect("mkdir");
+        let link = dir.path().join("home-link");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        let root = DestinationRoot::new(&link).expect("root");
+        (dir, root, real)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_name_spelled_with_the_canonical_home_is_the_same_destination() {
+        let (_dir, root, real) = root_behind_a_symlink();
+        let wanted = resolve_destination("~/x/y", &root).expect("resolve");
+        let spelled = real.join("x").join("y");
+
+        let got = resolve_destination(spelled.to_str().expect("utf-8"), &root);
+
+        assert_eq!(got, Ok(wanted));
+        // And it is written to the same file.
+        let target = commit_with(&root, "x/y", EntryMetadata::default());
+        assert_eq!(std::fs::read(real.join("x").join("y")).expect("read"), b"x");
+        assert_eq!(
+            std::fs::canonicalize(&target).expect("canonical"),
+            real.join("x").join("y")
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_sibling_of_the_canonical_home_is_still_refused() {
+        let (_dir, root, real) = root_behind_a_symlink();
+        let parent = real.parent().expect("a parent");
+        let siblings = [
+            parent.join("other").join("x"),
+            parent.join("real-not").join("x"),
+            parent.join("x"),
+            real.clone(),
+        ];
+        for name in siblings {
+            assert_eq!(
+                resolve_destination(name.to_str().expect("utf-8"), &root),
+                Err(FtError::PathRefused),
+                "{name:?}"
+            );
+        }
+        let escape = format!("{}/../x", real.display());
+        assert_eq!(
+            resolve_destination(&escape, &root),
+            Err(FtError::PathRefused)
+        );
     }
 
     #[test]
@@ -1149,6 +1230,24 @@ mod tests {
             modified,
             std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_access_time_is_set_to_the_given_modification_time() {
+        let (_dir, root) = fresh_root();
+        let target = commit_with(
+            &root,
+            "f",
+            EntryMetadata {
+                mtime: Some(1_700_000_000_123_456_789),
+                permissions: None,
+            },
+        );
+        let metadata = std::fs::metadata(&target).expect("metadata");
+        let expected = std::time::UNIX_EPOCH + std::time::Duration::new(1_700_000_000, 123_456_789);
+        assert_eq!(metadata.modified().expect("modified"), expected);
+        assert_eq!(metadata.accessed().expect("accessed"), expected);
     }
 
     #[test]

@@ -62,7 +62,7 @@ use super::super::host_fs::{HostFileError, open_regular_kitty_file};
 use super::{
     fs_read::{
         Advance, Completeness, FT_LISTING_STEPS_PER_PUMP, ListedEntry, Listing, ListingLimits,
-        StepBudget, Traversal, resolve_request, wire_path,
+        StepBudget, Traversal, resolve_request, wire_link_target, wire_path,
     },
     fs_write::DestinationRoot,
     rsync::{DeltaGenerator, Progress, RsyncError, Signature, SignatureParser},
@@ -844,15 +844,15 @@ fn open_listed_file(entry: &ListedEntry) -> Result<File, FtError> {
     Ok(file)
 }
 
-/// The target of the listed symlink as text, relative or absolute. A target
-/// that is not UTF-8 cannot be sent as text and is refused. Uncompressed it
-/// must fit in one packet.
+/// The target of the listed symlink as wire text (`/` as the separator, a
+/// Windows drive as `/C:/`), relative or absolute. A target that cannot be
+/// written that way is refused. Uncompressed it must fit in one packet.
 fn link_text(entry: &ListedEntry, compression: FtCompression) -> Result<Opened, FtError> {
     let target = fs::read_link(&entry.path).map_err(|error| {
         tracing::debug!("OSC 5113 receive: read link failed: {:?}", error.kind());
         FtError::ReadFailed
     })?;
-    let Some(text) = target.to_str() else {
+    let Some(text) = wire_link_target(&target) else {
         return Err(FtError::PathRefused);
     };
     match compression {

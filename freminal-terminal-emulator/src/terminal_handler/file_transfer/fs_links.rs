@@ -184,6 +184,20 @@ mod tests {
     }
 
     #[test]
+    fn the_two_directions_of_the_windows_target_mapping_agree() {
+        use crate::terminal_handler::file_transfer::fs_read::windows_link_wire_form;
+
+        for native in ["..\\a\\b", "a\\b", "C:\\x\\y", "d:\\", "plain"] {
+            let wire = windows_link_wire_form(native).expect("sendable");
+            assert_eq!(
+                windows_link_target(&wire).as_deref(),
+                Some(native),
+                "{native} via {wire}"
+            );
+        }
+    }
+
+    #[test]
     fn other_absolute_windows_targets_are_not_translated() {
         for target in [
             "",

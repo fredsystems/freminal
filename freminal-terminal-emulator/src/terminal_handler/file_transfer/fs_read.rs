@@ -42,6 +42,8 @@ use freminal_common::buffer_states::{
 #[cfg(unix)]
 use super::super::host_fs::FileIdentity;
 use super::super::host_fs::is_refused_kitty_path;
+#[cfg(any(windows, test))]
+use super::fs_write::windows_native_name_refused;
 use super::fs_write::{DestinationRoot, lexical_target};
 
 /// The most entries one listing holds. Every entry is kept in memory until the
@@ -96,8 +98,9 @@ pub struct ListedEntry {
     pub parent: Option<usize>,
     /// The absolute path, as the terminal reads it.
     pub path: PathBuf,
-    /// The size in bytes: a regular file's length, a symlink's target length,
-    /// and `0` for a directory.
+    /// The size in bytes the filesystem reports: a regular file's length, a
+    /// symlink's target length, and a directory's own `st_size` (as kitty
+    /// sends it; what it means depends on the filesystem).
     pub size: u64,
     /// The modification time in nanoseconds since the epoch, as near as the
     /// filesystem says.
@@ -305,6 +308,41 @@ pub fn wire_path(path: &Path) -> Option<String> {
     {
         Some(text.to_owned())
     }
+}
+
+/// The text of a symlink's target as it travels in a `path:` reply, or `None`
+/// when it cannot be sent: it is not UTF-8, or on Windows it is a form the
+/// destination rules refuse (UNC, verbatim and device paths, a drive-relative
+/// path, one rooted at the current drive), so the client is never handed a
+/// host to contact.
+pub fn wire_link_target(target: &Path) -> Option<String> {
+    let text = target.to_str()?;
+    #[cfg(windows)]
+    {
+        windows_link_wire_form(text)
+    }
+    #[cfg(not(windows))]
+    {
+        Some(text.to_owned())
+    }
+}
+
+/// The wire form of a Windows link target, the inverse of the mapping the
+/// send direction applies to a `path:` target: a drive path `C:\x` is
+/// `/C:/x`, and a relative target has `\` turned into `/` (`..\a\b` is
+/// `../a/b`). Every other native form is `None`.
+#[cfg(any(windows, test))]
+pub(super) fn windows_link_wire_form(text: &str) -> Option<String> {
+    if text.is_empty() || text.contains('\0') {
+        return None;
+    }
+    if let Some(drive) = windows_wire_form(text) {
+        return Some(drive);
+    }
+    if text.starts_with('/') || windows_native_name_refused(text) {
+        return None;
+    }
+    Some(text.replace('\\', "/"))
 }
 
 /// `C:\dir\file` as `/C:/dir/file`. Only a plain drive path is converted:
@@ -756,10 +794,7 @@ impl Traversal {
         } else {
             None
         };
-        let size = match kind {
-            FtFileType::Directory => 0,
-            FtFileType::Regular | FtFileType::Symlink | FtFileType::Link => metadata.len(),
-        };
+        let size = metadata.len();
         let reader = if kind == FtFileType::Directory {
             budget.spend();
             fs::read_dir(&path)
@@ -1007,6 +1042,52 @@ mod tests {
     // ── wire forms ──────────────────────────────────────────────────────────
 
     #[test]
+    fn a_windows_link_target_is_sent_with_forward_slashes() {
+        for (local, wire) in [
+            ("..\\a\\b", "../a/b"),
+            ("a\\b\\c", "a/b/c"),
+            ("a/b", "a/b"),
+            ("target.txt", "target.txt"),
+            ("C:\\x\\y", "/C:/x/y"),
+            ("d:\\", "/d:/"),
+            ("C:", "/C:"),
+        ] {
+            assert_eq!(
+                windows_link_wire_form(local).as_deref(),
+                Some(wire),
+                "{local}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_windows_link_target_that_names_a_host_or_is_native_only_is_not_sent() {
+        for refused in [
+            "",
+            "a\0b",
+            "\\\\server\\share\\x",
+            "\\\\?\\C:\\x",
+            "C:x",
+            "\\x",
+            "/etc/x",
+        ] {
+            assert_eq!(windows_link_wire_form(refused), None, "{refused:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn a_unix_link_target_is_sent_as_it_is_unless_it_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+
+        for target in ["a/b", "../x", "/etc/x", "a\\b"] {
+            assert_eq!(wire_link_target(Path::new(target)).as_deref(), Some(target));
+        }
+        let bad = Path::new(std::ffi::OsStr::from_bytes(b"\xff\xfe"));
+        assert_eq!(wire_link_target(bad), None);
+    }
+
+    #[test]
     fn a_windows_path_is_sent_with_the_drive_as_its_first_component() {
         assert_eq!(
             windows_wire_form("C:\\a\\b.txt").as_deref(),
@@ -1127,7 +1208,18 @@ mod tests {
             [None, Some(0), Some(0), Some(2), Some(3), Some(2), Some(0)]
         );
         let sizes: Vec<u64> = listing.entries.iter().map(|entry| entry.size).collect();
-        assert_eq!(sizes, [0, 3, 0, 0, 1, 2, 0], "a directory is 0 bytes");
+        // A directory carries the size its filesystem reports for it, which
+        // differs between filesystems (4096 on ext4, 0 on some others).
+        let on_disk = |position: usize| {
+            fs::symlink_metadata(&listing.entries[position].path)
+                .expect("stat")
+                .len()
+        };
+        assert_eq!(
+            sizes,
+            [on_disk(0), 3, on_disk(2), on_disk(3), 1, 2, on_disk(6)],
+            "a directory's own st_size, a file's length"
+        );
         assert!(listing.entries.iter().all(|entry| entry.spec == 0));
     }
 
