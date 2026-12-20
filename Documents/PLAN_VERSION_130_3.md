@@ -2905,6 +2905,33 @@ A final review of `4684570a..HEAD` found nothing blocking:
   fallback to `Full` unless the trigger is global under the damage model. Verification: a
   reproducer that fails before the fix, run against `main` `c4a1a6e3`, `9479e2bf` and HEAD;
   callgrind against `main`; the full suite. Scheduling: inside Task 104, blocking the merge.
+  **Done (2026-12-20):**
+  - Root cause (pre-existing; the same code is on `main`): while echo is off (the exerciser's
+    silent read at each prompt), the GL cursor was hidden and egui painted the password lock
+    at the trail-interpolated cursor position, in the warning yellow, with no damage. Every
+    glide step left a lock in whichever back buffer it was painted into, and later partial
+    presents sliced it. The fragments' fill (`#f9e2af`, the theme yellow, not the cursor colour)
+    and anti-aliased edges matched the lock in all three captures, and with the trail off they
+    did not appear. The lock also ignored scrolling, folds and the cursor row leaving the view.
+  - Fix (`22f584a1`): the lock is a cursor appearance. It takes the cursor's position and
+    visibility rules, its painted extent (the glyph's advance and ink bounds) is the drawn
+    cursor quad, and the existing cursor damage covers its old and new positions through the
+    buffer-age history. Tests for the glide, a scroll offset, a fold, the cursor row off
+    screen, and the ink bounds at scale 1 and 2.
+  - Found on the way, each with a test that fails before its fix:
+    - A frame egui laid out twice kept only the second pass's damage (`aacb1eae`,
+      pre-existing; it did not fire in the captures).
+    - A failed swap followed by a frame with no damage left the screen stale (`241148b6`).
+    - A command-block gutter strip kept its old colour when a command finished
+      (`22f584a1`), and a duration label that appeared or went away was not damaged (the
+      following commit); both pre-existing.
+  - Audit of the other overlays painted over the terminal surface: the bell flash, search
+    overlay, link tooltip and progress bar are covered by damage, with guard tests for the
+    progress bar and gutter.
+  - A seeded damage stress model (snapshot skips, buffer ages 1 to 4, failed swaps, blink and
+    glide) and atlas texture tests stay as guards (`41e89926`, `22f584a1`). The
+    `frame-profiling` build logs presents, pane damage, buffers, builds, paints and repaint
+    needs.
 - **104.C35 — PR #670 threads on `3dfbf353`.** Surface: the automated review.
   - The text-sizing copy paragraph in `docs/kitty-protocols.md` promised that any part of a
     block copies its text once, but a block whose top row has been evicted copies nothing.
@@ -2912,7 +2939,22 @@ A final review of `4684570a..HEAD` found nothing blocking:
     presented content still matched, so a wrongly unchanged page would pass.
 
   Verification: the docs state the exception; the strengthened test fails when a step wrongly
-  reports no damage. Scheduling: inside Task 104.
+  reports no damage. Scheduling: inside Task 104. **Done (2026-12-20):** the exception is in
+  the docs and the test checks frames with no damage (`41e89926`, `b507e19f`).
+- **104.C36 — The glyph atlas can drop glyphs and never retry them.** Surface: candidate B of
+  the 104.C34 investigation. When the atlas is out of room, an unpinned pass evicts a shelf
+  before trying to grow, possibly one the same pass used, so passes can ping-pong. The final
+  pinned pass then drops what it cannot place, and the row baselines advance, so the dropped
+  glyphs are not drawn until their rows change. Impact: missing glyphs on a page that brings
+  many large glyphs at once. The production atlas size hides it in tests, but a 64 px atlas
+  drew 46 of 420 glyphs. Scope: `freminal/src/gui/atlas.rs` and the foreground build's
+  baselines. Approach: grow before evicting a shelf used in the current pass, and rebuild the
+  rows whose glyphs were dropped on a later frame, bounded rather than `Full`. Verification:
+  the small-atlas reproducer, failing before the fix; the existing atlas tests; callgrind.
+  Scheduling: inside Task 104. **Done (2026-12-20, `22f584a1`):** an unpinned pass grows before
+  evicting a shelf it used, and rows the pinned pass dropped are rebuilt on the next frame
+  while each retry places more glyphs; a set that can never fit stops retrying. A 64 px atlas
+  now draws all 420 glyphs of the test page.
 - **104.C15 — kitty master changes not tracked anywhere.** Surface: 104.18b (master delta).
   Task 191's stub (`PLAN_VERSION_130_4.md`) lists only bidi and partial draw. These are missing:
   - the rewritten IL rule, which keeps blocks partly scrolled off the screen bottom (conflicts
