@@ -3536,6 +3536,15 @@ is fixed or becomes a scheduled `102.CN` entry.
   - **R6 (accepted).** `SignatureParser::finish` sorts up to about 3.35M entries once per
     signature in the command handler. It is bounded, happens once, and the code before C22
     sorted as much; per-pump work is what C22 and C31 bound.
+- **R102.47 — The emulator-level idle pump costs one instruction more than `main` (maintainer
+  ruling, 2026-12-20).** After merging `main` (`c4a1a6e3`, Task 146), callgrind's
+  `pump_idle_emu` went from 10 to 11 Ir per idle call (+10%), over the +5% gate. Accepted.
+  `TerminalEmulator::pump_paced_replies` checks two things besides running streams, and
+  both are needed. Output can wait behind a held packet whose session ended outside a pump
+  (for example when the policy is turned off). Window commands can be raised outside parsing
+  (consent delivery, prompts from the paced resolution). Without these checks, either would
+  wait until the next PTY read. The handler-level idle pump is 40% below `main` (1.8M vs
+  3.0M Ir), and `default_modes` is 2.4% below.
 
 ## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, started 2026-12-19)
 
