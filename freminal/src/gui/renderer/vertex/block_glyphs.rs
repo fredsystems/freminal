@@ -366,8 +366,13 @@ fn emit_block_run(
         let Some(quad) = glyph_quad(&frame, glyph, pen, atlas, font_manager) else {
             continue;
         };
-        let fg = fg_at(run.col_start + frame.column_at(pen));
-        push_clipped(instances, &quad, fg, &frame, row_params);
+        push_clipped(
+            instances,
+            &quad,
+            &|column| fg_at(run.col_start + column),
+            &frame,
+            row_params,
+        );
     }
 }
 
@@ -512,11 +517,15 @@ fn fallback_quad(
 }
 
 /// Apply the row's scaling to `quad`, clip it to the row's cell rectangle and
-/// the block's columns, and append what is left as one instance.
+/// the block's columns, and append what is left: one instance, or one per
+/// stretch of columns whose text colour differs, so a selection or an extra
+/// cursor's text colour on only some of the columns a glyph covers recolours
+/// only those. `fg` gives the colour of a column counted from the block's
+/// first.
 fn push_clipped(
     instances: &mut Vec<f32>,
     quad: &Quad,
-    fg: [f32; 4],
+    fg: &dyn Fn(usize) -> [f32; 4],
     frame: &BlockFrame,
     row_params: &RowGlyphParams,
 ) {
@@ -544,25 +553,43 @@ fn push_clipped(
 
     let [u0, v0, u1, v1] = quad.uv;
     let (du, dv) = (u1 - u0, v1 - v0);
-    let across = |from: f32, to: f32| ((from - x) / width, (to - x) / width);
-    let down = |from: f32, to: f32| ((from - y) / height, (to - y) / height);
-    let (left, right) = across(x0, x1);
-    let (top, bottom) = down(y0, y1);
-    instances.extend_from_slice(&[
-        x0,
-        y0,
-        x1 - x0,
-        y1 - y0,
-        left.mul_add(du, u0),
-        top.mul_add(dv, v0),
-        right.mul_add(du, u0),
-        bottom.mul_add(dv, v0),
-        fg[0],
-        fg[1],
-        fg[2],
-        fg[3],
-        quad.is_color,
-    ]);
+    let (top, bottom) = ((y0 - y) / height, (y1 - y) / height);
+    let mut push = |from: f32, to: f32, colour: [f32; 4]| {
+        let (left, right) = ((from - x) / width, (to - x) / width);
+        instances.extend_from_slice(&[
+            from,
+            y0,
+            to - from,
+            y1 - y0,
+            left.mul_add(du, u0),
+            top.mul_add(dv, v0),
+            right.mul_add(du, u0),
+            bottom.mul_add(dv, v0),
+            colour[0],
+            colour[1],
+            colour[2],
+            colour[3],
+            quad.is_color,
+        ]);
+    };
+
+    // The columns the clipped quad covers: its right edge belongs to the
+    // column it ends in, not the one that begins there.
+    let column_of = |px: f32| frame.column_at(px / row_params.x_scale);
+    let first = column_of(x0);
+    let last = column_of((frame.cell_width * 1.0e-3).mul_add(-row_params.x_scale, x1));
+    let mut from = x0;
+    let mut colour = fg(first);
+    for column in first + 1..=last {
+        let next = fg(column);
+        if next.map(f32::to_bits) != colour.map(f32::to_bits) {
+            let edge = gl_f32(column).mul_add(frame.cell_width, frame.left) * row_params.x_scale;
+            push(from, edge, colour);
+            from = edge;
+            colour = next;
+        }
+    }
+    push(from, x1, colour);
 }
 
 #[cfg(test)]
@@ -826,7 +853,7 @@ mod tests {
 
     fn pushed(quad: &Quad, row_index: f32, f: &BlockFrame) -> Vec<f32> {
         let mut out = Vec::new();
-        push_clipped(&mut out, quad, [1.0; 4], f, &row(row_index));
+        push_clipped(&mut out, quad, &|_| [1.0; 4], f, &row(row_index));
         out
     }
 
@@ -893,7 +920,13 @@ mod tests {
         params.x_scale = 2.0;
         params.y_scale = 2.0;
         let mut out = Vec::new();
-        push_clipped(&mut out, &quad(0.0, 0.0, 10.0, 10.0), [1.0; 4], &f, &params);
+        push_clipped(
+            &mut out,
+            &quad(0.0, 0.0, 10.0, 10.0),
+            &|_| [1.0; 4],
+            &f,
+            &params,
+        );
         assert!(near(out[2], 20.0) && near(out[3], 20.0));
     }
 
@@ -1119,6 +1152,24 @@ mod tests {
             width: u8,
             atlas: &mut GlyphAtlas,
         ) -> (Vec<Vec<[f32; 13]>>, f32) {
+            block_scene(
+                text,
+                (scale, width),
+                1,
+                atlas,
+                &FgRenderOptions::all_visible(None),
+            )
+        }
+
+        /// [`long_scene`] with the block `lead` cells in rather than one, drawn
+        /// under `opts`.
+        fn block_scene(
+            text: &str,
+            (scale, width): (u8, u8),
+            lead: usize,
+            atlas: &mut GlyphAtlas,
+            opts: &FgRenderOptions<'_>,
+        ) -> (Vec<Vec<[f32; 13]>>, f32) {
             use freminal_common::buffer_states::cluster_table::ClusterTable;
             let columns = scale * width;
             let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
@@ -1138,15 +1189,18 @@ mod tests {
                     chars.push(TChar::NewLine);
                     widths.push(0);
                 }
+                for _ in 0..lead {
+                    chars.push(TChar::Ascii(b'a'));
+                    widths.push(1);
+                }
                 chars.extend([
-                    TChar::Ascii(b'a'),
                     if dy == 0 { block_text } else { TChar::Space },
                     TChar::Ascii(b'b'),
                 ]);
-                widths.extend([1, columns, 1]);
+                widths.extend([columns, 1]);
                 spans.push(MulticellSpan {
                     row: RowNumber::new(u64::from(dy)),
-                    col: 1,
+                    col: lead,
                     columns,
                     dy,
                     sizing,
@@ -1187,15 +1241,16 @@ mod tests {
                 &fm,
                 fm.cell_height(),
                 fm.ascent(),
-                &FgRenderOptions::all_visible(None),
+                opts,
                 &colors,
                 &mut out,
             );
             let cell_h: f32 = f32::from(u16::try_from(fm.cell_height()).unwrap());
             let mut per_row = vec![Vec::new(); rows];
             for instance in out.as_chunks::<FG_INSTANCE_FLOATS>().0.iter().copied() {
-                let in_block =
-                    instance[0] >= cell_w - 0.5 && instance[0] < f32::from(columns + 1) * cell_w;
+                let lead_px = f32::from(u16::try_from(lead).unwrap()) * cell_w;
+                let in_block = instance[0] >= lead_px - 0.5
+                    && instance[0] < f32::from(columns).mul_add(cell_w, lead_px);
                 if in_block {
                     let row = (instance[1] / cell_h).floor().max(0.0);
                     if let Ok(row) = usize::try_from(
@@ -1208,6 +1263,171 @@ mod tests {
                 }
             }
             (per_row, cell_w)
+        }
+
+        /// An atlas of `size` pixels (at most that) with `prefill` glyph sizes
+        /// of `x` already in it, each in a shelf of its own height.
+        fn crowded_atlas(size: u32, prefill: &[u16]) -> GlyphAtlas {
+            use crate::gui::atlas::GlyphKey;
+            use crate::gui::font_manager::GlyphStyle;
+            let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+            let mut atlas = GlyphAtlas::new(size, size);
+            let (face_id, glyph_id) = fm.resolve_glyph('x', GlyphStyle::new(false, false));
+            for &size_px in prefill {
+                let key = GlyphKey {
+                    glyph_id,
+                    face_id,
+                    size_px,
+                };
+                let _ = atlas.get_or_insert(key, &fm);
+            }
+            atlas
+        }
+
+        /// How many instances sample outside every glyph the atlas holds now.
+        fn instances_off_the_atlas(atlas: &GlyphAtlas, rows: &[Vec<[f32; 13]>]) -> usize {
+            let held = atlas.entry_uv_rects();
+            let inside = |u: [f32; 4], h: [f32; 4]| {
+                let e = 1e-4;
+                u[0] >= h[0] - e && u[1] >= h[1] - e && u[2] <= h[2] + e && u[3] <= h[3] + e
+            };
+            rows.iter()
+                .flatten()
+                .filter(|i| !held.iter().any(|h| inside([i[4], i[5], i[6], i[7]], *h)))
+                .count()
+        }
+
+        #[test]
+        fn an_atlas_reset_in_the_middle_of_a_run_leaves_no_instance_pointing_at_old_glyphs() {
+            // The atlas is crowded with shelves shorter than the block's glyphs,
+            // so a taller glyph late in the run clears it after the earlier
+            // glyphs have been given instances.
+            for size in [64, 96] {
+                let mut atlas = crowded_atlas(size, &[8, 12, 16, 20, 24]);
+                let before = atlas.layout_epoch();
+                let (rows, _) = long_scene("aWg", 2, 3, &mut atlas);
+                assert!(atlas.layout_epoch() > before, "premise: {size} px resets");
+                assert_eq!(rows.iter().map(Vec::len).sum::<usize>(), 6);
+                assert_eq!(
+                    instances_off_the_atlas(&atlas, &rows),
+                    0,
+                    "an instance samples a glyph the atlas no longer holds ({size} px)"
+                );
+            }
+        }
+
+        /// The two instances of a double-size `█` at columns 4 and 5 under
+        /// `opts`, per row.
+        fn solid_block(opts: &FgRenderOptions<'_>) -> Vec<Vec<[f32; 13]>> {
+            let mut atlas = GlyphAtlas::new(512, 1024);
+            block_scene("\u{2588}", (2, 1), 4, &mut atlas, opts).0
+        }
+
+        fn solid_colors() -> ResolvedColors {
+            ResolvedColors::resolve(
+                &themes::CATPPUCCIN_MOCHA,
+                &ColorPalette::default(),
+                &DynamicColorOverrides::default(),
+            )
+        }
+
+        /// That the instances tile the whole of `whole`, a glyph drawn in one
+        /// piece, from left to right: edges and texture coordinates meet, and
+        /// the two meet at the cell boundary `at`.
+        fn assert_tiles(parts: &[[f32; 13]], whole: &[f32; 13], at: f32) {
+            use super::near;
+            let [left, right] = parts else {
+                panic!("expected two parts, got {parts:?}");
+            };
+            assert!(near(left[0], whole[0]), "starts where the whole does");
+            assert!(
+                near(left[0] + left[2], at) && near(right[0], at),
+                "meet at the boundary"
+            );
+            assert!(
+                near(right[0] + right[2], whole[0] + whole[2]),
+                "ends where it does"
+            );
+            assert!(
+                near(left[4], whole[4]) && near(right[6], whole[6]),
+                "texture ends"
+            );
+            assert!(near(left[6], right[4]), "texture meets");
+            assert!(
+                near(left[5], whole[5]) && near(right[7], whole[7]),
+                "rows of texture"
+            );
+        }
+
+        #[test]
+        fn a_selection_over_one_column_of_a_two_column_glyph_recolours_only_that_part() {
+            use crate::gui::colors::selection_fg_f;
+            use freminal_terminal_emulator::io::SelectionShape;
+            let colors = solid_colors();
+            let uniform = solid_block(&FgRenderOptions::all_visible(None));
+            assert!(
+                uniform.iter().all(|row| row.len() == 1),
+                "one instance a row when the colour is the same all over"
+            );
+            let selected = solid_block(&FgRenderOptions {
+                selection: Some((5, 0, 5, 1)),
+                selection_shape: SelectionShape::Block,
+                ..FgRenderOptions::all_visible(None)
+            });
+            let cell_w = f32::from(
+                u16::try_from(
+                    FontManager::new_for_tests(&Config::default(), 1.0)
+                        .unwrap()
+                        .cell_width(),
+                )
+                .unwrap(),
+            );
+            for (row, parts) in selected.iter().enumerate() {
+                assert_tiles(parts, &uniform[row][0], 5.0 * cell_w);
+                assert_eq!(
+                    parts[0][8..12],
+                    uniform[row][0][8..12],
+                    "column 4 as before"
+                );
+                assert_eq!(
+                    parts[1][8..12],
+                    selection_fg_f(&colors),
+                    "column 5 selected"
+                );
+            }
+        }
+
+        #[test]
+        fn an_extra_cursors_text_colour_over_one_column_recolours_only_that_part() {
+            use crate::gui::renderer::vertex::{
+                ExtraCursorTextColor, ExtraCursorTextOverrides, ExtraCursorTextRun,
+            };
+            let red = [1.0, 0.0, 0.0, 1.0];
+            let uniform = solid_block(&FgRenderOptions::all_visible(None));
+            let run = |row| ExtraCursorTextRun {
+                row,
+                left: 5,
+                right: 5,
+                color: ExtraCursorTextColor::Color(red),
+            };
+            let overrides = ExtraCursorTextOverrides::new(vec![run(0), run(1)]);
+            let recoloured = solid_block(&FgRenderOptions {
+                extra_text: Some(&overrides),
+                ..FgRenderOptions::all_visible(None)
+            });
+            let cell_w = f32::from(
+                u16::try_from(
+                    FontManager::new_for_tests(&Config::default(), 1.0)
+                        .unwrap()
+                        .cell_width(),
+                )
+                .unwrap(),
+            );
+            for (row, parts) in recoloured.iter().enumerate() {
+                assert_tiles(parts, &uniform[row][0], 5.0 * cell_w);
+                assert_eq!(parts[0][8..12], uniform[row][0][8..12]);
+                assert_eq!(parts[1][8..12], red);
+            }
         }
 
         /// `len` bytes of two-byte Latin letters, 400 distinct ones in turn.
