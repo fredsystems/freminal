@@ -14,6 +14,7 @@ kitty 1.0 watch (Tasks 190–192, TENTATIVE) were added on 2026-12-18 from the k
 Task 199 (wakeable PTY reader) was added on 2026-12-20 from Task 197's review (197.C2).
 Task 200 (SGR decoration completion) was added on 2026-12-20 by the maintainer.
 Task 201 (program-status attention) was added on 2026-12-20 by the maintainer.
+Task 202 (kitty file transmission consent) was added on 2026-12-20 by the maintainer.
 Every task is an enriched stub, decomposed at activation.
 
 ## Tasks
@@ -31,6 +32,7 @@ Every task is an enriched stub, decomposed at activation.
 | 199 | Wakeable PTY Reader                   | v0.13.4   | M     | Stub      | 197                                |
 | 200 | SGR Decoration Completion             | v0.13.4   | L     | Stub      | 104, 140                           |
 | 201 | Program-Status Attention              | v0.13.4   | M     | Stub      | 76, 186                            |
+| 202 | Kitty File Transmission Consent       | v0.13.4   | M     | Stub      | 133, 146, 148, 187                 |
 | 190 | Kitty 1.0 Input Protocols             | v0.13.4   | L     | Tentative | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering          | v0.13.4   | XL    | Tentative | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions             | v0.13.4   | M     | Tentative | kitty 1.0; 105, 135                |
@@ -416,6 +418,62 @@ is the tab badge.
 **Docs at activation.** The user docs in `docs/` on program status and notifications,
 `config_example.toml`, and the "Program status (OSC 7501)" section of
 `KITTY_PROTOCOL_REFERENCE.md`, whose PS24 and PS26 entries change.
+
+---
+
+## Task 202 — Kitty File Transmission Consent (stub, v0.13.4)
+
+**Goal.** Images sent with kitty graphics file transmission (`t=f`, `t=t`, `t=s`) work after a
+user's consent instead of failing silently, and a refusal is visible to the user. Added on
+2026-12-20 (maintainer). Depends on Tasks 133 (shared consent prompt), 146 (the first `ask`
+policy), 148 (the security default) and 187 (`t=s` non-blocking open).
+
+**The problem (found 2026-12-20 from a maintainer recording).**
+
+- nvim's image plugin sends kitty graphics with `t=f` (a PNG file path, here under
+  `/nix/store`), `f=100`, `q=2`.
+- freminal refuses `t=f`, `t=t` and `t=s` by default (`[security] allow_kitty_file_transfer =
+  false`, Task 148's trust-boundary default), and `q=2` suppresses the failure reply, so the
+  plugin never falls back to `t=d` and the images silently do not show.
+- WezTerm and Ghostty allow file transmission by default, so the same nvim setup works there.
+  Expect this to be a common first-run complaint.
+
+**Scope.**
+
+1. **Tri-state policy.** `allow_kitty_file_transfer` (a `bool`) becomes `allow` / `ask` /
+   `deny`, using Task 133's shared consent prompt as Task 146's `[security]
+   kitty_clipboard_read` does (that one is `ask` / `off`, default `ask`).
+   - Consent scope (per pane, per session or per program; how long a grant lasts) is ruled at
+     activation.
+   - The old `bool` stays accepted (`true` -> `allow`, `false` -> `deny`). Wired per
+     `freminal-config-options`: `ConfigPartial` and `apply_partial`, the Settings UI,
+     `config_example.toml`, the home-manager module (which declares the option today) and the
+     NixOS module if it carries `[security]` by then (it does not today).
+   - The GUI reports the policy to the emulator as a host capability
+     (`kitty_file_transmission` in `freminal/src/gui/host_capabilities.rs`, today `Allowed` /
+     `Refused`); that type gains the `ask` case or an equivalent.
+   - Default ruled at activation; the orchestrator recommends `ask`.
+   - The prompt does not reveal file contents, and shows the path as untrusted text
+     (`freminal-trust-boundary`: payload-free logs, sanitised display).
+   - Under `ask`, a transmission waiting on the prompt never blocks the PTY thread. Design the
+     pending state, how many requests may wait at once and what happens past that limit, and
+     the behaviour on timeout and on denial.
+2. **Visible refusal.** When a file transmission is refused (`deny`, or `ask` denied or timed
+   out), show a freminal toast once per pane, even under `q=2`, saying why and naming the
+   setting. It is a freminal-derived toast, so per `freminal-toast-options` it uses
+   `FreminalToastRouting` with its own category and config key. The reply to the program stays
+   exactly what the spec and Task 148 require.
+3. **Docs.** User docs in `docs/`: a note on images in editors and viewers that use file
+   transmission, and how to allow it. The graphics section of `KITTY_PROTOCOL_REFERENCE.md`,
+   `config_example.toml`, and a changelog fragment.
+
+**Durable decisions (already made).**
+
+- `t=d` is unaffected.
+- `t=s` stays always refused on OpenBSD.
+- The existing path rules (regular files only, sensitive locations refused, uniform failure
+  replies) still bound whatever `allow` permits.
+- Nothing in this task changes what a program can learn from replies.
 
 ---
 
