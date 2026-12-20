@@ -1658,6 +1658,94 @@ fn bench_kitty_place(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// bench_kitty_chunked_retransmit
+//
+// The cost of a game-shaped retransmission: an image that is already placed is
+// re-sent as a chunked `a=T` transfer (four APC chunks, `m=1` on all but the
+// last), and the PTY consumer builds a snapshot after every chunk because the
+// reads arrive apart. The image is 40x30 RGBA (4800 bytes, 6400 base64
+// characters), split into four 1600-character payloads.
+//
+//   four_chunks_snapshot_each
+//     One iteration feeds the four chunks in order through
+//     `handle_incoming_data`, building a snapshot after each. The emulator
+//     persists across iterations; every iteration ends with the image
+//     re-created and placed, so each starts from the same state.
+//
+// The group asserts once, outside timing, that a full retransmission leaves
+// exactly one placement of image 1 in the snapshot.
+// ---------------------------------------------------------------
+fn bench_kitty_chunked_retransmit(c: &mut Criterion) {
+    const WIDTH: usize = 40;
+    const HEIGHT: usize = 30;
+    const CHUNKS: usize = 4;
+    const KEYS: &str = "a=T,f=32,s=40,v=30,i=1,p=1,C=1,z=-1";
+
+    let mut pixels = Vec::with_capacity(WIDTH * HEIGHT * 4);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            pixels.push(u8::try_from(x * 6).unwrap());
+            pixels.push(u8::try_from(y * 8).unwrap());
+            pixels.push(128);
+            pixels.push(255);
+        }
+    }
+    let payload = base64_encode(&pixels);
+    assert_eq!(payload.len() % (CHUNKS * 4), 0, "parts must be 4-aligned");
+    let part_len = payload.len() / CHUNKS;
+    let parts: Vec<&str> = (0..CHUNKS)
+        .map(|i| &payload[i * part_len..(i + 1) * part_len])
+        .collect();
+
+    let single = format!("\x1b_G{KEYS},q=2;{payload}\x1b\\").into_bytes();
+    let chunks: Vec<Vec<u8>> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let more = u8::from(i + 1 != CHUNKS);
+            if i == 0 {
+                format!("\x1b_G{KEYS},q=2,m={more};{part}\x1b\\").into_bytes()
+            } else {
+                format!("\x1b_Gm={more};{part}\x1b\\").into_bytes()
+            }
+        })
+        .collect();
+
+    let mut emulator = TerminalEmulator::dummy_for_bench();
+    emulator
+        .internal
+        .set_win_size(KITTY_COLS, KITTY_ROWS, 8, 16);
+    emulator.internal.handle_incoming_data(&single);
+    let _ = emulator.build_snapshot();
+    settle_setup_reflow(&mut emulator);
+
+    for chunk in &chunks {
+        emulator.internal.handle_incoming_data(chunk);
+        let _ = emulator.build_snapshot();
+    }
+    let snapshot = emulator.build_snapshot();
+    let placements = snapshot
+        .image_placements()
+        .iter()
+        .filter(|placement| placement.image_id == 1)
+        .count();
+    assert_eq!(placements, 1, "retransmission must leave one placement");
+    drop(snapshot);
+
+    let mut group = c.benchmark_group("bench_kitty_chunked_retransmit");
+    group.throughput(Throughput::Elements(u64::try_from(CHUNKS).unwrap()));
+    group.bench_function("four_chunks_snapshot_each", |b| {
+        b.iter(|| {
+            for chunk in &chunks {
+                emulator.internal.handle_incoming_data(chunk);
+                std::hint::black_box(emulator.build_snapshot());
+            }
+        });
+    });
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // bench_paced_replies
 //
 // The paced reply stream (large replies written to the child without ever
@@ -2398,6 +2486,7 @@ criterion_group!(
         bench_build_snapshot_command_blocks,
         bench_build_snapshot_images,
         bench_kitty_place,
+        bench_kitty_chunked_retransmit,
         bench_paced_replies,
         bench_reply_path,
         bench_insert_text_over_images,
