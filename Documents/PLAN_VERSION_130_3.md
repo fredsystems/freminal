@@ -1604,7 +1604,8 @@ measurement harness where the bench table names them.
   - A log-capture test that no OSC 66 text reaches any log line (replacing
     `unimplemented_osc_warn_omits_payload`'s OSC 66 use).
 - **Done (2026-12-19).** `TextSizingText`'s `Debug` prints the length only; the parser lives in
-  `osc_text_sizing.rs` (`MAX_TEXT_SIZING_KEYS = 16`, `MAX_OSC_TEXT_SIZING_BYTES = 4356`).
+  `osc_text_sizing.rs` (`MAX_TEXT_SIZING_KEYS = 16`, `MAX_OSC_TEXT_SIZING_BYTES = 4356`, raised
+  to 4370 by 104.C24 R11).
   `warn_unimplemented_osc` had no other caller and is deleted, with
   `unimplemented_osc_warn_omits_payload`; `osc_66_text_reaches_no_log_line` replaces it. Note: the
   OSC layer already strips C0 and DEL bytes from every OSC body, so through the byte stream only a
@@ -2722,6 +2723,33 @@ A final review of `4684570a..HEAD` found nothing blocking:
   threshold. **Closed (maintainer, 2026-12-20): accepted as an explained residual.**
   `ShapedRun` went from 64 to 112 bytes, and `build_bg_instances_all_rows/200x50_sparse_1` is
   +4.8 % with ASLR off at flat Ir. That is under the 5 % line and needs no change.
+- **104.C28 — PR #670 review threads.** Surface: the automated review of PR #670. Each thread
+  was checked against the code. Scope and dispositions:
+  - Real bugs, each fixed with a regression test that fails before the fix:
+    - An atlas reset in the middle of a block run leaves the run's earlier glyphs with stale
+      UVs (`atlas.rs`, `block_glyphs.rs`). The ordinary foreground path is checked for the same
+      hazard.
+    - A VS16 or SARA AM widening a cell over a tall block's top-left orphans the lower row
+      (`attach.rs`, the `Widened::Cell` arm).
+    - A block moved upward without a scroll skips the DECDWL/DECDHL check on its destination
+      rows (`multicell/mod.rs`).
+    - A block glyph spanning two columns takes one colour, so selecting, or putting an extra
+      cursor on, only its second column does not recolour it (`block_glyphs.rs`).
+  - Flaky: the 3 s wall-clock assertion in `tests/text_sizing.rs` becomes a deterministic work
+    bound.
+  - Test strengthening: the block pixel test compares against the same block geometry with
+    blank text.
+  - Declined: structured results from the new `Row` mutations. They follow the existing `Row`
+    convention (`replace_cell_text`, `blank_cell` and `narrow_wide_head` return `bool` on
+    `main`, and erase/insert/clear return `()`). Each sets the row's `dirty` flag, and damage
+    comes from the per-row content epochs computed at flatten, not from mutation results.
+  - Docs: the `s*w` width in `text-and-width.md`, the `w=0` cursor advance in `osc-66.toml`,
+    the metadata delimiter and the 4370-byte body cap in the kitty reference (and the 104.4
+    note), and the SD difference from kitty in section 7f of `test-scripts/text_sizing.sh`.
+
+  Verification: the new tests, the full suite, the gl-pixel suite, and callgrind on block
+  emission, the ordinary foreground and the text insert path against `main` `c4a1a6e3`.
+  Scheduling: inside Task 104, before merge.
 - **104.C15 — kitty master changes not tracked anywhere.** Surface: 104.18b (master delta).
   Task 191's stub (`PLAN_VERSION_130_4.md`) lists only bidi and partial draw. These are missing:
   - the rewritten IL rule, which keeps blocks partly scrolled off the screen bottom (conflicts

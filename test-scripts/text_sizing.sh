@@ -562,7 +562,7 @@ section_7() {
 
 	page_begin '7f. Scroll within a region'
 	expect 'both cards have a 3-row scroll region on rows 2 to 4. Top card SU 1: A and B (crossing the region top) and C (its top row is scrolled out) are erased, G moves up one row intact. Bottom card SD 1: A and B erased, C moves down intact, G (pushed past the region bottom) is erased.'
-	differs 'none known.'
+	differs 'SD pushing G past the region bottom: freminal erases the whole block at once; kitty leaves it drawn, clipped, until the next line scrolls in (as in 7d).'
 	b=$(base_row)
 	scene "$b" 2
 	scene_g "$b" 2

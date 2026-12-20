@@ -3066,15 +3066,17 @@ differences from kitty and the spec (text sizing)" below.
 ESC ] 66 ; key=value : key=value ... ; text ST
 ```
 
-- The metadata is `:`-separated `key=value` pairs; the text follows the first `;` after
-  `66` and may itself contain `;`. `ST` is BEL or `ESC \`.
+- The metadata is `:`-separated `key=value` pairs; they follow the first `;` after `66`,
+  and the text follows the next `;`, after the metadata, and may itself contain `;`.
+  `ST` is BEL or `ESC \`.
 - Keys: `s` scale 1 to 7 (default 1); `w` width in cells 0 to 7 (0: the terminal splits
   the text as ordinary text); `n` and `d` fractional scale, each 0 to 15, with `d > n`
   when non-zero; `v` and `h` alignment 0 to 2 (`v`: top, bottom, centre; `h`: left,
   right, centre).
 - The text is escape-safe UTF-8, at most 4096 bytes. Metadata is capped at 256 bytes
-  and 16 pairs, and the whole body at 4356 bytes, so an over-long body is never
-  buffered.
+  and 16 pairs, and the whole body at 4370 bytes (the metadata and text caps, plus the
+  two `;` and an OSC number padded up to 16 bytes), so an
+  over-long body is never buffered.
 - Invalid input: an unknown key, a pair with no `=`, an empty or non-numeric value or
   a number that does not fit a `u32` drops the whole sequence. For a duplicate key the
   last one wins. A parseable out-of-range value is clamped (`s` to 1 to 7, `w`, `n` and

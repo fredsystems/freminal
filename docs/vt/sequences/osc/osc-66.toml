@@ -12,8 +12,10 @@ numerator and denominator, each 0 to 15, with `d` greater than `n`), and `v`
 and `h` (vertical and horizontal alignment of a fractionally scaled area, 0 to
 2). The text fills a block `s*w` cells wide and `s` cells tall; with `w=0` each
 character gets its own block, `s` cells tall and `s` times its natural width
-wide (a wide character's block is `2s` by `s`). The cursor ends up `s*w` cells to the
-right on the row where the block starts.
+wide (a wide character's block is `2s` by `s`). The cursor ends up on the row
+where the block starts, `s*w` cells to the right when `w` is non-zero; with
+`w=0` it advances by the sum of the generated blocks' widths (`s=2:w=0` with
+`AB` advances four columns).
 
 A block that does not fit on the line wraps to the next one, or with autowrap
 off backs up to fit; a block larger than the screen is discarded. Writing over
