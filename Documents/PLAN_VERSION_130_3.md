@@ -4927,6 +4927,14 @@ without the payload. Protocol-visible state and every reply stay unchanged.
 - **Prohibitions:** no change to the transfer state machine's protocol behaviour, to any
   reply, or to the `?2026` timeout; no GUI change.
 - **Stop:** `cargo xtask test` and clippy green.
+- **Done (2026-12-20).** The pure state machine is `draw_hold.rs` (`DrawHold::decide`, time
+  injected, 11 unit tests); `KittyTransferSerial` and `kitty_transfer_awaiting_display` in
+  the handler; `build_snapshot` folds both holds into `skip_draw`. 14 integration tests in
+  `tests/graphics_transfer_hold.rs`; with the transfer ignored, 11 fail. The three that pass
+  either way are the chunked query (a "does not hold" case) and the two nesting orders where
+  `?2026` is still active at every checked snapshot. `TerminalHandler::reset` gained a table
+  row and its RIS saved-cursor loop moved into `clear_saved_cursors` (same behaviour) to stay
+  under `too_many_lines`.
 
 ### 204.4 — PTY thread: wake when the limit fires
 

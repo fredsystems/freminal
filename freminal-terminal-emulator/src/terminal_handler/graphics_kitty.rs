@@ -1992,7 +1992,9 @@ impl TerminalHandler {
             "Kitty graphics: started chunked transfer (id={:?})",
             cmd.control.image_id,
         );
+        self.kitty_transfer_counter = self.kitty_transfer_counter.next();
         self.kitty_transfer = KittyTransfer::Receiving(Box::new(KittyImageState {
+            serial: self.kitty_transfer_counter,
             control: cmd.control,
             data,
         }));

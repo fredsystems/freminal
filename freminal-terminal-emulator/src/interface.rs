@@ -125,6 +125,7 @@ pub use crate::input::{KeyModifiers, TerminalInputPayload};
 
 use conv2::ValueFrom;
 
+use crate::draw_hold::{DrawHold, FrameHold, SYNC_UPDATES_TIMEOUT_MS, SyncHold};
 use crate::error::InterfaceError;
 use crate::io::pane_spawn_env::ResolvedProgram;
 use crate::io::{FreminalPtyInputOutput, GuiReply, PaneSpawnEnv, PtySpawnConfig, ReplyQueue};
@@ -217,15 +218,11 @@ pub fn split_format_data_for_scrollback(
     }
 }
 
-/// Auto-resume timeout for `SynchronizedUpdates::DontDraw` (?2026).
-///
-/// If a program sets `DontDraw` but crashes or never resets it, rendering would
-/// freeze indefinitely.  After this many milliseconds of continuous `DontDraw`,
-/// `build_snapshot` automatically resets the mode to `Draw`.
-///
-/// NOTE: Timeout implementation lives in `TerminalEmulator::apply_sync_updates_timeout`.
-/// See `freminal-common/src/buffer_states/modes/sync_updates.rs` for spec references.
-const SYNC_UPDATES_TIMEOUT_MS: u64 = 200;
+// The `?2026` auto-resume timeout (`SYNC_UPDATES_TIMEOUT_MS`) lives in
+// `draw_hold` so the graphics transfer hold derives its limit from the same
+// figure. Its implementation is `TerminalEmulator::apply_sync_updates_timeout`;
+// see `freminal-common/src/buffer_states/modes/sync_updates.rs` for spec
+// references.
 
 /// Capacity, in messages, of the bounded queue that carries terminal-generated
 /// replies to the PTY writer thread.
@@ -423,6 +420,9 @@ pub struct TerminalEmulator {
     /// See `freminal-common/src/buffer_states/modes/sync_updates.rs` for the spec
     /// references.
     dont_draw_entered_at: Option<Instant>,
+    /// Holds snapshots back from being drawn while a chunked graphics transfer
+    /// is in progress, combined with the `?2026` suppression above.
+    draw_hold: DrawHold,
     /// Change signals owed to the GUI from snapshots it was told to skip.
     ///
     /// See [`DeferredChangeFlags`] for why edge-triggered change detection is
@@ -459,6 +459,7 @@ impl TerminalEmulator {
             previous_effective_extra_rows: 0,
             previous_term_size: (0, 0),
             dont_draw_entered_at: None,
+            draw_hold: DrawHold::default(),
             deferred_changes: DeferredChangeFlags::default(),
         }
     }
@@ -499,6 +500,7 @@ impl TerminalEmulator {
             previous_effective_extra_rows: 0,
             previous_term_size: (0, 0),
             dont_draw_entered_at: None,
+            draw_hold: DrawHold::default(),
             deferred_changes: DeferredChangeFlags::default(),
         };
         (emulator, write_rx)
@@ -617,6 +619,7 @@ impl TerminalEmulator {
             previous_effective_extra_rows: 0,
             previous_term_size: (0, 0),
             dont_draw_entered_at: None,
+            draw_hold: DrawHold::default(),
             deferred_changes: DeferredChangeFlags::default(),
         };
         Ok((ret, pty_rx))
@@ -1149,11 +1152,22 @@ impl TerminalEmulator {
         // ── Carry the scroll change signal across frames the GUI will not render ──
         //
         // Must run after `apply_sync_updates_timeout` and `collect_mode_fields`,
-        // because the timeout can flip `skip_draw` back to `false` and this
-        // decision depends on the *final* value the snapshot will carry.
+        // because the timeout can flip the `?2026` suppression back off and this
+        // decision depends on the *final* value the snapshot will carry, which
+        // also folds in the graphics transfer hold.
+        let sync_hold = if mode_fields.skip_draw {
+            SyncHold::Holding
+        } else {
+            SyncHold::Drawing
+        };
+        let skip_draw = self.draw_hold.decide(
+            Instant::now(),
+            sync_hold,
+            self.internal.handler.kitty_transfer_awaiting_display(),
+        ) == FrameHold::Hold;
         let scroll_changed = self
             .deferred_changes
-            .resolve_for_frame(mode_fields.skip_draw, scroll_changed);
+            .resolve_for_frame(skip_draw, scroll_changed);
         let cursor_pos = self.internal.cursor_pos();
         // Hide the cursor when the user is scrolled back into history —
         // the live cursor line is not visible on screen.
@@ -1299,7 +1313,7 @@ impl TerminalEmulator {
             cursor_key_app_mode: mode_fields.cursor_key_app_mode,
             keypad_app_mode: mode_fields.keypad_app_mode,
             vt52_mode: mode_fields.vt52_mode,
-            skip_draw: mode_fields.skip_draw,
+            skip_draw,
             modify_other_keys: mode_fields.modify_other_keys,
             application_escape_key: mode_fields.application_escape_key,
             backarrow_sends_bs: mode_fields.backarrow_sends_bs,
@@ -1541,13 +1555,39 @@ impl TerminalEmulator {
         Some(Duration::from_millis(SYNC_UPDATES_TIMEOUT_MS).saturating_sub(entered_at.elapsed()))
     }
 
-    /// Test support: age both time-driven clocks by `by`, so the `?2026`
-    /// auto-resume and OSC 9;4 progress-staleness paths can be driven without
-    /// sleeping.
+    /// Time remaining until the graphics transfer hold's limit releases the
+    /// transfer being held, so the PTY consumer thread can arm its idle
+    /// deadline for exactly that instant.
+    ///
+    /// The limit is applied only inside [`Self::build_snapshot`]; this accessor
+    /// is read-only and never starts, advances or clears the clock.
+    ///
+    /// Returns `None` when no chunked graphics transfer is being held back.
+    /// Returns `Some(Duration::ZERO)` once the limit has elapsed but the
+    /// snapshot that applies it has not been built.
+    #[must_use]
+    pub fn time_until_graphics_hold_expires(&self) -> Option<Duration> {
+        self.draw_hold.time_until_graphics_limit(Instant::now())
+    }
+
+    /// How many graphics transfer holds the limit has released so far.
+    ///
+    /// Monotonic. A caller compares it before and after a
+    /// [`Self::build_snapshot`] to learn that the build released a hold on its
+    /// limit, as opposed to the transfer completing normally.
+    #[must_use]
+    pub const fn graphics_hold_expiries(&self) -> u64 {
+        self.draw_hold.expiries()
+    }
+
+    /// Test support: age the time-driven clocks by `by`, so the `?2026`
+    /// auto-resume, OSC 9;4 progress-staleness and graphics transfer hold paths
+    /// can be driven without sleeping.
     ///
     /// Each clock moves only if it has started: the sync-update clock starts in
-    /// the first snapshot built while `DontDraw` is active, and the progress
-    /// clock when an OSC 9;4 report is received. A clock that has not started,
+    /// the first snapshot built while `DontDraw` is active, the progress
+    /// clock when an OSC 9;4 report is received, and the graphics hold's run
+    /// clock in the first snapshot held back. A clock that has not started,
     /// or that the platform cannot represent `by` earlier, is left untouched.
     /// Compiled only for this crate's tests and the `test-utils` feature, which
     /// production builds never enable.
@@ -1557,6 +1597,7 @@ impl TerminalEmulator {
             .dont_draw_entered_at
             .and_then(|entered_at| entered_at.checked_sub(by));
         self.internal.handler.backdate_progress_clock(by);
+        self.draw_hold.backdate(by);
     }
 
     /// Enforce the 200 ms auto-resume timeout for `SynchronizedUpdates::DontDraw`.

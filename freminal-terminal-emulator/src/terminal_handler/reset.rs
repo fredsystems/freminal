@@ -126,6 +126,13 @@ fn reset_shell_integration_state(
     *running_command_fid = None;
 }
 
+/// RIS forgets the DECSC state saved on both screens.
+fn clear_saved_cursors(saved_decsc: &mut ScreenScoped<Option<SavedDecscState>>) {
+    for slot in saved_decsc.both_mut() {
+        *slot = None;
+    }
+}
+
 /// The buffer half of DECSTR.  Resets auto-wrap, origin mode, the scroll region and the
 /// left/right margins, and records "home, default charset" as the DECSC state
 /// of the **active** screen only, all without moving the live cursor.
@@ -216,9 +223,10 @@ impl TerminalHandler {
             progress_updated_at,
             multipart_state,
             kitty_transfer,
-            cell_pixel_width: _, // font metrics, not terminal state: survives both
-            cell_pixel_height: _, // font metrics, not terminal state: survives both
-            cell_size_knowledge: _, // describes the font metrics above: survives both
+            kitty_transfer_counter: _, // an identity source, not protocol state: survives both
+            cell_pixel_width: _,       // font metrics, not terminal state: survives both
+            cell_pixel_height: _,      // font metrics, not terminal state: survives both
+            cell_size_knowledge: _,    // describes the font metrics above: survives both
             tmux_passthrough_queue: _, // payloads awaiting the parser: survives both
             modify_other_keys_level,
             application_escape_key,
@@ -266,9 +274,7 @@ impl TerminalHandler {
         match kind {
             ResetKind::Hard => {
                 buffer.full_reset();
-                for slot in saved_decsc.both_mut() {
-                    *slot = None;
-                }
+                clear_saved_cursors(saved_decsc);
                 *last_graphic_char = None;
                 reset_shell_integration_state(ftcs_state, last_exit_code, running_command_fid);
                 reset_column_mode(allow_column_mode_switch, pre_deccolm_width);
