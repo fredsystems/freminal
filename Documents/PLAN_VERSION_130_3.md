@@ -6326,3 +6326,22 @@ Every finding is fixed or becomes a `197.CN` entry.
   macOS, run by the macOS CI job.
 - **Scheduling:** Task 199 (v0.13.4), which reworks the same teardown and may use kqueue for
   the wakeable reader on macOS as well; listed in its stub.
+
+### 197.C4 — Process-group number reuse between `tcgetpgrp` and `killpg`
+
+- **Surface:** CodeRabbit on PR #672 (comment 4994497944, `pane_teardown.rs`), against `send_hangup`
+  and the test helper `Leftovers::drop`.
+- **Production (`send_hangup`): declined.** POSIX has no signal mechanism that proves a process
+  group's identity (pidfds name processes, not groups). A group number cannot be reused while
+  any member exists: the whole job would have to exit and be reaped, and the kernel would have
+  to cycle through `pid_max` (4,194,304 on the maintainer's machine) and give that number to a
+  new group leader, all in the microseconds between `tcgetpgrp` and `killpg` while the teardown
+  lock is held. That is the same exposure as the kernel's own hangup of the foreground group
+  and other terminals' signalling of it.
+- **Tests (`Leftovers`): fixed.** `Leftovers::drop` sent `SIGKILL` to recorded group numbers
+  even after a test passed, when those groups were long gone, leaving the test's whole duration
+  as the window on a developer's machine. `Leftovers::disarm` now clears everything once a
+  test's assertions pass, so the drop signals only on a failing or panicking path; a pid is
+  still dropped from the list as soon as it is reaped.
+- **Verification:** the `pane_teardown` tests pass (20 runs), clippy and `check-macos` clean.
+- **Scheduling:** done in this task.

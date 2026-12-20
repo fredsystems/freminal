@@ -632,12 +632,24 @@ mod hang_up_tests {
     /// Upper bound on every wait in these tests; never a pause.
     const DEADLINE: Duration = Duration::from_secs(10);
 
-    /// Processes a test started, killed when it returns or panics, so a
-    /// failing assertion leaves nothing running.
+    /// Processes and process groups a test started, killed if the test
+    /// fails or panics, so a failing assertion leaves nothing running. A pid
+    /// is removed as soon as it is reaped, and a passing test calls
+    /// [`Leftovers::disarm`]: a group number recorded long ago may name an
+    /// unrelated group by the time the test ends, so it is signalled only on
+    /// the failure path.
     #[derive(Default)]
     struct Leftovers {
         pids: Vec<Pid>,
         groups: Vec<Pid>,
+    }
+
+    impl Leftovers {
+        /// The test passed: signal nothing on drop.
+        fn disarm(&mut self) {
+            self.pids.clear();
+            self.groups.clear();
+        }
     }
 
     impl Drop for Leftovers {
@@ -881,6 +893,7 @@ mod hang_up_tests {
         leftovers.pids.clear();
         assert_eq!(status.code(), Some(3), "{status:?}");
         assert_eq!(hangup, Hangup::SentOnClose);
+        leftovers.disarm();
     }
 
     // A child that defers `SIGHUP` while it waits for a foreground job in its
@@ -940,5 +953,6 @@ mod hang_up_tests {
         leftovers.pids.clear();
         assert_eq!(status.exit_code(), 0, "{status:?}");
         assert_eq!(hangup, Hangup::SentOnClose);
+        leftovers.disarm();
     }
 }
