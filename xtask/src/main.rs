@@ -203,7 +203,16 @@ enum Command {
     /// `.#wayland-test`. Runs `freminal-clipboard/tests/x11_clipboard.rs` under
     /// `xvfb-run -a` with `FREMINAL_X11_TEST=1`. Not part of `test`: that test
     /// skips itself without the variable.
-    TestX11,
+    ///
+    /// With `--coverage` the build and the run go through `cargo llvm-cov` and
+    /// a passing run is followed by an lcov report of the live test in
+    /// `target/lcov-x11.info` under the workspace root.
+    TestX11 {
+        /// Measure the live test with `cargo llvm-cov` and write
+        /// `target/lcov-x11.info`
+        #[arg(long)]
+        coverage: bool,
+    },
 
     /// Run lib tests
     #[command(visible_alias = "tl")]
@@ -433,7 +442,11 @@ impl Command {
             } else {
                 wayland_test::CoverageMode::Off
             }),
-            Self::TestX11 => test_x11::test_x11(),
+            Self::TestX11 { coverage } => test_x11::test_x11(if coverage {
+                wayland_test::CoverageMode::On
+            } else {
+                wayland_test::CoverageMode::Off
+            }),
             Self::TestLibs => test_libs(),
             Self::BenchCompile => bench_compile(),
             Self::Precommit => precommit(),
@@ -1568,9 +1581,17 @@ mod tests {
     }
 
     #[test]
-    fn test_x11_takes_no_arguments() {
-        let args = Args::try_parse_from(["cargo xtask", "test-x11"]).unwrap();
-        assert!(matches!(args.command, Command::TestX11));
+    fn test_x11_measures_coverage_only_when_asked() {
+        let plain = Args::try_parse_from(["cargo xtask", "test-x11"]).unwrap();
+        assert!(matches!(
+            plain.command,
+            Command::TestX11 { coverage: false }
+        ));
+        let measured = Args::try_parse_from(["cargo xtask", "test-x11", "--coverage"]).unwrap();
+        assert!(matches!(
+            measured.command,
+            Command::TestX11 { coverage: true }
+        ));
     }
 
     #[test]

@@ -16,16 +16,40 @@
 //!
 //! The command must run in a dev shell that has `xvfb-run` on `PATH`
 //! (`gl-pixel` or `wayland-test`).
+//!
+//! # Coverage
+//!
+//! With `--coverage` ([`CoverageMode::On`]) the test is instrumented by
+//! `cargo llvm-cov`, in the same stages as `test-wayland --coverage` (the
+//! stages, the profile cleaning and the report command are that module's), and
+//! the run ends with an lcov report in `target/lcov-x11.info`. The build runs
+//! first, outside the virtual display and without the gate, so the test only
+//! skips; the run then executes the instrumented binary under `xvfb-run`. The
+//! report is written only after a passing run.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 
 use color_eyre::{
-    eyre::{bail, eyre, Context},
+    eyre::{bail, Context},
     Result,
 };
 
-use crate::wayland_test::missing_tools;
+use crate::wayland_test::{
+    check_report, clean_profiles_command, discard_report, install_interrupt_flag, missing_tools,
+    own_process_group, phases, report_command_to, root_command, run_bounded, wait_with_timeout,
+    workspace_root, CoverageMode, Phase, BUILD_TIMEOUT, CLEAN_TIMEOUT, REPORT_TIMEOUT,
+    TEST_TIMEOUT,
+};
+
+/// The package and test target of the live test.
+const PACKAGE: &str = "freminal-clipboard";
+const TEST_TARGET: &str = "x11_clipboard";
+
+/// The lcov report of the live run, relative to the workspace root, one path
+/// component at a time.
+const LCOV_PATH: [&str; 2] = ["target", "lcov-x11.info"];
 
 /// The program that provides the virtual display.
 const XVFB_RUN: &str = "xvfb-run";
@@ -54,11 +78,53 @@ fn xvfb_run_args() -> Vec<String> {
     args
 }
 
-/// The `xvfb-run` command, started in the workspace `root`.
-fn test_command(root: &Path) -> Command {
+/// The `xvfb-run` command, started in the workspace `root`. With coverage it
+/// runs the already built instrumented test (`cargo llvm-cov test
+/// --no-report`), which does not recompile.
+fn test_command(coverage: CoverageMode, root: &Path) -> Command {
     let mut command = Command::new(XVFB_RUN);
-    command.args(xvfb_run_args()).current_dir(root);
+    match coverage {
+        CoverageMode::Off => command.args(xvfb_run_args()),
+        CoverageMode::On => command.args(["-a", "env"]).arg(format!("{GATE}=1")).args([
+            "cargo",
+            "llvm-cov",
+            "test",
+            "--no-report",
+            "-p",
+            PACKAGE,
+            "--test",
+            TEST_TARGET,
+        ]),
+    };
+    command.current_dir(root);
+    own_process_group(&mut command);
     command
+}
+
+/// The instrumented build of the test, run without the gate and outside any
+/// display so the test only skips (`cargo llvm-cov test` has no `--no-run`).
+fn build_command(root: &Path) -> Command {
+    let mut command = root_command(root);
+    command
+        .args([
+            "llvm-cov",
+            "test",
+            "--no-report",
+            "-p",
+            PACKAGE,
+            "--test",
+            TEST_TARGET,
+        ])
+        .env_remove(GATE);
+    own_process_group(&mut command);
+    command
+}
+
+/// Where the report of the live run is written, under `root`.
+fn lcov_path(root: &Path) -> PathBuf {
+    LCOV_PATH
+        .iter()
+        .fold(root.to_path_buf(), |path, part| path.join(part))
 }
 
 /// Fails, naming the dev shells, unless `xvfb-run` is on `PATH`.
@@ -74,22 +140,60 @@ fn require_xvfb_run() -> Result<()> {
     )
 }
 
-/// The workspace root, found from this crate's manifest directory.
-fn workspace_root() -> Result<&'static Path> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .ok_or_else(|| eyre!("could not determine workspace root"))
-}
-
 /// Run the live X11 clipboard test under `xvfb-run`.
 ///
-/// Fails if `xvfb-run` is missing, or if the test run fails.
-pub fn test_x11() -> Result<()> {
+/// Fails if `xvfb-run` is missing, or if the test run fails. With
+/// [`CoverageMode::On`] the build and the run are instrumented and a passing
+/// run is followed by an lcov report at [`LCOV_PATH`].
+pub fn test_x11(coverage: CoverageMode) -> Result<()> {
     require_xvfb_run()?;
+    let interrupted = install_interrupt_flag()?;
     let root = workspace_root()?;
-    let status = test_command(root)
-        .status()
+    let report = lcov_path(root);
+
+    for phase in phases(coverage) {
+        match phase {
+            Phase::DiscardOldReport => discard_report(&report)?,
+            Phase::Build => {
+                run_bounded(
+                    build_command(root),
+                    "building the x11_clipboard test",
+                    BUILD_TIMEOUT,
+                    &interrupted,
+                )?;
+            }
+            Phase::CleanProfiles => run_bounded(
+                clean_profiles_command(root),
+                "discarding old coverage profiles",
+                CLEAN_TIMEOUT,
+                &interrupted,
+            )?,
+            Phase::Run => run_live_test(coverage, root, &interrupted)?,
+            Phase::Report => {
+                run_bounded(
+                    report_command_to(root, &report),
+                    "writing the coverage report",
+                    REPORT_TIMEOUT,
+                    &interrupted,
+                )?;
+                check_report(&report)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Runs the test under `xvfb-run`. Without coverage nextest builds it inside
+/// the run, so the run is bounded by the build allowance as well as the test's.
+fn run_live_test(coverage: CoverageMode, root: &Path, interrupted: &AtomicBool) -> Result<()> {
+    let timeout = match coverage {
+        CoverageMode::Off => BUILD_TIMEOUT + TEST_TIMEOUT,
+        CoverageMode::On => TEST_TIMEOUT,
+    };
+    let mut child = test_command(coverage, root)
+        .spawn()
         .with_context(|| format!("starting {XVFB_RUN}"))?;
+    let status = wait_with_timeout(&mut child, "the x11_clipboard test", timeout, interrupted)?;
     if !status.success() {
         bail!("the x11_clipboard test failed ({status})");
     }
@@ -98,7 +202,9 @@ pub fn test_x11() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{test_command, xvfb_run_args, XVFB_RUN};
+    use super::{
+        build_command, lcov_path, test_command, xvfb_run_args, CoverageMode, GATE, XVFB_RUN,
+    };
     use std::path::Path;
 
     #[test]
@@ -113,8 +219,64 @@ mod tests {
     #[test]
     fn the_command_is_xvfb_run_started_in_the_workspace_root() {
         let root = Path::new("/work/freminal");
-        let command = test_command(root);
+        let command = test_command(CoverageMode::Off, root);
         assert_eq!(command.get_program(), XVFB_RUN);
         assert_eq!(command.get_current_dir(), Some(root));
+    }
+
+    fn argv(command: &std::process::Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn with_coverage_the_run_is_the_instrumented_test_under_the_gate() {
+        let command = test_command(CoverageMode::On, Path::new("/work/freminal"));
+        assert_eq!(
+            argv(&command),
+            [
+                "-a",
+                "env",
+                "FREMINAL_X11_TEST=1",
+                "cargo",
+                "llvm-cov",
+                "test",
+                "--no-report",
+                "-p",
+                "freminal-clipboard",
+                "--test",
+                "x11_clipboard"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_coverage_build_is_ungated_and_never_cleans() {
+        let command = build_command(Path::new("/work/freminal"));
+        assert_eq!(
+            argv(&command),
+            [
+                "llvm-cov",
+                "test",
+                "--no-report",
+                "-p",
+                "freminal-clipboard",
+                "--test",
+                "x11_clipboard"
+            ]
+        );
+        let gate = command
+            .get_envs()
+            .find(|(name, _)| *name == GATE)
+            .map(|(_, value)| value);
+        assert_eq!(gate, Some(None), "the gate is removed, not set");
+    }
+
+    #[test]
+    fn the_report_has_a_file_of_its_own_under_the_workspace_root() {
+        let root = Path::new("/work/freminal");
+        assert_eq!(lcov_path(root), root.join("target").join("lcov-x11.info"));
     }
 }
