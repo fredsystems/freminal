@@ -39,8 +39,23 @@ pub const MAX_CLUSTER_BYTES: usize = 256;
 /// further entries (1 MiB).
 pub const MAX_CLUSTER_TABLE_BYTES: usize = 1 << 20;
 
+/// Longest text, in bytes, that [`ClusterTable::intern_multicell`] accepts: the
+/// most text one text sizing sequence carries.
+pub const MAX_MULTICELL_TEXT_BYTES: usize = 4096;
+
+/// Total bytes of multicell text one [`ClusterTable`] holds before it refuses
+/// further multicell entries (256 KiB).
+///
+/// Counted apart from [`MAX_CLUSTER_TABLE_BYTES`]. At 4096 bytes an entry, the
+/// shared 1 MiB would be full after 256 distinct multicell texts and refuse
+/// every ordinary cluster after that; a separate budget lets a program that
+/// floods text sizing sequences use up only its own.
+pub const MAX_MULTICELL_TABLE_BYTES: usize = 256 * 1024;
+
 /// Most entries one [`ClusterTable`] holds before it refuses further ones
 /// (65,536).
+///
+/// The count is shared by ordinary and multicell entries.
 ///
 /// The text cap alone allows 1 MiB / 15 bytes, about 69,900, entries, because
 /// the shortest cluster that reaches the table is 15 bytes (anything shorter is
@@ -76,8 +91,12 @@ pub struct ClusterTable {
     ids: HashMap<Arc<str>, ClusterId>,
     /// The entries, indexed by [`ClusterId::index`].
     entries: Arc<Vec<Arc<str>>>,
-    /// Sum of the byte lengths of every entry.
+    /// Sum of the byte lengths of every entry interned through
+    /// [`ClusterTable::intern`].
     bytes: usize,
+    /// Sum of the byte lengths of every entry that was first interned through
+    /// [`ClusterTable::intern_multicell`].
+    multicell_bytes: usize,
 }
 
 impl ClusterTable {
@@ -104,6 +123,52 @@ impl ClusterTable {
         if self.bytes.checked_add(text.len())? > MAX_CLUSTER_TABLE_BYTES {
             return None;
         }
+        let id = self.push_entry(text)?;
+        self.bytes += text.len();
+        Some(id)
+    }
+
+    /// Intern the text of a text sizing block and return its id.
+    ///
+    /// The text is not a grapheme cluster: it is up to
+    /// [`MAX_MULTICELL_TEXT_BYTES`] of text that one block carries. It has its
+    /// own byte budget, [`MAX_MULTICELL_TABLE_BYTES`], so it cannot use up the
+    /// room [`ClusterTable::intern`] has; the entry count is shared.
+    ///
+    /// Returns the existing id when `text` is already present, whichever call
+    /// interned it. Returns `None`, leaving the table unchanged, when `text` is
+    /// empty or longer than [`MAX_MULTICELL_TEXT_BYTES`], when adding it would
+    /// take the multicell text past [`MAX_MULTICELL_TABLE_BYTES`], or when the
+    /// entry count would no longer fit.
+    ///
+    /// Like every entry in this table, block text is never reclaimed: each
+    /// distinct text a session draws stays counted against the budget. A
+    /// program that redraws a long block with ever-changing text, such as a
+    /// clock with an explicit width updating every second, eventually exhausts
+    /// it, and from then on new block texts longer than an inline cluster are
+    /// dropped (an ordinary cluster falls back to U+FFFD instead).
+    pub fn intern_multicell(&mut self, text: &str) -> Option<ClusterId> {
+        if let Some(id) = self.ids.get(text) {
+            return Some(*id);
+        }
+        if text.is_empty()
+            || text.len() > MAX_MULTICELL_TEXT_BYTES
+            || self.entries.len() >= MAX_CLUSTER_TABLE_ENTRIES
+        {
+            return None;
+        }
+        if self.multicell_bytes.checked_add(text.len())? > MAX_MULTICELL_TABLE_BYTES {
+            return None;
+        }
+        let id = self.push_entry(text)?;
+        self.multicell_bytes += text.len();
+        Some(id)
+    }
+
+    /// Append `text` as a new entry and return its id. Does no cap check and
+    /// no byte accounting: each caller applies its own caps first and counts
+    /// the bytes against its own budget after.
+    fn push_entry(&mut self, text: &str) -> Option<ClusterId> {
         let index = u32::try_from(self.entries.len()).ok()?;
         if index > CLUSTER_MAX_INDEX {
             return None;
@@ -112,7 +177,6 @@ impl ClusterTable {
         let entry: Arc<str> = Arc::from(text);
         Arc::make_mut(&mut self.entries).push(Arc::clone(&entry));
         self.ids.insert(entry, id);
-        self.bytes += text.len();
         Some(id)
     }
 
@@ -151,10 +215,16 @@ impl ClusterTable {
         self.entries.is_empty()
     }
 
-    /// Total bytes of cluster text held.
+    /// Total bytes of cluster text held, not counting multicell text.
     #[must_use]
     pub const fn byte_len(&self) -> usize {
         self.bytes
+    }
+
+    /// Total bytes of multicell text held.
+    #[must_use]
+    pub const fn multicell_byte_len(&self) -> usize {
+        self.multicell_bytes
     }
 }
 
@@ -321,6 +391,148 @@ mod tests {
             Some(MAX_CLUSTER_TABLE_ENTRIES - 1),
             "existing entries are still found when the table is full"
         );
+    }
+
+    #[test]
+    fn multicell_text_cap_boundary() {
+        let mut t = ClusterTable::new();
+        let at_cap = distinct(1, MAX_MULTICELL_TEXT_BYTES);
+        let id = t.intern_multicell(&at_cap).unwrap();
+        assert_eq!(t.get(id), Some(at_cap.as_str()));
+        assert_eq!(t.multicell_byte_len(), MAX_MULTICELL_TEXT_BYTES);
+
+        let before = (t.len(), t.byte_len(), t.multicell_byte_len());
+        assert!(
+            t.intern_multicell(&distinct(2, MAX_MULTICELL_TEXT_BYTES + 1))
+                .is_none()
+        );
+        assert_eq!(
+            (t.len(), t.byte_len(), t.multicell_byte_len()),
+            before,
+            "a refusal changes nothing"
+        );
+    }
+
+    #[test]
+    fn multicell_text_is_not_held_to_the_cluster_cap() {
+        let mut t = ClusterTable::new();
+        let long = distinct(1, MAX_CLUSTER_BYTES + 1);
+        assert!(t.intern(&long).is_none());
+        assert!(t.intern_multicell(&long).is_some());
+    }
+
+    #[test]
+    fn multicell_empty_text_is_refused() {
+        let mut t = ClusterTable::new();
+        assert!(t.intern_multicell("").is_none());
+        assert!(t.is_empty());
+    }
+
+    #[test]
+    fn multicell_interning_deduplicates_and_adds_no_bytes() {
+        let mut t = ClusterTable::new();
+        let text = distinct(1, 100);
+        let a = t.intern_multicell(&text).unwrap();
+        let bytes = (t.len(), t.byte_len(), t.multicell_byte_len());
+        let b = t.intern_multicell(&text).unwrap();
+        assert_eq!(a, b);
+        assert_eq!((t.len(), t.byte_len(), t.multicell_byte_len()), bytes);
+    }
+
+    #[test]
+    fn multicell_text_is_counted_apart_from_cluster_text() {
+        let mut t = ClusterTable::new();
+        t.intern_multicell(&distinct(1, 1000)).unwrap();
+        assert_eq!(t.byte_len(), 0, "multicell text is not cluster text");
+        assert_eq!(t.multicell_byte_len(), 1000);
+        t.intern(&distinct(2, 40)).unwrap();
+        assert_eq!(t.byte_len(), 40);
+        assert_eq!(t.multicell_byte_len(), 1000);
+    }
+
+    #[test]
+    fn multicell_budget_exact_fill_then_refusal_leaves_clusters_unaffected() {
+        let mut t = ClusterTable::new();
+        let entries = MAX_MULTICELL_TABLE_BYTES / MAX_MULTICELL_TEXT_BYTES;
+        for n in 0..entries {
+            assert!(
+                t.intern_multicell(&distinct(n, MAX_MULTICELL_TEXT_BYTES))
+                    .is_some(),
+                "entry {n} must fit"
+            );
+        }
+        assert_eq!(t.multicell_byte_len(), MAX_MULTICELL_TABLE_BYTES);
+
+        let before = (t.len(), t.byte_len(), t.multicell_byte_len());
+        assert!(t.intern_multicell("one more byte").is_none());
+        assert_eq!((t.len(), t.byte_len(), t.multicell_byte_len()), before);
+
+        // Text already held is still found, and ordinary clusters still fit.
+        assert!(
+            t.intern_multicell(&distinct(0, MAX_MULTICELL_TEXT_BYTES))
+                .is_some()
+        );
+        assert!(t.intern(&distinct(9_999, MAX_CLUSTER_BYTES)).is_some());
+        assert_eq!(t.byte_len(), MAX_CLUSTER_BYTES);
+    }
+
+    #[test]
+    fn multicell_budget_one_byte_over_is_refused_and_exact_fit_accepted() {
+        let mut t = ClusterTable::new();
+        let full_entries = MAX_MULTICELL_TABLE_BYTES / MAX_MULTICELL_TEXT_BYTES - 1;
+        for n in 0..full_entries {
+            assert!(
+                t.intern_multicell(&distinct(n, MAX_MULTICELL_TEXT_BYTES))
+                    .is_some()
+            );
+        }
+        let filler = MAX_MULTICELL_TEXT_BYTES - 100;
+        assert!(t.intern_multicell(&distinct(900_000, filler)).is_some());
+        let room = MAX_MULTICELL_TABLE_BYTES - t.multicell_byte_len();
+        assert_eq!(room, 100);
+        assert!(t.intern_multicell(&distinct(900_001, room + 1)).is_none());
+        assert!(t.intern_multicell(&distinct(900_002, room)).is_some());
+        assert_eq!(t.multicell_byte_len(), MAX_MULTICELL_TABLE_BYTES);
+    }
+
+    #[test]
+    fn multicell_text_does_not_starve_the_cluster_budget() {
+        let mut t = ClusterTable::new();
+        let entries = MAX_CLUSTER_TABLE_BYTES / MAX_CLUSTER_BYTES;
+        for n in 0..entries {
+            assert!(t.intern(&distinct(n, MAX_CLUSTER_BYTES)).is_some());
+        }
+        assert!(t.intern("a-brand-new-cluster").is_none());
+        // A full cluster budget leaves the multicell budget untouched.
+        assert!(
+            t.intern_multicell(&distinct(1_000_000, MAX_MULTICELL_TEXT_BYTES))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn multicell_shares_the_entry_count_cap() {
+        const SHORTEST: usize = 15;
+        let mut t = ClusterTable::new();
+        for n in 0..MAX_CLUSTER_TABLE_ENTRIES {
+            assert!(t.intern(&distinct(n, SHORTEST)).is_some());
+        }
+        let before = (t.len(), t.multicell_byte_len());
+        assert!(
+            t.intern_multicell(&distinct(MAX_CLUSTER_TABLE_ENTRIES, 64))
+                .is_none(),
+            "the entry after the last is refused"
+        );
+        assert_eq!((t.len(), t.multicell_byte_len()), before);
+    }
+
+    #[test]
+    fn multicell_id_carries_the_natural_width() {
+        let mut t = ClusterTable::new();
+        let narrow = t.intern_multicell(&"a".repeat(300)).unwrap();
+        assert_eq!(narrow.width(), CellWidth::Single);
+        let wide = t.intern_multicell(&"\u{4E2D}".repeat(300)).unwrap();
+        assert_eq!(wide.width(), CellWidth::Double);
     }
 
     #[test]

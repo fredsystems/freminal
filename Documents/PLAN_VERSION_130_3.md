@@ -30,9 +30,9 @@ when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`
 | 141 | Misc Protocol Extensions         | v0.13.3   | M     | Complete    | 128, 131                |
 | 103 | Multiple Cursors                 | v0.13.3   | L     | Complete    | 127, 128, 131, 132, 141 |
 | 133 | Shared Consent Prompt            | v0.13.3   | M     | Complete    | None                    |
-| 104 | Kitty Text Sizing (OSC 66)       | v0.13.3   | XL    | In progress | 129, 134, 103           |
+| 104 | Kitty Text Sizing (OSC 66)       | v0.13.3   | XL    | Complete    | 129, 134, 103           |
 | 102 | Kitty File Transfer (OSC 5113)   | v0.13.3   | XL    | In progress | 129, 130, 133           |
-| 146 | Kitty Clipboard (OSC 5522)       | v0.13.3   | XL    | In progress | 102.1–102.4, 133        |
+| 146 | Kitty Clipboard (OSC 5522)       | v0.13.3   | XL    | Complete    | 102.1–102.4, 133        |
 | 185 | Layout Picker                    | v0.13.3   | S     | Complete    | 184                     |
 | 186 | Kitty Program Status (OSC 7501)  | v0.13.3   | M     | Complete    | 129, 130, 131, 72       |
 | 187 | Graphics `t=s` Non-Blocking Open | v0.13.3   | S     | Complete    | 135, 148                |
@@ -133,19 +133,19 @@ page, so every normative requirement of the three sections in scope is listed an
 **Done (2026-12-17).** Read kitty master `docs/misc-protocol.rst` (raw.githubusercontent.com)
 and the published page. The three sections in scope are word for word the same in both.
 
-| Req  | Section       | Requirement                                                                   | Covered by    |
-| ---- | ------------- | ----------------------------------------------------------------------------- | ------------- |
-| S1   | Save/restore  | `CSI ? s` / `CSI ? r` with no modes save / restore all side-effect-free modes | 141.2, 141.3  |
-| S2   | Save/restore  | Modes with side effects (DECOM, DECCOLM) are not in the bare form             | R141.1, 141.3 |
-| S3   | Save/restore  | With a list, xterm's XTSAVE / XTRESTORE apply unchanged                       | R141.2, 141.3 |
-| M1   | Mouse leave   | Reported when the mouse leaves the window, as an SGR-pixel (`?1016`) event    | R141.4, 141.5 |
-| M2   | Mouse leave   | Bit 8 (256) set on the first number                                           | 141.5         |
-| M3   | Mouse leave   | Bit 5 (32, motion) set                                                        | 141.5         |
-| M4   | Mouse leave   | Remaining bits carry button and modifier information                          | R141.4, 141.5 |
-| M5   | Mouse leave   | Receivers ignore the other bits and the position (no sender requirement)      | R141.4        |
-| J1   | `CSI 22 J`    | Moves all screen text into the scrollback                                     | 141.4         |
-| J2   | `CSI 22 J`    | Moves images into the scrollback too                                          | 141.4         |
-| J3   | `CSI 22 J`    | Leaves the screen exactly as `CSI 2 J` would                                  | 141.4         |
+| Req | Section      | Requirement                                                                   | Covered by    |
+| --- | ------------ | ----------------------------------------------------------------------------- | ------------- |
+| S1  | Save/restore | `CSI ? s` / `CSI ? r` with no modes save / restore all side-effect-free modes | 141.2, 141.3  |
+| S2  | Save/restore | Modes with side effects (DECOM, DECCOLM) are not in the bare form             | R141.1, 141.3 |
+| S3  | Save/restore | With a list, xterm's XTSAVE / XTRESTORE apply unchanged                       | R141.2, 141.3 |
+| M1  | Mouse leave  | Reported when the mouse leaves the window, as an SGR-pixel (`?1016`) event    | R141.4, 141.5 |
+| M2  | Mouse leave  | Bit 8 (256) set on the first number                                           | 141.5         |
+| M3  | Mouse leave  | Bit 5 (32, motion) set                                                        | 141.5         |
+| M4  | Mouse leave  | Remaining bits carry button and modifier information                          | R141.4, 141.5 |
+| M5  | Mouse leave  | Receivers ignore the other bits and the position (no sender requirement)      | R141.4        |
+| J1  | `CSI 22 J`   | Moves all screen text into the scrollback                                     | 141.4         |
+| J2  | `CSI 22 J`   | Moves images into the scrollback too                                          | 141.4         |
+| J3  | `CSI 22 J`   | Leaves the screen exactly as `CSI 2 J` would                                  | 141.4         |
 
 Every requirement maps to an existing subtask; none contradicts R141.1–R141.4. M4: the leave
 report is sent only with no button held (R141.4), so its button bits are zero and the first
@@ -1155,7 +1155,7 @@ overrides them:
   early and report if the code contradicts the subtask, or if the subtask needs a file outside
   its scope.
 
-## Task 104 — Kitty Text Sizing (OSC 66) (v0.13.3; decomposed 2026-12-18, not started)
+## Task 104 — Kitty Text Sizing (OSC 66) (v0.13.3; decomposed 2026-12-18, complete 2026-12-20)
 
 **Goal.** Implement the text sizing protocol as released in kitty 0.51.1
 (`docs/text-sizing-protocol.rst` at tag `v0.51.1`, read in full on 2026-12-18). The sequence is
@@ -1206,7 +1206,8 @@ model for Tasks 104, 102 and 146"). Recon against `c48f6180` found:
   - The staging order, which became subtasks 104.3–104.14.
   - The 0.51.1 rule: kitty master's unreleased 1.0 additions go to Task 191. Those are the
     partial-draw keys `x`/`y`/`c`/`r`, the new IL rule for characters partly scrolled off,
-    spacing-mark widening, fractional-scale fill, bidi and the Unicode 18 move.
+    spacing-mark widening, bidi and the Unicode 18 move (104.C15 lists the rest; the
+    "fractional-scale fill" once named here is not in kitty's text).
   - 134.C28 is absorbed, as Q104.9.
 - **Corrected (the code contradicts the stub):**
   - *"The renderer change is smaller than claimed … the real cost is the model."* The renderer
@@ -1315,14 +1316,15 @@ The spec says nothing about the following, so each has a ruling, a decision or a
 - Scroll regions: Q104.4.
 - DECLRMM: Q104.5.
 - DECDWL and DECDHL: Q104.6.
-- Reflow: Q104.7.
+- Reflow: Q104.7 (differs from kitty: F104.11).
 - IRM: Q104.8.
-- A block that fits the screen but reaches below its bottom row: 104.1.
+- A block that fits the screen but reaches below its bottom row: F104.8.
+- Invalid metadata, empty text and `w = 0` splitting: F104.1, F104.2 and F104.5.
 - The alternate screen, RIS and DECSTR need nothing extra, because blocks are cells.
 - Backspace is cursor movement (TS19).
 
-Coverage: 30 requirements. TS29 is met by Task 134; the other 29 map to subtasks. There are no
-deviations yet. Any answer to Q104.2–Q104.8 that departs from kitty's observed behaviour (104.1)
+Coverage: 30 requirements. TS29 is met by Task 134; the other 29 map to subtasks. Deviations
+from kitty (104.1): TS2, TS6, TS21, TS27 and reflow, each marked. Any answer to Q104.2–Q104.8 that departs from kitty's observed behaviour (104.1)
 is recorded as "(differs from kitty)".
 
 **Questions for the maintainer (Task 104).**
@@ -1364,6 +1366,12 @@ is recorded as "(differs from kitty)".
 - **Q104.10 — Copying a block.** *Recommendation:* a selection, linear or rectangular, copies a
   block's text once, and only if it includes the block's top-left cell. Otherwise it copies
   nothing for that block. A block whose top row has been evicted copies nothing.
+  **Revised 2026-12-20 after the visual run (maintainer, 104.C30):** a selection, linear or
+  rectangular, that covers any cell of a block includes the whole block. Its text is copied
+  once, where the selection first reaches the block in reading order (the top-left cell, when
+  that is selected), and the selection highlight covers the
+  block's whole rectangle. A block whose top row has been evicted still copies nothing. Kitty's
+  documentation does not describe how it selects multicell characters.
 - **Q104.11 — Task 103's extra cursors on block cells.** *Recommendation:* they stay per cell.
   The multiple-cursors protocol addresses cells, so the large-cursor rule (TS21) applies to the
   main cursor only.
@@ -1383,6 +1391,32 @@ the requirement table marks it "(differs from kitty)".
 - 104.11 starts after 104.10, since both touch `flatten.rs`.
 - 104.12 → 104.13 → 104.14 follow 104.11, in the GUI crate.
 - 104.15–104.19 close the task.
+
+**Performance gate (maintainer, 2026-12-19).** Every subtask that touches a hot path (104.4–104.14)
+gets its own before/after run against a scratch copy of the branch base (`47e012cf`, made with
+`git archive`), with interleaved passes. Use the rows of `freminal-bench-table` that cover the
+paths the subtask changes, and add a benchmark first where none covers a changed hot path. For
+104.12–104.14 that includes the render and GL rows, with `--features frame-profiling` and the GL
+measurement harness where the bench table names them.
+
+- **The ordinary path matters most.** That is the path with no OSC 66 on screen. Any change over
+  5 % on it is explained with a profile. Over 15 % is a stop.
+- **Instruction counts settle noise.** When wall-clock runs are noisy (another task lead shares
+  the machine), a fixed-work harness measured with `perf stat -e instructions:u` decides.
+- **Memory.** `size_of::<Cell>()` (64) and `size_of::<CellRole>()` must not grow without the
+  maintainer's sign-off, and ordinary rows' compact form stays byte-identical.
+- **104.4's widened set:**
+  - `buffer_row_bench` insert and flatten;
+  - `bench_build_snapshot` (80x24 dirty, clean and partial) and
+    `bench_build_snapshot_with_scrollback`;
+  - `bench_idle_compaction_tick` and `bench_idle_compression_tick`;
+  - `bench_compressed_block_round_trip` and `bench_scroll_into_compressed_region`;
+  - `bench_lf_eviction_at_capacity` and `reflow_full_depth` (10k);
+  - the parse and insert flood rows that write cells, ASCII and non-ASCII
+    (`bench_parse_plain_text`, `bench_handle_incoming_data`, `bench_flood_pipeline`).
+
+  104.15 re-runs the same set together with every other subtask's rows.
+- **Records.** Each subtask's commit records its benchmark table in this section.
 
 ### 104.1 — Tie-breaker lookup (read-only)
 
@@ -1407,6 +1441,76 @@ the requirement table marks it "(differs from kitty)".
   13. DECAWM reset when `s*w` exceeds the width.
   14. Which cursor shapes kitty draws large on a block (TS21).
 - **Stop:** if an answer contradicts the Design or a recommendation the maintainer has accepted.
+- **Done (2026-12-19).** Spec read in full at `v0.51.1`; kitty's behaviour described from its
+  source at that tag, prose only (clean room). The findings are numbered F104.N, because R104.N
+  names the maintainer's rulings. Where a ruling departs from kitty, the ruling stands (maintainer,
+  2026-12-19) and the departure is marked "(differs from kitty)" here, in the requirement map and
+  in `KITTY_PROTOCOL_REFERENCE.md`'s differences list (104.17). The task lead decided the points
+  that neither spec nor a ruling settles, following kitty as tie-breaker unless noted:
+  - **F104.1 Invalid metadata (kitty followed).** An unknown key, a pair with no `=`, an empty or
+    non-numeric value, or a number that does not fit a `u32` drops the whole sequence. A duplicate
+    key: the last one wins. A parseable out-of-range value is clamped: `s` to 1–7, `w`, `n` and
+    `d` to their maxima. `v` or `h` above 2 is clamped to 2 (differs from kitty, which treats 3 as
+    top and right). An inconsistent fraction (`d ≤ n` with `d ≠ 0`, or exactly one of `n`, `d`
+    zero) is kept as "no fraction" and changes nothing.
+  - **F104.2 Empty text, or metadata with no text field** (`66;s=2`, legacy `66;dark`): nothing
+    is drawn and the cursor does not move. Matches kitty.
+  - **F104.3 Control characters and ill-formed UTF-8.** R104.3 holds: the whole sequence is
+    ignored. Kitty strips C0, DEL and C1 and drops ill-formed bytes, then draws the rest; that is
+    not a prefix of the text, so R104.3's "follow kitty if it draws a prefix" clause does not apply
+    (differs from kitty). *Correction (104.18b):* by the time the text reaches the parser, the OSC
+    layer has already stripped C0 and DEL, so `66;;a\x01b` draws "ab", as kitty does. Only C1
+    and ill-formed UTF-8 drop the sequence.
+  - **F104.4 Text over 4096 bytes.** R104.3 holds: the OSC layer refuses the body and nothing is
+    drawn. Kitty enforces no 4096-byte limit (only its 256 KiB escape-code cap), and for `w ≠ 0`
+    keeps only the first 24 code points of any text, however short; that is a storage limit, not a
+    response to the 4096-byte rule (differs from kitty). freminal keeps up to 4096 bytes of a
+    `w ≠ 0` text and shrinks it to fit (R104.2).
+  - **F104.5 `w = 0` splitting (kitty followed; Design amended).** The text is segmented on its
+    own, with no previous cell: a leading zero-width code point is discarded and never attaches
+    to the cell before the cursor. Each cluster becomes an `s × natural width` by `s` block;
+    zero-width clusters are skipped. This applies to the `s = 1`, `w = 0`, no-fraction shortcut
+    too, so it segments with no previous cell before inserting. The Design's "with the cell before
+    the cursor as the previous cell" is replaced by this. Dropping a leading mark differs from the
+    text of the spec's rule 1 (R104.12; differs from spec text).
+  - **F104.6 Text wider than `w` cells.** R104.2 holds: shrink uniformly. Kitty lays the glyphs out
+    at full size and clips the excess (differs from kitty; the spec allows either).
+  - **F104.7 Combining character after a block (TS14).** The previous cell is the block's
+    rightmost top-row cell; the mark is appended to the block's text (every row's text cell is
+    updated). A mark whose previous cell is a lower row of a block is discarded. Matches kitty.
+    **VS15 (spec, corrects TS30):** the spec gates VS15 only on an explicit `w`, so VS15 after a
+    natural-width two-wide block halves it at any scale (`2s` columns become `s`, the right half
+    becomes blank). VS16 and SARA AM / LAO AM never widen a block with `s > 1` or an explicit `w`.
+    Discarding a mark after a lower row differs from the text of the spec's rule 1 (R104.13;
+    differs from spec text). A
+    selector that arrives in a later write widens a one-column `s = 1` block of natural width,
+    with or without a fraction, exactly as a single write does (R104.15, fixed by 104.C11).
+  - **F104.8 Block reaching below the bottom row (kitty followed).** Before drawing, a block is
+    discarded if `s*w` exceeds the line (R104.5) or `s` exceeds the height of the scroll region
+    the cursor is in (the screen height when there is none). Otherwise the region scrolls up by
+    the number of missing rows, the block is drawn with its top row on the cursor's (moved-up)
+    row, and the cursor ends on that top row, `s*w` columns right.
+  - **F104.9 Scrolling (R104.4).** Partial regions match kitty: blocks crossing a region edge are
+    erased. Full-screen scroll up moves blocks intact, partly into the scrollback (matches kitty).
+    At the bottom screen edge (SD, RI or IL pushing rows of a block off the bottom), freminal erases
+    the block at once, as TS27 says for IL. Kitty leaves it drawn, clipped, and erases it when the
+    next line scrolls in (differs from kitty).
+  - **F104.10 DECLRMM.** kitty has no left/right margins; R104.5 stands with no tie-breaker.
+  - **F104.11 Reflow.** R104.7 holds. Kitty relocates whole blocks during rewrap and drops only
+    blocks wider than the new width or torn (differs from kitty).
+  - **F104.12 IRM.** Matches R104.8: kitty inserts `s*w` blank cells on each covered row with
+    ICH's erase rule, after any scrolling, then draws.
+  - **F104.13 DECAWM reset.** A block wider than the line is discarded; otherwise the cursor backs
+    up to `width − s*w` and draws by the overwrite rules. Matches kitty.
+  - **F104.14 Large cursor (TS21, spec followed).** The cursor is drawn large on any cell of a
+    block, as the spec says; kitty does so only on the top-left cell (differs from kitty). Block:
+    every cell. Bar: the first column of every row. Underline: under the bottom row, full width.
+    Hollow (unfocused): the outline of the whole block (differs from kitty, which draws one cell).
+  - **F104.15 REP.** OSC 66 never updates `last_graphic_char`. Matches the Design and kitty.
+  - **F104.16 Attributes.** The current SGR attributes go to every cell of the block; backgrounds
+    stay per cell. Text extraction reads only the origin cell (matches R104.10).
+  - **F104.17 Editing controls.** ICH, DCH, ECH, EL, ED and DL match TS22–TS28. IL at the true
+    screen bottom: see F104.9.
 
 ### 104.2 — Code audit (read-only)
 
@@ -1424,6 +1528,57 @@ the requirement table marks it "(differs from kitty)".
     wide-overwrite clean-up (`row.rs:650`).
 - **Stop:** if the Design's cell model cannot work. For example, if the atlas cannot hold
   scaled glyphs without a design change.
+- **Done (2026-12-19).** The cell model works without an architectural change. Findings, with the
+  task lead's decisions:
+  - **Atlas.** `GlyphAtlas::default()` is 1024 growing to 4096 (`atlas.rs:175`). `GlyphKey::size_px`
+    is passed to swash (`atlas.rs:382`), so no new key field is needed; `emit_glyph_instance`
+    hard-codes `rasterization_ppem()` (`vertex.rs:1428`). A 7× glyph at 12 pt ×2 is about
+    224×280 px, which fits. But `insert_rasterized` (`atlas.rs:443-485`, and
+    `insert_rasterized_raw` at `:633`) evicts one LRU shelf and retries, and reaches `try_grow`
+    only when no shelf exists, so a glyph taller than every shelf is dropped silently each frame
+    (`vertex.rs:1438`). Pre-existing: recorded as **104.C1**, fixed in 104.12.
+  - **ClusterTable.** `intern` refuses a text over `MAX_CLUSTER_BYTES` (256) and when the 1 MiB
+    or 65,536-entry total would be passed (`cluster_table.rs:97-117`); the table never shrinks.
+    4096-byte entries under the shared budget would starve ordinary clusters after 256 distinct
+    texts. **Decision:** multicell text gets its own interning entry point and its own byte budget,
+    `MAX_MULTICELL_TABLE_BYTES = 256 KiB`, counted separately from the 1 MiB; the entry-count cap
+    is shared. `TChar::from_cluster`'s U+FFFD fallback is not used for it: a refusal discards the
+    sequence (Design).
+  - **Sizes.** `Cell` is 64 bytes (`TChar` 16, `FormatTag` 40, `CellRole` 1, `WidthSource` 1;
+    asserted at `compact_row.rs:961`). A `NonZeroU32` payload has one niche, not the three the
+    unit variants need, so `CellRole` would be 8 bytes and `Cell` 72. **Decision:**
+    `MulticellGeometry` is a 4-byte packed value whose first byte is a `#[repr(u8)]` scale enum
+    (1–7) and whose other three bytes hold `w`, `n`, `d`, `v`, `h`, `dx` and `dy` (exactly 24
+    bits). The scale byte's spare values give `CellRole` its niche, so `CellRole` is 4 bytes and
+    `Cell` stays 64, asserted in tests.
+  - **`CellRole` sites.** Only three exhaustive matches (`cell.rs:35`, `compact_row.rs:132`,
+    `:150`); everything else uses `is_head`, `is_continuation` and `columns`, so a multicell cell
+    silently behaves as narrow until each site is handled. Sites by subtask:
+    - 104.4: `cell.rs:34-198`; `compact_row.rs:46, 66, 119-162, 210, 232-297, 339-413` (runs keep a
+      geometry-free class; the side vector is zipped and its decoded count bounded).
+    - 104.5–104.6: `row.rs:650-693` (`cleanup_wide_overwrite`, the overwrite choke point),
+      `:702`, `:846-1000`; `buffer/mod.rs:688, 717, 734, 1012, 1209`; `attach.rs:106-151`,
+      `:198-224`; `terminal_handler/mod.rs:994, 1004, 1038` (REP), `:1122` (IRM);
+      `unicode_cells/mod.rs:368` (TS30 gate).
+    - 104.7–104.8: `row.rs:718-796, 1004-1402` (the erase, insert and delete primitives);
+      multi-row erasure is orchestrated in `Buffer` (`lines.rs`, `erase.rs`, `scroll.rs`,
+      `set_cursor_line_width`), since rows cannot see each other.
+    - 104.9: `resize_and_alt.rs:648-719` (`reflow_to_width`), `row.rs:535-562`.
+    - 104.10: `flatten.rs:2346-2355, 2538-2608, 2637-2724, 2804`.
+    - 104.11: `flatten.rs:96-157, 444-465, 781-820, 1253-1290, 1977-1995, 2315-2420`,
+      `buffer/mod.rs:1590` (`tags_same_format`); `interface.rs:55-62, 467, 508, 627, 1258,
+      1428-1458`; `snapshot.rs:175, 574, 716-768`.
+    - GUI width readers (`coords.rs`, `view_state.rs`, `search.rs`, `input.rs`,
+      `extra_cursors.rs`, `shaping.rs`) work unchanged with a column count at `dx == 0` and the
+      other cells skipped.
+  - **OSC.** OSC 66 maps at `osc.rs:122/196/1031` and is dropped by `warn_unimplemented_osc`
+    (`ansi_components/osc.rs:976-995`). The existing tests are `ansi_components/osc.rs:1298`,
+    `:1873` and `terminal_handler/osc.rs:1662`. 66 is not in `is_structural_osc_number` and stays
+    redacted. `OscLimit` needs a `TextSizing` arm in `max_bytes`, `for_body` and the match at
+    `:532`.
+  - **Renderer, for 104.13.** The box-drawing path is gated on `cell_width == 1`
+    (`vertex.rs:1417`), colour emoji fit to the cell (`:1454-1489`) and fallback glyphs to the
+    primary cell (`:1493`); each needs the block geometry.
 
 ### 104.3 — Types, parser and routing
 
@@ -1455,6 +1610,15 @@ the requirement table marks it "(differs from kitty)".
   - `66;dark` produces no cells.
   - A log-capture test that no OSC 66 text reaches any log line (replacing
     `unimplemented_osc_warn_omits_payload`'s OSC 66 use).
+- **Done (2026-12-19).** `TextSizingText`'s `Debug` prints the length only; the parser lives in
+  `osc_text_sizing.rs` (`MAX_TEXT_SIZING_KEYS = 16`, `MAX_OSC_TEXT_SIZING_BYTES = 4356`, raised
+  to 4370 by 104.C24 R11).
+  `warn_unimplemented_osc` had no other caller and is deleted, with
+  `unimplemented_osc_warn_omits_payload`; `osc_66_text_reaches_no_log_line` replaces it. Note: the
+  OSC layer already strips C0 and DEL bytes from every OSC body, so through the byte stream only a
+  C1 control reaches the text check (and drops the sequence); C0 and DEL are tested on the parser
+  function. Parser benchmarks (`bench_parse_osc_heavy`, `bench_parse_plain_text`, four
+  interleaved passes against the base): every row within −5 % to −0.3 %.
 
 ### 104.4 — Cell model
 
@@ -1475,7 +1639,44 @@ the requirement table marks it "(differs from kitty)".
   - Interning a 4096-byte text, and refusal when the table is full.
   - The `compact_row` fuzz target generates geometry.
 - **Benchmark:** `buffer_row_bench` insert and flatten rows, before and after
-  (`performance-benchmarks`). The unscaled path must stay within 15 %.
+  (`performance-benchmarks`). The unscaled path must stay within 15 %. Widened by the maintainer
+  (see "Performance gate" above).
+- **Done (2026-12-19).**
+  - **Layout.** `MulticellGeometry` is 4 bytes: a scale enum byte plus 24 packed bits (`width` in
+    scaled cells 1–7, `n`, `d`, `v`, `h`, `dx`, `dy`). `CellRole` is 4 bytes, `Cell` stays 64, and
+    ordinary compact rows are byte-identical (hard-coded byte test). Compact class runs hold the
+    packed class byte, so geometry goes in the `multicell` side vector. Multicell text has its own
+    256 KiB budget (`intern_multicell`).
+  - **Two regressions fixed before commit.** Both were found by fixed-work harnesses measured with
+    `perf stat -e instructions:u` against the base:
+    - The insert path ran +16 % (ASCII) and +24 % (CJK) instructions because a larger
+      `CompactRow::to_row` stopped `Row::cells_vec_mut` being inlined into
+      `insert_clusters_with_limit`. Fixed with `to_row` `#[cold] #[inline(never)]`; the
+      fragility is 104.C2.
+    - Decompressing CJK and emoji rows took +50–63 % cycles from a store-forwarding stall:
+      building a 4-byte `CellRole` per class run. Fixed by keeping the class byte in the runs and
+      unpacking only in `to_row` and `cells()`.
+  - **Gate** (interleaved Criterion, minimum of 4–8 passes, base `47e012cf`; load varied
+    because the Task 102 lead shared the machine):
+
+    | Row                                                                     | Delta                              |
+    | ----------------------------------------------------------------------- | ---------------------------------- |
+    | `buffer_insert_chunks` (5 corpora), `buffer_insert_large_line`          | −1.7 % to +1.6 %                   |
+    | `bench_visible_flatten/visible_200x50`                                  | −0.7 %                             |
+    | `bench_compressed_block_round_trip` compress and decompress (10 rows)   | −5.3 % to +1.6 %                   |
+    | `bench_scroll_into_compressed_region` (2 rows)                          | −10.4 %, −3.8 %                    |
+    | `bench_lf_eviction_at_capacity` (4 rows)                                | −5.9 % to +2.1 %                   |
+    | `reflow_full_depth` (9 rows)                                            | −6.8 % to +1.2 %                   |
+    | `bench_idle_compaction_tick/compact/1024`                               | +2.9 % (low cluster: 871 → 896 µs) |
+    | `bench_idle_compression_tick/compress/4096`                             | bimodal; see below                 |
+    | `bench_build_snapshot` (8 rows), `bench_build_snapshot_with_scrollback` | −3.9 % to +0.9 %                   |
+    | `bench_parse_plain_text`, `bench_handle_incoming_data` (10 rows)        | −5.3 % to +0.6 %                   |
+    | `flood_pipeline/seq_batch1`, `seq_batch64`                              | +0.6 %, −0.4 %                     |
+
+    `bench_idle_compression_tick` read anywhere from −18 % to +22 % across runs. A fixed-work
+    harness settles it: the tick itself is −0.8 % instructions and about +4 % cycles (noisy, +1
+    to +8 %), and the setup (insert plus full compaction) is +3 %. Instruction counts for the
+    insert path: ASCII +1.0 %, CJK −0.03 %.
 
 ### 104.5 — Single-row multicells (the width-only gate)
 
@@ -1504,6 +1705,32 @@ the requirement table marks it "(differs from kitty)".
   - VS16, VS15 and SARA AM leave explicit-width cells alone.
   - REP after OSC 66 repeats the earlier character.
   - IRM.
+- **Done (2026-12-19).** `Buffer::insert_multicells` lives in the new `buffer/multicell.rs`, and
+  the handler in `terminal_handler/text_sizing.rs`.
+  - Rules 2 and 3 apply inside `Row::cleanup_wide_overwrite`, the one choke point every overwritten
+    cell passes. That covers ordinary text, blocks and wide continuations. Rule 2 erases to the
+    erase tag (current background); rule 3 keeps each cell's own tag. Trailing-blank trimming no
+    longer drops block cells.
+  - The scale gate is `Segmenter::segment_scaled`, so 104.6 feeds the scale in.
+  - A mark that would attach to a block is dropped until rule 1 (`TODO(104.6)` in `attach.rs`).
+  - 104.C2 is done: `cells_vec_mut` and `ensure_live` are `#[inline]`, and decompaction is a cold
+    out-of-line function. The insert loop also takes one borrow of the cell vector and skips the
+    clean-up call for narrow cells.
+  - Tests: 26 end-to-end (`tests/text_sizing.rs`), 11 buffer and 3 segmenter. Break-checks made the
+    attach-guard, staging-gate and rules 2/3 tests fail.
+  - **Gate:** the fixed-work harness against the base, in instructions: ASCII insert +0.47 %, CJK
+    insert −1.43 %, overwrite −15.6 %. Criterion (minimum of 4–6 interleaved passes):
+
+    | Row                                                              | Delta            |
+    | ---------------------------------------------------------------- | ---------------- |
+    | `buffer_insert_chunks` (5 corpora), `buffer_insert_large_line`   | +0.1 % to +2.7 % |
+    | `bench_cursor_ops/cup_then_data_24x80`                           | +2.8 %           |
+    | `bench_lf_heavy`, `bench_lf_heavy_bce`                           | −0.6 %, −4.2 %   |
+    | `bench_visible_flatten/visible_200x50`                           | −0.3 %           |
+    | `bench_handle_incoming_data` (5 corpora)                         | −4.0 % to −0.2 % |
+    | `bench_parse_cup_writes`, `bench_parse_bursty`                   | −0.4 %, −0.3 %   |
+    | `bench_insert_text_over_images/full_screen_8_placements`         | +0.1 %           |
+    | `flood_pipeline/seq_batch1`, `seq_batch64` (6 passes)            | +2.5 %, +0.7 %   |
 
 ### 104.6 — Multi-row blocks
 
@@ -1523,6 +1750,53 @@ the requirement table marks it "(differs from kitty)".
   - Rule 1.
   - The bottom-of-screen case.
   - A block taller than the screen is discarded.
+- **Done (2026-12-19).** `buffer/multicell.rs` places a block in a bounded loop:
+  1. fit the top row;
+  2. make room below (F104.8: scroll the cursor's region up by the missing rows, or move the
+     block up when the cursor is below the region);
+  3. skip past lower-row block cells (rule 4);
+  4. draw.
+
+  The rest:
+  - Rules 2 and 3 on tall blocks are `tear_tall_blocks`, guarded by a per-row `TallBlocks` marker
+    so ordinary rows pay one comparison. Ordinary text applies rule 4 in `insert_clusters`; with
+    no room it wraps even with DECAWM reset.
+  - Rule 1 is `attach_to_block`, with VS15 halving a natural two-wide block on every row.
+    `PrevCell` gets only the block text's last grapheme (`attach_tail`), so marks join text of up
+    to 4096 bytes; a refused intern drops the mark and keeps the block.
+  - IRM opens `s*w` cells on each row through `erase_blocks_for_insert`, which 104.7 reuses.
+  - `s > 1` on a DECDWL/DECDHL row is discarded (R104.6). One corner: if a wrap has already
+    scrolled, that scroll stays.
+  - Tests: 28 new end-to-end, 3 rewritten; break-checks for rule 1, rule 4, the bottom scroll and
+    the tall tear each made tests fail.
+  - **Regressions from 104.4 found by this gate and fixed here.**
+    - `bench_region_scroll` was +10–15 %. Bisected to 104.4: `size_of::<Row>()` grew from 128 to
+      152 when `CompactRow` gained a `Vec`, and the 4-byte role made per-cell clones dearer.
+      Fixed: `CompactRow::multicell` is `Option<Box<..>>` (`Row` is 128 again, asserted), and
+      `scroll_slice_up`/`down` move rows by `swap` instead of cloning them. The swap gives the
+      same result and is faster than base.
+    - `compress/256` (ASCII) was +12.6 % from code alignment of the per-cell push loop in
+      `write_bytes`. Fixed with a bulk path for all-ASCII rows (byte-identical, tested); see
+      104.C3.
+  - **Gate.** The fixed-work harness against the base, in instructions: ASCII insert +0.58 %,
+    CJK −1.3 %, overwrite −15 %. Criterion, minimum of 4 interleaved passes (ASLR on; PSI from
+    0.2 to 1.6 for the first run, 1.0 to 1.5 for the re-runs):
+
+    | Row                                                             | Delta                                     |
+    | --------------------------------------------------------------- | ----------------------------------------- |
+    | `bench_region_scroll` (7 rows)                                  | −76 % to −42 %                            |
+    | `compress/256` (ASCII; re-run after the fix, 6 alternated runs) | about −25 %                               |
+    | other `bench_compressed_block_round_trip` rows                  | −8 % to +2.4 %                            |
+    | `bench_idle_compaction_tick`                                    | −34 % (bimodal)                           |
+    | `bench_lf_eviction_at_capacity` (4 rows; prompts re-run)        | −3.6 % to +2.3 %                          |
+    | `bench_scroll_into_compressed_region`                           | −11.2 %, −4.3 %                           |
+    | `buffer_insert_chunks` (5 corpora)                              | −0.4 % to +2.8 %                          |
+    | `reflow_full_depth/compressed` (3 rows)                         | −7.3 % to −2.6 %                          |
+    | `bench_build_snapshot` (8 rows; `partial_dirty` re-run: −0.6 %) | −2.5 % to +2.2 %                          |
+    | `flood_pipeline/seq_batch1`, `seq_batch64` (batch1 re-run)      | +0.5 %, +0.2 %                            |
+    | `bench_lf_heavy_bce`                                            | bimodal (page faults), same modes as base |
+
+    104.15 re-checks the bimodal rows with ASLR off (`setarch -R`, orchestrator 2026-12-19).
 
 ### 104.7 — In-line edits: ICH, DCH, ECH, EL
 
@@ -1538,6 +1812,35 @@ the requirement table marks it "(differs from kitty)".
     meeting the row; and an untouched block left alone.
   - Erasure reaches the block's other rows.
   - BCE on the erased cells.
+- **Done (2026-12-19).** `erase_blocks_for_shift` (ICH and DCH, also used for IRM) and
+  `erase_blocks_in_range` (ECH and EL) in `buffer/multicell.rs`. Tall blocks are erased on every
+  row they cover with the erase tag, and every changed row is marked dirty.
+  - IRM now follows ICH's full rule, as kitty does. Under DECLRMM, ICH and DCH also erase a block
+    that straddles the right margin. EL keeps its existing behaviour: it ignores DECLRMM and
+    selective erase.
+  - The per-row marker is now `RowBlocks { Absent, SingleRow, Tall }`. It only rises while the
+    row lives, and `CompactRow::to_row` derives it from the geometry table, so compact bytes are
+    unchanged. Every block gate compares the marker first, and `trim_trailing_blanks` skips its
+    multicell test on `Absent` rows.
+  - The row shift loops in ICH and DCH move cells by `swap` instead of clone-and-assign, with the
+    same result.
+  - Tests: 36 end-to-end, plus unit tests for the marker after compaction, compression and reflow.
+    Break-checks failed 11 to 24 tests each.
+  - **Gate.** Fixed-work harness `ops_*` modes (100-column rows with no blocks, 7.68 M calls),
+    pinned cycles and instructions against the base (PSI 0.0):
+
+    | Mode                    | Cycles                   | Instructions             |
+    | ----------------------- | ------------------------ | ------------------------ |
+    | ascii / cjk / overwrite | +2.6 % / −1.5 % / −8.1 % | +0.6 % / −1.3 % / −15 %  |
+    | ICH                     | −37.5 %                  | −26 %                    |
+    | DCH                     | +2.6 %                   | +8.2 %                   |
+    | ECH                     | +4.9 %                   | +4.2 %                   |
+    | EL 0 / EL 1 / EL 2      | +5.5 % / +5.2 % / +1.1 % | +2.1 % / +4.5 % / +0.9 % |
+
+    EL 0 and EL 1 were already +5 % in cycles before 104.7 (the step came with 104.4). 104.7's own
+    cost is a row lookup plus a marker compare, 2–3 cycles per call. See 104.C4. Criterion
+    (2 passes, ASLR off, PSI 0.0 to 2.2): `bench_erase_display*` −3.8 % to +0.7 %;
+    `cup_then_data_24x80` +3.7 % (a path 104.7 does not touch).
 
 ### 104.8 — Lines, screen, scrolling and line attributes
 
@@ -1555,6 +1858,29 @@ the requirement table marks it "(differs from kitty)".
   - A partial-region scroll erases torn blocks; a full-screen scroll keeps them.
   - DECLRMM fit and wrap.
   - DECDWL and DECDHL interplay.
+- **Done (2026-12-19).** The helpers live in `buffer/multicell.rs`.
+  - `erase_blocks_torn_by_scroll` handles SU, SD, LF, IND, RI and the wrap scroll in a partial
+    region. A full-screen scroll up is exempt; a full-screen scroll down erases a block pushed
+    partly off the bottom.
+  - `erase_blocks_torn_by_lines` handles IL and DL, and `erase_blocks_crossing_margins` the
+    partial DECLRMM case.
+  - ED 0/1/2 erase every block meeting the region. ED 22 needed no change: the old screen passes
+    into the scrollback with its blocks intact, which a test confirms.
+  - Setting DECDWL or DECDHL erases the `s > 1` blocks on that row.
+  - One history rule for every block erasure (ED, editing controls, IRM, DECDWL, scrolls,
+    overwrites): only the block's rows on the screen are erased, and scrollback rows are never
+    edited or decompacted. The clamp lives in `blank_tall_block`.
+  - Every gate compares the `RowBlocks` marker on the rows that can matter (the rows leaving
+    and the opposite edge row) and keeps the rest out of line.
+  - Tests: 57 end-to-end plus unit tests; break-checks failed 1 to 9 tests each.
+  - **Gate.** Callgrind driver (exact Ir, full stack, 100×30, no blocks) against `ec4a22be`:
+    IL +0.37 %, DL +0.34 %, SU +0.38 %, SD +0.47 %, LF in a region +0.53 %, RI +0.41 %, ED 0/1/2
+    +1.34 % / +1.26 % / +1.66 %, DECDWL +0.51 %; insert, ICH/DCH/ECH/EL, full-screen LF,
+    compaction, reflow and snapshot 0.00 %. The buffer-level harness puts IL, DL and SD in a
+    partial region at +2.0 % to +2.65 % instructions: two row lookups and marker compares, 25 to 45
+    instructions per call. All of them stay 32 % to 46 % faster than the base. Criterion (3 passes,
+    ASLR off, PSI 0.9 to 1.9): `bench_region_scroll`, `bench_lf_heavy` and
+    `bench_lf_eviction_at_capacity` within −3.8 % to +2.2 %.
 
 ### 104.9 — Resize and reflow
 
@@ -1566,6 +1892,26 @@ the requirement table marks it "(differs from kitty)".
   - A block whose rows keep their columns survives a width change.
   - A block whose line rewraps is erased.
   - Behaviour on the alternate screen.
+- **Done (2026-12-19).** The resize-time helpers live in the new `buffer/multicell/resize.rs`
+  (`multicell.rs` became a directory module).
+  - In a width-changing reflow (scrollback included), a block survives only if every cell keeps
+    its column, its rows land on consecutive new rows in order, and it fits. Otherwise it is
+    erased on every row, to default blanks (reflow never erases with the current background).
+  - On any resize of either screen, a block larger than the new screen in either dimension is
+    erased wherever it is. Compressed rows are decompressed only where a block sits.
+  - On the alternate screen, a width shrink erases blocks crossing or beyond the new edge, and
+    a height shrink erases a block split by the dropped rows. The parked screens go through the
+    same path. A primary height change is a scroll and keeps blocks.
+  - Lines whose rows are all `Absent` take the old code path. `ReflowRemap` is unchanged:
+    blocks are cell content, not anchors.
+  - **Bug found and fixed:** `row_is_blank_by_content` counted a block of spaces as blank
+    padding, so a resize could drop its rows. A row holding a block cell is now never blank.
+  - Tests: 25 buffer and 3 end-to-end; break-checks failed 1 to 4 tests each.
+  - **Gate.** Exact Ir against `fd47371b`: reflow ASCII +0.04 %, CJK +0.29 %, emoji +0.30 %,
+    combining +0.05 %; compaction, insert and snapshot 0.00 %. Against the base, emoji reflow is
+    +2.79 %, the `CellRole` residual 104.C5 explains. Criterion `buffer_resize` and
+    `reflow_full_depth` (3 passes, ASLR off) were too noisy to read: PSI went from 1.2 to 8.6, and
+    base rows were bimodal (`reflow_width_mixed` read 9.7 M and 17.0 M ns). 104.15 re-checks them.
 
 ### 104.10 — Copy, search and URL text
 
@@ -1575,6 +1921,21 @@ the requirement table marks it "(differs from kitty)".
   cell.
 - **Tests:** a linear and a rectangular selection with and without the top-left cell; a block
   whose top row has been evicted; search finds text inside a block.
+- **Done (2026-12-19).** `extract_text`, `extract_block_text` and `flatten_row` (which search and
+  URL detection read) skip every block cell except the top-left one.
+  - A selection copies a block once, and only if it includes the top-left cell. A block whose
+    top row has been evicted copies nothing.
+  - A search match inside a block maps to its top-left cell's column. The highlight covers the
+    whole top row once 104.11 carries block widths. A URL inside a block is one link.
+  - Rows marked `Absent` run the old loop. A local macro shares the loop body, because a single
+    loop with a per-cell test cost +1.9 % Ir.
+  - Until 104.11 adds block spans, the snapshot carries one character per block; blocks render
+    only from 104.13.
+  - Tests: 9 buffer, 3 end-to-end, 1 GUI search; break-checks failed 4 and 7 tests.
+  - **Gate.** Exact Ir against `fea548a4`: `extract_text` linear and rectangular (ASCII, CJK)
+    +0.03 % to +0.08 %; `flatten_row` +0.08 %; snapshot +0.43 %; insert and reflow 0.00 %.
+    Criterion (ASLR off, PSI 1.5 to 1.6): `bench_visible_flatten` −0.7 %,
+    `bench_flatten_url_heavy` +0.7 %, `bench_flatten_wrapped_url_heavy` +1.2 %.
 
 ### 104.11 — Snapshot transport and row epochs
 
@@ -1592,6 +1953,31 @@ the requirement table marks it "(differs from kitty)".
   - Runs break at block edges.
   - Scrolled-back views carry the right spans.
 - **Benchmark:** `bench_build_snapshot*` and `bench_visible_flatten`, before and after.
+- **Done (2026-12-19).** `MulticellSpan` (row, column, columns, `dy`, sizing, text) lives in
+  `freminal-common` (`buffer_states/multicell_span.rs`), so the GUI can name it without depending
+  on `freminal-buffer`.
+  - **Refinements of the Design (task lead).**
+    - On a block's top row, the `dx == 0` cell flattens as the block's text, with its visible
+      width set to the block's columns. On each lower row it flattens as one space of the same
+      width. Every other block cell is skipped. Text after a block therefore maps to the right
+      column on every row, and search still sees the text once.
+    - The span carries the block's text, so one row's slice renders on its own.
+  - `TerminalSnapshot::multicells` is `Option<Arc<[..]>>`, `None` with no blocks, following
+    `image_placements`. The shared empty `Arc` cost +9.6 % on the idle frame. The list is cached
+    on the row-epoch `Arc`, so an idle frame never asks the buffer and an unchanged frame reuses
+    the `Arc`.
+  - Row epochs compare each row's spans, ignoring the row number. Every row of a block changes
+    epoch on write, erase or a resize to the same text, and no other row does.
+    `debug_verify_epochs` passes. Format tags break at block edges.
+  - Rows marked `Absent` take the old loop.
+  - Also fixed: a rustdoc link to a private constant from 104.6, which failed `check-docs`.
+  - Tests: 10 buffer, 6 end-to-end, 2 unit; break-checks failed 1 to 9 tests each.
+  - **Gate.** Exact Ir against `9e8a3241` (and against main `bad96124`): snapshot +0.88 %
+    (+1.31 %), dirty snapshot +0.19 %, scrolled snapshot +0.53 %, idle snapshot +1.63 % (about 28
+    instructions per frame), flatten ASCII/CJK +0.15 % / +0.31 %; extract, insert and reflow
+    0.00 %. Criterion (2 runs, ASLR off, PSI 0.5 to 1.4): `build_snapshot_80x24_clean` +1.3 % in
+    both, `80x24_dirty` +1.3 % / +0.2 %, `partial_dirty` +0.1 % / +2.2 %, `bench_visible_flatten`
+    −1.1 % / −0.1 %.
 
 ### 104.12 — Shaping and rasterisation at scale
 
@@ -1612,6 +1998,32 @@ the requirement table marks it "(differs from kitty)".
   - A font-size change invalidates.
 - **Benchmark:** `shaping_*`, `bench_shape_partial_dirty` and `bench_shape_scroll_by_one_line`,
   before and after.
+- **Done (2026-12-19).** The new `shaping/block_runs.rs` holds block segmentation, placement and
+  the pixel size.
+  - A block's text is one run carrying its `TextSizing`. Every row of a block gets a run from
+    the span's text with the same run key, so rows 2 to `s` are run-cache hits; 104.13 offsets
+    each row by `-dy` cell heights and clips it.
+  - The run key, the line hash and `LineKey` include the sizing. Spans reach shaping through
+    `VisibleRowKeys::with_multicells`; `widget.rs` passes them in 104.13, so production output
+    is unchanged until then.
+  - Pixel size is `max(1, round_half_up(ppem × s × n / d))`, with `n/d` only when `n < d`.
+    Glyph positions use the exact factor. A font change re-sizes blocks, because sizes come
+    from `rasterization_ppem()` and the shaping cache clears.
+  - **104.C1 done:** the atlas finds or creates a shelf, then evicts the least recently used
+    shelf that is tall enough, then grows, and at maximum size evicts or clears. Ordinary
+    glyphs never grow the atlas (the plan's "grow first" order would have raised memory on the
+    ordinary path). A glyph wider than the atlas is no longer packed past its edge.
+  - **Scope widened (task lead):** `shaping/placement.rs` (the run builder) and test-fixture
+    literals in `test_support.rs`, `renderer/vertex.rs` and `renderer/decorations.rs`, because
+    `TextRun` and `ShapedRun` gained a field.
+  - The block paths are `#[cold]`. Without that, the ordinary scroll row was +8.6 % Ir.
+  - Tests: 14 shaping, 4 row-key, 8 atlas, plus the rounding table; break-checks failed 1 to 3
+    tests each.
+  - **Gate.** Exact Ir (`/tmp/opencode/irdrvgui`) against `b087bf37`: cold shape −0.7 %, with
+    ligatures −0.3 %, partial dirty +0.4 %, scroll by one line −1.3 %, atlas fill and evict
+    −0.15 %; all within 1.3 % of main. Criterion (base `bad96124` against new, ASLR off, PSI 0.3
+    to 1.1): scroll +0.7 % / −0.1 %; `ligatures_off` and partial dirty within noise over three
+    50-sample passes.
 
 ### 104.13 — Draw the blocks
 
@@ -1635,6 +2047,30 @@ the requirement table marks it "(differs from kitty)".
   - `gl-pixel` readback of a double-size glyph, on Linux.
 - **Benchmark:** `instanced_fg*`, `instanced_bg*` and `render_terminal_text*`, before and
   after. The unscaled fast path must stay within 15 % (`PLAN_VERSION_130.md`).
+- **Done (2026-12-19).** The new `renderer/vertex/block_glyphs.rs` draws blocks in a cold pass
+  after the ordinary glyph loop (a branch inside the loop cost +3.2 % Ir).
+  - Each row draws its slice of the block: glyphs at `size_px` in the block's box, shifted up by
+    `dy` cell heights, clipped to that row's cells. The texture coordinates are clipped with the
+    quad, so slices tile. When `n < d`, `v` and `h` place the scaled area inside the block. Text
+    wider than its area shrinks uniformly on both axes.
+  - Colour emoji are fitted to the area and never enlarged. Box-drawing and block-element glyphs
+    stretch over the area. Fallback-face glyphs map to the area's line box. Backgrounds and
+    decorations stay per cell, using the block's columns on each row.
+  - Damage: no new trigger. Each block row redraws through its own row epoch, and a bounded
+    rebuild of one lower row redraws the same slice (tested).
+  - `widget.rs` passes the snapshot's spans to the row keys.
+  - **104.C7 done:** a row-key fallback now keeps the spans and drops only the epochs
+    (`VisibleRowKeys::without_epochs`). It fires for the empty snapshot and whenever the epochs
+    do not match the line count.
+  - Tests: 22 in `block_glyphs.rs` (geometry, alignment, shrink, clipping, emoji, procedural and
+    fallback glyphs, bounded rebuild), 3 shaping and row-key, and one `gl-pixel` readback of a
+    double-size glyph. Break-checks failed 1 to 6 tests each.
+  - **Gate.** Exact Ir against `80b3f9a7`: warm foreground build −0.8 %, foreground with a
+    fresh atlas −0.2 %, background 0 %; shaping rows 0 to +0.2 %. The GL call-recording harness
+    (`headless_workloads`, frames with no blocks) shows identical calls, draws, state changes,
+    uploads and bytes at 80×24 and 200×50, for 1 and 5 frames, and for a cursor-only frame.
+    Criterion (base `bad96124`, 2 passes, ASLR off, PSI 0.0 to 0.13): `instanced_fg` within
+    ±1.4 %; `instanced_bg` within noise. `frame-profiling` builds and lints clean.
 
 ### 104.14 — The large cursor
 
@@ -1650,6 +2086,30 @@ the requirement table marks it "(differs from kitty)".
   - Extras stay per cell (Q104.11).
 - **Tests:** each shape on a block; the cursor on a lower row of a block; damage bounded to the
   block; blink.
+- **Done (2026-12-19).** The new `renderer/vertex/cursor_block.rs` finds the block under the
+  main cursor from the snapshot's spans (`snapshot_cursor_block`, about 46 Ir per frame with no
+  blocks). `CursorDrawParams::drawn_rect` is the one extent shared by the quads and the damage
+  rect.
+  - Shapes: block covers every cell; bar runs down the first column of every row; underline
+    sits under the last row at full width; hollow outlines the whole block. Bar, underline and
+    border thickness come from one cell. Hidden, steady and blink follow the existing rules.
+    Extra cursors stay on single cells.
+  - Damage: the block's rectangle, clamped to the pane when the block's top row is scrolled
+    above it (drawn from where the block begins and clipped by the viewport). Moving off a
+    block damages the whole previous block.
+  - Plumbing outside the listed files: `widget.rs` (one call site), `renderer/mod.rs`
+    (re-exports), and `block: None` in `decorations.rs`, `headless.rs` and
+    `benches/render_loop_bench.rs`.
+  - A server restart killed the first implementer mid-subtask. A second one finished from the
+    tree; the first confirmed it made no edits after the restart, and the diff was checked for
+    duplicates.
+  - Tests: 15 in `cursor_block.rs`, 5 in `frame_dirty.rs`; break-checks failed 1 to 11 tests each.
+  - **Gate.** Exact Ir against `d464e77b`: cursor quads −4.8 % (+0.19 % against main),
+    foreground 0 %, background +0.19 % (about 6 Ir), partial −0.23 %, scroll +0.44 %, cursor
+    damage 0 %. GL call recording (cursor-only and steady frames, 80×24 and 200×50) is identical,
+    including the call-sequence hash. Criterion (4 passes, ASLR off, PSI 0.3 to 1.3):
+    `build_bg_instances/80x24` +1.2 % to +3.8 % (1 to 2 ns, matching the Ir change), damage
+    decisions within noise.
 
 ### 104.15 — Confirm the benchmarks on a quiet machine
 
@@ -1659,6 +2119,63 @@ the requirement table marks it "(differs from kitty)".
   `some avg10` under 2. Record the numbers here.
 - **Verification:** every row is within 15 %, or the regression is explained and fixed before
   104.19.
+- **Done (2026-12-19).** The gate ran after every 104.C fix, against main `bad96124` (not the
+  original branch base, which main has since moved past). It covered the whole widened set plus
+  the render rows: 3 interleaved Criterion passes, ASLR off, core 6, each group starting at PSI
+  `some avg10` under 2. No row is over 15 %. Each row over 5 % was re-measured with exact Ir
+  (fixed-work callgrind drivers that reproduce the bench's timed work) and 5–7 ASLR-off passes
+  at PSI 0.1–0.9:
+
+  | Row                                   | Gate    | Ir vs main     | ASLR-off rerun | Disposition |
+  | ------------------------------------- | ------- | -------------- | -------------- | ----------- |
+  | `erase_to_end_of_display_80x24`       | +9.8 %  | −0.6 %         | +4.1 %         | noise       |
+  | `compress_cjk/256`                    | +5.5 %  | −2.4 %         | +1.0 %         | layout      |
+  | `lf_eviction_at_capacity/compressed`  | +9.0 %  | −3.3 %         | +3.6 %         | noise       |
+  | `reflow_width_cjk/40`                 | +5.3 %  | +2.63 %        | −3.4 %         | explained   |
+  | `reflow_width_combining/40`           | +6.2 %  | +0.36 %        | −0.2 %         | noise       |
+  | `shrink_height/20`                    | +14.5 % | −0.19 %        | +1.9 %         | noise       |
+  | `build_snapshot_80x24_partial_dirty`  | +5.6 %  | −0.35 %        | −3.7 %         | noise       |
+  | `build_bg_instances_all_rows/…sparse` | +6.0 %  | +1.3 → −0.06 % | +4.0 to +6.5 % | layout      |
+  | `feed_data_ansi_heavy` 24 / 240       | +10 %   | +0.75 / −1.5 % | −13 %          | noise       |
+  | `arcswap/store_and_load`              | +7.5 %  | 0 %            | +7.1 % (38 ns) | layout      |
+  | `shape_visible_clusters`              | +7.6 %  | +0.5 %         | +0.9 %         | noise       |
+  | `shape_visible_cache_hit`             | +9.1 %  | +21.8 → +3.6 % | +1.0 to +2 %   | fixed       |
+  | `shape_visible_identical_redraw`      | +10.7 % | +23.9 → +6.8 % | +1.4 to +1.8 % | fixed       |
+
+  - **Fixed (real regression on a per-frame path).** The keyed shaping cache hit had stopped
+    inlining `VisibleRowKeys::key` into `reuse_all_keyed` after 104.11/104.12. The block-slice
+    search is now an out-of-line `blocks_of_line`, and `key` exits early when the window has no
+    blocks. The background builder's block branch in `run_col_count` is now an out-of-line cold
+    `block_run_col_count`. About 7 Ir per row remain on the keyed path: the three-field key and
+    the empty check. Folding the block digest into the epoch would remove them, but it changes
+    how keys are built, and the timed cost is under 2 %.
+  - **Explained.** `reflow_width_cjk` is 104.C5's recorded `CellRole` residual.
+  - **`build_bg_instances_all_rows/200x50_sparse_1`.** Ir equals main, but the timed result
+    stays at +4 % to +6.5 %. `ShapedRun` grew from 64 to 112 bytes with the block field, yet a
+    boxed 72-byte variant timed the same, so its size is probably not the cause. Recorded as
+    a layout-dependent residual under 15 %; it was profiled (Ir), not fixed.
+  - Tried and reverted: a two-pass sized encoder for non-ASCII compaction was +35 % to +73 %
+    slower (104.C3), and boxing `ShapedRun::block`.
+- **Final gate on HEAD (2026-12-20, `e849a442`; PSI 1.0–1.3 at each group start).** 153 rows,
+  none over 15 %, 8 over 5 %. The same method settled each of them:
+  - **Fixed.** `instanced_bg_decorated` read +6.3 % (80×24) and +4.2 % (200×50). The early
+    return the final review added to `push_run_decorations` cost about 2.3 % Ir on every
+    decorated run. It is now gated on `run.block.is_some()`. Ir went from +0.8 % to −1.1 %, and
+    the ASLR-off timing is +3 % to +4 % (layout).
+  - **Bimodal layout.** `feed_data_ansi_heavy` read +8 % to +11.5 % in both gates. It is the
+    same binary and filter, but with ASLR off the size of one environment variable moves either
+    tree between about 90 and 106 µs (base −15 % at one padding, +11 % at another). Ir is
+    +0.76 % / −1.49 %.
+  - **Noise.** `bg_one_row/200x50_sparse_10` (Ir +0.23 %, rerun +1.3 %) and
+    `drain_window_commands_reports` (no task code on the path, Ir −0.03 %, rerun +2.9 %).
+    `compress_cjk` and `arcswap` were already classified as layout above.
+  - **Explained, below 5 %.** `build_bg_instances_all_rows/200x50_sparse_1` is +4.8 % with ASLR
+    off and Ir −0.06 %. `ShapedRun` grew from 64 to 112 bytes with the block field, and its hot
+    fields (`col_start`, `colors`, `font_decorations`) now straddle two cache lines. Padding
+    main's `ShapedRun` to 128 bytes reproduces about half the gap. A fix (narrower
+    `BlockPlacement`/`ShapedBlock` fields, or a per-line block-presence marker) is a layout
+    change across `shaping.rs`, `block_runs.rs` and `vertex.rs`. The maintainer accepted it as
+    an explained residual (104.C27).
 
 ### 104.16 — Fuzz seeds
 
@@ -1669,6 +2186,24 @@ the requirement table marks it "(differs from kitty)".
   - A run of `terminal_state` and `ansi_parser` for 300 s each.
   - Any finding becomes a `104.CN` entry, with its reproducer in `fuzz/regressions/` committed
     together with its fix.
+- **Done (2026-12-19).**
+  - Seeds: 138 `osc66_*` for `terminal_state` (format `[cols][rows][chunk seed][stream]`, some
+    with a resize mid-stream) and 130 for `ansi_parser`. They cover:
+    - every key at in-range, boundary and out-of-range values, and invalid metadata;
+    - terminators, padding, C0, C1 and ill-formed UTF-8, and text at 4095, 4096 and 4097 bytes;
+    - overwrite rules 1–4, including later-write VS15, VS16 and SARA AM;
+    - wrapping with DECAWM on and off, and tall blocks;
+    - every editing control over a block, alternate screens and resets;
+    - the 104.C17 and 104.C18 crafted inputs.
+  - Dictionary (deviation): xtask maps both targets to `ansi.dict` and passes one `-dict`, so a
+    separate `osc66.dict` would never be read. Its 95 new tokens (23 were already there) went
+    into `ansi.dict` instead, and `fuzz/README.md` says so.
+  - `nightly-plan.txt` is unchanged. Every target is listed, and its time follows coverage
+    growth.
+  - Runs: replay ok on every target. 300 s each, with no crash, leak, timeout or OOM, and no
+    artifacts:
+    - `terminal_state` ran 58 841 executions, cov 25 675, ft 114 099;
+    - `ansi_parser` ran 250 038 executions, cov 6160, ft 35 600.
 
 ### 104.17 — Documentation
 
@@ -1683,6 +2218,21 @@ the requirement table marks it "(differs from kitty)".
     `cargo xtask site-data`.
 - **What:** `freminal-escape-sequence-docs`, `freminal-user-docs` and `freminal-changelog`. No
   terminfo or XTGETTCAP change, because no capability describes OSC 66 (`freminal-terminfo`).
+- **Done (2026-12-19).** Changes:
+  - `osc-66.toml` is `done`, with the differences from kitty listed.
+  - `text-and-width.md` says `w=` is produced.
+  - `docs/kitty-protocols.md` gains a "Text sizing" section with examples and the
+    differences a user may notice.
+  - `KITTY_PROTOCOL_REFERENCE.md` has a full "Text sizing (OSC 66)" section, moved before
+    "Future-version protocols", with the differences list. Its roadmap row says the visual
+    check is pending until 104.18's run.
+  - The changelog fragment `changelog.d/kitty-text-sizing.toml`.
+  - `ESCAPE_SEQUENCE_COVERAGE.md` and `ESCAPE_SEQUENCE_GAPS.md` regenerated with `cargo xtask vt
+    render`.
+
+  The task lead corrected two claims on the user page: text on a lower row is placed after
+  the block, and kitty has no 4096-byte limit. `vt check`, `lint-markdown`, `changelog check`
+  and `site-data` pass.
 
 ### 104.18 — Exerciser and visual check
 
@@ -1692,11 +2242,779 @@ the requirement table marks it "(differs from kitty)".
     rules and each editing control.
   - The maintainer runs it in freminal and compares the result with kitty 0.51.1.
   - Differences become `104.CN` entries.
+- **Script ready (2026-12-19); the maintainer's run is pending.** `test-scripts/text_sizing.sh`
+  (listed in `test-scripts/README.md`) has ten sections: spec examples, scales 1–7,
+  fractional alignment, explicit widths and shrink, overwrite rules 1–4, wrapping, every
+  editing control (ten pages), the cursor-position probe, the large cursor, and copy/search.
+  Each section heading says what to expect and where freminal deliberately differs from kitty.
+  Use a window of at least 80×30; `--no-pause`, `--no-clear` and section numbers are accepted.
+  - The "taller than the screen" discard is shown with a 3-row scroll region, because a
+    whole-screen discard needs a window under 7 rows.
+  - Deliberate differences the maintainer should not file:
+    - `v=3:h=3` is clamped and centred (kitty: top-right).
+    - Text wider than `w` shrinks to fit (kitty clips it, and keeps only 24 code points).
+    - Resize erases a block unless its rows keep their columns (kitty relocates it).
+    - A block pushed off the bottom by IL, SD or RI is erased at once (kitty leaves it until
+      the next line scrolls in).
+    - The large cursor shows on any cell of a block (kitty: top-left only), and the unfocused
+      outline covers the whole block (kitty: one cell).
+    - DECDWL has no kitty counterpart.
+
+### 104.18b — Spec-conformance review (maintainer, 2026-12-19)
+
+- **Scope:** no code. A `reviewer` whose only job is to compare the upstream specification with
+  the branch diff. It runs before 104.19.
+- **Inputs:**
+  - `docs/text-sizing-protocol.rst`, fetched fresh from kitty master and checked against
+    `v0.51.1`.
+  - The requirement map, the 104.1 findings (F104.N) and the rulings, as context.
+- **Method:** the spec is the source of truth and the plan is a claim to check. The reviewer reads
+  the actual code paths: the parser, the cell model, every editing operation, reflow, copy and
+  search, the snapshot and the renderer.
+- **Deliverable:**
+  - (a) Every spec requirement (every MUST and SHOULD and every described behaviour, not only
+    the TS rows), each with its status: implemented and tested, implemented but untested,
+    missing, or divergent, with file:line evidence.
+  - (b) Every divergence that is not recorded as a ruling or a "(differs from kitty)" entry.
+  - (c) Requirements the map missed.
+- **Disposition:** every real finding is fixed, recorded as a `104.CN` entry, or raised with the
+  maintainer as a question, before 104.19 runs.
+- **Done (2026-12-19).** kitty master's text differs from v0.51.1 only by kitty 1.0 material.
+  The review found three blocking defects:
+  - R1 (104.C8): fractional text with an explicit width shrinks when it already fits.
+  - R2 (104.C9): a block's width is the sum of its code points' widths.
+  - R3 (104.C10): rule 3 instead of rule 4 at the last column with autowrap off.
+
+  The rest, and where each went:
+  - Should-fix:
+    - R5: 104.C11 and Q104.15.
+    - R6: 104.C12.
+    - R7: 104.C13.
+  - Nits:
+    - R10: 104.C14.
+    - R8: F104.3 corrected.
+    - R11: the 104.17 documentation itself.
+  - Spec text against kitty: R4 became Q104.12 and Q104.13.
+  - Master-delta tracking: R9 became Q104.14 and 104.C15.
+
+  All other spec requirements are implemented and tested, or are recorded rulings.
 
 ### 104.19 — Review
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a scheduled `104.CN` entry.
+
+**Done (2026-12-19).** The adversarial review ran at `4684570a`.
+
+- R1–R6 became 104.C18–C23, and R10–R14 became 104.C24. All are done, except 104.C21, which
+  is documented and moved to Task 193.
+- R7, the plan bookkeeping: the missing Done notes were written as each step finished.
+- R8, the F104.7 wording, was corrected.
+- R9, the 104.C8 note, was corrected.
+
+A final review of `4684570a..HEAD` found nothing blocking:
+
+- R1 became 104.C26, moved to Task 194; the current behaviour is pinned and the docs
+  were narrowed.
+- R2 (later-write widening right of the margin), R4–R7 and R9 are fixed in the final-review
+  commit.
+- R3, R8 and R11 (docs) and R10 (bookkeeping) were fixed by the task lead.
+
+### Task 104 cleanup entries
+
+- **104.C1 — A glyph taller than every atlas shelf is dropped instead of growing the atlas.**
+  Surface: 104.2 audit. `insert_rasterized` (`freminal/src/gui/atlas.rs:443-485`) and
+  `insert_rasterized_raw` (`:633`) evict one LRU shelf and retry, and call `try_grow` only when no
+  shelf exists; when the evicted shelf is shorter than the glyph the insert fails, and
+  `emit_glyph_instance` skips the glyph (`vertex.rs:1438`) and retries next frame, evicting
+  another shelf each time. Impact: today only an unusually tall fallback glyph can hit it; scaled
+  text (`s` up to 7) hits it routinely once the atlas holds a row of ordinary shelves, and then
+  draws nothing while churning the atlas. Scope: `atlas.rs` insert paths. Approach: try growing
+  before evicting, and when at the maximum size keep evicting until a shelf can take the glyph
+  (or the atlas is reset), so a glyph that fits the maximum texture is always placed. Verification:
+  a test that fills a small atlas with short shelves, then inserts a glyph taller than all of them
+  and gets a placement; the existing atlas tests pass. Scheduling: 104.12 (its scope already
+  includes `atlas.rs`), before scaled rasterisation lands. **Done (2026-12-19) in 104.12**
+  (`80b3f9a7`); see the 104.12 Done note for the order the task lead chose.
+- **104.C2 — The text insert path's speed hangs on an inlining decision.** Surface: 104.4 gate
+  (implementer's root-cause report). `Row::cells_vec_mut` is inlined into
+  `Row::insert_clusters_with_limit` only while the decompaction seam it calls stays small. 104.4's
+  first draft grew `CompactRow::to_row` past the threshold, and the ordinary insert path then ran
+  16–24 % more instructions (fixed in 104.4 by making `to_row` `#[cold] #[inline(never)]`). Impact:
+  any later change to the seam can silently bring the regression back. Scope:
+  `freminal-buffer/src/row.rs` (`cells_vec_mut`, `ensure_live`). Approach: mark the small hot
+  accessor `#[inline]` and keep the decompaction call out of line, so the decision no longer
+  depends on the callee's size. Verification: the fixed-work insert harness (`perf stat -e
+  instructions:u`, ASCII and CJK) stays within 2 % of base, and so does an artificially enlarged
+  `to_row`. Scheduling: 104.5, which has `row.rs` in scope. **Done (2026-12-19) in 104.5**
+  (`17ea3130`): `cells_vec_mut` and `ensure_live` are `#[inline]`, and decompaction is a cold
+  out-of-line function.
+- **104.C3 — Compact-row encoding speed of non-ASCII rows depends on code alignment.** Surface:
+  104.6 gate. The per-cell push loop in `CompactRow::write_bytes` ran 10 % slower on ASCII rows
+  only because the loop's address moved from 32-byte to 16-byte alignment; the code was identical.
+  104.6 gave all-ASCII rows a bulk path. Rows with any non-ASCII cell still run the per-cell loop
+  and can swing by up to about 10 % from unrelated code moves (`compress_cjk` read +1.7 %).
+  Impact: benchmark noise, and a real but layout-dependent cost on compaction of non-ASCII
+  scrollback. Scope: `freminal-buffer/src/compact_row.rs` (`encode_tchars`). Approach: re-check
+  the `bench_compressed_block_round_trip` compress rows with ASLR off at 104.15; if any is over
+  5 %, size the output once per row (two passes: length, then write) so the loop no longer does
+  a capacity check and a length store per push. Verification: the compress rows with ASLR off,
+  and the byte-identity test `encoding_a_row_of_cells_equals_encoding_each_cell_alone`.
+  Scheduling: 104.15. **Closed (2026-12-19) at 104.15: layout, no change.** Ir is −2.4 % against
+  main. The gate-built binary read +5.6 %, and a rebuild of the same source reads +1.0 %. The
+  two-pass sized encoder was tried and was +35 % to +73 % slower (+11.5 % Ir) on every
+  non-ASCII compress row, so it was reverted.
+- **104.C4 — Cell copies and erase-gate cost on the ordinary path.** Surface: 104.7 gate.
+  1. Since 104.4 widened `CellRole` to a 4-byte payload enum, the derived `Cell::clone` copies the
+     role piecewise and clones the format's refcount. 104.7 removed the clones from the ICH/DCH
+     shift loops, and ICH is now 38 % faster than the base. The EL 0 / EL 1 harness modes are
+     still about +5 % in cycles against the base, from 104.4; the cause was not isolated (probably
+     the blank-cell fill in `erase_cells_at`).
+  2. The DCH gate costs about 60 instructions per call, against 19 for ECH; why was not found.
+
+  Impact: a few cycles per erase call on rows with no blocks; the Criterion erase rows are flat.
+  Scope: `freminal-buffer/src/cell.rs`, `row.rs` (`erase_cells_at`, `delete_cells_at*`) and
+  `buffer/multicell.rs` (the gates). Approach: profile EL 0/1 and DCH with `perf annotate`
+  against the base, compare the codegen of the blank fill, and if the role copy is the cause,
+  give `Cell` a hand-written `Clone` that copies the role and width source as one word, or fill
+  blanks with a single prepared cell. Verification: the `ops_*` harness modes within 2 % of the
+  base in cycles, plus the `bench_erase_display` rows with ASLR off. Scheduling: 104.15.
+  **Closed (2026-12-19) at 104.15: below the threshold, no change.**
+  `erase_to_end_of_display_80x24` is −0.6 % Ir against main and +4.1 % with ASLR off. Dropping
+  24 rows takes 72 % of the timed region, and that work is identical in both trees. The erase
+  itself is +23 Ir out of about 22 000 per iteration. The DCH gate cost is within the ops
+  modes' 1 % against prev.
+- **104.C5 — Compaction and reflow pay a per-cell multicell check on ordinary rows.** Surface:
+  the callgrind driver (`/tmp/opencode/irdrv104`, exact Ir) at `ec4a22be` against the base:
+  `compact_idle_scrollback` +7.2 % (ASCII) and +6.2 % (CJK), compaction plus compression +5.0 %
+  and +2.8 %, `set_size` reflow +5.5 % and +7.4 %. All other measured paths are flat or faster.
+  The cost came in with 104.4: `CompactRow::from_row` runs `if let CellRole::Multicell(..)` on
+  every cell (about 108 M of the 166 M extra Ir, about 6 instructions per cell), and
+  `reflow_rows` shows the same pattern in its cell iteration. Impact: over the 5 % line on the
+  ordinary path. Scope: `freminal-buffer/src/compact_row.rs` (`from_row`) and
+  `freminal-buffer/src/buffer/resize_and_alt.rs` (`reflow_rows`). Approach: gate the per-cell
+  block work on the row's `RowBlocks` marker, so rows with `Absent` take the base loop. Reflow
+  output must still carry block geometry for rows that have it. Verification: the driver's
+  `compact`, `compress` and `reflow` modes within 2 % Ir of the base, plus the existing compaction,
+  round-trip and reflow tests. Scheduling: after 104.8 is committed and before 104.9 starts, as
+  its own commit. **Done (2026-12-19).**
+  - `from_row` runs one loop of the base's shape and collects geometry in a second pass, only
+    for rows whose marker is not `Absent`; a debug assertion guards the marker.
+  - `reflow_rows` builds the rewrapped rows of a line with no blocks without scanning their
+    cells for the marker. The marker is the highest of the line's old rows.
+  - Exact Ir against the base:
+
+    | Mode                                | Before      | After         |
+    | ----------------------------------- | ----------- | ------------- |
+    | `compact_idle_scrollback` ASCII/CJK | +7.2/+6.2 % | +2.48/+1.49 % |
+    | compaction plus compression         | +5.0/+2.8 % | +1.61/+0.05 % |
+    | reflow ASCII/CJK                    | +5.5/+7.4 % | +0.40/+2.46 % |
+
+  - The two residuals over 2 % are explained. ASCII compaction encodes the class byte by matching
+    on the payload-carrying `CellRole`, where the base compared two plain fields (about 3
+    instructions per cell). CJK reflow pays the same in `Cell::is_continuation` and
+    `Cell::columns`. Removing either would need a `CellRole` layout change, against the
+    size constraint. A branch-free `columns` gave identical Ir.
+  - `bench_idle_compaction_tick` read +77 % to +85 % in wall time against the base in Criterion.
+    A driver that reproduces the bench exactly (ASLR off, pinned) gives the same minimum time
+    (2.55–2.62 M ns base, 2.61–2.62 M ns new) and identical page faults (1,312,325). Both trees
+    show the slow mode in some launches. This is placement noise, not a cost of this change, and
+    104.15 re-checks it.
+- **104.C6 — OSC 66 cap after the Task 102 Phase 0 merge.** Surface: the merge of `main`
+  (`b5068f6f`), which changed the pending-selector logic in `ansi_components/osc.rs`. No test
+  covered OSC 66 with its number padded past the smallest cap or split across writes. Impact: a
+  regression would buffer or drop OSC 66 bodies under the wrong cap. Scope: tests in
+  `ansi_components/osc.rs`. Approach: add the two tests. Verification: both fail when `for_body`
+  classifies 66 as the default. Scheduling: before 104.11. **Done (2026-12-19).**
+  `padded_osc_66_keeps_the_text_sizing_cap` and
+  `osc_66_split_across_writes_keeps_the_text_sizing_cap`. The behaviour was already correct.
+- **104.C7 — Block spans are dropped when the row keys do not match the line count.** Surface:
+  104.12. `VisibleRowKeys` falls back to `none()` when `row_keys.len() != line_count`, and
+  `none()` ignores spans, so a frame in that state draws blocks as plain spaces. Impact: blocks
+  missing for a frame, or permanently if a path always hits the fallback. Scope:
+  `freminal/src/gui/terminal/widget.rs` (where keys and spans are passed) and
+  `shaping/row_keys.rs`. Approach: in 104.13, find when the fallback fires on real frames; make
+  the spans independent of the row keys (or carry their own line index) so the fallback costs
+  cache reuse, not blocks. Verification: a test that shapes a window whose row keys fall back
+  and still gets the block runs. Scheduling: 104.13. **Done (2026-12-19) in 104.13**
+  (`d464e77b`): a row-key fallback keeps the spans and drops only the epochs.
+- **104.C8 — Fractional text with an explicit width shrinks when it already fits.** Surface:
+  104.18b (R1). `BlockGlyphs` (`freminal/src/gui/renderer/vertex/block_glyphs.rs`) shrinks when
+  the text's natural columns exceed `w`, and ignores the fraction. So `n=1:d=2:w=1;Ha` (the
+  spec's quickstart example and its superscript recipe) draws at a quarter size instead of
+  half. Impact: every superscript, subscript and half-size example renders wrongly. Scope:
+  `block_glyphs.rs` and its tests. Approach: the text fits when `natural × n/d ≤ w`. Shrink only
+  past that. Horizontal alignment places the text's real rendered width inside the block, not
+  a box scaled by `n/d`. Verification: tests for `n=1:d=2:w=1;ab` (half size, full width, no
+  shrink), for `n=1:d=2:w=1;abc` (shrinks), and for the existing fraction tests. A break-check
+  restores the old condition and watches the new tests fail. Scheduling: before 104.19.
+  **Done (2026-12-19), with 104.C12.** The text fits when `natural × n/d ≤ w`. `h` places the
+  real rendered width inside the block, and `v` places the scaled line box. Without a fraction
+  both are ignored (104.C12). New tests cover `w=1;ab` at half size (no shrink, full width),
+  `w=1;abc` (shrink 2/3), and alignment of the real width. Restoring the old condition fails 4
+  tests. The ordinary-path GUI Ir is unchanged (within 0.15 %).
+- **104.C9 — A block's natural width is the sum of its code points' widths.** Surface: 104.18b
+  (R2). `freminal/src/gui/shaping/block_runs.rs` adds up `codepoint_width` over the code points.
+  So a flag counts as 4 columns, a ZWJ family as 6, and 😀︎ (VS15) as 2, and each is shrunk.
+  Impact: emoji sequences in blocks draw at half size or smaller. Scope: `block_runs.rs` (it may
+  call the `freminal-common` segmenter). Approach: measure with the cluster widths of the same
+  segmenter the buffer uses. Verification: tests for a flag, a ZWJ sequence, VS15 and VS16 text
+  in a block, and for plain ASCII and CJK. Scheduling: before 104.19. **Done (2026-12-19).**
+  `natural_columns` calls `Segmenter::segment_scaled`, as the handler does, with no previous cell
+  and the block's scale. A flag and a ZWJ family each count 2, VS15 narrows to 1, and VS16 widens
+  only at `s = 1`. A test through `shaped_block_run` fails when the old sum is restored.
+- **104.C16 — Glyph advances in a block still use per-code-point widths.** Surface: the
+  104.C9 implementer. `block_run` builds `char_widths` from `codepoint_width` per code point,
+  so a flag gets `[1, 1]`, and `shaping/placement.rs` sums those widths over a cluster. It is
+  not known whether this misplaces or misfits a flag's or a ZWJ sequence's glyph inside a block.
+  Impact: possibly a wrongly sized or offset emoji in a block. Scope: `shaping/block_runs.rs`
+  and `shaping/placement.rs` where they serve blocks. Approach: test a flag and a ZWJ family in
+  `s=2` and `w=2` blocks through the block glyph path (advance, fit, pen position). If the result
+  is wrong, give block runs cluster widths from the segmenter. Verification: those tests, plus a
+  pixel check of the exerciser's emoji lines. Scheduling: before 104.19, after the buffer fixes.
+  **Done (2026-12-19).** The advance was wrong. A flag got a glyph cell width of 4, a ZWJ
+  family 8, VS15 😀︎ 2 and VS16 ❤️ 1, against 2 for 🚀, so a flag at `s=2:w=1` was drawn half a
+  cell right of centre. `block_run` now takes its `char_widths` from `Segmenter::segment_scaled`
+  (`cell_char_widths`): each cell's width goes on its first code point. Text the segmenter
+  cannot rebuild falls back to the per-code-point widths. Ordinary runs and their cache keys
+  are unchanged.
+  - Tests: the six texts at three `s`/`w` combinations, and a draw-path centring test in
+    `block_glyphs.rs` (tests only, a scope widening).
+  - Disabling the fix fails 3 tests. Ordinary GUI Ir is within +0.51 % (`scroll`, layout).
+  - The existing pixel test is fixed to one double-size `X`. Instead, the exerciser's first
+    section gains flag, ZWJ, VS16 and VS15 lines for the maintainer's visual check.
+- **104.C10 — Rule 3 instead of rule 4 on the autowrap-off, last-column path.** Surface:
+  104.18b (R3). `overwrite_last_columns` (`freminal-buffer/src/buffer/mod.rs`) calls
+  `tear_tall_blocks` without the rule-4 check. With DECAWM reset, printing in the pending-wrap
+  state on a block's lower row turns the whole block into spaces. A wide character with too
+  little room at a lower-row column does the same. Impact: a block is destroyed where the spec
+  says the cursor moves past it. Scope: `buffer/mod.rs`, `buffer/multicell/mod.rs` and tests.
+  Approach: apply the same rule-4 decision the other insert paths use (move past the block,
+  then wrap or clamp). Verification: end-to-end tests for both reproductions, with DECAWM on and
+  off. Scheduling: before 104.19. **Done (2026-12-19).** The new `overwrite_meets_lower_row_block`
+  checks the clusters the last-column path would draw. If they would land on a lower row of a
+  block, the text wraps to the next line whatever DECAWM says, the same outcome
+  `resume_past_block` already gives when there is no room after a block. The decision lives in
+  `draw_over_last_columns_if_off`, called from both sites in `insert_clusters`. In freminal LF and
+  CUD clamp to the last column, so the tests reach the pending-wrap state with DECSC/DECRC. Both
+  reproductions are tested with DECAWM on and off, and both tests fail when the check is
+  removed.
+- **104.C11 — VS16 and SARA AM widen an `s=1` natural block only when they arrive in the same
+  write.** Surface: 104.18b (R5). `segment_scaled` gates width effects on the scale. A later
+  write goes through `attach_to_block` (`freminal-buffer/src/buffer/attach.rs`), which never
+  widens a block. So the same text gives two widths depending on how the application split its
+  writes. F104.7 also describes the gate as "s > 1 or explicit w", which does not match the code.
+  Impact: a width that depends on write boundaries. Scope: `attach.rs`, the segmenter gate if
+  needed, and tests. Approach: one rule for both paths. The rule is R104.15: only `s > 1`
+  counts as scaled, so `s = 1` blocks with no explicit `w` widen, with or without a fraction. Correct F104.7 to match. Verification: tests that write the base and the
+  selector in one sequence and across two, and get the same cells. Scheduling: before 104.19.
+  **Done (2026-12-19).** `attach_to_block` widens a one-column, one-row block of natural width
+  to two on a later VS16 or SARA AM / LAO AM, through the ordinary widening path. The next
+  cell is overwritten and the cursor advances. At the last column the text wraps, or with
+  autowrap off is drawn over the last two columns. The call returns `JoinedBlock`, so REP does
+  not repeat it. An end-to-end test compares whole screens for one write and for two: VS16 and
+  SARA AM, three fraction forms, mid-line, and the last column with autowrap on and off.
+  `only_a_scale_above_one_counts_as_scaled_so_a_fraction_alone_still_widens` pins R104.15.
+  Explicit-width and `s > 1` blocks never widen. Removing the fix fails 9 tests.
+- **104.C12 — Vertical alignment applies without a fraction when text is shrunk.** Surface:
+  104.18b (R6). The spec says alignment applies only when `n < d`. The test
+  `shrinking_keeps_the_vertical_alignment` pins the opposite. Scope: `block_glyphs.rs` and its
+  tests. Approach: without a fraction, shrunk text sits at the block's top, the position the
+  defaults give, whatever `v` and `h` say. Verification: replace the test with one asserting
+  that `v` is ignored without a fraction. Scheduling: with 104.C8. **Done (2026-12-19)** in the
+  same commit: `alignment_is_ignored_without_a_fraction_even_when_text_is_shrunk`.
+- **104.C13 — The CPR detection test does not send the spec's probe.** Surface: 104.18b (R7).
+  `tests/text_sizing.rs` sends CR then `s=2:w=2`. Its name says the block moves "not at all",
+  but it asserts that it moves. Scope: that test. Approach: send the spec's exact sequence (CR,
+  CPR, OSC 66 `w=2` with a space as text, CPR, OSC 66 `s=2` with a space, CPR) and assert columns 1, 3 and 5 in the replies. Verification:
+  the test fails when the `s` key is ignored. Scheduling: before 104.19. **Done (2026-12-19):**
+  `the_spec_cpr_probe_reports_columns_one_three_and_five`.
+- **104.C14 — A width-changing reflow that erases a block without its top row is untested.**
+  Surface: 104.18b (R10). `multicell/resize.rs` blanks every block that is not sound, including
+  one whose top row was evicted. That follows R104.7, but no test covers it. Scope: tests in
+  `resize.rs`. Verification: a test where a block's top row is evicted, the width changes, and
+  the remaining rows become default blanks. Scheduling: before 104.19. **Done (2026-12-19).**
+  The test is in `resize.rs`, and it fails when `erase_unsound_blocks` returns early.
+- **104.C17 — A wide character with no room beside a tall block is dropped (autowrap on).**
+  Surface: the 104.C10 implementer. The first wrap lands on a block's lower row.
+  `resume_past_block` then forces a second wrap with the same start column, and
+  `wrap_unless_stalled` reads that as a stalled wrap and drops the glyph. Impact: lost text.
+  Scope: `freminal-buffer/src/buffer/mod.rs` (`last_wrap_start` handling) and tests. Approach:
+  reset the stall guard when the text moves past a block, so only a real stall drops a glyph.
+  Verification: an end-to-end test where a wide character wraps onto a block's lower row and is
+  drawn after the block, with the stall-guard tests still passing. Scheduling: before 104.19,
+  with 104.C16. **Done (2026-12-19).** The guard is reset after a forced wrap past a block, but
+  only `height + 1` times per `insert_clusters` call (`forgive_forced_wrap`). An unconditional
+  reset loops forever on a row that cannot scroll, with a lower block row in the way. A call
+  therefore wraps at most `text.len() + height + 2` times. That covers every legitimate case,
+  because each wrap that scrolls moves the blocks up and off the screen within `height` wraps.
+  Tests:
+  - the reproduction;
+  - 2000 wide characters beside a block in a region that does not scroll, which ends with the
+    block intact.
+
+  Disabling the forgiveness fails the reproduction. Removing the budget makes the worst-case
+  test hang. Ordinary Ir is within +0.3 %.
+- **104.C18 — Placing blocks can loop for a long time on crafted input.** Surface: 104.19 (R1).
+  Each block in `insert_multicells` (`buffer/multicell/mod.rs`) gets its own step budget of
+  `(W+1)(H+1)`. The trigger: the cursor below a scroll region, and a wall of `s=2` blocks on the
+  last two rows. Then `make_room_below` cannot scroll, rule 4 walks the wall, and the wrap
+  returns to the same row, so every block spends the whole budget. A 4.3 KB sequence costs
+  about 4096 × (W+1)(H+1) passes: seconds of PTY-thread stall, repeatable. Scope:
+  `multicell/mod.rs` and tests. Approach: one budget shared by the whole call, plus discarding a
+  block at once when a pass returns to a (row, column) it already tried. Verification: a
+  worst-case test (the wall, 4096 blocks) that finishes in bounded work, plus the existing
+  placement tests. Scheduling: before the final review. **Done (2026-12-19).** One budget of
+  `(W+1)(H+1)` passes covers the whole `insert_multicells` call, and once it runs out the
+  remaining blocks are discarded. `place_multicell_block` also discards a block as soon as a
+  pass returns to a (row, column) it already tried. The tried set is cleared when the screen
+  scrolls: `make_room_below` and `skip_past_block` return a `ScreenMotion`. The worst-case test
+  (a 200×40 wall and 4096 blocks) takes 0.018 s, against 9.1 s before.
+- **104.C19 — Drawing cost grows with the length of a block's text.** Surface: 104.19 (R2). A
+  `w≠0` block keeps up to 4096 bytes. Every row slice emits every glyph, and each glyph is
+  rasterised at the unshrunk size. A screen of `w=1` blocks with 4096-byte text emits
+  millions of instances per frame. One `s=7` block of shrunk CJK can overflow the atlas and
+  clear it every frame. Scope: `renderer/vertex/block_glyphs.rs`, `shaping/block_runs.rs`.
+  Approach: rasterise at the drawn size (`max(1, round(size_px × shrink))`), and drop glyphs
+  narrower than one pixel. Glyphs drawn per slice are then bounded by the block's pixel width.
+  Verification: a test bounding the instance count of a 4096-byte block, the fit and alignment
+  tests, and ordinary-path GUI Ir. Scheduling: before the final review. **Done (2026-12-19).**
+  Glyphs are rasterised at `max(1, round(size_px × shrink))`. `shaped_block_run` drops glyphs
+  under one drawn pixel, together with their marks, once per line-cache miss, and keeps at most
+  8 marks per base (`MAX_ATTACHED_GLYPHS`, so a stack of zero-advance marks is bounded too).
+  - Bound: instances per slice are at most the block's width in pixels × 9. A 4096-byte `w=1`
+    text at `s=2` draws nothing. The atlas is not cleared and holds at most 4 entries.
+  - Shaping was already bounded: one template per distinct text, shared by every row.
+  - Removing the filter fails 3 tests. Rasterising at the unshrunk size fails 2.
+- **104.C20 — A whole block is shaped with the font of its first character.** Surface: 104.19
+  (R3). `block_run` picks one face for the block. In `w=4;Hi 😀` or `w=3;A日本`, characters
+  that face lacks draw as `.notdef`. Scope: `shaping/block_runs.rs` (and block drawing if a block
+  carries several runs). Approach: split the block's text into one run per face, as ordinary
+  rows do, all in the same block frame. Verification: mixed-script and emoji tests (each glyph
+  from a face that has it), and the existing block tests. Scheduling: before the final review.
+  **Done (2026-12-19).** `block_runs` splits a block's text into one run per face. As in
+  ordinary rows, each cell's face comes from its first code point. All runs share one frame
+  through `offset_columns` and `trailing_columns` on `BlockPlacement`, and the shrink is
+  computed over the whole block. Only the last run reports the block's columns to
+  `run_col_count`, so backgrounds and decorations are drawn once. `Hi 😀!` gives three runs
+  (Primary, Emoji, Primary) with the emoji drawn as the colour glyph. Merging the runs back
+  into one fails 3 tests.
+- **104.C21 — The block-text budget is never given back.** Surface: 104.19 (R4). Every block
+  text over the inline size, and every mark attached to a block, interns a new entry in the
+  256 KiB multicell budget of the cluster table, and nothing frees it. After about 13 000
+  updates of a 20-byte `w≠0` clock, every later long `w≠0` sequence is silently dropped for the
+  session. Scope: `freminal-buffer` cluster table and its owner. Approach: reclaim unused
+  entries: mark the entries live rows use (screen, scrollback, compact rows) and sweep at idle
+  and on RIS and ED 3, or keep reference counts. Stop and report if this needs an
+  architectural change. Verification: a test that rewrites a long block many times past the
+  budget and still draws, plus the compaction round-trip tests. Scheduling: before the final
+  review. **Investigated (2026-12-19); raised with the orchestrator.**
+  - The cluster table is append-only by design ("never shrinks"), so ordinary clusters have the
+    same limit. Their fallback is U+FFFD, while a block's text vanishes.
+  - Cluster ids live in live cells, `CompactRow` bytes, LZ4-compressed scrollback, snapshots
+    the GUI holds, and saved state. The table is shared with the GUI through `ClusterTableView`.
+  - A correct sweep must decompress all compressed scrollback and coordinate with
+    GUI-held snapshots. That is an architectural change, so it was not implemented.
+  - Options:
+    - (a) Reference counts or a generation mark at the idle tick, with a decompress pass and a
+      GUI snapshot epoch.
+    - (b) Block text in its own table, reclaimed on RIS, ED 3 or empty scrollback. This does
+      not fix a long session.
+    - (c) A per-pane cap with an eviction policy for `w≠0` texts.
+  - **Closed (maintainer, 2026-12-19): documented; reclamation moved to Task 193.** The limit,
+    including the long-running clock case, is documented in the `intern_multicell` comment,
+    `KITTY_PROTOCOL_REFERENCE.md`'s differences list and `docs/kitty-protocols.md`. Task 193 is
+    an enriched stub in `PLAN_VERSION_130_4.md`, listed in `MASTER_PLAN.md`.
+- **104.C22 — A scroll with DECLRMM marks every row it touches as holding tall blocks.**
+  Surface: 104.19 (R5). `Row::cells_mut` (`row.rs`), used only by the column-copy scroll in
+  `scroll.rs`, sets the marker to `Tall` unconditionally. Those rows then take the cold block
+  paths for ever. Scope: `row.rs`, `scroll.rs`. Approach: derive the marker from the copied
+  cells, or from the source rows. Verification: a test that the marker stays `Absent` after a
+  DECLRMM scroll of plain rows, and the block scroll tests. Scheduling: before the final review.
+  **Done (2026-12-19).** `cells_mut` is replaced by `Row::put_cell`, which raises the marker only
+  as far as the cell needs. There are tests for plain rows (marker stays `Absent`) and for rows
+  that receive a block cell.
+- **104.C23 — SU on the full screen does not move blocks into the scrollback.** Surface: 104.19
+  (R6). SU is exempted as if its rows went to history, but `scroll_slice_up` drops the top
+  row, so a tall block keeps only its lower rows. That state is tolerated (eviction produces
+  it too), but the reference and a comment say these scrolls move blocks "partly into
+  scrollback". Scope: the comment in `multicell/mod.rs`, `KITTY_PROTOCOL_REFERENCE.md`, a test.
+  Approach: correct the wording and pin the behaviour. Verification: the test. Scheduling:
+  before the final review. **Done (2026-12-19).** The comment is corrected. Two tests pin the
+  behaviour: LF keeps a block whole, with its top row in the scrollback, and SU leaves only the
+  block's lower rows.
+- **104.C24 — Smaller review items (104.19 R10–R14).**
+  - R10: the test helper's `split: bool` becomes a two-value enum.
+  - R11: `MAX_OSC_TEXT_SIZING_BYTES` refuses a zero-padded selector with long metadata and full
+    text. Give the cap slack for the selector, and add a test.
+  - R12: blocks and ordinary text wrap at different columns when DECLRMM is on and the cursor
+    is right of the right margin. Check xterm's rule and make both follow it. If ordinary text
+    is the one that is wrong, that is pre-existing: fix it here if it is local, otherwise record
+    it as its own entry.
+  - R13: segment a block's text once per cache miss, not twice.
+  - R14: test a block's cursor with a fold above it.
+
+  Scheduling: before the final review. **R10–R12 done (2026-12-19):**
+  - R10: `enum Writes { One, Two }`.
+  - R11: the cap allows a 16-byte number (`+` and 15 digits), so it is 4370 bytes. There are
+    tests for the widest accepted sequence and for padding past the allowance.
+  - R12: blocks follow xterm (`charproc.c`, `dotext`/`WrapLine`). The right margin applies
+    unless the cursor is right of it; then the line runs to the screen edge, and a wrap goes
+    to the left margin. Three tests.
+
+  **R13 and R14 done (2026-12-19), with the GUI fixes:**
+  - R13: the text is segmented once, in `block_runs`. `natural_columns` is gone.
+  - R14 found a real bug. `snapshot_cursor_block` mapped the cursor through
+    `flat_window_start`, which is right only at scroll offset 0, so a scrolled-back view looked
+    up the wrong block. It now uses the live window row, as `coords::cursor_buffer_row` does.
+    The tests cover a fold above (0 and 3 extra rows) and scroll offsets 0 and 4.
+
+  Ordinary GUI Ir after the GUI fixes is within 1 % (`fgwarm` +0.42 %, layout).
+- **104.C25 — Ordinary text right of the right margin wraps at the margin (pre-existing).**
+  Surface: 104.C24 R12. xterm's `dotext` uses the screen's last column as the right edge while
+  the cursor is right of the right margin ("the right-margin is ineffective until the text
+  (may) wrap and get within the margins"). `insert_clusters` (`buffer/mod.rs`) wraps at the
+  margin whenever DECLRMM is on, and `writing_outside_the_margins_cannot_reach_the_screen_edge`
+  (`reverse_wrap_tests.rs`) pins that. Blocks now follow xterm, so the two disagree. Impact: rare
+  (DECLRMM with the cursor right of the margin), but text and blocks wrap at different columns.
+  Scope: the line bounds in `insert_clusters`, and that test. Approach: use the same bounds as
+  `multicell_line_bounds`, and reverse the test to xterm's behaviour. Verification: the
+  reverse-wrap tests, the vttest suite, and ordinary insert Ir within 1 %. Scheduling: Task 104,
+  after 104.C19–C20, so blocks and text agree before merge. **Done (2026-12-19).**
+  - `Buffer::wrap_bounds_at(x)` is now the one rule for text and blocks;
+    `multicell_line_bounds` is gone.
+  - After a wrap, the text continues within the margins, so a wrap from right of the margin
+    lands on the left margin (`WrapLine`).
+  - Two expectations changed, both to xterm's behaviour:
+    - `writing_outside_the_margins_cannot_reach_the_screen_edge` became
+      `writing_right_of_the_right_margin_runs_to_the_screen_edge_then_wraps_to_the_left_margin`;
+    - `rep_after_a_text_only_widen_repeats_a_narrow_cell` now ends in pending wrap at the
+      screen edge.
+  - The vttest suites are unchanged. Ignoring the cursor-right-of-margin case fails 3 tests.
+    Ordinary insert Ir is within 0.01 %.
+- **104.C26 — The column just after the right margin cannot be told from a pending wrap.**
+  Surface: the final review (R1). freminal stores a pending wrap at the right margin as
+  `x == right + 1`, and a CUP to that column gives the same state. `wrap_bounds_at` must
+  therefore treat it as the margin span. With `CSI ?69h`, `CSI 4;5s`, `CSI 1;6H`, `a`, xterm
+  prints at (0, 5) (`cur_col > rmargin`) and freminal wraps to (1, 3). This holds for text and
+  blocks alike. Impact: rare (DECLRMM, a cursor moved to exactly that column, then printing).
+  Scope: the cursor model in `freminal-buffer` — a pending-wrap flag separate from the column,
+  as xterm keeps one. That touches every cursor and wrap path, so it is not local. Approach: add
+  the flag, then make `wrap_bounds_at` use `x > right` for a cursor that is not pending wrap.
+  Verification: the pin tests added with the final-review fixes, reversed to xterm's result,
+  plus the reverse-wrap and vttest suites. Meanwhile the DECSLRM reference and the changelog say
+  "two or more columns right of the margin".
+  - A related gap from the same missing state: `last_wrap_column` (`attach.rs`) looks for the
+    previous cell at the end of a wrapped row using the margin, because the buffer does not
+    record where the previous row's write started. A line that started right of the margin,
+    wrapped, then got VS16 or SARA AM as the next row's first character misses its cell. The
+    same-row case is fixed (final review R2). A row-level record of the wrap column, or the
+    pending-wrap flag, would close both.
+
+  Scheduling: raised with the orchestrator for a home (a later task: it is a cursor-model
+  change, not text sizing). **Closed (maintainer, 2026-12-20): moved to Task 194**, "Pending-Wrap
+  Cursor State", a stub in `PLAN_VERSION_130_4.md` covering both cases and naming the pinning
+  tests, and listed in `MASTER_PLAN.md`.
+- **104.C27 — `ShapedRun` grew past a cache line.** Surface: the final timed gate. The block
+  field took `ShapedRun` from 64 to 112 bytes. Its hot fields now straddle two cache lines, so
+  `build_bg_instances_all_rows/200x50_sparse_1` is +4.8 % with ASLR off at flat Ir. That is
+  under the 5 % line, but the cause is real. Impact: a few percent on background building for
+  sparse frames. Scope: `freminal/src/gui/shaping.rs` (`ShapedRun`), `shaping/block_runs.rs`
+  (`ShapedBlock`, `BlockPlacement`), and `renderer/vertex.rs`. Approach: bring `ShapedRun` back
+  to 64 bytes. Options are narrower integer fields in `BlockPlacement`/`ShapedBlock`, block data
+  moved behind a per-line side table, or reordering so the hot fields share the first line.
+  Boxing `ShapedBlock` alone did not help. Verification: `size_of::<ShapedRun>()` asserted, plus
+  the `bg_partial_dirty` and `bg_decorated` rows with ASLR off and environment padding varied.
+  Scheduling: raised with the orchestrator. The recommendation is a follow-up inside Task 104
+  before merge if the maintainer wants the last few percent; otherwise accept it as within the
+  threshold. **Closed (maintainer, 2026-12-20): accepted as an explained residual.**
+  `ShapedRun` went from 64 to 112 bytes, and `build_bg_instances_all_rows/200x50_sparse_1` is
+  +4.8 % with ASLR off at flat Ir. That is under the 5 % line and needs no change.
+- **104.C28 — PR #670 review threads.** Surface: the automated review of PR #670. Each thread
+  was checked against the code. Scope and dispositions:
+  - Real bugs, each fixed with a regression test that fails before the fix:
+    - An atlas reset in the middle of a block run leaves the run's earlier glyphs with stale
+      UVs (`atlas.rs`, `block_glyphs.rs`). The ordinary foreground path is checked for the same
+      hazard.
+    - A VS16 or SARA AM widening a cell over a tall block's top-left orphans the lower row
+      (`attach.rs`, the `Widened::Cell` arm).
+    - A block moved upward without a scroll skips the DECDWL/DECDHL check on its destination
+      rows (`multicell/mod.rs`).
+    - A block glyph spanning two columns takes one colour, so selecting, or putting an extra
+      cursor on, only its second column does not recolour it (`block_glyphs.rs`).
+  - Flaky: the 3 s wall-clock assertion in `tests/text_sizing.rs` becomes a deterministic work
+    bound.
+  - Test strengthening: the block pixel test compares against the same block geometry with
+    blank text.
+  - Declined: structured results from the new `Row` mutations. They follow the existing `Row`
+    convention (`replace_cell_text`, `blank_cell` and `narrow_wide_head` return `bool` on
+    `main`, and erase/insert/clear return `()`). Each sets the row's `dirty` flag, and damage
+    comes from the per-row content epochs computed at flatten, not from mutation results.
+  - Docs: the `s*w` width in `text-and-width.md`, the `w=0` cursor advance in `osc-66.toml`,
+    the metadata delimiter and the 4370-byte body cap in the kitty reference (and the 104.4
+    note), and the SD difference from kitty in section 7f of `test-scripts/text_sizing.sh`.
+
+  Verification: the new tests, the full suite, the gl-pixel suite, and callgrind on block
+  emission, the ordinary foreground and the text insert path against `main` `c4a1a6e3`.
+  Scheduling: inside Task 104, before merge. **Done (2026-12-20):**
+  - Atlas reset (`c716d5f7`, `2c13540c`). The hazard also hit the ordinary path and predates
+    Task 104: growth, shelf eviction or a clear during a build left earlier instances with stale
+    UVs. The atlas now carries a layout epoch. `build_foreground_instances` builds again, at
+    most twice more, when the epoch moved. Each pane owns its atlas, and every build rewrites
+    all its instances, so nothing outside one build can hold stale UVs.
+  - Colour split (`2c13540c`): one instance per stretch of the same colour, one when uniform.
+  - Pixel test (`f1e7450a`): fails with block glyph emission disabled.
+  - Buffer (`386119ec`):
+    - `place_widened` tears tall blocks for all three widen sites.
+    - The DECDWL/DECDHL check covers the moved-up extent.
+    - A test-only pass counter replaces the 3 s clock assertion.
+  - Each new test failed before its fix. Ir: ordinary and uniform-block modes are within 0.25 %
+    of `8392916c` (block emission within 0.65 %, run to run), and the buffer driver is within
+    0.003 %.
+- **104.C29 — PR #670 full review threads.** Surface: the automated full review of PR #670.
+  Each thread was checked against the code:
+  - Lower-row skipping wins over the top-row overwrite rules. The spec ranks them the other way.
+  - ICH applies the deletion-end cut to blocks.
+  - The column-confined scroll path skips the destination-row DECDWL/DECDHL check.
+  - The final rebuild pass can still return stale atlas UVs.
+  - A URL inside a block that is followed by more text goes undetected.
+  - The compact width is silently clamped to `u32::MAX`.
+  - Docs: the reference history note, and the `--no-clear` scroll in the exerciser.
+  - Declined: underscore emphasis in this file. The repository's `lint-markdown` (MD049,
+    `consistent`) rejects it, because the file's other emphasis spans use asterisks, and
+    changing them all would reformat the whole plan document.
+
+  Verification: a regression test per bug that fails before the fix, callgrind on the buffer
+  and GUI drivers against `main` `c4a1a6e3`, and the full suite. Scheduling: inside Task 104,
+  before merge. **Done (2026-12-20):**
+  - Buffer (`4bdb7e67`):
+    - A block is skipped only when it is touched below its top row and the incoming rectangle
+      does not cover that top row; ordinary text already followed the same precedence.
+    - ICH and IRM insertion cut only before the cursor; DCH keeps both cuts.
+    - A column-confined DECLRMM scroll checks the rows the block lands on.
+    - A URL match ending inside one entry takes the entry whole, which is one link for a block.
+    - The compact width is capped at 65,535, the PTY's `u16` column limit: `from_bytes` rejects
+      wider, `Row::compact` keeps a wider row live, and `from_row` debug-asserts the cap.
+      `CompactRow` keeps its size and ordinary rows their bytes.
+    - Three emulator tests that encoded the old ICH and skip behaviour now follow the spec's
+      precedence.
+  - Atlas (`28514dee`): the third foreground pass pins the layout. Shelves touched since the
+    pin are not evicted, and growing or clearing is refused, so a glyph that cannot be placed
+    is dropped. The retries are out of line, and a stable frame pays one compare.
+  - Docs: the reference history note and the exerciser's `--no-clear` scroll.
+- **104.C30 — Findings from the maintainer's visual run (104.18).** Surface: the maintainer ran
+  `test-scripts/text_sizing.sh` under the `cdaebf4c` release build.
+  - Selecting a block works only from its top row, and the highlight never spans both rows.
+    Q104.10 is revised: any covered cell selects the whole block.
+  - `s=2` with a VS16 heart draws at about half the rocket's size.
+  - Shrunk text sits at the top of its block instead of being centred vertically.
+  - Exerciser cosmetics: the page 2 labels collide, and on pages 6a and 7f the cursor is left
+    over the title.
+
+  Verification: tests for the selection copy and highlight, the block width and glyph extent,
+  and the shrink centring; callgrind with the C29 gates. Scheduling: inside Task 104, before
+  merge. **Done (2026-12-20):**
+  - Selection (`e3618881`): the copy writes a block's text once, where the selection first
+    reaches it in reading order. The GUI widens the highlight to the block's rectangle with one
+    shared function, and damage covers the widened rows. Both sides stay linear in the number
+    of blocks: the copy uses a set, and the highlight uses a sorted slice list searched per
+    cell. A fully selected 200x60 screen of single-cell blocks costs 4.02 times the 100x30 one,
+    down from 15.3 times.
+  - Shrunk text is centred vertically (`863970f8`), confined to the shrink path.
+  - The VS16 heart is not a bug. The spec's VS16 rule widens only "a single, unscaled cell",
+    as TS30 and R104.15 record, so a heart at `s=2` is a 2x2 block drawn at half the rocket's
+    size. The exerciser's page 1 expected 4x2 and is corrected, and tests pin the width and face
+    (`25829dea`).
+  - Exerciser: the page 2 labels are spaced, and pages 6a and 7f leave the cursor below their
+    content.
+  - Gate for C29 and C30 together, callgrind against `main` `c4a1a6e3` at `e3618881`:
+    - Buffer driver: the same figures as before C29 (`ascii` +0.75 %, `combining` +1.07 %, ICH
+      −11 %, scroll modes −41 % to −59 %).
+    - GUI driver: every ordinary mode is within ±0.6 % (`fg` −0.06 %, `fgwarm` −0.20 %,
+      `partial` +0.30 %, `scroll` +0.29 %, `cold` −0.29 %).
+- **104.C31 — Findings from the maintainer's re-run.** Surface: the re-run of
+  `test-scripts/text_sizing.sh` at `9479e2bf`.
+  - A selection that starts inside a block disappears on release, though dragging from outside
+    keeps it.
+  - Partial selection inside an explicit-width block is not possible. That is the spec's model,
+    so it is explained, not changed: with a non-zero `w`, "the resulting multicell contains all
+    the text in the escape code", and the spec tells programs to "split up the text into chunks
+    that fit in `w` cells and send one escape code per chunk". Kitty's documentation says
+    nothing about selecting multicell characters. `docs/kitty-protocols.md` gains one sentence.
+  - Stale pixels, cut-off emoji from page 1, showed for a few frames on page 8 and cleared when
+    the window lost focus. Probably a damage or present-region gap; root-caused under
+    `freminal-damage-model`.
+
+  Verification: tests for drag-in-block release, a click, word and line selection on a block,
+  copy-on-select and PRIMARY; a regression test reproducing the stale pixels; callgrind on the
+  buffer and GUI drivers against `main` `c4a1a6e3`; the full suite. Scheduling: inside Task
+  104, before merge. **Done (2026-12-20):**
+  - Selection (`ccc33d75`). The cause was not the endpoints: the GUI never normalises them to
+    a block, and a drag that crosses a cell inside a block survives release, sending one
+    PRIMARY/copy request. A press that never left its cell is already a one-cell range, and
+    the 104.C30 expansion widened it to the whole block, so it looked selected until release
+    cleared it as a click. A one-cell selection now claims no block; the whole block shows
+    once the drag crosses a cell. Tests cover press-only, a cross-cell drag, a click, word
+    selection and line selection.
+  - Stale pixels: no freminal cause was found with truthful buffer ages. A read-only audit
+    and a replay of page 1, the page clears and page 8 through the damage path show the
+    damage union covers every row page 1 drew a block on. A row-level model of buffer ages 2
+    and 3 matches a full repaint. The likely causes are the driver's buffer age or the
+    compositor. The audit's gaps are fixed:
+    - A failed swap was recorded as presented, so the buffer-age union could describe a frame
+      that never reached the screen. It now invalidates the history, and the next frame
+      presents in full (`3a6e6517`, pre-existing, with a changelog fragment). Classified
+      global: the back buffer's contents are unknown.
+    - An `s=1` explicit-width block on a DECDWL row could draw past the pane, and the cursor
+      damage rect was clamped only on the left and top. Both are clipped to the pane
+      (`bf041fcf`).
+    - A glyph the pinned atlas pass drops stays missing until its row changes. Its row is drawn
+      as background that frame, so no stale pixels: the 104.C29 trade-off, unchanged.
+  - Diagnostics for the maintainer's machine: a `frame-profiling` build's
+    `buffer_age_histogram` (an age of 3 or more just before the glitch points at the driver),
+    "swap failed" warnings in the log, whether the fragments sit at page-1 or page-8
+    positions, and a screenshot taken without changing focus.
+- **104.C32 — PR #670 threads on `9479e2bf`.** Surface: the automated review.
+  - `Row::place_multicell_block` let an overflowing `col + columns` pass its guard;
+    `place_wide_pair` had the same `col + 2`. Real input cannot reach it (the PTY caps the width
+    at 65,535), but production code must not panic.
+  - The test harness's `with_double_block` dropped format marks outside the block.
+  - The 104.C29 atlas test passed if the pinned pass drew nothing.
+
+  Verification: tests that fail before each fix. Scheduling: inside Task 104. **Done
+  (2026-12-20):** `checked_add` in both guards, refusing before any change (`0baba520`); tags
+  outside the block are kept and rebased, and each frame of the atlas test must draw
+  (`bf041fcf`).
+- **104.C33 — A third click on a multi-column word only dismisses the word selection.**
+  Surface: the 104.C31 implementer. The second click's word selection is still active when the
+  third press lands, and the press handler's "a selection exists, so clear it" branch runs
+  before click counting, so line selection is reachable only after a one-column word. Ordinary
+  text behaves the same, so it predates Task 104. Impact: triple-click line selection mostly
+  does not work. Scope: the press handler in `freminal/src/gui/terminal/input.rs`. Approach:
+  count clicks before deciding to clear. Verification: the pinning test reversed, plus the
+  selection suite. Scheduling: moved to Task 203, "Triple-Click Line Selection on Wide Words"
+  (v0.13.4), which cites the pinning test
+  `a_third_click_on_a_block_dismisses_the_word_like_it_does_for_text`.
+- **104.C34 — Artifacts under load.** Surface: the maintainer's run of `3dfbf353`. As soon as
+  another process loads the machine, cursor-coloured trail slivers and stale emoji fragments
+  stay on screen across pages, and any focus change clears them. So they are stale back-buffer
+  content that a full repaint fixes. Impact: visible garbage during ordinary use. Scope: the
+  GUI damage derivation and the windowing present region. Approach: root-cause with a seeded
+  stress reproduction (skipped snapshots, buffer ages 1 to 4, cursor-only and blink frames,
+  block and emoji edits, the cursor trail), tested at row and pixel level. Candidates: A, the
+  cursor's drawn extent missing from its change check; B, the atlas dropping glyphs in the
+  pinned pass; C, a glyph, background or cursor quad drawing outside its damage rect. No
+  fallback to `Full` unless the trigger is global under the damage model. Verification: a
+  reproducer that fails before the fix, run against `main` `c4a1a6e3`, `9479e2bf` and HEAD;
+  callgrind against `main`; the full suite. Scheduling: inside Task 104, blocking the merge.
+  **Done (2026-12-20):**
+  - Root cause (pre-existing; the same code is on `main`): while echo is off (the exerciser's
+    silent read at each prompt), the GL cursor was hidden and egui painted the password lock
+    at the trail-interpolated cursor position, in the warning yellow, with no damage. Every
+    glide step left a lock in whichever back buffer it was painted into, and later partial
+    presents sliced it. The fragments' fill (`#f9e2af`, the theme yellow, not the cursor colour)
+    and anti-aliased edges matched the lock in all three captures, and with the trail off they
+    did not appear. The lock also ignored scrolling, folds and the cursor row leaving the view.
+  - Fix (`22f584a1`): the lock is a cursor appearance. It takes the cursor's position and
+    visibility rules, its painted extent (the glyph's advance and ink bounds) is the drawn
+    cursor quad, and the existing cursor damage covers its old and new positions through the
+    buffer-age history. Tests for the glide, a scroll offset, a fold, the cursor row off
+    screen, and the ink bounds at scale 1 and 2.
+  - Found on the way, each with a test that fails before its fix:
+    - A frame egui laid out twice kept only the second pass's damage (`aacb1eae`,
+      pre-existing; it did not fire in the captures).
+    - A failed swap followed by a frame with no damage left the screen stale (`241148b6`).
+    - A command-block gutter strip kept its old colour when a command finished
+      (`22f584a1`), and a duration label that appeared or went away was not damaged (the
+      following commit); both pre-existing.
+  - Audit of the other overlays painted over the terminal surface: the bell flash, search
+    overlay, link tooltip and progress bar are covered by damage, with guard tests for the
+    progress bar and gutter.
+  - An independent review of the round found 14 items, all fixed in the next commit:
+    - the atlas retry mapped dropped screen rows to the wrong snapshot rows under folds;
+    - a swap that kept failing retried at full speed (it now backs off to 1 s);
+    - a repaint delay asked for in an earlier layout pass was lost;
+    - the lock was placed from the pane-clamped rect (latent with the bundled font);
+    - turning the gutter off fell back to a full repaint;
+    - nits: allocations, comparison cost, headers and test units.
+  - A seeded damage stress model (snapshot skips, buffer ages 1 to 4, failed swaps, blink and
+    glide) and atlas texture tests stay as guards (`41e89926`, `22f584a1`). The
+    `frame-profiling` build logs presents, pane damage, buffers, builds, paints and repaint
+    needs.
+- **104.C35 — PR #670 threads on `3dfbf353`.** Surface: the automated review.
+  - The text-sizing copy paragraph in `docs/kitty-protocols.md` promised that any part of a
+    block copies its text once, but a block whose top row has been evicted copies nothing.
+  - The buffer-age damage test skipped `FrameDamage::None` frames without checking that the
+    presented content still matched, so a wrongly unchanged page would pass.
+
+  Verification: the docs state the exception; the strengthened test fails when a step wrongly
+  reports no damage. Scheduling: inside Task 104. **Done (2026-12-20):** the exception is in
+  the docs and the test checks frames with no damage (`41e89926`, `b507e19f`).
+- **104.C36 — The glyph atlas can drop glyphs and never retry them.** Surface: candidate B of
+  the 104.C34 investigation. When the atlas is out of room, an unpinned pass evicts a shelf
+  before trying to grow, possibly one the same pass used, so passes can ping-pong. The final
+  pinned pass then drops what it cannot place, and the row baselines advance, so the dropped
+  glyphs are not drawn until their rows change. Impact: missing glyphs on a page that brings
+  many large glyphs at once. The production atlas size hides it in tests, but a 64 px atlas
+  drew 46 of 420 glyphs. Scope: `freminal/src/gui/atlas.rs` and the foreground build's
+  baselines. Approach: grow before evicting a shelf used in the current pass, and rebuild the
+  rows whose glyphs were dropped on a later frame, bounded rather than `Full`. Verification:
+  the small-atlas reproducer, failing before the fix; the existing atlas tests; callgrind.
+  Scheduling: inside Task 104. **Done (2026-12-20, `22f584a1`):** an unpinned pass grows before
+  evicting a shelf it used, and rows the pinned pass dropped are rebuilt on the next frame
+  while each retry places more glyphs; a set that can never fit stops retrying. A 64 px atlas
+  now draws all 420 glyphs of the test page.
+- **104.C15 — kitty master changes not tracked anywhere.** Surface: 104.18b (master delta).
+  Task 191's stub (`PLAN_VERSION_130_4.md`) lists only bidi and partial draw. These are missing:
+  - the rewritten IL rule, which keeps blocks partly scrolled off the screen bottom (conflicts
+    with F104.9);
+  - spacing marks widening a cell up to 4 columns, which conflicts with `CellWidth`'s 2-column
+    limit;
+  - ten precomposed letters becoming width 2;
+  - a variation selector after a spacing mark having no effect;
+  - Unicode 18, which belongs to the `freminal-unicode-tables` watch.
+
+  The "fractional-scale fill" item named in this plan's activation notes is not in the master
+  text, so it is struck. Partial draw would also break the model's assumption that every
+  block has a `dx == 0` cell. Scope: `PLAN_VERSION_130_4.md` Task 191 (owned by the
+  orchestrator). Approach: add the items there, together with the conflicts. Verification: the
+  stub lists every master delta. Scheduling: Task 191, at its activation, and the orchestrator
+  updates the stub when this task merges.
+  Whether partial draw folds into Task 104 is Q104.14.
+
+**Questions raised by 104.18b (for the maintainer).** All four were ruled on the same day (see
+the rulings after the list).
+
+- **Q104.12 — A combining mark leading OSC 66 text.** The spec's rule 1 says text "specified
+  via this escape code" that is a combining character is added to the existing block. Kitty
+  drops a leading mark (F104.5), and so does freminal. *Recommendation:* keep following kitty,
+  marked "(differs from spec text)".
+- **Q104.13 — A combining mark after a block's lower row.** Rule 1 takes precedence over rule 4
+  and does not depend on the row. F104.7 discards the mark, as kitty does. *Recommendation:* keep
+  following kitty, marked "(differs from spec text)".
+- **Q104.14 — Kitty 1.0 partial draw (`x`/`y`/`c`/`r`).** Task 191's stub says it "folds into
+  Task 104 if it is still open". This section says kitty 1.0 material goes to Task 191.
+  Kitty 1.0 is unreleased, and partial draw changes the block model. *Recommendation:* keep
+  Task 104 at 0.51.1, and correct Task 191's line.
+- **Q104.15 — Does a fraction make an `s=1` block "scaled"?** The spec's VS16 and SARA AM rule
+  applies to "a single, unscaled cell whose width was not set explicitly". *Recommendation:*
+  only `s` counts as scaling, which is the current same-write behaviour; 104.C11 makes the
+  later-write path agree.
+
+**Maintainer rulings (Task 104, 104.18b), 2026-12-19.** Each adopts option (a), the
+recommendation above.
+
+- **R104.12:** a leading combining mark in OSC 66 text is dropped, as kitty does
+  (differs from spec text). Pinned by
+  `a_leading_mark_never_joins_the_block_before_the_cursor` and
+  `a_leading_zero_width_code_point_never_joins_the_cell_before_the_cursor`.
+- **R104.13:** a mark whose previous cell is a block's lower row is dropped, as kitty does
+  (differs from spec text). Pinned by `a_mark_that_lands_on_a_lower_row_of_a_block_is_discarded`.
+- **R104.14:** Task 104 stays at kitty v0.51.1, and partial draw stays in Task 191. Task 191's
+  "folds into Task 104" line in `PLAN_VERSION_130_4.md` is corrected.
+- **R104.15:** only `s > 1` counts as scaled, so an `s = 1` block with a fraction and no
+  explicit `w` widens under VS16 and SARA AM / LAO AM. 104.C11 makes separate writes do the
+  same, and its tests pin this.
 
 ## Task 102 — Kitty File Transfer (OSC 5113) (v0.13.3; decomposed 2026-12-18, not started)
 

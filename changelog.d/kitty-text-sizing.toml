@@ -1,0 +1,6 @@
+kind = "added"
+area = "terminal"
+summary = "Programs can draw larger, smaller and fractionally sized text with kitty's text sizing protocol (OSC 66)."
+details = """
+Text is drawn in a block of cells with a scale of 1 to 7, an explicit width, and a fraction with vertical and horizontal alignment, so headlines, subscripts and superscripts work. Writing over a block, the insert, delete and erase controls, scrolling and resizing handle blocks as the specification describes. Selecting a block copies its text once, and the cursor is drawn over the whole block when it sits on one. Text wider than its width is shrunk to fit, and a resize erases a block unless each of its rows keeps its columns.
+"""

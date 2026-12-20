@@ -11,6 +11,8 @@ Tasks 142–145 (unscroll, DECCARA/DECSACE, colour control and the colour stack,
 shell-integration compatibility), 180 (tab groups) and 181 (shell prompt after Reset
 Terminal) moved here from v0.13.2 on 2026-12-14, when v0.13.2 was re-scoped. Task 189 and the
 kitty 1.0 watch (Tasks 190–192, TENTATIVE) were added on 2026-12-18 from the kitty re-audit.
+Task 193 (cluster-table reclamation) was added on 2026-12-19 from Task 104's review, and Task
+194 (pending-wrap cursor state) on 2026-12-20 from its final review.
 Task 199 (wakeable PTY reader) was added on 2026-12-20 from Task 197's review (197.C2).
 Task 200 (SGR decoration completion) was added on 2026-12-20 by the maintainer.
 Task 201 (program-status attention) was added on 2026-12-20 by the maintainer.
@@ -38,6 +40,8 @@ Every task is an enriched stub, decomposed at activation.
 | 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative | kitty 1.0; 105, 135                |
+| 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | Stub      | 104                                |
+| 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Stub      | 104                                |
 
 ---
 
@@ -293,6 +297,124 @@ stack's pins).
 
 ---
 
+## Task 193 — Cluster and Block-Text Table Reclamation (stub, v0.13.4)
+
+**Goal.** Free the entries of a pane's cluster table that no row uses any more, so a
+long session never runs out of room for grapheme clusters or text sizing block text. Added on
+2026-12-19 by maintainer ruling, from Task 104's review (104.19, finding R4; entry 104.C21).
+
+**Problem.**
+
+- The cluster table (`freminal-common/src/buffer_states/cluster_table.rs`) is append-only and
+  deduplicated by design: it never shrinks.
+- Every distinct multi-code-point cluster, and every distinct block text longer than an inline
+  cluster, stays counted for the life of the pane. Block text has its own 256 KiB budget
+  (`MAX_MULTICELL_TABLE_BYTES`), and the entry count is shared.
+- When the table is full the two kinds fail differently:
+  - an ordinary cluster falls back to U+FFFD;
+  - a block's text is dropped and the block vanishes.
+- A realistic trigger: a program that redraws a 20-byte `w≠0` clock every second runs out after
+  about 13 000 distinct texts (a few hours). Every mark attached to a long block also interns a
+  whole new copy of its text.
+- Task 104 documents the limit (the code comment on `intern_multicell`,
+  `KITTY_PROTOCOL_REFERENCE.md`'s text-sizing differences list, `docs/kitty-protocols.md`).
+
+**Where ids live** (any sweep has to see all of them):
+
+- live cells;
+- `CompactRow` bytes;
+- LZ4-compressed scrollback blocks;
+- `Arc` snapshots the GUI holds, which read the table through `ClusterTableView`;
+- saved cursor and other saved state.
+
+**Likely design: option (a), reference counts or a generation mark at the idle tick.**
+
+- Mark every id that a row on screen or in the scrollback uses, and free the rest.
+- Costs:
+  - A pass that decompresses all compressed scrollback (or a per-block id summary, written at
+    compression time, so the pass can skip decompression).
+  - A GUI snapshot epoch, so an id is not reused while a snapshot that names it is still
+    held.
+  - Id reuse must not change the meaning of a cell that survives the sweep.
+- It runs on the PTY thread's existing idle tick, and must add no per-cell cost to the
+  ordinary write path.
+
+**Recorded alternatives.**
+
+- (b) Block text in its own table, freed on RIS, ED 3 or empty scrollback. Simple, but it does
+  not help a long session, and it leaves ordinary clusters unchanged.
+- (c) A per-pane cap with an eviction policy for `w≠0` texts. This needs a decision on what an
+  evicted block shows.
+
+**Open questions (decide at activation).**
+
+- Whether the sweep frees ids eagerly or only when the table is near full.
+- Whether block text should fall back to something visible, as U+FFFD does for clusters, while
+  the budget is exhausted.
+- Benchmarks: the idle compaction and compression ticks (`freminal-bench-table`) gate the sweep.
+
+---
+
+## Task 194 — Pending-Wrap Cursor State (stub, v0.13.4)
+
+**Goal.** Keep "a wrap is pending" as cursor state of its own, separate from the cursor column,
+as xterm does, so freminal can tell a pending wrap at the right margin from a cursor moved to
+the column after it. Added on 2026-12-20 by maintainer ruling, from Task 104's final review
+(entry 104.C26).
+
+**Problem.** freminal stores a pending wrap as a column one past the line end: `x == width` at
+the screen edge, and `x == right + 1` at the right margin when DECLRMM is on. With DECLRMM on,
+`right + 1` is also an ordinary column that CUP, CHA and HPA can reach, so the two states
+collide. Two cases follow.
+
+1. **The column just after the right margin.** `Buffer::wrap_bounds_at`
+   (`freminal-buffer/src/buffer/attach.rs`) treats a cursor right of the right margin as
+   printing to the screen edge, following xterm's `dotext`
+   (`right = cur_col > rmargin ? last_col : rmargin`). At `x == right + 1` it must assume a
+   pending wrap and use the margin span. So `CSI ?69h`, `CSI 4;5s`, `CSI 1;6H`, `a` prints at
+   (1, 3) in freminal and at (0, 5) in xterm. The same holds for text sizing blocks.
+2. **VS16 or SARA AM at the start of a wrapped row.** `last_wrap_column` (`attach.rs`) finds
+   the previous cell at the end of a wrapped row by assuming the row's write ran to the
+   margin, because the buffer does not record where that write started. If a line started
+   right of the margin and ran to the screen edge before wrapping, a VS16 or SARA AM arriving
+   as the next row's first character misses its cell. The one-write path handles the same text.
+   The same-row case was fixed in Task 104.
+
+**Tests that pin the current behaviour** (reverse them when this lands):
+
+- `text_written_in_the_column_after_the_right_margin_wraps_as_a_pending_wrap_does` and
+  `a_block_written_in_the_column_after_the_right_margin_wraps_as_a_pending_wrap_does`
+  (`freminal-terminal-emulator/tests/text_sizing.rs`), for case 1.
+- `rep_after_a_text_only_widen_repeats_a_narrow_cell`
+  (`freminal-terminal-emulator/tests/unicode_cells_split_chunks.rs`), for case 1. A heart at
+  `right + 1` stays text-only under a later VS16.
+- Case 2 has no pinning test. This task adds a one-write against two-write test for it.
+- Related tests that must keep passing:
+  - `writing_right_of_the_right_margin_runs_to_the_screen_edge_then_wraps_to_the_left_margin`
+    (`freminal-buffer/src/buffer/reverse_wrap_tests.rs`);
+  - `a_variation_selector_right_of_the_right_margin_widens_the_cell_in_one_write_or_two`
+    (`unicode_cells_split_chunks.rs`).
+
+**Likely approach.**
+
+- A pending-wrap state on the cursor, as a named enum (not a `bool`, per
+  `freminal-state-representation`), set by a write that fills the line and cleared by every
+  cursor movement, as xterm's `do_wrap` flag is.
+- With the state, `wrap_bounds_at` uses `x > right` for a cursor that is not pending wrap.
+- For case 2, either a per-row record of the column a wrapped row ended at, or the pending-wrap
+  state carried to the continuation row's first write.
+- It touches every cursor and wrap path (CUP and friends, DECSC/DECRC, reverse wrap, DECAWM,
+  REP, resize and reflow, the alternate screen), so it is a cursor-model change, not text
+  sizing.
+
+**Open questions (decide at activation).**
+
+- Whether saved-cursor state (DECSC) carries the pending wrap, as xterm's does.
+- Whether the reverse-wrap modes (`?45`, `?1045`) need changes once the state is explicit.
+- Benchmarks: the text insert path and the cursor ops rows (`freminal-bench-table`).
+
+---
+
 ## Task 199 — Wakeable PTY Reader (stub, v0.13.4)
 
 **Goal.** Closing a pane really hangs its terminal up, so nothing that holds the slave open
@@ -490,7 +612,9 @@ wide, ordinary text or a Task 104 multicell block, the third click only dismisse
 selection, so line selection cannot be reached there. Pre-existing behaviour, not Task 104's.
 The Task 104 branch pins it with
 `a_third_click_on_a_block_dismisses_the_word_like_it_does_for_text`
-(`freminal/src/gui/terminal/input.rs`).
+(`freminal/src/gui/terminal/input.rs`). Recorded as 104.C33 in `PLAN_VERSION_130_3.md`, which
+names the likely cause: the second click's word selection is still active when the third press
+lands, and the press handler clears an existing selection before it counts clicks.
 
 **Scope.**
 
@@ -524,7 +648,9 @@ Changes to protocols that already have a task are recorded on that task's stub, 
 
 - Bidi: BDSM (`CSI 8 h`), `?2501`, SCP (`CSI Ps ; Ps SP k`). Large.
 - The glyph protocol (a third-party proposal; TENTATIVE twice over).
-- Text-sizing partial draw (`x`/`y`/`c`/`r` keys) folds into Task 104 if it is still open.
+- Text-sizing partial draw (`x`/`y`/`c`/`r` keys) lands here, not in Task 104, which stays at
+  kitty v0.51.1 (R104.14). It changes the block model: a part with `x > 0` has no top-left
+  cell, which freminal's text reading, reflow and mark attachment rely on.
 - If `?2501` ships, it joins the bare XTSAVE set (R141.1).
 
 ### Task 192 — Kitty 1.0 Small Additions (stub, TENTATIVE)

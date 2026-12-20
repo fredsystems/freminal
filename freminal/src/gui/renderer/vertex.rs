@@ -29,6 +29,14 @@ use super::super::{
     terminal::cursor_appearance::CursorAppearance,
 };
 
+mod block_glyphs;
+mod cursor_block;
+mod selected_blocks;
+
+pub use cursor_block::{CursorBlockExtent, snapshot_cursor_block};
+use selected_blocks::blocks_cover;
+pub use selected_blocks::{SelectedBlockRow, rows_with_blocks, selected_block_rows};
+
 // ---------------------------------------------------------------------------
 //  GL numeric conversion helpers (used by vertex builders)
 // ---------------------------------------------------------------------------
@@ -240,6 +248,10 @@ pub struct FgRenderOptions<'a> {
     /// [`SelectionShape::Block`] (Alt+drag) every row in the range uses the
     /// same column boundaries (`start_col`..=`end_col`).
     pub selection_shape: SelectionShape,
+    /// The slices of the text sizing blocks the selection covers any cell of,
+    /// painted as selected whole; empty when the selection touches no block
+    /// (see [`selected_block_rows`]).
+    pub selected_blocks: &'a [SelectedBlockRow],
     /// Whether slow-blink (SGR 5) text is currently in its visible phase.
     pub text_blink_slow_visible: bool,
     /// Whether fast-blink (SGR 6) text is currently in its visible phase.
@@ -252,6 +264,11 @@ pub struct FgRenderOptions<'a> {
     /// impose on the cells under them, or `None` when no extra recolours any
     /// text. `None` leaves every instance exactly as it is without extras.
     pub extra_text: Option<&'a ExtraCursorTextOverrides>,
+    /// The pane's width in columns, which bounds what a text sizing block may
+    /// draw on a double-width row (its cells are twice as wide there, so a
+    /// block in the right half would otherwise reach past the pane). `0` means
+    /// the width is not known and nothing is bounded.
+    pub term_width_cols: usize,
 }
 
 impl FgRenderOptions<'_> {
@@ -262,10 +279,12 @@ impl FgRenderOptions<'_> {
         Self {
             selection,
             selection_shape: SelectionShape::Linear,
+            selected_blocks: &[],
             text_blink_slow_visible: true,
             text_blink_fast_visible: true,
             screen_inversion: ScreenInversion::Normal,
             extra_text: None,
+            term_width_cols: 0,
         }
     }
 }
@@ -391,7 +410,8 @@ pub const fn cursor_appearance_is_drawn(
     phase: CursorBlinkPhase,
 ) -> bool {
     match appearance {
-        CursorAppearance::Hidden => false,
+        // A lock is painted by the pane, not drawn as cursor geometry.
+        CursorAppearance::Hidden | CursorAppearance::Locked => false,
         CursorAppearance::Hollow => true,
         CursorAppearance::Solid(style) => cursor_blink_is_visible(style, phase),
     }
@@ -431,9 +451,14 @@ pub struct CursorDrawParams {
     pub x_scale: f32,
     /// Current blink phase; only consulted by solid blinking styles.
     pub blink_on: CursorBlinkPhase,
+    /// The text sizing block the cursor's cell belongs to, if any. The main
+    /// cursor is then drawn large, over the whole block; `None` is an
+    /// ordinary cell, drawn as one cell.
+    pub block: Option<CursorBlockExtent>,
     /// The extra cursors (kitty multiple-cursors protocol) drawn after the
     /// main one, in run order. Empty when there are none, in which case the
-    /// output is exactly the main cursor's.
+    /// output is exactly the main cursor's. Extras stay on single cells even
+    /// inside a block.
     pub extras: Vec<ExtraCursorDraw>,
 }
 
@@ -498,6 +523,29 @@ impl CursorDrawParams {
             self.row * gl_f32_u32(cell_height),
         )
     }
+
+    /// The rectangle the main cursor is drawn in, `(x, y, width, height)` in
+    /// pixels: its own cell, or the whole block when it is on a block's cell.
+    ///
+    /// The single definition of the cursor's extent, shared by the quad
+    /// builder and the damage rect, so the pixels drawn and the pixels
+    /// declared dirty cannot drift apart. The rectangle may reach past the
+    /// pane (a block whose top row has scrolled out): the viewport clips what
+    /// is drawn and the damage consumers clamp what is declared.
+    #[must_use]
+    pub fn drawn_rect(&self, cell_width: u32, cell_height: u32) -> (f32, f32, f32, f32) {
+        let cw = gl_f32_u32(cell_width) * self.x_scale;
+        let ch = gl_f32_u32(cell_height);
+        let (cx, cy) = self.pixel_origin(cell_width, cell_height);
+        self.block.map_or((cx, cy, cw, ch), |block| {
+            (
+                gl_f32(block.cells_left).mul_add(-cw, cx),
+                gl_f32(block.rows_above).mul_add(-ch, cy),
+                gl_f32(block.columns) * cw,
+                gl_f32(block.rows) * ch,
+            )
+        })
+    }
 }
 
 /// The exact float range the cursor occupies inside a decoration buffer.
@@ -515,7 +563,8 @@ pub struct CursorVertRange {
 
 /// Append the cursor's quads for `params` to `out`.
 ///
-/// - [`CursorAppearance::Hidden`] appends nothing.
+/// - [`CursorAppearance::Hidden`] and [`CursorAppearance::Locked`] append
+///   nothing (the lock is painted by the pane).
 /// - [`CursorAppearance::Solid`] appends one quad (when the style's blink
 ///   gate is open): a full cell for block, a bottom bar for underline, a left
 ///   bar for vertical line.
@@ -533,7 +582,6 @@ fn push_cursor_quads(
     out: &mut Vec<f32>,
 ) {
     let ch = gl_f32_u32(cell_height);
-    let (cx, cy) = params.pixel_origin(cell_width, cell_height);
     let cw = gl_f32_u32(cell_width) * params.x_scale;
     push_cursor_cell(
         CursorLook {
@@ -541,7 +589,8 @@ fn push_cursor_quads(
             blink_on: params.blink_on,
             color: params.color,
         },
-        (cx, cy, cw, ch),
+        params.drawn_rect(cell_width, cell_height),
+        (cw, ch),
         out,
     );
 
@@ -557,6 +606,7 @@ fn push_cursor_quads(
             push_cursor_cell(
                 look,
                 (gl_f32(cell).mul_add(cell_w, run_x), run_y, cell_w, ch),
+                (cell_w, ch),
                 out,
             );
         }
@@ -575,16 +625,21 @@ struct CursorLook<'a> {
     color: [f32; 4],
 }
 
-/// Append the quads of one cursor cell at `(cx, cy)` of size `(cw, ch)` pixels.
+/// Append the quads of one cursor at `(cx, cy)` covering `(cw, ch)` pixels.
+///
+/// `(unit_w, unit_h)` is the size of one cell: the thickness of a bar, an underline or a
+/// hollow border comes from it, so a cursor over a whole block keeps the
+/// thickness it has on one cell.
 fn push_cursor_cell(
     look: CursorLook<'_>,
     (cx, cy, cw, ch): (f32, f32, f32, f32),
+    (unit_w, unit_h): (f32, f32),
     out: &mut Vec<f32>,
 ) {
     let color = look.color;
 
     match look.appearance {
-        CursorAppearance::Hidden => {}
+        CursorAppearance::Hidden | CursorAppearance::Locked => {}
         CursorAppearance::Solid(style) => {
             if !cursor_blink_is_visible(style, look.blink_on) {
                 return;
@@ -595,25 +650,27 @@ fn push_cursor_cell(
                 }
                 CursorVisualStyle::UnderlineCursorBlink
                 | CursorVisualStyle::UnderlineCursorSteady => {
-                    let bar_h = (ch * 0.1).max(2.0);
+                    let bar_h = (unit_h * 0.1).max(2.0);
                     push_quad(out, cx, cy + ch - bar_h, cx + cw, cy + ch, color);
                 }
                 CursorVisualStyle::VerticalLineCursorBlink
                 | CursorVisualStyle::VerticalLineCursorSteady => {
-                    let bar_w = (cw * 0.1).max(1.0);
+                    let bar_w = (unit_w * 0.1).max(1.0);
                     push_quad(out, cx, cy, cx + bar_w, cy + ch, color);
                 }
             }
         }
-        CursorAppearance::Hollow => push_hollow_cursor_quads(out, cx, cy, cw, ch, color),
+        CursorAppearance::Hollow => {
+            push_hollow_cursor_quads(out, (cx, cy, cw, ch), unit_w, color);
+        }
     }
 }
 
 /// Append a hollow-box cursor: four inset border quads (top, bottom, left,
 /// right) that tile the border without overlapping.
 ///
-/// The border thickness is `t = max(cw * 0.1, 1.0)` rounded to whole pixels
-/// (and at least one pixel), where `cw` is the cursor's drawn width
+/// The border thickness is `t = max(unit_w * 0.1, 1.0)` rounded to whole pixels
+/// (and at least one pixel), where `unit_w` is one cell's drawn width
 /// (`cell_width * x_scale`), so a DECDWL cursor gets a proportionally thicker
 /// border. The top and bottom quads span the full width; the left and right
 /// quads span only the interior height (`cy + t .. cy + ch - t`), so the
@@ -622,13 +679,11 @@ fn push_cursor_cell(
 /// filled quad covering the cell.
 fn push_hollow_cursor_quads(
     out: &mut Vec<f32>,
-    cx: f32,
-    cy: f32,
-    cw: f32,
-    ch: f32,
+    (cx, cy, cw, ch): (f32, f32, f32, f32),
+    unit_w: f32,
     color: [f32; 4],
 ) {
-    let t = (cw * 0.1).max(1.0).round().max(1.0);
+    let t = (unit_w * 0.1).max(1.0).round().max(1.0);
     let x0 = cx;
     let y0 = cy;
     let x1 = cx + cw;
@@ -679,6 +734,9 @@ pub struct BackgroundFrame<'a> {
     pub cursor: &'a CursorDrawParams,
     pub selection: Option<(usize, usize, usize, usize)>,
     pub selection_shape: SelectionShape,
+    /// The slices of the text sizing blocks the selection covers any cell of,
+    /// highlighted whole (see [`selected_block_rows`]).
+    pub selected_blocks: &'a [SelectedBlockRow],
     pub match_highlights: &'a [MatchHighlight],
     /// Inclusive rendered-row range `[start, end]` for the OSC 133
     /// command block currently under the mouse, if any.  Drawn full
@@ -926,6 +984,12 @@ pub fn build_background_instances(
         }
     }
 
+    // --- Selected text sizing blocks, whole ---
+    // Empty (so nothing is drawn) unless the selection touches a block.
+    if !frame.selected_blocks.is_empty() {
+        push_selected_block_quads(deco, frame);
+    }
+
     // --- Cursor quads (always last in deco so cursor-only patches work) ---
     let start = deco.len();
     push_cursor_quads(frame.cursor, cell_width, cell_height, deco);
@@ -961,6 +1025,28 @@ pub fn build_cursor_verts_only(
     verts
 }
 
+/// Highlight the text sizing blocks the selection covers any cell of, on every
+/// row and column they span, not only where the selection's own geometry
+/// reaches.
+///
+/// Out of line: a frame whose selection touches no block never calls it, and
+/// the loop over the rows must not grow around it.
+#[inline(never)]
+fn push_selected_block_quads(deco: &mut Vec<f32>, frame: &BackgroundFrame<'_>) {
+    let cw = gl_f32_u32(frame.cell_width);
+    let ch = gl_f32_u32(frame.cell_height);
+    for slice in frame.selected_blocks {
+        let Some(line) = frame.shaped_lines.get(slice.row) else {
+            continue;
+        };
+        let row_scale = x_scale(line.line_width);
+        let x0 = gl_f32(slice.col_begin) * cw * row_scale;
+        let x1 = gl_f32(slice.col_end + 1) * cw * row_scale;
+        let y0 = gl_f32(slice.row) * ch;
+        push_quad(deco, x0, y0, x1, y0 + ch, selection_bg_f(frame.colors));
+    }
+}
+
 // ---------------------------------------------------------------------------
 //  Build foreground instances
 // ---------------------------------------------------------------------------
@@ -977,6 +1063,12 @@ pub fn build_cursor_verts_only(
 /// Writes glyph instances into the caller-supplied `instances` buffer, which
 /// is cleared first so that the existing heap allocation is reused across
 /// frames (clear+extend pattern).
+///
+/// Returns the rows that lost a glyph: a working set too large for the atlas
+/// can leave the last build unable to place a glyph without moving the others
+/// (the last build holds the layout in place and refuses what would move it).
+/// The caller owes those rows another build; empty, and unallocated, for
+/// nearly every frame.
 // All parameters are required: shaped lines, atlas, font manager, cell metrics,
 // render options, resolved colours, and the output buffer.
 #[allow(clippy::too_many_arguments)]
@@ -989,10 +1081,87 @@ pub fn build_foreground_instances(
     opts: &FgRenderOptions<'_>,
     colors: &ResolvedColors,
     instances: &mut Vec<f32>,
+) -> Vec<usize> {
+    // Making room in the atlas for a glyph can move, overwrite or rescale
+    // glyphs that instances already pushed in this build point at. Such a
+    // build is repeated against the settled layout, out of line: most builds
+    // leave the layout alone.
+    let epoch = atlas.layout_epoch();
+    let mut left_out = Vec::new();
+    build_foreground_pass(
+        shaped_lines,
+        (&mut *atlas, font_manager),
+        (cell_height, ascent),
+        (opts, colors),
+        (instances, &mut left_out),
+    );
+    if atlas.layout_epoch() != epoch {
+        left_out = settle_foreground_instances(
+            shaped_lines,
+            (atlas, font_manager),
+            (cell_height, ascent),
+            (opts, colors),
+            instances,
+        );
+    }
+    left_out
+}
+
+/// Build the foreground instances again after the atlas layout moved during a
+/// build; see [`build_foreground_instances`].
+///
+/// A working set larger than the atlas can keep moving the layout, so the
+/// repeats are bounded. The last build holds every glyph it uses in place,
+/// which leaves it with only instances that sample what they were built from:
+/// a glyph it cannot place that way is left out of this frame, and the rows
+/// that lost one are returned.
+#[cold]
+#[inline(never)]
+fn settle_foreground_instances(
+    shaped_lines: &[Arc<ShapedLine>],
+    surroundings: (&mut GlyphAtlas, &FontManager),
+    (cell_height, ascent): (u32, f32),
+    (opts, colors): (&FgRenderOptions<'_>, &ResolvedColors),
+    instances: &mut Vec<f32>,
+) -> Vec<usize> {
+    const REPEATS: usize = 2;
+    let (atlas, font_manager) = surroundings;
+    let mut left_out = Vec::new();
+    for attempt in 1..=REPEATS {
+        let epoch = atlas.layout_epoch();
+        if attempt == REPEATS {
+            atlas.pin_layout();
+        }
+        build_foreground_pass(
+            shaped_lines,
+            (&mut *atlas, font_manager),
+            (cell_height, ascent),
+            (opts, colors),
+            (instances, &mut left_out),
+        );
+        if atlas.layout_epoch() == epoch {
+            break;
+        }
+    }
+    atlas.unpin_layout();
+    left_out
+}
+
+/// One build of the foreground instances; see [`build_foreground_instances`].
+fn build_foreground_pass(
+    shaped_lines: &[Arc<ShapedLine>],
+    surroundings: (&mut GlyphAtlas, &FontManager),
+    (cell_height, ascent): (u32, f32),
+    (opts, colors): (&FgRenderOptions<'_>, &ResolvedColors),
+    (instances, left_out): (&mut Vec<f32>, &mut Vec<usize>),
 ) {
+    let (atlas, font_manager) = surroundings;
     // Reuse existing heap allocation — clear but keep capacity.
     instances.clear();
+    left_out.clear();
+    atlas.begin_build_pass();
 
+    let mut has_blocks = false;
     for (row_idx, line) in shaped_lines.iter().enumerate() {
         let cell_h_f = gl_f32_u32(cell_height);
         let row_params = RowGlyphParams::new(line.line_width, cell_h_f, row_idx, ascent);
@@ -1001,8 +1170,14 @@ pub fn build_foreground_instances(
         let row_text = opts
             .extra_text
             .map_or(&[][..], |overrides| overrides.row_runs(row_idx));
+        let refused_before = atlas.pin_refusals();
 
         for run in &line.runs {
+            if run.block.is_some() {
+                has_blocks = true;
+                continue;
+            }
+
             // Effective foreground composes per-cell SGR-7
             // (already resolved in `colors.color()`) with whole-screen
             // DECSCNM by XOR via `effective_fg`.
@@ -1033,12 +1208,14 @@ pub fn build_foreground_instances(
                     Some(ExtraCursorTextColor::CellBackground) => {
                         cell_effective_bg_undimmed(&run.colors, opts.screen_inversion, colors)
                     }
-                    None if is_cell_selected(
-                        row_idx,
-                        col,
-                        opts.selection,
-                        opts.selection_shape,
-                    ) =>
+                    None if opts.selection.is_some()
+                        && is_cell_highlighted(
+                            row_idx,
+                            col,
+                            opts.selection,
+                            opts.selection_shape,
+                            opts.selected_blocks,
+                        ) =>
                     {
                         selection_fg_f(colors)
                     }
@@ -1059,7 +1236,24 @@ pub fn build_foreground_instances(
                 col += glyph.cell_width;
             }
         }
+        if atlas.pin_refusals() != refused_before {
+            left_out.push(row_idx);
+        }
     }
+
+    // Text sizing blocks are drawn after the ordinary text, in a pass of their
+    // own that most frames never enter.
+    if has_blocks {
+        block_glyphs::emit_block_pass(
+            instances,
+            (&mut *atlas, font_manager),
+            shaped_lines,
+            (cell_height, ascent),
+            (opts, colors),
+            left_out,
+        );
+    }
+    atlas.end_build_pass();
 }
 
 // ---------------------------------------------------------------------------
@@ -1661,7 +1855,26 @@ fn emit_bg_cells(
 }
 
 pub(super) fn run_col_count(run: &super::super::shaping::ShapedRun) -> usize {
+    if run.block.is_some() {
+        return block_run_col_count(run);
+    }
     run.glyphs.iter().map(|g| g.cell_width).sum()
+}
+
+/// The columns a text sizing block's run owns. A block's text can be several
+/// runs (one per font face); the run that ends the text owns the block's
+/// cells. Out of line: ordinary text, which is nearly every run, takes the
+/// glyph sum above without this body in its way.
+#[cold]
+#[inline(never)]
+fn block_run_col_count(run: &super::super::shaping::ShapedRun) -> usize {
+    run.block.map_or(0, |block| {
+        if block.placement.trailing_columns == 0 {
+            usize::from(block.placement.columns)
+        } else {
+            0
+        }
+    })
 }
 
 /// Check whether a cell at `(row, col)` falls within the normalised selection
@@ -1677,34 +1890,64 @@ pub(super) fn is_cell_selected(
     selection: Option<(usize, usize, usize, usize)>,
     shape: SelectionShape,
 ) -> bool {
-    let Some((sel_start_col, sel_start_row, sel_end_col, sel_end_row)) = selection else {
-        return false;
-    };
+    selected_columns(row, selection, shape).is_some_and(|columns| columns.contains(&col))
+}
+
+/// The columns of `row` the normalised `selection` covers, or `None` when the
+/// selection does not reach the row. The range is empty when a single-row
+/// selection's end is left of its start.
+///
+/// The single definition of which cells a selection's own geometry covers;
+/// [`is_cell_selected`] and the text sizing block expansion
+/// ([`selected_block_rows`]) both read it.
+pub(super) fn selected_columns(
+    row: usize,
+    selection: Option<(usize, usize, usize, usize)>,
+    shape: SelectionShape,
+) -> Option<std::ops::RangeInclusive<usize>> {
+    let (sel_start_col, sel_start_row, sel_end_col, sel_end_row) = selection?;
 
     if row < sel_start_row || row > sel_end_row {
-        return false;
+        return None;
     }
 
     if shape == SelectionShape::Block {
         // Block selection: same column range on every row.
-        let col_min = sel_start_col.min(sel_end_col);
-        let col_max = sel_start_col.max(sel_end_col);
-        return col >= col_min && col <= col_max;
+        return Some(sel_start_col.min(sel_end_col)..=sel_start_col.max(sel_end_col));
     }
 
     if sel_start_row == sel_end_row {
         // Single-row selection.
-        return col >= sel_start_col && col <= sel_end_col;
+        return Some(sel_start_col..=sel_end_col);
     }
 
     if row == sel_start_row {
-        col >= sel_start_col
+        Some(sel_start_col..=usize::MAX)
     } else if row == sel_end_row {
-        col <= sel_end_col
+        Some(0..=sel_end_col)
     } else {
         // Middle rows are fully selected.
-        true
+        Some(0..=usize::MAX)
     }
+}
+
+/// Whether the cell at `(row, col)` is painted as selected: inside the
+/// selection's own geometry, or on a text sizing block the selection covers
+/// any cell of (`blocks`, see [`selected_block_rows`]).
+///
+/// With no selection nothing is selected, and `blocks` is never looked at.
+/// Out of line: callers that can see there is no selection skip the call, so
+/// the frame without a selection does not carry this body in its glyph loop.
+#[inline(never)]
+pub(super) fn is_cell_highlighted(
+    row: usize,
+    col: usize,
+    selection: Option<(usize, usize, usize, usize)>,
+    shape: SelectionShape,
+    blocks: &[SelectedBlockRow],
+) -> bool {
+    is_cell_selected(row, col, selection, shape)
+        || (selection.is_some() && blocks_cover(blocks, row, col))
 }
 
 /// Extract a rectangular region from the full atlas pixel buffer into a
@@ -1805,6 +2048,7 @@ mod tests {
                 colors,
                 url: None,
                 blink: BlinkState::None,
+                block: None,
             }],
             line_width: LineWidth::Normal,
         })
@@ -1840,6 +2084,7 @@ mod tests {
             color: cursor_f(&themes::CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::Off,
+            block: None,
             extras: Vec::new(),
         }
     }
@@ -1858,6 +2103,7 @@ mod tests {
             color: cursor_f(&themes::CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on,
+            block: None,
             extras: Vec::new(),
         }
     }
@@ -1900,6 +2146,7 @@ mod tests {
                 cursor: &cursor,
                 selection: None,
                 selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: 0,
@@ -1937,6 +2184,7 @@ mod tests {
                 cursor: &hidden_cursor(),
                 selection: None,
                 selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: 0,
@@ -2158,6 +2406,7 @@ mod tests {
                 colors: StateColors::default().with_background_color(run.background),
                 url: None,
                 blink: BlinkState::None,
+                block: None,
             });
             col_start += run.cells;
         }
@@ -2341,6 +2590,7 @@ mod tests {
                     colors,
                     url: None,
                     blink: BlinkState::None,
+                    block: None,
                 },
                 ShapedRun {
                     glyphs: vec![ShapedGlyph {
@@ -2359,6 +2609,7 @@ mod tests {
                     colors,
                     url: None,
                     blink: BlinkState::None,
+                    block: None,
                 },
             ],
             line_width: LineWidth::Normal,
@@ -2410,6 +2661,7 @@ mod tests {
                     colors: colors_red,
                     url: None,
                     blink: BlinkState::None,
+                    block: None,
                 },
                 ShapedRun {
                     glyphs: vec![ShapedGlyph {
@@ -2428,6 +2680,7 @@ mod tests {
                     colors: colors_blue,
                     url: None,
                     blink: BlinkState::None,
+                    block: None,
                 },
             ],
             line_width: LineWidth::Normal,
@@ -2529,6 +2782,67 @@ mod tests {
             deco.len(),
             VERTS_PER_QUAD * DECO_VERTEX_FLOATS,
             "underline run should produce one decoration quad"
+        );
+    }
+
+    #[test]
+    fn a_block_split_over_runs_draws_its_underline_and_strikethrough_once() {
+        use crate::gui::font_manager::FaceId;
+        use crate::gui::shaping::{BlockPlacement, ShapedBlock};
+        use freminal_common::buffer_states::text_sizing::TextSizing;
+
+        let mut flags = FontDecorationFlags::empty();
+        flags.insert(FontDecorations::Underline);
+        flags.insert(FontDecorations::Strikethrough);
+        let run = |trailing_columns: usize| {
+            let block = ShapedBlock {
+                placement: BlockPlacement {
+                    sizing: TextSizing::default(),
+                    columns: 2,
+                    dy: 0,
+                    offset_columns: 0,
+                    trailing_columns,
+                },
+                size_px: 16,
+                natural_columns: 2,
+            };
+            ShapedRun {
+                glyphs: vec![ShapedGlyph {
+                    glyph_id: 36,
+                    x_px: 0.0,
+                    y_offset: 0.0,
+                    face_id: FaceId::PrimaryRegular,
+                    is_color: false,
+                    cell_width: 1,
+                    source_char: '\0',
+                }],
+                col_start: 0,
+                style: crate::gui::font_manager::GlyphStyle::new(false, false),
+                font_weight: FontWeight::Normal,
+                font_decorations: flags,
+                colors: default_colors(),
+                url: None,
+                blink: BlinkState::None,
+                block: Some(block),
+            }
+        };
+        let line = Arc::new(ShapedLine {
+            runs: vec![run(1), run(0)],
+            line_width: LineWidth::Normal,
+        });
+        let (_bg, deco) = bg_instances_test(
+            &[line],
+            8,
+            16,
+            false,
+            false,
+            CursorPos::default(),
+            &CursorVisualStyle::BlockCursorSteady,
+        );
+        assert_eq!(
+            deco.len(),
+            2 * VERTS_PER_QUAD * DECO_VERTEX_FLOATS,
+            "one underline and one strikethrough quad, none for the run that owns no columns"
         );
     }
 
@@ -2857,6 +3171,407 @@ mod tests {
             0,
             "foreground instance count must be a multiple of one instance ({FG_INSTANCE_FLOATS} floats)",
         );
+    }
+
+    /// Atlas clears, shelf evictions and growth move glyphs that instances
+    /// built earlier in the same pass already point at; the pass is built
+    /// again so none is left sampling old pixels.
+    #[test]
+    fn an_atlas_reset_in_the_middle_of_a_build_leaves_no_instance_pointing_at_old_glyphs() {
+        use crate::gui::atlas::GlyphKey;
+        use crate::gui::font_manager::GlyphStyle;
+        use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+
+        let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+        let (cell_h, ascent) = (fm.cell_height(), fm.ascent());
+        let chars: Vec<TChar> = b"aWg".iter().map(|&b| TChar::Ascii(b)).collect();
+        let tag = FormatTag {
+            start: 0,
+            end: chars.len(),
+            ..FormatTag::default()
+        };
+        let lines = crate::gui::shaping::ShapingCache::new().shape_visible(
+            &VisibleContent {
+                chars: &chars,
+                widths: &crate::gui::test_support::natural_widths(&chars),
+                tags: &[tag],
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
+            &mut fm,
+            cell_w,
+            LigatureShaping::Disabled,
+        );
+        // Shelves of every height up to the glyphs' own fill a small atlas,
+        // so the taller glyphs of the line find no room and clear it.
+        let (face_id, glyph_id) = fm.resolve_glyph('x', GlyphStyle::new(false, false));
+        let ppem: u16 = conv2::ConvUtil::approx_as::<u16>(fm.rasterization_ppem()).unwrap_or(16);
+        for atlas_size in [32, 48] {
+            let mut atlas = GlyphAtlas::new(atlas_size, atlas_size);
+            for size_px in [ppem / 4, ppem / 3, ppem / 2, ppem * 2 / 3] {
+                let _ = atlas.get_or_insert(
+                    GlyphKey {
+                        glyph_id,
+                        face_id,
+                        size_px: size_px.max(2),
+                    },
+                    &fm,
+                );
+            }
+            let before = atlas.layout_epoch();
+            let mut instances = Vec::new();
+            build_foreground_instances(
+                &lines,
+                &mut atlas,
+                &fm,
+                cell_h,
+                ascent,
+                &FgRenderOptions::all_visible(None),
+                &mocha_colors(),
+                &mut instances,
+            );
+            assert!(
+                atlas.layout_epoch() > before,
+                "premise: {atlas_size} px resets"
+            );
+            let held = atlas.entry_uv_rects();
+            let (chunks, rest) = instances.as_chunks::<FG_INSTANCE_FLOATS>();
+            assert!(
+                rest.is_empty() && chunks.len() == 3,
+                "{} instances",
+                chunks.len()
+            );
+            for i in chunks {
+                assert!(
+                    held.iter().any(|h| {
+                        let e = 1e-4;
+                        i[4] >= h[0] - e && i[5] >= h[1] - e && i[6] <= h[2] + e && i[7] <= h[3] + e
+                    }),
+                    "an instance samples a glyph the atlas no longer holds ({atlas_size} px): {i:?}"
+                );
+            }
+        }
+    }
+
+    /// A row's damage is its own row, padded by one pixel. An ordinary glyph
+    /// whose quad reaches further than that into a neighbouring row would be
+    /// left behind when only that neighbour is repainted. The tall and deep
+    /// glyphs of the primary font, accented capitals included, stay inside it.
+    #[test]
+    fn ordinary_glyph_quads_stay_inside_their_row_padded_by_one_pixel() {
+        use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+
+        let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+        let (cell_h, ascent) = (fm.cell_height(), fm.ascent());
+        let text = "AgjpqyÅÉÇÑÖÜ|[]{}()/\\_^~Q@$%&ÿ😀🚀";
+        let chars: Vec<TChar> = text.chars().map(TChar::from).collect();
+        let tag = FormatTag {
+            start: 0,
+            end: chars.len(),
+            ..FormatTag::default()
+        };
+        let lines = crate::gui::shaping::ShapingCache::new().shape_visible(
+            &VisibleContent {
+                chars: &chars,
+                widths: &crate::gui::test_support::natural_widths(&chars),
+                tags: &[tag],
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
+            &mut fm,
+            cell_w,
+            LigatureShaping::Disabled,
+        );
+        let mut atlas = GlyphAtlas::new(2048, 2048);
+        let mut instances = Vec::new();
+        build_foreground_instances(
+            &lines,
+            &mut atlas,
+            &fm,
+            cell_h,
+            ascent,
+            &FgRenderOptions::all_visible(None),
+            &mocha_colors(),
+            &mut instances,
+        );
+        let (chunks, _) = instances.as_chunks::<FG_INSTANCE_FLOATS>();
+        assert!(!chunks.is_empty(), "premise: the line drew glyphs");
+        let row_h = conv2::ConvUtil::approx_as::<f32>(cell_h).unwrap();
+        for i in chunks {
+            let (top, bottom) = (i[1], i[1] + i[3]);
+            assert!(
+                top >= -1.0 && bottom <= row_h + 1.0,
+                "a glyph quad spans y {top}..{bottom}, outside its row 0..{row_h} padded by 1"
+            );
+        }
+    }
+
+    /// A page of four hundred glyphs built in one go (many snapshots
+    /// coalesced into one frame) draws the same glyphs as when it is built a
+    /// row at a time, on the atlas a window starts with.
+    #[test]
+    fn a_page_built_at_once_draws_every_glyph_a_row_by_row_build_does() {
+        use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+
+        let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+        let (cell_h, ascent) = (fm.cell_height(), fm.ascent());
+        let rows: Vec<String> = (0..6)
+            .map(|r| {
+                ('!'..='~')
+                    .skip(r)
+                    .chain('!'..='~')
+                    .take(70)
+                    .filter(|c| *c != ' ')
+                    .collect()
+            })
+            .collect();
+        let shape = |fm: &mut FontManager, text: &[&str]| {
+            let mut chars: Vec<TChar> = Vec::new();
+            for (i, row) in text.iter().enumerate() {
+                if i > 0 {
+                    chars.push(TChar::NewLine);
+                }
+                chars.extend(row.chars().map(TChar::from));
+            }
+            let tag = FormatTag {
+                start: 0,
+                end: chars.len(),
+                ..FormatTag::default()
+            };
+            crate::gui::shaping::ShapingCache::new().shape_visible(
+                &VisibleContent {
+                    chars: &chars,
+                    widths: &crate::gui::test_support::natural_widths(&chars),
+                    tags: &[tag],
+                    clusters: &ClusterTableView::default(),
+                    term_width: 80,
+                    line_widths: &[],
+                    row_keys: VisibleRowKeys::none(),
+                },
+                fm,
+                cell_w,
+                LigatureShaping::Disabled,
+            )
+        };
+        // The atlas the window really starts with.
+        let (first, largest) = (1024, 4096);
+        let count_of = |instances: &[f32]| instances.len() / FG_INSTANCE_FLOATS;
+
+        let refs: Vec<&str> = rows.iter().map(String::as_str).collect();
+        let page = shape(&mut fm, &refs);
+        let mut atlas = GlyphAtlas::new(first, largest);
+        let mut at_once = Vec::new();
+        build_foreground_instances(
+            &page,
+            &mut atlas,
+            &fm,
+            cell_h,
+            ascent,
+            &FgRenderOptions::all_visible(None),
+            &mocha_colors(),
+            &mut at_once,
+        );
+
+        let mut atlas = GlyphAtlas::new(first, largest);
+        let mut by_row = 0;
+        for row in &refs {
+            let lines = shape(&mut fm, &[row]);
+            let mut one = Vec::new();
+            build_foreground_instances(
+                &lines,
+                &mut atlas,
+                &fm,
+                cell_h,
+                ascent,
+                &FgRenderOptions::all_visible(None),
+                &mocha_colors(),
+                &mut one,
+            );
+            by_row += count_of(&one);
+        }
+        let expected: usize = refs.iter().map(|r| r.chars().count()).sum();
+        assert_eq!(
+            count_of(&at_once),
+            expected,
+            "the page build left glyphs out"
+        );
+        assert_eq!(by_row, expected, "the row builds left glyphs out");
+    }
+
+    /// The glyphs of a page and the rows a build left glyphs out of, for an
+    /// atlas of the given sizes.
+    fn build_page_on(first: u32, largest: u32) -> (usize, usize, Vec<usize>, u64) {
+        use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+
+        let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+        let (cell_h, ascent) = (fm.cell_height(), fm.ascent());
+        let mut chars: Vec<TChar> = Vec::new();
+        let mut expected = 0;
+        for r in 0..6 {
+            if r > 0 {
+                chars.push(TChar::NewLine);
+            }
+            let row: String = ('!'..='~').skip(r).chain('!'..='~').take(70).collect();
+            expected += row.chars().count();
+            chars.extend(row.chars().map(TChar::from));
+        }
+        let tag = FormatTag {
+            start: 0,
+            end: chars.len(),
+            ..FormatTag::default()
+        };
+        let page = crate::gui::shaping::ShapingCache::new().shape_visible(
+            &VisibleContent {
+                chars: &chars,
+                widths: &crate::gui::test_support::natural_widths(&chars),
+                tags: &[tag],
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
+            &mut fm,
+            cell_w,
+            LigatureShaping::Disabled,
+        );
+        let mut atlas = GlyphAtlas::new(first, largest);
+        let mut instances = Vec::new();
+        let left_out = build_foreground_instances(
+            &page,
+            &mut atlas,
+            &fm,
+            cell_h,
+            ascent,
+            &FgRenderOptions::all_visible(None),
+            &mocha_colors(),
+            &mut instances,
+        );
+        (
+            instances.len() / FG_INSTANCE_FLOATS,
+            expected,
+            left_out,
+            atlas.layout_epoch(),
+        )
+    }
+
+    /// An atlas that starts far smaller than the page needs grows to hold it
+    /// rather than recycling shelves the build is still using: every glyph is
+    /// drawn and the layout moves a bounded number of times.
+    #[test]
+    fn a_small_atlas_grows_for_a_page_instead_of_evicting_its_own_glyphs() {
+        let (drawn, expected, left_out, epoch) = build_page_on(64, 1024);
+        assert_eq!(left_out, Vec::<usize>::new(), "rows lost glyphs");
+        assert_eq!(drawn, expected, "the build left glyphs out");
+        assert!(epoch <= 16, "the layout moved {epoch} times");
+    }
+
+    /// When the atlas cannot hold the page at all, the build reports the rows
+    /// that lost a glyph so the caller can build them again; rows not reported
+    /// are complete.
+    #[test]
+    fn a_build_reports_the_rows_the_atlas_had_no_room_for() {
+        let (drawn, expected, left_out, _) = build_page_on(64, 64);
+        assert!(drawn < expected, "premise: the page does not fit");
+        assert_ne!(left_out, Vec::<usize>::new(), "no row was reported");
+        assert!(left_out.iter().all(|row| *row < 6), "{left_out:?}");
+    }
+
+    /// A working set that never fits the atlas keeps it evicting through every
+    /// repeat of the build. What is returned must still sample the glyphs it
+    /// was built from: a glyph that cannot be kept is left out, never drawn
+    /// from pixels another glyph has since taken.
+    #[test]
+    fn a_working_set_larger_than_the_atlas_returns_only_instances_that_sample_their_own_glyph() {
+        use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+
+        let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+        let (cell_h, ascent) = (fm.cell_height(), fm.ascent());
+        let letters = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        let chars: Vec<TChar> = letters.iter().map(|&b| TChar::Ascii(b)).collect();
+        let tag = FormatTag {
+            start: 0,
+            end: chars.len(),
+            ..FormatTag::default()
+        };
+        let lines = crate::gui::shaping::ShapingCache::new().shape_visible(
+            &VisibleContent {
+                chars: &chars,
+                widths: &crate::gui::test_support::natural_widths(&chars),
+                tags: &[tag],
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
+            &mut fm,
+            cell_w,
+            LigatureShaping::Disabled,
+        );
+        let ppem: u32 = conv2::ConvUtil::approx_as::<u32>(fm.rasterization_ppem()).unwrap_or(16);
+        // Room for a few glyphs, a small fraction of the line's fifty-two.
+        let atlas_size = (ppem * 2).next_power_of_two();
+        let mut atlas = GlyphAtlas::new(atlas_size, atlas_size);
+        let mut instances = Vec::new();
+        for frame in 0..3 {
+            let before = atlas.layout_epoch();
+            build_foreground_instances(
+                &lines,
+                &mut atlas,
+                &fm,
+                cell_h,
+                ascent,
+                &FgRenderOptions::all_visible(None),
+                &mocha_colors(),
+                &mut instances,
+            );
+            assert!(
+                atlas.layout_epoch() > before,
+                "premise: frame {frame} evicts"
+            );
+            let held = atlas.entry_uv_rects();
+            let (chunks, rest) = instances.as_chunks::<FG_INSTANCE_FLOATS>();
+            assert_eq!(rest, [] as [f32; 0]);
+            // A pass that drew nothing would satisfy every check below.
+            assert!(
+                !chunks.is_empty(),
+                "frame {frame}: the pinned pass drew nothing"
+            );
+            for (n, i) in chunks.iter().enumerate() {
+                let own = &i[4..8];
+                assert!(
+                    held.iter().any(|h| {
+                        let e = 1e-6;
+                        (own[0] - h[0]).abs() < e
+                            && (own[1] - h[1]).abs() < e
+                            && (own[2] - h[2]).abs() < e
+                            && (own[3] - h[3]).abs() < e
+                    }),
+                    "frame {frame}: instance {n} samples a glyph the atlas no longer holds: {i:?}"
+                );
+                // Two letters sharing one rectangle means one of them shows
+                // the other's pixels.
+                for later in &chunks[n + 1..] {
+                    assert!(
+                        own != &later[4..8],
+                        "frame {frame}: two instances sample one rectangle: {own:?}"
+                    );
+                }
+            }
+            assert!(
+                chunks.len() < letters.len(),
+                "premise: not every glyph fits ({} drawn)",
+                chunks.len()
+            );
+        }
     }
 
     /// Foreground instances of the line `"ABC"` drawn with `tag`'s colours and
@@ -3245,6 +3960,7 @@ mod tests {
                 cursor: &hidden_cursor(),
                 selection,
                 selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: 0,
@@ -3798,6 +4514,7 @@ mod tests {
                 cursor: &hidden_cursor(),
                 selection: None,
                 selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
                 match_highlights: &[],
                 command_block_hover_rows: Some((0, 0)),
                 term_width_cols: 4,
@@ -4130,6 +4847,7 @@ mod tests {
                 // A single-row selection spanning the whole shaped line.
                 selection: Some((0, 0, 2, 0)),
                 selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: 0,
@@ -4185,6 +4903,7 @@ mod tests {
             color: cursor_f(&themes::CATPPUCCIN_MOCHA, None),
             x_scale,
             blink_on,
+            block: None,
             extras: Vec::new(),
         }
     }
@@ -4376,6 +5095,7 @@ mod tests {
                 color: [0.1, 0.2, 0.3, 1.0],
                 x_scale: scale,
                 blink_on: CursorBlinkPhase::On,
+                block: None,
                 extras: Vec::new(),
             };
             let verts = build_cursor_verts_only(cell_w, cell_h, &params);
@@ -4443,6 +5163,7 @@ mod tests {
                 color: [1.0, 0.0, 0.0, 1.0],
                 x_scale: 1.0,
                 blink_on: CursorBlinkPhase::On,
+                block: None,
                 extras: Vec::new(),
             };
             let verts = build_cursor_verts_only(cell_w, cell_h, &params);
@@ -4494,6 +5215,7 @@ mod tests {
                             cursor: &params,
                             selection: None,
                             selection_shape: SelectionShape::Linear,
+                            selected_blocks: &[],
                             match_highlights: &[],
                             command_block_hover_rows: None,
                             term_width_cols: 0,
@@ -4556,6 +5278,7 @@ mod tests {
             color: [0.0, 0.0, 1.0, 1.0],
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
+            block: None,
             extras: Vec::new(),
         }
     }
@@ -4780,6 +5503,7 @@ mod tests {
                     cursor: &params,
                     selection: Some((0, 0, 2, 0)),
                     selection_shape: SelectionShape::Linear,
+                    selected_blocks: &[],
                     match_highlights: &[],
                     command_block_hover_rows: None,
                     term_width_cols: 0,
@@ -4819,6 +5543,7 @@ mod tests {
                     cursor,
                     selection: Some((0, 0, 2, 0)),
                     selection_shape: SelectionShape::Linear,
+                    selected_blocks: &[],
                     match_highlights: &[],
                     command_block_hover_rows: None,
                     term_width_cols: 0,
@@ -5002,6 +5727,221 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
+    //  Text sizing blocks selected whole
+    // -----------------------------------------------------------------------
+
+    /// The slices of a block two rows tall and three columns wide at columns
+    /// 2 to 4 of the logical rows 10 and 11.
+    fn block_spans() -> Vec<freminal_common::buffer_states::multicell_span::MulticellSpan> {
+        use freminal_common::buffer_states::{
+            multicell_span::MulticellSpan,
+            row_number::RowNumber,
+            tchar::TChar,
+            text_sizing::{TextScale, TextSizing},
+        };
+        (0..2_u8)
+            .map(|dy| MulticellSpan {
+                row: RowNumber::new(10 + u64::from(dy)),
+                col: 2,
+                columns: 3,
+                dy,
+                sizing: TextSizing {
+                    scale: TextScale::clamped(2),
+                    ..TextSizing::default()
+                },
+                text: TChar::Ascii(b'x'),
+            })
+            .collect()
+    }
+
+    /// The slices a selection covers, with the window starting at row 10.
+    fn blocks_for(
+        selection: Option<(usize, usize, usize, usize)>,
+        shape: SelectionShape,
+    ) -> Vec<SelectedBlockRow> {
+        selected_block_rows(
+            &block_spans(),
+            freminal_common::buffer_states::row_number::RowNumber::new(10),
+            selection,
+            shape,
+            Some,
+        )
+    }
+
+    /// The selection quads `build_background_instances` draws for three empty
+    /// rows with `selection`, `shape` and the blocks it covers.
+    fn selection_quads(
+        selection: Option<(usize, usize, usize, usize)>,
+        shape: SelectionShape,
+        blocks: &[SelectedBlockRow],
+    ) -> Vec<[f32; 4]> {
+        let line = Arc::new(ShapedLine {
+            runs: Vec::new(),
+            line_width: LineWidth::Normal,
+        });
+        let lines = [Arc::clone(&line), Arc::clone(&line), line];
+        let mut instances = Vec::new();
+        let mut deco = Vec::new();
+        let _ = build_background_instances(
+            &BackgroundFrame {
+                shaped_lines: &lines,
+                cell_width: 8,
+                cell_height: 16,
+                ascent: 14.0,
+                underline_offset: 13.0,
+                strikeout_offset: 8.0,
+                stroke_size: 1.0,
+                cursor: &hidden_cursor(),
+                selection,
+                selection_shape: shape,
+                selected_blocks: blocks,
+                match_highlights: &[],
+                command_block_hover_rows: None,
+                term_width_cols: 0,
+                colors: &mocha_colors(),
+                screen_inversion: ScreenInversion::Normal,
+            },
+            &mut instances,
+            &mut deco,
+        );
+        quad_rects(&deco)
+            .into_iter()
+            .map(<[f32; 4]>::from)
+            .collect()
+    }
+
+    fn assert_same_rects(got: &[[f32; 4]], expected: &[[f32; 4]]) {
+        let bits = |rects: &[[f32; 4]]| {
+            rects
+                .iter()
+                .map(|r| r.map(f32::to_bits))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            bits(got),
+            bits(expected),
+            "got {got:?}, expected {expected:?}"
+        );
+    }
+
+    #[test]
+    fn a_linear_selection_on_the_lower_row_of_a_block_highlights_every_row_and_column() {
+        let selection = Some((3, 1, 4, 1));
+        let blocks = blocks_for(selection, SelectionShape::Linear);
+        let got = selection_quads(selection, SelectionShape::Linear, &blocks);
+        // The selection's own cell, then each row of the block (columns 2-4).
+        assert_same_rects(
+            &got,
+            &[
+                [24.0, 16.0, 40.0, 32.0],
+                [16.0, 0.0, 40.0, 16.0],
+                [16.0, 16.0, 40.0, 32.0],
+            ],
+        );
+    }
+
+    #[test]
+    fn a_rectangular_selection_on_the_lower_row_of_a_block_highlights_every_row_and_column() {
+        let selection = Some((4, 1, 6, 1));
+        let blocks = blocks_for(selection, SelectionShape::Block);
+        let got = selection_quads(selection, SelectionShape::Block, &blocks);
+        assert_same_rects(
+            &got,
+            &[
+                [32.0, 16.0, 56.0, 32.0],
+                [16.0, 0.0, 40.0, 16.0],
+                [16.0, 16.0, 40.0, 32.0],
+            ],
+        );
+    }
+
+    #[test]
+    fn a_selection_clear_of_every_block_draws_exactly_what_it_did_without_blocks() {
+        let selection = Some((10, 1, 12, 1));
+        let blocks = blocks_for(selection, SelectionShape::Linear);
+        assert_eq!(blocks, []);
+        let with = selection_quads(selection, SelectionShape::Linear, &blocks);
+        assert_same_rects(&with, &[[80.0, 16.0, 104.0, 32.0]]);
+    }
+
+    #[test]
+    fn a_press_on_a_block_highlights_its_cell_and_not_the_block() {
+        let sel = Some((3, 1, 3, 1));
+        let blocks = blocks_for(sel, SelectionShape::Linear);
+        assert_eq!(blocks, []);
+        assert!(is_cell_highlighted(
+            1,
+            3,
+            sel,
+            SelectionShape::Linear,
+            &blocks
+        ));
+        assert!(!is_cell_highlighted(
+            0,
+            3,
+            sel,
+            SelectionShape::Linear,
+            &blocks
+        ));
+        assert!(!is_cell_highlighted(
+            1,
+            2,
+            sel,
+            SelectionShape::Linear,
+            &blocks
+        ));
+    }
+
+    #[test]
+    fn is_cell_highlighted_adds_the_block_slices_to_the_selection() {
+        let sel = Some((3, 1, 4, 1));
+        let blocks = blocks_for(sel, SelectionShape::Linear);
+        for col in 2..=4 {
+            for row in 0..=1 {
+                assert!(is_cell_highlighted(
+                    row,
+                    col,
+                    sel,
+                    SelectionShape::Linear,
+                    &blocks
+                ));
+            }
+        }
+        assert!(!is_cell_highlighted(
+            0,
+            1,
+            sel,
+            SelectionShape::Linear,
+            &blocks
+        ));
+        assert!(!is_cell_highlighted(
+            0,
+            5,
+            sel,
+            SelectionShape::Linear,
+            &blocks
+        ));
+        assert!(!is_cell_highlighted(
+            2,
+            3,
+            sel,
+            SelectionShape::Linear,
+            &blocks
+        ));
+        // Without the slices only the selection's own cell is selected.
+        assert!(!is_cell_highlighted(0, 3, sel, SelectionShape::Linear, &[]));
+        assert!(is_cell_highlighted(1, 3, sel, SelectionShape::Linear, &[]));
+        // No selection selects nothing, whatever slices are held.
+        assert!(!is_cell_highlighted(
+            0,
+            3,
+            None,
+            SelectionShape::Linear,
+            &blocks
+        ));
+    }
+
+    // -----------------------------------------------------------------------
     //  DECDWL / DECDHL — RowGlyphParams and emit_bg_cells
     // -----------------------------------------------------------------------
 
@@ -5036,6 +5976,7 @@ mod tests {
                 colors,
                 url: None,
                 blink: BlinkState::None,
+                block: None,
             }],
             line_width: lw,
         })
@@ -5213,6 +6154,7 @@ mod tests {
                 cursor: &hidden_cursor(),
                 selection: None,
                 selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
                 match_highlights: &[],
                 command_block_hover_rows: Some((0, 0)),
                 term_width_cols: 80,
@@ -5272,6 +6214,7 @@ mod tests {
                 cursor: &hidden_cursor(),
                 selection: None,
                 selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
                 match_highlights: &[],
                 command_block_hover_rows: Some((0, 0)),
                 term_width_cols: 0,

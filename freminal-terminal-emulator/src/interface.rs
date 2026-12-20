@@ -61,6 +61,13 @@ struct ImagePlacementsCache {
     runs: Option<Arc<[PlaceholderRun]>>,
 }
 
+/// The snapshot's block slices and the row-epoch `Arc` of the merge they came
+/// from. See `TerminalEmulator::multicells_cache`.
+struct MulticellsCache {
+    row_epochs: Arc<[u64]>,
+    list: Option<Arc<[MulticellSpan]>>,
+}
+
 /// Whether the snapshot's view shows the live screen the extra cursors mark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExtraCursorVisibility {
@@ -151,6 +158,7 @@ use freminal_common::buffer_states::modes::{
 use freminal_common::buffer_states::multi_cursor::{
     ExtraCursorColor, ExtraCursors, ResolvedExtraCursorColor,
 };
+use freminal_common::buffer_states::multicell_span::MulticellSpan;
 use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::colors::ResolvedColors;
 
@@ -350,6 +358,15 @@ pub struct TerminalEmulator {
     /// list. One slot, as the active screen is the only one a snapshot shows;
     /// a screen switch changes the generation and so rebuilds it.
     image_placements_cache: Option<ImagePlacementsCache>,
+    /// The list handed to the last snapshot as `multicells` (`None` when empty),
+    /// with the row-epoch `Arc` of the merge it came from.
+    ///
+    /// Every merge that touches the window replaces its row-epoch `Arc`, so
+    /// while the same one is handed out the block slices cannot have changed,
+    /// and an idle terminal reuses the list without asking the buffer. The
+    /// cache holds the epoch `Arc` itself, so its allocation cannot be reused
+    /// for a later merge's epochs while the entry lives.
+    multicells_cache: Option<MulticellsCache>,
     /// The flatten cache for the buffer that is **not** currently active.
     ///
     /// On a primary↔alternate switch we cannot reuse the active
@@ -451,6 +468,7 @@ impl TerminalEmulator {
             program_status_cache: None,
             extra_cursors_cache: None,
             image_placements_cache: None,
+            multicells_cache: None,
             stashed_visible_snap_other_buffer: None,
             previous_screen: BufferType::Primary,
             requested_scroll_offset: 0,
@@ -491,6 +509,7 @@ impl TerminalEmulator {
             program_status_cache: None,
             extra_cursors_cache: None,
             image_placements_cache: None,
+            multicells_cache: None,
             stashed_visible_snap_other_buffer: None,
             previous_screen: BufferType::Primary,
             requested_scroll_offset: 0,
@@ -609,6 +628,7 @@ impl TerminalEmulator {
             program_status_cache: None,
             extra_cursors_cache: None,
             image_placements_cache: None,
+            multicells_cache: None,
             stashed_visible_snap_other_buffer: None,
             previous_screen: BufferType::Primary,
             requested_scroll_offset: 0,
@@ -1251,6 +1271,11 @@ impl TerminalEmulator {
             .buffer_mut()
             .visible_row_epochs(scroll_offset, extra_rows);
 
+        // The block slices of the window, from the merge that just produced
+        // the rows. The same `Arc` while no row of the window changed what a
+        // block draws, and the shared empty list when it holds no block.
+        let multicells = self.snapshot_multicells(scroll_offset, extra_rows, &row_epochs);
+
         // ── Inline image data ────────────────────────────────────────────────
         //
         // After the row epochs above: the image caches are keyed on them.
@@ -1320,6 +1345,7 @@ impl TerminalEmulator {
             resolved_colors,
             images,
             image_placements,
+            multicells,
             image_placeholder_runs,
             visible_line_widths,
             reflow_latest,
@@ -1419,6 +1445,34 @@ impl TerminalEmulator {
         });
         self.extra_cursors_cache = Some((key, Arc::clone(&extras)));
         extras
+    }
+
+    /// The block slices of the snapshot window, reusing the previous list while
+    /// the window's row epochs (`row_epochs`, from the merge that just produced
+    /// the snapshot's rows) are the same `Arc`. See [`Self::multicells_cache`].
+    fn snapshot_multicells(
+        &mut self,
+        scroll_offset: usize,
+        extra_rows: usize,
+        row_epochs: &Arc<[u64]>,
+    ) -> Option<Arc<[MulticellSpan]>> {
+        if let Some(cached) = &self.multicells_cache
+            && Arc::ptr_eq(&cached.row_epochs, row_epochs)
+        {
+            return cached.list.clone();
+        }
+        let list = Some(
+            self.internal
+                .handler
+                .buffer_mut()
+                .visible_multicell_spans(scroll_offset, extra_rows),
+        )
+        .filter(|list| !list.is_empty());
+        self.multicells_cache = Some(MulticellsCache {
+            row_epochs: Arc::clone(row_epochs),
+            list: list.clone(),
+        });
+        list
     }
 
     /// The resolved placements intersecting the snapshot window and the

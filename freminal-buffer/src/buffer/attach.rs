@@ -14,13 +14,23 @@
 //! The lookup ([`Buffer::previous_cell_for_attach`]) is positional and keeps
 //! no memory of earlier writes; the application ([`Buffer::apply_attach`])
 //! rewrites the cell, widening it across a wrap or narrowing it as needed.
+//!
+//! When the cell is one of a text sizing block, the code point joins the whole
+//! block: its text grows on every row of the block. A block widens only when
+//! it is unscaled (`s = 1`), has no explicit width and is one column wide: a
+//! variation selector 16 or SARA AM then widens it as it widens an ordinary
+//! cell, with or without a fractional scale. A natural-width block of two
+//! columns that a variation selector 15 narrows loses its right half on every
+//! row.
 
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
     cell_width::{CellWidth, WidthSource},
+    format_tag::FormatTag,
     modes::{decawm::Decawm, declrmm::Declrmm},
     tchar::TChar,
-    unicode_cells::Attach,
+    text_sizing::MulticellGeometry,
+    unicode_cells::{self, Attach},
 };
 
 use crate::row::RowJoin;
@@ -43,12 +53,41 @@ pub struct PrevCellRef {
     /// cell the lookup landed on was the continuation.
     pub col: usize,
     /// The cell's full text. A `Cluster` is resolved through
-    /// [`Buffer::clusters`].
+    /// [`Buffer::clusters`]. For a cell of a text sizing block it is the text of
+    /// the whole block.
     pub text: TChar,
-    /// The columns the cell occupies.
+    /// The columns the cell occupies. For a cell of a text sizing block it is
+    /// the width of the block's text before scaling: double for a block two
+    /// columns of text wide or more, single otherwise.
     pub width: CellWidth,
     /// Where that width came from.
     pub source: WidthSource,
+    /// The geometry of the cell at (`row`, `col`), when it belongs to a text
+    /// sizing block; `None` for ordinary text.
+    pub multicell: Option<MulticellGeometry>,
+}
+
+/// The two cells a widening attach writes: the head's text, tags and width
+/// source.
+struct WidePair {
+    text: TChar,
+    head_tag: FormatTag,
+    source: WidthSource,
+    continuation_tag: FormatTag,
+}
+
+/// What a widening attach widens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Widened {
+    /// An ordinary narrow cell, which becomes a wide character.
+    Cell,
+    /// A one-column text sizing block, which becomes a two-column block.
+    Block {
+        /// The geometry of the widened block's left cell.
+        origin: MulticellGeometry,
+        /// The geometry of the cell being widened.
+        current: MulticellGeometry,
+    },
 }
 
 /// What [`Buffer::apply_attach`] did with an attach.
@@ -58,6 +97,11 @@ pub enum AttachOutcome {
     /// The width is the one the cell has now, which differs from the width the
     /// attach asked for when a widen could only store the text.
     Applied(CellWidth),
+    /// The code point joined a text sizing block: the block's text grew on
+    /// every row, and the block was halved if a variation selector 15 narrowed
+    /// it. No ordinary cell changed, so nothing is left for a repeat to
+    /// repeat.
+    JoinedBlock,
     /// The cell was left exactly as it was: it is a wide
     /// character's continuation, or no longer exists, or a widen, narrow or
     /// text rewrite could not be carried out (the row cannot hold the wide
@@ -70,12 +114,34 @@ impl Buffer {
     /// The margin-derived `(wrap_col, wrap_start_col)` before any per-row
     /// DECDWL/DECDHL halving: the right margin plus one and the left margin
     /// under DECLRMM, otherwise the screen width and zero.
-    const fn base_wrap_bounds(&self) -> (usize, usize) {
+    pub(in crate::buffer) const fn base_wrap_bounds(&self) -> (usize, usize) {
         if matches!(self.declrmm_enabled, Declrmm::Enabled) {
             (self.scroll_region_right + 1, self.scroll_region_left)
         } else {
             (self.width, 0)
         }
+    }
+
+    /// The `(wrap_col, wrap_start_col)` of the line a print or block at column
+    /// `x` lands on, before any per-row DECDWL/DECDHL halving.
+    ///
+    /// With DECLRMM active the line ends at the right margin (the column after
+    /// it counts: it is the pending-wrap position), and a wrap returns to the
+    /// left margin. This follows xterm's `dotext` and `WrapLine`: the right
+    /// margin applies wherever the cursor is, left of the left margin included,
+    /// except that a cursor moved right of it has no right margin until the
+    /// text wraps, so the line runs to the screen edge. Without DECLRMM the
+    /// line is the whole width. Text and blocks both take their line from here
+    /// so they cannot disagree.
+    pub(in crate::buffer) const fn wrap_bounds_at(&self, x: usize) -> (usize, usize) {
+        if matches!(self.declrmm_enabled, Declrmm::Enabled) {
+            let (left, right) = (self.scroll_region_left, self.scroll_region_right);
+            if x > right + 1 {
+                return (self.width, left);
+            }
+            return (right + 1, left);
+        }
+        (self.width, 0)
     }
 
     /// The cell a code point arriving now would attach to, or `None` when it
@@ -137,6 +203,26 @@ impl Buffer {
             head_col = head_col.checked_sub(1)?;
         }
         let head = cells.get(head_col)?;
+        if let Some(geometry) = head.multicell() {
+            // A cell of a block stands for the whole block: its text is held by
+            // the cell at the block's left edge, whichever cell it is.
+            let text_cell = head_col
+                .checked_sub(usize::from(geometry.dx()))
+                .and_then(|left| cells.get(left))
+                .unwrap_or(head);
+            return Some(PrevCellRef {
+                row: row_idx,
+                col: head_col,
+                text: *text_cell.tchar(),
+                width: if geometry.width() >= 2 {
+                    CellWidth::Double
+                } else {
+                    CellWidth::Single
+                },
+                source: head.width_source(),
+                multicell: Some(geometry),
+            });
+        }
         Some(PrevCellRef {
             row: row_idx,
             col: head_col,
@@ -147,6 +233,7 @@ impl Buffer {
                 CellWidth::Single
             },
             source: head.width_source(),
+            multicell: None,
         })
     }
 
@@ -206,6 +293,9 @@ impl Buffer {
         if target.is_continuation() {
             return AttachOutcome::Ignored;
         }
+        if let Some(geometry) = target.multicell() {
+            return self.attach_to_block(prev, geometry, attach);
+        }
         let current = if target.is_head() {
             CellWidth::Double
         } else {
@@ -236,23 +326,213 @@ impl Buffer {
         AttachOutcome::Applied(CellWidth::Single)
     }
 
+    /// Join a code point to the text sizing block the cell `prev` names,
+    /// whose geometry is `geometry`.
+    ///
+    /// - A code point that lands on a lower row of the block is discarded: the
+    ///   block's text lives in its top row.
+    /// - Otherwise the block's text becomes `attach.text` on every row, and the
+    ///   block keeps its size, whatever width effect the code point had on an
+    ///   ordinary cell. The exceptions are a variation selector 15 on a block
+    ///   of natural width two, which halves it (its right half becomes blank
+    ///   cells with the erase tag on every row and the rest is resized), and a
+    ///   widening code point on an unscaled, natural-width, one-column block,
+    ///   which widens it (see [`Self::widen_attached_block`]).
+    /// - A text the cluster table cannot hold (or one that is not the block's
+    ///   text with something added) drops the code point and keeps the block.
+    fn attach_to_block(
+        &mut self,
+        prev: PrevCellRef,
+        geometry: MulticellGeometry,
+        attach: Attach,
+    ) -> AttachOutcome {
+        if geometry.dy() > 0 {
+            return AttachOutcome::Ignored;
+        }
+        let start = prev.col.saturating_sub(usize::from(geometry.dx()));
+        let Some(left) = self.rows[prev.row].char_at(start) else {
+            return AttachOutcome::Ignored;
+        };
+        let (source, old_text) = (left.width_source(), *left.tchar());
+        let Some(text) = self.block_text_after_attach(old_text, attach.text) else {
+            return AttachOutcome::Ignored;
+        };
+
+        // Only a block that is not scaled (`s = 1`, with or without a
+        // fraction), has no explicit width and is one column wide widens, as an
+        // ordinary cell does. That is the segmenter's rule for a single write.
+        let widens = source == WidthSource::Natural
+            && geometry.rows() == 1
+            && geometry.width() == 1
+            && attach.width == CellWidth::Double;
+        if widens {
+            return self.widen_attached_block(prev, geometry, text);
+        }
+
+        let narrows = matches!(
+            (source, geometry.width(), attach.width),
+            (WidthSource::Natural, 2, CellWidth::Single)
+        );
+        let narrowed_tag = self.erase_tag();
+        for offset in 0..geometry.rows() {
+            let row_idx = prev.row + offset;
+            if row_idx >= self.rows.len() {
+                break;
+            }
+            let Some(row_geometry) = u8::try_from(offset)
+                .ok()
+                .and_then(|dy| geometry.with_offset(0, dy))
+            else {
+                continue;
+            };
+            self.ensure_decompressed(row_idx..row_idx + 1);
+            if narrows {
+                self.rows[row_idx].halve_block_row(start, row_geometry, text, &narrowed_tag);
+            } else {
+                self.rows[row_idx].replace_block_text(start, row_geometry, text);
+            }
+        }
+
+        // A cursor that was past the block's right edge follows the edge in.
+        if narrows
+            && self.cursor.pos.y == prev.row
+            && self.cursor.pos.x >= start + geometry.columns()
+        {
+            self.cursor.pos.x -= geometry.columns() / 2;
+        }
+        AttachOutcome::JoinedBlock
+    }
+
+    /// The text a block holds after code points joined it.
+    ///
+    /// The segmenter was given only the tail of the block's `old` text (see
+    /// `attach_tail`) as the previous cell, so that its per-cell byte cap does
+    /// not apply to the block; `joined` is that tail with the code points
+    /// added. What was added is appended to the whole of `old`, and the result
+    /// is kept under the multicell caps.
+    ///
+    /// `None` when nothing was added (the segmenter fell back to a replacement
+    /// character) or the table refuses the longer text: the code points are
+    /// dropped and the block is kept.
+    fn block_text_after_attach(&mut self, old: TChar, joined: TChar) -> Option<TChar> {
+        let old_text = std::str::from_utf8(old.as_bytes_with(&self.clusters))
+            .ok()?
+            .to_owned();
+        let joined_text = std::str::from_utf8(joined.as_bytes_with(&self.clusters))
+            .ok()?
+            .to_owned();
+        let tail = unicode_cells::attach_tail(&old_text);
+        let added = joined_text
+            .strip_prefix(tail)
+            .filter(|added| !added.is_empty())?;
+        let mut text = old_text.clone();
+        text.push_str(added);
+        TChar::from_multicell_text(&text, &mut self.clusters)
+    }
+
     /// Widen the narrow cell `prev` names to two columns (a VS16 or SARA AM
     /// attach); see [`Self::apply_attach`].
     fn widen_attached_cell(&mut self, prev: PrevCellRef, text: TChar) -> AttachOutcome {
+        self.widen_attached(prev, text, Widened::Cell)
+    }
+
+    /// Widen the one-column block `geometry` names to two columns, as a
+    /// variation selector 16 or SARA AM widens an ordinary cell: the same
+    /// placement rules apply (the next cell is overwritten, the cursor
+    /// advances, a block in the last column wraps or is drawn over the last two
+    /// columns), and the result is the block a single write of the same text
+    /// makes. The block keeps its scale, fraction and alignment.
+    fn widen_attached_block(
+        &mut self,
+        prev: PrevCellRef,
+        geometry: MulticellGeometry,
+        text: TChar,
+    ) -> AttachOutcome {
+        let Some(origin) = MulticellGeometry::new(
+            geometry.scale(),
+            2,
+            geometry.fractional(),
+            geometry.vertical(),
+            geometry.horizontal(),
+            0,
+            0,
+        ) else {
+            return AttachOutcome::Ignored;
+        };
+        match self.widen_attached(
+            prev,
+            text,
+            Widened::Block {
+                origin,
+                current: geometry,
+            },
+        ) {
+            AttachOutcome::Applied(_) => AttachOutcome::JoinedBlock,
+            other => other,
+        }
+    }
+
+    /// Write the widened pair of `pair` over the two columns at `col` of
+    /// `row_idx`, in the shape `shape` says. Whatever was there is overwritten
+    /// by the ordinary overwrite rules. Returns `false`, changing nothing, when
+    /// the pair does not fit the row.
+    fn place_widened(
+        &mut self,
+        row_idx: usize,
+        col: usize,
+        pair: &WidePair,
+        shape: Widened,
+    ) -> bool {
+        if col + 2 > self.rows[row_idx].width() {
+            return false;
+        }
+        // The pair overwrites two columns of `row_idx`, so a block more than one
+        // row tall that has a cell in either is taken apart first, on every row
+        // it covers (history rows stay as written, as for any other write).
+        self.tear_tall_blocks(row_idx, col..col + 2);
+        match shape {
+            Widened::Cell => self.rows[row_idx].place_wide_pair(
+                col,
+                pair.text,
+                pair.head_tag.clone(),
+                pair.source,
+                &pair.continuation_tag,
+            ),
+            Widened::Block { origin, .. } => self.rows[row_idx].place_multicell_block(
+                col,
+                pair.text,
+                origin,
+                &pair.head_tag,
+                pair.source,
+            ),
+        }
+    }
+
+    /// Widen the narrow cell or one-column block `prev` names; see
+    /// [`Self::widen_attached_cell`] and [`Self::widen_attached_block`].
+    fn widen_attached(&mut self, prev: PrevCellRef, text: TChar, shape: Widened) -> AttachOutcome {
         let (row_idx, col) = (prev.row, prev.col);
+        // The line the cell was written on: its own column decides, as the
+        // column the write started at decided it for text (see
+        // `wrap_bounds_at`). Anything that wraps lands inside the margins, so
+        // the landing row uses the margin span.
         let (base_wrap_col, base_wrap_start_col) = self.base_wrap_bounds();
+        let (own_wrap_col, own_start_col) = self.wrap_bounds_at(col);
         let (wrap_col, wrap_start_col) = row_wrap_bounds(
             self.row_is_double_width(row_idx),
-            base_wrap_col,
-            base_wrap_start_col,
+            own_wrap_col,
+            own_start_col,
         );
         let limit = wrap_col.min(self.width);
         let Some(target) = self.rows[row_idx].char_at(col) else {
             return AttachOutcome::Ignored;
         };
-        let head_tag = target.tag().clone();
-        let source = target.width_source();
-        let continuation_tag = self.current_tag.clone();
+        let pair = WidePair {
+            text,
+            head_tag: target.tag().clone(),
+            source: target.width_source(),
+            continuation_tag: self.current_tag.clone(),
+        };
 
         if col + 2 <= limit {
             // Checked before a placement over `col + 1` is deleted: a pair that
@@ -261,7 +541,7 @@ impl Buffer {
                 return AttachOutcome::Ignored;
             }
             self.clear_images_overwritten_by_text(row_idx, col + 1, 1);
-            if !self.rows[row_idx].place_wide_pair(col, text, head_tag, source, &continuation_tag) {
+            if !self.place_widened(row_idx, col, &pair, shape) {
                 return AttachOutcome::Ignored;
             }
             if self.cursor.pos.y == row_idx && self.cursor.pos.x == col + 1 {
@@ -274,7 +554,7 @@ impl Buffer {
         // where it is. A cell outside the margins (the margins moved after it
         // was written) is only given its text.
         if col + 1 != limit {
-            return self.store_text_without_widening(row_idx, col, text);
+            return self.store_text_without_widening(row_idx, col, text, shape);
         }
 
         let cursor_row = self.cursor.pos.y;
@@ -315,13 +595,7 @@ impl Buffer {
                 cursor_row
             };
             self.clear_images_overwritten_by_text(target_row, base_wrap_start_col, 2);
-            let placed = self.rows[target_row].place_wide_pair(
-                base_wrap_start_col,
-                text,
-                head_tag,
-                source,
-                &continuation_tag,
-            );
+            let placed = self.place_widened(target_row, base_wrap_start_col, &pair, shape);
             if placed {
                 self.cursor.pos.y = target_row;
                 self.cursor.pos.x = base_wrap_start_col + 2;
@@ -339,14 +613,14 @@ impl Buffer {
         // No wrap: the widened cell is drawn over the last two columns and
         // the cursor is left pending wrap.
         if limit < wrap_start_col + 2 {
-            return self.store_text_without_widening(row_idx, col, text);
+            return self.store_text_without_widening(row_idx, col, text, shape);
         }
         let start = limit - 2;
         if start + 2 > self.rows[row_idx].width() {
             return AttachOutcome::Ignored;
         }
         self.clear_images_overwritten_by_text(row_idx, start, 2);
-        if !self.rows[row_idx].place_wide_pair(start, text, head_tag, source, &continuation_tag) {
+        if !self.place_widened(row_idx, start, &pair, shape) {
             return AttachOutcome::Ignored;
         }
         if self.cursor.pos.y == row_idx {
@@ -373,8 +647,15 @@ impl Buffer {
         row_idx: usize,
         col: usize,
         text: TChar,
+        shape: Widened,
     ) -> AttachOutcome {
-        if self.rows[row_idx].replace_cell_text(col, text) {
+        let stored = match shape {
+            Widened::Cell => self.rows[row_idx].replace_cell_text(col, text),
+            Widened::Block { current, .. } => {
+                self.rows[row_idx].replace_block_text(col, current, text)
+            }
+        };
+        if stored {
             AttachOutcome::Applied(CellWidth::Single)
         } else {
             AttachOutcome::Ignored
@@ -403,11 +684,17 @@ mod tests {
     //! metadata after it was written.
 
     use freminal_common::buffer_states::{
-        cell_width::CellWidth, modes::decawm::Decawm, tchar::TChar, unicode_cells::Cluster,
+        cell_width::{CellWidth, WidthSource},
+        modes::{decawm::Decawm, irm::Irm},
+        tchar::TChar,
+        text_sizing::{FractionalScale, MulticellGeometry, TextScale, TextSizing},
+        unicode_cells::Cluster,
     };
 
     use super::{Attach, AttachOutcome, Buffer};
+    use crate::buffer::MulticellBlock;
     use crate::buffer::images::native_size;
+    use crate::cell::Cell;
     use crate::image_store::{
         AnimationControl, ImagePixelFormat, ImageProtocol, InlineImage, next_image_id,
         next_placement_instance_id,
@@ -600,6 +887,147 @@ mod tests {
             "the placement on the landing row survives"
         );
         assert_eq!(buf.cursor().pos, cursor);
+    }
+
+    /// A 6 by 3 buffer with a natural-width, one-column block holding `e` at
+    /// the cursor, which `sizing` describes; the source says whether the width
+    /// was named.
+    fn buffer_with_block(sizing: TextSizing, source: WidthSource) -> Buffer {
+        let mut buf = Buffer::new(6, 3);
+        buf.insert_multicells(
+            sizing,
+            &[MulticellBlock {
+                text: TChar::Ascii(b'e'),
+                width: 1,
+                source,
+            }],
+            Irm::Replace,
+        );
+        buf
+    }
+
+    fn fraction(sizing: TextSizing) -> TextSizing {
+        TextSizing {
+            fractional: FractionalScale::new(1, 2),
+            ..sizing
+        }
+    }
+
+    fn scale_of(scale: u8) -> TextSizing {
+        TextSizing {
+            scale: TextScale::new(scale).unwrap(),
+            ..TextSizing::default()
+        }
+    }
+
+    /// The columns of the block whose left cell is at column 0 of row 0.
+    fn block_columns(buf: &Buffer) -> usize {
+        buf.rows[0]
+            .cells()
+            .first()
+            .and_then(Cell::multicell)
+            .map_or(0, MulticellGeometry::columns)
+    }
+
+    #[test]
+    fn a_later_widening_selector_widens_an_unscaled_block_with_or_without_a_fraction() {
+        for sizing in [TextSizing::default(), fraction(TextSizing::default())] {
+            let mut buf = buffer_with_block(sizing, WidthSource::Natural);
+            assert_eq!(block_columns(&buf), 1);
+
+            assert_eq!(widen(&mut buf), AttachOutcome::JoinedBlock);
+
+            assert_eq!(block_columns(&buf), 2);
+            let right = buf.rows[0].cells()[1].multicell().unwrap();
+            assert_eq!((right.dx(), right.columns()), (1, 2));
+            assert_eq!(buf.cursor().pos.x, 2, "the cursor follows the wider block");
+        }
+    }
+
+    #[test]
+    fn only_a_scale_above_one_counts_as_scaled_so_a_fraction_alone_still_widens() {
+        let mut fractional =
+            buffer_with_block(fraction(TextSizing::default()), WidthSource::Natural);
+        assert_eq!(widen(&mut fractional), AttachOutcome::JoinedBlock);
+        assert_eq!(block_columns(&fractional), 2);
+
+        // A one-column block at scale 2 is two columns wide; widening it would
+        // make it four.
+        let mut doubled = buffer_with_block(scale_of(2), WidthSource::Natural);
+        assert_eq!(widen(&mut doubled), AttachOutcome::JoinedBlock);
+        assert_eq!(block_columns(&doubled), 2, "a scale of 2 never widens");
+
+        let mut doubled_fractional = buffer_with_block(fraction(scale_of(2)), WidthSource::Natural);
+        assert_eq!(widen(&mut doubled_fractional), AttachOutcome::JoinedBlock);
+        assert_eq!(block_columns(&doubled_fractional), 2);
+    }
+
+    #[test]
+    fn a_later_widening_selector_never_widens_an_explicit_width_block() {
+        for sizing in [TextSizing::default(), fraction(TextSizing::default())] {
+            let mut buf = buffer_with_block(sizing, WidthSource::Explicit);
+            assert_eq!(widen(&mut buf), AttachOutcome::JoinedBlock);
+            assert_eq!(block_columns(&buf), 1);
+            assert_eq!(buf.cursor().pos.x, 1);
+        }
+    }
+
+    #[test]
+    fn a_widened_block_overwrites_the_cell_to_its_right() {
+        let mut buf = buffer_with_block(fraction(TextSizing::default()), WidthSource::Natural);
+        write(&mut buf, "z");
+        buf.cursor.pos.x = 1;
+
+        assert_eq!(widen(&mut buf), AttachOutcome::JoinedBlock);
+
+        assert_eq!(row_text(&buf)[1], " ", "the cell to the right is gone");
+        assert_eq!(block_columns(&buf), 2);
+        assert_eq!(buf.cursor().pos.x, 2);
+    }
+
+    #[test]
+    fn a_block_in_the_last_column_widens_by_wrapping_with_autowrap() {
+        let mut buf = Buffer::new(4, 3);
+        buf.cursor.pos.x = 3;
+        buf.insert_multicells(
+            fraction(TextSizing::default()),
+            &[MulticellBlock {
+                text: TChar::Ascii(b'e'),
+                width: 1,
+                source: WidthSource::Natural,
+            }],
+            Irm::Replace,
+        );
+        assert_eq!(buf.cursor().pos.x, 4, "pending wrap");
+
+        assert_eq!(widen(&mut buf), AttachOutcome::JoinedBlock);
+
+        assert!(buf.rows[0].cells()[3].multicell().is_none(), "left blank");
+        let moved = buf.rows[1].cells()[0].multicell().unwrap();
+        assert_eq!(moved.columns(), 2);
+        assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (2, 1));
+    }
+
+    #[test]
+    fn a_block_in_the_last_column_widens_over_the_last_two_columns_without_autowrap() {
+        let mut buf = Buffer::new(4, 3);
+        buf.set_wrap(Decawm::NoAutoWrap);
+        buf.cursor.pos.x = 3;
+        buf.insert_multicells(
+            fraction(TextSizing::default()),
+            &[MulticellBlock {
+                text: TChar::Ascii(b'e'),
+                width: 1,
+                source: WidthSource::Natural,
+            }],
+            Irm::Replace,
+        );
+
+        assert_eq!(widen(&mut buf), AttachOutcome::JoinedBlock);
+
+        let left = buf.rows[0].cells()[2].multicell().unwrap();
+        assert_eq!((left.dx(), left.columns()), (0, 2));
+        assert_eq!((buf.cursor().pos.x, buf.cursor().pos.y), (4, 0));
     }
 
     #[test]

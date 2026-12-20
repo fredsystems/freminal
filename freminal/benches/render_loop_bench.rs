@@ -1670,6 +1670,7 @@ fn bench_bg_instances(c: &mut Criterion) {
             color: cursor_f(&CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
+            block: None,
             extras: Vec::new(),
         };
 
@@ -1691,6 +1692,7 @@ fn bench_bg_instances(c: &mut Criterion) {
                             cursor: &cursor,
                             selection: None,
                             selection_shape: SelectionShape::Linear,
+                            selected_blocks: &[],
                             match_highlights: &[],
                             command_block_hover_rows: None,
                             term_width_cols: 0,
@@ -1732,6 +1734,7 @@ fn bench_bg_instances_full_extras(c: &mut Criterion) {
             color: cursor_f(&CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
+            block: None,
             extras: Vec::new(),
         };
         // Every cell of the grid an extra cursor, one run per row.
@@ -1770,6 +1773,7 @@ fn bench_bg_instances_full_extras(c: &mut Criterion) {
                             cursor: &full_extras,
                             selection: None,
                             selection_shape: SelectionShape::Linear,
+                            selected_blocks: &[],
                             match_highlights: &[],
                             command_block_hover_rows: None,
                             term_width_cols: 0,
@@ -1863,6 +1867,7 @@ fn bench_bg_instances_decorated_group(
             color: cursor_f(&CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
+            block: None,
             extras: Vec::new(),
         };
 
@@ -1884,6 +1889,7 @@ fn bench_bg_instances_decorated_group(
                             cursor: &cursor,
                             selection: None,
                             selection_shape: SelectionShape::Linear,
+                            selected_blocks: &[],
                             match_highlights: &[],
                             command_block_hover_rows: None,
                             term_width_cols: 0,
@@ -2028,6 +2034,7 @@ fn bench_bg_instances_indexed(c: &mut Criterion) {
             color: cursor_f(&CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::On,
+            block: None,
             extras: Vec::new(),
         };
 
@@ -2049,6 +2056,7 @@ fn bench_bg_instances_indexed(c: &mut Criterion) {
                             cursor: &cursor,
                             selection: None,
                             selection_shape: SelectionShape::Linear,
+                            selected_blocks: &[],
                             match_highlights: &[],
                             command_block_hover_rows: None,
                             term_width_cols: 0,
@@ -2135,6 +2143,7 @@ fn bench_bg_instances_partial_dirty(c: &mut Criterion) {
         color: cursor_f(&CATPPUCCIN_MOCHA, None),
         x_scale: 1.0,
         blink_on: CursorBlinkPhase::On,
+        block: None,
         extras: Vec::new(),
     };
 
@@ -2146,10 +2155,8 @@ fn bench_bg_instances_partial_dirty(c: &mut Criterion) {
         let (lines, fm) = build_shaped_lines_for_background_corpus(width, height, corpus);
         let cell_width = fm.cell_width();
         let cell_height = fm.cell_height();
-        let ascent = fm.ascent();
         let underline_offset = fm.underline_offset();
         let strikeout_offset = fm.strikeout_offset();
-        let stroke_size = fm.stroke_size();
         let parameter = if matches!(corpus, BackgroundCorpus::AllDefault) {
             "200x50".to_owned()
         } else {
@@ -2168,13 +2175,14 @@ fn bench_bg_instances_partial_dirty(c: &mut Criterion) {
                             shaped_lines: &lines,
                             cell_width,
                             cell_height,
-                            ascent,
+                            ascent: fm.ascent(),
                             underline_offset,
                             strikeout_offset,
-                            stroke_size,
+                            stroke_size: fm.stroke_size(),
                             cursor: &cursor,
                             selection: None,
                             selection_shape: SelectionShape::Linear,
+                            selected_blocks: &[],
                             match_highlights: &[],
                             command_block_hover_rows: None,
                             term_width_cols: 0,
@@ -2203,13 +2211,14 @@ fn bench_bg_instances_partial_dirty(c: &mut Criterion) {
                             shaped_lines: single_row,
                             cell_width,
                             cell_height,
-                            ascent,
+                            ascent: fm.ascent(),
                             underline_offset,
                             strikeout_offset,
-                            stroke_size,
+                            stroke_size: fm.stroke_size(),
                             cursor: &cursor,
                             selection: None,
                             selection_shape: SelectionShape::Linear,
+                            selected_blocks: &[],
                             match_highlights: &[],
                             command_block_hover_rows: None,
                             term_width_cols: 0,
