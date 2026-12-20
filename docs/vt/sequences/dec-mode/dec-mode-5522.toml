@@ -2,19 +2,25 @@ family = "dec-mode"
 number = 5522
 name = "Paste Events"
 syntax = "CSI ? 5522 h"
-status = "partial"
-summary = "Turns paste events on or off and reports the setting; a paste is not yet sent to the program as a clipboard listing."
+status = "done"
+summary = "Turns paste events on or off and reports the setting; while it is on, a paste is reported to the program as a clipboard listing with a one-time password instead of being typed."
 description = '''
 `CSI ? 5522 h` turns paste events on and `CSI ? 5522 l` turns them off; the mode is off by default and a full or soft reset turns it off. DECRQM answers `1` while it is on and `2` while it is off, so a program that asks with `CSI ? 5522 $ p` finds the protocol (an answer of `0` or `4` would mean the terminal does not have it).
 
-Setting the mode is how a program asks to be told about a paste instead of receiving the pasted text. Freminal records the setting and reports it, and XTSAVE and XTRESTORE keep it, but a paste is still typed as before: the terminal does not yet send the program the list of clipboard types.
+Setting the mode is how a program asks to be told about a paste instead of receiving the pasted text. While it is on, every paste action (the paste key, the menu, the context menu, a middle click that pastes the PRIMARY selection) sends the program three unsolicited packets and no text: `OSC 5522 ; type=read:status=OK` (with `:loc=primary` for a PRIMARY paste), then one `DATA` packet with `mime=Lg==` carrying the list of types the selection holds, then `DONE`, none with an `id`. Each packet carries `pw=`, a one-time password of 16 random bytes in base64. The program reads the types it wants with `type=read`, that password and a `name`, and is served without a prompt, once.
+
+The password is only good for the selection it was issued for, for 60 seconds, and for one read; a read with a wrong, used, expired or other-selection password is an ordinary read that asks the user, and the listing never uses the password up. A password without a `name` counts as no password. The password does not override `[security] kitty_clipboard_read = "off"`. No bracketed-paste markers are sent while the mode is on, and the smart paste guard does not run, since no text is sent. In a tab with broadcast input, each pane decides by its own mode: a pane with the mode off is sent the text as usual. A full or soft reset forgets any outstanding password. XTSAVE and XTRESTORE keep the setting.
 '''
 internal_notes = '''
 `PasteEvents` (`freminal-common/src/buffer_states/modes/paste_events.rs`) is held on `TerminalHandler`
 and carried to the GUI as `TerminalSnapshot::paste_events`. `reset.rs` resets it for both RIS and DECSTR,
 as kitty's `do_screen_reset` does for every mode. It is in the bare XTSAVE set (`SavedModeKey::PasteEvents`).
-kitty answers DECRQM with 1 or 2; freminal matches. The paste branch that reads the snapshot field is
-what turns this entry to `done`.
+kitty answers DECRQM with 1 or 2; freminal matches. The GUI reads the snapshot field when the user pastes
+(`freminal/src/gui/paste_events.rs`), asks for the selection's type list and sends
+`GuiReply::KittyPasteEvent`; the PTY thread issues the password (`terminal_handler/kitty_paste_event.rs`),
+so the password never exists on the GUI side. Differences from kitty: freminal's password is random and
+expires after 60 s (kitty's is not bounded in time), the paste guard is skipped for a pane with the mode on,
+and an empty or unlistable selection sends no event at all.
 '''
 
 [[reference]]
@@ -24,7 +30,3 @@ section = "Detection and Enabling"
 [[reference]]
 source = "kitty-clipboard"
 section = "Allowing terminal applications to respond to paste events"
-
-[gap]
-importance = "low"
-planned = "v0.13.3"

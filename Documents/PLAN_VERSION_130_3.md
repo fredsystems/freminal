@@ -3511,6 +3511,33 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - A read with the token and a name is served with no prompt, once.
   - The token is refused for the other location, after use, and after expiry.
   - No `?2004` wrapping while the mode is set.
+- **Done (2026-12-19).** GUI: `freminal/src/gui/paste_events.rs` decides per destination pane
+  (`pane_is_told_of_paste`: mode on **and** `kitty_clipboard_read` not `off`) for the binding,
+  the menu, middle-click PRIMARY and the injected `Event::Paste` (context menu, Paste key,
+  Cmd+V). A told pane gets no text, no paste guard and no `?2004` markers; the GUI reads the
+  selection's type list and sends `GuiReply::KittyPasteEvent { location, listing }` (the
+  contract's `token` field is `listing`, because the PTY side issues the password). Other panes
+  of a broadcast paste get ordinary text. An empty or failed listing sends nothing.
+  - **PTY:** `terminal_handler/kitty_paste_event.rs` issues 16 bytes from `getrandom` (failure →
+    nothing sent), keeps at most 8 live passwords (oldest dropped), and emits `OK[:loc=primary]`,
+    `DATA:mime=Lg==` with the listing, `DONE`, each with `pw` and no `id`, paced. A read with a
+    live password for the same location and a `name` is served once without a prompt (constant
+    time, injectable clock, `PASTE_TOKEN_TTL` 60 s). A refused read, the listing, a `pw` without
+    `name` and the wrong location leave it unconsumed. RIS and DECSTR drop passwords (both turn
+    the mode off). `dec-mode-5522.toml` is now `done`.
+  - **Task-lead decision:** with `kitty_clipboard_read = "off"` a paste stays an ordinary text
+    paste even with the mode set (the program could never read the data); the PTY side still
+    answers `EPERM` to a read with a password.
+  - **New dependency:** `getrandom` `=0.4.4` (MIT OR Apache-2.0, already in the graph). Two
+    `gui_reply` fuzz seeds; the target now sets `?5522` before replaying.
+  - **Outside the listed scope:** `kitty_paste_event.rs`, `gui/paste_events.rs`, `gui/mod.rs`,
+    `terminal_handler/mod.rs`, `reset.rs`, `pty_writer.rs`, `view_state.rs`
+    (`PasteOrigin`), `terminal/input.rs`, `key_vector_tests.rs`, `app_impl.rs`,
+    `consent/outcome.rs`, `gui/kitty_clipboard.rs`, `fuzz/fuzz_targets/gui_reply.rs`, the
+    `dec-mode-5522.toml` entry, the changelog fragment, lock files.
+  - **Verification:** `cargo xtask test` (16,120), clippy, `check-windows`, `check-macos`,
+    `cargo deny check`, machete, `vt check`, changelog check, fuzz-replay. Callgrind against
+    146.15: `pty_read` −0.19%, the rest within noise.
 
 ### 146.17 — Payload-free logs
 

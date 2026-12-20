@@ -479,6 +479,7 @@ dependencies = [
  "flate2",
  "freminal-buffer",
  "freminal-common",
+ "getrandom",
  "image",
  "nix",
  "portable-pty",

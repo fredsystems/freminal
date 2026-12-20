@@ -24,6 +24,7 @@ conv2.workspace = true
 crossbeam-channel.workspace = true
 flate2.workspace = true
 freminal-buffer = { path = "../freminal-buffer" }
+getrandom.workspace = true
 rmp-serde.workspace = true
 serde.workspace = true
 sha2.workspace = true

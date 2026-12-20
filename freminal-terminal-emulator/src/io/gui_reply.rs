@@ -19,7 +19,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use freminal_common::buffer_states::kitty_clipboard::RequestTag;
+use freminal_common::buffer_states::kitty_clipboard::{ClipboardLocation, RequestTag};
 
 /// Whether the window is minimized, as reported in answer to the `CSI 11 t`
 /// window-state query.
@@ -116,6 +116,32 @@ impl fmt::Debug for KittyClipboardReadOutcome {
     }
 }
 
+/// The MIME types a pasted selection holds, as a paste event reports them.
+///
+/// `Debug` shows the count only: the names describe what the user copied.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct KittyMimeListing(Vec<String>);
+
+impl KittyMimeListing {
+    /// A listing of `names`.
+    #[must_use]
+    pub const fn new(names: Vec<String>) -> Self {
+        Self(names)
+    }
+
+    /// The names, in the order the selection offered them.
+    #[must_use]
+    pub fn names(&self) -> &[String] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for KittyMimeListing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "KittyMimeListing(<{} types>)", self.0.len())
+    }
+}
+
 /// A reply that only the GUI thread can produce, destined for the application.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GuiReply {
@@ -191,6 +217,20 @@ pub enum GuiReply {
         /// How the read ended.
         outcome: KittyClipboardReadOutcome,
     },
+    /// The user pasted into a pane that has paste events (`?5522`) on: the
+    /// terminal reports the paste to the program as an unsolicited `OSC 5522`
+    /// read answer carrying the types on `location`, and a one-time password
+    /// the program can read them with, instead of sending text.
+    ///
+    /// The PTY thread issues the password; the GUI only knows what the
+    /// selection holds. An empty listing is never sent: there is nothing to
+    /// paste.
+    KittyPasteEvent {
+        /// The selection that was pasted from.
+        location: ClipboardLocation,
+        /// The types it holds.
+        listing: KittyMimeListing,
+    },
 }
 
 #[cfg(test)]
@@ -219,6 +259,17 @@ mod tests {
             "{shown}"
         );
         assert!(!shown.contains("zzq9"), "{shown}");
+    }
+
+    #[test]
+    fn a_paste_event_debug_shows_a_count_and_never_a_name() {
+        let reply = GuiReply::KittyPasteEvent {
+            location: ClipboardLocation::Primary,
+            listing: KittyMimeListing::new(vec!["secret/name".to_owned(), "a/b".to_owned()]),
+        };
+        let shown = format!("{reply:?}");
+        assert!(shown.contains("<2 types>"), "{shown}");
+        assert!(!shown.contains("secret"), "{shown}");
     }
 
     #[test]

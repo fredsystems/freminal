@@ -3610,12 +3610,23 @@ impl freminal_windowing::App for FreminalGui {
                 // first, as a left click does; the read finishes later and
                 // stashes the paste in that pane (`finish_clipboard_read`).
                 if middle_click_paste == MiddleClickPasteRequest::Requested {
-                    super::clipboard_reads::begin_middle_click_paste(&mut win, pane_id, || {
-                        handle.request_clipboard_text(
-                            window_id,
-                            freminal_windowing::SelectionKind::Primary,
-                        )
-                    });
+                    let read_policy = self.config.security.kitty_clipboard_read;
+                    super::clipboard_reads::begin_middle_click_paste(
+                        &mut win,
+                        pane_id,
+                        read_policy,
+                        |read| {
+                            let primary = freminal_windowing::SelectionKind::Primary;
+                            match read {
+                                super::paste_events::PasteRead::Text => {
+                                    handle.request_clipboard_text(window_id, primary)
+                                }
+                                super::paste_events::PasteRead::MimeList => {
+                                    handle.request_clipboard_mime_list(window_id, primary)
+                                }
+                            }
+                        },
+                    );
                 }
 
                 // Advance text blink cycle for this pane if it has blinking text.
@@ -4238,10 +4249,31 @@ impl freminal_windowing::App for FreminalGui {
             // rest wait queued; this drain runs after the prompt is shown, so
             // the frame that resolves it resumes here.
             while let Some(pending) = win.take_pending_paste() {
+                // A paste the windowing layer injected as text has not been
+                // reported to the panes with paste events on yet; their
+                // programs are told of it, and the text is for the rest.
+                if pending.origin == super::view_state::PasteOrigin::Injected
+                    && super::paste_events::begin_injected_paste_events(
+                        &mut win,
+                        self.config.security.kitty_clipboard_read,
+                        || {
+                            handle.request_clipboard_mime_list(
+                                window_id,
+                                freminal_windowing::SelectionKind::Clipboard,
+                            )
+                        },
+                    ) == super::paste_events::TextPaste::NotWanted
+                {
+                    continue;
+                }
                 match pending.guard_mode {
                     PasteGuardMode::Enforced => self.guarded_paste_text(&mut win, pending.text),
                     PasteGuardMode::Bypassed if !pending.text.is_empty() => {
-                        Self::send_paste_to_active_pane(&mut win, pending.text);
+                        Self::send_paste_to_active_pane(
+                            &mut win,
+                            pending.text,
+                            self.config.security.kitty_clipboard_read,
+                        );
                     }
                     PasteGuardMode::Bypassed => {}
                 }

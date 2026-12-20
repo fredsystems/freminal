@@ -369,6 +369,12 @@ impl TerminalHandler {
             GuiReply::KittyClipboardData { outcome, .. } => {
                 tracing::debug!(?outcome, "kitty clipboard read answer not written raw");
             }
+            // A paste event issues a one-time password and streams three
+            // paced packets, which needs `&mut self`: `handle_gui_reply`
+            // routes it there. Written here it is not sent.
+            GuiReply::KittyPasteEvent { listing, .. } => {
+                tracing::debug!(?listing, "kitty paste event not written raw");
+            }
         }
     }
 }
@@ -980,6 +986,18 @@ mod tests {
             outcome: KittyClipboardReadOutcome::Error(crate::io::KittyClipboardStatus::Ebusy),
         });
         assert!(rx.try_recv().is_err(), "the answer is not written raw");
+    }
+
+    #[test]
+    fn a_paste_event_writes_nothing_until_the_paste_state_machine_frames_it() {
+        use crate::io::KittyMimeListing;
+        use freminal_common::buffer_states::kitty_clipboard::ClipboardLocation;
+        let (handler, rx) = handler_with_rx(S8c1t::SevenBit);
+        handler.write_gui_reply(&GuiReply::KittyPasteEvent {
+            location: ClipboardLocation::Clipboard,
+            listing: KittyMimeListing::new(vec!["text/plain".to_owned()]),
+        });
+        assert!(rx.try_recv().is_err(), "the event is not written raw");
     }
 
     #[test]

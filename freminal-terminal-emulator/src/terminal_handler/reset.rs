@@ -34,9 +34,9 @@ use freminal_common::buffer_states::{
 };
 
 use super::{
-    KittyClipboardWrite, KittyKeyboardStack, KittyTransfer, MultipartImageState, PointerShapeStack,
-    ScreenScoped, TerminalHandler, Vt52SavedModes, cursor_ops::SavedDecscState,
-    notify_99::PendingOsc99,
+    KittyClipboardReads, KittyClipboardWrite, KittyKeyboardStack, KittyTransfer,
+    MultipartImageState, PointerShapeStack, ScreenScoped, TerminalHandler, Vt52SavedModes,
+    cursor_ops::SavedDecscState, notify_99::PendingOsc99,
 };
 
 /// Which reset [`TerminalHandler::reset`] performs.
@@ -164,6 +164,13 @@ fn soft_reset_buffer(buffer: &mut Buffer, saved_decsc: &mut ScreenScoped<Option<
     buffer.set_format(FormatTag::default());
 }
 
+/// Turn paste events off, and forget the one-time passwords an outstanding
+/// paste event issued: they go with the mode that sent them.
+fn reset_paste_events(paste_events: &mut PasteEvents, reads: &mut KittyClipboardReads) {
+    *paste_events = PasteEvents::Disabled;
+    reads.paste_tokens.clear();
+}
+
 impl TerminalHandler {
     /// Reset the handler per the reset table.  See the module documentation.
     ///
@@ -233,7 +240,7 @@ impl TerminalHandler {
             consent_requests: _, // not screen state; a reset must not orphan a shown prompt: survives both
             paced_replies: _, // a transfer is not screen state; a reset must not truncate one: survives both
             kitty_clipboard_write,
-            kitty_clipboard_reads: _, // a read in flight and its allow-list are not screen state: survive both
+            kitty_clipboard_reads, // a read in flight and its allow-list survive both; paste passwords do not
         } = self;
 
         // ── Reset by both kinds ──────────────────────────────────────────
@@ -249,7 +256,7 @@ impl TerminalHandler {
         *insert_mode = Irm::Replace;
         *nrc_mode = Decnrcm::NrcDisabled;
         reset_reverse_wrap(reverse_wrap, xt_rev_wrap2);
-        *paste_events = PasteEvents::Disabled;
+        reset_paste_events(paste_events, kitty_clipboard_reads);
         saved_modes.clear_side_effect_free(); // other saved modes survive: see `saved_modes.rs`
         // The extra cursors and their colour pair: the spec removes the
         // cursors on reset, and the colours return to unset with them.

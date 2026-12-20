@@ -29,6 +29,11 @@
 //!    program that reads slowly is never sent a packet the writer has no room
 //!    for, and nothing is dropped.
 //!
+//! A read that carries the one-time password of a paste event
+//! (`kitty_paste_event`) and a `name` skips step 5's prompt, and uses the
+//! password up; steps 1 to 4 still apply, so the password never overrides the
+//! policy.
+//!
 //! The session allow-list holds SHA-256 digests of passwords, never the
 //! passwords, compared in constant time. It lives as long as the pane and is
 //! not cleared by a reset. Nothing in a request's payload, `name`, `pw` or `id`
@@ -58,6 +63,7 @@ use crate::io::{
 };
 
 use super::kitty_clipboard::mime_name;
+use super::kitty_paste_event::{PasteTokenUse, PasteTokens};
 use super::paced_replies::{PacedSource, PacedStart, PacedStep, PumpTrigger};
 use super::{ProtocolOwner, RequestKey, TerminalHandler};
 
@@ -262,13 +268,17 @@ enum ReadState {
 pub(super) struct KittyClipboardReads {
     state: ReadState,
     allowed: SessionAllowList,
+    /// The one-time passwords paste events issued and no read has used yet.
+    /// Unlike the allow-list they are cleared by RIS and DECSTR, which also
+    /// turn paste events off.
+    pub(super) paste_tokens: PasteTokens,
     /// The raw value of the next [`RequestKey`]. Keys are never reused, so a
     /// stale consent answer or paced stream cannot be taken for a new read's.
     next_key: u64,
 }
 
 impl KittyClipboardReads {
-    const fn allocate_key(&mut self) -> RequestKey {
+    pub(super) const fn allocate_key(&mut self) -> RequestKey {
         let key = RequestKey::new(self.next_key);
         self.next_key = self.next_key.saturating_add(1);
         key
@@ -290,6 +300,17 @@ enum ReadPacket<'a> {
 /// for PRIMARY), `:id=`, `:mime=` (only on `DATA`), and `;<payload>` only when
 /// there is a payload.
 fn read_packet_body(tag: Option<&RequestTag>, packet: &ReadPacket<'_>) -> String {
+    read_packet_body_with_password(tag, None, packet)
+}
+
+/// [`read_packet_body`], with the one-time password of a paste event written
+/// as `:pw=` after the `mime` (the key order is `type`, `status`, `loc`, `id`,
+/// `mime`, `pw`). `password` is already base64.
+fn read_packet_body_with_password(
+    tag: Option<&RequestTag>,
+    password: Option<&str>,
+    packet: &ReadPacket<'_>,
+) -> String {
     let mut body = String::from("5522;type=read:status=");
     match packet {
         ReadPacket::Ok { .. } => body.push_str("OK"),
@@ -308,13 +329,19 @@ fn read_packet_body(tag: Option<&RequestTag>, packet: &ReadPacket<'_>) -> String
         body.push_str(":id=");
         body.push_str(tag.as_str());
     }
-    if let ReadPacket::Data { mime, payload } = packet {
+    if let ReadPacket::Data { mime, .. } = packet {
         body.push_str(":mime=");
         body.push_str(mime);
-        if !payload.is_empty() {
-            body.push(';');
-            body.push_str(payload);
-        }
+    }
+    if let Some(password) = password {
+        body.push_str(":pw=");
+        body.push_str(password);
+    }
+    if let ReadPacket::Data { payload, .. } = packet
+        && !payload.is_empty()
+    {
+        body.push(';');
+        body.push_str(payload);
     }
     body
 }
@@ -358,6 +385,9 @@ enum PartProgress {
 /// reply queue has room.
 pub(super) struct ReadReplySource {
     tag: Option<RequestTag>,
+    /// The base64 one-time password a paste event writes in every packet; a
+    /// read answer carries none.
+    password: Option<String>,
     location: ClipboardLocation,
     step: ReplyStep,
     parts: VecDeque<ReplyPart>,
@@ -381,10 +411,27 @@ impl ReadReplySource {
         };
         Self {
             tag,
+            password: None,
             location,
             step,
             parts,
         }
+    }
+
+    /// The source of a paste event: the unsolicited `OK`, one `DATA` listing
+    /// `names`, and `DONE`, with no `id` and `password` (base64) in each.
+    pub(super) fn paste_event(
+        location: ClipboardLocation,
+        names: &[String],
+        password: String,
+    ) -> Self {
+        let mut source = Self::new(
+            None,
+            location,
+            &KittyClipboardReadOutcome::List(names.to_vec()),
+        );
+        source.password = Some(password);
+        source
     }
 
     /// The next `DATA` packet, or `None` when every type is sent.
@@ -402,8 +449,9 @@ impl ReadReplySource {
                 .min(total);
             let chunk = part.bytes.get(part.sent..end).unwrap_or_default();
             let payload = base64::encode(chunk);
-            let body = read_packet_body(
+            let body = read_packet_body_with_password(
                 self.tag.as_ref(),
+                self.password.as_deref(),
                 &ReadPacket::Data {
                     mime: &part.mime,
                     payload: &payload,
@@ -465,16 +513,18 @@ impl PacedSource for ReadReplySource {
         loop {
             match self.step {
                 ReplyStep::Error(status) => {
-                    out.push_str(&read_packet_body(
+                    out.push_str(&read_packet_body_with_password(
                         self.tag.as_ref(),
+                        self.password.as_deref(),
                         &ReadPacket::Status(status),
                     ));
                     self.step = ReplyStep::Finished;
                     return PacedStep::Emitted;
                 }
                 ReplyStep::Open => {
-                    out.push_str(&read_packet_body(
+                    out.push_str(&read_packet_body_with_password(
                         self.tag.as_ref(),
+                        self.password.as_deref(),
                         &ReadPacket::Ok {
                             location: self.location,
                         },
@@ -490,8 +540,9 @@ impl PacedSource for ReadReplySource {
                     self.step = ReplyStep::Close;
                 }
                 ReplyStep::Close => {
-                    out.push_str(&read_packet_body(
+                    out.push_str(&read_packet_body_with_password(
                         self.tag.as_ref(),
+                        self.password.as_deref(),
                         &ReadPacket::Status(KittyClipboardStatus::Done),
                     ));
                     self.step = ReplyStep::Finished;
@@ -597,6 +648,13 @@ impl TerminalHandler {
                 location,
                 &KittyClipboardReadOutcome::Types(Vec::new()),
             );
+            return;
+        }
+        // The one-time password of a paste event stands for the user's own
+        // paste: it is served without a prompt, and used up.
+        if self.use_paste_token(packet, location) == PasteTokenUse::Accepted {
+            tracing::debug!("OSC 5522 read allowed by a paste event's one-time password");
+            self.send_kitty_clipboard_read(tag, location, types_request(&types));
             return;
         }
         let credentials = ReadCredentials::of(packet);
@@ -716,6 +774,10 @@ impl TerminalHandler {
             GuiReply::KittyClipboardData { tag, outcome } => {
                 tracing::debug!(?outcome, "kitty clipboard read answer received");
                 self.receive_kitty_clipboard_read_outcome(tag.as_ref(), outcome);
+            }
+            GuiReply::KittyPasteEvent { location, listing } => {
+                tracing::debug!(?listing, "kitty paste event received");
+                self.handle_kitty_paste_event(*location, listing.names());
             }
             other => self.write_gui_reply(other),
         }

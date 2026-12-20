@@ -30,7 +30,9 @@ use freminal_common::host_capabilities::{
     ClipboardMimeSupport, HostCapabilities, KittyClipboardSupport, PrimarySelection,
 };
 use freminal_common::pty_write::PtyWrite;
-use freminal_terminal_emulator::io::{GuiReply, KittyClipboardReadOutcome, KittyClipboardStatus};
+use freminal_terminal_emulator::io::{
+    GuiReply, KittyClipboardReadOutcome, KittyClipboardStatus, KittyMimeListing,
+};
 use freminal_terminal_emulator::state::internal::TerminalState;
 use freminal_terminal_emulator::terminal_handler::{
     ConsentReceipt, KITTY_CLIPBOARD_DATA_CHUNK_BYTES, MAX_KITTY_CLIPBOARD_READ_TYPES,
@@ -1694,4 +1696,250 @@ fn nothing_of_a_read_request_is_shown_by_debug() {
     let commands = std::mem::take(&mut rig.state.window_commands);
     let shown = format!("{commands:?} {:?}", rig.state.handler);
     assert!(!shown.contains("PWSECRET"), "got {shown:.300}");
+}
+
+// ── paste events ────────────────────────────────────────────────────────────
+
+/// What the GUI sends when the user pastes `names` from `location`.
+fn paste_event(location: ClipboardLocation, names: &[&str]) -> GuiReply {
+    GuiReply::KittyPasteEvent {
+        location,
+        listing: KittyMimeListing::new(names.iter().map(|n| (*n).to_owned()).collect()),
+    }
+}
+
+/// The base64 password in the packets of a paste event, checked to be the same
+/// in all three and to decode to 16 bytes.
+fn event_password(out: &[u8]) -> String {
+    let Ok(text) = String::from_utf8(out.to_vec()) else {
+        panic!("a paste event is ASCII: {out:?}");
+    };
+    let packets: Vec<&str> = text.split("\x1b\\").filter(|p| !p.is_empty()).collect();
+    assert_eq!(packets.len(), 3, "OK, DATA, DONE: {text:?}");
+    let passwords: Vec<&str> = packets
+        .iter()
+        .map(|packet| {
+            let Some((_, after)) = packet.split_once(":pw=") else {
+                panic!("every packet has a pw: {packet:?}");
+            };
+            after.split(';').next().unwrap_or_default()
+        })
+        .collect();
+    assert!(passwords.iter().all(|pw| *pw == passwords[0]), "{text:?}");
+    let Ok(raw) = decode(passwords[0].as_bytes()) else {
+        panic!("the password is base64: {text:?}");
+    };
+    assert_eq!(raw.len(), 16);
+    passwords[0].to_owned()
+}
+
+/// A read of `text/plain` that carries `name` and the base64 password `pw`.
+fn read_with_password(pw_b64: &str, name: &str, id: &str) -> Vec<u8> {
+    read_of(
+        &format!(":id={id}:name={}:pw={pw_b64}", encode(name.as_bytes())),
+        &["text/plain"],
+    )
+}
+
+fn paste_into(rig: &mut Rig, location: ClipboardLocation, names: &[&str]) -> String {
+    rig.gui_answers(&paste_event(location, names));
+    event_password(&rig.out())
+}
+
+#[test]
+fn a_paste_event_is_three_unsolicited_packets_with_the_password_and_no_id() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    rig.gui_answers(&paste_event(
+        ClipboardLocation::Clipboard,
+        &["text/plain", "image/png"],
+    ));
+    let out = rig.out();
+    let pw = event_password(&out);
+    assert_eq!(
+        out,
+        format!(
+            "\x1b]5522;type=read:status=OK:pw={pw}\x1b\\\
+             \x1b]5522;type=read:status=DATA:mime=Lg==:pw={pw};dGV4dC9wbGFpbiBpbWFnZS9wbmcK\x1b\\\
+             \x1b]5522;type=read:status=DONE:pw={pw}\x1b\\"
+        )
+        .into_bytes()
+    );
+}
+
+#[test]
+fn a_primary_paste_event_says_loc_primary_on_the_ok_packet_only() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    rig.gui_answers(&paste_event(ClipboardLocation::Primary, &["text/plain"]));
+    let out = rig.out();
+    let pw = event_password(&out);
+    assert_eq!(
+        out,
+        format!(
+            "\x1b]5522;type=read:status=OK:loc=primary:pw={pw}\x1b\\\
+             \x1b]5522;type=read:status=DATA:mime=Lg==:pw={pw};dGV4dC9wbGFpbgo=\x1b\\\
+             \x1b]5522;type=read:status=DONE:pw={pw}\x1b\\"
+        )
+        .into_bytes()
+    );
+}
+
+#[test]
+fn every_paste_gets_its_own_password() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    let first = paste_into(&mut rig, ClipboardLocation::Clipboard, &["text/plain"]);
+    let second = paste_into(&mut rig, ClipboardLocation::Clipboard, &["text/plain"]);
+    assert_ne!(first, second);
+}
+
+#[test]
+fn a_paste_event_is_not_sent_unless_the_program_turned_the_mode_on() {
+    let mut rig = Rig::new(ASKING);
+    rig.gui_answers(&paste_event(ClipboardLocation::Clipboard, &["text/plain"]));
+    assert_eq!(rig.out(), b"");
+
+    rig.feed(b"\x1b[?5522h\x1b[?5522l");
+    rig.gui_answers(&paste_event(ClipboardLocation::Clipboard, &["text/plain"]));
+    assert_eq!(rig.out(), b"");
+}
+
+#[test]
+fn a_read_with_the_password_and_a_name_is_served_without_a_prompt_once() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    let pw = paste_into(&mut rig, ClipboardLocation::Clipboard, &["text/plain"]);
+
+    rig.feed(&read_with_password(&pw, "app", "r1"));
+    let seen = rig.read_commands();
+    assert!(seen.consents.is_empty(), "the paste was the user's consent");
+    assert_eq!(seen.reads.len(), 1);
+    assert_eq!(names_of(&seen.reads[0].2), vec!["text/plain".to_owned()]);
+    rig.gui_answers(&data_reply("r1", &[("text/plain", b"hello")]));
+    let _ = rig.out();
+
+    rig.feed(&read_with_password(&pw, "app", "r2"));
+    let seen = rig.read_commands();
+    assert_eq!(seen.consents.len(), 1, "the password is used up: prompt");
+    assert_eq!(seen.reads.len(), 0);
+}
+
+#[test]
+fn a_password_does_not_serve_a_read_of_the_other_location() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    let pw = paste_into(&mut rig, ClipboardLocation::Clipboard, &["text/plain"]);
+
+    rig.feed(&osc(&format!(
+        "type=read:loc=primary:name={}:pw={pw};{}",
+        encode(b"app"),
+        encode(b"text/plain")
+    )));
+    let seen = rig.read_commands();
+    assert_eq!(seen.consents.len(), 1, "a PRIMARY read prompts");
+    assert_eq!(seen.reads.len(), 0);
+    let _ = rig.answer_consent(seen.consents[0].0, ConsentDecision::Denied);
+    let _ = rig.out();
+
+    rig.feed(&read_with_password(&pw, "app", "r1"));
+    assert!(
+        rig.read_commands().consents.is_empty(),
+        "the refused read did not use the password up"
+    );
+}
+
+#[test]
+fn a_password_without_a_name_prompts_and_is_kept() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    let pw = paste_into(&mut rig, ClipboardLocation::Clipboard, &["text/plain"]);
+
+    rig.feed(&read_of(&format!(":pw={pw}"), &["text/plain"]));
+    let seen = rig.read_commands();
+    assert_eq!(seen.consents.len(), 1, "no name, no password: prompt");
+    assert_eq!(seen.consents[0].2, SessionChoice::NotOffered);
+    let _ = rig.answer_consent(seen.consents[0].0, ConsentDecision::Denied);
+    let _ = rig.out();
+
+    rig.feed(&read_with_password(&pw, "app", "r1"));
+    assert!(
+        rig.read_commands().consents.is_empty(),
+        "still valid with a name"
+    );
+}
+
+#[test]
+fn the_listing_needs_no_password_and_does_not_use_it_up() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    let pw = paste_into(&mut rig, ClipboardLocation::Clipboard, &["text/plain"]);
+
+    rig.feed(&osc(&format!(
+        "type=read:name={}:pw={pw};.",
+        encode(b"app")
+    )));
+    let seen = rig.read_commands();
+    assert_eq!(seen.consents.len(), 0);
+    assert_eq!(seen.reads.len(), 1);
+    rig.gui_answers(&listing_reply("", &["text/plain"]));
+    let _ = rig.out();
+
+    rig.feed(&read_with_password(&pw, "app", "r1"));
+    assert!(rig.read_commands().consents.is_empty(), "not used up");
+}
+
+#[test]
+fn a_wrong_password_is_an_ordinary_prompted_read() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    let _ = paste_into(&mut rig, ClipboardLocation::Clipboard, &["text/plain"]);
+
+    rig.feed(&read_with_password(&encode(&[7_u8; 16]), "app", "r1"));
+    let seen = rig.read_commands();
+    assert_eq!(seen.consents.len(), 1);
+    let _ = rig.answer_consent(seen.consents[0].0, ConsentDecision::Denied);
+    assert_eq!(rig.out(), read_reply("EPERM:id=r1"), "no error of its own");
+}
+
+#[test]
+fn the_password_never_overrides_the_off_policy() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    let pw = paste_into(&mut rig, ClipboardLocation::Clipboard, &["text/plain"]);
+
+    // The user switches reads off after the paste.
+    rig.state.handler.set_host_capabilities(HostCapabilities {
+        kitty_clipboard: REFUSING,
+        ..HostCapabilities::default()
+    });
+    rig.feed(&read_with_password(&pw, "app", "r1"));
+    assert_eq!(rig.out(), read_reply("EPERM:id=r1"));
+    assert!(rig.read_commands().is_quiet());
+}
+
+#[test]
+fn a_reset_forgets_the_password() {
+    for reset in [&b"\x1bc"[..], &b"\x1b[!p"[..]] {
+        let mut rig = Rig::new(ASKING);
+        rig.feed(b"\x1b[?5522h");
+        let pw = paste_into(&mut rig, ClipboardLocation::Clipboard, &["text/plain"]);
+        rig.feed(reset);
+        rig.feed(&read_with_password(&pw, "app", "r1"));
+        assert_eq!(
+            rig.read_commands().consents.len(),
+            1,
+            "the password did not survive {reset:?}"
+        );
+    }
+}
+
+#[test]
+fn nothing_of_a_paste_event_is_shown_by_debug() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(b"\x1b[?5522h");
+    let pw = paste_into(&mut rig, ClipboardLocation::Clipboard, &["secret/typename"]);
+    let shown = format!("{:?}", rig.state.handler);
+    assert!(!shown.contains(&pw), "got {shown:.300}");
+    assert!(!shown.contains("secret"), "got {shown:.300}");
 }

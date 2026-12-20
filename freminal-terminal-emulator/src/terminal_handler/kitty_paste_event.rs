@@ -1,0 +1,582 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! Paste events of the kitty clipboard protocol (`CSI ? 5522 h`).
+//!
+//! Specification: <https://sw.kovidgoyal.net/kitty/clipboard/>, "Detecting
+//! support" and "Reading from the clipboard / paste events". A program that
+//! turned the mode on does not receive pasted text. When the user pastes, the
+//! terminal sends three unsolicited packets, as if the program had asked for
+//! the listing:
+//!
+//! 1. `OSC 5522 ; type=read:status=OK` (`:loc=primary` for PRIMARY),
+//! 2. `OSC 5522 ; type=read:status=DATA:mime=Lg==:pw=<password> ; <list>`,
+//! 3. `OSC 5522 ; type=read:status=DONE:pw=<password>`;
+//!
+//! the `OK` carries the password too. None carries an `id`. The program then
+//! reads the types it wants with the password and a `name`, and is served
+//! without a prompt, because the paste was the user's own action.
+//!
+//! # The one-time password
+//!
+//! The password is 16 bytes from the operating system's random source, base64
+//! on the wire. It is:
+//!
+//! - **scoped to the location**: a password issued for a CLIPBOARD paste does
+//!   not serve a PRIMARY read, and the other way round;
+//! - **single use**: a read that carries it (and a `name`) and is served
+//!   consumes it; a read refused for another reason (a read in flight, the
+//!   policy, PRIMARY missing) does not, and neither does the listing (`.`);
+//! - **short lived**: it expires [`PASTE_TOKEN_TTL`] after it was issued;
+//! - **bounded**: at most [`MAX_LIVE_PASTE_TOKENS`] are live, and the oldest
+//!   goes first;
+//! - **dropped by a reset**: RIS and DECSTR turn the mode off, and an
+//!   outstanding paste goes with it.
+//!
+//! A password that does not match, or has expired, or was used, is treated
+//! exactly as no password: the read goes on to the ordinary prompt. It is not
+//! an error and the reply does not say which it was. A password without a
+//! `name` counts as no password (the protocol's own rule). The password never
+//! overrides `[security] kitty_clipboard_read = "off"`: that refuses first.
+//!
+//! The passwords are compared in constant time and never logged; `Debug`
+//! shows a count only. If the random source fails, no paste event is sent: an
+//! event without a password could not be read, and a predictable one must not
+//! be invented.
+//!
+//! The decision to send a paste event is the GUI's (it sees the user's paste
+//! action and the pane's mode). The handler sends it only while the mode is
+//! still on, so a program that turned it off in between is not sent a packet
+//! it no longer expects.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use freminal_common::base64;
+use freminal_common::buffer_states::kitty_clipboard::{ClipboardLocation, KittyClipboardPacket};
+use freminal_common::buffer_states::modes::paste_events::PasteEvents;
+use subtle::ConstantTimeEq;
+
+use super::kitty_clipboard_read::ReadReplySource;
+use super::paced_replies::{PacedStart, PumpTrigger};
+use super::{ProtocolOwner, TerminalHandler};
+
+/// How long a paste event's password stays valid.
+pub const PASTE_TOKEN_TTL: Duration = Duration::from_secs(60);
+
+/// Most paste-event passwords live at once. A paste is a user action, so this
+/// only bounds a program that is pasted into over and over without reading;
+/// the oldest password is forgotten first.
+pub const MAX_LIVE_PASTE_TOKENS: usize = 8;
+
+/// The length of a password, in bytes before base64.
+const PASTE_TOKEN_BYTES: usize = 16;
+
+/// The operating system's random source could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RandomUnavailable;
+
+/// The system's random bytes.
+fn system_random(buffer: &mut [u8]) -> Result<(), RandomUnavailable> {
+    getrandom::fill(buffer).map_err(|_| RandomUnavailable)
+}
+
+/// One issued password.
+struct PasteToken {
+    bytes: [u8; PASTE_TOKEN_BYTES],
+    location: ClipboardLocation,
+    issued: Instant,
+}
+
+impl PasteToken {
+    /// Whether the password is still within its lifetime at `now`.
+    fn is_live(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.issued) < PASTE_TOKEN_TTL
+    }
+}
+
+/// Whether a read's password was a live paste-event password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PasteTokenUse {
+    /// It was, and is now used up.
+    Accepted,
+    /// It was not: no password, no name, a wrong, used or expired one, or one
+    /// issued for the other location. The read is treated as having no
+    /// password.
+    Refused,
+}
+
+/// The live paste-event passwords of a pane.
+#[derive(Default)]
+pub(super) struct PasteTokens {
+    live: VecDeque<PasteToken>,
+}
+
+impl std::fmt::Debug for PasteTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PasteTokens(<{} live>)", self.live.len())
+    }
+}
+
+impl PasteTokens {
+    /// Remember `bytes` as a password for `location`, issued at `now`. Expired
+    /// passwords are dropped first, then the oldest while the store is full.
+    fn issue(&mut self, bytes: [u8; PASTE_TOKEN_BYTES], location: ClipboardLocation, now: Instant) {
+        self.live.retain(|token| token.is_live(now));
+        while self.live.len() >= MAX_LIVE_PASTE_TOKENS {
+            self.live.pop_front();
+        }
+        self.live.push_back(PasteToken {
+            bytes,
+            location,
+            issued: now,
+        });
+    }
+
+    /// Use `presented` for a read of `location` at `now`: if it is a live
+    /// password issued for that location, remove it and say so.
+    ///
+    /// Every live password is compared, in constant time, so the time taken
+    /// does not say which one matched or how close a guess was.
+    fn consume(
+        &mut self,
+        presented: &[u8],
+        location: ClipboardLocation,
+        now: Instant,
+    ) -> PasteTokenUse {
+        self.live.retain(|token| token.is_live(now));
+        // The length of a password is not secret; only its bytes are.
+        if presented.len() != PASTE_TOKEN_BYTES {
+            return PasteTokenUse::Refused;
+        }
+        let mut hit = None;
+        for (index, token) in self.live.iter().enumerate() {
+            let same = token.bytes.as_slice().ct_eq(presented);
+            if bool::from(same) && token.location == location {
+                hit = Some(index);
+            }
+        }
+        match hit.and_then(|index| self.live.remove(index)) {
+            Some(_) => PasteTokenUse::Accepted,
+            None => PasteTokenUse::Refused,
+        }
+    }
+
+    /// Forget every password.
+    pub(super) fn clear(&mut self) {
+        self.live.clear();
+    }
+
+    /// How many passwords are live (expired ones included until the next use).
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.live.len()
+    }
+
+    /// Test support: pretend every password was issued `by` earlier.
+    #[cfg(test)]
+    fn backdate(&mut self, by: Duration) {
+        for token in &mut self.live {
+            token.issued = token.issued.checked_sub(by).unwrap_or(token.issued);
+        }
+    }
+}
+
+impl TerminalHandler {
+    /// Report a paste into this pane to the program: issue a password and
+    /// stream the three packets of a paste event, in order.
+    ///
+    /// Nothing is sent when the mode is off, when the random source fails, or
+    /// when the paced stream cannot start; in the last two cases no password
+    /// is kept either.
+    pub(super) fn handle_kitty_paste_event(
+        &mut self,
+        location: ClipboardLocation,
+        listing: &[String],
+    ) {
+        self.send_kitty_paste_event(location, listing, system_random, Instant::now());
+    }
+
+    /// [`Self::handle_kitty_paste_event`] with the random source and the clock
+    /// supplied, so a test can pin both.
+    fn send_kitty_paste_event(
+        &mut self,
+        location: ClipboardLocation,
+        listing: &[String],
+        fill: impl FnOnce(&mut [u8]) -> Result<(), RandomUnavailable>,
+        now: Instant,
+    ) {
+        if self.paste_events != PasteEvents::Enabled {
+            tracing::debug!("kitty paste event dropped: the mode is off");
+            return;
+        }
+        let mut bytes = [0_u8; PASTE_TOKEN_BYTES];
+        if fill(&mut bytes).is_err() {
+            tracing::debug!("kitty paste event dropped: no random bytes for its password");
+            return;
+        }
+        let source = ReadReplySource::paste_event(location, listing, base64::encode(&bytes));
+        let key = self.kitty_clipboard_reads.allocate_key();
+        match self.start_paced_replies(ProtocolOwner::KittyClipboard(key), Box::new(source)) {
+            PacedStart::Started => {
+                // The password is kept before the first packet can be written,
+                // so a read that answers it cannot arrive first.
+                self.kitty_clipboard_reads
+                    .paste_tokens
+                    .issue(bytes, location, now);
+                let _progress = self.pump_paced_replies(PumpTrigger::Activity);
+            }
+            PacedStart::OwnerBusy | PacedStart::Full => {
+                tracing::debug!("kitty paste event dropped: its reply stream could not start");
+            }
+        }
+    }
+
+    /// Whether `packet`, a read for `location`, carries a live paste-event
+    /// password and a `name`; if so the password is used up.
+    pub(super) fn use_paste_token(
+        &mut self,
+        packet: &KittyClipboardPacket,
+        location: ClipboardLocation,
+    ) -> PasteTokenUse {
+        let named = packet.name.as_ref().is_some_and(|name| !name.is_empty());
+        let Some(password) = packet.pw.as_ref().filter(|_| named) else {
+            return PasteTokenUse::Refused;
+        };
+        self.kitty_clipboard_reads.paste_tokens.consume(
+            password.as_slice(),
+            location,
+            Instant::now(),
+        )
+    }
+
+    /// Test support: pretend every outstanding password was issued `by`
+    /// earlier.
+    #[cfg(test)]
+    pub(crate) fn backdate_paste_tokens(&mut self, by: Duration) {
+        self.kitty_clipboard_reads.paste_tokens.backdate(by);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use freminal_common::base64::encode;
+    use freminal_common::buffer_states::kitty_clipboard::{
+        ClipboardBytes, MetadataItems, PacketType,
+    };
+    use freminal_common::buffer_states::modes::s8c1t::S8c1t;
+    use freminal_common::pty_write::PtyWrite;
+
+    /// 0, 1, ..., 15: the password the tests pin.
+    const BYTES: [u8; PASTE_TOKEN_BYTES] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+    /// `BYTES` in base64.
+    const BYTES_B64: &str = "AAECAwQFBgcICQoLDA0ODw==";
+
+    const CLIPBOARD: ClipboardLocation = ClipboardLocation::Clipboard;
+    const PRIMARY: ClipboardLocation = ClipboardLocation::Primary;
+
+    /// A random source that always gives `BYTES`.
+    fn fixed() -> impl FnOnce(&mut [u8]) -> Result<(), RandomUnavailable> {
+        |buffer| {
+            buffer.copy_from_slice(&BYTES);
+            Ok(())
+        }
+    }
+
+    fn broken(_buffer: &mut [u8]) -> Result<(), RandomUnavailable> {
+        Err(RandomUnavailable)
+    }
+
+    fn handler_with_rx(
+        mode: PasteEvents,
+    ) -> (TerminalHandler, crossbeam_channel::Receiver<PtyWrite>) {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+        handler.set_s8c1t_mode(S8c1t::SevenBit);
+        handler.paste_events = mode;
+        (handler, rx)
+    }
+
+    fn written(rx: &crossbeam_channel::Receiver<PtyWrite>) -> Vec<u8> {
+        let mut all = Vec::new();
+        while let Ok(PtyWrite::Write(bytes)) = rx.try_recv() {
+            all.extend(bytes);
+        }
+        all
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    fn read_packet(name: Option<&[u8]>, pw: Option<&[u8]>) -> KittyClipboardPacket {
+        KittyClipboardPacket {
+            kind: PacketType::Read,
+            location: CLIPBOARD,
+            mime: None,
+            name: name.map(|bytes| ClipboardBytes::new(bytes.to_vec())),
+            pw: pw.map(|bytes| ClipboardBytes::new(bytes.to_vec())),
+            id: None,
+            payload: ClipboardBytes::new(b"dGV4dC9wbGFpbg==".to_vec()),
+            metadata: MetadataItems::AllPairs,
+        }
+    }
+
+    // ── the store ───────────────────────────────────────────────────────────
+
+    #[test]
+    fn a_password_is_accepted_once() {
+        let now = Instant::now();
+        let mut tokens = PasteTokens::default();
+        tokens.issue(BYTES, CLIPBOARD, now);
+        assert_eq!(
+            tokens.consume(&BYTES, CLIPBOARD, now),
+            PasteTokenUse::Accepted
+        );
+        assert_eq!(
+            tokens.consume(&BYTES, CLIPBOARD, now),
+            PasteTokenUse::Refused
+        );
+        assert_eq!(tokens.len(), 0);
+    }
+
+    #[test]
+    fn a_password_is_refused_for_the_other_location_and_kept() {
+        let now = Instant::now();
+        let mut tokens = PasteTokens::default();
+        tokens.issue(BYTES, CLIPBOARD, now);
+        assert_eq!(tokens.consume(&BYTES, PRIMARY, now), PasteTokenUse::Refused);
+        assert_eq!(
+            tokens.consume(&BYTES, CLIPBOARD, now),
+            PasteTokenUse::Accepted,
+            "a refused use does not consume it"
+        );
+    }
+
+    #[test]
+    fn a_password_expires_after_the_ttl_and_not_before() {
+        let issued = Instant::now();
+        let mut tokens = PasteTokens::default();
+        tokens.issue(BYTES, CLIPBOARD, issued);
+        let almost = issued + PASTE_TOKEN_TTL.saturating_sub(Duration::from_millis(1));
+        assert_eq!(
+            tokens.consume(&BYTES, CLIPBOARD, almost),
+            PasteTokenUse::Accepted
+        );
+
+        tokens.issue(BYTES, CLIPBOARD, issued);
+        assert_eq!(
+            tokens.consume(&BYTES, CLIPBOARD, issued + PASTE_TOKEN_TTL),
+            PasteTokenUse::Refused,
+            "at the ttl it is gone"
+        );
+        assert_eq!(tokens.len(), 0, "an expired password is dropped");
+    }
+
+    #[test]
+    fn a_wrong_or_wrongly_sized_password_is_refused_and_keeps_the_real_one() {
+        let now = Instant::now();
+        let mut tokens = PasteTokens::default();
+        tokens.issue(BYTES, CLIPBOARD, now);
+        let mut wrong = BYTES;
+        wrong[15] ^= 1;
+        for presented in [&wrong[..], &BYTES[..15], &[][..], &[0_u8; 17][..]] {
+            assert_eq!(
+                tokens.consume(presented, CLIPBOARD, now),
+                PasteTokenUse::Refused
+            );
+        }
+        assert_eq!(tokens.len(), 1);
+    }
+
+    #[test]
+    fn the_store_is_bounded_and_forgets_the_oldest_first() {
+        let now = Instant::now();
+        let mut tokens = PasteTokens::default();
+        for n in 0..=MAX_LIVE_PASTE_TOKENS {
+            let mut bytes = [0_u8; PASTE_TOKEN_BYTES];
+            bytes[0] = u8::try_from(n).unwrap_or(0);
+            tokens.issue(bytes, CLIPBOARD, now);
+        }
+        assert_eq!(tokens.len(), MAX_LIVE_PASTE_TOKENS);
+        let oldest = [0_u8; PASTE_TOKEN_BYTES];
+        assert_eq!(
+            tokens.consume(&oldest, CLIPBOARD, now),
+            PasteTokenUse::Refused,
+            "the oldest went"
+        );
+        let mut newest = [0_u8; PASTE_TOKEN_BYTES];
+        newest[0] = u8::try_from(MAX_LIVE_PASTE_TOKENS).unwrap_or(0);
+        assert_eq!(
+            tokens.consume(&newest, CLIPBOARD, now),
+            PasteTokenUse::Accepted
+        );
+    }
+
+    #[test]
+    fn debug_shows_a_count_and_never_a_password() {
+        let mut tokens = PasteTokens::default();
+        tokens.issue(BYTES, CLIPBOARD, Instant::now());
+        assert_eq!(format!("{tokens:?}"), "PasteTokens(<1 live>)");
+    }
+
+    // ── the packets ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn a_paste_event_is_ok_data_done_with_the_password_in_each_and_no_id() {
+        let (mut handler, rx) = handler_with_rx(PasteEvents::Enabled);
+        handler.send_kitty_paste_event(
+            CLIPBOARD,
+            &names(&["text/plain", "image/png"]),
+            fixed(),
+            Instant::now(),
+        );
+        assert_eq!(
+            String::from_utf8(written(&rx)).unwrap_or_default(),
+            format!(
+                "\x1b]5522;type=read:status=OK:pw={BYTES_B64}\x1b\\\
+                 \x1b]5522;type=read:status=DATA:mime=Lg==:pw={BYTES_B64};dGV4dC9wbGFpbiBpbWFnZS9wbmcK\x1b\\\
+                 \x1b]5522;type=read:status=DONE:pw={BYTES_B64}\x1b\\"
+            )
+        );
+    }
+
+    #[test]
+    fn a_primary_paste_event_says_loc_primary_on_the_ok_only() {
+        let (mut handler, rx) = handler_with_rx(PasteEvents::Enabled);
+        handler.send_kitty_paste_event(PRIMARY, &names(&["text/plain"]), fixed(), Instant::now());
+        assert_eq!(
+            String::from_utf8(written(&rx)).unwrap_or_default(),
+            format!(
+                "\x1b]5522;type=read:status=OK:loc=primary:pw={BYTES_B64}\x1b\\\
+                 \x1b]5522;type=read:status=DATA:mime=Lg==:pw={BYTES_B64};dGV4dC9wbGFpbgo=\x1b\\\
+                 \x1b]5522;type=read:status=DONE:pw={BYTES_B64}\x1b\\"
+            )
+        );
+    }
+
+    #[test]
+    fn the_event_is_framed_in_the_current_s8c1t_mode() {
+        let (mut handler, rx) = handler_with_rx(PasteEvents::Enabled);
+        handler.set_s8c1t_mode(S8c1t::EightBit);
+        handler.send_kitty_paste_event(CLIPBOARD, &names(&["a/b"]), fixed(), Instant::now());
+        let out = written(&rx);
+        assert!(
+            out.starts_with(b"\x9d5522;type=read:status=OK:pw="),
+            "{out:?}"
+        );
+        assert!(out.ends_with(b"\x9c"), "{out:?}");
+    }
+
+    #[test]
+    fn the_event_is_not_sent_while_the_mode_is_off() {
+        let (mut handler, rx) = handler_with_rx(PasteEvents::Disabled);
+        handler.send_kitty_paste_event(CLIPBOARD, &names(&["a/b"]), fixed(), Instant::now());
+        assert_eq!(written(&rx), b"");
+        assert_eq!(handler.kitty_clipboard_reads.paste_tokens.len(), 0);
+    }
+
+    #[test]
+    fn no_event_and_no_password_when_the_random_source_fails() {
+        let (mut handler, rx) = handler_with_rx(PasteEvents::Enabled);
+        handler.send_kitty_paste_event(CLIPBOARD, &names(&["a/b"]), broken, Instant::now());
+        assert_eq!(written(&rx), b"");
+        assert_eq!(handler.kitty_clipboard_reads.paste_tokens.len(), 0);
+    }
+
+    #[test]
+    fn the_system_source_gives_distinct_passwords() {
+        let mut first = [0_u8; PASTE_TOKEN_BYTES];
+        let mut second = [0_u8; PASTE_TOKEN_BYTES];
+        assert_eq!(system_random(&mut first), Ok(()));
+        assert_eq!(system_random(&mut second), Ok(()));
+        assert_ne!(first, second);
+        assert_ne!(first, [0_u8; PASTE_TOKEN_BYTES]);
+    }
+
+    // ── use by a read ───────────────────────────────────────────────────────
+
+    #[test]
+    fn a_read_with_a_name_and_the_password_is_accepted_once() {
+        let (mut handler, _rx) = handler_with_rx(PasteEvents::Enabled);
+        handler.send_kitty_paste_event(CLIPBOARD, &names(&["a/b"]), fixed(), Instant::now());
+        let packet = read_packet(Some(b"app"), Some(&BYTES));
+        assert_eq!(
+            handler.use_paste_token(&packet, CLIPBOARD),
+            PasteTokenUse::Accepted
+        );
+        assert_eq!(
+            handler.use_paste_token(&packet, CLIPBOARD),
+            PasteTokenUse::Refused
+        );
+    }
+
+    #[test]
+    fn a_password_without_a_name_counts_as_no_password_and_is_kept() {
+        let (mut handler, _rx) = handler_with_rx(PasteEvents::Enabled);
+        handler.send_kitty_paste_event(CLIPBOARD, &names(&["a/b"]), fixed(), Instant::now());
+        for packet in [
+            read_packet(None, Some(&BYTES)),
+            read_packet(Some(b""), Some(&BYTES)),
+        ] {
+            assert_eq!(
+                handler.use_paste_token(&packet, CLIPBOARD),
+                PasteTokenUse::Refused
+            );
+        }
+        assert_eq!(handler.kitty_clipboard_reads.paste_tokens.len(), 1);
+    }
+
+    #[test]
+    fn a_password_older_than_the_ttl_is_refused() {
+        let (mut handler, _rx) = handler_with_rx(PasteEvents::Enabled);
+        handler.send_kitty_paste_event(CLIPBOARD, &names(&["a/b"]), fixed(), Instant::now());
+        handler.backdate_paste_tokens(PASTE_TOKEN_TTL + Duration::from_secs(1));
+        assert_eq!(
+            handler.use_paste_token(&read_packet(Some(b"app"), Some(&BYTES)), CLIPBOARD),
+            PasteTokenUse::Refused
+        );
+    }
+
+    #[test]
+    fn a_reset_forgets_the_passwords() {
+        use super::super::reset::ResetKind;
+        for kind in [ResetKind::Hard, ResetKind::Soft] {
+            let (mut handler, _rx) = handler_with_rx(PasteEvents::Enabled);
+            handler.send_kitty_paste_event(CLIPBOARD, &names(&["a/b"]), fixed(), Instant::now());
+            assert_eq!(handler.kitty_clipboard_reads.paste_tokens.len(), 1);
+            handler.reset(kind);
+            assert_eq!(
+                handler.kitty_clipboard_reads.paste_tokens.len(),
+                0,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_listing_text_is_the_distinct_names_with_a_trailing_newline() {
+        let (mut handler, rx) = handler_with_rx(PasteEvents::Enabled);
+        handler.send_kitty_paste_event(
+            CLIPBOARD,
+            &names(&["a/b", "a/b", "c/d"]),
+            fixed(),
+            Instant::now(),
+        );
+        let out = String::from_utf8(written(&rx)).unwrap_or_default();
+        let data = out
+            .split("\x1b\\")
+            .find(|packet| packet.contains("status=DATA"))
+            .unwrap_or_default();
+        let payload = data.rsplit_once(';').map_or("", |(_, payload)| payload);
+        assert_eq!(
+            base64::decode(payload.as_bytes()).unwrap_or_default(),
+            b"a/b c/d\n"
+        );
+        assert_eq!(encode(b"a/b c/d\n"), payload);
+    }
+}

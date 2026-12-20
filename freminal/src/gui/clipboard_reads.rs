@@ -25,6 +25,10 @@
 //! paste: [`begin_middle_click_paste`] focuses the pane that was clicked and
 //! records its read, under the enforced guard, like any other paste.
 //!
+//! A paste into a pane that has paste events (`?5522`) on does not read the
+//! text: it reads the list of types ([`super::paste_events`]) and, when the
+//! answer arrives, reports it to the pane as a paste event.
+//!
 //! A kitty clipboard read (`OSC 5522`) asks for several reads at once and is
 //! answered once, so its tokens are routed to the aggregation in
 //! [`super::kitty_clipboard`] rather than recorded here.
@@ -38,11 +42,15 @@ use std::sync::{Arc, Weak};
 
 use crossbeam_channel::Sender;
 use freminal_common::base64::encode;
+use freminal_common::buffer_states::kitty_clipboard::ClipboardLocation;
 use freminal_common::buffer_states::window_manipulation::{
     Osc52Location, Osc52Payload, Osc52Selection,
 };
+use freminal_common::config::KittyClipboardReadPolicy;
 use freminal_common::config::SecurityConfig;
-use freminal_terminal_emulator::io::{GuiReply, InputEvent};
+use freminal_terminal_emulator::io::{
+    GuiReply, InputEvent, KittyClipboardReadOutcome, KittyMimeListing,
+};
 use freminal_windowing::{
     ClipboardContent, MimeSupport, MimeType, ReadOutcome, ReadToken, SelectionAvailability,
     SelectionKind, WindowHandle, WindowId, WriteToken, pasted_text,
@@ -50,10 +58,11 @@ use freminal_windowing::{
 use tracing::debug;
 
 use super::FreminalGui;
-use super::kitty_clipboard::{KittyReads, KittyWrites, ReadStarter};
+use super::kitty_clipboard::{KittyReads, KittyWrites, ReadStarter, list_outcome};
 use super::panes::PaneId;
+use super::paste_events::{PasteRead, request_paste_reads};
 use super::rendering::{Osc52Events, Osc52ToastEvent, send_gui_reply};
-use super::view_state::{PasteGuardMode, PendingPaste};
+use super::view_state::{PasteGuardMode, PasteOrigin, PendingPaste};
 use super::window::PerWindowState;
 
 /// Maximum clipboard payload size (bytes) returned for an OSC 52 query.
@@ -286,6 +295,15 @@ enum ReadPurpose {
         pane: PaneId,
         guard_mode: PasteGuardMode,
     },
+    /// The answer is the list of types a paste offers, to be reported to the
+    /// panes that have paste events on as a paste event.
+    PasteEvent {
+        /// The panes to tell. They are looked up when the answer arrives, so a
+        /// pane closed meanwhile is simply not told.
+        panes: Vec<PaneId>,
+        /// The selection that was pasted from.
+        location: ClipboardLocation,
+    },
 }
 
 /// One window's clipboard reads: the queries waiting to be asked for, and the
@@ -351,6 +369,18 @@ impl ClipboardReads {
         );
     }
 
+    /// Record that the read `token` lists the types of a paste from `location`,
+    /// to be reported to `panes` as a paste event.
+    pub(super) fn track_paste_event(
+        &mut self,
+        token: ReadToken,
+        panes: Vec<PaneId>,
+        location: ClipboardLocation,
+    ) {
+        self.awaiting
+            .insert(token, ReadPurpose::PasteEvent { panes, location });
+    }
+
     /// Forget `token` and return why it was asked for. `None` for a token this
     /// window did not ask for, or has already been answered.
     fn finish(&mut self, token: ReadToken) -> Option<ReadPurpose> {
@@ -364,37 +394,31 @@ impl ClipboardReads {
     }
 }
 
-/// Record the read `request` starts as a paste into `pane`, to run under `mode`.
-///
-/// `request` asks the windowing layer for the read and returns its token. It
-/// is the one place a paste read is tied to its pane and guard mode, shared by
-/// the bound paste (the clipboard, for the active pane) and the middle click
-/// (PRIMARY, for the pane that was clicked).
-pub(super) fn request_paste_read(
-    win: &mut PerWindowState,
-    pane: PaneId,
-    mode: PasteGuardMode,
-    request: impl FnOnce() -> ReadToken,
-) {
-    let token = request();
-    win.clipboard_reads.track_paste(token, pane, mode);
-}
-
 /// Carry out a middle click on `pane` that asked for the PRIMARY selection:
 /// focus the pane if it is not the active one, as a left click does, then
-/// start the read `request` makes and record it as a paste into that pane.
+/// start the reads the paste needs and record them (see
+/// [`request_paste_reads`]).
 ///
 /// The paste is guarded ([`PasteGuardMode::Enforced`]): the selection came
 /// from another program, so it gets the same bracketed-paste, paste-guard,
-/// broadcast and held-pane handling as any paste. The read finishes later and
-/// the pane stays the one pasted into wherever the user has moved.
+/// broadcast and held-pane handling as any paste. A pane with paste events on
+/// is told of the paste instead of being sent text. The read finishes later
+/// and the pane stays the one pasted into wherever the user has moved.
 pub(super) fn begin_middle_click_paste(
     win: &mut PerWindowState,
     pane: PaneId,
-    request: impl FnOnce() -> ReadToken,
+    read_policy: KittyClipboardReadPolicy,
+    request: impl FnMut(PasteRead) -> ReadToken,
 ) {
     win.focus_pane_in_active_tab(pane);
-    request_paste_read(win, pane, PasteGuardMode::Enforced, request);
+    request_paste_reads(
+        win,
+        pane,
+        PasteGuardMode::Enforced,
+        read_policy,
+        ClipboardLocation::Primary,
+        request,
+    );
 }
 
 /// Whether a finished read leaves the window with something to show.
@@ -467,11 +491,51 @@ pub(super) fn complete_clipboard_read(
                 debug!("paste read finished after its pane closed, paste dropped");
                 return ReadCompletion::NothingToShow;
             };
-            pane.view_state
-                .pending_pastes
-                .push(PendingPaste { text, guard_mode });
+            pane.view_state.pending_pastes.push(PendingPaste {
+                text,
+                guard_mode,
+                origin: PasteOrigin::Requested,
+            });
             ReadCompletion::FrameNeeded
         }
+        Some(ReadPurpose::PasteEvent { panes, location }) => {
+            report_paste_event(win, &panes, location, outcome);
+            ReadCompletion::NothingToShow
+        }
+    }
+}
+
+/// Report a paste to each of `panes` as a paste event, for the finished
+/// listing `outcome`. A pane closed since gets nothing. A listing that failed
+/// or is empty reports nothing: there is nothing to paste, as an empty text
+/// paste is dropped too.
+fn report_paste_event(
+    win: &PerWindowState,
+    panes: &[PaneId],
+    location: ClipboardLocation,
+    outcome: ReadOutcome,
+) {
+    let KittyClipboardReadOutcome::List(names) = list_outcome(outcome) else {
+        debug!("paste event: the selection could not be listed, nothing reported");
+        return;
+    };
+    if names.is_empty() {
+        debug!("paste event: the selection holds nothing, nothing reported");
+        return;
+    }
+    let listing = KittyMimeListing::new(names);
+    for id in panes {
+        let Some(pane) = win.tabs.iter().find_map(|tab| tab.pane_tree.find(*id)) else {
+            debug!("paste event for a pane that closed, dropped");
+            continue;
+        };
+        send_gui_reply(
+            &pane.reply_tx,
+            GuiReply::KittyPasteEvent {
+                location,
+                listing: listing.clone(),
+            },
+        );
     }
 }
 
@@ -1581,7 +1645,9 @@ mod tests {
         let (mut win, first, second, first_rx) = window_with_two_panes();
         assert_eq!(win.tabs.active_tab().active_pane, first);
 
-        begin_middle_click_paste(&mut win, second, || ReadToken(9));
+        begin_middle_click_paste(&mut win, second, KittyClipboardReadPolicy::Ask, |_| {
+            ReadToken(9)
+        });
 
         assert_eq!(
             win.tabs.active_tab().active_pane,
@@ -1608,7 +1674,9 @@ mod tests {
     fn a_middle_click_on_the_active_pane_changes_no_focus_and_still_pastes() {
         let (mut win, first, _second, first_rx) = window_with_two_panes();
 
-        begin_middle_click_paste(&mut win, first, || ReadToken(3));
+        begin_middle_click_paste(&mut win, first, KittyClipboardReadPolicy::Ask, |_| {
+            ReadToken(3)
+        });
 
         assert_eq!(win.tabs.active_tab().active_pane, first);
         assert!(first_rx.try_recv().is_err(), "no focus event for no change");
@@ -1620,7 +1688,9 @@ mod tests {
     fn a_middle_click_paste_is_tracked_under_the_enforced_guard() {
         let (mut win, _first, second, _rx) = window_with_two_panes();
 
-        begin_middle_click_paste(&mut win, second, || ReadToken(4));
+        begin_middle_click_paste(&mut win, second, KittyClipboardReadPolicy::Ask, |_| {
+            ReadToken(4)
+        });
         complete(&mut win, ReadToken(4), text("rm -rf /\n"));
 
         let paste = stashed_in(&mut win, second).unwrap_or_else(|| panic!("a paste"));
@@ -1636,7 +1706,7 @@ mod tests {
         let (mut win, _first, second, _rx) = window_with_two_panes();
         let mut asked = 0;
 
-        begin_middle_click_paste(&mut win, second, || {
+        begin_middle_click_paste(&mut win, second, KittyClipboardReadPolicy::Ask, |_| {
             asked += 1;
             ReadToken(5)
         });
@@ -1654,7 +1724,9 @@ mod tests {
             ReadOutcome::Failed(ClipboardError::Unavailable),
         ] {
             let (mut win, _first, second, _rx) = window_with_two_panes();
-            begin_middle_click_paste(&mut win, second, || ReadToken(6));
+            begin_middle_click_paste(&mut win, second, KittyClipboardReadPolicy::Ask, |_| {
+                ReadToken(6)
+            });
 
             let completion = complete(&mut win, ReadToken(6), outcome);
 
@@ -1668,7 +1740,14 @@ mod tests {
     fn a_bound_paste_still_reads_for_the_active_pane_under_its_own_mode() {
         let (mut win, first, _second, _rx) = window_with_two_panes();
 
-        request_paste_read(&mut win, first, PasteGuardMode::Bypassed, || ReadToken(8));
+        request_paste_reads(
+            &mut win,
+            first,
+            PasteGuardMode::Bypassed,
+            KittyClipboardReadPolicy::Ask,
+            ClipboardLocation::Clipboard,
+            |_| ReadToken(8),
+        );
         complete(&mut win, ReadToken(8), text("ls"));
 
         let paste = stashed_in(&mut win, first).unwrap_or_else(|| panic!("a paste"));

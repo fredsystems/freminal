@@ -74,6 +74,7 @@ mod notifications;
 mod notify_wake;
 mod osc99;
 mod pane_grid;
+mod paste_events;
 pub mod paste_guard;
 mod platform;
 mod pointer_motion;

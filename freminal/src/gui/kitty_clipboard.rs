@@ -288,7 +288,7 @@ fn type_bytes(outcome: ReadOutcome) -> Option<Arc<[u8]>> {
 /// The answer to a finished listing.
 ///
 /// The listing is cut at [`MAX_LISTED_NAMES`] names.
-fn list_outcome(outcome: ReadOutcome) -> KittyClipboardReadOutcome {
+pub(super) fn list_outcome(outcome: ReadOutcome) -> KittyClipboardReadOutcome {
     match outcome {
         ReadOutcome::MimeList(types) => {
             if types.len() > MAX_LISTED_NAMES {

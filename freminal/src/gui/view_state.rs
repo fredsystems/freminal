@@ -1144,6 +1144,20 @@ impl PasteGuardMode {
     }
 }
 
+/// Where a queued paste's text came from, which decides whether a pane that
+/// has paste events (`?5522`) on is told of the paste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteOrigin {
+    /// A clipboard read the GUI asked for. What each pane is to receive was
+    /// decided when it asked (a paste event was requested for the panes that
+    /// have the mode on), so this text is for the others.
+    Requested,
+    /// The windowing layer read the clipboard and injected the text (the
+    /// Paste key, the context menu, macOS Cmd+V). No paste event has been
+    /// requested for it yet.
+    Injected,
+}
+
 /// A paste payload awaiting handling by the GUI layer.
 ///
 /// Queued by `write_input_to_terminal` when an `Event::Paste` arrives (the
@@ -1159,6 +1173,8 @@ pub struct PendingPaste {
     /// windowing layer injected carries the mode its event implies
     /// ([`PasteGuardMode::for_unrecorded_paste`]).
     pub guard_mode: PasteGuardMode,
+    /// Where the text came from.
+    pub origin: PasteOrigin,
 }
 
 /// What [`PendingPastes::push`] did with a paste.
@@ -2247,6 +2263,7 @@ mod tests {
         PendingPaste {
             text: text.to_owned(),
             guard_mode,
+            origin: PasteOrigin::Requested,
         }
     }
 
