@@ -33,6 +33,9 @@ use crate::modifier_tracker::ModifierTracker;
 use crate::monitor_size::{MonitorRefresh, MonitorSize, RefreshCause};
 use crate::paste::FocusedWidget;
 
+/// How long after a failed swap the next frame is asked for.
+const FAILED_SWAP_RETRY: std::time::Duration = std::time::Duration::from_millis(16);
+
 /// Output from a single egui frame.
 pub struct FrameOutput {
     /// Viewport commands emitted by the app during this frame.
@@ -867,7 +870,14 @@ impl EguiState {
 
         let viewport_output = paint_output.viewport_output.get(&egui::ViewportId::ROOT);
 
-        let repaint_delay = viewport_output.map_or(std::time::Duration::MAX, |vo| vo.repaint_delay);
+        let mut repaint_delay =
+            viewport_output.map_or(std::time::Duration::MAX, |vo| vo.repaint_delay);
+        // A frame that failed to swap is not on screen. Ask for another frame
+        // soon (not at once, so a swap that keeps failing does not spin): the
+        // history owes it a full present even if the app reports no damage.
+        if self.damage_history.owes_full_present() {
+            repaint_delay = repaint_delay.min(FAILED_SWAP_RETRY);
+        }
 
         let commands = viewport_output
             .map(|vo| vo.commands.clone())

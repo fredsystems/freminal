@@ -217,6 +217,14 @@ impl DamageHistory {
         }
     }
 
+    /// Whether the next frame must present in full whatever damage it reports,
+    /// even none: a swap failed and the last recorded frame never reached the
+    /// screen, so the screen is stale until something is presented.
+    #[must_use]
+    pub fn owes_full_present(&self) -> bool {
+        self.trust == HistoryTrust::Invalidated
+    }
+
     /// The redraw region required to safely treat a back buffer that is
     /// `age` frames stale as up to date, given `current`'s own declared
     /// damage for the frame about to present. `size_px` materialises a
@@ -812,6 +820,14 @@ impl ResolvedPartialPresent {
         size_px: [u32; 2],
         pixels_per_point: f32,
     ) -> Self {
+        // A frame with nothing to show still has to put the frame a failed
+        // swap lost on screen.
+        let frame_damage =
+            if matches!(frame_damage, FrameDamage::None) && history.owes_full_present() {
+                FrameDamage::Full
+            } else {
+                frame_damage
+            };
         let decision = decide_partial_present(
             &frame_damage,
             surface.partial_present_support(),
@@ -1661,6 +1677,38 @@ mod tests {
             "{:?}",
             after.presentation
         );
+    }
+
+    /// A failed swap loses the frame it was presenting. If the next frame has
+    /// nothing new to show it is still presented, in full, or the screen would
+    /// stay stale until something changed; the frame after that is skipped
+    /// again.
+    #[test]
+    fn a_frame_with_no_damage_after_a_failed_swap_still_presents_in_full() {
+        let mut history = DamageHistory::new();
+        let surface = FakeSurface {
+            support: PartialPresentSupport::Supported,
+            age: 2,
+        };
+        present_two(&mut history, &surface, Some(Err("swap failed")));
+
+        let next = ResolvedPartialPresent::resolve(
+            &surface,
+            FrameDamage::None,
+            &mut history,
+            SIZE_PX,
+            1.0,
+        );
+        assert_eq!(next.presentation, FramePresentation::Full);
+
+        let after = ResolvedPartialPresent::resolve(
+            &surface,
+            FrameDamage::None,
+            &mut history,
+            SIZE_PX,
+            1.0,
+        );
+        assert_eq!(after.presentation, FramePresentation::None);
     }
 
     /// A swap that succeeded, or a frame that did not swap, leaves the
