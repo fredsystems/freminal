@@ -3957,6 +3957,14 @@ listed below.
     and refused otherwise (kitty follows any). A local process running as the user could swap a
     directory for a symlink between the check and the `create_dir`; such a process can already
     write anywhere the user can, so this is outside the remote threat the confinement answers.
+    *Amended (2026-12-20, 102.C52):* the same holds for every check-then-use step of the
+    protocol, not only `create_dir`: staging and the commit rename by path, directory metadata,
+    the receive walk (children rebuilt from the walked path) and data reads, and the identity
+    check off Unix, where no identity is available. Each needs a local process running as the
+    user to swap a path component between the check and the use; the remote client cannot do
+    that, and such a process already has the user's access. freminal does not use
+    descriptor-relative operations for this; it compares identities where it already records
+    them.
   - The module carries `expect(dead_code, reason = "TODO(102.11) ...")` until 102.11 wires it in;
     102.11 removes it.
 
@@ -4969,6 +4977,80 @@ is fixed or becomes a scheduled `102.CN` entry.
     test used `canonicalize`'s verbatim `\\?\` path, which has no wire form (production strips
     it; a portable pure-function test now pins that). Every gate carries its reason; the Linux
     assertions are unchanged. *Done (2026-12-20).*
+  - **CodeRabbit review (19 threads, 3 review-body items).** Verified by a `reviewer` against
+    the code, the spec and these rulings. The entries below fix them; the threads on the
+    same-user race (directory swapped mid-walk, staged writes and directory metadata after a
+    swap) are covered by R102.35 and answered by its amendment in 102.C52.
+  - **102.C44 — A malformed packet is dropped without failing the transfer.** *Surface:* a
+    5113 body with a bad enum (`zip=gzip`) becomes `KittyFileTransferMalformed`, which the
+    handler only logs; with `q=2`, data `A`, a malformed data `B`, then `end_data` `C` and
+    `finish` commit `AC` over the destination. *Fix:* the handler fails every open file of the
+    pane, as for CAN/SUB and oversize (C6/C10: nothing is completed from the packets that
+    remain). Differs from kitty, which logs and goes on; recorded in the reference. *Test:* the
+    sequence leaves an existing destination untouched; a valid three-packet file still lands.
+    *Scheduling:* this task.
+  - **102.C45 — Commit ordering and duplicate hard links.** *Surface:* directory metadata is
+    applied deepest-first by lexical depth, so an in-HOME alias (R102.35) can put a parent
+    before its real child, and a mode of `000` then blocks the child's metadata; two hard-link
+    entries to one destination leave a `.freminal-ft-*` name, because POSIX `rename` between two
+    links to one inode does nothing. *Fix:* sort by canonical depth; skip a hard link whose
+    canonical destination was already linked in this commit. *Tests:* the aliased pair gets the
+    child's mode and mtime; two hard links to one destination leave no staged name.
+    *Scheduling:* this task.
+  - **102.C46 — Listing: drive-relative link targets, buffered names, unreadable roots.**
+    *Surface:* a Windows link target `C:` (drive-relative) becomes `/C:`, the drive root;
+    directory names buffered by the walk are not charged to the listing budget, so the stated
+    64 MiB worst case does not hold (up to about 28 MB more per session); a requested directory
+    that cannot be read is listed as empty and complete. *Fix:* refuse a bare `X:` link target;
+    charge buffered names to the budget and cut the directory when the charge fails, as the
+    entry cap does; fail a requested root whose `read_dir` fails (kitty refuses an unreadable
+    root), keeping kitty's silence for unreadable directories inside it. *Tests:* the `C:` row
+    refused and `C:\` kept; peak charge stays within a small budget during the walk; a
+    `chmod 000` root fails while an empty root lists as complete. *Scheduling:* this task.
+  - **102.C47 — Two bools in `send.rs`.** `Inflater.ended` and the two bool parameters of
+    `count_staged` become named enums (`freminal-state-representation`). *Scheduling:* this
+    task.
+  - **102.C48 — Wakes after output resumed outside the output path.** *Surface:* an input that
+    does not request a repaint can finish a held packet in the activity pump, which discards the
+    resumed-output signal, so the GUI is not woken; a consent withdrawal forwarded after a
+    policy change is not woken either; the paced retry does not re-arm the idle deadline after
+    applying output, so resumed output that starts a synchronized update can leave drawing
+    suppressed. *Fix:* return the pump's work to `post_event` and request a repaint when output
+    resumed or commands were forwarded; recompute the idle arming after retry-driven output.
+    *Tests:* both cases, and a reply-only pump stays quiet. *Scheduling:* this task.
+  - **102.C49 — Policy and password changes as two events.** *Surface:* a config change sends
+    the host capabilities and then the bypass password; a PTY read parsed between them can see
+    `ask` with the old password. *Fix:* send the password first, so every interleaving refuses or
+    prompts. *Test:* the order of the two events. *Scheduling:* this task.
+  - **102.C50 — The Settings password editor has no tests.** Headless tests for entering,
+    replacing and clearing the password, re-syncing after reload or reset, and Apply.
+    *Scheduling:* this task.
+  - **102.C51 — Fuzz harness false positive.** *Surface:* `file_transfer_wire` asserts a name
+    of 16 or more bytes is absent from the command's Debug text, but the name
+    `compression: None` matches a static field. *Fix:* compare the Debug text of two commands
+    that differ only in an equal-length name; commit the reproducer under `fuzz/regressions/`.
+    *Scheduling:* this task.
+  - **102.C52 — Docs, and R102.35 amended to the whole same-user race.** The remote ssh
+    examples escape the tilde (`\~/`) so the remote shell does not expand it; step 6 of 102.21
+    names `~/ft-in/t/big.bin` (as run, it may not have exercised download deltas); the fuzz
+    claim limits "in memory" to `file_transfer_wire` and `rsync_delta` (`terminal_state` still
+    needs the sandbox); the home-manager option no longer says to edit the generated read-only
+    `config.toml`. R102.35 is amended (below) and stated in the reference; the doc comment of
+    `apply_directory_metadata` stops overclaiming, and it compares the opened directory with the
+    identity recorded when the session made it (C33), skipping metadata when they differ.
+    *Scheduling:* this task.
+  - **Q102.11 — Cap on queued session replies (CodeRabbit 4995004036; maintainer).** After
+    consent, a client that stops reading and keeps sending duplicate `fid`s (send) or refused
+    data requests (receive) grows `SessionReplies` without limit, about one byte per byte
+    written; streamed `PROGRESS` at `q=0` grows the same way. *Recommendation:* cap queued replies
+    per session at 1,024 items and 1 MiB (as `MAX_QUEUED_REFUSALS`), coalesce consecutive
+    `PROGRESS` for one file, and on overflow end the session through the one drop path with no
+    reply. *Scheduling:* 102.C53, this task, once answered.
+  - **Q102.12 — The config file's mode (CodeRabbit review body; maintainer).** `save_config`
+    (Settings Apply) writes the file with the default mode (often `0644`), and it can now hold
+    `kitty_file_transfer_password`. *Recommendation:* create new files `0600`, and tighten an
+    existing file to `0600` only when it holds a password. *Scheduling:* 102.C54, this task, once
+    answered.
 - **Transfer benchmark (2026-12-20).** None existed. `benches/file_transfer_benches.rs`,
   group `bench_file_transfer`, drives the protocol through `handle_incoming_data` with a
   temporary home (4 MiB files, 4096-byte packets, setup untimed). First run (core 10, ASLR
