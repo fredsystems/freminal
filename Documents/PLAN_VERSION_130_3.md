@@ -1205,7 +1205,8 @@ model for Tasks 104, 102 and 146"). Recon against `c48f6180` found:
   - The staging order, which became subtasks 104.3–104.14.
   - The 0.51.1 rule: kitty master's unreleased 1.0 additions go to Task 191. Those are the
     partial-draw keys `x`/`y`/`c`/`r`, the new IL rule for characters partly scrolled off,
-    spacing-mark widening, fractional-scale fill, bidi and the Unicode 18 move.
+    spacing-mark widening, bidi and the Unicode 18 move (104.C15 lists the rest; the
+    "fractional-scale fill" once named here is not in kitty's text).
   - 134.C28 is absorbed, as Q104.9.
 - **Corrected (the code contradicts the stub):**
   - *"The renderer change is smaller than claimed … the real cost is the model."* The renderer
@@ -1450,7 +1451,9 @@ measurement harness where the bench table names them.
   - **F104.3 Control characters and ill-formed UTF-8.** R104.3 holds: the whole sequence is
     ignored. Kitty strips C0, DEL and C1 and drops ill-formed bytes, then draws the rest; that is
     not a prefix of the text, so R104.3's "follow kitty if it draws a prefix" clause does not apply
-    (differs from kitty).
+    (differs from kitty). *Correction (104.18b):* by the time the text reaches the parser, the OSC
+    layer has already stripped C0 and DEL, so `66;;a\x01b` draws "ab", as kitty does. Only C1
+    and ill-formed UTF-8 drop the sequence.
   - **F104.4 Text over 4096 bytes.** R104.3 holds: the OSC layer refuses the body and nothing is
     drawn. Kitty enforces no 4096-byte limit (only its 256 KiB escape-code cap), and for `w ≠ 0`
     keeps only the first 24 code points of any text, however short; that is a storage limit, not a
@@ -1461,7 +1464,8 @@ measurement harness where the bench table names them.
     to the cell before the cursor. Each cluster becomes an `s × natural width` by `s` block;
     zero-width clusters are skipped. This applies to the `s = 1`, `w = 0`, no-fraction shortcut
     too, so it segments with no previous cell before inserting. The Design's "with the cell before
-    the cursor as the previous cell" is replaced by this.
+    the cursor as the previous cell" is replaced by this. Dropping a leading mark differs from the
+    text of the spec's rule 1 (R104.12; differs from spec text).
   - **F104.6 Text wider than `w` cells.** R104.2 holds: shrink uniformly. Kitty lays the glyphs out
     at full size and clips the excess (differs from kitty; the spec allows either).
   - **F104.7 Combining character after a block (TS14).** The previous cell is the block's
@@ -1470,6 +1474,10 @@ measurement harness where the bench table names them.
     **VS15 (spec, corrects TS30):** the spec gates VS15 only on an explicit `w`, so VS15 after a
     natural-width two-wide block halves it at any scale (`2s` columns become `s`, the right half
     becomes blank). VS16 and SARA AM / LAO AM never widen a block with `s > 1` or an explicit `w`.
+    Discarding a mark after a lower row differs from the text of the spec's rule 1 (R104.13;
+    differs from spec text). A
+    selector that arrives in a later write never widens a block, not even an `s = 1` block of
+    natural width; 104.C11 makes that path follow the same rule as a single write.
   - **F104.8 Block reaching below the bottom row (kitty followed).** Before drawing, a block is
     discarded if `s*w` exceeds the line (R104.5) or `s` exceeds the height of the scroll region
     the cursor is in (the screen height when there is none). Otherwise the region scrolls up by
@@ -2136,6 +2144,23 @@ measurement harness where the bench table names them.
     rules and each editing control.
   - The maintainer runs it in freminal and compares the result with kitty 0.51.1.
   - Differences become `104.CN` entries.
+- **Script ready (2026-12-19); the maintainer's run is pending.** `test-scripts/text_sizing.sh`
+  (listed in `test-scripts/README.md`) has ten sections: spec examples, scales 1–7,
+  fractional alignment, explicit widths and shrink, overwrite rules 1–4, wrapping, every
+  editing control (ten pages), the cursor-position probe, the large cursor, and copy/search.
+  Each section heading says what to expect and where freminal deliberately differs from kitty.
+  Use a window of at least 80×30; `--no-pause`, `--no-clear` and section numbers are accepted.
+  - The "taller than the screen" discard is shown with a 3-row scroll region, because a
+    whole-screen discard needs a window under 7 rows.
+  - Deliberate differences the maintainer should not file:
+    - `v=3:h=3` is clamped and centred (kitty: top-right).
+    - Text wider than `w` shrinks to fit (kitty clips it, and keeps only 24 code points).
+    - Resize erases a block unless its rows keep their columns (kitty relocates it).
+    - A block pushed off the bottom by IL, SD or RI is erased at once (kitty leaves it until
+      the next line scrolls in).
+    - The large cursor shows on any cell of a block (kitty: top-left only), and the unfocused
+      outline covers the whole block (kitty: one cell).
+    - DECDWL has no kitty counterpart.
 
 ### 104.18b — Spec-conformance review (maintainer, 2026-12-19)
 
@@ -2156,6 +2181,25 @@ measurement harness where the bench table names them.
   - (c) Requirements the map missed.
 - **Disposition:** every real finding is fixed, recorded as a `104.CN` entry, or raised with the
   maintainer as a question, before 104.19 runs.
+- **Done (2026-12-19).** kitty master's text differs from v0.51.1 only by kitty 1.0 material.
+  The review found three blocking defects:
+  - R1 (104.C8): fractional text with an explicit width shrinks when it already fits.
+  - R2 (104.C9): a block's width is the sum of its code points' widths.
+  - R3 (104.C10): rule 3 instead of rule 4 at the last column with autowrap off.
+
+  The rest, and where each went:
+  - Should-fix:
+    - R5: 104.C11 and Q104.15.
+    - R6: 104.C12.
+    - R7: 104.C13.
+  - Nits:
+    - R10: 104.C14.
+    - R8: F104.3 corrected.
+    - R11: the 104.17 documentation itself.
+  - Spec text against kitty: R4 became Q104.12 and Q104.13.
+  - Master-delta tracking: R9 became Q104.14 and 104.C15.
+
+  All other spec requirements are implemented and tested, or are recorded rulings.
 
 ### 104.19 — Review
 
@@ -2270,6 +2314,108 @@ becomes a scheduled `104.CN` entry.
   the spans independent of the row keys (or carry their own line index) so the fallback costs
   cache reuse, not blocks. Verification: a test that shapes a window whose row keys fall back
   and still gets the block runs. Scheduling: 104.13.
+- **104.C8 — Fractional text with an explicit width shrinks when it already fits.** Surface:
+  104.18b (R1). `BlockGlyphs` (`freminal/src/gui/renderer/vertex/block_glyphs.rs`) shrinks when
+  the text's natural columns exceed `w`, and ignores the fraction. So `n=1:d=2:w=1;Ha` (the
+  spec's quickstart example and its superscript recipe) draws at a quarter size instead of
+  half. Impact: every superscript, subscript and half-size example renders wrongly. Scope:
+  `block_glyphs.rs` and its tests. Approach: the text fits when `natural × n/d ≤ w`. Shrink only
+  past that. Horizontal alignment places the text's real rendered width inside the block, not
+  a box scaled by `n/d`. Verification: tests for `n=1:d=2:w=1;ab` (half size, full width, no
+  shrink), for `n=1:d=2:w=1;abc` (shrinks), and for the existing fraction tests. A break-check
+  restores the old condition and watches the new tests fail. Scheduling: before 104.19.
+- **104.C9 — A block's natural width is the sum of its code points' widths.** Surface: 104.18b
+  (R2). `freminal/src/gui/shaping/block_runs.rs` adds up `codepoint_width` over the code points.
+  So a flag counts as 4 columns, a ZWJ family as 6, and 😀︎ (VS15) as 2, and each is shrunk.
+  Impact: emoji sequences in blocks draw at half size or smaller. Scope: `block_runs.rs` (it may
+  call the `freminal-common` segmenter). Approach: measure with the cluster widths of the same
+  segmenter the buffer uses. Verification: tests for a flag, a ZWJ sequence, VS15 and VS16 text
+  in a block, and for plain ASCII and CJK. Scheduling: before 104.19.
+- **104.C10 — Rule 3 instead of rule 4 on the autowrap-off, last-column path.** Surface:
+  104.18b (R3). `overwrite_last_columns` (`freminal-buffer/src/buffer/mod.rs`) calls
+  `tear_tall_blocks` without the rule-4 check. With DECAWM reset, printing in the pending-wrap
+  state on a block's lower row turns the whole block into spaces. A wide character with too
+  little room at a lower-row column does the same. Impact: a block is destroyed where the spec
+  says the cursor moves past it. Scope: `buffer/mod.rs`, `buffer/multicell/mod.rs` and tests.
+  Approach: apply the same rule-4 decision the other insert paths use (move past the block,
+  then wrap or clamp). Verification: end-to-end tests for both reproductions, with DECAWM on and
+  off. Scheduling: before 104.19.
+- **104.C11 — VS16 and SARA AM widen an `s=1` natural block only when they arrive in the same
+  write.** Surface: 104.18b (R5). `segment_scaled` gates width effects on the scale. A later
+  write goes through `attach_to_block` (`freminal-buffer/src/buffer/attach.rs`), which never
+  widens a block. So the same text gives two widths depending on how the application split its
+  writes. F104.7 also describes the gate as "s > 1 or explicit w", which does not match the code.
+  Impact: a width that depends on write boundaries. Scope: `attach.rs`, the segmenter gate if
+  needed, and tests. Approach: one rule for both paths. The rule is R104.15: only `s > 1`
+  counts as scaled, so `s = 1` blocks with no explicit `w` widen, with or without a fraction. Correct F104.7 to match. Verification: tests that write the base and the
+  selector in one sequence and across two, and get the same cells. Scheduling: before 104.19.
+- **104.C12 — Vertical alignment applies without a fraction when text is shrunk.** Surface:
+  104.18b (R6). The spec says alignment applies only when `n < d`. The test
+  `shrinking_keeps_the_vertical_alignment` pins the opposite. Scope: `block_glyphs.rs` and its
+  tests. Approach: without a fraction, shrunk text sits at the block's top, the position the
+  defaults give, whatever `v` and `h` say. Verification: replace the test with one asserting
+  that `v` is ignored without a fraction. Scheduling: with 104.C8.
+- **104.C13 — The CPR detection test does not send the spec's probe.** Surface: 104.18b (R7).
+  `tests/text_sizing.rs` sends CR then `s=2:w=2`. Its name says the block moves "not at all",
+  but it asserts that it moves. Scope: that test. Approach: send the spec's exact sequence (CR,
+  CPR, OSC 66 `w=2` with a space as text, CPR, OSC 66 `s=2` with a space, CPR) and assert columns 1, 3 and 5 in the replies. Verification:
+  the test fails when the `s` key is ignored. Scheduling: before 104.19.
+- **104.C14 — A width-changing reflow that erases a block without its top row is untested.**
+  Surface: 104.18b (R10). `multicell/resize.rs` blanks every block that is not sound, including
+  one whose top row was evicted. That follows R104.7, but no test covers it. Scope: tests in
+  `resize.rs`. Verification: a test where a block's top row is evicted, the width changes, and
+  the remaining rows become default blanks. Scheduling: before 104.19.
+- **104.C15 — kitty master changes not tracked anywhere.** Surface: 104.18b (master delta).
+  Task 191's stub (`PLAN_VERSION_130_4.md`) lists only bidi and partial draw. These are missing:
+  - the rewritten IL rule, which keeps blocks partly scrolled off the screen bottom (conflicts
+    with F104.9);
+  - spacing marks widening a cell up to 4 columns, which conflicts with `CellWidth`'s 2-column
+    limit;
+  - ten precomposed letters becoming width 2;
+  - a variation selector after a spacing mark having no effect;
+  - Unicode 18, which belongs to the `freminal-unicode-tables` watch.
+
+  The "fractional-scale fill" item named in this plan's activation notes is not in the master
+  text, so it is struck. Partial draw would also break the model's assumption that every
+  block has a `dx == 0` cell. Scope: `PLAN_VERSION_130_4.md` Task 191 (owned by the
+  orchestrator). Approach: add the items there, together with the conflicts. Verification: the
+  stub lists every master delta. Scheduling: Task 191, at its activation, and the orchestrator
+  updates the stub when this task merges.
+  Whether partial draw folds into Task 104 is Q104.14.
+
+**Questions raised by 104.18b (for the maintainer).** All four were ruled on the same day (see
+the rulings after the list).
+
+- **Q104.12 — A combining mark leading OSC 66 text.** The spec's rule 1 says text "specified
+  via this escape code" that is a combining character is added to the existing block. Kitty
+  drops a leading mark (F104.5), and so does freminal. *Recommendation:* keep following kitty,
+  marked "(differs from spec text)".
+- **Q104.13 — A combining mark after a block's lower row.** Rule 1 takes precedence over rule 4
+  and does not depend on the row. F104.7 discards the mark, as kitty does. *Recommendation:* keep
+  following kitty, marked "(differs from spec text)".
+- **Q104.14 — Kitty 1.0 partial draw (`x`/`y`/`c`/`r`).** Task 191's stub says it "folds into
+  Task 104 if it is still open". This section says kitty 1.0 material goes to Task 191.
+  Kitty 1.0 is unreleased, and partial draw changes the block model. *Recommendation:* keep
+  Task 104 at 0.51.1, and correct Task 191's line.
+- **Q104.15 — Does a fraction make an `s=1` block "scaled"?** The spec's VS16 and SARA AM rule
+  applies to "a single, unscaled cell whose width was not set explicitly". *Recommendation:*
+  only `s` counts as scaling, which is the current same-write behaviour; 104.C11 makes the
+  later-write path agree.
+
+**Maintainer rulings (Task 104, 104.18b), 2026-12-19.** Each adopts option (a), the
+recommendation above.
+
+- **R104.12:** a leading combining mark in OSC 66 text is dropped, as kitty does
+  (differs from spec text). Pinned by
+  `a_leading_mark_never_joins_the_block_before_the_cursor` and
+  `a_leading_zero_width_code_point_never_joins_the_cell_before_the_cursor`.
+- **R104.13:** a mark whose previous cell is a block's lower row is dropped, as kitty does
+  (differs from spec text). Pinned by `a_mark_that_lands_on_a_lower_row_of_a_block_is_discarded`.
+- **R104.14:** Task 104 stays at kitty v0.51.1, and partial draw stays in Task 191. Task 191's
+  "folds into Task 104" line in `PLAN_VERSION_130_4.md` is corrected.
+- **R104.15:** only `s > 1` counts as scaled, so an `s = 1` block with a fraction and no
+  explicit `w` widens under VS16 and SARA AM / LAO AM. 104.C11 makes separate writes do the
+  same, and its tests pin this.
 
 ## Task 102 — Kitty File Transfer (OSC 5113) (v0.13.3; decomposed 2026-12-18, not started)
 

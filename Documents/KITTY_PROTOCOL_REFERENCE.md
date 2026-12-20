@@ -3056,6 +3056,43 @@ freminal's current OSC 66 handler is a vestigial no-op. Spec:
 splitting ordinary text into cells is implemented (Task 134); see "Splitting text
 into cells". OSC 66 itself, including explicit width (`w=`), is not.
 
+#### Differences from kitty and the spec (v0.51.1)
+
+Freminal follows the text of kitty v0.51.1's spec, and uses kitty's behaviour only to decide
+what the spec leaves open. These are the deliberate departures.
+
+Where freminal differs from kitty:
+
+- **Alignment values above 2.** `v` or `h` above 2 is clamped to 2 (centred). Kitty treats `v=3`
+  as top and `h=3` as right.
+- **Malformed text.** C1 controls or ill-formed UTF-8 in the text drop the whole sequence, and
+  kitty draws what is left. C0 and DEL never reach the parser in either terminal, so
+  `66;;a\x01b` draws "ab" in both.
+- **Long text.** Text over 4096 bytes drops the whole sequence. Kitty has no 4096-byte limit,
+  but with `w` set it keeps only the first 24 code points.
+- **Text wider than `w`.** It is shrunk uniformly until it fits. Kitty draws it at full size
+  and clips it. The spec allows either.
+- **A block pushed off the bottom.** When SD, RI or IL pushes part of a block off the bottom of
+  the screen, freminal erases it at once. Kitty leaves it drawn, clipped, until the next line
+  scrolls in.
+- **Reflow.** A width-changing reflow erases a block unless every row keeps it in the same
+  columns. Kitty moves whole blocks.
+- **The large cursor.** It is drawn on any cell of a block, as the spec says. Kitty draws it only
+  on the top-left cell. When the window is unfocused, freminal outlines the whole block and
+  kitty outlines one cell.
+- **Double-width lines.** Kitty has no DECDWL or DECDHL. Freminal ignores a scaled block written
+  on a double-width line, and a double-width line erases blocks that touch it.
+
+Where freminal follows kitty rather than the spec text:
+
+- **A combining mark at the start of OSC 66 text** is dropped. The spec's overwrite rule 1 would
+  add it to a block just before the cursor.
+- **A combining mark after a block's lower row** is dropped. Rule 1 would add it to the block.
+
+One undefined term, settled for freminal: only `s > 1` makes a cell "scaled" for the VS16 and
+SARA AM / LAO AM widening rules. A fraction does not count, so an `s=1` block with no explicit
+width widens.
+
 ### Drag and drop — OSC 72 (v0.13.4, Task 105)
 
 Spec marked stable upstream on 2026-06-12 (kitty issue #9984 closed); still blocked

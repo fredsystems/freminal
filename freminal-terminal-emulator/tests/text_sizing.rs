@@ -197,6 +197,20 @@ fn a_leading_zero_width_code_point_never_joins_the_cell_before_the_cursor() {
 }
 
 #[test]
+fn a_leading_mark_never_joins_the_block_before_the_cursor() {
+    // Overwrite rule 1 of the spec would add the mark to the block; kitty
+    // splits the escape's text with no previous cell and drops it, and
+    // freminal follows kitty.
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, &osc66("s=2", "e"));
+    feed(&mut state, &osc66("", "\u{0301}b"));
+    assert_eq!(text_at(&state, 0, 0), "e", "the block's text is unchanged");
+    assert_eq!(text_at(&state, 1, 0), "e");
+    assert_eq!(text_at(&state, 0, 2), "b");
+    assert_eq!(cursor(&state), (3, 0));
+}
+
+#[test]
 fn the_cpr_probe_a_width_two_block_moves_two_and_a_scale_two_block_not_at_all() {
     let (mut state, rx) = make_state(20, 4);
     feed(&mut state, "\r");

@@ -304,7 +304,9 @@ Changes to protocols that already have a task are recorded on that task's stub, 
 
 - Bidi: BDSM (`CSI 8 h`), `?2501`, SCP (`CSI Ps ; Ps SP k`). Large.
 - The glyph protocol (a third-party proposal; TENTATIVE twice over).
-- Text-sizing partial draw (`x`/`y`/`c`/`r` keys) folds into Task 104 if it is still open.
+- Text-sizing partial draw (`x`/`y`/`c`/`r` keys) lands here, not in Task 104, which stays at
+  kitty v0.51.1 (R104.14). It changes the block model: a part with `x > 0` has no top-left
+  cell, which freminal's text reading, reflow and mark attachment rely on.
 - If `?2501` ships, it joins the bare XTSAVE set (R141.1).
 
 ### Task 192 — Kitty 1.0 Small Additions (stub, TENTATIVE)
