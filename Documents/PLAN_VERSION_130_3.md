@@ -2891,8 +2891,9 @@ A final review of `4684570a..HEAD` found nothing blocking:
   text behaves the same, so it predates Task 104. Impact: triple-click line selection mostly
   does not work. Scope: the press handler in `freminal/src/gui/terminal/input.rs`. Approach:
   count clicks before deciding to clear. Verification: the pinning test reversed, plus the
-  selection suite. Scheduling: raised with the orchestrator for a home outside Task 104; it is
-  pre-existing selection behaviour.
+  selection suite. Scheduling: moved to Task 203, "Triple-Click Line Selection on Wide Words"
+  (v0.13.4), which cites the pinning test
+  `a_third_click_on_a_block_dismisses_the_word_like_it_does_for_text`.
 - **104.C34 — Artifacts under load.** Surface: the maintainer's run of `3dfbf353`. As soon as
   another process loads the machine, cursor-coloured trail slivers and stale emoji fragments
   stay on screen across pages, and any focus change clears them. So they are stale back-buffer
@@ -2928,6 +2929,13 @@ A final review of `4684570a..HEAD` found nothing blocking:
   - Audit of the other overlays painted over the terminal surface: the bell flash, search
     overlay, link tooltip and progress bar are covered by damage, with guard tests for the
     progress bar and gutter.
+  - An independent review of the round found 14 items, all fixed in the next commit:
+    - the atlas retry mapped dropped screen rows to the wrong snapshot rows under folds;
+    - a swap that kept failing retried at full speed (it now backs off to 1 s);
+    - a repaint delay asked for in an earlier layout pass was lost;
+    - the lock was placed from the pane-clamped rect (latent with the bundled font);
+    - turning the gutter off fell back to a full repaint;
+    - nits: allocations, comparison cost, headers and test units.
   - A seeded damage stress model (snapshot skips, buffer ages 1 to 4, failed swaps, blink and
     glide) and atlas texture tests stay as guards (`41e89926`, `22f584a1`). The
     `frame-profiling` build logs presents, pane damage, buffers, builds, paints and repaint
