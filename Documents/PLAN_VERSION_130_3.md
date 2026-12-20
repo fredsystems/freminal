@@ -3434,6 +3434,11 @@ is fixed or becomes a scheduled `102.CN` entry.
       (102.C25).** After 3 wrong `sha256:` values in one emulator, `pw` is ignored and the
       prompt is shown for that emulator's lifetime. A session id that has bypassed once cannot
       bypass again in that emulator. The doc comment about captured values is corrected.
+      *Done (2026-12-20):* `bypass.rs` `BypassLedger` on `FileTransfers` (mismatch count,
+      `BypassGate::{Open, Closed}`, used ids bounded by `MAX_FT_BYPASSED_IDS` = 1,024; a full
+      list asks the user). The third mismatch is refused, then every `pw` prompts; a mismatch
+      with a used id still counts. The ledger survives RIS and DECSTR with the sessions. Docs
+      updated; five integration tests and two unit tests.
     - **R102.44 — Directory mode and mtime apply only to directories this session created
       (differs from kitty) (102.C26).**
     - **R102.45 — Child exit ends file transfer (amends R102.39) (102.C27).** On child exit

@@ -1117,6 +1117,111 @@ fn a_receive_with_a_wrong_password_is_refused_at_once() {
     assert_nothing_queued(&mut rig, "");
 }
 
+/// Send three wrong passwords, each refused without a prompt.
+fn burn_the_guesses(rig: &mut Rig) {
+    for n in 0..3 {
+        let id = format!("guess{n}");
+        rig.feed(&format!("ac=send;id={id};pw={}", pw_for(&id, "wrong")));
+        assert_nothing_queued(rig, "a wrong password asks nobody");
+        assert_eq!(rig.statuses(), [REFUSED], "guess {n}");
+    }
+}
+
+#[test]
+fn after_three_wrong_passwords_even_a_correct_one_prompts() {
+    let mut rig = Rig::asking_with_password("hunter2");
+    burn_the_guesses(&mut rig);
+
+    rig.feed(&format!("ac=send;id=s1;pw={}", pw_for("s1", "hunter2")));
+
+    assert_eq!(rig.requested_ids().len(), 1, "the user is asked");
+    assert_silent(&mut rig, "nothing is said before the answer");
+    // A wrong one now prompts too, instead of being refused.
+    rig.feed(&format!("ac=send;id=s2;pw={}", pw_for("s2", "wrong")));
+    assert_eq!(rig.requested_ids().len(), 1);
+}
+
+#[test]
+fn two_wrong_passwords_leave_a_correct_one_working() {
+    let mut rig = Rig::asking_with_password("hunter2");
+    for n in 0..2 {
+        let id = format!("guess{n}");
+        rig.feed(&format!("ac=send;id={id};pw={}", pw_for(&id, "wrong")));
+        assert_eq!(rig.statuses(), [REFUSED]);
+    }
+
+    rig.feed(&format!("ac=send;id=s1;pw={}", pw_for("s1", "hunter2")));
+
+    assert_nothing_queued(&mut rig, "");
+    assert_eq!(rig.statuses(), ["OK"]);
+}
+
+#[test]
+fn a_session_id_bypasses_the_prompt_only_once() {
+    let mut rig = Rig::asking_with_password("hunter2");
+    let pw = pw_for("s1", "hunter2");
+
+    rig.feed(&format!("ac=send;id=s1;pw={pw}"));
+    assert_nothing_queued(&mut rig, "");
+    assert_eq!(rig.statuses(), ["OK"]);
+    rig.feed("ac=finish;id=s1");
+    let _ = rig.replies();
+
+    rig.feed(&format!("ac=send;id=s1;pw={pw}"));
+    assert_eq!(rig.requested_ids().len(), 1, "the same id is asked");
+    assert_silent(&mut rig, "");
+
+    rig.feed(&format!("ac=send;id=s2;pw={}", pw_for("s2", "hunter2")));
+    assert_eq!(rig.statuses(), ["OK"], "a fresh id still bypasses");
+}
+
+#[test]
+fn a_wrong_password_with_a_used_id_still_counts_as_a_wrong_one() {
+    let mut rig = Rig::asking_with_password("hunter2");
+    rig.feed(&format!("ac=send;id=s1;pw={}", pw_for("s1", "hunter2")));
+    assert_eq!(rig.statuses(), ["OK"]);
+    rig.feed("ac=finish;id=s1");
+    let _ = rig.replies();
+
+    rig.feed(&format!("ac=send;id=s1;pw={}", pw_for("s1", "wrong")));
+    assert_eq!(rig.statuses(), [REFUSED]);
+}
+
+#[test]
+fn the_guess_limit_and_the_used_ids_survive_ris_and_decstr() {
+    for reset in [RIS, DECSTR] {
+        let mut rig = Rig::asking_with_password("hunter2");
+        rig.feed(&format!("ac=send;id=used;pw={}", pw_for("used", "hunter2")));
+        assert_eq!(rig.statuses(), ["OK"], "{reset:?}");
+        rig.feed("ac=finish;id=used");
+        let _ = rig.replies();
+        burn_the_guesses(&mut rig);
+
+        rig.feed_bytes(reset);
+        rig.window_commands();
+
+        rig.feed(&format!(
+            "ac=send;id=fresh;pw={}",
+            pw_for("fresh", "hunter2")
+        ));
+        assert_eq!(
+            rig.requested_ids().len(),
+            1,
+            "{reset:?}: the gate is closed"
+        );
+    }
+    // The used-id memory alone, with the gate still open.
+    let mut rig = Rig::asking_with_password("hunter2");
+    rig.feed(&format!("ac=send;id=used;pw={}", pw_for("used", "hunter2")));
+    assert_eq!(rig.statuses(), ["OK"]);
+    rig.feed("ac=finish;id=used");
+    let _ = rig.replies();
+    rig.feed_bytes(RIS);
+    rig.window_commands();
+    rig.feed(&format!("ac=send;id=used;pw={}", pw_for("used", "hunter2")));
+    assert_eq!(rig.requested_ids().len(), 1, "the id is still used");
+}
+
 // ── a reply precedes a following DA1 in the same read ───────────────────────
 
 /// Feed `command` and a DA1 in one read and return what the writer receives,

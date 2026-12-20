@@ -170,7 +170,7 @@ kitty_file_transfer = "ask"
 kitty_file_transfer_password = "choose-something-long"
 ```
 
-The password is stored in plain text, so keep the file private and do not reuse a password that matters elsewhere. A program uses it by sending, as `pw`, the base64 of `sha256:` followed by the SHA-256 digest (in hex) of its session id, a semicolon and the password. A program that sends a wrong password is refused without a prompt; one that sends a password when none is set, or a scheme freminal does not know, gets the prompt. The `kitten transfer` password option (`-p`) relies on kitty's own public-key scheme, which freminal does not implement: with `-p` the kitten stops with an error, so run it without `-p` and approve the prompt.
+The password is stored in plain text, so keep the file private and do not reuse a password that matters elsewhere. A program uses it by sending, as `pw`, the base64 of `sha256:` followed by the SHA-256 digest (in hex) of its session id, a semicolon and the password. A program that sends a wrong password is refused without a prompt, but after three wrong passwords every later one, even a correct one, gets the prompt until you close the pane. A session id can skip the prompt only once, so a program must choose a fresh id for each transfer. A program that sends a password when none is set, or a scheme freminal does not know, gets the prompt. The `kitten transfer` password option (`-p`) relies on kitty's own public-key scheme, which freminal does not implement: with `-p` the kitten stops with an error, so run it without `-p` and approve the prompt.
 
 ### Other differences from kitty
 

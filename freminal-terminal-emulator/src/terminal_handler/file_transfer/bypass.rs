@@ -9,7 +9,9 @@
 //! prompt by sending `pw`, the base64 of `sha256:` followed by the lowercase
 //! hex SHA-256 of `id;password` (kitty's file-transfer specification, "Bypassing
 //! explicit user authorization"). Hashing the session id with the password
-//! means a captured `pw` is useless for any other session.
+//! ties a `pw` to its id, but a captured one still works for that id again, so
+//! the terminal lets an id bypass only once ([`BypassLedger`]) and stops
+//! honouring `pw` after a few wrong values.
 //!
 //! The comparison runs through [`subtle`], so how long it takes does not tell
 //! the program how many leading characters of its guess were right. Neither the
@@ -61,8 +63,82 @@ fn digests_equal(expected: &[u8], offered: &[u8]) -> Choice {
     expected.ct_eq(offered)
 }
 
+/// How many wrong `sha256:` values a terminal tolerates before it stops
+/// honouring `pw` altogether. The password is the only thing between a program
+/// and an unprompted transfer, so guessing it online is limited.
+pub const MAX_FT_BYPASS_MISMATCHES: u32 = 3;
+
+/// How many session ids that have bypassed the prompt a terminal remembers.
+/// When the list is full no further bypass is granted (the user is asked
+/// instead), which is the safe direction.
+pub const MAX_FT_BYPASSED_IDS: usize = 1024;
+
+/// Whether a terminal still honours `pw`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BypassGate {
+    /// Fewer than [`MAX_FT_BYPASS_MISMATCHES`] wrong values have been sent.
+    Open,
+    /// Too many wrong values were sent: every `pw`, even a correct one, is
+    /// ignored and the user is asked, for the rest of the terminal's life.
+    Closed,
+}
+
+/// What one terminal has seen of the bypass: the wrong values sent and the
+/// session ids that already skipped the prompt.
+///
+/// Neither is reset by RIS or DECSTR, since a program could otherwise reset
+/// its way to unlimited guesses or reuse a captured `pw`.
+#[derive(Debug, Default)]
+pub struct BypassLedger {
+    mismatches: u32,
+    bypassed: Vec<SafeString>,
+}
+
+impl BypassLedger {
+    /// Whether `pw` is still honoured.
+    pub const fn gate(&self) -> BypassGate {
+        if self.mismatches >= MAX_FT_BYPASS_MISMATCHES {
+            BypassGate::Closed
+        } else {
+            BypassGate::Open
+        }
+    }
+
+    /// Check a command's `pw` for session `id` and remember the result.
+    ///
+    /// A closed gate, an id that already bypassed, and a full list of such ids
+    /// all give [`BypassOutcome::NotAttempted`], so the user is asked. A wrong
+    /// value always counts, whatever the id.
+    pub fn judge(
+        &mut self,
+        pw: Option<&FtSecret>,
+        id: &SafeString,
+        password: Option<&FileTransferPassword>,
+    ) -> BypassOutcome {
+        if self.gate() == BypassGate::Closed {
+            return BypassOutcome::NotAttempted;
+        }
+        match check_bypass(pw, id, password) {
+            BypassOutcome::Mismatched => {
+                self.mismatches = self.mismatches.saturating_add(1);
+                BypassOutcome::Mismatched
+            }
+            BypassOutcome::Matched => {
+                if self.bypassed.len() >= MAX_FT_BYPASSED_IDS || self.bypassed.contains(id) {
+                    tracing::debug!("OSC 5113 bypass not granted: id reused or list full");
+                    BypassOutcome::NotAttempted
+                } else {
+                    self.bypassed.push(id.clone());
+                    BypassOutcome::Matched
+                }
+            }
+            BypassOutcome::NotAttempted => BypassOutcome::NotAttempted,
+        }
+    }
+}
+
 /// Check a command's `pw` against the configured password for session `id`.
-pub fn check_bypass(
+fn check_bypass(
     pw: Option<&FtSecret>,
     id: &SafeString,
     password: Option<&FileTransferPassword>,
@@ -210,5 +286,63 @@ mod tests {
         assert!(bool::from(equal));
         assert!(!bool::from(different));
         assert!(!bool::from(shorter));
+    }
+
+    fn pw_for(session: &str, pass: &FileTransferPassword) -> FtSecret {
+        secret(&format!(
+            "{SHA256_SCHEME}{}",
+            expected_hex(&id(session), pass)
+        ))
+    }
+
+    #[test]
+    fn the_list_of_used_ids_is_bounded_and_a_full_list_asks_the_user() {
+        let pass = password("mypassword");
+        let mut ledger = BypassLedger::default();
+        for n in 0..MAX_FT_BYPASSED_IDS {
+            let name = format!("id{n}");
+            assert_eq!(
+                ledger.judge(Some(&pw_for(&name, &pass)), &id(&name), Some(&pass)),
+                BypassOutcome::Matched,
+                "{name}"
+            );
+        }
+        assert_eq!(ledger.bypassed.len(), MAX_FT_BYPASSED_IDS);
+        assert_eq!(
+            ledger.judge(
+                Some(&pw_for("one-more", &pass)),
+                &id("one-more"),
+                Some(&pass)
+            ),
+            BypassOutcome::NotAttempted
+        );
+        assert_eq!(
+            ledger.bypassed.len(),
+            MAX_FT_BYPASSED_IDS,
+            "it did not grow"
+        );
+        assert_eq!(
+            ledger.judge(Some(&secret("sha256:00")), &id("one-more"), Some(&pass)),
+            BypassOutcome::Mismatched,
+            "a wrong value is still refused when the list is full"
+        );
+    }
+
+    #[test]
+    fn the_gate_closes_at_the_third_wrong_value_and_not_before() {
+        let pass = password("mypassword");
+        let mut ledger = BypassLedger::default();
+        for n in 0..MAX_FT_BYPASS_MISMATCHES {
+            assert_eq!(ledger.gate(), BypassGate::Open, "before wrong value {n}");
+            assert_eq!(
+                ledger.judge(Some(&secret("sha256:00")), &id("a"), Some(&pass)),
+                BypassOutcome::Mismatched
+            );
+        }
+        assert_eq!(ledger.gate(), BypassGate::Closed);
+        assert_eq!(
+            ledger.judge(Some(&pw_for("a", &pass)), &id("a"), Some(&pass)),
+            BypassOutcome::NotAttempted
+        );
     }
 }

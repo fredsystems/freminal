@@ -18,7 +18,8 @@
 //! already settled the prompt, [`FtCtx::close_replies`]), which lets the
 //! replies already queued, a final `CANCELED` or error among them, go out.
 //!
-//! A client that sends the right `pw` skips the prompt ([`bypass`]). A session
+//! A client that sends the right `pw` skips the prompt, once per session id and
+//! until it has sent three wrong ones ([`bypass`]). A session
 //! that is silent in both directions for [`FT_IDLE_EXPIRY`] is dropped (a reply
 //! or work the terminal does for it counts as activity), and so is every
 //! session when the security policy is turned off: both end through
@@ -49,7 +50,7 @@ mod expiry_tests;
 use std::time::{Duration, Instant};
 
 use budget::{BudgetHold, ByteBudget};
-use bypass::{BypassOutcome, check_bypass};
+use bypass::{BypassLedger, BypassOutcome};
 use freminal_common::{
     buffer_states::{
         consent::{ConsentDecision, ConsentId, ConsentProtocol, RequestedPath, SessionChoice},
@@ -368,11 +369,14 @@ pub struct FileTransfers {
     /// The bytes of rsync signature all the receive sessions of this terminal
     /// hold together: [`rsync::MAX_FT_RSYNC_STREAM_BYTES`] except in tests.
     signature_budget: ByteBudget,
+    /// The wrong passwords seen and the ids that already skipped the prompt.
+    bypass: BypassLedger,
 }
 
 impl Default for FileTransfers {
     fn default() -> Self {
         Self {
+            bypass: BypassLedger::default(),
             sessions: Vec::new(),
             next_key: 0,
             fixed_root: None,
@@ -481,7 +485,7 @@ impl FileTransfers {
             },
         };
         // A wrong hash is refused without asking, as if the user had said no.
-        let prompt = match check_bypass(command.bypass.as_ref(), id, env.password) {
+        let prompt = match self.bypass.judge(command.bypass.as_ref(), id, env.password) {
             BypassOutcome::Mismatched => {
                 ctx.refuse_new(id, command.quiet, FtError::RefusedByUser);
                 return;

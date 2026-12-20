@@ -3096,6 +3096,12 @@ Security and trust boundary:
   that does not match is refused without a prompt, as in kitty; any other scheme, or a
   `pw` when no password is configured, shows the prompt (kitty refuses without asking
   in the latter case; asking is the safer of the two).
+- **Bypass attempts are limited and a session id bypasses once** (kitty has neither limit).
+  After three wrong `sha256:` values in one pane, every later `pw`, even a correct one, is
+  ignored and the prompt is shown until the pane closes. A session id that has bypassed once
+  cannot bypass again, so a captured `pw` cannot be replayed; at most 1,024 such ids are
+  remembered and when that list is full no further bypass is granted. A wrong value with a
+  reused id still counts. RIS and DECSTR reset neither.
 - **The receive prompt resolves and marks every path** (`~` and HOME-relative names
   expanded, `..` normalised, the Windows mapping applied) and shows the whole list,
   up to 1,024 paths: a folder as read "and everything inside it", a symbolic link as
