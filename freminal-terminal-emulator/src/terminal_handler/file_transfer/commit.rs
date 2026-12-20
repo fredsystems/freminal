@@ -131,20 +131,22 @@ fn land_files(table: FileTable, failures: &mut CommitFailures) -> Landed {
 }
 
 /// Make the hard links. A link whose target was not renamed into place is not
-/// made. The link replaces what is at its destination and never writes
+/// made, and does not count as naming its destination. The link replaces what is at its destination and never writes
 /// through it. A destination named by more than one entry is linked once: a
 /// second link made over the first is a rename between two names of one
 /// inode, which does nothing and leaves its temporary name behind.
 fn make_hard_links(landed: &Landed, failures: &mut CommitFailures) {
     let mut linked: HashSet<&Path> = HashSet::new();
     for (place, target) in &landed.hard_links {
-        if !linked.insert(place.canonical.as_path()) {
-            continue;
-        }
         let Some(existing) = landed.files.get(target) else {
             failures.note("hard link target missing");
             continue;
         };
+        // Claimed only once the target is known, so a link to a missing target
+        // does not keep a valid one to the same destination from being made.
+        if !linked.insert(place.canonical.as_path()) {
+            continue;
+        }
         // Renaming a link over the file it links to leaves a stray link
         // behind and replaces nothing.
         if *existing == place.canonical {

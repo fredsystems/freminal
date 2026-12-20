@@ -3138,6 +3138,13 @@ Security and trust boundary:
   the new content whole, which the specification allows. A small file's signature has tiny
   blocks whose hashes could be brute-forced offline to recover its content, and a cancelled
   transfer leaves no trace. The size is read from the opened file, not a separate stat.
+- **Checks are made against path names, at the time of the check.** Confinement to home, the
+  parent directory shown in a prompt, and a file's identity are each checked on a path and the
+  path is used afterwards. A process running as the user could swap a path component between
+  the check and the use. That is outside what the protocol guards against: the remote side
+  cannot do it, and such a process already has your access. Where an identity is recorded, it
+  is compared (a directory this session made is skipped for metadata if it has been replaced).
+  Off Unix there is no file identity to compare.
 
 Caps and resources:
 
@@ -3176,8 +3183,8 @@ Caps and resources:
   and not yet visited are charged too (their text plus the size of a slot in the name list, 24
   bytes on 64-bit Linux); the text goes back as each name is visited, the slots when the
   directory is done, and a name that does not fit cuts the directory as the entry cap does. A
-  listing that is walked while others hold memory gets only the room that is left, and gives its share back when its session ends. A
-  capped listing ends with `EINVAL:Too many files` instead of `OK`; kitty has no cap. The
+  listing that is walked while others hold memory gets only the room that is left, and gives
+  its share back when its session ends. A capped listing ends with `EINVAL:Too many files` instead of `OK`; kitty has no cap. The
   pane's worst case for listings is that 64 MiB budget, however many sessions hold one.
 - **Queued replies are capped per session at 1,024 replies and 1 MiB** (the bytes counted
   are what the replies write, `5113;ac=...` without the OSC framing). This is the replies queued
@@ -3254,13 +3261,6 @@ Receive direction:
 - One inode reached through two requested paths is listed twice as `regular`, not once plus a
   `link`.
 - With HOME unknown the closing `OK` carries an empty `n`.
-- **Checks are made against path names, at the time of the check.** Confinement to home, the
-  parent directory shown in a prompt, and a file's identity are each checked on a path and the
-  path is used afterwards. A process running as the user could swap a path component between
-  the check and the use. That is outside what the protocol guards against: the remote side
-  cannot do it, and such a process already has your access. Where an identity is recorded, it
-  is compared (a directory this session made is skipped for metadata if it has been replaced).
-  Off Unix there is no file identity to compare.
 - An absolute name spelled with HOME's canonical form is treated as inside HOME.
 
 Platforms:

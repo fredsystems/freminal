@@ -53,14 +53,30 @@ enum Existing {
 
 #[cfg(unix)]
 fn write_with_mode(target: &Path, text: &str, contents: ConfigContents) -> io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-
     let existing = match std::fs::symlink_metadata(target) {
         Ok(meta) if meta.file_type().is_symlink() => Existing::Link,
         Ok(_) => Existing::Present,
         Err(_) => Existing::Missing,
     };
+    open_and_write(target, text, contents, &existing)
+}
+
+/// Open `target` for writing, tighten it if `existing` and `contents` call
+/// for it, and write `text`.
+///
+/// A path that was not a link is tightened whether or not a file was there
+/// when it was looked at: one that appeared between the look and the open is
+/// the file written, and [`tighten`] confirms that before it changes anything.
+#[cfg(unix)]
+fn open_and_write(
+    target: &Path,
+    text: &str,
+    contents: ConfigContents,
+    existing: &Existing,
+) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
     // The mode applies only to a file this creates: an existing file keeps its
     // own unless it is tightened below.
     let mut file = std::fs::OpenOptions::new()
@@ -71,7 +87,7 @@ fn write_with_mode(target: &Path, text: &str, contents: ConfigContents) -> io::R
         .open(target)?;
     // Tightened before the password is written, so the text never sits in a
     // file others can read; the truncating open has already emptied it.
-    if matches!(existing, Existing::Present) && contents == ConfigContents::HoldsPassword {
+    if !matches!(existing, Existing::Link) && contents == ConfigContents::HoldsPassword {
         tighten(&file, target);
     }
     file.write_all(text.as_bytes())?;
@@ -193,6 +209,53 @@ mod tests {
             "new = 2\n",
             "the write goes through the link as before"
         );
+    }
+
+    #[test]
+    fn a_file_that_appeared_after_the_look_is_tightened_when_a_password_is_saved() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        // The path was looked at and found empty, then a file was put there.
+        std::fs::write(&path, "other = 1\n").expect("write");
+        set_mode(&path, 0o644);
+
+        open_and_write(
+            &path,
+            "a = 1\n",
+            ConfigContents::HoldsPassword,
+            &Existing::Missing,
+        )
+        .expect("write");
+        assert_eq!(mode(&path), 0o600);
+
+        let plain = dir.path().join("plain.toml");
+        std::fs::write(&plain, "").expect("write");
+        set_mode(&plain, 0o644);
+        open_and_write(
+            &plain,
+            "a = 1\n",
+            ConfigContents::NoPassword,
+            &Existing::Missing,
+        )
+        .expect("write");
+        assert_eq!(mode(&plain), 0o644, "no password, no change");
+    }
+
+    #[test]
+    fn a_link_is_never_tightened_even_with_a_password() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let real = dir.path().join("real.toml");
+        std::fs::write(&real, "").expect("write");
+        set_mode(&real, 0o644);
+
+        open_and_write(
+            &real,
+            "a = 1\n",
+            ConfigContents::HoldsPassword,
+            &Existing::Link,
+        )
+        .expect("write");
+        assert_eq!(mode(&real), 0o644);
     }
 
     #[test]

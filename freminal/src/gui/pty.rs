@@ -776,6 +776,109 @@ fn rearm_after_publish(
     )
 }
 
+/// What the trailing step of every batch of input or output needs besides the
+/// emulator and the channels it publishes to.
+struct BatchPublisher<'a> {
+    budget: &'a WindowCommandBudget,
+    admitted: &'a std::cell::RefCell<AdmittedConsents>,
+    dropped_reports: &'a AtomicU64,
+    dropped_viewport: &'a AtomicU64,
+    recording_pane_id: u32,
+    command_event_tx: &'a Sender<CommandFinishedEvent>,
+    output_wake: &'a PtyOutputWake,
+}
+
+impl BatchPublisher<'_> {
+    /// End a batch: give the paced reply streams their turn, forward the
+    /// window commands and finished-command events that produced, publish a
+    /// snapshot, and return whether the GUI is to be woken.
+    ///
+    /// `requested` is what the caller knows of the batch. It is raised to a
+    /// wake when the pump itself changed what the GUI draws (see
+    /// [`repaint_after_pump`]), and a PTY-output wake is then settled against
+    /// the pane's visibility after the snapshot is stored (see
+    /// [`publish_then_resolve_wake`]). The consumer thread asks the GUI for a
+    /// frame when the result is [`RepaintRequest::Requested`].
+    fn publish(
+        &self,
+        emulator: &mut TerminalEmulator,
+        window_cmd_tx: &Sender<WindowCommand>,
+        arc_swap: &ArcSwap<TerminalSnapshot>,
+        requested: RepaintRequest,
+    ) -> RepaintRequest {
+        // Every batch of input and PTY reads ends here, so this is where
+        // paced reply streams get their turn. The pump writes replies, and
+        // can also end an idle or disabled file-transfer session, which
+        // queues the withdrawal of its consent prompt; those are forwarded
+        // with the commands the input itself produced.
+        let pump_work = pump_and_forward_window_commands(
+            emulator,
+            self.budget,
+            &mut self.admitted.borrow_mut(),
+            window_cmd_tx,
+            self.dropped_reports,
+            self.dropped_viewport,
+        );
+
+        // Finished-command events queued by the FTCS OSC 133 D handler go to
+        // the GUI tagged with this pane's id.
+        let events = emulator.internal.handler.drain_command_events();
+        let drained = if pump_work.drained == DrainedOutput::Produced || !events.is_empty() {
+            DrainedOutput::Produced
+        } else {
+            DrainedOutput::Absent
+        };
+        forward_command_events(events, self.recording_pane_id, self.command_event_tx);
+
+        let program_status_generation = emulator.internal.handler.program_status().generation();
+        let requested = repaint_after_pump(requested, pump_work);
+        publish_then_resolve_wake(emulator, arc_swap, requested, |published| {
+            self.output_wake
+                .resolve(published, drained, program_status_generation)
+        })
+    }
+}
+
+/// What the loop arms again after a paced retry.
+struct PacedRetryRearm {
+    /// The next paced retry.
+    paced: Receiver<std::time::Instant>,
+    /// The idle tick, when the retry published output and the arm was worked
+    /// out again; `None` leaves the idle tick as it was.
+    idle: Option<Receiver<std::time::Instant>>,
+}
+
+/// Run a paced retry and what follows it.
+///
+/// A retry that only wrote replies changes nothing but the next retry. One
+/// that queued window commands or acted on output that had waited behind a
+/// file-transfer packet is handed to `publish`, which forwards and publishes
+/// it and wakes the GUI; the publish can have started a `?2026` clock or
+/// touched scrollback, so the idle arm is then worked out again, as after any
+/// other output.
+fn after_paced_retry(
+    emulator: &mut TerminalEmulator,
+    arming: &mut IdleTickArming,
+    compaction_interval: std::time::Duration,
+    publish: impl FnOnce(&mut TerminalEmulator),
+) -> PacedRetryRearm {
+    let (paced, outcome) = run_paced_retry(emulator);
+    if outcome == PacedRetryOutcome::RepliesOnly {
+        return PacedRetryRearm { paced, idle: None };
+    }
+    publish(emulator);
+    let (idle, paced) = rearm_after_publish(
+        arming,
+        ScrollbackTouch::Untouched,
+        emulator,
+        compaction_interval,
+    );
+    PacedRetryRearm {
+        paced,
+        idle: Some(idle),
+    }
+}
+
 /// Give the paced reply streams their turn and forward the window commands the
 /// pump or the input before it queued.
 fn pump_and_forward_window_commands(
@@ -2235,50 +2338,22 @@ fn spawn_pty_consumer_thread(
             // discipline, applied per-`InputEvent`-variant.
             let output_wake = PtyOutputWake::new(visibility, Arc::clone(&echo_off));
 
+            let publisher = BatchPublisher {
+                budget: &window_cmd_budget,
+                admitted: &admitted_consents,
+                dropped_reports: &dropped_reports,
+                dropped_viewport: &dropped_viewport,
+                recording_pane_id,
+                command_event_tx: &command_event_tx,
+                output_wake: &output_wake,
+            };
             let post_event = |emulator: &mut TerminalEmulator,
                               window_cmd_tx: &crossbeam_channel::Sender<WindowCommand>,
                               arc_swap: &ArcSwap<TerminalSnapshot>,
                               repaint_handle: &OnceLock<(RepaintProxy, WindowId)>,
                               request_repaint: RepaintRequest| {
-                // Every batch of input and PTY reads ends here, so this is where
-                // paced reply streams get their turn. The pump writes replies,
-                // and can also end an idle or disabled file-transfer session,
-                // which queues the withdrawal of its consent prompt; those are
-                // forwarded below with the commands the input itself produced.
-                let pump_work = pump_and_forward_window_commands(
-                    emulator,
-                    &window_cmd_budget,
-                    &mut admitted_consents.borrow_mut(),
-                    window_cmd_tx,
-                    &dropped_reports,
-                    &dropped_viewport,
-                );
-
-                // Drain finished-command events queued by the FTCS OSC 133 D
-                // handler and forward them to the GUI tagged with
-                // this pane's recording_pane_id.
-                let events = emulator.internal.handler.drain_command_events();
-                let drained = if pump_work.drained == DrainedOutput::Produced || !events.is_empty() {
-                    DrainedOutput::Produced
-                } else {
-                    DrainedOutput::Absent
-                };
-                forward_command_events(events, recording_pane_id, &command_event_tx);
-
-                // A `NotRequested` caller is still woken when the build itself
-                // resumed synchronized updates or expired progress: those change
-                // what the GUI draws with no input to announce them. Only a
-                // PTY-output wake is conditional on the pane being on screen,
-                // and that is decided after the snapshot is stored, never
-                // before: see `publish_then_resolve_wake`.
-                let program_status_generation = emulator.internal.handler.program_status().generation();
-                let request_repaint = repaint_after_pump(request_repaint, pump_work);
-                let request_repaint =
-                    publish_then_resolve_wake(emulator, arc_swap, request_repaint, |published| {
-                        output_wake.resolve(published, drained, program_status_generation)
-                    });
-
-                if request_repaint == RepaintRequest::Requested
+                let wake = publisher.publish(emulator, window_cmd_tx, arc_swap, request_repaint);
+                if wake == RepaintRequest::Requested
                     && let Some((proxy, wid)) = repaint_handle.get()
                 {
                     // A zero delay asks for the next frame. The windowing layer
@@ -2656,30 +2731,23 @@ fn spawn_pty_consumer_thread(
                             // for, or a pump that yielded at its bound, is
                             // due. The pump writes replies only, so nothing
                             // is published and the idle tick is untouched.
-                            let (next, outcome) = run_paced_retry(&mut emulator);
-                            paced_deadline = next;
-                            if outcome != PacedRetryOutcome::RepliesOnly {
-                                // A session expired and took its prompt back,
-                                // or output that had waited behind a packet
-                                // was acted on: forward and publish, and wake
-                                // the GUI to show it.
-                                post_event(
-                                    &mut emulator,
-                                    &window_cmd_tx,
-                                    &arc_swap,
-                                    &repaint_handle,
-                                    RepaintRequest::Requested,
-                                );
-                                // The publish can have started a `?2026`
-                                // clock or touched scrollback, so the idle
-                                // arm is worked out again, as after any
-                                // other output.
-                                (idle_deadline, paced_deadline) = rearm_after_publish(
-                                    &mut arming,
-                                    ScrollbackTouch::Untouched,
-                                    &emulator,
-                                    IDLE_COMPACTION_INTERVAL,
-                                );
+                            let rearm = after_paced_retry(
+                                &mut emulator,
+                                &mut arming,
+                                IDLE_COMPACTION_INTERVAL,
+                                |emulator| {
+                                    post_event(
+                                        emulator,
+                                        &window_cmd_tx,
+                                        &arc_swap,
+                                        &repaint_handle,
+                                        RepaintRequest::Requested,
+                                    );
+                                },
+                            );
+                            paced_deadline = rearm.paced;
+                            if let Some(idle) = rearm.idle {
+                                idle_deadline = idle;
                             }
                             continue;
                         }
@@ -6293,41 +6361,64 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn an_activity_pump_that_finishes_a_held_packet_wakes_the_gui_for_an_input_that_does_not() {
+    fn the_batch_publisher_wakes_the_gui_for_an_input_that_does_not_when_the_pump_resumes_output() {
         let (mut emu, _home, _write_rx) = emulator_holding_a_large_delta();
         emu.handle_incoming_data(b"last");
+        let arc_swap = ArcSwap::from_pointee(emu.build_snapshot());
         let budget = WindowCommandBudget::default();
-        let mut admitted = AdmittedConsents::default();
+        let admitted = std::cell::RefCell::new(AdmittedConsents::default());
         let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
-        let dropped = AtomicU64::new(0);
-        let dropped_viewport = AtomicU64::new(0);
+        let (command_event_tx, _command_event_rx) = unbounded::<CommandFinishedEvent>();
+        let (dropped_reports, dropped_viewport) = (AtomicU64::new(0), AtomicU64::new(0));
+        let output_wake = PtyOutputWake::new(
+            PaneVisibilityHandle::default(),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let publisher = BatchPublisher {
+            budget: &budget,
+            admitted: &admitted,
+            dropped_reports: &dropped_reports,
+            dropped_viewport: &dropped_viewport,
+            recording_pane_id: 7,
+            command_event_tx: &command_event_tx,
+            output_wake: &output_wake,
+        };
 
-        let mut requests = Vec::new();
+        // A key press asks for no repaint of its own.
+        let mut wakes = Vec::new();
         for _ in 0..200 {
-            let work = pump_and_forward_window_commands(
+            wakes.push(publisher.publish(
                 &mut emu,
-                &budget,
-                &mut admitted,
                 &window_cmd_tx,
-                &dropped,
-                &dropped_viewport,
-            );
-            requests.push(repaint_after_pump(RepaintRequest::NotRequested, work));
+                &arc_swap,
+                RepaintRequest::NotRequested,
+            ));
             if emu.internal.handler.file_transfer_hold() == InputHold::Flowing {
                 break;
             }
         }
 
         assert_eq!(
-            requests.last(),
+            wakes.last(),
             Some(&RepaintRequest::Requested),
-            "the pump that applied the held output asks for a wake"
+            "the batch whose pump applied the held output wakes the GUI"
         );
         assert!(
-            requests[..requests.len() - 1]
+            wakes[..wakes.len() - 1]
                 .iter()
-                .all(|request| *request == RepaintRequest::NotRequested),
-            "the steps before it, which changed nothing visible, do not"
+                .all(|wake| *wake == RepaintRequest::NotRequested),
+            "the batches before it, which changed nothing visible, do not: {wakes:?}"
+        );
+        let after = publisher.publish(
+            &mut emu,
+            &window_cmd_tx,
+            &arc_swap,
+            RepaintRequest::NotRequested,
+        );
+        assert_eq!(
+            after,
+            RepaintRequest::NotRequested,
+            "a quiet batch stays quiet"
         );
     }
 
@@ -6344,23 +6435,35 @@ mod tests {
             rearm_after_publish(&mut arming, ScrollbackTouch::Untouched, &emu, MS_100);
         assert_eq!(before.capacity(), Some(0), "nothing is due: the arm is off");
 
-        let mut outcome = PacedRetryOutcome::RepliesOnly;
+        let mut published = 0_usize;
+        let mut armed = None;
         for _ in 0..200 {
-            outcome = run_paced_retry(&mut emu).1;
-            if outcome == PacedRetryOutcome::OutputResumed {
+            let rearm = after_paced_retry(&mut emu, &mut arming, MS_100, |emulator| {
+                published += 1;
+                let _ = publish_snapshot(emulator, &arc_swap, RepaintRequest::Requested);
+            });
+            if let Some(idle) = rearm.idle {
+                armed = Some(idle);
                 break;
             }
         }
-        assert_eq!(outcome, PacedRetryOutcome::OutputResumed);
-        // What the consumer does for that outcome: publish, then re-arm.
-        let _ = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::Requested);
-        let (idle, _) = rearm_after_publish(&mut arming, ScrollbackTouch::Untouched, &emu, MS_100);
 
+        assert_eq!(published, 1, "only the retry that resumed output published");
         assert_eq!(
-            idle.capacity(),
+            armed.expect("the retry re-armed the idle tick").capacity(),
             Some(1),
             "the synchronized update's timeout is armed, so drawing resumes if the program goes silent"
         );
+    }
+
+    #[test]
+    fn a_retry_that_only_wrote_replies_publishes_nothing_and_leaves_the_idle_tick() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let mut arming = IdleTickArming::new(&emu);
+        let mut published = false;
+        let rearm = after_paced_retry(&mut emu, &mut arming, MS_100, |_| published = true);
+        assert!(!published);
+        assert!(rearm.idle.is_none());
     }
 
     // ---------------------------------------------------------------

@@ -5107,7 +5107,13 @@ is fixed or becomes a scheduled `102.CN` entry.
     password, tighten whenever the path is not a link (the identity check stays). *R6:* the
     home-manager text adds that Settings Apply saves the whole merged config into the file it
     loaded, so a password from a `FREMINAL_CONFIG` file is copied into a writable `config.toml`
-    (made owner-only). *Scheduling:* this task.
+    (made owner-only). *Scheduling:* this task. *Done (2026-12-20):* R1: `BatchPublisher::publish`
+    is the body of `post_event` and `after_paced_retry` the retry arm, so the loop keeps only the
+    proxy call and assignments; the tests drive those functions and fail when the upgrade or the
+    re-arm inside them is removed (a wake cannot be observed from a thread test, since the repaint
+    proxy needs a real event loop). R2–R5 as written. R6: Settings Apply saves the merged config to
+    `--config` or the user `config.toml`, not to the `FREMINAL_CONFIG` file; under the home-manager
+    module Settings is read-only (`managed_by`), so no save happens, and the option text says so.
   - **Q102.11 — Cap on queued session replies (CodeRabbit 4995004036; maintainer).** After
     consent, a client that stops reading and keeps sending duplicate `fid`s (send) or refused
     data requests (receive) grows `SessionReplies` without limit, about one byte per byte

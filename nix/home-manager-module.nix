@@ -814,7 +814,10 @@ in
             for example one managed by sops-nix or agenix, that holds a
             complete [security] section. A later file's section replaces an
             earlier one whole, so that file must repeat every other
-            [security] setting you want to keep.
+            [security] setting you want to keep. This module marks the
+            configuration as managed, so the Settings window opens read-only
+            and never saves: it does not copy a password from that file into
+            another one.
             Null leaves it unset (every transfer asks).
           '';
         };
