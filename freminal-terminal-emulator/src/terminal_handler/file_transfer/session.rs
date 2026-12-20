@@ -25,7 +25,9 @@ use freminal_common::buffer_states::{
 
 use super::{
     FT_IDLE_EXPIRY,
+    fs_read::{Listing, ListingLimits},
     fs_write::DestinationRoot,
+    receive::{ListingJob, ListingStep},
     rsync::{Progress, SignatureWriter},
     send::{SendTransfer, resolve_root},
     send_rsync::RsyncBasis,
@@ -244,6 +246,30 @@ impl Session {
             },
         };
     }
+
+    /// The listing an accepted receive session owes its client: the paths it
+    /// asked for, taken out of the session. `None` for any other session.
+    ///
+    /// `root` is where `~` and relative names start, and `limits` are the caps
+    /// the listing is held to.
+    pub fn take_listing_job(
+        &mut self,
+        root: Option<DestinationRoot>,
+        limits: ListingLimits,
+    ) -> Option<ListingJob> {
+        if self.direction != FtDirection::Receive
+            || !matches!(self.state, SessionState::Accepted { .. })
+        {
+            return None;
+        }
+        Some(ListingJob::new(
+            self.id.clone(),
+            self.quiet,
+            self.take_specs(),
+            root,
+            limits,
+        ))
+    }
 }
 
 /// Whether a [`SessionReplies`] source can still be given replies.
@@ -381,7 +407,8 @@ enum SignatureStep {
 /// block size, so the pump's bound on output bytes does not limit this work.
 const SIGNATURE_INPUT_PER_YIELD: u64 = 1 << 20;
 
-/// One thing a session has to say: a status, or the signature of a file.
+/// One thing a session has to say: a status, the signature of a file, or the
+/// listing of the paths a receive session asked for.
 #[derive(Debug)]
 enum ReplyItem {
     /// A reply that is ready.
@@ -390,6 +417,8 @@ enum ReplyItem {
     Waiting(SignatureJob),
     /// A signature that is being streamed.
     Streaming(Box<SignatureStream>),
+    /// A listing that is being gathered and sent.
+    Listing(Box<ListingJob>),
 }
 
 /// The replies one session has queued, as a paced source.
@@ -399,13 +428,16 @@ enum ReplyItem {
 /// queued after it waits until its last packet is out, and the packets
 /// themselves are produced only as the writer takes them, so a client that is
 /// slow to read holds the signature back instead of the signature piling up in
-/// memory. After [`Self::close`] the source finishes once the queue is empty,
-/// so a final `CANCELED` or error is still delivered after the session itself
-/// is gone.
+/// memory. A listing job is queued the same way. After [`Self::close`] the
+/// source finishes once the queue is empty, so a final `CANCELED` or error is
+/// still delivered after the session itself is gone.
 #[derive(Debug)]
 pub struct SessionReplies {
     queue: VecDeque<ReplyItem>,
     intake: ReplyIntake,
+    /// What the session's last finished listing found, kept so the session can
+    /// check later requests against it.
+    listing: Option<Listing>,
 }
 
 impl SessionReplies {
@@ -415,6 +447,7 @@ impl SessionReplies {
         Self {
             queue: VecDeque::new(),
             intake: ReplyIntake::Open,
+            listing: None,
         }
     }
 
@@ -428,9 +461,15 @@ impl SessionReplies {
         self.queue.push_back(ReplyItem::Waiting(job));
     }
 
+    /// Queue the listing `job` behind everything already queued.
+    pub fn push_listing(&mut self, job: ListingJob) {
+        self.queue.push_back(ReplyItem::Listing(Box::new(job)));
+    }
+
     /// Drop every signature, started or not, closing the file of the one being
-    /// streamed. Replies already queued are kept, in order.
-    pub fn drop_signatures(&mut self) {
+    /// streamed, and every listing that has not finished. Replies already
+    /// queued are kept, in order.
+    pub fn drop_jobs(&mut self) {
         self.queue
             .retain(|item| matches!(item, ReplyItem::Reply(_)));
     }
@@ -486,31 +525,47 @@ impl Default for SessionReplies {
 
 impl PacedSource for SessionReplies {
     fn next_chunk(&mut self, out: &mut String) -> PacedStep {
-        let reply = match self.queue.pop_front() {
-            Some(ReplyItem::Reply(reply)) => Some(reply),
-            Some(ReplyItem::Waiting(job)) => {
-                let (id, fid) = (job.id.clone(), job.fid.clone());
-                match self.signature_reply(SignatureStream::open(job), id, fid) {
-                    Some(reply) => Some(reply),
-                    None => return PacedStep::Yielded,
+        loop {
+            let reply = match self.queue.pop_front() {
+                Some(ReplyItem::Reply(reply)) => reply,
+                Some(ReplyItem::Waiting(job)) => {
+                    let (id, fid) = (job.id.clone(), job.fid.clone());
+                    match self.signature_reply(SignatureStream::open(job), id, fid) {
+                        Some(reply) => reply,
+                        None => return PacedStep::Yielded,
+                    }
                 }
-            }
-            Some(ReplyItem::Streaming(stream)) => {
-                let (id, fid) = (stream.id.clone(), stream.fid.clone());
-                match self.signature_reply(Ok(*stream), id, fid) {
-                    Some(reply) => Some(reply),
-                    None => return PacedStep::Yielded,
+                Some(ReplyItem::Streaming(stream)) => {
+                    let (id, fid) = (stream.id.clone(), stream.fid.clone());
+                    match self.signature_reply(Ok(*stream), id, fid) {
+                        Some(reply) => reply,
+                        None => return PacedStep::Yielded,
+                    }
                 }
-            }
-            None => None,
-        };
-        if let Some(reply) = reply {
+                Some(ReplyItem::Listing(mut job)) => match job.step() {
+                    ListingStep::Reply(reply) => {
+                        self.queue.push_front(ReplyItem::Listing(job));
+                        reply
+                    }
+                    ListingStep::Yield => {
+                        self.queue.push_front(ReplyItem::Listing(job));
+                        return PacedStep::Yielded;
+                    }
+                    // What follows the listing in the queue goes next.
+                    ListingStep::Finished(listing) => {
+                        self.listing = Some(listing);
+                        continue;
+                    }
+                },
+                None => {
+                    return match self.intake {
+                        ReplyIntake::Open => PacedStep::Waiting,
+                        ReplyIntake::Closed => PacedStep::Done,
+                    };
+                }
+            };
             reply.serialize_into(out);
             return PacedStep::Emitted;
-        }
-        match self.intake {
-            ReplyIntake::Open => PacedStep::Waiting,
-            ReplyIntake::Closed => PacedStep::Done,
         }
     }
 }

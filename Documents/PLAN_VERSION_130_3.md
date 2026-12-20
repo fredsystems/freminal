@@ -2854,6 +2854,33 @@ listed below.
   - The home path in the final `OK`.
   - The entry cap.
   - Pacing under a stalled writer.
+- **Done (2026-12-19).** `file_transfer/fs_read.rs` resolves each requested path like the write
+  side does (`~`, HOME-relative names, lexical `..`, the Windows `/C:/` mapping). Reads are not
+  confined to HOME, but the forbidden prefixes and Windows UNC and device paths are refused, and
+  so is a symlinked directory leading into one. The walk uses `symlink_metadata` only and never
+  follows a link, the requested path included. It is depth-first in name order, resumable, and
+  yields after a bounded number of filesystem calls per pump (`PacedStep::Yielded`).
+  `file_transfer/receive.rs` holds `ListingJob`, queued on `SessionReplies` behind the accepting
+  `OK` (after consent or a bypass). It sends:
+  - a uniform `ENOENT:Does not exist` per failing spec, first;
+  - the entries, with `st` from 0, `pr`, absolute `n`, `sz`, `mod`, `prm`, `ft`, and `d` for a
+    link whose target is listed (a hard link is a later entry with a (device, inode) seen
+    before);
+  - the closing `OK` with `n` = HOME.
+
+  The caps are `MAX_FT_LISTING_ENTRIES` (100,000) and `MAX_FT_LISTING_BYTES` (64 MiB of path
+  text held until emission). Hitting either sends the gathered entries, then
+  `EINVAL:Too many files` instead of `OK`. Unreadable child directories, FIFOs, sockets, devices
+  and non-UTF-8 names are skipped. The listing table stays on `SessionReplies` for 102.16.
+  Windows permissions follow the spec on both sides:
+  - Reading: `0o444`, plus `0o222` unless the file is read-only, plus `0o111` for `exe`, `com`,
+    `bat` and `cmd` files and for directories (our reading of the spec).
+  - Writing (a fix to 102.12): a file is read-only when the owner's write bit (`0o200`) is
+    clear.
+
+  Callgrind against `a16fc390`: `default_modes` +1.5% (102.14 was +1.2%). This subtask does not
+  touch the parse or dispatch path, so the difference is code layout. The rest are within
+  ±0.06%.
 
 ### 102.16 — Receive direction: data and compression
 

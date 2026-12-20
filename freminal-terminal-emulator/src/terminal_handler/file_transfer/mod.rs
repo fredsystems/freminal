@@ -31,7 +31,9 @@ mod bypass;
 mod commit;
 mod fs_links;
 mod fs_metadata;
+mod fs_read;
 mod fs_write;
+mod receive;
 // Visible outside the crate only to the fuzz harness (through `test-utils`).
 pub mod rsync;
 mod send;
@@ -55,7 +57,9 @@ use freminal_common::{
     config::FileTransferPassword,
     host_capabilities::FileTransferPolicy,
 };
+use fs_read::ListingLimits;
 use fs_write::DestinationRoot;
+use receive::ListingJob;
 use send::{SendStep, resolve_root};
 use session::{
     FtDirection, PromptRule, Session, SessionReplies, SessionState, SessionStep, SignatureJob,
@@ -156,6 +160,21 @@ impl FtCtx<'_> {
         }
     }
 
+    /// Queue the listing `job` on session `key`'s paced source, behind
+    /// everything already queued. A listing is data the client asked for, so
+    /// the session's `q` level never suppresses it (the job applies `q` to the
+    /// errors inside it).
+    fn queue_listing(&mut self, key: SessionKey, job: ListingJob) {
+        if let Some(source) = self
+            .paced
+            .source_mut::<SessionReplies>(ProtocolOwner::FileTransfer(key))
+        {
+            source.push_listing(job);
+        } else {
+            tracing::debug!("OSC 5113 listing for a session with no reply source; dropped");
+        }
+    }
+
     /// Let session `key`'s queued replies go out and then end its source.
     fn close_replies(&mut self, key: SessionKey) {
         if let Some(source) = self
@@ -172,8 +191,9 @@ impl FtCtx<'_> {
     /// This is the one place a session is taken down, so anything a session
     /// owns beyond its prompt and replies is released here too: the temporary
     /// files a transfer writes go when the session is dropped, and the
-    /// signatures not yet sent, with the old file one of them has open, are
-    /// dropped here. Replies already queued still go out.
+    /// signatures not yet sent, with the old file one of them has open, and a
+    /// listing not yet sent are dropped here. Replies already queued still go
+    /// out.
     fn end_session(&mut self, session: &Session) {
         if let SessionState::AwaitingConsent { consent, .. } = session.state {
             self.consent.withdraw(consent, self.window_commands);
@@ -182,7 +202,7 @@ impl FtCtx<'_> {
             .paced
             .source_mut::<SessionReplies>(ProtocolOwner::FileTransfer(session.key))
         {
-            source.drop_signatures();
+            source.drop_jobs();
         }
         self.close_replies(session.key);
     }
@@ -229,6 +249,27 @@ fn status_reply(id: &SafeString, status: FtStatus) -> FtReply {
     }
 }
 
+/// The user (or the bypass password) agreed: accept `session`, tell the client
+/// `OK`, and for a receive session queue the listing behind the `OK`.
+///
+/// `fixed_root` stands in for home when a test set one.
+fn begin_accepted(
+    ctx: &mut FtCtx<'_>,
+    session: &mut Session,
+    fixed_root: Option<&DestinationRoot>,
+    limits: ListingLimits,
+) {
+    session.accept(fixed_root);
+    ctx.reply(
+        session.key,
+        session.quiet,
+        status_reply(&session.id, FtStatus::Ok),
+    );
+    if let Some(job) = session.take_listing_job(resolve_root(fixed_root), limits) {
+        ctx.queue_listing(session.key, job);
+    }
+}
+
 /// How many paths a `receive` command announces, or the error that refuses it.
 fn announced_specs(size: Option<i64>) -> Result<usize, FtError> {
     match size {
@@ -252,6 +293,8 @@ pub struct FileTransfers {
     next_key: u64,
     /// A directory standing in for home, set only by tests; `None` otherwise.
     fixed_root: Option<DestinationRoot>,
+    /// The caps a receive listing is held to; the defaults except in tests.
+    listing_limits: ListingLimits,
 }
 
 impl FileTransfers {
@@ -588,12 +631,7 @@ impl FileTransfers {
             return;
         };
         if session.prompt == PromptRule::Bypassed {
-            session.accept(self.fixed_root.as_ref());
-            ctx.reply(
-                session.key,
-                session.quiet,
-                status_reply(&session.id, FtStatus::Ok),
-            );
+            begin_accepted(ctx, session, self.fixed_root.as_ref(), self.listing_limits);
             return;
         }
         let specs = session.take_specs();
@@ -625,12 +663,7 @@ impl FileTransfers {
         }
         match outcome {
             ConsentOutcome::Allowed => {
-                session.accept(self.fixed_root.as_ref());
-                ctx.reply(
-                    session.key,
-                    session.quiet,
-                    status_reply(&session.id, FtStatus::Ok),
-                );
+                begin_accepted(ctx, session, self.fixed_root.as_ref(), self.listing_limits);
             }
             ConsentOutcome::Refused | ConsentOutcome::NotAsked => {
                 let error = match outcome {
@@ -702,6 +735,21 @@ impl TerminalHandler {
     #[cfg(any(test, feature = "test-utils"))]
     pub fn set_file_transfer_home(&mut self, home: &std::path::Path) {
         self.file_transfers.fixed_root = DestinationRoot::new(home);
+    }
+
+    /// Hold receive listings from now on to at most `max_entries` entries and
+    /// `max_path_bytes` bytes of path text, instead of the real caps. For
+    /// tests: a tree large enough to reach the real caps is not practical.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub const fn set_file_transfer_listing_limits(
+        &mut self,
+        max_entries: usize,
+        max_path_bytes: usize,
+    ) {
+        self.file_transfers.listing_limits = ListingLimits {
+            max_entries,
+            max_path_bytes,
+        };
     }
 
     /// Whether a delta packet is partly applied, so that the program's output

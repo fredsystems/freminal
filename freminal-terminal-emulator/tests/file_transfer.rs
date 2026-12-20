@@ -57,6 +57,7 @@ const DISABLED: &str = "EPERM:File transfer is disabled";
 const NOT_ASKED: &str = "EBUSY:Too many pending requests";
 const VIOLATION: &str = "EINVAL:Command before OK";
 const NO_FILES: &str = "ENOENT:No files found";
+const NOT_FOUND: &str = "ENOENT:Does not exist";
 const TOO_MANY_SPECS: &str = "EINVAL:Too many file specs";
 
 /// A state wired to a bounded reply channel, with a byte counter standing in
@@ -501,16 +502,20 @@ fn a_receive_session_replies_ok_when_allowed_and_eperm_when_denied() {
         ] {
             let mut rig = Rig::asking();
             rig.feed(&receive("r1", "1", q));
-            rig.feed(&file("r1", "f1", "/a"));
+            rig.feed(&file("r1", "f1", "~/missing"));
             let ids = rig.requested_ids();
 
             rig.answer(ids[0], decision);
 
-            assert_eq!(
-                rig.statuses(),
-                heard(q, text, is_error),
-                "q={q} {decision:?}"
-            );
+            // An agreed receive is followed by its listing: here the one path
+            // does not exist, and the listing still ends with its own `OK`,
+            // which `q` never suppresses.
+            let mut expected = heard(q, text, is_error);
+            if decision == ConsentDecision::Allowed {
+                expected.extend(heard(q, NOT_FOUND, true));
+                expected.push("OK");
+            }
+            assert_eq!(rig.statuses(), expected, "q={q} {decision:?}");
         }
     }
 }
@@ -1048,13 +1053,17 @@ fn a_receive_with_a_matching_password_answers_ok_when_its_paths_arrive_without_a
         "ac=receive;id=r1;sz=2;pw={}",
         pw_for("r1", "hunter2")
     ));
-    rig.feed(&file("r1", "f1", "/tmp/a"));
+    rig.feed(&file("r1", "f1", "~/a"));
     assert_silent(&mut rig, "OK waits for every announced path");
 
-    rig.feed(&file("r1", "f2", "/tmp/b"));
+    rig.feed(&file("r1", "f2", "~/b"));
 
     assert_nothing_queued(&mut rig, "a matching password asks nobody");
-    assert_eq!(rig.statuses(), ["OK"]);
+    assert_eq!(
+        rig.statuses(),
+        ["OK", NOT_FOUND, NOT_FOUND, "OK"],
+        "OK, then the listing: neither path exists"
+    );
     rig.feed("ac=cancel;id=r1");
     assert_eq!(rig.statuses(), ["CANCELED"]);
 }
@@ -3464,5 +3473,682 @@ mod rsync_send {
         rig.feed(&end_data("s1", "f1", &delta));
         assert_eq!(rig.state.handler.file_transfer_hold(), InputHold::Flowing);
         assert!(rig.state.handler.time_until_paced_retry().is_none());
+    }
+}
+
+// ── receive sessions: the listing ───────────────────────────────────────────
+
+#[cfg(unix)]
+mod listing {
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+        path::PathBuf,
+        time::{Duration, UNIX_EPOCH},
+    };
+
+    use super::*;
+
+    const TOO_MANY_FILES: &str = "EINVAL:Too many files";
+
+    /// Whether `raw` is one `file` entry of a listing.
+    fn is_entry(raw: &[u8]) -> bool {
+        raw.starts_with(b"\x1b]5113;ac=file;")
+    }
+
+    fn text(raw: &[u8]) -> String {
+        String::from_utf8_lossy(raw).into_owned()
+    }
+
+    /// The `key=value` pairs of one reply.
+    fn pairs(raw: &[u8]) -> Vec<(String, String)> {
+        let reply = text(raw);
+        let body = reply
+            .strip_prefix("\x1b]5113;")
+            .and_then(|rest| rest.strip_suffix("\x1b\\"))
+            .unwrap_or_else(|| panic!("not a 7-bit OSC 5113 reply: {reply:?}"));
+        body.split(';')
+            .filter_map(|item| item.split_once('='))
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect()
+    }
+
+    /// The decoded value of base64 key `key`.
+    fn decoded(raw: &[u8], key: &str) -> Option<String> {
+        let (_, value) = pairs(raw).into_iter().find(|(k, _)| k == key)?;
+        let bytes = base64::decode(value.as_bytes()).unwrap_or_else(|_| panic!("{key} base64"));
+        Some(String::from_utf8(bytes).unwrap_or_else(|_| panic!("{key} UTF-8")))
+    }
+
+    /// What a listing entry must read as. Every field the client sees.
+    struct Expect {
+        fid: &'static str,
+        st: usize,
+        pr: Option<usize>,
+        name: String,
+        sz: u64,
+        mtime: i64,
+        prm: u32,
+        ft: Option<&'static str>,
+        d: Option<usize>,
+    }
+
+    impl Expect {
+        /// The exact reply for session `id`: the keys in the order the
+        /// serializer writes them, base64 unpadded.
+        fn wire(&self, id: &str) -> String {
+            let pr = self.pr.map_or_else(String::new, |pr| format!(";pr={pr}"));
+            let ft = self.ft.map_or_else(String::new, |ft| format!(";ft={ft}"));
+            let d = self
+                .d
+                .map_or_else(String::new, |d| format!(";d={}", b64(&d.to_string())));
+            format!(
+                "\x1b]5113;ac=file;id={id};fid={};st={}{pr};n={};sz={};mod={};prm={}{ft}{d}\x1b\\",
+                self.fid,
+                b64(&self.st.to_string()),
+                b64(&self.name),
+                self.sz,
+                self.mtime,
+                self.prm,
+            )
+        }
+    }
+
+    /// The closing reply: `OK` with the home directory.
+    fn done(id: &str, home: &Path) -> String {
+        format!(
+            "\x1b]5113;ac=status;id={id};st={};n={}\x1b\\",
+            b64("OK"),
+            b64(home.to_str().unwrap_or_else(|| panic!("UTF-8 home")))
+        )
+    }
+
+    fn status(id: &str, fid: Option<&str>, st: &str) -> String {
+        text(&status_bytes(id, fid, st, None))
+    }
+
+    fn lstat_nanos(path: &Path) -> i64 {
+        let metadata = fs::symlink_metadata(path).unwrap_or_else(|error| panic!("lstat: {error}"));
+        metadata.mtime() * 1_000_000_000 + metadata.mtime_nsec()
+    }
+
+    fn lstat_mode(path: &Path) -> u32 {
+        fs::symlink_metadata(path)
+            .unwrap_or_else(|error| panic!("lstat: {error}"))
+            .mode()
+            & 0o7777
+    }
+
+    /// Set `path`'s modification time to `secs` after the epoch, and return it
+    /// in nanoseconds.
+    fn set_mtime(path: &Path, secs: u64) -> i64 {
+        fs::File::open(path)
+            .unwrap_or_else(|error| panic!("open: {error}"))
+            .set_modified(UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap_or_else(|error| panic!("set mtime: {error}"));
+        i64::try_from(secs).unwrap_or_else(|error| panic!("small: {error}")) * 1_000_000_000
+    }
+
+    fn write_file(path: &Path, content: &[u8]) {
+        fs::write(path, content).unwrap_or_else(|error| panic!("write file: {error}"));
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+            .unwrap_or_else(|error| panic!("chmod: {error}"));
+    }
+
+    /// Start receive session `id` for `paths` (client ids `f1`, `f2`, ...) and
+    /// let the user agree. Nothing is read from the writer.
+    fn start(rig: &mut Rig, id: &str, q: u8, paths: &[&str]) {
+        rig.feed(&receive(id, &paths.len().to_string(), q));
+        for (n, path) in paths.iter().enumerate() {
+            rig.feed(&file(id, &format!("f{}", n + 1), path));
+        }
+        let ids = rig.requested_ids();
+        rig.answer(ids[0], ConsentDecision::Allowed);
+    }
+
+    /// Run a receive session to the end and return every reply as text.
+    fn listing(rig: &mut Rig, id: &str, q: u8, paths: &[&str]) -> Vec<String> {
+        start(rig, id, q, paths);
+        rig.replies().iter().map(|raw| text(raw)).collect()
+    }
+
+    /// A directory `home/name` holding `count` empty files `f000`, `f001`, ...
+    fn directory_of(home: &Path, name: &str, count: usize) -> PathBuf {
+        let top = home.join(name);
+        fs::create_dir(&top).unwrap_or_else(|error| panic!("dir: {error}"));
+        for n in 0..count {
+            fs::write(top.join(format!("f{n:03}")), b"")
+                .unwrap_or_else(|error| panic!("file: {error}"));
+        }
+        top
+    }
+
+    // ── what is listed ──────────────────────────────────────────────────────
+
+    /// The modification times the tree's files and directories were given, in
+    /// nanoseconds.
+    struct TreeTimes {
+        file: i64,
+        empty: i64,
+        inner: i64,
+        sub: i64,
+        top: i64,
+    }
+
+    /// `top` with directories, a regular and an empty file, a hard link, and a
+    /// relative, an absolute and a directory symlink.
+    fn build_tree(top: &Path) -> TreeTimes {
+        fs::create_dir_all(top.join("sub")).unwrap_or_else(|error| panic!("dirs: {error}"));
+        write_file(&top.join("a.txt"), b"hello");
+        write_file(&top.join("empty"), b"");
+        write_file(&top.join("sub/inner.txt"), b"x");
+        let link = |target: &Path, name: &str| {
+            symlink(target, top.join(name)).unwrap_or_else(|error| panic!("symlink: {error}"));
+        };
+        link(Path::new("a.txt"), "rel-link");
+        link(&top.join("a.txt"), "abs-link");
+        link(Path::new("sub"), "dir-link");
+        fs::hard_link(top.join("a.txt"), top.join("hard"))
+            .unwrap_or_else(|error| panic!("hard link: {error}"));
+        set_mode(&top.join("a.txt"), 0o640);
+        set_mode(&top.join("empty"), 0o600);
+        set_mode(&top.join("sub/inner.txt"), 0o644);
+        set_mode(&top.join("sub"), 0o700);
+        set_mode(top, 0o750);
+        // Directories last: making entries inside one changes its time.
+        TreeTimes {
+            file: set_mtime(&top.join("a.txt"), 1_700_000_001),
+            empty: set_mtime(&top.join("empty"), 1_700_000_002),
+            inner: set_mtime(&top.join("sub/inner.txt"), 1_700_000_003),
+            sub: set_mtime(&top.join("sub"), 1_700_000_004),
+            top: set_mtime(top, 1_700_000_005),
+        }
+    }
+
+    /// What the listing of [`build_tree`]'s `home/tree` must say, entry by
+    /// entry: sorted by name, depth first.
+    fn tree_entries(home: &Path, times: &TreeTimes) -> Vec<Expect> {
+        let top = home.join("tree");
+        let name = |tail: &str| format!("{}/tree{tail}", home.display());
+        let symlink_entry = |st: usize, tail: &str, sz: u64, d: usize| {
+            let path = top.join(tail.trim_start_matches('/'));
+            Expect {
+                fid: "f1",
+                st,
+                pr: Some(0),
+                name: name(tail),
+                sz,
+                mtime: lstat_nanos(&path),
+                prm: lstat_mode(&path),
+                ft: Some("symlink"),
+                d: Some(d),
+            }
+        };
+        let plain = |st: usize, pr: usize, tail: &str, sz: u64, mtime: i64, prm: u32| Expect {
+            fid: "f1",
+            st,
+            pr: Some(pr),
+            name: name(tail),
+            sz,
+            mtime,
+            prm,
+            ft: None,
+            d: None,
+        };
+        let directory = |st: usize, pr: Option<usize>, tail: &str, mtime: i64, prm: u32| Expect {
+            pr,
+            ft: Some("directory"),
+            ..plain(st, 0, tail, 0, mtime, prm)
+        };
+        let hard = Expect {
+            ft: Some("link"),
+            d: Some(1),
+            ..plain(5, 0, "/hard", 5, times.file, 0o640)
+        };
+        vec![
+            directory(0, None, "", times.top, 0o750),
+            plain(1, 0, "/a.txt", 5, times.file, 0o640),
+            symlink_entry(
+                2,
+                "/abs-link",
+                u64::try_from(top.join("a.txt").as_os_str().len()).unwrap_or(0),
+                1,
+            ),
+            symlink_entry(3, "/dir-link", 3, 7),
+            plain(4, 0, "/empty", 0, times.empty, 0o600),
+            hard,
+            symlink_entry(6, "/rel-link", 5, 1),
+            directory(7, Some(0), "/sub", times.sub, 0o700),
+            plain(8, 7, "/sub/inner.txt", 1, times.inner, 0o644),
+        ]
+    }
+
+    #[test]
+    fn a_tree_is_listed_with_exact_ids_parents_metadata_and_link_targets() {
+        let mut rig = Rig::asking();
+        let home = rig.home().to_path_buf();
+        let times = build_tree(&home.join("tree"));
+
+        let got = listing(&mut rig, "r1", 0, &["~/tree"]);
+
+        let mut expected = vec![status("r1", None, "OK")];
+        expected.extend(
+            tree_entries(&home, &times)
+                .iter()
+                .map(|entry| entry.wire("r1")),
+        );
+        expected.push(done("r1", &home));
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn a_requested_symlink_is_listed_as_a_symlink_and_never_followed() {
+        let mut rig = Rig::asking();
+        let home = rig.home().to_path_buf();
+        fs::create_dir(home.join("real")).unwrap_or_else(|error| panic!("dir: {error}"));
+        fs::write(home.join("real/inside"), b"x").unwrap_or_else(|error| panic!("file: {error}"));
+        symlink("real", home.join("link")).unwrap_or_else(|error| panic!("symlink: {error}"));
+
+        let got = listing(&mut rig, "r1", 0, &["~/link"]);
+
+        let entry = Expect {
+            fid: "f1",
+            st: 0,
+            pr: None,
+            name: format!("{}/link", home.display()),
+            sz: 4,
+            mtime: lstat_nanos(&home.join("link")),
+            prm: lstat_mode(&home.join("link")),
+            ft: Some("symlink"),
+            d: None,
+        };
+        assert_eq!(
+            got,
+            [
+                status("r1", None, "OK"),
+                entry.wire("r1"),
+                done("r1", &home)
+            ],
+            "one symlink entry, no target id (the target is not listed), nothing below it"
+        );
+    }
+
+    #[test]
+    fn requesting_home_lists_it_with_no_parent_and_ends_with_it() {
+        let mut rig = Rig::asking();
+        let home = rig.home().to_path_buf();
+
+        let got = listing(&mut rig, "r1", 0, &["~"]);
+
+        let entry = Expect {
+            fid: "f1",
+            st: 0,
+            pr: None,
+            name: home.to_str().unwrap_or_else(|| panic!("UTF-8")).to_owned(),
+            sz: 0,
+            mtime: lstat_nanos(&home),
+            prm: lstat_mode(&home),
+            ft: Some("directory"),
+            d: None,
+        };
+        assert_eq!(
+            got,
+            [
+                status("r1", None, "OK"),
+                entry.wire("r1"),
+                done("r1", &home)
+            ]
+        );
+    }
+
+    #[test]
+    fn each_request_keeps_its_client_id_and_ids_run_on_across_requests() {
+        let mut rig = Rig::asking();
+        let home = rig.home().to_path_buf();
+        fs::create_dir(home.join("one")).unwrap_or_else(|error| panic!("dir: {error}"));
+        fs::write(home.join("one/a"), b"1").unwrap_or_else(|error| panic!("file: {error}"));
+        fs::write(home.join("two"), b"22").unwrap_or_else(|error| panic!("file: {error}"));
+
+        let replies = listing(&mut rig, "r1", 0, &["~/one", "~/two"]);
+        let entries: Vec<&String> = replies.iter().filter(|r| is_entry(r.as_bytes())).collect();
+
+        let seen: Vec<(Option<String>, Option<String>, Option<String>)> = entries
+            .iter()
+            .map(|reply| {
+                let find = |key: &str| {
+                    pairs(reply.as_bytes())
+                        .into_iter()
+                        .find(|(k, _)| k == key)
+                        .map(|(_, v)| v)
+                };
+                (find("fid"), decoded(reply.as_bytes(), "st"), find("pr"))
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (Some("f1".into()), Some("0".into()), None),
+                (Some("f1".into()), Some("1".into()), Some("0".into())),
+                (Some("f2".into()), Some("2".into()), None),
+            ]
+        );
+    }
+
+    // ── requests that cannot be listed ──────────────────────────────────────
+
+    #[test]
+    fn a_missing_request_gets_enoent_with_its_fid_before_any_entry() {
+        for q in 0..=2_u8 {
+            let mut rig = Rig::asking();
+            let home = rig.home().to_path_buf();
+            let dir = directory_of(&home, "d", 1);
+
+            let got = listing(&mut rig, "r1", q, &["~/nope", "~/d"]);
+
+            let entry = |st: usize, pr: Option<usize>, name: String, path: &Path, ft| Expect {
+                fid: "f2",
+                st,
+                pr,
+                name,
+                sz: 0,
+                mtime: lstat_nanos(path),
+                prm: lstat_mode(path),
+                ft,
+                d: None,
+            };
+            let mut expected = Vec::new();
+            if q == 0 {
+                expected.push(status("r1", None, "OK"));
+            }
+            if q < 2 {
+                expected.push(status("r1", Some("f1"), NOT_FOUND));
+            }
+            expected.push(
+                entry(
+                    0,
+                    None,
+                    dir.to_str().unwrap_or_else(|| panic!("UTF-8")).to_owned(),
+                    &dir,
+                    Some("directory"),
+                )
+                .wire("r1"),
+            );
+            expected.push(
+                entry(
+                    1,
+                    Some(0),
+                    format!("{}/f000", dir.display()),
+                    &dir.join("f000"),
+                    None,
+                )
+                .wire("r1"),
+            );
+            expected.push(done("r1", &home));
+            assert_eq!(got, expected, "q={q}: the listing is data, errors obey q");
+        }
+    }
+
+    #[test]
+    fn a_refused_prefix_or_an_unusable_name_is_enoent_like_a_missing_file() {
+        let mut rig = Rig::asking();
+        let home = rig.home().to_path_buf();
+        fs::write(home.join("ok"), b"x").unwrap_or_else(|error| panic!("file: {error}"));
+        rig.feed(&receive("r1", "5", 0));
+        rig.feed(&file("r1", "f1", "/proc/self"));
+        rig.feed(&file("r1", "f2", "/proc"));
+        rig.feed(&file("r1", "f3", "/dev/zero"));
+        rig.feed("ac=file;id=r1;fid=f4;n=!!!!");
+        rig.feed(&file("r1", "f5", "~/ok"));
+        let ids = rig.requested_ids();
+        rig.answer(ids[0], ConsentDecision::Allowed);
+
+        let got: Vec<String> = rig.replies().iter().map(|raw| text(raw)).collect();
+
+        let mut expected = vec![status("r1", None, "OK")];
+        for fid in ["f1", "f2", "f3", "f4"] {
+            expected.push(status("r1", Some(fid), NOT_FOUND));
+        }
+        assert_eq!(&got[..5], &expected[..], "every failure is the same reply");
+        assert_eq!(got.len(), 7, "{got:?}");
+        assert_eq!(
+            decoded(got[5].as_bytes(), "n"),
+            Some(format!("{}/ok", home.display()))
+        );
+        assert_eq!(got[6], done("r1", &home));
+    }
+
+    // ── the caps ────────────────────────────────────────────────────────────
+
+    #[test]
+    fn the_entry_cap_sends_what_was_gathered_then_an_error_and_no_ok() {
+        let mut rig = Rig::asking();
+        let home = rig.home().to_path_buf();
+        directory_of(&home, "d", 10);
+        rig.state
+            .handler
+            .set_file_transfer_listing_limits(5, usize::MAX);
+
+        let got = listing(&mut rig, "r1", 0, &["~/d"]);
+
+        let kinds: Vec<bool> = got.iter().map(|reply| is_entry(reply.as_bytes())).collect();
+        assert_eq!(
+            kinds,
+            [false, true, true, true, true, true, false],
+            "{got:?}"
+        );
+        assert_eq!(got[0], status("r1", None, "OK"));
+        assert_eq!(
+            got[6],
+            status("r1", None, TOO_MANY_FILES),
+            "an error closes the listing, not OK"
+        );
+        let names: Vec<Option<String>> = got[1..6]
+            .iter()
+            .map(|reply| decoded(reply.as_bytes(), "n"))
+            .collect();
+        assert_eq!(
+            names[0],
+            Some(
+                home.join("d")
+                    .to_str()
+                    .unwrap_or_else(|| panic!("UTF-8"))
+                    .to_owned()
+            )
+        );
+        let children: Vec<&Option<String>> = names[1..].iter().collect();
+        assert!(
+            children.windows(2).all(|pair| pair[0] < pair[1]),
+            "the names that were held are sent in order: {children:?}"
+        );
+    }
+
+    #[test]
+    fn a_listing_exactly_at_the_entry_cap_is_complete() {
+        let mut rig = Rig::asking();
+        let home = rig.home().to_path_buf();
+        directory_of(&home, "d", 4);
+        rig.state
+            .handler
+            .set_file_transfer_listing_limits(5, usize::MAX);
+
+        let got = listing(&mut rig, "r1", 0, &["~/d"]);
+
+        assert_eq!(got.iter().filter(|r| is_entry(r.as_bytes())).count(), 5);
+        assert_eq!(got.last(), Some(&done("r1", &home)), "five fit in five");
+    }
+
+    #[test]
+    fn the_error_that_ends_a_capped_listing_obeys_quiet_but_the_entries_do_not() {
+        let mut rig = Rig::asking();
+        let home = rig.home().to_path_buf();
+        directory_of(&home, "d", 10);
+        rig.state
+            .handler
+            .set_file_transfer_listing_limits(3, usize::MAX);
+
+        let got = listing(&mut rig, "r1", 2, &["~/d"]);
+
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(got.iter().all(|reply| is_entry(reply.as_bytes())));
+    }
+
+    #[test]
+    fn the_path_byte_cap_stops_the_listing_one_byte_past_it() {
+        // `d` and two of its files fit; the third file does not.
+        let home_len = |rig: &Rig| rig.home().as_os_str().len();
+        let (dir_len, file_len) = {
+            let rig = Rig::asking();
+            let dir = home_len(&rig) + "/d".len();
+            (dir, dir + "/f000".len())
+        };
+        let exact = dir_len + 2 * file_len;
+
+        for (limit, entries, closes_with_error) in [(exact, 3, true), (exact + file_len, 4, false)]
+        {
+            let mut rig = Rig::asking();
+            let home = rig.home().to_path_buf();
+            directory_of(&home, "d", 3);
+            rig.state
+                .handler
+                .set_file_transfer_listing_limits(usize::MAX, limit);
+
+            let got = listing(&mut rig, "r1", 0, &["~/d"]);
+
+            assert_eq!(
+                got.iter().filter(|r| is_entry(r.as_bytes())).count(),
+                entries,
+                "limit {limit}"
+            );
+            let last = got.last().unwrap_or_else(|| panic!("a closing reply"));
+            if closes_with_error {
+                assert_eq!(last, &status("r1", None, TOO_MANY_FILES));
+            } else {
+                assert_eq!(last, &done("r1", &home), "all of it fits exactly");
+            }
+        }
+    }
+
+    // ── pacing ──────────────────────────────────────────────────────────────
+
+    #[test]
+    fn a_large_tree_is_walked_over_several_turns_before_its_first_entry() {
+        let mut rig = Rig::asking();
+        let home = rig.home().to_path_buf();
+        directory_of(&home, "big", 1300);
+        start(&mut rig, "r1", 0, &["~/big"]);
+
+        let mut early = Vec::new();
+        let mut yields = 0_u32;
+        loop {
+            let progress = rig.pump_once();
+            let got = rig.drain();
+            let reached_entries = got.iter().any(|raw| is_entry(raw));
+            early.extend(got);
+            if reached_entries {
+                break;
+            }
+            assert_eq!(progress, PacedProgress::Yielded, "walking, not stalled");
+            yields += 1;
+            assert!(yields < 100, "never reaches its entries");
+        }
+        early.extend(rig.replies());
+
+        assert!(
+            yields >= 4,
+            "2,600 filesystem calls took only {yields} turns"
+        );
+        assert_eq!(text(&early[0]), status("r1", None, "OK"));
+        let ids: Vec<Option<String>> = early
+            .iter()
+            .filter(|raw| is_entry(raw))
+            .map(|raw| decoded(raw, "st"))
+            .collect();
+        let expected: Vec<Option<String>> = (0..=1300).map(|n| Some(n.to_string())).collect();
+        assert_eq!(ids, expected, "every entry once, in order");
+        assert_eq!(
+            text(early.last().unwrap_or_else(|| panic!("a reply"))),
+            done("r1", &home)
+        );
+    }
+
+    #[test]
+    fn a_stalled_writer_holds_the_listing_back_without_dropping_any_of_it() {
+        // Room for two messages in the writer's queue.
+        let mut rig = Rig::with(FileTransferPolicy::Ask, 2);
+        let home = rig.home().to_path_buf();
+        directory_of(&home, "d", 20);
+        start(&mut rig, "r1", 0, &["~/d"]);
+
+        let mut progress = rig.pump_once();
+        for _ in 0..8 {
+            if progress != PacedProgress::Yielded {
+                break;
+            }
+            progress = rig.pump_once();
+        }
+        assert_eq!(progress, PacedProgress::Blocked);
+        assert_eq!(rig.rx.len(), 2, "no more than the queue holds");
+        assert_eq!(rig.state.handler.dropped_replies(), 0);
+
+        let got = rig.replies();
+
+        let entries: Vec<Option<String>> = got
+            .iter()
+            .filter(|raw| is_entry(raw))
+            .map(|raw| decoded(raw, "st"))
+            .collect();
+        let expected: Vec<Option<String>> = (0..=20).map(|n| Some(n.to_string())).collect();
+        assert_eq!(entries, expected, "all 21 entries, in order");
+        assert_eq!(text(&got[0]), status("r1", None, "OK"));
+        assert_eq!(
+            text(got.last().unwrap_or_else(|| panic!("a reply"))),
+            done("r1", &home)
+        );
+        assert_eq!(rig.state.handler.dropped_replies(), 0);
+    }
+
+    #[test]
+    fn cancelling_while_a_listing_is_being_walked_drops_the_rest_of_it() {
+        let mut rig = Rig::asking();
+        let home = rig.home().to_path_buf();
+        directory_of(&home, "big", 1300);
+        start(&mut rig, "r1", 0, &["~/big"]);
+        let _ = rig.pump_once();
+        let mut got = rig.drain();
+
+        rig.feed("ac=cancel;id=r1");
+        got.extend(rig.replies());
+
+        assert!(
+            got.iter().all(|raw| !is_entry(raw)),
+            "no entry was sent before the cancel"
+        );
+        assert_eq!(
+            text(got.last().unwrap_or_else(|| panic!("a reply"))),
+            status("r1", None, "CANCELED")
+        );
+        assert_eq!(rig.replies().len(), 0, "and nothing follows");
+    }
+
+    #[test]
+    fn a_bypassed_receive_is_listed_without_asking() {
+        let mut rig = Rig::asking_with_password("hunter2");
+        let home = rig.home().to_path_buf();
+        fs::write(home.join("a"), b"x").unwrap_or_else(|error| panic!("file: {error}"));
+
+        rig.feed(&format!(
+            "ac=receive;id=r1;sz=1;pw={}",
+            pw_for("r1", "hunter2")
+        ));
+        rig.feed(&file("r1", "f1", "~/a"));
+
+        assert_nothing_queued(&mut rig, "a matching password asks nobody");
+        let got = rig.replies();
+        assert_eq!(got.len(), 3, "OK, one entry, and the end");
+        assert!(is_entry(&got[1]));
+        assert_eq!(text(&got[2]), done("r1", &home));
     }
 }

@@ -94,13 +94,20 @@ pub(super) fn inherit_replaced_permissions(file: &std::fs::File, target: &Path) 
 #[cfg(not(unix))]
 pub(super) const fn inherit_replaced_permissions(_file: &std::fs::File, _target: &Path) {}
 
+/// Whether permission `bits` make a Windows file read-only: the owner's write
+/// bit is clear. The other bits are ignored.
+#[cfg(any(windows, test))]
+const fn is_read_only(bits: u32) -> bool {
+    bits & 0o200 == 0
+}
+
 /// Set the read-only attribute of the committed file at `path` from the
-/// permission `bits`: read-only when no write bit is set.
+/// permission `bits`: read-only when the owner's write bit is clear.
 #[cfg(windows)]
 pub(super) fn apply_read_only(path: &Path, bits: u32) {
     let result = std::fs::metadata(path).and_then(|meta| {
         let mut permissions = meta.permissions();
-        permissions.set_readonly(bits & 0o222 == 0);
+        permissions.set_readonly(is_read_only(bits));
         std::fs::set_permissions(path, permissions)
     });
     if let Err(error) = result {
@@ -190,6 +197,18 @@ pub const fn apply_symlink_mtime(_path: &Path, _nanos: i64) {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_read_only_attribute_follows_the_owner_write_bit_alone() {
+        use super::is_read_only;
+
+        assert!(is_read_only(0o444));
+        assert!(is_read_only(0o000));
+        assert!(is_read_only(0o070 | 0o002));
+        assert!(!is_read_only(0o200));
+        assert!(!is_read_only(0o644));
+        assert!(!is_read_only(0o200 | 0o4000));
+    }
+
     #[cfg(unix)]
     use std::path::{Path, PathBuf};
 

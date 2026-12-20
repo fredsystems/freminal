@@ -190,7 +190,7 @@ const fn platform_refuses(_name: &str) -> bool {
 /// `~` and `~/rest` and any other relative name are relative to `home`; an
 /// absolute name is its own base. Nothing is checked against the filesystem
 /// and no confinement is applied.
-fn lexical_target(name: &str, home: &Path) -> Result<PathBuf, FtError> {
+pub(super) fn lexical_target(name: &str, home: &Path) -> Result<PathBuf, FtError> {
     if name.is_empty() || name.contains('\0') {
         return Err(FtError::InvalidName);
     }
