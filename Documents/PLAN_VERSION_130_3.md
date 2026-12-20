@@ -15,7 +15,10 @@ and 146 were activated on 2026-12-18 (maintainer: decomposed, not started). Each
 per-subtask breakdown, a requirement map against kitty 0.51.1 and a numbered list of questions for the maintainer. They stay
 `Planned` until work starts, and no branch exists yet. Their order and shared files are under
 "Execution model for Tasks 104, 102 and 146": the 186.C4 fix lands first, then Task 102's
-Phase 0, which both 102 and 146 build on; 104 runs in parallel.
+Phase 0, which both 102 and 146 build on; 104 runs in parallel. Task 195 (fuzz coverage for
+the three new protocols, the `freminal-fuzz-coverage` skill and a release-time fuzzing gate)
+was added and activated on 2026-12-20 at the maintainer's request; its 104 and 102 targets
+wait for those merges.
 
 The shared consent prompt and the three large new protocols that need it or the width work:
 text sizing (OSC 66), file transfer (OSC 5113) and the kitty clipboard (OSC 5522). Tasks 141
@@ -37,6 +40,7 @@ when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`
 | 186 | Kitty Program Status (OSC 7501)  | v0.13.3   | M     | Complete    | 129, 130, 131, 72       |
 | 187 | Graphics `t=s` Non-Blocking Open | v0.13.3   | S     | Complete    | 135, 148                |
 | 188 | Kitty 0.51 Terminal Controls     | v0.13.3   | S     | Complete    | 76, 21                  |
+| 195 | v0.13.3 Fuzz Coverage            | v0.13.3   | L     | In progress | 146; 104, 102 (parts)   |
 
 ---
 
@@ -4792,3 +4796,289 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `188.C
   merge; if xterm's rule is chosen it lands as a follow-up commit on this branch.
 - **Resolved (2026-12-18) by R188.3.** Maintainer kept the VT510/kitty rule; no code
   change. The xterm difference is recorded in `csi-decst8c.toml`'s `internal_notes`.
+
+## Task 195 — v0.13.3 Fuzz Coverage (v0.13.3; activated 2026-12-20)
+
+**Goal.** Make fuzzing actually reach the three v0.13.3 protocols, with oracles beyond "does
+not panic", and make "does fuzzing reach this change?" a question every change and every
+release answers.
+
+**Activated on 2026-12-20 (maintainer request).** Branch `task-195/fuzz-coverage`, one pull
+request against `main`. Recon against `c4a1a6e3` found:
+
+- **OSC 66 (Task 104)** is reached only through `terminal_state`, about 160–210 exec/s, which
+  checks reply framing and crashes only. No target asserts the block-geometry invariants.
+- **OSC 5522 (Task 146, merged)**: `terminal_state` runs with
+  `KittyClipboardSupport::CONSERVATIVE` (read policy `Off`, PRIMARY unavailable, text only), so
+  every read is refused at the gate, and it drops every window command, so no consent, read
+  answer or write completion is ever answered. Consent, the session allow-list, paste
+  passwords, the paced `OK`/`DATA`/`DONE` stream and the status queue run only in unit tests.
+  `kitty_clipboard_parse` (1 nightly minute) covers the parser; `gui_reply` covers the reply
+  serialiser.
+- **OSC 5113 (Task 102, not merged)**: `terminal_state` runs with file transfer refused. The
+  session state machine, path rules, writes, symlinks, held deltas, budgets and paced pumps
+  are never fuzzed. 102.19 adds only the wire and `rsync_delta` targets. 102's review found an
+  incomplete bounded-work fix (C22: one pump could still hash about 64 GiB) whose unit test
+  checked one call; a stateful target with a work counter would have caught it.
+- **Harness API.** Everything a fake GUI needs is public: `set_host_capabilities`,
+  `internal.window_commands` (`RequestConsent`, `WithdrawConsent`, `ReadClipboardContent`,
+  `SetClipboardContent`), `receive_consent_answer`, `write_gui_reply`
+  (`KittyClipboardWrite`, `KittyClipboardData`, `KittyPasteEvent`) and
+  `pump_paced_replies(PumpTrigger)`. Internal sizes (allow-list length, pending consents,
+  paste tokens, write assembly) are private; the oracles observe them only through the
+  written bytes and the window commands. Logs go through `tracing`;
+  `freminal_terminal_emulator::log_capture` exists behind the `test-utils` feature.
+- **Non-determinism.** Paste passwords come from `getrandom` and expire on `Instant` (60 s).
+  Their value never changes control flow inside one execution, and expiry is out of reach in
+  one run, so a reproducer still replays; the harness learns a password by parsing the paste
+  event it wrote.
+
+**Design (orchestrator).**
+
+- **New targets are structured, not byte streams.** A stateful target decodes its input into
+  operations (as `terminal_state_host_media` does) and builds each escape sequence itself, so
+  the oracle knows exactly which requests were made and a corpus input stays meaningful when
+  the harness changes. Each target may carry a small "raw bytes" operation so the parser's
+  error paths interleave with the structured ones.
+- **Oracle state lives in `fuzz/src/`**, one module per target, with unit tests that
+  `fuzz-replay` runs (it lints and tests the fuzz crate first). Targets stay thin.
+- **No production API changes.** If an oracle needs an internal size, the subtask stops and
+  the question goes to the maintainer.
+- **`test-utils` in the fuzz crate.** `fuzz/Cargo.toml` enables
+  `freminal-terminal-emulator/test-utils` for `log_capture`. The fuzz crate is outside the
+  workspace and never ships, so test-only helpers there do not reach a release build.
+- **File-transfer confinement** extends the existing bwrap sandbox only if the target cannot be
+  hermetic by construction; the preferred design is hermetic (a per-iteration directory under
+  the process temp dir, as `terminal_state_host_media` does, with HOME pointed into it), so it
+  is safe under `--sandbox none` in the required CI replay.
+
+**Order and execution model.** One implementer at a time in the worktree, fuzz runs included,
+pinned to cores 14 and 15 (`taskset -c 14,15`). 195.1 first. Then 195.2 → 195.3 → 195.4,
+195.5, 195.6, 195.7, 195.8, 195.9 in order. 195.10–195.12 start after Task 104 merges to `main`
+(the orchestrator merges `main` into this branch), and 195.13–195.15 after Task 102 merges.
+195.16 runs after this pull request merges. 195.17 closes the task.
+
+**Contract defaults** for every implementation subtask below, unless it overrides them:
+
+- **Verification:** `cargo xtask test`, `cargo clippy --workspace --all-targets --all-features
+  -- -D warnings`, and `nix develop .#fuzz --command cargo xtask fuzz-replay`, all through the
+  worktree's dev shells. A new target also gets `cargo xtask fuzz <t> --time 300` under
+  `taskset -c 14,15`, with exec/s, `cov` and `ft` recorded in the Done note.
+- **Prohibitions:** no file outside the subtask's scope; no production code change (a finding
+  is reported, not fixed in the harness); no harness `unwrap`/`expect`/panic outside the
+  asserted oracles; do not proceed to the next subtask.
+- **Findings:** any crash or oracle failure is a real bug. In `main` code it becomes a
+  `195.CN` entry, fixed with its reproducer in `fuzz/regressions/<t>/` and a regression test
+  in the owning crate. In unmerged 104 or 102 code the task lead stops and reports.
+- **Stop:** report the files changed and the verification results, then wait for review.
+
+### 195.1 — Plan bookkeeping
+
+- **Scope:** this section, `Documents/MASTER_PLAN.md`, `Documents/PLAN_VERSION_130.md`.
+- **What:** the task section, the Task Summary row (`In progress`), the v0.13.3 task lists and
+  the Completion Tracking row (started 2026-12-20).
+- **Verification:** `cargo xtask lint-markdown`.
+
+### 195.2 — `kitty_clipboard_session`: operation decoder and oracle ledger
+
+- **Scope:** new `fuzz/src/kitty_clipboard_session.rs`, `fuzz/src/lib.rs` (the `mod` line),
+  `fuzz/Cargo.toml` (`features = ["test-utils"]` on `freminal-terminal-emulator`, and
+  `tracing` if `Level` must be named).
+- **What:**
+  - `enum Op`, decoded from bytes by `fn decode_ops(&[u8]) -> Vec<Op>` with at most
+    `MAX_OPS = 256` operations:
+    - `Write { tag, location, entries: Vec<(mime, data)>, aliases, split_seed, abort }`:
+      the opening `type=write`, `wdata` chunks split at fuzzer-chosen offsets (not multiples
+      of 4), `walias`, then the empty end packet; `abort` replaces the end with bad base64,
+      CAN or SUB, or stops early.
+    - `Read { tag, location, types, pw, name }` and `List { tag, location }`.
+    - `AnswerConsent { which, answer }` (`Allowed`, `AllowedForSession`, `Denied`,
+      `NotAsked(ReportBudgetFull | PromptQueueFull)`, or a stale id).
+    - `AnswerRead { which, outcome }` (types with fuzzer data, a listing, or an error status).
+    - `AnswerWrite { which, status }` (each `KittyClipboardStatus`).
+    - `PasteEvent { location, listing }`, `ReadWithPastePassword { tag, name }`.
+    - `Mode5522(Set | Reset | Query)`, `Ris`, `Decstr`, `SetReadPolicy(Ask | Off)`.
+    - `StallWriter(bool)` (stop or resume draining the write channel) and `Pump`.
+    - `Raw(bytes)`, at most 256 bytes, fed as is.
+  - Packet builders that produce the OSC 5522 bytes for each op, unit-tested byte-exact
+    against the kitty spec examples.
+  - `struct Ledger`: every request the harness issued (keyed by a harness-unique `id` tag),
+    the packets parsed back from the write channel, and the documented exceptions:
+    - a write in flight when RIS arrives gets no reply;
+    - a write replaced by a new `type=write` gets no reply (CW7);
+    - an invalid read is ignored (CE3);
+    - write packets after an error are ignored until the next `type=write` (CW4);
+    - a request whose tag sanitises to nothing is checked by order only.
+  - Oracle functions, each returning `Result<(), OracleFailure>`:
+    - `check_terminal_statuses`: after quiescence (every pending consent, read and write
+      answered, and the pump `Idle` with the writer draining), every request has exactly one
+      terminal status (`DONE` or an `E*` code), unless an exception above applies, and none
+      has two;
+    - `check_framing`: every written packet passes `check_reply_bytes` and parses as
+      `OSC 5522`, with `DATA` chunks of at most 4096 raw bytes, each padded;
+    - `check_caps`: at most `MAX_PENDING_CONSENTS` consent requests outstanding, at most
+      `MAX_KITTY_CLIPBOARD_READ_TYPES` types in one read answer, no write larger than
+      `MAX_KITTY_CLIPBOARD_WRITE_BYTES` handed to the GUI;
+    - `check_no_payload`: no clipboard data, MIME name, `name` or `pw` marker in any captured
+      log line (raw, base64, hex or decimal, as `tests/kitty_clipboard_logs.rs` checks) or in
+      the `Debug` output of any window command;
+    - `check_bounded`: bytes written are bounded by a linear function of the bytes fed plus
+      the bytes the fake GUI supplied, and the window-command count per op is bounded.
+- **Deliverable:** the module and its unit tests (decoder totality on arbitrary bytes, each
+  builder, each oracle failing on a hand-made violation).
+- **Verification:** contract defaults (fuzz-replay runs these unit tests).
+
+### 195.3 — `kitty_clipboard_session`: the target, seeds and run
+
+- **Scope:** new `fuzz/fuzz_targets/kitty_clipboard_session.rs`, the `[[bin]]` entry in
+  `fuzz/Cargo.toml`, new `fuzz/seeds/kitty_clipboard_session/`,
+  `fuzz/regressions/kitty_clipboard_session/.gitkeep`, `fuzz/README.md` (the target row).
+- **What:** a headless emulator with `KittyClipboardSupport { read_policy: Ask, primary:
+  Available, mime: AnyMime }`. Apply each op from 195.2; after each, take the window commands
+  into the fake GUI's pending lists, drain the write channel unless stalled, pump, and run
+  `check_framing`, `check_caps` and `check_no_payload`. At the end, resume draining, answer
+  everything still pending in input order, pump to `Idle`, then run
+  `check_terminal_statuses` and `check_bounded`. Logs are captured with `log_capture` for the
+  whole execution. The target touches no files.
+- **Seeds:** one per op family (each write shape, each read consent outcome, listing, session
+  allow then a prompt-free read, paste event then a password read, `?5522` and RIS/DECSTR
+  mid-write and mid-read, a stalled multi-megabyte read).
+- **Verification:** contract defaults, with the 300 s run.
+
+### 195.4 — `terminal_state` reaches kitty clipboard consent
+
+- **Scope:** `fuzz/fuzz_targets/terminal_state.rs` (`HOST_CAPABILITIES` and its doc comment),
+  `fuzz/README.md` (the row).
+- **What:** set `kitty_clipboard` to `{ read_policy: Ask, primary: Available, mime: AnyMime }`.
+  The target still drops window commands, so a read waits for consent forever and later reads
+  get `EBUSY`; the consent-request, `EBUSY`, PRIMARY and any-MIME write paths now run. File
+  transfer stays refused. Keep the change only if it adds coverage: run the current seeds and
+  regressions plus a 300 s run before and after, and compare `cov`/`ft`. Every committed
+  regression must still replay clean.
+- **Verification:** contract defaults; the before/after figures go in the Done note.
+
+### 195.5 — Dictionaries
+
+- **Scope:** `fuzz/dict/ansi.dict`, new `fuzz/dict/kitty_clipboard.dict`,
+  `xtask/src/fuzz/dictionary.rs` (mapping and its tests), `fuzz/README.md` (dictionary list).
+- **What:** OSC 5522 tokens in `ansi.dict` (`\x1b]5522;`, `type=read`, `type=write`,
+  `type=wdata`, `type=walias`, `loc=primary`, `mime=`, `id=`, `pw=`, `name=`, `Lg==`,
+  `\x1b[?5522h`, `\x1b[?5522l`, `\x1b[?5522$p`); a `kitty_clipboard.dict` with the metadata
+  keys for `kitty_clipboard_parse`. OSC 66 and OSC 5113 tokens are added by 195.11 and 195.14
+  against the merged code.
+- **Verification:** contract defaults plus `cargo nextest run -p xtask`.
+
+### 195.6 — Nightly plan and README
+
+- **Scope:** `fuzz/nightly-plan.txt`, `fuzz/README.md`.
+- **What:** give `kitty_clipboard_session` real minutes (taken from plateaued targets, total
+  unchanged at 90 unless the reason is recorded), raise `kitty_clipboard_parse` if its 195.5
+  dictionary run still grows, and record why in the file's comments. The README target table
+  lists every target.
+- **Verification:** `cargo xtask lint-markdown`; the nightly-plan parser test in `xtask`.
+
+### 195.7 — Skill `freminal-fuzz-coverage`
+
+- **Scope:** new `.opencode/skills/freminal-fuzz-coverage/SKILL.md`, `agents.md` (skill table).
+- **What:** the skill that makes every change answer "does this need fuzzing, and does existing
+  fuzzing actually reach it?": reachability through policy and capability gates, an oracle
+  beyond panics, stateful versus parser-only targets and exec-speed expectations, seeds and
+  dictionaries, nightly minutes, the reproducer-with-the-fix rule (cross-referencing
+  `freminal-trust-boundary`), work bounds as counters, the sandbox rule for filesystem targets,
+  and recording the decision in the PR and the subtask's Done note.
+- **Verification:** `cargo xtask lint-markdown`.
+
+### 195.8 — `cargo xtask fuzz-audit <base>`
+
+- **Scope:** new `xtask/src/fuzz/audit.rs`, `xtask/src/fuzz/mod.rs`, `xtask/src/main.rs` (the
+  subcommand), `fuzz/README.md` (subcommand table).
+- **What:** advisory report. For `git diff --name-only <base>...HEAD`, list changed `.rs` files
+  under the parser, handler, buffer and protocol paths (`freminal-terminal-emulator/src/`,
+  `freminal-buffer/src/`, `freminal-common/src/buffer_states/`); for each, the fuzz targets
+  whose source imports from that crate; and, per target, every `HostCapabilities` field set to
+  a closed value (`Refused`, `Off`, `Denied`, `Unavailable`, `TextOnly`, `CONSERVATIVE`).
+  Exit 0 always (advisory). Pure functions over strings are unit-tested; the git call is a thin
+  wrapper.
+- **Verification:** contract defaults plus `cargo nextest run -p xtask`.
+
+### 195.9 — Release gate
+
+- **Scope:** `.opencode/skills/freminal-release/SKILL.md`.
+- **What:** a fuzzing verification step in the beta bump and in the stable release: for the
+  diff since the previous release tag (`cargo xtask fuzz-audit <tag>`), every new or changed
+  trust-boundary or stateful path has a target that reaches it, or a recorded reason;
+  `fuzz-replay` passes; the nightly has run on the release commit's targets with no open
+  findings; new seeds are in the persistent corpus. No changelog fragment (not user-visible,
+  per `freminal-changelog`).
+- **Verification:** `cargo xtask lint-markdown`.
+
+### 195.10 — `multicell_ops`: buffer API audit (after Task 104 merges; read-only)
+
+- **Scope:** no code. The merged `freminal-buffer` multicell model and its debug consistency
+  checks.
+- **What:** record the public `Buffer` calls a structured driver needs for each operation in
+  195.11, how block geometry is stored, and which invariants are checkable through public
+  accessors. If an invariant needs a non-public accessor, stop and ask.
+
+### 195.11 — `multicell_ops`: driver and oracles (after 195.10)
+
+- **Scope:** new `fuzz/src/multicell_ops.rs`, new `fuzz/fuzz_targets/multicell_ops.rs`,
+  `fuzz/Cargo.toml`, `fuzz/seeds/multicell_ops/`, `fuzz/regressions/multicell_ops/.gitkeep`,
+  `fuzz/dict/ansi.dict` (OSC 66 keys if missing), `fuzz/README.md`.
+- **What:** structured ops applied directly to `Buffer`: place a block with any
+  `s/w/n/d/v/h`; write text including combining marks, VS15 and VS16; ICH, DCH, ECH, EL, ED, IL,
+  DL, SU, SD, LF, RI; scroll regions; DECLRMM margins; DECAWM and IRM; DECDWL; resize and
+  reflow; the alternate screen; scrollback eviction. After every op: no orphaned multicell
+  cells, every block complete and consistent with its stored text, cursor in bounds, row
+  epochs and span extraction agree with the cells, and the existing debug consistency check
+  passes.
+- **Verification:** contract defaults; exec/s against `terminal_state` (target: orders of
+  magnitude above).
+
+### 195.12 — `multicell_ops`: run and nightly minutes (after 195.11)
+
+- **Scope:** `fuzz/nightly-plan.txt`, the Done note.
+- **What:** the 300 s run; nightly minutes with the reason.
+
+### 195.13 — `file_transfer_session`: audit (after Task 102 merges; read-only)
+
+- **Scope:** no code. The merged OSC 5113 handler, its destination rules, budgets and paced
+  pumps.
+- **What:** record how the handler chooses its root and HOME, whether every filesystem call
+  can be confined to a per-iteration directory without a production change, and whether a
+  work counter (bytes hashed, read, written per pump) is observable. If either needs a
+  production API change, stop and ask.
+
+### 195.14 — `file_transfer_session`: driver, confinement and oracles (after 195.13)
+
+- **Scope:** new `fuzz/src/file_transfer_session.rs`, new
+  `fuzz/fuzz_targets/file_transfer_session.rs`, `fuzz/Cargo.toml`,
+  `fuzz/seeds/file_transfer_session/`, `fuzz/regressions/file_transfer_session/.gitkeep`,
+  `fuzz/dict/ansi.dict` (OSC 5113 tokens), `fuzz/README.md`, and
+  `xtask/src/fuzz/sandbox.rs` only if 195.13 found the target cannot be hermetic.
+- **What:** file transfer allowed, consent answered by fuzzer choice, HOME and every
+  destination inside a throwaway per-iteration root. Oracles: nothing outside the root is
+  created or changed (snapshot before and after), no setuid or setgid bit, per-pane budgets
+  hold, every session ends, and work per pump is bounded, measured as a counter.
+- **Verification:** contract defaults.
+
+### 195.15 — `file_transfer_session`: run and nightly minutes (after 195.14)
+
+- **Scope:** `fuzz/nightly-plan.txt`, the Done note.
+- **What:** the 300 s run; nightly minutes with the reason.
+
+### 195.16 — Publish the new seeds to the persistent corpus (after merge)
+
+- **Scope:** none in this repository. After this pull request merges, run
+  `nix develop .#fuzz --command cargo xtask fuzz-corpus pull`, a short run of each new target,
+  then `cargo xtask fuzz-corpus push` (maintainer or orchestrator; it publishes to the private
+  corpus repository). The next nightly picks the targets up from `fuzz/Cargo.toml` either way.
+
+### 195.17 — Review
+
+A `reviewer` pass over the branch diff against this section. Every finding is fixed or becomes
+a `195.CN` entry.
+
+### Task 195 cleanup entries
+
+None yet.
