@@ -970,13 +970,80 @@ mod hang_up_tests {
             let _ = tx.send((status, watcher.mark_reaped()));
         });
 
-        let outcome = teardown.hang_up(Some(child_pid), Some(foreground), DEADLINE);
+        let closer = Arc::clone(&teardown);
+        let closing =
+            std::thread::spawn(move || closer.hang_up(Some(child_pid), Some(foreground), DEADLINE));
 
-        assert_eq!(outcome, HangupOutcome::Exited);
-        let (status, hangup) = reaped.recv_timeout(DEADLINE).expect("reaped");
+        // A child still running halfway through the grace period has failed;
+        // record the processes now, before the grace period's `SIGKILL`
+        // changes them, so the failure explains itself in the CI log.
+        let Ok((status, hangup)) = reaped.recv_timeout(DEADLINE / 2) else {
+            let table = session_processes(child_pid, foreground);
+            let tty_foreground = pair.master.process_group_leader();
+            let child_alive = kill(child_pid, None).is_ok();
+            let foreground_alive = killpg(foreground, None).is_ok();
+            let outcome = closing.join();
+            panic!(
+                "the child was not reaped within {:?} of the hang-up (outcome \
+                 {outcome:?}); child pid {child_pid}, foreground group \
+                 {foreground}, terminal's foreground group then \
+                 {tty_foreground:?}, child alive {child_alive}, foreground \
+                 group alive {foreground_alive}\n{table}",
+                DEADLINE / 2,
+            );
+        };
         leftovers.pids.clear();
+        let Ok(outcome) = closing.join() else {
+            panic!("the hang-up thread panicked");
+        };
+        assert_eq!(outcome, HangupOutcome::Exited);
         assert_eq!(status.exit_code(), 0, "{status:?}");
         assert_eq!(hangup, Hangup::SentOnClose);
         leftovers.disarm();
+    }
+
+    /// Failure diagnostics: `ps` rows for the child, its children and both
+    /// process groups (state, terminal foreground group, wait channel), or
+    /// why `ps` could not be run. macOS `ps` takes the first field list;
+    /// toybox `ps` (some Linux dev shells) lacks `tpgid` and takes the second.
+    fn session_processes(child: Pid, foreground: Pid) -> String {
+        use std::fmt::Write as _;
+
+        let mut failures = String::new();
+        for fields in [
+            "pid,ppid,pgid,tpgid,stat,wchan,command",
+            "pid,ppid,pgid,stat,wchan,args",
+        ] {
+            let output = match Command::new("ps").args(["-A", "-o", fields]).output() {
+                Ok(output) => output,
+                Err(e) => return format!("ps could not be run: {e}"),
+            };
+            if !output.status.success() {
+                let _ = write!(
+                    failures,
+                    "\nps -o {fields} exited {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+                continue;
+            }
+            let text = String::from_utf8_lossy(&output.stdout);
+            let wanted = [child.as_raw(), foreground.as_raw()];
+            let mut lines = text.lines();
+            let mut table = lines.next().unwrap_or_default().to_owned();
+            for line in lines {
+                let ids: Vec<i32> = line
+                    .split_whitespace()
+                    .take(3)
+                    .filter_map(|field| field.parse().ok())
+                    .collect();
+                if ids.iter().any(|id| wanted.contains(id)) {
+                    table.push('\n');
+                    table.push_str(line);
+                }
+            }
+            return table + &failures;
+        }
+        failures
     }
 }

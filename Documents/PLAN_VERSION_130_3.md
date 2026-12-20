@@ -6370,3 +6370,17 @@ Every finding is fixed or becomes a `197.CN` entry.
 - **Verification:** 20 of 20 runs on Linux; still fails (`Killed`) with the group `SIGHUP`
   removed; clippy and `check-macos` clean; macOS CI to confirm.
 - **Scheduling:** done in this task.
+- **Update (2026-12-20): not fixed.** The macOS CI run on `eb32d4e1` failed the same way
+  (2 of 2 macOS runs; Linux never fails), so the fork-window explanation above is refuted as
+  the cause. The `ready` wait passed there, so the job had been exec'd before the hang-up. The
+  `ready` change stays: it removes a real ordering gap, but it is not this failure.
+- **Production `send_hangup` already continues the child:** it sends `SIGHUP` then `SIGCONT`
+  to the foreground group (when it is not the child's own) and then `SIGHUP` then `SIGCONT` to
+  the child. A shell stopped before the hang-up is therefore continued; one that stops after
+  it would not be.
+- **Diagnostics added** (failure path only). The test runs `hang_up` on a thread, and if the
+  child is not reaped by half the grace period it records, before the `SIGKILL`: the child pid
+  and foreground group, the terminal's foreground group then, whether the child and the group
+  are alive, and `ps -A -o pid,ppid,pgid,tpgid,stat,wchan,command` rows for the child, its
+  children and both groups (state letter, terminal foreground group, wait channel). Everything
+  goes into the panic message. Root cause and fix follow from the next macOS CI log.
