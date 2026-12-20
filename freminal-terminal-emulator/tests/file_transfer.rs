@@ -14,7 +14,7 @@
 //! covered where the parser lives.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -66,9 +66,13 @@ struct Rig {
     state: TerminalState,
     rx: Receiver<PtyWrite>,
     queued: Arc<AtomicUsize>,
-    /// Stands in for the user's home directory, so no test writes to the
-    /// real one.
-    home: tempfile::TempDir,
+    /// Keeps the directory standing in for the user's home directory alive,
+    /// so no test writes to the real one.
+    _dir: tempfile::TempDir,
+    /// That directory with every link in its own path resolved (on macOS the
+    /// temporary directory is under the link `/var`), so the paths a request
+    /// names are not also marked as reached through a link.
+    home: PathBuf,
 }
 
 impl Rig {
@@ -83,18 +87,21 @@ impl Rig {
         });
         let home = freminal_common::test_temp::tempdir()
             .unwrap_or_else(|error| panic!("temporary home: {error}"));
-        state.handler.set_file_transfer_home(home.path());
+        let real_home = std::fs::canonicalize(home.path())
+            .unwrap_or_else(|error| panic!("canonical home: {error}"));
+        state.handler.set_file_transfer_home(&real_home);
         Self {
             state,
             rx,
             queued,
-            home,
+            _dir: home,
+            home: real_home,
         }
     }
 
     /// The directory standing in for home.
     fn home(&self) -> &Path {
-        self.home.path()
+        &self.home
     }
 
     /// A send session `id` at quiet level `q`, accepted by the user, with its
@@ -4885,10 +4892,11 @@ mod listing {
     fn an_existing_path_too_long_to_show_in_full_is_marked_and_refused_at_listing() {
         let mut rig = Rig::asking();
         let home = rig.home().to_path_buf();
-        // Nineteen components of 200 escape characters: about 3,800 bytes,
-        // each shown as eight, so far past what the prompt will show.
+        // Three components of 200 escape characters: about 600 bytes on disk
+        // (under macOS's 1,024-byte path limit), each shown as eight, so past
+        // what the prompt will show.
         let component = "\x1b".repeat(200);
-        let relative = vec![component; 19].join("/");
+        let relative = vec![component; 3].join("/");
         let on_disk = home.join(&relative);
         fs::create_dir_all(on_disk.parent().unwrap_or_else(|| panic!("a parent")))
             .unwrap_or_else(|error| panic!("dirs: {error}"));
@@ -5289,7 +5297,10 @@ mod receive_data {
         assert_eq!(inflate(&got[0].bytes).expect("stream"), b"a.txt");
     }
 
+    // The property needs a link target of about 4 KiB, which macOS refuses to
+    // store (its limit is 1,023 bytes).
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn a_near_four_kib_poorly_compressing_target_arrives_within_the_packet_cap_and_inflates() {
         // Random printable ASCII (about seven bits a byte, so it barely
         // compresses), in components short enough for the filesystem.

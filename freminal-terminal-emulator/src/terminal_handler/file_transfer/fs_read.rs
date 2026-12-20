@@ -1297,18 +1297,45 @@ mod tests {
             );
         }
 
+        // `/dev` exists on every unix; `/proc` only on Linux.
         let link = home.path().join("p");
-        std::os::unix::fs::symlink("/proc", &link).expect("symlink");
+        std::os::unix::fs::symlink("/dev", &link).expect("symlink");
         assert_eq!(
-            resolve_request(&FtName::Valid("~/p/self".to_owned()), Some(&root)),
+            resolve_request(&FtName::Valid("~/p/zero".to_owned()), Some(&root)),
             Err(FtError::PathRefused),
-            "a directory that is a symlink to /proc"
+            "a directory that is a symlink to /dev"
         );
+        #[cfg(target_os = "linux")]
+        {
+            let proc_link = home.path().join("q");
+            std::os::unix::fs::symlink("/proc", &proc_link).expect("symlink");
+            assert_eq!(
+                resolve_request(&FtName::Valid("~/q/self".to_owned()), Some(&root)),
+                Err(FtError::PathRefused),
+                "a directory that is a symlink to /proc"
+            );
+        }
         assert_eq!(
             resolve_request(&FtName::Valid("~/p".to_owned()), Some(&root)),
             Ok(link),
             "the symlink itself is listed as a symlink, never followed"
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_path_under_a_link_that_leads_nowhere_resolves_and_finds_nothing() {
+        let home = tempdir().expect("home");
+        let root = root_of(&home);
+        let link = home.path().join("gone");
+        std::os::unix::fs::symlink("/no/such/place/at/all", &link).expect("symlink");
+
+        // Its parent cannot be resolved, so the refused-prefix check has
+        // nothing to apply; the open that follows fails.
+        let path = resolve_request(&FtName::Valid("~/gone/x".to_owned()), Some(&root))
+            .expect("not refused");
+        assert_eq!(path, link.join("x"));
+        assert!(fs::symlink_metadata(&path).is_err(), "nothing is there");
     }
 
     // ── wire forms ──────────────────────────────────────────────────────────
@@ -1706,8 +1733,9 @@ mod tests {
     // ── looking at requests before asking ───────────────────────────────────
 
     #[cfg(unix)]
-    fn look(home: &tempfile::TempDir, name: &str) -> Option<ResolvedRequest> {
-        look_at_request(&FtName::Valid(name.to_owned()), Some(&root_of(home)))
+    fn look(home: &Path, name: &str) -> Option<ResolvedRequest> {
+        let root = DestinationRoot::new(home).expect("an existing absolute directory");
+        look_at_request(&FtName::Valid(name.to_owned()), Some(&root))
     }
 
     #[test]
@@ -1722,12 +1750,14 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn each_kind_of_thing_is_named_by_its_resolved_wire_path() {
-        let home = tempdir().expect("home");
-        fs::create_dir(home.path().join("d")).expect("dir");
-        fs::write(home.path().join("f"), b"x").expect("file");
-        std::os::unix::fs::symlink("f", home.path().join("l")).expect("symlink");
-        nix::unistd::mkfifo(&home.path().join("p"), nix::sys::stat::Mode::S_IRWXU).expect("fifo");
-        let base = home.path().to_str().expect("UTF-8").to_owned();
+        // A home with no link in its own path: under one, every path is also
+        // marked as reached through a link.
+        let (_home, real) = real_home();
+        fs::create_dir(real.join("d")).expect("dir");
+        fs::write(real.join("f"), b"x").expect("file");
+        std::os::unix::fs::symlink("f", real.join("l")).expect("symlink");
+        nix::unistd::mkfifo(&real.join("p"), nix::sys::stat::Mode::S_IRWXU).expect("fifo");
+        let base = real.to_str().expect("UTF-8").to_owned();
 
         for (name, tail, kind) in [
             ("~/d", "d", RequestedKind::Directory),
@@ -1737,7 +1767,7 @@ mod tests {
             ("~/gone", "gone", RequestedKind::Skipped),
         ] {
             assert_eq!(
-                look(&home, name),
+                look(&real, name),
                 Some(ResolvedRequest {
                     shown: format!("{base}/{tail}"),
                     kind,
@@ -1754,7 +1784,7 @@ mod tests {
         let home = tempdir().expect("home");
 
         assert_eq!(
-            look(&home, "/proc/self/mem"),
+            look(home.path(), "/proc/self/mem"),
             Some(ResolvedRequest {
                 shown: "/proc/self/mem".to_owned(),
                 kind: RequestedKind::Skipped,
@@ -1872,7 +1902,10 @@ mod tests {
         drop(home);
     }
 
+    // Control characters cannot be in a Windows file name, so no such file can
+    // be made there; the next test covers the same decision without one.
     #[test]
+    #[cfg(unix)]
     fn a_name_too_long_to_show_escaped_is_too_long_to_show_even_when_it_exists() {
         let home = tempdir().expect("home");
         let component = "\x1b".repeat(200);
@@ -1887,6 +1920,53 @@ mod tests {
     }
 
     #[test]
+    fn a_name_too_long_to_show_escaped_is_too_long_to_show_whether_or_not_it_exists() {
+        let home = tempdir().expect("home");
+        // Each escape character is shown as eight bytes (`\u{001B}`), so three
+        // components of 200 are 4800 shown bytes in 600 real ones.
+        let escaped = vec!["\x1b".repeat(200); 3].join("/");
+        let plain = vec!["a".repeat(200); 3].join("/");
+
+        let long = look_at_request(&FtName::Valid(escaped), Some(&root_of(&home))).expect("looked");
+        let same_length =
+            look_at_request(&FtName::Valid(plain), Some(&root_of(&home))).expect("looked");
+
+        assert_eq!(long.kind, RequestedKind::TooLongToShow);
+        assert_eq!(
+            same_length.kind,
+            RequestedKind::Skipped,
+            "as many bytes of plain text are shown in full, and are not there"
+        );
+    }
+
+    #[test]
+    fn a_verbatim_canonical_parent_is_the_directory_that_was_asked_for() {
+        // `canonicalize` on Windows answers with a verbatim path; the parent
+        // as the client named it has no such prefix.
+        let canonical = windows_canonical_wire_form(r"\\?\C:\Users\u\proj").expect("a drive path");
+
+        assert_eq!(canonical, "/C:/Users/u/proj");
+        for lexical in ["/C:/Users/u/proj", "/c:/Users/u/proj"] {
+            assert!(
+                matches!(
+                    link_decision(lexical, Some(&canonical), "k"),
+                    ThroughLink::No
+                ),
+                "{lexical}"
+            );
+        }
+        assert!(matches!(
+            link_decision("/C:/Users/u/proj", Some("/C:/Users/u/real"), "k"),
+            ThroughLink::To(_)
+        ));
+        assert_eq!(
+            windows_wire_form(r"\\?\C:\Users\u\proj"),
+            None,
+            "a verbatim path itself has no wire form"
+        );
+    }
+
+    #[test]
     fn the_debug_form_of_a_looked_at_request_names_no_path() {
         let request = ResolvedRequest {
             shown: "/secret/place".to_owned(),
@@ -1898,10 +1978,22 @@ mod tests {
         assert!(!text.contains("secret") && !text.contains("hidden"));
     }
 
+    /// `path` with every link resolved, spelled as a client would name it:
+    /// without the verbatim prefix `canonicalize` gives on Windows, which has
+    /// no wire form (a listed path without one is never sent).
+    fn plain_canonical(path: &Path) -> PathBuf {
+        let canonical = fs::canonicalize(path).expect("canonical");
+        canonical
+            .to_str()
+            .and_then(|text| text.strip_prefix(r"\\?\"))
+            .filter(|rest| windows_wire_form(rest).is_some())
+            .map_or_else(|| canonical.clone(), PathBuf::from)
+    }
+
     #[test]
     fn a_root_that_is_no_longer_what_it_was_shown_as_is_not_listed() {
         let home = tempdir().expect("home");
-        let base = fs::canonicalize(home.path()).expect("canonical");
+        let base = plain_canonical(home.path());
         let file = base.join("f");
         let dir = base.join("d");
         fs::write(&file, b"x").expect("file");
@@ -1971,8 +2063,10 @@ mod tests {
         assert_eq!(listing.completeness, Completeness::Complete);
     }
 
+    // macOS's filesystem refuses a name that is not valid UTF-8 (EILSEQ), so
+    // there is no such file to skip there.
     #[test]
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     fn a_file_name_that_is_not_utf8_is_skipped() {
         use std::os::unix::ffi::OsStrExt;
 
@@ -2091,9 +2185,22 @@ mod tests {
     #[test]
     fn many_tiny_names_are_cut_by_the_record_cost_and_not_the_path_text() {
         let home = tempdir().expect("home");
-        let top = directory_of(home.path(), 10);
+        // As many files as keep the path text of the whole directory within
+        // what three entries are charged, whatever the length of the
+        // temporary directory's own path: a file's path is the directory's
+        // plus a separator and a four-byte name. Ten at most, which every
+        // short root reaches.
+        let top_len = u64::value_from(home.path().join("t").as_os_str().len()).expect("fits");
+        let file_len = top_len + 5;
+        let room = (2 * file_len + 3 * entry_record_bytes()) / file_len;
+        let count = usize::value_from(room.min(10)).expect("fits");
+        assert!(
+            count >= 4,
+            "a root this long ({top_len}) leaves nothing to cut"
+        );
+        let top = directory_of(home.path(), count);
         let listed = walk(&[&top]);
-        assert_eq!(listed.entries.len(), 11);
+        assert_eq!(listed.entries.len(), count + 1);
         let path_text: u64 = listed
             .entries
             .iter()
@@ -2103,7 +2210,7 @@ mod tests {
         let three = charged(&listed, 3);
         assert!(
             path_text <= three,
-            "the path text of all eleven ({path_text}) fits in {three}, so only the records cut"
+            "the path text of all of them ({path_text}) fits in {three}, so only the records cut"
         );
 
         let cut = walk_within(&top, three);

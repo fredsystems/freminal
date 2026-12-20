@@ -983,8 +983,11 @@ mod tests {
     #[cfg(unix)]
     fn a_deep_chain_of_new_directories_costs_one_identity_each_and_no_path_text() {
         const DEPTH: usize = 40;
+        // Short names keep the whole chain (40 components of at most 19 bytes
+        // and a separator) under macOS's 1024-byte path limit, below even a
+        // long temporary directory.
         let (_dir, mut transfer) = fresh();
-        let chain = vec!["d".repeat(50); DEPTH]
+        let chain = vec!["d".repeat(16); DEPTH]
             .iter()
             .enumerate()
             .map(|(n, part)| format!("{part}{n}"))

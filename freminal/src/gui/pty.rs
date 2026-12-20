@@ -5738,6 +5738,10 @@ mod tests {
     /// that copies a large old file whole, so the packet is partly applied and
     /// the program's output is being held back. The directory standing in for
     /// home, and the reply channel, are returned to keep them alive.
+    ///
+    /// Unix only: a delta needs an old file that qualifies as a basis, which
+    /// needs a link count, and no file qualifies elsewhere.
+    #[cfg(unix)]
     fn emulator_holding_a_large_delta() -> (
         TerminalEmulator,
         tempfile::TempDir,
@@ -5810,6 +5814,7 @@ mod tests {
         (emu, home, write_rx)
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_held_delta_stops_the_pty_read_arm_and_the_retry_that_finishes_it_publishes() {
         let (mut emu, _home, _write_rx) = emulator_holding_a_large_delta();
@@ -5858,6 +5863,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_end_of_the_program_fails_a_held_packet_and_applies_the_output_behind_it() {
         let (mut emu, home, _write_rx) = emulator_holding_a_large_delta();
@@ -5967,6 +5973,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn closing_the_input_channel_mid_transfer_deletes_the_staged_file_and_ends_the_thread() {
         let (emu, home, write_rx) = emulator_holding_a_large_delta();
@@ -6096,6 +6103,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_file_transfer_command_after_the_end_is_ignored_and_the_text_after_it_appears() {
         use freminal_common::buffer_states::window_manipulation::WindowManipulation;
@@ -6126,6 +6134,7 @@ mod tests {
         assert_eq!(emu.internal.handler.file_transfer_session_count(), 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_activity_pump_that_resumes_held_output_leaves_no_latch_for_a_later_retry() {
         let (mut emu, _home, _write_rx) = emulator_holding_a_large_delta();

@@ -4959,6 +4959,16 @@ is fixed or becomes a scheduled `102.CN` entry.
     *Fix:* store `reader_shutdown` before both Close-policy returns; test with a child that exits
     while a background job keeps writing. *Scheduling:* Task 199 (Wakeable PTY Reader,
     v0.13.4), which owns the reader's shutdown; not a file-transfer change.
+- **PR #673 CI and review (2026-12-20).**
+  - **102.C43 — Tests that assumed Linux (CI: 9 on macOS, 9 on Windows).** All 18 were test
+    assumptions; no production change. macOS: the temporary directory sits under the `/var`
+    link (tests now use a canonical home), `/proc` is Linux only, APFS refuses non-UTF-8 names,
+    the 1,024-byte path limit and the 1,023-byte link-target limit. Windows: rsync is never
+    offered (no link count), so held-delta and rsync expiry tests are `cfg(unix)`; a test sent a
+    native `C:\` path instead of the wire form; control characters cannot be in a name; and a
+    test used `canonicalize`'s verbatim `\\?\` path, which has no wire form (production strips
+    it; a portable pure-function test now pins that). Every gate carries its reason; the Linux
+    assertions are unchanged. *Done (2026-12-20).*
 - **Transfer benchmark (2026-12-20).** None existed. `benches/file_transfer_benches.rs`,
   group `bench_file_transfer`, drives the protocol through `handle_incoming_data` with a
   temporary home (4 MiB files, 4096-byte packets, setup untimed). First run (core 10, ASLR

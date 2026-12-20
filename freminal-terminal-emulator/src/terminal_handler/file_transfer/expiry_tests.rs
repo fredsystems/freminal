@@ -27,8 +27,10 @@ use freminal_common::{
     pty_write::PtyWrite,
 };
 
+use super::{FT_IDLE_EXPIRY, TerminalHandler, fs_read::wire_path};
+#[cfg(unix)]
 use super::{
-    FT_IDLE_EXPIRY, InputHold, TerminalHandler,
+    InputHold,
     rsync::{DeltaGenerator, Progress, SignatureParser},
 };
 use crate::ansi_components::osc_file_transfer::parse_file_transfer;
@@ -367,8 +369,9 @@ fn listed_file(len: usize) -> Streaming {
 }
 
 fn request_data(rig: &mut Streaming, extra: &str) {
+    // The wire form of the path: on Windows a native `C:\...` path is not one.
     let path = rig.home.path().join("data.bin");
-    let name = name_key(path.to_str().expect("a UTF-8 path"));
+    let name = name_key(&wire_path(&path).expect("a path with a wire form"));
     rig.feed(&format!("ac=file;id=r1;fid=d1;n={name}{extra}"));
 }
 
@@ -394,7 +397,10 @@ fn a_file_streaming_to_the_client_past_the_limit_is_not_dropped() {
     );
 }
 
+// A signature is only offered for a basis, which needs a link count: Windows
+// has none, so no file there qualifies.
 #[test]
+#[cfg(unix)]
 fn a_signature_streaming_to_the_client_past_the_limit_is_not_dropped() {
     let mut rig = Streaming::new();
     rig.feed("ac=send;id=s1");
@@ -423,7 +429,9 @@ fn a_signature_streaming_to_the_client_past_the_limit_is_not_dropped() {
     );
 }
 
+// Rsync is only offered on unix (see the signature test above).
 #[test]
+#[cfg(unix)]
 fn a_delta_applied_over_many_steps_past_the_limit_is_not_dropped() {
     let old = noise(8 << 20);
     let mut rig = Streaming::new();
@@ -462,7 +470,9 @@ fn a_delta_applied_over_many_steps_past_the_limit_is_not_dropped() {
     );
 }
 
+// Only an rsync transfer waits for a signature, and that is unix only.
 #[test]
+#[cfg(unix)]
 fn a_session_waiting_for_the_clients_signature_past_the_limit_is_dropped() {
     let mut rig = listed_file(4096);
     request_data(&mut rig, ";tt=rsync");
@@ -500,6 +510,7 @@ fn a_session_whose_reader_has_stopped_is_dropped_past_the_limit() {
 }
 
 /// The bytes of a `data` or `end_data` reply.
+#[cfg(unix)]
 fn packet_payload(raw: &[u8]) -> Option<Vec<u8>> {
     let text = String::from_utf8_lossy(raw);
     let body = text.strip_prefix("\x1b]5113;")?.strip_suffix("\x1b\\")?;
@@ -512,6 +523,7 @@ fn packet_payload(raw: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The delta that turns the file `signature` describes into `new`.
+#[cfg(unix)]
 fn delta_against(signature: &[u8], new: &[u8]) -> Vec<u8> {
     let mut parser = SignatureParser::new();
     parser.feed(signature).expect("feed the signature");
