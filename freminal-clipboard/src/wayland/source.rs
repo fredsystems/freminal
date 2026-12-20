@@ -69,8 +69,31 @@ pub fn offered_names(content: &ClipboardContent) -> Vec<String> {
     names
 }
 
-/// The bytes to write for a `send` request of `mime`, or `None` when that
-/// name is not one `content` was advertised under.
+/// What a send request is answered with, decided without touching the bytes.
+///
+/// The decision is cheap and made on the calling thread; the `STRING`
+/// conversion walks the whole text, so it waits in [`Self::Latin1`] for the
+/// send thread to do it.
+pub enum ServePlan {
+    /// These bytes, as stored.
+    Bytes(Arc<[u8]>),
+    /// This UTF-8 text converted to ISO Latin-1, if every character fits.
+    Latin1(Arc<[u8]>),
+}
+
+impl ServePlan {
+    /// The bytes to write, or `None` when the text has a character Latin-1
+    /// cannot carry. Does the conversion a [`Self::Latin1`] plan holds back.
+    pub fn into_bytes(self) -> Option<Arc<[u8]>> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            Self::Latin1(text) => utf8_to_latin1(&text).map(Arc::from),
+        }
+    }
+}
+
+/// The plan for a `send` request of `mime`, or `None` when that name is not one
+/// `content` was advertised under.
 ///
 /// A spelling of plain text is answered with the content's plain-text form,
 /// whichever spelling it was stored under; any other name with its own entry,
@@ -80,19 +103,22 @@ pub fn offered_names(content: &ClipboardContent) -> Vec<String> {
 /// character Latin-1 cannot carry the request is refused (`None`) rather than
 /// answered with UTF-8 bytes the name does not describe. Every other spelling
 /// of text is served as UTF-8, as stored.
-pub fn bytes_to_serve(content: &ClipboardContent, mime: &str) -> Option<Arc<[u8]>> {
+///
+/// The `STRING` conversion is not done here: [`ServePlan::Latin1`] holds it
+/// back for the caller to run (see [`ServePlan::into_bytes`]).
+pub fn plan_to_serve(content: &ClipboardContent, mime: &str) -> Option<ServePlan> {
     if !offered_names(content).iter().any(|name| name == mime) {
         return None;
     }
     let name = MimeType::new(mime).ok()?;
     if name.is_text_plain_spelling() {
-        let text = content.text_plain()?;
+        let text = Arc::clone(content.text_plain()?);
         if mime == "STRING" {
-            return utf8_to_latin1(text).map(Arc::from);
+            return Some(ServePlan::Latin1(text));
         }
-        Some(Arc::clone(text))
+        Some(ServePlan::Bytes(text))
     } else {
-        content.bytes_for(&name).cloned()
+        content.bytes_for(&name).cloned().map(ServePlan::Bytes)
     }
 }
 
@@ -359,6 +385,9 @@ fn wait_writable(file: &File, wait: Duration) -> Result<(), Errno> {
 /// place under `slots` closes the pipe without writing, which the reader sees
 /// as an empty paste.
 ///
+/// Only the offer check runs on the calling thread; a `STRING` conversion runs
+/// on the send thread, after the slot is taken.
+///
 /// The pipe's file descriptor is duplicated and `pipe` dropped here, on the
 /// calling thread: the toolkit's pipe wrapper is registered for an event
 /// loop's readiness handling and must not be written to or dropped from
@@ -371,7 +400,7 @@ pub fn serve(
     pipe: WritePipe,
     slots: &ThreadSlots,
 ) {
-    let Some(text) = content.and_then(|content| bytes_to_serve(&content, mime)) else {
+    let Some(plan) = content.and_then(|content| plan_to_serve(&content, mime)) else {
         // The format name is chosen by a program and is not logged.
         tracing::debug!(?kind, "guest clipboard refused a send request");
         return;
@@ -398,6 +427,15 @@ pub fn serve(
         .spawn(move || {
             // Held until the thread ends, however it ends.
             let _slot = slot;
+            // The conversion of `STRING` runs here, with the slot held, and
+            // text Latin-1 cannot carry closes the pipe without a write.
+            let Some(text) = plan.into_bytes() else {
+                tracing::debug!(
+                    ?kind,
+                    "guest clipboard text does not fit the requested format"
+                );
+                return;
+            };
             let bytes = text.len();
             let outcome = write_with_stall_timeout(fd, &text, SEND_STALL_TIMEOUT);
             match outcome {
@@ -421,6 +459,11 @@ mod tests {
     use std::thread;
 
     use super::*;
+
+    /// What a request for `mime` is served with, conversion included.
+    fn bytes_to_serve(content: &ClipboardContent, mime: &str) -> Option<Arc<[u8]>> {
+        plan_to_serve(content, mime)?.into_bytes()
+    }
 
     fn pipe() -> (PipeReader, OwnedFd) {
         let (reader, writer) = io::pipe().expect("pipe");
@@ -538,6 +581,21 @@ mod tests {
             aliases: Vec::new(),
         };
         assert_eq!(bytes_to_serve(&wide, "STRING"), None, "past U+00FF");
+        // The decision is made without converting: even text that cannot be
+        // converted gets a plan, and the conversion fails only when run.
+        assert!(matches!(
+            plan_to_serve(&wide, "STRING"),
+            Some(ServePlan::Latin1(_))
+        ));
+        assert!(
+            plan_to_serve(&wide, "STRING")
+                .and_then(ServePlan::into_bytes)
+                .is_none()
+        );
+        assert!(matches!(
+            plan_to_serve(&wide, "UTF8_STRING"),
+            Some(ServePlan::Bytes(_))
+        ));
         assert_eq!(
             bytes_to_serve(&wide, "text/plain").map(|bytes| bytes.to_vec()),
             Some("price \u{20ac}5".as_bytes().to_vec())
@@ -573,6 +631,14 @@ mod tests {
     }
 
     // -- local copies ------------------------------------------------------
+
+    /// Content held under the `STRING` name alone.
+    fn string_entry(value: &str) -> Arc<ClipboardContent> {
+        Arc::new(ClipboardContent {
+            entries: vec![entry("STRING", value.as_bytes())],
+            aliases: Vec::new(),
+        })
+    }
 
     fn text(value: &str) -> Arc<ClipboardContent> {
         Arc::new(ClipboardContent::from_text(value))
@@ -865,11 +931,15 @@ mod tests {
     }
 
     /// Waits until a write to `fd` would block because its pipe is full.
+    ///
+    /// A full pipe is the absence of an event, so this asks the kernel with a
+    /// bounded `poll`: while the pipe has room the call returns at once, and
+    /// when it stays unwritable for the whole interval the pipe is full.
     fn wait_until_full(fd: &OwnedFd) {
         let give_up = Instant::now() + Duration::from_secs(10);
         loop {
             let mut fds = [PollFd::new(fd.as_fd(), PollFlags::POLLOUT)];
-            poll(&mut fds, PollTimeout::ZERO).expect("poll");
+            poll(&mut fds, PollTimeout::from(20_u8)).expect("poll");
             let writable = fds[0]
                 .revents()
                 .is_some_and(|events| events.contains(PollFlags::POLLOUT));
@@ -877,7 +947,6 @@ mod tests {
                 return;
             }
             assert!(Instant::now() < give_up, "the pipe never filled");
-            thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -961,11 +1030,10 @@ mod tests {
     /// back only after it has closed the pipe, so the reader can see end of
     /// file first.
     fn wait_for_active(slots: &ThreadSlots, expected: usize) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while slots.active() != expected && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(slots.active(), expected);
+        assert_eq!(
+            slots.wait_for_active(expected, Duration::from_secs(10)),
+            expected
+        );
     }
 
     #[test]
@@ -980,6 +1048,37 @@ mod tests {
             &slots(),
         );
         assert_eq!(received.join().expect("reader"), "héllo".as_bytes());
+    }
+
+    #[test]
+    fn serve_converts_string_to_latin1_on_the_send_thread_and_releases_its_slot() {
+        let slots = slots();
+        let (reader, pipe) = write_pipe();
+        let received = read_all(reader);
+        serve(
+            SelectionKind::Clipboard,
+            "STRING",
+            Some(string_entry("na\u{ef}ve")),
+            pipe,
+            &slots,
+        );
+        assert_eq!(received.join().expect("reader"), b"na\xefve");
+        wait_for_active(&slots, 0);
+    }
+
+    #[test]
+    fn serve_closes_the_pipe_unwritten_for_string_text_latin1_cannot_carry() {
+        let slots = slots();
+        let (reader, pipe) = write_pipe();
+        serve(
+            SelectionKind::Clipboard,
+            "STRING",
+            Some(string_entry("日本")),
+            pipe,
+            &slots,
+        );
+        assert_eq!(read_all(reader).join().expect("reader"), Vec::<u8>::new());
+        wait_for_active(&slots, 0);
     }
 
     #[test]

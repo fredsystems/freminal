@@ -527,6 +527,20 @@ fn log_read(kind: SelectionKind, result: &ReadResult) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn debug_output_of_a_read_result_shows_no_payload() {
+        let result = ReadResult {
+            bytes: b"SECRETTEXT".to_vec(),
+            end: ReadEnd::Complete,
+        };
+        let shown = format!("{result:?}{result:#?}");
+        assert!(shown.contains("<10 bytes>"), "the length is shown");
+        let leaked = ["SECRETTEXT", "83, 69, 67"]
+            .iter()
+            .any(|marker| shown.contains(marker));
+        assert!(!leaked, "clipboard content appeared in the Debug output");
+    }
+
     use std::io::{PipeWriter, Write};
     use std::os::fd::BorrowedFd;
     use std::sync::Mutex;

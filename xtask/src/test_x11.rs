@@ -140,6 +140,20 @@ fn require_xvfb_run() -> Result<()> {
     )
 }
 
+/// The stages of one run, in order.
+///
+/// These are the stages `test-wayland` uses, except that without coverage the
+/// build stage is dropped: its only purpose is the instrumented build, and the
+/// plain run (nextest) builds the test itself, so running it would compile the
+/// test a second time under `cargo llvm-cov`.
+fn stages(coverage: CoverageMode) -> Vec<Phase> {
+    phases(coverage)
+        .iter()
+        .copied()
+        .filter(|phase| coverage == CoverageMode::On || *phase != Phase::Build)
+        .collect()
+}
+
 /// Run the live X11 clipboard test under `xvfb-run`.
 ///
 /// Fails if `xvfb-run` is missing, or if the test run fails. With
@@ -151,7 +165,7 @@ pub fn test_x11(coverage: CoverageMode) -> Result<()> {
     let root = workspace_root()?;
     let report = lcov_path(root);
 
-    for phase in phases(coverage) {
+    for phase in stages(coverage) {
         match phase {
             Phase::DiscardOldReport => discard_report(&report)?,
             Phase::Build => {
@@ -203,7 +217,7 @@ fn run_live_test(coverage: CoverageMode, root: &Path, interrupted: &AtomicBool) 
 #[cfg(test)]
 mod tests {
     use super::{
-        build_command, lcov_path, test_command, xvfb_run_args, CoverageMode, GATE, XVFB_RUN,
+        build_command, lcov_path, stages, test_command, xvfb_run_args, CoverageMode, GATE, XVFB_RUN,
     };
     use std::path::Path;
 
@@ -272,6 +286,36 @@ mod tests {
             .find(|(name, _)| *name == GATE)
             .map(|(_, value)| value);
         assert_eq!(gate, Some(None), "the gate is removed, not set");
+    }
+
+    #[test]
+    fn without_coverage_only_the_run_happens_and_no_llvm_cov_command_is_built() {
+        use crate::wayland_test::Phase;
+        assert_eq!(stages(CoverageMode::Off), [Phase::Run]);
+        let plain = argv(&test_command(
+            CoverageMode::Off,
+            Path::new("/work/freminal"),
+        ));
+        assert!(
+            !plain.iter().any(|arg| arg.contains("llvm-cov")),
+            "{plain:?}"
+        );
+        assert!(plain.contains(&"nextest".to_owned()));
+    }
+
+    #[test]
+    fn with_coverage_the_build_comes_before_the_run_and_the_report_last() {
+        use crate::wayland_test::Phase;
+        assert_eq!(
+            stages(CoverageMode::On),
+            [
+                Phase::DiscardOldReport,
+                Phase::Build,
+                Phase::CleanProfiles,
+                Phase::Run,
+                Phase::Report
+            ]
+        );
     }
 
     #[test]

@@ -202,8 +202,6 @@ fn cap_text(mut text: String, cap: usize, kind: SelectionKind) -> String {
 mod tests {
     use std::sync::mpsc::Sender;
     use std::sync::{Condvar, Mutex};
-    use std::thread;
-    use std::time::Instant;
 
     use super::*;
     use crate::completion::probe::WakeProbe;
@@ -252,22 +250,34 @@ mod tests {
         (Arc::new(CompletionQueue::new(waker)), probe)
     }
 
-    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !done() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            thread::sleep(Duration::from_millis(5));
-        }
+    /// Waits for the reader's workers to drop to `expected`, woken by each
+    /// worker's exit.
+    fn wait_for_workers(reader: &ThreadedReader, expected: usize, what: &str) {
+        assert_eq!(
+            reader
+                .workers
+                .wait_for_active(expected, Duration::from_secs(10)),
+            expected,
+            "timed out waiting for {what}"
+        );
     }
 
     /// Waits until `count` completions have arrived and returns them.
-    fn take_completions(queue: &CompletionQueue, count: usize) -> Vec<CompletedRead> {
+    fn take_completions(
+        queue: &CompletionQueue,
+        probe: &WakeProbe,
+        count: usize,
+    ) -> Vec<CompletedRead> {
         let mut got = Vec::new();
-        wait_until("completions", || {
+        loop {
             got.extend(queue.take());
-            got.len() >= count
-        });
-        got
+            if got.len() >= count {
+                return got;
+            }
+            // Each completion wakes the probe after it is queued, so a wake
+            // that arrives before this wait is kept rather than lost.
+            probe.wait_for_wake();
+        }
     }
 
     /// A reader whose reads answer at once with `answer`.
@@ -290,26 +300,28 @@ mod tests {
         let (queue, probe) = counting_queue();
         let reader = instant_reader(|| Ok("hello".to_owned()), READ_CAP);
         reader.start(SelectionKind::Primary, ReadToken(7), &queue);
+        // The wake follows the completion being queued, so after it the
+        // completion is there to take.
+        probe.wait_for_wake();
         assert_eq!(
-            take_completions(&queue, 1),
+            queue.take(),
             vec![CompletedRead {
                 token: ReadToken(7),
                 kind: SelectionKind::Primary,
                 outcome: ReadOutcome::Text("hello".to_owned()),
             }]
         );
-        probe.wait_for_wake();
         assert_eq!(probe.count(), 1);
     }
 
     #[test]
     fn errors_map_as_they_do_on_the_synchronous_path() {
-        let (queue, _) = counting_queue();
+        let (queue, probe) = counting_queue();
         let empty = instant_reader(|| Err(arboard::Error::ContentNotAvailable), READ_CAP);
         empty.start(SelectionKind::Clipboard, ReadToken(1), &queue);
         let failed = instant_reader(|| Err(arboard::Error::ClipboardOccupied), READ_CAP);
         failed.start(SelectionKind::Clipboard, ReadToken(2), &queue);
-        let mut done = take_completions(&queue, 2);
+        let mut done = take_completions(&queue, &probe, 2);
         done.sort_by_key(|read| read.token.0);
         assert_eq!(done[0].outcome, ReadOutcome::Empty);
         assert_eq!(
@@ -320,7 +332,7 @@ mod tests {
 
     #[test]
     fn a_panicking_read_completes_as_a_failure_and_returns_its_slot() {
-        let (queue, _) = counting_queue();
+        let (queue, probe) = counting_queue();
         let reader = ThreadedReader::with_limits(
             Arc::new(|_kind: SelectionKind| -> Result<String, arboard::Error> {
                 panic!("the read fails")
@@ -331,10 +343,10 @@ mod tests {
         );
         reader.start(SelectionKind::Clipboard, ReadToken(1), &queue);
         assert_eq!(
-            take_completions(&queue, 1)[0].outcome,
+            take_completions(&queue, &probe, 1)[0].outcome,
             ReadOutcome::Failed(ClipboardError::Backend(BackendFailure::Other))
         );
-        wait_until("the slot", || reader.workers.active() == 0);
+        wait_for_workers(&reader, 0, "the slot");
     }
 
     // -- the size cap ------------------------------------------------------
@@ -367,11 +379,11 @@ mod tests {
 
     #[test]
     fn a_completed_read_is_capped() {
-        let (queue, _) = counting_queue();
+        let (queue, probe) = counting_queue();
         let reader = instant_reader(|| Ok("héllo wörld".to_owned()), 2);
         reader.start(SelectionKind::Clipboard, ReadToken(1), &queue);
         assert_eq!(
-            take_completions(&queue, 1)[0].outcome,
+            take_completions(&queue, &probe, 1)[0].outcome,
             ReadOutcome::Text("h".to_owned())
         );
     }
@@ -417,7 +429,7 @@ mod tests {
 
     #[test]
     fn a_read_nobody_answers_times_out_and_its_late_answer_is_dropped() {
-        let (queue, _) = counting_queue();
+        let (queue, probe) = counting_queue();
         let gate = Gate::new();
         let (fire, wait) = manual_deadline();
         let reader =
@@ -427,7 +439,7 @@ mod tests {
         // deadline has not fired.
         assert_eq!(queue.take(), Vec::<CompletedRead>::new());
         fire.send(()).expect("fire");
-        let done = take_completions(&queue, 1);
+        let done = take_completions(&queue, &probe, 1);
         assert_eq!(
             done[0].outcome,
             ReadOutcome::Failed(ClipboardError::TimedOut)
@@ -439,18 +451,18 @@ mod tests {
         // its slot until it has sent that answer, so once the slot is back it
         // has provably finished.
         gate.release(1);
-        wait_until("the late worker to exit", || reader.workers.active() == 0);
+        wait_for_workers(&reader, 0, "the late worker to exit");
         assert!(queue.take().is_empty(), "the late answer was delivered");
 
         // The next read, with another token, gets only its own answer, and
         // each request is completed exactly once.
         reader.start(SelectionKind::Clipboard, ReadToken(2), &queue);
         gate.release(1);
-        let after = take_completions(&queue, 1);
+        let after = take_completions(&queue, &probe, 1);
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].token, ReadToken(2));
         assert_eq!(after[0].outcome, ReadOutcome::Text("ok".to_owned()));
-        wait_until("the second worker to exit", || reader.workers.active() == 0);
+        wait_for_workers(&reader, 0, "the second worker to exit");
         assert_eq!(queue.take(), Vec::<CompletedRead>::new());
     }
 
@@ -458,7 +470,7 @@ mod tests {
 
     #[test]
     fn reads_over_the_worker_cap_complete_at_once_without_a_thread() {
-        let (queue, _) = counting_queue();
+        let (queue, probe) = counting_queue();
         let gate = Gate::new();
         let (fire, wait) = manual_deadline();
         let reader = ThreadedReader::with_limits(gate.read_fn(), wait, READ_CAP, 2);
@@ -467,7 +479,7 @@ mod tests {
         // Both are abandoned; their workers stay blocked and keep their slots.
         fire.send(()).expect("fire");
         fire.send(()).expect("fire");
-        let first = take_completions(&queue, 2);
+        let first = take_completions(&queue, &probe, 2);
         assert!(
             first
                 .iter()
@@ -489,19 +501,17 @@ mod tests {
 
         // Once the stranded workers exit, reads are accepted again.
         gate.release(2);
-        wait_until("the stranded workers to exit", || {
-            reader.workers.active() == 0
-        });
+        wait_for_workers(&reader, 0, "the stranded workers to exit");
         reader.start(SelectionKind::Clipboard, ReadToken(4), &queue);
         gate.release(1);
-        let again = take_completions(&queue, 1);
+        let again = take_completions(&queue, &probe, 1);
         assert_eq!(again[0].token, ReadToken(4));
         assert_eq!(again[0].outcome, ReadOutcome::Text("ok".to_owned()));
     }
 
     #[test]
     fn one_exited_worker_frees_exactly_one_place() {
-        let (queue, _) = counting_queue();
+        let (queue, probe) = counting_queue();
         let gate = Gate::new();
         let (fire, wait) = manual_deadline();
         let reader = ThreadedReader::with_limits(gate.read_fn(), wait, READ_CAP, 2);
@@ -509,9 +519,9 @@ mod tests {
         reader.start(SelectionKind::Clipboard, ReadToken(2), &queue);
         fire.send(()).expect("fire");
         fire.send(()).expect("fire");
-        let _ = take_completions(&queue, 2);
+        let _ = take_completions(&queue, &probe, 2);
         gate.release(1);
-        wait_until("one worker to exit", || reader.workers.active() == 1);
+        wait_for_workers(&reader, 1, "one worker to exit");
         // One place is free: this read gets a worker, and waits for an answer
         // nobody has given and a deadline nobody has fired. The next is
         // refused.
@@ -529,8 +539,8 @@ mod tests {
         assert_eq!(reader.workers.active(), 2);
         // Let everything finish so no thread outlives the test blocked.
         gate.release(2);
-        let third = take_completions(&queue, 1);
+        let third = take_completions(&queue, &probe, 1);
         assert_eq!(third[0].token, ReadToken(3));
-        wait_until("all workers to exit", || reader.workers.active() == 0);
+        wait_for_workers(&reader, 0, "all workers to exit");
     }
 }

@@ -3997,6 +3997,28 @@ a scheduled `146.CN` entry.
     `check-docs`, `check-windows`, `check-macos`, `vt check`, changelog, `lint-markdown`, fmt,
     `test-wayland`, `test-x11`, fuzz-replay; unsafe scan unchanged. Callgrind flat against
     146.21 (largest: `ex_mixed` replica +0.46%).
+- **146.C13 — PR #667 second review round.**
+  - *Surface:* four CodeRabbit threads on the 146.C12 push and one CodeQL alert.
+  - *Items:* S1 (…8908) the Wayland `STRING` conversion runs on the main thread before the
+    send-slot check; S2 (…8915) contention on `OpenClipboard` also fails with error 5
+    (clipboard-win 5.5.0 returns the last attempt's error unchanged), so the startup probe can
+    pick the fallback for a whole session. Fix: no startup probe. arboard calls the same
+    `OpenClipboard`, so falling back cannot help a refused window station; each operation
+    reports its own failure. S3 (…8917) derived `Debug` on `Answer` / `PairAnswer` prints
+    clipboard bytes, plus a sweep of `freminal-clipboard` for other payload-holding derived
+    `Debug`; S4 (…8918) plain `test-x11` runs an instrumented build; S5 CodeQL
+    `rust/cleartext-logging` at `window_manipulation.rs:733`.
+  - *Verification:* tests per item; full gate; `test-x11` plain and `--coverage`;
+    `test-wayland`; callgrind flat.
+  - *Scheduling:* this task, before the PR merges.
+  - **Done (2026-12-20).** S1–S5 as above; S6 (found in review): test waits in
+    `freminal-clipboard` no longer poll with sleeps (`ThreadSlots` notifies a condvar on
+    release; probes and socket polls elsewhere). The live Windows test still asserts
+    `BackendKind::Windows`; a denied open fails each operation after five bounded attempts.
+    Gate: `cargo xtask test` (16,226), clippy, machete, `cargo deny check`, `check-docs`,
+    `check-windows`, `check-macos`, `vt check`, changelog, `lint-markdown`, fmt, `test-x11`
+    plain and `--coverage`, `test-wayland`, fuzz-replay; unsafe scan unchanged; callgrind
+    identical to 146.C12.
 
 ## Task 185 — Layout Picker (stub, v0.13.3)
 

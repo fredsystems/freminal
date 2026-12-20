@@ -727,12 +727,10 @@ mod tests {
             shown.contains("2 types, 12 bytes, 1 aliases"),
             "the counts summary is missing from the Debug output"
         );
-        for secret in ["SECRET", "secret", "alias/name", "other"] {
-            assert!(
-                !shown.contains(secret),
-                "the marker {secret:?} leaked into the Debug output"
-            );
-        }
+        let leaked = ["SECRET", "secret", "alias/name", "other"]
+            .into_iter()
+            .any(|marker| shown.contains(marker));
+        assert!(!leaked, "a secret marker appeared in the Debug output");
     }
 
     #[test]

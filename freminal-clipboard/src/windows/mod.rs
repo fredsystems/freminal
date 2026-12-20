@@ -35,18 +35,17 @@ impl WindowsBackend {
 
     /// A backend that calls `waker` after each completed read.
     ///
-    /// # Errors
-    ///
-    /// [`ClipboardError::Unavailable`] when the process has no access to the
-    /// clipboard of its window station.
-    fn start(waker: Waker) -> Result<Self, ClipboardError> {
-        if !ops::is_reachable() {
-            tracing::warn!("the Windows clipboard cannot be reached from this process");
-            return Err(ClipboardError::Unavailable);
-        }
-        Ok(Self {
+    /// Starting does not open the clipboard. A probe could not tell a window
+    /// station that refuses the process from a clipboard another program holds
+    /// at that moment: both fail `OpenClipboard` with `ERROR_ACCESS_DENIED`,
+    /// and the error of the last attempt is returned unchanged. A wrong guess
+    /// would lose the backend for the whole session, and falling back to
+    /// arboard could not help a refused window station anyway, since it calls
+    /// the same `OpenClipboard`. Each operation reports its own failure.
+    fn start(waker: Waker) -> Self {
+        Self {
             completed: Arc::new(CompletionQueue::new(waker)),
-        })
+        }
     }
 
     /// Only the ordinary clipboard exists on Windows.
@@ -115,14 +114,19 @@ impl WindowsBackend {
 impl Clipboard {
     /// Builds the Windows clipboard backend.
     ///
+    /// Starting opens nothing, so this does not fail today; it returns a
+    /// `Result` so a caller keeps its fallback to [`Clipboard::arboard`] for
+    /// any failure a later version reports. Whether the clipboard can be
+    /// opened is not decided here: each operation reports its own failure
+    /// (for example [`BackendFailure::Occupied`]).
+    ///
     /// # Errors
     ///
-    /// [`ClipboardError::Unavailable`] when the process cannot reach the
-    /// clipboard. Callers are expected to fall back to [`Clipboard::arboard`].
+    /// None at present.
     pub fn windows(waker: Waker) -> Result<Self, ClipboardError> {
         let (shared_waker, backend_waker) = crate::share_waker(waker);
         Ok(Self::from_backend(
-            Backend::Windows(WindowsBackend::start(backend_waker)?),
+            Backend::Windows(WindowsBackend::start(backend_waker)),
             shared_waker,
         ))
     }

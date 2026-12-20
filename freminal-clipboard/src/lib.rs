@@ -515,6 +515,28 @@ impl Clipboard {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn debug_output_of_a_read_outcome_and_a_completed_read_shows_no_payload() {
+        let text = ReadOutcome::Text("SECRETTEXT".to_owned());
+        let bytes = ReadOutcome::Bytes(Arc::from(&b"SECRETTEXT"[..]));
+        let completed = CompletedRead {
+            token: ReadToken(1),
+            kind: SelectionKind::Clipboard,
+            outcome: text.clone(),
+        };
+        for shown in [
+            format!("{text:?}{text:#?}"),
+            format!("{bytes:?}{bytes:#?}"),
+            format!("{completed:?}{completed:#?}"),
+        ] {
+            assert!(shown.contains("<10 bytes>"), "the length is shown");
+            let leaked = ["SECRETTEXT", "83, 69, 67"]
+                .iter()
+                .any(|marker| shown.contains(marker));
+            assert!(!leaked, "clipboard content appeared in the Debug output");
+        }
+    }
+
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 

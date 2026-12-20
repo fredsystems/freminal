@@ -1,6 +1,7 @@
 //! What this process owns of a selection, and how a request for it is
 //! answered. The decision is pure; the owner thread performs it.
 
+use std::fmt;
 use std::sync::Arc;
 
 use x11rb::CURRENT_TIME;
@@ -47,13 +48,25 @@ pub const fn is_older(time: u32, than: u32) -> bool {
 pub const MAX_MULTIPLE_PAIRS: usize = 32;
 
 /// One answered pair of a `MULTIPLE` request.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct PairAnswer {
     /// The target the requestor asked for, and the property it named.
     pub target: Atom,
     pub property: Atom,
     /// What to write to `property`, or `None` when the pair is refused.
     pub answer: Answer,
+}
+
+// Hand-written so that logging a pair never prints clipboard content: the
+// answer's own `Debug` shows a byte count, and this adds only atoms.
+impl fmt::Debug for PairAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PairAnswer")
+            .field("target", &self.target)
+            .field("property", &self.property)
+            .field("answer", &self.answer)
+            .finish()
+    }
 }
 
 /// The (target, property) pairs of a `MULTIPLE` request's property value, or
@@ -105,7 +118,7 @@ pub fn answer_multiple(
 }
 
 /// How a `SelectionRequest` is answered.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum Answer {
     /// The atoms of every offered name, then `TARGETS` and `TIMESTAMP`.
     Targets(Vec<Atom>),
@@ -115,6 +128,23 @@ pub enum Answer {
     Data { type_: Atom, bytes: Arc<[u8]> },
     /// The request is not served: the requestor is told the conversion failed.
     Refuse,
+}
+
+// Hand-written so that logging an answer never prints clipboard content: data
+// shows its type atom and its length only.
+impl fmt::Debug for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Targets(atoms) => f.debug_tuple("Targets").field(atoms).finish(),
+            Self::Timestamp(time) => f.debug_tuple("Timestamp").field(time).finish(),
+            Self::Data { type_, bytes } => f
+                .debug_struct("Data")
+                .field("type_", type_)
+                .field("bytes", &format_args!("<{} bytes>", bytes.len()))
+                .finish(),
+            Self::Refuse => f.write_str("Refuse"),
+        }
+    }
 }
 
 /// Decides how a request for `target`, made at `request_time`, is answered.
@@ -170,6 +200,36 @@ mod tests {
         save_targets: None,
     };
     const SAVE_TARGETS: Atom = 103;
+
+    #[test]
+    fn debug_output_of_a_data_answer_and_a_pair_answer_shows_no_payload() {
+        let secret: Arc<[u8]> = Arc::from(&b"SECRETPAYLOAD"[..]);
+        let data = Answer::Data {
+            type_: 77,
+            bytes: Arc::clone(&secret),
+        };
+        let pair = PairAnswer {
+            target: 5,
+            property: 6,
+            answer: Answer::Data {
+                type_: 77,
+                bytes: secret,
+            },
+        };
+        // `S` is 83 and `E` is 69: the byte-list form of the payload.
+        let markers = ["SECRETPAYLOAD", "83, 69, 67", "[83", "83,\n"];
+        for shown in [
+            format!("{data:?}"),
+            format!("{data:#?}"),
+            format!("{pair:?}"),
+            format!("{pair:#?}"),
+        ] {
+            assert!(shown.contains("<13 bytes>"), "the length is shown");
+            assert!(shown.contains("77"), "the type atom is shown");
+            let leaked = markers.iter().any(|marker| shown.contains(marker));
+            assert!(!leaked, "clipboard bytes appeared in the Debug output");
+        }
+    }
 
     fn mime(name: &str) -> MimeType {
         MimeType::new(name).expect("valid mime type")

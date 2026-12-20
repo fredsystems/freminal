@@ -17,8 +17,7 @@ use clipboard_win::{Clipboard as OpenClipboard, EnumFormats, ErrorCode, options,
 use crate::windows_formats::{
     CF_UNICODETEXT, HTML_FORMAT_NAME, MAX_LISTED_FORMATS, REGISTERED_FORMAT_FIRST,
     REGISTERED_FORMAT_LAST, RegistrationBudget, ResolvedPart, WindowsFormat, WritePart,
-    check_read_size, format_for_mime, list_formats, open_failure_means_unreachable, plan_write,
-    resolve_write_parts, strip_cf_html,
+    check_read_size, format_for_mime, list_formats, plan_write, resolve_write_parts, strip_cf_html,
 };
 use crate::{BackendFailure, ClipboardContent, ClipboardError, MimeType, ReadOutcome};
 
@@ -45,24 +44,6 @@ fn open() -> Result<OpenClipboard, ClipboardError> {
         log_os_failure("open", &error);
         ClipboardError::Backend(BackendFailure::Occupied)
     })
-}
-
-/// Whether the clipboard can be reached at all from this process.
-///
-/// Found by opening it, with the usual attempts, and closing it at once. It
-/// cannot be reached when the window station refuses the open (access denied).
-/// Any other failure, such as another program holding the clipboard, is a
-/// problem of one operation and leaves the backend usable: later operations
-/// report their own errors. The clipboard's sequence number is no guide: it is
-/// zero in a session where nothing has been copied yet.
-pub fn is_reachable() -> bool {
-    match OpenClipboard::new_attempts(OPEN_ATTEMPTS) {
-        Ok(_closed_on_drop) => true,
-        Err(error) => {
-            log_os_failure("probe", &error);
-            !open_failure_means_unreachable(error.raw_code())
-        }
-    }
 }
 
 /// The id Windows reports for the registered format `name`, found among the

@@ -106,7 +106,9 @@ pub enum ArboardReason {
     GuestFailed,
     /// The X11 backend could not start, and arboard is the fallback.
     X11Failed,
-    /// The Windows backend could not start, and arboard is the fallback.
+    /// The Windows backend reported a failure on starting, and arboard is the
+    /// fallback. (It opens nothing at start, so a refused or busy clipboard
+    /// shows up in the operation that meets it instead.)
     WindowsFailed,
     /// The macOS backend could not start, and arboard is the fallback.
     MacosFailed,

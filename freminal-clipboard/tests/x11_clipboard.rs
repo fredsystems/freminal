@@ -19,8 +19,11 @@
 #[cfg(test)]
 mod live {
 
-    use std::sync::Arc;
+    use std::os::fd::AsFd;
+    use std::sync::{Arc, Condvar, Mutex, PoisonError};
     use std::time::{Duration, Instant};
+
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
     use x11rb::connection::Connection;
     use x11rb::protocol::Event;
@@ -54,8 +57,55 @@ mod live {
         MimeType::new(name).expect("valid mime type")
     }
 
+    /// A count of the wakes the clipboards have made, with a signal for each.
+    /// Every clipboard of the scenario shares it, so a wait for one read is
+    /// woken by any, and checks its own token.
+    struct Wakes {
+        count: Mutex<u64>,
+        woken: Condvar,
+    }
+
+    static WAKES: Wakes = Wakes {
+        count: Mutex::new(0),
+        woken: Condvar::new(),
+    };
+
+    impl Wakes {
+        fn wake(&self) {
+            *self.count.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+            self.woken.notify_all();
+        }
+
+        fn seen(&self) -> u64 {
+            *self.count.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        /// Blocks until a wake after `seen`, or `limit` passes.
+        fn wait_after(&self, seen: u64, limit: Duration) {
+            let guard = self.count.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = self
+                .woken
+                .wait_timeout_while(guard, limit, |count| *count == seen)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
     fn clipboard() -> Clipboard {
-        Clipboard::x11(Box::new(|| {})).expect("an X11 clipboard on $DISPLAY")
+        Clipboard::x11(Box::new(|| WAKES.wake())).expect("an X11 clipboard on $DISPLAY")
+    }
+
+    /// The next event on `conn`, or `None` when none comes by `deadline`.
+    /// Waits on the connection's socket instead of polling.
+    fn next_event(conn: &RustConnection, deadline: Instant) -> Option<Event> {
+        loop {
+            if let Some(event) = conn.poll_for_event().expect("event") {
+                return Some(event);
+            }
+            let left = deadline.checked_duration_since(Instant::now())?;
+            let mut fds = [PollFd::new(conn.stream().as_fd(), PollFlags::POLLIN)];
+            let wait = PollTimeout::try_from(left).unwrap_or(PollTimeout::MAX);
+            poll(&mut fds, wait).expect("poll the X connection");
+        }
     }
 
     /// A pattern whose every window of 251 bytes differs, so a dropped, repeated
@@ -83,13 +133,17 @@ mod live {
     fn finish(clipboard: &mut Clipboard, token: ReadToken) -> ReadOutcome {
         let deadline = Instant::now() + PATIENCE;
         loop {
+            // Read before looking, so a wake that lands in between is seen.
+            let seen = WAKES.seen();
             for done in clipboard.take_completed() {
                 if done.token == token {
                     return done.outcome;
                 }
             }
-            assert!(Instant::now() < deadline, "read {token:?} never completed");
-            std::thread::sleep(Duration::from_millis(5));
+            let left = deadline
+                .checked_duration_since(Instant::now())
+                .unwrap_or_else(|| panic!("read {token:?} never completed"));
+            WAKES.wait_after(seen, left);
         }
     }
 
@@ -122,11 +176,12 @@ mod live {
             if &got == expected {
                 return;
             }
+            // Each attempt is a full round trip to the other client, which is
+            // all the pacing the retry needs.
             assert!(
                 Instant::now() < deadline,
                 "never saw {expected:?}, last saw {got:?}"
             );
-            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -330,9 +385,8 @@ mod live {
         conn.flush().expect("flush");
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            assert!(Instant::now() < deadline, "the copy never answered");
-            match conn.poll_for_event().expect("event") {
-                Some(Event::SelectionNotify(done)) if done.requestor == window => {
+            match next_event(conn, deadline).expect("the copy never answered") {
+                Event::SelectionNotify(done) if done.requestor == window => {
                     assert_ne!(done.property, 0, "the copy refused the manager");
                     let reply = conn
                         .get_property(true, window, property, AtomEnum::ANY, 0, 1 << 20)
@@ -341,8 +395,7 @@ mod live {
                         .expect("reply");
                     return reply.value;
                 }
-                Some(_) => {}
-                None => std::thread::sleep(Duration::from_millis(2)),
+                _ => {}
             }
         }
     }
@@ -396,9 +449,9 @@ mod live {
                 .expect("owner");
             ready_tx.send(()).expect("ready");
             let deadline = Instant::now() + Duration::from_secs(20);
-            while Instant::now() < deadline {
-                match conn.poll_for_event().expect("event") {
-                    Some(Event::SelectionRequest(request)) if request.target == save_targets => {
+            while let Some(event) = next_event(&conn, deadline) {
+                match event {
+                    Event::SelectionRequest(request) if request.target == save_targets => {
                         let listed = manager_convert(&conn, window, property, clipboard, targets);
                         let listed_save_targets = listed
                             .as_chunks::<4>()
@@ -422,8 +475,7 @@ mod live {
                             listed_save_targets,
                         });
                     }
-                    Some(_) => {}
-                    None => std::thread::sleep(Duration::from_millis(2)),
+                    _ => {}
                 }
             }
             None
