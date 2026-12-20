@@ -13,7 +13,7 @@
 //! Invariants asserted: a serialised reply is printable ASCII (so no control
 //! byte can end or inject into the OSC that frames it), starts with `5113;ac=`,
 //! carries no `=` padding in any value, and parses back as a command. A
-//! command's `Debug` output never contains the bytes of its name or data.
+//! command's `Debug` output depends on the length of its name, not its bytes.
 //!
 //! The target touches no files: the parser and the serialiser are pure.
 
@@ -117,11 +117,20 @@ fn build_reply(data: &[u8]) -> Option<FtReply> {
 fuzz_target!(|data: &[u8]| {
     if let Some(command) = parse_file_transfer(data) {
         let shown = format!("{command:?} {command:#?}");
-        if let FtName::Valid(name) = &command.name
-            && name.len() >= 16
-        {
-            assert!(
-                !shown.contains(name.as_str()),
+        // Debug shows a name only as its length: the same command with a
+        // different name of the same length prints identically. Comparing the
+        // two avoids matching the name's text against fields Debug prints.
+        if let FtName::Valid(name) = &command.name {
+            let filler = if name.bytes().all(|b| b == b'a') {
+                'b'
+            } else {
+                'a'
+            };
+            let mut other = command.clone();
+            other.name = FtName::Valid(filler.to_string().repeat(name.len()));
+            assert_eq!(
+                shown,
+                format!("{other:?} {other:#?}"),
                 "a name reached Debug output"
             );
         }
