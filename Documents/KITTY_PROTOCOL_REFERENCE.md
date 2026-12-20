@@ -3111,6 +3111,11 @@ Security and trust boundary:
 - **A `send` reply to `file` omits `n` and `sz`** (kitty adds the local absolute path and
   the existing size) so no local path leaks.
 - **Every listing failure is `ENOENT:Does not exist`**; kitty varies the code.
+- **rsync is offered only for an existing file of at least 64 KiB** (kitty offers it for any
+  existing file). A smaller file gets a plain `STARTED` without `tt=rsync` and the client sends
+  the new content whole, which the specification allows. A small file's signature has tiny
+  blocks whose hashes could be brute-forced offline to recover its content, and a cancelled
+  transfer leaves no trace. The size is read from the opened file, not a separate stat.
 
 Caps and resources:
 

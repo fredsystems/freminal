@@ -54,6 +54,15 @@ use super::session::SignatureJob;
 /// `EINVAL` for each one past the limit and nothing is created for it.
 pub const MAX_FT_SEND_FILES: usize = 10_000;
 
+/// The smallest existing file an rsync transfer is offered for. A signature
+/// lists a hash for every block, and a small file has tiny blocks, so its
+/// signature would let the sender brute-force the content offline; an
+/// approved transfer that is then cancelled leaves no trace to show for it.
+/// A smaller file is announced with a plain `STARTED` and the client sends
+/// the new content whole.
+#[cfg(unix)]
+pub const MIN_FT_RSYNC_BASIS_BYTES: u64 = 64 * 1024;
+
 /// The most regular files one session may have open at once: temporary files
 /// created and not yet finished, each holding a file descriptor.
 ///

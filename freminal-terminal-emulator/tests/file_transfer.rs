@@ -2962,7 +2962,7 @@ mod rsync_send {
 
     #[test]
     fn a_file_with_no_usable_old_version_is_sent_whole() {
-        let old = noise(50_000, 3);
+        let old = noise(70_000, 3);
         let new = noise(70_000, 4);
         for case in [
             "missing",
@@ -3024,8 +3024,45 @@ mod rsync_send {
     }
 
     #[test]
+    fn a_small_old_file_is_not_offered_as_a_delta_and_is_replaced_by_the_whole_file() {
+        let old = noise(1024, 20);
+        let new = noise(2048, 21);
+        let mut rig = Rig::accepted("s1", 0);
+        let replies = begin(&mut rig, "tiny.bin", &old, "tt=rsync");
+        assert_eq!(
+            replies,
+            vec![status_bytes("s1", Some("f1"), "STARTED", None)],
+            "a plain STARTED, no tt and no signature"
+        );
+        stream(&mut rig, "s1", "f1", &new);
+        assert_eq!(
+            rig.replies().last(),
+            Some(&status_bytes("s1", Some("f1"), "OK", sz(new.len())))
+        );
+        assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+        assert_eq!(read(&rig, "tiny.bin"), new);
+    }
+
+    #[test]
+    fn a_delta_is_offered_for_exactly_the_smallest_size_and_not_one_byte_less() {
+        let at = noise(64 * 1024, 22);
+        let mut rig = Rig::accepted("s1", 0);
+        let replies = begin(&mut rig, "at.bin", &at, "tt=rsync");
+        assert_eq!(replies[0], rsync_started("f1"));
+        assert_eq!(received_signature(&replies[1..]), signature_of(&at));
+
+        let under = noise(64 * 1024 - 1, 23);
+        let mut rig = Rig::accepted("s1", 0);
+        let replies = begin(&mut rig, "under.bin", &under, "tt=rsync");
+        assert_eq!(
+            replies,
+            vec![status_bytes("s1", Some("f1"), "STARTED", None)]
+        );
+    }
+
+    #[test]
     fn a_client_that_asked_for_fewer_replies_is_sent_the_file_whole() {
-        let old = noise(50_000, 5);
+        let old = noise(70_000, 5);
         let new = noise(60_000, 6);
         for q in [1_u8, 2] {
             let mut rig = Rig::accepted("s1", q);
@@ -3106,10 +3143,10 @@ mod rsync_send {
 
     #[test]
     fn a_delta_that_is_wrong_fails_that_file_with_einval_and_another_file_still_lands() {
-        let old = noise(4096, 10);
+        let old = noise(70_000, 10);
         let new = edited(&old);
-        let block = u64::from(default_block_size(4096));
-        let beyond = 4096_u64.div_ceil(block) + 5;
+        let block = u64::from(default_block_size(70_000));
+        let beyond = 70_000_u64.div_ceil(block) + 5;
         for case in ["bad hash", "block out of range", "copies without bound"] {
             let mut rig = Rig::accepted("s1", 0);
             let replies = begin(&mut rig, "w.bin", &old, "tt=rsync");
@@ -3126,11 +3163,13 @@ mod rsync_send {
                     delta.extend_from_slice(&beyond.to_le_bytes());
                     delta
                 }
-                _ => copy_everything_repeatedly(4096, 20_000),
+                _ => copy_everything_repeatedly(70_000, 1_500),
             };
             put(&mut rig, "f2", "fine.txt", b"still here");
             rig.replies();
             stream(&mut rig, "s1", "f1", &delta);
+            // A packet that copies a lot of the old file is applied in steps.
+            pump_until_flowing(&mut rig);
             let heard = rig.replies();
             assert_eq!(
                 heard.last(),
@@ -3522,7 +3561,7 @@ mod rsync_send {
 
     #[test]
     fn a_small_delta_holds_nothing() {
-        let old = noise(30_000, 15);
+        let old = noise(70_000, 15);
         let new = edited(&old);
         let mut rig = Rig::accepted("s1", 0);
         let replies = begin(&mut rig, "s.bin", &old, "tt=rsync");
@@ -6392,7 +6431,7 @@ mod log_audit {
         let _ = session.rig.replies();
 
         // An rsync update of a file that is already there.
-        let old = noise_after(b"DATAOLDMARK", 30_000);
+        let old = noise_after(b"DATAOLDMARK", 70_000);
         fs::write(session.rig.home().join("NAMERSYNCMARK.bin"), &old)
             .unwrap_or_else(|error| panic!("write the old file: {error}"));
         session.feed(&file_with(

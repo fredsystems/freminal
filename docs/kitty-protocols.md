@@ -148,11 +148,11 @@ In a download the last path, where the files land, is on your local machine. In 
 
 Files sent to your machine are written only inside your home directory. A destination outside it, or under `/proc`, `/sys` or `/dev`, is refused. A destination may be written as `~/name` or as a path relative to your home directory. Folders on the way that are symbolic links are followed only when they lead to somewhere else inside your home directory.
 
-If a file already exists at the destination, it is replaced. The new content is written to a temporary file beside it first and moved into place when the transfer finishes, so an interrupted transfer leaves the old file alone and a program cannot write through a symbolic link or into a file that has other hard links. If you do not want that file replaced, deny the prompt.
+Approving a transfer to your machine lets the program replace any file in your home directory. If a file already exists at the destination, it is replaced. The new content is written to a temporary file beside it first and moved into place when the transfer finishes, so an interrupted transfer leaves the old file alone and a program cannot write through a symbolic link or into a file that has other hard links. If you do not want that file replaced, deny the prompt.
 
 Of the permissions a program asks for, freminal keeps the read, write and execute bits and the sticky bit. It never sets the setuid or setgid bits, so a file arriving from another machine cannot become a program that runs as you. When the program names no permissions, a replaced file keeps its own, and a new file is readable and writable by you only.
 
-An rsync-style delta that would copy far more from the existing file than the file holds fails for that one file; this only happens with a pathologically repetitive file sent with `--transmit-deltas`. Send it again without deltas and it works.
+Deltas are used only for existing files of at least 64 KiB; a smaller file is replaced by sending the new one whole. An rsync-style delta that would copy far more from the existing file than the file holds fails for that one file; this only happens with a pathologically repetitive file sent with `--transmit-deltas`. Send it again without deltas and it works.
 
 ### The prompt
 

@@ -27,6 +27,8 @@ use super::fs_write::StagedFile;
 #[cfg(unix)]
 use super::rsync::default_block_size;
 use super::rsync::{DeltaApplier, DeltaStep, PendingDelta, RsyncError};
+#[cfg(unix)]
+use super::send::MIN_FT_RSYNC_BASIS_BYTES;
 use super::send::{ChunkEnd, Inflater, SendFile, file_error, file_status};
 
 /// The existing destination file an rsync transfer works from, as it stood
@@ -56,9 +58,14 @@ pub struct RsyncBasis {
 impl RsyncBasis {
     /// The basis at `path`, or `None` when nothing there may be one: it is
     /// missing, is a symlink, is not a regular file, has more than one link,
-    /// or cannot be read. The file is closed again.
+    /// cannot be read, or is shorter than [`MIN_FT_RSYNC_BASIS_BYTES`] (its
+    /// length is that of the opened handle). The file is closed again.
     pub fn probe(path: &Path) -> Option<Self> {
         match open_single_link_file(path) {
+            Ok(found) if found.len < MIN_FT_RSYNC_BASIS_BYTES => {
+                tracing::debug!("OSC 5113 rsync: no basis: too small to offer a delta");
+                None
+            }
             Ok(found) => Some(Self {
                 path: path.to_path_buf(),
                 identity: found.identity,

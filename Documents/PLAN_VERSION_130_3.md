@@ -3425,7 +3425,11 @@ is fixed or becomes a scheduled `102.CN` entry.
     - **R102.42 — rsync is offered only for an existing file of at least 64 KiB (differs from
       kitty) (102.C24).** A named constant; a smaller file gets plain `STARTED` and is sent
       whole. `docs/kitty-protocols.md` says that approving a send lets the program replace any
-      file in HOME.
+      file in HOME. *Done (2026-12-20):* `MIN_FT_RSYNC_BASIS_BYTES` (64 KiB) in `send.rs`;
+      `RsyncBasis::probe` declines a smaller basis by the opened handle's length, from the same
+      fstat that checks a single link. The spec makes `STARTED` without `tt=rsync` a simple
+      transfer. Tests: 1 KiB is sent whole with no signature; exactly 64 KiB is offered and
+      one byte less is not. Five existing rsync tests now use 70,000-byte bases.
     - **R102.43 — Bypass attempts are limited and an id bypasses once (differs from kitty)
       (102.C25).** After 3 wrong `sha256:` values in one emulator, `pw` is ignored and the
       prompt is shown for that emulator's lifetime. A session id that has bypassed once cannot
