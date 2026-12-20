@@ -297,10 +297,33 @@ mod tests {
     use crate::completion::probe::WakeProbe;
 
     /// One call the fake system clipboard saw.
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(PartialEq, Eq)]
     enum Call {
         Get(SelectionKind),
         Set(SelectionKind, String),
+    }
+
+    // Hand-written so that a failed comparison never prints clipboard text.
+    impl std::fmt::Debug for Call {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Get(kind) => f.debug_tuple("Get").field(kind).finish(),
+                Self::Set(kind, text) => f
+                    .debug_tuple("Set")
+                    .field(kind)
+                    .field(&format_args!("<{} bytes>", text.len()))
+                    .finish(),
+            }
+        }
+    }
+
+    #[test]
+    fn debug_output_of_a_recorded_set_call_shows_no_text() {
+        let call = Call::Set(SelectionKind::Clipboard, "SECRETTEXT".to_owned());
+        let shown = format!("{call:?}{call:#?}");
+        assert!(shown.contains("<10 bytes>"));
+        let leaked = shown.contains("SECRETTEXT");
+        assert!(!leaked, "clipboard text appeared in the Debug output");
     }
 
     /// Scripted system clipboard: replies are popped in order, calls recorded.
@@ -600,12 +623,10 @@ mod tests {
         };
         let (mut backend, probe) = threaded_backend(Some(Box::new(fake)), || Ok("text".to_owned()));
         backend.request_text(SelectionKind::Clipboard, ReadToken(4));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut done = Vec::new();
-        while done.is_empty() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            done = backend.take_completed();
-        }
+        // The completion wakes the probe after it is queued, so this waits for
+        // that wake rather than polling.
+        probe.wait_for_wake();
+        let done = backend.take_completed();
         assert_eq!(
             done,
             vec![CompletedRead {
@@ -614,7 +635,6 @@ mod tests {
                 outcome: ReadOutcome::Text("text".to_owned()),
             }]
         );
-        probe.wait_for_wake();
         assert_eq!(probe.count(), 1);
         assert!(calls.borrow().is_empty());
     }

@@ -9,6 +9,7 @@
 use std::fmt::Write as _;
 
 use crate::gui::paste_guard::{PasteAnalysis, PasteTarget};
+use crate::gui::view_state::PasteAudience;
 
 /// The window title.
 pub(super) const TITLE: &str = "Confirm Paste";
@@ -42,6 +43,8 @@ pub(in crate::gui) struct PastePrompt {
     /// The pane the paste was destined for when the prompt opened. A confirmed
     /// paste routes there, whatever pane is active by then.
     target: PasteTarget,
+    /// The panes the confirmed text is for, as planned when the paste began.
+    audience: PasteAudience,
 }
 
 impl PastePrompt {
@@ -62,7 +65,20 @@ impl PastePrompt {
             analysis,
             mode: PasteEditMode::Preview,
             target,
+            audience: PasteAudience::everyone(),
         })
+    }
+
+    /// This prompt with the panes its confirmed text is for.
+    #[must_use]
+    pub(in crate::gui) fn with_audience(mut self, audience: PasteAudience) -> Self {
+        self.audience = audience;
+        self
+    }
+
+    /// The panes the confirmed text is for.
+    pub(in crate::gui) const fn audience(&self) -> &PasteAudience {
+        &self.audience
     }
 
     /// The pane the paste was destined for.

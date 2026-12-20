@@ -31,6 +31,20 @@ smithay-client-toolkit.workspace = true
 wayland-backend.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
+x11rb.workspace = true
+
+# The Windows clipboard backend registers a format per MIME type.
+[target.'cfg(windows)'.dependencies]
+clipboard-win.workspace = true
+
+# The macOS clipboard backend reads and writes the general pasteboard.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+# `NSPasteboard` and `NSPasteboardItem` bring in the Foundation types they
+# use; the Foundation features are named here too because this crate calls
+# `NSData`, `NSString` and `NSArray` directly.
+objc2-app-kit = { workspace = true, features = ["std", "NSPasteboard", "NSPasteboardItem"] }
+objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSData", "NSString"] }
 
 [lints]
 workspace = true

@@ -18,6 +18,8 @@
 //! Every capability is a named domain enum rather than a bare `bool`, because
 //! these values cross a thread boundary.
 
+use crate::config::KittyClipboardReadPolicy;
+
 /// All host-dependent capability facts, as seen by the PTY thread.
 ///
 /// The [`Default`] is the most conservative answer: nothing is supported.
@@ -39,6 +41,8 @@ pub struct HostCapabilities {
     /// Whether the kitty file-transfer protocol (OSC 5113) may be used, and
     /// if so that each transfer needs the user's consent.
     pub file_transfer: FileTransferPolicy,
+    /// What the kitty clipboard protocol (OSC 5522) may do on this host.
+    pub kitty_clipboard: KittyClipboardSupport,
 }
 
 /// Whether the kitty file-transfer protocol (OSC 5113) is available.
@@ -54,6 +58,66 @@ pub enum FileTransferPolicy {
     Refused,
     /// A transfer is performed only after the user agrees to it.
     Ask,
+}
+
+/// The host facts behind the kitty clipboard protocol (OSC 5522): the user's
+/// read policy and what the live clipboard backend can hold.
+///
+/// The policy comes from `[security] kitty_clipboard_read`; the other two
+/// fields come from the clipboard backend the window runs on, which the GUI
+/// asks and re-sends when the answer changes. The [`Default`] is the most
+/// conservative answer: reads are refused, PRIMARY is unavailable and only
+/// text can be carried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KittyClipboardSupport {
+    /// Whether a read may be offered to the user at all.
+    pub read_policy: KittyClipboardReadPolicy,
+    /// Whether the PRIMARY selection exists on this host.
+    pub primary: PrimarySelection,
+    /// Which data types the clipboard can carry.
+    pub mime: ClipboardMimeSupport,
+}
+
+impl KittyClipboardSupport {
+    /// The most conservative answer, which [`Default`] returns; a `const` for
+    /// code that builds a [`HostCapabilities`] in a constant.
+    pub const CONSERVATIVE: Self = Self {
+        read_policy: KittyClipboardReadPolicy::Off,
+        primary: PrimarySelection::Unavailable,
+        mime: ClipboardMimeSupport::TextOnly,
+    };
+}
+
+impl Default for KittyClipboardSupport {
+    fn default() -> Self {
+        Self::CONSERVATIVE
+    }
+}
+
+/// Whether the PRIMARY selection can be used on this host.
+///
+/// PRIMARY exists on X11 and Wayland only, and on a Wayland guest it also
+/// depends on the compositor, so it is asked of the live backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PrimarySelection {
+    /// PRIMARY can be read and set.
+    Available,
+    /// PRIMARY cannot be used, or the backend has not been asked yet.
+    #[default]
+    Unavailable,
+}
+
+/// Which data types the clipboard backend can carry.
+///
+/// A mirror of the clipboard crate's own type, which this crate cannot depend
+/// on; the GUI maps one to the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClipboardMimeSupport {
+    /// Plain text only.
+    #[default]
+    TextOnly,
+    /// Any MIME type.
+    AnyMime,
 }
 
 /// Whether a trusted command-end marker (OSC 133 `D` carrying freminal's own
@@ -251,6 +315,14 @@ mod tests {
         assert_eq!(
             HostCapabilities::default().file_transfer,
             FileTransferPolicy::Refused
+        );
+        assert_eq!(
+            HostCapabilities::default().kitty_clipboard,
+            KittyClipboardSupport {
+                read_policy: KittyClipboardReadPolicy::Off,
+                primary: PrimarySelection::Unavailable,
+                mime: ClipboardMimeSupport::TextOnly,
+            }
         );
     }
 }

@@ -266,13 +266,49 @@ pub struct StreamDecoder {
     padding_slots: u8,
     /// Total bytes fed so far, reported by `InvalidLength` from `finish`.
     consumed: usize,
+    /// How much of the input's canonical form is enforced.
+    strictness: StreamStrictness,
+    /// Whether a `=` has closed the stream's final quantum.
+    padding: PaddingState,
+}
+
+/// How strictly a [`StreamDecoder`] holds its input to canonical base64.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StreamStrictness {
+    /// Padding is optional and a new quantum may follow it.
+    #[default]
+    Lenient,
+    /// Nothing may follow a closing `=`, and the input must end on a complete,
+    /// fully padded quantum (the shape [`decode_strict`] accepts, though the
+    /// input may arrive in chunks of any length).
+    Strict,
+}
+
+/// Whether a `=` has closed the final quantum of a [`StreamDecoder`]'s input.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum PaddingState {
+    /// No closing `=` has been seen.
+    #[default]
+    Open,
+    /// A `=` closed a quantum.
+    Closed,
 }
 
 impl StreamDecoder {
-    /// Create a decoder with no pending state.
+    /// Create a lenient decoder with no pending state.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Create a decoder that enforces canonical padding: see
+    /// [`StreamStrictness::Strict`].
+    #[must_use]
+    pub fn strict() -> Self {
+        Self {
+            strictness: StreamStrictness::Strict,
+            ..Self::default()
+        }
     }
 
     /// Decode `chunk`, appending the decoded bytes to `out`.
@@ -289,6 +325,11 @@ impl StreamDecoder {
             if byte == b'=' {
                 self.pad(offset, out)?;
             } else {
+                if self.strictness == StreamStrictness::Strict
+                    && self.padding == PaddingState::Closed
+                {
+                    return Err(Base64Error::MisplacedPadding { offset });
+                }
                 self.padding_slots = 0;
                 self.quantum.push(symbol_value(byte, offset)?, out);
             }
@@ -302,11 +343,13 @@ impl StreamDecoder {
             2 => {
                 self.quantum.emit(out);
                 self.padding_slots = 1;
+                self.padding = PaddingState::Closed;
                 Ok(())
             }
             3 => {
                 self.quantum.emit(out);
                 self.padding_slots = 0;
+                self.padding = PaddingState::Closed;
                 Ok(())
             }
             0 if self.padding_slots > 0 => {
@@ -335,9 +378,15 @@ impl StreamDecoder {
     /// # Errors
     ///
     /// Returns [`Base64Error::InvalidLength`] (carrying the total number of
-    /// bytes fed) if a single dangling character is pending.
+    /// bytes fed) if a single dangling character is pending.  A strict decoder
+    /// also returns it for any pending partial quantum, and for a closing `=`
+    /// that still lacks its second `=`.
     pub fn finish(mut self, out: &mut Vec<u8>) -> Result<(), Base64Error> {
-        if self.quantum.pending == 1 {
+        let incomplete = match self.strictness {
+            StreamStrictness::Lenient => self.quantum.pending == 1,
+            StreamStrictness::Strict => self.quantum.pending != 0 || self.padding_slots != 0,
+        };
+        if incomplete {
             return Err(Base64Error::InvalidLength { len: self.consumed });
         }
         self.quantum.emit(out);
@@ -747,6 +796,58 @@ mod tests {
         decoder.feed(b"Zg==", &mut out).unwrap();
         decoder.finish(&mut out).unwrap();
         assert_eq!(out, b"f");
+    }
+
+    /// Decode `chunks` through a fresh strict [`StreamDecoder`].
+    fn strict_stream_decode(chunks: &[&[u8]]) -> Result<Vec<u8>, Base64Error> {
+        let mut decoder = StreamDecoder::strict();
+        let mut out = Vec::new();
+        for chunk in chunks {
+            decoder.feed(chunk, &mut out)?;
+        }
+        decoder.finish(&mut out)?;
+        Ok(out)
+    }
+
+    #[test]
+    fn strict_stream_accepts_canonical_input_at_every_split_point() {
+        for text in [&b""[..], b"Zg==", b"YWI=", b"Zm9v", b"SGVsbG8sIFdvcmxkIQ=="] {
+            let expected = decode_strict(text).unwrap();
+            for split in 0..=text.len() {
+                assert_eq!(
+                    strict_stream_decode(&[&text[..split], &text[split..]]).unwrap(),
+                    expected,
+                    "text {:?} split at {split}",
+                    String::from_utf8_lossy(text)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn strict_stream_rejects_data_after_closing_padding() {
+        assert_eq!(
+            strict_stream_decode(&[b"YQ==YWI="]),
+            Err(Base64Error::MisplacedPadding { offset: 4 })
+        );
+        assert_eq!(
+            strict_stream_decode(&[b"YWI=", b"YWI="]),
+            Err(Base64Error::MisplacedPadding { offset: 0 })
+        );
+    }
+
+    #[test]
+    fn strict_stream_rejects_an_unfinished_end() {
+        assert!(strict_stream_decode(&[b"YQ"]).is_err());
+        assert!(strict_stream_decode(&[b"YWI"]).is_err());
+        assert!(strict_stream_decode(&[b"YQ="]).is_err());
+        assert!(strict_stream_decode(&[b"Zm9vYg"]).is_err());
+    }
+
+    #[test]
+    fn lenient_stream_still_accepts_what_strict_refuses() {
+        assert_eq!(stream_decode(&[b"YQ"]).unwrap(), b"a");
+        assert_eq!(stream_decode(&[b"YQ==YWI="]).unwrap(), b"aab");
     }
 
     mod props {

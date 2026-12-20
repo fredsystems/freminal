@@ -6,7 +6,10 @@
 pub mod child_exit_status;
 pub use child_exit_status::ChildExitStatus;
 pub mod gui_reply;
-pub use gui_reply::{GuiReply, Osc99CloseTracking, WindowStateReport};
+pub use gui_reply::{
+    GuiReply, KittyClipboardReadOutcome, KittyClipboardStatus, KittyClipboardTypeData,
+    KittyMimeListing, Osc99CloseTracking, WindowStateReport,
+};
 pub mod pane_spawn_env;
 pub use pane_spawn_env::{PaneProgram, PaneSpawnEnv};
 pub mod pty;

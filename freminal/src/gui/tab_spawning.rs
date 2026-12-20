@@ -114,6 +114,7 @@ impl FreminalGui {
                 host_capabilities: super::host_capabilities::host_capabilities(
                     &self.config,
                     self.osc99_daemon.get(),
+                    self.clipboard_backend.get(),
                 ),
                 file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
                 color_scheme: win.color_scheme(self.config.theme.mode),
@@ -235,6 +236,7 @@ impl FreminalGui {
                 host_capabilities: super::host_capabilities::host_capabilities(
                     &self.config,
                     self.osc99_daemon.get(),
+                    self.clipboard_backend.get(),
                 ),
                 file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
                 color_scheme: win.color_scheme(self.config.theme.mode),
@@ -350,6 +352,7 @@ impl FreminalGui {
             host_capabilities: super::host_capabilities::host_capabilities(
                 &self.config,
                 self.osc99_daemon.get(),
+                self.clipboard_backend.get(),
             ),
             file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
             color_scheme: theme.color_scheme,

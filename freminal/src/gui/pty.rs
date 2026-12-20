@@ -31,8 +31,8 @@ use freminal_common::send_or_log;
 use freminal_common::term_name::TermName;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::{
-    ChildExitStatus, InputEvent, PaneProgram, PaneSpawnEnv, PtyRead, SearchCorpus, SudoTerminfo,
-    TermProgramEnv, WindowCommand,
+    ChildExitStatus, GuiReply, InputEvent, KittyClipboardReadOutcome, KittyClipboardStatus,
+    PaneProgram, PaneSpawnEnv, PtyRead, SearchCorpus, SudoTerminfo, TermProgramEnv, WindowCommand,
 };
 use freminal_terminal_emulator::recording::{
     EventPayload, PtyEchoState, RecordingSwap, redact_input_for_echo,
@@ -783,7 +783,7 @@ fn forward_window_command(
     // the send then fails the pane is gone and the count no longer matters.
     if admit_window_command(budget, admitted, &wc) == CommandAdmission::Dropped {
         let counter = match CommandClass::of(&wc) {
-            CommandClass::Report => dropped_reports,
+            CommandClass::Report | CommandClass::KittyClipboardWrite => dropped_reports,
             CommandClass::Viewport => dropped_viewport,
         };
         return refuse_dropped_command(emulator, &wc, counter);
@@ -1169,6 +1169,22 @@ pub struct SpawnSize {
 /// dropped.  Its reply traffic is bounded by this cap instead.
 pub(crate) const MAX_OUTSTANDING_REPORTS: usize = 256;
 
+/// Most kitty clipboard writes (`OSC 5522`) that may be in the pipeline for one
+/// pane, from admission until the PTY thread has taken the answer.
+///
+/// A write can hold up to 64 MiB, so it is not counted with the other commands
+/// and not charged to [`MAX_OUTSTANDING_VIEWPORT_BYTES`]. The slot is taken when
+/// the PTY thread forwards the write and freed only when that thread consumes
+/// the write's answer (`GuiReply::KittyClipboardWrite`, success, failure or
+/// refusal; see [`WindowCommandBudget::release_kitty_write_answer`]), not when
+/// the GUI drains the command. So a pane has at most one write queued for the
+/// GUI, in flight, or answered and waiting in `input_tx`, which makes the
+/// answers waiting in `input_tx` a hard bound of one per pane, independent of
+/// how fast the GUI drains or the PTY thread reads. A second write meanwhile is
+/// refused (the pane answers `EBUSY` at once, without taking a slot), never
+/// queued behind it.
+pub(crate) const MAX_OUTSTANDING_KITTY_CLIPBOARD_WRITES: usize = 1;
+
 /// Most Viewport-class window commands that may be outstanding for one pane.
 ///
 /// Viewport commands produce no reply, but they are not small: they include
@@ -1200,14 +1216,12 @@ pub(crate) const MAX_OUTSTANDING_VIEWPORT_BYTES: usize = 16 * 1024 * 1024;
 /// Heap payload size, in bytes, that a window manipulation holds while queued.
 ///
 /// Counts the variable-length strings of the variants an application controls
-/// the size of: OSC 52 clipboard writes (selection and content), OSC 9 / 777
+/// the size of: OSC 52 clipboard writes (content), OSC 9 / 777
 /// notifications (title and body), title-bar text and icon names.  Every other variant is
 /// fixed-size and counts as 0.
 pub(crate) fn payload_bytes(manipulation: &WindowManipulation) -> usize {
     match manipulation {
-        WindowManipulation::SetClipboard(selection, content) => {
-            selection.len().saturating_add(content.len())
-        }
+        WindowManipulation::SetClipboard(_, content) => content.len(),
         WindowManipulation::Notification { title, body, .. } => title
             .as_ref()
             .map_or(0, String::len)
@@ -1224,6 +1238,11 @@ pub(crate) fn payload_bytes(manipulation: &WindowManipulation) -> usize {
         WindowManipulation::Osc99CacheIcon { key, data } => key.len().saturating_add(data.len()),
         // The request's path and name text; the id, kind and flags are fixed-size.
         WindowManipulation::RequestConsent { protocol, .. } => protocol.payload_bytes(),
+        // Deliberately not counted: a kitty clipboard write
+        // (`SetClipboardContent`) has its own class, one outstanding per pane,
+        // so its data (up to the write cap) is bounded without competing with,
+        // or being refused by, the viewport byte budget that notifications
+        // and OSC 52 writes share.
         _ => 0,
     }
 }
@@ -1264,6 +1283,13 @@ const fn classify_window_command(cmd: WindowManipulation) -> WindowCommand {
         // A consent request is answered back through `input_tx`, so
         // it is a Report; its withdrawal travels with it so the two
         // reach the GUI in the order they were made.
+        // A kitty clipboard write is answered the same way; it is a Report
+        // with a class of its own (see `CommandClass::KittyClipboardWrite`).
+        | WindowManipulation::SetClipboardContent { .. }
+        // A kitty clipboard read is answered through `input_tx` too, so it
+        // is an ordinary Report. At most one read per pane is in flight (the
+        // handler answers a second `EBUSY`), so it needs no class of its own.
+        | WindowManipulation::ReadClipboardContent { .. }
         | WindowManipulation::RequestConsent { .. }
         | WindowManipulation::WithdrawConsent(_) => {
             WindowCommand::Report(cmd)
@@ -1286,11 +1312,18 @@ pub(crate) enum CommandAdmission {
 enum CommandClass {
     Report,
     Viewport,
+    /// A finished kitty clipboard write (`OSC 5522`): a Report in that the GUI
+    /// answers it, but counted apart, one at a time, and outside the viewport
+    /// byte budget.
+    KittyClipboardWrite,
 }
 
 impl CommandClass {
     const fn of(command: &WindowCommand) -> Self {
         match command {
+            WindowCommand::Report(WindowManipulation::SetClipboardContent { .. }) => {
+                Self::KittyClipboardWrite
+            }
             WindowCommand::Report(_) => Self::Report,
             WindowCommand::Viewport(_) => Self::Viewport,
         }
@@ -1300,6 +1333,7 @@ impl CommandClass {
         match self {
             Self::Report => "report",
             Self::Viewport => "viewport",
+            Self::KittyClipboardWrite => "kitty clipboard write",
         }
     }
 
@@ -1307,6 +1341,7 @@ impl CommandClass {
         match self {
             Self::Report => MAX_OUTSTANDING_REPORTS,
             Self::Viewport => MAX_OUTSTANDING_VIEWPORT_COMMANDS,
+            Self::KittyClipboardWrite => MAX_OUTSTANDING_KITTY_CLIPBOARD_WRITES,
         }
     }
 }
@@ -1327,6 +1362,7 @@ pub struct WindowCommandBudget {
     pub(crate) reports: Arc<AtomicUsize>,
     pub(crate) viewport: Arc<AtomicUsize>,
     pub(crate) viewport_bytes: Arc<AtomicUsize>,
+    pub(crate) kitty_clipboard_writes: Arc<AtomicUsize>,
 }
 
 impl WindowCommandBudget {
@@ -1334,6 +1370,7 @@ impl WindowCommandBudget {
         match class {
             CommandClass::Report => &self.reports,
             CommandClass::Viewport => &self.viewport,
+            CommandClass::KittyClipboardWrite => &self.kitty_clipboard_writes,
         }
     }
 
@@ -1397,7 +1434,15 @@ impl WindowCommandBudget {
     /// Release one outstanding command of `command`'s class and its payload
     /// bytes; the GUI calls this once per command it drains.  Saturates at zero
     /// so a mismatch can never wrap a counter.
+    ///
+    /// A kitty clipboard write is the exception: its slot is held until its
+    /// answer reaches the PTY thread, so draining the command releases nothing
+    /// (it carries no counted bytes either). See
+    /// [`Self::release_kitty_write_answer`].
     pub(crate) fn release(&self, command: &WindowCommand) {
+        if CommandClass::of(command) == CommandClass::KittyClipboardWrite {
+            return;
+        }
         // The closures always return `Some`, so the updates cannot fail.
         let _ = self.counter(CommandClass::of(command)).try_update(
             Ordering::Relaxed,
@@ -1412,6 +1457,17 @@ impl WindowCommandBudget {
                     Some(n.saturating_sub(bytes))
                 });
         }
+    }
+
+    /// Free the kitty clipboard write slot: the PTY thread has consumed the
+    /// answer to the one admitted write. Called once per answer; saturates at
+    /// zero so a mismatch can never wrap the counter.
+    pub(crate) fn release_kitty_write_answer(&self) {
+        let _ = self
+            .kitty_clipboard_writes
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                Some(n.saturating_sub(1))
+            });
     }
 
     /// Commands of `class` currently counted as outstanding.
@@ -1520,8 +1576,28 @@ fn note_dropped_command(dropped: &AtomicU64, class: CommandClass) {
     }
 }
 
+/// Write a reply the GUI sent to the application, and free the kitty clipboard
+/// write slot when the reply is the answer to the admitted write.
+///
+/// The answer to an admitted write always arrives here, once: the GUI sends it
+/// as a completion that is never dropped. An answer the emulator writes itself
+/// (a write refused at the cap) never takes this path, and never took a slot.
+fn deliver_gui_reply(
+    emulator: &mut TerminalEmulator,
+    budget: &WindowCommandBudget,
+    reply: &GuiReply,
+) {
+    emulator.write_gui_reply(reply);
+    if matches!(reply, GuiReply::KittyClipboardWrite { .. }) {
+        budget.release_kitty_write_answer();
+    }
+}
+
 /// Handle a window command dropped over the outstanding cap: count it, and
-/// refuse it when it is a consent request.
+/// refuse it when it is a consent request or a kitty clipboard write or read.
+///
+/// A dropped write or read is answered `EBUSY` straight away: it never reaches
+/// the GUI, so nothing else would tell the program.
 ///
 /// A dropped consent request never reaches the GUI, so no prompt will ever
 /// answer it; the emulator that is waiting is told no one was asked
@@ -1533,6 +1609,22 @@ fn refuse_dropped_command(
     dropped: &AtomicU64,
 ) -> Option<ConsentReceipt> {
     note_dropped_command(dropped, CommandClass::of(wc));
+    if let WindowCommand::Report(WindowManipulation::SetClipboardContent { tag, .. }) = wc {
+        emulator.write_gui_reply(&GuiReply::KittyClipboardWrite {
+            tag: tag.clone(),
+            status: KittyClipboardStatus::Ebusy,
+        });
+        return None;
+    }
+    // A dropped read never reaches the GUI either, so the program is told the
+    // terminal is busy rather than left waiting for an answer.
+    if let WindowCommand::Report(WindowManipulation::ReadClipboardContent { tag, .. }) = wc {
+        emulator.write_gui_reply(&GuiReply::KittyClipboardData {
+            tag: tag.clone(),
+            outcome: KittyClipboardReadOutcome::Error(KittyClipboardStatus::Ebusy),
+        });
+        return None;
+    }
     let id = consent_to_refuse(wc)?;
     tracing::debug!("consent request dropped over budget; refusing");
     Some(apply_consent_answer(
@@ -2269,7 +2361,7 @@ fn spawn_pty_consumer_thread(
                             // application's S8C1T mode. Deliberately not recorded
                             // to FREC: the recording captures user input
                             // (`PtyInput`), not terminal-to-application replies.
-                            emulator.write_gui_reply(&reply);
+                            deliver_gui_reply(emulator, &window_cmd_budget, &reply);
                         }
                         InputEvent::AutoDetectUrls(enabled) => {
                             emulator
@@ -2757,7 +2849,7 @@ mod tests {
     };
     use freminal_common::pty_write::PtyWrite;
     use freminal_terminal_emulator::ReflowGeneration;
-    use freminal_terminal_emulator::io::{GuiReply, SelectionShape, WindowStateReport};
+    use freminal_terminal_emulator::io::{SelectionShape, WindowStateReport};
 
     /// Helper: build a fresh `CommandBlock` with the given fid.
     fn block_with_fid(fid: &str) -> CommandBlock {
@@ -4227,8 +4319,11 @@ mod tests {
 
     fn clipboard_command(content_len: usize) -> WindowCommand {
         WindowCommand::Viewport(WindowManipulation::SetClipboard(
-            String::new(),
-            "x".repeat(content_len),
+            freminal_common::buffer_states::window_manipulation::Osc52Selection::Clipboard,
+            freminal_common::buffer_states::window_manipulation::Osc52Payload::new(vec![
+                b'x';
+                content_len
+            ]),
         ))
     }
 
@@ -4239,10 +4334,12 @@ mod tests {
 
         assert_eq!(
             payload_bytes(&WindowManipulation::SetClipboard(
-                "c".to_owned(),
-                "abcd".to_owned()
+                freminal_common::buffer_states::window_manipulation::Osc52Selection::Clipboard,
+                freminal_common::buffer_states::window_manipulation::Osc52Payload::new(
+                    b"abcd".to_vec()
+                )
             )),
-            5
+            4
         );
         assert_eq!(
             payload_bytes(&WindowManipulation::SetTitleBarText("title".to_owned())),
@@ -4446,6 +4543,237 @@ mod tests {
             classify_window_command(WindowManipulation::Bell),
             WindowCommand::Viewport(_)
         ));
+    }
+
+    /// A finished kitty clipboard write of `len` bytes, tagged `id`, as the
+    /// PTY thread classifies it.
+    fn kitty_write(id: &str, len: usize) -> WindowCommand {
+        use freminal_common::buffer_states::kitty_clipboard::{ClipboardLocation, RequestTag};
+        use freminal_common::buffer_states::window_manipulation::KittyClipboardWriteData;
+        classify_window_command(WindowManipulation::SetClipboardContent {
+            tag: RequestTag::sanitise(id.as_bytes()),
+            location: ClipboardLocation::Clipboard,
+            data: KittyClipboardWriteData::new(
+                vec![("application/octet-stream".to_owned(), vec![0; len])],
+                Vec::new(),
+            ),
+        })
+    }
+
+    #[test]
+    fn a_kitty_clipboard_write_is_a_report_in_a_class_of_its_own() {
+        let write = kitty_write("w", 1);
+        assert!(matches!(write, WindowCommand::Report(_)));
+        assert_eq!(CommandClass::of(&write), CommandClass::KittyClipboardWrite);
+        assert_eq!(CommandClass::of(&report_command()), CommandClass::Report);
+        assert_eq!(
+            CommandClass::of(&viewport_command()),
+            CommandClass::Viewport
+        );
+    }
+
+    #[test]
+    fn a_kitty_clipboard_read_is_an_ordinary_report() {
+        use freminal_common::buffer_states::kitty_clipboard::ClipboardLocation;
+        use freminal_common::buffer_states::window_manipulation::KittyClipboardReadRequest;
+        let read = classify_window_command(WindowManipulation::ReadClipboardContent {
+            tag: None,
+            location: ClipboardLocation::Clipboard,
+            request: KittyClipboardReadRequest::List,
+        });
+        assert!(matches!(read, WindowCommand::Report(_)));
+        assert_eq!(CommandClass::of(&read), CommandClass::Report);
+        assert_eq!(WindowCommandBudget::counted_bytes(&read), 0);
+    }
+
+    #[test]
+    fn one_kitty_clipboard_write_is_outstanding_per_pane_and_a_release_makes_room() {
+        let budget = WindowCommandBudget::default();
+        assert_eq!(MAX_OUTSTANDING_KITTY_CLIPBOARD_WRITES, 1);
+        assert_eq!(
+            budget.admit(&kitty_write("a", 1)),
+            CommandAdmission::Admitted
+        );
+        assert_eq!(
+            budget.admit(&kitty_write("b", 1)),
+            CommandAdmission::Dropped
+        );
+        assert_eq!(budget.outstanding(CommandClass::KittyClipboardWrite), 1);
+
+        // Draining the command does not free the slot; its answer does.
+        budget.release(&kitty_write("a", 1));
+        assert_eq!(budget.outstanding(CommandClass::KittyClipboardWrite), 1);
+        budget.release_kitty_write_answer();
+        assert_eq!(budget.outstanding(CommandClass::KittyClipboardWrite), 0);
+        assert_eq!(
+            budget.admit(&kitty_write("b", 1)),
+            CommandAdmission::Admitted
+        );
+    }
+
+    fn write_answer(status: KittyClipboardStatus) -> GuiReply {
+        GuiReply::KittyClipboardWrite { tag: None, status }
+    }
+
+    #[test]
+    fn while_a_write_answer_is_unconsumed_a_second_write_is_refused_ebusy() {
+        let (mut emulator, write_rx) = TerminalEmulator::new_headless(None);
+        let budget = WindowCommandBudget::default();
+        let dropped = AtomicU64::new(0);
+        assert_eq!(
+            budget.admit(&kitty_write("a", 1)),
+            CommandAdmission::Admitted
+        );
+        // The GUI drains the command: still no room.
+        budget.release(&kitty_write("a", 1));
+
+        let second = kitty_write("b", 1);
+        assert_eq!(budget.admit(&second), CommandAdmission::Dropped);
+        let _ = refuse_dropped_command(&mut emulator, &second, &dropped);
+        let mut written = Vec::new();
+        while let Ok(freminal_common::pty_write::PtyWrite::Write(bytes)) = write_rx.try_recv() {
+            written.extend_from_slice(&bytes);
+        }
+        assert_eq!(
+            written,
+            b"\x1b]5522;type=write:status=EBUSY:id=b\x1b\\".to_vec()
+        );
+        // Refusing took and released nothing.
+        assert_eq!(budget.outstanding(CommandClass::KittyClipboardWrite), 1);
+    }
+
+    #[test]
+    fn a_new_write_is_admitted_once_the_pty_side_consumes_the_answer() {
+        let (mut emulator, _write_rx) = TerminalEmulator::new_headless(None);
+        let budget = WindowCommandBudget::default();
+        assert_eq!(
+            budget.admit(&kitty_write("a", 1)),
+            CommandAdmission::Admitted
+        );
+        deliver_gui_reply(
+            &mut emulator,
+            &budget,
+            &write_answer(KittyClipboardStatus::Done),
+        );
+        assert_eq!(budget.outstanding(CommandClass::KittyClipboardWrite), 0);
+        assert_eq!(
+            budget.admit(&kitty_write("b", 1)),
+            CommandAdmission::Admitted
+        );
+    }
+
+    #[test]
+    fn every_kind_of_answer_to_an_admitted_write_frees_the_slot_exactly_once() {
+        for status in [
+            KittyClipboardStatus::Done,
+            KittyClipboardStatus::Efbig,
+            KittyClipboardStatus::Eperm,
+            KittyClipboardStatus::Enosys,
+            KittyClipboardStatus::Eio,
+            KittyClipboardStatus::Ebusy,
+            KittyClipboardStatus::Einval,
+        ] {
+            let (mut emulator, _write_rx) = TerminalEmulator::new_headless(None);
+            let budget = WindowCommandBudget::default();
+            assert_eq!(
+                budget.admit(&kitty_write("a", 1)),
+                CommandAdmission::Admitted
+            );
+            deliver_gui_reply(&mut emulator, &budget, &write_answer(status));
+            assert_eq!(
+                budget.outstanding(CommandClass::KittyClipboardWrite),
+                0,
+                "{status:?} leaked the slot"
+            );
+            // A second, unmatched answer cannot take it below zero or let a
+            // later write past the cap.
+            deliver_gui_reply(&mut emulator, &budget, &write_answer(status));
+            assert_eq!(budget.outstanding(CommandClass::KittyClipboardWrite), 0);
+        }
+    }
+
+    #[test]
+    fn an_answer_that_is_not_a_write_answer_leaves_the_slot_alone() {
+        let (mut emulator, _write_rx) = TerminalEmulator::new_headless(None);
+        let budget = WindowCommandBudget::default();
+        assert_eq!(
+            budget.admit(&kitty_write("a", 1)),
+            CommandAdmission::Admitted
+        );
+        deliver_gui_reply(
+            &mut emulator,
+            &budget,
+            &GuiReply::WindowState(WindowStateReport::Normal),
+        );
+        assert_eq!(budget.outstanding(CommandClass::KittyClipboardWrite), 1);
+    }
+
+    #[test]
+    fn a_kitty_clipboard_write_neither_uses_nor_waits_on_the_other_budgets() {
+        let budget = WindowCommandBudget::default();
+        // A write over the whole viewport byte budget still gets in...
+        let huge = MAX_OUTSTANDING_VIEWPORT_BYTES + 1;
+        assert_eq!(
+            budget.admit(&kitty_write("a", huge)),
+            CommandAdmission::Admitted
+        );
+        assert_eq!(budget.outstanding_bytes(), 0, "its data is not charged");
+        assert_eq!(budget.outstanding(CommandClass::Report), 0);
+        assert_eq!(budget.outstanding(CommandClass::Viewport), 0);
+
+        // ...it does not make room for the others when it is full...
+        assert_eq!(
+            budget.admit(&kitty_write("b", 1)),
+            CommandAdmission::Dropped
+        );
+        assert_eq!(budget.admit(&report_command()), CommandAdmission::Admitted);
+        assert_eq!(
+            budget.admit(&viewport_command()),
+            CommandAdmission::Admitted
+        );
+
+        // ...and a full Report or Viewport class does not refuse it.
+        let other = WindowCommandBudget::default();
+        other
+            .reports
+            .store(MAX_OUTSTANDING_REPORTS, Ordering::Relaxed);
+        other
+            .viewport
+            .store(MAX_OUTSTANDING_VIEWPORT_COMMANDS, Ordering::Relaxed);
+        other
+            .viewport_bytes
+            .store(MAX_OUTSTANDING_VIEWPORT_BYTES, Ordering::Relaxed);
+        assert_eq!(
+            other.admit(&kitty_write("c", 1)),
+            CommandAdmission::Admitted
+        );
+    }
+
+    #[test]
+    fn a_dropped_kitty_clipboard_write_is_answered_ebusy_with_its_id() {
+        let (mut emulator, write_rx) = TerminalEmulator::new_headless(None);
+        let dropped = AtomicU64::new(0);
+
+        let receipt = refuse_dropped_command(&mut emulator, &kitty_write("busy1", 1), &dropped);
+
+        assert_eq!(receipt, None);
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
+        let mut written = Vec::new();
+        while let Ok(freminal_common::pty_write::PtyWrite::Write(bytes)) = write_rx.try_recv() {
+            written.extend_from_slice(&bytes);
+        }
+        assert_eq!(
+            written,
+            b"\x1b]5522;type=write:status=EBUSY:id=busy1\x1b\\".to_vec()
+        );
+    }
+
+    #[test]
+    fn a_dropped_report_that_is_not_a_write_sends_no_reply() {
+        let (mut emulator, write_rx) = TerminalEmulator::new_headless(None);
+        let dropped = AtomicU64::new(0);
+        let _ = refuse_dropped_command(&mut emulator, &report_command(), &dropped);
+        assert!(write_rx.try_recv().is_err());
     }
 
     #[test]

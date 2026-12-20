@@ -17,7 +17,7 @@ use freminal_common::buffer_states::{
     kitty_graphics::{KittyParseError, parse_kitty_graphics},
     osc::{AnsiOscType, UrlResponse},
     url::Url,
-    window_manipulation::{NotificationKind, WindowManipulation},
+    window_manipulation::{NotificationKind, Osc52Selection, WindowManipulation},
 };
 use freminal_common::host_capabilities::ClipboardRead;
 
@@ -207,12 +207,10 @@ impl TerminalHandler {
 
             // Clipboard: forward to GUI via window_commands
             AnsiOscType::SetClipboard(sel, content) => {
-                self.window_commands.push(WindowManipulation::SetClipboard(
-                    sel.clone(),
-                    content.clone(),
-                ));
+                self.window_commands
+                    .push(WindowManipulation::SetClipboard(*sel, content.clone()));
             }
-            AnsiOscType::QueryClipboard(sel) => self.handle_osc_clipboard_query(sel),
+            AnsiOscType::QueryClipboard(sel) => self.handle_osc_clipboard_query(*sel),
 
             // OSC 22 — kitty pointer shapes: set, push, pop and query.
             AnsiOscType::PointerShape(op) => self.handle_osc_pointer_shape(op),
@@ -257,36 +255,36 @@ impl TerminalHandler {
             // the query with the bare `?`.
             AnsiOscType::ProgramStatus(command) => self.handle_program_status(command),
             // OSC 5113 — a kitty file-transfer command: see `file_transfer`.
-            // OSC 5522 is recognised and size-capped, not yet implemented;
-            // it is ignored with the body's length and nothing of its content
-            // (clipboard data may be in it).
             AnsiOscType::KittyFileTransfer(command) => self.handle_file_transfer(command),
             AnsiOscType::KittyFileTransferMalformed => {
                 tracing::debug!("OSC 5113 (kitty file transfer) ignored: malformed command");
             }
+            // A kitty file-transfer packet that went over its cap or was cut by
+            // CAN or SUB. Every open session fails so nothing is completed
+            // from the packets that remain.
             AnsiOscType::KittyFileTransferCancelled => {
                 tracing::debug!("OSC 5113 (kitty file transfer): packet cancelled");
                 self.fail_open_file_transfers(FtError::PacketLost);
             }
-            AnsiOscType::KittyClipboardCancelled => {
-                tracing::debug!("OSC 5522 (kitty clipboard): packet cancelled");
-            }
-            AnsiOscType::KittyClipboardRaw(body) => {
-                tracing::debug!(
-                    "OSC 5522 (kitty clipboard) ignored: body length {}",
-                    body.len()
-                );
-            }
-            // A kitty file-transfer or clipboard packet that went over its cap
-            // and was dropped. A file transfer fails every open session so
-            // nothing is completed from what remains; the clipboard arm only
-            // logs the drop.
             AnsiOscType::KittyFileTransferOversize => {
                 tracing::debug!("OSC 5113 (kitty file transfer): packet over the cap");
                 self.fail_open_file_transfers(FtError::PacketTooLarge);
             }
+            // OSC 5522 — kitty clipboard. A parsed packet drives the write
+            // state machine, or is a read (a listing, or types) answered
+            // through the GUI. A packet over its cap or cut by CAN or SUB
+            // cannot complete a write in flight, so it aborts one; with none
+            // in flight it is ignored. Nothing of a packet is logged: the
+            // payload, `mime`, `name` and `pw` may be clipboard content, a
+            // file name or a password.
+            AnsiOscType::KittyClipboard(parse) => self.handle_kitty_clipboard(parse),
             AnsiOscType::KittyClipboardOversize => {
                 tracing::debug!("OSC 5522 (kitty clipboard): packet over the cap");
+                self.abort_kitty_clipboard_write_on_lost_packet();
+            }
+            AnsiOscType::KittyClipboardCancelled => {
+                tracing::debug!("OSC 5522 (kitty clipboard): packet cancelled");
+                self.abort_kitty_clipboard_write_on_lost_packet();
             }
             // An OSC 133 A from any emitter. It carries nothing and can only
             // remove in-flight program-status records; this is its one
@@ -301,31 +299,33 @@ impl TerminalHandler {
     /// Handle an OSC 52 clipboard query (`OSC 52 ; <selection> ; ? ST`).
     ///
     /// A permitted query is forwarded to the GUI, which alone can read the
-    /// system clipboard, and the GUI sends the answer when the read completes.
+    /// system clipboard, and the GUI sends one answer per location when each
+    /// read completes.
     ///
-    /// A denied query is answered here, with the empty payload, so the reply
-    /// is written in stream order: a query followed by a DA1 in the same read
-    /// gets its replies in that order, which a reply routed through the GUI
-    /// cannot guarantee. The reply is serialised by the same function as a
-    /// GUI-originated clipboard reply, so the framing (S8C1T) and the
-    /// sanitising of the selection name cannot differ between them. The GUI
-    /// is still told, only so it can show the "read blocked" toast.
-    fn handle_osc_clipboard_query(&mut self, selection: &str) {
+    /// A denied query is answered here, with the empty payload once per
+    /// location, so the replies are written in stream order: a query followed
+    /// by a DA1 in the same read gets its replies in that order, which a reply
+    /// routed through the GUI cannot guarantee. Each reply is serialised by the
+    /// same function as a GUI-originated clipboard reply, so the framing
+    /// (S8C1T) cannot differ between them. The GUI is still told, only so it
+    /// can show the "read blocked" toast.
+    fn handle_osc_clipboard_query(&mut self, selection: Osc52Selection) {
         match self.host_capabilities.clipboard_read {
             ClipboardRead::Allowed => {
                 self.window_commands
-                    .push(WindowManipulation::QueryClipboard(selection.to_owned()));
+                    .push(WindowManipulation::QueryClipboard(selection));
             }
             ClipboardRead::Denied => {
-                // `selection` is application-supplied, so only its length is logged.
                 tracing::debug!(
-                    "OSC 52 query (selection of {} bytes) blocked by security config",
-                    selection.len()
+                    "OSC 52 query ({} locations) blocked by security config",
+                    selection.locations().len()
                 );
-                self.write_gui_reply(&GuiReply::Clipboard {
-                    selection: selection.to_owned(),
-                    base64_payload: String::new(),
-                });
+                for location in selection.locations() {
+                    self.write_gui_reply(&GuiReply::Clipboard {
+                        selection: location.reply_selection().to_owned(),
+                        base64_payload: String::new(),
+                    });
+                }
                 self.window_commands
                     .push(WindowManipulation::ClipboardReadDenied);
             }
@@ -1778,28 +1778,27 @@ mod tests {
 
     #[test]
     fn kitty_file_transfer_and_clipboard_are_ignored_without_logging_the_body() {
-        // Each case: the sequence, and what the handler's own line says. The
-        // line names the protocol and a kind or length, never the body.
+        // Each case: the sequence, and what the handler's own line says, when
+        // it logs one. The line names the protocol and a kind or length, never
+        // the body. A 5522 packet without a `type` is dropped by the clipboard
+        // state machine without a log line of its own.
         for (seq, expected) in [
             (
                 "\x1b]5113;ac=send;id=SECRETMARK;n=U0VDUkVUTUFSSw\x07",
-                "OSC 5113 command: action send, id 10 bytes",
+                Some("OSC 5113 command: action send, id 10 bytes"),
             ),
             (
                 "\x1b]5113;SECRETMARK\x07",
-                "OSC 5113 (kitty file transfer) ignored: malformed command",
+                Some("OSC 5113 (kitty file transfer) ignored: malformed command"),
             ),
             (
                 "\x1b]5113;ac=send;id=SECRETMARK\x18",
-                "OSC 5113 (kitty file transfer): packet cancelled",
+                Some("OSC 5113 (kitty file transfer): packet cancelled"),
             ),
-            (
-                "\x1b]5522;id=SECRETMARK;SECRETMARK\x07",
-                "OSC 5522 (kitty clipboard) ignored: body length ",
-            ),
+            ("\x1b]5522;id=SECRETMARK;SECRETMARK\x07", None),
             (
                 "\x1b]5522;id=SECRETMARK\x1a",
-                "OSC 5522 (kitty clipboard): packet cancelled",
+                Some("OSC 5522 (kitty clipboard): packet cancelled"),
             ),
         ] {
             let events = feed_and_capture(seq.as_bytes());
@@ -1811,10 +1810,12 @@ mod tests {
                 warnings(&events).is_empty(),
                 "{seq:?} must not warn: {events:?}"
             );
-            assert!(
-                events.iter().any(|(_, text)| text.contains(expected)),
-                "no ignore line {expected:?}: {events:?}"
-            );
+            if let Some(expected) = expected {
+                assert!(
+                    events.iter().any(|(_, text)| text.contains(expected)),
+                    "no ignore line {expected:?}: {events:?}"
+                );
+            }
         }
     }
 

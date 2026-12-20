@@ -30,6 +30,8 @@ pub mod fonts;
 /// `FormatTag` — a half-open `[start, end)` range with its associated format.
 pub mod format_tag;
 pub mod ftcs;
+/// Typed packets of the kitty clipboard protocol (`OSC 5522`).
+pub mod kitty_clipboard;
 /// Kitty graphics protocol types and helpers.
 pub mod kitty_graphics;
 /// Soft-wrap line join metadata.

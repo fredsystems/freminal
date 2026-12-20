@@ -5,13 +5,10 @@
 
 use crate::ansi::{ParserOutcome, PrevByte, parse_param_as};
 use crate::ansi_components::tracer::{Decimal, lossy_sequence_for_log_bounded};
-use crate::error::AnsiParseError;
 use freminal_common::buffer_states::ftcs::{
     MAX_FTCS_ITEMS, is_known_ftcs_marker, parse_ftcs_params,
 };
-use freminal_common::buffer_states::osc::{
-    AnsiOscToken, AnsiOscType, OscRawBody, OscTarget, UrlResponse,
-};
+use freminal_common::buffer_states::osc::{AnsiOscToken, AnsiOscType, OscTarget, UrlResponse};
 use freminal_common::buffer_states::program_status::{
     MAX_PROGRAM_STATUS_SEQUENCE_BYTES, PROGRAM_STATUS_FRAMING_BYTES,
 };
@@ -25,6 +22,7 @@ use super::osc_colors::{
 };
 use super::osc_file_transfer::parse_file_transfer;
 use super::osc_iterm2::handle_osc_iterm2;
+use super::osc_kitty_clipboard::handle_osc_kitty_clipboard;
 use super::osc_notify::{handle_osc_notify_9, handle_osc_notify_99, handle_osc_notify_777};
 use super::osc_pointer_shape::handle_osc_pointer_shape;
 use super::osc_program_status::handle_osc_program_status;
@@ -291,8 +289,8 @@ pub(crate) enum AnsiOscParserState {
     Params,
     Finished,
     /// CAN or SUB cancelled the sequence (ECMA-48 / DEC VT500). It produces no
-    /// output (except for a kitty file-transfer or clipboard packet, which is
-    /// reported as lost), and the bytes that follow are ordinary data.
+    /// output (but for a cancelled kitty packet, which is reported without its
+    /// body), and the bytes that follow are ordinary data.
     Cancelled,
     /// The body went over its cap; the buffer was released and only what
     /// terminator detection needs is kept.
@@ -403,7 +401,8 @@ impl AnsiOscParser {
     /// `OverflowFinished` state
     ///
     /// Control bytes follow ECMA-48 and the DEC VT500 state machine (as xterm
-    /// does): CAN and SUB cancel the sequence with no output; every other C0
+    /// does): CAN and SUB cancel the sequence with no output (a cancelled
+    /// kitty packet is reported without its body); every other C0
     /// byte except BEL and ESC, and DEL, is ignored and does not end it.
     ///
     /// An ESC followed by anything other than `\` (a bare ESC) ends the
@@ -683,15 +682,13 @@ impl AnsiOscParser {
         output.push(TerminalOutput::OscResponse(oversize));
     }
 
-    /// Report an OSC 5113 or OSC 5522 packet cancelled by CAN or SUB, once.
-    /// The protocols concatenate packets, so a lost one must not pass
-    /// silently, whether it was within its cap or had already gone over it
-    /// (the overflow report is not made as well: a cancelled sequence never
-    /// reaches its terminator). The output carries no body. Every other number
-    /// emits nothing.
+    /// Report a cut OSC 5113 or OSC 5522 packet, once, when CAN or SUB has
+    /// cancelled it, within its cap or past it. A lost packet must not pass
+    /// silently, for the reason given at [`Self::push_oversize`]; the output
+    /// carries no body. Every other number emits nothing.
     ///
-    /// The number is the one recorded when the cancel released the body, so a
-    /// number that never finished (a padded one still pending) is not reported.
+    /// The number was recorded before the body was released
+    /// ([`Self::capture_number`]); one that never finished is not reported.
     fn push_cancelled(&self, output: &mut Vec<TerminalOutput>) {
         let cancelled = match self.number {
             OscNumberState::Known(5113) => AnsiOscType::KittyFileTransferCancelled,
@@ -735,7 +732,7 @@ impl AnsiOscParser {
 
                 dispatched
             }
-            // An overflowed or cancelled sequence emits nothing; report exactly
+            // An overflowed sequence emits nothing until it ends; report exactly
             // what `push` decided (`Continue`, or `Finished` / `FinishedAtEsc`
             // on its end).
             AnsiOscParserState::Overflow { .. } => push_result,
@@ -820,26 +817,6 @@ fn invalid_osc_params(raw_params: &[u8], output: &mut Vec<TerminalOutput>) -> Pa
         "Invalid OSC params: body length {}",
         raw_params.len()
     ))
-}
-
-/// Tokenise the whole OSC body (so token 0 is the OSC number) and run `handler`
-/// on the tokens.
-///
-/// Used by every target that works on tokens rather than the raw body. A
-/// tokenisation failure (a non-UTF-8 segment) yields `TerminalOutput::Invalid`
-/// and `ParserOutcome::Invalid`, exactly as before raw-body dispatch.
-fn with_osc_tokens(
-    raw_params: &[u8],
-    output: &mut Vec<TerminalOutput>,
-    handler: impl FnOnce(Vec<Option<AnsiOscToken>>, &mut Vec<TerminalOutput>),
-) -> ParserOutcome {
-    match split_params_into_semicolon_delimited_tokens(raw_params) {
-        Ok(params) => {
-            handler(params, output);
-            ParserOutcome::Finished
-        }
-        Err(_) => invalid_osc_params(raw_params, output),
-    }
 }
 
 /// The text after the first `;` of an OSC body, as UTF-8.
@@ -980,8 +957,7 @@ fn handle_osc_ftcs(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
 /// Dispatch a finished OSC body to the handler for `osc_target`.
 ///
 /// `raw_params` is the whole OSC body (`number[;rest]`, terminator stripped).
-/// Raw-body targets consume it directly; token-based targets tokenise it
-/// themselves via [`with_osc_tokens`].
+/// Every target consumes it directly.
 fn dispatch_osc_target(
     osc_target: &OscTarget,
     raw_params: &[u8],
@@ -1007,9 +983,10 @@ fn dispatch_osc_target(
             handle_osc_ftcs(raw_params, output);
             ParserOutcome::Finished
         }
-        OscTarget::Clipboard => with_osc_tokens(raw_params, output, |params, out| {
-            handle_osc_clipboard(&params, raw_params, out);
-        }),
+        OscTarget::Clipboard => {
+            handle_osc_clipboard(raw_params, output);
+            ParserOutcome::Finished
+        }
         OscTarget::PaletteColor => {
             handle_osc_palette_color(raw_params, output);
             ParserOutcome::Finished
@@ -1057,12 +1034,10 @@ fn dispatch_osc_target(
             ));
             ParserOutcome::Finished
         }
-        // OSC 5522 — kitty clipboard. Recognised and capped, but not
-        // implemented: the body travels unparsed and the handler ignores it.
+        // OSC 5522 — kitty clipboard. Parsed from the raw bytes: the metadata
+        // is `:`-separated and the payload is base64 that may follow.
         OscTarget::KittyClipboard => {
-            output.push(TerminalOutput::OscResponse(AnsiOscType::KittyClipboardRaw(
-                OscRawBody::new(raw_params),
-            )));
+            handle_osc_kitty_clipboard(raw_params, output);
             ParserOutcome::Finished
         }
         // OSC 9 / OSC 777 — desktop notifications.  Parsed from the
@@ -1152,19 +1127,9 @@ const fn osc_byte_class(b: u8) -> OscByteClass {
     }
 }
 
-/// # Errors
-/// Will return an error if a parameter segment cannot be parsed as an `AnsiOscToken`.
-fn split_params_into_semicolon_delimited_tokens(
-    params: &[u8],
-) -> Result<Vec<Option<AnsiOscToken>>, AnsiParseError> {
-    params
-        .split(|b| *b == b';')
-        .map(parse_param_as::<AnsiOscToken>)
-        .collect::<Result<Vec<Option<AnsiOscToken>>, AnsiParseError>>()
-}
-
 #[cfg(test)]
 mod tests {
+    use super::handle_osc_kitty_clipboard;
     use super::{
         AnsiOscParser, AnsiOscParserState, MAX_OSC_BYTES, MAX_OSC_CLIPBOARD_BYTES,
         MAX_OSC_FILE_TRANSFER_BYTES, MAX_OSC_KITTY_CLIPBOARD_BYTES, MAX_OSC_LARGE_BYTES,
@@ -1175,7 +1140,7 @@ mod tests {
     use freminal_common::buffer_states::file_transfer::{FtAction, SafeString};
     use freminal_common::buffer_states::ftcs::FtcsMarker;
     use freminal_common::buffer_states::modes::s8c1t::S8c1t;
-    use freminal_common::buffer_states::osc::{AnsiOscType, OscRawBody, OscTarget, UrlResponse};
+    use freminal_common::buffer_states::osc::{AnsiOscType, OscTarget, UrlResponse};
     use freminal_common::buffer_states::osc_color::{
         ColorRequest, DynamicColorOp, PaletteColorOp, PaletteReset,
     };
@@ -1904,12 +1869,30 @@ mod tests {
     }
 
     #[test]
-    fn tokenising_targets_with_non_utf8_byte_still_invalid() {
-        // OSC 52 clipboard, which tokenises.
-        // (Titles and OSC 7 no longer tokenise; see the title tests below.
-        // Neither does OSC 8, nor OSC 133, nor the colour targets; see their
-        // tests below. Neither does OSC 22; see the next test.)
-        assert_invalid(b"52;c;\xe9\x07");
+    fn osc52_with_a_non_utf8_byte_is_a_bad_payload_not_invalid() {
+        // No target tokenises the body any more: OSC 52 takes its parameters
+        // as raw bytes, so a non-UTF-8 byte is an invalid base64 character
+        // and the write is discarded, as for any other bad character.
+        let (output, outcome) = feed_osc_with_outcome(b"52;c;\xe9\x07");
+        assert_no_invalid(&output, &outcome);
+        assert_eq!(output, []);
+    }
+
+    #[test]
+    fn osc52_all_digit_payload_is_data_not_a_number() {
+        // "1234" is valid base64 (three bytes); a numeric tokeniser would have
+        // read it as a number and dropped it.
+        let (output, outcome) = feed_osc_with_outcome(b"52;c;1234\x07");
+        assert_no_invalid(&output, &outcome);
+        assert_eq!(
+            output,
+            [TerminalOutput::OscResponse(AnsiOscType::SetClipboard(
+                freminal_common::buffer_states::window_manipulation::Osc52Selection::Clipboard,
+                freminal_common::buffer_states::window_manipulation::Osc52Payload::new(vec![
+                    0xd7, 0x6d, 0xf8
+                ]),
+            ))]
+        );
     }
 
     #[test]
@@ -2657,6 +2640,126 @@ mod tests {
         );
     }
 
+    /// The body-free output a packet of the number `prefix` opens with makes
+    /// when CAN or SUB cuts it.
+    fn cancelled_output(prefix: &[u8]) -> TerminalOutput {
+        TerminalOutput::OscResponse(if prefix.starts_with(b"5113") {
+            AnsiOscType::KittyFileTransferCancelled
+        } else {
+            AnsiOscType::KittyClipboardCancelled
+        })
+    }
+
+    #[test]
+    fn can_and_sub_report_a_cancelled_kitty_packet_within_the_cap() {
+        for (prefix, cap, _) in KITTY_RAW_CASES {
+            for cancel in [0x18, 0x1a] {
+                // Short, at the cap, and the smallest body that has no `;` yet.
+                for len in [prefix.len(), 64, cap] {
+                    let mut parser = AnsiOscParser::new();
+                    let mut output = Vec::new();
+                    for &b in &body_of_len(prefix, len) {
+                        assert_eq!(
+                            parser.ansiparser_inner_osc(b, &mut output),
+                            ParserOutcome::Continue
+                        );
+                    }
+                    assert_eq!(output, [], "nothing before the cancel");
+                    assert_eq!(
+                        parser.ansiparser_inner_osc(cancel, &mut output),
+                        ParserOutcome::Finished
+                    );
+                    assert_eq!(parser.state, AnsiOscParserState::Cancelled);
+                    assert_eq!(
+                        output,
+                        [cancelled_output(prefix)],
+                        "{prefix:?} len {len} cancel 0x{cancel:02x}"
+                    );
+                    assert_eq!(parser.params.capacity(), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn can_and_sub_report_a_cancelled_kitty_packet_after_the_cap() {
+        for (prefix, cap, _) in KITTY_RAW_CASES {
+            for cancel in [0x18, 0x1a] {
+                let mut parser = AnsiOscParser::new();
+                let mut output = Vec::new();
+                for &b in &body_of_len(prefix, cap + 1) {
+                    parser.ansiparser_inner_osc(b, &mut output);
+                }
+                assert!(
+                    matches!(parser.state, AnsiOscParserState::Overflow { .. }),
+                    "{prefix:?}"
+                );
+                assert_eq!(output, [], "an overflowed packet is silent until it ends");
+                assert_eq!(
+                    parser.ansiparser_inner_osc(cancel, &mut output),
+                    ParserOutcome::Finished
+                );
+                assert_eq!(parser.state, AnsiOscParserState::Cancelled);
+                assert_eq!(
+                    output,
+                    [cancelled_output(prefix)],
+                    "{prefix:?} cancel 0x{cancel:02x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_cancelled_kitty_packet_is_reported_before_the_text_that_follows() {
+        for (prefix, cap, _) in KITTY_RAW_CASES {
+            for cancel in [0x18u8, 0x1a] {
+                for len in [32, cap + 1] {
+                    let mut bytes = b"\x1b]".to_vec();
+                    bytes.extend(body_of_len(prefix, len));
+                    bytes.push(cancel);
+                    bytes.extend_from_slice(b"hello");
+                    assert_eq!(
+                        FreminalAnsiParser::new().push(&bytes),
+                        vec![
+                            cancelled_output(prefix),
+                            TerminalOutput::Data(b"hello".to_vec())
+                        ],
+                        "{prefix:?} len {len} cancel 0x{cancel:02x}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn can_and_sub_report_nothing_for_other_numbers() {
+        for prefix in [&b"52;"[..], b"7501;", b"1337;", b"2;", b"5523;", b"55220;"] {
+            for cancel in [0x18, 0x1a] {
+                for len in [prefix.len(), 64, MAX_OSC_PROGRAM_STATUS_BYTES + 10] {
+                    let mut parser = AnsiOscParser::new();
+                    let mut output = Vec::new();
+                    for &b in &body_of_len(prefix, len) {
+                        parser.ansiparser_inner_osc(b, &mut output);
+                    }
+                    parser.ansiparser_inner_osc(cancel, &mut output);
+                    assert_eq!(parser.state, AnsiOscParserState::Cancelled);
+                    assert_eq!(output, [], "{prefix:?} len {len}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_cancelled_body_with_an_unfinished_number_reports_nothing() {
+        let mut parser = AnsiOscParser::new();
+        let mut output = Vec::new();
+        for _ in 0..=MAX_OSC_PROGRAM_STATUS_BYTES {
+            parser.ansiparser_inner_osc(b'0', &mut output);
+        }
+        parser.ansiparser_inner_osc(0x18, &mut output);
+        assert_eq!(output, []);
+    }
+
     #[test]
     fn control_bytes_in_an_overflowed_osc_follow_the_same_rules() {
         let mut parser = parser_with_body(body_of_len(b"2;", MAX_OSC_BYTES));
@@ -2921,17 +3024,22 @@ mod tests {
 
     // ── OSC 5113 and OSC 5522 caps ──────────────────────────────────────────
 
-    /// Builds the output a number dispatches a filler body to. A 5113 filler
-    /// holds no `key=value` item, so it is a malformed command; a 5522 body
-    /// travels unparsed.
+    /// Builds the output a number dispatches a body to. A 5113 filler holds no
+    /// `key=value` item, so it is a malformed command.
     type RawVariant = fn(&[u8]) -> AnsiOscType;
 
     fn malformed_file_transfer(_body: &[u8]) -> AnsiOscType {
         AnsiOscType::KittyFileTransferMalformed
     }
 
-    fn raw_clipboard(body: &[u8]) -> AnsiOscType {
-        AnsiOscType::KittyClipboardRaw(OscRawBody::new(body))
+    /// What the dispatcher makes of an OSC 5522 body (number included).
+    fn clipboard_output(body: &[u8]) -> AnsiOscType {
+        let mut output = Vec::new();
+        handle_osc_kitty_clipboard(body, &mut output);
+        match output.pop() {
+            Some(TerminalOutput::OscResponse(response)) => response,
+            other => panic!("expected one OSC response, got {other:?}"),
+        }
     }
 
     /// For each number: its introducer, its cap, and the output it makes.
@@ -2941,7 +3049,7 @@ mod tests {
             MAX_OSC_FILE_TRANSFER_BYTES,
             malformed_file_transfer,
         ),
-        (b"5522;", MAX_OSC_KITTY_CLIPBOARD_BYTES, raw_clipboard),
+        (b"5522;", MAX_OSC_KITTY_CLIPBOARD_BYTES, clipboard_output),
     ];
 
     #[test]
@@ -3367,16 +3475,6 @@ mod tests {
     }
 
     // ── OSC 5113 dispatch and cancelled kitty packets ───────────────────────
-
-    /// The body-free output a packet of the number `prefix` opens with that
-    /// was cancelled makes.
-    fn cancelled_output(prefix: &[u8]) -> TerminalOutput {
-        TerminalOutput::OscResponse(if prefix.starts_with(b"5113") {
-            AnsiOscType::KittyFileTransferCancelled
-        } else {
-            AnsiOscType::KittyClipboardCancelled
-        })
-    }
 
     #[test]
     fn a_file_transfer_command_is_dispatched_as_a_parsed_command() {

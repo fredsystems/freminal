@@ -138,8 +138,6 @@ pub(super) enum ViewportEffect {
     /// A command for the window: move, resize, minimize or restore, maximize,
     /// fullscreen, title, user attention.
     Command(ViewportCommand),
-    /// Put this text on the system clipboard (OSC 52 write).
-    CopyText(String),
     /// Switch fullscreen on or off, resolved against the fullscreen state at
     /// the time the effect is applied.
     ToggleFullscreen,
@@ -157,7 +155,6 @@ enum EffectSlot {
     Minimized,
     Maximized,
     Fullscreen,
-    Clipboard,
 }
 
 impl ViewportEffect {
@@ -165,7 +162,6 @@ impl ViewportEffect {
     pub(super) fn apply(self, ctx: &egui::Context) {
         match self {
             Self::Command(command) => ctx.send_viewport_cmd(command),
-            Self::CopyText(text) => ctx.copy_text(text),
             Self::ToggleFullscreen => {
                 let current = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!current));
@@ -184,7 +180,6 @@ impl ViewportEffect {
             Self::Command(ViewportCommand::Minimized(_)) => Some(EffectSlot::Minimized),
             Self::Command(ViewportCommand::Maximized(_)) => Some(EffectSlot::Maximized),
             Self::Command(ViewportCommand::Fullscreen(_)) => Some(EffectSlot::Fullscreen),
-            Self::CopyText(_) => Some(EffectSlot::Clipboard),
             Self::Command(_) | Self::ToggleFullscreen => None,
         }
     }
@@ -204,7 +199,7 @@ pub(super) const MAX_PENDING_VIEWPORT_EFFECTS: usize = 256;
 /// Arrival order is kept. The queue is bounded by
 /// [`MAX_PENDING_VIEWPORT_EFFECTS`]: when it is full, pushing drops the oldest
 /// queued effect that the new one overrides (an earlier title, move, resize,
-/// minimize, maximize, fullscreen or clipboard write), or, when the new effect
+/// minimize, maximize or fullscreen), or, when the new effect
 /// overrides nothing queued, the oldest effect of all. The final state a frame
 /// applies is the same as without the cap whenever the dropped effect was
 /// overridden; it differs only for a flood of effects that override nothing
@@ -371,7 +366,7 @@ mod tests {
     fn effects_keep_arrival_order() {
         let mut pending = PendingViewportEffects::default();
         let first = title("a");
-        let second = ViewportEffect::CopyText("clip".to_owned());
+        let second = ViewportEffect::Command(ViewportCommand::Maximized(true));
         let third = ViewportEffect::Command(ViewportCommand::Minimized(true));
         pending.push(first.clone());
         pending.push(second.clone());
@@ -417,7 +412,8 @@ mod tests {
                 egui::UserAttentionType::Informational,
             ))
         };
-        pending.push(ViewportEffect::CopyText("first".to_owned()));
+        let first = || ViewportEffect::Command(ViewportCommand::Maximized(false));
+        pending.push(first());
         for _ in 1..MAX_PENDING_VIEWPORT_EFFECTS {
             pending.push(attention());
         }
@@ -428,7 +424,7 @@ mod tests {
         assert_eq!(pending.len(), MAX_PENDING_VIEWPORT_EFFECTS);
         assert_eq!(pending.dropped(), 1);
         let kept = pending.take();
-        assert!(!kept.contains(&ViewportEffect::CopyText("first".to_owned())));
+        assert!(!kept.contains(&first()));
         assert_eq!(kept.last(), Some(&ViewportEffect::ToggleFullscreen));
     }
 
@@ -611,7 +607,7 @@ mod tests {
         let mut facts = ViewportFacts::unknown();
         let effects = vec![
             ViewportEffect::Command(ViewportCommand::Maximized(true)),
-            ViewportEffect::CopyText("clip".to_owned()),
+            ViewportEffect::Command(ViewportCommand::Minimized(true)),
             ViewportEffect::ToggleFullscreen,
         ];
 
@@ -629,7 +625,6 @@ mod tests {
         let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
             ViewportEffect::Command(ViewportCommand::Maximized(true)).apply(ui.ctx());
             ViewportEffect::ToggleFullscreen.apply(ui.ctx());
-            ViewportEffect::CopyText("clip".to_owned()).apply(ui.ctx());
         });
         full_output.textures_delta.clear();
 
@@ -642,13 +637,6 @@ mod tests {
         assert!(
             commands.contains(&ViewportCommand::Fullscreen(true)),
             "not fullscreen when applied, so the toggle turns it on: {commands:?}"
-        );
-        assert!(
-            full_output
-                .platform_output
-                .commands
-                .iter()
-                .any(|c| matches!(c, egui::OutputCommand::CopyText(t) if t == "clip"))
         );
     }
 }

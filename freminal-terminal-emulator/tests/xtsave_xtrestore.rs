@@ -123,6 +123,13 @@ const BARE_SET: &[Mode] = &[
         code: Some("2031"),
     },
     Mode {
+        name: "paste events",
+        query: "?5522",
+        set: b"\x1b[?5522h",
+        reset: b"\x1b[?5522l",
+        code: Some("5522"),
+    },
+    Mode {
         name: "in-band resize",
         query: "?2048",
         set: b"\x1b[?2048h",

@@ -1179,6 +1179,10 @@ impl freminal_windowing::App for FreminalGui {
             // Subsequent window — check if a layout window is waiting, otherwise
             // spawn a default single-pane PTY tab.
             if !self.pending_layout_windows.is_empty() {
+                // The layout's panes carry the clipboard backend's answers,
+                // so ask before building them, as a window with one default
+                // pane does.
+                self.observe_clipboard_backend(handle, None);
                 if let Some(cmds) = self.build_window_from_pending_layout(
                     window_id,
                     ctx,
@@ -1220,6 +1224,10 @@ impl freminal_windowing::App for FreminalGui {
             let initial_size =
                 Self::compute_initial_size(inner_size.0, inner_size.1, cell_w, cell_h);
 
+            // The new pane's capabilities carry the clipboard backend's
+            // answers, so ask before spawning it.
+            self.observe_clipboard_backend(handle, None);
+
             let pane_id = self
                 .pane_id_gen
                 .lock()
@@ -1239,6 +1247,7 @@ impl freminal_windowing::App for FreminalGui {
                     host_capabilities: super::host_capabilities::host_capabilities(
                         &self.config,
                         self.osc99_daemon.get(),
+                        self.clipboard_backend.get(),
                     ),
                     file_transfer_password: self
                         .config
@@ -1520,7 +1529,7 @@ impl freminal_windowing::App for FreminalGui {
 
     /// The answer to a clipboard read the GUI asked for: the reply to an OSC 52
     /// query, or a paste the user asked for. See [`super::clipboard_reads`].
-    fn on_clipboard_text(
+    fn on_clipboard_read(
         &mut self,
         window_id: WindowId,
         token: freminal_windowing::ReadToken,
@@ -1529,6 +1538,19 @@ impl freminal_windowing::App for FreminalGui {
         handle: &freminal_windowing::WindowHandle<'_>,
     ) {
         self.finish_clipboard_read(window_id, token, outcome, handle);
+    }
+
+    /// The result of a clipboard write the GUI started: the answer to a kitty
+    /// clipboard write (`OSC 5522`). See [`super::kitty_clipboard`].
+    fn on_clipboard_write(
+        &mut self,
+        window_id: WindowId,
+        token: freminal_windowing::WriteToken,
+        _kind: freminal_windowing::SelectionKind,
+        result: Result<(), freminal_windowing::ClipboardError>,
+        _handle: &freminal_windowing::WindowHandle<'_>,
+    ) {
+        self.finish_clipboard_write(window_id, token, result);
     }
 
     /// Free this window's GL objects while its context is current.
@@ -2553,6 +2575,11 @@ impl freminal_windowing::App for FreminalGui {
             let ppp = ctx.pixels_per_point();
             let ppp_changed = win.terminal_widget.sync_pixels_per_point(ppp);
 
+            // The panes' kitty clipboard capability follows the same answers,
+            // so a change reaches them (this window's panes included, which
+            // are out of the map for the frame).
+            self.observe_clipboard_backend(handle, Some(&win));
+
             // Whether PRIMARY can be set is the clipboard's to say (it depends
             // on the compositor, not only the platform), so the widget takes
             // the answer fresh each frame, before any pane is shown or any
@@ -2637,10 +2664,11 @@ impl freminal_windowing::App for FreminalGui {
             );
             // The OSC 52 queries the drain collected are answered by a clipboard
             // read, which is asynchronous: request it now, the answer comes to
-            // `on_clipboard_text`.
+            // `on_clipboard_read`.
             win.clipboard_reads
                 .queue_osc52_queries(&mut window_manipulation_events.osc52_events);
-            super::clipboard_reads::request_queued(&mut win, window_id, handle);
+            let wrote = super::clipboard_reads::request_queued(&mut win, window_id, handle);
+            self.route_osc52_toasts(&wrote);
             // Protocol consent requests join this window's prompt queue, over
             // whatever tab is active.
             self.queue_consent_events(
@@ -3591,12 +3619,23 @@ impl freminal_windowing::App for FreminalGui {
                 // first, as a left click does; the read finishes later and
                 // stashes the paste in that pane (`finish_clipboard_read`).
                 if middle_click_paste == MiddleClickPasteRequest::Requested {
-                    super::clipboard_reads::begin_middle_click_paste(&mut win, pane_id, || {
-                        handle.request_clipboard_text(
-                            window_id,
-                            freminal_windowing::SelectionKind::Primary,
-                        )
-                    });
+                    let read_policy = self.config.security.kitty_clipboard_read;
+                    super::clipboard_reads::begin_middle_click_paste(
+                        &mut win,
+                        pane_id,
+                        read_policy,
+                        |read| {
+                            let primary = freminal_windowing::SelectionKind::Primary;
+                            match read {
+                                super::paste_events::PasteRead::Text => {
+                                    handle.request_clipboard_text(window_id, primary)
+                                }
+                                super::paste_events::PasteRead::MimeList => {
+                                    handle.request_clipboard_mime_list(window_id, primary)
+                                }
+                            }
+                        },
+                    );
                 }
 
                 // Advance text blink cycle for this pane if it has blinking text.
@@ -4212,17 +4251,44 @@ impl freminal_windowing::App for FreminalGui {
             // Drain the active pane's pending pastes, oldest first: ones the
             // windowing layer injected as an `Event::Paste`, or ones a bound
             // `Paste` / `PasteUnsafe` asked for, whose read finished in
-            // `on_clipboard_text`. Use the already-read text; do not re-read
+            // `on_clipboard_read`. Use the already-read text; do not re-read
             // the clipboard here. Each paste carries the guard mode it is to
             // run under. A flagged paste opens the paste prompt, and
             // `take_pending_paste` yields nothing while it is queued, so the
             // rest wait queued; this drain runs after the prompt is shown, so
             // the frame that resolves it resumes here.
             while let Some(pending) = win.take_pending_paste() {
+                // A paste the windowing layer injected as text has not been
+                // reported to the panes with paste events on yet; their
+                // programs are told of it, and the text is for the rest.
+                //
+                // That plan is the paste's audience: the panes told of it get
+                // no text, whatever their mode is by the time the text is
+                // delivered (a prompt can be open for a while).
+                let audience = if pending.origin == super::view_state::PasteOrigin::Injected {
+                    let (text, planned) = super::paste_events::begin_injected_paste_events(
+                        &mut win,
+                        self.config.security.kitty_clipboard_read,
+                        || {
+                            handle.request_clipboard_mime_list(
+                                window_id,
+                                freminal_windowing::SelectionKind::Clipboard,
+                            )
+                        },
+                    );
+                    if text == super::paste_events::TextPaste::NotWanted {
+                        continue;
+                    }
+                    planned
+                } else {
+                    pending.audience
+                };
                 match pending.guard_mode {
-                    PasteGuardMode::Enforced => self.guarded_paste_text(&mut win, pending.text),
+                    PasteGuardMode::Enforced => {
+                        self.guarded_paste_text(&mut win, pending.text, audience);
+                    }
                     PasteGuardMode::Bypassed if !pending.text.is_empty() => {
-                        Self::send_paste_to_active_pane(&mut win, pending.text);
+                        Self::send_paste_to_active_pane(&mut win, pending.text, &audience);
                     }
                     PasteGuardMode::Bypassed => {}
                 }
@@ -5100,16 +5166,7 @@ impl FreminalGui {
         }
 
         // Surface OSC 52 remote-clipboard events as toasts.
-        for event in &events.osc52_events.toasts {
-            let (title, detail) = rendering::osc52_toast_text(event);
-            self.route_freminal_toast(
-                freminal_common::config::FreminalToastCategory::ClipboardRemote,
-                crate::gui::toast::ToastKind::Info,
-                title,
-                detail,
-                crate::gui::toast::ToastPlacement::WINDOW_CENTERED,
-            );
-        }
+        self.route_osc52_toasts(&events.osc52_events.toasts);
 
         // Install an `osc99_filters` change a busy registry deferred, before
         // this frame's notifications are filtered.
@@ -5374,6 +5431,10 @@ impl FreminalGui {
         let (cell_w, cell_h) = terminal_widget.cell_size();
         let initial_size = Self::compute_initial_size(inner_size.0, inner_size.1, cell_w, cell_h);
 
+        // The new pane's capabilities carry the clipboard backend's answers,
+        // so ask before spawning it.
+        self.observe_clipboard_backend(handle, None);
+
         let pane_id = self
             .pane_id_gen
             .lock()
@@ -5395,6 +5456,7 @@ impl FreminalGui {
                 host_capabilities: super::host_capabilities::host_capabilities(
                     &self.config,
                     self.osc99_daemon.get(),
+                    self.clipboard_backend.get(),
                 ),
                 file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
                 color_scheme: self.config.theme.mode.color_scheme(if os_dark_mode {
@@ -5644,6 +5706,10 @@ impl FreminalGui {
         for w in &resolved.windows {
             self.pending_layout_windows.push_back(w.clone());
         }
+
+        // The layout's panes carry the clipboard backend's answers, so ask
+        // before building them, as a window with one default pane does.
+        self.observe_clipboard_backend(handle, None);
 
         // Build this first window by popping the first queued entry.
         let cmds_opt = self.build_window_from_pending_layout(
@@ -9302,7 +9368,9 @@ mod frameless_pass_tests {
             WindowManipulation::ReportTitle,
             WindowManipulation::ReportWindowSizeInPixels,
             WindowManipulation::ReportWindowState,
-            WindowManipulation::QueryClipboard("c".to_owned()),
+            WindowManipulation::QueryClipboard(
+                freminal_common::buffer_states::window_manipulation::Osc52Selection::Clipboard,
+            ),
         ] {
             feed.send(WindowCommand::Report(command));
         }

@@ -94,6 +94,17 @@ pub enum PumpTrigger {
     Timer,
 }
 
+/// Whether releasing a held reply (a paste event, or a read answer) started
+/// its stream. Both are held while the other kind of stream is running, so the
+/// two never interleave, and are released from [`TerminalHandler::pump_paced_replies`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HeldReplyRelease {
+    /// Nothing was held, or the stream it waits for is still running.
+    NothingSent,
+    /// The held reply's stream was started.
+    Sent,
+}
+
 /// What a [`PacedSource`] did when asked for its next chunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PacedStep {
@@ -271,6 +282,20 @@ impl PacedReplies {
         source.downcast_mut::<S>()
     }
 
+    /// `owner`'s running source as type `S`, read only.
+    pub(super) fn source_ref<S: PacedSource>(&self, owner: ProtocolOwner) -> Option<&S> {
+        let entry = self.entries.iter().find(|entry| entry.owner == owner)?;
+        let source: &dyn std::any::Any = &*entry.source;
+        source.downcast_ref::<S>()
+    }
+
+    /// Whether `owner`'s source has a chunk staged on a full queue.
+    pub(super) fn has_staged(&self, owner: ProtocolOwner) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.owner == owner && entry.staged.is_some())
+    }
+
     /// Whether no source is running.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -426,8 +451,13 @@ impl TerminalHandler {
     }
 
     /// Stop `owner`'s source and drop any chunk it had staged.
+    ///
+    /// A reply held back until that source ended is released now.
     pub fn cancel_paced_replies(&mut self, owner: ProtocolOwner) {
         self.paced_replies.cancel(owner);
+        if self.release_held_replies() == HeldReplyRelease::Sent {
+            let _progress = self.pump_paced_replies(PumpTrigger::Activity);
+        }
     }
 
     /// `owner`'s running source as type `S`, to add work to it.
@@ -497,6 +527,43 @@ impl TerminalHandler {
         } else {
             None
         };
+        let mut running = self.paced_replies.len();
+        let mut progress = self.pump_paced_sources(trigger, now);
+        // Statuses, a paste event held back while a read reply streamed, or a
+        // read answer held back while a paste event streamed, can only become
+        // releasable when a stream ends, so they are tried only then. (The
+        // other place a stream ends is `cancel_paced_replies`.) What a release
+        // starts is pumped, and may itself end at once, which is a stream
+        // ending too.
+        while self.paced_replies.len() < running
+            && self.release_held_replies() == HeldReplyRelease::Sent
+        {
+            running = self.paced_replies.len();
+            progress = self.pump_paced_sources(trigger, now);
+        }
+        progress
+    }
+
+    /// Release what was held back until a stream ended: the waiting statuses
+    /// first, then the paste event or read answer, if the streams they wait
+    /// for are gone.
+    fn release_held_replies(&mut self) -> HeldReplyRelease {
+        if self.release_waiting_kitty_statuses() == HeldReplyRelease::Sent {
+            return HeldReplyRelease::Sent;
+        }
+        if self.release_held_kitty_paste_event() == HeldReplyRelease::Sent
+            || self.release_held_kitty_read_answer() == HeldReplyRelease::Sent
+        {
+            HeldReplyRelease::Sent
+        } else {
+            HeldReplyRelease::NothingSent
+        }
+    }
+
+    /// The pump itself: [`Self::pump_paced_replies`] without releasing held
+    /// replies. `now` is the time a live file-transfer session is refreshed
+    /// against, when one is.
+    fn pump_paced_sources(&mut self, trigger: PumpTrigger, now: Option<Instant>) -> PacedProgress {
         // The sources are taken out for the pump so the writer can borrow the
         // rest of the handler.
         let mut paced = std::mem::take(&mut self.paced_replies);

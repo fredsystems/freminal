@@ -8,6 +8,7 @@ use std::num::NonZeroUsize;
 use thiserror::Error;
 
 use super::consent::{ConsentId, ConsentProtocol, SessionChoice};
+use super::kitty_clipboard::{ClipboardBytes, ClipboardLocation, RequestTag};
 use super::osc99_notification::{Notification99Data, Osc99ControlKind};
 
 /// Category of a desktop/in-app notification.
@@ -86,6 +87,210 @@ impl ResizeExtent {
     }
 }
 
+/// A place an OSC 52 operation reads or writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Osc52Location {
+    /// The ordinary copy/paste clipboard.
+    Clipboard,
+    /// The PRIMARY selection (X11 and Wayland).
+    Primary,
+}
+
+impl Osc52Location {
+    /// The `Pc` character a reply about this location carries: `c` for the
+    /// clipboard, `p` for PRIMARY.
+    #[must_use]
+    pub const fn reply_selection(self) -> &'static str {
+        match self {
+            Self::Clipboard => "c",
+            Self::Primary => "p",
+        }
+    }
+}
+
+/// The decoded data of an OSC 52 write: arbitrary bytes the program chose, and
+/// possibly clipboard content the user copied elsewhere.
+///
+/// A newtype so that no derived `Debug` can print them: formatting one shows
+/// only its length, which keeps the bytes out of every log line and panic
+/// message that formats a command carrying them.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Osc52Payload(Vec<u8>);
+
+impl Osc52Payload {
+    /// Wrap `bytes`.
+    #[must_use]
+    pub const fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
+    /// The bytes.
+    #[must_use]
+    pub fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The number of bytes.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether there are no bytes, which is a write that clears.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::fmt::Debug for Osc52Payload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Osc52Payload(<{} bytes>)", self.0.len())
+    }
+}
+
+/// What a finished kitty clipboard write (`OSC 5522`) offers: the bytes of each
+/// MIME type, in the order they were sent, and the aliases that point one type
+/// name at another's bytes.
+///
+/// The terminal handler has already decoded the base64 and checked every name
+/// (non-empty, printable ASCII, within the length cap), so a name is a plain
+/// `String`; the consumer still validates it with its own type before use.
+/// The bytes are clipboard content a program chose, so `Debug` shows counts and
+/// a byte total only.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct KittyClipboardWriteData {
+    entries: Vec<KittyWriteEntry>,
+    aliases: Vec<KittyWriteAlias>,
+}
+
+/// One MIME type of a kitty clipboard write: its name and its bytes.
+pub type KittyWriteEntry = (String, Vec<u8>);
+
+/// One alias of a kitty clipboard write: `(alias, target)`.
+pub type KittyWriteAlias = (String, String);
+
+impl KittyClipboardWriteData {
+    /// Wrap `entries` (`(mime, bytes)`) and `aliases` (`(alias, target)`).
+    #[must_use]
+    pub const fn new(entries: Vec<KittyWriteEntry>, aliases: Vec<KittyWriteAlias>) -> Self {
+        Self { entries, aliases }
+    }
+
+    /// The `(mime, bytes)` pairs, in the order they were sent.
+    #[must_use]
+    pub fn entries(&self) -> &[KittyWriteEntry] {
+        &self.entries
+    }
+
+    /// Take the `(mime, bytes)` pairs and the `(alias, target)` pairs, so the
+    /// bytes can move on without a copy.
+    #[must_use]
+    pub fn into_parts(self) -> (Vec<KittyWriteEntry>, Vec<KittyWriteAlias>) {
+        (self.entries, self.aliases)
+    }
+
+    /// The `(alias, target)` pairs.
+    #[must_use]
+    pub fn aliases(&self) -> &[KittyWriteAlias] {
+        &self.aliases
+    }
+
+    /// The bytes of every entry, summed.
+    #[must_use]
+    pub fn total_bytes(&self) -> usize {
+        self.entries
+            .iter()
+            .fold(0, |sum, (_, bytes)| sum.saturating_add(bytes.len()))
+    }
+}
+
+impl std::fmt::Debug for KittyClipboardWriteData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "KittyClipboardWriteData(<{} types, {} bytes, {} aliases>)",
+            self.entries.len(),
+            self.total_bytes(),
+            self.aliases.len()
+        )
+    }
+}
+
+/// What a kitty clipboard read (`OSC 5522`, `type=read`) asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KittyClipboardReadRequest {
+    /// The MIME types the selection holds (a `.` request).
+    List,
+    /// The bytes of these MIME types, in the order they were asked for. The
+    /// names are decoded as received, so they may not be valid names; the
+    /// reader validates each and leaves out the ones it cannot use.
+    Types(Vec<ClipboardBytes>),
+}
+
+/// The locations the `Pc` parameter of an OSC 52 sequence names, once every
+/// character freminal cannot honour has been dropped and duplicates collapsed.
+///
+/// Each `Pc` character maps on its own, as in kitty: `c` and `s` are the
+/// clipboard and `p` is PRIMARY. A secondary selection (`q`), the cut buffers
+/// (`0`-`7`) and any other character are dropped, because freminal has none of
+/// them. An empty `Pc` is `s0`, which is the clipboard. The order is that of
+/// first appearance, which is the order replies to a query are sent in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Osc52Selection {
+    /// The clipboard only.
+    Clipboard,
+    /// PRIMARY only.
+    Primary,
+    /// Both, the clipboard named first.
+    ClipboardThenPrimary,
+    /// Both, PRIMARY named first.
+    PrimaryThenClipboard,
+}
+
+impl Osc52Selection {
+    /// The locations `pc` names, or `None` when none of its characters is a
+    /// location freminal has (the sequence then does nothing).
+    #[must_use]
+    pub fn parse(pc: &[u8]) -> Option<Self> {
+        if pc.is_empty() {
+            return Some(Self::Clipboard);
+        }
+        let mut first: Option<Osc52Location> = None;
+        let mut second: Option<Osc52Location> = None;
+        for byte in pc {
+            let location = match byte {
+                b'c' | b's' => Osc52Location::Clipboard,
+                b'p' => Osc52Location::Primary,
+                _ => continue,
+            };
+            match first {
+                None => first = Some(location),
+                Some(seen) if seen != location && second.is_none() => second = Some(location),
+                Some(_) => {}
+            }
+        }
+        match (first, second) {
+            (Some(Osc52Location::Clipboard), None) => Some(Self::Clipboard),
+            (Some(Osc52Location::Primary), None) => Some(Self::Primary),
+            (Some(Osc52Location::Clipboard), Some(_)) => Some(Self::ClipboardThenPrimary),
+            (Some(Osc52Location::Primary), Some(_)) => Some(Self::PrimaryThenClipboard),
+            (None, _) => None,
+        }
+    }
+
+    /// The distinct locations, in first-seen order.
+    #[must_use]
+    pub const fn locations(self) -> &'static [Osc52Location] {
+        match self {
+            Self::Clipboard => &[Osc52Location::Clipboard],
+            Self::Primary => &[Osc52Location::Primary],
+            Self::ClipboardThenPrimary => &[Osc52Location::Clipboard, Osc52Location::Primary],
+            Self::PrimaryThenClipboard => &[Osc52Location::Primary, Osc52Location::Clipboard],
+        }
+    }
+}
+
 /// Errors produced when converting a raw `(Ps1, Ps2, Ps3)` XTWINOPS parameter
 /// triple into a [`WindowManipulation`].
 #[derive(Debug, Error, Eq, PartialEq, Clone)]
@@ -127,8 +332,8 @@ pub enum WindowManipulationError {
 ///
 /// **OSC 52 clipboard** (fully implemented) — handled in
 /// `handle_window_manipulation` via dedicated match arms:
-/// - `SetClipboard` copies decoded text to the system clipboard via
-///   `ui.ctx().copy_text()`.
+/// - `SetClipboard` writes the decoded bytes to each location it names (the
+///   clipboard, PRIMARY or both) through the windowing layer.
 /// - `QueryClipboard` is answered with the clipboard text, base64-encoded and
 ///   capped, when `[security] allow_clipboard_read` permits it. The read is
 ///   asynchronous, so the reply is sent when the text arrives; an empty or
@@ -206,12 +411,41 @@ pub enum WindowManipulation {
     SaveWindowTitleToStack(TitleStackTarget),
     /// `CSI 23 ; Ps t`: pop the title stack and restore the labels `Ps` names.
     RestoreWindowTitleFromStack(TitleStackTarget),
-    /// OSC 52 clipboard set: selection name + decoded content.
-    SetClipboard(String, String),
-    /// OSC 52 clipboard query that policy permits: selection name.  The GUI
-    /// should read the clipboard and respond with
-    /// `OSC 52 ; <sel> ; <base64> ST`.
-    QueryClipboard(String),
+    /// OSC 52 clipboard set: the locations to write and the decoded bytes,
+    /// which are not necessarily text. Empty bytes clear the locations.
+    SetClipboard(Osc52Selection, Osc52Payload),
+    /// A finished kitty clipboard write (`OSC 5522`): the selection to set and
+    /// everything the program offered for it.
+    ///
+    /// The GUI applies the write under `[security] allow_clipboard_write` and
+    /// answers it with a `GuiReply::KittyClipboardWrite` echoing `tag`, so it
+    /// travels in the Report class.
+    SetClipboardContent {
+        /// The request's `id`, echoed in the reply.
+        tag: Option<RequestTag>,
+        /// The selection to write.
+        location: ClipboardLocation,
+        /// The data and aliases offered.
+        data: KittyClipboardWriteData,
+    },
+    /// A kitty clipboard read (`OSC 5522`, `type=read`) the program is allowed
+    /// to make: the selection to read and what to read from it.
+    ///
+    /// The GUI performs the read or the listing and answers it with one
+    /// `GuiReply::KittyClipboardData` echoing `tag`, so it travels in the
+    /// Report class.
+    ReadClipboardContent {
+        /// The request's `id`, echoed in the reply.
+        tag: Option<RequestTag>,
+        /// The selection to read.
+        location: ClipboardLocation,
+        /// A listing, or the types to read.
+        request: KittyClipboardReadRequest,
+    },
+    /// OSC 52 clipboard query that policy permits: the locations asked about.
+    /// The GUI reads each and responds, once per location, with
+    /// `OSC 52 ; <c or p> ; <base64> ST`.
+    QueryClipboard(Osc52Selection),
     /// OSC 52 clipboard query that policy denied. The PTY thread has already
     /// sent the empty reply, in stream order; the GUI is told only so it can
     /// show the "read blocked" toast, and it sends nothing.
@@ -393,6 +627,139 @@ impl WindowManipulation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn osc52_each_selection_character_maps_on_its_own() {
+        assert_eq!(Osc52Selection::parse(b"c"), Some(Osc52Selection::Clipboard));
+        assert_eq!(Osc52Selection::parse(b"s"), Some(Osc52Selection::Clipboard));
+        assert_eq!(Osc52Selection::parse(b"p"), Some(Osc52Selection::Primary));
+    }
+
+    #[test]
+    fn osc52_empty_selection_is_the_clipboard() {
+        assert_eq!(Osc52Selection::parse(b""), Some(Osc52Selection::Clipboard));
+    }
+
+    #[test]
+    fn osc52_secondary_cut_buffers_and_unknown_characters_are_dropped() {
+        for dropped in [
+            &b"q"[..],
+            b"0",
+            b"1",
+            b"2",
+            b"3",
+            b"4",
+            b"5",
+            b"6",
+            b"7",
+            b"x",
+            b"8",
+        ] {
+            assert_eq!(Osc52Selection::parse(dropped), None, "{dropped:?}");
+        }
+        assert_eq!(
+            Osc52Selection::parse(b"0q7"),
+            None,
+            "no supported location remains"
+        );
+        assert_eq!(
+            Osc52Selection::parse(b"q0p"),
+            Some(Osc52Selection::Primary),
+            "dropped characters do not hide a supported one"
+        );
+    }
+
+    #[test]
+    fn osc52_locations_are_distinct_and_in_first_seen_order() {
+        assert_eq!(
+            Osc52Selection::parse(b"cp"),
+            Some(Osc52Selection::ClipboardThenPrimary)
+        );
+        assert_eq!(
+            Osc52Selection::parse(b"pc"),
+            Some(Osc52Selection::PrimaryThenClipboard)
+        );
+        assert_eq!(
+            Osc52Selection::parse(b"ccsp"),
+            Some(Osc52Selection::ClipboardThenPrimary),
+            "c and s are one location"
+        );
+        assert_eq!(Osc52Selection::parse(b"ppp"), Some(Osc52Selection::Primary));
+        assert_eq!(
+            Osc52Selection::parse(b"pcp").map(Osc52Selection::locations),
+            Some(&[Osc52Location::Primary, Osc52Location::Clipboard][..])
+        );
+    }
+
+    #[test]
+    fn osc52_payload_debug_shows_the_length_and_no_byte() {
+        let payload = Osc52Payload::new(b"SECRETDATA".to_vec());
+        assert_eq!(format!("{payload:?}"), "Osc52Payload(<10 bytes>)");
+        let command = WindowManipulation::SetClipboard(Osc52Selection::Primary, payload);
+        let shown = format!("{command:?} {command:#?}");
+        assert!(
+            !shown.contains("SECRET"),
+            "the SECRET marker leaked into the Debug output"
+        );
+        assert!(
+            !shown.contains("83"),
+            "a decimal byte list leaked into the Debug output"
+        );
+    }
+
+    #[test]
+    fn kitty_clipboard_write_data_debug_shows_counts_and_no_byte_or_name() {
+        let data = KittyClipboardWriteData::new(
+            vec![
+                ("secret/type".to_owned(), b"SECRETDATA".to_vec()),
+                ("other/type".to_owned(), vec![1, 2]),
+            ],
+            vec![("alias/name".to_owned(), "secret/type".to_owned())],
+        );
+        assert_eq!(data.total_bytes(), 12);
+        let command = WindowManipulation::SetClipboardContent {
+            tag: RequestTag::sanitise(b"TAGSECRET"),
+            location: ClipboardLocation::Clipboard,
+            data,
+        };
+        let shown = format!("{command:?} {command:#?}");
+        assert!(
+            shown.contains("2 types, 12 bytes, 1 aliases"),
+            "the counts summary is missing from the Debug output"
+        );
+        let leaked = ["SECRET", "secret", "alias/name", "other"]
+            .into_iter()
+            .any(|marker| shown.contains(marker));
+        assert!(!leaked, "a secret marker appeared in the Debug output");
+    }
+
+    #[test]
+    fn kitty_clipboard_write_data_parts_move_out_unchanged() {
+        let data = KittyClipboardWriteData::new(
+            vec![("a/b".to_owned(), vec![9])],
+            vec![("c/d".to_owned(), "a/b".to_owned())],
+        );
+        assert_eq!(data.entries(), [("a/b".to_owned(), vec![9])]);
+        assert_eq!(data.aliases(), [("c/d".to_owned(), "a/b".to_owned())]);
+        let (entries, aliases) = data.into_parts();
+        assert_eq!(entries, vec![("a/b".to_owned(), vec![9])]);
+        assert_eq!(aliases, vec![("c/d".to_owned(), "a/b".to_owned())]);
+    }
+
+    #[test]
+    fn osc52_payload_accessors() {
+        let payload = Osc52Payload::new(vec![1, 2, 3]);
+        assert_eq!(payload.as_slice(), [1, 2, 3]);
+        assert_eq!(payload.len(), 3);
+        assert!(!payload.is_empty());
+        assert!(Osc52Payload::new(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn osc52_reply_selection_is_c_or_p() {
+        assert_eq!(Osc52Location::Clipboard.reply_selection(), "c");
+        assert_eq!(Osc52Location::Primary.reply_selection(), "p");
+    }
     use crate::buffer_states::osc99_notification::{
         NotificationOccasion, NotificationUrgency, Osc99ActivationFocus, Osc99ActivationReporting,
         Osc99CloseReporting, Osc99Expiry, Osc99Sound,

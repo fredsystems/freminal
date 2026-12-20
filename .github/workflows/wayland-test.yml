@@ -26,13 +26,18 @@
 # Outside that command the test skips itself, so `cargo xtask test` stays green
 # on every platform.
 #
+# It then runs `cargo xtask test-x11 --coverage`, which runs
+# `freminal-clipboard/tests/x11_clipboard.rs` under `xvfb-run` (the X11
+# clipboard backend's owner thread, INCR, read limits and manager handoff).
+#
 # COVERAGE
 #
-# The workflow passes `--coverage`, which builds the test instrumented and
-# writes `target/lcov-wayland.info`. That file is uploaded to Codecov with the
-# `wayland` flag. The flag exists because `ci.yml`'s coverage job cannot reach
-# the code this test exercises (it needs a live compositor), so that code would
-# otherwise show as uncovered. `codecov.yml` marks the flag `carryforward` so
+# The workflow passes `--coverage` to both commands, which build each test
+# instrumented and write `target/lcov-wayland.info` and `target/lcov-x11.info`.
+# Both files are uploaded to Codecov with the `wayland` flag, as one upload of
+# two named files. The flag exists because `ci.yml`'s coverage job cannot reach
+# the code these tests exercise (they need a live compositor or X server), so
+# that code would otherwise show as uncovered. `codecov.yml` marks the flag `carryforward` so
 # commits that do not run this workflow keep the last uploaded result. That
 # result is reused as uploaded, not moved to follow later edits: on a commit
 # that changes the code this test reaches, the carried-forward hits land on the
@@ -94,15 +99,25 @@ jobs:
             cargo xtask test-wayland --coverage
           '
 
+      # The live X11 clipboard test needs `xvfb-run`, which `.#wayland-test`
+      # carries (it includes the gl-pixel tools). It shares this job because
+      # `ci.yml`'s `test` matrix has no X server. A failure here fails the job.
+      - name: Run the live X11 clipboard test
+        run: |
+          nix develop --impure .#wayland-test --command bash -e -c '
+            set -euxo pipefail
+            cargo xtask test-x11 --coverage
+          '
+
       # Runs outside the dev shell: the action needs only bash, git, curl and
       # gpg, which ubuntu-latest provides. `disable_search` keeps the upload to
-      # the one named file, so a stray coverage artefact elsewhere in the
+      # the two named files, so a stray coverage artefact elsewhere in the
       # workspace is never swept into the `wayland` flag.
-      - name: Upload Wayland coverage to Codecov
+      - name: Upload live-test coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: target/lcov-wayland.info
+          files: target/lcov-wayland.info,target/lcov-x11.info
           disable_search: true
           flags: wayland
           fail_ci_if_error: false

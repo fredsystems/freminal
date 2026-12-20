@@ -4067,11 +4067,8 @@ mod tests {
 
     /// Sequences that each end in `TerminalOutput::Invalid`, one per way the
     /// parser reports it (the OSC, CSI and standard-sequence states).
-    const INVALID_SEQUENCES: [&[u8]; 3] = [
-        b"\x1b]52;c;\xff\x07",
-        b"\x1b[99999999999999999999m",
-        b"\x1b#9",
-    ];
+    const INVALID_SEQUENCES: [&[u8]; 3] =
+        [b"\x1b]\xff;x\x07", b"\x1b[99999999999999999999m", b"\x1b#9"];
 
     /// Sequences that emit nothing and are not invalid.
     const SILENT_SEQUENCES: [&[u8]; 4] = [

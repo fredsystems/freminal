@@ -24,11 +24,12 @@ conv2.workspace = true
 crossbeam-channel.workspace = true
 flate2.workspace = true
 freminal-buffer = { path = "../freminal-buffer" }
-rmp-serde.workspace = true
-serde.workspace = true
 freminal-common = { path = "../freminal-common" }
+getrandom.workspace = true
 image.workspace = true
 portable-pty = { path = "../portable-pty" }
+rmp-serde.workspace = true
+serde.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 sys-locale.workspace = true

@@ -84,9 +84,9 @@
 
 use freminal_common::host_capabilities::{
     ClipboardRead, CommandEndModeReset, FileTransferPolicy, HostCapabilities,
-    KittyFileTransmission, Osc99ActivationReport, Osc99AutoExpiry, Osc99BodySupport,
-    Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport, Osc99IconSupport,
-    Osc99SoundNames, Osc99Support, Osc99UrgencySupport,
+    KittyClipboardSupport, KittyFileTransmission, Osc99ActivationReport, Osc99AutoExpiry,
+    Osc99BodySupport, Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport,
+    Osc99IconSupport, Osc99SoundNames, Osc99Support, Osc99UrgencySupport,
 };
 use freminal_common::pty_write::PtyWrite;
 use freminal_fuzz::{
@@ -144,6 +144,7 @@ const HOST_CAPABILITIES: HostCapabilities = HostCapabilities {
     clipboard_read: ClipboardRead::Denied,
     command_end_mode_reset: CommandEndModeReset::Enabled,
     file_transfer: FileTransferPolicy::Refused,
+    kitty_clipboard: KittyClipboardSupport::CONSERVATIVE,
 };
 
 /// Assert the reply invariant on every reply written since the last call.

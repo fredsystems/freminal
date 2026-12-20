@@ -1582,13 +1582,18 @@ name = "freminal-clipboard"
 version = "0.13.3-beta.1"
 dependencies = [
  "arboard",
+ "clipboard-win",
  "nix",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "smithay-client-toolkit",
  "thiserror 2.0.21",
  "tracing",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+ "x11rb",
 ]
 
 [[package]]
@@ -1648,6 +1653,7 @@ dependencies = [
  "freminal-buffer",
  "freminal-common",
  "freminal-terminal-emulator",
+ "getrandom",
  "image",
  "nix",
  "portable-pty",

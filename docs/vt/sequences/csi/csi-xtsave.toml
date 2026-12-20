@@ -13,7 +13,7 @@ With a list of DEC private modes, `CSI ? Pm s` saves each listed mode's value, f
 - Codes freminal does not implement, `?2` and `?8` (which xterm ignores), and modes outside xterm's and kitty's sets (`?2026`, `?2027`, `?7727`) are ignored.
 - `?2004` keeps one saved value, where xterm keeps a stack of them.
 
-With no modes listed, kitty's extension saves every mode that has no side effects: LNM, IRM, DECARM, bracketed paste (`?2004`), focus reporting (`?1004`), colour-scheme reports (`?2031`), in-band resize reports (`?2048`), DECCKM, DECTCEM, DECAWM, the mouse tracking level, the mouse encoding and DECSCNM. DECOM and DECCOLM are left out because restoring them moves the cursor or resizes the screen. `?5522` is left out because freminal does not implement it.
+With no modes listed, kitty's extension saves every mode that has no side effects: LNM, IRM, DECARM, bracketed paste (`?2004`), focus reporting (`?1004`), colour-scheme reports (`?2031`), paste events (`?5522`), in-band resize reports (`?2048`), DECCKM, DECTCEM, DECAWM, the mouse tracking level, the mouse encoding and DECSCNM. DECOM and DECCOLM are left out because restoring them moves the cursor or resizes the screen.
 
 A full reset (RIS) or soft reset (DECSTR) returns the modes in the bare set to their defaults as far as XTRESTORE is concerned, as in kitty, which keeps one saved set for both forms; that includes a mode in the bare set that a list saved. Saved values for any other mode survive both resets, as in xterm.
 '''

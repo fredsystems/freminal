@@ -10,7 +10,9 @@ use crate::gui::{
         PointerButtonHold, PreviousMouseState, handle_pointer_button, handle_pointer_scroll,
         motion_position_changed, motion_track_wants_report,
     },
-    view_state::{LogicalCell, PasteGuardMode, PendingPaste, ViewState},
+    view_state::{
+        LogicalCell, PasteAudience, PasteGuardMode, PasteOrigin, PendingPaste, ViewState,
+    },
 };
 
 use conv2::ConvUtil;
@@ -1625,6 +1627,8 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 view_state.pending_pastes.push(PendingPaste {
                     text: text.clone(),
                     guard_mode: PasteGuardMode::for_unrecorded_paste(input.modifiers),
+                    origin: PasteOrigin::Injected,
+                    audience: PasteAudience::everyone(),
                 });
                 continue;
             }

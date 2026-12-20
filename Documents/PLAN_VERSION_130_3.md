@@ -32,7 +32,7 @@ when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`
 | 133 | Shared Consent Prompt            | v0.13.3   | M     | Complete    | None                    |
 | 104 | Kitty Text Sizing (OSC 66)       | v0.13.3   | XL    | In progress | 129, 134, 103           |
 | 102 | Kitty File Transfer (OSC 5113)   | v0.13.3   | XL    | In progress | 129, 130, 133           |
-| 146 | Kitty Clipboard (OSC 5522)       | v0.13.3   | XL    | Planned     | 102.1–102.4, 133        |
+| 146 | Kitty Clipboard (OSC 5522)       | v0.13.3   | XL    | In progress | 102.1–102.4, 133        |
 | 185 | Layout Picker                    | v0.13.3   | S     | Complete    | 184                     |
 | 186 | Kitty Program Status (OSC 7501)  | v0.13.3   | M     | Complete    | 129, 130, 131, 72       |
 | 187 | Graphics `t=s` Non-Blocking Open | v0.13.3   | S     | Complete    | 135, 148                |
@@ -3537,7 +3537,7 @@ is fixed or becomes a scheduled `102.CN` entry.
     signature in the command handler. It is bounded, happens once, and the code before C22
     sorted as much; per-pump work is what C22 and C31 bound.
 
-## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, not started)
+## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, started 2026-12-19)
 
 **Goal.** Implement OSC 5522 as released in kitty 0.51.1 (`docs/clipboard.rst` at tag
 `v0.51.1`, read in full on 2026-12-18, together with master and the ancillary paste-events
@@ -3730,7 +3730,8 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
 **Order.**
 
 - 146.1 and 146.2 are read-only and come first.
-- 146.3 (OSC 52) may run in parallel with 146.4.
+- 146.3 (OSC 52) may run in parallel with 146.4. *Changed at 146.1 (2026-12-19):* 146.3 runs
+  after 146.9, because binary-safe OSC 52 writes (R146.12) need the content API.
 - The backend subtasks 146.5–146.8 each touch their own backend files after 146.4, so they may
   run in parallel worktrees.
 - 146.9 follows the backends that exist.
@@ -3758,6 +3759,105 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
     - how kitty strips `id`;
     - how it behaves for CU1 and CU2.
 - **Stop:** if an answer contradicts the Design or an accepted recommendation.
+- **Done (2026-12-19).** Sources fetched that day: kitty `docs/clipboard.rst` at master and
+  `v0.51.1`, kitty `v0.51.1` `kitty/clipboard.py` (and its diff to master), `screen.c`,
+  `boss.py`, xterm ctlseqs (patch 413) and xterm's `misc.c` / `button.c`, and the paste-events
+  spec (rockorager.dev, last changed 2026-08-04). kitty and xterm were read for behaviour only.
+  No answer contradicts the Design or a ruling. Where freminal differs from kitty, the record
+  says so, and 146.19 lists it in `KITTY_PROTOCOL_REFERENCE.md`.
+  - **Master against 0.51.1.** The spec differs in one paragraph only: a new `type=write`
+    silently replaces one in progress, and the old one gets no reply (CW7). kitty 0.51.1 already
+    behaves that way. This master-only paragraph is the "CB4 (master)" text Task 133 cites.
+  - **R146.10 — OSC 52 selections.** xterm: an empty `Pc` means `s0`; `c` is CLIPBOARD, `p`
+    PRIMARY, `q` SECONDARY, `s` the configurable "select" target, `0`–`7` cut buffers. kitty
+    (tie-breaker): each character maps on its own; `c` and `s` go to CLIPBOARD, `p` to PRIMARY,
+    and every other character is dropped. Duplicates collapse. freminal follows kitty:
+    - an empty `Pc` is `s0`, so it means CLIPBOARD, as today;
+    - `q` and `0`–`7` are recognised and dropped, because freminal has no secondary selection
+      or cut buffers (differs from xterm);
+    - a write goes to every distinct location named;
+    - a query is answered once per distinct location, with `c` or `p` as the `Pc` of its reply
+      (kitty); `OSC 52 ; c ; ?` keeps today's reply;
+    - when no supported location remains, the sequence does nothing.
+  - **R146.11 — OSC 52 empty data clears.** xterm and kitty agree: data that decodes to nothing
+    clears the location.
+  - **R146.12 — OSC 52 binary data.** xterm and kitty store the decoded bytes unchanged.
+    freminal writes them as `text/plain` bytes through the 146.4 content API, with no lossy
+    conversion. A `TextOnly` backend cannot carry non-UTF-8 bytes, so that write is ignored
+    with a payload-free `debug!`; it is never replaced with U+FFFD. Queries are unchanged: they
+    read text.
+  - **R146.13 — OSC 52 invalid base64.** xterm skips invalid characters; kitty discards the
+    write. freminal keeps its existing decoder (`freminal_common::base64::decode`), unchanged:
+    an invalid character, misplaced padding or a dangling single character discards the write,
+    as kitty does, while trailing padding is optional (lenient only there). The strict
+    padding rule belongs to OSC 5522. (Corrected 2026-12-19 while starting 146.3: the first
+    wording said the decoder skips invalid characters; it does not.)
+  - **R146.14 — Packet size.** kitty has no per-packet limit below its own OSC cap (about
+    256 KiB). freminal accepts any packet within its 64 KiB OSC cap. It does not reject a
+    `wdata` over 4096 raw bytes (the 4096 rule binds the sender). An over-cap packet (102.C2),
+    or one cut by CAN or SUB (102.C10, parser half in 146.10), aborts an in-flight write with
+    `EINVAL`: its data is lost, so the write cannot complete intact. With no write in flight,
+    it is ignored.
+  - **R146.15 — Malformed packets.**
+    - An unknown `type` is ignored with no reply (kitty).
+    - Unknown keys are ignored. A repeated key: the last one wins (kitty).
+    - A metadata item without `=`: kitty drops the packet silently. freminal does too, unless a
+      write is in flight, which it aborts with `EINVAL` (spec first: a lost `wdata` corrupts the
+      write; differs from kitty).
+    - Invalid base64 in `mime`, `name` or `pw`: on `wdata` or `walias` the write is aborted with
+      `EINVAL` (kitty and spec); on `read` the packet is ignored (spec). On `type=write` kitty
+      ignores the packet; freminal replies `EINVAL`, because the spec says a rejected write is
+      aborted with `EINVAL` (differs from kitty).
+    - `wdata` or `walias` with no write in flight is ignored (kitty).
+    - `walias` without `mime`, and a `wdata` with data but no `mime`, abort with `EINVAL`
+      (spec: "a missing MIME type").
+  - **R146.16 — Unavailable types in a read** are omitted. The reply is still `OK`, the
+    available types, then `DONE`. With none available it is `OK` then `DONE` (kitty, PE6).
+  - **R146.17 — The MIME list** (`.`) is the distinct types joined by single spaces, with a
+    trailing `\n` when the list is not empty (kitty; the spec example shows it). It is sent as
+    `DATA` with `mime=Lg==`. kitty sends it as one packet; freminal chunks it at 4096 raw bytes
+    like any `DATA`, which only differs for a list longer than 4096 bytes.
+  - **R146.18 — `text/plain` spellings.** Listing reports `text/plain;charset=utf-8`,
+    `UTF8_STRING`, `STRING` and `TEXT` as `text/plain`. A read of `text/plain` tries, in order,
+    `text/plain;charset=utf-8`, `text/plain`, `UTF8_STRING`, `STRING`, `TEXT`. A `text/plain`
+    write is also offered under the text spellings the backend offers today (kitty).
+  - **R146.19 — No PRIMARY.** kitty answers `ENOSYS` to a read and to a `.` listing, and to a
+    `type=write` at once, before any data; the rest of that write is then ignored. freminal
+    does the same. OSC 52 answers a query with an empty payload and ignores a write (kitty).
+  - **R146.20 — `EBUSY`.** kitty 0.51.1 never sends it; a second read while a prompt is open
+    gets `EPERM`. freminal sends `EBUSY` for a second read in flight on the pane (the Design;
+    the spec's "temporary problem"; differs from kitty). A consent request that was not asked
+    (102.C7's `NotAsked`: report budget or prompt queue full) is also answered `EBUSY`, because
+    it is temporary and nobody refused it.
+  - **R146.21 — DECRQM `?5522`.** kitty answers 1 when set and 2 when reset; freminal matches.
+  - **R146.22 — `id`.** kitty strips characters outside `[a-zA-Z0-9-_+.]` and then truncates to
+    512 characters. freminal strips the same set and truncates to `MAX_REQUEST_TAG_BYTES`
+    (256, the Design; differs from kitty).
+  - **R146.23 — CU1 and CU2.** CU1: kitty 0.51.1 already commits a write whose end arrives
+    before permission; under R146.5 freminal does not prompt for writes, so CU1 holds. CU2:
+    kitty master only strips control codes from `name` and still shows it. R146.7 (requester by
+    tab and pane, `name` on the unchecked line) is stricter.
+  - **R146.24 — Reply layout.** A read reply is `type=read:status=<S>`, then `:loc=primary`
+    (only on `OK`, and only for PRIMARY), then `:id=`, then `:mime=` (only on `DATA`), then
+    `:pw=` (paste events), then `;<payload>` only when there is a payload. A write reply is
+    `type=write:status=<S>`, then `:id=`. freminal uses the same order (kitty).
+  - **R146.25 — Paste events.** kitty sends, on its paste-from-clipboard and
+    paste-from-selection actions while the mode is set: `OK` (with `loc=primary` for PRIMARY),
+    one `DATA` with `mime=Lg==` carrying the list, then `DONE`, with no `id`, and with the same
+    `pw` in all three packets. Its `pw` is a base64 UUID4, not scoped to a location, with no
+    timeout, and a read using it is not checked for `name`. Bracketed paste is not sent. freminal:
+    - sends the same three packets, with `pw` in each;
+    - makes every paste action a paste event while the mode is set: the paste binding, the menu,
+      and the middle-click PRIMARY paste (the spec says "a paste action");
+    - uses 16 random bytes for `pw`, scoped to the location, single use, expiring after
+      `PASTE_TOKEN_TTL` (60 s), as the ancillary spec requires (differs from kitty);
+    - serves a read carrying the token and any `name` once without a prompt (the spec: a `pw`
+      without `name` counts as no password). Only a read consumes the token.
+  - **R146.26 — Caps.** kitty caps writes with `clipboard_max_size` (default 512 MB) and has no
+    read cap. freminal uses R146.4's 64 MiB for each (the spec's minimum). A write over the cap
+    gets `EFBIG` and the rest of it is ignored. A type over the read cap is omitted.
+  - **xterm OSC 52 detail kept for 146.3:** a query echoes the normalised `Pc` with the data of
+    the first selection that answers. freminal follows kitty instead (R146.10).
 
 ### 146.2 — Backend capability audit (read-only)
 
@@ -3770,6 +3870,59 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - The MIME↔UTI and MIME↔Windows-format mapping.
   - How the Wayland guest's `mime_types()` would be exposed.
 - **Stop:** if a recommended backend needs new `unsafe`, or a licence `cargo deny` refuses.
+- **Done (2026-12-19).** No stop: no candidate needs `unsafe` in freminal's code, and every
+  licence is on `deny.toml`'s allow list.
+  - **Today.** The API is text only (`lib.rs`: `set_text`, `request_text`, `ReadOutcome::{Text,
+    Empty, Unsupported, Failed}`). The backend is chosen by `freminal-windowing`
+    (`clipboard.rs`, `choose_backend`): the Wayland guest when it starts, otherwise arboard. The
+    guest offers three text spellings (`wayland/source.rs`, `OFFERED_MIME_TYPES`) and reads one
+    of five (`wayland/offer.rs`, `PREFERRED_MIME_TYPES`). `CurrentOffer::mime_types` is only
+    used internally. The only `unsafe` sites are `Clipboard::wayland_guest` and its
+    `from_foreign_display` call (`wayland/mod.rs`), discharged in `freminal-windowing`.
+  - **Capability matrix.**
+
+    | Backend               | Today                                   | With 146.5–146.8                             |
+    | --------------------- | --------------------------------------- | -------------------------------------------- |
+    | Wayland guest         | text; CLIPBOARD and PRIMARY             | any MIME, listing, aliases (`AnyMime`)       |
+    | Wayland arboard       | text through freminal's text-only seam  | unchanged, `TextOnly`                        |
+    | X11 (arboard)         | text; CLIPBOARD and PRIMARY             | `x11rb`: any target, TARGETS, INCR, PRIMARY  |
+    | macOS (arboard)       | text; CLIPBOARD                         | `NSPasteboard`: mapped types, listing        |
+    | Windows (arboard)     | text; CLIPBOARD                         | `clipboard-win`: formats, listing            |
+
+  - **Crates.** All are already in `Cargo.lock` through arboard, winit or glutin, so pinning to
+    the locked version adds no new crate to the graph.
+    - `x11rb` `=0.13.2`, MIT OR Apache-2.0. 0.14.0 exists, but arboard and winit stay on 0.13,
+      so 0.14 would duplicate it. Use `RustConnection` only: the crate forbids `unsafe` unless
+      `allow-unsafe-code` is enabled, and that feature stays off.
+    - `objc2-app-kit` `=0.3.2` (Zlib OR Apache-2.0 OR MIT), with `objc2` `=0.6.5` and
+      `objc2-foundation` `=0.3.2` (MIT), feature `NSPasteboard`. `generalPasteboard`, `types`,
+      `clearContents`, `setData_forType`, `dataForType` and `stringForType` are safe;
+      `declareTypes_owner` and `addTypes_owner` are `unsafe fn` and are not used (write with
+      `clearContents` then `setData_forType` per type). 146.7 confirms that the `NSData` and
+      `NSString` constructors it uses are safe; if not, that is a stop.
+    - `clipboard-win` `=5.5.0`, BSL-1.0 (allowed), Windows only. `Clipboard::new_attempts`,
+      `register_format`, `EnumFormats`, `format_name_big`, `formats::{RawData, Unicode}` and
+      `raw::{empty, set_without_clear}` are safe, and opening needs no window handle.
+  - **MIME to UTI (macOS).** `text/plain` ↔ `public.utf8-plain-text`, `image/png` ↔
+    `public.png`, `text/html` ↔ `public.html`, `text/rtf` ↔ `public.rtf`, `image/tiff` ↔
+    `public.tiff`, `application/pdf` ↔ `com.adobe.pdf`. Any other MIME type uses a reversible
+    private type, `com.freminal.mime.<percent-encoded MIME>`. A foreign UTI with no mapping is
+    listed as the UTI string itself.
+  - **MIME to Windows format.** `text/plain` ↔ `CF_UNICODETEXT`, `image/png` ↔ registered
+    `PNG`, `text/html` ↔ registered `HTML Format` (CF_HTML header added on write and removed on
+    read), anything else ↔ a format registered under the MIME string itself. On read,
+    `format_name_big` maps a registered id back; a standard id with no MIME is not listed.
+  - **Wayland listing.** `request_mime_list` answers from `CurrentOffer::mime_types` on the main
+    thread with no pipe, so it completes at once like `Empty`. A selection freminal owns lists
+    its own entries and aliases. `request_mime` requires an offered type and reads raw bytes
+    under `read_limits`. Over `READ_CAP` the type fails rather than delivering a prefix; the
+    text path keeps its behaviour.
+  - **X11 design.** A dedicated connection, a hidden window and an owner thread blocking on
+    `wait_for_event` (arboard also runs its own server thread, so this is no regression).
+    `set_content` reaches the thread over a channel, woken by a `ClientMessage` sent to the
+    window. Reads ask for `TARGETS`, then the type, and handle INCR under the read limits.
+    Xvfb is in the `gl-pixel` and `wayland-test` dev shells, so a live round trip needs no
+    `flake.nix` change.
 
 ### 146.3 — OSC 52 hardening
 
@@ -3798,6 +3951,24 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - A PRIMARY query and a PRIMARY write.
   - Framed replies.
   - No payload in any log line.
+- **Done (2026-12-19).** `Osc52Selection` (four values encode CLIPBOARD, PRIMARY and first-seen
+  order) parsed from the raw `Pc` per R146.10; OSC 52 parameters are taken as raw bytes, so
+  `1234` is data. `SetClipboard` carries `Osc52Payload` (bytes; its `Debug` prints only the
+  length). Empty data writes zero bytes (R146.11). Bytes are written unchanged as `text/plain`
+  through `set_clipboard_content` on `AnyMime`, as text on `TextOnly` when UTF-8, and ignored
+  otherwise (R146.12). The lossy conversion and its second cap are gone; the 1 MiB cap stays.
+  - **Reply changes (all listed by R146.10/R146.11):** `s` replies as `c`; a multi-location
+    query gets one framed reply per location; `q` and `0`–`7` get none; `OSC 52;c;?` is
+    byte-identical (pinned by the existing tests).
+  - **Deviation:** `ViewportEffect::CopyText` is removed rather than retargeted: an egui context
+    cannot reach PRIMARY or the content API, so writes are carried out by
+    `clipboard_reads::request_queued`, which has the `WindowHandle`. The "wrote N bytes" toast
+    fires there, once per sequence and only when at least one location is written. Edits
+    outside the scope list were forced by the type change (`osc.rs` in common,
+    `terminal_handler/mod.rs`, `pty.rs`, `app_impl.rs`, `ansi.rs`, `tests/osc52_query_policy.rs`).
+  - **Verification:** `cargo xtask test` (15,817), clippy, `check-windows`, `vt check`,
+    changelog check, fuzz-replay. Callgrind: every workload identical except `osc52`
+    5,961,634 → 5,166,471 Ir (−13.3%) and `pty_read` +19 Ir (+0.00006%).
 
 ### 146.4 — MIME layer in `freminal-clipboard`
 
@@ -3812,6 +3983,33 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - `Clipboard::mime_support(kind) -> MimeSupport`.
   - arboard maps `text/plain` (and the aliases from R146) onto text, and reports `TextOnly`.
 - **Tests:** the arboard mapping; `TextOnly` reporting; the text API unchanged.
+- **Done (2026-12-19).** New `mime.rs`: `MimeType` (1–`MAX_MIME_TYPE_BYTES` printable ASCII),
+  `TEXT_PLAIN_READ_ORDER`, `ClipboardContent` (payload-free `Debug`; `bytes_for`,
+  `offered_types`, `text_plain`) and `MimeSupport`. `ReadOutcome::{MimeList, Bytes}` and
+  `ClipboardError::NotRepresentable`. The facade maps the MIME API onto each backend's text API
+  (a per-token `ReadShape`, converted in `take_completed`; a non-text `request_mime` completes at
+  once through the shared waker), and both backends report `TextOnly` until 146.5–146.8.
+  - **Deviations:** `set_content` and `request_mime` take references (clippy
+    `needless_pass_by_value`). A non-text read of a selection the platform lacks answers
+    `Unsupported`.
+  - **Compiler-forced arms outside the listed scope:** `wayland/fallback.rs` (`NotRepresentable`
+    returns the error), `freminal-windowing/src/paste.rs` and `freminal/src/gui/clipboard_reads.rs`
+    (the new outcomes read as empty).
+  - **Approved `unsafe` contract (maintainer approval, 2026-12-19, option A):** the facade's new
+    fields required changing the body of `Clipboard::wayland_guest` (`wayland/mod.rs`). Checked
+    against `a16fc390` before the commit:
+    - the signature, the `# Safety` doc and the `unsafe { from_foreign_display(...) }` block:
+      **identical** (lines 240–287 of `wayland/mod.rs` unchanged);
+    - the call site in `freminal-windowing/src/clipboard.rs`: **identical** (no diff to the
+      file);
+    - `rg -n '\bunsafe\b' freminal-clipboard freminal-windowing`: **identical** set of
+      occurrences (37), none new.
+
+    Only the three lines after the `unsafe` block changed: the waker is shared through
+    `share_waker`, and the clipboard is built with `Clipboard::from_backend`.
+  - **Verification:** `cargo xtask test` (15,654 passed), clippy `-D warnings`,
+    `check-windows`. Not on any callgrind-measured path (`freminal-terminal-emulator` does not
+    depend on `freminal-clipboard`).
 
 ### 146.5 — Wayland guest: any MIME
 
@@ -3825,6 +4023,20 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - The backend reports `AnyMime`.
 - **Tests:** unit tests on offer selection, plus a live round trip of `image/png` and an alias under
   headless sway.
+- **Done (2026-12-19).** The guest's owned store holds `Arc<ClipboardContent>`; `set_text` is a
+  one-entry content, advertised exactly as before. `set_content` offers the text spellings (when
+  the content has a plain-text form) and then every entry and alias; `serve` answers any offered
+  name. `request_mime_list` lists our copy or the foreign offer, folded per R146.18, completed
+  at once. `request_mime` answers our copy from memory, or reads the offer on the existing read
+  thread: a text spelling in `TEXT_PLAIN_READ_ORDER` (Latin-1 decoded to UTF-8), any other name
+  exactly. A MIME read over `READ_CAP` fails with the new `ClipboardError::TooLarge` (the text
+  read keeps its prefix). The backend reports `AnyMime`. A copy through the arboard fallback (no
+  serial or focus) carries the plain-text form only, or fails `NotRepresentable` when there is
+  none.
+  - **Deviation:** the live `image/png` and alias round trip needs the windowing API, so it moves
+    to 146.9. The existing live test passes (`cargo xtask test-wayland`).
+  - **Verification:** `cargo xtask test` (15,672), clippy, `check-windows`, `test-wayland`.
+    `wayland_guest` and its `unsafe` block are unchanged.
 
 ### 146.6 — X11 backend (per Q146.1)
 
@@ -3838,6 +4050,36 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - Replaces arboard on X11.
 - **Tests:** an Xvfb live round trip if the dev shell has it; otherwise unit tests with the live
   test recorded as a `146.CN` entry.
+- **Done (2026-12-19).** New `freminal-clipboard/src/x11/` on `x11rb` `=0.13.2` (MIT OR
+  Apache-2.0; already in the graph through winit and arboard; no features, `RustConnection` only,
+  so the crate's own `forbid(unsafe_code)` holds). `Clipboard::x11` and `BackendKind::X11`;
+  `freminal-windowing/src/clipboard.rs` picks it for an Xlib or XCB display and falls back to
+  arboard if it cannot start.
+  - **Owner thread:** a hidden `InputOnly` window, woken by a `ClientMessage` from a send-only
+    connection. Ownership is taken at a server timestamp and confirmed, with a 3 s bounded reply
+    to the caller. It answers `TARGETS`, `TIMESTAMP` and every offered name, refuses everything
+    else (including `MULTIPLE`), and sends over-chunk data as INCR (256 KiB chunks, at most 8
+    concurrent, a 2 s stall abandons a requestor).
+  - **Reads:** one thread each under `ThreadSlots`, with their own connection, bounded by
+    `READ_STALL_TIMEOUT`/`READ_TOTAL_TIMEOUT`, incoming INCR up to `READ_CAP`. Text reads use
+    arboard's target order and keep a prefix at the cap; MIME reads follow R146.18 and fail
+    `TooLarge` over the cap. A selection this process owns answers from memory.
+  - **Exit:** as arboard did, dropping the backend hands a CLIPBOARD copy to a running clipboard
+    manager (`SAVE_TARGETS`), bounded by `HANDOFF_TIMEOUT` (500 ms; arboard uses 100 ms, but a
+    manager needs several round trips). A copy marked `x-kde-passwordManagerHint` is not handed
+    over. Drop waits at most 1.5 s.
+  - **Shared helpers:** `formats.rs` (`fold_for_listing`, moved from the Wayland guest) and
+    `fd_wait.rs` (the poll wait both backends use).
+  - **Writes** offer arboard's three UTF-8 text spellings plus `text/plain`. `STRING` and `TEXT`
+    are not offered, because ICCCM defines them as Latin-1, but they are read.
+  - **Tests:** unit tests for the pure parts. The live test `freminal-clipboard/tests/x11_clipboard.rs`
+    (skips unless `FREMINAL_X11_TEST=1`) covers text on both selections, own-copy reads,
+    ownership moving, `image/png` plus an alias, listing, INCR at 256 KiB and ±1 and about
+    5 MiB, 64 MiB exactly and one byte over, and the manager handoff through an in-process
+    stand-in. It passed every run (7 by the implementer, 2 by the task lead).
+  - **Verification:** `cargo xtask test` (15,740), clippy, machete, `cargo deny check`,
+    `check-windows`, `test-wayland`. `unsafe` scan identical to `a16fc390`. Not on a
+    callgrind-measured path. CI does not run the live X11 test yet: 146.C1.
 
 ### 146.7 — macOS backend (per Q146.1)
 
@@ -3847,6 +4089,39 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   no PRIMARY (`ENOSYS`).
 - **Tests:** mapping unit tests; a macOS CI run where available, otherwise a manual check by the
   maintainer (146.20).
+- **Done (2026-12-19), compile-checked only.** New `freminal-clipboard/src/macos/` on
+  `objc2-app-kit` `=0.3.2` (Zlib OR Apache-2.0 OR MIT), `objc2` `=0.6.5` and `objc2-foundation`
+  `=0.3.2` (MIT), default features off; all three were already in the graph, so `Cargo.lock`
+  gains only edges. `Clipboard::macos`, `BackendKind::Macos`; `freminal-windowing` picks it for
+  an AppKit display and falls back to arboard. The pure rules (MIME↔UTI map, the reversible
+  `com.freminal.mime.<percent-encoded>` form, listing, write planning, the 64 MiB read cap) live
+  in the platform-neutral `macos_formats.rs`, tested on Linux. Only safe objc2 calls are used
+  (`declareTypes_owner`, `addTypes_owner`, `NSData::as_bytes_unchecked` and the
+  `NSPasteboardType*` statics are avoided); `unsafe` scan identical to `a16fc390`.
+  - **Pasteboard access (maintainer decision, 2026-12-19, option 1).** `generalPasteboard` is
+    declared as returning `Retained<NSPasteboard>` (`objc2-app-kit-0.3.2`,
+    `src/generated/NSPasteboard.rs:326`); when the OS returns NULL, objc2's return conversion
+    panics in `none_fail` (`objc2-0.6.5`, `src/__macro_helpers/retain_semantics.rs:767-795`).
+    arboard 3.7 documents that NULL can happen under launchd (`src/platform/osx.rs:112-128`) and
+    handles it with a `msg_send!` into an `Option`, which freminal could only copy with new
+    `unsafe`; objc2 has no safe accessor or pre-check. So `Clipboard::macos` first runs
+    `arboard::Clipboard::new()` as the check (failure → arboard fallback), then a dedicated
+    `freminal-pasteboard` thread fetches the pasteboard exactly once and holds it for the
+    backend's lifetime. Requests reach it over a bounded channel (reads complete through the
+    completion queue, writes wait at most 3 s, start-up at most 3 s, drop joins within 1 s). No
+    `catch_unwind`. **Residual:** a NULL in the instant between the check and the single fetch,
+    at start-up only. Because the fetch is on its own thread, that would end only that thread;
+    the ready channel disconnects and `Clipboard::macos` falls back to arboard.
+  - **Behaviour:** `request_text` follows arboard (first pasteboard item with a plain-text
+    string, no cap). MIME reads check `NSData::len` against 64 MiB before copying. Writes are
+    `clearContents` then one `setData:forType:` per planned type, succeeding when one is placed.
+    A foreign UTI is listed as itself and readable under that name. No PRIMARY.
+  - **Not verified:** nothing has run on macOS. `cargo xtask check-macos` (clippy for
+    `aarch64-apple-darwin`) is clean; the live test (skipped unless
+    `FREMINAL_MACOS_CLIPBOARD_TEST=1`) only compiles. 146.20 checks it on a real machine; CI
+    does not set the variable: 146.C5.
+  - **Verification:** `check-macos`, `cargo xtask test` (15,839), clippy, `check-windows`,
+    machete, `cargo deny check`.
 
 ### 146.8 — Windows backend (per Q146.1)
 
@@ -3855,6 +4130,31 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
 - **What:** registered formats per MIME type, `CF_UNICODETEXT` for text, PNG for `image/png`, and
   listing. There is no PRIMARY.
 - **Tests:** mapping unit tests; the `windows-latest` CI job; `cargo xtask check-windows`.
+- **Done (2026-12-19).** New `freminal-clipboard/src/windows/` on `clipboard-win` `=5.5.0`
+  (BSL-1.0, already in the graph through arboard), safe API only. `Clipboard::windows` and
+  `BackendKind::Windows`; `freminal-windowing/src/clipboard.rs` picks it for a Windows display
+  and falls back to arboard. The pure rules live in the platform-neutral `windows_formats.rs`
+  (tested on Linux): text spellings → `CF_UNICODETEXT`, `image/png` → `PNG`, `text/html` →
+  `HTML Format`, other names → a format registered under the name (up to 255 characters).
+  - **Like arboard:** operations are synchronous, open with five retries and a null owner, and a
+    text read or write uses `CF_UNICODETEXT` with no size cap.
+  - **Writes** place each format once (`MAX_WRITE_FORMATS` 32); a write succeeds when at least
+    one format is placed, else `NotRepresentable` (and the clipboard is not emptied). HTML is
+    written with `clipboard-win`'s CF_HTML wrapper, so it reads back as the
+    `StartHTML..EndHTML` document, not byte-identical.
+  - **Registration budget:** registered ids are session-wide and never released, and the names
+    come from programs in the terminal, so the process registers at most
+    `MAX_REGISTERED_FORMAT_NAMES` (256) distinct names; a name already on the clipboard costs
+    nothing. The same exhaustion exists for X11 atoms: 146.C2.
+  - **Reads:** sizes are checked with `raw::size` before copying; a MIME read over 64 MiB fails
+    `TooLarge`. Listing maps standard and registered ids back (`MAX_LISTED_FORMATS` 1024). No
+    PRIMARY.
+  - **Not verified:** nothing here has run on Windows. The live test (skipped unless
+    `FREMINAL_WINDOWS_CLIPBOARD_TEST=1`) only compiles under `check-windows`. A null-owner
+    write follows arboard but Microsoft documents that it can fail; 146.20 checks it on a real
+    machine. CI does not set the variable: 146.C3.
+  - **Verification:** `cargo xtask test` (15,767), clippy, `check-windows`, machete,
+    `cargo deny check`; `unsafe` scan identical to `a16fc390`.
 
 ### 146.9 — Windowing exposure
 
@@ -3863,6 +4163,20 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   callback; re-exports), and tests.
 - **What:** the 146.4 API, routed through the event loop the way the text API is.
 - **Tests:** the operations reach the clipboard; completions are delivered to the right window.
+- **Done (2026-12-19).** `WindowHandle::{set_clipboard_content, request_clipboard_mime_list,
+  request_clipboard_mime, clipboard_mime_support}` and the matching `WindowOp`s. Reads share the
+  text path's token and pending bookkeeping (`ReadRequest`); a content write returns a
+  `WriteToken` and its result reaches the new `App::on_clipboard_write` once, on the same turn.
+  `App::on_clipboard_text` is renamed `on_clipboard_read` (the GUI's body unchanged). MIME types
+  are re-exported. MIME reads use extension traits so `paste.rs`'s test doubles are untouched.
+  - **Tests:** unit tests for routing, single delivery to the right window, distinct tokens and
+    write results; `clipboard_mime_support` is unit-tested for the no-clipboard case and live for
+    `AnyMime` (a `WindowHandle` needs a live event loop). The live Wayland test now covers the
+    round trip deferred from 146.5 on both selections: the app's `image/png` plus an alias plus
+    `text/plain` read byte-identical by `wl-paste`, and a `wl-copy -t image/png` listed and read
+    byte-identical by the app.
+  - **Verification:** `cargo xtask test` (15,781), clippy, `check-windows`, `check-docs`,
+    `test-wayland` (3 runs by the implementer, 1 by the task lead), `unsafe` scan identical.
 
 ### 146.10 — Protocol types and parser
 
@@ -3883,6 +4197,25 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
     `MAX_REQUEST_TAG_BYTES = 256`.
 - **Tests:** every packet type; strict base64 rejection, including whitespace and bad padding;
   `id` stripping; caps at the limit and one past it; the fuzz target runs in `fuzz-replay`.
+- **Done (2026-12-19).** `kitty_clipboard.rs` (`KittyClipboardParse::{Packet, Unrecognised,
+  TooManyKeys, BadBase64}`, `KittyClipboardPacket`, `MetadataItems::{AllPairs, BareItemDropped}`
+  so the handler can apply R146.15's in-flight `EINVAL`; `ClipboardBytes` and `RequestTag` print
+  only lengths) and `osc_kitty_clipboard.rs`. `AnsiOscType::KittyClipboard` carries the parse.
+  Repeated keys: last wins, and only the winner is decoded. `loc`: only the exact value
+  `primary` is PRIMARY, as in kitty. An `id` left empty after stripping is omitted. Empty `::`
+  segments are skipped by the shared tokenizer. More than 16 keys is `TooManyKeys` (146.12
+  treats it as an abort of an in-flight write, otherwise ignored). `mime=` decodes to empty
+  bytes; 146.12 decides what that means.
+  - **102.C10, parser half (both numbers):** CAN or SUB cutting an OSC 5113 or 5522 body emits
+    the body-free `KittyFileTransferCancelled` / `KittyClipboardCancelled`, inside the cap and
+    after it; the handler only logs them for now. Tests per cancel byte; other numbers unchanged.
+    Task 102's 102.6 added identical variants with the same names in parallel; whichever PR
+    merges second resolves the duplicate (orchestrator, 2026-12-19).
+  - **Fuzz:** new target `kitty_clipboard_parse` (18 seeds, README row, nightly plan 1 min); a
+    60 s run did 8.5 M executions with no crash.
+  - **Verification:** `cargo xtask test` (15,871), clippy, `check-windows`, fuzz-replay (all 14
+    targets), lint-markdown. Callgrind: `parse_prompts` −0.57%, `osc_prompts` −0.45%,
+    `parse_links` −0.11%, `reply` −0.01%, everything else unchanged.
 
 ### 146.11 — Configuration and capability wiring
 
@@ -3898,6 +4231,22 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   on every change.
 - **Tests:** a round trip through TOML and `apply_partial`; a change reaches a running pane;
   `site-data` still generates.
+- **Done (2026-12-19).** `[security] kitty_clipboard_read = "ask" | "off"` (default `"ask"`,
+  `KittyClipboardReadPolicy`) through the config checklist: `ConfigPartial` already carries the
+  section, `config_example.toml`, a Settings Security-tab combo, the home-manager module (the
+  NixOS module does not enumerate `[security]`), site-data doc comments. `HostCapabilities`
+  gains `KittyClipboardSupport { read_policy, primary: PrimarySelection, mime:
+  ClipboardMimeSupport }` (mirror enums; `freminal-common` does not depend on
+  `freminal-clipboard`), conservative by default. The live facts come from a `WindowHandle`, so
+  `FreminalGui::observe_clipboard_backend` reads them every frame (and before the first spawns),
+  stores them, and broadcasts only when the capabilities change; later spawns and config or
+  daemon changes reuse the stored facts. No behaviour yet. The changelog fragment lands with
+  the handler in 146.14, when the option first has an effect.
+  - **Outside the listed scope (forced by the new argument or field):** `app_impl.rs`, `gui/mod.rs`,
+    `tab_spawning.rs`, `osc99/glue.rs`, `settings_dispatch.rs` tests, two emulator test literals,
+    `fuzz/fuzz_targets/terminal_state.rs`.
+  - **Verification:** `cargo xtask test` (15,887), clippy, `check-windows`, `check-macos`,
+    machete, fuzz-replay, `cargo xtask site-data`. Not on a callgrind-measured path.
 
 ### 146.12 — Write path
 
@@ -3926,6 +4275,38 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - The write policy refuses an inactive pane (`EPERM`).
   - `id` is echoed.
   - The reply is S8C1T-framed.
+- **Done (2026-12-19).** `terminal_handler/kitty_clipboard.rs` holds the per-pane write state
+  machine: streaming decode per type (CE4), `walias`, CW7 replacement, CW4 discarding, and the
+  R146.14/R146.15 aborts (oversize, cancelled, bare item, too many keys, bad base64, missing
+  `mime`). The handler answers `EINVAL`, `EFBIG` (one byte past 64 MiB), `ENOSYS` (PRIMARY
+  unavailable, at once) and `EIO` itself. A finished write becomes
+  `WindowManipulation::SetClipboardContent` (`Debug` shows counts only). The GUI applies it
+  under `allow_clipboard_write` with OSC 52's policy evaluation (`EPERM` when refused, `EINVAL`
+  for an unusable MIME name) through `set_clipboard_content`, and `on_clipboard_write` answers
+  `GuiReply::KittyClipboardWrite` with `DONE` or `EIO` only after the backend write. Replies use
+  R146.24's layout and are S8C1T-framed.
+  - **Task-lead decisions:**
+    - A second finished write while one is outstanding at the GUI is refused with `EBUSY`
+      (CW2), because the admission class holds one per pane. Replacement of a write still
+      arriving (CW7) happens in the handler.
+    - On a `TextOnly` backend, `EIO` is sent as soon as a non-text type arrives and the whole
+      write is discarded.
+    - More than 64 types or aliases in one write is `EFBIG` (the write is well formed; the cap
+      is exceeded).
+    - RIS drops a write in flight without a reply. DECSTR keeps it, like the other in-flight
+      transfers.
+    - No toast for a 5522 write.
+  - **Outside the listed scope:** `terminal_handler/mod.rs` and `osc.rs` (module, field,
+    dispatch), `gui/mod.rs`, `clipboard_reads.rs`, `app_impl.rs` (`on_clipboard_write`),
+    `fuzz/fuzz_targets/gui_reply.rs` (exhaustive match on `GuiReply`).
+  - **Verification:** `cargo xtask test` (15,944; 38 handler tests in `tests/kitty_clipboard.rs`),
+    clippy, `check-windows`, `check-macos`, fuzz-replay. Callgrind against the previous commit:
+    `osc52` +0.66% (still −12.8% against the base), `osc_prompts` +0.27%, `parse_prompts`
+    +0.12%, the rest within ±3 Ir.
+  - **Correction (2026-12-19, found during 146.C9):** 102.C4 scheduled this subtask to send every
+    status reply through the owner's paced source. It did not: the write statuses (and the read
+    statuses of 146.14) went through the droppable `write_osc_response`. Fixed in 146.C9 per
+    R146.27.
 
 ### 146.13 — Read path, GUI side
 
@@ -3941,6 +4322,28 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - A closed pane drops the result (its `Weak` reply path).
 - **Tests:** listing; one type and several types; a type over the cap is omitted; an unavailable
   location gives `ENOSYS`; a closed pane gets no send.
+- **Done (2026-12-19).** `WindowManipulation::ReadClipboardContent { tag, location, request:
+  KittyClipboardReadRequest::{List, Types} }` (built directly by tests until 146.14 emits it);
+  the aggregation `KittyReads` in `freminal/src/gui/kitty_clipboard.rs`, routed by
+  `clipboard_reads.rs`; `GuiReply::KittyClipboardData { tag, outcome:
+  KittyClipboardReadOutcome::{Types, List, Error} }` (length-only `Debug`; the PTY arm only logs
+  until 146.14).
+  - **Decisions:**
+    - Types are de-duplicated and answered in request order. Absent, invalid, per-type
+      `TooLarge`, and (on `TextOnly`) non-text types are omitted.
+    - The 64 MiB read cap is also a total per read: a type that would take the sum past it is
+      omitted, and later types still get their turn.
+    - More than 64 requested types is `EFBIG` (as on the write side).
+    - A listing is not cut at 64; the GUI's defensive `MAX_LISTED_NAMES` (1024, the largest
+      backend bound) is the only limit for the Wayland guest's foreign offer, which is
+      unbounded: 146.C6.
+    - One read per pane at the GUI; a second is `EBUSY`. An unavailable location is `ENOSYS`; a
+      closed pane gets nothing.
+    - The GUI does not re-check `kitty_clipboard_read`; 146.14 checks it again before emitting.
+  - **Outside the listed scope:** `gui/kitty_clipboard.rs`, `window_manipulation.rs`, `io/mod.rs`,
+    `pty_writer.rs`, `pty.rs`, `fuzz/fuzz_targets/gui_reply.rs`.
+  - **Verification:** `cargo xtask test` (15,980), clippy, `check-windows`, `check-macos`,
+    machete, fuzz-replay. Not on a callgrind-measured path.
 
 ### 146.14 — Read path, PTY side: consent, allow-list and emission
 
@@ -3964,6 +4367,42 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - A multi-megabyte read is paced under a stalled writer with nothing dropped.
   - `EBUSY`.
   - An invalid read is ignored.
+- **Done (2026-12-19).** The read half lives in `terminal_handler/kitty_clipboard_read.rs` (the
+  write half stays in `kitty_clipboard.rs`).
+  - **On arrival**, in order: an invalid read is ignored; a second read in flight gets `EBUSY`;
+    `kitty_clipboard_read = "off"` gets `EPERM` for reads and the `.` listing alike (task-lead
+    decision); PRIMARY on a host without it gets `ENOSYS`. These replies are written in stream
+    order.
+  - **Consent:** `.` never prompts. A types read prompts through Task 133's prompt (`name` only
+    on the claimed line) unless the session allow-list matches. The session choice is offered
+    only when a non-empty `pw` and `name` are both present. `Denied` → `EPERM`; `NotAsked` or a
+    full registry → `EBUSY`; `AllowedForSession` stores SHA-256(`pw`), compared with `subtle`,
+    at most 64 entries (oldest forgotten), kept across RIS and DECSTR. The policy is checked
+    again after consent, before the read goes to the GUI.
+  - **Emission:** a paced `ReadReplySource`: `OK` (`:loc=primary` for PRIMARY), `DATA` chunks of
+    at most 4096 raw bytes each padded, one type at a time, `DONE`; the listing as `mime=Lg==`
+    with a trailing `\n`. Every packet echoes `id`. A zero-length type gets one empty `DATA`. A
+    request whose names are all unusable is answered `OK`, `DONE` without a prompt. `Lg==` is
+    accepted as a listing as well as `.`.
+  - **Over 64 types:** the first 64 distinct usable names are kept and the rest omitted (CR4 has
+    no `EFBIG` for reads); 146.13's GUI `EFBIG` path is replaced by the same rule.
+  - **Reset:** an in-flight read, like every paced stream and consent request, survives RIS and
+    DECSTR (Phase 0's rule that a reset does not truncate a stream).
+  - **DA1:** a reply the PTY thread writes itself (errors) is ordered before a following DA1. A
+    read the GUI answers (the listing or an allowed read) can arrive after it, as OSC 52 queries
+    do; ordering it would mean holding DA1, which changes an existing reply. 146.19 records it.
+  - **Fixed on the way:** a command the consent owner queued after an answer stayed in the
+    handler's queue until the next PTY output; `TerminalState::deliver_consent` now moves it at
+    once (test in `interface.rs`).
+  - **New dependency:** `subtle` `=2.6.1` (BSD-3-Clause); `sha2` was already a workspace
+    dependency. Changelog fragment `changelog.d/kitty-clipboard.toml`.
+  - **Outside the listed scope:** `interface.rs`, `state/internal.rs`, `terminal_handler/mod.rs`,
+    `reset.rs`, `pty_writer.rs`, `gui/kitty_clipboard.rs`, `Cargo.toml`/`Cargo.lock`,
+    `fuzz/Cargo.lock`.
+  - **Verification:** `cargo xtask test` (16,042), clippy, `check-windows`, `check-macos`,
+    `cargo deny check`, machete, changelog check, fuzz-replay; the pacing test 5× (no threads or
+    timers). Callgrind against 146.13: `pty_read` +0.26%, `osc_prompts` +0.08%, the rest within
+    ±0.02%.
 
 ### 146.15 — Paste-events mode (conditional on Q146.2)
 
@@ -3977,6 +4416,15 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - Tests.
 - **What:** PE1 and CD1. DECRQM answers 1 or 2.
 - **Tests:** set, reset and query; the XTSAVE round trip; RIS and DECSTR.
+- **Done (2026-12-19).** `PasteEvents` (`modes/paste_events.rs`), `Mode::PasteEvents` for
+  `?5522`, held on `TerminalHandler` like `?2048`; DECRQM answers 1 or 2; it joins XTSAVE's
+  side-effect-free bare set; RIS and DECSTR reset it; `TerminalSnapshot::paste_events` carries it
+  to the GUI. `docs/vt`: new `dec-mode-5522.toml` (`partial` until 146.16 reports pastes), the
+  `kitty-paste-events` source, `csi-xtsave.toml`; COVERAGE and GAPS regenerated. Not a terminfo
+  capability. `state/internal.rs` gained one exhaustive-match arm. The stale OSC 5522 status and
+  user-docs lines the implementer noticed are 146.19's scope.
+  - **Verification:** `cargo xtask test` (16,066), clippy, `check-windows`, `check-macos`,
+    `vt check`, fuzz-replay, machete. Callgrind unchanged (`pty_read` +23 Ir).
 
 ### 146.16 — Paste events and the one-time password (conditional on Q146.2)
 
@@ -3998,6 +4446,33 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - A read with the token and a name is served with no prompt, once.
   - The token is refused for the other location, after use, and after expiry.
   - No `?2004` wrapping while the mode is set.
+- **Done (2026-12-19).** GUI: `freminal/src/gui/paste_events.rs` decides per destination pane
+  (`pane_is_told_of_paste`: mode on **and** `kitty_clipboard_read` not `off`) for the binding,
+  the menu, middle-click PRIMARY and the injected `Event::Paste` (context menu, Paste key,
+  Cmd+V). A told pane gets no text, no paste guard and no `?2004` markers; the GUI reads the
+  selection's type list and sends `GuiReply::KittyPasteEvent { location, listing }` (the
+  contract's `token` field is `listing`, because the PTY side issues the password). Other panes
+  of a broadcast paste get ordinary text. An empty or failed listing sends nothing.
+  - **PTY:** `terminal_handler/kitty_paste_event.rs` issues 16 bytes from `getrandom` (failure →
+    nothing sent), keeps at most 8 live passwords (oldest dropped), and emits `OK[:loc=primary]`,
+    `DATA:mime=Lg==` with the listing, `DONE`, each with `pw` and no `id`, paced. A read with a
+    live password for the same location and a `name` is served once without a prompt (constant
+    time, injectable clock, `PASTE_TOKEN_TTL` 60 s). A refused read, the listing, a `pw` without
+    `name` and the wrong location leave it unconsumed. RIS and DECSTR drop passwords (both turn
+    the mode off). `dec-mode-5522.toml` is now `done`.
+  - **Task-lead decision:** with `kitty_clipboard_read = "off"` a paste stays an ordinary text
+    paste even with the mode set (the program could never read the data); the PTY side still
+    answers `EPERM` to a read with a password.
+  - **New dependency:** `getrandom` `=0.4.4` (MIT OR Apache-2.0, already in the graph). Two
+    `gui_reply` fuzz seeds; the target now sets `?5522` before replaying.
+  - **Outside the listed scope:** `kitty_paste_event.rs`, `gui/paste_events.rs`, `gui/mod.rs`,
+    `terminal_handler/mod.rs`, `reset.rs`, `pty_writer.rs`, `view_state.rs`
+    (`PasteOrigin`), `terminal/input.rs`, `key_vector_tests.rs`, `app_impl.rs`,
+    `consent/outcome.rs`, `gui/kitty_clipboard.rs`, `fuzz/fuzz_targets/gui_reply.rs`, the
+    `dec-mode-5522.toml` entry, the changelog fragment, lock files.
+  - **Verification:** `cargo xtask test` (16,120), clippy, `check-windows`, `check-macos`,
+    `cargo deny check`, machete, `vt check`, changelog check, fuzz-replay. Callgrind against
+    146.15: `pty_read` −0.19%, the rest within noise.
 
 ### 146.17 — Payload-free logs
 
@@ -4007,6 +4482,18 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   carry the packet type, the MIME count, lengths and the status only. Never data, a MIME name, `pw`
   or `name`.
 - **Tests:** a full-parser log capture of every path finds no payload bytes.
+- **Done (2026-12-19).** Scope widened by the task lead to the read, paste-event and GUI modules
+  written since, and to the clipboard backends (MIME names there come from programs in the
+  terminal). The trace ring already redacts OSC 52 and OSC 5522 (only the structural numbers are
+  allow-listed in `ansi_components/osc.rs`). Fixed: two Wayland `debug!` lines printed the
+  requested MIME name; `MimeType`'s and `PastePlan::Receive`'s `Debug` printed it (now
+  length-only). Tests: `tests/kitty_clipboard_logs.rs` drives every OSC 5522 path (writes,
+  damaged writes, reads through each consent outcome, policy refusals, listing, paste event and
+  token read) and OSC 52 at trace level with marker bytes, checking raw, base64, hex and decimal
+  forms (mutation-checked); a drain capture in `rendering.rs`; a test-only `log_capture` helper
+  in `freminal-clipboard` (no new dependency) for the Wayland lines. X11, macOS and Windows log
+  lines were audited by reading. Verified: `cargo xtask test` (16,129), clippy,
+  `check-windows`, `check-macos`, `test-wayland`.
 
 ### 146.18 — Fuzz
 
@@ -4015,6 +4502,25 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   `fuzz/nightly-plan.txt` and `fuzz/README.md`.
 - **What:** a 300 s run of each affected target. Each finding becomes a `146.CN` entry, with its
   reproducer committed together with its fix.
+- **Done (2026-12-19).** Seeds: 9 `terminal_state` (OSC 5522 writes with `walias` and splits at
+  non-multiple-of-4 offsets, aborts by bad base64, CAN and SUB, an over-cap MIME name, reads and
+  listing denied under the target's `read_policy: Off`, `?5522` set/reset/DECRQM/RIS, OSC 52
+  selections, empty, binary and all-digit data) and 14 `gui_reply` (every `KittyClipboardWrite`
+  status, hostile and missing tags, every `KittyClipboardData` shape). The 64 KiB packet cap is
+  exercised by `string_caps` (it has an OSC 5522 case), not by a seed over `terminal_state`'s
+  32 KiB `max_len`; the paste-event path runs through `gui_reply` (the `terminal_state` harness
+  drops window commands). README rows for `terminal_state` and `gui_reply` updated; nightly plan
+  unchanged.
+
+  | Target                  | Execs      | exec/s  | cov    | ft      | Findings |
+  | ----------------------- | ---------- | ------- | ------ | ------- | -------- |
+  | `kitty_clipboard_parse` | 55,201,292 | 183,392 | 401    | 1,140   | none     |
+  | `terminal_state`        | 64,080     | 212     | 24,554 | 109,879 | none     |
+  | `gui_reply`             | 4,735,944  | 15,734  | 1,571  | 3,131   | none     |
+  | `ansi_parser`           | 244,685    | 812     | 5,961  | 33,377  | none     |
+  | `string_caps`           | 2,055      | 6       | 3,878  | 11,171  | none     |
+
+  300 s each, no crash, timeout or OOM, so no `146.CN` entry. fuzz-replay passes (14 targets).
 
 ### 146.19 — Documentation
 
@@ -4028,6 +4534,16 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - The user docs page for the policies.
   - A `changelog.d/` fragment.
   - Then `vt check`, `lint-markdown`, `changelog check` and `site-data`.
+- **Done (2026-12-19).** `osc-5522.toml` is `done`; `dec-mode-5522.toml` and `osc-52.toml` got
+  their last notes (a paste with reads off; a GUI-answered reply can follow a DA1);
+  `csi-xtsave.toml` was already right. `docs/kitty-protocols.md` has a new Clipboard section (the
+  three `[security]` options, the prompt and "Allow for this session", paste events,
+  per-platform support, macOS and Windows marked as not yet run). There is no separate policies
+  page, so the policy text lives there beside the page's other `[security]` option.
+  `KITTY_PROTOCOL_REFERENCE.md` has a "Clipboard (OSC 5522 and OSC 52)" section with the limits,
+  every difference from kitty and the spec, and the backend table; the roadmap row and the
+  `?5522` notes are updated. The `kitty-clipboard` changelog fragment gained a platform sentence.
+  Verified: `vt render` and `vt check`, `lint-markdown`, `changelog check`, `site-data`.
 
 ### 146.20 — Manual check (maintainer)
 
@@ -4035,11 +4551,405 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
 - **What:** the maintainer runs `kitten clipboard` (read, write, MIME types, `--use-primary`) and a
   program that uses paste events, on Wayland, X11, macOS and Windows as available. Differences
   become `146.CN` entries.
+- **Steps (prepared 2026-12-19; not yet run).** Build and start the branch:
+  `cd /home/fred/GitHub/freminal-146 && nix develop . --command cargo run --release`. Get the
+  kitten with `nix shell nixpkgs#kitty` and check its option spellings with
+  `kitten clipboard --help` (the steps use `--get-clipboard`/`-g`, `--mime`/`-m`, `--alias`,
+  `--use-primary`, `--password`, `--human-name`). In each freminal session:
+  1. **Write text:** `echo hooray | kitten clipboard`. Expect no error; pasting in another app
+     gives `hooray`.
+  2. **Read with a prompt:** `kitten clipboard -g`. Expect freminal's prompt naming the tab and
+     pane (not the program). Allow: `hooray` is printed. Run again and Deny: the kitten reports a
+     permission error.
+  3. **Listing without a prompt:** `kitten clipboard -g -m . /dev/stdout`. Expect the type list
+     and no prompt.
+  4. **Images:** `kitten clipboard picture.png`, then paste into an image editor or browser
+     (Wayland: `wl-paste -l` lists `image/png`). Copy an image in a browser, then
+     `kitten clipboard -g out.png`; `out.png` opens. Optionally an alias:
+     `kitten clipboard --mime image/png --alias image/x-test picture.png`, then
+     `wl-paste -t image/x-test | cmp - picture.png` (Wayland).
+  5. **PRIMARY (Linux):** `echo sel | kitten clipboard --use-primary`, then middle-click in another
+     app pastes `sel`; `kitten clipboard -g --use-primary` reads it back after the prompt. On macOS
+     and Windows both report the location as unsupported (`ENOSYS`).
+  6. **Session allow:** `kitten clipboard -g --password secret --human-name test /dev/stdout`.
+     The prompt offers "allow for this session"; choose it. Run the same command again: no prompt.
+     With `--password` but no `--human-name`, the prompt offers no session choice.
+  7. **Read policy off:** set `[security] kitty_clipboard_read = "off"` (Settings, Security tab),
+     then step 2 and step 3: both refused at once, no prompt. Set it back to `"ask"`.
+  8. **OSC 52:** `printf '\e]52;p;%s\a' "$(printf hi | base64)"`, then middle-click pastes `hi`
+     (Linux). Binary: `head -c 64 /dev/urandom > /tmp/b; printf '\e]52;c;%s\a' "$(base64 -w0 < /tmp/b)"`,
+     then `wl-paste | cmp - /tmp/b` (Wayland) or `xclip -o -selection clipboard | cmp - /tmp/b`
+     (X11).
+  9. **Paste events:** `printf '\e[?5522h'; cat -v`, then paste (Ctrl+Shift+V, the menu, and
+     middle-click). Expect `^[]5522;type=read:status=OK:pw=…`, a `DATA` packet with `mime=Lg==`
+     and `DONE`, each with the same `pw` (middle-click adds `loc=primary` on `OK`), and no pasted
+     text. Ctrl+C, then `printf '\e[?5522l'`; a paste is ordinary text again. With the read policy
+     `off`, a paste stays ordinary text even with the mode set.
+  10. **X11 only:** with a clipboard manager running, copy text in freminal (step 1), quit
+      freminal, paste in another app: the text survives.
+  11. **Windows:** steps 1–4 and 6–9 (Notepad and Paint for pasting); this is the first run of the
+      Windows backend on a real machine (null-owner writes in particular).
+  12. **macOS:** steps 1–4 and 6–9 (TextEdit and Preview); the first run of the macOS backend.
 
 ### 146.21 — Review
 
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or becomes
 a scheduled `146.CN` entry.
+
+- **Done (2026-12-19).** Conformance review → 146.C7; whole-branch adversarial review → 146.C8;
+  focused reviews of the fixes → 146.C9 (with R146.27) and 146.C10 (with R146.28). Final gate on
+  `fde6bcd6` plus 146.C11: `cargo xtask test` (16,182), `test-wayland`, `test-x11`, clippy, machete,
+  `cargo deny check`, `check-docs`, `check-windows`, `check-macos`, fuzz-replay, `vt check`,
+  changelog check, `lint-markdown`, `cargo fmt --check`; the unsafe scan of `freminal-clipboard` and
+  `freminal-windowing` is unchanged.
+  - **Callgrind (Ir, base `a16fc390` → head):** ascii 873,831 → 873,833; cjk 2,980,491 →
+    2,980,493; emoji 3,235,640 → 3,235,641; parse_prompts 7,830,463 → 7,841,263 (+0.14%);
+    parse_links 3,228,847 → 3,236,647 (+0.24%); osc_prompts 9,731,997 → 9,760,833 (+0.30%);
+    pty_read 33,756,655 → 33,756,655; reply 1,398,080 → 1,397,234; idle_pump 190,016 → 100,016;
+    osc52 5,961,634 → 5,204,964 (−12.7%); key_input 380,315 → 380,315. Exact replicas of the
+    timed `handle_incoming_data` rows (fresh `TerminalState::default()` per iteration, the
+    state dropped inside the timed routine): cjk +813, combining +845, emoji +815, mixed +813,
+    `reply_path/text_only` +474 Ir (all ≤ 0.04%); `handle_incoming_data` itself is equal
+    (2,262,659 → 2,262,660), the constant is the drop of the handler state this task added.
+  - **Timed (Criterion, `taskset -c 14`, `setarch -R`, PSI `some avg10` < 2, idle ≥ 90%, two
+    alternated passes of every row, then three of the rows over 5%):** within ±5% except
+    `encode_key/kkp_mix` (+6.7%), `clipboard_routing/empty` (+9%, ~1 ns), `paced_replies/
+    pump_idle` (+3–6%, sub-ns) and `reply_path/text_only_4096` (+6% best, noisy). None is a
+    regression: key encoding and `route_clipboard_commands` have no diff in this task (layout
+    only); `pump_idle` runs fewer instructions than base; `text_only` is +0.04% Ir. The rows
+    first seen at +56–80% (`handle_incoming_data` emoji, mixed) were within ±1% on the re-run.
+- **146.C11 — rustdoc links broken since 146.10.** *Surface:* `check-docs` in the final gate.
+  *Impact:* two intra-doc links (`KittyClipboardParse` in `freminal-common`'s
+  `kitty_clipboard.rs`, `MAX_REQUEST_TAG_BYTES` in `osc_kitty_clipboard.rs`) did not resolve, so
+  `cargo xtask check-docs` (part of `cargo xtask ci`) failed; the per-subtask gates did not run
+  it. *Fix:* fully qualified link targets. *Verification:* `check-docs` clean. *Scheduling:* this
+  task; done with 146.21.
+
+### Task 146 cleanup entries
+
+- **146.C1 — CI does not run the live X11 clipboard test.**
+  - *Surface:* 146.6 (`freminal-clipboard/tests/x11_clipboard.rs`, gated on
+    `FREMINAL_X11_TEST=1`).
+  - *Impact:* the owner thread, INCR, the read limits and the manager handoff are only proven
+    live by hand; a regression would pass CI.
+  - *Fix:* a `cargo xtask test-x11` command that runs the test under `xvfb-run` in a shell that
+    has Xvfb (`wayland-test` or `gl-pixel`), and a step in the CI job that runs
+    `test-wayland`.
+  - *Verification:* the CI job runs it and fails when the test is broken on purpose (checked
+    locally).
+  - *Scheduling:* this task, before 146.21.
+  - **Done (2026-12-19):** `cargo xtask test-x11` (`xtask/src/test_x11.rs`; refuses without
+    `xvfb-run`, naming the shells) runs the test under `xvfb-run`; a step after `test-wayland` in
+    `wayland-test.yml` runs it in `.#wayland-test` (which carries Xvfb). Locally: passes (exit 0);
+    with one assertion flipped it fails (exit 1). Note: `wayland-test.yml` is
+    `workflow_dispatch`-only and advisory, like the Wayland test it joins, so the X11 test runs
+    when that workflow is dispatched, not on every PR.
+- **146.C2 — X11 atoms are created without a bound across writes.**
+  - *Surface:* 146.6 (`x11/owner.rs`, `intern_many` on every `set_content`); found while
+    reviewing 146.8's registration budget.
+  - *Impact:* every new name a program offers creates a permanent atom on the X server. Each
+    write is capped (`MAX_OFFERED_NAMES`), but repeated writes with fresh names grow the user's
+    X server without limit.
+  - *Fix:* a process-lifetime budget of 256 created names, as on Windows. A name the server
+    already knows (`InternAtom` with only-if-exists) costs nothing; past the budget, a new name
+    is not offered.
+  - *Verification:* unit tests at the cap, one past, and for a known name; the live X11 test.
+  - *Scheduling:* this task, right after 146.8.
+  - **Done (2026-12-19):** `x11/atom_budget.rs` (`MAX_CREATED_ATOM_NAMES` 256, one budget per
+    owner thread; freminal makes one clipboard). `set_content` checks names with only-if-exists
+    first; only unknown names spend budget, and only admitted ones are created. A write left
+    with nothing to offer fails `NotRepresentable` without taking ownership. Unit tests at the
+    cap, one past, known and repeated names; live case `atom_budget_bounds_new_names`.
+    Verified: `cargo xtask test` (15,773), clippy, `check-windows`, the live X11 test, `unsafe`
+    scan identical.
+- **146.C3 — CI does not run the live Windows clipboard test.**
+  - *Surface:* 146.8 (`windows/live_tests.rs`, gated on `FREMINAL_WINDOWS_CLIPBOARD_TEST=1`).
+  - *Impact:* the Windows backend's clipboard calls are only compile-checked.
+  - *Fix:* set the variable for the test step of the `windows-latest` job (the runner's
+    clipboard belongs to the job), together with 146.C1.
+  - *Verification:* the job runs the test and it passes.
+  - *Scheduling:* this task, with 146.C1, before 146.21.
+  - **Done (2026-12-19):** `ci.yml`'s `test` step sets `FREMINAL_WINDOWS_CLIPBOARD_TEST=1` on
+    `windows-latest` only (empty elsewhere, which skips). Proven only by the PR's CI run.
+- **146.C4 — the macOS test build does not compile.**
+  - *Surface:* 146.8 (`freminal-clipboard/src/lib.rs`): `windows_formats` is compiled under
+    `cfg(test)` on every platform, but the `formats` module it imports was gated off on macOS.
+    Found by `cargo xtask check-macos` after main (with that command) was merged in.
+  - *Impact:* the `macos-latest` CI test job would fail to build `freminal-clipboard`'s tests.
+  - *Fix:* `formats` is also compiled under `cfg(test)`.
+  - *Verification:* `cargo xtask check-macos`, clippy, `check-windows`, the crate's tests.
+  - **Done (2026-12-19)** in its own commit, before 146.7.
+- **146.C5 — CI does not run the live macOS clipboard test.**
+  - *Surface:* 146.7 (`macos/live_tests.rs`, gated on `FREMINAL_MACOS_CLIPBOARD_TEST=1`).
+  - *Impact:* the macOS backend's pasteboard calls, thread handshake and drop are only
+    compile-checked.
+  - *Fix:* set the variable for the test step of the `macos-latest` job, together with 146.C1
+    and 146.C3 (a GitHub-hosted macOS runner has a login session and a general pasteboard).
+  - *Verification:* the job runs the test and it passes.
+  - *Scheduling:* this task, with 146.C1 and 146.C3, before 146.21.
+  - **Done (2026-12-19):** `ci.yml`'s `test` step sets `FREMINAL_MACOS_CLIPBOARD_TEST=1` on
+    `macos-latest` only. Proven only by the PR's CI run.
+- **146.C6 — the Wayland guest records a foreign offer's MIME names without a bound.**
+  - *Surface:* 146.5 (`freminal-clipboard/src/wayland/`, the offer's recorded names, listed by
+    `formats()` through `fold_for_listing`); found in 146.13's review.
+  - *Impact:* another Wayland client can offer any number of names; each is stored for the
+    offer's life and listed. The GUI cuts the listing at 1024, but the memory is unbounded.
+  - *Fix:* the names are stored by smithay-client-toolkit's data offer, not by freminal, so that
+    storage stays as in every Wayland client. freminal's copies (`CurrentOffer::mime_types`,
+    taken on every paste plan, MIME read and listing) stop at a named bound (1024, the other
+    backends' listing bound), with a payload-free debug of the count.
+  - *Verification:* a unit test at the bound and one past; `test-wayland`.
+  - *Scheduling:* this task, right after 146.13.
+  - **Done (2026-12-19):** `MAX_OFFER_NAMES` (1024) and the pure `bounded_names` in
+    `wayland/offer.rs`; `CurrentOffer::mime_types` copies at most that many (the first ones).
+    Unit test at the bound and one past; `cargo xtask test`, clippy, `check-windows`,
+    `check-macos`, `test-wayland`.
+- **146.C7 — spec-conformance review findings.**
+  - *Surface:* the mandatory conformance review before 146.21 (2026-12-19), against kitty's
+    `clipboard.rst` (master and 0.51.1) and the paste-events spec.
+  - *Findings and fixes:*
+    - R1: write data (`wdata`) accepted unpadded and interior-padded base64 → a strict end of
+      each type (no data after a closing `=`, a finished quantum at the end), `EINVAL` otherwise.
+    - R2: the `walias` and read payloads used the lenient decoder → `decode_strict` (a bad read
+      is ignored, a bad `walias` is `EINVAL`). The raw `.` listing stays as an extension.
+    - R3: MIME lists split on spaces only → any ASCII whitespace (paste-events spec; kitty).
+    - R4: a failed listing answered a read `EIO`, which the spec does not allow for reads →
+      `EBUSY`.
+    - R5: an empty or failed listing sent no paste event and no text → the event is sent with an
+      empty listing (the spec's MUST).
+    - N2: an empty listing sent no `DATA` → one empty `DATA:mime=Lg==` (kitty, paste-events
+      spec). A zero-length type keeps its one empty `DATA` (recorded).
+    - N3: up to 8 paste passwords stayed live → a new paste event drops older passwords for the
+      same location, so only the current one works.
+    - N6: an empty write's outcome was untested → pinned by a test and recorded.
+    - N1, N4, N5 and the stale statements: documentation (CW7 against the GUI `EBUSY`; the raw
+      `.` as an extension; `osc-5522.toml`'s summary; strict payloads, whitespace lists and read
+      statuses in the reference).
+    - Requirement-map gaps (whitespace lists, the closed read-status set, the paste-event MUST,
+      the current-token rule, "all available types" against the 1024 listing cap) are covered by
+      the fixes and documented.
+  - *Verification:* tests for each fix; the full verification suite; callgrind.
+  - *Scheduling:* this task, before 146.21.
+  - **Done (2026-12-19).** R1: the OSC 5522 write path uses a strict stream decoder
+    (`StreamDecoder::strict()`; OSC 99 stays lenient), so an unfinished quantum or data after a
+    closing `=` is `EINVAL`, while a quantum split across packets still joins. R2: `walias` and
+    read payloads use `decode_strict` (the raw `.` stays an extension). R3: whitespace-separated
+    lists. R4: a failed listing or an unexpected answer is `EBUSY` (`Unsupported` stays
+    `ENOSYS`); an audit found no other read path answering outside ENOSYS/EPERM/EBUSY. R5 and
+    N2: an empty or failed listing is still a paste event, and every empty listing carries one
+    empty `DATA:mime=Lg==`. N3: a new paste event retires older passwords for its location, so
+    at most one per location is live; `MAX_LIVE_PASTE_TOKENS` (8) stays as a defensive bound
+    only. N6: an empty write is admitted and every backend refuses it, so it answers `EIO`
+    (pinned by a GUI test). Docs: the reference, `osc-5522.toml` and `dec-mode-5522.toml`
+    updated (differences 18–20, the CW7 note). Note: the killed first implementer was still
+    running after the restart and edited five of these files alongside the relaunch; the
+    relaunch reviewed and kept those edits (no duplicates; the task lead re-checked the diff).
+    Verification: `cargo xtask test` (16,147), clippy, machete, `check-windows`, `check-macos`,
+    `vt check`, `lint-markdown`, changelog check, fuzz-replay.
+- **146.C8 — adversarial review findings (146.21).**
+  - *Surface:* the whole-branch `reviewer` pass of 146.21 (2026-12-19).
+  - *Findings and fixes:*
+    - R1 (blocking): the GUI starts every requested type's read at once, but X11 allows 4
+      concurrent reads and macOS queues 16; the rest fail at once with `TimedOut` and are left
+      out as if absent (confirmed live under Xvfb: 8 types, 4 dropped). Fix: a read's types are
+      read one after another; regression tests with a bounded fake starter and an 8-type read
+      in `tests/x11_clipboard.rs`.
+    - R2: the 64 MiB read cap is applied only after every type is read, so one read can hold
+      up to 64 × 64 MiB. Fix: with sequential reads, stop once the budget is spent and give each
+      type the budget left as its limit where the windowing API takes one.
+    - R3: turning `kitty_clipboard_read` off while a read is with the GUI did not stop its
+      data. Fix: re-check at the outcome; `EPERM`.
+    - R4: "Allow for this session" was not tied to the location the prompt named. Fix: the
+      allow-list keys on password and location.
+    - R5: a stale "reads are not handled yet" comment in `osc.rs`.
+    - R6: `CSI ? 5522 l` left paste passwords live. Fix: turning the mode off drops them.
+    - R7: a paste event arriving while an `id`-less read reply streams was interleaved with it.
+      Fix: the paste event waits until that stream ends.
+    - R8: macOS places at most 32 types but the write path accepts 64 and answers `DONE`. Fix:
+      the caps agree (or the GUI answers `EFBIG`), whichever the 32's reason allows.
+    - R9: a paste password reads the selection as it is at read time (spec behaviour, 60 s
+      bound). Fix: documented in the user docs and the reference.
+  - *Verification:* tests per fix; full suite; `test-x11`, `test-wayland`; callgrind.
+  - *Scheduling:* this task, before the final report.
+  - **Done (2026-12-19).** R1: `KittyReads` reads a request's types one after another (each
+    `finish` starts the next; a closed pane stops the chain); kitty read tokens are routed by
+    `FreminalGui::finish_clipboard_read`, which has the window handle the starter needs. R2: a
+    running total; once 64 MiB is kept no further type is started. The windowing API takes no
+    per-read limit, so peak memory is the kept total plus one type at the backend's own cap.
+    R3: the policy is re-checked when the GUI answers (`EPERM`). R4: the session allow-list
+    keys on password and location. R5: comment. R6: `CSI ? 5522 l` (and XTRESTORE) drops
+    passwords and a held event. R7: a paste event arriving while a read reply streams is held
+    (at most one; a newer replaces it) and sent after that reply's `DONE`; symmetrically a read
+    answer arriving while a paste event streams waits for it (`ReadState::AnswerHeld`, the
+    policy re-checked on release); the hook is in `pump_paced_replies` (`HeldReplyRelease`).
+    R8: the macOS 32-type cap had no platform reason; Windows had the same one (each type is one
+    format). Both now use the shared `freminal_clipboard::MAX_WRITE_TYPES` (64), pinned to the
+    handler's cap by a GUI test (the Windows history above, `MAX_WRITE_FORMATS` 32, is
+    superseded). R9: documented. Follow-up from the fix review: a type whose read *failed*
+    (`TimedOut`, `Unavailable`, `NoSerial`, `Backend(Occupied | Other)`, e.g. X11's
+    process-wide 4 reader slots used by other panes) ends the whole read with `EBUSY` and no
+    data; a type that is absent or can never be given (`Empty`, `Unsupported`, `TooLarge`,
+    `NotRepresentable`, `ContentNotAvailable`, `ConversionFailure`) is still left out. Docs: the
+    reference, `osc-5522.toml`, `dec-mode-5522.toml`, `docs/kitty-protocols.md`. The release
+    hook first ran on every pump (`idle_pump` +179% in callgrind); it now runs only when a stream
+    ended in the pump or through `cancel_paced_replies`, and the idle path is a bare emptiness
+    check (`idle_pump` 100,016 Ir, below the 190,016 baseline; the other ten unchanged).
+    Verification: `cargo xtask test` (16,162), clippy, machete, `check-windows`, `check-macos`,
+    `test-x11`, `test-wayland`, `vt check`, `lint-markdown`, fuzz-replay.
+- **146.C9 — review of the 146.C8 fixes.**
+  - *Surface:* a focused `reviewer` pass over `7e9df22d` (2026-12-19).
+  - *Findings and fixes:*
+    - R1: a paste event arriving while another paste event streams started a second stream
+      beside it (interleaved, and `paste_stream` tracked only the newer one, so a held read
+      answer could be released while the older still streamed). Fix: hold it too (the newer
+      replaces a held one); release only when neither a read reply nor a paste event streams.
+    - R2 and the wider case: a kitty read status packet (`EPERM` on the policy re-check,
+      `EBUSY` for a second read, `ENOSYS`, consent `EPERM`/`EBUSY`) is written at once and can
+      land inside a streaming paste event. Fix: while a paste event streams, these wait (bounded)
+      and are sent after its `DONE`, in order.
+    - R3: no test for the policy switched off while an answer is held. Test added.
+    - R4: the GUI's kitty token routing in `finish_clipboard_read` was untested. Fix: factor the
+      routing so a test can drive it with a fake starter.
+    - R5: `MAX_WRITE_TYPES`'s doc named macOS only.
+    - R6: after a type is left out for passing the 64 MiB budget, later types were still read
+      in full and discarded. Fix: no further type is started once one is left out for the
+      budget, so a read transfers at most the budget plus one type.
+    - R7: two tests built 60,000-name listings (about 9 s each). Fix: a blocked writer; three
+      older slow tests of this task likewise.
+    - Fix review: a status can also land inside a plain read reply's stream; and every OSC 5522
+      status went through the droppable reply path, contrary to 102.C4. Fixed per R146.27.
+    - **R146.27 (maintainer ruling, 2026-12-19).** One paced status source per pane carries
+      every OSC 5522 status: read and write, PTY side and the GUI-answered write `DONE`
+      (fulfils 102.C4). Normal case: statuses wait while a read reply or paste-event stream
+      runs, then go out in order. Flood case: past 16 waiting statuses the source starts at once
+      and takes turns with the stream (interleave accepted only then). Hard cap: 4,096 waiting
+      statuses (a named constant); past it a status is dropped and counted like an ordinary
+      reply, with a payload-free warning. The earlier "drop the newest past 16" design was
+      rejected.
+  - *Verification:* tests per fix; full suite; callgrind.
+  - *Scheduling:* this task, before the final report.
+  - **Done (2026-12-19).** R1: a paste event is held while a read reply or another paste event
+    streams; a held one is released only when neither runs. R3, R4 (`route_kitty_read`), R5, R6
+    (after a type left out for the budget, nothing more is read) and R7 (blocked-writer tests)
+    as listed. R146.27: `terminal_handler/kitty_clipboard_status.rs` queues every OSC 5522
+    status (read, PTY write, and the GUI write `DONE`, now handled in `handle_gui_reply`) and
+    writes it through a paced source under `ProtocolOwner::KittyClipboardStatus`
+    (`MAX_STATUSES_BEHIND_A_STREAM` 16, `MAX_QUEUED_KITTY_CLIPBOARD_STATUSES` 4,096, past which
+    `note_dropped_reply` counts and warns). A refused start (`Full`) keeps the statuses and is
+    retried whenever a source ends; a read reply or paste event waits while statuses drain.
+    Tests: a stalled reader gets every status in order; 20 statuses during a stream, each once
+    and in order; the cap at 4,096 and 4,097; RIS, DECSTR, `?5522 l` and a policy change lose
+    none; no slot free. Callgrind unchanged (`idle_pump` 100,016; the rest within ±2 Ir or
+    lower). Verification: `cargo xtask test` (16,178), clippy, machete, `check-windows`,
+    `check-macos`, `test-x11`, `test-wayland`, `vt check`, `lint-markdown`, changelog check,
+    fuzz-replay.
+- **146.C10 — review of the paced status source (146.C9).**
+  - *Surface:* a focused `reviewer` pass over `e27b23b3` (2026-12-19).
+  - *Findings and fixes:*
+    - R1 (blocking): a read whose named types are all unusable took a shortcut straight to
+      streaming, skipping the hold while statuses drain, so a status could land inside its
+      stream with only two waiting (probe: `EBUSY:id=b1` between `OK:id=z1` and `DONE:id=z1`).
+      Fix: the shortcut goes through the same gate as a GUI answer; regression test from the
+      probe.
+    - R2: the 16/17 test's ordering assertion could never fail (its pattern never matched a
+      paste event's `DONE`). Fix: assert the first status precedes that `DONE`.
+    - R3: the docs said every later status also takes turns with the stream after an overflow;
+      the source ends when empty, so later ones wait again until 17 build up. Fix: reword.
+    - R4: releasing a held paste event reported `Sent` even when nothing started, which could
+      leave a held read answer waiting. Fix: report `Sent` only if the event is streaming.
+    - R5: a following DA1 can overtake a queued status (a running source was not pumped inline;
+      paced chunks are admitted below a quarter of the queue's limits). Fix: a status not held
+      behind a stream is always pumped inline, so it precedes a following DA1 as every reply
+      does. Remaining cases per R146.28.
+    - **R146.28 (maintainer ruling, 2026-12-19).** A status may follow a DA1 sent after it in
+      two cases only, both accepted and documented: while a read reply or paste event streams in
+      the pane (the status waits for it per R146.27; support is detected by DECRQM `?5522`, and
+      `kitten clipboard` does not use DA1), and while the program has stopped reading its
+      replies (the status waits for room; DA1 is queued directly). Holding DA1 was rejected as a
+      change to existing replies.
+    - R6: no test pinned that the raw `write_gui_reply` arm writes nothing for
+      `KittyClipboardWrite`. Fix: a test like its siblings.
+  - *Verification:* tests per fix; full suite; callgrind.
+  - *Scheduling:* this task, before the final report.
+  - **Done (2026-12-19).** R1: the empty-types shortcut goes through
+    `receive_kitty_clipboard_read_outcome` (the only other caller of
+    `stream_kitty_clipboard_read` is already past the gate); test from the probe. R2: the
+    overflow test matches the paste `DONE` and asserts the first status precedes it. R3: docs
+    reworded. R4: the release reports `Sent` only when the paste event streams (test with a
+    failing random source). R5: inline pump; test `a_status_queued_behind_a_running_status_
+    source_is_written_before_a_following_da1`; the existing reads-off `EPERM`-before-DA1 tests
+    pass; the module doc, the reference and `osc-5522.toml` state R146.28's two cases. R6: test
+    in `pty_writer.rs`. Verification: `cargo xtask test` (16,182), clippy, `check-windows`,
+    `check-macos`, `vt check`, `lint-markdown`, fuzz-replay; callgrind unchanged.
+- **146.C12 — PR #667 CI failures and review threads.**
+  - *Surface:* PR #667 at `7d2cfcb3`: `Test windows-latest`, CodeQL (26 alerts), `codecov/patch`
+    (82.69% against 92.75%), 31 CodeRabbit threads.
+  - *CI items:*
+    - **W** — `Clipboard::windows` returns `Unavailable` on the runner. Root cause: the
+      reachability probe is `GetClipboardSequenceNumber() != 0`, and that number is 0 in a
+      session where nothing has been copied yet (a fresh runner; a user's machine right after
+      login). Fix: probe by opening the clipboard; only an access-denied open is `Unavailable`.
+      `choose_backend` already falls back to arboard on `Unavailable` (`WindowsFailed`).
+    - **Q1** — 24 "hard-coded cryptographic value" alerts in `kitty_clipboard_read.rs` tests;
+      **Q2** — SHA-256 on the paste password (spec-mandated); **Q3** — "cleartext logging" in a
+      `window_manipulation.rs` test assertion message.
+    - **V** — patch coverage: 1,078 of the 1,169 missed lines are the live X11 and Wayland code,
+      reached only by `test-x11` / `test-wayland`. Fix: `test-x11 --coverage`, uploaded under the
+      existing carry-forward `wayland` flag by `wayland-test.yml`.
+  - *Threads* (CodeRabbit comment ids): R1 `=` pins (…5564); R2 macOS read candidates (…5568);
+    R3 macOS live-test sleeps (…5571); R4 macOS timed-out write applied later (…5574); R5 Wayland
+    offer-test sleep (…5576); R6 `STRING` served as UTF-8 (…5578); R7 Windows empties before
+    resolving formats (…5583); R8 X11 sweep before `next_command` (…5586); R9 X11 timestamp wrap
+    (…5587); R10 X11 `MULTIPLE` (…5589); R11 config doc "every read prompts" (…5592); R12 config
+    intra-doc link (…5594); R13 `WriteEntry` / `WriteInFlight` `Debug` (…5596); R14 log test uses
+    the issued password (…5598); R15 RIS emits no reply (…5599); R16 windowing doc omits macOS
+    (…5603); R17 GUI completion dropped on a full pane queue (…5626); R18 changelog wording
+    (…8719); R19 `dec-mode-5522.toml` empty list (…8723); R20 reference heading (…8726); R21 DA1
+    note (…8728); R22 X11 read past its total timeout (…8730); R23 LF inside OSC 5522 base64
+    (…8734); R24 status at the 16-status boundary (…8739); R25 paste dropped when `?5522` turns
+    on (…8743); R26 kitty and OSC 52 write order (…8748); R27 layout panes start with the
+    conservative capability (…8754); R28 refused-write status dropped (…8757); R29 settings
+    tooltip (…8761); R30 `gui_reply` fuzz has no pending read (…8764); R31 home-manager wording
+    (…8767).
+  - *Approach:* three batches, one implementer at a time: (A) `freminal-clipboard`, windowing
+    doc and the pins: W, R1–R10, R16, R22; (B) emulator, GUI, docs, tests: Q1–Q3, R11–R15,
+    R17–R21, R23–R31; (C) V.
+  - *Verification:* tests per fix; full final gate; callgrind no regression from the 146.21
+    numbers; `test-x11`, `test-wayland`.
+  - *Scheduling:* this task, before the PR merges.
+  - **Done (2026-12-19).** A `9ade151e`: W (open probe; access denied alone is `Unavailable`),
+    R1–R10, R16, R22, plus the R4 gate reused for X11 copies (R8's stale apply). B `8e886dff`:
+    Q3, R11–R15, R17–R21, R24–R31; kitty write answers never dropped, the write slot freed
+    when the PTY side takes the answer (hard bound of one). C `d7f9dd80`: V. Declined: R23
+    (the VT500 OSC string state ignores C0 controls for every OSC; parser-wide). Not changed:
+    Q1 (test-only fixtures inside `#[cfg(test)]`), Q2 (dismissal). No regression test for R8
+    (needs a live X server that withholds `PropertyNotify`) or R27 (needs a live
+    `WindowHandle`). Gate: `cargo xtask test` (16,217), clippy, machete, `cargo deny check`,
+    `check-docs`, `check-windows`, `check-macos`, `vt check`, changelog, `lint-markdown`, fmt,
+    `test-wayland`, `test-x11`, fuzz-replay; unsafe scan unchanged. Callgrind flat against
+    146.21 (largest: `ex_mixed` replica +0.46%).
+- **146.C13 — PR #667 second review round.**
+  - *Surface:* four CodeRabbit threads on the 146.C12 push and one CodeQL alert.
+  - *Items:* S1 (…8908) the Wayland `STRING` conversion runs on the main thread before the
+    send-slot check; S2 (…8915) contention on `OpenClipboard` also fails with error 5
+    (clipboard-win 5.5.0 returns the last attempt's error unchanged), so the startup probe can
+    pick the fallback for a whole session. Fix: no startup probe. arboard calls the same
+    `OpenClipboard`, so falling back cannot help a refused window station; each operation
+    reports its own failure. S3 (…8917) derived `Debug` on `Answer` / `PairAnswer` prints
+    clipboard bytes, plus a sweep of `freminal-clipboard` for other payload-holding derived
+    `Debug`; S4 (…8918) plain `test-x11` runs an instrumented build; S5 CodeQL
+    `rust/cleartext-logging` at `window_manipulation.rs:733`.
+  - *Verification:* tests per item; full gate; `test-x11` plain and `--coverage`;
+    `test-wayland`; callgrind flat.
+  - *Scheduling:* this task, before the PR merges.
+  - **Done (2026-12-20).** S1–S5 as above; S6 (found in review): test waits in
+    `freminal-clipboard` no longer poll with sleeps (`ThreadSlots` notifies a condvar on
+    release; probes and socket polls elsewhere). The live Windows test still asserts
+    `BackendKind::Windows`; a denied open fails each operation after five bounded attempts.
+    Gate: `cargo xtask test` (16,226), clippy, machete, `cargo deny check`, `check-docs`,
+    `check-windows`, `check-macos`, `vt check`, changelog, `lint-markdown`, fmt, `test-x11`
+    plain and `--coverage`, `test-wayland`, fuzz-replay; unsafe scan unchanged; callgrind
+    identical to 146.C12.
 
 ## Task 185 — Layout Picker (stub, v0.13.3)
 

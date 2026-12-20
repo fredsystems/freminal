@@ -25,8 +25,8 @@ use super::modes::mouse::MouseTrack;
 /// One value the XTSAVE slot holds.
 ///
 /// The variants are the DEC private modes freminal implements that xterm's
-/// `savemodes()` saves, plus `?2031` and `?2048` (in kitty's set, unknown to
-/// xterm), plus three modes only the bare form reaches: LNM and IRM, which are
+/// `savemodes()` saves, plus `?2031`, `?2048` and `?5522` (in kitty's set,
+/// unknown to xterm), plus three modes only the bare form reaches: LNM and IRM, which are
 /// ANSI modes with no DEC private number, and DECARM, which xterm deliberately
 /// ignores in a list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -89,6 +89,8 @@ pub enum SavedModeKey {
     BracketedPaste,
     /// Colour-scheme change reports (`?2031`).
     ColorSchemeReporting,
+    /// Paste events (`?5522`).
+    PasteEvents,
     /// In-band resize reports (`?2048`).
     InBandResize,
     /// LNM (ANSI mode 20); reached only by the bare form.
@@ -102,13 +104,14 @@ pub enum SavedModeKey {
 impl SavedModeKey {
     /// The modes the bare form saves and restores: kitty's side-effect-free
     /// set, less the ones freminal does not implement.
-    pub const SIDE_EFFECT_FREE: [Self; 13] = [
+    pub const SIDE_EFFECT_FREE: [Self; 14] = [
         Self::LineFeed,
         Self::Insert,
         Self::AutoRepeat,
         Self::BracketedPaste,
         Self::FocusReporting,
         Self::ColorSchemeReporting,
+        Self::PasteEvents,
         Self::InBandResize,
         Self::CursorKeys,
         Self::CursorVisible,
@@ -158,6 +161,7 @@ impl SavedModeKey {
             Mode::PrivateColorRegisters(_) => Self::PrivateColorRegisters,
             Mode::BracketedPaste(_) => Self::BracketedPaste,
             Mode::ColorSchemeReporting(_) => Self::ColorSchemeReporting,
+            Mode::PasteEvents(_) => Self::PasteEvents,
             Mode::InBandResizeMode(_) => Self::InBandResize,
             // xterm ignores DECANM and DECARM in a list; the rest are modes
             // freminal does not implement, modes xterm does not save and that
@@ -234,6 +238,12 @@ mod tests {
         for code in [&b"?47"[..], b"?1047", b"?1049"] {
             assert_eq!(key_of(code), Some(SavedModeKey::AlternateScreen));
         }
+    }
+
+    #[test]
+    fn paste_events_is_in_the_list_form_and_the_bare_set() {
+        assert_eq!(key_of(b"?5522"), Some(SavedModeKey::PasteEvents));
+        assert!(SavedModeKey::SIDE_EFFECT_FREE.contains(&SavedModeKey::PasteEvents));
     }
 
     #[test]

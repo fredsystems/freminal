@@ -10,11 +10,13 @@ use std::str::FromStr;
 use crate::buffer_states::{
     file_transfer::FtCommand,
     ftcs::FtcsMarker,
+    kitty_clipboard::KittyClipboardParse,
     osc_color::{DynamicColorOp, PaletteColorOp, PaletteReset},
     pointer_shape::PointerShapeOp,
     program_status::ProgramStatusCommand,
     progress::ProgressUpdate,
     url::Url,
+    window_manipulation::{Osc52Payload, Osc52Selection},
 };
 use crate::colors::DynamicColorSlot;
 use crate::key_value::{KeyValueItem, KeyValueSeparator, tokenize};
@@ -345,10 +347,11 @@ pub enum AnsiOscType {
     ITerm2FileEnd,
     /// OSC 1337 unrecognised sub-command (silently consumed).
     ITerm2Unknown,
-    /// OSC 52 clipboard set: selection name + decoded (plaintext) content.
-    SetClipboard(String, String),
-    /// OSC 52 clipboard query: selection name.
-    QueryClipboard(String),
+    /// OSC 52 clipboard set: the locations named + the decoded bytes, which
+    /// are not necessarily text. Empty bytes clear the locations.
+    SetClipboard(Osc52Selection, Osc52Payload),
+    /// OSC 52 clipboard query: the locations asked about.
+    QueryClipboard(Osc52Selection),
     /// OSC 4 — the set / query operations of one sequence, in wire order.
     PaletteColors(Vec<PaletteColorOp>),
     /// OSC 104 — reset the whole palette, or the listed entries.
@@ -422,19 +425,8 @@ pub enum AnsiOscType {
     /// An OSC 5113 packet within its cap that is not a command: no recognised
     /// action, more keys than allowed, or no keys at all. Carries nothing.
     KittyFileTransferMalformed,
-    /// An OSC 5113 packet was cancelled by CAN or SUB before its terminator,
-    /// whether or not it had gone over its cap. Carries nothing: it tells the
-    /// protocol that a packet was lost, so a transfer is not completed from the
-    /// packets that remain.
-    KittyFileTransferCancelled,
-    /// An OSC 5522 packet was cancelled by CAN or SUB before its terminator,
-    /// whether or not it had gone over its cap. Carries nothing: it tells the
-    /// protocol that a packet was lost, so a write is not completed from the
-    /// packets that remain.
-    KittyClipboardCancelled,
-    /// OSC 5522 — a kitty clipboard packet, carried unparsed and ignored by
-    /// the handler until the protocol is implemented.
-    KittyClipboardRaw(OscRawBody),
+    /// OSC 5522 — one kitty clipboard packet, parsed.
+    KittyClipboard(KittyClipboardParse),
     /// An OSC 5113 packet went over its cap and was dropped. Carries nothing:
     /// it tells the protocol that a packet was lost, so a transfer is not
     /// completed from the packets that remain.
@@ -443,6 +435,12 @@ pub enum AnsiOscType {
     /// it tells the protocol that a packet was lost, so a write is not
     /// completed from the packets that remain.
     KittyClipboardOversize,
+    /// An OSC 5113 packet was cut by CAN or SUB and dropped. Carries nothing,
+    /// for the same reason as [`AnsiOscType::KittyFileTransferOversize`].
+    KittyFileTransferCancelled,
+    /// An OSC 5522 packet was cut by CAN or SUB and dropped. Carries nothing,
+    /// for the same reason as [`AnsiOscType::KittyClipboardOversize`].
+    KittyClipboardCancelled,
 }
 
 /// Which OSC sequence produced a one-way text notification, so the GUI can
@@ -487,7 +485,9 @@ impl std::fmt::Display for AnsiOscType {
             }
             Self::ITerm2FileEnd => write!(f, "ITerm2FileEnd"),
             Self::ITerm2Unknown => write!(f, "ITerm2Unknown"),
-            Self::SetClipboard(sel, content) => write!(f, "SetClipboard({sel:?}, {content:?})"),
+            Self::SetClipboard(sel, content) => {
+                write!(f, "SetClipboard({sel:?}, {}B)", content.len())
+            }
             Self::QueryClipboard(sel) => write!(f, "QueryClipboard({sel:?})"),
             Self::PaletteColors(ops) => write!(f, "PaletteColors({ops:?})"),
             Self::ResetPaletteColors(reset) => write!(f, "ResetPaletteColors({reset:?})"),
@@ -517,11 +517,12 @@ impl std::fmt::Display for AnsiOscType {
                 write!(f, "KittyFileTransfer({:?})", command.action)
             }
             Self::KittyFileTransferMalformed => write!(f, "KittyFileTransferMalformed"),
-            Self::KittyFileTransferCancelled => write!(f, "KittyFileTransferCancelled"),
-            Self::KittyClipboardCancelled => write!(f, "KittyClipboardCancelled"),
-            Self::KittyClipboardRaw(body) => write!(f, "KittyClipboardRaw({body})"),
+            // The parse result's `Debug` shows lengths only.
+            Self::KittyClipboard(parse) => write!(f, "KittyClipboard({parse:?})"),
             Self::KittyFileTransferOversize => write!(f, "KittyFileTransferOversize"),
             Self::KittyClipboardOversize => write!(f, "KittyClipboardOversize"),
+            Self::KittyFileTransferCancelled => write!(f, "KittyFileTransferCancelled"),
+            Self::KittyClipboardCancelled => write!(f, "KittyClipboardCancelled"),
         }
     }
 }
@@ -859,13 +860,34 @@ mod tests {
 
     #[test]
     fn display_ansi_osc_set_clipboard() {
-        let s = AnsiOscType::SetClipboard("c".to_string(), "hello".to_string()).to_string();
+        let s = AnsiOscType::SetClipboard(
+            Osc52Selection::Clipboard,
+            Osc52Payload::new(b"hello".to_vec()),
+        )
+        .to_string();
         assert!(s.contains("SetClipboard"), "got: {s}");
+        assert!(!s.contains("hello"), "the content is not printed: {s}");
+
+        let osc = AnsiOscType::SetClipboard(
+            Osc52Selection::Clipboard,
+            Osc52Payload::new(b"SECRETDATA".to_vec()),
+        );
+        let output =
+            crate::buffer_states::terminal_output::TerminalOutput::OscResponse(osc.clone());
+        for shown in [
+            format!("{osc:?}"),
+            format!("{osc:#?}"),
+            format!("{output:?}"),
+            format!("{output:#?}"),
+        ] {
+            assert!(!shown.contains("SECRET"), "{shown}");
+            assert!(shown.contains("10 bytes"), "{shown}");
+        }
     }
 
     #[test]
     fn display_ansi_osc_query_clipboard() {
-        let s = AnsiOscType::QueryClipboard("c".to_string()).to_string();
+        let s = AnsiOscType::QueryClipboard(Osc52Selection::Clipboard).to_string();
         assert!(s.contains("QueryClipboard"), "got: {s}");
     }
 
@@ -1307,16 +1329,9 @@ mod tests {
     }
 
     #[test]
-    fn raw_kitty_bodies_show_their_length_and_never_their_bytes() {
+    fn raw_kitty_file_transfer_body_shows_its_length_and_never_its_bytes() {
         let body = OscRawBody::new(b"5113;SECRETMARK");
-        let clipboard = AnsiOscType::KittyClipboardRaw(body.clone());
-        assert_eq!(clipboard.to_string(), "KittyClipboardRaw(15 bytes)");
-        for shown in [
-            format!("{clipboard:?}"),
-            format!("{body:?}"),
-            format!("{body}"),
-            format!("{clipboard:#?}"),
-        ] {
+        for shown in [format!("{body:?}"), format!("{body}"), format!("{body:#?}")] {
             assert!(!shown.contains("SECRET"), "got: {shown}");
             assert!(!shown.contains("5113"), "got: {shown}");
             assert!(shown.contains("15 bytes"), "got: {shown}");
@@ -1361,6 +1376,33 @@ mod tests {
     }
 
     #[test]
+    fn parsed_kitty_clipboard_packet_shows_lengths_and_never_its_bytes() {
+        use crate::buffer_states::kitty_clipboard::{
+            ClipboardBytes, ClipboardLocation, KittyClipboardPacket, MetadataItems, PacketType,
+            RequestTag,
+        };
+        let packet =
+            AnsiOscType::KittyClipboard(KittyClipboardParse::Packet(KittyClipboardPacket {
+                kind: PacketType::Write,
+                location: ClipboardLocation::Clipboard,
+                mime: None,
+                name: None,
+                pw: Some(ClipboardBytes::new(b"SECRETPW".to_vec())),
+                id: RequestTag::sanitise(b"SECRETID"),
+                payload: ClipboardBytes::new(b"SECRETDATA".to_vec()),
+                metadata: MetadataItems::AllPairs,
+            }));
+        for shown in [
+            packet.to_string(),
+            format!("{packet:?}"),
+            format!("{packet:#?}"),
+        ] {
+            assert!(!shown.contains("SECRET"), "got: {shown}");
+            assert!(shown.contains("10 bytes"), "got: {shown}");
+        }
+    }
+
+    #[test]
     fn oversize_variants_display_and_debug_carry_no_body() {
         assert_eq!(
             AnsiOscType::KittyFileTransferOversize.to_string(),
@@ -1373,6 +1415,22 @@ mod tests {
         assert_eq!(
             format!("{:?}", AnsiOscType::KittyClipboardOversize),
             "KittyClipboardOversize"
+        );
+    }
+
+    #[test]
+    fn cancelled_variants_display_and_debug_carry_no_body() {
+        assert_eq!(
+            AnsiOscType::KittyFileTransferCancelled.to_string(),
+            "KittyFileTransferCancelled"
+        );
+        assert_eq!(
+            AnsiOscType::KittyClipboardCancelled.to_string(),
+            "KittyClipboardCancelled"
+        );
+        assert_eq!(
+            format!("{:?}", AnsiOscType::KittyClipboardCancelled),
+            "KittyClipboardCancelled"
         );
     }
 
