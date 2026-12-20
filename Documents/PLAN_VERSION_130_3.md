@@ -4954,6 +4954,25 @@ pinned to cores 14 and 15 (`taskset -c 14,15`). 195.1 first. Then 195.2 → 195.
   allow then a prompt-free read, paste event then a password read, `?5522` and RIS/DECSTR
   mid-write and mid-read, a stalled multi-megabyte read).
 - **Verification:** contract defaults, with the 300 s run.
+- **Done (2026-12-20).** Target, 40 seeds (a test checks each decodes to its op family and
+  passes every oracle), README row. The fuzzer found three harness bugs, fixed with their
+  reproducers in `fuzz/regressions/kitty_clipboard_session/`: the per-op window-command bound
+  ignored one `Bell` per BEL byte, and raw bytes could spell a marker into the parser's
+  recent-bytes log line (twice; raw bytes now have every marker spelling broken). No
+  production finding. Speed: 8 exec/s at first; measured, then fixed in the harness. The cost
+  was trace-level log capture (now on only when the first byte's low bit is set, so half the
+  executions check every log level) and multi-megabyte data (now 8 KiB per input, 4 KiB with
+  logs captured, plus at most one GUI-supplied item of up to 1.25 MiB, which keeps the paced
+  stream's 1 MiB yield reachable); `wdata` chunking scales with length. The remaining cost
+  is about 44 µs per `handle_incoming_data` call under instrumentation, with up to 256
+  operations per execution, so 74 exec/s is accepted: each execution is a whole multi-request
+  session (`terminal_state`, at about 210 exec/s, never answers one). `-max_len` stays at the
+  default (libFuzzer settled near 600 bytes).
+
+  | Run (300 s, cores 14–15, empty corpus + seeds) | Execs  | exec/s | cov   | ft     | Corpus | Findings |
+  | ---------------------------------------------- | ------ | ------ | ----- | ------ | ------ | -------- |
+  | Before the speed fixes                         | 2,491  | 8      | 5,778 | 25,213 | 727    | none     |
+  | Final                                          | 22,357 | 74     | 6,656 | 31,850 | 1,532  | none     |
 
 ### 195.4 — `terminal_state` reaches kitty clipboard consent
 

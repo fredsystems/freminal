@@ -26,11 +26,9 @@ const WRITTEN_PER_SUPPLIED: usize = 2;
 
 const WRITTEN_PER_OP: usize = 1024;
 
-/// One operation may add at most `COMMANDS_BASE + fed / COMMANDS_PER_FED_BYTES`
-/// window commands.
+/// One operation may add at most `COMMANDS_BASE + fed` window commands: a byte
+/// can cause one on its own (every BEL rings the bell), but no more.
 const COMMANDS_BASE: usize = 8;
-
-const COMMANDS_PER_FED_BYTES: usize = 8;
 
 /// What a needle stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -444,6 +442,37 @@ fn spellings(marker: &[u8]) -> Vec<String> {
     out
 }
 
+/// Break every spelling of a marker or issued password in `bytes`, so raw
+/// fuzzer bytes never carry one: the terminal may log bytes it could not parse,
+/// and a log line that echoes the fuzzer's own bytes holds no payload even when
+/// it spells a marker. The oracle then only finds a marker the terminal took
+/// from a request the harness built.
+pub(super) fn break_spellings(mut bytes: Vec<u8>, ledger: &Ledger) -> Vec<u8> {
+    let texts: Vec<String> = needles(ledger).into_iter().map(|n| n.text).collect();
+    for _ in 0..8 {
+        let mut changed = false;
+        for text in &texts {
+            let wanted = text.as_bytes();
+            if let Some(at) = bytes.windows(wanted.len()).position(|w| w == wanted)
+                && let Some(byte) = bytes.get_mut(at)
+            {
+                // Stay printable: a control byte is logged as an escape whose
+                // digits could spell a marker again.
+                *byte = if *byte == b'~' {
+                    b'}'
+                } else {
+                    byte.saturating_add(1)
+                };
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    bytes
+}
+
 fn needles(ledger: &Ledger) -> Vec<Needle> {
     let mut out = Vec::new();
     let mime_marker = MIME_MARKER.as_bytes();
@@ -526,7 +555,7 @@ pub(super) fn check_bounded(ledger: &Ledger) -> Result<(), OracleFailure> {
         });
     }
     for (op, sample) in ledger.samples.iter().enumerate() {
-        let limit = COMMANDS_BASE.saturating_add(sample.fed / COMMANDS_PER_FED_BYTES);
+        let limit = COMMANDS_BASE.saturating_add(sample.fed);
         if sample.commands > limit {
             return Err(OracleFailure::CommandsPerOp {
                 op,
@@ -912,10 +941,38 @@ mod tests {
             Err(OracleFailure::WrittenBytes { .. })
         ));
         let mut commands = settled();
-        commands.note_op(0, COMMANDS_BASE + 1);
+        commands.note_op(5, COMMANDS_BASE + 6);
         assert!(matches!(
             check_bounded(&commands),
             Err(OracleFailure::CommandsPerOp { op: 0, .. })
         ));
+    }
+
+    #[test]
+    fn raw_bytes_lose_every_spelling_of_a_marker() {
+        let ledger = settled();
+        let mut text = Vec::new();
+        for marker in [DATA_MARKER, NAME_MARKER, PW_MARKER, MIME_MARKER.as_bytes()] {
+            for spelling in spellings(marker) {
+                text.extend_from_slice(spelling.as_bytes());
+                text.push(b' ');
+            }
+        }
+        let broken = break_spellings(text.clone(), &ledger);
+        assert_eq!(broken.len(), text.len());
+        assert_ne!(broken, text);
+        for needle in needles(&ledger) {
+            assert!(
+                !broken
+                    .windows(needle.text.len())
+                    .any(|w| w == needle.text.as_bytes()),
+                "{:?} survives",
+                needle.kind
+            );
+        }
+        assert_eq!(
+            break_spellings(b"nothing here".to_vec(), &ledger),
+            b"nothing here"
+        );
     }
 }

@@ -184,7 +184,10 @@ pub(super) fn write_bytes(spec: &WriteSpec, id: Option<&[u8]>) -> Vec<u8> {
     for (index, entry) in spec.entries.iter().enumerate() {
         let mime = entry.mime.name_bytes();
         let text = base64::encode(&entry.data.to_bytes());
-        let scale = (text.len() / 4096).clamp(1, 900);
+        // Every packet repeats the framing, so a data item cut into
+        // single-byte pieces would cost the emulator fifty times its own size
+        // for no extra boundary coverage past the first few hundred bytes.
+        let scale = (text.len() / 128).clamp(1, 900);
         let seed = spec
             .split_seed
             .wrapping_add(u8::try_from(index % 251).unwrap_or(0));

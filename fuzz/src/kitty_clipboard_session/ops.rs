@@ -27,11 +27,26 @@ pub(super) const MAX_WRITE_ENTRIES: usize = 80;
 pub(super) const MAX_NAMES: usize = 72;
 
 /// Most bytes one decoded data item materialises to.
-pub(super) const MAX_DATUM_BYTES: usize = 4 * 1024 * 1024;
+pub(super) const MAX_DATUM_BYTES: usize = 1280 * 1024;
 
-/// Most bytes all the data items of one input materialise to, give or take
-/// one small item each once the budget is spent.
-pub(super) const MAX_TOTAL_DATA_BYTES: usize = 8 * 1024 * 1024;
+/// Most bytes all the ordinary (not large) data items of one input materialise
+/// to. Every byte costs the emulator roughly a microsecond under
+/// instrumentation, so this keeps an average execution in the low milliseconds.
+pub(super) const ORDINARY_DATA_BYTES: usize = 8 * 1024;
+
+/// The size byte from which a data item may be tens of kilobytes.
+pub(super) const MID_DATA_FROM: u8 = 200;
+
+/// The size byte that, with a fuzzer-chosen length divisible by four, makes the
+/// data the fake GUI supplies for a read more than a megabyte: past
+/// `MAX_PACED_BYTES_PER_PUMP`, which is what reaches the paced writer's yield
+/// path. It is rare and only the GUI's answers use it: data a program writes is
+/// parsed byte by byte, which costs hundreds of milliseconds per megabyte under
+/// instrumentation, while the 64 MiB write cap is out of reach either way.
+pub(super) const LARGE_DATA_BYTE: u8 = 255;
+
+/// Most bytes all the data items of an input that captures logs materialise to.
+pub(super) const CAPTURED_DATA_BYTES: usize = 4 * 1024;
 
 /// Most fuzzer-chosen bytes in one data item, secret or name before the
 /// marker and the repeat count are applied.
@@ -496,13 +511,16 @@ pub enum Op {
 struct Reader<'a> {
     rest: &'a [u8],
     budget: usize,
+    /// What the one large item of this input may materialise to; spent once.
+    large_room: usize,
 }
 
 impl<'a> Reader<'a> {
-    const fn new(data: &'a [u8]) -> Self {
+    const fn new(data: &'a [u8], budget: usize, large_room: usize) -> Self {
         Self {
             rest: data,
-            budget: MAX_TOTAL_DATA_BYTES,
+            budget,
+            large_room,
         }
     }
 
@@ -605,21 +623,53 @@ fn decode_mimes(reader: &mut Reader<'_>, small: usize) -> Vec<MimeSpec> {
     (0..count).map(|_| decode_mime(reader)).collect()
 }
 
-fn decode_data(reader: &mut Reader<'_>) -> DataSpec {
+/// Who produces the data of an item.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DataSource {
+    /// A program writes it, so the terminal parses every byte.
+    Written,
+    /// The fake GUI supplies it for a read.
+    Supplied,
+}
+
+fn decode_data(reader: &mut Reader<'_>, source: DataSource) -> DataSpec {
     let marker = pick(
         &[MarkerUse::Marked, MarkerUse::Marked, MarkerUse::Unmarked],
         reader.byte(),
     );
     let fuzz_len = usize::from(reader.byte()) % (MAX_FUZZ_BYTES + 1);
     let fuzz = reader.bytes(fuzz_len);
-    let exponent = u32::from(reader.byte() % 22);
+    // Most data is a few hundred bytes, some tens of kilobytes (still across
+    // every chunk boundary), and a rare item is multi-megabyte: a typical input
+    // then costs the emulator a few kilobytes of parsing, not megabytes.
+    let size_byte = reader.byte();
+    let large = source == DataSource::Supplied
+        && size_byte == LARGE_DATA_BYTE
+        && fuzz.len() % 4 == 0
+        && reader.large_room > 0;
+    let exponent = if large {
+        21
+    } else if size_byte >= MID_DATA_FROM {
+        5 + u32::from(size_byte % 4)
+    } else {
+        u32::from(size_byte % 5)
+    };
     let unit = usize::from(marker == MarkerUse::Marked)
         .saturating_mul(DATA_MARKER.len())
         .saturating_add(fuzz.len());
     let wanted = 1_usize.checked_shl(exponent).unwrap_or(1);
-    let room = MAX_DATUM_BYTES.min(reader.budget);
-    let repeat = wanted.min((room / unit.max(1)).max(1));
-    reader.budget = reader.budget.saturating_sub(unit.saturating_mul(repeat));
+    let room = if large {
+        let room = reader.large_room;
+        reader.large_room = 0;
+        room
+    } else {
+        reader.budget
+    };
+    // A unit with no bytes repeats to nothing, so one copy says it all.
+    let repeat = wanted.min(room.checked_div(unit).unwrap_or(1).max(1));
+    if !large {
+        reader.budget = reader.budget.saturating_sub(unit.saturating_mul(repeat));
+    }
     DataSpec {
         marker,
         fuzz,
@@ -646,7 +696,7 @@ fn decode_write(reader: &mut Reader<'_>) -> WriteSpec {
     let entries = (0..count)
         .map(|_| EntrySpec {
             mime: decode_mime(reader),
-            data: decode_data(reader),
+            data: decode_data(reader, DataSource::Written),
         })
         .collect();
     let alias_count = usize::from(reader.byte()) % 3;
@@ -696,7 +746,7 @@ fn decode_outcome(reader: &mut Reader<'_>) -> OutcomeSpec {
             let count = 1 + usize::from(reader.byte()) % 3;
             OutcomeSpec::Types(
                 (0..count)
-                    .map(|_| (reader.byte(), decode_data(reader)))
+                    .map(|_| (reader.byte(), decode_data(reader, DataSource::Supplied)))
                     .collect(),
             )
         }
@@ -785,15 +835,58 @@ pub(super) fn defuse_ids(mut raw: Vec<u8>) -> Vec<u8> {
     raw
 }
 
+/// Whether an execution captures every log line.
+///
+/// Capturing at trace level formats every event the emulator emits, which
+/// roughly doubles the cost of an execution, so only half the inputs ask for it
+/// and the other half run at full speed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogCapture {
+    /// Capture every log line and check them for payload.
+    Captured,
+    /// Run without capturing.
+    Skipped,
+}
+
+/// Decode a whole fuzz input: the low bit of the first byte chooses whether
+/// the execution captures logs, and the rest is [`decode_ops`]'s input.
+///
+/// A captured execution materialises at most `CAPTURED_DATA_BYTES` of data:
+/// every packet then logs, and the formatting costs more than a hundred times
+/// what the emulator spends on the same bytes, so the payload oracle is fed
+/// many small transfers rather than a few huge ones.
+#[must_use]
+pub fn decode_input(data: &[u8]) -> (LogCapture, Vec<Op>) {
+    match data.split_first() {
+        Some((first, rest)) => {
+            let logs = if first & 1 == 1 {
+                LogCapture::Captured
+            } else {
+                LogCapture::Skipped
+            };
+            let (budget, large_room) = match logs {
+                LogCapture::Captured => (CAPTURED_DATA_BYTES, 0),
+                LogCapture::Skipped => (ORDINARY_DATA_BYTES, MAX_DATUM_BYTES),
+            };
+            (logs, decode_with_budget(rest, budget, large_room))
+        }
+        None => (LogCapture::Skipped, Vec::new()),
+    }
+}
+
 /// Decode a fuzz input into at most `MAX_OPS` operations.
 ///
 /// Total: every byte string decodes, an exhausted input reads as zeros, and
 /// every operation consumes at least its selector byte, so the loop ends. The
-/// data all the operations materialise to is bounded (`MAX_TOTAL_DATA_BYTES`
+/// data all the operations materialise to is bounded (`ORDINARY_DATA_BYTES`
 /// plus one small item each once spent).
 #[must_use]
 pub fn decode_ops(data: &[u8]) -> Vec<Op> {
-    let mut reader = Reader::new(data);
+    decode_with_budget(data, ORDINARY_DATA_BYTES, MAX_DATUM_BYTES)
+}
+
+fn decode_with_budget(data: &[u8], budget: usize, large_room: usize) -> Vec<Op> {
+    let mut reader = Reader::new(data, budget, large_room);
     let mut ops = Vec::new();
     while !reader.is_empty() && ops.len() < MAX_OPS {
         ops.push(decode_op(&mut reader));
@@ -848,10 +941,86 @@ mod tests {
                 }
             }
             assert!(
-                materialised <= MAX_TOTAL_DATA_BYTES + 64 * items,
+                materialised <= ORDINARY_DATA_BYTES + MAX_DATUM_BYTES + 64 * items,
                 "{materialised} bytes in {items} items"
             );
         }
+    }
+
+    #[test]
+    fn only_the_top_of_the_size_byte_range_asks_for_large_data() {
+        let repeats = |size: u8| {
+            // A write: selector, tag (2), location, one entry, mime (2), data.
+            let input = [0, 0, 0, 0, 1, 4, 0, 2, 0, size];
+            match decode_ops(&input).first() {
+                Some(Op::Write(spec)) => spec.entries.first().map_or(0, |e| e.data.repeat),
+                _ => 0,
+            }
+        };
+        let supplied_len = |size: u8| {
+            // An answer to a read: selector, which, `Types`, one type, its
+            // pick, then the data.
+            let input = [10, 0, 0, 0, 0, 0, 0, size];
+            match decode_ops(&input).first() {
+                Some(Op::AnswerRead {
+                    outcome: OutcomeSpec::Types(picks),
+                    ..
+                }) => picks.first().map_or(0, |(_, data)| data.len()),
+                _ => 0,
+            }
+        };
+        assert!(
+            (0..=u8::MAX).all(|size| repeats(size) <= 256),
+            "a written item stays small"
+        );
+        assert!((0..MID_DATA_FROM).all(|size| repeats(size) <= 16));
+        // Past one megabyte: what reaches the paced writer's yield path.
+        assert!(supplied_len(LARGE_DATA_BYTE) > 1024 * 1024);
+        assert!((0..LARGE_DATA_BYTE).all(|size| supplied_len(size) <= 256 * 64));
+    }
+
+    #[test]
+    fn the_first_byte_chooses_log_capture_and_the_rest_is_decoded() {
+        assert_eq!(decode_input(&[]), (LogCapture::Skipped, Vec::new()));
+        let rest = noise(4, 300);
+        for (first, expected) in [
+            (0_u8, LogCapture::Skipped),
+            (1, LogCapture::Captured),
+            (2, LogCapture::Skipped),
+            (255, LogCapture::Captured),
+        ] {
+            let mut input = vec![first];
+            input.extend_from_slice(&rest);
+            let (logs, ops) = decode_input(&input);
+            assert_eq!(logs, expected);
+            assert_eq!(ops.len(), decode_ops(&rest).len());
+        }
+    }
+
+    #[test]
+    fn an_input_that_captures_logs_materialises_little_data() {
+        // A GUI answer asking for the largest data there is, repeated.
+        let mut rest = Vec::new();
+        for _ in 0..8 {
+            rest.extend_from_slice(&[10, 0, 0, 0, 0, 0, 0, LARGE_DATA_BYTE]);
+        }
+        let total = |first: u8| {
+            let mut input = vec![first];
+            input.extend_from_slice(&rest);
+            decode_input(&input)
+                .1
+                .iter()
+                .map(|op| match op {
+                    Op::AnswerRead {
+                        outcome: OutcomeSpec::Types(picks),
+                        ..
+                    } => picks.iter().map(|(_, data)| data.len()).sum(),
+                    _ => 0,
+                })
+                .sum::<usize>()
+        };
+        assert!(total(1) <= CAPTURED_DATA_BYTES + 8 * 64);
+        assert!(total(0) > 1_000_000);
     }
 
     #[test]

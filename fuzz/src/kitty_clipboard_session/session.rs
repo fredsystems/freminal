@@ -7,11 +7,12 @@
 
 use super::ledger::{Exemption, Expectation, Ledger, Quiescence};
 use super::ops::{
-    ConsentChoice, MAX_RAW_BYTES, MimeShape, MimeSpec, ModeAction, NAME_MARKER, Op, OutcomeSpec,
-    PW_MARKER, ReadSpec, SecretSpec, TagSpec, WriteEnd, WriteSpec, WriterDrain, defuse_ids,
+    ConsentChoice, LogCapture, MAX_RAW_BYTES, MimeShape, MimeSpec, ModeAction, NAME_MARKER, Op,
+    OutcomeSpec, PW_MARKER, ReadSpec, SecretSpec, TagSpec, WriteEnd, WriteSpec, WriterDrain,
+    defuse_ids,
 };
 use super::oracles::{
-    OracleFailure, check_bounded, check_caps, check_framing, check_no_payload,
+    OracleFailure, break_spellings, check_bounded, check_caps, check_framing, check_no_payload,
     check_terminal_statuses,
 };
 use super::packets::{
@@ -143,16 +144,23 @@ impl Session {
             });
     }
 
-    /// Run every operation, then settle, with every log line captured.
-    pub fn run(&mut self, ops: &[Op]) {
-        let events = capture(|| {
+    /// Run every operation, then settle; with [`LogCapture::Captured`] every log
+    /// line of the run is recorded for the payload oracle.
+    pub fn run(&mut self, ops: &[Op], logs: LogCapture) {
+        let mut body = || {
             for (index, op) in ops.iter().enumerate() {
                 self.apply(index, op);
             }
             self.settle();
-        });
-        self.ledger
-            .set_logs(events.into_iter().map(|(_, message)| message).collect());
+        };
+        match logs {
+            LogCapture::Captured => {
+                let events = capture(body);
+                self.ledger
+                    .set_logs(events.into_iter().map(|(_, message)| message).collect());
+            }
+            LogCapture::Skipped => body(),
+        }
     }
 
     /// Run every oracle.
@@ -402,7 +410,7 @@ impl Session {
             self.ledger.relax(open, Exemption::RawInput);
         }
         self.mode = ModeKnowledge::Unknown;
-        let mut fed = defuse_ids(bytes.to_vec());
+        let mut fed = break_spellings(defuse_ids(bytes.to_vec()), &self.ledger);
         fed.truncate(MAX_RAW_BYTES);
         fed.extend_from_slice(RAW_EPILOGUE);
         self.feed_counted(&fed)
@@ -662,14 +670,14 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::super::ops::{CancelByte, decode_ops};
+    use super::super::ops::{CancelByte, decode_input, decode_ops};
     use super::super::packets::WireStatus;
     use super::super::test_support::{noise, plain, plain_text, read_spec, write_spec};
     use super::*;
 
     fn run(ops: &[Op]) -> Session {
         let mut session = Session::new();
-        session.run(ops);
+        session.run(ops, LogCapture::Captured);
         session
     }
 
@@ -762,5 +770,119 @@ mod tests {
             let session = run(&ops);
             assert_eq!(session.verify(), Ok(()), "seed {seed}");
         }
+    }
+
+    /// Each seed and the operation family it exists to reach.
+    const SEED_FAMILIES: &[(&str, &str)] = &[
+        ("decstr_mid_read", "Decstr"),
+        ("decstr_mid_write", "Decstr"),
+        ("listing", "AnswerRead"),
+        ("listing_primary_with_error", "List"),
+        ("mode_set_query_reset", "Mode5522"),
+        (
+            "mode_set_then_ris_then_password_read",
+            "ReadWithPastePassword",
+        ),
+        ("paste_event_after_reset", "PasteEvent"),
+        ("paste_event_then_password_read", "ReadWithPastePassword"),
+        ("raw_half_packet_then_write", "Raw"),
+        ("raw_mode_and_reset_bytes", "Raw"),
+        ("raw_osc_5522_read", "Raw"),
+        ("read_allowed", "AnswerConsent"),
+        ("read_denied", "AnswerConsent"),
+        ("read_gui_error", "AnswerRead"),
+        ("read_many_types_over_cap", "Read"),
+        ("read_not_asked", "AnswerConsent"),
+        ("read_policy_off", "SetReadPolicy"),
+        ("read_primary", "Read"),
+        ("read_session_then_prompt_free", "AnswerConsent"),
+        ("read_stale_consent_answer", "AnswerConsent"),
+        ("read_two_in_flight_busy", "Read"),
+        ("read_unanswered_until_the_end", "Read"),
+        ("read_with_name_and_password", "Read"),
+        ("ris_mid_read", "Ris"),
+        ("ris_mid_write", "Ris"),
+        ("stale_read_answer", "AnswerRead"),
+        ("stalled_many_writes", "StallWriter"),
+        ("stalled_multi_megabyte_read", "StallWriter"),
+        ("write_answered_with_each_status", "AnswerWrite"),
+        ("write_bad_base64", "Write"),
+        ("write_cancelled_can", "Write"),
+        ("write_cancelled_sub", "Write"),
+        ("write_id_on_every_packet", "Write"),
+        ("write_noisy_and_junk_ids", "Write"),
+        ("write_over_type_cap", "Write"),
+        ("write_stopped_then_replaced", "Write"),
+        ("write_tens_of_kilobytes", "Write"),
+        ("write_text_plain", "Write"),
+        ("write_two_types_with_alias_primary", "Write"),
+        ("write_without_id", "Write"),
+    ];
+
+    fn family(op: &Op) -> String {
+        format!("{op:?}")
+            .split(|c: char| !c.is_alphanumeric())
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    #[test]
+    fn every_seed_is_listed_decodes_to_its_family_and_passes_every_oracle() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("seeds")
+            .join("kitty_clipboard_session");
+        let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        on_disk.sort();
+        let listed: Vec<String> = SEED_FAMILIES
+            .iter()
+            .map(|(name, _)| (*name).to_owned())
+            .collect();
+        assert_eq!(on_disk, listed, "the seed directory and the table agree");
+        for (name, wanted) in SEED_FAMILIES {
+            let bytes = std::fs::read(dir.join(name)).unwrap_or_default();
+            let (logs, ops) = decode_input(&bytes);
+            assert_eq!(logs, LogCapture::Captured, "{name} checks the logs");
+            assert!(!ops.is_empty(), "{name} decodes to no operation");
+            assert!(
+                ops.iter().any(|op| family(op) == *wanted),
+                "{name} has no {wanted} operation: {:?}",
+                ops.iter().map(family).collect::<Vec<_>>()
+            );
+            let mut session = Session::new();
+            session.run(&ops, logs);
+            assert_eq!(session.verify(), Ok(()), "seed {name}");
+        }
+    }
+
+    #[test]
+    fn a_run_of_bells_is_one_window_command_per_byte_and_within_the_bound() {
+        let session = run(&[Op::Raw(vec![7; 16])]);
+        assert_eq!(session.verify(), Ok(()));
+    }
+
+    #[test]
+    fn every_regression_input_passes_every_oracle() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("regressions")
+            .join("kitty_clipboard_session");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let bytes = std::fs::read(entry.path()).unwrap_or_default();
+            if bytes.is_empty() {
+                continue;
+            }
+            let (logs, ops) = decode_input(&bytes);
+            let mut session = Session::new();
+            session.run(&ops, logs);
+            assert_eq!(session.verify(), Ok(()), "{:?}", entry.file_name());
+            seen += 1;
+        }
+        assert!(seen >= 2, "{seen} regression inputs");
     }
 }
