@@ -203,6 +203,7 @@ fn content() -> Vec<u8> {
 }
 
 /// `content()` with a few whole blocks rewritten.
+#[cfg(unix)]
 fn edited(old: &[u8]) -> Vec<u8> {
     let mut new = old.to_vec();
     for at in [old.len() / 8, old.len() / 2, old.len() - old.len() / 8] {
