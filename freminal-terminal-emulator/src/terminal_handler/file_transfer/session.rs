@@ -765,8 +765,17 @@ impl Default for SessionReplies {
     }
 }
 
+/// How many data requests that end without a reply one pump may get through
+/// before it yields. Each can cost an open and a stat (a receive that asks for
+/// deltas opens the old file), and a client may queue thousands of them, so an
+/// unbounded run would hold the PTY thread for all of them at once. 64 keeps a
+/// pump to about a hundred filesystem calls, the same order as one step of a
+/// listing, and costs a long run only one extra pump per 64 requests.
+const MAX_SILENT_STEPS_PER_PUMP: usize = 64;
+
 impl PacedSource for SessionReplies {
     fn next_chunk(&mut self, out: &mut String) -> PacedStep {
+        let mut silent_steps = 0_usize;
         loop {
             let reply = match self.take_front() {
                 Some(ReplyItem::Reply(reply)) => reply,
@@ -820,6 +829,12 @@ impl PacedSource for SessionReplies {
                     }
                     DataStep::Silent => {
                         self.release_signature(&job);
+                        silent_steps = silent_steps.saturating_add(1);
+                        if silent_steps >= MAX_SILENT_STEPS_PER_PUMP {
+                            // The queue holds what is left and the job is
+                            // gone, so the next pump carries on from here.
+                            return PacedStep::Yielded;
+                        }
                         continue;
                     }
                 },
@@ -848,6 +863,47 @@ mod tests {
             Some(ReplyItem::Streaming(stream)) => stream.writer.input_read(),
             _ => 0,
         }
+    }
+
+    #[test]
+    fn a_long_run_of_requests_that_fail_silently_is_spread_over_several_pumps() {
+        use freminal_common::buffer_states::file_transfer::FtCompression;
+
+        const REQUESTS: usize = 1_000;
+        let safe = |text: &str| SafeString::new(text).expect("a safe string");
+        let mut replies = SessionReplies::new();
+        for n in 0..REQUESTS {
+            let fid = safe(&format!("f{n}"));
+            // The session has no listing, so every one of these fails, and at
+            // the highest quiet level nothing is said about it.
+            let job = DataJob::new(
+                safe("s"),
+                fid.clone(),
+                FtQuiet::Silent,
+                n,
+                FtCompression::None,
+            );
+            replies.push_data(&fid, job);
+        }
+
+        let mut yields = 0_usize;
+        let mut out = String::new();
+        loop {
+            match replies.next_chunk(&mut out) {
+                PacedStep::Yielded => yields += 1,
+                PacedStep::Waiting | PacedStep::Done => break,
+                PacedStep::Emitted => panic!("nothing is said at this quiet level"),
+            }
+            assert!(yields <= REQUESTS, "the pump makes progress");
+        }
+
+        // 64 requests to a pump: the first 15 pumps each stop at the bound and
+        // the 16th finds the 40 left and the empty queue.
+        assert_eq!(yields, REQUESTS / MAX_SILENT_STEPS_PER_PUMP);
+        assert!(yields >= REQUESTS.div_ceil(MAX_SILENT_STEPS_PER_PUMP) - 1);
+        assert_eq!(out, "");
+        assert!(replies.queue.is_empty(), "every request was taken");
+        assert_eq!(replies.signature.held(), 0);
     }
 
     #[test]

@@ -3580,7 +3580,13 @@ is fixed or becomes a scheduled `102.CN` entry.
     `session.rs` `DataStep::Silent => continue` has no per-pump bound; at `q=2` each may be
     an `open()`. *Fix:* count silent steps in the pump and yield after a named bound.
     *Verification:* a test with many failing requests at `q=2` that counts yields.
-    *Scheduling:* after 102.C37.
+    *Scheduling:* after 102.C37. *Done (2026-12-20):* `MAX_SILENT_STEPS_PER_PUMP` (64; each
+    may open and stat the old file, so about a hundred filesystem calls per pump, as one
+    listing step) ends the pump with `Yielded`; the next pump resumes from the queue. Test:
+    1,000 silent failures yield 15 times. The other loops over client-supplied counts were
+    checked and are bounded: listing job phases, the failure and entry skips at `q=2`
+    (in-memory, capped by the listing caps), the data job's phase changes, and refusals (one
+    per command). Callgrind unchanged.
   - **102.C39 — Merge and wording leftovers (R3, R10, R11, R12).** *Fix:* delete the now
     unused `OscRawBody` and its test; state the transient reallocation peak (about 48 bytes
     per entry while a signature table grows or shrinks) next to the signature worst case in
