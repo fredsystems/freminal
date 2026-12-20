@@ -11,7 +11,8 @@ width out as it does for ordinary text), `n` and `d` (a fractional scale,
 numerator and denominator, each 0 to 15, with `d` greater than `n`), and `v`
 and `h` (vertical and horizontal alignment of a fractionally scaled area, 0 to
 2). The text fills a block `s*w` cells wide and `s` cells tall; with `w=0` each
-character gets its own `s` by `s` block. The cursor ends up `s*w` cells to the
+character gets its own block, `s` cells tall and `s` times its natural width
+wide (a wide character's block is `2s` by `s`). The cursor ends up `s*w` cells to the
 right on the row where the block starts.
 
 A block that does not fit on the line wraps to the next one, or with autowrap
@@ -68,9 +69,11 @@ rules; a block with `w` set never widens. OSC 66 never updates the character
 REP repeats.
 
 Row epochs compare each row's block spans, so every row of a block redraws with
-it and damage stays bounded. The GUI shapes a block's text as one run per row
-carrying its `TextSizing` (`shaping/block_runs.rs`), rasterises at
-`ppem * s * n/d`, and draws each row's slice of the glyphs in
+it and damage stays bounded. The GUI shapes a block's text as one run per font face,
+all in one block frame carrying its `TextSizing` (`shaping/block_runs.rs`).
+It rasterises each glyph at its drawn size, `max(1, round(ppem * s * n/d *
+shrink))`, drops glyphs narrower than one pixel and keeps at most 8 marks per
+base, and draws each row's slice of the glyphs in
 `renderer/vertex/block_glyphs.rs`. The large cursor is
 `renderer/vertex/cursor_block.rs`. Resize handling is
 `buffer/multicell/resize.rs`. No terminfo capability describes OSC 66, so

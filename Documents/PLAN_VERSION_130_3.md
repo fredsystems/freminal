@@ -2276,6 +2276,22 @@ measurement harness where the bench table names them.
 A `reviewer` pass over the whole task diff against this section. Every finding is fixed or
 becomes a scheduled `104.CN` entry.
 
+**Done (2026-12-19).** The adversarial review ran at `4684570a`.
+
+- R1–R6 became 104.C18–C23, and R10–R14 became 104.C24. All are done, except 104.C21, which
+  is documented and moved to Task 193.
+- R7, the plan bookkeeping: the missing Done notes were written as each step finished.
+- R8, the F104.7 wording, was corrected.
+- R9, the 104.C8 note, was corrected.
+
+A final review of `4684570a..HEAD` found nothing blocking:
+
+- R1 became 104.C26, raised with the orchestrator; the current behaviour is pinned and the docs
+  were narrowed.
+- R2 (later-write widening right of the margin), R4–R7 and R9 are fixed in the final-review
+  commit.
+- R3, R8 and R11 (docs) and R10 (bookkeeping) were fixed by the task lead.
+
 ### Task 104 cleanup entries
 
 - **104.C1 — A glyph taller than every atlas shelf is dropped instead of growing the atlas.**
@@ -2290,7 +2306,8 @@ becomes a scheduled `104.CN` entry.
   (or the atlas is reset), so a glyph that fits the maximum texture is always placed. Verification:
   a test that fills a small atlas with short shelves, then inserts a glyph taller than all of them
   and gets a placement; the existing atlas tests pass. Scheduling: 104.12 (its scope already
-  includes `atlas.rs`), before scaled rasterisation lands.
+  includes `atlas.rs`), before scaled rasterisation lands. **Done (2026-12-19) in 104.12**
+  (`80b3f9a7`); see the 104.12 Done note for the order the task lead chose.
 - **104.C2 — The text insert path's speed hangs on an inlining decision.** Surface: 104.4 gate
   (implementer's root-cause report). `Row::cells_vec_mut` is inlined into
   `Row::insert_clusters_with_limit` only while the decompaction seam it calls stays small. 104.4's
@@ -2391,7 +2408,8 @@ becomes a scheduled `104.CN` entry.
   `shaping/row_keys.rs`. Approach: in 104.13, find when the fallback fires on real frames; make
   the spans independent of the row keys (or carry their own line index) so the fallback costs
   cache reuse, not blocks. Verification: a test that shapes a window whose row keys fall back
-  and still gets the block runs. Scheduling: 104.13.
+  and still gets the block runs. Scheduling: 104.13. **Done (2026-12-19) in 104.13**
+  (`d464e77b`): a row-key fallback keeps the spans and drops only the epochs.
 - **104.C8 — Fractional text with an explicit width shrinks when it already fits.** Surface:
   104.18b (R1). `BlockGlyphs` (`freminal/src/gui/renderer/vertex/block_glyphs.rs`) shrinks when
   the text's natural columns exceed `w`, and ignores the fraction. So `n=1:d=2:w=1;Ha` (the
@@ -2646,6 +2664,27 @@ becomes a scheduled `104.CN` entry.
       screen edge.
   - The vttest suites are unchanged. Ignoring the cursor-right-of-margin case fails 3 tests.
     Ordinary insert Ir is within 0.01 %.
+- **104.C26 — The column just after the right margin cannot be told from a pending wrap.**
+  Surface: the final review (R1). freminal stores a pending wrap at the right margin as
+  `x == right + 1`, and a CUP to that column gives the same state. `wrap_bounds_at` must
+  therefore treat it as the margin span. With `CSI ?69h`, `CSI 4;5s`, `CSI 1;6H`, `a`, xterm
+  prints at (0, 5) (`cur_col > rmargin`) and freminal wraps to (1, 3). This holds for text and
+  blocks alike. Impact: rare (DECLRMM, a cursor moved to exactly that column, then printing).
+  Scope: the cursor model in `freminal-buffer` — a pending-wrap flag separate from the column,
+  as xterm keeps one. That touches every cursor and wrap path, so it is not local. Approach: add
+  the flag, then make `wrap_bounds_at` use `x > right` for a cursor that is not pending wrap.
+  Verification: the pin tests added with the final-review fixes, reversed to xterm's result,
+  plus the reverse-wrap and vttest suites. Meanwhile the DECSLRM reference and the changelog say
+  "two or more columns right of the margin".
+  - A related gap from the same missing state: `last_wrap_column` (`attach.rs`) looks for the
+    previous cell at the end of a wrapped row using the margin, because the buffer does not
+    record where the previous row's write started. A line that started right of the margin,
+    wrapped, then got VS16 or SARA AM as the next row's first character misses its cell. The
+    same-row case is fixed (final review R2). A row-level record of the wrap column, or the
+    pending-wrap flag, would close both.
+
+  Scheduling: raised with the orchestrator for a home (a later task: it is a cursor-model
+  change, not text sizing).
 - **104.C15 — kitty master changes not tracked anywhere.** Surface: 104.18b (master delta).
   Task 191's stub (`PLAN_VERSION_130_4.md`) lists only bidi and partial draw. These are missing:
   - the rewritten IL rule, which keeps blocks partly scrolled off the screen bottom (conflicts

@@ -7,10 +7,12 @@ summary = "Sets the left and right scroll margins to columns Pl and Pr."
 description = '''
 Gated by DECLRMM (`?69`); parameters are 1-based. Confines ECH, ICH, DCH,
 IL, DL, SU, SD, margin-triggered IND/RI/LF/NEL, wrap, and cursor motion to
-the margins. Text printed with the cursor right of the right margin runs to
-the screen edge, then wraps to the left margin, as in xterm. A resize revalidates the margins: full-width margins follow
-the new width, margins that no longer fit reset to full width, and a
-still-valid pair is kept. The plain `CSI s` form is ambiguous with SCOSC
+the margins. Text printed with the cursor two or more columns right of the
+right margin runs to the screen edge, then wraps to the left margin, as in
+xterm. The column just after the right margin is also where a pending wrap
+waits, so text printed there still wraps at the margin. A resize revalidates
+the margins: full-width margins follow the new width, margins that no
+longer fit reset to full width, and a still-valid pair is kept. The plain `CSI s` form is ambiguous with SCOSC
 (Save Cursor Position) and is disambiguated by parameter count and by
 whether DECLRMM is enabled; see `csi-scosc.toml`.
 '''

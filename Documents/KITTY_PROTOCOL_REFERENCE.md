@@ -3164,9 +3164,12 @@ stay per cell.
 
 ### Rendering
 
-- A block's text is shaped as one run carrying its sizing, and rasterised at
-  `ppem x s x n/d`, rounded to a whole pixel size. Sizes follow the configured font
-  size, so a font change resizes blocks.
+- A block's text is shaped as one run per font face (a cell's face comes from its first
+  code point, as in ordinary rows), all sharing one block frame that carries the sizing.
+  Each glyph is rasterised at the size it is drawn, `max(1, round(ppem x s x n/d x
+  shrink))`. Glyphs narrower than one pixel are dropped, and each base keeps at most 8
+  marks, so drawing a block costs no more than its width in pixels allows. Sizes follow
+  the configured font size, so a font change resizes blocks.
 - Each row of a block draws its own slice of the glyphs, shifted up by the row's offset
   within the block and clipped to that row's cells, so a bounded rebuild of one row
   redraws only its slice and the slices tile.
