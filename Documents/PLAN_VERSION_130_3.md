@@ -3545,6 +3545,25 @@ is fixed or becomes a scheduled `102.CN` entry.
   (consent delivery, prompts from the paced resolution). Without these checks, either would
   wait until the next PTY read. The handler-level idle pump is 40% below `main` (1.8M vs
   3.0M Ir), and `default_modes` is 2.4% below.
+- **Transfer benchmark (2026-12-20).** None existed. `benches/file_transfer_benches.rs`,
+  group `bench_file_transfer`, drives the protocol through `handle_incoming_data` with a
+  temporary home (4 MiB files, 4096-byte packets, setup untimed). First run (core 10, ASLR
+  off, PSI 0.42): `send_plain` 57.1 ms (70 MiB/s), `send_zlib` 34.2 ms, `receive_serve`
+  2.87 ms, `rsync_signature` 1.27 ms, `rsync_delta_apply` 2.02 ms, `rsync_delta_generate`
+  5.14 ms, `chunk_parse/4096` 45.8 µs. Rows added to the `freminal-bench-table` skill.
+  - **102.C35 — A send's data packets cost about 50 µs each in the general OSC parser.**
+    *Surface:* callgrind of the bench puts about 60% of instructions in
+    `AnsiOscParser::push`, `FreminalAnsiParser::push_to_limit` and
+    `ansiparser_inner_osc` (per-byte work over the 5.5 KB base64 body), and 7% in
+    `base64::decode`. File-transfer code itself is a few percent. *Impact:* sends run at
+    about 70 MiB/s; every long OSC payload (graphics, OSC 52, OSC 5522) pays the same per-byte
+    cost. *Fix:* in the OSC string state, scan for the terminator (BEL, ESC, the C1 ST/CAN/SUB
+    the parser honours) in bulk and append the run at once, keeping the size cap and every
+    abort rule. *Verification:* the parser's tests and fuzz-replay unchanged; the `osc`
+    callgrind mode and `chunk_parse` improve; no other mode regresses past the gate.
+    *Scheduling:* not in this task: it changes the shared hot parser, outside the file
+    transfer scope, and is a performance change with its own gate. Scheduled as a new
+    v0.13.4 performance task; the orchestrator allocates its number.
 
 ## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, started 2026-12-19)
 

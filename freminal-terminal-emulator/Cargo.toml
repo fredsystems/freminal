@@ -18,6 +18,10 @@ ignored = ["arc-swap"]
 harness = false
 name = "buffer_benches"
 
+[[bench]]
+harness = false
+name = "file_transfer_benches"
+
 [dependencies]
 arc-swap.workspace = true
 conv2.workspace = true
