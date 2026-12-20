@@ -81,3 +81,12 @@
     entry; `grunt` resolves to `grunt.cmd` rather than an extensionless script beside it;
     `pip3.12` resolves to `pip3.12.exe` instead of `pip3.exe`; a directory is never chosen.
     Reference: wezterm PRs #8499 and #8284.
+22. `cmdbuilder.rs` — on Windows, `add_windows_registry_env` keeps the `PATH` inherited from
+    the launching process instead of replacing it with the registry value. The machine and
+    user registry `Path` values are merged (machine first) and appended after the inherited
+    entries through a pure UTF-16 helper (`merge_path_units`) that drops empty entries and
+    repeats, comparing case-insensitively and keeping the first spelling. A caller can now
+    observe: a `PATH` set by whoever started the process survives in every spawned
+    command, takes precedence over the registry entries, and no entry appears twice. With
+    no inherited `PATH` the registry value is used; with no registry `Path` the inherited
+    one is untouched. Reference: wezterm PR #8200.

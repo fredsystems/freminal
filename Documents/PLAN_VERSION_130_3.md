@@ -5079,6 +5079,9 @@ branch ride on that bump (R198.8 fixes the target versions for the task as a who
   The merge helper works on UTF-16 units so it compiles and is tested on every platform.
 - **Tests:** precedence kept, duplicates dropped case-insensitively, no-`PATH` fallback,
   empty registry value, malformed UTF-16 entries kept distinct.
+- **Done (2026-12-20).** `merge_path_units` (`cfg(any(windows, test))`) with 8 tests that run
+  on every platform. The registry glue is Windows-only and runs only on the Windows CI job.
+  `vendored.md` entry 22; fragment `changelog.d/windows-launch-path-kept.toml`.
 
 ### 198.11 — Pin the platform directories (before the `dirs` switch)
 

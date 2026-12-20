@@ -146,6 +146,13 @@ fn add_windows_registry_env(env: &mut BTreeMap<OsString, EnvEntry>) {
         }
     }
 
+    fn to_units(value: &OsStr) -> Vec<u16> {
+        value.encode_wide().collect()
+    }
+
+    let inherited_path = env.get(&EnvEntry::map_key("PATH".into())).cloned();
+    let mut registry_path: Option<Vec<u16>> = None;
+
     if let Ok(sys_env) = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey("System\\CurrentControlSet\\Control\\Session Manager\\Environment")
     {
@@ -155,6 +162,10 @@ fn add_windows_registry_env(env: &mut BTreeMap<OsString, EnvEntry>) {
                     continue;
                 }
                 if let Ok(value) = reg_value_to_string(&value) {
+                    if name.eq_ignore_ascii_case("path") {
+                        registry_path = Some(merge_path_units(None, &to_units(&value)));
+                        continue;
+                    }
                     log::trace!("adding SYS env: {name:?} {}", value.display());
                     env.insert(
                         EnvEntry::map_key(name.clone().into()),
@@ -173,21 +184,14 @@ fn add_windows_registry_env(env: &mut BTreeMap<OsString, EnvEntry>) {
         for (name, value) in sys_env.enum_values().flatten() {
             {
                 if let Ok(value) = reg_value_to_string(&value) {
-                    // Merge the system and user paths together
-                    let value = if name.eq_ignore_ascii_case("path") {
-                        match env.get(&EnvEntry::map_key(name.clone().into())) {
-                            Some(entry) => {
-                                let mut result = OsString::new();
-                                result.push(&entry.value);
-                                result.push(";");
-                                result.push(&value);
-                                result
-                            }
-                            None => value,
-                        }
-                    } else {
-                        value
-                    };
+                    if name.eq_ignore_ascii_case("path") {
+                        // The system path comes first, then the user path.
+                        registry_path = Some(merge_path_units(
+                            registry_path.as_deref(),
+                            &to_units(&value),
+                        ));
+                        continue;
+                    }
 
                     log::trace!("adding USER env: {name:?} {}", value.display());
                     env.insert(
@@ -202,6 +206,71 @@ fn add_windows_registry_env(env: &mut BTreeMap<OsString, EnvEntry>) {
             }
         }
     }
+
+    // The `PATH` of the process that launched freminal comes first: whoever
+    // started it (a dev shell, a script, a parent terminal) chose those
+    // entries on purpose, and the registry value only describes the machine
+    // and user defaults. The registry entries follow, without duplicates.
+    if let Some(registry_path) = registry_path {
+        let value = match inherited_path.as_ref() {
+            Some(entry) => merge_path_units(Some(&to_units(&entry.value)), &registry_path),
+            None => registry_path,
+        };
+        env.insert(
+            EnvEntry::map_key("PATH".into()),
+            EnvEntry {
+                is_from_base_env: true,
+                preferred_key: inherited_path
+                    .map_or_else(|| OsString::from("Path"), |entry| entry.preferred_key),
+                value: OsString::from_wide(&value),
+            },
+        );
+    }
+}
+
+/// Join the `;`-separated entries of `first` and then `second` into one
+/// search path, dropping empty entries and any entry already seen, compared
+/// case-insensitively. Entries keep the casing they were first seen with.
+/// Works on UTF-16 code units, the form Windows stores paths in, so it needs
+/// no lossy conversion.
+#[cfg(any(windows, test))]
+fn merge_path_units(first: Option<&[u16]>, second: &[u16]) -> Vec<u16> {
+    let separator = u16::from(b';');
+    let mut seen = std::collections::HashSet::new();
+    let mut result: Vec<u16> = Vec::new();
+    for entry in first
+        .into_iter()
+        .chain(std::iter::once(second))
+        .flat_map(|units| units.split(|unit| *unit == separator))
+    {
+        if entry.is_empty() {
+            continue;
+        }
+        // Malformed entries fold ASCII only, so distinct ones never collapse
+        // to the same replacement character.
+        let key: Vec<u16> = String::from_utf16(entry).map_or_else(
+            |_| {
+                entry
+                    .iter()
+                    .map(|unit| {
+                        if (u16::from(b'A')..=u16::from(b'Z')).contains(unit) {
+                            unit + 32
+                        } else {
+                            *unit
+                        }
+                    })
+                    .collect()
+            },
+            |text| text.to_lowercase().encode_utf16().collect(),
+        );
+        if seen.insert(key) {
+            if !result.is_empty() {
+                result.push(separator);
+            }
+            result.extend_from_slice(entry);
+        }
+    }
+    result
 }
 
 /// `CommandBuilder` is used to prepare a command to be spawned into a pty.
@@ -1044,5 +1113,78 @@ mod tests {
 
         cmd.env_remove("cARGO_pKG_aUTHORS");
         assert!(cmd.get_env("CARGO_PKG_AUTHORS").is_none());
+    }
+
+    fn units(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    #[test]
+    fn merge_path_keeps_launch_precedence() {
+        let first = units(r"C:\Custom;C:\Windows\System32");
+        let second = units(r"c:\windows\system32;C:\Tools;C:\CUSTOM;D:\Apps");
+        assert_eq!(
+            merge_path_units(Some(&first), &second),
+            units(r"C:\Custom;C:\Windows\System32;C:\Tools;D:\Apps")
+        );
+    }
+
+    #[test]
+    fn merge_path_drops_duplicates_within_one_input() {
+        assert_eq!(
+            merge_path_units(None, &units(r"C:\System;c:\system;C:\User")),
+            units(r"C:\System;C:\User")
+        );
+    }
+
+    #[test]
+    fn merge_path_without_inherited_uses_registry() {
+        assert_eq!(
+            merge_path_units(None, &units(r"C:\A;D:\B")),
+            units(r"C:\A;D:\B")
+        );
+    }
+
+    #[test]
+    fn merge_path_empty_registry_keeps_inherited() {
+        assert_eq!(
+            merge_path_units(Some(&units(r"C:\Launch")), &[]),
+            units(r"C:\Launch")
+        );
+    }
+
+    #[test]
+    fn merge_path_drops_empty_entries_and_trailing_separator() {
+        assert_eq!(
+            merge_path_units(Some(&units(r";C:\A;;")), &units(r"D:\B;;;")),
+            units(r"C:\A;D:\B")
+        );
+    }
+
+    #[test]
+    fn merge_path_keeps_distinct_malformed_entries() {
+        let mut first = units("C:");
+        first.push(0xd800);
+        let mut second = units("C:");
+        second.push(0xd801);
+        let expected = [first.clone(), vec![u16::from(b';')], second.clone()].concat();
+        assert_eq!(merge_path_units(Some(&first), &second), expected);
+    }
+
+    #[test]
+    fn merge_path_folds_ascii_case_of_malformed_entries() {
+        let mut first = units("C:\\Dir");
+        first.push(0xd800);
+        let mut second = units("c:\\DIR");
+        second.push(0xd800);
+        assert_eq!(merge_path_units(Some(&first), &second), first);
+    }
+
+    #[test]
+    fn merge_path_folds_non_ascii_case() {
+        assert_eq!(
+            merge_path_units(Some(&units(r"C:\Ärger")), &units(r"c:\ärger")),
+            units(r"C:\Ärger")
+        );
     }
 }
