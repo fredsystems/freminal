@@ -278,8 +278,9 @@ impl TerminalHandler {
                 );
             }
             // A kitty file-transfer or clipboard packet that went over its cap
-            // and was dropped. Ignored for now; the protocol handlers act on
-            // it so a transfer or write is not completed from what remains.
+            // and was dropped. A file transfer fails every open session so
+            // nothing is completed from what remains; the clipboard arm only
+            // logs the drop.
             AnsiOscType::KittyFileTransferOversize => {
                 tracing::debug!("OSC 5113 (kitty file transfer): packet over the cap");
                 self.fail_open_file_transfers(FtError::PacketTooLarge);

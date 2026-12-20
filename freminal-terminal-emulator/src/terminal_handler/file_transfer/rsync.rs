@@ -103,6 +103,13 @@ const MAX_WORK_PER_FILL: usize = 128 * 1024;
 /// before it returns. A short `BlockRange` can name the whole basis.
 const MAX_COPY_PER_FEED: usize = 1024 * 1024;
 
+/// What one block copy counts toward [`MAX_COPY_PER_FEED`] at the least.
+///
+/// A copy costs a seek, a read and a write however few bytes it moves, so
+/// counting its bytes alone would let a tiny basis turn a megabyte of budget
+/// into a million of them in one call.
+const MIN_COPY_COST: usize = 64;
+
 /// The weak hash is the pair of sums modulo this value.
 const WEAK_MODULUS_MASK: u32 = 0xffff;
 
@@ -1220,7 +1227,7 @@ impl DeltaApplier {
                 remaining: remaining - 1,
             }
         };
-        Ok(written.max(1))
+        Ok(written.max(MIN_COPY_COST))
     }
 }
 
@@ -2115,6 +2122,25 @@ mod tests {
         assert!(feeds >= 7);
         assert_eq!(written.get(), 8 << 20);
         assert_eq!(applier.finish().unwrap_err(), RsyncError::MissingHash);
+    }
+
+    #[test]
+    fn many_tiny_block_copies_are_paced_by_a_minimum_cost() {
+        let mut applier = DeltaApplier::with_copy_allowance(2, 2, u64::MAX).unwrap();
+        let mut source = Cursor::new(vec![1, 2]);
+        let delta = block_op(0).repeat(2 * MAX_COPY_PER_FEED / MIN_COPY_COST);
+        let copies = std::cell::Cell::new(0usize);
+        let mut sink = |_: &[u8]| {
+            copies.set(copies.get() + 1);
+            Ok(())
+        };
+        let first = applier.feed(&delta, &mut source, &mut sink).unwrap();
+        assert_eq!(first.copy, CopyProgress::Pending);
+        assert!(
+            copies.get() <= MAX_COPY_PER_FEED / MIN_COPY_COST,
+            "{} copies in one call",
+            copies.get()
+        );
     }
 
     #[test]

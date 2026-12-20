@@ -43,6 +43,46 @@ fn is_unshown(c: char) -> bool {
     c.is_control() || FORMAT_CONTROLS.iter().any(|range| range.contains(&c))
 }
 
+/// Every code point of general category `Cf` (format), `Zl` (line separator)
+/// or `Zp` (paragraph separator) in the vendored Unicode data.
+///
+/// `Cc` is `char::is_control`. A test checks this table against
+/// `DerivedGeneralCategory.txt`, so it cannot drift from the data the width
+/// tables are generated from.
+const INVISIBLE_FORMAT_AND_SEPARATORS: &[RangeInclusive<char>] = &[
+    '\u{00AD}'..='\u{00AD}',
+    '\u{0600}'..='\u{0605}',
+    '\u{061C}'..='\u{061C}',
+    '\u{06DD}'..='\u{06DD}',
+    '\u{070F}'..='\u{070F}',
+    '\u{0890}'..='\u{0891}',
+    '\u{08E2}'..='\u{08E2}',
+    '\u{180E}'..='\u{180E}',
+    '\u{200B}'..='\u{200F}',
+    '\u{2028}'..='\u{2029}',
+    '\u{202A}'..='\u{202E}',
+    '\u{2060}'..='\u{2064}',
+    '\u{2066}'..='\u{206F}',
+    '\u{FEFF}'..='\u{FEFF}',
+    '\u{FFF9}'..='\u{FFFB}',
+    '\u{110BD}'..='\u{110BD}',
+    '\u{110CD}'..='\u{110CD}',
+    '\u{13430}'..='\u{1343F}',
+    '\u{1BCA0}'..='\u{1BCA3}',
+    '\u{1D173}'..='\u{1D17A}',
+    '\u{E0001}'..='\u{E0001}',
+    '\u{E0020}'..='\u{E007F}',
+];
+
+/// Whether a path shows `c` as an escape: a control (`Cc`), format (`Cf`) or
+/// line or paragraph separator (`Zl`, `Zp`) character.
+fn is_escaped_in_path(c: char) -> bool {
+    c.is_control()
+        || INVISIBLE_FORMAT_AND_SEPARATORS
+            .iter()
+            .any(|range| range.contains(&c))
+}
+
 /// Identity of one consent request, allocated by the emulator that asks.
 ///
 /// Ids are per emulator, so two panes may ask with the same id; the GUI keys a
@@ -149,7 +189,7 @@ impl ShownPath {
             piece.clear();
             if c == '\\' {
                 piece.push_str("\\\\");
-            } else if is_unshown(c) {
+            } else if is_escaped_in_path(c) {
                 // Writing to a `String` cannot fail.
                 let _ = write!(piece, "\\u{{{:04X}}}", u32::from(c));
             } else {
@@ -629,6 +669,55 @@ mod tests {
     fn a_name_still_removes_what_a_path_escapes() {
         let raw = "a\u{202E}b\u{200B}c\x1bd\u{9b}e\u{FEFF}f";
         assert_eq!(ClaimedText::name(raw).as_str(), "abcdef");
+    }
+
+    #[test]
+    fn a_path_escapes_format_and_separator_characters_a_name_keeps() {
+        for c in [
+            '\u{00AD}',
+            '\u{180E}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{206A}',
+            '\u{FFF9}',
+            '\u{E0041}',
+        ] {
+            let shown = ShownPath::new(&format!("a{c}b"));
+            assert_eq!(
+                shown.as_str(),
+                format!("a\\u{{{:04X}}}b", u32::from(c)),
+                "{c:?}"
+            );
+        }
+        assert_eq!(ClaimedText::name("a\u{00AD}b").as_str(), "a\u{00AD}b");
+    }
+
+    #[test]
+    fn the_escaped_format_table_matches_the_vendored_general_categories() {
+        let data = include_str!("../../data/unicode-17/DerivedGeneralCategory.txt");
+        let mut from_data = Vec::new();
+        for line in data.lines() {
+            let Some((range, rest)) = line.split_once(';') else {
+                continue;
+            };
+            let category = rest.split('#').next().unwrap_or("").trim();
+            if !matches!(category, "Cf" | "Zl" | "Zp") {
+                continue;
+            }
+            let range = range.trim();
+            let (first, last) = range.split_once("..").unwrap_or((range, range));
+            let first = u32::from_str_radix(first, 16).unwrap();
+            let last = u32::from_str_radix(last, 16).unwrap();
+            from_data.extend(first..=last);
+        }
+        from_data.sort_unstable();
+        let mut from_table: Vec<u32> = INVISIBLE_FORMAT_AND_SEPARATORS
+            .iter()
+            .flat_map(|range| u32::from(*range.start())..=u32::from(*range.end()))
+            .collect();
+        from_table.sort_unstable();
+        assert!(from_data.len() > 100, "the data was read");
+        assert_eq!(from_table, from_data);
     }
 
     #[test]

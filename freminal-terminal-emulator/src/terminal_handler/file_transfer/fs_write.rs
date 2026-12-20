@@ -151,11 +151,18 @@ fn is_windows_reserved_name(part: &str) -> bool {
         .any(|device| stem.eq_ignore_ascii_case(device))
 }
 
+/// Whether Windows would not keep `part` as written: an alternate data
+/// stream (a colon), a DOS device, or a name ending in a dot or a space,
+/// which Windows strips so it names a different file than the one asked for.
+#[cfg(any(windows, test))]
+fn windows_component_refused(part: &str) -> bool {
+    part.contains(':') || is_windows_reserved_name(part) || part.ends_with(['.', ' '])
+}
+
 /// Whether one component of a name is acceptable on this platform.
 #[cfg(windows)]
 fn component_allowed(part: &str) -> bool {
-    // A colon names an alternate data stream.
-    !part.contains(':') && !is_windows_reserved_name(part)
+    !windows_component_refused(part)
 }
 
 /// Whether one component of a name is acceptable on this platform.
@@ -548,7 +555,7 @@ mod tests {
     use super::{
         DestinationRoot, EntryMetadata, STAGED_PREFIX, StagedFile, ensure_directory,
         is_windows_reserved_name, lexical_target, prepare_parent, resolve_destination,
-        windows_drive_split, windows_native_name_refused,
+        windows_component_refused, windows_drive_split, windows_native_name_refused,
     };
 
     fn fresh_root() -> (tempfile::TempDir, DestinationRoot) {
@@ -790,6 +797,16 @@ mod tests {
         }
         for name in ["console", "COM0", "COM10", "a.con", "", "lpt"] {
             assert!(!is_windows_reserved_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_windows_component_is_refused_for_a_stream_a_device_or_a_trailing_dot_or_space() {
+        for part in ["a:b", "NUL", "con.txt", "name.", "name ", "...", "x. ", " "] {
+            assert!(windows_component_refused(part), "{part:?}");
+        }
+        for part in ["name", ".hidden", "a.b", "a b", "a .b", "COM0"] {
+            assert!(!windows_component_refused(part), "{part:?}");
         }
     }
 

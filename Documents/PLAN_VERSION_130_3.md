@@ -3388,6 +3388,23 @@ is fixed or becomes a scheduled `102.CN` entry.
 
     *Verification:* a test per item (R14 as a pure function on every platform). *Scheduling:*
     this task, after 102.C23.
+
+    *Done (2026-12-19):*
+    - R8: `MIN_COPY_COST` (64) per op; a 2-byte basis does at most 16,384 copies a feed.
+    - R10: `ShownPath` escapes `Cc` and the table `INVISIBLE_FORMAT_AND_SEPARATORS` (`Cf`,
+      `Zl`, `Zp`). A test checks the table against the vendored `DerivedGeneralCategory.txt`
+      exactly. Clipboard names keep their stripping list.
+    - R11, R12: the `osc.rs` comment is rewritten; `osc-5113.toml` lists `EISDIR`.
+    - R13: `ProtocolOwner::FileTransferRefusals` with one `RefusalReplies` source per pane,
+      started on demand and ended when drained, holding at most `MAX_QUEUED_REFUSALS` (1,024)
+      in order; past that a refusal is dropped with a debug log, as one was before when no
+      source was free.
+    - R14: `windows_component_refused` (colon, device names, trailing `.` or space), tested on
+      every platform.
+    - R15: `SessionReplies` maps fid to queue slot (front moves counted, stale entries removed
+      when found; `drop_jobs` clears it).
+
+    Callgrind unchanged; fuzz replay passes.
   - **102.C30 — Memory caps are per session, not per pane (R9).** Ten consented sessions can
     hold about 540 MB of signatures, and as much listing text. *Fix:* the signature and listing
     byte caps become per-pane budgets shared by the pane's sessions (the session's share is

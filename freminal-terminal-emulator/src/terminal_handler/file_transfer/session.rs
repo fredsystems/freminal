@@ -13,7 +13,11 @@
 //! for `OK`, `PROGRESS` and `CANCELED`, so each session owns a
 //! [`SessionReplies`] source that the handler pumps without dropping a chunk.
 
-use std::{collections::VecDeque, fs::File, time::Instant};
+use std::{
+    collections::{HashMap, VecDeque},
+    fs::File,
+    time::Instant,
+};
 
 use freminal_common::buffer_states::{
     consent::ConsentId,
@@ -482,6 +486,14 @@ pub struct SessionReplies {
     signature_held: u64,
     /// The most bytes of signature the session holds in all.
     signature_cap: u64,
+    /// Where each queued data job is, by its `fid`, as a count from the first
+    /// item ever queued (see [`Self::taken`]). A packet of a signature finds
+    /// its job here instead of scanning a queue that may hold thousands.
+    data_slots: HashMap<SafeString, u64>,
+    /// How many items have been taken off the front and not put back. A
+    /// slot minus this is the item's place in `queue`, which stays right as
+    /// the front is taken and put back.
+    taken: u64,
 }
 
 impl SessionReplies {
@@ -502,6 +514,48 @@ impl SessionReplies {
             data_requests: DataRequests::default(),
             signature_held: 0,
             signature_cap,
+            data_slots: HashMap::new(),
+            taken: 0,
+        }
+    }
+
+    /// Take the item at the front of the queue.
+    fn take_front(&mut self) -> Option<ReplyItem> {
+        let item = self.queue.pop_front()?;
+        self.taken = self.taken.saturating_add(1);
+        Some(item)
+    }
+
+    /// Put back at the front an item [`Self::take_front`] took, or the item
+    /// that stands in for it.
+    fn put_front(&mut self, item: ReplyItem) {
+        self.queue.push_front(item);
+        self.taken = self.taken.saturating_sub(1);
+    }
+
+    /// Queue the data `job` for `fid` behind everything already queued.
+    fn push_data(&mut self, fid: &SafeString, job: DataJob) {
+        let slot = self
+            .taken
+            .saturating_add(u64::try_from(self.queue.len()).unwrap_or(u64::MAX));
+        self.data_slots.insert(fid.clone(), slot);
+        self.queue.push_back(ReplyItem::Data(Box::new(job)));
+    }
+
+    /// The queued data job collecting a signature for `fid`, if any.
+    fn collecting_job(&mut self, fid: &SafeString) -> Option<&mut DataJob> {
+        let slot = self.data_slots.get(fid).copied()?;
+        let place = slot
+            .checked_sub(self.taken)
+            .and_then(|place| usize::try_from(place).ok());
+        let Some(place) = place else {
+            // The job has left the queue.
+            self.data_slots.remove(fid);
+            return None;
+        };
+        match self.queue.get_mut(place) {
+            Some(ReplyItem::Data(job)) if job.is_collecting(fid) => Some(job),
+            _ => None,
         }
     }
 
@@ -555,7 +609,7 @@ impl SessionReplies {
                         self.signature_cap,
                     ),
                 };
-                self.queue.push_back(ReplyItem::Data(Box::new(job)));
+                self.push_data(fid, job);
             }
             Err(error) => {
                 tracing::debug!("OSC 5113 data request refused");
@@ -580,10 +634,7 @@ impl SessionReplies {
             _ => FtDataEnd::More,
         };
         let room = self.signature_cap.saturating_sub(self.signature_held);
-        let Some(job) = self.queue.iter_mut().find_map(|item| match item {
-            ReplyItem::Data(job) if job.is_collecting(fid) => Some(job),
-            _ => None,
-        }) else {
+        let Some(job) = self.collecting_job(fid) else {
             tracing::debug!("OSC 5113 data for a file that is not waiting for a signature");
             return;
         };
@@ -606,6 +657,7 @@ impl SessionReplies {
     pub fn drop_jobs(&mut self) {
         self.queue
             .retain(|item| matches!(item, ReplyItem::Reply(_)));
+        self.data_slots.clear();
         self.signature_held = 0;
     }
 
@@ -635,14 +687,12 @@ impl SessionReplies {
         let step = stream.and_then(|mut stream| stream.next_packet().map(|step| (stream, step)));
         match step {
             Ok((stream, SignatureStep::Packet(reply, FtDataEnd::More))) => {
-                self.queue
-                    .push_front(ReplyItem::Streaming(Box::new(stream)));
+                self.put_front(ReplyItem::Streaming(Box::new(stream)));
                 Some(reply)
             }
             Ok((_, SignatureStep::Packet(reply, FtDataEnd::Last))) => Some(reply),
             Ok((stream, SignatureStep::Yield)) => {
-                self.queue
-                    .push_front(ReplyItem::Streaming(Box::new(stream)));
+                self.put_front(ReplyItem::Streaming(Box::new(stream)));
                 None
             }
             Err(error) => Some(FtReply::Status {
@@ -666,7 +716,7 @@ impl Default for SessionReplies {
 impl PacedSource for SessionReplies {
     fn next_chunk(&mut self, out: &mut String) -> PacedStep {
         loop {
-            let reply = match self.queue.pop_front() {
+            let reply = match self.take_front() {
                 Some(ReplyItem::Reply(reply)) => reply,
                 Some(ReplyItem::Waiting(job)) => {
                     let (id, fid) = (job.id.clone(), job.fid.clone());
@@ -684,11 +734,11 @@ impl PacedSource for SessionReplies {
                 }
                 Some(ReplyItem::Listing(mut job)) => match job.step() {
                     ListingStep::Reply(reply) => {
-                        self.queue.push_front(ReplyItem::Listing(job));
+                        self.put_front(ReplyItem::Listing(job));
                         reply
                     }
                     ListingStep::Yield => {
-                        self.queue.push_front(ReplyItem::Listing(job));
+                        self.put_front(ReplyItem::Listing(job));
                         return PacedStep::Yielded;
                     }
                     // What follows the listing in the queue goes next.
@@ -699,7 +749,7 @@ impl PacedSource for SessionReplies {
                 },
                 Some(ReplyItem::Data(mut job)) => match job.step(self.listing.as_ref()) {
                     DataStep::Reply(reply) => {
-                        self.queue.push_front(ReplyItem::Data(job));
+                        self.put_front(ReplyItem::Data(job));
                         reply
                     }
                     DataStep::Last(reply) => {
@@ -707,13 +757,13 @@ impl PacedSource for SessionReplies {
                         reply
                     }
                     DataStep::Yield => {
-                        self.queue.push_front(ReplyItem::Data(job));
+                        self.put_front(ReplyItem::Data(job));
                         return PacedStep::Yielded;
                     }
                     // The front job lacks its signature, so what is behind it
                     // waits: files go out one at a time, in order.
                     DataStep::Pending => {
-                        self.queue.push_front(ReplyItem::Data(job));
+                        self.put_front(ReplyItem::Data(job));
                         return PacedStep::Waiting;
                     }
                     DataStep::Silent => {
@@ -771,6 +821,65 @@ mod tests {
 
         assert_eq!(replies.signature_held, 0);
         assert!(replies.queue.is_empty());
+    }
+
+    #[test]
+    fn a_signature_packet_finds_a_job_behind_many_others_after_the_front_moved() {
+        use freminal_common::buffer_states::file_transfer::{FtCompression, FtData};
+
+        let safe = |text: &str| SafeString::new(text).expect("a safe string");
+        let mut replies = SessionReplies::new();
+        for _ in 0..50 {
+            replies.push(FtReply::Status {
+                id: safe("s"),
+                file_id: None,
+                status: FtStatus::Ok,
+                size: None,
+                transmission: None,
+                name: None,
+            });
+        }
+        for n in 0..300 {
+            let fid = safe(&format!("f{n}"));
+            let job = DataJob::awaiting_signature(
+                safe("s"),
+                fid.clone(),
+                FtQuiet::Verbose,
+                0,
+                FtCompression::None,
+                1 << 20,
+            );
+            replies.push_data(&fid, job);
+        }
+        // The replies go out and the first job is taken and put back, so the
+        // front of the queue has moved since the jobs were queued.
+        for _ in 0..50 {
+            assert!(matches!(
+                replies.next_chunk(&mut String::new()),
+                PacedStep::Emitted
+            ));
+        }
+        assert!(matches!(
+            replies.next_chunk(&mut String::new()),
+            PacedStep::Waiting
+        ));
+
+        let last = safe("f299");
+        assert!(replies.collecting_job(&last).is_some());
+        let mut command = FtCommand::new(FtAction::Data);
+        command.file_id = Some(last.clone());
+        command.data = FtData::Bytes(vec![1; 40]);
+        replies.signature_packet(&command);
+
+        assert!(
+            replies.collecting_job(&last).is_none(),
+            "the packet reached the job for its fid"
+        );
+        assert!(
+            replies.collecting_job(&safe("f298")).is_some(),
+            "and no other"
+        );
+        assert!(replies.collecting_job(&safe("f0")).is_some());
     }
 
     #[test]

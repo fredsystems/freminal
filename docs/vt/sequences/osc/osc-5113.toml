@@ -34,7 +34,7 @@ prompt lists every requested path in full and says what each one is: a folder
 is read "and everything inside it", a symbolic link is sent as a link and never
 followed.
 
-Replies are plain status codes (`EPERM`, `ENOENT`, `EINVAL`, `EIO`, `EBUSY`)
+Replies are plain status codes (`EPERM`, `ENOENT`, `EINVAL`, `EIO`, `EBUSY`, `EISDIR`)
 with fixed texts that never contain a path or an operating-system message.
 Windows never offers rsync and maps permissions as the specification says.
 '''

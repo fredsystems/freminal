@@ -35,6 +35,7 @@ mod fs_metadata;
 mod fs_read;
 mod fs_write;
 mod receive;
+mod refusals;
 // Visible outside the crate only to the fuzz harness (through `test-utils`).
 pub mod rsync;
 mod send;
@@ -59,6 +60,7 @@ use freminal_common::{
 use fs_read::ListingLimits;
 use fs_write::DestinationRoot;
 use receive::ListingJob;
+use refusals::RefusalReplies;
 use rsync::MAX_FT_RSYNC_STREAM_BYTES;
 use send::{SendStep, resolve_root};
 use session::{
@@ -206,6 +208,34 @@ impl FtCtx<'_> {
             source.signature_packet(command);
         } else {
             tracing::debug!("OSC 5113 signature for a session with no reply source; dropped");
+        }
+    }
+
+    /// Answer a `send` or `receive` that starts no session with `error`.
+    ///
+    /// The reply travels on the pane's one refusal source, behind the refusals
+    /// already queued, so it is never reordered and never dropped while the
+    /// reader stalls, up to `MAX_QUEUED_REFUSALS`; one over that
+    /// is dropped. The source is started by the first refusal and ends when
+    /// its queue drains, so refusals never hold more than one of the pane's
+    /// paced sources.
+    fn refuse_new(&mut self, id: &SafeString, quiet: FtQuiet, error: FtError) {
+        let reply = status_reply(id, FtStatus::Error(error));
+        if !quiet.allows(reply.class()) {
+            return;
+        }
+        let owner = ProtocolOwner::FileTransferRefusals;
+        if self.paced.source_mut::<RefusalReplies>(owner).is_none() {
+            let started = self.paced.start(owner, Box::<RefusalReplies>::default());
+            if !matches!(started, PacedStart::Started) {
+                tracing::debug!("OSC 5113 reply stream unavailable; refusal not sent");
+                return;
+            }
+        }
+        if let Some(source) = self.paced.source_mut::<RefusalReplies>(owner)
+            && source.push(reply).is_err()
+        {
+            tracing::debug!("OSC 5113 too many refusals queued; refusal not sent");
         }
     }
 
@@ -405,7 +435,7 @@ impl FileTransfers {
         command: &FtCommand,
     ) {
         if matches!(env.policy, FileTransferPolicy::Refused) {
-            self.refuse_new(ctx, id, command.quiet, FtError::Disabled);
+            ctx.refuse_new(id, command.quiet, FtError::Disabled);
             return;
         }
         // A second start for an id that is in use aborts that session and
@@ -426,7 +456,7 @@ impl FileTransfers {
             FtDirection::Receive => match announced_specs(command.size) {
                 Ok(expected) => expected,
                 Err(error) => {
-                    self.refuse_new(ctx, id, command.quiet, error);
+                    ctx.refuse_new(id, command.quiet, error);
                     return;
                 }
             },
@@ -434,7 +464,7 @@ impl FileTransfers {
         // A wrong hash is refused without asking, as if the user had said no.
         let prompt = match check_bypass(command.bypass.as_ref(), id, env.password) {
             BypassOutcome::Mismatched => {
-                self.refuse_new(ctx, id, command.quiet, FtError::RefusedByUser);
+                ctx.refuse_new(id, command.quiet, FtError::RefusedByUser);
                 return;
             }
             BypassOutcome::Matched => PromptRule::Bypassed,
@@ -520,27 +550,6 @@ impl FileTransfers {
             );
             ctx.end_session(&session);
         }
-    }
-
-    /// Answer a `send` or `receive` that starts no session with `error`.
-    ///
-    /// The reply still travels on a paced source of its own, closed at once, so
-    /// it is never dropped and never reordered.
-    fn refuse_new(&mut self, ctx: &mut FtCtx<'_>, id: &SafeString, quiet: FtQuiet, error: FtError) {
-        let Some(key) = self.allocate_key() else {
-            tracing::debug!("OSC 5113 session keys exhausted; refusal not sent");
-            return;
-        };
-        let started = ctx.paced.start(
-            ProtocolOwner::FileTransfer(key),
-            Box::new(SessionReplies::new()),
-        );
-        if !matches!(started, PacedStart::Started) {
-            tracing::debug!("OSC 5113 reply stream unavailable; refusal not sent");
-            return;
-        }
-        ctx.reply(key, quiet, status_reply(id, FtStatus::Error(error)));
-        ctx.close_replies(key);
     }
 
     /// A command for the session at `pos` that does not start one.

@@ -52,6 +52,9 @@ impl RequestKey {
 pub enum ProtocolOwner {
     /// A file-transfer session.
     FileTransfer(SessionKey),
+    /// The refusals of file-transfer starts that began no session, which share
+    /// one reply stream per pane.
+    FileTransferRefusals,
     /// A clipboard request.
     KittyClipboard(RequestKey),
 }
