@@ -3986,6 +3986,17 @@ a scheduled `146.CN` entry.
   - *Verification:* tests per fix; full final gate; callgrind no regression from the 146.21
     numbers; `test-x11`, `test-wayland`.
   - *Scheduling:* this task, before the PR merges.
+  - **Done (2026-12-19).** A `9ade151e`: W (open probe; access denied alone is `Unavailable`),
+    R1–R10, R16, R22, plus the R4 gate reused for X11 copies (R8's stale apply). B `8e886dff`:
+    Q3, R11–R15, R17–R21, R24–R31; kitty write answers never dropped, the write slot freed
+    when the PTY side takes the answer (hard bound of one). C `d7f9dd80`: V. Declined: R23
+    (the VT500 OSC string state ignores C0 controls for every OSC; parser-wide). Not changed:
+    Q1 (test-only fixtures inside `#[cfg(test)]`), Q2 (dismissal). No regression test for R8
+    (needs a live X server that withholds `PropertyNotify`) or R27 (needs a live
+    `WindowHandle`). Gate: `cargo xtask test` (16,217), clippy, machete, `cargo deny check`,
+    `check-docs`, `check-windows`, `check-macos`, `vt check`, changelog, `lint-markdown`, fmt,
+    `test-wayland`, `test-x11`, fuzz-replay; unsafe scan unchanged. Callgrind flat against
+    146.21 (largest: `ex_mixed` replica +0.46%).
 
 ## Task 185 — Layout Picker (stub, v0.13.3)
 
