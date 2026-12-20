@@ -310,12 +310,14 @@ pub(super) fn list_outcome(outcome: ReadOutcome) -> KittyClipboardReadOutcome {
             KittyClipboardReadOutcome::Error(KittyClipboardStatus::Enosys)
         }
         ReadOutcome::Failed(error) => {
+            // A read may be answered only `ENOSYS`, `EPERM` or `EBUSY`; the
+            // selection could not be listed right now, which is `EBUSY`.
             debug!(%error, "kitty clipboard listing failed");
-            KittyClipboardReadOutcome::Error(KittyClipboardStatus::Eio)
+            KittyClipboardReadOutcome::Error(KittyClipboardStatus::Ebusy)
         }
         ReadOutcome::Text(_) | ReadOutcome::Bytes(_) => {
             debug!("kitty clipboard listing answered with data, not a list");
-            KittyClipboardReadOutcome::Error(KittyClipboardStatus::Eio)
+            KittyClipboardReadOutcome::Error(KittyClipboardStatus::Ebusy)
         }
     }
 }
@@ -726,6 +728,30 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_write_is_started_with_no_content_and_a_refusal_is_eio() {
+        let (tx, rx) = channel();
+        let request = admit_write(&tx, None, ClipboardLocation::Clipboard, data(&[], &[]))
+            .unwrap_or_else(|status| panic!("an empty write is admitted, got {status:?}"));
+        // No backend can place content that offers nothing: a text-only one
+        // finds no plain text, and a typed one has no name to offer.
+        assert!(request.content.text_plain().is_none());
+        assert_eq!(request.content.offered_types().len(), 0);
+
+        let mut writes = KittyWrites::<u32>::default();
+        let tag = RequestTag::sanitise(b"empty");
+        writes.queue(&mut vec![KittyWriteRequest { tag, ..request }]);
+        writes.apply_queued(available, |_, content| {
+            assert_eq!(content.entries.len(), 0);
+            1
+        });
+        writes.finish(1, Err(ClipboardError::NotRepresentable));
+        assert_eq!(
+            only_reply(&rx),
+            done_reply("empty", KittyClipboardStatus::Eio)
+        );
+    }
+
+    #[test]
     fn the_handlers_mime_limits_match_the_clipboard_crates() {
         assert_eq!(
             MAX_KITTY_CLIPBOARD_MIME_BYTES,
@@ -1076,7 +1102,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_listing_is_enosys_when_unsupported_and_eio_otherwise() {
+    fn a_failed_listing_is_enosys_when_unsupported_and_ebusy_otherwise() {
         for (outcome, status) in [
             (ReadOutcome::Unsupported, KittyClipboardStatus::Enosys),
             (
@@ -1085,9 +1111,9 @@ mod tests {
             ),
             (
                 ReadOutcome::Failed(ClipboardError::TimedOut),
-                KittyClipboardStatus::Eio,
+                KittyClipboardStatus::Ebusy,
             ),
-            (bytes(b"x"), KittyClipboardStatus::Eio),
+            (bytes(b"x"), KittyClipboardStatus::Ebusy),
         ] {
             let (tx, rx) = channel();
             let (mut reads, mut starter) = (KittyReads::<u32>::default(), FakeStarter::any_mime());

@@ -322,6 +322,73 @@ fn a_dangling_base64_character_at_the_end_of_a_type_is_einval() {
     assert_eq!(rig.out(), reply("EINVAL"));
 }
 
+#[test]
+fn an_unfinished_quantum_at_the_end_of_a_type_is_einval() {
+    for payload in ["YQ", "YWI", "YQ="] {
+        let mut rig = Rig::new(ANY_MIME_WITH_PRIMARY);
+        rig.feed(&osc("type=write"));
+        rig.feed(&wdata("text/plain", payload));
+        rig.feed(&end());
+        assert_eq!(rig.writes(), no_writes(), "{payload}");
+        assert_eq!(rig.out(), reply("EINVAL"), "{payload}");
+    }
+}
+
+#[test]
+fn data_after_a_closing_padding_is_einval() {
+    let mut rig = Rig::new(ANY_MIME_WITH_PRIMARY);
+    rig.feed(&osc("type=write"));
+    rig.feed(&wdata("text/plain", "YQ=="));
+    rig.feed(&wdata("text/plain", "YWI="));
+    rig.feed(&end());
+    assert_eq!(rig.writes(), no_writes());
+    assert_eq!(rig.out(), reply("EINVAL"));
+}
+
+#[test]
+fn padding_split_across_packets_is_still_one_stream() {
+    let mut rig = Rig::new(ANY_MIME_WITH_PRIMARY);
+    rig.feed(&osc("type=write"));
+    rig.feed(&wdata("text/plain", "YQ"));
+    rig.feed(&wdata("text/plain", "="));
+    rig.feed(&wdata("text/plain", "="));
+    rig.feed(&end());
+    assert_eq!(single_write(&rig.writes()).entries, text(b"a"));
+    assert_eq!(rig.out(), b"");
+}
+
+#[test]
+fn an_unpadded_walias_payload_is_einval_and_a_padded_whitespace_list_is_taken() {
+    let walias = |payload: &str| {
+        osc(&format!(
+            "type=walias:mime={};{payload}",
+            encode(b"text/plain")
+        ))
+    };
+    let mut rig = Rig::new(ANY_MIME_WITH_PRIMARY);
+    rig.feed(&osc("type=write"));
+    rig.feed(&wdata("text/plain", &encode(b"x")));
+    // "TEXT" is 4 bytes, so its base64 is padded; strip it.
+    rig.feed(&walias(encode(b"TEXT").trim_end_matches('=')));
+    rig.feed(&end());
+    assert_eq!(rig.writes(), no_writes());
+    assert_eq!(rig.out(), reply("EINVAL"));
+
+    let mut rig = Rig::new(ANY_MIME_WITH_PRIMARY);
+    rig.feed(&osc("type=write"));
+    rig.feed(&wdata("text/plain", &encode(b"x")));
+    rig.feed(&walias(&encode(b"TEXT\nSTRING\tUTF8_STRING")));
+    rig.feed(&end());
+    assert_eq!(
+        single_write(&rig.writes()).aliases,
+        vec![
+            ("TEXT".to_owned(), "text/plain".to_owned()),
+            ("STRING".to_owned(), "text/plain".to_owned()),
+            ("UTF8_STRING".to_owned(), "text/plain".to_owned()),
+        ]
+    );
+}
+
 // ── Errors ──────────────────────────────────────────────────────────────────
 
 #[test]
@@ -753,9 +820,12 @@ fn ris_drops_a_write_in_flight_without_a_reply() {
 fn decstr_keeps_a_write_in_flight_like_the_other_in_flight_transfers() {
     let mut rig = Rig::new(ANY_MIME_WITH_PRIMARY);
     rig.feed(&osc("type=write:id=r2"));
-    rig.feed(&wdata("text/plain", &encode(b"ab")));
+    // One padded stream, cut where the first half is a whole quantum.
+    let encoded = encode(b"abcd");
+    let (first, second) = encoded.split_at(4);
+    rig.feed(&wdata("text/plain", first));
     rig.feed(b"\x1b[!p");
-    rig.feed(&wdata("text/plain", &encode(b"cd")));
+    rig.feed(&wdata("text/plain", second));
     rig.feed(&end());
     let seen = single_write(&rig.writes());
     assert_eq!(seen.entries, text(b"abcd"));
@@ -1013,12 +1083,49 @@ fn the_base64_form_of_the_dot_is_a_listing_too() {
 }
 
 #[test]
-fn an_empty_listing_is_ok_then_done() {
+fn an_empty_listing_is_ok_one_empty_listing_data_then_done() {
     let mut rig = Rig::new(ASKING);
     rig.feed(&osc("type=read;."));
     let _ = rig.read_commands();
     rig.gui_answers(&listing_reply("", &[]));
-    assert_eq!(rig.out(), joined(&[read_reply("OK"), read_reply("DONE")]));
+    assert_eq!(
+        rig.out(),
+        joined(&[
+            read_reply("OK"),
+            read_reply("DATA:mime=Lg=="),
+            read_reply("DONE")
+        ])
+    );
+}
+
+#[test]
+fn an_unpadded_read_payload_is_ignored_with_no_reply() {
+    let mut rig = Rig::new(ASKING);
+    // "text/plain" is 10 bytes, so its base64 is padded; strip it.
+    let payload = encode(b"text/plain");
+    rig.feed(&osc(&format!(
+        "type=read;{}",
+        payload.trim_end_matches('=')
+    )));
+    assert_eq!(rig.out(), b"");
+    let seen = rig.read_commands();
+    assert!(seen.consents.is_empty() && seen.reads.is_empty());
+}
+
+#[test]
+fn a_read_may_separate_names_with_newlines_and_tabs() {
+    let mut rig = Rig::new(ASKING);
+    rig.feed(&osc(&format!(
+        "type=read:id=w1;{}",
+        encode(b"text/plain\nimage/png\ttext/html")
+    )));
+    let id = rig.read_commands().consents[0].0;
+    let _ = rig.answer_consent(id, ConsentDecision::Allowed);
+    let seen = rig.read_commands();
+    assert_eq!(
+        names_of(&seen.reads[0].2),
+        ["text/plain", "image/png", "text/html"]
+    );
 }
 
 #[test]

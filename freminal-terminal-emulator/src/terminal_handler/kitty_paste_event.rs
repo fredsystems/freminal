@@ -30,6 +30,8 @@
 //!   consumes it; a read refused for another reason (a read in flight, the
 //!   policy, PRIMARY missing) does not, and neither does the listing (`.`);
 //! - **short lived**: it expires [`PASTE_TOKEN_TTL`] after it was issued;
+//! - **current only**: a new paste event for a location retires the older
+//!   passwords for that same location;
 //! - **bounded**: at most [`MAX_LIVE_PASTE_TOKENS`] are live, and the oldest
 //!   goes first;
 //! - **dropped by a reset**: RIS and DECSTR turn the mode off, and an
@@ -122,9 +124,12 @@ impl std::fmt::Debug for PasteTokens {
 
 impl PasteTokens {
     /// Remember `bytes` as a password for `location`, issued at `now`. Expired
-    /// passwords are dropped first, then the oldest while the store is full.
+    /// passwords are dropped first, then every older password for the same
+    /// location (only the current paste's password works), then the oldest
+    /// while the store is full.
     fn issue(&mut self, bytes: [u8; PASTE_TOKEN_BYTES], location: ClipboardLocation, now: Instant) {
-        self.live.retain(|token| token.is_live(now));
+        self.live
+            .retain(|token| token.is_live(now) && token.location != location);
         while self.live.len() >= MAX_LIVE_PASTE_TOKENS {
             self.live.pop_front();
         }
@@ -394,26 +399,69 @@ mod tests {
     }
 
     #[test]
-    fn the_store_is_bounded_and_forgets_the_oldest_first() {
+    fn a_new_password_retires_the_older_ones_for_the_same_location_only() {
         let now = Instant::now();
         let mut tokens = PasteTokens::default();
-        for n in 0..=MAX_LIVE_PASTE_TOKENS {
-            let mut bytes = [0_u8; PASTE_TOKEN_BYTES];
-            bytes[0] = u8::try_from(n).unwrap_or(0);
-            tokens.issue(bytes, CLIPBOARD, now);
-        }
-        assert_eq!(tokens.len(), MAX_LIVE_PASTE_TOKENS);
-        let oldest = [0_u8; PASTE_TOKEN_BYTES];
+        let mut older = [0_u8; PASTE_TOKEN_BYTES];
+        older[0] = 1;
+        let mut other_location = [0_u8; PASTE_TOKEN_BYTES];
+        other_location[0] = 2;
+        let mut newer = [0_u8; PASTE_TOKEN_BYTES];
+        newer[0] = 3;
+        tokens.issue(older, CLIPBOARD, now);
+        tokens.issue(other_location, PRIMARY, now);
+        tokens.issue(newer, CLIPBOARD, now);
+        assert_eq!(tokens.len(), 2);
         assert_eq!(
-            tokens.consume(&oldest, CLIPBOARD, now),
+            tokens.consume(&older, CLIPBOARD, now),
             PasteTokenUse::Refused,
-            "the oldest went"
+            "the old one for the same location is gone"
         );
-        let mut newest = [0_u8; PASTE_TOKEN_BYTES];
-        newest[0] = u8::try_from(MAX_LIVE_PASTE_TOKENS).unwrap_or(0);
         assert_eq!(
-            tokens.consume(&newest, CLIPBOARD, now),
+            tokens.consume(&other_location, PRIMARY, now),
+            PasteTokenUse::Accepted,
+            "the other location's is unaffected"
+        );
+        assert_eq!(
+            tokens.consume(&newer, CLIPBOARD, now),
             PasteTokenUse::Accepted
+        );
+    }
+
+    #[test]
+    fn two_pastes_in_a_row_leave_only_the_second_password_working() {
+        let (mut handler, _rx) = handler_with_rx(PasteEvents::Enabled);
+        let first = |buffer: &mut [u8]| {
+            buffer.fill(7);
+            Ok(())
+        };
+        handler.send_kitty_paste_event(CLIPBOARD, &names(&["a/b"]), first, Instant::now());
+        handler.send_kitty_paste_event(CLIPBOARD, &names(&["a/b"]), fixed(), Instant::now());
+        assert_eq!(handler.kitty_clipboard_reads.paste_tokens.len(), 1);
+        assert_eq!(
+            handler.use_paste_token(
+                &read_packet(Some(b"app"), Some(&[7_u8; PASTE_TOKEN_BYTES])),
+                CLIPBOARD
+            ),
+            PasteTokenUse::Refused
+        );
+        assert_eq!(
+            handler.use_paste_token(&read_packet(Some(b"app"), Some(&BYTES)), CLIPBOARD),
+            PasteTokenUse::Accepted
+        );
+    }
+
+    #[test]
+    fn an_empty_listing_paste_event_has_one_empty_listing_data() {
+        let (mut handler, rx) = handler_with_rx(PasteEvents::Enabled);
+        handler.send_kitty_paste_event(CLIPBOARD, &[], fixed(), Instant::now());
+        assert_eq!(
+            String::from_utf8(written(&rx)).unwrap_or_default(),
+            format!(
+                "\x1b]5522;type=read:status=OK:pw={BYTES_B64}\x1b\\\
+                 \x1b]5522;type=read:status=DATA:mime=Lg==:pw={BYTES_B64}\x1b\\\
+                 \x1b]5522;type=read:status=DONE:pw={BYTES_B64}\x1b\\"
+            )
         );
     }
 

@@ -3053,27 +3053,35 @@ OSC 5522 ; key=value : key=value ... ; base64-payload ST
 
 - `type`: `read`, `write`, `wdata`, `walias`. An unknown type is ignored with no reply. Unknown
   keys are ignored; a repeated key keeps its last value. Replies echo `id` (kitty).
-- `mime`, `name` and `pw` are strict padded base64. `loc=primary` (only that exact value) selects
-  the PRIMARY selection; anything else is the clipboard.
+- `mime`, `name` and `pw` are strict padded base64, and so are the payloads: a read's list, a
+  `walias` list and the data of a type. Strict means canonical: nothing may follow a closing `=`
+  and a type's data must end on a complete, fully padded quantum. A write's data may arrive in
+  chunks of any length (the chunks are decoded as one stream), but its end is checked, and a type
+  that ends short or has data after its padding is `EINVAL`. An unpadded read is ignored.
+  `loc=primary` (only that exact value) selects the PRIMARY selection; anything else is the
+  clipboard.
 - A write is `type=write`, then `wdata:mime=` packets per type (the concatenation of a type's
   packets is decoded, so a packet need not be a multiple of 4), `walias` packets at any time
-  (`mime` is the target, the payload a space-separated list of aliases), and an empty `wdata`
+  (`mime` is the target, the payload a whitespace-separated list of aliases), and an empty `wdata`
   to end. The reply is `DONE` or an error status.
-- A read is `type=read` with a space-separated list of MIME types in base64; the payload `.`
-  (or `Lg==`) lists the types, with no prompt. Replies: `OK` (with `loc=primary` for PRIMARY),
+- A read is `type=read` with a whitespace-separated list of MIME types in base64 (any ASCII
+  whitespace separates names: space, tab, newline); the payload `Lg==` (the base64 of `.`) lists
+  the types, with no prompt. Replies: `OK` (with `loc=primary` for PRIMARY),
   `DATA:mime=` packets of at most 4096 raw bytes, each padded, one type after another, then
   `DONE`. The reply layout is `type=read:status=S[:loc=primary][:id=][:mime=][:pw=][;payload]`,
   and for a write `type=write:status=S[:id=]`, both framed by the handler (S8C1T-aware, never
   tmux-wrapped) and written in stream order.
 - The listing is the distinct types joined by single spaces, with a trailing `\n` when not empty,
-  sent as `mime=Lg==`. `text/plain;charset=utf-8`, `UTF8_STRING`, `STRING` and `TEXT` are
+  sent as `mime=Lg==`; an empty selection is still one empty `DATA`, so the reply is `OK`, one
+  empty `DATA:mime=Lg==`, `DONE`. `text/plain;charset=utf-8`, `UTF8_STRING`, `STRING` and `TEXT` are
   reported as `text/plain`; a read of `text/plain` tries, in order, `text/plain;charset=utf-8`,
   `text/plain`, `UTF8_STRING`, `STRING`, `TEXT`. A `text/plain` write is also offered under the
   text spellings the backend offers.
 - A requested type the clipboard does not hold is omitted; with none available the reply is `OK`
   then `DONE`.
 - Status codes: writes `DONE`, `EINVAL`, `EFBIG`, `EIO`, `ENOSYS`, `EPERM`, `EBUSY`; reads `OK`,
-  `DONE`, `ENOSYS`, `EPERM`, `EBUSY` (an invalid read is ignored, not answered).
+  `DONE`, `ENOSYS`, `EPERM`, `EBUSY` and no other status (an invalid read is ignored, not
+  answered; a selection that cannot be listed or read right now is `EBUSY`).
 - Mode `?5522`: `CSI ? 5522 h` and `l` set and reset it, DECRQM answers 1 or 2 (a terminal
   without it answers 0 or 4, which is how a program detects the protocol), XTSAVE and XTRESTORE
   keep it, and RIS and DECSTR reset it.
@@ -3083,7 +3091,8 @@ OSC 5522 ; key=value : key=value ... ; base64-payload ST
   `DATA` with `mime=Lg==` carrying the listing, and `DONE`, none with an `id`, each with the same
   `pw`. A read carrying that `pw` and a `name` is served once without a prompt. The smart paste
   guard does not run for such a pane. In a broadcast paste, a pane with the mode off gets text.
-  An empty or unlistable selection sends nothing.
+  An empty or unlistable selection still sends the event, with an empty listing (one empty
+  `DATA:mime=Lg==`).
 
 ### Consent and policy
 
@@ -3135,7 +3144,8 @@ OSC 5522 ; key=value : key=value ... ; base64-payload ST
    open gets `EPERM`. freminal sends `EBUSY` for a second read in flight on a pane, and for a
    consent request that was not asked (the report budget or prompt queue is full), because both
    are temporary and nobody refused. A second finished write while one is still being applied is
-   also `EBUSY` (one outstanding per pane).
+   also `EBUSY` (one outstanding per pane). That is the reverse of master's "the newer write wins"
+   rule.
 6. **The listing is chunked at 4096.** kitty sends it as one packet; this only differs for a list
    longer than 4096 bytes.
 7. **`id` is cut at 256 characters**, kitty's at 512. The stripped set is the same.
@@ -3166,6 +3176,13 @@ OSC 5522 ; key=value : key=value ... ; base64-payload ST
 16. **The requester is shown by tab and pane, never by `name`** (the unreleased kitty fix only
     strips control codes from `name` and still shows it).
 17. **No toast for a 5522 write**, unlike OSC 52's "wrote N bytes".
+18. **A raw `.` read payload lists the types** as well as `Lg==`. That is an extension; kitty
+    ignores the raw form.
+19. **A zero-length type is sent as one empty `DATA`**, so the program sees that the type exists;
+    kitty sends none for it.
+20. **A listing that fails answers `EBUSY`.** The spec allows a read only `ENOSYS`, `EPERM` and
+    `EBUSY`, and a listing that could not be made is temporary. `ENOSYS` stays for a backend that
+    cannot list at all.
 
 ### Documented differences from kitty and xterm (OSC 52)
 

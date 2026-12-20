@@ -3740,6 +3740,48 @@ a scheduled `146.CN` entry.
     `wayland/offer.rs`; `CurrentOffer::mime_types` copies at most that many (the first ones).
     Unit test at the bound and one past; `cargo xtask test`, clippy, `check-windows`,
     `check-macos`, `test-wayland`.
+- **146.C7 — spec-conformance review findings.**
+  - *Surface:* the mandatory conformance review before 146.21 (2026-12-19), against kitty's
+    `clipboard.rst` (master and 0.51.1) and the paste-events spec.
+  - *Findings and fixes:*
+    - R1: write data (`wdata`) accepted unpadded and interior-padded base64 → a strict end of
+      each type (no data after a closing `=`, a finished quantum at the end), `EINVAL` otherwise.
+    - R2: the `walias` and read payloads used the lenient decoder → `decode_strict` (a bad read
+      is ignored, a bad `walias` is `EINVAL`). The raw `.` listing stays as an extension.
+    - R3: MIME lists split on spaces only → any ASCII whitespace (paste-events spec; kitty).
+    - R4: a failed listing answered a read `EIO`, which the spec does not allow for reads →
+      `EBUSY`.
+    - R5: an empty or failed listing sent no paste event and no text → the event is sent with an
+      empty listing (the spec's MUST).
+    - N2: an empty listing sent no `DATA` → one empty `DATA:mime=Lg==` (kitty, paste-events
+      spec). A zero-length type keeps its one empty `DATA` (recorded).
+    - N3: up to 8 paste passwords stayed live → a new paste event drops older passwords for the
+      same location, so only the current one works.
+    - N6: an empty write's outcome was untested → pinned by a test and recorded.
+    - N1, N4, N5 and the stale statements: documentation (CW7 against the GUI `EBUSY`; the raw
+      `.` as an extension; `osc-5522.toml`'s summary; strict payloads, whitespace lists and read
+      statuses in the reference).
+    - Requirement-map gaps (whitespace lists, the closed read-status set, the paste-event MUST,
+      the current-token rule, "all available types" against the 1024 listing cap) are covered by
+      the fixes and documented.
+  - *Verification:* tests for each fix; the full verification suite; callgrind.
+  - *Scheduling:* this task, before 146.21.
+  - **Done (2026-12-19).** R1: the OSC 5522 write path uses a strict stream decoder
+    (`StreamDecoder::strict()`; OSC 99 stays lenient), so an unfinished quantum or data after a
+    closing `=` is `EINVAL`, while a quantum split across packets still joins. R2: `walias` and
+    read payloads use `decode_strict` (the raw `.` stays an extension). R3: whitespace-separated
+    lists. R4: a failed listing or an unexpected answer is `EBUSY` (`Unsupported` stays
+    `ENOSYS`); an audit found no other read path answering outside ENOSYS/EPERM/EBUSY. R5 and
+    N2: an empty or failed listing is still a paste event, and every empty listing carries one
+    empty `DATA:mime=Lg==`. N3: a new paste event retires older passwords for its location, so
+    at most one per location is live; `MAX_LIVE_PASTE_TOKENS` (8) stays as a defensive bound
+    only. N6: an empty write is admitted and every backend refuses it, so it answers `EIO`
+    (pinned by a GUI test). Docs: the reference, `osc-5522.toml` and `dec-mode-5522.toml`
+    updated (differences 18–20, the CW7 note). Note: the killed first implementer was still
+    running after the restart and edited five of these files alongside the relaunch; the
+    relaunch reviewed and kept those edits (no duplicates; the task lead re-checked the diff).
+    Verification: `cargo xtask test` (16,147), clippy, machete, `check-windows`, `check-macos`,
+    `vt check`, `lint-markdown`, changelog check, fuzz-replay.
 
 ## Task 185 — Layout Picker (stub, v0.13.3)
 

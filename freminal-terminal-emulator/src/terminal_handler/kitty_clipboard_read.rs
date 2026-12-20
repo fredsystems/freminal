@@ -6,8 +6,9 @@
 //! The read half of the kitty clipboard protocol (`OSC 5522`, `type=read`).
 //!
 //! Specification: <https://sw.kovidgoyal.net/kitty/clipboard/>. A read names
-//! the MIME types it wants (the payload, base64 of a space-separated list) or
-//! asks for the list of types the selection holds (the payload `.`). The
+//! the MIME types it wants (the payload: strictly padded base64 of a
+//! whitespace-separated list) or asks for the list of types the selection
+//! holds (the payload `Lg==`, the base64 of `.`). The
 //! terminal answers `OK`, then one or more `DATA` packets per type, then
 //! `DONE`; or a single error status in place of `OK`.
 //!
@@ -163,11 +164,12 @@ enum ParsedRead {
 
 /// Decode a read's payload. `None` is an invalid read, which is ignored.
 ///
-/// The payload `.` asks for the list; so does its base64 form, which is what a
-/// client that encodes every payload sends. Anything else is the base64 of a
-/// space-separated list of MIME names; a name that is not a valid MIME name is
-/// left out, a name that repeats is read once, and only the first
-/// [`MAX_KITTY_CLIPBOARD_READ_TYPES`] are kept.
+/// The payload `.` asks for the list (an extension: kitty ignores the raw
+/// form); so does its base64 form, `Lg==`, which is what kitty specifies.
+/// Anything else is the strictly padded base64 of a whitespace-separated list
+/// of MIME names. Unpadded base64 is an invalid read. A name that is not a
+/// valid MIME name is left out, a name that repeats is read once, and only the
+/// first [`MAX_KITTY_CLIPBOARD_READ_TYPES`] are kept.
 fn parse_read_payload(payload: &[u8]) -> Option<ParsedRead> {
     if payload.is_empty() {
         return None;
@@ -175,12 +177,12 @@ fn parse_read_payload(payload: &[u8]) -> Option<ParsedRead> {
     if payload == b"." {
         return Some(ParsedRead::List);
     }
-    let decoded = base64::decode(payload).ok()?;
+    let decoded = base64::decode_strict(payload).ok()?;
     if decoded == b"." {
         return Some(ParsedRead::List);
     }
     let mut asked = decoded
-        .split(|byte| *byte == b' ')
+        .split(u8::is_ascii_whitespace)
         .filter(|name| !name.is_empty())
         .peekable();
     asked.peek()?;
@@ -493,13 +495,11 @@ fn listing_text(names: &[String]) -> String {
     text
 }
 
-/// The parts of a listing: one, under the listing's own `mime`, or none when
-/// there is nothing to list.
+/// The parts of a listing: always one, under the listing's own `mime`; with
+/// nothing to list it carries one empty `DATA`, as kitty's and the paste-event
+/// layout have it.
 fn listing_parts(names: &[String]) -> VecDeque<ReplyPart> {
     let text = listing_text(names);
-    if text.is_empty() {
-        return VecDeque::new();
-    }
     VecDeque::from([ReplyPart {
         mime: LISTING_MIME.to_owned(),
         bytes: Arc::from(text.into_bytes()),
@@ -903,6 +903,29 @@ mod tests {
     }
 
     #[test]
+    fn unpadded_base64_is_an_invalid_read() {
+        // "text/plain" is 10 bytes, so its base64 needs padding.
+        let padded = payload_of("text/plain");
+        assert!(padded.ends_with(b"="));
+        let unpadded: Vec<u8> = padded.iter().copied().filter(|b| *b != b'=').collect();
+        assert!(parse_read_payload(&padded).is_some());
+        assert_eq!(parse_read_payload(&unpadded), None);
+    }
+
+    #[test]
+    fn names_may_be_separated_by_any_ascii_whitespace() {
+        assert_eq!(
+            parse_read_payload(&payload_of("text/plain\nimage/png\ttext/html\r\n x/y")),
+            Some(ParsedRead::Types(vec![
+                "text/plain".to_owned(),
+                "image/png".to_owned(),
+                "text/html".to_owned(),
+                "x/y".to_owned()
+            ]))
+        );
+    }
+
+    #[test]
     fn an_unusable_name_is_left_out_and_all_unusable_leaves_none() {
         assert_eq!(
             parse_read_payload(&payload_of("a\u{1}b text/plain")),
@@ -1165,7 +1188,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_listing_is_ok_then_done() {
+    fn an_empty_listing_is_ok_one_empty_listing_data_then_done() {
         let source = ReadReplySource::new(
             None,
             ClipboardLocation::Clipboard,
@@ -1173,7 +1196,11 @@ mod tests {
         );
         assert_eq!(
             bodies(source),
-            vec!["5522;type=read:status=OK", "5522;type=read:status=DONE"]
+            vec![
+                "5522;type=read:status=OK",
+                "5522;type=read:status=DATA:mime=Lg==",
+                "5522;type=read:status=DONE"
+            ]
         );
     }
 

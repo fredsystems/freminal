@@ -507,22 +507,21 @@ pub(super) fn complete_clipboard_read(
 
 /// Report a paste to each of `panes` as a paste event, for the finished
 /// listing `outcome`. A pane closed since gets nothing. A listing that failed
-/// or is empty reports nothing: there is nothing to paste, as an empty text
-/// paste is dropped too.
+/// or is empty is still reported, with an empty list of types: the paste
+/// events specification requires an event for every paste, and the program
+/// learns there is nothing to read.
 fn report_paste_event(
     win: &PerWindowState,
     panes: &[PaneId],
     location: ClipboardLocation,
     outcome: ReadOutcome,
 ) {
-    let KittyClipboardReadOutcome::List(names) = list_outcome(outcome) else {
-        debug!("paste event: the selection could not be listed, nothing reported");
-        return;
+    let names = if let KittyClipboardReadOutcome::List(names) = list_outcome(outcome) {
+        names
+    } else {
+        debug!("paste event: the selection could not be listed, reported as empty");
+        Vec::new()
     };
-    if names.is_empty() {
-        debug!("paste event: the selection holds nothing, nothing reported");
-        return;
-    }
     let listing = KittyMimeListing::new(names);
     for id in panes {
         let Some(pane) = win.tabs.iter().find_map(|tab| tab.pane_tree.find(*id)) else {

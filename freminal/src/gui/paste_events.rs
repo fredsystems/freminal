@@ -458,11 +458,12 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_or_failed_listing_tells_no_pane() {
+    fn an_empty_or_failed_listing_is_still_a_paste_event_with_no_types() {
         for outcome in [
             ReadOutcome::MimeList(Vec::new()),
             ReadOutcome::Empty,
             ReadOutcome::Unsupported,
+            ReadOutcome::Failed(freminal_windowing::ClipboardError::TimedOut),
         ] {
             let mut f = Fixture::new(PasteEvents::Enabled);
             let mut asked = Vec::new();
@@ -480,7 +481,10 @@ mod tests {
                 outcome,
                 &Config::default().security,
             );
-            assert!(pane_events(&f.source.1).is_empty());
+            assert_eq!(
+                pasted_events(&f.source.1),
+                vec![(ClipboardLocation::Clipboard, Vec::new())]
+            );
         }
     }
 

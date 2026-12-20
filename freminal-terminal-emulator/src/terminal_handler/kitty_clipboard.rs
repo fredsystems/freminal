@@ -174,8 +174,8 @@ impl WriteInFlight {
         }
     }
 
-    /// Close the type whose chunks were arriving. A single dangling base64
-    /// character cannot be decoded and is `EINVAL`.
+    /// Close the type whose chunks were arriving. Its base64 must end on a
+    /// complete, padded quantum; anything else is `EINVAL`.
     fn close_open_entry(&mut self) -> Result<(), WriteError> {
         let Some((index, decoder)) = self.open.take() else {
             return Ok(());
@@ -230,7 +230,7 @@ impl WriteInFlight {
             });
             self.entries.len().saturating_sub(1)
         };
-        self.open = Some((index, StreamDecoder::new()));
+        self.open = Some((index, StreamDecoder::strict()));
         Ok(())
     }
 
@@ -250,11 +250,14 @@ impl WriteInFlight {
         self.add_bytes(added)
     }
 
-    /// Record the aliases of `target`: the payload is the base64 of a
-    /// space-separated list of names.
+    /// Record the aliases of `target`: the payload is the strictly padded
+    /// base64 of a whitespace-separated list of names.
     fn add_aliases(&mut self, target: &str, payload: &[u8]) -> Result<(), WriteError> {
-        let list = base64::decode(payload).map_err(|_| WriteError::Invalid)?;
-        for name in list.split(|b| *b == b' ').filter(|name| !name.is_empty()) {
+        let list = base64::decode_strict(payload).map_err(|_| WriteError::Invalid)?;
+        for name in list
+            .split(u8::is_ascii_whitespace)
+            .filter(|name| !name.is_empty())
+        {
             let alias =
                 mime_name(&ClipboardBytes::new(name.to_vec())).ok_or(WriteError::Invalid)?;
             if self.aliases.len() >= MAX_KITTY_CLIPBOARD_WRITE_TYPES {
