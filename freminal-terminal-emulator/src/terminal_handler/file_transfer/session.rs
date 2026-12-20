@@ -25,7 +25,7 @@ use freminal_common::buffer_states::{
 
 use super::{
     FT_IDLE_EXPIRY,
-    fs_read::{Listing, ListingLimits},
+    fs_read::{Listing, ListingLimits, ResolvedRequest, look_at_request},
     fs_write::DestinationRoot,
     receive::{ListingJob, ListingStep},
     rsync::{Progress, SignatureWriter},
@@ -53,6 +53,10 @@ pub struct FtReceiveSpec {
     pub file_id: SafeString,
     /// The requested path.
     pub name: FtName,
+    /// What the name resolved to and what was there when the user was asked
+    /// (or, for a client that skips the prompt, when the session was
+    /// accepted). `None` until then, and for a name that is absent or invalid.
+    pub resolved: Option<ResolvedRequest>,
 }
 
 /// Where a session is in its life.
@@ -209,6 +213,7 @@ impl Session {
                 specs.push(FtReceiveSpec {
                     file_id: file_id.clone(),
                     name: command.name.clone(),
+                    resolved: None,
                 });
                 if specs.len() >= *expected {
                     SessionStep::SpecsComplete
@@ -226,6 +231,21 @@ impl Session {
             | SessionState::AwaitingConsent { specs, .. }
             | SessionState::Accepted { specs } => std::mem::take(specs),
             SessionState::Sending(_) => Vec::new(),
+        }
+    }
+
+    /// Resolve every collected path against `root`, as the listing will, and
+    /// record what is there. The listing later refuses a path that is
+    /// something else by then.
+    pub fn resolve_specs(&mut self, root: Option<&DestinationRoot>) {
+        let (SessionState::CollectingSpecs { specs, .. }
+        | SessionState::AwaitingConsent { specs, .. }
+        | SessionState::Accepted { specs }) = &mut self.state
+        else {
+            return;
+        };
+        for spec in specs {
+            spec.resolved = look_at_request(&spec.name, root);
         }
     }
 

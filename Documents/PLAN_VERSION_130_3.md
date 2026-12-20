@@ -3022,12 +3022,48 @@ is fixed or becomes a scheduled `102.CN` entry.
     files (`consent.rs`, `gui/consent/protocol.rs`), which Task 146 also uses for clipboard
     prompts. The clipboard name path is left unchanged, so the overlap is confined to the
     file-receive arm.
+  - *Done (2026-12-19):*
+    - The specs are resolved (`fs_read::look_at_request`) and looked at with `symlink_metadata`
+      before asking, and on the bypass path too.
+    - `ConsentProtocol::file_receive_kinds` carries every path, up to 1,024, as a `ShownPath`
+      with a `RequestedKind`: folder, file, symbolic link, other, skipped, or too long to show.
+    - `ShownPath` shows control and format characters as `\u{XXXX}` and a literal backslash as
+      `\\`, so the text `\u{202E}` and a real U+202E never look alike. It is at most
+      `MAX_FT_PATH_BYTES` bytes. A longer escaped form is cut with "…", marked "too long to show
+      in full, skipped", and never read. A request therefore holds at most
+      1,024 × (`MAX_FT_PATH_BYTES` + 3) bytes; the per-pane queue's 16 MiB budget admits one
+      such request into an empty budget, as for any report.
+    - The prompt shows a count line, then a scroll area at most 200 points tall with each full
+      path and its marker. `ClaimedText::name` and the clipboard prompt are unchanged.
+    - The listing refuses, with `ENOENT`, a spec whose kind differs from the one shown,
+      including a path that was missing at consent and exists later.
   - *Symlinks in a requested tree:* the listing never follows one, the top-level path included;
     a link is listed as a link and its data is its target text (102.15, FL5). The read side adds
     the guard in 102.16: a data request is served only for an entry of this session's listing,
     opened without following its final component, and only when its (device, inode) matches the
     listing's. A directory swapped for a symlink between listing and read therefore cannot
     redirect a read outside the paths shown.
+- **102.C18 — The output dispatch loop pays for the hold on every output.**
+  - *Surface:* orchestrator review of the `default_modes` trend (+0.45%, +1.2%, +1.5% at
+    102.13–102.15). A per-function diff (`callgrind_annotate --inclusive=no`) of `a16fc390`
+    against `661c335a` puts the gain in 102.14 code, not layout:
+    - `TerminalState::process_outputs_at_depth`: +792,006 Ir, about 12 per output. About 4 of
+      those are the file-transfer check (`matches!` on `KittyFileTransfer` plus the
+      `payload_hold` test), which runs on every output.
+    - The inlined `Vec` `IntoIter` in `process_tmux_passthrough_queue`: +395,994 Ir, about 6 per
+      output. The queue now runs a real iterator over an empty vector so that it can save the
+      leftover payloads.
+    - `ansiparser_inner_csi`: +198,000 Ir. 102 did not touch it, so this is layout.
+  - *Impact:* about 1.2 points of the 1.5% on ordinary output, for a hold that ordinary text can
+    never cause.
+  - *Fix:* the handler keeps a named state that is set only when a tmux payload is queued or a
+    file-transfer hold begins. The loop reads that one field per output, and only when it is set
+    runs the tmux queue and the hold check. Plain text then reaches neither.
+  - *Verification:*
+    - The existing hold, tmux and RIS tests pass unchanged.
+    - Callgrind `default_modes` is at or below about +0.5% against `a16fc390`, with the
+      per-function table before and after, and the other modes no worse.
+  - *Scheduling:* this task, right after 102.C17 and before 102.16.
 
 ## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, not started)
 

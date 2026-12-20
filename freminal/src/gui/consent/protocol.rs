@@ -16,7 +16,8 @@ use std::sync::{Arc, Weak};
 use crossbeam_channel::Sender;
 use freminal_common::buffer_states::consent::{
     ClaimedText, ClipboardLocation, ClipboardOperation, ConsentAnswer, ConsentDecision, ConsentId,
-    ConsentNotAsked, ConsentProtocol, SessionChoice, TransferDirection,
+    ConsentNotAsked, ConsentProtocol, RequestedKind, RequestedPaths, SessionChoice,
+    TransferDirection,
 };
 use freminal_terminal_emulator::io::InputEvent;
 
@@ -243,16 +244,7 @@ impl ProtocolPrompt {
                 direction: TransferDirection::Receive(requested),
             } => {
                 ui.add_space(8.0);
-                ui.colored_label(
-                    ui.visuals().weak_text_color(),
-                    "It names these paths (the program's claim, not checked):",
-                );
-                for path in requested.paths() {
-                    ui.monospace(path.as_str());
-                }
-                if requested.overflow() > 0 {
-                    ui.label(format!("… and {} more", requested.overflow()));
-                }
+                receive_list(ui, requested);
             }
             ConsentProtocol::Clipboard {
                 name: Some(name), ..
@@ -295,6 +287,52 @@ impl ProtocolPrompt {
     }
 }
 
+/// The tallest the list of requested paths grows before it scrolls.
+const LIST_MAX_HEIGHT: f32 = 200.0;
+
+/// What a path of `kind` is, when that is more than a plain file.
+const fn kind_note(kind: RequestedKind) -> Option<&'static str> {
+    match kind {
+        RequestedKind::File => None,
+        RequestedKind::Directory => Some("folder, and everything inside it"),
+        RequestedKind::Symlink => Some("symbolic link, sent as a link, not followed"),
+        RequestedKind::Other => Some("not a regular file, skipped"),
+        RequestedKind::Skipped => Some("not found or not allowed, skipped"),
+        RequestedKind::TooLongToShow => Some("too long to show in full, skipped"),
+    }
+}
+
+/// The line that says how many paths the request names.
+fn count_line(requested: &RequestedPaths) -> String {
+    let count = requested.paths().len().saturating_add(requested.overflow());
+    let noun = if count == 1 { "path" } else { "paths" };
+    format!("It asks to read {count} {noun}, shown as this computer will read them:")
+}
+
+/// Draw the requested paths: the count, then every path in full in a list of
+/// bounded height that scrolls, each followed by what it is.
+fn receive_list(ui: &mut egui::Ui, requested: &RequestedPaths) {
+    ui.colored_label(ui.visuals().weak_text_color(), count_line(requested));
+    egui::ScrollArea::vertical()
+        .id_salt("consent-requested-paths")
+        .max_height(LIST_MAX_HEIGHT)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for path in requested.paths() {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(path.path().as_str()).monospace()).wrap(),
+                );
+                if let Some(note) = kind_note(path.kind()) {
+                    ui.colored_label(ui.visuals().weak_text_color(), note);
+                }
+                ui.add_space(2.0);
+            }
+            if requested.overflow() > 0 {
+                ui.label(format!("… and {} more not shown", requested.overflow()));
+            }
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,6 +371,128 @@ mod tests {
     fn channel() -> (Arc<Sender<InputEvent>>, Receiver<InputEvent>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         (Arc::new(tx), rx)
+    }
+
+    /// The text of every text shape in `shape`.
+    fn collect_texts(shape: &egui::epaint::Shape, texts: &mut Vec<String>) {
+        match shape {
+            egui::epaint::Shape::Text(text) => {
+                let rows: Vec<String> = text.galley.rows.iter().map(|row| row.text()).collect();
+                texts.push(rows.join(""));
+            }
+            egui::epaint::Shape::Vec(shapes) => {
+                for inner in shapes {
+                    collect_texts(inner, texts);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Draw `prompt`'s body once, headless. The text it painted and the height
+    /// it took.
+    fn render_body(prompt: &ProtocolPrompt) -> (Vec<String>, f32) {
+        let ctx = egui::Context::default();
+        let mut height = 0.0;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_max_width(MAX_WIDTH);
+            prompt.body(ui);
+            height = ui.min_rect().height();
+        });
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_texts(&clipped.shape, &mut texts);
+        }
+        (texts, height)
+    }
+
+    #[test]
+    fn every_kind_of_requested_path_is_marked_and_a_plain_file_is_not() {
+        let p = prompt(ConsentProtocol::file_receive_kinds([
+            ("/home/u/dir", RequestedKind::Directory),
+            ("/home/u/link", RequestedKind::Symlink),
+            ("/home/u/file", RequestedKind::File),
+            ("/home/u/fifo", RequestedKind::Other),
+            ("/home/u/gone", RequestedKind::Skipped),
+            ("/home/u/huge", RequestedKind::TooLongToShow),
+        ]));
+
+        let (texts, _) = render_body(&p);
+
+        for wanted in [
+            "/home/u/dir",
+            "folder, and everything inside it",
+            "/home/u/link",
+            "symbolic link, sent as a link, not followed",
+            "/home/u/file",
+            "/home/u/fifo",
+            "not a regular file, skipped",
+            "/home/u/gone",
+            "not found or not allowed, skipped",
+            "/home/u/huge",
+            "too long to show in full, skipped",
+        ] {
+            assert!(texts.iter().any(|t| t == wanted), "missing {wanted:?}");
+        }
+        assert_eq!(
+            texts.iter().filter(|t| t.contains("skipped")).count(),
+            3,
+            "a plain file carries no marker"
+        );
+    }
+
+    #[test]
+    fn the_prompt_shows_the_path_it_was_given_and_never_a_tilde() {
+        let p = prompt(ConsentProtocol::file_receive_kinds([(
+            "/home/u/docs",
+            RequestedKind::Directory,
+        )]));
+
+        let (texts, _) = render_body(&p);
+
+        assert!(texts.iter().any(|t| t == "/home/u/docs"));
+        assert!(texts.iter().all(|t| !t.contains('~')));
+    }
+
+    #[test]
+    fn an_escaped_character_in_a_path_is_painted_as_its_escape() {
+        let p = prompt(ConsentProtocol::file_receive(["/a\u{202E}b"]));
+
+        let (texts, _) = render_body(&p);
+
+        assert!(texts.iter().any(|t| t == "/a\\u{202E}b"));
+    }
+
+    #[test]
+    fn the_prompt_says_how_many_paths_it_names() {
+        let many = prompt(ConsentProtocol::file_receive(["/a", "/b", "/c"]));
+        let one = prompt(ConsentProtocol::file_receive(["/a"]));
+
+        assert!(
+            render_body(&many).0.iter().any(|t| t.contains("3 paths")),
+            "plural"
+        );
+        assert!(
+            render_body(&one).0.iter().any(|t| t.contains("1 path,")),
+            "singular"
+        );
+    }
+
+    #[test]
+    fn a_long_list_is_held_to_a_bounded_height_in_a_scroll_area() {
+        let paths: Vec<String> = (0..1000).map(|n| format!("/home/u/file-{n}")).collect();
+        let long = prompt(ConsentProtocol::file_receive(&paths));
+        let short = prompt(ConsentProtocol::file_receive(["/home/u/file-0"]));
+
+        let (_, long_height) = render_body(&long);
+        let (_, short_height) = render_body(&short);
+
+        assert!(
+            long_height < LIST_MAX_HEIGHT + 100.0,
+            "the list grew to {long_height} points"
+        );
+        assert!(long_height > short_height, "the list fills its area");
     }
 
     #[test]

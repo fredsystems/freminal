@@ -22,8 +22,9 @@
 
 use std::collections::VecDeque;
 
-use freminal_common::buffer_states::file_transfer::{
-    FtError, FtName, FtQuiet, FtReply, FtStatus, SafeString,
+use freminal_common::buffer_states::{
+    consent::RequestedKind,
+    file_transfer::{FtError, FtName, FtQuiet, FtReply, FtStatus, SafeString},
 };
 
 use super::{
@@ -52,8 +53,9 @@ pub enum ListingStep {
 
 /// The requested paths of a session, until they have all been walked.
 struct Gather {
-    /// The requests not yet resolved, with their positions.
-    pending: VecDeque<(usize, FtName)>,
+    /// The requests not yet resolved, with their positions and the kind each
+    /// was shown to the user as.
+    pending: VecDeque<(usize, FtName, Option<RequestedKind>)>,
     /// Where `~` and relative names start; `None` when home is unknown.
     root: Option<DestinationRoot>,
     traversal: Traversal,
@@ -64,12 +66,15 @@ impl Gather {
     fn run(&mut self) -> Advance {
         let mut budget = StepBudget::new(FT_LISTING_STEPS_PER_PUMP);
         while !budget.is_spent() {
-            let Some((index, name)) = self.pending.pop_front() else {
+            let Some((index, name, shown)) = self.pending.pop_front() else {
                 break;
             };
             budget.spend();
             match resolve_request(&name, self.root.as_ref()) {
-                Ok(path) => self.traversal.add_root(index, path),
+                Ok(path) => match shown {
+                    Some(shown) => self.traversal.add_shown_root(index, path, shown),
+                    None => self.traversal.add_root(index, path),
+                },
                 Err(error) => {
                     tracing::debug!("OSC 5113 listing: a request was refused: {error:?}");
                     self.traversal.fail(index);
@@ -148,7 +153,7 @@ impl ListingJob {
         let mut pending = VecDeque::with_capacity(specs.len());
         for (index, spec) in specs.into_iter().enumerate() {
             fids.push(spec.file_id);
-            pending.push_back((index, spec.name));
+            pending.push_back((index, spec.name, spec.resolved.map(|found| found.kind)));
         }
         Self {
             id,

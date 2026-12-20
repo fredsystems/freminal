@@ -27,7 +27,7 @@ use freminal_common::{
     buffer_states::{
         consent::{
             ConsentAnswer, ConsentDecision, ConsentId, ConsentNotAsked, ConsentProtocol,
-            SessionChoice,
+            RequestedKind, SessionChoice, TransferDirection,
         },
         window_manipulation::WindowManipulation,
     },
@@ -487,10 +487,43 @@ fn a_receive_session_asks_once_all_announced_paths_arrived_naming_the_valid_ones
     };
     assert_eq!(
         *protocol,
-        ConsentProtocol::file_receive(["/home/u/a", "/home/u/c"]),
-        "the invalid name is not shown"
+        ConsentProtocol::file_receive_kinds([
+            ("/home/u/a", RequestedKind::Skipped),
+            ("/home/u/c", RequestedKind::Skipped)
+        ]),
+        "the invalid name is not shown, and neither path exists"
     );
     assert_silent(&mut rig, "");
+}
+
+#[test]
+fn a_receive_at_the_path_cap_asks_with_every_path_carried_in_full() {
+    let mut rig = Rig::asking();
+    rig.feed(&receive("r1", &MAX_FT_RECEIVE_SPECS.to_string(), 0));
+    let long = format!("/{}", "a".repeat(200));
+    for n in 0..MAX_FT_RECEIVE_SPECS {
+        rig.feed(&file("r1", &format!("f{n}"), &format!("{long}{n}")));
+    }
+
+    let commands = rig.window_commands();
+
+    assert_eq!(commands.len(), 1, "one prompt for the whole session");
+    let WindowManipulation::RequestConsent {
+        protocol:
+            ConsentProtocol::FileTransfer {
+                direction: TransferDirection::Receive(requested),
+            },
+        ..
+    } = &commands[0]
+    else {
+        panic!("not a receive request: {commands:?}");
+    };
+    assert_eq!(requested.paths().len(), MAX_FT_RECEIVE_SPECS);
+    assert_eq!(requested.overflow(), 0, "nothing is left out of the prompt");
+    assert_eq!(
+        requested.paths()[MAX_FT_RECEIVE_SPECS - 1].path().as_str(),
+        format!("{long}{}", MAX_FT_RECEIVE_SPECS - 1)
+    );
 }
 
 #[test]
@@ -3487,6 +3520,8 @@ mod listing {
         time::{Duration, UNIX_EPOCH},
     };
 
+    use freminal_common::buffer_states::file_transfer::MAX_FT_PATH_BYTES;
+
     use super::*;
 
     const TOO_MANY_FILES: &str = "EINVAL:Too many files";
@@ -4150,5 +4185,170 @@ mod listing {
         assert_eq!(got.len(), 3, "OK, one entry, and the end");
         assert!(is_entry(&got[1]));
         assert_eq!(text(&got[2]), done("r1", &home));
+    }
+
+    /// Announce receive session `id` for `paths` and return the protocol the
+    /// consent request carries, without answering it.
+    fn asked_protocol(rig: &mut Rig, id: &str, paths: &[&str]) -> (ConsentId, ConsentProtocol) {
+        rig.feed(&receive(id, &paths.len().to_string(), 0));
+        for (n, path) in paths.iter().enumerate() {
+            rig.feed(&file(id, &format!("f{}", n + 1), path));
+        }
+        let commands = rig.window_commands();
+        assert_eq!(commands.len(), 1, "{commands:?}");
+        let WindowManipulation::RequestConsent { id, protocol, .. } = &commands[0] else {
+            panic!("not a consent request: {commands:?}");
+        };
+        (*id, protocol.clone())
+    }
+
+    #[test]
+    fn the_consent_request_carries_each_resolved_path_with_what_it_is() {
+        let mut rig = Rig::asking();
+        let home = rig.home().to_path_buf();
+        fs::create_dir(home.join("dir")).unwrap_or_else(|error| panic!("dir: {error}"));
+        write_file(&home.join("file"), b"x");
+        symlink("file", home.join("link")).unwrap_or_else(|error| panic!("symlink: {error}"));
+        let _socket = std::os::unix::net::UnixListener::bind(home.join("sock"))
+            .unwrap_or_else(|error| panic!("socket: {error}"));
+        let at = |name: &str| format!("{}/{name}", home.display());
+
+        let (_, protocol) = asked_protocol(
+            &mut rig,
+            "r1",
+            &["~", "~/dir", "dir/../file", "~/link", "~/sock", "~/missing"],
+        );
+
+        let home_text = home.to_str().unwrap_or_else(|| panic!("UTF-8 home"));
+        assert_eq!(
+            protocol,
+            ConsentProtocol::file_receive_kinds([
+                (home_text, RequestedKind::Directory),
+                (at("dir").as_str(), RequestedKind::Directory),
+                (at("file").as_str(), RequestedKind::File),
+                (at("link").as_str(), RequestedKind::Symlink),
+                (at("sock").as_str(), RequestedKind::Other),
+                (at("missing").as_str(), RequestedKind::Skipped),
+            ]),
+            "every path is the resolved absolute one, with `~` expanded and `..` removed"
+        );
+    }
+
+    #[test]
+    fn a_refused_or_unresolvable_name_is_shown_as_written_and_skipped() {
+        let mut rig = Rig::asking();
+
+        let (_, protocol) = asked_protocol(&mut rig, "r1", &["/proc/self/mem"]);
+
+        assert_eq!(
+            protocol,
+            ConsentProtocol::file_receive_kinds([("/proc/self/mem", RequestedKind::Skipped)])
+        );
+    }
+
+    /// The path-kind changes the listing refuses, as the function that makes
+    /// the change.
+    fn replace_with_directory(path: &Path) {
+        fs::remove_file(path).unwrap_or_else(|error| panic!("remove: {error}"));
+        fs::create_dir(path).unwrap_or_else(|error| panic!("dir: {error}"));
+    }
+
+    fn replace_with_symlink(path: &Path) {
+        fs::remove_file(path).unwrap_or_else(|error| panic!("remove: {error}"));
+        symlink("b", path).unwrap_or_else(|error| panic!("symlink: {error}"));
+    }
+
+    #[test]
+    fn a_path_that_changed_kind_after_consent_is_refused_and_the_rest_is_listed() {
+        for change in [replace_with_directory, replace_with_symlink] {
+            let mut rig = Rig::asking();
+            let home = rig.home().to_path_buf();
+            write_file(&home.join("a"), b"1");
+            write_file(&home.join("b"), b"2");
+            let (id, protocol) = asked_protocol(&mut rig, "r1", &["~/a", "~/b"]);
+            assert_eq!(
+                protocol,
+                ConsentProtocol::file_receive_kinds([
+                    (format!("{}/a", home.display()), RequestedKind::File),
+                    (format!("{}/b", home.display()), RequestedKind::File),
+                ])
+            );
+
+            change(&home.join("a"));
+            rig.answer(id, ConsentDecision::Allowed);
+            let got: Vec<String> = rig.replies().iter().map(|raw| text(raw)).collect();
+
+            assert_eq!(got.len(), 4, "OK, the refusal, one entry, the end: {got:?}");
+            assert_eq!(got[0], status("r1", None, "OK"));
+            assert_eq!(got[1], status("r1", Some("f1"), NOT_FOUND));
+            assert!(is_entry(got[2].as_bytes()));
+            assert!(
+                pairs(got[2].as_bytes()).contains(&("fid".to_owned(), "f2".to_owned())),
+                "the unchanged path is listed under its own fid"
+            );
+            assert_eq!(got[3], done("r1", &home));
+        }
+    }
+
+    #[test]
+    fn an_existing_path_too_long_to_show_in_full_is_marked_and_refused_at_listing() {
+        let mut rig = Rig::asking();
+        let home = rig.home().to_path_buf();
+        // Nineteen components of 200 escape characters: about 3,800 bytes,
+        // each shown as eight, so far past what the prompt will show.
+        let component = "\x1b".repeat(200);
+        let relative = vec![component; 19].join("/");
+        let on_disk = home.join(&relative);
+        fs::create_dir_all(on_disk.parent().unwrap_or_else(|| panic!("a parent")))
+            .unwrap_or_else(|error| panic!("dirs: {error}"));
+        write_file(&on_disk, b"x");
+        write_file(&home.join("b"), b"2");
+
+        let (id, protocol) = asked_protocol(&mut rig, "r1", &[&format!("~/{relative}"), "~/b"]);
+
+        let ConsentProtocol::FileTransfer {
+            direction: TransferDirection::Receive(requested),
+        } = &protocol
+        else {
+            panic!("not a receive request: {protocol:?}");
+        };
+        let first = &requested.paths()[0];
+        assert_eq!(first.kind(), RequestedKind::TooLongToShow);
+        assert!(first.path().as_str().len() <= MAX_FT_PATH_BYTES + '…'.len_utf8());
+        assert_eq!(requested.paths()[1].kind(), RequestedKind::File);
+
+        rig.answer(id, ConsentDecision::Allowed);
+        let got: Vec<String> = rig.replies().iter().map(|raw| text(raw)).collect();
+
+        assert_eq!(got.len(), 4, "OK, the refusal, one entry, the end: {got:?}");
+        assert_eq!(got[1], status("r1", Some("f1"), NOT_FOUND));
+        assert!(is_entry(got[2].as_bytes()));
+    }
+
+    #[test]
+    fn a_path_missing_at_consent_that_exists_later_is_refused() {
+        let mut rig = Rig::asking();
+        let home = rig.home().to_path_buf();
+        let (id, protocol) = asked_protocol(&mut rig, "r1", &["~/late"]);
+        assert_eq!(
+            protocol,
+            ConsentProtocol::file_receive_kinds([(
+                format!("{}/late", home.display()),
+                RequestedKind::Skipped
+            )])
+        );
+
+        write_file(&home.join("late"), b"x");
+        rig.answer(id, ConsentDecision::Allowed);
+        let got: Vec<String> = rig.replies().iter().map(|raw| text(raw)).collect();
+
+        assert_eq!(
+            got,
+            [
+                status("r1", None, "OK"),
+                status("r1", Some("f1"), NOT_FOUND),
+                done("r1", &home)
+            ]
+        );
     }
 }

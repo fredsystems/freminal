@@ -34,7 +34,10 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use conv2::ValueFrom;
-use freminal_common::buffer_states::file_transfer::{FtError, FtFileType, FtName};
+use freminal_common::buffer_states::{
+    consent::{PathFit, RequestedKind, ShownPath},
+    file_transfer::{FtError, FtFileType, FtName, MAX_FT_PATH_BYTES},
+};
 
 use super::super::host_fs::is_refused_kitty_path;
 use super::fs_write::{DestinationRoot, lexical_target};
@@ -155,6 +158,78 @@ pub fn resolve_request(name: &FtName, root: Option<&DestinationRoot>) -> Result<
         return Err(FtError::PathRefused);
     }
     Ok(path)
+}
+
+/// What a requested name resolved to and what was there when it was looked at:
+/// what the consent prompt shows, and what the listing later checks again.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ResolvedRequest {
+    /// The resolved absolute path as it travels on the wire. When the name
+    /// could not be resolved this is the name as the client wrote it.
+    pub shown: String,
+    /// What was there.
+    pub kind: RequestedKind,
+}
+
+impl std::fmt::Debug for ResolvedRequest {
+    /// The kind only: `shown` is a local path.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedRequest")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The kind of requested path a listed `kind` is.
+const fn requested_kind(kind: FtFileType) -> RequestedKind {
+    match kind {
+        FtFileType::Directory => RequestedKind::Directory,
+        FtFileType::Symlink => RequestedKind::Symlink,
+        FtFileType::Regular | FtFileType::Link => RequestedKind::File,
+    }
+}
+
+/// Resolve `name` the way the listing will and look at what is there, without
+/// following a symlink. `None` for a name that is absent or invalid: there is
+/// nothing to show, and nothing will be read.
+///
+/// A name that cannot be resolved, a path that is not there, one with no wire
+/// form or longer than [`MAX_FT_PATH_BYTES`] as a wire path is
+/// [`RequestedKind::Skipped`]; so is one the listing would not send. In those
+/// cases the name as written is what is shown.
+pub fn look_at_request(name: &FtName, root: Option<&DestinationRoot>) -> Option<ResolvedRequest> {
+    let mut found = look_at_valid(name, root)?;
+    // A path whose escaped form cannot be shown in full is never read: the
+    // listing compares against this kind and refuses it.
+    if ShownPath::new(&found.shown).fit() == PathFit::Cut {
+        found.kind = RequestedKind::TooLongToShow;
+    }
+    Some(found)
+}
+
+/// [`look_at_request`] before the check that the path can be shown in full.
+fn look_at_valid(name: &FtName, root: Option<&DestinationRoot>) -> Option<ResolvedRequest> {
+    let FtName::Valid(text) = name else {
+        return None;
+    };
+    let skipped = || ResolvedRequest {
+        shown: text.clone(),
+        kind: RequestedKind::Skipped,
+    };
+    let Ok(path) = resolve_request(name, root) else {
+        return Some(skipped());
+    };
+    let Some(shown) = wire_path(&path).filter(|wire| wire.len() <= MAX_FT_PATH_BYTES) else {
+        return Some(skipped());
+    };
+    let kind = match fs::symlink_metadata(&path) {
+        Ok(metadata) => kind_of(&metadata).map_or(RequestedKind::Other, requested_kind),
+        Err(error) => {
+            tracing::debug!("OSC 5113 request: stat failed: {:?}", error.kind());
+            RequestedKind::Skipped
+        }
+    };
+    Some(ResolvedRequest { shown, kind })
 }
 
 /// Whether the directory part of `path`, with symlinks resolved, puts the
@@ -458,8 +533,9 @@ struct Frame {
 /// A resumable, bounded, depth-first walk of the requested paths.
 pub struct Traversal {
     limits: ListingLimits,
-    /// Requested paths not yet started, in request order.
-    roots: VecDeque<(usize, PathBuf)>,
+    /// Requested paths not yet started, in request order, with the kind each
+    /// was shown to the user as (`None` when nothing was shown).
+    roots: VecDeque<(usize, PathBuf, Option<RequestedKind>)>,
     /// The directories being walked, outermost first.
     stack: Vec<Frame>,
     entries: Vec<ListedEntry>,
@@ -493,7 +569,14 @@ impl Traversal {
 
     /// Walk `path` for requested path `spec` after the ones already added.
     pub fn add_root(&mut self, spec: usize, path: PathBuf) {
-        self.roots.push_back((spec, path));
+        self.roots.push_back((spec, path, None));
+    }
+
+    /// Walk `path` for requested path `spec` after the ones already added,
+    /// but only if it is still `shown`, the kind the user was told it was when
+    /// asked: a path that has become something else is not listed.
+    pub fn add_shown_root(&mut self, spec: usize, path: PathBuf, shown: RequestedKind) {
+        self.roots.push_back((spec, path, Some(shown)));
     }
 
     /// Requested path `spec` cannot be listed.
@@ -511,10 +594,13 @@ impl Traversal {
                 return Advance::Yielded;
             }
             if self.stack.is_empty() {
-                let Some((spec, path)) = self.roots.pop_front() else {
+                let Some((spec, path, shown)) = self.roots.pop_front() else {
                     return Advance::Finished;
                 };
-                if matches!(self.visit(path, spec, None, budget), Err(Skip::Unavailable)) {
+                if matches!(
+                    self.visit(path, spec, None, shown, budget),
+                    Err(Skip::Unavailable)
+                ) {
                     self.failed.push(spec);
                 }
             } else {
@@ -576,15 +662,19 @@ impl Traversal {
         frame.next += 1;
         self.pending_names = self.pending_names.saturating_sub(1);
         // A child that is not listed is not an error of the walk.
-        let _ = self.visit(child, spec, Some(directory), budget);
+        let _ = self.visit(child, spec, Some(directory), None, budget);
     }
 
     /// List `path`, and start walking it when it is a directory.
+    ///
+    /// `shown` is the kind the user was told `path` is; when it is given and
+    /// `path` is something else now, nothing is listed.
     fn visit(
         &mut self,
         path: PathBuf,
         spec: usize,
         parent: Option<usize>,
+        shown: Option<RequestedKind>,
         budget: &mut StepBudget,
     ) -> Result<(), Skip> {
         if is_refused_kitty_path(&path) {
@@ -599,6 +689,10 @@ impl Traversal {
             tracing::debug!("OSC 5113 listing: not a file, directory or link; skipped");
             return Err(Skip::Unavailable);
         };
+        if shown.is_some_and(|shown| shown != requested_kind(kind)) {
+            tracing::debug!("OSC 5113 listing: a path changed kind since it was shown; skipped");
+            return Err(Skip::Unavailable);
+        }
         if wire_path(&path).is_none() {
             tracing::debug!("OSC 5113 listing: a path with no wire form; skipped");
             return Err(Skip::Unavailable);
@@ -1135,6 +1229,108 @@ mod tests {
 
         assert!(listing.entries.is_empty());
         assert_eq!(listing.failed, [0]);
+    }
+
+    // ── looking at requests before asking ───────────────────────────────────
+
+    #[cfg(unix)]
+    fn look(home: &tempfile::TempDir, name: &str) -> Option<ResolvedRequest> {
+        look_at_request(&FtName::Valid(name.to_owned()), Some(&root_of(home)))
+    }
+
+    #[test]
+    fn a_name_that_is_absent_or_invalid_has_nothing_to_show() {
+        let home = tempdir().expect("home");
+        let root = root_of(&home);
+
+        assert_eq!(look_at_request(&FtName::Absent, Some(&root)), None);
+        assert_eq!(look_at_request(&FtName::Invalid, Some(&root)), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn each_kind_of_thing_is_named_by_its_resolved_wire_path() {
+        let home = tempdir().expect("home");
+        fs::create_dir(home.path().join("d")).expect("dir");
+        fs::write(home.path().join("f"), b"x").expect("file");
+        std::os::unix::fs::symlink("f", home.path().join("l")).expect("symlink");
+        nix::unistd::mkfifo(&home.path().join("p"), nix::sys::stat::Mode::S_IRWXU).expect("fifo");
+        let base = home.path().to_str().expect("UTF-8").to_owned();
+
+        for (name, tail, kind) in [
+            ("~/d", "d", RequestedKind::Directory),
+            ("f", "f", RequestedKind::File),
+            ("~/l", "l", RequestedKind::Symlink),
+            ("~/p", "p", RequestedKind::Other),
+            ("~/gone", "gone", RequestedKind::Skipped),
+        ] {
+            assert_eq!(
+                look(&home, name),
+                Some(ResolvedRequest {
+                    shown: format!("{base}/{tail}"),
+                    kind,
+                }),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_refused_name_is_shown_as_written_and_skipped() {
+        let home = tempdir().expect("home");
+
+        assert_eq!(
+            look(&home, "/proc/self/mem"),
+            Some(ResolvedRequest {
+                shown: "/proc/self/mem".to_owned(),
+                kind: RequestedKind::Skipped,
+            })
+        );
+    }
+
+    #[test]
+    fn a_name_too_long_to_show_escaped_is_too_long_to_show_even_when_it_exists() {
+        let home = tempdir().expect("home");
+        let component = "\x1b".repeat(200);
+        let name = vec![component; 3].join("/");
+        let on_disk = home.path().join(&name);
+        fs::create_dir_all(on_disk.parent().expect("parent")).expect("dirs");
+        fs::write(&on_disk, b"x").expect("file");
+
+        let found = look_at_request(&FtName::Valid(name), Some(&root_of(&home))).expect("looked");
+
+        assert_eq!(found.kind, RequestedKind::TooLongToShow);
+    }
+
+    #[test]
+    fn the_debug_form_of_a_looked_at_request_names_no_path() {
+        let request = ResolvedRequest {
+            shown: "/secret/place".to_owned(),
+            kind: RequestedKind::File,
+        };
+
+        assert!(!format!("{request:?}").contains("secret"));
+    }
+
+    #[test]
+    fn a_root_that_is_no_longer_what_it_was_shown_as_is_not_listed() {
+        let home = tempdir().expect("home");
+        let file = home.path().join("f");
+        let dir = home.path().join("d");
+        fs::write(&file, b"x").expect("file");
+        fs::create_dir(&dir).expect("dir");
+        let mut traversal = Traversal::new(ListingLimits::default());
+        traversal.add_shown_root(0, file.clone(), RequestedKind::Directory);
+        traversal.add_shown_root(1, dir, RequestedKind::Directory);
+        traversal.add_shown_root(2, file, RequestedKind::File);
+
+        let mut budget = StepBudget::new(usize::MAX);
+        assert_eq!(traversal.advance(&mut budget), Advance::Finished);
+        let listing = traversal.finish();
+
+        assert_eq!(listing.failed, [0], "a file shown as a directory");
+        assert_eq!(names(&listing), ["d", "f"]);
     }
 
     #[test]

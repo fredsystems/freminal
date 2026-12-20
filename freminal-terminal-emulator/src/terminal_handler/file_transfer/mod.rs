@@ -49,9 +49,7 @@ use bypass::{BypassOutcome, check_bypass};
 use freminal_common::{
     buffer_states::{
         consent::{ConsentDecision, ConsentId, ConsentProtocol, SessionChoice},
-        file_transfer::{
-            FtAction, FtCommand, FtError, FtName, FtQuiet, FtReply, FtStatus, SafeString,
-        },
+        file_transfer::{FtAction, FtCommand, FtError, FtQuiet, FtReply, FtStatus, SafeString},
         window_manipulation::WindowManipulation,
     },
     config::FileTransferPassword,
@@ -630,16 +628,21 @@ impl FileTransfers {
         let Some(session) = self.sessions.get_mut(pos) else {
             return;
         };
+        // Resolve and look at every path now, as the listing will, so the
+        // prompt shows what will be read and the listing can tell when a path
+        // has become something else since.
+        session.resolve_specs(resolve_root(self.fixed_root.as_ref()).as_ref());
         if session.prompt == PromptRule::Bypassed {
             begin_accepted(ctx, session, self.fixed_root.as_ref(), self.listing_limits);
             return;
         }
         let specs = session.take_specs();
-        let protocol =
-            ConsentProtocol::file_receive(specs.iter().filter_map(|spec| match &spec.name {
-                FtName::Valid(path) => Some(path.as_str()),
-                FtName::Absent | FtName::Invalid => None,
-            }));
+        let protocol = ConsentProtocol::file_receive_kinds(
+            specs
+                .iter()
+                .filter_map(|spec| spec.resolved.as_ref())
+                .map(|resolved| (resolved.shown.as_str(), resolved.kind)),
+        );
         match ctx.ask_user(session.key, session.quiet, &session.id, protocol) {
             Some(consent) => session.state = SessionState::AwaitingConsent { consent, specs },
             None => {
