@@ -290,6 +290,7 @@ fn record_daemon_state(
     daemon: &std::cell::Cell<LinuxDaemon>,
     new: LinuxDaemon,
     config: &freminal_common::config::Config,
+    clipboard: crate::gui::host_capabilities::ClipboardBackend,
 ) -> Option<freminal_common::host_capabilities::HostCapabilities> {
     let old = daemon.replace(new);
     if old == new {
@@ -302,7 +303,7 @@ fn record_daemon_state(
              the toast leg"
         );
     }
-    crate::gui::host_capabilities::daemon_state_change(config, old, new)
+    crate::gui::host_capabilities::daemon_state_change(config, old, new, clipboard)
 }
 
 /// Hand the events the Linux/BSD desktop-notification service queued to the
@@ -318,6 +319,7 @@ fn deliver_system_events(
     events: Vec<SystemNotifyEvent>,
     daemon: &std::cell::Cell<LinuxDaemon>,
     config: &freminal_common::config::Config,
+    clipboard: crate::gui::host_capabilities::ClipboardBackend,
     registry: &mut Osc99Registry,
     sink: &mut Osc99EffectSink<'_>,
     mut broadcast: impl FnMut(freminal_common::host_capabilities::HostCapabilities),
@@ -346,9 +348,12 @@ fn deliver_system_events(
                     sound = ?capabilities.sound,
                     "notification daemon capabilities"
                 );
-                if let Some(changed) =
-                    record_daemon_state(daemon, LinuxDaemon::Available(capabilities), config)
-                {
+                if let Some(changed) = record_daemon_state(
+                    daemon,
+                    LinuxDaemon::Available(capabilities),
+                    config,
+                    clipboard,
+                ) {
                     broadcast(changed);
                 }
                 continue;
@@ -356,7 +361,8 @@ fn deliver_system_events(
             SystemNotifyEvent::Unavailable => {
                 // The service already logged why; `record_daemon_state` logs
                 // the consequence.
-                if let Some(changed) = record_daemon_state(daemon, LinuxDaemon::Unavailable, config)
+                if let Some(changed) =
+                    record_daemon_state(daemon, LinuxDaemon::Unavailable, config, clipboard)
                 {
                     broadcast(changed);
                 }
@@ -640,6 +646,7 @@ impl FreminalGui {
                 events,
                 &self.osc99_daemon,
                 &self.config,
+                self.clipboard_backend.get(),
                 &mut registry,
                 sink,
                 |capabilities| self.broadcast_host_capabilities(capabilities, Some(current)),
@@ -1276,6 +1283,7 @@ mod tests {
         use freminal_common::config::Config;
 
         use super::*;
+        use crate::gui::host_capabilities::ClipboardBackend;
         use crate::gui::osc99::Osc99Leg;
         use freminal_common::host_capabilities::HostCapabilities;
         use freminal_notify::test_support::RecordedShowAnswer;
@@ -1396,9 +1404,17 @@ mod tests {
         ) -> (Vec<HostCapabilities>, Vec<Osc99Origin>) {
             let mut broadcasts = Vec::new();
             let ((), focus) = rig.run(|registry, _, sink| {
-                deliver_system_events(events, daemon, config, registry, sink, |capabilities| {
-                    broadcasts.push(capabilities);
-                });
+                deliver_system_events(
+                    events,
+                    daemon,
+                    config,
+                    ClipboardBackend::default(),
+                    registry,
+                    sink,
+                    |capabilities| {
+                        broadcasts.push(capabilities);
+                    },
+                );
             });
             (broadcasts, focus)
         }
@@ -1501,7 +1517,8 @@ mod tests {
                 broadcasts,
                 [crate::gui::host_capabilities::host_capabilities(
                     &config,
-                    LinuxDaemon::Available(no_actions)
+                    LinuxDaemon::Available(no_actions),
+                    ClipboardBackend::default()
                 )]
             );
         }

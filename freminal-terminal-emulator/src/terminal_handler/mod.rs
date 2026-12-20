@@ -44,6 +44,7 @@ use freminal_common::{
         modes::lnm::Lnm,
         modes::meta_sends_eighth_bit::MetaSendsEighthBit,
         modes::numlock_overrides_keypad::NumLockOverridesKeypad,
+        modes::paste_events::PasteEvents,
         modes::private_color_registers::PrivateColorRegisters,
         modes::reverse_wrap_around::ReverseWrapAround,
         modes::s8c1t::S8c1t,
@@ -94,6 +95,23 @@ mod graphics_kitty;
 mod graphics_sixel;
 mod input_reporting_reset;
 pub use input_reporting_reset::InputReportingReset;
+mod kitty_clipboard;
+use kitty_clipboard::KittyClipboardWrite;
+mod kitty_clipboard_read;
+mod kitty_clipboard_status;
+pub use kitty_clipboard_status::{
+    MAX_QUEUED_KITTY_CLIPBOARD_STATUSES, MAX_STATUSES_BEHIND_A_STREAM,
+};
+mod kitty_paste_event;
+pub use kitty_clipboard::{
+    MAX_KITTY_CLIPBOARD_MIME_BYTES, MAX_KITTY_CLIPBOARD_WRITE_BYTES,
+    MAX_KITTY_CLIPBOARD_WRITE_TYPES, is_text_plain_spelling,
+};
+use kitty_clipboard_read::KittyClipboardReads;
+pub use kitty_clipboard_read::{
+    KITTY_CLIPBOARD_DATA_CHUNK_BYTES, MAX_KITTY_CLIPBOARD_ALLOWED_PASSWORDS,
+    MAX_KITTY_CLIPBOARD_READ_TYPES,
+};
 mod kitty_keyboard_stack;
 mod kitty_placement_size;
 mod multi_cursor;
@@ -420,6 +438,11 @@ pub struct TerminalHandler {
     /// resize, allowing the application to receive resize events in the input
     /// stream instead of relying on `SIGWINCH`.
     in_band_resize_enabled: InBandResizeMode,
+    /// Whether paste events (`?5522`) are on.
+    ///
+    /// When set, a paste is reported to the application as a kitty clipboard
+    /// listing instead of being typed. The GUI reads it from the snapshot.
+    paste_events: PasteEvents,
     /// Whether Sixel Display Mode (DECSDM `?80`) is active.
     ///
     /// When set (`CSI ? 80 h`), Sixel images are placed at the cursor position
@@ -512,6 +535,19 @@ pub struct TerminalHandler {
     /// Terminal-scoped and not reset: a transfer is not screen state, so RIS
     /// and DECSTR leave it running.
     paced_replies: PacedReplies,
+    /// The kitty clipboard write (`OSC 5522`) being collected, if any.
+    ///
+    /// Terminal-scoped, not [`ScreenScoped`]. RIS drops a write in flight
+    /// without an answer, as it does the other in-flight transfers; DECSTR
+    /// keeps it, as it keeps them.
+    kitty_clipboard_write: KittyClipboardWrite,
+    /// The kitty clipboard read (`OSC 5522`) in flight, if any, and the
+    /// passwords the user allowed for the rest of the pane's life.
+    ///
+    /// Terminal-scoped and not reset: RIS and DECSTR leave a read running, as
+    /// they leave the consent request and paced stream it rests on, and the
+    /// allow-list is never cleared by a reset or persisted.
+    kitty_clipboard_reads: KittyClipboardReads,
 }
 
 impl TerminalHandler {
@@ -546,7 +582,23 @@ impl TerminalHandler {
     /// The receipt names the owner and the answer; an id that is not
     /// pending (unknown, already answered or withdrawn) is ignored.
     pub fn deliver_consent(&mut self, id: ConsentId, answer: ConsentAnswer) -> ConsentReceipt {
-        self.consent_requests.deliver(id, answer)
+        let receipt = self.consent_requests.deliver(id, answer);
+        // A kitty clipboard read carries on, or is refused, as soon as its
+        // answer arrives; the receipt is returned either way.
+        match receipt {
+            ConsentReceipt::Delivered {
+                owner: ProtocolOwner::KittyClipboard(key),
+                decision,
+            } => self.settle_kitty_clipboard_consent(key, ConsentAnswer::Decided(decision)),
+            ConsentReceipt::NotAsked {
+                owner: ProtocolOwner::KittyClipboard(key),
+                reason,
+            } => self.settle_kitty_clipboard_consent(key, ConsentAnswer::NotAsked(reason)),
+            ConsentReceipt::Delivered { .. }
+            | ConsentReceipt::NotAsked { .. }
+            | ConsentReceipt::Ignored => {}
+        }
+        receipt
     }
 
     /// Create a new terminal handler with the specified dimensions
@@ -597,6 +649,7 @@ impl TerminalHandler {
             modify_other_keys_level: 0,
             application_escape_key: ApplicationEscapeKey::Reset,
             in_band_resize_enabled: InBandResizeMode::Reset,
+            paste_events: PasteEvents::Disabled,
             sixel_display_mode: Decsdm::ScrollingMode,
             private_color_registers: PrivateColorRegisters::Private,
             nrc_mode: Decnrcm::NrcDisabled,
@@ -612,6 +665,8 @@ impl TerminalHandler {
             multi_cursor: multi_cursor::MultiCursorState::default(),
             consent_requests: ConsentRequests::new(),
             paced_replies: PacedReplies::new(),
+            kitty_clipboard_write: KittyClipboardWrite::default(),
+            kitty_clipboard_reads: KittyClipboardReads::default(),
         }
     }
 
@@ -1278,6 +1333,12 @@ impl TerminalHandler {
     #[must_use]
     pub const fn application_escape_key(&self) -> ApplicationEscapeKey {
         self.application_escape_key
+    }
+
+    /// Return the paste events mode (`?5522`) state.
+    #[must_use]
+    pub const fn paste_events(&self) -> PasteEvents {
+        self.paste_events
     }
 
     /// Returns the currently active Kitty keyboard protocol flags.
@@ -2061,6 +2122,21 @@ impl TerminalHandler {
                     self.write_csi_response(&ApplicationEscapeKey::Set.report(Some(mode)));
                 }
 
+                // ── Paste events (?5522) ──────────────────────────────
+                Mode::PasteEvents(PasteEvents::Enabled) => {
+                    self.paste_events = PasteEvents::Enabled;
+                }
+                Mode::PasteEvents(PasteEvents::Disabled) => {
+                    self.paste_events = PasteEvents::Disabled;
+                    // A program that turned paste events off no longer expects
+                    // a paste's password to be used, so none stays live and no
+                    // paste event is left waiting to be sent.
+                    self.kitty_clipboard_reads.paste_tokens.clear();
+                }
+                Mode::PasteEvents(PasteEvents::Query) => {
+                    self.write_csi_response(&self.paste_events.report(None));
+                }
+
                 // ── In-Band Resize Notifications (?2048) ──────────────
                 Mode::InBandResizeMode(InBandResizeMode::Set) => {
                     self.in_band_resize_enabled = InBandResizeMode::Set;
@@ -2333,6 +2409,7 @@ mod tests {
     use freminal_common::buffer_states::charset::{CharacterSet, CharsetSlot};
     use freminal_common::buffer_states::osc_color::{ColorRequest, PaletteColorOp, PaletteReset};
     use freminal_common::buffer_states::row_number::RowNumber;
+    use freminal_common::buffer_states::window_manipulation::{Osc52Payload, Osc52Selection};
 
     /// OSC 4 set of one palette entry.
     fn set_palette_osc(index: u8, r: u8, g: u8, b: u8) -> AnsiOscType {
@@ -2883,13 +2960,13 @@ mod tests {
     fn handle_osc_set_clipboard_pushes_window_command() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&AnsiOscType::SetClipboard(
-            "c".to_string(),
-            "hello world".to_string(),
+            Osc52Selection::Clipboard,
+            Osc52Payload::new(b"hello world".to_vec()),
         ));
         let cmds = handler.take_window_commands();
         assert_eq!(cmds.len(), 1);
         assert!(
-            matches!(&cmds[0], WindowManipulation::SetClipboard(sel, content) if sel == "c" && content == "hello world")
+            matches!(&cmds[0], WindowManipulation::SetClipboard(Osc52Selection::Clipboard, content) if content.as_slice() == b"hello world")
         );
     }
 
@@ -2902,19 +2979,20 @@ mod tests {
             clipboard_read: ClipboardRead::Allowed,
             ..HostCapabilities::default()
         });
-        handler.handle_osc(&AnsiOscType::QueryClipboard("c".to_string()));
+        handler.handle_osc(&AnsiOscType::QueryClipboard(Osc52Selection::Clipboard));
         let cmds = handler.take_window_commands();
-        assert_eq!(cmds.len(), 1);
-        assert!(matches!(
-            &cmds[0],
-            WindowManipulation::QueryClipboard(sel) if sel == "c"
-        ));
+        assert_eq!(
+            cmds,
+            vec![WindowManipulation::QueryClipboard(
+                Osc52Selection::Clipboard
+            )]
+        );
     }
 
     #[test]
     fn handle_osc_query_clipboard_is_denied_by_default_and_the_gui_is_only_notified() {
         let mut handler = TerminalHandler::new(80, 24);
-        handler.handle_osc(&AnsiOscType::QueryClipboard("c".to_string()));
+        handler.handle_osc(&AnsiOscType::QueryClipboard(Osc52Selection::Clipboard));
         assert_eq!(
             handler.take_window_commands(),
             vec![WindowManipulation::ClipboardReadDenied]
@@ -2925,13 +3003,13 @@ mod tests {
     fn handle_osc_set_clipboard_primary_selection() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&AnsiOscType::SetClipboard(
-            "p".to_string(),
-            "primary text".to_string(),
+            Osc52Selection::Primary,
+            Osc52Payload::new(b"primary text".to_vec()),
         ));
         let cmds = handler.take_window_commands();
         assert_eq!(cmds.len(), 1);
         assert!(
-            matches!(&cmds[0], WindowManipulation::SetClipboard(sel, content) if sel == "p" && content == "primary text")
+            matches!(&cmds[0], WindowManipulation::SetClipboard(Osc52Selection::Primary, content) if content.as_slice() == b"primary text")
         );
     }
 
@@ -2939,10 +3017,10 @@ mod tests {
     fn handle_osc_clipboard_commands_are_drained_by_take() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&AnsiOscType::SetClipboard(
-            "c".to_string(),
-            "first".to_string(),
+            Osc52Selection::Clipboard,
+            Osc52Payload::new(b"first".to_vec()),
         ));
-        handler.handle_osc(&AnsiOscType::QueryClipboard("s".to_string()));
+        handler.handle_osc(&AnsiOscType::QueryClipboard(Osc52Selection::Clipboard));
         let cmds = handler.take_window_commands();
         assert_eq!(cmds.len(), 2);
 

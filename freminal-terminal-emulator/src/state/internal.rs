@@ -549,6 +549,7 @@ impl TerminalState {
             | Mode::UnknownQuery { .. }
             | Mode::ApplicationEscapeKey(_)
             | Mode::InBandResizeMode(_)
+            | Mode::PasteEvents(_)
             | Mode::GraphemeClustering(_)
             | Mode::Decsdm(_)
             | Mode::Decnrcm(_)
@@ -808,6 +809,24 @@ impl TerminalState {
             ..TerminalModes::default()
         };
         self.vt52_saved_input_modes = None;
+    }
+
+    /// Route the settled consent request `id` to its owner, and move the
+    /// window commands the owner queued in answer (a permitted kitty clipboard
+    /// read goes to the GUI) to the shared queue the GUI drains.
+    ///
+    /// The handler's own queue is otherwise emptied only after incoming data,
+    /// so without this a command queued by an answer would wait for the next
+    /// byte of output.
+    pub fn deliver_consent(
+        &mut self,
+        id: freminal_common::buffer_states::consent::ConsentId,
+        answer: freminal_common::buffer_states::consent::ConsentAnswer,
+    ) -> crate::terminal_handler::ConsentReceipt {
+        let receipt = self.handler.deliver_consent(id, answer);
+        self.window_commands
+            .extend(self.handler.take_window_commands());
+        receipt
     }
 
     /// Process one chunk of raw PTY bytes through the full terminal pipeline.
@@ -1970,10 +1989,10 @@ mod payload_free_logs {
     use crate::log_capture::capture;
     use freminal_common::base64;
     use freminal_common::host_capabilities::{
-        ClipboardRead, CommandEndModeReset, HostCapabilities, KittyFileTransmission,
-        Osc99ActivationReport, Osc99AutoExpiry, Osc99BodySupport, Osc99ButtonSupport,
-        Osc99CloseEvents, Osc99Features, Osc99FocusSupport, Osc99IconSupport, Osc99SoundNames,
-        Osc99Support, Osc99UrgencySupport,
+        ClipboardRead, CommandEndModeReset, HostCapabilities, KittyClipboardSupport,
+        KittyFileTransmission, Osc99ActivationReport, Osc99AutoExpiry, Osc99BodySupport,
+        Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport, Osc99IconSupport,
+        Osc99SoundNames, Osc99Support, Osc99UrgencySupport,
     };
     use freminal_common::pty_write::PtyWrite;
 
@@ -2028,6 +2047,7 @@ mod payload_free_logs {
                 kitty_file_transmission: KittyFileTransmission::Refused,
                 clipboard_read: ClipboardRead::Denied,
                 command_end_mode_reset: CommandEndModeReset::Disabled,
+                kitty_clipboard: KittyClipboardSupport::CONSERVATIVE,
             },
         };
         state.handler.set_host_capabilities(capabilities);

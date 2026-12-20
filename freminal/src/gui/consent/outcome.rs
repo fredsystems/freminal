@@ -104,7 +104,12 @@ impl FreminalGui {
                 // Route to the pane captured when the prompt opened, not the
                 // currently-active pane: focus-follows-mouse can change the
                 // active pane when the cursor moves onto the prompt buttons.
-                Self::send_paste_to_target(win, prompt.target(), prompt.confirmed_payload());
+                Self::send_paste_to_target(
+                    win,
+                    prompt.target(),
+                    prompt.confirmed_payload(),
+                    prompt.audience(),
+                );
                 SettingsTeardown::NotNeeded
             }
             ConsentOutcome::Confirmed(ConsentRequest::Broadcast(prompt)) => {

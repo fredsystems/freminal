@@ -15,6 +15,8 @@
 //! `TerminalState` owns a further slice of reset state (DECCKM, DECNKM, the
 //! parser) and resets it itself.
 
+use std::time::Instant;
+
 use freminal_buffer::buffer::Buffer;
 use freminal_common::buffer_states::{
     charset::CharsetState,
@@ -24,7 +26,7 @@ use freminal_common::buffer_states::{
         allow_column_mode_switch::AllowColumnModeSwitch,
         application_escape_key::ApplicationEscapeKey, decanm::Decanm, decawm::Decawm,
         declrmm::Declrmm, decnrcm::Decnrcm, decom::Decom, decsdm::Decsdm, dectcem::Dectcem,
-        in_band_resize_mode::InBandResizeMode, irm::Irm,
+        in_band_resize_mode::InBandResizeMode, irm::Irm, paste_events::PasteEvents,
         private_color_registers::PrivateColorRegisters, reverse_wrap_around::ReverseWrapAround,
         s8c1t::S8c1t, xt_rev_wrap2::XtRevWrap2,
     },
@@ -32,8 +34,9 @@ use freminal_common::buffer_states::{
 };
 
 use super::{
-    KittyKeyboardStack, KittyTransfer, MultipartImageState, PointerShapeStack, ScreenScoped,
-    TerminalHandler, Vt52SavedModes, cursor_ops::SavedDecscState, notify_99::PendingOsc99,
+    KittyClipboardReads, KittyClipboardWrite, KittyKeyboardStack, KittyTransfer,
+    MultipartImageState, PointerShapeStack, ScreenScoped, TerminalHandler, Vt52SavedModes,
+    cursor_ops::SavedDecscState, notify_99::PendingOsc99,
 };
 
 /// Which reset [`TerminalHandler::reset`] performs.
@@ -71,6 +74,30 @@ fn reset_in_flight_transfers(
     *multipart_state = None;
     *kitty_transfer = KittyTransfer::Idle;
     pending_osc99.clear();
+}
+
+/// RIS re-enables column-mode switching and forgets the width saved before a
+/// DECCOLM switch.
+const fn reset_column_mode(
+    allow_column_mode_switch: &mut AllowColumnModeSwitch,
+    pre_deccolm_width: &mut Option<usize>,
+) {
+    *allow_column_mode_switch = AllowColumnModeSwitch::AllowColumnModeSwitch;
+    *pre_deccolm_width = None;
+}
+
+/// Both resets turn off reverse wraparound (`?45`) and its extended form
+/// (`?1045`).
+fn reset_reverse_wrap(reverse_wrap: &mut ReverseWrapAround, xt_rev_wrap2: &mut XtRevWrap2) {
+    *reverse_wrap = ReverseWrapAround::default();
+    *xt_rev_wrap2 = XtRevWrap2::Disabled;
+}
+
+/// Both resets return the progress report to its default and forget when it
+/// was last updated.
+fn reset_progress(progress: &mut ProgressReport, progress_updated_at: &mut Option<Instant>) {
+    *progress = ProgressReport::default();
+    *progress_updated_at = None;
 }
 
 /// Both resets empty the pointer-shape and kitty keyboard stacks of both
@@ -137,6 +164,13 @@ fn soft_reset_buffer(buffer: &mut Buffer, saved_decsc: &mut ScreenScoped<Option<
     buffer.set_format(FormatTag::default());
 }
 
+/// Turn paste events off, and forget the one-time passwords an outstanding
+/// paste event issued: they go with the mode that sent them.
+fn reset_paste_events(paste_events: &mut PasteEvents, reads: &mut KittyClipboardReads) {
+    *paste_events = PasteEvents::Disabled;
+    reads.paste_tokens.clear();
+}
+
 impl TerminalHandler {
     /// Reset the handler per the reset table.  See the module documentation.
     ///
@@ -189,6 +223,7 @@ impl TerminalHandler {
             modify_other_keys_level,
             application_escape_key,
             in_band_resize_enabled,
+            paste_events,
             sixel_display_mode,
             private_color_registers,
             nrc_mode,
@@ -204,6 +239,8 @@ impl TerminalHandler {
             multi_cursor,
             consent_requests: _, // not screen state; a reset must not orphan a shown prompt: survives both
             paced_replies: _, // a transfer is not screen state; a reset must not truncate one: survives both
+            kitty_clipboard_write,
+            kitty_clipboard_reads, // a read in flight and its allow-list survive both; paste passwords do not
         } = self;
 
         // ── Reset by both kinds ──────────────────────────────────────────
@@ -214,13 +251,12 @@ impl TerminalHandler {
         // The theme inside `color_state` is configuration: it survives both.
         color_state.reset_palette_all();
         clear_stacks(pointer_shape_stack, kitty_keyboard_stack);
-        *progress = ProgressReport::default();
-        *progress_updated_at = None;
+        reset_progress(progress, progress_updated_at);
         *modify_other_keys_level = 0;
         *insert_mode = Irm::Replace;
         *nrc_mode = Decnrcm::NrcDisabled;
-        *reverse_wrap = ReverseWrapAround::default();
-        *xt_rev_wrap2 = XtRevWrap2::Disabled;
+        reset_reverse_wrap(reverse_wrap, xt_rev_wrap2);
+        reset_paste_events(paste_events, kitty_clipboard_reads);
         saved_modes.clear_side_effect_free(); // other saved modes survive: see `saved_modes.rs`
         // The extra cursors and their colour pair: the spec removes the
         // cursors on reset, and the colours return to unset with them.
@@ -235,11 +271,15 @@ impl TerminalHandler {
                 }
                 *last_graphic_char = None;
                 reset_shell_integration_state(ftcs_state, last_exit_code, running_command_fid);
-                *allow_column_mode_switch = AllowColumnModeSwitch::AllowColumnModeSwitch;
-                *pre_deccolm_width = None;
+                reset_column_mode(allow_column_mode_switch, pre_deccolm_width);
                 // Foreground, background, cursor and selection overrides.
                 color_state.reset_dynamic_all();
                 reset_in_flight_transfers(multipart_state, kitty_transfer, pending_osc99);
+                // A kitty clipboard write being collected is dropped
+                // unanswered, like the other in-flight transfers: the packets
+                // that would complete it were sent to a terminal that no
+                // longer holds the state they continue. DECSTR keeps it.
+                *kitty_clipboard_write = KittyClipboardWrite::Idle;
                 // Program Status Protocol, "Records and ids": RIS removes every record.
                 program_status.clear_all();
                 // Both screens' placement stores (relative and virtual
@@ -251,21 +291,19 @@ impl TerminalHandler {
                 *sixel_shared_palette = None;
                 reset_parser_modes(vt52_mode, vt52_saved_charset, vt52_saved_modes, s8c1t_mode);
             }
-            ResetKind::Soft => {
-                soft_reset_buffer(buffer, saved_decsc);
-                // Soft keeps (today's behaviour, no table row): the REP
-                // character, FTCS state, the running command's `fid` (the
-                // shell's command is still running), the colour overrides, ?40, the
-                // sixel and S8C1T/DECANM state (and with it the pre-VT52
-                // charset and modes, which leaving VT52 mode restores; DECSTR
-                // is a CSI sequence, which VT52 mode never dispatches, so no
-                // save is held when it arrives), ?7727, ?2048, OSC 99
-                // accumulators, in-flight image transfers and placements.
-                // It also keeps every program-status record: the Program
-                // Status Protocol's "Records and ids" section says RIS removes them
-                // and DECSTR does not, because the records describe programs
-                // the terminal is hosting, not modes DECSTR resets.
-            }
+            // Soft keeps (today's behaviour, no table row): the REP
+            // character, FTCS state, the running command's `fid` (the
+            // shell's command is still running), the colour overrides, ?40, the
+            // sixel and S8C1T/DECANM state (and with it the pre-VT52
+            // charset and modes, which leaving VT52 mode restores; DECSTR
+            // is a CSI sequence, which VT52 mode never dispatches, so no
+            // save is held when it arrives), ?7727, ?2048, OSC 99
+            // accumulators, in-flight image transfers and placements.
+            // It also keeps every program-status record: the Program
+            // Status Protocol's "Records and ids" section says RIS removes them
+            // and DECSTR does not, because the records describe programs
+            // the terminal is hosting, not modes DECSTR resets.
+            ResetKind::Soft => soft_reset_buffer(buffer, saved_decsc),
         }
     }
 }

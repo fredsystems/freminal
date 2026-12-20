@@ -709,6 +709,26 @@ pub enum ClipboardWritePolicy {
     Off,
 }
 
+/// Whether an application may ask to read the system clipboard through the
+/// kitty clipboard protocol (OSC 5522).
+///
+/// A read can expose a password or a token, and any program able to print to
+/// the terminal -- including a remote host over `ssh` -- can ask for one. With
+/// `ask`, a read prompts the user unless it is already authorized: by an
+/// "allow for this session" grant (given for a password and a clipboard or
+/// selection), or by the one-time password of a paste event. Listing which data
+/// types the clipboard holds never prompts. `off` refuses every read.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum KittyClipboardReadPolicy {
+    /// Ask the user before each read that is not already authorized. Default.
+    #[default]
+    Ask,
+    /// Refuse every read. The application is told the read was denied.
+    Off,
+}
+
 /// Security-related configuration.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -735,6 +755,20 @@ pub struct SecurityConfig {
     ///
     /// A write whose decoded payload exceeds 1 MiB is always dropped.
     pub allow_clipboard_write: ClipboardWritePolicy,
+
+    /// Whether applications may read the system clipboard through the kitty
+    /// clipboard protocol (OSC 5522). Independent of `allow_clipboard_read`,
+    /// which governs OSC 52 only.
+    ///
+    /// - `"ask"` -- prompt before each read that is not already authorized
+    ///   (default)
+    /// - `"off"` -- refuse every read
+    ///
+    /// A read is authorized without a prompt by an "allow for this session"
+    /// grant (given for a password and a clipboard or selection) or by the
+    /// one-time password of a paste event. Listing the available data types
+    /// never prompts.
+    pub kitty_clipboard_read: KittyClipboardReadPolicy,
 
     /// Allow applications to make the terminal read local files and shared
     /// memory objects via the kitty graphics protocol (`t=f`, `t=t`, `t=s`).
@@ -775,6 +809,7 @@ impl Default for SecurityConfig {
         Self {
             allow_clipboard_read: false,
             allow_clipboard_write: ClipboardWritePolicy::default(),
+            kitty_clipboard_read: KittyClipboardReadPolicy::default(),
             allow_kitty_file_transfer: false,
             allow_window_ops: false,
             password_indicator: true,
@@ -4064,6 +4099,7 @@ mode = "none"
         original.bell.mode = BellMode::None;
         original.security.allow_clipboard_read = !Config::default().security.allow_clipboard_read;
         original.security.allow_clipboard_write = ClipboardWritePolicy::Off;
+        original.security.kitty_clipboard_read = KittyClipboardReadPolicy::Off;
         original.security.allow_kitty_file_transfer =
             !Config::default().security.allow_kitty_file_transfer;
         original.security.allow_window_ops = !Config::default().security.allow_window_ops;
@@ -4153,6 +4189,11 @@ mode = "none"
             loaded.security.allow_clipboard_write,
             ClipboardWritePolicy::Off,
             "security.allow_clipboard_write dropped"
+        );
+        assert_eq!(
+            loaded.security.kitty_clipboard_read,
+            KittyClipboardReadPolicy::Off,
+            "security.kitty_clipboard_read dropped"
         );
         assert_eq!(
             loaded.security.allow_kitty_file_transfer, original.security.allow_kitty_file_transfer,
@@ -4887,6 +4928,91 @@ allow_clipboard_read = true
             "[security]\nallow_clipboard_write = \"everywhere\"\n",
             "[security]\nallow_clipboard_write = \"ActivePane\"\n",
             "[security]\nallow_clipboard_write = true\n",
+        ] {
+            assert!(toml::from_str::<Config>(toml_str).is_err(), "{toml_str}");
+            assert!(
+                toml::from_str::<ConfigPartial>(toml_str).is_err(),
+                "{toml_str}"
+            );
+        }
+    }
+
+    #[test]
+    fn security_config_kitty_clipboard_read_defaults_to_ask() {
+        assert_eq!(
+            KittyClipboardReadPolicy::default(),
+            KittyClipboardReadPolicy::Ask
+        );
+        assert_eq!(
+            SecurityConfig::default().kitty_clipboard_read,
+            KittyClipboardReadPolicy::Ask
+        );
+        assert_eq!(
+            Config::default().security.kitty_clipboard_read,
+            KittyClipboardReadPolicy::Ask
+        );
+    }
+
+    #[test]
+    fn security_config_kitty_clipboard_read_toml_values_roundtrip() {
+        for (policy, text) in [
+            (KittyClipboardReadPolicy::Ask, "ask"),
+            (KittyClipboardReadPolicy::Off, "off"),
+        ] {
+            let mut cfg = Config::default();
+            cfg.security.kitty_clipboard_read = policy;
+            let toml_str = toml::to_string(&cfg).expect("serialize");
+            assert!(
+                toml_str.contains(&format!("kitty_clipboard_read = \"{text}\"")),
+                "{policy:?} should serialize as {text:?}"
+            );
+            let deserialized: Config = toml::from_str(&toml_str).expect("deserialize");
+            assert_eq!(deserialized.security.kitty_clipboard_read, policy);
+
+            // The value reaches the live config through `apply_partial`.
+            let partial: ConfigPartial =
+                toml::from_str(&format!("[security]\nkitty_clipboard_read = \"{text}\"\n"))
+                    .expect("valid TOML");
+            let mut merged = Config::default();
+            merged.apply_partial(partial);
+            assert_eq!(merged.security.kitty_clipboard_read, policy);
+        }
+    }
+
+    #[test]
+    fn security_config_kitty_clipboard_read_omitted_keeps_default() {
+        let partial: ConfigPartial = toml::from_str(
+            r"
+[security]
+allow_clipboard_read = true
+",
+        )
+        .expect("valid TOML");
+        let security = partial.security.expect("security section present");
+        assert_eq!(security.kitty_clipboard_read, KittyClipboardReadPolicy::Ask);
+    }
+
+    #[test]
+    fn security_config_kitty_clipboard_read_is_independent_of_osc52_read() {
+        let partial: ConfigPartial = toml::from_str(
+            "[security]\nallow_clipboard_read = true\nkitty_clipboard_read = \"off\"\n",
+        )
+        .expect("valid TOML");
+        let mut merged = Config::default();
+        merged.apply_partial(partial);
+        assert!(merged.security.allow_clipboard_read);
+        assert_eq!(
+            merged.security.kitty_clipboard_read,
+            KittyClipboardReadPolicy::Off
+        );
+    }
+
+    #[test]
+    fn security_config_kitty_clipboard_read_invalid_value_is_a_parse_error() {
+        for toml_str in [
+            "[security]\nkitty_clipboard_read = \"always\"\n",
+            "[security]\nkitty_clipboard_read = \"Ask\"\n",
+            "[security]\nkitty_clipboard_read = true\n",
         ] {
             assert!(toml::from_str::<Config>(toml_str).is_err(), "{toml_str}");
             assert!(

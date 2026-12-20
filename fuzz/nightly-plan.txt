@@ -34,4 +34,6 @@ string_caps 2
 ansi_parser 2
 sixel_parse 2
 osc99_parse 1
+# New with the kitty clipboard protocol; a short run until its growth is known.
+kitty_clipboard_parse 1
 base64 1

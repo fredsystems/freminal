@@ -205,7 +205,7 @@ achievable and verifiable.
 | Shell integration compatibility         | v0.13.2   | 145                                                   | Not covered                                           |
 | File transfer over TTY (OSC 5113)       | v0.13.3   | 102                                                   | Stub                                                  |
 | Text sizing (OSC 66)                    | v0.13.3   | 104                                                   | Stub                                                  |
-| Clipboard (OSC 5522)                    | v0.13.3   | 146                                                   | Not covered                                           |
+| Clipboard (OSC 5522)                    | v0.13.3   | 146                                                   | Filled in; conformant (differences listed below)      |
 | Drag and drop (OSC 72)                  | v0.13.4   | 105                                                   | Stub (stable upstream; blocked locally by winit 0.30) |
 
 Colored/styled underlines shipped in Task 47 and were brought to full parity by
@@ -1236,9 +1236,8 @@ ESC [ ? Pm ; ... r restore the listed DEC private modes (xterm XTRESTORE)
   have no side effects". Modes with side effects, DECOM (`?6`) and DECCOLM (`?3`), are
   not in it. freminal's set is LNM, IRM, DECARM, `?2004`, `?1004`, `?2031`, `?2048`,
   DECCKM, DECTCEM, DECAWM, the mouse tracking level (`?9`, `?1000`, `?1002`, `?1003`),
-  the mouse encoding (`?1005`, `?1006`, `?1016`) and DECSCNM. Kitty's list also names
-  `?5522`; freminal does not implement it (DECRQM reports it as not recognised), so it
-  is not in the set.
+  the mouse encoding (`?1005`, `?1006`, `?1016`), DECSCNM and `?5522` (paste events,
+  which kitty's list names too).
 - **The list form follows xterm unchanged.** The explicit form honours the DEC
   private codes xterm's `savemodes()` handles that freminal implements: `?1` `?3` `?5`
   `?6` `?7` `?9` `?12` `?25` `?40` `?42` `?45` `?47`/`?1047`/`?1049` `?66` `?67` `?69`
@@ -1326,8 +1325,7 @@ ESC [ 22 J
 
 1. **`?2004` keeps one saved value** (differs from xterm). xterm keeps a stack of saved
    bits for bracketed paste; freminal has one global slot, as for every other mode.
-2. **`?5522` is not in the bare set.** Kitty's list names it; freminal does not
-   implement it, and DECRQM reports it as not recognised.
+2. **`?5522` is in the bare set**, as in kitty (see "Clipboard (OSC 5522 and OSC 52)").
 
 `?1048` is saved and restored only while `?1046` allows the alternate screen, as in xterm,
 for XTSAVE and XTRESTORE as for `CSI ? 1048 h` and `l`.
@@ -1986,7 +1984,7 @@ is `EINVAL`; one that inflates short of the raw size is `ENODATA`. For a file
 under `o=z` the read is bounded by `S=`, which is also the inflate bound for a
 PNG.
 
-### Limits
+### Graphics limits
 
 | Limit                    | Value                                                                                                                   |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
@@ -3035,6 +3033,240 @@ its animation and reverse-video footnotes (they describe kitty features).
 - **Reference data:** `docs/vt/sequences/csi/csi-multiple-cursors.toml`.
 
 ---
+
+## Clipboard (OSC 5522 and OSC 52)
+
+Reference for Task 146. OSC 5522 reads and writes the clipboard in any data type; mode `?5522`
+turns pastes into paste events. The task also hardened OSC 52.
+
+**Baseline: kitty 0.51.1** (`docs/clipboard.rst` at that tag, with master and the paste-events
+specification of 2026-08-04). Master differs in one paragraph, a new `type=write` silently
+replacing one in progress, which 0.51.1 already does. kitty's code was read for behaviour only
+(clean room). Where the spec is silent freminal follows kitty's observable behaviour; where it
+differs, the difference is listed below with its reason.
+
+### Clipboard wire format
+
+```text
+OSC 5522 ; key=value : key=value ... ; base64-payload ST
+```
+
+- `type`: `read`, `write`, `wdata`, `walias`. An unknown type is ignored with no reply. Unknown
+  keys are ignored; a repeated key keeps its last value. Replies echo `id` (kitty).
+- `mime`, `name` and `pw` are strict padded base64, and so are the payloads: a read's list, a
+  `walias` list and the data of a type. Strict means canonical: nothing may follow a closing `=`
+  and a type's data must end on a complete, fully padded quantum. A write's data may arrive in
+  chunks of any length (the chunks are decoded as one stream), but its end is checked, and a type
+  that ends short or has data after its padding is `EINVAL`. An unpadded read is ignored.
+  `loc=primary` (only that exact value) selects the PRIMARY selection; anything else is the
+  clipboard.
+- A write is `type=write`, then `wdata:mime=` packets per type (the concatenation of a type's
+  packets is decoded, so a packet need not be a multiple of 4), `walias` packets at any time
+  (`mime` is the target, the payload a whitespace-separated list of aliases), and an empty `wdata`
+  to end. The reply is `DONE` or an error status.
+- A read is `type=read` with a whitespace-separated list of MIME types in base64 (any ASCII
+  whitespace separates names: space, tab, newline); the payload `Lg==` (the base64 of `.`) lists
+  the types, with no prompt. Replies: `OK` (with `loc=primary` for PRIMARY),
+  `DATA:mime=` packets of at most 4096 raw bytes, each padded, one type after another, then
+  `DONE`. The reply layout is `type=read:status=S[:loc=primary][:id=][:mime=][:pw=][;payload]`,
+  and for a write `type=write:status=S[:id=]`, both framed by the handler (S8C1T-aware, never
+  tmux-wrapped) and written in stream order.
+- The listing is the distinct types joined by single spaces, with a trailing `\n` when not empty,
+  sent as `mime=Lg==`; an empty selection is still one empty `DATA`, so the reply is `OK`, one
+  empty `DATA:mime=Lg==`, `DONE`. `text/plain;charset=utf-8`, `UTF8_STRING`, `STRING` and `TEXT` are
+  reported as `text/plain`; a read of `text/plain` tries, in order, `text/plain;charset=utf-8`,
+  `text/plain`, `UTF8_STRING`, `STRING`, `TEXT`. A `text/plain` write is also offered under the
+  text spellings the backend offers.
+- A requested type the clipboard does not hold is omitted; with none available the reply is `OK`
+  then `DONE`. "Does not hold" means the backend said the type is empty, unsupported or not
+  offered (`Empty`, `Unsupported`, or a failure of kind unsupported, not representable, content
+  not available or conversion failure), or that it is over the 64 MiB read limit. A read that
+  _failed_ in a way that may pass (a timeout, backend unavailable, no input serial, the clipboard
+  occupied or another backend failure) is not an absent type: the whole read is answered `EBUSY`
+  and no data is sent, so a program never mistakes a failed read for a missing type.
+- Status codes: writes `DONE`, `EINVAL`, `EFBIG`, `EIO`, `ENOSYS`, `EPERM`, `EBUSY`; reads `OK`,
+  `DONE`, `ENOSYS`, `EPERM`, `EBUSY` and no other status (an invalid read is ignored, not
+  answered; a selection that cannot be listed or read right now is `EBUSY`).
+- Mode `?5522`: `CSI ? 5522 h` and `l` set and reset it, DECRQM answers 1 or 2 (a terminal
+  without it answers 0 or 4, which is how a program detects the protocol), XTSAVE and XTRESTORE
+  keep it, and RIS and DECSTR reset it. Turning the mode off, by `CSI ? 5522 l`, RIS, DECSTR or
+  an XTRESTORE that restores it off, drops every live paste password and any paste event held
+  (see below).
+- **Paste events.** While the mode is set, a paste action (the binding, the menu, the context
+  menu, a middle click that pastes PRIMARY) sends the program, instead of text and with no
+  bracketed-paste markers, three unsolicited packets: `OK` (`loc=primary` for PRIMARY), one
+  `DATA` with `mime=Lg==` carrying the listing, and `DONE`, none with an `id`, each with the same
+  `pw`. A read carrying that `pw` and a `name` is served once without a prompt. The smart paste
+  guard does not run for such a pane. In a broadcast paste, a pane with the mode off gets text.
+  An empty or unlistable selection still sends the event, with an empty listing (one empty
+  `DATA:mime=Lg==`). The password reads the selection as it is when the read happens, not as it
+  was when the paste was reported (the spec's behaviour; the 60 s lifetime bounds it). A paste
+  event has no `id`, and paced streams take turns, so one that arrives while a read reply is
+  streaming is held and sent when that reply has ended, its three packets together. At most one
+  event is held: a newer paste replaces it, since the newer paste's password is the current one.
+  A paste event that arrives while another paste event is still being sent is held in the
+  same way. Turning the mode off drops a held event. The same holds the other way: a read answer that
+  becomes ready while a paste event is still being sent waits, whole, until the event's `DONE`
+  and is then sent (the read is not dropped, and the pane stays busy for further reads).
+- **Statuses are queued, never lost to a stream.** Every `OSC 5522` status (a read's `EPERM`,
+  `EBUSY`, `ENOSYS`, and a write's `DONE` or error, including the one the GUI answers) is one
+  packet in a per-pane queue, written through the paced path, which retries when the PTY
+  writer has no room, like the streamed packets. A status that comes due while a read reply or
+  paste event is being sent is sent after it, in order, so it does not land inside the stream.
+  Once 17 are waiting, those waiting are written at once, taking turns with the stream, so a
+  program that sends that many requests during one stream still gets its answers (possibly
+  inside the stream); a later one waits again. A status is written before a following DA1, as
+  every reply is, except while a read reply or paste event is streaming (the status waits for
+  it by design) and while the program has stopped reading its replies (the status waits for
+  room, and a DA1 can be queued first). Past 4,096 waiting a status is dropped and counted with the other
+  dropped replies; only a program that has stopped reading its replies can reach that. While
+  statuses are being written, a new read reply or paste event waits for them, the same way.
+- **Reads take the types one at a time.** A selection backend serves only a few reads at once
+  (X11 four, macOS a queue of sixteen) and fails the rest at once, which would leave the later
+  types out of the answer as if the selection lacked them. A read of several types asks the
+  backend for the next type when the answer to the one before arrives. The 64 MiB total is kept
+  as a running total: a type that would pass it is omitted, and no type after it is read
+  (nor after the total reaches exactly 64 MiB). A read thus transfers at
+  most the budget plus one type. The windowing read API has no per-read size limit, so one type is still
+  held in memory up to the backend's own cap before it is checked against the remaining budget.
+  The one-at-a-time rule is per pane; the backends' limits are global (X11 serves four reads
+  at once), so a read that is refused because other panes or OSC 52 queries hold every slot
+  fails with `EBUSY` as above, and the program can try again.
+
+### Consent and policy
+
+- Reads: `[security] kitty_clipboard_read = "ask" | "off"` (default `ask`), independent of
+  OSC 52's `allow_clipboard_read`. A read is never silent, except the listing, a session
+  allow-list match and a paste-event password. `off` refuses every read and the listing with
+  `EPERM`. The policy is checked again after the user answers, before the read goes to the GUI,
+  and once more when the GUI's answer arrives: a policy switched off while the GUI had the read
+  is `EPERM` and nothing of the clipboard is sent.
+- The prompt (Task 133's) names the requester by tab and pane position; `name` appears only on a
+  separate line marked as claimed by the program, never checked, and sanitised.
+- "Allow for this session" is offered only when the read carries a non-empty `pw` and a `name`.
+  It stores the SHA-256 of `pw` together with the location the prompt named (CLIPBOARD or
+  PRIMARY), compared in constant time, for the pane's life; at most 64 entries (the oldest is
+  forgotten); RIS and DECSTR keep it; it is never persisted. A read with a stored `pw` and a
+  `name` for the same location skips the prompt; the same password asked for the other location
+  prompts.
+- Writes follow `allow_clipboard_write` (OSC 52's policy) with no prompt; `EPERM` when it refuses
+  the pane. The policy is evaluated when the write ends, so a write is not lost if permission
+  arrives before all its chunks.
+
+### OSC 5522 size and count limits
+
+| Limit                               | Value and effect                                                   |
+| ----------------------------------- | ------------------------------------------------------------------ |
+| OSC body                            | 64 KiB; a larger or CAN/SUB-cut packet is dropped (see below)      |
+| Write total, across types           | 64 MiB; one byte over is `EFBIG`, the rest of the write is ignored |
+| Types or aliases in one write       | 64; more is `EFBIG`                                                |
+| Read, one type                      | 64 MiB; a larger type is omitted and logged without payload        |
+| Read, total                         | 64 MiB across the types of one read; a type past it is omitted     |
+| Reads in flight per pane            | 1; the types of a read are asked for one at a time                 |
+| Types requested in one read         | 64; the first 64 distinct usable names are kept, the rest omitted  |
+| `id`                                | 256 characters after stripping                                     |
+| MIME name                           | 256 printable ASCII characters                                     |
+| Metadata keys per packet            | 16                                                                 |
+| Paste-event passwords alive         | 8 (the oldest is dropped); each lives 60 s                         |
+| Session allow-list entries per pane | 64                                                                 |
+| Listing entries (GUI side)          | 1024                                                               |
+
+### Documented differences from kitty and the spec (OSC 5522)
+
+1. **An over-cap or cut packet aborts a write with `EINVAL`.** A packet over the 64 KiB cap, or
+   one cut by CAN or SUB, loses its data, so the write cannot complete intact. With no write in
+   flight it is ignored. kitty has no limit below its own (about 256 KiB) and no such abort.
+   freminal does not reject a `wdata` over 4096 raw bytes: that rule binds the sender.
+2. **A metadata item with no `=` aborts a write in flight with `EINVAL`.** kitty drops the packet
+   silently, which would leave a hole in the data. With no write in flight it is dropped.
+3. **`type=write` with invalid base64 in `mime`, `name` or `pw` gets `EINVAL`.** The spec says a
+   rejected write is aborted with `EINVAL`; kitty ignores the packet. On `wdata` and `walias` both
+   abort; on `read` the packet is ignored.
+4. **`walias`, or `wdata` with data, without `mime` aborts with `EINVAL`** (the spec: a missing
+   MIME type).
+5. **`EBUSY`, not `EPERM`.** kitty 0.51.1 never sends `EBUSY`: a second read while a prompt is
+   open gets `EPERM`. freminal sends `EBUSY` for a second read in flight on a pane, and for a
+   consent request that was not asked (the report budget or prompt queue is full), because both
+   are temporary and nobody refused. A second finished write while one is still being applied is
+   also `EBUSY` (one outstanding per pane). That is the reverse of master's "the newer write wins"
+   rule.
+6. **The listing is chunked at 4096.** kitty sends it as one packet; this only differs for a list
+   longer than 4096 bytes.
+7. **`id` is cut at 256 characters**, kitty's at 512. The stripped set is the same.
+8. **More than 64 requested types:** the first 64 are kept and the rest omitted. (The write side
+   answers `EFBIG`; the spec has no `EFBIG` for reads.)
+9. **Caps.** kitty caps writes at `clipboard_max_size` (default 512 MB) and has no read cap.
+   freminal uses 64 MiB (the spec's minimum) for writes, and for reads both per type and in
+   total. A write over it is `EFBIG`; a read type over it is omitted.
+10. **`kitty_clipboard_read = "off"` refuses the listing too** (`EPERM`). kitty has no such
+    option.
+11. **A GUI-answered read can arrive after a following DA1.** A reply the PTY thread writes itself
+    (an error) is ordered before a DA1 sent behind the request, with the two exceptions of the
+    status rule above (statuses are queued, never lost to a stream): while a read reply or paste
+    event is streaming in the pane, and while the program is not reading its replies. The listing and a granted read are
+    produced by the GUI and can arrive after it, as OSC 52 queries do; ordering them would mean
+    holding DA1, which changes an existing reply.
+12. **An in-flight read survives RIS and DECSTR.** Like every paced stream and consent request, a
+    reset does not truncate it. RIS drops a write in flight without a reply; DECSTR keeps it.
+13. **A text-only backend answers `EIO` at once for a non-text write type** and discards the write.
+    A read omits non-text types.
+14. **PRIMARY where there is none** (macOS and Windows): `ENOSYS` to a read, to a `.` listing and
+    to a `type=write`, the last at once, before any data (the rest of that write is ignored). As
+    in kitty.
+15. **The paste-event password** is 16 random bytes in base64, scoped to the location, single use,
+    valid for 60 s, and only honoured when the read carries a `name`; only a read consumes it (a
+    refused read, the listing and a read for the other location leave it). kitty's is a UUID with
+    no scope, no timeout and no `name` check. The ancillary specification asks for the scoping and
+    expiry. With `kitty_clipboard_read = "off"` a paste stays an ordinary text paste, since the
+    program could never read the data.
+16. **The requester is shown by tab and pane, never by `name`** (the unreleased kitty fix only
+    strips control codes from `name` and still shows it).
+17. **No toast for a 5522 write**, unlike OSC 52's "wrote N bytes".
+18. **A raw `.` read payload lists the types** as well as `Lg==`. That is an extension; kitty
+    ignores the raw form.
+19. **A zero-length type is sent as one empty `DATA`**, so the program sees that the type exists;
+    kitty sends none for it.
+20. **A listing that fails answers `EBUSY`.** The spec allows a read only `ENOSYS`, `EPERM` and
+    `EBUSY`, and a listing that could not be made is temporary. `ENOSYS` stays for a backend that
+    cannot list at all.
+
+### Documented differences from kitty and xterm (OSC 52)
+
+1. **`q` and `0`–`7` are recognised and dropped** (differs from xterm, which has a secondary
+   selection and cut buffers); freminal has neither. kitty drops them too. When no supported
+   location remains, nothing happens.
+2. **Each `Pc` character is read on its own, as in kitty.** `c` and `s` are the clipboard, `p`
+   PRIMARY; duplicates collapse; an empty `Pc` is the clipboard. A write goes to every location
+   named. xterm echoes the normalised `Pc` with the data of the first selection that answers.
+3. **One reply per location**, in the order named, each with `c` or `p` (so `s` replies as `c`).
+   `OSC 52 ; c ; ?` is byte-identical to before.
+4. **Empty data clears** the location (xterm and kitty agree).
+5. **Binary data is written unchanged** as `text/plain` bytes. A backend that can only carry text
+   ignores a write whose bytes are not valid UTF-8, with a payload-free debug line; they are
+   never replaced with U+FFFD. Queries read text.
+6. **Invalid base64 discards the write** (a bad character, misplaced padding or a dangling single
+   character), as kitty does; xterm skips invalid characters. Trailing padding is optional.
+   OSC 5522's strict rule does not apply here.
+7. **All-digit payloads are data.** A payload such as `1234` was once lost to the numeric token
+   parser; the parameters are now taken from the raw body.
+8. **A PRIMARY selection the platform lacks** gets an empty reply to a query and ignores a write.
+9. **A query can be answered after a following DA1** (see difference 11 above).
+10. **Caps:** a write over 1 MiB decoded is dropped whole; a reply is cut at 100 KiB.
+
+### Platform backends
+
+Each backend reports truthfully whether it carries any MIME type or text only; the protocol layer
+answers from that.
+
+| Platform                        | Types        | PRIMARY | Notes                                                                                                                                                                                                                                                                          | Verified                                                        |
+| ------------------------------- | ------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| Wayland (freminal's own guest)  | any          | yes     | A foreign offer's names are bounded at 1024. A copy made through the fallback (no serial or focus) carries the plain-text form only.                                                                                                                                           | Live test under headless sway                                   |
+| Wayland (data-control fallback) | text only    | yes     | Through arboard, used when the guest cannot start.                                                                                                                                                                                                                             | Unit tests                                                      |
+| X11                             | any          | yes     | Own selection owner on `x11rb`: `TARGETS`, INCR both ways (256 KiB chunks, 8 concurrent, 2 s stall), clipboard-manager handoff at exit (500 ms). `STRING` and `TEXT` are read but not offered (ICCCM defines them as Latin-1). New atom names are budgeted at 256 per process. | Live test under Xvfb                                            |
+| macOS                           | mapped types | no      | `NSPasteboard` through a MIME-to-UTI map (`text/plain`, `image/png`, `text/html`, `text/rtf`, `image/tiff`, `application/pdf`; other names as a reversible private type; a foreign UTI is listed as itself).                                                                   | Compile-checked only; never run by the developers               |
+| Windows                         | any          | no      | `clipboard-win`: `CF_UNICODETEXT`, registered `PNG` and `HTML Format`, other names registered by name (256 distinct names per process). HTML reads back as the CF_HTML document, not byte-identical.                                                                           | Compile-checked and CI-run only; not yet run on Windows by hand |
+
+The macOS and Windows rows are unverified on real machines until the maintainer's manual check.
 
 ## Future-version protocols (stubs)
 

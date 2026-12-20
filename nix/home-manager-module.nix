@@ -122,6 +122,7 @@ let
         inherit (s.security)
           allow_clipboard_read
           allow_clipboard_write
+          kitty_clipboard_read
           allow_kitty_file_transfer
           allow_window_ops
           password_indicator
@@ -739,6 +740,27 @@ in
             background tabs; "off" never honours writes. A write whose decoded
             payload exceeds 1 MiB is always dropped.
             Null uses the default ("active_pane").
+          '';
+        };
+
+        kitty_clipboard_read = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "ask"
+              "off"
+            ]
+          );
+          default = null;
+          description = ''
+            Whether applications may read the system clipboard through the
+            kitty clipboard protocol (OSC 5522). "ask" prompts before each
+            read unless it is already authorized, by an "allow for this
+            session" grant (for a password and a clipboard or selection) or by
+            a paste event's one-time password; "off" refuses every read.
+            Listing the data types the clipboard holds never prompts.
+            Independent of
+            allow_clipboard_read, which covers OSC 52 only.
+            Null uses the default ("ask").
           '';
         };
 

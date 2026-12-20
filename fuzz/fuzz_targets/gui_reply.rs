@@ -22,6 +22,12 @@
 //! strings, converted lossily so any control character (C0, DEL, C1) can
 //! appear. An `Option<String>` is `None` when its piece is missing and `Some`
 //! otherwise; the live ids of `Osc99Alive` are all pieces after the first.
+//! The listing of `KittyPasteEvent` is every piece (its location follows the
+//! parity of `x`), and the target turns the paste-events mode on first, so the
+//! three packets and their one-time password are written and checked. A
+//! `KittyClipboardData` answer is written only to a read that is waiting for
+//! it, so before each write of one the target starts a read of `text/plain`
+//! and allows it, and the answer's `OK`, `DATA` and `DONE` packets are checked.
 //! Inputs shorter than nine bytes are ignored.
 //!
 //! `Clipboard::base64_payload` is taken raw like every other string: the writer
@@ -33,16 +39,28 @@
 
 #![no_main]
 
+use std::sync::Arc;
+
+use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision};
+use freminal_common::buffer_states::kitty_clipboard::{ClipboardLocation, RequestTag};
 use freminal_common::buffer_states::modes::s8c1t::S8c1t;
+use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+use freminal_common::config::KittyClipboardReadPolicy;
+use freminal_common::host_capabilities::{
+    ClipboardMimeSupport, HostCapabilities, KittyClipboardSupport, PrimarySelection,
+};
 use freminal_common::pty_write::PtyWrite;
 use freminal_fuzz::check_reply_text;
 use freminal_terminal_emulator::interface::TerminalEmulator;
-use freminal_terminal_emulator::io::{GuiReply, Osc99CloseTracking, WindowStateReport};
+use freminal_terminal_emulator::io::{
+    GuiReply, KittyClipboardReadOutcome, KittyClipboardStatus, KittyMimeListing,
+    Osc99CloseTracking, WindowStateReport,
+};
 use libfuzzer_sys::fuzz_target;
 
 /// How many `GuiReply` variants the first input byte chooses between: the
 /// number of arms of [`variant_index`].
-const VARIANT_COUNT: u8 = 10;
+const VARIANT_COUNT: u8 = 13;
 
 /// The index `build_reply` gives each variant. The match has no wildcard, so a
 /// new `GuiReply` variant stops this target compiling until it is given an
@@ -59,6 +77,9 @@ const fn variant_index(reply: &GuiReply) -> u8 {
         GuiReply::Osc99Activation { .. } => 7,
         GuiReply::Osc99Closed { .. } => 8,
         GuiReply::Osc99Alive { .. } => 9,
+        GuiReply::KittyClipboardWrite { .. } => 10,
+        GuiReply::KittyClipboardData { .. } => 11,
+        GuiReply::KittyPasteEvent { .. } => 12,
     }
 }
 
@@ -109,10 +130,74 @@ fn build_reply(variant: u8, x: usize, y: usize, pieces: &[&[u8]]) -> GuiReply {
                 Osc99CloseTracking::Untracked
             },
         },
-        _ => GuiReply::Osc99Alive {
+        9 => GuiReply::Osc99Alive {
             request_id: optional(0),
             live_ids: (1..pieces.len()).map(text).collect(),
         },
+        10 => GuiReply::KittyClipboardWrite {
+            tag: pieces.first().and_then(|piece| RequestTag::sanitise(piece)),
+            status: [
+                KittyClipboardStatus::Done,
+                KittyClipboardStatus::Einval,
+                KittyClipboardStatus::Enosys,
+                KittyClipboardStatus::Eperm,
+                KittyClipboardStatus::Eio,
+                KittyClipboardStatus::Efbig,
+                KittyClipboardStatus::Ebusy,
+            ][x % 7],
+        },
+        11 => GuiReply::KittyClipboardData {
+            tag: pieces.first().and_then(|piece| RequestTag::sanitise(piece)),
+            outcome: match x % 3 {
+                0 => KittyClipboardReadOutcome::Types(
+                    (1..pieces.len())
+                        .map(|index| {
+                            let bytes: &[u8] = pieces.get(index).copied().unwrap_or_default();
+                            (text(index), Arc::from(bytes))
+                        })
+                        .collect(),
+                ),
+                1 => KittyClipboardReadOutcome::List((1..pieces.len()).map(text).collect()),
+                _ => KittyClipboardReadOutcome::Error(KittyClipboardStatus::Enosys),
+            },
+        },
+        _ => GuiReply::KittyPasteEvent {
+            location: if x % 2 == 0 {
+                ClipboardLocation::Clipboard
+            } else {
+                ClipboardLocation::Primary
+            },
+            listing: KittyMimeListing::new((0..pieces.len()).map(text).collect()),
+        },
+    }
+}
+
+/// The base64 of `text/plain`, the one type the armed read asks for.
+const READ_OF_TEXT: &[u8] = b"\x1b]5522;type=read:id=fuzz;dGV4dC9wbGFpbg==\x1b\\";
+
+/// Put the emulator's kitty clipboard read in the state where it waits for the
+/// GUI's answer: a read of `text/plain` that the user has allowed. Without it
+/// a `KittyClipboardData` reply is ignored and nothing is written to check.
+fn arm_read(emulator: &mut TerminalEmulator) {
+    emulator
+        .internal
+        .handler
+        .set_host_capabilities(HostCapabilities {
+            kitty_clipboard: KittyClipboardSupport {
+                primary: PrimarySelection::Available,
+                mime: ClipboardMimeSupport::AnyMime,
+                read_policy: KittyClipboardReadPolicy::Ask,
+            },
+            ..HostCapabilities::default()
+        });
+    emulator.internal.handle_incoming_data(READ_OF_TEXT);
+    let commands = std::mem::take(&mut emulator.internal.window_commands);
+    for command in commands {
+        if let WindowManipulation::RequestConsent { id, .. } = command {
+            let _receipt = emulator
+                .internal
+                .deliver_consent(id, ConsentAnswer::Decided(ConsentDecision::Allowed));
+        }
     }
 }
 
@@ -131,8 +216,15 @@ fuzz_target!(|data: &[u8]| {
     );
 
     let (mut emulator, write_rx) = TerminalEmulator::new_headless(None);
+    // A paste event is written only while the program has the mode on.
+    emulator.handle_incoming_data(b"\x1b[?5522h");
     for mode in [S8c1t::SevenBit, S8c1t::EightBit] {
         emulator.internal.handler.set_s8c1t_mode(mode);
+        if matches!(reply, GuiReply::KittyClipboardData { .. }) {
+            arm_read(&mut emulator);
+            // Drain what arming wrote; only the answer's packets are checked.
+            while write_rx.try_recv().is_ok() {}
+        }
         emulator.write_gui_reply(&reply);
         for write in write_rx.try_iter() {
             if let PtyWrite::Write(bytes) = write {

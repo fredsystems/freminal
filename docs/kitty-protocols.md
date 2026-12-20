@@ -21,7 +21,7 @@ Each section links to the generated reference for the sequence, which lists the 
 | Miscellaneous extensions           | Works with limits |
 | Text sizing (OSC 66)               | Not supported     |
 | File transfer (OSC 5113)           | Not supported     |
-| Clipboard (OSC 5522)               | Not supported     |
+| Clipboard (OSC 5522)               | Works with limits |
 | Colour control (OSC 21)            | Not supported     |
 | Multiple cursors                   | Works             |
 | Unscroll                           | Not supported     |
@@ -155,6 +155,51 @@ Freminal does not support the others:
 
 - Kitty's private DCS wrapper for remote control (`kitten @`) and related kitten plumbing such as `kitten ssh`. The wrapper is consumed silently. See [kitten transport](/docs/vt/dcs-kitty-kitten/).
 
+## Clipboard
+
+Programs can read and write the clipboard in any data type, not only text, with kitty's clipboard protocol (`OSC 5522`), for example `kitten clipboard`. A program can copy text, an image and an HTML version of the same selection in one go, and another program can ask what the clipboard holds and read the type it wants. Where the system has a PRIMARY selection (Linux), a program can use it instead of the clipboard. A program detects the protocol by asking whether private mode 5522 exists; see [OSC 5522](/docs/vt/osc-5522/) and [mode 5522](/docs/vt/dec-mode-5522/).
+
+Plain-text copy and paste through `OSC 52` works as well, and handles every selection it names: `c` and `s` are the clipboard, `p` is the PRIMARY selection, and data that is not text is stored unchanged where the system's clipboard can hold it. See [OSC 52](/docs/vt/osc-52/).
+
+### Who may read and write
+
+Three options in `[security]` decide this. They are independent:
+
+| Option                  | Governs                           | Values                      | Default       |
+| ----------------------- | --------------------------------- | --------------------------- | ------------- |
+| `allow_clipboard_write` | Writes by `OSC 52` and `OSC 5522` | `active_pane`, `all`, `off` | `active_pane` |
+| `allow_clipboard_read`  | Reads by `OSC 52` only            | `true`, `false`             | `false`       |
+| `kitty_clipboard_read`  | Reads by `OSC 5522` only          | `ask`, `off`                | `ask`         |
+
+```toml
+[security]
+allow_clipboard_write = "active_pane"
+allow_clipboard_read = false
+kitty_clipboard_read = "ask"
+```
+
+Writes are not prompted: they follow `allow_clipboard_write`, and a write from a pane that policy does not allow gets a permission-denied reply.
+
+Reads through `OSC 5522` prompt unless they are already authorized: by an "Allow for this session" grant, or by a paste event's one-time password (below). A program may always ask what types the clipboard holds, because that reveals no content and needs no prompt, but reading the content opens a prompt that names the tab and pane that asked, and you allow or deny it. The program can also give a name, which the prompt shows on a separate line marked as claimed by the program and not checked. When the program supplies a password and a name, the prompt also offers "Allow for this session": later reads from that pane that present the same password for the same clipboard or selection are answered without a prompt until the pane closes (the same password asked for the other one prompts again). Freminal keeps only a digest of the password, in memory, and forgets it when the pane closes. Set `kitty_clipboard_read = "off"` to refuse every read, including the list of types. If a prompt cannot be shown right now, because another is already open, or the clipboard could not be read right now (for example it did not answer in time), the program is told the terminal is busy and can try again; a type that is simply not on the clipboard is left out of the answer.
+
+Reads through `OSC 52` are separate: they are answered only when `allow_clipboard_read` is `true`, with no prompt.
+
+### Paste events
+
+A program can ask to be told about pastes instead of receiving the pasted text (private mode 5522). While it has done so, pasting in that pane, by key, menu or middle click, sends the program the list of types on the clipboard and a one-time password instead of any text, and the program then reads what it wants. That read goes ahead without a prompt, once, within a minute, and only for the clipboard or selection that was pasted. The password reads what the clipboard holds at the moment the program reads, which can differ from what was pasted if you copied something else in between. If a program is still being sent an earlier read's answer when you paste, the paste notice waits until that answer is complete, and a read answer that is ready while a paste notice is being sent waits for it in the same way. When the program turns the mode off, its outstanding passwords stop working. No bracketed-paste markers are sent and the paste guard does not run for that pane, because no text is sent. In a tab with broadcast input, a pane that did not ask still gets the text. If `kitty_clipboard_read` is `off`, a paste is an ordinary text paste, because the program could never read the data.
+
+### What each platform carries
+
+| Platform                                                          | Data types                           | PRIMARY selection |
+| ----------------------------------------------------------------- | ------------------------------------ | ----------------- |
+| Linux, Wayland                                                    | Any                                  | Yes               |
+| Linux, Wayland, when freminal's own clipboard client cannot start | Text only                            | Yes               |
+| Linux, X11                                                        | Any                                  | Yes               |
+| macOS                                                             | Common types, any name               | No                |
+| Windows                                                           | Any, HTML as a full CF_HTML document | No                |
+
+Where only text can be reached, a program that writes another type is told the clipboard cannot hold it, and a read leaves non-text types out. A program that asks for the PRIMARY selection where there is none is told it is not supported. The macOS and Windows backends have not been run on those systems by the freminal developers yet; if something does not behave as described, please [open an issue](https://github.com/fredsystems/freminal/issues).
+
 ## Not supported
 
 For each protocol below, freminal does not act on the sequence: it is consumed, and nothing is shown or replied.
@@ -168,10 +213,6 @@ Separately, freminal splits all ordinary text into cells using the algorithm fro
 ### File transfer (OSC 5113)
 
 Sending files to or from the machine freminal runs on over the terminal connection has no effect. See [OSC 5113](/docs/vt/osc-5113/).
-
-### Clipboard (OSC 5522)
-
-Kitty's clipboard protocol for several data types at once has no effect. Plain-text copy and paste through OSC 52 does work, controlled by the `allow_clipboard_read` and `allow_clipboard_write` options in `[security]`. See [OSC 5522](/docs/vt/osc-5522/) and [OSC 52](/docs/vt/osc-52/).
 
 ### Colour control (OSC 21) and the colour stack
 

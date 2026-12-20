@@ -10,15 +10,15 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::time::Instant;
 
-use freminal_clipboard::BackendKind;
+use freminal_clipboard::{BackendKind, ReadToken, SelectionKind};
 use tracing::{debug, error, info};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowAttributes};
 
-use crate::app_reads::{AppReads, AppTokens};
-use crate::clipboard::{ClipboardHost, idle_control_flow};
+use crate::app_reads::{AppReads, AppTokens, AppWrites};
+use crate::clipboard::{ClipboardHost, ReadRequest, idle_control_flow};
 use crate::egui_integration::EguiState;
 use crate::error::Error;
 use crate::frame_pacing::frame_interval;
@@ -786,6 +786,9 @@ struct Handler<A: App> {
     /// The clipboard reads the application asked for and has not been
     /// answered.
     app_reads: AppReads<WindowId>,
+    /// The results of the application's content writes, until they are
+    /// delivered.
+    app_writes: AppWrites<WindowId>,
     /// Allocator of the tokens those reads carry, shared with every
     /// `WindowHandle`.
     app_tokens: AppTokens,
@@ -957,7 +960,7 @@ impl<A: App> Handler<A> {
     fn process_pending_ops(&mut self, event_loop: &ActiveEventLoop) {
         self.apply_pending_ops(event_loop);
         let end = run_answer_rounds(|| {
-            if self.deliver_app_reads() == 0 || self.pending_ops.borrow().is_empty() {
+            if self.deliver_clipboard_answers() == 0 || self.pending_ops.borrow().is_empty() {
                 return AnswerRound::Settled;
             }
             self.apply_pending_ops(event_loop);
@@ -974,11 +977,13 @@ impl<A: App> Handler<A> {
     }
 
     /// Hands the application the answers of its clipboard reads that are
-    /// ready, each with the window it was requested for whether or not that
-    /// window still exists. Returns how many were delivered.
-    fn deliver_app_reads(&mut self) -> usize {
+    /// ready and the results of its content writes, each with the window it
+    /// was requested for whether or not that window still exists. Returns how
+    /// many were delivered.
+    fn deliver_clipboard_answers(&mut self) -> usize {
         let answers = self.app_reads.take_answers(&mut self.clipboard);
-        let delivered = answers.len();
+        let results = self.app_writes.take_answers();
+        let delivered = answers.len() + results.len();
         if delivered == 0 {
             return 0;
         }
@@ -990,11 +995,20 @@ impl<A: App> Handler<A> {
             selections: self.clipboard.selection_support(),
         };
         for answer in answers {
-            self.app.on_clipboard_text(
+            self.app.on_clipboard_read(
                 answer.window,
                 answer.token,
                 answer.kind,
                 answer.outcome,
+                &handle,
+            );
+        }
+        for result in results {
+            self.app.on_clipboard_write(
+                result.window,
+                result.token,
+                result.kind,
+                result.result,
                 &handle,
             );
         }
@@ -1095,10 +1109,33 @@ impl<A: App> Handler<A> {
                     self.clipboard.write_copies(vec![(kind, text)]);
                 }
                 WindowOp::RequestClipboardText(id, kind, token) => {
-                    self.app_reads.request(&mut self.clipboard, id, kind, token);
+                    self.start_app_read(id, kind, &ReadRequest::Text, token);
+                }
+                WindowOp::RequestClipboardMimeList(id, kind, token) => {
+                    self.start_app_read(id, kind, &ReadRequest::MimeList, token);
+                }
+                WindowOp::RequestClipboardMime(id, kind, mime, token) => {
+                    self.start_app_read(id, kind, &ReadRequest::Mime(mime), token);
+                }
+                WindowOp::SetClipboardContent(id, kind, content, token) => {
+                    self.app_writes
+                        .write(&mut self.clipboard, id, kind, &content, token);
                 }
             }
         }
+    }
+
+    /// Starts the clipboard read `what` for the application, to be answered
+    /// under `token` for window `id`.
+    fn start_app_read(
+        &mut self,
+        id: WindowId,
+        kind: SelectionKind,
+        what: &ReadRequest,
+        token: ReadToken,
+    ) {
+        self.app_reads
+            .request(&mut self.clipboard, id, kind, what, token);
     }
 
     /// Starts a clipboard read for a terminal paste into `window`. The text is
@@ -2125,6 +2162,7 @@ pub fn run(config: WindowConfig, app: impl App + 'static) -> Result<(), Error> {
         clipboard: ClipboardHost::new(),
         pastes: PendingPastes::default(),
         app_reads: AppReads::default(),
+        app_writes: AppWrites::default(),
         app_tokens: AppTokens::default(),
         pending_ops: RefCell::new(Vec::new()),
         geometry: RefCell::new(HashMap::new()),

@@ -1662,10 +1662,14 @@ mod tests {
     fn applying_a_capability_change_sends_the_new_capabilities_to_every_pane() {
         let (mut gui, windows) = gui_with_windows(&Config::default(), &[2, 1]);
         let new = file_transfer_allowed();
-        let expected = host_capabilities(&new, gui.osc99_daemon.get());
+        let expected = host_capabilities(&new, gui.osc99_daemon.get(), gui.clipboard_backend.get());
         assert_ne!(
             expected,
-            host_capabilities(&Config::default(), gui.osc99_daemon.get()),
+            host_capabilities(
+                &Config::default(),
+                gui.osc99_daemon.get(),
+                gui.clipboard_backend.get()
+            ),
             "setup: the change must alter the capabilities"
         );
 
@@ -1688,7 +1692,7 @@ mod tests {
             .remove(&WindowId::for_test(2))
             .expect("window 2 exists");
         let new = file_transfer_allowed();
-        let expected = host_capabilities(&new, gui.osc99_daemon.get());
+        let expected = host_capabilities(&new, gui.osc99_daemon.get(), gui.clipboard_backend.get());
 
         gui.apply_config_state(new, Some(&mut in_flight));
 
@@ -1703,8 +1707,12 @@ mod tests {
         let mut new = Config::default();
         new.cursor.blink = !new.cursor.blink;
         assert_eq!(
-            host_capabilities(&new, gui.osc99_daemon.get()),
-            host_capabilities(&Config::default(), gui.osc99_daemon.get()),
+            host_capabilities(&new, gui.osc99_daemon.get(), gui.clipboard_backend.get()),
+            host_capabilities(
+                &Config::default(),
+                gui.osc99_daemon.get(),
+                gui.clipboard_backend.get()
+            ),
             "setup: the change must not alter the capabilities"
         );
 

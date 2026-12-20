@@ -43,6 +43,7 @@ pub mod meta_sends_eighth_bit;
 pub mod meta_sends_escape;
 pub mod mouse;
 pub mod numlock_overrides_keypad;
+pub mod paste_events;
 pub mod private_color_registers;
 pub mod reverse_wrap_around;
 pub mod rl_bracket;

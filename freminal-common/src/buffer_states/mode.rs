@@ -37,6 +37,7 @@ use crate::buffer_states::modes::{
     meta_sends_escape::MetaSendsEscape,
     mouse::{MouseEncoding, MouseTrack},
     numlock_overrides_keypad::NumLockOverridesKeypad,
+    paste_events::PasteEvents,
     private_color_registers::PrivateColorRegisters,
     reverse_wrap_around::ReverseWrapAround,
     rl_bracket::RlBracket,
@@ -141,6 +142,8 @@ pub enum Mode {
     SynchronizedUpdates(SynchronizedUpdates),
     GraphemeClustering(GraphemeClustering),
     ColorSchemeReporting(ColorSchemeReporting),
+    /// Paste events (`?5522`): a paste is reported as a kitty clipboard packet.
+    PasteEvents(PasteEvents),
     ApplicationEscapeKey(ApplicationEscapeKey),
     InBandResizeMode(InBandResizeMode),
     PrivateColorRegisters(PrivateColorRegisters),
@@ -242,6 +245,7 @@ impl Mode {
             b"?2026" => Self::SynchronizedUpdates(SynchronizedUpdates::new(&mode)),
             b"?2027" => Self::GraphemeClustering(GraphemeClustering::new(&mode)),
             b"?2031" => Self::ColorSchemeReporting(ColorSchemeReporting::new(&mode)),
+            b"?5522" => Self::PasteEvents(PasteEvents::new(&mode)),
             b"?7727" => Self::ApplicationEscapeKey(ApplicationEscapeKey::new(&mode)),
             b"?2048" => Self::InBandResizeMode(InBandResizeMode::new(&mode)),
             _ => {
@@ -315,6 +319,7 @@ impl ReportMode for Mode {
                 grapheme_clustering.report(override_mode)
             }
             Self::ColorSchemeReporting(reporting) => reporting.report(override_mode),
+            Self::PasteEvents(paste_events) => paste_events.report(override_mode),
             Self::ApplicationEscapeKey(aek) => aek.report(override_mode),
             Self::InBandResizeMode(mok) => mok.report(override_mode),
             Self::PrivateColorRegisters(pcr) => pcr.report(override_mode),
@@ -378,6 +383,7 @@ impl fmt::Display for Mode {
             Self::SynchronizedUpdates(sync_updates) => write!(f, "{sync_updates}"),
             Self::GraphemeClustering(grapheme_clustering) => write!(f, "{grapheme_clustering}"),
             Self::ColorSchemeReporting(reporting) => write!(f, "{reporting}"),
+            Self::PasteEvents(paste_events) => write!(f, "{paste_events}"),
             Self::ApplicationEscapeKey(aek) => write!(f, "{aek}"),
             Self::InBandResizeMode(mok) => write!(f, "{mok}"),
             Self::PrivateColorRegisters(pcr) => write!(f, "{pcr}"),
@@ -567,6 +573,37 @@ mod tests {
         let modes = TerminalModes::default();
         assert_eq!(modes.color_scheme, ColorScheme::Dark);
         assert_eq!(modes.color_scheme_reporting, ColorSchemeReporting::Disabled);
+    }
+
+    // ── ?5522 paste events ───────────────────────────────────────────
+
+    #[test]
+    fn parse_5522_set_reset_and_query() {
+        assert_eq!(
+            Mode::terminal_mode_from_params(b"?5522", SetMode::DecSet),
+            Mode::PasteEvents(PasteEvents::Enabled)
+        );
+        assert_eq!(
+            Mode::terminal_mode_from_params(b"?5522", SetMode::DecRst),
+            Mode::PasteEvents(PasteEvents::Disabled)
+        );
+        assert_eq!(
+            Mode::terminal_mode_from_params(b"?5522", SetMode::DecQuery),
+            Mode::PasteEvents(PasteEvents::Query)
+        );
+    }
+
+    #[test]
+    fn report_5522_follows_the_state_and_display_names_it() {
+        assert_eq!(
+            Mode::PasteEvents(PasteEvents::Enabled).report(None),
+            "?5522;1$y"
+        );
+        assert_eq!(
+            Mode::PasteEvents(PasteEvents::Disabled).report(None),
+            "?5522;2$y"
+        );
+        assert!(format!("{}", Mode::PasteEvents(PasteEvents::Enabled)).contains("5522"));
     }
 
     // ── Mode::NoOp ──────────────────────────────────────────────────

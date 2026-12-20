@@ -249,6 +249,24 @@ fn ris_resets_in_band_resize() {
 }
 
 #[test]
+fn ris_resets_paste_events() {
+    let mut rig = Rig::new(80, 24);
+    rig.feed(b"\x1b[?5522h");
+    assert_eq!(rig.mode_status("?5522"), 1);
+    rig.feed(RIS);
+    assert_eq!(rig.mode_status("?5522"), 2, "RIS must reset ?5522");
+}
+
+#[test]
+fn decstr_resets_paste_events() {
+    let mut rig = Rig::new(80, 24);
+    rig.feed(b"\x1b[?5522h");
+    assert_eq!(rig.mode_status("?5522"), 1);
+    rig.feed(DECSTR);
+    assert_eq!(rig.mode_status("?5522"), 2, "DECSTR must reset ?5522");
+}
+
+#[test]
 fn ris_resets_s8c1t_so_replies_are_seven_bit() {
     let mut rig = Rig::new(80, 24);
     rig.feed(b"\x1b G");

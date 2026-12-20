@@ -146,7 +146,7 @@ use freminal_common::buffer_states::modes::{
     alternate_scroll::AlternateScroll, application_escape_key::ApplicationEscapeKey,
     decanm::Decanm, decarm::Decarm, decbkm::Decbkm, decckm::Decckm, keypad::KeypadMode, lnm::Lnm,
     meta_sends_escape::MetaSendsEscape, mouse::MouseEncoding, mouse::MouseTrack,
-    rl_bracket::RlBracket, s8c1t::S8c1t,
+    paste_events::PasteEvents, rl_bracket::RlBracket, s8c1t::S8c1t,
 };
 use freminal_common::buffer_states::multi_cursor::{
     ExtraCursorColor, ExtraCursors, ResolvedExtraCursorColor,
@@ -161,6 +161,7 @@ use freminal_common::{args::Args, buffer_states::tchar::TChar, send_or_log};
 /// Factored out so `build_snapshot` stays within Clippy's 100-line limit.
 struct SnapshotModeFields {
     bracketed_paste: RlBracket,
+    paste_events: PasteEvents,
     mouse_tracking: MouseTrack,
     mouse_encoding: MouseEncoding,
     repeat_keys: Decarm,
@@ -728,7 +729,7 @@ impl TerminalEmulator {
         id: ConsentId,
         answer: ConsentAnswer,
     ) -> ConsentReceipt {
-        self.internal.handler.deliver_consent(id, answer)
+        self.internal.deliver_consent(id, answer)
     }
 
     /// The GUI has translated its row anchors through every reflow up to and
@@ -927,8 +928,8 @@ impl TerminalEmulator {
     ///
     /// The handler frames the reply in the application's current S8C1T mode.
     /// Silently dropped when the handler has no write channel.
-    pub fn write_gui_reply(&self, reply: &GuiReply) {
-        self.internal.handler.write_gui_reply(reply);
+    pub fn write_gui_reply(&mut self, reply: &GuiReply) {
+        self.internal.handler.handle_gui_reply(reply);
     }
 
     /// Write as many chunks of the paced reply streams as the reply queue has
@@ -1291,6 +1292,7 @@ impl TerminalEmulator {
             url_tag_indices,
             scroll_changed,
             bracketed_paste: mode_fields.bracketed_paste,
+            paste_events: mode_fields.paste_events,
             mouse_tracking: mode_fields.mouse_tracking,
             mouse_encoding: mode_fields.mouse_encoding,
             repeat_keys: mode_fields.repeat_keys,
@@ -1596,6 +1598,7 @@ impl TerminalEmulator {
     fn collect_mode_fields(&self) -> SnapshotModeFields {
         SnapshotModeFields {
             bracketed_paste: self.internal.modes.bracketed_paste.clone(),
+            paste_events: self.internal.handler.paste_events(),
             mouse_tracking: self.internal.modes.mouse_tracking.clone(),
             mouse_encoding: self.internal.modes.mouse_encoding.clone(),
             repeat_keys: self.internal.modes.repeat_keys,
@@ -2225,7 +2228,7 @@ mod tests {
 
     #[test]
     fn write_gui_reply_delivers_framed_bytes_on_write_channel() {
-        let (emu, rx) = TerminalEmulator::new_headless(None);
+        let (mut emu, rx) = TerminalEmulator::new_headless(None);
         emu.write_gui_reply(&GuiReply::WindowPosition { x: 10, y: 20 });
         match rx.try_recv() {
             Ok(PtyWrite::Write(bytes)) => assert_eq!(bytes, b"\x1b[3;10;20t".to_vec()),
@@ -2291,6 +2294,58 @@ mod tests {
             emu.receive_consent_answer(id, ConsentAnswer::Decided(ConsentDecision::Allowed)),
             ConsentReceipt::Ignored,
             "an answer is accepted once"
+        );
+    }
+
+    #[test]
+    fn the_snapshot_carries_paste_events_and_a_reset_clears_it() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        assert_eq!(emu.build_snapshot().paste_events, PasteEvents::Disabled);
+
+        emu.handle_incoming_data(b"\x1b[?5522h");
+        assert_eq!(emu.build_snapshot().paste_events, PasteEvents::Enabled);
+
+        emu.handle_incoming_data(b"\x1b[?5522l");
+        assert_eq!(emu.build_snapshot().paste_events, PasteEvents::Disabled);
+
+        emu.handle_incoming_data(b"\x1b[?5522h\x1bc");
+        assert_eq!(emu.build_snapshot().paste_events, PasteEvents::Disabled);
+    }
+
+    #[test]
+    fn an_allowed_kitty_clipboard_read_reaches_the_gui_queue_without_more_output() {
+        use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision};
+        use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+        use freminal_common::config::KittyClipboardReadPolicy;
+        use freminal_common::host_capabilities::{HostCapabilities, KittyClipboardSupport};
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        emu.internal
+            .handler
+            .set_host_capabilities(HostCapabilities {
+                kitty_clipboard: KittyClipboardSupport {
+                    read_policy: KittyClipboardReadPolicy::Ask,
+                    ..KittyClipboardSupport::CONSERVATIVE
+                },
+                ..HostCapabilities::default()
+            });
+        // `dGV4dC9wbGFpbg==` is "text/plain".
+        emu.handle_incoming_data(b"\x1b]5522;type=read;dGV4dC9wbGFpbg==\x1b\\");
+        let id = std::mem::take(&mut emu.internal.window_commands)
+            .into_iter()
+            .find_map(|command| match command {
+                WindowManipulation::RequestConsent { id, .. } => Some(id),
+                _ => None,
+            })
+            .expect("the read asks the user");
+
+        let _ = emu.receive_consent_answer(id, ConsentAnswer::Decided(ConsentDecision::Allowed));
+
+        assert!(
+            emu.internal
+                .window_commands
+                .iter()
+                .any(|command| matches!(command, WindowManipulation::ReadClipboardContent { .. })),
+            "the permitted read is queued for the GUI at once"
         );
     }
 

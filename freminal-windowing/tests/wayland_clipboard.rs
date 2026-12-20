@@ -6,7 +6,7 @@
 //! Live clipboard test: a real winit event loop, run through
 //! `freminal_windowing::run`, on a headless sway compositor.
 //!
-//! The test proves five things no unit test can:
+//! The test proves six things no unit test can:
 //!
 //! 1. **Idle serve.** After a copy, with the loop idle under the production
 //!    control flow (no repaint deadline pending), another client's paste
@@ -15,7 +15,7 @@
 //!    deadline is armed, so this fails if the loop's idle control flow ever
 //!    stops arming one.
 //! 2. **Foreign paste.** Text another client copied is delivered to
-//!    `App::on_clipboard_text`.
+//!    `App::on_clipboard_read`.
 //! 3. **PRIMARY.** Both of the above for the PRIMARY selection.
 //! 4. **Serials.** Every focused copy is made after a real key press, sent
 //!    by `wtype` to the focused window, so sway's selection-serial check is
@@ -26,6 +26,11 @@
 //!    fallback; another client must read it. Focused copies and pastes are
 //!    checked again afterwards. The second client is this binary, started
 //!    again with `FREMINAL_WAYLAND_TEST_ROLE` set.
+//! 6. **Other formats.** Content written with `image/png` (non-UTF-8 bytes), an
+//!    alias of it and `text/plain` is listed by another client and read back
+//!    byte for byte under both names, and `image/png` another client copied is
+//!    listed and read byte for byte by the application, on both selections.
+//!    Each answer reaches the application exactly once.
 //!
 //! # Why this file has no libtest harness
 //!
@@ -94,8 +99,9 @@ mod live {
     use std::time::{Duration, Instant};
 
     use freminal_windowing::{
-        App, KeyOrigin, KeyRecord, KeyTransition, ReadOutcome, ReadToken, RepaintProxy,
-        SelectionKind, WindowConfig, WindowFocusState, WindowHandle, WindowId,
+        App, ClipboardContent, ClipboardError, KeyOrigin, KeyRecord, KeyTransition, MimeSupport,
+        MimeType, ReadOutcome, ReadToken, RepaintProxy, SelectionKind, WindowConfig,
+        WindowFocusState, WindowHandle, WindowId, WriteToken,
     };
 
     /// Set on a copy of this binary that the test starts as a second client,
@@ -214,6 +220,12 @@ mod live {
         Copy(SelectionKind, String),
         /// Read a selection, as a paste does.
         Paste(SelectionKind),
+        /// Put content in several formats on a selection.
+        Write(SelectionKind, ClipboardContent),
+        /// Read the formats a selection is offered in.
+        ReadMimeList(SelectionKind),
+        /// Read one format of a selection.
+        ReadMime(SelectionKind, MimeType),
         /// Close the window, which ends the event loop.
         Close,
     }
@@ -237,6 +249,14 @@ mod live {
         actions_done: u64,
         awaiting: Option<ReadToken>,
         completed: Option<ReadOutcome>,
+        write_awaiting: Option<WriteToken>,
+        write_done: Option<Result<(), ClipboardError>>,
+        /// Answers that arrived for nothing the test was waiting for: a
+        /// duplicate, or one under another request's token.
+        unexpected_answers: u64,
+        /// What the handle reported as the formats CLIPBOARD and PRIMARY can
+        /// carry, as of the last frame.
+        mime_support: Option<(MimeSupport, MimeSupport)>,
         loop_state: LoopState,
     }
 
@@ -259,6 +279,10 @@ mod live {
                     actions_done: 0,
                     awaiting: None,
                     completed: None,
+                    write_awaiting: None,
+                    write_done: None,
+                    unexpected_answers: 0,
+                    mime_support: None,
                     loop_state: LoopState::Running,
                 }),
                 changed: Condvar::new(),
@@ -391,12 +415,29 @@ mod live {
             inner.frames += 1;
             inner.last_frame = Some(Instant::now());
             inner.focus = focus;
+            inner.mime_support = Some((
+                handle.clipboard_mime_support(SelectionKind::Clipboard),
+                handle.clipboard_mime_support(SelectionKind::Primary),
+            ));
             while let Some(action) = inner.actions.pop_front() {
                 match action {
                     Action::Copy(kind, text) => handle.set_clipboard_text(kind, text),
                     Action::Paste(kind) => {
                         inner.completed = None;
                         inner.awaiting = Some(handle.request_clipboard_text(window_id, kind));
+                    }
+                    Action::Write(kind, content) => {
+                        inner.write_done = None;
+                        inner.write_awaiting =
+                            Some(handle.set_clipboard_content(window_id, kind, content));
+                    }
+                    Action::ReadMimeList(kind) => {
+                        inner.completed = None;
+                        inner.awaiting = Some(handle.request_clipboard_mime_list(window_id, kind));
+                    }
+                    Action::ReadMime(kind, mime) => {
+                        inner.completed = None;
+                        inner.awaiting = Some(handle.request_clipboard_mime(window_id, kind, mime));
                     }
                     Action::Close => handle.request_close(window_id),
                 }
@@ -437,7 +478,7 @@ mod live {
             }
         }
 
-        fn on_clipboard_text(
+        fn on_clipboard_read(
             &mut self,
             _window_id: WindowId,
             token: ReadToken,
@@ -449,6 +490,27 @@ mod live {
             if inner.awaiting == Some(token) {
                 inner.awaiting = None;
                 inner.completed = Some(outcome);
+            } else {
+                inner.unexpected_answers += 1;
+            }
+            drop(inner);
+            self.shared.changed.notify_all();
+        }
+
+        fn on_clipboard_write(
+            &mut self,
+            _window_id: WindowId,
+            token: WriteToken,
+            _kind: SelectionKind,
+            result: Result<(), ClipboardError>,
+            _handle: &WindowHandle<'_>,
+        ) {
+            let mut inner = self.shared.lock();
+            if inner.write_awaiting == Some(token) {
+                inner.write_awaiting = None;
+                inner.write_done = Some(result);
+            } else {
+                inner.unexpected_answers += 1;
             }
             drop(inner);
             self.shared.changed.notify_all();
@@ -594,6 +656,63 @@ mod live {
         }
     }
 
+    /// Reads the format `mime` of `kind` with `wl-paste`, as another client
+    /// would, and returns its bytes untouched.
+    fn wl_paste_mime(
+        session: &Session,
+        kind: SelectionKind,
+        mime: &str,
+    ) -> Result<Vec<u8>, String> {
+        let mut command = session.client("wl-paste");
+        command.args(["--no-newline", "--type", mime]);
+        if kind == SelectionKind::Primary {
+            command.arg("--primary");
+        }
+        let finished = run_client(command, "wl-paste --type", STEP_TIMEOUT, Capture::Output)?;
+        if finished.status.success() {
+            Ok(finished.stdout)
+        } else {
+            Err(format!(
+                "wl-paste --type {mime} failed ({}): {}",
+                finished.status,
+                finished.stderr.trim()
+            ))
+        }
+    }
+
+    /// Copies `bytes` onto `kind` as the format `mime` with `wl-copy`, as
+    /// another client would. The bytes go through a file in the private
+    /// runtime directory, which `wl-copy` reads as its standard input.
+    fn wl_copy_mime(
+        session: &Session,
+        kind: SelectionKind,
+        mime: &str,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let path = session.runtime_dir.join("freminal-wl-copy-input.bin");
+        std::fs::write(&path, bytes)
+            .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+        let input = std::fs::File::open(&path)
+            .map_err(|error| format!("could not open {}: {error}", path.display()))?;
+        let mut command = session.client("wl-copy");
+        command.stdin(Stdio::from(input));
+        if kind == SelectionKind::Primary {
+            command.arg("--primary");
+        }
+        command.args(["--type", mime]);
+        let finished = run_client(command, "wl-copy --type", STEP_TIMEOUT, Capture::Discard);
+        let _ = std::fs::remove_file(&path);
+        let finished = finished?;
+        if finished.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "wl-copy --type {mime} failed ({})",
+                finished.status
+            ))
+        }
+    }
+
     const fn label(kind: SelectionKind) -> &'static str {
         match kind {
             SelectionKind::Clipboard => "CLIPBOARD",
@@ -601,14 +720,9 @@ mod live {
         }
     }
 
-    /// Copy from freminal after a real key press, with the loop idle, then read
-    /// it from another client.
-    fn copy_from_freminal(
-        shared: &Shared,
-        session: &Session,
-        kind: SelectionKind,
-        text: &str,
-    ) -> Result<(), String> {
+    /// Types one key into the focused window and waits for it to arrive, so
+    /// that the Wayland guest has a fresh input serial for a copy.
+    fn press_key(shared: &Shared, session: &Session) -> Result<(), String> {
         let presses = shared.lock().key_presses;
         // One plain letter, which no binding of the test window uses.
         let mut command = session.client("wtype");
@@ -627,6 +741,18 @@ mod live {
             Poke::Passive,
             |inner| (inner.key_presses > presses).then_some(()),
         )?;
+        Ok(())
+    }
+
+    /// Copy from freminal after a real key press, with the loop idle, then read
+    /// it from another client.
+    fn copy_from_freminal(
+        shared: &Shared,
+        session: &Session,
+        kind: SelectionKind,
+        text: &str,
+    ) -> Result<(), String> {
+        press_key(shared, session)?;
 
         shared.perform(
             "the copy to be carried out",
@@ -698,9 +824,14 @@ mod live {
     /// Reads the selection `kind` in freminal, as a paste does, and returns
     /// what the read completed with.
     fn paste_outcome(shared: &Shared, kind: SelectionKind) -> Result<ReadOutcome, String> {
-        shared.perform("the paste request to be issued", Action::Paste(kind))?;
+        read_outcome(shared, Action::Paste(kind))
+    }
+
+    /// Issues the read `action` in freminal and returns what it completed with.
+    fn read_outcome(shared: &Shared, action: Action) -> Result<ReadOutcome, String> {
+        shared.perform("the read request to be issued", action)?;
         shared.wait_for(
-            "freminal's paste to complete",
+            "freminal's read to complete",
             STEP_TIMEOUT,
             Poke::Passive,
             |inner| inner.completed.take(),
@@ -781,6 +912,163 @@ mod live {
         // Copying and pasting with focus must still work after the fallback
         // has written the selections from outside the guest.
         focused_round_trips(shared, session, " again")?;
+        mime_round_trips(shared, session)?;
+        let unexpected = shared.lock().unexpected_answers;
+        if unexpected != 0 {
+            return Err(format!(
+                "{unexpected} clipboard answers reached the application that it was not waiting                  for (a duplicate, or one under another request's token)"
+            ));
+        }
+        Ok(())
+    }
+
+    /// A few KB that are not valid UTF-8 and hold every byte value, with a
+    /// PNG signature in front.
+    fn png_like_bytes() -> Vec<u8> {
+        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff];
+        bytes.extend((0..4096_u16).map(|index| u8::try_from(index % 256).unwrap_or(0)));
+        bytes
+    }
+
+    fn mime(name: &str) -> Result<MimeType, String> {
+        MimeType::new(name).map_err(|error| format!("{name:?} is not a MIME type: {error}"))
+    }
+
+    /// Both selections: write several formats from freminal and read them from
+    /// another client, then copy `image/png` from another client and read it
+    /// in freminal.
+    fn mime_round_trips(shared: &Shared, session: &Session) -> Result<(), String> {
+        let support = shared.lock().mime_support;
+        if support != Some((MimeSupport::AnyMime, MimeSupport::AnyMime)) {
+            return Err(format!(
+                "the Wayland guest should carry any format on both selections, the handle                  reported {support:?}"
+            ));
+        }
+        for kind in [SelectionKind::Clipboard, SelectionKind::Primary] {
+            let started = Instant::now();
+            write_formats_from_freminal(shared, session, kind)?;
+            read_foreign_png_in_freminal(shared, session, kind)?;
+            eprintln!(
+                "PASS {} other formats in {:?}",
+                label(kind),
+                started.elapsed()
+            );
+        }
+        Ok(())
+    }
+
+    fn write_formats_from_freminal(
+        shared: &Shared,
+        session: &Session,
+        kind: SelectionKind,
+    ) -> Result<(), String> {
+        let png = png_like_bytes();
+        let content = ClipboardContent {
+            entries: vec![
+                (mime("image/png")?, Arc::from(png.as_slice())),
+                (mime("text/plain")?, Arc::from(&b"a caption"[..])),
+            ],
+            aliases: vec![(mime("image/x-foo")?, mime("image/png")?)],
+        };
+        press_key(shared, session)?;
+        shared.perform(
+            "the content write to be carried out",
+            Action::Write(kind, content),
+        )?;
+        let result = shared.wait_for(
+            "the result of the content write",
+            STEP_TIMEOUT,
+            Poke::Passive,
+            |inner| inner.write_done.take(),
+        )?;
+        if result != Ok(()) {
+            return Err(format!(
+                "{} content write from freminal was refused: {result:?}",
+                label(kind)
+            ));
+        }
+        shared.wait_idle()?;
+
+        let offered = wl_paste_types(session, kind)?;
+        for wanted in ["image/png", "image/x-foo", "text/plain"] {
+            if !offered.iter().any(|name| name == wanted) {
+                return Err(format!(
+                    "{} content write from freminal does not offer {wanted}: {offered:?}",
+                    label(kind)
+                ));
+            }
+        }
+        for name in ["image/png", "image/x-foo"] {
+            let got = wl_paste_mime(session, kind, name)?;
+            if got != png {
+                return Err(format!(
+                    "{} {name} read by another client has {} bytes that differ from the {}                      written",
+                    label(kind),
+                    got.len(),
+                    png.len()
+                ));
+            }
+        }
+        let caption = wl_paste_mime(session, kind, "text/plain")?;
+        if caption != b"a caption" {
+            return Err(format!(
+                "{} text/plain read by another client was {caption:?}",
+                label(kind)
+            ));
+        }
+        eprintln!(
+            "  {} content write from freminal -> wl-paste: ok",
+            label(kind)
+        );
+        Ok(())
+    }
+
+    fn read_foreign_png_in_freminal(
+        shared: &Shared,
+        session: &Session,
+        kind: SelectionKind,
+    ) -> Result<(), String> {
+        let png = png_like_bytes();
+        wl_copy_mime(session, kind, "image/png", &png)?;
+        // As for text: another client's read ends only after the compositor
+        // has sent the new selection to freminal, so the request below does
+        // not race it.
+        if wl_paste_mime(session, kind, "image/png")? != png {
+            return Err(format!(
+                "{}: wl-paste did not see the image wl-copy copied",
+                label(kind)
+            ));
+        }
+
+        match read_outcome(shared, Action::ReadMimeList(kind))? {
+            ReadOutcome::MimeList(types)
+                if types.iter().any(|name| name.as_str() == "image/png") => {}
+            other => {
+                return Err(format!(
+                    "{} MIME list in freminal did not offer image/png: {other:?}",
+                    label(kind)
+                ));
+            }
+        }
+        match read_outcome(shared, Action::ReadMime(kind, mime("image/png")?))? {
+            ReadOutcome::Bytes(got) if *got == *png => {}
+            ReadOutcome::Bytes(got) => {
+                return Err(format!(
+                    "{} image/png read in freminal has {} bytes that differ from the {} \
+                     copied",
+                    label(kind),
+                    got.len(),
+                    png.len()
+                ));
+            }
+            other => {
+                return Err(format!(
+                    "{} image/png read in freminal did not return bytes: {other:?}",
+                    label(kind)
+                ));
+            }
+        }
+        eprintln!("  {} wl-copy image/png -> freminal read: ok", label(kind));
         Ok(())
     }
 

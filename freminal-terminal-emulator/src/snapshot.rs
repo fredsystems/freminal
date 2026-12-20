@@ -43,6 +43,7 @@ use freminal_common::{
             lnm::Lnm,
             meta_sends_escape::MetaSendsEscape,
             mouse::{MouseEncoding, MouseTrack},
+            paste_events::PasteEvents,
             rl_bracket::RlBracket,
             s8c1t::S8c1t,
         },
@@ -332,6 +333,13 @@ pub struct TerminalSnapshot {
     /// Carried in the snapshot so the GUI can wrap pasted text in the correct
     /// escape sequences without holding the emulator lock.
     pub bracketed_paste: RlBracket,
+
+    /// Current paste events (`?5522`) setting.
+    ///
+    /// Carried in the snapshot so the GUI can report a paste as a clipboard
+    /// listing instead of typing it. When it is on it wins over
+    /// `bracketed_paste`: a paste is never both.
+    pub paste_events: PasteEvents,
 
     /// Current mouse-tracking mode setting.
     ///
@@ -736,6 +744,7 @@ impl TerminalSnapshot {
             url_tag_indices: Arc::new(Vec::new()),
             scroll_changed: false,
             bracketed_paste: RlBracket::default(),
+            paste_events: PasteEvents::default(),
             mouse_tracking: MouseTrack::default(),
             mouse_encoding: MouseEncoding::default(),
             repeat_keys: Decarm::RepeatKey,

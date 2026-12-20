@@ -1582,13 +1582,18 @@ name = "freminal-clipboard"
 version = "0.13.3-beta.1"
 dependencies = [
  "arboard",
+ "clipboard-win",
  "nix",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "smithay-client-toolkit",
  "thiserror 2.0.21",
  "tracing",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+ "x11rb",
 ]
 
 [[package]]
@@ -1648,12 +1653,15 @@ dependencies = [
  "freminal-buffer",
  "freminal-common",
  "freminal-terminal-emulator",
+ "getrandom",
  "image",
  "nix",
  "portable-pty",
  "proptest",
  "rmp-serde",
  "serde",
+ "sha2",
+ "subtle",
  "sys-locale",
  "tar",
  "tempfile",
@@ -4015,6 +4023,12 @@ name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
+
+[[package]]
+name = "subtle"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "swash"
