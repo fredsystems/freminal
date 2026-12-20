@@ -3301,6 +3301,79 @@ is fixed or becomes a scheduled `102.CN` entry.
   - **The review's R3 (interop steps).** kitty's kitten cannot send a `sha256:` bypass (its `-p`
     needs kitty's `KITTY_PUBLIC_KEY`), and a wrong `sha256:` value is refused without a prompt.
     Steps 4 and 10 of 102.21 are rewritten to send the bypass from a shell script.
+- **Adversarial review, 102.22 (2026-12-19).** A `reviewer` attacked the branch diff
+  (`a16fc390..HEAD`); findings R1–R15. Each is an entry below. Entries marked *needs a ruling*
+  wait for the orchestrator and maintainer; the rest are scheduled in this task in order.
+  - **102.C22 — A crafted signature makes delta generation unbounded per pump (R1, blocking).**
+    *Surface:* `rsync.rs` `Signature::find` walks every entry sharing a weak hash and hashes the
+    window for each; `fill` bounds only file input. A signature of 3.35M entries with one weak
+    value took 4.29 s per 4 KiB in the reviewer's measurement (about 18 minutes per pump). A
+    single entry with a 1 MiB block and weak 0 hashes a whole MiB at every position of a zero
+    run. *Impact:* a program allowed to read one file freezes the pane's PTY thread. *Fix:*
+    entries are held sorted by (weak, strong) with duplicates dropped (lowest index kept), and a
+    lookup is one binary search per weak hit; every strong hash computed counts its window
+    bytes toward the `fill` work bound, so one pump is bounded by hashing work as well as by
+    input. *Verification:* the reviewer's two signatures as unit tests: one `fill` returns
+    `Progress::More` after bounded work, with `input_read` far below the file length; the delta
+    still round-trips for normal signatures; callgrind and the rsync fuzz target. *Scheduling:*
+    this task, next.
+  - **102.C23 — The receive prompt shows a path through a symlinked parent (R2).** *Surface:*
+    `fs_read.rs` `look_at_valid` shows the lexical path; a parent that is a symlink (one a
+    send session may have created) makes the prompt show `~/Downloads/proj/id_ed25519` while
+    `~/.ssh/id_ed25519` is read. *Fix:* when the canonical parent differs from the lexical one,
+    the prompt marks the path "reached through a symbolic link to <canonical path>" (escaped
+    like any path); the listing's paths are unchanged. *Verification:* a spec whose parent is a
+    symlink carries the marker and the canonical path; one without does not. *Scheduling:*
+    this task, after 102.C22.
+  - **102.C24 — A send approval discloses small files through the signature (R3, needs a
+    ruling).** *Surface:* `send.rs` offers rsync for any existing destination; a 32-byte file
+    gets 6-byte blocks with 96 bits of unkeyed hash each, brute-forceable offline, and a cancel
+    leaves no trace. *Recommendation:* offer `tt=rsync` only when the existing file is at least
+    64 KiB (the client then sends the file whole, which the spec allows); document in
+    `docs/kitty-protocols.md` that approving a send lets the program replace any file in HOME.
+  - **102.C25 — The bypass password can be guessed online and a captured `pw` replays (R4,
+    needs a ruling).** *Surface:* `mod.rs`, `bypass.rs`: no attempt limit; an id can be reused
+    after its session ends. *Recommendation:* after 3 mismatches in one emulator, `pw` is
+    ignored (the prompt is shown) for that emulator's life; an id that has bypassed once cannot
+    bypass again in that emulator; the doc comment claiming a captured `pw` is useless for any
+    other session is corrected.
+  - **102.C26 — Directory metadata loosens existing directories (R5, needs a ruling).**
+    *Surface:* `commit.rs`, `fs_metadata.rs`: an existing `~/.ssh` named with `ft=directory`
+    and `prm=511` becomes 0777 at `finish`. *Recommendation:* mode and mtime are applied only to
+    directories this session created; existing directories are left as they are.
+  - **102.C27 — Child exit finishes held deltas without a bound (R6, needs a ruling; changes
+    R102.39).** *Surface:* `state/internal.rs` `finish_deferred_work` loops a held copy and
+    every later deferred delta to completion on the PTY thread (up to 16 × basis + 64 MiB +
+    literals each). *Recommendation:* on child exit, the held file fails as a session end does
+    (staged file deleted) and every file-transfer session of the pane ends; the deferred output
+    is then applied with OSC 5113 commands ignored, so nothing more can hold.
+  - **102.C28 — Specs are probed before consent, unbudgeted, which can trigger automounts (R7,
+    needs a ruling).** *Surface:* `session.rs` `resolve_specs` runs `canonicalize` and
+    `symlink_metadata` on up to 1,024 specs synchronously; on an autofs `-hosts` machine,
+    `/net/<host>/x` makes this machine contact a host and can stall the pane before any prompt.
+    *Recommendation:* add `/net` and `/misc` (the autofs defaults) to the refused read prefixes,
+    and resolve specs in the session's paced source with a step budget before the prompt is
+    raised.
+  - **102.C29 — Small review nits (R8, R10–R15).** *Fix:*
+    - R8: each delta op counts at least 64 bytes toward the per-feed copy bound.
+    - R10: `ShownPath` escapes general categories `Cf`, `Zl` and `Zp` too (U+00AD, U+2028/2029,
+      U+206A–206F, U+FFF9–FFFB, tag characters), via a small table checked against
+      `unicode-segmentation`'s data or the UCD files already vendored; clipboard names keep
+      today's stripping list.
+    - R11: the stale "ignored for now" comment in `osc.rs`.
+    - R12: `osc-5113.toml` lists `EISDIR` among the reply codes.
+    - R13: refused starts share one paced source per pane instead of one each.
+    - R14: on Windows a component ending in `.` or a space is refused.
+    - R15: signature packets find their job through a map keyed by fid.
+
+    *Verification:* a test per item (R14 as a pure function on every platform). *Scheduling:*
+    this task, after 102.C23.
+  - **102.C30 — Memory caps are per session, not per pane (R9).** Ten consented sessions can
+    hold about 540 MB of signatures, and as much listing text. *Fix:* the signature and listing
+    byte caps become per-pane budgets shared by the pane's sessions (the session's share is
+    whatever remains), and `KITTY_PROTOCOL_REFERENCE.md` states the per-pane worst case.
+    *Verification:* a second session's signature is refused once the first holds the cap.
+    *Scheduling:* this task, after 102.C29.
 
 ## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, not started)
 
