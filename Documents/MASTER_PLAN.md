@@ -28,7 +28,7 @@ and plan document maintenance rules.
 | v0.13.1 | Kitty: Shipped-Protocol Conformance      | `PLAN_VERSION_130_1.md`                                               | 134–137, 152–159                          | Complete    |
 | v0.13.2 | Clipboard, Changelog & Website           | `PLAN_VERSION_130_2.md`                                               | 19, 97, 160–179, 182–184                  | Complete    |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | `PLAN_VERSION_130_3.md`                                               | 102–104, 133, 141, 146, 185–188, 197      | In progress |
-| v0.13.4 | Kitty: Drag & Drop                       | `PLAN_VERSION_130_4.md`                                               | 105, 142–145, 180, 181, 189–192, 199, 200 | Planned     |
+| v0.13.4 | Kitty: Drag & Drop                       | `PLAN_VERSION_130_4.md`                                               | 105, 142–145, 180, 181, 189–192, 199–201  | Planned     |
 | v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96                                 | Stub        |
 | v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86                                        | Stub        |
 | v0.16.0 | Reach & Credibility                      | `PLAN_VERSION_160.md`                                                 | 88, 89, 91, 93                            | Stub        |
@@ -301,6 +301,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 197 | Pane Close Submits Typed Input              | `PLAN_VERSION_130_3.md` (Task 197)            | In progress | None                          |
 | 199 | Wakeable PTY Reader                         | `PLAN_VERSION_130_4.md` (Task 199)            | Stub        | Task 197                      |
 | 200 | SGR Decoration Completion                   | `PLAN_VERSION_130_4.md` (Task 200)            | Stub        | Tasks 104, 140                |
+| 201 | Program-Status Attention                    | `PLAN_VERSION_130_4.md` (Task 201)            | Stub        | Tasks 76, 186                 |
 | 146 | Kitty Clipboard (OSC 5522)                  | `PLAN_VERSION_130_3.md` (Task 146)            | In progress | Tasks 102.1-102.4, 133        |
 | 147 | v0.13.0 Correctness Cleanup                 | `PLAN_VERSION_130_0_b.md` (Task 147)          | Complete    | Tasks 130, 131                |
 | 148 | Security & Fuzz Findings Remediation        | `PLAN_VERSION_130_0_b.md` (Task 148)          | Complete    | None                          |
@@ -990,7 +991,7 @@ Update this section as tasks complete:
 - `Documents/PLAN_VERSION_130_1.md` — v0.13.1 tasks (134–137, 152–159)
 - `Documents/PLAN_VERSION_130_2.md` — v0.13.2 "Clipboard, Changelog & Website" (97, 160–179, 182–184; Task 19 phases A and C)
 - `Documents/PLAN_VERSION_130_3.md` — v0.13.3 (141, 103, 133, 185 activated 2026-12-17; 186–188 on 2026-12-18; 102, 104, 146 decomposed 2026-12-18, not started)
-- `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stubs (105, 142–145, 180, 181, 189, 199, 200; kitty 1.0 watch 190–192)
+- `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stubs (105, 142–145, 180, 181, 189, 199–201; kitty 1.0 watch 190–192)
 - `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (stubs, Tasks 78–83, 96)
 - `Documents/PLAN_VERSION_150.md` — v0.15.0 "Remote" (stub, Task 86)
 - `Documents/PLAN_VERSION_160.md` — v0.16.0 "Reach & Credibility" (stubs, Tasks 88, 89, 91, 93)

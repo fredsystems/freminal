@@ -13,6 +13,7 @@ Terminal) moved here from v0.13.2 on 2026-12-14, when v0.13.2 was re-scoped. Tas
 kitty 1.0 watch (Tasks 190–192, TENTATIVE) were added on 2026-12-18 from the kitty re-audit.
 Task 199 (wakeable PTY reader) was added on 2026-12-20 from Task 197's review (197.C2).
 Task 200 (SGR decoration completion) was added on 2026-12-20 by the maintainer.
+Task 201 (program-status attention) was added on 2026-12-20 by the maintainer.
 Every task is an enriched stub, decomposed at activation.
 
 ## Tasks
@@ -29,6 +30,7 @@ Every task is an enriched stub, decomposed at activation.
 | 189 | Kitty Keyboard: Lock-State Bits       | v0.13.4   | S     | Stub      | 137; winit lock state              |
 | 199 | Wakeable PTY Reader                   | v0.13.4   | M     | Stub      | 197                                |
 | 200 | SGR Decoration Completion             | v0.13.4   | L     | Stub      | 104, 140                           |
+| 201 | Program-Status Attention              | v0.13.4   | M     | Stub      | 76, 186                            |
 | 190 | Kitty 1.0 Input Protocols             | v0.13.4   | L     | Tentative | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering          | v0.13.4   | XL    | Tentative | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions             | v0.13.4   | M     | Tentative | kitty 1.0; 105, 135                |
@@ -363,6 +365,57 @@ parity).
    (frame, circle, ideogram lines, stress mark, super/subscript size).
 2. Decompose, cheapest first: superscript, subscript and overline, then framed, encircled and
    the ideogram attributes.
+
+---
+
+## Task 201 — Program-Status Attention (stub, v0.13.4)
+
+**Goal.** A program that reports itself `blocked` over OSC 7501 (waiting on the user) can reach
+a user who is in another tab, window or workspace. Added on 2026-12-20 (maintainer). Depends on
+Task 186 (program status, complete) and Task 76's notification routing.
+
+**The problem.** Task 186's ruling R186.1 limited OSC 7501 presentation to a tab badge and
+tooltip, with no desktop notifications, so a `blocked` program cannot get the attention of a
+user looking elsewhere. The case that prompted this: opencode reports `state=blocked` with
+`kind=question` and `kind=permission`, as well as `done` and `working`, and today the only sign
+is the tab badge.
+
+**Scope.**
+
+1. **Notification on transition.** When a record becomes `blocked`, and optionally `done` or
+   `error`, in a pane the user is not looking at (defined at activation: tab not visible,
+   window unfocused, or both), route it through the full `NotificationRouting` (Toast / System
+   / Both / SystemWhenUnfocused / Disabled). It is terminal-application-driven, so per
+   `freminal-toast-options` it does not use the restricted `FreminalToastRouting`.
+   - One config key per state, wired per `freminal-config-options`; defaults ruled at
+     activation.
+   - Rate-limited, per spec PS26 ("SHOULD rate-limit effects outside the terminal"), which
+     R186.1 marked n/a.
+   - The notification says which terminal and tab it came from (PS24). `title` and `msg` are
+     shown only after the existing `sanitize_for_display`
+     (`freminal/src/gui/program_status_badge.rs`).
+2. **Window urgency hint.** Optionally ask the window manager for attention (winit
+   `request_user_attention`, already reachable through `freminal/src/gui/viewport_effects.rs`):
+   a taskbar flash, or the urgent workspace on Hyprland and other Wayland compositors through
+   xdg-activation where supported. A config toggle; the hint clears when the user focuses the
+   window. Document the behaviour per platform.
+3. **An icon per kind of `blocked`.** `question`: question mark (`ChromeIcon::Question`, already
+   in `freminal/src/gui/icons.rs`); `permission` and `auth`: icons chosen at activation; no
+   kind: the hand (`ChromeIcon::Hand`), as today. Changes `ProgramStatusBadge::icon()` in
+   `program_status_badge.rs` (today every `blocked` maps to `Hand`) and any badge-width layout
+   in `freminal/src/gui/tab_strip_layout.rs`.
+
+**Durable decisions (already made).**
+
+- OSC 9;4 stays separate; R186.2 is unchanged.
+- Nothing reaches the desktop for `working`.
+- All program-supplied text is untrusted (`freminal-trust-boundary`).
+- No sound, unless ruled otherwise at activation.
+- R186.3's acknowledgement model decides when a `done` or `error` notification is stale.
+
+**Docs at activation.** The user docs in `docs/` on program status and notifications,
+`config_example.toml`, and the "Program status (OSC 7501)" section of
+`KITTY_PROTOCOL_REFERENCE.md`, whose PS24 and PS26 entries change.
 
 ---
 
