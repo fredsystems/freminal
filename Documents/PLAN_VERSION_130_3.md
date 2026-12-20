@@ -4923,6 +4923,9 @@ branch ride on that bump (R198.8 fixes the target versions for the task as a who
 - **Verification:** `cargo xtask test`, `cargo xtask check`, `check-windows`, `check-macos`.
 - **Prohibitions:** no change to any other xtask behaviour. **Stop:** if `portable-pty` fails
   any gate.
+- **Done (2026-12-20).** `portable-pty` passed every gate unchanged: `cargo xtask test`
+  now runs its 9 tests (16,235 in all), and `check`, `check-windows` and `check-macos` are
+  clean.
 
 ### 198.3 — Workspace dependency versions
 
