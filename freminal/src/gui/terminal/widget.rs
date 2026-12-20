@@ -5678,6 +5678,26 @@ impl FreminalTerminalWidget {
         );
         cache.previous_command_block_overlay_style = Some(overlay_style);
 
+        // One line per pane per frame: what this pane reported as damage and
+        // how far its content moved since the pane last rendered. The newest
+        // row epoch only grows, so two consecutive lines whose epochs differ
+        // by more than one content change show that snapshots were skipped
+        // between the frames. Off in default builds.
+        #[cfg(feature = "frame-profiling")]
+        if tracing::enabled!(target: "freminal::pane_damage", tracing::Level::DEBUG) {
+            tracing::debug!(
+                target: "freminal::pane_damage",
+                pane = ?pane_id,
+                damage = ?cache.last_frame_cursor_damage,
+                cursor_only = is_cursor_only,
+                newest_row_epoch = snap.row_epochs.iter().copied().max().unwrap_or(0),
+                rendered_row_epochs_len = cache.last_rendered_row_epochs.as_ref().map_or(0, |e| e.len()),
+                cursor_quad = ?cache.previous_cursor_quad,
+                cursor_visual = ?(view_state.cursor_visual_col, view_state.cursor_visual_row),
+                "pane damage"
+            );
+        }
+
         // ── Search overlay ───────────────────────────────────────────
         // Run search refresh when query changed (outside the !snap.skip_draw block
         // to ensure it fires even on identical content frames). Also update
@@ -8611,6 +8631,9 @@ mod cursor_trail_pixel_harness_tests;
 
 #[cfg(test)]
 mod text_sizing_page_damage_tests;
+
+#[cfg(test)]
+mod text_sizing_damage_stress_tests;
 
 #[cfg(test)]
 mod cursor_only_damage_tests {

@@ -3236,6 +3236,155 @@ mod tests {
         }
     }
 
+    /// A row's damage is its own row, padded by one pixel. An ordinary glyph
+    /// whose quad reaches further than that into a neighbouring row would be
+    /// left behind when only that neighbour is repainted. The tall and deep
+    /// glyphs of the primary font, accented capitals included, stay inside it.
+    #[test]
+    fn ordinary_glyph_quads_stay_inside_their_row_padded_by_one_pixel() {
+        use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+
+        let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+        let (cell_h, ascent) = (fm.cell_height(), fm.ascent());
+        let text = "AgjpqyÅÉÇÑÖÜ|[]{}()/\\_^~Q@$%&ÿ😀🚀";
+        let chars: Vec<TChar> = text.chars().map(TChar::from).collect();
+        let tag = FormatTag {
+            start: 0,
+            end: chars.len(),
+            ..FormatTag::default()
+        };
+        let lines = crate::gui::shaping::ShapingCache::new().shape_visible(
+            &VisibleContent {
+                chars: &chars,
+                widths: &crate::gui::test_support::natural_widths(&chars),
+                tags: &[tag],
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
+            &mut fm,
+            cell_w,
+            LigatureShaping::Disabled,
+        );
+        let mut atlas = GlyphAtlas::new(2048, 2048);
+        let mut instances = Vec::new();
+        build_foreground_instances(
+            &lines,
+            &mut atlas,
+            &fm,
+            cell_h,
+            ascent,
+            &FgRenderOptions::all_visible(None),
+            &mocha_colors(),
+            &mut instances,
+        );
+        let (chunks, _) = instances.as_chunks::<FG_INSTANCE_FLOATS>();
+        assert!(!chunks.is_empty(), "premise: the line drew glyphs");
+        let row_h = conv2::ConvUtil::approx_as::<f32>(cell_h).unwrap();
+        for i in chunks {
+            let (top, bottom) = (i[1], i[1] + i[3]);
+            assert!(
+                top >= -1.0 && bottom <= row_h + 1.0,
+                "a glyph quad spans y {top}..{bottom}, outside its row 0..{row_h} padded by 1"
+            );
+        }
+    }
+
+    /// A page of four hundred glyphs built in one go (many snapshots
+    /// coalesced into one frame) draws the same glyphs as when it is built a
+    /// row at a time, on the atlas a window starts with.
+    #[test]
+    fn a_page_built_at_once_draws_every_glyph_a_row_by_row_build_does() {
+        use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+
+        let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+        let (cell_h, ascent) = (fm.cell_height(), fm.ascent());
+        let rows: Vec<String> = (0..6)
+            .map(|r| {
+                ('!'..='~')
+                    .skip(r)
+                    .chain('!'..='~')
+                    .take(70)
+                    .filter(|c| *c != ' ')
+                    .collect()
+            })
+            .collect();
+        let shape = |fm: &mut FontManager, text: &[&str]| {
+            let mut chars: Vec<TChar> = Vec::new();
+            for (i, row) in text.iter().enumerate() {
+                if i > 0 {
+                    chars.push(TChar::NewLine);
+                }
+                chars.extend(row.chars().map(TChar::from));
+            }
+            let tag = FormatTag {
+                start: 0,
+                end: chars.len(),
+                ..FormatTag::default()
+            };
+            crate::gui::shaping::ShapingCache::new().shape_visible(
+                &VisibleContent {
+                    chars: &chars,
+                    widths: &crate::gui::test_support::natural_widths(&chars),
+                    tags: &[tag],
+                    clusters: &ClusterTableView::default(),
+                    term_width: 80,
+                    line_widths: &[],
+                    row_keys: VisibleRowKeys::none(),
+                },
+                fm,
+                cell_w,
+                LigatureShaping::Disabled,
+            )
+        };
+        // The atlas the window really starts with.
+        let (first, largest) = (1024, 4096);
+        let count_of = |instances: &[f32]| instances.len() / FG_INSTANCE_FLOATS;
+
+        let refs: Vec<&str> = rows.iter().map(String::as_str).collect();
+        let page = shape(&mut fm, &refs);
+        let mut atlas = GlyphAtlas::new(first, largest);
+        let mut at_once = Vec::new();
+        build_foreground_instances(
+            &page,
+            &mut atlas,
+            &fm,
+            cell_h,
+            ascent,
+            &FgRenderOptions::all_visible(None),
+            &mocha_colors(),
+            &mut at_once,
+        );
+
+        let mut atlas = GlyphAtlas::new(first, largest);
+        let mut by_row = 0;
+        for row in &refs {
+            let lines = shape(&mut fm, &[row]);
+            let mut one = Vec::new();
+            build_foreground_instances(
+                &lines,
+                &mut atlas,
+                &fm,
+                cell_h,
+                ascent,
+                &FgRenderOptions::all_visible(None),
+                &mocha_colors(),
+                &mut one,
+            );
+            by_row += count_of(&one);
+        }
+        let expected: usize = refs.iter().map(|r| r.chars().count()).sum();
+        assert_eq!(
+            count_of(&at_once),
+            expected,
+            "the page build left glyphs out"
+        );
+        assert_eq!(by_row, expected, "the row builds left glyphs out");
+    }
+
     /// A working set that never fits the atlas keeps it evicting through every
     /// repeat of the build. What is returned must still sample the glyphs it
     /// was built from: a glyph that cannot be kept is left out, never drawn

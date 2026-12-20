@@ -42,10 +42,10 @@ const PAGE_EIGHT: &str = "\x1b[2;1H\x1b]66;w=2; \x07\x1b]66;s=2; \x07\x1b]66;w=2
     \x1b[6;5H\x1b]66;s=2; \x07\x1b]66;s=2; \x07\x1b[9;1Hlast line";
 
 /// What a screen row shows: its characters and the block slices on it.
-type RowSig = (Vec<TChar>, Vec<(usize, u8, u8, TChar)>);
+pub(super) type RowSig = (Vec<TChar>, Vec<(usize, u8, u8, TChar)>);
 
 /// What every screen row of `snap` shows.
-fn rows_of(snap: &TerminalSnapshot) -> Vec<RowSig> {
+pub(super) fn rows_of(snap: &TerminalSnapshot) -> Vec<RowSig> {
     let start = snap.total_rows.saturating_sub(snap.term_height);
     let mut rows: Vec<RowSig> = snap
         .visible_chars
@@ -180,6 +180,21 @@ fn assert_truthful_age_matches_full(age: usize) {
     for (index, step) in shown.iter().enumerate() {
         let damage = frame_damage_of(step);
         if matches!(damage, freminal_windowing::FrameDamage::None) {
+            // Nothing is presented, so neither the buffer index nor the
+            // history moves; but a frame that reports nothing must really
+            // have nothing to show: what is on screen is the buffer presented
+            // last, and it must already equal a full repaint of this step.
+            let on_screen = presented
+                .len()
+                .checked_sub(1)
+                .map(|last| &buffers[last % age]);
+            for row in 0..ROWS {
+                assert_eq!(
+                    on_screen.and_then(|buffer| buffer[row].as_ref()),
+                    Some(&step.rows[row]),
+                    "age {age}: step {index} reported no damage but row {row} differs from a full repaint"
+                );
+            }
             continue;
         }
         let this = rows_covered(&harness, &damage);
