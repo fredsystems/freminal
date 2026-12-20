@@ -5079,6 +5079,20 @@ is fixed or becomes a scheduled `102.CN` entry.
     file is tightened on its open handle after an identity check against the path, before the
     text is written, so a password never sits in a file others can read. `save_config` is the
     only writer of the config file. Changelog fragment `config-file-private.toml`.
+  - **102.C55 — The review fixes moved the parser's codegen (callgrind against `aefa0094`).**
+    *Surface:* after C44–C47, with no parser source changed, the default release profile (16
+    codegen units) put `push_to_limit` together differently: the OSC path's
+    `outcome != ParserOutcome::Continue` became an out-of-line derived `eq` plus drop glue per
+    byte (osc +4.9% Ir), and the ascii path gained register-allocation code with no source line
+    (+1.9% Ir). With `codegen-units=1` main and HEAD are flat (ascii ±0, osc −0.5%), so this is
+    partitioning, bisected to `e57d1ddd`. *Fix:* the two enum comparisons in the parser
+    (`ansi.rs`, `ansi_components/osc.rs`) use `matches!`, which needs no call or temporary
+    whatever the partitioning. *Result:* default-profile Ir against `aefa0094`: osc +0.7%,
+    ascii +1.85%, pty_read +1.9%, cjk +0.8%, emoji +0.9%, reply +0.7%, sgr −0.5%,
+    default_modes −1.4%; all under 2%. Timed on the default-feature build that ships (the
+    criterion benches build the crate with `test-utils`, a different compile, and were noisy
+    in both directions): raw parse +3.6%, `handle_incoming_data` ascii +0.8%, osc −3.7%, best
+    of four alternated runs on core 10 at PSI 0.00; all under 5%. *Done (2026-12-20).*
   - **Q102.11 — Cap on queued session replies (CodeRabbit 4995004036; maintainer).** After
     consent, a client that stops reading and keeps sending duplicate `fid`s (send) or refused
     data requests (receive) grows `SessionReplies` without limit, about one byte per byte

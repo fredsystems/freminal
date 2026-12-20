@@ -730,7 +730,7 @@ impl AnsiOscParser {
                 // on to parse the byte after that ESC, whatever the dispatch
                 // outcome. A dispatch failure has already pushed
                 // `TerminalOutput::Invalid`.
-                if push_result == ParserOutcome::FinishedAtEsc {
+                if matches!(push_result, ParserOutcome::FinishedAtEsc) {
                     if let ParserOutcome::Invalid(message) = &dispatched {
                         debug!("Invalid OSC ended by a bare ESC: {message}");
                     }

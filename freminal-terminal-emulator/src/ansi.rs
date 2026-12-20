@@ -1019,7 +1019,7 @@ impl FreminalAnsiParser {
                     // An OSC body is content unless its number is structural,
                     // so its bytes leave the trace as the sequence ends, before
                     // any diagnostic can render them.
-                    if outcome != ParserOutcome::Continue
+                    if !matches!(outcome, ParserOutcome::Continue)
                         && let Some(label) = parser.trace_redaction()
                     {
                         self.redact_ended_string(StringLabel::Osc(label), &outcome);
