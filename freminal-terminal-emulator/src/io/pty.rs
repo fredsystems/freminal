@@ -10,6 +10,7 @@ use std::{collections::HashMap, io::Write, path::Path, path::PathBuf};
 
 use super::child_exit_status::ChildExitStatus;
 use super::shell_features::{SudoTerminfo, apply_shell_features_env};
+use super::spawn_failure::{ProbeContext, SpawnFailure, SpawnedProgramKind, from_spawn_error};
 use super::term_program_env::TermProgramEnv;
 use super::{PtyRead, PtyWrite};
 use arc_swap::ArcSwapOption;
@@ -338,7 +339,8 @@ enum ExtractTerminfoError {
 /// `portable_pty` surfaces its own errors as `anyhow::Error`. To keep
 /// `freminal-terminal-emulator` free of `anyhow` we eagerly stringify those
 /// errors into the [`PtyInitError::Spawn`] variant. Typed variants are used
-/// for categories we can act on programmatically.
+/// for categories we can act on programmatically: a shell or command that
+/// could not be started is a [`SpawnFailure`] in [`PtyInitError::StartProgram`].
 #[derive(Error, Debug)]
 pub enum PtyInitError {
     /// A PTY dimension (rows, cols, `pixel_width`, `pixel_height`) exceeded
@@ -349,6 +351,10 @@ pub enum PtyInitError {
     /// reader. The wrapped string is the upstream error's `Display`.
     #[error("portable_pty error: {0}")]
     Spawn(String),
+    /// The shell or command could not be started. The failure names the
+    /// program and the reason, and never carries environment contents.
+    #[error(transparent)]
+    StartProgram(SpawnFailure),
     /// An I/O error occurred while configuring the PTY (e.g. writing
     /// recording preambles, creating directories).
     #[error("I/O error during PTY setup")]
@@ -356,6 +362,32 @@ pub enum PtyInitError {
     /// Extracting the embedded terminfo tarball failed.
     #[error("failed to extract embedded terminfo")]
     ExtractTerminfo(String),
+}
+
+impl PtyInitError {
+    /// The failure to start the shell or command, when that is what went wrong.
+    #[must_use]
+    pub const fn spawn_failure(&self) -> Option<&SpawnFailure> {
+        match self {
+            Self::StartProgram(failure) => Some(failure),
+            _ => None,
+        }
+    }
+}
+
+/// The directory the child will start in, as `portable-pty` picks it: the
+/// requested working directory when it exists, else `$HOME` when that exists,
+/// else the root.
+fn spawn_working_dir(cmd: &CommandBuilder) -> Option<PathBuf> {
+    cmd.get_cwd()
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_dir())
+        .or_else(|| {
+            cmd.get_env("HOME")
+                .map(PathBuf::from)
+                .filter(|dir| dir.is_dir())
+        })
+        .or_else(|| Some(PathBuf::from("/")))
 }
 
 /// The result of [`run_terminal`], bundling all values that the caller
@@ -827,7 +859,8 @@ fn apply_spawn_shell_features(
 /// # Errors
 ///
 /// Returns a [`PtyInitError`] if the initial PTY size cannot be represented as
-/// [`portable_pty::PtySize`], if `portable_pty` fails to open the PTY or spawn
+/// [`portable_pty::PtySize`], if the shell or command cannot be started
+/// ([`PtyInitError::StartProgram`]), if `portable_pty` fails to open the PTY or spawn
 /// the child, if the embedded terminfo tarball cannot be extracted, or if any
 /// I/O error occurs during PTY setup.
 // Inherently large: the PTY thread event loop integrating the PTY reader, input channel, and
@@ -1010,10 +1043,29 @@ pub fn run_terminal(
         apply_extra_env(&mut cmd, env);
     }
 
-    let mut child = pair
-        .slave
-        .spawn_command(cmd)
-        .map_err(|e| PtyInitError::Spawn(e.to_string()))?;
+    // Captured before `spawn_command` consumes `cmd`, so a failure can be
+    // explained without ever printing the environment.
+    let program = if cmd.is_default_prog() {
+        OsString::from(cmd.get_shell())
+    } else {
+        cmd.get_argv().first().cloned().unwrap_or_default()
+    };
+    let probe = ProbeContext {
+        program,
+        cwd: spawn_working_dir(&cmd),
+        path_var: cmd.get_env("PATH").map(OsStr::to_os_string),
+    };
+    let program_kind = if spawning_shell {
+        SpawnedProgramKind::Shell
+    } else {
+        SpawnedProgramKind::Command
+    };
+
+    let mut child = pair.slave.spawn_command(cmd).map_err(|e| {
+        let failure = from_spawn_error(program_kind, e.chain(), &probe);
+        error!("{failure}");
+        PtyInitError::StartProgram(failure)
+    })?;
     let child_pid = child.process_id();
 
     // Release any handles owned by the slave: we don't need it now
@@ -3007,5 +3059,96 @@ mod pty_size_tests {
         let pty = default_grid_pty_size(&size(70_000, 24, 0, 0));
         assert_eq!((pty.cols, pty.rows), (DEFAULT_WIDTH, DEFAULT_HEIGHT));
         assert_eq!((pty.pixel_width, pty.pixel_height), (0, 0));
+    }
+}
+
+/// Real-PTY tests for a shell or command that cannot be started.
+///
+/// Every child starts in `/`: with no working directory it would start in
+/// `$HOME`, which does not exist in a build sandbox.
+#[cfg(all(test, unix))]
+mod start_program_failure_tests {
+    use super::{PtyInitError, PtySpawnConfig, PtyWrite, ReplyQueue, run_terminal};
+    use crate::io::{
+        PtyRead, SpawnFailureReason, SpawnedProgramKind, SudoTerminfo, TermProgramEnv,
+    };
+    use freminal_common::{pty_write::FreminalTerminalSize, term_name::TermName};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    const fn small_size() -> FreminalTerminalSize {
+        FreminalTerminalSize {
+            width: 80,
+            height: 24,
+            pixel_width: 0,
+            pixel_height: 0,
+        }
+    }
+
+    /// Run `run_terminal` for `command` from `/` and return the error it must
+    /// fail with.
+    fn run_failing_command(program: &str) -> PtyInitError {
+        let (_write_tx, write_rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        let (_reply_tx, reply_rx) = crossbeam_channel::bounded::<PtyWrite>(1);
+        let (send_tx, _send_rx) = crossbeam_channel::unbounded::<PtyRead>();
+
+        let spawn_cfg = PtySpawnConfig {
+            command: Some((String::from(program), Vec::new())),
+            shell: None,
+            cwd: Some(std::path::Path::new("/")),
+            extra_env: None,
+            term: &TermName::default(),
+            term_program: TermProgramEnv::Omit,
+            sudo_terminfo: SudoTerminfo::Unchanged,
+        };
+
+        match run_terminal(
+            write_rx,
+            ReplyQueue {
+                rx: reply_rx,
+                queued_bytes: Arc::new(AtomicUsize::new(0)),
+                pending_resize: Arc::new(arc_swap::ArcSwapOption::const_empty()),
+            },
+            send_tx,
+            spawn_cfg,
+            None,
+            &small_size(),
+            0,
+        ) {
+            Ok(result) => {
+                drop(result);
+                panic!("starting {program:?} should have failed");
+            }
+            Err(error) => error,
+        }
+    }
+
+    #[test]
+    fn run_terminal_reports_a_command_missing_from_path_by_name() {
+        let program = "freminal-nonexistent-program-for-test";
+        let error = run_failing_command(program);
+
+        let PtyInitError::StartProgram(failure) = &error else {
+            panic!("expected StartProgram, got {error:?}");
+        };
+        assert_eq!(failure.kind(), SpawnedProgramKind::Command);
+        assert_eq!(failure.program(), program);
+        assert!(matches!(failure.reason(), SpawnFailureReason::NotInPath));
+        let text = error.to_string();
+        assert!(text.contains(program), "{text}");
+        assert!(text.contains("not found"), "{text}");
+        assert!(error.spawn_failure().is_some());
+    }
+
+    #[test]
+    fn run_terminal_reports_an_absolute_missing_command_as_no_such_file() {
+        let program = "/nonexistent-dir-for-test/no-such-program";
+        let error = run_failing_command(program);
+
+        let PtyInitError::StartProgram(failure) = &error else {
+            panic!("expected StartProgram, got {error:?}");
+        };
+        assert_eq!(failure.program(), program);
+        assert!(matches!(failure.reason(), SpawnFailureReason::NoSuchFile));
     }
 }

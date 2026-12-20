@@ -16,6 +16,8 @@ pub mod pty;
 pub use pty::{FreminalPtyInputOutput, PtySpawnConfig, ReplyQueue};
 pub mod shell_features;
 pub use shell_features::SudoTerminfo;
+pub mod spawn_failure;
+pub use spawn_failure::{SpawnFailure, SpawnFailureReason, SpawnedProgramKind};
 pub mod term_program_env;
 pub use term_program_env::TermProgramEnv;
 
