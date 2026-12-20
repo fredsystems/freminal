@@ -2166,8 +2166,8 @@ measurement harness where the bench table names them.
     fields (`col_start`, `colors`, `font_decorations`) now straddle two cache lines. Padding
     main's `ShapedRun` to 128 bytes reproduces about half the gap. A fix (narrower
     `BlockPlacement`/`ShapedBlock` fields, or a per-line block-presence marker) is a layout
-    change across `shaping.rs`, `block_runs.rs` and `vertex.rs`; raised with the orchestrator
-    as 104.C27.
+    change across `shaping.rs`, `block_runs.rs` and `vertex.rs`. The maintainer accepted it as
+    an explained residual (104.C27).
 
 ### 104.16 — Fuzz seeds
 
@@ -2306,7 +2306,7 @@ becomes a scheduled `104.CN` entry.
 
 A final review of `4684570a..HEAD` found nothing blocking:
 
-- R1 became 104.C26, raised with the orchestrator; the current behaviour is pinned and the docs
+- R1 became 104.C26, moved to Task 194; the current behaviour is pinned and the docs
   were narrowed.
 - R2 (later-write widening right of the margin), R4–R7 and R9 are fixed in the final-review
   commit.
@@ -2704,7 +2704,9 @@ A final review of `4684570a..HEAD` found nothing blocking:
     pending-wrap flag, would close both.
 
   Scheduling: raised with the orchestrator for a home (a later task: it is a cursor-model
-  change, not text sizing).
+  change, not text sizing). **Closed (maintainer, 2026-12-20): moved to Task 194**, "Pending-Wrap
+  Cursor State", a stub in `PLAN_VERSION_130_4.md` covering both cases and naming the pinning
+  tests, and listed in `MASTER_PLAN.md`.
 - **104.C27 — `ShapedRun` grew past a cache line.** Surface: the final timed gate. The block
   field took `ShapedRun` from 64 to 112 bytes. Its hot fields now straddle two cache lines, so
   `build_bg_instances_all_rows/200x50_sparse_1` is +4.8 % with ASLR off at flat Ir. That is
@@ -2717,7 +2719,9 @@ A final review of `4684570a..HEAD` found nothing blocking:
   the `bg_partial_dirty` and `bg_decorated` rows with ASLR off and environment padding varied.
   Scheduling: raised with the orchestrator. The recommendation is a follow-up inside Task 104
   before merge if the maintainer wants the last few percent; otherwise accept it as within the
-  threshold.
+  threshold. **Closed (maintainer, 2026-12-20): accepted as an explained residual.**
+  `ShapedRun` went from 64 to 112 bytes, and `build_bg_instances_all_rows/200x50_sparse_1` is
+  +4.8 % with ASLR off at flat Ir. That is under the 5 % line and needs no change.
 - **104.C15 — kitty master changes not tracked anywhere.** Surface: 104.18b (master delta).
   Task 191's stub (`PLAN_VERSION_130_4.md`) lists only bidi and partial draw. These are missing:
   - the rewritten IL rule, which keeps blocks partly scrolled off the screen bottom (conflicts
