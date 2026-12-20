@@ -146,20 +146,28 @@ impl Rig {
     }
 
     /// Pump until the writer has everything there is to send, and return it.
+    ///
+    /// It stops only when no pump is due at once. That covers output waiting
+    /// behind a partly applied packet, which the handler reports as due, and an
+    /// empty drain alone does not say it: a pump can yield with its replies
+    /// still to come. A run that never settles panics instead of hanging.
     fn replies(&mut self) -> Vec<Vec<u8>> {
+        const SAFETY_ROUNDS: usize = 1_000_000;
         let mut out = Vec::new();
-        loop {
+        for _ in 0..SAFETY_ROUNDS {
             for _ in 0..64 {
                 if !matches!(self.pump_once(), PacedProgress::Yielded) {
                     break;
                 }
             }
             let got = self.drain();
-            if got.is_empty() {
+            let due = self.state.handler.time_until_paced_retry() == Some(Duration::ZERO);
+            if got.is_empty() && !due {
                 return out;
             }
             out.extend(got);
         }
+        panic!("the transfer did not settle");
     }
 
     /// A send session `s1` at quiet level `q`, accepted by the user, its
@@ -250,6 +258,25 @@ fn frames(id: &str, fid: &str, bytes: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// The decoded bytes carried by the `data` and `end_data` replies.
+#[cfg(unix)]
+fn payload(replies: &[Vec<u8>]) -> Vec<u8> {
+    replies
+        .iter()
+        .filter_map(|raw| {
+            let text = String::from_utf8_lossy(raw);
+            let body = text.strip_prefix("\x1b]5113;")?.strip_suffix("\x1b\\")?;
+            let mut items = body.split(';');
+            if !matches!(items.next()?, "ac=data" | "ac=end_data") {
+                return None;
+            }
+            let encoded = items.find_map(|item| item.strip_prefix("d="))?;
+            base64::decode(encoded.as_bytes()).ok()
+        })
+        .flatten()
+        .collect()
+}
+
 fn bytes_throughput(len: usize) -> Throughput {
     Throughput::Bytes(u64::try_from(len).expect("fits"))
 }
@@ -310,10 +337,26 @@ fn bench_send(group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::
 }
 
 fn bench_chunk_parse(group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>) {
-    let packet = frames("s1", "f1", &noise(CHUNK * 2, 3))
+    let data = noise(CHUNK * 2, 3);
+    let packet = frames("s1", "f1", &data)
         .into_iter()
         .next()
         .expect("a data packet");
+
+    // Once, outside the measurement: the packet is accepted. A session commits
+    // only when its stream ends, so the measured packet, followed by the
+    // closing one, must commit the whole of `data`. Errors are hidden at the
+    // quiet level the session runs at, so the file is what proves it.
+    {
+        let mut rig = send_ready("");
+        rig.feed_bytes(&packet);
+        send_and_finish(&mut rig, &frames("s1", "f1", &data)[1..]);
+        assert_eq!(
+            std::fs::read(rig.home().join("a.bin")).expect("committed file"),
+            data,
+            "chunk_parse: the packet was not accepted"
+        );
+    }
     group.throughput(bytes_throughput(CHUNK));
     group.bench_function(BenchmarkId::new("chunk_parse", CHUNK), |b| {
         b.iter_batched_ref(
@@ -331,6 +374,11 @@ fn bench_chunk_parse(group: &mut criterion::BenchmarkGroup<'_, criterion::measur
 /// A receive session `r1` over `~/src.bin`, accepted, listing read, with the
 /// file's data requested as `d1` (`extra` keys on the request) but not yet
 /// answered.
+///
+/// Unix only: the request names an absolute path in the form the listing
+/// reports it, and there is no helper that gives that wire form for a Windows
+/// path.
+#[cfg(unix)]
 fn receive_ready(old: &[u8], extra: &str) -> (Rig, String) {
     let mut rig = Rig::new();
     std::fs::write(rig.home().join("src.bin"), old).expect("write the served file");
@@ -338,11 +386,14 @@ fn receive_ready(old: &[u8], extra: &str) -> (Rig, String) {
     rig.feed(&file_command("r1", "f1", "~/src.bin", ""));
     rig.allow();
     let _ = rig.replies();
+    // A data request names the path as the listing reported it, which is the
+    // absolute path; the tests' own helpers write it the same way.
     let path = rig.home().join("src.bin");
     let request = file_command("r1", "d1", path.to_str().expect("UTF-8 path"), extra);
     (rig, request)
 }
 
+#[cfg(unix)]
 fn bench_receive_serve(
     group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
 ) {
@@ -358,6 +409,7 @@ fn bench_receive_serve(
             .is_some_and(|raw| raw.starts_with(b"\x1b]5113;ac=end_data;")),
         "the stream ends with end_data"
     );
+    assert_eq!(payload(&served), original, "the served bytes are the file");
 
     group.throughput(bytes_throughput(FILE_LEN));
     group.bench_function(BenchmarkId::new("receive_serve", "4MiB"), |b| {
@@ -383,27 +435,9 @@ mod rsync_benches {
     };
 
     use super::{
-        BatchSize, BenchmarkId, FILE_LEN, Rig, base64, bytes_throughput, content, edited, feed_all,
-        file_command, frames, receive_ready, send_and_finish,
+        BatchSize, BenchmarkId, FILE_LEN, Rig, bytes_throughput, content, edited, feed_all,
+        file_command, frames, payload, receive_ready, send_and_finish,
     };
-
-    /// The decoded bytes carried by the `data` and `end_data` replies.
-    fn payload(replies: &[Vec<u8>]) -> Vec<u8> {
-        replies
-            .iter()
-            .filter_map(|raw| {
-                let text = String::from_utf8_lossy(raw);
-                let body = text.strip_prefix("\x1b]5113;")?.strip_suffix("\x1b\\")?;
-                let mut items = body.split(';');
-                if !matches!(items.next()?, "ac=data" | "ac=end_data") {
-                    return None;
-                }
-                let encoded = items.find_map(|item| item.strip_prefix("d="))?;
-                base64::decode(encoded.as_bytes()).ok()
-            })
-            .flatten()
-            .collect()
-    }
 
     /// The signature of `old`, as a client would produce it.
     fn signature_of(old: &[u8]) -> Vec<u8> {
@@ -528,6 +562,7 @@ mod rsync_benches {
 fn bench_file_transfer(c: &mut Criterion) {
     let mut group = c.benchmark_group("bench_file_transfer");
     bench_send(&mut group);
+    #[cfg(unix)]
     bench_receive_serve(&mut group);
     #[cfg(unix)]
     rsync_benches::bench(&mut group);

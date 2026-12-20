@@ -3598,7 +3598,14 @@ is fixed or becomes a scheduled `102.CN` entry.
   - **102.C40 — Benchmark robustness (R4–R7).** *Fix:* `receive_serve` builds its request in
     the wire form or is Unix-only like the rsync IDs; it asserts the served bytes equal the
     file; `chunk_parse` asserts once that the packet is accepted; `Rig::replies` pumps until
-    nothing is deferred and no retry is due. *Scheduling:* after 102.C39.
+    nothing is deferred and no retry is due. *Scheduling:* after 102.C39. *Done
+    (2026-12-20):* a data request must name the path as the listing reported it (absolute),
+    and no Windows wire form is available to the rig, so `receive_serve` is Unix-only like
+    the rsync IDs (skill row updated); it asserts the served bytes equal the file;
+    `chunk_parse` checks once that the measured packet, followed by the rest and `finish`,
+    commits the file; `Rig::replies` stops only on an empty drain with no immediate retry
+    due (output waits only while a packet is held, which keeps the retry at zero), with a
+    panicking safety cap.
 - **Transfer benchmark (2026-12-20).** None existed. `benches/file_transfer_benches.rs`,
   group `bench_file_transfer`, drives the protocol through `handle_incoming_data` with a
   temporary home (4 MiB files, 4096-byte packets, setup untimed). First run (core 10, ASLR

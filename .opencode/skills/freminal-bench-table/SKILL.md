@@ -318,7 +318,9 @@ untimed. Every file is 4 MiB (half compressible, half noise) in 4096-byte data
 packets, and each ID asserts once, before measuring, that the transfer produced
 the right bytes. Run it with
 `cargo bench -p freminal-terminal-emulator --bench file_transfer_benches`.
-Group `bench_file_transfer`; the rsync IDs are Unix-only:
+Group `bench_file_transfer`; `receive_serve` and the rsync IDs are Unix-only (a
+data request names the absolute path as the listing reported it, and there is
+no wire form for a Windows path):
 
 | ID                          | What it isolates                                                                                |
 | --------------------------- | ----------------------------------------------------------------------------------------------- |
