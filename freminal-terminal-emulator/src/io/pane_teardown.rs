@@ -115,6 +115,13 @@ impl ChildTeardown {
         self.stage.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whether the child-watcher thread has reaped the child. After its pane
+    /// closes, the reader thread keeps draining the terminal until then.
+    #[must_use]
+    pub fn child_reaped(&self) -> bool {
+        *self.lock() == ChildStage::Reaped
+    }
+
     /// The reader thread saw end of file on the terminal.
     pub fn output_ended(&self) {
         let mut stage = self.lock();
@@ -549,6 +556,30 @@ mod pane_close_tests {
             !marker.exists(),
             "closing the pane ran the unfinished command line"
         );
+    }
+
+    // A child that writes to the terminal while it exits must be able to
+    // finish. Its writes block once the terminal's buffer is full (and on
+    // macOS a session leader's exit waits for its output to be read), so the
+    // reader has to keep draining the terminal after the pane closes, until
+    // the child is reaped; otherwise the child is still blocked when the
+    // grace period ends and is killed.
+    #[test]
+    fn output_written_while_the_child_exits_is_drained_after_the_close() {
+        let mut pane = Pane::spawn(
+            "/bin/sh",
+            &[
+                "-c",
+                "trap 'yes output | head -n 200000; exit 3' HUP; \
+                 printf 'rea''dy\\n'; while :; do sleep 0.05; done",
+            ],
+            None,
+        );
+        pane.wait_for_output("ready");
+
+        let status = pane.close();
+
+        assert_eq!(status, Some(ChildExitStatus::Exited(3)));
     }
 }
 

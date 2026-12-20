@@ -387,6 +387,15 @@ pub struct RunTerminalResult {
     pub reader_shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// What the PTY reader thread does with what it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReaderDelivery {
+    /// Hand each read to the PTY consumer thread.
+    Forwarding,
+    /// The pane closed: discard each read until the child has been reaped.
+    Draining,
+}
+
 /// How the PTY reader thread should treat a failed `send` of PTY output.
 ///
 /// The `PtyRead` receiver is owned by the PTY consumer thread. When a `send`
@@ -1122,6 +1131,7 @@ pub fn run_terminal(
         .name(format!("freminal-pty-read-{pane_id}"))
         .spawn(move || {
             let buf = &mut [0u8; 4096];
+            let mut delivery = ReaderDelivery::Forwarding;
 
             // Consume the output from the child.
             //
@@ -1138,6 +1148,12 @@ pub fn run_terminal(
                     info!("PTY closed (read returned 0 bytes); reader thread exiting");
                     teardown_reader.output_ended();
                     return;
+                }
+                if delivery == ReaderDelivery::Draining {
+                    if teardown_reader.child_reaped() {
+                        return;
+                    }
+                    continue;
                 }
 
                 // Event-driven echo-off (password-prompt) detection.
@@ -1181,15 +1197,24 @@ pub fn run_terminal(
                         reader_shutdown_thread.load(std::sync::atomic::Ordering::Acquire);
                     match classify_reader_send_failure(signalled) {
                         ReaderSendFailure::ExpectedShutdown => {
-                            debug!(
-                                "PTY read channel closed during shutdown; reader thread exiting"
-                            );
+                            // The pane closed. Keep reading, and discarding,
+                            // until the child is reaped: a child blocked
+                            // writing to a full terminal, or (on macOS) a
+                            // session leader whose exit waits for its output
+                            // to be read, could otherwise not exit before
+                            // the hang-up's grace period ran out.
+                            if teardown_reader.child_reaped() {
+                                debug!("PTY read channel closed during shutdown; reader thread exiting");
+                                return;
+                            }
+                            debug!("PTY read channel closed during shutdown; draining until the child exits");
+                            delivery = ReaderDelivery::Draining;
                         }
                         ReaderSendFailure::Anomalous => {
                             error!("Failed to send data to terminal: {e}");
+                            return;
                         }
                     }
-                    return;
                 }
             }
             // A read error ends the output just as end of file does.
