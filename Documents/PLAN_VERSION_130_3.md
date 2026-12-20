@@ -2148,6 +2148,26 @@ measurement harness where the bench table names them.
     a layout-dependent residual under 15 %; it was profiled (Ir), not fixed.
   - Tried and reverted: a two-pass sized encoder for non-ASCII compaction was +35 % to +73 %
     slower (104.C3), and boxing `ShapedRun::block`.
+- **Final gate on HEAD (2026-12-20, `e849a442`; PSI 1.0–1.3 at each group start).** 153 rows,
+  none over 15 %, 8 over 5 %. The same method settled each of them:
+  - **Fixed.** `instanced_bg_decorated` read +6.3 % (80×24) and +4.2 % (200×50). The early
+    return the final review added to `push_run_decorations` cost about 2.3 % Ir on every
+    decorated run. It is now gated on `run.block.is_some()`. Ir went from +0.8 % to −1.1 %, and
+    the ASLR-off timing is +3 % to +4 % (layout).
+  - **Bimodal layout.** `feed_data_ansi_heavy` read +8 % to +11.5 % in both gates. It is the
+    same binary and filter, but with ASLR off the size of one environment variable moves either
+    tree between about 90 and 106 µs (base −15 % at one padding, +11 % at another). Ir is
+    +0.76 % / −1.49 %.
+  - **Noise.** `bg_one_row/200x50_sparse_10` (Ir +0.23 %, rerun +1.3 %) and
+    `drain_window_commands_reports` (no task code on the path, Ir −0.03 %, rerun +2.9 %).
+    `compress_cjk` and `arcswap` were already classified as layout above.
+  - **Explained, below 5 %.** `build_bg_instances_all_rows/200x50_sparse_1` is +4.8 % with ASLR
+    off and Ir −0.06 %. `ShapedRun` grew from 64 to 112 bytes with the block field, and its hot
+    fields (`col_start`, `colors`, `font_decorations`) now straddle two cache lines. Padding
+    main's `ShapedRun` to 128 bytes reproduces about half the gap. A fix (narrower
+    `BlockPlacement`/`ShapedBlock` fields, or a per-line block-presence marker) is a layout
+    change across `shaping.rs`, `block_runs.rs` and `vertex.rs`; raised with the orchestrator
+    as 104.C27.
 
 ### 104.16 — Fuzz seeds
 
@@ -2685,6 +2705,19 @@ A final review of `4684570a..HEAD` found nothing blocking:
 
   Scheduling: raised with the orchestrator for a home (a later task: it is a cursor-model
   change, not text sizing).
+- **104.C27 — `ShapedRun` grew past a cache line.** Surface: the final timed gate. The block
+  field took `ShapedRun` from 64 to 112 bytes. Its hot fields now straddle two cache lines, so
+  `build_bg_instances_all_rows/200x50_sparse_1` is +4.8 % with ASLR off at flat Ir. That is
+  under the 5 % line, but the cause is real. Impact: a few percent on background building for
+  sparse frames. Scope: `freminal/src/gui/shaping.rs` (`ShapedRun`), `shaping/block_runs.rs`
+  (`ShapedBlock`, `BlockPlacement`), and `renderer/vertex.rs`. Approach: bring `ShapedRun` back
+  to 64 bytes. Options are narrower integer fields in `BlockPlacement`/`ShapedBlock`, block data
+  moved behind a per-line side table, or reordering so the hot fields share the first line.
+  Boxing `ShapedBlock` alone did not help. Verification: `size_of::<ShapedRun>()` asserted, plus
+  the `bg_partial_dirty` and `bg_decorated` rows with ASLR off and environment padding varied.
+  Scheduling: raised with the orchestrator. The recommendation is a follow-up inside Task 104
+  before merge if the maintainer wants the last few percent; otherwise accept it as within the
+  threshold.
 - **104.C15 — kitty master changes not tracked anywhere.** Surface: 104.18b (master delta).
   Task 191's stub (`PLAN_VERSION_130_4.md`) lists only bidi and partial draw. These are missing:
   - the rewritten IL rule, which keeps blocks partly scrolled off the screen bottom (conflicts

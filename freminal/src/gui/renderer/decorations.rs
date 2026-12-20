@@ -93,7 +93,7 @@ pub(super) fn push_run_decorations(
     // A run that owns no columns (a block's text split across font faces gives
     // every run but the last none) has nothing to draw: the run that ends the
     // text draws the decoration across the block.
-    if col_end == run.col_start {
+    if run.block.is_some() && col_end == run.col_start {
         return;
     }
     let x0 = gl_f32(run.col_start) * gl_f32_u32(cell_width) * scale;
