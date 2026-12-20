@@ -26,12 +26,16 @@ SECTIONS=()
 SAVED_STTY=''
 
 # Byte sequences are spelled out so the script does not depend on the locale.
-COMBINING_ACUTE=$'\xcc\x81' # U+0301
-VS15=$'\xef\xb8\x8e'        # U+FE0E
-VS16=$'\xef\xb8\x8f'        # U+FE0F
-WATCH=$'\xe2\x8c\x9a'       # U+231A, a wide emoji by default
-HEART=$'\xe2\x9d\xa4'       # U+2764, narrow unless followed by VS16
-CAT=$'\xf0\x9f\x90\x88'     # U+1F408, wide emoji
+COMBINING_ACUTE=$'\xcc\x81'                           # U+0301
+VS15=$'\xef\xb8\x8e'                                  # U+FE0E
+VS16=$'\xef\xb8\x8f'                                  # U+FE0F
+WATCH=$'\xe2\x8c\x9a'                                 # U+231A, a wide emoji by default
+HEART=$'\xe2\x9d\xa4'                                 # U+2764, narrow unless followed by VS16
+CAT=$'\xf0\x9f\x90\x88'                               # U+1F408, wide emoji
+ROCKET=$'\xf0\x9f\x9a\x80'                            # U+1F680, wide emoji, one code point
+FLAG=$'\xf0\x9f\x87\xba\xf0\x9f\x87\xb8'              # U+1F1FA U+1F1F8, a flag
+CODER=$'\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb' # U+1F469 ZWJ U+1F4BB
+GRIN=$'\xf0\x9f\x98\x80'                              # U+1F600, wide emoji
 FILL=''
 for _ in $(seq 1 32); do FILL="${FILL}."; done
 
@@ -156,7 +160,7 @@ pause() {
 # ---------------------------------------------------------------------------
 section_1() {
 	page_begin '1. The protocol examples'
-	expect 'every line below is the example from the protocol text, in order. Double and triple sized text, half-height text with one cell per character, then the same half-height text with two characters per cell (Ha lf), then the width and fractional-scale examples.'
+	expect 'every line below is the example from the protocol text, in order. Double and triple sized text, half-height text with one cell per character, then the same half-height text with two characters per cell (Ha lf), then the width and fractional-scale examples. The last two lines are not from the protocol text: a flag, a ZWJ sequence (woman technologist) and a heart with VS16 must each fill their block like the rocket beside them, neither shrunk nor shifted right.'
 	differs 'the legacy body "66;dark" (no text field) draws nothing in freminal; nothing to compare here.'
 	printf '\n'
 
@@ -200,6 +204,18 @@ section_1() {
 	printf 'normal size, half a line above and below (s=2:n=1:d=2:v=2): '
 	osc66 's=2:n=1:d=2:v=2' 'Centred'
 	printf '\n\n'
+	printf 'emoji sequences at s=2, each as large as the rocket: '
+	osc66 's=2' "$ROCKET"
+	osc66 's=2' "$FLAG"
+	osc66 's=2' "$CODER"
+	osc66 's=2' "$HEART$VS16"
+	printf '\n\n'
+	printf 'the same in w=2 blocks, then text-style grin (VS15) in w=1: '
+	osc66 'w=2' "$ROCKET"
+	osc66 'w=2' "$FLAG"
+	osc66 'w=2' "$CODER"
+	osc66 'w=1' "$GRIN$VS15"
+	printf '\n'
 	pause
 }
 

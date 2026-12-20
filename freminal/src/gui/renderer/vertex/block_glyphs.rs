@@ -1097,6 +1097,51 @@ mod tests {
         }
 
         #[test]
+        fn an_emoji_sequence_is_centred_in_its_own_cells_like_a_single_emoji() {
+            // (text, the columns the text is `s = 2` blocks of, wide)
+            let texts: [(&str, usize); 5] = [
+                ("\u{1F680}", 2),
+                ("\u{1F1FA}\u{1F1F8}", 2),
+                ("\u{1F469}\u{200D}\u{1F4BB}", 2),
+                ("\u{1F600}\u{FE0E}", 1),
+                ("\u{2764}\u{FE0F}", 1),
+            ];
+            for (text, cells) in texts {
+                let tchar = TChar::Utf8(
+                    {
+                        let mut buf = [0u8; 14];
+                        buf[..text.len()].copy_from_slice(text.as_bytes());
+                        buf
+                    },
+                    u8::try_from(text.len()).unwrap(),
+                );
+                for width in [1u8, 2] {
+                    let s = scene_of(tchar, width, [1, 1], &mut ShapingCache::new());
+                    let (top, lower) = both(&s);
+                    let rects: Vec<_> = top.iter().chain(&lower).collect();
+                    assert!(!rects.is_empty(), "{text:?} w={width}: nothing drawn");
+                    let x0 = rects.iter().map(|i| i[0]).fold(f32::MAX, f32::min);
+                    let x1 = rects.iter().map(|i| i[0] + i[2]).fold(0.0, f32::max);
+                    // The block starts at column 1. Its text is `cells` cells at
+                    // scale 2, shrunk to the block's width when wider.
+                    let block_columns = f32::from(2 * width);
+                    let text_columns =
+                        (2.0 * f32::from(u8::try_from(cells).unwrap())).min(block_columns);
+                    let expected = s.cell_w.mul_add(text_columns / 2.0, s.cell_w);
+                    let drawn = f32::midpoint(x0, x1);
+                    assert!(
+                        (drawn - expected).abs() < 0.75,
+                        "{text:?} w={width}: centre {drawn}, expected {expected}"
+                    );
+                    assert!(
+                        x0 >= s.cell_w - 1e-3 && x1 <= s.cell_w.mul_add(1.0 + block_columns, 1e-3),
+                        "{text:?} w={width}: inside the block"
+                    );
+                }
+            }
+        }
+
+        #[test]
         fn a_box_drawing_glyph_is_stretched_over_the_block_and_its_slices_tile() {
             for ch in ['\u{2588}', '\u{2500}'] {
                 let s = scene_of(TChar::from(ch), 1, [1, 1], &mut ShapingCache::new());

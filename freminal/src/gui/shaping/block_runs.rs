@@ -228,21 +228,7 @@ fn block_run(
         .ok()
         .filter(|text| !text.is_empty())
         .unwrap_or("\u{FFFD}");
-    // The cell's width sits on its first code point and zero on the rest,
-    // as in every run; a first code point of zero width still takes a column
-    // so the block's text has an origin.
-    let char_widths: Vec<usize> = text
-        .chars()
-        .enumerate()
-        .map(|(i, ch)| {
-            let width = match codepoint_width(ch) {
-                CodepointWidth::Zero => 0,
-                CodepointWidth::One => 1,
-                CodepointWidth::Two => 2,
-            };
-            if i == 0 { width.max(1) } else { width }
-        })
-        .collect();
+    let char_widths = cell_char_widths(text, block.sizing);
     let style = GlyphStyle::from_format(&tag.font_weight, tag.font_decorations);
     let first = text.chars().next().unwrap_or('\u{FFFD}');
     let (face_id, _) = font_manager.resolve_glyph(first, style);
@@ -312,6 +298,48 @@ fn natural_columns(text: &str, sizing: TextSizing) -> usize {
         .map(|cluster| cluster.width.columns())
         .sum();
     if text.is_empty() { 0 } else { columns.max(1) }
+}
+
+/// The per-code-point column widths of a block's text, as every run carries
+/// them: a cell's width on its first code point and zero on the rest, with the
+/// cells the terminal's segmenter splits the text into (so a flag, a ZWJ
+/// sequence or an emoji with a variation selector is one cell of its own
+/// width, which is what shaping and the colour-glyph fit measure a glyph by).
+///
+/// When the segmenter's cells do not add back up to `text` (it dropped a
+/// code point), or the text starts with a zero-width code point that has no
+/// cell, each code point counts alone and the first takes at least one column,
+/// so the text still has an origin.
+fn cell_char_widths(text: &str, sizing: TextSizing) -> Vec<usize> {
+    let mut scratch = ClusterTable::new();
+    let segmented = Segmenter::segment_scaled(None, sizing.scale, text, &mut scratch);
+    let mut widths = Vec::with_capacity(text.len());
+    let mut rebuilt = String::with_capacity(text.len());
+    for cluster in &segmented.clusters {
+        let Ok(cell) = std::str::from_utf8(cluster.text.as_bytes_with(&scratch)) else {
+            break;
+        };
+        rebuilt.push_str(cell);
+        let mut chars = cell.chars();
+        if chars.next().is_some() {
+            widths.push(cluster.width.columns());
+            widths.extend(chars.map(|_| 0));
+        }
+    }
+    if rebuilt == text {
+        return widths;
+    }
+    text.chars()
+        .enumerate()
+        .map(|(i, ch)| {
+            let width = match codepoint_width(ch) {
+                CodepointWidth::Zero => 0,
+                CodepointWidth::One => 1,
+                CodepointWidth::Two => 2,
+            };
+            if i == 0 { width.max(1) } else { width }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -415,6 +443,87 @@ mod tests {
         };
         let shaped = shaped_block_run(&run, placement, &[], 10.0, 16.0);
         assert_eq!(shaped.block.map(|b| b.natural_columns), Some(2));
+    }
+
+    #[test]
+    fn a_block_glyph_advances_by_its_cells_for_every_kind_of_emoji() {
+        use crate::gui::ligature_shaping::LigatureShaping;
+        use crate::gui::shaping::ShapingCache;
+        use freminal_common::buffer_states::cluster_table::ClusterTable;
+        let fm = crate::gui::test_support::test_font_manager();
+        let mut fm2 = crate::gui::test_support::test_font_manager();
+        let cw = f32::from(u16::try_from(fm.cell_width()).unwrap());
+        for (name, text) in [
+            ("rocket", "\u{1F680}"),
+            ("flag", "\u{1F1FA}\u{1F1F8}"),
+            ("technologist", "\u{1F469}\u{200D}\u{1F4BB}"),
+            (
+                "family",
+                "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}",
+            ),
+            ("vs15", "\u{1F600}\u{FE0E}"),
+            ("vs16", "\u{2764}\u{FE0F}"),
+        ] {
+            for (scale, width) in [(2u8, 1u8), (1, 2), (2, 2)] {
+                let mut table = ClusterTable::new();
+                let span = MulticellSpan {
+                    row: freminal_common::buffer_states::row_number::RowNumber::ZERO,
+                    col: 0,
+                    columns: scale * width,
+                    dy: 0,
+                    sizing: TextSizing {
+                        scale: TextScale::clamped(u32::from(scale)),
+                        width: freminal_common::buffer_states::text_sizing::ExplicitWidth::clamped(
+                            u32::from(width),
+                        ),
+                        ..TextSizing::default()
+                    },
+                    text: TChar::from_multicell_text(text, &mut table).unwrap(),
+                };
+                let run = block_run(&span, &FormatTag::default(), &table, &mut fm2);
+                let mut cache = ShapingCache::new();
+                let shaped =
+                    cache.shape_run_via_run_cache(&run, &fm, cw, LigatureShaping::Disabled);
+                let natural = shaped.block.map(|b| b.natural_columns);
+                assert_eq!(
+                    run.char_widths.iter().sum::<usize>(),
+                    natural.unwrap_or(0),
+                    "{name} s={scale} w={width}: the run's widths are its cells'"
+                );
+                assert_eq!(
+                    shaped
+                        .glyphs
+                        .iter()
+                        .map(|g| (g.cell_width, g.x_px))
+                        .collect::<Vec<_>>(),
+                    vec![(natural.unwrap_or(0), 0.0)],
+                    "{name} s={scale} w={width}: one glyph, as wide as its cells, at the origin"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn run_widths_put_a_cells_width_on_its_first_code_point() {
+        let one = sizing(1, None);
+        assert_eq!(cell_char_widths("abc", one), [1, 1, 1]);
+        assert_eq!(cell_char_widths("\u{4E2D}\u{6587}", one), [2, 2]);
+        assert_eq!(cell_char_widths("a\u{0301}b", one), [1, 0, 1], "a mark");
+        assert_eq!(
+            cell_char_widths("\u{1F1FA}\u{1F1F8}", one),
+            [2, 0],
+            "a flag"
+        );
+        assert_eq!(cell_char_widths("\u{1F600}\u{FE0E}", one), [1, 0], "VS15");
+        assert_eq!(cell_char_widths("\u{2764}\u{FE0F}", one), [2, 0], "VS16");
+    }
+
+    #[test]
+    fn run_widths_of_text_the_segmenter_drops_count_each_code_point() {
+        // A leading zero-width code point has no cell of its own; the block's
+        // text still needs an origin.
+        assert_eq!(cell_char_widths("\u{0301}", sizing(1, None)), [1]);
+        assert_eq!(cell_char_widths("\u{0301}a", sizing(1, None)), [1, 1]);
     }
 
     #[test]

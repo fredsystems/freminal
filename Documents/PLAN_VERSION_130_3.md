@@ -2348,6 +2348,17 @@ becomes a scheduled `104.CN` entry.
   `s=2` and `w=2` blocks through the block glyph path (advance, fit, pen position). If the result
   is wrong, give block runs cluster widths from the segmenter. Verification: those tests, plus a
   pixel check of the exerciser's emoji lines. Scheduling: before 104.19, after the buffer fixes.
+  **Done (2026-12-19).** The advance was wrong. A flag got a glyph cell width of 4, a ZWJ
+  family 8, VS15 😀︎ 2 and VS16 ❤️ 1, against 2 for 🚀, so a flag at `s=2:w=1` was drawn half a
+  cell right of centre. `block_run` now takes its `char_widths` from `Segmenter::segment_scaled`
+  (`cell_char_widths`): each cell's width goes on its first code point. Text the segmenter
+  cannot rebuild falls back to the per-code-point widths. Ordinary runs and their cache keys
+  are unchanged.
+  - Tests: the six texts at three `s`/`w` combinations, and a draw-path centring test in
+    `block_glyphs.rs` (tests only, a scope widening).
+  - Disabling the fix fails 3 tests. Ordinary GUI Ir is within +0.51 % (`scroll`, layout).
+  - The existing pixel test is fixed to one double-size `X`. Instead, the exerciser's first
+    section gains flag, ZWJ, VS16 and VS15 lines for the maintainer's visual check.
 - **104.C10 — Rule 3 instead of rule 4 on the autowrap-off, last-column path.** Surface:
   104.18b (R3). `overwrite_last_columns` (`freminal-buffer/src/buffer/mod.rs`) calls
   `tear_tall_blocks` without the rule-4 check. With DECAWM reset, printing in the pending-wrap
