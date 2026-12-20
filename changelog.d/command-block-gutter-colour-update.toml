@@ -1,0 +1,3 @@
+kind = "fixed"
+area = "rendering"
+summary = "The command-block gutter strip now updates its colour when a command finishes, instead of keeping the old colour until something else redraws the pane."

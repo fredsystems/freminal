@@ -19,6 +19,7 @@ mod key_event_builder;
 pub(crate) mod key_identity;
 mod key_input;
 pub(crate) mod middle_click;
+mod password_lock;
 pub(crate) mod primary_selection;
 pub(crate) mod pty_mouse_report;
 pub(crate) mod search_damage;

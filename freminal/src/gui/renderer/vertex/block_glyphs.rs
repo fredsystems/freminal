@@ -265,8 +265,8 @@ pub(super) fn emit_block_pass(
     surroundings: (&mut GlyphAtlas, &FontManager),
     shaped_lines: &[Arc<ShapedLine>],
     (cell_height, ascent): (u32, f32),
-    opts: &FgRenderOptions<'_>,
-    colors: &ResolvedColors,
+    (opts, colors): (&FgRenderOptions<'_>, &ResolvedColors),
+    left_out: &mut Vec<usize>,
 ) {
     let (atlas, font_manager) = surroundings;
     let viewport_right = if opts.term_width_cols == 0 {
@@ -280,6 +280,7 @@ pub(super) fn emit_block_pass(
         let row_text = opts
             .extra_text
             .map_or(&[][..], |overrides| overrides.row_runs(row_idx));
+        let refused_before = atlas.pin_refusals();
         for run in &line.runs {
             let Some(block) = run.block else {
                 continue;
@@ -297,6 +298,9 @@ pub(super) fn emit_block_pass(
                     viewport_right,
                 },
             );
+        }
+        if atlas.pin_refusals() != refused_before && !left_out.contains(&row_idx) {
+            left_out.push(row_idx);
         }
     }
 }

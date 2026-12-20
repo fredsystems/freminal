@@ -9,7 +9,6 @@ use crate::gui::{
     folding::{RenderedRow, RowMap, compute_fold_ranges},
     font_fallback_index::FallbackIndexHandle,
     fonts::ChromeFonts,
-    icons::ChromeIcon,
     mouse::PreviousMouseState,
     panes::copy_request::{CopyDestination, CopyNotice, SelectionAfterCopy},
     pointer_motion::PaneHoverTargets,
@@ -38,6 +37,8 @@ use freminal_terminal_emulator::{
 };
 
 use egui::{self, Color32, Context, CursorIcon, Pos2, Rect, Ui};
+
+use super::password_lock;
 
 use super::{
     super::{
@@ -1760,6 +1761,8 @@ pub struct PaneRenderCache {
     /// merged characters, merged format tags, and each row's `LineWidth`,
     /// so a separate line-width pointer test has nothing left to catch.
     pub(super) last_rendered_row_epochs: Option<Arc<[u64]>>,
+    /// Progress in rebuilding rows the glyph atlas had no room for.
+    pub(super) atlas_shortfall: AtlasShortfall,
     /// Theme pointer from the last full vertex rebuild.  When this changes,
     /// we must force a full rebuild so foreground/background vertex colors
     /// are re-resolved against the new palette.
@@ -2052,6 +2055,12 @@ pub struct PaneRenderCache {
     /// decide whether the bar's fixed-geometry damage rect needs merging
     /// into [`Self::last_frame_cursor_damage`]; see `merge_region_damage`.
     pub(super) previous_progress: Option<(ProgressState, u8)>,
+    /// The colour the command-block gutter painted on each screen row in the
+    /// most recently rendered frame (`None` for an unpainted row; empty when
+    /// no gutter was drawn). A strip's colour follows its block's status, which
+    /// can change with no cell changing, so a row whose entry differs from the
+    /// current frame's is damaged; see `gutter_strip_damage`.
+    pub(super) previous_gutter_strips: Vec<Option<egui::Color32>>,
 }
 
 /// Whether terminal input is held back for a frame.
@@ -2117,6 +2126,7 @@ impl PaneRenderCache {
             last_rendered_visible: None,
             last_rendered_reflow: ReflowGeneration::ZERO,
             last_rendered_row_epochs: None,
+            atlas_shortfall: AtlasShortfall::None,
             previous_theme: None,
             previous_resolved_colors: None,
             previous_screen_inversion: None,
@@ -2153,6 +2163,7 @@ impl PaneRenderCache {
             hover_targets: PaneHoverTargets::default(),
             search_damage: super::search_damage::SearchDamageState::new(),
             previous_progress: None,
+            previous_gutter_strips: Vec::new(),
         }
     }
 
@@ -2228,6 +2239,7 @@ impl PaneRenderCache {
     pub fn invalidate_content(&mut self) {
         self.last_rendered_visible = None;
         self.last_rendered_row_epochs = None;
+        self.atlas_shortfall = AtlasShortfall::None;
         self.shaping_cache.clear();
         self.last_rendered_image_pixel_ptrs.clear();
         self.last_rebuild_cursor_colors = None;
@@ -4087,9 +4099,10 @@ impl FreminalTerminalWidget {
         let mut is_cursor_only = false;
 
         // How the cursor is drawn. Hidden when the terminal has hidden it
-        // (DECTCEM ?25l) or a password prompt is active (the echo-off lock
-        // icon replaces it); otherwise solid when focused, and styled by
+        // (DECTCEM ?25l); otherwise solid when focused, and styled by
         // `[cursor] unfocused_style` when the pane or window is not focused.
+        // At a password prompt (echo off) whatever would be drawn becomes
+        // `Locked`: the pane paints a lock glyph in its place.
         let mut cursor_appearance = frame_cursor.appearance;
 
         // ── Command-block folding ─────────────────────────────
@@ -4263,7 +4276,18 @@ impl FreminalTerminalWidget {
                 color: cursor_color,
                 x_scale: cursor_x_scale,
                 blink_on: dirty.cursor_blink_phase,
-                block: snapshot_cursor_block(snap),
+                // A lock covers the cells its glyph spans; an ordinary
+                // cursor, the text sizing block it is on.
+                block: if cursor_appearance == CursorAppearance::Locked {
+                    Some(password_lock::lock_extent(
+                        ui.painter(),
+                        logical_cell_h,
+                        (cell_w_f, row_h_f),
+                        ppp,
+                    ))
+                } else {
+                    snapshot_cursor_block(snap)
+                },
                 extras: extra_draws,
             };
             // The extras on screen after this frame, set by whichever arm below
@@ -4703,7 +4727,7 @@ impl FreminalTerminalWidget {
                         extra_text: (!extra_text.is_empty()).then_some(&extra_text),
                         term_width_cols: snap.term_width,
                     };
-                    build_foreground_instances(
+                    let rows_left_out = build_foreground_instances(
                         &rendered_shaped_lines,
                         &mut rs_ref.atlas,
                         &self.font_manager,
@@ -4715,6 +4739,21 @@ impl FreminalTerminalWidget {
                     );
                     #[cfg(feature = "frame-profiling")]
                     drop(vertex_timer);
+                    // The atlas the foreground instances were just built
+                    // against: a cursor-only frame later draws these instances
+                    // unchanged, so an epoch that differs from the one logged
+                    // at that draw means the instances no longer sample what
+                    // they were built from.
+                    #[cfg(feature = "frame-profiling")]
+                    tracing::debug!(
+                        target: "freminal::pane_build",
+                        pane = ?pane_id,
+                        fg_floats = rs_ref.fg_instances.len(),
+                        atlas_epoch = rs_ref.atlas.layout_epoch(),
+                        atlas_size = rs_ref.atlas.size(),
+                        rows_left_out = ?rows_left_out,
+                        "pane vertices rebuilt"
+                    );
                     rs_ref.image_layers = build_pane_image_verts(
                         snap,
                         &layout,
@@ -4778,7 +4817,26 @@ impl FreminalTerminalWidget {
                     // primary content-change signal.
                     cache.last_rendered_visible = Some(Arc::clone(&snap.visible_chars));
                     cache.last_rendered_reflow = snap.reflow_latest;
+                    let rebuild_cause =
+                        RebuildCause::of(cache.last_rendered_row_epochs.as_ref(), &snap.row_epochs);
                     cache.last_rendered_row_epochs = Some(Arc::clone(&snap.row_epochs));
+                    let (shortfall, response) = cache
+                        .atlas_shortfall
+                        .after_build(rows_left_out.len(), rebuild_cause);
+                    cache.atlas_shortfall = shortfall;
+                    if response == ShortfallResponse::Retry {
+                        // Rows that lost a glyph to the atlas are recorded as
+                        // never rendered, so the next frame rebuilds those
+                        // rows (and only those) and asks for that frame.
+                        let mut epochs = snap.row_epochs.to_vec();
+                        for row in &rows_left_out {
+                            if let Some(epoch) = epochs.get_mut(*row) {
+                                *epoch = RENDERED_NOTHING_EPOCH;
+                            }
+                        }
+                        cache.last_rendered_row_epochs = Some(Arc::from(epochs));
+                        cache.request_repaint_after(std::time::Duration::from_millis(16));
+                    }
                     cache.previous_theme = Some(snap.theme);
                     cache.previous_resolved_colors = Some(Arc::clone(&snap.resolved_colors));
                     cache.previous_screen_inversion = Some(snap.screen_inversion);
@@ -4984,6 +5042,8 @@ impl FreminalTerminalWidget {
         // narrower cursor-damage rect — see the scissor call site below for
         // why that distinction matters.
         let present_region_cb = Arc::clone(present_region);
+        #[cfg(feature = "frame-profiling")]
+        let pane_id_for_cb = pane_id;
         // The MutexGuard inside the callback intentionally lives through
         // `draw_with_verts` because the renderer and atlas are refs into it.
         #[allow(clippy::significant_drop_tightening)]
@@ -5093,6 +5153,20 @@ impl FreminalTerminalWidget {
                 let region = *present_region_cb
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // The region this draw is scissored to and what it draws from,
+                // read at paint time, to set beside the frame's own damage.
+                #[cfg(feature = "frame-profiling")]
+                tracing::debug!(
+                    target: "freminal::pane_paint",
+                    pane = ?pane_id_for_cb,
+                    cursor_only = is_cursor_only,
+                    region = ?region,
+                    deco_floats = rs.deco_verts.len(),
+                    fg_floats = rs.fg_instances.len(),
+                    bg_floats = rs.bg_instances.len(),
+                    atlas_epoch = rs.atlas.layout_epoch(),
+                    "pane paint"
+                );
 
                 // Exactly the uploads the draw call below
                 // issues, assigned exactly once inside whichever arm runs.
@@ -5405,29 +5479,21 @@ impl FreminalTerminalWidget {
         }
 
         // ── Password-prompt lock indicator ───────────────────────────
-        // When echo-off is detected (password prompt), paint a lock icon
-        // at the cursor position.  The normal cursor is suppressed (it
-        // resolves to `CursorAppearance::Hidden`) so only the lock icon is
-        // visible.
-        if is_echo_off {
-            let cursor_logical_x = view_state
-                .cursor_visual_col
-                .mul_add(logical_cell_w, terminal_rect.min.x);
-            let cursor_logical_y = view_state
-                .cursor_visual_row
-                .mul_add(logical_cell_h, terminal_rect.min.y);
-            let lock_pos = egui::pos2(cursor_logical_x, cursor_logical_y);
-            // Bundled lock glyph (monospace family → resolves from the bundled
-            // Nerd Font, not the fallible system emoji font), tinted to the
-            // palette warning color rather than a hard-coded amber.
-            let lock_color = ui.visuals().warn_fg_color;
-            ui.painter().text(
-                lock_pos,
-                egui::Align2::LEFT_TOP,
-                ChromeIcon::Lock.glyph(),
-                egui::FontId::monospace(logical_cell_h),
-                lock_color,
+        // While echo is off the pane's cursor resolves to
+        // `CursorAppearance::Locked`: the renderer draws nothing for it and the
+        // lock is painted here, at the rectangle recorded as the cursor's
+        // drawn quad. That rectangle is the cursor's own (scroll, fold and
+        // visibility resolved, glide position included) and is what the pane's
+        // damage is derived from, so the lock needs no position or damage of
+        // its own. The quad persists across frames that skip a draw.
+        if cache.previous_cursor_appearance == CursorAppearance::Locked
+            && let Some(quad) = cache.previous_cursor_quad
+        {
+            let lock_pos = egui::pos2(
+                terminal_rect.min.x + quad.x / ppp,
+                terminal_rect.min.y + quad.y / ppp,
             );
+            password_lock::paint_lock(ui, lock_pos, logical_cell_h, (cell_w_f, row_h_f), ppp);
         }
 
         // ── Command-block status gutter ──────────────────────────────
@@ -5442,11 +5508,13 @@ impl FreminalTerminalWidget {
         // overlays are: the stored blocks describe primary-screen rows.
         // The 4px strip is OUTSIDE the cell grid (`terminal_rect` was
         // shifted right by the inset), so it never overlaps glyph cells.
+        let mut gutter_strips: Vec<Option<egui::Color32>> = Vec::new();
         if gutter_inset > 0.0
             && command_blocks_config.enabled
             && snap.active_screen == BufferType::Primary
             && !snap.command_blocks.is_empty()
         {
+            gutter_strips.resize(snap.term_height, None);
             let win_start = flat_window_start;
             // Running blocks extend only to the cursor's row (the last line of
             // output produced so far), not the bottom of the pane.
@@ -5496,8 +5564,51 @@ impl FreminalTerminalWidget {
                     egui::pos2(gutter_rect.max.x, y0 + logical_cell_h),
                 );
                 ui.painter().rect_filled(row_rect, 0.0, color);
+                if let Some(strip) = gutter_strips.get_mut(screen_row_idx) {
+                    *strip = Some(color);
+                }
             }
         }
+
+        // Damage (BOUNDABLE-NOW): a strip's colour follows its block's status,
+        // which changes (a command finishing, a block scrolling under another)
+        // with no cell changing, so no content signal covers it. Every row
+        // whose painted colour differs from the last frame's, appearing or
+        // vanishing included, is damaged at its own strip.
+        let strip_rows = gutter_strips.len().max(cache.previous_gutter_strips.len());
+        let changed_rows: Vec<usize> = (0..strip_rows)
+            .filter(|&row| {
+                gutter_strips.get(row).copied().flatten()
+                    != cache.previous_gutter_strips.get(row).copied().flatten()
+            })
+            .collect();
+        if !changed_rows.is_empty() {
+            let (vp_left_px, vp_top_px, fb_height_px) =
+                viewport_framebuffer_geometry(ui, terminal_rect, ppp);
+            for row in changed_rows {
+                let top = row
+                    .approx_as::<f32>()
+                    .unwrap_or(0.0)
+                    .mul_add(logical_cell_h, terminal_rect.min.y);
+                let strip = egui::Rect::from_min_max(
+                    egui::pos2(gutter_rect.min.x, top),
+                    egui::pos2(gutter_rect.max.x, top + logical_cell_h),
+                );
+                let damage = std::mem::take(&mut cache.last_frame_cursor_damage);
+                cache.last_frame_cursor_damage = merge_region_damage(
+                    damage,
+                    rect_damage_relative_to_terminal(
+                        strip,
+                        terminal_rect,
+                        ppp,
+                        vp_left_px,
+                        vp_top_px,
+                        fb_height_px,
+                    ),
+                );
+            }
+        }
+        cache.previous_gutter_strips = gutter_strips;
 
         // ── Command-block duration label (gutter-anchored) ─────
         // For each finished block whose duration meets the configured
@@ -5695,6 +5806,38 @@ impl FreminalTerminalWidget {
                 cursor_quad = ?cache.previous_cursor_quad,
                 cursor_visual = ?(view_state.cursor_visual_col, view_state.cursor_visual_row),
                 "pane damage"
+            );
+        }
+
+        // What the pane's buffers hold right after this frame's arm ran, next
+        // to what the pane believes it drew and the inputs that decide
+        // whether a cursor is drawn at all: the snapshot's cursor position and
+        // visibility, the effective blink phase and focus, the arm that ran,
+        // and every cursor-coloured quad actually in the decoration buffer.
+        // A disagreement between `cursor_quad` above and `cursor_coloured`
+        // here is the bug this line exists to catch. Off in default builds.
+        #[cfg(feature = "frame-profiling")]
+        if tracing::enabled!(target: "freminal::pane_buffers", tracing::Level::DEBUG) {
+            let buffers = {
+                let rs = render_state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                pane_diagnostics::buffers_summary(
+                    &rs,
+                    cursor_f(snap.theme, snap.cursor_color_override),
+                )
+            };
+            tracing::debug!(
+                target: "freminal::pane_buffers",
+                pane = ?pane_id,
+                arm = if is_cursor_only { "cursor_only" } else { "other" },
+                snapshot_cursor = ?snap.cursor_pos,
+                show_cursor = snap.show_cursor,
+                snapshot_style = ?snap.cursor_visual_style,
+                blink_phase = ?cache.previous_cursor_blink_phase,
+                focus = ?cache.previous_cursor_focus,
+                buffers = %buffers,
+                "pane buffers"
             );
         }
 
@@ -8628,6 +8771,12 @@ mod build_bounded_damage_tests {
 
 #[cfg(all(test, target_os = "linux", feature = "gl-pixel"))]
 mod cursor_trail_pixel_harness_tests;
+
+#[cfg(test)]
+mod overlay_paint_damage_tests;
+
+#[cfg(test)]
+mod password_lock_damage_tests;
 
 #[cfg(test)]
 mod text_sizing_page_damage_tests;
@@ -12457,3 +12606,14 @@ mod keyed_shaping_tests {
         assert_eq!(changed, vec![2], "only the edited row takes a new epoch");
     }
 }
+
+mod atlas_shortfall;
+#[cfg(feature = "frame-profiling")]
+mod pane_diagnostics;
+use atlas_shortfall::{AtlasShortfall, RENDERED_NOTHING_EPOCH, RebuildCause, ShortfallResponse};
+
+#[cfg(test)]
+mod atlas_gpu_texture_tests;
+
+#[cfg(test)]
+mod atlas_shortfall_rebuild_tests;

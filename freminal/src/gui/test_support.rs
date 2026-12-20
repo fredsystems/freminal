@@ -371,6 +371,20 @@ pub(super) struct ShowHarness {
     pub(super) render_state: Arc<Mutex<super::terminal::RenderState>>,
     pub(super) cache: super::terminal::PaneRenderCache,
     pub(super) view_state: ViewState,
+    /// Whether the pane is at a password prompt (echo off): the cursor is a
+    /// lock.
+    pub(super) echo: super::terminal::cursor_appearance::EchoState,
+    /// Where the last pass painted the password lock, in physical pixels
+    /// (the harness's scale is 1), top-left origin; empty when it painted none.
+    pub(super) lock_paints: Vec<egui::Rect>,
+    /// The ink egui tessellated for each lock glyph painted (the advance box
+    /// united with the mesh bounds), in the same space as `lock_paints`.
+    pub(super) lock_inks: Vec<egui::Rect>,
+    /// The command-block gutter's left inset in logical points; zero is off.
+    pub(super) gutter_inset: f32,
+    /// Every filled rectangle the last pass painted through the plain egui
+    /// painter (gutter strips, the progress bar, overlays), top-left origin.
+    pub(super) rect_paints: Vec<(egui::Rect, egui::Color32)>,
     /// Receives what the pane's input path sends to the PTY.
     pub(super) input_rx: Receiver<InputEvent>,
     input_tx: crossbeam_channel::Sender<InputEvent>,
@@ -430,6 +444,11 @@ impl ShowHarness {
             render_state: super::terminal::new_render_state(window_post),
             cache: super::terminal::PaneRenderCache::new(),
             view_state: ViewState::new(),
+            echo: super::terminal::cursor_appearance::EchoState::Normal,
+            lock_paints: Vec::new(),
+            lock_inks: Vec::new(),
+            gutter_inset: 0.0,
+            rect_paints: Vec::new(),
             input_rx,
             input_tx,
             search_buffer_rx,
@@ -440,6 +459,13 @@ impl ShowHarness {
             _pty_write_rx: pty_write_rx,
             screen_rect,
         }
+    }
+
+    /// Ask the emulator to show the view `offset` rows back from the live
+    /// bottom, as the GUI does, and snapshot the result.
+    pub(super) fn scroll_to(&mut self, offset: usize) -> TerminalSnapshot {
+        self.emulator.set_requested_scroll_offset(offset);
+        self.emulator.build_snapshot()
     }
 
     /// Feed `bytes` to the harness's emulator and snapshot the result.
@@ -574,7 +600,7 @@ impl ShowHarness {
         // Named so the call below does not pass bare `true` / `false`.
         let ui_overlay_open = live == InputSuppression::Suppressed;
         let border_drag_active = false;
-        let is_echo_off = false;
+        let is_echo_off = self.echo == super::terminal::cursor_appearance::EchoState::EchoOff;
         let is_active_pane = matches!(pane_focus, PaneFocus::Active);
         let mut pane_life = super::panes::PaneLife::Running;
         let output = self.ctx.run_ui(raw_input, |ui| {
@@ -592,7 +618,7 @@ impl ShowHarness {
                 0.5,
                 freminal_common::config::BackgroundImageMode::Cover,
                 &self.command_blocks,
-                0.0,
+                self.gutter_inset,
                 &self.binding_map,
                 is_echo_off,
                 is_active_pane,
@@ -605,6 +631,40 @@ impl ShowHarness {
                 &mut pane_life,
             );
         });
+        let lock_glyph = super::icons::ChromeIcon::Lock.glyph();
+        self.lock_paints = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == lock_glyph => {
+                    Some(text.galley.rect.translate(text.pos.to_vec2()))
+                }
+                _ => None,
+            })
+            .collect();
+        self.rect_paints = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill != egui::Color32::TRANSPARENT => {
+                    Some((rect.rect, rect.fill))
+                }
+                _ => None,
+            })
+            .collect();
+        self.lock_inks = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == lock_glyph => Some(
+                    text.galley
+                        .rect
+                        .union(text.galley.mesh_bounds)
+                        .translate(text.pos.to_vec2()),
+                ),
+                _ => None,
+            })
+            .collect();
         // No painter consumes this pass, so the texture deltas it carries must
         // be defused explicitly.
         output.drop_without_applying_deltas();

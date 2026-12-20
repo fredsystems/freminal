@@ -530,12 +530,12 @@ mod frame_cursor_state_tests {
     }
 
     #[test]
-    fn echo_off_is_hidden() {
+    fn echo_off_is_locked() {
         let got = state(&CursorStateInputs {
             echo: EchoState::EchoOff,
             ..base(&BLINK)
         });
-        assert_eq!(got.appearance, CursorAppearance::Hidden);
+        assert_eq!(got.appearance, CursorAppearance::Locked);
     }
 
     /// The returned phase is the RAW clock: it is not pinned for a non-focused

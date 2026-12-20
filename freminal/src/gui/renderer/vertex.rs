@@ -410,7 +410,8 @@ pub const fn cursor_appearance_is_drawn(
     phase: CursorBlinkPhase,
 ) -> bool {
     match appearance {
-        CursorAppearance::Hidden => false,
+        // A lock is painted by the pane, not drawn as cursor geometry.
+        CursorAppearance::Hidden | CursorAppearance::Locked => false,
         CursorAppearance::Hollow => true,
         CursorAppearance::Solid(style) => cursor_blink_is_visible(style, phase),
     }
@@ -562,7 +563,8 @@ pub struct CursorVertRange {
 
 /// Append the cursor's quads for `params` to `out`.
 ///
-/// - [`CursorAppearance::Hidden`] appends nothing.
+/// - [`CursorAppearance::Hidden`] and [`CursorAppearance::Locked`] append
+///   nothing (the lock is painted by the pane).
 /// - [`CursorAppearance::Solid`] appends one quad (when the style's blink
 ///   gate is open): a full cell for block, a bottom bar for underline, a left
 ///   bar for vertical line.
@@ -637,7 +639,7 @@ fn push_cursor_cell(
     let color = look.color;
 
     match look.appearance {
-        CursorAppearance::Hidden => {}
+        CursorAppearance::Hidden | CursorAppearance::Locked => {}
         CursorAppearance::Solid(style) => {
             if !cursor_blink_is_visible(style, look.blink_on) {
                 return;
@@ -1061,6 +1063,12 @@ fn push_selected_block_quads(deco: &mut Vec<f32>, frame: &BackgroundFrame<'_>) {
 /// Writes glyph instances into the caller-supplied `instances` buffer, which
 /// is cleared first so that the existing heap allocation is reused across
 /// frames (clear+extend pattern).
+///
+/// Returns the rows that lost a glyph: a working set too large for the atlas
+/// can leave the last build unable to place a glyph without moving the others
+/// (the last build holds the layout in place and refuses what would move it).
+/// The caller owes those rows another build; empty, and unallocated, for
+/// nearly every frame.
 // All parameters are required: shaped lines, atlas, font manager, cell metrics,
 // render options, resolved colours, and the output buffer.
 #[allow(clippy::too_many_arguments)]
@@ -1073,21 +1081,22 @@ pub fn build_foreground_instances(
     opts: &FgRenderOptions<'_>,
     colors: &ResolvedColors,
     instances: &mut Vec<f32>,
-) {
+) -> Vec<usize> {
     // Making room in the atlas for a glyph can move, overwrite or rescale
     // glyphs that instances already pushed in this build point at. Such a
     // build is repeated against the settled layout, out of line: most builds
     // leave the layout alone.
     let epoch = atlas.layout_epoch();
+    let mut left_out = Vec::new();
     build_foreground_pass(
         shaped_lines,
         (&mut *atlas, font_manager),
         (cell_height, ascent),
         (opts, colors),
-        instances,
+        (instances, &mut left_out),
     );
     if atlas.layout_epoch() != epoch {
-        settle_foreground_instances(
+        left_out = settle_foreground_instances(
             shaped_lines,
             (atlas, font_manager),
             (cell_height, ascent),
@@ -1095,6 +1104,7 @@ pub fn build_foreground_instances(
             instances,
         );
     }
+    left_out
 }
 
 /// Build the foreground instances again after the atlas layout moved during a
@@ -1103,7 +1113,8 @@ pub fn build_foreground_instances(
 /// A working set larger than the atlas can keep moving the layout, so the
 /// repeats are bounded. The last build holds every glyph it uses in place,
 /// which leaves it with only instances that sample what they were built from:
-/// a glyph it cannot place that way is left out of this frame.
+/// a glyph it cannot place that way is left out of this frame, and the rows
+/// that lost one are returned.
 #[cold]
 #[inline(never)]
 fn settle_foreground_instances(
@@ -1112,9 +1123,10 @@ fn settle_foreground_instances(
     (cell_height, ascent): (u32, f32),
     (opts, colors): (&FgRenderOptions<'_>, &ResolvedColors),
     instances: &mut Vec<f32>,
-) {
+) -> Vec<usize> {
     const REPEATS: usize = 2;
     let (atlas, font_manager) = surroundings;
+    let mut left_out = Vec::new();
     for attempt in 1..=REPEATS {
         let epoch = atlas.layout_epoch();
         if attempt == REPEATS {
@@ -1125,13 +1137,14 @@ fn settle_foreground_instances(
             (&mut *atlas, font_manager),
             (cell_height, ascent),
             (opts, colors),
-            instances,
+            (instances, &mut left_out),
         );
         if atlas.layout_epoch() == epoch {
             break;
         }
     }
     atlas.unpin_layout();
+    left_out
 }
 
 /// One build of the foreground instances; see [`build_foreground_instances`].
@@ -1140,11 +1153,13 @@ fn build_foreground_pass(
     surroundings: (&mut GlyphAtlas, &FontManager),
     (cell_height, ascent): (u32, f32),
     (opts, colors): (&FgRenderOptions<'_>, &ResolvedColors),
-    instances: &mut Vec<f32>,
+    (instances, left_out): (&mut Vec<f32>, &mut Vec<usize>),
 ) {
     let (atlas, font_manager) = surroundings;
     // Reuse existing heap allocation — clear but keep capacity.
     instances.clear();
+    left_out.clear();
+    atlas.begin_build_pass();
 
     let mut has_blocks = false;
     for (row_idx, line) in shaped_lines.iter().enumerate() {
@@ -1155,6 +1170,7 @@ fn build_foreground_pass(
         let row_text = opts
             .extra_text
             .map_or(&[][..], |overrides| overrides.row_runs(row_idx));
+        let refused_before = atlas.pin_refusals();
 
         for run in &line.runs {
             if run.block.is_some() {
@@ -1220,6 +1236,9 @@ fn build_foreground_pass(
                 col += glyph.cell_width;
             }
         }
+        if atlas.pin_refusals() != refused_before {
+            left_out.push(row_idx);
+        }
     }
 
     // Text sizing blocks are drawn after the ordinary text, in a pass of their
@@ -1227,13 +1246,14 @@ fn build_foreground_pass(
     if has_blocks {
         block_glyphs::emit_block_pass(
             instances,
-            (atlas, font_manager),
+            (&mut *atlas, font_manager),
             shaped_lines,
             (cell_height, ascent),
-            opts,
-            colors,
+            (opts, colors),
+            left_out,
         );
     }
+    atlas.end_build_pass();
 }
 
 // ---------------------------------------------------------------------------
@@ -3383,6 +3403,85 @@ mod tests {
             "the page build left glyphs out"
         );
         assert_eq!(by_row, expected, "the row builds left glyphs out");
+    }
+
+    /// The glyphs of a page and the rows a build left glyphs out of, for an
+    /// atlas of the given sizes.
+    fn build_page_on(first: u32, largest: u32) -> (usize, usize, Vec<usize>, u64) {
+        use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+
+        let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+        let (cell_h, ascent) = (fm.cell_height(), fm.ascent());
+        let mut chars: Vec<TChar> = Vec::new();
+        let mut expected = 0;
+        for r in 0..6 {
+            if r > 0 {
+                chars.push(TChar::NewLine);
+            }
+            let row: String = ('!'..='~').skip(r).chain('!'..='~').take(70).collect();
+            expected += row.chars().count();
+            chars.extend(row.chars().map(TChar::from));
+        }
+        let tag = FormatTag {
+            start: 0,
+            end: chars.len(),
+            ..FormatTag::default()
+        };
+        let page = crate::gui::shaping::ShapingCache::new().shape_visible(
+            &VisibleContent {
+                chars: &chars,
+                widths: &crate::gui::test_support::natural_widths(&chars),
+                tags: &[tag],
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
+            &mut fm,
+            cell_w,
+            LigatureShaping::Disabled,
+        );
+        let mut atlas = GlyphAtlas::new(first, largest);
+        let mut instances = Vec::new();
+        let left_out = build_foreground_instances(
+            &page,
+            &mut atlas,
+            &fm,
+            cell_h,
+            ascent,
+            &FgRenderOptions::all_visible(None),
+            &mocha_colors(),
+            &mut instances,
+        );
+        (
+            instances.len() / FG_INSTANCE_FLOATS,
+            expected,
+            left_out,
+            atlas.layout_epoch(),
+        )
+    }
+
+    /// An atlas that starts far smaller than the page needs grows to hold it
+    /// rather than recycling shelves the build is still using: every glyph is
+    /// drawn and the layout moves a bounded number of times.
+    #[test]
+    fn a_small_atlas_grows_for_a_page_instead_of_evicting_its_own_glyphs() {
+        let (drawn, expected, left_out, epoch) = build_page_on(64, 1024);
+        assert_eq!(left_out, Vec::<usize>::new(), "rows lost glyphs");
+        assert_eq!(drawn, expected, "the build left glyphs out");
+        assert!(epoch <= 16, "the layout moved {epoch} times");
+    }
+
+    /// When the atlas cannot hold the page at all, the build reports the rows
+    /// that lost a glyph so the caller can build them again; rows not reported
+    /// are complete.
+    #[test]
+    fn a_build_reports_the_rows_the_atlas_had_no_room_for() {
+        let (drawn, expected, left_out, _) = build_page_on(64, 64);
+        assert!(drawn < expected, "premise: the page does not fit");
+        assert_ne!(left_out, Vec::<usize>::new(), "no row was reported");
+        assert!(left_out.iter().all(|row| *row < 6), "{left_out:?}");
     }
 
     /// A working set that never fits the atlas keeps it evicting through every

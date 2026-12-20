@@ -432,7 +432,10 @@ impl CursorQuadRect {
         range: CursorVertRange,
         pane: (f32, f32),
     ) -> Option<Self> {
-        (range.len > 0).then(|| Self::of(params, cell_width, cell_height, pane))
+        // A lock puts no geometry in the decoration buffer, but it is on screen
+        // where the cursor would be, so it is the quad drawn.
+        (range.len > 0 || params.appearance == CursorAppearance::Locked)
+            .then(|| Self::of(params, cell_width, cell_height, pane))
     }
 
     /// This rect as the `(x, y, width, height)` tuple

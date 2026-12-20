@@ -43,6 +43,12 @@ pub enum CursorFocus {
 pub enum CursorAppearance {
     /// No cursor is drawn.
     Hidden,
+    /// The pane is waiting for a password (echo is off) and the cursor would
+    /// have been shown: the renderer draws no cursor geometry, and the pane
+    /// paints a lock glyph where the cursor would be. It occupies the cursor's
+    /// place on screen, so it moves with the cursor, is hidden when the cursor
+    /// is, and its pixels are the cursor's damage.
+    Locked,
     /// A solid cursor in the given DECSCUSR style. Whether a blinking style
     /// is currently in the visible half of its cycle is decided by the
     /// renderer, not here.
@@ -74,12 +80,12 @@ impl CursorVisibility {
 }
 
 /// Whether the pane's terminal is in echo-off mode (e.g. a password prompt),
-/// in which the cursor is suppressed.
+/// in which the cursor is replaced by a lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EchoState {
     /// Normal echo; the cursor is not suppressed on this account.
     Normal,
-    /// Echo is off; the cursor is hidden.
+    /// Echo is off; the cursor is shown as a lock.
     EchoOff,
 }
 
@@ -141,19 +147,23 @@ const fn steady_variant(style: &CursorVisualStyle) -> CursorVisualStyle {
 
 /// Decide how the cursor is drawn.
 ///
-/// - A cursor the application hid, or one in echo-off mode, is
+/// - A cursor the application hid (and the snapshot hides it while the view is
+///   scrolled back), or one the unfocused style hides, is
 ///   [`CursorAppearance::Hidden`] in every focus state.
 /// - When focused, the application's style is kept exactly (blink included).
 /// - When not focused, the user's [`UnfocusedCursorStyle`] applies: `Hollow`
 ///   draws a hollow block, `Unchanged` keeps the shape but forces it steady,
 ///   and `Hidden` draws nothing.
+/// - Echo-off mode turns whatever would have been drawn into
+///   [`CursorAppearance::Locked`], so the lock is shown exactly when the cursor
+///   would have been, and never otherwise.
 #[must_use]
 pub fn resolve_cursor_appearance(inputs: &CursorAppearanceInputs) -> CursorAppearance {
-    if inputs.snapshot_visible == CursorVisibility::Hidden || inputs.echo == EchoState::EchoOff {
+    if inputs.snapshot_visible == CursorVisibility::Hidden {
         return CursorAppearance::Hidden;
     }
 
-    match inputs.focus {
+    let drawn = match inputs.focus {
         CursorFocus::Focused => CursorAppearance::Solid(inputs.style.clone()),
         CursorFocus::InactivePane | CursorFocus::UnfocusedWindow => match inputs.unfocused_style {
             UnfocusedCursorStyle::Hollow => CursorAppearance::Hollow,
@@ -162,6 +172,10 @@ pub fn resolve_cursor_appearance(inputs: &CursorAppearanceInputs) -> CursorAppea
             }
             UnfocusedCursorStyle::Hidden => CursorAppearance::Hidden,
         },
+    };
+    match (inputs.echo, &drawn) {
+        (EchoState::EchoOff, CursorAppearance::Hidden) | (EchoState::Normal, _) => drawn,
+        (EchoState::EchoOff, _) => CursorAppearance::Locked,
     }
 }
 
@@ -332,9 +346,7 @@ mod tests {
                             let got = resolve_cursor_appearance(&inputs);
                             cases += 1;
 
-                            let suppressed = visibility == CursorVisibility::Hidden
-                                || echo == EchoState::EchoOff;
-                            let expected = if suppressed {
+                            let shown_when_echoing = if visibility == CursorVisibility::Hidden {
                                 CursorAppearance::Hidden
                             } else if focus == CursorFocus::Focused {
                                 CursorAppearance::Solid(style.clone())
@@ -346,6 +358,11 @@ mod tests {
                                     }
                                     UnfocusedCursorStyle::Hidden => CursorAppearance::Hidden,
                                 }
+                            };
+                            let expected = match (echo, &shown_when_echoing) {
+                                (EchoState::EchoOff, CursorAppearance::Hidden)
+                                | (EchoState::Normal, _) => shown_when_echoing,
+                                (EchoState::EchoOff, _) => CursorAppearance::Locked,
                             };
                             assert_eq!(got, expected, "inputs: {inputs:?}");
                         }

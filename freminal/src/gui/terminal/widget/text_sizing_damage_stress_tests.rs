@@ -31,6 +31,7 @@
 use super::text_sizing_page_damage_tests::{RowSig, rows_of};
 use super::*;
 use crate::gui::frame_damage::{PaneDamageInput, decide_frame_damage};
+use crate::gui::renderer::CURSOR_QUAD_FLOATS;
 use crate::gui::test_support::ShowHarness;
 use crate::gui::view_state::LogicalCell;
 use freminal_windowing::{DamageRect, FrameDamage};
@@ -57,7 +58,7 @@ fn cases() -> u64 {
 }
 
 /// The exerciser script's output, decoded.
-fn exerciser_bytes() -> Vec<u8> {
+pub(super) fn exerciser_bytes() -> Vec<u8> {
     let raw = EXERCISER.as_bytes();
     let mut out = Vec::with_capacity(raw.len());
     let mut i = 0;
@@ -78,7 +79,7 @@ fn exerciser_bytes() -> Vec<u8> {
 }
 
 /// A small deterministic generator (splitmix64).
-struct Rng(u64);
+pub(super) struct Rng(pub(super) u64);
 
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -90,7 +91,7 @@ impl Rng {
     }
 
     /// A number in `0..n` (`n` is never 0).
-    fn below(&mut self, n: usize) -> usize {
+    pub(super) fn below(&mut self, n: usize) -> usize {
         usize::try_from(self.next() % u64::try_from(n.max(1)).unwrap_or(1)).unwrap_or(0)
     }
 
@@ -109,7 +110,7 @@ fn generated_op(rng: &mut Rng) -> Vec<u8> {
     let top = 1 + rng.below(6);
     let bottom = top + 1 + rng.below(6);
     let count = 1 + rng.below(4);
-    let s = match rng.below(26) {
+    let s = match rng.below(30) {
         0 | 1 => format!("{cup}{word}"),
         2 | 3 => format!("{cup}\x1b]66;s={scale};{word}\x07"),
         4 => format!("{cup}\x1b]66;w={scale};{word}\x07"),
@@ -155,6 +156,10 @@ fn generated_op(rng: &mut Rng) -> Vec<u8> {
                  \x1b[{row};{col}H\x1b]66;s={second};{word}\x07\x1b[{row};{col}H"
             )
         }
+        26 => format!("\x1b[?25{}", if rng.one_in(2) { 'l' } else { 'h' }),
+        27 => format!("\x1b[{} q", rng.below(7)),
+        28 => format!("\x1b7{cup}{word}\x1b8"),
+        29 => format!("{cup}\x1b]66;s={scale};{word}\x07\x1b[?25h"),
         _ => format!("{cup}\x1b]66;s={scale};\u{1F600}\x07\x1b[{count}L"),
     };
     s.into_bytes()
@@ -233,40 +238,75 @@ fn render(harness: &ShowHarness, snap: &TerminalSnapshot, geo: Geometry) -> Pixe
             pixels[line + geo.pane_x..line + geo.pane_x + geo.pane_w].fill(value);
         }
     }
-    if let Some(q) = harness.cache.previous_cursor_quad {
-        let (x0, y0, x1, y1) = quad_pixels(q, geo);
-        for y in y0..y1.min(geo.height) {
-            for p in &mut pixels[y * geo.width + x0..y * geo.width + x1.min(geo.width)] {
-                *p ^= 0xA5A5_A5A5;
-            }
-        }
+    for quad in deco_quads(harness) {
+        cover(
+            &mut pixels,
+            geo,
+            (quad.left, quad.top, quad.right, quad.bottom),
+            quad.value,
+        );
     }
     pixels
 }
 
-/// The pixels (top-left origin) a cursor quad covers, rounded outward.
-fn quad_pixels(
-    q: crate::gui::terminal::frame_dirty::CursorQuadRect,
+/// A decoration quad as drawn: its bounds in pane pixels and a value standing
+/// for its colour.
+struct DecoQuad {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    value: u32,
+}
+
+/// Every quad in the pane's decoration buffer as it is at this moment: the
+/// geometry the GPU would draw, whatever the pane's bookkeeping says was drawn.
+fn deco_quads(harness: &ShowHarness) -> Vec<DecoQuad> {
+    let rs = harness
+        .render_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    rs.deco_verts
+        .as_chunks::<CURSOR_QUAD_FLOATS>()
+        .0
+        .iter()
+        .map(|quad| {
+            let (vertices, _) = quad.as_chunks::<6>();
+            let xs = vertices.iter().map(|v| v[0]);
+            let ys = vertices.iter().map(|v| v[1]);
+            DecoQuad {
+                left: xs.clone().fold(f32::MAX, f32::min),
+                right: xs.fold(f32::MIN, f32::max),
+                top: ys.clone().fold(f32::MAX, f32::min),
+                bottom: ys.fold(f32::MIN, f32::max),
+                value: hash_of(&quad[2..6].iter().map(|c| c.to_bits()).collect::<Vec<_>>()),
+            }
+        })
+        .collect()
+}
+
+/// Set `value` on every pixel whose centre is inside `bounds` (pane pixels),
+/// within the pane's viewport.
+fn cover(
+    pixels: &mut Pixels,
     geo: Geometry,
-) -> (usize, usize, usize, usize) {
-    let to = |v: f32| {
-        usize::try_from(
-            v.max(0.0)
-                .approx_as_by::<i64, conv2::RoundToZero>()
-                .unwrap_or(0),
-        )
-        .unwrap_or(0)
-    };
-    let x0 = geo.pane_x + to(q.x.floor());
-    let y0 = geo.pane_y + to(q.y.floor());
-    let x1 = geo.pane_x + to((q.x + q.width).ceil());
-    let y1 = geo.pane_y + to((q.y + q.height).ceil());
-    (
-        x0.min(geo.width),
-        y0.min(geo.height),
-        x1.min(geo.width),
-        y1.min(geo.height),
-    )
+    (left, top, right, bottom): (f32, f32, f32, f32),
+    value: u32,
+) {
+    let (vp_left, vp_top) = (f32_of(geo.pane_x), f32_of(geo.pane_y));
+    let (pane_right, pane_bottom) = (vp_left + f32_of(geo.pane_w), vp_top + f32_of(geo.pane_h));
+    for y in geo.pane_y..(geo.pane_y + geo.pane_h).min(geo.height) {
+        let centre_y = f32_of(y) + 0.5;
+        if centre_y < vp_top + top || centre_y >= (vp_top + bottom).min(pane_bottom) {
+            continue;
+        }
+        for x in geo.pane_x..geo.pane_x + geo.pane_w {
+            let centre_x = f32_of(x) + 0.5;
+            if centre_x >= vp_left + left && centre_x < (vp_left + right).min(pane_right) {
+                pixels[y * geo.width + x] ^= value;
+            }
+        }
+    }
 }
 
 /// A damage rect (bottom-left origin) as pixel bounds (top-left origin).
@@ -325,6 +365,10 @@ struct Surface {
 struct Presented {
     age: u64,
     kind: &'static str,
+    /// The buffer the frame was drawn into.
+    buffer: usize,
+    /// The region repainted, or `None` for the whole surface.
+    region: Option<DamageRect>,
 }
 
 impl Surface {
@@ -379,6 +423,13 @@ impl Surface {
         target: &Pixels,
         swap_fails: bool,
     ) -> Option<Presented> {
+        // A frame after a failed swap is presented even with nothing to show:
+        // the frame the swap lost is not on screen yet.
+        let damage = if matches!(damage, FrameDamage::None) && self.unsynced {
+            FrameDamage::Full
+        } else {
+            damage
+        };
         if matches!(damage, FrameDamage::None) {
             return None;
         }
@@ -411,7 +462,12 @@ impl Surface {
             self.history.remove(0);
         }
         self.history_trusted = true;
-        let presented = Presented { age, kind };
+        let presented = Presented {
+            age,
+            kind,
+            buffer: b,
+            region,
+        };
         if swap_fails {
             self.history.clear();
             self.history_trusted = false;
@@ -490,8 +546,87 @@ impl Source {
     }
 }
 
+/// The cursor a case runs with.
+#[derive(Clone, Copy)]
+enum CursorSetup {
+    /// The harness's own: a steady block, no trail.
+    SteadyBlock,
+    /// A blinking bar with the trail on, as a user's config has it.
+    BlinkingBarGliding,
+}
+
+impl CursorSetup {
+    /// Configure a fresh harness.
+    fn apply(self, harness: &mut ShowHarness) {
+        if matches!(self, Self::BlinkingBarGliding) {
+            // DECSCUSR 5: a blinking bar.
+            harness.feed(b"\x1b[5 q");
+            harness.widget.toggles.cursor_trail = true;
+            harness.widget.cursor_trail_duration = std::time::Duration::from_millis(150);
+        }
+    }
+
+    /// Make the next frame arrive one display refresh after the last, so the
+    /// glide advances by a fixed step rather than by how fast the test runs.
+    fn before_frame(self, harness: &mut ShowHarness) {
+        if matches!(self, Self::BlinkingBarGliding)
+            && harness.view_state.cursor_last_frame.is_some()
+        {
+            harness.view_state.cursor_last_frame =
+                std::time::Instant::now().checked_sub(std::time::Duration::from_millis(16));
+        }
+    }
+}
+
+/// Where the pane's idea of what it drew disagrees with the decoration buffer
+/// the GPU draws: the cursor tail must hold geometry exactly when the pane
+/// recorded a quad, and nothing else in the buffer may be the cursor's colour.
+fn cursor_bookkeeping_problem(harness: &ShowHarness, snap: &TerminalSnapshot) -> Option<String> {
+    let rs = harness
+        .render_state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let range = rs.cursor_vert_range?;
+    let colour = cursor_f(snap.theme, snap.cursor_color_override);
+    let colour_value = hash_of(&colour.iter().map(|c| c.to_bits()).collect::<Vec<_>>());
+    let outside: Vec<usize> = rs
+        .deco_verts
+        .as_chunks::<CURSOR_QUAD_FLOATS>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(index, quad)| {
+            index * CURSOR_QUAD_FLOATS < range.start
+                && hash_of(&quad[2..6].iter().map(|c| c.to_bits()).collect::<Vec<_>>())
+                    == colour_value
+        })
+        .map(|(index, _)| index)
+        .collect();
+    let tail = rs.deco_verts.len().saturating_sub(range.start);
+    drop(rs);
+    let claimed = harness.cache.previous_cursor_quad.is_some();
+    if tail != range.len {
+        return Some(format!(
+            "cursor range {range:?} but the tail holds {tail} floats"
+        ));
+    }
+    if claimed != (tail > 0) {
+        return Some(format!(
+            "the pane recorded a drawn cursor quad {:?} but the tail holds {tail} floats",
+            harness.cache.previous_cursor_quad
+        ));
+    }
+    if !outside.is_empty() {
+        return Some(format!(
+            "cursor-coloured quads {outside:?} sit before the cursor tail at {}",
+            range.start
+        ));
+    }
+    None
+}
+
 /// Run one seeded case. Returns the first mismatch, if any, as a message.
-fn run_case(seed: u64, steps: usize) -> Result<CaseStats, String> {
+fn run_case(seed: u64, steps: usize, cursor: CursorSetup) -> Result<CaseStats, String> {
     let mut rng = Rng(seed);
     let mut harness = ShowHarness::new();
     let mut source = if rng.one_in(2) {
@@ -502,6 +637,7 @@ fn run_case(seed: u64, steps: usize) -> Result<CaseStats, String> {
     } else {
         Source::Generated
     };
+    cursor.apply(&mut harness);
     let depth = 1 + rng.below(4);
     let swap_fail_one_in = if rng.one_in(3) { 12 } else { usize::MAX };
     let mut trace = Trace::default();
@@ -534,7 +670,15 @@ fn run_case(seed: u64, steps: usize) -> Result<CaseStats, String> {
         if selection_touched {
             set_selection(&mut harness, &snap, &mut rng);
         }
+        cursor.before_frame(&mut harness);
         harness.show_frame(&snap, Vec::new());
+        if let Some(problem) = cursor_bookkeeping_problem(&harness, &snap) {
+            return Err(format!(
+                "seed {seed:#x}: step {step}: {problem}; last steps, newest first: {:#?}",
+                trace.0.iter().rev().take(8).collect::<Vec<_>>()
+            ));
+        }
+        stats.note_cursor(&harness);
         let damage = decide_frame_damage(
             false,
             false,
@@ -553,23 +697,17 @@ fn run_case(seed: u64, steps: usize) -> Result<CaseStats, String> {
         let prev_rows = std::mem::replace(&mut last_rows, rows_of(&snap));
         let swap_fails = rng.one_in(swap_fail_one_in);
         let presented = surface.present(&mut rng, damage, &target, swap_fails);
-        stats.frames += 1;
-        if let Some(p) = &presented {
-            stats.presented += 1;
-            if p.kind == "partial" {
-                stats.partial += 1;
-            }
-            stats.oldest_age = stats.oldest_age.max(p.age);
-        }
-        if swap_fails && presented.is_some() {
-            stats.failed_swaps += 1;
-        }
+        stats.note_presented(presented.as_ref(), swap_fails);
         trace.note(format!(
-            "step {step}: selection_touched {selection_touched} now {:?}, reads {reads}, damage {kind}, {presented:?}, swap_fails {swap_fails}, pane {:?}",
+            "step {step}: selection_touched {selection_touched} now {:?}, reads {reads}, damage {kind}, {presented:?} into buffer {:?} over {:?}, swap_fails {swap_fails}, pane {:?}",
             harness.view_state.selection.normalised(),
+            presented.as_ref().map(|p| p.buffer),
+            presented.as_ref().and_then(|p| p.region),
             harness.cache.last_frame_cursor_damage
         ));
-        if surface.unsynced {
+        // The one frame whose swap failed is not on screen; every other
+        // frame, the one after a failed swap included, must be.
+        if swap_fails && presented.is_some() {
             stats.unsynced_frames += 1;
             continue;
         }
@@ -621,6 +759,9 @@ struct CaseStats {
     skipped: usize,
     failed_swaps: usize,
     unsynced_frames: usize,
+    cursor_drawn: usize,
+    cursor_hidden: usize,
+    glide_frames: usize,
     /// Presented frames that repainted only a region.
     partial: usize,
     /// The oldest buffer a frame was painted into.
@@ -628,10 +769,43 @@ struct CaseStats {
 }
 
 /// A sweep over `n` seeds starting at `from`.
-fn sweep(from: u64, n: u64) -> CaseStats {
+impl CaseStats {
+    /// Count how the frame just shown was presented.
+    fn note_presented(&mut self, presented: Option<&Presented>, swap_fails: bool) {
+        self.frames += 1;
+        if let Some(p) = presented {
+            self.presented += 1;
+            if p.kind == "partial" {
+                self.partial += 1;
+            }
+            self.oldest_age = self.oldest_age.max(p.age);
+            if swap_fails {
+                self.failed_swaps += 1;
+            }
+        }
+    }
+
+    /// Count what the cursor did on the frame just shown.
+    fn note_cursor(&mut self, harness: &ShowHarness) {
+        if harness.cache.previous_cursor_quad.is_some() {
+            self.cursor_drawn += 1;
+        } else {
+            self.cursor_hidden += 1;
+        }
+        if harness.view_state.cursor_visual_row.fract() != 0.0 {
+            self.glide_frames += 1;
+        }
+    }
+}
+
+fn sweep(from: u64, n: u64, cursor: CursorSetup) -> CaseStats {
     let mut total = CaseStats::default();
     for seed in from..from + n {
-        match run_case(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1, STEPS_PER_CASE) {
+        match run_case(
+            seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1,
+            STEPS_PER_CASE,
+            cursor,
+        ) {
             Ok(s) => {
                 total.frames += s.frames;
                 total.presented += s.presented;
@@ -639,6 +813,9 @@ fn sweep(from: u64, n: u64) -> CaseStats {
                 total.skipped += s.skipped;
                 total.failed_swaps += s.failed_swaps;
                 total.unsynced_frames += s.unsynced_frames;
+                total.cursor_drawn += s.cursor_drawn;
+                total.cursor_hidden += s.cursor_hidden;
+                total.glide_frames += s.glide_frames;
                 total.partial += s.partial;
                 total.oldest_age = total.oldest_age.max(s.oldest_age);
             }
@@ -650,7 +827,7 @@ fn sweep(from: u64, n: u64) -> CaseStats {
 
 #[test]
 fn a_pane_that_skips_snapshots_never_leaves_a_back_buffer_stale() {
-    let stats = sweep(0, cases());
+    let stats = sweep(0, cases(), CursorSetup::SteadyBlock);
     eprintln!("damage stress: {stats:?}");
     assert!(
         stats.partial > 0 && stats.skipped > 0 && stats.oldest_age > 1,
@@ -745,10 +922,10 @@ fn run_trail_case(seed: u64) -> Result<(), String> {
         let mut target = vec![0_u32; geo.width * geo.height];
         gpu_coverage(&mut target, geo, current);
         let swap_fails = rng.one_in(15);
-        surface.present(&mut rng, damage, &target, swap_fails);
+        let presented = surface.present(&mut rng, damage, &target, swap_fails);
         previous = Some(current);
         trace.push(format!("step {step}: {current:?}"));
-        if surface.unsynced {
+        if swap_fails && presented.is_some() {
             continue;
         }
         if let Some((x, y)) = surface.first_difference(&target) {
@@ -820,4 +997,18 @@ fn a_cursor_over_a_block_that_shrinks_leaves_no_old_quad_behind() {
             panic!("{message}");
         }
     }
+}
+
+/// A blinking bar cursor with the trail on, as a user's config has it, over
+/// the same snapshot-skipping frames: the pane's record of what it drew
+/// agrees with its decoration buffer, and the screen equals a full repaint of
+/// the buffer after every frame.
+#[test]
+fn a_blinking_gliding_bar_leaves_no_stale_pixel_on_any_back_buffer() {
+    let stats = sweep(0, cases(), CursorSetup::BlinkingBarGliding);
+    eprintln!("blinking bar stress: {stats:?}");
+    assert!(
+        stats.cursor_drawn > 0 && stats.cursor_hidden > 0 && stats.glide_frames > 0,
+        "the cursor did not both blink and glide: {stats:?}"
+    );
 }

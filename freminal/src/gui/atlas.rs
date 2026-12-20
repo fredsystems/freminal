@@ -133,6 +133,16 @@ enum LayoutPin {
     HeldSince(u64),
 }
 
+/// Which shelves count as in use by the build currently running; see
+/// [`GlyphAtlas::begin_build_pass`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BuildPass {
+    /// No build is running: no shelf is spared eviction on that account.
+    Idle,
+    /// Shelves used at or after this generation belong to the running build.
+    Since(u64),
+}
+
 /// Tracks a rectangular region that was modified and needs GPU upload.
 #[derive(Debug, Clone, Copy)]
 pub struct DirtyRect {
@@ -182,6 +192,10 @@ pub struct GlyphAtlas {
     layout_epoch: u64,
     /// Whether making room may disturb glyphs a build has already used.
     layout_pin: LayoutPin,
+    /// The build whose glyphs an unpinned eviction should avoid disturbing.
+    build_pass: BuildPass,
+    /// How many glyphs the hold refused to place; see [`Self::pin_refusals`].
+    pin_refusals: u64,
     /// Swash scale context for rasterisation (one per atlas instance).
     scale_ctx: ScaleContext,
     /// Regions modified since the last call to [`Self::take_dirty_rects`].
@@ -215,6 +229,8 @@ impl GlyphAtlas {
             generation: 0,
             layout_epoch: 0,
             layout_pin: LayoutPin::Free,
+            build_pass: BuildPass::Idle,
+            pin_refusals: 0,
             scale_ctx: ScaleContext::new(),
             dirty_rects: Vec::new(),
             full_reupload: true, // First frame needs a full upload.
@@ -238,6 +254,31 @@ impl GlyphAtlas {
     pub const fn pin_layout(&mut self) {
         self.generation += 1;
         self.layout_pin = LayoutPin::HeldSince(self.generation);
+    }
+
+    /// Start a build: until [`Self::end_build_pass`], a shelf looked up or
+    /// filled from now on is one the build has used. Making room for a glyph
+    /// then grows the atlas before it evicts such a shelf, because evicting it
+    /// moves glyphs the build already placed and forces the whole build to
+    /// start again, which can evict them in turn. A shelf the build has not
+    /// used is still evicted in least-recently-used order.
+    pub const fn begin_build_pass(&mut self) {
+        self.generation += 1;
+        self.build_pass = BuildPass::Since(self.generation);
+    }
+
+    /// End the build started by [`Self::begin_build_pass`].
+    pub const fn end_build_pass(&mut self) {
+        self.build_pass = BuildPass::Idle;
+    }
+
+    /// How many glyphs were refused placement because the hold of
+    /// [`Self::pin_layout`] forbids the growth or clear that would make room.
+    /// A caller that sees it change during a build knows that build left
+    /// glyphs out.
+    #[must_use]
+    pub const fn pin_refusals(&self) -> u64 {
+        self.pin_refusals
     }
 
     /// End the hold started by [`Self::pin_layout`].
@@ -525,7 +566,9 @@ impl GlyphAtlas {
     /// Room is made in this order, stopping at the first step that works:
     ///
     /// 1. A shelf with room, or a new shelf below the last one.
-    /// 2. Eviction of the least recently used shelf that is tall enough. A
+    /// 2. Eviction of the least recently used shelf that is tall enough, unless
+    ///    the running build has used it (see [`Self::begin_build_pass`]); then
+    ///    step 3 comes first and this one resumes once growth is spent. A
     ///    shelf keeps its height when evicted, so evicting one shorter than the
     ///    glyph frees nothing for it. This is what a full atlas does for an
     ///    ordinary glyph: it recycles a shelf and never grows.
@@ -546,12 +589,14 @@ impl GlyphAtlas {
         }
         if padded_w <= self.size
             && let Some(idx) = self.lru_shelf_at_least(padded_h)
+            && !self.used_by_build(idx)
         {
             self.evict_shelf(idx);
             return self.fit_shelf(padded_w, padded_h);
         }
         // Growth rescales and a clear erases glyphs the hold keeps in place.
         if matches!(self.layout_pin, LayoutPin::HeldSince(_)) {
+            self.pin_refusals += 1;
             return None;
         }
         while self.try_grow() {
@@ -756,6 +801,14 @@ impl GlyphAtlas {
             .filter(|(_, shelf)| shelf.height >= padded_h && shelf.last_used < held_since)
             .min_by_key(|(_, shelf)| shelf.last_used)
             .map(|(idx, _)| idx)
+    }
+
+    /// Whether the running build has used the shelf.
+    fn used_by_build(&self, shelf_idx: usize) -> bool {
+        match (self.build_pass, self.shelves.get(shelf_idx)) {
+            (BuildPass::Since(first), Some(owner)) => owner.last_used >= first,
+            _ => false,
+        }
     }
 
     /// Evict all glyphs from a shelf, freeing its horizontal space.
