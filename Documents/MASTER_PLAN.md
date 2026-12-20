@@ -300,6 +300,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 192 | Kitty 1.0 Small Additions (TENTATIVE)       | `PLAN_VERSION_130_4.md` (Task 192)            | Tentative   | kitty 1.0; Tasks 105, 135     |
 | 193 | Cluster and Block-Text Table Reclamation    | `PLAN_VERSION_130_4.md` (Task 193)            | Stub        | Task 104                      |
 | 194 | Pending-Wrap Cursor State                   | `PLAN_VERSION_130_4.md` (Task 194)            | Stub        | Task 104                      |
+| 205 | Text Sizing Review Follow-Ups               | `PLAN_VERSION_130_3.md` (Task 205)            | In progress | Task 104                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | `PLAN_VERSION_130_3.md` (Task 146)            | Complete    | Tasks 102.1-102.4, 133        |
 | 147 | v0.13.0 Correctness Cleanup                 | `PLAN_VERSION_130_0_b.md` (Task 147)          | Complete    | Tasks 130, 131                |
 | 148 | Security & Fuzz Findings Remediation        | `PLAN_VERSION_130_0_b.md` (Task 148)          | Complete    | None                          |
@@ -971,6 +972,7 @@ Update this section as tasks complete:
 | 104  | 2026-12-19 |            | Decomposed 2026-12-18; started 2026-12-19; own PR against main                                     |
 | 102  | 2026-12-19 |            | Decomposed 2026-12-18; Phase 0 started 2026-12-19; own PRs against main                            |
 | 146  | 2026-12-19 | 2026-12-20 | 146.1-146.21, C1-C13; merged via PR #667 (`c4a1a6e3`)                                              |
+| 205  | 2026-12-20 |            | Five CodeRabbit findings left from PR #670; lands after Task 204's PR                              |
 
 ---
 

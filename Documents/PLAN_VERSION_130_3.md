@@ -6110,3 +6110,95 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `188.C
   merge; if xterm's rule is chosen it lands as a follow-up commit on this branch.
 - **Resolved (2026-12-18) by R188.3.** Maintainer kept the VT510/kitty rule; no code
   change. The xterm difference is recorded in `csi-decst8c.toml`'s `internal_notes`.
+
+## Task 205 — Text Sizing Review Follow-Ups (v0.13.3)
+
+**Goal.** Fix the five CodeRabbit findings left open by the final review of PR #670 (Task 104).
+Branch `task-205/text-sizing-followups` from `main` `61648282`.
+
+**Ruling (maintainer, 2026-12-20).** A small PR that lands after Task 204's PR and before the
+dependency PR. Scope is exactly these five findings; anything else found becomes a `205.CN`
+entry.
+
+**Recon (2026-12-20).** All five findings were checked against `main` `61648282` and hold:
+
+- the `present` record reads `frame_counter` before `run_frame` increments it, the
+  `FrameTimes` record after (`egui_integration.rs`);
+- `merge_pass_damage` treats an empty `Partial` (documented as the full-present fallback in
+  `decide_partial_present`) as an ordinary contribution (`frame_paint.rs`);
+- `AtlasShortfall::after_build` returns `None` on settle and the left-out rows are dropped,
+  so a later bounded build that draws them does not damage them (`widget.rs`,
+  `atlas_shortfall.rs`);
+- the GPU model picks `Paint` from `last_frame_cursor_damage`, production from
+  `is_cursor_only`, and `merge_region_damage` widens `CursorOnly(Some)` to `Region`
+  (`atlas_gpu_texture_tests.rs`, `widget.rs`);
+- `turning_the_gutter_off_is_a_region_not_a_full_repaint` accepts `Unchanged` and
+  `CursorOnly(None)` through `damage_rects` (`overlay_paint_damage_tests.rs`).
+
+### 205.1 — One frame id for the present and frame-times records (CodeRabbit 4994376363)
+
+- **Scope:** `freminal-windowing/src/egui_integration.rs`.
+- **What:** the `freminal_windowing::present` debug record and the `FrameTimes` record of one
+  `run_frame` carry the same `frame` value. The counter still increments once per frame.
+- **Deliverable:** both records name the frame through one helper or binding; a unit test pins
+  that the id the present record uses equals the counter after the increment.
+- **Prohibitions:** no change to what the counter counts or to the flush cadence.
+- **Stop:** `frame-profiling` clippy and tests green.
+
+### 205.2 — An empty `Partial` pass merges as `Full` (CodeRabbit 4994376368)
+
+- **Scope:** `freminal-windowing/src/frame_paint.rs` (`merge_pass_damage` and its tests).
+- **What:** when the passes of one frame are merged, an empty `FrameDamage::Partial` from
+  either pass, in either order, makes the merged damage `Full`. Non-empty partial merging and
+  `None` handling are unchanged.
+- **Deliverable:** the fix and tests for both pass orders (empty-then-rects, rects-then-empty,
+  empty-then-empty, empty-then-`None`), failing before the fix.
+- **Prohibitions:** no change to `decide_partial_present` or `DamageHistory`.
+- **Stop:** `freminal-windowing` tests green.
+
+### 205.3 — Rows a settled atlas shortfall left out are presented when drawn (CodeRabbit 4994376389)
+
+- **Scope:** `freminal/src/gui/terminal/widget.rs` (the shortfall block of the rebuild and the
+  bounded-damage spans), `widget/atlas_shortfall.rs`, `widget/atlas_shortfall_rebuild_tests.rs`,
+  a `changelog.d/` fragment.
+- **What:** when a build settles with rows left out, those rows are remembered by a stable
+  identity (logical row, not screen row), so folds and the scroll offset cannot misplace them.
+  A later build that draws one of them adds its screen rows to that build's bounded damage. No
+  `Full` fallback. A settled shortfall requests no frame: an idle screen does not rebuild.
+- **Deliverable:** the fix; tests that fail before it: after a settle, freeing atlas capacity
+  and changing an unrelated row damages the previously left-out rows, unshifted, under a fold
+  and under a scroll offset; an idle settled pane requests no repaint.
+- **Prohibitions:** no `Full` damage for this case; no change to the retry rule itself.
+- **Stop:** `cargo xtask test` green.
+
+### 205.4 — The GPU model paints the way production does (CodeRabbit 4994376395)
+
+- **Scope:** `freminal/src/gui/test_support.rs` (`ShowHarness`), `widget.rs` (exposing the
+  rebuild branch to the harness only), `widget/atlas_gpu_texture_tests.rs`.
+- **What:** `ShowHarness` exposes whether the last frame took the cursor-only rebuild branch;
+  the GPU model picks `Paint` from it, keeping the final damage only for the present decision.
+  A new workload has a cursor-only rebuild coincide with overlay damage (a gutter or duration
+  label change).
+- **Deliverable:** the harness field, the model change, the new workload.
+- **Prohibitions:** if the workload exposes a stale foreground on the cursor-only path, stop and
+  report before fixing.
+- **Stop:** tests green, or a reported defect.
+
+### 205.5 — The gutter-off test asserts its region (CodeRabbit 4994376397)
+
+- **Scope:** `freminal/src/gui/terminal/widget/overlay_paint_damage_tests.rs`.
+- **What:** `turning_the_gutter_off_is_a_region_not_a_full_repaint` asserts
+  `PaneFrameDamage::Region` and that its rects cover every gutter strip painted before the
+  change.
+- **Deliverable:** the strengthened test, shown to fail against a deliberately broken gutter
+  damage (the style-change merge skipped).
+- **Prohibitions:** no production change.
+- **Stop:** test green.
+
+### 205.6 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `205.CN` entry.
+
+### Task 205 cleanup entries
+
+None yet.
