@@ -4925,6 +4925,26 @@ is fixed or becomes a scheduled `102.CN` entry.
     commits the file; `Rig::replies` stops only on an empty drain with no immediate retry
     due (output waits only while a packet is held, which keeps the retry at zero), with a
     panicking safety cap.
+- **Interaction review after merging `main` (2026-12-20).** A `reviewer` checked file transfer
+  against Task 104 (OSC 66) and Task 197 (pane-close teardown) at `8d19fd9b`; findings R1–R3, none
+  blocking. OSC caps, oversize and CAN/SUB signalling, handler dispatch, deferred bytes, the
+  child-exit finish, 197's drain mode, the reply path and consent were found sound.
+  - **102.C41 — Two interactions have no test (R1, R3).** *Surface:* closing a pane with a
+    transfer in flight returns from the PTY thread without `finish_before_pane_ends`; cleanup
+    then relies on drop order (staged temporary files deleted when the emulator drops, prompts
+    removed by `drop_closed_pane_prompts`, the writer ending when the last sender drops). And no
+    test puts OSC 66 output behind a held delta. *Fix:* tests only. A `gui/pty.rs` test that
+    stages a file, holds a delta, drops the input channel, joins the PTY thread, and asserts the
+    temporary file is gone and the thread returned; a `tests/file_transfer.rs` test that feeds a
+    held delta, then an OSC 66 block and a combining mark, and asserts nothing is drawn while held
+    and both land in order after it. *Scheduling:* this task, next.
+  - **102.C42 — A child exit with the pane set to close leaves the reader unaware (R2;
+    unverified, predates 102 and 197).** *Surface:* `gui/pty.rs`, the child-exit Close branch,
+    returns without storing `reader_shutdown`; a background job still writing to the terminal
+    then makes the reader's send fail as `Anomalous` (an `error!` log) instead of draining.
+    *Fix:* store `reader_shutdown` before both Close-policy returns; test with a child that exits
+    while a background job keeps writing. *Scheduling:* Task 199 (Wakeable PTY Reader,
+    v0.13.4), which owns the reader's shutdown; not a file-transfer change.
 - **Transfer benchmark (2026-12-20).** None existed. `benches/file_transfer_benches.rs`,
   group `bench_file_transfer`, drives the protocol through `handle_incoming_data` with a
   temporary home (4 MiB files, 4096-byte packets, setup untimed). First run (core 10, ASLR

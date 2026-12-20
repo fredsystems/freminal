@@ -451,6 +451,10 @@ the same thread and process behind.
   offers there only through kqueue (`EVFILT_PROC`, `NOTE_EXIT`; nix's `event` feature).
 - Tests: a `nohup` job holding the slave sees end of file or `EIO` after the pane closes, and
   the reader thread exits.
+- Also fix 102.C42 (`PLAN_VERSION_130_3.md`): the child-exit Close branch in `gui/pty.rs`
+  returns without storing `reader_shutdown`, so a background job still writing makes the
+  reader's send fail as `Anomalous` (an `error!` log) instead of draining. Store it before both
+  Close-policy returns; test with a child that exits while a background job keeps writing.
 
 ---
 
