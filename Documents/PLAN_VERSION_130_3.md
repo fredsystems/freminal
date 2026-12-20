@@ -3599,6 +3599,16 @@ paste events (`?5522`), so PE1–PE5 and CD1 are in scope rather than deviations
   - The user docs page for the policies.
   - A `changelog.d/` fragment.
   - Then `vt check`, `lint-markdown`, `changelog check` and `site-data`.
+- **Done (2026-12-19).** `osc-5522.toml` is `done`; `dec-mode-5522.toml` and `osc-52.toml` got
+  their last notes (a paste with reads off; a GUI-answered reply can follow a DA1);
+  `csi-xtsave.toml` was already right. `docs/kitty-protocols.md` has a new Clipboard section (the
+  three `[security]` options, the prompt and "Allow for this session", paste events,
+  per-platform support, macOS and Windows marked as not yet run). There is no separate policies
+  page, so the policy text lives there beside the page's other `[security]` option.
+  `KITTY_PROTOCOL_REFERENCE.md` has a "Clipboard (OSC 5522 and OSC 52)" section with the limits,
+  every difference from kitty and the spec, and the backend table; the roadmap row and the
+  `?5522` notes are updated. The `kitty-clipboard` changelog fragment gained a platform sentence.
+  Verified: `vt render` and `vt check`, `lint-markdown`, `changelog check`, `site-data`.
 
 ### 146.20 — Manual check (maintainer)
 
