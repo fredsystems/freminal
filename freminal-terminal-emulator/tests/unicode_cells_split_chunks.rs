@@ -642,14 +642,15 @@ fn rep_after_a_text_only_widen_repeats_a_narrow_cell() {
     );
     state.handle_incoming_data(b"\x1b[1b");
 
-    // The cursor is right of the margin, so REP wraps to the left margin of
-    // the next row.
+    // The cursor is right of the right margin, which has no effect until the
+    // text wraps (xterm `dotext`), so REP writes the narrow cell in the last
+    // column of the same row.
     assert_eq!(
-        row_cells(&state, 1),
-        cells(&[(" ", Narrow), (" ", Narrow), ("\u{2764}\u{FE0F}", Narrow)]),
+        row_cells(&state, 0)[9],
+        ("\u{2764}\u{FE0F}".to_string(), Narrow),
         "REP wrote one narrow cell"
     );
-    assert_eq!(cursor(&state), (3, 1));
+    assert_eq!(cursor(&state), (10, 0));
 }
 
 // ── narrow width of U+17D8 ───────────────────────────────────────────────

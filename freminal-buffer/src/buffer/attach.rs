@@ -114,12 +114,34 @@ impl Buffer {
     /// The margin-derived `(wrap_col, wrap_start_col)` before any per-row
     /// DECDWL/DECDHL halving: the right margin plus one and the left margin
     /// under DECLRMM, otherwise the screen width and zero.
-    const fn base_wrap_bounds(&self) -> (usize, usize) {
+    pub(in crate::buffer) const fn base_wrap_bounds(&self) -> (usize, usize) {
         if matches!(self.declrmm_enabled, Declrmm::Enabled) {
             (self.scroll_region_right + 1, self.scroll_region_left)
         } else {
             (self.width, 0)
         }
+    }
+
+    /// The `(wrap_col, wrap_start_col)` of the line a print or block at column
+    /// `x` lands on, before any per-row DECDWL/DECDHL halving.
+    ///
+    /// With DECLRMM active the line ends at the right margin (the column after
+    /// it counts: it is the pending-wrap position), and a wrap returns to the
+    /// left margin. This follows xterm's `dotext` and `WrapLine`: the right
+    /// margin applies wherever the cursor is, left of the left margin included,
+    /// except that a cursor moved right of it has no right margin until the
+    /// text wraps, so the line runs to the screen edge. Without DECLRMM the
+    /// line is the whole width. Text and blocks both take their line from here
+    /// so they cannot disagree.
+    pub(in crate::buffer) const fn wrap_bounds_at(&self, x: usize) -> (usize, usize) {
+        if matches!(self.declrmm_enabled, Declrmm::Enabled) {
+            let (left, right) = (self.scroll_region_left, self.scroll_region_right);
+            if x > right + 1 {
+                return (self.width, left);
+            }
+            return (right + 1, left);
+        }
+        (self.width, 0)
     }
 
     /// The cell a code point arriving now would attach to, or `None` when it

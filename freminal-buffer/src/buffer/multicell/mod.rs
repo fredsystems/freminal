@@ -177,31 +177,11 @@ fn lower_row_block_end(cells: &[Cell], cols: Range<usize>) -> Option<usize> {
 }
 
 impl Buffer {
-    /// The `(wrap_col, wrap_start_col)` of the line a block is placed on.
-    ///
-    /// With DECLRMM active the line ends at the right margin (the column after
-    /// it counts: it is the pending-wrap position), and a wrap returns to the
-    /// left margin. This follows xterm's `dotext` and `WrapLine`: the right
-    /// margin applies wherever the cursor is, left of the left margin included,
-    /// except that a cursor moved right of it has no right margin until the
-    /// text wraps, so the line runs to the screen edge. Without DECLRMM the
-    /// line is the whole width.
-    const fn multicell_line_bounds(&self) -> (usize, usize) {
-        if matches!(self.declrmm_enabled, Declrmm::Enabled) {
-            let (left, right) = (self.scroll_region_left, self.scroll_region_right);
-            if self.cursor.pos.x > right + 1 {
-                return (self.width, left);
-            }
-            return (right + 1, left);
-        }
-        (self.width, 0)
-    }
-
     /// Draw `blocks` at the cursor, one after another, as one text sizing
     /// sequence.
     ///
     /// Each block is placed like a wide character is: it must fit on the line
-    /// (see `multicell_line_bounds`), and a block wider than the whole line is
+    /// (see `Buffer::wrap_bounds_at`), and a block wider than the whole line is
     /// discarded. When it does not fit in what is left of the line, then with
     /// DECAWM set it is drawn at the start of the next line, which is entered
     /// as a soft wrap (scrolling if need be); with DECAWM reset the cursor
@@ -315,7 +295,7 @@ impl Buffer {
     /// the block is discarded: wider than the line, or on or across a DECDWL or
     /// DECDHL row when taller than one row.
     fn fit_block_top(&mut self, columns: usize, rows: usize) -> Option<BlockFit> {
-        let (base_wrap_col, base_wrap_start_col) = self.multicell_line_bounds();
+        let (base_wrap_col, base_wrap_start_col) = self.wrap_bounds_at(self.cursor.pos.x);
         let mut row_idx = self.cursor.pos.y;
         let mut col = self.cursor.pos.x;
         let on_double_width = self.row_is_double_width(row_idx);
@@ -483,7 +463,7 @@ impl Buffer {
     ) -> Option<ScreenMotion> {
         self.cursor.pos.x = resume;
         self.cursor.pos.y = row_idx;
-        let (base_wrap_col, base_wrap_start_col) = self.multicell_line_bounds();
+        let (base_wrap_col, base_wrap_start_col) = self.wrap_bounds_at(self.cursor.pos.x);
         let (wrap_col, wrap_start_col) = row_wrap_bounds(
             self.row_is_double_width(row_idx),
             base_wrap_col,

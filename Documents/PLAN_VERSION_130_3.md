@@ -2571,7 +2571,18 @@ becomes a scheduled `104.CN` entry.
   Scope: the line bounds in `insert_clusters`, and that test. Approach: use the same bounds as
   `multicell_line_bounds`, and reverse the test to xterm's behaviour. Verification: the
   reverse-wrap tests, the vttest suite, and ordinary insert Ir within 1 %. Scheduling: Task 104,
-  after 104.C19–C20, so blocks and text agree before merge.
+  after 104.C19–C20, so blocks and text agree before merge. **Done (2026-12-19).**
+  - `Buffer::wrap_bounds_at(x)` is now the one rule for text and blocks;
+    `multicell_line_bounds` is gone.
+  - After a wrap, the text continues within the margins, so a wrap from right of the margin
+    lands on the left margin (`WrapLine`).
+  - Two expectations changed, both to xterm's behaviour:
+    - `writing_outside_the_margins_cannot_reach_the_screen_edge` became
+      `writing_right_of_the_right_margin_runs_to_the_screen_edge_then_wraps_to_the_left_margin`;
+    - `rep_after_a_text_only_widen_repeats_a_narrow_cell` now ends in pending wrap at the
+      screen edge.
+  - The vttest suites are unchanged. Ignoring the cursor-right-of-margin case fails 3 tests.
+    Ordinary insert Ir is within 0.01 %.
 - **104.C15 — kitty master changes not tracked anywhere.** Surface: 104.18b (master delta).
   Task 191's stub (`PLAN_VERSION_130_4.md`) lists only bidi and partial draw. These are missing:
   - the rewritten IL rule, which keeps blocks partly scrolled off the screen bottom (conflicts

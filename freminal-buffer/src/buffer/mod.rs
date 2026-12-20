@@ -1078,16 +1078,14 @@ impl Buffer {
         // `Forced` only right after text moved past a block with no room left.
         let mut wrap_rule = WrapRule::Decawm;
 
-        // When DECLRMM is active the effective right wrap column is
-        // scroll_region_right + 1; wrapping starts a new row at
-        // scroll_region_left rather than column 0. This base span is fixed for
-        // the whole call; the per-row double-width halving below is applied on
+        // The line the text starts on: the margin span under DECLRMM, or the
+        // whole width when the cursor is right of the right margin (see
+        // `wrap_bounds_at`). A wrap lands on the left margin, inside the
+        // margins, so every later line is the margin span. The base is fixed
+        // between wraps; the per-row double-width halving below is applied on
         // top of it each iteration.
-        let (base_wrap_col, base_wrap_start_col) = if self.declrmm_enabled == Declrmm::Enabled {
-            (self.scroll_region_right + 1, self.scroll_region_left)
-        } else {
-            (self.width, 0)
-        };
+        let margin_base = self.base_wrap_bounds();
+        let (mut base_wrap_col, mut base_wrap_start_col) = self.wrap_bounds_at(col);
 
         self.open_first_row();
 
@@ -1152,13 +1150,14 @@ impl Buffer {
                     text,
                     (&mut start, &mut last_wrap_start),
                     (row_idx, wrap_start_col),
-                    (base_wrap_col, base_wrap_start_col),
+                    margin_base,
                     col,
                 ) else {
                     return;
                 };
                 row_idx = next_row;
                 col = next_col;
+                (base_wrap_col, base_wrap_start_col) = margin_base;
                 continue;
             }
 
@@ -1241,13 +1240,14 @@ impl Buffer {
                         text,
                         (&mut start, &mut last_wrap_start),
                         (row_idx, wrap_start_col),
-                        (base_wrap_col, base_wrap_start_col),
+                        margin_base,
                         final_col,
                     ) else {
                         return;
                     };
                     row_idx = next_row;
                     col = next_col;
+                    (base_wrap_col, base_wrap_start_col) = margin_base;
                 }
             }
         }
