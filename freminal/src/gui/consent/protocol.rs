@@ -290,6 +290,10 @@ impl ProtocolPrompt {
 /// The tallest the list of requested paths grows before it scrolls.
 const LIST_MAX_HEIGHT: f32 = 200.0;
 
+/// The line above the real path of a requested path that passes through a
+/// symbolic link.
+const THROUGH_LINK_NOTE: &str = "reached through a symbolic link to";
+
 /// What a path of `kind` is, when that is more than a plain file.
 const fn kind_note(kind: RequestedKind) -> Option<&'static str> {
     match kind {
@@ -322,6 +326,13 @@ fn receive_list(ui: &mut egui::Ui, requested: &RequestedPaths) {
                 ui.add(
                     egui::Label::new(egui::RichText::new(path.path().as_str()).monospace()).wrap(),
                 );
+                if let Some(canonical) = path.through_link() {
+                    ui.colored_label(ui.visuals().weak_text_color(), THROUGH_LINK_NOTE);
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(canonical.as_str()).monospace())
+                            .wrap(),
+                    );
+                }
                 if let Some(note) = kind_note(path.kind()) {
                     ui.colored_label(ui.visuals().weak_text_color(), note);
                 }
@@ -337,7 +348,7 @@ fn receive_list(ui: &mut egui::Ui, requested: &RequestedPaths) {
 mod tests {
     use super::*;
     use crossbeam_channel::Receiver;
-    use freminal_common::buffer_states::consent::ClaimedText;
+    use freminal_common::buffer_states::consent::{ClaimedText, RequestedPath};
 
     fn arrival_on(
         protocol: ConsentProtocol,
@@ -439,6 +450,26 @@ mod tests {
             texts.iter().filter(|t| t.contains("skipped")).count(),
             3,
             "a plain file carries no marker"
+        );
+    }
+
+    #[test]
+    fn a_path_through_a_symbolic_link_shows_the_real_path_and_a_plain_one_does_not() {
+        let linked = RequestedPath::new("/home/u/Downloads/proj/key", RequestedKind::File)
+            .reached_through_link("/home/u/.ssh/k\u{202E}ey");
+        let plain = RequestedPath::new("/home/u/plain", RequestedKind::File);
+
+        let (with, _) = render_body(&prompt(ConsentProtocol::file_receive_requested([linked])));
+        let (without, _) = render_body(&prompt(ConsentProtocol::file_receive_requested([plain])));
+
+        assert!(
+            with.iter()
+                .any(|t| t == "reached through a symbolic link to")
+        );
+        assert!(with.iter().any(|t| t == "/home/u/.ssh/k\\u{202E}ey"));
+        assert!(
+            without.iter().all(|t| !t.contains("symbolic link")),
+            "no marker without a link"
         );
     }
 

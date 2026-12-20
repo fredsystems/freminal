@@ -3335,7 +3335,16 @@ is fixed or becomes a scheduled `102.CN` entry.
     the prompt marks the path "reached through a symbolic link to" followed by the canonical
     path (escaped like any path); the listing's paths are unchanged. *Verification:* a spec whose parent is a
     symlink carries the marker and the canonical path; one without does not. *Scheduling:*
-    this task, after 102.C22.
+    this task, after 102.C22. *Done (2026-12-19):* `RequestedPath` carries
+    `through_link: Option<ShownPath>`, escaped and capped like the shown path (a cut one makes
+    the entry `TooLongToShow`); a request holds at most 1,024 × 2 × (`MAX_FT_PATH_BYTES` + 3)
+    bytes. The parent is canonicalised once per spec, for both the refused-prefix check and
+    the marker. On Windows `\\?\X:\…` maps to `/X:/…`; a canonical path with no wire form
+    (UNC, device), or a non-UTF-8 one, makes the spec `Skipped`. Only parents count: a final
+    symlink is shown as a symbolic link already. When HOME itself lies under a symlink (for
+    example `/home` → `/var/home`), every path carries the marker; on Windows a path typed in a
+    different case than the disk's also does. Both are noisy but true. Listing paths are
+    unchanged.
   - **102.C24 — A send approval discloses small files through the signature (R3, needs a
     ruling).** *Surface:* `send.rs` offers rsync for any existing destination; a 32-byte file
     gets 6-byte blocks with 96 bits of unkeyed hash each, brute-forceable offline, and a cancel

@@ -203,10 +203,15 @@ pub enum RequestedKind {
 }
 
 /// One path a receive request names: what will be read, and what it is.
+///
+/// A path whose directory part passes through a symbolic link also carries the
+/// path that is really read, so the user is not shown only the lexical one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestedPath {
     path: ShownPath,
     kind: RequestedKind,
+    /// Where the path really is, when a directory above it is a symbolic link.
+    through_link: Option<ShownPath>,
 }
 
 impl RequestedPath {
@@ -219,7 +224,31 @@ impl RequestedPath {
             PathFit::Whole => kind,
             PathFit::Cut => RequestedKind::TooLongToShow,
         };
-        Self { path, kind }
+        Self {
+            path,
+            kind,
+            through_link: None,
+        }
+    }
+
+    /// This path, reached through a symbolic link to `canonical` (its full
+    /// resolved path). `canonical` is escaped and capped like the path; if it
+    /// does not fit, the path is [`RequestedKind::TooLongToShow`].
+    #[must_use]
+    pub fn reached_through_link(mut self, canonical: &str) -> Self {
+        let shown = ShownPath::new(canonical);
+        if shown.fit() == PathFit::Cut {
+            self.kind = RequestedKind::TooLongToShow;
+        }
+        self.through_link = Some(shown);
+        self
+    }
+
+    /// The resolved path when the requested one is reached through a symbolic
+    /// link, `None` for a path that is not.
+    #[must_use]
+    pub const fn through_link(&self) -> Option<&ShownPath> {
+        self.through_link.as_ref()
     }
 
     /// The path as shown.
@@ -252,11 +281,25 @@ impl RequestedPaths {
         I: IntoIterator<Item = (S, RequestedKind)>,
         S: AsRef<str>,
     {
+        Self::from_requested(
+            paths
+                .into_iter()
+                .map(|(path, kind)| RequestedPath::new(path.as_ref(), kind)),
+        )
+    }
+
+    /// The first [`MAX_CONSENT_PATHS`] of `paths`; the rest are counted, not
+    /// carried.
+    #[must_use]
+    pub fn from_requested<I>(paths: I) -> Self
+    where
+        I: IntoIterator<Item = RequestedPath>,
+    {
         let mut kept = Vec::new();
         let mut overflow = 0_usize;
-        for (path, kind) in paths {
+        for path in paths {
             if kept.len() < MAX_CONSENT_PATHS {
-                kept.push(RequestedPath::new(path.as_ref(), kind));
+                kept.push(path);
             } else {
                 overflow = overflow.saturating_add(1);
             }
@@ -349,6 +392,17 @@ impl ConsentProtocol {
         }
     }
 
+    /// A receive-direction file-transfer request for `paths` as built.
+    #[must_use]
+    pub fn file_receive_requested<I>(paths: I) -> Self
+    where
+        I: IntoIterator<Item = RequestedPath>,
+    {
+        Self::FileTransfer {
+            direction: TransferDirection::Receive(RequestedPaths::from_requested(paths)),
+        }
+    }
+
     /// A receive-direction file-transfer request for `paths`, every one a
     /// regular file.
     #[must_use]
@@ -374,7 +428,14 @@ impl ConsentProtocol {
         }
     }
 
-    /// Heap bytes the request holds while queued: its path and name text.
+    /// Heap bytes the request holds while queued: its path and name text,
+    /// including the resolved path of each path reached through a symbolic
+    /// link.
+    ///
+    /// A receive request holds at most
+    /// [`MAX_CONSENT_PATHS`] × 2 × ([`MAX_FT_PATH_BYTES`] + 3) bytes: up to
+    /// 1,024 paths, each with a resolved form, each text at most
+    /// [`MAX_FT_PATH_BYTES`] bytes plus the three-byte ellipsis.
     #[must_use]
     pub fn payload_bytes(&self) -> usize {
         match self {
@@ -384,7 +445,11 @@ impl ConsentProtocol {
             Self::FileTransfer {
                 direction: TransferDirection::Receive(paths),
             } => paths.paths().iter().fold(0_usize, |sum, requested| {
+                let through = requested
+                    .through_link()
+                    .map_or(0, |shown| shown.as_str().len());
                 sum.saturating_add(requested.path().as_str().len())
+                    .saturating_add(through)
             }),
             Self::Clipboard { name, .. } => name.as_ref().map_or(0, |name| name.as_str().len()),
         }
@@ -480,6 +545,49 @@ mod tests {
         );
         assert!(
             request.payload_bytes() <= MAX_CONSENT_PATHS * (MAX_FT_PATH_BYTES + '…'.len_utf8())
+        );
+    }
+
+    #[test]
+    fn a_path_reached_through_a_link_carries_its_resolved_form_and_counts_it() {
+        let plain = RequestedPath::new("/a/b", RequestedKind::File);
+        let linked =
+            RequestedPath::new("/a/b", RequestedKind::File).reached_through_link("/real\u{202E}/b");
+
+        assert_eq!(plain.through_link(), None);
+        assert_eq!(linked.kind(), RequestedKind::File);
+        assert_eq!(
+            linked.through_link().map(ShownPath::as_str),
+            Some("/real\\u{202E}/b")
+        );
+        let request = ConsentProtocol::file_receive_requested([linked]);
+        assert_eq!(
+            request.payload_bytes(),
+            "/a/b".len() + "/real\\u{202E}/b".len()
+        );
+    }
+
+    #[test]
+    fn a_resolved_form_too_long_to_show_makes_the_path_too_long_to_show() {
+        let long = "/".to_owned() + &"a".repeat(MAX_FT_PATH_BYTES);
+        let requested = RequestedPath::new("/a/b", RequestedKind::File).reached_through_link(&long);
+
+        assert_eq!(requested.kind(), RequestedKind::TooLongToShow);
+        assert_eq!(
+            requested.through_link().map(ShownPath::fit),
+            Some(PathFit::Cut)
+        );
+    }
+
+    #[test]
+    fn a_request_of_linked_too_long_paths_holds_the_documented_bound() {
+        let raw = "\x1b".repeat(4000);
+        let request = ConsentProtocol::file_receive_requested(
+            (0..MAX_CONSENT_PATHS)
+                .map(|_| RequestedPath::new(&raw, RequestedKind::File).reached_through_link(&raw)),
+        );
+        assert!(
+            request.payload_bytes() <= MAX_CONSENT_PATHS * 2 * (MAX_FT_PATH_BYTES + '…'.len_utf8())
         );
     }
 

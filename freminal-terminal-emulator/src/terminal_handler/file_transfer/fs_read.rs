@@ -192,12 +192,29 @@ pub fn resolve_request(name: &FtName, root: Option<&DestinationRoot>) -> Result<
     let FtName::Valid(text) = name else {
         return Err(FtError::InvalidName);
     };
+    resolve_with_parent(text, root).map(|(path, _)| path)
+}
+
+/// [`resolve_request`], also giving the canonical form of the path's directory
+/// part (`None` when it cannot be resolved, for instance because it does not
+/// exist). It is looked up once and serves both the refused-prefix check and
+/// the "reached through a symbolic link" marker.
+fn resolve_with_parent(
+    text: &str,
+    root: Option<&DestinationRoot>,
+) -> Result<(PathBuf, Option<PathBuf>), FtError> {
     let home = root.map_or_else(|| Path::new(""), |root| root.home.as_path());
     let path = lexical_target(text, home)?;
-    if !path.is_absolute() || is_refused_kitty_path(&path) || resolves_to_refused(&path) {
+    if !path.is_absolute() || is_refused_kitty_path(&path) {
         return Err(FtError::PathRefused);
     }
-    Ok(path)
+    let canonical_parent = path
+        .parent()
+        .and_then(|parent| fs::canonicalize(parent).ok());
+    if resolves_to_refused(&path, canonical_parent.as_deref()) {
+        return Err(FtError::PathRefused);
+    }
+    Ok((path, canonical_parent))
 }
 
 /// What a requested name resolved to and what was there when it was looked at:
@@ -209,10 +226,15 @@ pub struct ResolvedRequest {
     pub shown: String,
     /// What was there.
     pub kind: RequestedKind,
+    /// The full path that is really read, when a directory above the path is a
+    /// symbolic link (the canonical parent joined with the final name). `None`
+    /// when the directory part is as written, when the path itself is the link
+    /// (it is sent as a link and not followed), and for a path that is skipped.
+    pub through_link: Option<String>,
 }
 
 impl std::fmt::Debug for ResolvedRequest {
-    /// The kind only: `shown` is a local path.
+    /// The kind only: `shown` and `through_link` are local paths.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ResolvedRequest")
             .field("kind", &self.kind)
@@ -241,7 +263,11 @@ pub fn look_at_request(name: &FtName, root: Option<&DestinationRoot>) -> Option<
     let mut found = look_at_valid(name, root)?;
     // A path whose escaped form cannot be shown in full is never read: the
     // listing compares against this kind and refuses it.
-    if ShownPath::new(&found.shown).fit() == PathFit::Cut {
+    let resolved_cut = found
+        .through_link
+        .as_deref()
+        .is_some_and(|canonical| ShownPath::new(canonical).fit() == PathFit::Cut);
+    if resolved_cut || ShownPath::new(&found.shown).fit() == PathFit::Cut {
         found.kind = RequestedKind::TooLongToShow;
     }
     Some(found)
@@ -255,8 +281,9 @@ fn look_at_valid(name: &FtName, root: Option<&DestinationRoot>) -> Option<Resolv
     let skipped = || ResolvedRequest {
         shown: text.clone(),
         kind: RequestedKind::Skipped,
+        through_link: None,
     };
-    let Ok(path) = resolve_request(name, root) else {
+    let Ok((path, canonical_parent)) = resolve_with_parent(text, root) else {
         return Some(skipped());
     };
     let Some(shown) = wire_path(&path).filter(|wire| wire.len() <= MAX_FT_PATH_BYTES) else {
@@ -269,27 +296,132 @@ fn look_at_valid(name: &FtName, root: Option<&DestinationRoot>) -> Option<Resolv
             RequestedKind::Skipped
         }
     };
-    Some(ResolvedRequest { shown, kind })
+    let through_link = match (
+        kind,
+        reached_through_link(&path, canonical_parent.as_deref()),
+    ) {
+        (RequestedKind::Skipped, _) | (_, ThroughLink::No) => None,
+        (_, ThroughLink::To(canonical)) => Some(canonical),
+        // Reading it would read a path the user cannot be shown.
+        (_, ThroughLink::Unshowable) => return Some(skipped()),
+    };
+    Some(ResolvedRequest {
+        shown,
+        kind,
+        through_link,
+    })
 }
 
-/// Whether the directory part of `path`, with symlinks resolved, puts the
-/// final component under a refused prefix: `/tmp/link/self` where `link` is a
-/// symlink to `/proc`.
+/// Whether the directory part of a requested path is a symbolic link, and
+/// where the path really is when it is.
+enum ThroughLink {
+    /// The directory part is as written, or cannot be resolved (nothing is
+    /// there to read).
+    No,
+    /// A directory above the path is a link: the path really read, as it
+    /// travels on the wire.
+    To(String),
+    /// A link, but the real path has no wire form (not UTF-8, or on Windows a
+    /// network or device path): the user cannot be shown what would be read.
+    Unshowable,
+}
+
+/// Whether `path` is reached through a symbolic link (or, on Windows, a
+/// junction): its canonical parent differs from its lexical one, compared as
+/// wire paths. A final component that is itself a link does not count; it is
+/// listed as a link and never followed.
+fn reached_through_link(path: &Path, canonical_parent: Option<&Path>) -> ThroughLink {
+    let (Some(parent), Some(name), Some(canonical)) =
+        (path.parent(), path.file_name(), canonical_parent)
+    else {
+        return ThroughLink::No;
+    };
+    let Some(lexical) = wire_path(parent) else {
+        return ThroughLink::No;
+    };
+    let Some(name) = name.to_str() else {
+        return ThroughLink::Unshowable;
+    };
+    link_decision(&lexical, canonical_wire(canonical).as_deref(), name)
+}
+
+/// The decision of [`reached_through_link`] on wire forms: `lexical` is the
+/// path's directory part as written, `canonical` its resolved form (`None`
+/// when it has no wire form), `name` the final component.
+fn link_decision(lexical: &str, canonical: Option<&str>, name: &str) -> ThroughLink {
+    let Some(canonical) = canonical else {
+        return ThroughLink::Unshowable;
+    };
+    if same_wire_directory(lexical, canonical) {
+        return ThroughLink::No;
+    }
+    ThroughLink::To(format!("{}/{name}", canonical.trim_end_matches('/')))
+}
+
+/// The `/C:` head and the rest of a wire path that starts with a drive.
+fn drive(text: &str) -> Option<(&str, &str)> {
+    let bytes = text.as_bytes();
+    let has_drive = bytes.first() == Some(&b'/')
+        && bytes.get(1).is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(2) == Some(&b':');
+    if has_drive {
+        text.get(..3).zip(text.get(3..))
+    } else {
+        None
+    }
+}
+
+/// Whether two wire directory paths are the same. Drive letters (`/C:`) are
+/// compared without regard to case; the rest exactly.
+fn same_wire_directory(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    match (drive(a), drive(b)) {
+        (Some((letter_a, rest_a)), Some((letter_b, rest_b))) => {
+            letter_a.eq_ignore_ascii_case(letter_b) && rest_a == rest_b
+        }
+        _ => false,
+    }
+}
+
+/// The wire form of a canonical directory path.
+#[cfg(windows)]
+fn canonical_wire(path: &Path) -> Option<String> {
+    windows_canonical_wire_form(path.to_str()?)
+}
+
+/// The wire form of a canonical directory path.
+#[cfg(not(windows))]
+fn canonical_wire(path: &Path) -> Option<String> {
+    path.to_str().map(str::to_owned)
+}
+
+/// The wire form of a path `canonicalize` returned on Windows: `\\?\C:\a` is
+/// `/C:/a`. UNC (`\\?\UNC\…`, `\\server\…`) and other verbatim forms have none.
+#[cfg(any(windows, test))]
+fn windows_canonical_wire_form(text: &str) -> Option<String> {
+    windows_wire_form(text.strip_prefix(r"\\?\").unwrap_or(text))
+}
+
+/// Whether the directory part of `path`, with symlinks resolved
+/// (`canonical_parent`), puts the final component under a refused prefix:
+/// `/tmp/link/self` where `link` is a symlink to `/proc`.
 ///
 /// The final component is not resolved: a symlink there is listed as a
 /// symlink and never followed. A parent that does not exist is not refused;
 /// the walk will find nothing there.
 #[cfg(unix)]
-fn resolves_to_refused(path: &Path) -> bool {
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+fn resolves_to_refused(path: &Path, canonical_parent: Option<&Path>) -> bool {
+    let (Some(name), Some(canonical)) = (path.file_name(), canonical_parent) else {
         return false;
     };
-    fs::canonicalize(parent).is_ok_and(|canonical| is_refused_kitty_path(&canonical.join(name)))
+    is_refused_kitty_path(&canonical.join(name))
 }
 
 /// The refused prefixes only exist on unix.
 #[cfg(not(unix))]
-const fn resolves_to_refused(_path: &Path) -> bool {
+const fn resolves_to_refused(_path: &Path, _canonical_parent: Option<&Path>) -> bool {
     false
 }
 
@@ -1088,6 +1220,69 @@ mod tests {
     }
 
     #[test]
+    fn a_canonical_windows_path_is_sent_as_a_drive_path_and_network_forms_have_none() {
+        assert_eq!(
+            windows_canonical_wire_form("\\\\?\\C:\\a\\b").as_deref(),
+            Some("/C:/a/b")
+        );
+        assert_eq!(
+            windows_canonical_wire_form("\\\\?\\d:\\").as_deref(),
+            Some("/d:/")
+        );
+        assert_eq!(
+            windows_canonical_wire_form("C:\\a").as_deref(),
+            Some("/C:/a")
+        );
+        for none in [
+            "\\\\?\\UNC\\server\\share\\x",
+            "\\\\server\\share\\x",
+            "\\\\?\\Volume{1234}\\x",
+            "\\\\.\\COM1",
+            "",
+        ] {
+            assert_eq!(windows_canonical_wire_form(none), None, "{none:?}");
+        }
+    }
+
+    #[test]
+    fn the_link_decision_compares_wire_directories_and_joins_the_name() {
+        let to = |decision: ThroughLink| match decision {
+            ThroughLink::To(path) => Some(path),
+            ThroughLink::No | ThroughLink::Unshowable => None,
+        };
+
+        assert!(matches!(
+            link_decision("/home/u/proj", Some("/home/u/proj"), "k"),
+            ThroughLink::No
+        ));
+        assert_eq!(
+            to(link_decision("/home/u/proj", Some("/home/u/.ssh"), "k")).as_deref(),
+            Some("/home/u/.ssh/k")
+        );
+        assert_eq!(
+            to(link_decision("/C:/Users/u", Some("/D:/data/"), "k")).as_deref(),
+            Some("/D:/data/k")
+        );
+        assert_eq!(
+            to(link_decision("/C:/Users/u", Some("/"), "k")).as_deref(),
+            Some("/k")
+        );
+        assert!(matches!(
+            link_decision("/home/u", None, "k"),
+            ThroughLink::Unshowable
+        ));
+    }
+
+    #[test]
+    fn a_drive_letter_differing_only_in_case_is_the_same_directory() {
+        assert!(same_wire_directory("/c:/Users/u", "/C:/Users/u"));
+        assert!(same_wire_directory("/C:/", "/c:/"));
+        assert!(!same_wire_directory("/c:/Users/u", "/C:/users/u"));
+        assert!(!same_wire_directory("/c:/a", "/d:/a"));
+        assert!(!same_wire_directory("/a/b", "/A/b"));
+    }
+
+    #[test]
     fn a_windows_path_is_sent_with_the_drive_as_its_first_component() {
         assert_eq!(
             windows_wire_form("C:\\a\\b.txt").as_deref(),
@@ -1406,6 +1601,7 @@ mod tests {
                 Some(ResolvedRequest {
                     shown: format!("{base}/{tail}"),
                     kind,
+                    through_link: None,
                 }),
                 "{name}"
             );
@@ -1422,8 +1618,75 @@ mod tests {
             Some(ResolvedRequest {
                 shown: "/proc/self/mem".to_owned(),
                 kind: RequestedKind::Skipped,
+                through_link: None,
             })
         );
+    }
+
+    /// A home directory whose own path has no symbolic link in it.
+    #[cfg(unix)]
+    fn real_home() -> (tempfile::TempDir, std::path::PathBuf) {
+        let home = tempdir().expect("home");
+        let real = fs::canonicalize(home.path()).expect("canonical home");
+        (home, real)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_parent_that_is_a_symlink_carries_the_canonical_path() {
+        let (home, real) = real_home();
+        fs::create_dir(real.join("secret")).expect("dir");
+        fs::write(real.join("secret/key"), b"x").expect("file");
+        std::os::unix::fs::symlink("secret", real.join("proj")).expect("symlink");
+        let root = DestinationRoot::new(&real).expect("root");
+
+        let found =
+            look_at_request(&FtName::Valid("~/proj/key".to_owned()), Some(&root)).expect("looked");
+
+        assert_eq!(found.shown, format!("{}/proj/key", real.display()));
+        assert_eq!(found.kind, RequestedKind::File);
+        assert_eq!(
+            found.through_link,
+            Some(format!("{}/secret/key", real.display()))
+        );
+        drop(home);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_plain_path_and_a_final_component_symlink_carry_no_canonical_path() {
+        let (home, real) = real_home();
+        fs::create_dir(real.join("d")).expect("dir");
+        fs::write(real.join("d/f"), b"x").expect("file");
+        std::os::unix::fs::symlink("d/f", real.join("l")).expect("symlink");
+        let root = DestinationRoot::new(&real).expect("root");
+
+        for (name, kind) in [
+            ("~/d/f", RequestedKind::File),
+            ("~/l", RequestedKind::Symlink),
+        ] {
+            let found =
+                look_at_request(&FtName::Valid(name.to_owned()), Some(&root)).expect("looked");
+            assert_eq!(found.kind, kind, "{name}");
+            assert_eq!(found.through_link, None, "{name}");
+        }
+        drop(home);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_skipped_path_under_a_symlinked_parent_carries_no_canonical_path() {
+        let (home, real) = real_home();
+        fs::create_dir(real.join("secret")).expect("dir");
+        std::os::unix::fs::symlink("secret", real.join("proj")).expect("symlink");
+        let root = DestinationRoot::new(&real).expect("root");
+
+        let found =
+            look_at_request(&FtName::Valid("~/proj/gone".to_owned()), Some(&root)).expect("looked");
+
+        assert_eq!(found.kind, RequestedKind::Skipped);
+        assert_eq!(found.through_link, None);
+        drop(home);
     }
 
     #[test]
@@ -1445,9 +1708,11 @@ mod tests {
         let request = ResolvedRequest {
             shown: "/secret/place".to_owned(),
             kind: RequestedKind::File,
+            through_link: Some("/hidden/place".to_owned()),
         };
 
-        assert!(!format!("{request:?}").contains("secret"));
+        let text = format!("{request:?}");
+        assert!(!text.contains("secret") && !text.contains("hidden"));
     }
 
     #[test]

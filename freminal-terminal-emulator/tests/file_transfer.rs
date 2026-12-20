@@ -3544,7 +3544,9 @@ mod listing {
         time::{Duration, UNIX_EPOCH},
     };
 
-    use freminal_common::buffer_states::file_transfer::MAX_FT_PATH_BYTES;
+    use freminal_common::buffer_states::{
+        consent::RequestedPath, file_transfer::MAX_FT_PATH_BYTES,
+    };
 
     use super::*;
 
@@ -4269,6 +4271,37 @@ mod listing {
                 (at("missing").as_str(), RequestedKind::Skipped),
             ]),
             "every path is the resolved absolute one, with `~` expanded and `..` removed"
+        );
+    }
+
+    #[test]
+    fn a_path_under_a_symlinked_directory_carries_where_it_really_is_and_lists_as_written() {
+        let mut rig = Rig::asking();
+        let home = rig.home().to_path_buf();
+        let real = fs::canonicalize(&home).unwrap_or_else(|error| panic!("canonical: {error}"));
+        fs::create_dir(home.join("secret")).unwrap_or_else(|error| panic!("dir: {error}"));
+        write_file(&home.join("secret/key"), b"x");
+        symlink("secret", home.join("proj")).unwrap_or_else(|error| panic!("symlink: {error}"));
+
+        let (id, protocol) = asked_protocol(&mut rig, "r1", &["~/proj/key"]);
+
+        assert_eq!(
+            protocol,
+            ConsentProtocol::file_receive_requested([RequestedPath::new(
+                &format!("{}/proj/key", home.display()),
+                RequestedKind::File
+            )
+            .reached_through_link(&format!("{}/secret/key", real.display()))])
+        );
+
+        rig.answer(id, ConsentDecision::Allowed);
+        let got: Vec<String> = rig.replies().iter().map(|raw| text(raw)).collect();
+
+        assert_eq!(got.len(), 3, "OK, one entry, the end: {got:?}");
+        assert_eq!(
+            decoded(got[1].as_bytes(), "n"),
+            Some(format!("{}/proj/key", home.display())),
+            "the listing keeps the path as requested"
         );
     }
 

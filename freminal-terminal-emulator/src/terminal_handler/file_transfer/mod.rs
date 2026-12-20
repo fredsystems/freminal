@@ -49,7 +49,7 @@ use std::time::{Duration, Instant};
 use bypass::{BypassOutcome, check_bypass};
 use freminal_common::{
     buffer_states::{
-        consent::{ConsentDecision, ConsentId, ConsentProtocol, SessionChoice},
+        consent::{ConsentDecision, ConsentId, ConsentProtocol, RequestedPath, SessionChoice},
         file_transfer::{FtAction, FtCommand, FtError, FtQuiet, FtReply, FtStatus, SafeString},
         window_manipulation::WindowManipulation,
     },
@@ -699,11 +699,17 @@ impl FileTransfers {
             return;
         }
         let specs = session.take_specs();
-        let protocol = ConsentProtocol::file_receive_kinds(
+        let protocol = ConsentProtocol::file_receive_requested(
             specs
                 .iter()
                 .filter_map(|spec| spec.resolved.as_ref())
-                .map(|resolved| (resolved.shown.as_str(), resolved.kind)),
+                .map(|resolved| {
+                    let requested = RequestedPath::new(&resolved.shown, resolved.kind);
+                    match &resolved.through_link {
+                        Some(canonical) => requested.reached_through_link(canonical),
+                        None => requested,
+                    }
+                }),
         );
         match ctx.ask_user(session.key, session.quiet, &session.id, protocol) {
             Some(consent) => session.state = SessionState::AwaitingConsent { consent, specs },
