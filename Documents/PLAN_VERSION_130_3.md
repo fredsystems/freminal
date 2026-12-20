@@ -3449,7 +3449,16 @@ is fixed or becomes a scheduled `102.CN` entry.
     - **R102.45 — Child exit ends file transfer (amends R102.39) (102.C27).** On child exit
       the held file fails (its staged file deleted), the pane's file-transfer sessions end, and
       the deferred output is applied with OSC 5113 ignored, so the program's last output still
-      appears and nothing can hold again.
+      appears and nothing can hold again. *Done (2026-12-20):* `FileTransferIntake::{Open,
+      Closed}` on `FileTransfers`; once closed a 5113 command is dropped with a debug log and
+      no reply. `end_file_transfers_exited` closes it and ends every session through the one
+      session-end path (prompts withdrawn, staged files deleted, no replies: nothing reads
+      them). `finish_deferred_work` then applies the deferred output in one pass. In
+      `gui/pty.rs` `finish_before_pane_ends` also runs before the 200 ms drain, so reads there
+      are applied directly and `deferred.raw` cannot grow. `finish_file_transfer_hold` and
+      `advance_file_transfer_holds` are gone. The exit test now asserts the held file fails
+      with no temporary file left and the destination untouched; two new tests cover prompts
+      withdrawn and a command after exit ignored. Callgrind unchanged.
     - **R102.46 — `/net` and `/misc` are refused for reads, and requested paths are resolved in
       bounded steps before the prompt (differs from kitty) (102.C28).** The paced source
       resolves the specs with a step budget, then raises the consent request.

@@ -105,6 +105,20 @@ pub enum InputHold {
     Held,
 }
 
+/// Whether the terminal still acts on OSC 5113 commands.
+///
+/// It stays open for the life of the program. Once the program has ended it is
+/// closed for good: no one is left to read a reply, and what the program had
+/// still to say must reach the screen without starting more work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FileTransferIntake {
+    /// Commands are acted on.
+    #[default]
+    Open,
+    /// The program has ended: commands are parsed and dropped.
+    Closed,
+}
+
 /// What a command is applied under: the host's policy and password, and the
 /// moment it arrived.
 #[derive(Clone, Copy)]
@@ -371,12 +385,15 @@ pub struct FileTransfers {
     signature_budget: ByteBudget,
     /// The wrong passwords seen and the ids that already skipped the prompt.
     bypass: BypassLedger,
+    /// Closed when the program has ended.
+    intake: FileTransferIntake,
 }
 
 impl Default for FileTransfers {
     fn default() -> Self {
         Self {
             bypass: BypassLedger::default(),
+            intake: FileTransferIntake::default(),
             sessions: Vec::new(),
             next_key: 0,
             fixed_root: None,
@@ -569,6 +586,19 @@ impl FileTransfers {
                 session.quiet,
                 status_reply(&session.id, FtStatus::Error(FtError::Disabled)),
             );
+            ctx.end_session(&session);
+        }
+    }
+
+    /// The program has ended: drop every session without a reply (the
+    /// terminal has no one to tell) and stop acting on commands.
+    ///
+    /// Each session goes through [`FtCtx::end_session`], so a prompt is
+    /// withdrawn and a staged file, a partly applied delta and a signature
+    /// not yet sent are dropped with it.
+    fn end_all_exited(&mut self, ctx: &mut FtCtx<'_>) {
+        self.intake = FileTransferIntake::Closed;
+        for session in std::mem::take(&mut self.sessions) {
             ctx.end_session(&session);
         }
     }
@@ -808,6 +838,10 @@ impl TerminalHandler {
 
     /// [`Self::handle_file_transfer`] as of `now`.
     fn handle_file_transfer_at(&mut self, command: &FtCommand, now: Instant) {
+        if self.file_transfers.intake == FileTransferIntake::Closed {
+            tracing::debug!("OSC 5113 command after the program ended; ignored");
+            return;
+        }
         let env = CommandEnv {
             policy: self.host_capabilities.file_transfer,
             password: self.file_transfer_password.as_ref(),
@@ -879,6 +913,13 @@ impl TerminalHandler {
         self.file_transfers.signature_budget = ByteBudget::new(cap);
     }
 
+    /// How many file-transfer sessions are live. For tests.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub const fn file_transfer_session_count(&self) -> usize {
+        self.file_transfers.sessions.len()
+    }
+
     /// Whether a delta packet is partly applied, so that the program's output
     /// must wait: see [`InputHold`]. A length check when no session is live.
     #[must_use]
@@ -889,17 +930,21 @@ impl TerminalHandler {
         self.file_transfers.hold()
     }
 
-    /// Apply one more bounded step of each partly applied delta packet,
-    /// without pumping the replies it queued. Does nothing unless the input is
-    /// held.
-    pub(crate) fn advance_file_transfer_holds(&mut self) {
-        // The clock is read only while a packet is partly applied.
-        if self.file_transfer_hold() == InputHold::Held {
-            self.advance_file_transfer_holds_at(Instant::now());
-        }
+    /// The program has ended: end every file-transfer session (no replies are
+    /// sent, since nothing reads them), delete what they staged, and ignore
+    /// OSC 5113 from now on, so the output still waiting is applied without
+    /// anything able to hold it again.
+    pub(crate) fn end_file_transfers_exited(&mut self) {
+        let mut ctx = FtCtx {
+            consent: &mut self.consent_requests,
+            window_commands: &mut self.window_commands,
+            paced: &mut self.paced_replies,
+        };
+        self.file_transfers.end_all_exited(&mut ctx);
     }
 
-    /// [`Self::advance_file_transfer_holds`] with the moment given.
+    /// Apply one more bounded step of each partly applied delta packet, as of
+    /// `now`, without pumping the replies it queued.
     pub(super) fn advance_file_transfer_holds_at(&mut self, now: Instant) {
         if self.file_transfers.is_empty() {
             return;

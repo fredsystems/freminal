@@ -977,12 +977,13 @@ impl TerminalEmulator {
         self.internal.has_deferred_outputs()
     }
 
-    /// Finish a file-transfer packet that is partly applied and act on all the
-    /// output that waited behind it, now rather than a step per pump.
+    /// End file transfer and act on all the output that waited behind a
+    /// partly applied packet, now.
     ///
-    /// For a consumer whose program has ended: nothing else competes for the
-    /// terminal, and the program's last output must reach the screen before the
-    /// pane is closed or held.
+    /// For a consumer whose program has ended: the held file fails (its
+    /// staged file is deleted), every file-transfer session ends, OSC 5113 is
+    /// ignored from here on, and the program's last output reaches the screen
+    /// before the pane is closed or held.
     pub fn finish_deferred_output(&mut self) {
         self.internal.finish_deferred_work();
         if self.internal.handler.has_window_commands() {

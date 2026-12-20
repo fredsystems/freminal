@@ -822,21 +822,18 @@ impl TerminalState {
         self.deferred.note_resumed();
     }
 
-    /// Drive every partly applied file-transfer packet to its end and act on
-    /// all the output that waited behind it, now.
+    /// End file transfer for a program that has ended, and act on all the
+    /// output that waited behind a partly applied packet, now.
     ///
-    /// For a program that has ended: nothing else competes for the
-    /// terminal, and what it printed last must reach the screen.
+    /// The held file fails and every session ends (staged files are deleted,
+    /// prompts withdrawn, no replies are sent: nothing reads them), and OSC
+    /// 5113 is ignored from here on. With nothing able to hold, one pass acts
+    /// on the waiting outputs in order and then parses the bytes that waited,
+    /// so what the program printed last reaches the screen and the waiting
+    /// work is emptied. Safe to call again: later calls find nothing to do.
     pub(crate) fn finish_deferred_work(&mut self) {
-        loop {
-            self.finish_file_transfer_hold();
-            if self.deferred.is_empty() {
-                break;
-            }
-            // Each pass acts on at least one output, or parses the bytes that
-            // waited, and stops again only at another packet.
-            self.resume_deferred_outputs();
-        }
+        self.handler.end_file_transfers_exited();
+        self.resume_deferred_outputs();
         self.window_commands
             .extend(self.handler.take_window_commands());
     }
@@ -844,14 +841,6 @@ impl TerminalState {
     /// Whether output that had waited was acted on since this was last asked.
     pub(crate) const fn take_resumed_output(&mut self) -> ResumedOutput {
         self.deferred.take_resumed()
-    }
-
-    /// Finish every partly applied file-transfer packet before going on, for a
-    /// program that has ended.
-    fn finish_file_transfer_hold(&mut self) {
-        while self.handler.file_transfer_hold() == InputHold::Held {
-            self.handler.advance_file_transfer_holds();
-        }
     }
 
     /// Apply `outputs` in event order at tmux nesting `depth`.

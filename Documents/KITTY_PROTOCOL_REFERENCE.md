@@ -3163,6 +3163,16 @@ Caps and resources:
   pane's worst case for listings is that 64 MiB budget, however many sessions hold one.
 - A large delta copy holds the pane's output (and pauses reads from the child) instead of
   blocking the thread; kitty applies each packet synchronously.
+- **When the program ends, file transfer ends with it.** On child exit, or when the read
+  channel closes, the held file fails and its staged file is deleted (the destination is never
+  touched), every file-transfer session of the pane ends through the one session-end path
+  (prompts withdrawn, staged files, signatures and listings dropped), and OSC 5113 is ignored
+  from then on (parsed, dropped, no reply). No reply is sent for the ended sessions: the child
+  is gone and nothing reads them. The output that was waiting behind the held packet, and the
+  bytes read after it, are then applied once, in order, so the program's last words still
+  appear; nothing can hold again, so output read during the exit drain is applied as it
+  arrives. A held delta is never finished on exit, which bounds the work (kitty finishes
+  every packet it received).
 
 Wire and parsing:
 

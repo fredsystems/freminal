@@ -695,10 +695,11 @@ fn read_arm_for<'a>(
     }
 }
 
-/// Before a pane whose program has ended is closed or held: finish the
-/// file-transfer packet that was holding the program's output back and act on
-/// that output, so its last words reach the snapshot instead of being dropped
-/// with the pane.
+/// When a pane's program has ended: end its file transfers (the held packet
+/// fails and its staged file is deleted) and act on the output that was
+/// waiting behind it with OSC 5113 ignored, so its last words reach the
+/// snapshot instead of being dropped with the pane. Calling it again is
+/// harmless, and output read afterwards is applied directly, never kept back.
 fn finish_before_pane_ends(emulator: &mut TerminalEmulator) {
     emulator.finish_deferred_output();
 }
@@ -2472,6 +2473,10 @@ fn spawn_pty_consumer_thread(
                         recv(child_exit) -> status => {
                             info!("Child process exited; draining remaining PTY output");
                             let drain_deadline = std::time::Duration::from_millis(200);
+                            // Nothing can hold the output any more, so the
+                            // drain below is applied as it is read instead
+                            // of piling up behind a held packet.
+                            finish_before_pane_ends(&mut emulator);
                             while let Ok(read) = pty_read_rx.recv_timeout(drain_deadline) {
                                 emulator.handle_incoming_data(
                                     &read.buf[0..read.read_amount],
@@ -5526,11 +5531,13 @@ mod tests {
     }
 
     #[test]
-    fn the_end_of_the_program_finishes_a_held_packet_and_applies_the_output_behind_it() {
+    fn the_end_of_the_program_fails_a_held_packet_and_applies_the_output_behind_it() {
         let (mut emu, home, _write_rx) = emulator_holding_a_large_delta();
+        let before = std::fs::metadata(home.path().join("large.bin")).expect("the old file");
         // Output read before the child exited, kept behind the packet.
         emu.handle_incoming_data(b"last");
         assert_eq!(emu.internal.handler.file_transfer_hold(), InputHold::Held);
+        assert_eq!(emu.internal.handler.file_transfer_session_count(), 1);
         assert_eq!(
             emu.internal.handler.cursor_pos().x,
             0,
@@ -5543,16 +5550,103 @@ mod tests {
             emu.internal.handler.file_transfer_hold(),
             InputHold::Flowing
         );
+        assert_eq!(emu.internal.handler.file_transfer_session_count(), 0);
         assert_eq!(
             emu.internal.handler.cursor_pos().x,
             4,
             "the program's last output is on the screen"
         );
         assert!(!emu.has_deferred_output(), "nothing is left waiting");
-        assert!(
-            std::fs::metadata(home.path().join("large.bin")).is_ok(),
-            "the file the packet was for is still there"
+        let names: Vec<_> = std::fs::read_dir(home.path())
+            .expect("read home")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(names, ["large.bin"], "no temporary file is left behind");
+        let after = std::fs::metadata(home.path().join("large.bin")).expect("the old file");
+        assert_eq!(
+            (before.len(), before.modified().expect("mtime")),
+            (after.len(), after.modified().expect("mtime")),
+            "the destination was not touched"
         );
+
+        // Later output is applied as it is read, never kept back.
+        emu.handle_incoming_data(b"more");
+        assert!(!emu.has_deferred_output());
+        assert_eq!(emu.internal.handler.cursor_pos().x, 8);
+    }
+
+    #[test]
+    fn the_end_of_the_program_ends_every_session_of_the_pane_and_withdraws_prompts() {
+        use freminal_common::base64;
+        use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+
+        use freminal_common::host_capabilities::{FileTransferPolicy, HostCapabilities};
+
+        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
+        emu.internal
+            .handler
+            .set_host_capabilities(HostCapabilities {
+                file_transfer: FileTransferPolicy::Ask,
+                ..HostCapabilities::default()
+            });
+        // A receive session that has named its path and waits for the user.
+        emu.handle_incoming_data(&file_transfer_osc("ac=receive;id=r1;sz=1"));
+        emu.handle_incoming_data(&file_transfer_osc(&format!(
+            "ac=file;id=r1;fid=f1;n={}",
+            base64::encode_unpadded(b"x")
+        )));
+        let asked = emu
+            .internal
+            .window_commands
+            .iter()
+            .find_map(|command| match command {
+                WindowManipulation::RequestConsent { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("the user is asked");
+        // The request was forwarded to the GUI, as the consumer would.
+        emu.internal.window_commands.clear();
+        assert_eq!(emu.internal.handler.file_transfer_session_count(), 1);
+
+        emu.finish_deferred_output();
+
+        assert_eq!(emu.internal.handler.file_transfer_session_count(), 0);
+        assert!(
+            emu.internal.window_commands.iter().any(
+                |command| matches!(command, WindowManipulation::WithdrawConsent(id) if *id == asked)
+            ),
+            "the prompt is taken back"
+        );
+    }
+
+    #[test]
+    fn a_file_transfer_command_after_the_end_is_ignored_and_the_text_after_it_appears() {
+        use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+
+        let (mut emu, _home, write_rx) = emulator_holding_a_large_delta();
+        while write_rx.try_recv().is_ok() {}
+        // Read while held, so it waits as raw bytes: a command that would
+        // start a session and ask the user, then text.
+        let mut late = file_transfer_osc("ac=send;id=s9;q=0");
+        late.extend_from_slice(b"tail");
+        emu.handle_incoming_data(&late);
+        assert!(emu.has_deferred_output());
+
+        emu.finish_deferred_output();
+
+        assert_eq!(emu.internal.handler.file_transfer_session_count(), 0);
+        assert_eq!(emu.internal.handler.cursor_pos().x, 4, "the text appeared");
+        assert!(
+            emu.internal
+                .window_commands
+                .iter()
+                .all(|command| !matches!(command, WindowManipulation::RequestConsent { .. })),
+            "the command raised no prompt"
+        );
+        assert!(write_rx.try_recv().is_err(), "and drew no reply");
+        // Once the program has ended a command is ignored when it is read too.
+        emu.handle_incoming_data(&file_transfer_osc("ac=send;id=s10;q=0"));
+        assert_eq!(emu.internal.handler.file_transfer_session_count(), 0);
     }
 
     #[test]
