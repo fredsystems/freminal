@@ -639,33 +639,58 @@ impl CommandBuilder {
     }
 }
 
+/// Splits a `PATHEXT` value into extensions that each carry exactly one
+/// leading `.`.
+///
+/// Entries are separated by `;`. Surrounding whitespace is trimmed, empty
+/// entries and a lone `.` are dropped, and an entry written without its dot
+/// (`EXE`) gains one. The value is converted with `to_string_lossy`, so an
+/// entry that is not valid Unicode can never match a file name and is
+/// harmless.
+#[cfg(any(windows, test))]
+fn pathext_extensions(pathext: &OsStr) -> Vec<String> {
+    pathext
+        .to_string_lossy()
+        .split(';')
+        .filter_map(|entry| {
+            let bare = entry.trim().trim_start_matches('.');
+            if bare.is_empty() {
+                None
+            } else {
+                Some(format!(".{bare}"))
+            }
+        })
+        .collect()
+}
+
 #[cfg(windows)]
 impl CommandBuilder {
     fn search_path(&self, exe: &OsStr) -> OsString {
         if let Some(path) = self.get_env("PATH") {
-            let extensions = self
-                .get_env("PATHEXT")
-                .unwrap_or_else(|| OsStr::new(".EXE"));
-            for path in std::env::split_paths(&path) {
-                // Check for exactly the user's string in this path dir
-                let candidate = path.join(exe);
-                if candidate.exists() {
-                    return candidate.into_os_string();
+            let extensions = pathext_extensions(
+                self.get_env("PATHEXT")
+                    .unwrap_or_else(|| OsStr::new(".EXE")),
+            );
+            for dir in std::env::split_paths(&path) {
+                // Extensions come first: a package manager can leave an
+                // extensionless shell script next to `name.cmd`, and
+                // CreateProcessW cannot run the script. Each extension is
+                // appended to the whole name rather than replacing an
+                // existing one, so `pip3.12` finds `pip3.12.exe`, not
+                // `pip3.exe`.
+                for ext in &extensions {
+                    let mut name = exe.to_owned();
+                    name.push(ext);
+                    let candidate = dir.join(name);
+                    if candidate.is_file() {
+                        return candidate.into_os_string();
+                    }
                 }
 
-                // otherwise try tacking on some extensions.
-                // Note that this really replaces the extension in the
-                // user specified path, so this is potentially wrong.
-                for ext in std::env::split_paths(&extensions) {
-                    // PATHEXT includes the leading `.`, but `with_extension`
-                    // doesn't want that.  Skip entries that aren't valid UTF-8.
-                    let Some(ext) = ext.to_str() else {
-                        continue;
-                    };
-                    let path = path.join(exe).with_extension(&ext[1..]);
-                    if path.exists() {
-                        return path.into_os_string();
-                    }
+                // Then exactly the user's string; directories never qualify.
+                let candidate = dir.join(exe);
+                if candidate.is_file() {
+                    return candidate.into_os_string();
                 }
             }
         }
@@ -928,6 +953,83 @@ mod tests {
             spawn_dir(&missing_home, Some(&parent.path().join("gone"))).as_deref(),
             Some(Path::new("/"))
         );
+    }
+
+    fn exts(pathext: &str) -> Vec<String> {
+        pathext_extensions(OsStr::new(pathext))
+    }
+
+    #[test]
+    fn pathext_skips_empty_entries() {
+        assert_eq!(exts(".COM;;.EXE;.BAT;"), [".COM", ".EXE", ".BAT"]);
+    }
+
+    #[test]
+    fn pathext_with_nothing_usable_is_empty() {
+        assert_eq!(exts(""), Vec::<String>::new());
+        assert_eq!(exts(";;"), Vec::<String>::new());
+        assert_eq!(exts("."), Vec::<String>::new());
+    }
+
+    #[test]
+    fn pathext_normalises_dots_and_whitespace() {
+        assert_eq!(exts("EXE; .CMD "), [".EXE", ".CMD"]);
+    }
+
+    #[cfg(windows)]
+    fn search_in(dir: &Path, pathext: &str, exe: &str) -> OsString {
+        let mut cmd = CommandBuilder::new(exe);
+        cmd.env("PATH", dir);
+        cmd.env("PATHEXT", pathext);
+        cmd.search_path(OsStr::new(exe))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn search_path_prefers_an_extension_over_the_bare_name() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        std::fs::write(dir.path().join("grunt"), "").unwrap();
+        std::fs::write(dir.path().join("grunt.cmd"), "").unwrap();
+        let found = search_in(dir.path(), ".COM;.EXE;.BAT;.CMD", "grunt");
+        assert_eq!(found, dir.path().join("grunt.CMD").into_os_string());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn search_path_keeps_an_explicit_extension() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        std::fs::write(dir.path().join("grunt.cmd"), "").unwrap();
+        let found = search_in(dir.path(), ".COM;.EXE;.BAT;.CMD", "grunt.cmd");
+        assert_eq!(found, dir.path().join("grunt.cmd").into_os_string());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn search_path_appends_to_a_name_that_has_a_dot() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        std::fs::write(dir.path().join("pip3.12.exe"), "").unwrap();
+        std::fs::write(dir.path().join("pip3.exe"), "").unwrap();
+        let found = search_in(dir.path(), ".EXE", "pip3.12");
+        assert_eq!(found, dir.path().join("pip3.12.EXE").into_os_string());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn search_path_skips_directories() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("tool.EXE")).unwrap();
+        std::fs::write(dir.path().join("tool"), "").unwrap();
+        let found = search_in(dir.path(), ".EXE", "tool");
+        assert_eq!(found, dir.path().join("tool").into_os_string());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn search_path_survives_an_empty_pathext_entry() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        std::fs::write(dir.path().join("grunt.cmd"), "").unwrap();
+        let found = search_in(dir.path(), ".COM;;.CMD", "grunt");
+        assert_eq!(found, dir.path().join("grunt.CMD").into_os_string());
     }
 
     #[cfg(windows)]

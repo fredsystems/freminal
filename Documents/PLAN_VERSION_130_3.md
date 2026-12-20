@@ -5064,6 +5064,10 @@ branch ride on that bump (R198.8 fixes the target versions for the task as a who
 - **Tests:** the helper on every platform (empty entries, trailing `;`, lone `.`, spaces);
   a Windows-only `search_path` test with a temp directory (extensionless script beside a
   `.cmd`, `pip3.12.exe`, a directory named like a candidate, an empty `PATHEXT` entry).
+- **Done (2026-12-20).** `pathext_extensions` (`cfg(any(windows, test))`), extensions tried
+  first and appended, `is_file` only. 3 helper tests run everywhere; 5 Windows-only
+  `search_path` tests compile clean under Windows clippy and run only on Windows CI.
+  `vendored.md` entry 21; fragment `changelog.d/windows-pathext-search.toml`.
 
 ### 198.10 — Windows `PATH`: keep the launching process's (#8200)
 

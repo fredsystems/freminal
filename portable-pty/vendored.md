@@ -73,3 +73,11 @@
     executed (a script whose interpreter is missing) was reported as spawned successfully.
     The crate is already at 0.10.0, so there is no version bump. Reference: wezterm PR #8493
     (the fix for wezterm issue #7743).
+21. `cmdbuilder.rs` — the Windows `search_path` reads `PATHEXT` through a pure helper
+    (`pathext_extensions`) that splits on `;`, trims whitespace, drops empty entries and a
+    lone `.`, and gives every extension one leading `.`. Within each `PATH` directory the
+    extensions are tried first, appended to the whole name, and the bare name last; only
+    regular files qualify. A caller can now observe: no panic on a `PATHEXT` with an empty
+    entry; `grunt` resolves to `grunt.cmd` rather than an extensionless script beside it;
+    `pip3.12` resolves to `pip3.12.exe` instead of `pip3.exe`; a directory is never chosen.
+    Reference: wezterm PRs #8499 and #8284.
