@@ -384,6 +384,9 @@ pub(super) struct ShowHarness {
     pub(super) gutter_inset: f32,
     /// Every filled rectangle the last pass painted through the plain egui
     /// painter (gutter strips, the progress bar, overlays), top-left origin.
+    /// Every text the last pass painted through the plain egui painter, with
+    /// the rectangle it covers, top-left origin (the lock glyph excluded).
+    pub(super) text_paints: Vec<(egui::Rect, String)>,
     pub(super) rect_paints: Vec<(egui::Rect, egui::Color32)>,
     /// Receives what the pane's input path sends to the PTY.
     pub(super) input_rx: Receiver<InputEvent>,
@@ -391,7 +394,7 @@ pub(super) struct ShowHarness {
     search_buffer_rx: Receiver<SearchCorpus>,
     present_region: Arc<Mutex<freminal_windowing::PresentRegion>>,
     binding_map: freminal_common::keybindings::BindingMap,
-    command_blocks: freminal_common::config::CommandBlocksConfig,
+    pub(super) command_blocks: freminal_common::config::CommandBlocksConfig,
     emulator: freminal_terminal_emulator::interface::TerminalEmulator,
     /// Keeps the emulator's reply channel open and drained.
     _pty_write_rx: Receiver<freminal_terminal_emulator::io::PtyWrite>,
@@ -449,6 +452,7 @@ impl ShowHarness {
             lock_inks: Vec::new(),
             gutter_inset: 0.0,
             rect_paints: Vec::new(),
+            text_paints: Vec::new(),
             input_rx,
             input_tx,
             search_buffer_rx,
@@ -649,6 +653,17 @@ impl ShowHarness {
                 egui::Shape::Rect(rect) if rect.fill != egui::Color32::TRANSPARENT => {
                     Some((rect.rect, rect.fill))
                 }
+                _ => None,
+            })
+            .collect();
+        self.text_paints = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() != lock_glyph => Some((
+                    text.galley.rect.translate(text.pos.to_vec2()),
+                    text.galley.text().to_string(),
+                )),
                 _ => None,
             })
             .collect();

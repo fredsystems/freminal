@@ -2061,6 +2061,12 @@ pub struct PaneRenderCache {
     /// can change with no cell changing, so a row whose entry differs from the
     /// current frame's is damaged; see `gutter_strip_damage`.
     pub(super) previous_gutter_strips: Vec<Option<egui::Color32>>,
+    /// The duration labels painted in the most recently rendered frame, as
+    /// text and the rectangle it covers. A label appears when a command
+    /// finishes and goes when its block folds or scrolls away, none of which
+    /// changes a cell, so each label that differs from the current frame's is
+    /// damaged at its own rectangle; see `damage_changed_duration_labels`.
+    pub(super) previous_duration_labels: Vec<(String, egui::Rect)>,
 }
 
 /// Whether terminal input is held back for a frame.
@@ -2164,6 +2170,7 @@ impl PaneRenderCache {
             search_damage: super::search_damage::SearchDamageState::new(),
             previous_progress: None,
             previous_gutter_strips: Vec::new(),
+            previous_duration_labels: Vec::new(),
         }
     }
 
@@ -5623,6 +5630,7 @@ impl FreminalTerminalWidget {
         // label is positioned against it.  Running blocks (no duration)
         // are skipped.  Suppressed on the alternate screen for the usual
         // reason (stored blocks describe primary-screen rows).
+        let mut duration_labels: Vec<(String, egui::Rect)> = Vec::new();
         if command_blocks_config.show_duration
             && gutter_inset > 0.0
             && crate::gui::command_blocks::command_block_overlays_visible(
@@ -5685,15 +5693,48 @@ impl FreminalTerminalWidget {
                 let y = screen_f.mul_add(logical_cell_h, terminal_rect.min.y);
                 let pos = egui::pos2(label_x, y);
                 let label = crate::gui::command_blocks::format_command_duration(elapsed);
-                ui.painter().text(
+                let painted = ui.painter().text(
                     pos,
                     egui::Align2::LEFT_TOP,
-                    label,
+                    label.clone(),
                     font_id.clone(),
                     label_color,
                 );
+                duration_labels.push((label, painted));
             }
         }
+        // Damage (BOUNDABLE-NOW): every label that appeared, vanished or
+        // changed text or place since the last frame, at its own rectangle.
+        let gone_or_new: Vec<egui::Rect> = cache
+            .previous_duration_labels
+            .iter()
+            .filter(|label| !duration_labels.contains(label))
+            .chain(
+                duration_labels
+                    .iter()
+                    .filter(|label| !cache.previous_duration_labels.contains(label)),
+            )
+            .map(|(_, rect)| *rect)
+            .collect();
+        if !gone_or_new.is_empty() {
+            let (vp_left_px, vp_top_px, fb_height_px) =
+                viewport_framebuffer_geometry(ui, terminal_rect, ppp);
+            for rect in gone_or_new {
+                let damage = std::mem::take(&mut cache.last_frame_cursor_damage);
+                cache.last_frame_cursor_damage = merge_region_damage(
+                    damage,
+                    rect_damage_relative_to_terminal(
+                        rect,
+                        terminal_rect,
+                        ppp,
+                        vp_left_px,
+                        vp_top_px,
+                        fb_height_px,
+                    ),
+                );
+            }
+        }
+        cache.previous_duration_labels = duration_labels;
 
         // ── OSC 9;4 progress indicator ─────────
         // Ghostty-style: a thin bar across the pane's TOP edge, drawn only

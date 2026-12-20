@@ -10,6 +10,8 @@
 //! after a change: every rectangle that appeared, vanished or changed colour
 //! must lie inside the damage the pane reported for that frame.
 
+use std::fmt::Write as _;
+
 use super::password_lock_damage_tests::damage_rects;
 use super::*;
 use crate::gui::test_support::ShowHarness;
@@ -78,4 +80,44 @@ fn a_gutter_strip_that_changes_without_any_cell_changing_is_damaged() {
     let finish = format!("\x1b]133;D;0;{mark}\x07");
     let after = shown(&mut harness, finish.as_bytes());
     assert_damaged(&harness, &changed(&before, &after), "the block finishes");
+}
+
+/// The duration labels are plain-painter text over the cells: one appears when
+/// a command finishes and goes when its block folds away or scrolls out of
+/// view, none of which changes a cell under it.
+#[test]
+fn a_duration_label_that_appears_and_goes_is_damaged() {
+    let mut harness = ShowHarness::new();
+    harness.gutter_inset = 12.0;
+    harness.command_blocks.show_duration = true;
+    harness.command_blocks.duration_threshold_secs = 0.0;
+    let mark = "freminal=1;fid=t1";
+    let start =
+        format!("\x1b]133;A;{mark}\x07$ ls\x1b]133;B;{mark}\x07\r\n\x1b]133;C;{mark}\x07out\r\n");
+    shown(&mut harness, start.as_bytes());
+    let texts = |harness: &ShowHarness| -> Vec<Paint> {
+        harness
+            .text_paints
+            .iter()
+            .map(|(rect, _)| (*rect, egui::Color32::WHITE))
+            .collect()
+    };
+    let before = texts(&harness);
+    assert!(before.is_empty(), "a running block has no label");
+    let finish = format!("\x1b]133;D;0;{mark}\x07");
+    shown(&mut harness, finish.as_bytes());
+    let appeared = texts(&harness);
+    assert_damaged(&harness, &changed(&before, &appeared), "the label appears");
+    // Scrolled out of view: the label's block is no longer visible.
+    let mut filler = String::new();
+    for line in 0..30 {
+        let _ = write!(filler, "row {line}\r\n");
+    }
+    shown(&mut harness, filler.as_bytes());
+    let gone = texts(&harness);
+    assert_damaged(
+        &harness,
+        &changed(&appeared, &gone),
+        "the label scrolls away",
+    );
 }
