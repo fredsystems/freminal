@@ -25,10 +25,11 @@
 //! one such request inside the same paced source, behind everything queued
 //! before it, so files go out one at a time in request order. A request is
 //! only ever answered from the session's listing: it must name a listed
-//! regular file or a listed relative symlink, never a directory, a hard-link
-//! entry or an absolute symlink. The job opens nothing until it reaches the
-//! front of the queue, opens without following a symlink, and sends the data
-//! only if what it opened is the object the listing recorded.
+//! regular file or a listed symlink, never a directory or a hard-link entry.
+//! A symlink's data is its own target text, relative or absolute; nothing is
+//! followed. The job opens nothing until it reaches the front of the queue,
+//! opens without following a symlink, and sends the data only if what it
+//! opened is the object the listing recorded.
 //!
 //! A request with `tt=rsync` is a request for a delta against a file the
 //! client already holds. Its job first collects the client's signature, which
@@ -60,8 +61,8 @@ use freminal_common::buffer_states::{
 use super::super::host_fs::{HostFileError, open_regular_kitty_file};
 use super::{
     fs_read::{
-        Advance, Completeness, FT_LISTING_STEPS_PER_PUMP, LinkForm, ListedEntry, Listing,
-        ListingLimits, StepBudget, Traversal, resolve_request, wire_path,
+        Advance, Completeness, FT_LISTING_STEPS_PER_PUMP, ListedEntry, Listing, ListingLimits,
+        StepBudget, Traversal, resolve_request, wire_path,
     },
     fs_write::DestinationRoot,
     rsync::{DeltaGenerator, Progress, RsyncError, Signature, SignatureParser},
@@ -364,12 +365,12 @@ impl DataRequests {
 /// The position in `listing` of the entry a data request names, or the error
 /// that answers it.
 ///
-/// Only a listed regular file or a listed symlink whose target is relative
-/// may be asked for. A path that was not listed (or any path, before the
-/// listing is complete) is refused like a path that is not allowed, so a
-/// client cannot tell the two apart. A delta (`tt=rsync`) is made from file
-/// contents, so a symlink, whose data is its target text, cannot be asked for
-/// one.
+/// Only a listed regular file or a listed symlink (of any target form: only
+/// the link's own text is sent, nothing is followed) may be asked for. A path
+/// that was not listed (or any path, before the listing is complete) is
+/// refused like a path that is not allowed, so a client cannot tell the two
+/// apart. A delta (`tt=rsync`) is made from file contents, so a symlink, whose
+/// data is its target text, cannot be asked for one.
 pub fn plan_data(listing: Option<&Listing>, command: &FtCommand) -> Result<usize, FtError> {
     let FtName::Valid(text) = &command.name else {
         return Err(FtError::InvalidName);
@@ -377,9 +378,8 @@ pub fn plan_data(listing: Option<&Listing>, command: &FtCommand) -> Result<usize
     let (position, entry) = listing
         .and_then(|listing| listing.find(text))
         .ok_or(FtError::PathRefused)?;
-    match (entry.kind, entry.link_form, command.transmission) {
-        (FtFileType::Regular, _, _)
-        | (FtFileType::Symlink, Some(LinkForm::Relative), FtTransmission::Simple) => {}
+    match (entry.kind, command.transmission) {
+        (FtFileType::Regular, _) | (FtFileType::Symlink, FtTransmission::Simple) => {}
         _ => return Err(FtError::PathRefused),
     }
     Ok(position)
@@ -844,14 +844,15 @@ fn open_listed_file(entry: &ListedEntry) -> Result<File, FtError> {
     Ok(file)
 }
 
-/// The target of the listed symlink as text, if it is still a relative path.
-/// Uncompressed it must fit in one packet.
+/// The target of the listed symlink as text, relative or absolute. A target
+/// that is not UTF-8 cannot be sent as text and is refused. Uncompressed it
+/// must fit in one packet.
 fn link_text(entry: &ListedEntry, compression: FtCompression) -> Result<Opened, FtError> {
     let target = fs::read_link(&entry.path).map_err(|error| {
         tracing::debug!("OSC 5113 receive: read link failed: {:?}", error.kind());
         FtError::ReadFailed
     })?;
-    let (Some(LinkForm::Relative), Some(text)) = (LinkForm::of(&target), target.to_str()) else {
+    let Some(text) = target.to_str() else {
         return Err(FtError::PathRefused);
     };
     match compression {

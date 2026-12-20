@@ -3242,7 +3242,11 @@ is fixed or becomes a scheduled `102.CN` entry.
     `receive.rs` `plan_data` and `link_text`; the request stays refused for directories and
     hard-link entries. *Verification:* the refusal test becomes a test that an absolute symlink
     arrives as its target text, plain and zlib; a swapped link is still refused. *Scheduling:*
-    this task, next.
+    this task, next. *Done (2026-12-19):* `plan_data` accepts any listed symlink with
+    `tt=simple`; `link_text` refuses only a non-UTF-8 target (`EPERM`, now at serve time, with
+    its own test). `LinkForm` is gone. Tests: an absolute symlink plain and zlib, a swapped
+    absolute link refused, an absolute link as a delta refused, directories and hard-link
+    entries still refused. Callgrind unchanged from 102.17.
   - **102.C20 — A session can expire while the terminal is streaming.** *Surface:* the review's
     R2. Only a client command refreshes a session, so a receive-direction file or a long
     signature that streams for longer than `FT_IDLE_EXPIRY` without a client command is dropped

@@ -115,38 +115,9 @@ pub struct ListedEntry {
     /// platforms have no such pair in `std`.
     #[cfg(unix)]
     pub(super) identity: FileIdentity,
-    /// How a symlink's target is written, when it can be sent as text; `None`
-    /// for anything that is not a symlink.
-    pub(super) link_form: Option<LinkForm>,
     /// What a symlink points at, until [`Traversal::finish`] has matched it
     /// against the listed paths.
     symlink_target: Option<PathBuf>,
-}
-
-/// How a symlink's target is written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LinkForm {
-    /// A path relative to the link's directory: its text may be sent as the
-    /// link's data.
-    Relative,
-    /// A path with a root or a drive: the client must not ask for its data.
-    Absolute,
-}
-
-impl LinkForm {
-    /// The form of `target`, or `None` when it is not UTF-8 and so cannot be
-    /// sent as text.
-    pub fn of(target: &Path) -> Option<Self> {
-        target.to_str()?;
-        let rooted = target
-            .components()
-            .any(|part| matches!(part, Component::Prefix(_) | Component::RootDir));
-        Some(if rooted {
-            Self::Absolute
-        } else {
-            Self::Relative
-        })
-    }
 }
 
 /// What a walk found.
@@ -785,7 +756,6 @@ impl Traversal {
         } else {
             None
         };
-        let link_form = symlink_target.as_deref().and_then(LinkForm::of);
         let size = match kind {
             FtFileType::Directory => 0,
             FtFileType::Regular | FtFileType::Symlink | FtFileType::Link => metadata.len(),
@@ -827,7 +797,6 @@ impl Traversal {
             link_target,
             #[cfg(unix)]
             identity: FileIdentity::of(&metadata),
-            link_form,
             symlink_target,
         });
         Ok(())
@@ -1617,31 +1586,5 @@ mod tests {
             metadata.dev(),
             metadata.ino()
         );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn a_symlinks_target_is_relative_absolute_or_unsendable() {
-        use std::os::unix::{ffi::OsStrExt, fs::symlink};
-
-        let home = tempdir().expect("home");
-        let link = |name: &str, target: &Path| {
-            symlink(target, home.path().join(name)).expect("symlink");
-        };
-        link("rel", Path::new("a/b"));
-        link("up", Path::new("../x"));
-        link("abs", Path::new("/etc"));
-        link("bad", Path::new(std::ffi::OsStr::from_bytes(b"\xff\xfe")));
-        fs::write(home.path().join("plain"), b"p").expect("file");
-        let forms = |name: &str| {
-            let listing = walk(&[&home.path().join(name)]);
-            listing.entries[0].link_form
-        };
-
-        assert_eq!(forms("rel"), Some(LinkForm::Relative));
-        assert_eq!(forms("up"), Some(LinkForm::Relative));
-        assert_eq!(forms("abs"), Some(LinkForm::Absolute));
-        assert_eq!(forms("bad"), None, "not UTF-8: it cannot be sent as text");
-        assert_eq!(forms("plain"), None, "not a symlink");
     }
 }

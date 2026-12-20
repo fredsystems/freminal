@@ -4797,23 +4797,92 @@ mod receive_data {
     }
 
     #[test]
-    fn a_directory_an_absolute_symlink_and_a_hard_link_entry_are_refused() {
+    fn a_directory_and_a_hard_link_entry_are_refused() {
         let mut rig = listed(0, |tree| {
             fs::create_dir(tree.join("sub")).unwrap_or_else(|error| panic!("dir: {error}"));
             write_file(&tree.join("a"), b"x");
             fs::hard_link(tree.join("a"), tree.join("hard"))
                 .unwrap_or_else(|error| panic!("hard link: {error}"));
-            symlink(tree.join("a"), tree.join("abs"))
-                .unwrap_or_else(|error| panic!("symlink: {error}"));
         });
 
-        for (fid, name) in [("d1", "sub"), ("d2", "abs"), ("d3", "hard"), ("d4", "")] {
+        for (fid, name) in [("d1", "sub"), ("d2", "hard"), ("d3", "")] {
             let got = fetch(&mut rig, fid, &format!("tree/{name}"), "");
             assert_refused(&got, fid, PATH_REFUSED);
         }
         // The first name of a hard-linked file is an ordinary entry.
-        let got = fetch(&mut rig, "d5", "tree/a", "");
-        assert_eq!(got, [reply_wire(true, "r1", "d5", b"x")]);
+        let got = fetch(&mut rig, "d4", "tree/a", "");
+        assert_eq!(got, [reply_wire(true, "r1", "d4", b"x")]);
+    }
+
+    #[test]
+    fn an_absolute_symlink_is_sent_as_its_target_text_plain_and_zlib() {
+        let mut target = PathBuf::new();
+        let mut rig = listed(0, |tree| {
+            write_file(&tree.join("a"), b"x");
+            target = tree.join("a");
+            symlink(&target, tree.join("abs")).unwrap_or_else(|error| panic!("symlink: {error}"));
+        });
+        let text = target.to_string_lossy().into_owned();
+
+        let plain = fetch(&mut rig, "d1", "tree/abs", "");
+        assert_eq!(plain, [reply_wire(true, "r1", "d1", text.as_bytes())]);
+
+        let zipped = packets(&fetch(&mut rig, "d2", "tree/abs", ";zip=zlib"));
+        assert_eq!(zipped.len(), 1, "a short target compresses into one packet");
+        assert!(zipped[0].last);
+        assert_eq!(inflate(&zipped[0].bytes).expect("stream"), text.as_bytes());
+    }
+
+    #[test]
+    fn a_symlink_whose_target_is_not_utf8_is_refused_and_the_session_goes_on() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut rig = listed(0, |tree| {
+            write_file(&tree.join("a"), b"x");
+            let target = std::ffi::OsStr::from_bytes(b"\xff\xfe");
+            symlink(target, tree.join("bad")).unwrap_or_else(|error| panic!("symlink: {error}"));
+        });
+
+        let plain = fetch(&mut rig, "d1", "tree/bad", "");
+        assert_refused(&plain, "d1", PATH_REFUSED);
+
+        let zipped = fetch(&mut rig, "d2", "tree/bad", ";zip=zlib");
+        assert_refused(&zipped, "d2", PATH_REFUSED);
+
+        let next = fetch(&mut rig, "d3", "tree/a", "");
+        assert_eq!(next, [reply_wire(true, "r1", "d3", b"x")]);
+    }
+
+    #[test]
+    fn a_swapped_absolute_symlink_is_refused() {
+        let mut rig = listed(0, |tree| {
+            write_file(&tree.join("a"), b"x");
+            symlink(tree.join("a"), tree.join("abs"))
+                .unwrap_or_else(|error| panic!("symlink: {error}"));
+        });
+        let link = tree_file(&rig, "abs");
+        // A different absolute link at the same path: a new inode.
+        symlink("/etc", tree_file(&rig, "abs.next"))
+            .unwrap_or_else(|error| panic!("symlink: {error}"));
+        fs::rename(tree_file(&rig, "abs.next"), &link)
+            .unwrap_or_else(|error| panic!("rename: {error}"));
+
+        let got = fetch_at(&mut rig, "d1", &link, "");
+
+        assert_refused(&got, "d1", PATH_REFUSED);
+    }
+
+    #[test]
+    fn an_absolute_symlink_cannot_be_asked_for_as_a_delta() {
+        let mut rig = listed(0, |tree| {
+            write_file(&tree.join("a"), b"x");
+            symlink(tree.join("a"), tree.join("abs"))
+                .unwrap_or_else(|error| panic!("symlink: {error}"));
+        });
+
+        let got = fetch(&mut rig, "d1", "tree/abs", ";tt=rsync");
+
+        assert_refused(&got, "d1", PATH_REFUSED);
     }
 
     #[test]
