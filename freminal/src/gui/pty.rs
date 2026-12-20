@@ -6120,16 +6120,31 @@ mod tests {
         }
     }
 
-    /// Spawns a child that sends the first chunk of a graphics transfer and
-    /// then goes silent, and checks the consumer's idle arm publishes a drawn
-    /// snapshot once the limit passes, without any further input or output.
+    /// Spawns a child that places an image, sends the first chunk of its
+    /// retransmission, prints a marker and then goes silent, and checks the
+    /// consumer's idle arm publishes a drawn snapshot once the limit passes,
+    /// without any further input or output.
+    ///
+    /// The marker is printed after the first chunk, so every snapshot that
+    /// shows it was built after the transfer started. Nothing here depends on
+    /// observing the held window itself, which lasts only about 200 ms.
+    ///
+    /// The child is left to the PTY: the consumer thread exits when the
+    /// channels drop, the master closes and the kernel hangs up the child's
+    /// session, which ends `sleep`.
     #[cfg(unix)]
     #[test]
     fn a_program_silent_mid_transfer_is_presented_when_the_limit_passes() {
+        const MARKER: &str = "HOLDMARK";
+        let whole = IMAGE_PIECE.repeat(4);
         let command = [
             String::from("/bin/sh"),
             String::from("-c"),
-            format!(r"printf '\033_G{IMAGE_KEYS},m=1;{IMAGE_PIECE}\033\\'; sleep 6"),
+            format!(
+                r"printf '\033_G{IMAGE_KEYS};{whole}\033\\'; \
+                  printf '\033_G{IMAGE_KEYS},m=1;{IMAGE_PIECE}\033\\'; \
+                  printf {MARKER}; sleep 30"
+            ),
         ];
         let cwd = std::env::temp_dir();
         let args = <Args as clap::Parser>::parse_from(["freminal"]);
@@ -6184,11 +6199,17 @@ mod tests {
         };
 
         assert!(
-            wait_until(&|snap| snap.skip_draw, std::time::Duration::from_secs(4)),
-            "the first chunk holds the frame"
+            wait_until(
+                &|snap| visible_text(snap).contains(MARKER),
+                std::time::Duration::from_secs(10)
+            ),
+            "a snapshot built after the transfer started shows the marker"
         );
         assert!(
-            wait_until(&|snap| !snap.skip_draw, std::time::Duration::from_secs(3)),
+            wait_until(
+                &|snap| !snap.skip_draw && visible_text(snap).contains(MARKER),
+                std::time::Duration::from_secs(2)
+            ),
             "the idle arm must present the held frame once the limit passes, \
              long before the silent program exits"
         );

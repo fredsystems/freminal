@@ -359,3 +359,256 @@ fn the_remaining_time_is_reported_only_while_a_transfer_is_held() {
     let _ = emu.build_snapshot();
     assert_eq!(emu.time_until_graphics_hold_expires(), None);
 }
+
+// ── transfers that replace nothing are not held ─────────────────────────
+
+#[test]
+fn a_first_time_chunked_transmit_does_not_hold() {
+    let (mut emu, _rx) = emulator();
+    emu.handle_incoming_data(&chunks()[0]);
+    let snap = emu.build_snapshot();
+    assert!(
+        !snap.skip_draw,
+        "no stored image was removed, so there is no gap to hide"
+    );
+    assert_eq!(emu.time_until_graphics_hold_expires(), None);
+}
+
+#[test]
+fn a_chunked_animation_frame_does_not_hold() {
+    let (mut emu, _rx) = with_image_drawn();
+    emu.handle_incoming_data(&apc("a=f,i=1,f=32,s=4,v=3,m=1,q=2", PIECE));
+    assert!(!emu.build_snapshot().skip_draw);
+    assert_eq!(emu.time_until_graphics_hold_expires(), None);
+}
+
+#[test]
+fn a_chunked_put_does_not_hold() {
+    let (mut emu, _rx) = with_image_drawn();
+    emu.handle_incoming_data(&apc("a=p,i=1,p=2,m=1,q=2", PIECE));
+    assert!(!emu.build_snapshot().skip_draw);
+    assert_eq!(emu.time_until_graphics_hold_expires(), None);
+}
+
+// ── the cadence under a stream of transfers ─────────────────────────────
+
+/// How soon after a release the cooldown assertions must run to be valid; a
+/// slower run (a stalled machine) retries rather than failing.
+const COOLDOWN_SAFE_WINDOW: Duration = Duration::from_millis(25);
+
+#[test]
+fn back_to_back_transfers_draw_through_the_cooldown_and_then_hold_again() {
+    for _attempt in 0..5 {
+        let (mut emu, _rx) = with_image_drawn();
+        let chunks = chunks();
+
+        // Transfer A is held until its limit passes.
+        emu.handle_incoming_data(&chunks[0]);
+        assert!(emu.build_snapshot().skip_draw);
+        emu.backdate_time_driven_clocks(PAST_THE_LIMIT);
+        assert!(!emu.build_snapshot().skip_draw, "the limit presents");
+        let released = std::time::Instant::now();
+
+        // A finishes and transfer B starts at once, as a game would. For the
+        // length of the cooldown every snapshot is drawn.
+        let mut read = Vec::new();
+        for chunk in &chunks[1..] {
+            read.extend_from_slice(chunk);
+        }
+        read.extend_from_slice(&chunks[0]);
+        emu.handle_incoming_data(&read);
+        let first = emu.build_snapshot();
+        let second = {
+            emu.handle_incoming_data(&chunks[1]);
+            emu.build_snapshot()
+        };
+        if released.elapsed() > COOLDOWN_SAFE_WINDOW {
+            continue;
+        }
+        assert!(!first.skip_draw, "a transfer started in the cooldown draws");
+        assert!(!second.skip_draw, "and keeps drawing through it");
+
+        // Once the cooldown has passed, a new transfer is held again.
+        emu.backdate_time_driven_clocks(Duration::from_millis(60));
+        for chunk in &chunks[2..] {
+            emu.handle_incoming_data(chunk);
+        }
+        emu.handle_incoming_data(&chunks[0]);
+        assert!(
+            emu.build_snapshot().skip_draw,
+            "holding resumes after the cooldown"
+        );
+        return;
+    }
+    panic!("the machine stalled in every attempt");
+}
+
+// ── replies are unchanged by the hold ───────────────────────────────────
+
+const DECRQM_SYNC: &[u8] = b"\x1b[?2026$p";
+
+/// The keys of the image with the default quiet level, so replies are sent.
+const KEYS_REPLYING: &str = "a=T,f=32,s=4,v=3,i=1,p=1,c=2,r=1";
+
+fn replying_chunks(final_pieces: usize) -> Vec<Vec<u8>> {
+    let mut all = vec![
+        apc(&format!("{KEYS_REPLYING},m=1"), PIECE),
+        apc("m=1", PIECE),
+        apc("m=1", PIECE),
+    ];
+    all.push(apc("m=0", &PIECE.repeat(final_pieces)));
+    all
+}
+
+fn decrqm_reply(emu: &mut TerminalEmulator, rx: &Receiver<PtyWrite>) -> Vec<u8> {
+    let _ = drain(rx);
+    emu.handle_incoming_data(DECRQM_SYNC);
+    drain(rx)
+}
+
+#[test]
+fn the_synchronized_updates_report_is_the_same_before_during_and_after_a_graphics_hold() {
+    let (mut emu, rx) = with_image_drawn();
+    let before = decrqm_reply(&mut emu, &rx);
+    assert!(before.starts_with(b"\x1b[?2026;"), "got {before:?}");
+
+    emu.handle_incoming_data(&chunks()[0]);
+    assert!(emu.build_snapshot().skip_draw);
+    assert_eq!(decrqm_reply(&mut emu, &rx), before, "during the hold");
+
+    emu.backdate_time_driven_clocks(PAST_THE_LIMIT);
+    assert!(!emu.build_snapshot().skip_draw);
+    assert_eq!(decrqm_reply(&mut emu, &rx), before, "after the release");
+}
+
+#[test]
+fn a_successful_transfer_reply_is_the_same_inside_and_after_a_released_hold() {
+    let inside = {
+        let (mut emu, rx) = with_image_drawn();
+        let _ = drain(&rx);
+        for chunk in &replying_chunks(1) {
+            emu.handle_incoming_data(chunk);
+            let _ = emu.build_snapshot();
+        }
+        drain(&rx)
+    };
+    let after_release = {
+        let (mut emu, rx) = with_image_drawn();
+        let _ = drain(&rx);
+        let chunks = replying_chunks(1);
+        emu.handle_incoming_data(&chunks[0]);
+        assert!(emu.build_snapshot().skip_draw);
+        emu.backdate_time_driven_clocks(PAST_THE_LIMIT);
+        assert!(!emu.build_snapshot().skip_draw);
+        for chunk in &chunks[1..] {
+            emu.handle_incoming_data(chunk);
+            let _ = emu.build_snapshot();
+        }
+        drain(&rx)
+    };
+    assert!(
+        inside.windows(2).any(|pair| pair == b"OK"),
+        "the transfer is acknowledged, got {inside:?}"
+    );
+    assert_eq!(inside, after_release);
+}
+
+#[test]
+fn a_failed_transfer_reply_is_the_same_inside_and_after_a_released_hold() {
+    // The final chunk carries no data, so the 48 bytes the keys declare
+    // never arrive.
+    let inside = {
+        let (mut emu, rx) = with_image_drawn();
+        let _ = drain(&rx);
+        for chunk in &replying_chunks(0) {
+            emu.handle_incoming_data(chunk);
+            let _ = emu.build_snapshot();
+        }
+        drain(&rx)
+    };
+    let after_release = {
+        let (mut emu, rx) = with_image_drawn();
+        let _ = drain(&rx);
+        let chunks = replying_chunks(0);
+        emu.handle_incoming_data(&chunks[0]);
+        assert!(emu.build_snapshot().skip_draw);
+        emu.backdate_time_driven_clocks(PAST_THE_LIMIT);
+        assert!(!emu.build_snapshot().skip_draw);
+        for chunk in &chunks[1..] {
+            emu.handle_incoming_data(chunk);
+            let _ = emu.build_snapshot();
+        }
+        drain(&rx)
+    };
+    assert!(
+        inside.windows(7).any(|window| window == b"ENODATA"),
+        "the failure is reported, got {inside:?}"
+    );
+    assert_eq!(inside, after_release);
+}
+
+// ── interaction with other terminal activity ────────────────────────────
+
+#[test]
+fn synchronized_updates_started_near_the_end_of_a_graphics_hold_keep_their_own_timeout() {
+    let (mut emu, _rx) = with_image_drawn();
+    emu.handle_incoming_data(&chunks()[0]);
+    assert!(emu.build_snapshot().skip_draw);
+
+    // Close to the graphics limit, a synchronized update begins.
+    emu.backdate_time_driven_clocks(Duration::from_millis(190));
+    assert!(emu.build_snapshot().skip_draw);
+    emu.handle_incoming_data(b"\x1b[?2026h");
+    assert!(emu.build_snapshot().skip_draw);
+
+    // The graphics limit passes; the synchronized update still holds.
+    emu.backdate_time_driven_clocks(Duration::from_millis(15));
+    assert!(emu.build_snapshot().skip_draw);
+    assert_eq!(emu.graphics_hold_expiries(), 1);
+    assert_eq!(
+        emu.time_until_graphics_hold_expires(),
+        None,
+        "no graphics wake while the frame cannot be drawn anyway"
+    );
+    assert!(emu.time_until_sync_updates_timeout().is_some());
+
+    // The synchronized-update timeout then presents the frame.
+    emu.backdate_time_driven_clocks(PAST_THE_LIMIT);
+    assert!(!emu.build_snapshot().skip_draw);
+}
+
+#[test]
+fn a_resize_in_the_middle_of_a_transfer_keeps_holding() {
+    let (mut emu, _rx) = with_image_drawn();
+    let chunks = chunks();
+    emu.handle_incoming_data(&chunks[0]);
+    assert!(emu.build_snapshot().skip_draw);
+
+    let _ = emu.set_win_size(12, 6, 8, 16);
+    assert!(emu.build_snapshot().skip_draw, "a resize does not end it");
+
+    for chunk in &chunks[1..] {
+        emu.handle_incoming_data(chunk);
+    }
+    let snap = emu.build_snapshot();
+    assert!(!snap.skip_draw);
+    assert!(has_image(&snap));
+}
+
+#[test]
+fn switching_screens_in_the_middle_of_a_transfer_follows_the_transfer() {
+    let (mut emu, _rx) = with_image_drawn();
+    let chunks = chunks();
+    emu.handle_incoming_data(&chunks[0]);
+    assert!(emu.build_snapshot().skip_draw);
+
+    // The transfer state belongs to the handler, not to a screen, so the
+    // switch leaves it open and the hold continues with it.
+    emu.handle_incoming_data(b"\x1b[?1049h");
+    assert!(emu.build_snapshot().skip_draw);
+
+    for chunk in &chunks[1..] {
+        emu.handle_incoming_data(chunk);
+    }
+    assert!(!emu.build_snapshot().skip_draw, "the transfer completed");
+}

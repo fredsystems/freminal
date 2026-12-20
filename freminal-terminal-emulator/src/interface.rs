@@ -218,12 +218,6 @@ pub fn split_format_data_for_scrollback(
     }
 }
 
-// The `?2026` auto-resume timeout (`SYNC_UPDATES_TIMEOUT_MS`) lives in
-// `draw_hold` so the graphics transfer hold derives its limit from the same
-// figure. Its implementation is `TerminalEmulator::apply_sync_updates_timeout`;
-// see `freminal-common/src/buffer_states/modes/sync_updates.rs` for spec
-// references.
-
 /// Capacity, in messages, of the bounded queue that carries terminal-generated
 /// replies to the PTY writer thread.
 ///
@@ -1161,7 +1155,7 @@ impl TerminalEmulator {
             SyncHold::Drawing
         };
         let skip_draw = self.draw_hold.decide(
-            Instant::now(),
+            Instant::now,
             sync_hold,
             self.internal.handler.kitty_transfer_awaiting_display(),
         ) == FrameHold::Hold;

@@ -181,6 +181,15 @@ impl KittyTransferSerial {
     }
 }
 
+/// Whether starting a transmit removed a stored image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplacedImage {
+    /// A stored image of that id, with its placements, was removed.
+    Removed,
+    /// Nothing was stored under the id (or the command names none).
+    NothingStored,
+}
+
 /// In-progress state for a Kitty graphics chunked transfer.
 ///
 /// Accumulates control data from the first chunk and decoded payload bytes from
@@ -189,6 +198,9 @@ impl KittyTransferSerial {
 struct KittyImageState {
     /// Which transfer this is.
     serial: KittyTransferSerial,
+    /// Whether the transfer's first chunk removed a stored image. Only then is
+    /// there a gap between the deletion and the replacement to keep from view.
+    replaced: ReplacedImage,
     /// Control data from the first chunk of the transfer.
     control: KittyControlData,
     /// Accumulated decoded payload bytes from all chunks so far, under the
@@ -890,19 +902,20 @@ impl TerminalHandler {
             .and_then(|updated_at| updated_at.checked_sub(by));
     }
 
-    /// The serial of the chunked graphics transfer whose result has not yet
-    /// been stored, if a display-changing one is in progress.
+    /// The serial of the chunked graphics transfer that is replacing a stored
+    /// image, if one is in progress.
     ///
-    /// `Some` only while a transfer is `Receiving` and its action can change
-    /// what is shown. A chunked query stores nothing, and an `Idle` or
+    /// `Some` only while a transfer is `Receiving` and its first chunk removed
+    /// a stored image: that is the only transfer with a gap (the image gone,
+    /// its replacement not yet arrived) a drawn frame could show. A first-time
+    /// transmit, a frame, a put and a query remove nothing, and an `Idle` or
     /// `Discarding` transfer has nothing more to deliver, so each gives `None`.
     /// Read-only: it changes no protocol state.
     pub(crate) fn kitty_transfer_awaiting_display(&self) -> Option<KittyTransferSerial> {
         let KittyTransfer::Receiving(state) = &self.kitty_transfer else {
             return None;
         };
-        let action = state.control.action.unwrap_or(KittyAction::Transmit);
-        (action != KittyAction::Query).then_some(state.serial)
+        (state.replaced == ReplacedImage::Removed).then_some(state.serial)
     }
 
     /// Set the configured cursor shape / blink style, and apply it.

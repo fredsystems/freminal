@@ -2019,23 +2019,30 @@ last placement goes (scrolled out, evicted or deleted).
 
 ### Frames during a chunked transfer
 
-A chunked transfer (`m=1` ... `m=0`) that replaces an image deletes the old image
-and its placements at the first chunk, as the spec requires. freminal does not
-present a frame while such a transfer is still receiving, so a program that
-re-sends an image many times a second never shows the gap. The hold is the one
-synchronized output (`?2026`) uses: terminal state and every reply are
-unchanged, and only the redraw waits.
+The spec requires a transmit that re-sends a stored image id to delete the old
+image and all its placements. Deleting at a chunked transfer's first chunk, rather
+than when its last chunk arrives, is freminal's choice, and matches kitty. Between
+the two the image is absent, so freminal does not present a frame while such a
+transfer is still receiving: a program that re-sends an image many times a second
+does not show the gap unless the limit below fires. The hold is the one
+synchronized output (`?2026`) uses: terminal state and every reply are unchanged,
+and only the redraw waits.
 
-- It covers transfers whose completion can change the display: `a=t`, `a=T`,
-  `a=p` and `a=f`. A chunked `a=q` and the swallowed tail of an abandoned
-  transfer do not hold. A single unchunked command is handled in one step and
-  needs no hold.
-- It is bounded at 200 ms, the same limit as synchronized output. The limit is
-  measured from the first held frame and ended only by a drawn frame, so
-  back-to-back transfers still draw at least every 200 ms.
+- It applies only to a chunked transfer that replaced a stored image: `a=t` or
+  `a=T` naming an image that was stored. Only then is there a gap to hide. A
+  first-time transmit, `a=f`, `a=p`, a chunked `a=q`, the swallowed tail of an
+  abandoned transfer, and a single unchunked command (handled in one step) do not
+  hold.
+- The hold is bounded at 200 ms, measured from the first held frame of a run and
+  ended only by a drawn frame, the same figure as synchronized output's timeout.
+  After a release by the limit there is a 50 ms cooldown during which transfers are
+  not held, so a stream of back-to-back transfers still draws: a hostile stream
+  can hold at most 200 ms in every 250 ms.
 - A transfer still receiving at the limit is presented as it stands (the image
   absent) and is not held again. The release is logged at `debug` level, without
   payload.
+- A synchronized update keeps its own 200 ms timeout, so a hold that combines both
+  can last up to 400 ms.
 - Replies (`q=`) are written as chunks are processed and are never delayed.
 
 ### Window size reports
