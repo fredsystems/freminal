@@ -9,6 +9,16 @@ the in-app About dialog both point here rather than duplicating license text.
 
 ## Vendored source code
 
+### filedescriptor
+
+- **Upstream:** WezTerm — <https://github.com/wezterm/wezterm> (crate `filedescriptor/`)
+- **Version:** 0.8.3 (upstream `main` at commit `e832d45d`)
+- **License:** MIT — Copyright (c) 2018 Wez Furlong
+- **Location:** vendored in-tree at [`filedescriptor/`](filedescriptor/); the full
+  license text is in [`filedescriptor/LICENSE`](filedescriptor/LICENSE) and the
+  local modifications are logged in
+  [`filedescriptor/vendored.md`](filedescriptor/vendored.md).
+
 ### portable-pty
 
 - **Upstream:** WezTerm — <https://github.com/wezterm/wezterm> (crate `pty/`)
