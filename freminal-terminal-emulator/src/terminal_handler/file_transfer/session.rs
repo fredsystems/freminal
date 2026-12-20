@@ -25,9 +25,10 @@ use freminal_common::buffer_states::{
 
 use super::{
     FT_IDLE_EXPIRY,
-    fs_write::{DestinationRoot, RsyncBasis},
+    fs_write::DestinationRoot,
     rsync::{Progress, SignatureWriter},
     send::{SendTransfer, resolve_root},
+    send_rsync::RsyncBasis,
 };
 use crate::terminal_handler::{PacedSource, PacedStep, SessionKey};
 

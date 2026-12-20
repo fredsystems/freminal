@@ -1,0 +1,327 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! The permissions and modification times a transfer sets, and how.
+//!
+//! A file's own metadata is set on its open temporary file before the rename;
+//! a directory's on a handle opened without following symlinks and re-checked
+//! against home; a symlink's modification time on the link itself. Only the
+//! bits in [`APPLIED_MODE_BITS`] are ever set, and a value the client left out
+//! is never applied. Failures are best effort and logged by error kind alone.
+
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use conv2::ValueFrom;
+
+use super::fs_write::DestinationRoot;
+#[cfg(unix)]
+use super::fs_write::confined_canonical;
+
+/// Log a metadata or link step that failed and was not fatal, by the error's
+/// kind alone.
+pub(super) fn ignored(step: &'static str, error: &std::io::Error) {
+    tracing::debug!("OSC 5113 destination: {step} failed: {:?}", error.kind());
+}
+
+/// The permissions and modification time a `file` command asked for. Each is
+/// `None` when the client left it unspecified, and an unspecified value is
+/// never applied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EntryMetadata {
+    /// Nanoseconds since the epoch.
+    pub mtime: Option<i64>,
+    /// The mode the client sent. Only [`APPLIED_MODE_BITS`] of it are set.
+    pub permissions: Option<i64>,
+}
+
+/// The time `nanos` nanoseconds after the epoch (before it, when negative), or
+/// `None` when the platform's time type cannot hold it.
+pub(super) fn system_time_from_nanos(nanos: i64) -> Option<SystemTime> {
+    if nanos >= 0 {
+        UNIX_EPOCH.checked_add(Duration::from_nanos(u64::value_from(nanos).ok()?))
+    } else {
+        UNIX_EPOCH.checked_sub(Duration::from_nanos(nanos.unsigned_abs()))
+    }
+}
+
+/// The mode bits a transfer may set: read, write and execute for owner, group
+/// and others, plus sticky. Setuid and setgid are never set, whatever the
+/// client sends or the replaced file had: a file from a remote host made
+/// setuid to the local user would let anyone who can reach it run it as that
+/// user.
+const APPLIED_MODE_BITS: u32 = 0o1777;
+
+/// The bits of `raw` a transfer applies (see [`APPLIED_MODE_BITS`]), or `None`
+/// when it is negative or does not fit a mode.
+pub(super) fn permission_bits(raw: i64) -> Option<u32> {
+    u32::value_from(raw)
+        .ok()
+        .map(|bits| bits & APPLIED_MODE_BITS)
+}
+
+/// Set `bits` as the mode of the open `file`.
+#[cfg(unix)]
+pub(super) fn set_handle_permissions(file: &std::fs::File, bits: u32) {
+    use std::os::unix::fs::PermissionsExt;
+
+    if let Err(error) = file.set_permissions(std::fs::Permissions::from_mode(bits)) {
+        ignored("set permissions", &error);
+    }
+}
+
+/// Only the read-only attribute exists here, and it is set after the rename.
+#[cfg(not(unix))]
+pub(super) const fn set_handle_permissions(_file: &std::fs::File, _bits: u32) {}
+
+/// Give the open temporary `file` the mode of the regular file at `target`
+/// that its rename is about to replace, so replacing a file does not change
+/// who can read it. Nothing is done when there is no such file.
+#[cfg(unix)]
+pub(super) fn inherit_replaced_permissions(file: &std::fs::File, target: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    if let Ok(meta) = std::fs::symlink_metadata(target)
+        && meta.is_file()
+    {
+        set_handle_permissions(file, meta.permissions().mode() & APPLIED_MODE_BITS);
+    }
+}
+
+/// A replaced file's mode is only carried over where modes exist.
+#[cfg(not(unix))]
+pub(super) const fn inherit_replaced_permissions(_file: &std::fs::File, _target: &Path) {}
+
+/// Set the read-only attribute of the committed file at `path` from the
+/// permission `bits`: read-only when no write bit is set.
+#[cfg(windows)]
+pub(super) fn apply_read_only(path: &Path, bits: u32) {
+    let result = std::fs::metadata(path).and_then(|meta| {
+        let mut permissions = meta.permissions();
+        permissions.set_readonly(bits & 0o222 == 0);
+        std::fs::set_permissions(path, permissions)
+    });
+    if let Err(error) = result {
+        ignored("set read-only", &error);
+    }
+}
+
+/// Set the permissions and modification time of the directory at `path`.
+///
+/// The path is checked against home again and opened without following a
+/// symlink and only if it is a directory, and the changes are made on that
+/// handle, so a directory replaced by a link since it was made is not touched
+/// and nothing outside home is. Errors are only logged; a directory with
+/// neither value given is not opened.
+#[cfg(unix)]
+pub fn apply_directory_metadata(path: &Path, root: &DestinationRoot, metadata: EntryMetadata) {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    if metadata == EntryMetadata::default() {
+        return;
+    }
+    let Ok(canonical) = confined_canonical(path, root) else {
+        return;
+    };
+    let flags = nix::fcntl::OFlag::O_NOFOLLOW.bits() | nix::fcntl::OFlag::O_DIRECTORY.bits();
+    let directory = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(&canonical)
+    {
+        Ok(directory) => directory,
+        Err(error) => {
+            ignored("open directory", &error);
+            return;
+        }
+    };
+    if let Some(bits) = metadata.permissions.and_then(permission_bits) {
+        set_handle_permissions(&directory, bits);
+    }
+    if let Some(time) = metadata.mtime.and_then(system_time_from_nanos)
+        && let Err(error) = directory.set_modified(time)
+    {
+        ignored("set modification time", &error);
+    }
+}
+
+/// Directory metadata is not applied on this platform.
+#[cfg(not(unix))]
+pub const fn apply_directory_metadata(
+    _path: &Path,
+    _root: &DestinationRoot,
+    _metadata: EntryMetadata,
+) {
+}
+
+/// Set the modification time (and access time) of the symlink at `path`
+/// itself, not of what it points to. A symlink's permissions are never
+/// changed.
+#[cfg(unix)]
+pub fn apply_symlink_mtime(path: &Path, nanos: i64) {
+    use nix::{
+        fcntl::AT_FDCWD,
+        sys::{
+            stat::{UtimensatFlags, utimensat},
+            time::{TimeSpec, TimeValLike},
+        },
+    };
+
+    let stamp = TimeSpec::nanoseconds(nanos);
+    if let Err(errno) = utimensat(
+        AT_FDCWD,
+        path,
+        &stamp,
+        &stamp,
+        UtimensatFlags::NoFollowSymlink,
+    ) {
+        ignored(
+            "set symlink modification time",
+            &std::io::Error::from(errno),
+        );
+    }
+}
+
+/// A symlink's modification time is not set on this platform.
+#[cfg(not(unix))]
+pub const fn apply_symlink_mtime(_path: &Path, _nanos: i64) {}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+    #[cfg(unix)]
+    use crate::terminal_handler::file_transfer::fs_write::ensure_directory;
+
+    #[cfg(unix)]
+    fn fresh_root() -> (tempfile::TempDir, DestinationRoot) {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let root = DestinationRoot::new(dir.path()).expect("root");
+        (dir, root)
+    }
+
+    #[cfg(unix)]
+    fn dest_of(root: &DestinationRoot, relative: &str) -> PathBuf {
+        root.home.join(relative)
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::symlink_metadata(path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o7777
+    }
+
+    // ---- metadata values ----
+
+    #[test]
+    fn nanoseconds_become_a_time_before_or_after_the_epoch() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        assert_eq!(system_time_from_nanos(0), Some(UNIX_EPOCH));
+        assert_eq!(
+            system_time_from_nanos(1_700_000_000_123_456_789),
+            Some(UNIX_EPOCH + Duration::from_nanos(1_700_000_000_123_456_789))
+        );
+        assert_eq!(
+            system_time_from_nanos(-5),
+            Some(UNIX_EPOCH - Duration::from_nanos(5))
+        );
+    }
+
+    #[test]
+    fn permission_bits_keep_rwx_and_sticky_and_refuse_a_negative_mode() {
+        assert_eq!(permission_bits(0o644), Some(0o644));
+        assert_eq!(permission_bits(0o1777), Some(0o1777));
+        assert_eq!(permission_bits(0o7777), Some(0o1777));
+        assert_eq!(permission_bits(0o4755), Some(0o755));
+        assert_eq!(permission_bits(0o2755), Some(0o755));
+        assert_eq!(permission_bits(0o17_0755), Some(0o755));
+        assert_eq!(permission_bits(-2), None);
+        assert_eq!(permission_bits(i64::MAX), None);
+    }
+
+    // ---- directory metadata ----
+
+    #[test]
+    #[cfg(unix)]
+    fn directory_metadata_is_applied_to_the_directory() {
+        use super::apply_directory_metadata;
+
+        let (_dir, root) = fresh_root();
+        let made = ensure_directory(&dest_of(&root, "d"), &root, &[]).expect("create");
+        apply_directory_metadata(
+            &made,
+            &root,
+            EntryMetadata {
+                mtime: Some(1_600_000_000_000_000_000),
+                permissions: Some(0o750),
+            },
+        );
+        assert_eq!(mode_of(&made), 0o750);
+        assert_eq!(
+            std::fs::metadata(&made)
+                .expect("metadata")
+                .modified()
+                .expect("modified"),
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000)
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn omitted_directory_metadata_changes_nothing() {
+        use super::apply_directory_metadata;
+
+        let (_dir, root) = fresh_root();
+        let made = ensure_directory(&dest_of(&root, "d"), &root, &[]).expect("create");
+        let before = mode_of(&made);
+        let modified = std::fs::metadata(&made)
+            .expect("metadata")
+            .modified()
+            .expect("modified");
+        apply_directory_metadata(&made, &root, EntryMetadata::default());
+        assert_eq!(mode_of(&made), before);
+        assert_eq!(
+            std::fs::metadata(&made)
+                .expect("metadata")
+                .modified()
+                .expect("modified"),
+            modified
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn directory_metadata_does_not_follow_a_symlink_out_of_home() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use super::apply_directory_metadata;
+
+        let (_dir, root) = fresh_root();
+        let (outside, _) = fresh_root();
+        std::fs::set_permissions(outside.path(), std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+        let link = root.home.join("d");
+        std::os::unix::fs::symlink(outside.path(), &link).expect("symlink");
+
+        apply_directory_metadata(
+            &link,
+            &root,
+            EntryMetadata {
+                mtime: None,
+                permissions: Some(0o700),
+            },
+        );
+
+        assert_eq!(mode_of(outside.path()), 0o755);
+    }
+}

@@ -2951,6 +2951,10 @@ is fixed or becomes a scheduled `102.CN` entry.
   - *Verification:* the existing tests pass unchanged; `git diff --stat` shows moves only.
   - *Scheduling:* this task, after 102.14 (rsync also edits `send.rs` and `fs_write.rs`) and
     before 102.15.
+  - *Done (2026-12-19):* moves only, with the same test count (5630 in the crate). There are four
+    new files: `commit.rs`, `fs_links.rs`, `fs_metadata.rs`, and `send_rsync.rs` (the delta path
+    and `RsyncBasis`). The items used across them are `pub(super)` within `file_transfer`;
+    nothing is wider. `send.rs` is now 1,433 lines and `fs_write.rs` 1,250.
 
 ## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, not started)
 

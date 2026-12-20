@@ -29,10 +29,8 @@
 //! name is capped at [`MAX_FT_SEND_FILES`]. Nothing a command carries (a name,
 //! a path, data) is logged or sent back.
 
-use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
-use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::path::PathBuf;
 
 use conv2::ValueFrom;
 use flate2::{Decompress, FlushDecompress, Status};
@@ -42,13 +40,14 @@ use freminal_common::buffer_states::file_transfer::{
 };
 
 use super::InputHold;
+use super::commit::commit;
+use super::fs_links::translate_link_path;
+use super::fs_metadata::EntryMetadata;
 use super::fs_write::{
-    DestinationRoot, EntryMetadata, PreparedParent, RsyncBasis, StagedFile, StagedPath,
-    apply_directory_metadata, apply_symlink_mtime, ensure_directory, prepare_parent,
-    relative_link_target, replace_with_hard_link, replace_with_symlink, resolve_destination,
-    translate_link_path,
+    DestinationRoot, PreparedParent, StagedFile, StagedPath, ensure_directory, prepare_parent,
+    resolve_destination,
 };
-use super::rsync::{DeltaApplier, DeltaStep, PendingDelta, RsyncError};
+use super::send_rsync::{RsyncBasis, RsyncDelta, delta_chunk, step_delta};
 use super::session::SignatureJob;
 
 /// The most files one send session may name. A client that names more gets
@@ -91,7 +90,7 @@ pub enum SendStep {
 }
 
 /// A streaming zlib (RFC 1950) decoder with a fixed output buffer.
-struct Inflater {
+pub(super) struct Inflater {
     decompress: Decompress,
     buffer: Box<[u8]>,
     /// Whether the stream's end marker has been seen.
@@ -121,7 +120,7 @@ impl Inflater {
     /// A stream that is corrupt, or that has bytes after its end, is
     /// [`FtError::InvalidData`]. Input that ends mid-stream is fine here: more
     /// may follow, and [`Self::has_ended`] says whether the stream is whole.
-    fn inflate(
+    pub(super) fn inflate(
         &mut self,
         mut input: &[u8],
         mut sink: impl FnMut(&[u8]) -> Result<(), FtError>,
@@ -170,7 +169,7 @@ impl Inflater {
     }
 
     /// Whether the stream's end marker has been seen.
-    const fn has_ended(&self) -> bool {
+    pub(super) const fn has_ended(&self) -> bool {
         self.ended
     }
 }
@@ -178,7 +177,7 @@ impl Inflater {
 /// What a link points at, as its data named it and as far as it could be
 /// checked without the other files.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum LinkSource {
+pub(super) enum LinkSource {
     /// A hard link to the regular file with this `fid`.
     Hard(SafeString),
     /// A symlink to the file with this `fid`, by a path relative to the link.
@@ -191,20 +190,20 @@ enum LinkSource {
 
 /// Where an entry of the session goes, and the metadata it carries.
 #[derive(Debug, Clone)]
-struct Placement {
+pub(super) struct Placement {
     /// The destination as the client named it, normalised lexically. This is
     /// what the user would call the path, and what an absolute symlink holds.
-    lexical: PathBuf,
+    pub(super) lexical: PathBuf,
     /// The destination below its canonical parent directory: where the entry
     /// really is, and what a relative symlink is computed from.
-    canonical: PathBuf,
+    pub(super) canonical: PathBuf,
     /// The permissions and modification time the `file` command gave.
-    metadata: EntryMetadata,
+    pub(super) metadata: EntryMetadata,
 }
 
 /// One file of a send session, by the `fid` the client gave it.
 #[derive(Debug)]
-enum SendFile {
+pub(super) enum SendFile {
     /// A regular file whose destination is checked and whose directories
     /// exist, but whose temporary file is not created until its first data
     /// arrives, so a transfer that names thousands of files holds no
@@ -279,111 +278,13 @@ impl SendFile {
     }
 }
 
-/// One packet of a delta that is not yet fully applied, and whether it is the
-/// last of its file.
-#[derive(Debug)]
-struct HeldPacket {
-    pending: PendingDelta,
-    end: ChunkEnd,
-}
-
-/// The delta being applied to a file's old content.
-///
-/// The old file stays open for as long as the delta is being applied, and is
-/// closed with it; the temporary file the output goes to is the file's
-/// [`StagedFile`], so one staged slot covers both descriptors.
-struct RsyncDelta {
-    applier: DeltaApplier,
-    basis: File,
-    /// The packet being applied, while some of it is left.
-    packet: Option<HeldPacket>,
-}
-
-impl std::fmt::Debug for RsyncDelta {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RsyncDelta")
-            .field("packet", &self.packet)
-            .finish_non_exhaustive()
-    }
-}
-
-/// What one step of applying a delta packet came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DeltaOutcome {
-    /// Work is left in the packet.
-    Pending,
-    /// The packet is fully applied; it was the last of its file or not.
-    Applied(ChunkEnd),
-    /// The file fails with this error.
-    Failed(FtError),
-}
-
-/// The error a failed delta earns. A write or read that failed is the file
-/// system's; everything else is a delta that is not valid for its old file.
-fn delta_error(error: RsyncError) -> FtError {
-    tracing::debug!("OSC 5113 rsync: delta failed: {error}");
-    match error {
-        RsyncError::Io(_) => FtError::WriteFailed,
-        RsyncError::BadHeader
-        | RsyncError::BadEntry
-        | RsyncError::BadOp
-        | RsyncError::BlockOutOfRange
-        | RsyncError::TooLarge
-        | RsyncError::OutputTooLarge
-        | RsyncError::HashMismatch
-        | RsyncError::MissingHash
-        | RsyncError::Truncated => FtError::InvalidDelta,
-    }
-}
-
-impl RsyncDelta {
-    /// Open the old file and start a delta against it. A basis that is no
-    /// longer the file the signature described is a failed write: the delta
-    /// would be applied to something else.
-    fn open(basis: &RsyncBasis) -> Result<Self, FtError> {
-        let file = basis.open(FtError::WriteFailed)?;
-        let applier = DeltaApplier::new(basis.size(), basis.block_size()).map_err(delta_error)?;
-        Ok(Self {
-            applier,
-            basis: file,
-            packet: None,
-        })
-    }
-
-    /// Apply one bounded step (about a megabyte of copying at most) of the
-    /// current packet, writing the output to `staged`.
-    fn step(&mut self, staged: &mut StagedFile) -> DeltaOutcome {
-        let Some(packet) = &mut self.packet else {
-            return DeltaOutcome::Failed(FtError::InvalidData);
-        };
-        let mut sink = |bytes: &[u8]| {
-            staged
-                .write_all(bytes)
-                .map(|_| ())
-                .map_err(|_| RsyncError::Io(std::io::ErrorKind::Other))
-        };
-        match packet
-            .pending
-            .step(&mut self.applier, &mut self.basis, &mut sink)
-        {
-            Ok(DeltaStep::More) => DeltaOutcome::Pending,
-            Ok(DeltaStep::Done) => {
-                let end = packet.end;
-                self.packet = None;
-                DeltaOutcome::Applied(end)
-            }
-            Err(error) => DeltaOutcome::Failed(delta_error(error)),
-        }
-    }
-}
-
 /// One entry of the table: the file, and where it goes when it has a
 /// destination (a file refused at its `file` command has none).
 #[derive(Debug)]
-struct Entry {
-    fid: SafeString,
-    file: SendFile,
-    place: Option<Placement>,
+pub(super) struct Entry {
+    pub(super) fid: SafeString,
+    pub(super) file: SendFile,
+    pub(super) place: Option<Placement>,
 }
 
 /// The files of a session in the order their `file` commands arrived, found
@@ -393,8 +294,8 @@ struct Entry {
 /// files naming one destination end with the later one's content, and replies
 /// come in a fixed order.
 #[derive(Debug, Default)]
-struct FileTable {
-    entries: Vec<Entry>,
+pub(super) struct FileTable {
+    pub(super) entries: Vec<Entry>,
     index: HashMap<SafeString, usize>,
 }
 
@@ -464,7 +365,12 @@ impl FileTable {
 }
 
 /// A `status` reply about file `fid` of session `id`.
-fn file_status(id: &SafeString, fid: &SafeString, status: FtStatus, size: Option<u64>) -> FtReply {
+pub(super) fn file_status(
+    id: &SafeString,
+    fid: &SafeString,
+    status: FtStatus,
+    size: Option<u64>,
+) -> FtReply {
     FtReply::Status {
         id: id.clone(),
         file_id: Some(fid.clone()),
@@ -476,7 +382,7 @@ fn file_status(id: &SafeString, fid: &SafeString, status: FtStatus, size: Option
 }
 
 /// An error reply about file `fid`.
-fn file_error(id: &SafeString, fid: &SafeString, error: FtError) -> FtReply {
+pub(super) fn file_error(id: &SafeString, fid: &SafeString, error: FtError) -> FtReply {
     tracing::debug!("OSC 5113 send: file failed: {error:?}");
     file_status(id, fid, FtStatus::Error(error), None)
 }
@@ -496,7 +402,7 @@ fn session_error(id: &SafeString, error: FtError) -> FtReply {
 
 /// Whether the packet that carries a chunk is the last of its file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ChunkEnd {
+pub(super) enum ChunkEnd {
     /// `ac=data`.
     More,
     /// `ac=end_data`.
@@ -897,108 +803,6 @@ fn stage_chunk(
     }
 }
 
-/// Take one packet of a delta, apply the first bounded step of it, and say how
-/// the file stands.
-///
-/// A compressed delta is one zlib stream across the file's packets; each
-/// packet is inflated whole here (a packet holds at most [`MAX_FT_DATA_BYTES`]
-/// compressed bytes, so at most about a thousand times that: roughly 4 MiB held
-/// at once, which is the bound on this buffer) and the result is applied in
-/// steps. What the first step does not finish stays in the file for
-/// [`SendTransfer::resume`].
-fn delta_chunk(
-    id: &SafeString,
-    fid: &SafeString,
-    staged: StagedFile,
-    mut inflater: Option<Inflater>,
-    mut delta: Box<RsyncDelta>,
-    data: &FtData,
-    end: ChunkEnd,
-) -> (SendFile, Option<FtReply>) {
-    let failed = |error| (SendFile::Failed, Some(file_error(id, fid, error)));
-    let bytes: &[u8] = match data {
-        FtData::Absent => &[],
-        FtData::Bytes(bytes) => bytes,
-        FtData::Invalid => return failed(FtError::InvalidData),
-    };
-    if delta.packet.is_some() {
-        // The session's input is held while a packet is partly applied, so
-        // this is a packet that should not have been delivered.
-        return failed(FtError::ProtocolViolation);
-    }
-    let piece = match inflater.as_mut() {
-        None => bytes.to_vec(),
-        Some(stream) => {
-            let mut plain = Vec::new();
-            let result = stream.inflate(bytes, |step| {
-                plain.extend_from_slice(step);
-                Ok(())
-            });
-            if let Err(error) = result {
-                return failed(error);
-            }
-            plain
-        }
-    };
-    delta.packet = Some(HeldPacket {
-        pending: PendingDelta::new(piece),
-        end,
-    });
-    step_delta(id, fid, staged, inflater, delta)
-}
-
-/// Apply one bounded step of the packet a delta holds, and say how the file
-/// stands: still holding the packet, ready for more, or finished or failed.
-fn step_delta(
-    id: &SafeString,
-    fid: &SafeString,
-    mut staged: StagedFile,
-    inflater: Option<Inflater>,
-    mut delta: Box<RsyncDelta>,
-) -> (SendFile, Option<FtReply>) {
-    let failed = |error| (SendFile::Failed, Some(file_error(id, fid, error)));
-    match delta.step(&mut staged) {
-        DeltaOutcome::Pending => (
-            SendFile::Staged {
-                staged,
-                inflater,
-                delta: Some(delta),
-            },
-            None,
-        ),
-        DeltaOutcome::Failed(error) => failed(error),
-        DeltaOutcome::Applied(ChunkEnd::More) => {
-            let written = staged.written();
-            (
-                SendFile::Staged {
-                    staged,
-                    inflater,
-                    delta: Some(delta),
-                },
-                Some(file_status(id, fid, FtStatus::Progress, Some(written))),
-            )
-        }
-        DeltaOutcome::Applied(ChunkEnd::Last) => {
-            if inflater.as_ref().is_some_and(|stream| !stream.has_ended()) {
-                return failed(FtError::InvalidData);
-            }
-            let RsyncDelta { applier, basis, .. } = *delta;
-            drop(basis);
-            let length = match applier.finish() {
-                Ok(length) => length,
-                Err(error) => return failed(delta_error(error)),
-            };
-            match staged.finish_data() {
-                Ok(staged) => (
-                    SendFile::Finished { staged },
-                    Some(file_status(id, fid, FtStatus::Ok, Some(length))),
-                ),
-                Err(error) => failed(error),
-            }
-        }
-    }
-}
-
 /// Write `bytes` to `staged`, inflating them first when the file is
 /// compressed.
 fn write_chunk(
@@ -1083,236 +887,6 @@ fn collect_target(
                 Err(error) => failed(error),
             }
         }
-    }
-}
-
-/// How many steps of a commit failed. Each step is attempted whatever the
-/// others did, so one bad file does not strand the rest, and the client hears
-/// of any number of failures as one session-level error.
-#[derive(Debug, Default)]
-struct CommitFailures(usize);
-
-impl CommitFailures {
-    /// Note that `step` failed. The reason, an operating-system error kind,
-    /// was logged where it happened.
-    fn note(&mut self, step: &'static str) {
-        self.0 = self.0.saturating_add(1);
-        tracing::debug!("OSC 5113 send: commit step failed: {step}");
-    }
-
-    const fn into_result(self) -> Result<(), FtError> {
-        if self.0 == 0 {
-            Ok(())
-        } else {
-            Err(FtError::CommitFailed)
-        }
-    }
-}
-
-/// What the first step of a commit left on disk, which the later steps work
-/// from.
-#[derive(Debug, Default)]
-struct Landed {
-    /// Every entry that exists now: committed files, directories, and links
-    /// still to be made. Symlinks name their targets from here.
-    places: HashMap<SafeString, Placement>,
-    /// The regular files that were renamed into place, by canonical path.
-    files: HashMap<SafeString, PathBuf>,
-    /// Hard links to make: the link's place and its target's `fid`.
-    hard_links: Vec<(Placement, SafeString)>,
-    /// Symlinks to make.
-    symlinks: Vec<(Placement, LinkSource)>,
-    /// Directories, for their metadata.
-    directories: Vec<Placement>,
-}
-
-/// Carry out `finish`, in this order:
-///
-/// 1. the finished temporary files are renamed onto their destinations, in
-///    arrival order, so the later of two files with one destination wins;
-/// 2. hard links;
-/// 3. symbolic links;
-/// 4. metadata of directories (deepest first) and of symlinks.
-///
-/// A regular file's metadata was already set on its temporary file, and a hard
-/// link shares its target's, so neither is touched again. Files that never
-/// finished are dropped, which deletes their temporary files.
-///
-/// Every step runs even after another failed. Any number of failures is one
-/// [`FtError::CommitFailed`].
-fn commit(
-    table: FileTable,
-    root: Option<&DestinationRoot>,
-    session_symlinks: &mut Vec<PathBuf>,
-) -> Result<(), FtError> {
-    let mut failures = CommitFailures::default();
-    let landed = land_files(table, &mut failures);
-    make_hard_links(&landed, &mut failures);
-    let made = make_symlinks(&landed, session_symlinks, &mut failures);
-    apply_metadata(&landed, &made, root, session_symlinks);
-    failures.into_result()
-}
-
-/// Rename every finished file onto its destination and sort the rest of the
-/// table into what the later steps need.
-fn land_files(table: FileTable, failures: &mut CommitFailures) -> Landed {
-    let mut landed = Landed::default();
-    for Entry { fid, file, place } in table.entries {
-        let Some(place) = place else { continue };
-        match file {
-            SendFile::Finished { staged } => match staged.commit() {
-                Ok(()) => {
-                    landed.files.insert(fid.clone(), place.canonical.clone());
-                    landed.places.insert(fid, place);
-                }
-                Err(_) => failures.note("rename"),
-            },
-            SendFile::Directory => {
-                landed.places.insert(fid, place.clone());
-                landed.directories.push(place);
-            }
-            SendFile::LinkReady {
-                source: LinkSource::Hard(target),
-            } => {
-                landed.places.insert(fid, place.clone());
-                landed.hard_links.push((place, target));
-            }
-            SendFile::LinkReady { source } => {
-                landed.places.insert(fid, place.clone());
-                landed.symlinks.push((place, source));
-            }
-            // Unfinished or failed: dropping it deletes its temporary file.
-            SendFile::Prepared { .. }
-            | SendFile::Staged { .. }
-            | SendFile::Link { .. }
-            | SendFile::Failed => {}
-        }
-    }
-    landed
-}
-
-/// Make the hard links. A link whose target was not renamed into place is not
-/// made. The link replaces what is at its destination and never writes
-/// through it.
-fn make_hard_links(landed: &Landed, failures: &mut CommitFailures) {
-    for (place, target) in &landed.hard_links {
-        let Some(existing) = landed.files.get(target) else {
-            failures.note("hard link target missing");
-            continue;
-        };
-        // Renaming a link over the file it links to leaves a stray link
-        // behind and replaces nothing.
-        if *existing == place.canonical {
-            failures.note("hard link onto its own target");
-            continue;
-        }
-        if replace_with_hard_link(existing, &place.canonical).is_err() {
-            failures.note("hard link");
-        }
-    }
-}
-
-/// Whether the sorted `paths`, which include `path`, hold another path equal
-/// to or below it.
-///
-/// Paths sort component by component, so everything below `path` comes
-/// straight after it.
-fn another_at_or_below(paths: &[&Path], path: &Path) -> bool {
-    let first = paths.partition_point(|other| *other < path);
-    paths
-        .get(first.saturating_add(1))
-        .is_some_and(|other| other.starts_with(path))
-}
-
-/// The paths of every landed entry, sorted, as [`another_at_or_below`] needs.
-fn sorted_paths<'a>(
-    landed: &'a Landed,
-    path_of: impl Fn(&'a Placement) -> &'a Path,
-) -> Vec<&'a Path> {
-    let mut paths: Vec<&Path> = landed.places.values().map(path_of).collect();
-    paths.sort_unstable();
-    paths
-}
-
-/// The path a symlink holds, or `None` when it cannot be worked out.
-fn symlink_target(
-    source: &LinkSource,
-    place: &Placement,
-    places: &HashMap<SafeString, Placement>,
-) -> Option<PathBuf> {
-    match source {
-        LinkSource::Relative(target) => {
-            relative_link_target(place.canonical.parent()?, &places.get(target)?.canonical)
-        }
-        LinkSource::Absolute(target) => Some(places.get(target)?.lexical.clone()),
-        LinkSource::Path(path) => Some(path.clone()),
-        LinkSource::Hard(_) => None,
-    }
-}
-
-/// Make the symbolic links, and record each one made in `session_symlinks`.
-/// Returns the places of the links that were made.
-///
-/// A symlink whose destination is, or contains, the destination of another
-/// entry would redirect where that entry was written, so it is refused: the
-/// entry was already written through the path the symlink would now stand on.
-fn make_symlinks<'a>(
-    landed: &'a Landed,
-    session_symlinks: &mut Vec<PathBuf>,
-    failures: &mut CommitFailures,
-) -> Vec<&'a Placement> {
-    let lexical = sorted_paths(landed, |place| place.lexical.as_path());
-    let canonical = sorted_paths(landed, |place| place.canonical.as_path());
-    let mut made = Vec::new();
-    for (place, source) in &landed.symlinks {
-        if another_at_or_below(&lexical, &place.lexical)
-            || another_at_or_below(&canonical, &place.canonical)
-        {
-            failures.note("symlink over another entry");
-            continue;
-        }
-        let Some(target) = symlink_target(source, place, &landed.places) else {
-            failures.note("symlink target");
-            continue;
-        };
-        if replace_with_symlink(&target, &place.canonical).is_err() {
-            failures.note("symlink");
-            continue;
-        }
-        session_symlinks.push(place.lexical.clone());
-        made.push(place);
-    }
-    made
-}
-
-/// Apply the metadata that is not set on a file's own handle: directories,
-/// deepest first so a directory's mode never stops its contents being set,
-/// and the modification time of the symlinks made. Errors are ignored; a
-/// directory is skipped if it is, or lies below, a symlink this session made.
-fn apply_metadata(
-    landed: &Landed,
-    made: &[&Placement],
-    root: Option<&DestinationRoot>,
-    session_symlinks: &[PathBuf],
-) {
-    for place in made {
-        if let Some(nanos) = place.metadata.mtime {
-            apply_symlink_mtime(&place.canonical, nanos);
-        }
-    }
-    let Some(root) = root else { return };
-    let links: HashSet<&Path> = session_symlinks.iter().map(PathBuf::as_path).collect();
-    let mut directories: Vec<&Placement> = landed.directories.iter().collect();
-    directories.sort_by_key(|place| Reverse(place.lexical.components().count()));
-    for place in directories {
-        if place
-            .lexical
-            .ancestors()
-            .any(|ancestor| links.contains(ancestor))
-        {
-            continue;
-        }
-        apply_directory_metadata(&place.canonical, root, place.metadata);
     }
 }
 
@@ -1430,66 +1004,6 @@ mod tests {
             source(FtFileType::Symlink, "path:a\0b"),
             Err(FtError::UnknownLinkTarget),
             "a NUL"
-        );
-    }
-
-    #[test]
-    fn a_path_below_another_is_found_but_a_longer_sibling_name_is_not() {
-        let mut paths: Vec<&Path> = [
-            "/h/a", "/h/a/b", "/h/a/b/c", "/h/a.txt", "/h/ab", "/h/b", "/h/b/f",
-        ]
-        .map(Path::new)
-        .to_vec();
-        paths.sort_unstable();
-        let below = |path: &str| another_at_or_below(&paths, Path::new(path));
-        assert!(below("/h/a"));
-        assert!(below("/h/a/b"));
-        assert!(!below("/h/a/b/c"), "nothing below the deepest");
-        assert!(!below("/h/a.txt"), "a name that only starts like it");
-        assert!(!below("/h/ab"));
-        assert!(below("/h/b"));
-    }
-
-    #[test]
-    fn a_second_entry_at_the_same_path_counts_as_another() {
-        let mut paths: Vec<&Path> = ["/h/x", "/h/x", "/h/y"].map(Path::new).to_vec();
-        paths.sort_unstable();
-        assert!(another_at_or_below(&paths, Path::new("/h/x")));
-        assert!(!another_at_or_below(&paths, Path::new("/h/y")));
-    }
-
-    #[test]
-    fn symlink_targets_are_worked_out_from_the_files_they_name() {
-        let place = |lexical: &str, canonical: &str| Placement {
-            lexical: PathBuf::from(lexical),
-            canonical: PathBuf::from(canonical),
-            metadata: EntryMetadata::default(),
-        };
-        let mut places = HashMap::new();
-        places.insert(sid("t"), place("/home/u/data/t", "/real/u/data/t"));
-        let link = place("/home/u/links/l", "/real/u/links/l");
-
-        assert_eq!(
-            symlink_target(&LinkSource::Relative(sid("t")), &link, &places),
-            Some(PathBuf::from("../data/t")),
-            "from the directory the link is really in"
-        );
-        assert_eq!(
-            symlink_target(&LinkSource::Absolute(sid("t")), &link, &places),
-            Some(PathBuf::from("/home/u/data/t")),
-            "the path the user would type"
-        );
-        assert_eq!(
-            symlink_target(&LinkSource::Path(PathBuf::from("a/b")), &link, &places),
-            Some(PathBuf::from("a/b"))
-        );
-        assert_eq!(
-            symlink_target(&LinkSource::Relative(sid("missing")), &link, &places),
-            None
-        );
-        assert_eq!(
-            symlink_target(&LinkSource::Hard(sid("t")), &link, &places),
-            None
         );
     }
 

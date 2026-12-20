@@ -28,10 +28,14 @@
 //! carries (an id, a name, data, the bypass password) is ever logged.
 
 mod bypass;
+mod commit;
+mod fs_links;
+mod fs_metadata;
 mod fs_write;
 // Visible outside the crate only to the fuzz harness (through `test-utils`).
 pub mod rsync;
 mod send;
+mod send_rsync;
 mod session;
 
 #[cfg(test)]
