@@ -2408,7 +2408,18 @@ becomes a scheduled `104.CN` entry.
   reset the stall guard when the text moves past a block, so only a real stall drops a glyph.
   Verification: an end-to-end test where a wide character wraps onto a block's lower row and is
   drawn after the block, with the stall-guard tests still passing. Scheduling: before 104.19,
-  with 104.C16.
+  with 104.C16. **Done (2026-12-19).** The guard is reset after a forced wrap past a block, but
+  only `height + 1` times per `insert_clusters` call (`forgive_forced_wrap`). An unconditional
+  reset loops forever on a row that cannot scroll, with a lower block row in the way. A call
+  therefore wraps at most `text.len() + height + 2` times. That covers every legitimate case,
+  because each wrap that scrolls moves the blocks up and off the screen within `height` wraps.
+  Tests:
+  - the reproduction;
+  - 2000 wide characters beside a block in a region that does not scroll, which ends with the
+    block intact.
+
+  Disabling the forgiveness fails the reproduction. Removing the budget makes the worst-case
+  test hang. Ordinary Ir is within +0.3 %.
 - **104.C15 — kitty master changes not tracked anywhere.** Surface: 104.18b (master delta).
   Task 191's stub (`PLAN_VERSION_130_4.md`) lists only bidi and partial draw. These are missing:
   - the rewritten IL rule, which keeps blocks partly scrolled off the screen bottom (conflicts

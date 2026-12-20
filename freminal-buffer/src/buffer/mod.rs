@@ -746,6 +746,29 @@ fn text_col_span(text: &[Cluster], col: usize, wrap_col: usize) -> usize {
     span
 }
 
+/// Stop the wrap that text moved past a block with no room left must take
+/// from counting as a stall.
+///
+/// Moving past a block wraps nothing, so the wrap that follows lands on the
+/// same `start` as the one that brought the text to the block, and
+/// `wrap_unless_stalled` would drop the glyph. That wrap does make progress:
+/// it moves to another row, which the text can use. Each such pass spends one
+/// of `forgiven_wraps`, a budget of one per screen row for the whole
+/// `insert_clusters` call. A wrap that lands on a row it cannot use (a row
+/// kept by a region that does not scroll, with the block still in the way) is
+/// therefore forgiven only that many times before the guard drops the glyph,
+/// and the call wraps at most `text.len() + forgiven_wraps + 1` times.
+fn forgive_forced_wrap(
+    rule: WrapRule,
+    last_wrap_start: &mut Option<usize>,
+    forgiven_wraps: &mut usize,
+) {
+    if rule == WrapRule::Forced && *forgiven_wraps > 0 {
+        *forgiven_wraps = forgiven_wraps.saturating_sub(1);
+        *last_wrap_start = None;
+    }
+}
+
 /// The clusters of `remaining` that drawing over the last columns of a row
 /// (DECAWM off) leaves a trace of, among those no wider than `span`: the last
 /// one, preceded when it is narrow by the last wide one. `None` when nothing is
@@ -1048,6 +1071,10 @@ impl Buffer {
         // `wrap_unless_stalled`.
         let mut last_wrap_start: Option<usize> = None;
 
+        // How many wraps that follow moving past a block are not counted as
+        // stalls; see `forgive_forced_wrap`.
+        let mut forgiven_wraps = self.height.saturating_add(1);
+
         // `Forced` only right after text moved past a block with no room left.
         let mut wrap_rule = WrapRule::Decawm;
 
@@ -1172,6 +1199,7 @@ impl Buffer {
                         start += skip.prefix_len;
                         (col, wrap_rule) =
                             self.resume_past_block(skip, row_idx, text.get(start), wrap_col);
+                        forgive_forced_wrap(wrap_rule, &mut last_wrap_start, &mut forgiven_wraps);
                         continue;
                     }
 

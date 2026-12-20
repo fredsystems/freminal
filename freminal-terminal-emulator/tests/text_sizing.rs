@@ -859,6 +859,49 @@ fn a_wide_character_with_no_room_beside_a_block_goes_past_it_whatever_autowrap_s
 }
 
 #[test]
+fn a_wide_character_that_wraps_onto_a_blocks_lower_row_is_drawn_after_the_block() {
+    let (mut state, _rx) = make_state(4, 5);
+    // A 3 by 3 block at columns 0 to 2; column 3 is free on its rows.
+    feed(&mut state, &osc66("s=3", "a"));
+    // A wide character at column 3 has no room there; the wrap lands on the
+    // block's second row, past which there is no room either, so it goes on to
+    // the first row below the block.
+    feed(&mut state, "\x1b[1;4H\u{3042}");
+    for y in 0..3 {
+        for x in 0..3 {
+            assert_eq!(offset_at(&state, y, x), Some((x, y)), "({y}, {x}) intact");
+        }
+    }
+    assert_eq!(text_at(&state, 3, 0), "\u{3042}", "{:?}", screen(&state));
+    assert_eq!(cursor(&state), (2, 3));
+}
+
+#[test]
+fn wide_text_beside_a_block_on_a_row_that_cannot_scroll_ends_without_looping() {
+    // The cursor is below the bottom margin on the last screen row, where a
+    // wrap lands on the same row: with a block's lower row in the way and no
+    // room beside it, every wrap comes back to the same place. The text must
+    // end, with the block intact and no glyph drawn over it.
+    let (mut state, _rx) = make_state(4, 5);
+    feed(&mut state, "\x1b[4;2H");
+    feed(&mut state, &osc66("s=2", "a"));
+    feed(&mut state, "\x1b[1;2r\x1b[5;4H");
+    feed(&mut state, &"\u{3042}".repeat(2000));
+    for y in 3..5 {
+        for x in 1..3 {
+            assert_eq!(
+                offset_at(&state, y, x),
+                Some((x - 1, y - 3)),
+                "({y}, {x}) intact"
+            );
+        }
+    }
+    // The terminal still works afterwards.
+    feed(&mut state, "\x1b[1;1Hz");
+    assert_eq!(text_at(&state, 0, 0), "z");
+}
+
+#[test]
 fn text_in_the_pending_wrap_state_beside_a_block_is_still_drawn_over_the_last_column() {
     // The block ends one column before the margin: there is nothing to move
     // past, so autowrap off draws over the last column as it always does.
