@@ -630,8 +630,10 @@ fn rep_after_a_late_mark_on_a_placeholder_repeats_the_placeholder_with_its_marks
 
 #[test]
 fn rep_after_a_text_only_widen_repeats_a_narrow_cell() {
-    // The heart sits right of the right margin, so VS16 can only store its
-    // text; the cell stays one column and REP must repeat it as one column.
+    // The heart sits in the column after the right margin, which belongs to the
+    // margin line (it is the pending-wrap column), so VS16 cannot widen it past
+    // the margin and can only store its text; the cell stays one column and REP
+    // must repeat it as one column.
     let (mut state, _rx) = make_state(10);
     state.handle_incoming_data(b"\x1b[1;9H\xe2\x9d\xa4\x1b[?69h\x1b[3;8s\x1b[1;10H");
     state.handle_incoming_data("\u{FE0F}".as_bytes());
@@ -651,6 +653,25 @@ fn rep_after_a_text_only_widen_repeats_a_narrow_cell() {
         "REP wrote one narrow cell"
     );
     assert_eq!(cursor(&state), (10, 0));
+}
+
+#[test]
+fn a_variation_selector_right_of_the_right_margin_widens_the_cell_in_one_write_or_two() {
+    // A cursor right of the right margin has no right margin until the text
+    // wraps, so the heart takes columns 9 and 10 of a 12 column line, whether
+    // VS16 arrives with it or later.
+    let setup = b"\x1b[?69h\x1b[3;8s\x1b[1;10H";
+    let (mut whole, _rx) = make_state(12);
+    whole.handle_incoming_data(setup);
+    whole.handle_incoming_data("\u{2764}\u{FE0F}".as_bytes());
+    let (mut split, _rx) = make_state(12);
+    split.handle_incoming_data(setup);
+    split.handle_incoming_data("\u{2764}".as_bytes());
+    split.handle_incoming_data("\u{FE0F}".as_bytes());
+
+    assert_eq!(row_cells(&whole, 0)[9].1, WideHead, "one write");
+    assert_eq!(row_cells(&split, 0), row_cells(&whole, 0));
+    assert_eq!(cursor(&split), cursor(&whole));
 }
 
 // ── narrow width of U+17D8 ───────────────────────────────────────────────

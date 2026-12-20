@@ -511,11 +511,16 @@ impl Buffer {
     /// [`Self::widen_attached_cell`] and [`Self::widen_attached_block`].
     fn widen_attached(&mut self, prev: PrevCellRef, text: TChar, shape: Widened) -> AttachOutcome {
         let (row_idx, col) = (prev.row, prev.col);
+        // The line the cell was written on: its own column decides, as the
+        // column the write started at decided it for text (see
+        // `wrap_bounds_at`). Anything that wraps lands inside the margins, so
+        // the landing row uses the margin span.
         let (base_wrap_col, base_wrap_start_col) = self.base_wrap_bounds();
+        let (own_wrap_col, own_start_col) = self.wrap_bounds_at(col);
         let (wrap_col, wrap_start_col) = row_wrap_bounds(
             self.row_is_double_width(row_idx),
-            base_wrap_col,
-            base_wrap_start_col,
+            own_wrap_col,
+            own_start_col,
         );
         let limit = wrap_col.min(self.width);
         let Some(target) = self.rows[row_idx].char_at(col) else {

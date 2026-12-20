@@ -1224,8 +1224,9 @@ fn right_of_the_right_margin_without_modes_a_large_count_stops_at_the_left_margi
 
 /// DECLRMM on with margins at columns 2..=7 and a pending wrap at the screen
 /// edge, which only the margins coming back after a write made without them
-/// (VT52 mode turns DECLRMM off and its exit restores it) can produce: writing
-/// with the margins in force never goes right of them.
+/// (VT52 mode turns DECLRMM off and its exit restores it) produces here. With
+/// the margins in force, a write that starts right of them reaches the screen
+/// edge as well, as xterm's does.
 fn pending_wrap_right_of_the_margins() -> Buffer {
     let mut buf = buffer_with_scrollback(30);
     with_margins(&mut buf);

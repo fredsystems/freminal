@@ -263,8 +263,11 @@ impl Buffer {
 
         // Positions of the top-left cell tried since the screen last scrolled.
         let mut tried: HashSet<(usize, usize)> = HashSet::new();
+        // The line as it was where the block started, as text takes it: fixed
+        // until a wrap, which lands inside the margins.
+        let mut line = self.wrap_bounds_at(self.cursor.pos.x);
         loop {
-            let Some(fit) = self.fit_block_top(columns, rows) else {
+            let Some(fit) = self.fit_block_top(columns, rows, &mut line) else {
                 return;
             };
             self.push_missing_insert_row(fit.row_idx, fit.col, fit.wrap_start_col);
@@ -282,7 +285,7 @@ impl Buffer {
                 return;
             }
             *skips_left = skips_left.saturating_sub(1);
-            match self.skip_past_block(top, resume, columns) {
+            match self.skip_past_block(top, resume, columns, &mut line) {
                 None => return,
                 Some(ScreenMotion::Scrolled) => tried.clear(),
                 Some(ScreenMotion::Still) => {}
@@ -294,8 +297,13 @@ impl Buffer {
     /// cursor: where its top row lands, after any wrap or back-up. `None` when
     /// the block is discarded: wider than the line, or on or across a DECDWL or
     /// DECDHL row when taller than one row.
-    fn fit_block_top(&mut self, columns: usize, rows: usize) -> Option<BlockFit> {
-        let (base_wrap_col, base_wrap_start_col) = self.wrap_bounds_at(self.cursor.pos.x);
+    fn fit_block_top(
+        &mut self,
+        columns: usize,
+        rows: usize,
+        line: &mut (usize, usize),
+    ) -> Option<BlockFit> {
+        let (base_wrap_col, base_wrap_start_col) = *line;
         let mut row_idx = self.cursor.pos.y;
         let mut col = self.cursor.pos.x;
         let on_double_width = self.row_is_double_width(row_idx);
@@ -316,8 +324,9 @@ impl Buffer {
             } else {
                 // Wrap only if the block fits the row the wrap lands on, so a
                 // block no row can hold adds no blank line.
+                let (margin_col, margin_start_col) = self.base_wrap_bounds();
                 let landing_span =
-                    self.landing_row_span_for_wrap(row_idx, base_wrap_col, base_wrap_start_col);
+                    self.landing_row_span_for_wrap(row_idx, margin_col, margin_start_col);
                 if columns > landing_span {
                     return None;
                 }
@@ -329,6 +338,7 @@ impl Buffer {
                 }
                 row_idx = self.advance_row_for_wrap(row_idx, wrap_start_col);
                 col = wrap_start_col;
+                *line = self.base_wrap_bounds();
             }
         }
         Some(BlockFit {
@@ -460,10 +470,11 @@ impl Buffer {
         row_idx: usize,
         resume: usize,
         columns: usize,
+        line: &mut (usize, usize),
     ) -> Option<ScreenMotion> {
         self.cursor.pos.x = resume;
         self.cursor.pos.y = row_idx;
-        let (base_wrap_col, base_wrap_start_col) = self.wrap_bounds_at(self.cursor.pos.x);
+        let (base_wrap_col, base_wrap_start_col) = *line;
         let (wrap_col, wrap_start_col) = row_wrap_bounds(
             self.row_is_double_width(row_idx),
             base_wrap_col,
@@ -472,8 +483,8 @@ impl Buffer {
         if resume + columns <= wrap_col.min(self.width) {
             return Some(ScreenMotion::Still);
         }
-        let landing_span =
-            self.landing_row_span_for_wrap(row_idx, base_wrap_col, base_wrap_start_col);
+        let (margin_col, margin_start_col) = self.base_wrap_bounds();
+        let landing_span = self.landing_row_span_for_wrap(row_idx, margin_col, margin_start_col);
         if columns > landing_span {
             return None;
         }
@@ -484,6 +495,7 @@ impl Buffer {
             WrapLanding::Existing(_) => ScreenMotion::Still,
         };
         self.advance_row_for_wrap(row_idx, wrap_start_col);
+        *line = self.base_wrap_bounds();
         Some(motion)
     }
 
@@ -808,11 +820,13 @@ impl Buffer {
     /// Erase the blocks a scroll of the rows `first..=last` by `count` lines
     /// would tear, before the scroll (SU, SD, LF, IND, RI, a wrap at the
     /// bottom margin). A scroll up of the whole screen is left alone, and the
-    /// two ways it happens differ: LF, IND and a wrap at the bottom push the
-    /// top row into the scrollback, so a block that reaches it is kept whole
-    /// (its top rows in the scrollback, the rest on the screen). SU drops the
-    /// top row without keeping it, so a block that reaches it keeps only its
-    /// lower rows, as it does when scrollback eviction removes its top row.
+    /// two ways it happens differ: on the primary screen LF, IND and a wrap at
+    /// the bottom push the top row into the scrollback, so a block that reaches
+    /// it is kept whole (its top rows in the scrollback, the rest on the
+    /// screen). SU drops the top row without keeping it, so a block that
+    /// reaches it keeps only its lower rows, as it does when scrollback
+    /// eviction removes its top row. The alternate screen has no scrollback, so
+    /// there LF drops the top row as SU does.
     #[inline]
     pub(in crate::buffer) fn erase_blocks_torn_by_scroll(
         &mut self,
@@ -1540,6 +1554,18 @@ mod tests {
                 .all(|geometry| geometry.dy() == 0),
             "the top row went into the scrollback"
         );
+    }
+
+    #[test]
+    fn a_line_feed_at_the_bottom_of_the_alternate_screen_drops_the_top_row_of_a_block() {
+        let mut buf = Buffer::new(20, 4);
+        buf.switch_to_alternate();
+        buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
+        buf.set_cursor_pos(Some(0), Some(3));
+        buf.handle_lf();
+        let kept = geometries(&buf);
+        assert_eq!(kept.len(), 2, "only the lower row of the block is left");
+        assert!(kept.iter().all(|geometry| geometry.dy() == 1));
     }
 
     #[test]

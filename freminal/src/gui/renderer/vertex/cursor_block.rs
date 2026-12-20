@@ -23,6 +23,8 @@ use freminal_common::buffer_states::multicell_span::MulticellSpan;
 use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
+use crate::gui::terminal::coords::visible_window_start_for;
+
 /// A block's rectangle in cells, relative to the cell the cursor is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CursorBlockExtent {
@@ -72,7 +74,7 @@ pub fn cursor_block_extent(
 /// `row_number_at(total_rows - term_height + cursor y)`.
 #[must_use]
 pub fn snapshot_cursor_block(snap: &TerminalSnapshot) -> Option<CursorBlockExtent> {
-    let live_start = snap.total_rows.saturating_sub(snap.term_height);
+    let live_start = visible_window_start_for(snap, 0);
     cursor_block_extent(
         snap.multicells(),
         snap.row_number_at(live_start.saturating_add(snap.cursor_pos.y)),

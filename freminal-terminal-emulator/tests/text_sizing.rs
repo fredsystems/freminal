@@ -935,6 +935,48 @@ fn a_block_right_of_the_right_margin_that_fits_stays_on_the_line() {
 }
 
 #[test]
+fn a_block_moved_past_one_that_ends_right_of_the_margin_keeps_the_margin_line() {
+    // The line is fixed where the block started, as it is for text: moving past
+    // a block that ends right of the right margin does not turn the margin line
+    // into the whole screen, so the block wraps to the left margin.
+    let (mut state, _rx) = make_state(20, 6);
+    feed(&mut state, "\x1b[1;8H");
+    feed(&mut state, &osc66("s=2", "a"));
+    feed(&mut state, "\x1b[?69h\x1b[4;8s\x1b[1;7H");
+    feed(&mut state, &osc66("s=2", "b"));
+    assert_eq!(text_at(&state, 0, 9), " ", "not placed right of the margin");
+    assert_eq!(text_at(&state, 1, 3), "b");
+    assert_eq!(block_at(&state, 1, 3), Some((0, 2)));
+}
+
+// A pending wrap at the right margin is stored as the cursor being in the
+// column after the margin, so a cursor moved there by CUP cannot be told apart
+// from it. Both wrap, where xterm (`cur_col > rmargin`) would print in that
+// column. These two tests pin freminal's behaviour, not xterm's.
+
+#[test]
+fn text_written_in_the_column_after_the_right_margin_wraps_as_a_pending_wrap_does() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, "\x1b[?69h\x1b[4;5s\x1b[1;6Ha");
+    assert_eq!(text_at(&state, 0, 5), " ", "nothing printed in that column");
+    assert_eq!(text_at(&state, 1, 3), "a", "wrapped to the left margin");
+    assert_eq!(cursor(&state), (4, 1));
+}
+
+#[test]
+fn a_block_written_in_the_column_after_the_right_margin_wraps_as_a_pending_wrap_does() {
+    let (mut state, _rx) = make_state(20, 4);
+    feed(&mut state, "\x1b[?69h\x1b[4;5s\x1b[1;6H");
+    feed(&mut state, &osc66("w=1", "a"));
+    assert_eq!(block_at(&state, 0, 5), None, "nothing drawn in that column");
+    assert_eq!(
+        block_at(&state, 1, 3),
+        Some((0, 1)),
+        "wrapped to the left margin"
+    );
+}
+
+#[test]
 fn a_block_left_of_the_left_margin_is_held_to_the_margin_span() {
     // Margins at columns 3 and 4: the right margin applies from column 0, so a
     // block three columns wide is wider than the line and is dropped, where one

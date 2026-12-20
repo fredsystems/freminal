@@ -90,6 +90,12 @@ pub(super) fn push_run_decorations(
     let stroke = frame.stroke_size * layout.y_scale;
 
     let col_end = run.col_start + run_col_count(run);
+    // A run that owns no columns (a block's text split across font faces gives
+    // every run but the last none) has nothing to draw: the run that ends the
+    // text draws the decoration across the block.
+    if col_end == run.col_start {
+        return;
+    }
     let x0 = gl_f32(run.col_start) * gl_f32_u32(cell_width) * scale;
     let x1 = gl_f32(col_end) * gl_f32_u32(cell_width) * scale;
 

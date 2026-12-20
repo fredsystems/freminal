@@ -2618,6 +2618,67 @@ mod tests {
     }
 
     #[test]
+    fn a_block_split_over_runs_draws_its_underline_and_strikethrough_once() {
+        use crate::gui::font_manager::FaceId;
+        use crate::gui::shaping::{BlockPlacement, ShapedBlock};
+        use freminal_common::buffer_states::text_sizing::TextSizing;
+
+        let mut flags = FontDecorationFlags::empty();
+        flags.insert(FontDecorations::Underline);
+        flags.insert(FontDecorations::Strikethrough);
+        let run = |trailing_columns: usize| {
+            let block = ShapedBlock {
+                placement: BlockPlacement {
+                    sizing: TextSizing::default(),
+                    columns: 2,
+                    dy: 0,
+                    offset_columns: 0,
+                    trailing_columns,
+                },
+                size_px: 16,
+                natural_columns: 2,
+            };
+            ShapedRun {
+                glyphs: vec![ShapedGlyph {
+                    glyph_id: 36,
+                    x_px: 0.0,
+                    y_offset: 0.0,
+                    face_id: FaceId::PrimaryRegular,
+                    is_color: false,
+                    cell_width: 1,
+                    source_char: '\0',
+                }],
+                col_start: 0,
+                style: crate::gui::font_manager::GlyphStyle::new(false, false),
+                font_weight: FontWeight::Normal,
+                font_decorations: flags,
+                colors: default_colors(),
+                url: None,
+                blink: BlinkState::None,
+                block: Some(block),
+            }
+        };
+        let line = Arc::new(ShapedLine {
+            runs: vec![run(1), run(0)],
+            line_width: LineWidth::Normal,
+        });
+        let (_bg, deco) = bg_instances_test(
+            &[line],
+            8,
+            16,
+            false,
+            false,
+            CursorPos::default(),
+            &CursorVisualStyle::BlockCursorSteady,
+        );
+        assert_eq!(
+            deco.len(),
+            2 * VERTS_PER_QUAD * DECO_VERTEX_FLOATS,
+            "one underline and one strikethrough quad, none for the run that owns no columns"
+        );
+    }
+
+    #[test]
     fn bg_instances_strikethrough_adds_deco_quad() {
         let mut strikethrough_flags = FontDecorationFlags::empty();
         strikethrough_flags.insert(FontDecorations::Strikethrough);
