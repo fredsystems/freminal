@@ -41,10 +41,6 @@ use twox_hash::{XxHash3_64, XxHash3_128};
 ///
 /// A parsed signature is held in memory, one 20-byte entry per block, so this
 /// bounds that table. A delta is streamed and has no such limit.
-#[cfg_attr(
-    not(any(test, feature = "test-utils")),
-    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
-)]
 pub const MAX_FT_RSYNC_STREAM_BYTES: u64 = 64 * 1024 * 1024;
 
 /// How many times the old file's size an applied delta may copy out of it,
@@ -73,17 +69,9 @@ pub const MAX_RSYNC_BLOCK_SIZE: u32 = 1024 * 1024;
 pub const UNKNOWN_SIZE_BLOCK_SIZE: u32 = 6144;
 
 /// The length of a signature header.
-#[cfg_attr(
-    not(any(test, feature = "test-utils")),
-    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
-)]
 const SIGNATURE_HEADER_LEN: usize = 12;
 
 /// The length of one signature entry: index, weak hash, strong hash.
-#[cfg_attr(
-    not(any(test, feature = "test-utils")),
-    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
-)]
 const SIGNATURE_ENTRY_LEN: usize = 20;
 
 /// The length of the `Hash` operation's digest (XXH3-128).
@@ -91,26 +79,14 @@ const DIGEST_LEN: usize = 16;
 
 /// The most literal bytes one `Data` operation carries when generating a
 /// delta. Keeps the generator's memory independent of the file's size.
-#[cfg_attr(
-    not(any(test, feature = "test-utils")),
-    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
-)]
 const MAX_DATA_RUN: usize = 64 * 1024;
 
 /// The size of the generator's read buffer.
-#[cfg_attr(
-    not(any(test, feature = "test-utils")),
-    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
-)]
 const READ_BUFFER_LEN: usize = 64 * 1024;
 
 /// The most source bytes one [`DeltaGenerator::fill`] call examines before it
 /// returns, whether or not it produced output. A source that matches the
 /// basis entirely produces almost no output, so output alone cannot pace it.
-#[cfg_attr(
-    not(any(test, feature = "test-utils")),
-    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
-)]
 const MAX_INPUT_PER_FILL: usize = 1024 * 1024;
 
 /// The most bytes one [`DeltaApplier::feed`] call copies out of the basis
@@ -138,10 +114,6 @@ pub enum RsyncError {
     BadHeader,
     /// A signature entry is out of order.
     #[error("invalid signature entry")]
-    #[cfg_attr(
-        not(any(test, feature = "test-utils")),
-        expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
-    )]
     BadEntry,
     /// A delta operation is unknown or malformed.
     #[error("invalid delta operation")]
@@ -267,10 +239,6 @@ impl WeakHash {
     }
 
     /// Remove the first byte of the window, `byte`.
-    #[cfg_attr(
-        not(any(test, feature = "test-utils")),
-        expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
-    )]
     fn pop_front(&mut self, byte: u8) {
         self.a = self.a.wrapping_sub(u32::from(byte));
         self.b = self.b.wrapping_sub(self.len.wrapping_mul(u32::from(byte)));
@@ -408,10 +376,6 @@ impl<R: Read> SignatureWriter<R> {
 
 /// A parsed signature: what the other side's file looks like, block by block.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    not(any(test, feature = "test-utils")),
-    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
-)]
 pub struct Signature {
     block_size: u32,
     /// `(weak, index)` for every block, sorted, so the candidates for a weak
@@ -421,10 +385,6 @@ pub struct Signature {
     strong: Vec<u64>,
 }
 
-#[cfg_attr(
-    not(any(test, feature = "test-utils")),
-    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
-)]
 impl Signature {
     /// The block size the signature was made with.
     #[must_use]
@@ -432,7 +392,8 @@ impl Signature {
         self.block_size
     }
 
-    /// How many blocks the signed file has.
+    /// How many blocks the signed file has. Compiled only for tests.
+    #[cfg(any(test, feature = "test-utils"))]
     #[must_use]
     pub fn block_count(&self) -> u64 {
         len_u64(self.strong.len())
@@ -462,10 +423,6 @@ impl Signature {
 
 /// Accumulates a signature fed in pieces of any size.
 #[derive(Debug)]
-#[cfg_attr(
-    not(any(test, feature = "test-utils")),
-    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
-)]
 pub struct SignatureParser {
     cap: u64,
     consumed: u64,
@@ -482,10 +439,6 @@ impl Default for SignatureParser {
     }
 }
 
-#[cfg_attr(
-    not(any(test, feature = "test-utils")),
-    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
-)]
 impl SignatureParser {
     /// A parser that accepts [`MAX_FT_RSYNC_STREAM_BYTES`].
     #[must_use]
@@ -586,10 +539,6 @@ impl SignatureParser {
 
 /// Where a [`DeltaGenerator`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(any(test, feature = "test-utils")),
-    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
-)]
 enum GeneratorStage {
     Scanning,
     Finished,
@@ -597,10 +546,6 @@ enum GeneratorStage {
 
 /// Whether the generator's reader has been read to its end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(any(test, feature = "test-utils")),
-    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
-)]
 enum SourceState {
     Open,
     Drained,
@@ -608,10 +553,6 @@ enum SourceState {
 
 /// Consecutive basis blocks waiting to be written as one operation.
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(
-    not(any(test, feature = "test-utils")),
-    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
-)]
 struct BlockRun {
     start: u64,
     /// Blocks after the first.
@@ -625,10 +566,6 @@ struct BlockRun {
 /// rolling weak hash; a weak match is confirmed with the strong hash. Bytes
 /// that leave the window unmatched become literal `Data`. Memory is a block
 /// size, a literal run and a read buffer, whatever the size of the file.
-#[cfg_attr(
-    not(any(test, feature = "test-utils")),
-    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
-)]
 pub struct DeltaGenerator<R: Read> {
     signature: Signature,
     source: R,
@@ -644,12 +581,10 @@ pub struct DeltaGenerator<R: Read> {
     run: Option<BlockRun>,
     digest: XxHash3_128,
     stage: GeneratorStage,
+    /// Bytes of the source read so far.
+    input_read: u64,
 }
 
-#[cfg_attr(
-    not(any(test, feature = "test-utils")),
-    expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
-)]
 impl<R: Read> DeltaGenerator<R> {
     /// A generator that reads `source` against `signature`.
     ///
@@ -674,7 +609,14 @@ impl<R: Read> DeltaGenerator<R> {
             run: None,
             digest: XxHash3_128::new(),
             stage: GeneratorStage::Scanning,
+            input_read: 0,
         })
+    }
+
+    /// How many bytes of the source have been read and hashed so far.
+    #[must_use]
+    pub const fn input_read(&self) -> u64 {
+        self.input_read
     }
 
     /// Append operations to `out` until at least `budget` bytes were added,
@@ -720,6 +662,7 @@ impl<R: Read> DeltaGenerator<R> {
                 .write(self.read_buf.get(..n).unwrap_or_default());
             self.read_pos = 0;
             self.read_len = n;
+            self.input_read = self.input_read.saturating_add(len_u64(n));
         }
         let byte = self.read_buf.get(self.read_pos).copied();
         self.read_pos += 1;
@@ -1067,10 +1010,10 @@ impl DeltaApplier {
     /// # Errors
     ///
     /// As [`DeltaApplier::feed`].
-    #[cfg_attr(
-        not(any(test, feature = "test-utils")),
-        expect(dead_code, reason = "TODO(102.17): the receive direction uses it")
-    )]
+    ///
+    /// Compiled only for tests: the session feeds in bounded steps with
+    /// [`Self::feed`].
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn feed_all<B, S>(
         &mut self,
         bytes: &[u8],

@@ -2925,6 +2925,22 @@ listed below.
   exposes no (device, inode): the kind is re-checked, but a swap between the check and the open
   is not caught there. Callgrind: no ordinary path above `a16fc390` (`default_modes` −2.0%,
   `osc` −0.8%, `reply` −0.9%, the rest ±0.02%).
+- **Done (2026-12-19, 102.17).** A data request with `tt=rsync` for a listed regular file
+  becomes a data job that collects the client's signature (`data` packets and a bare
+  `end_data`, routed to the job by `fid` wherever it waits); a symlink with `tt=rsync` is
+  `EPERM:Path not allowed`. Errors:
+  - over the cap is `EINVAL:Signature too large`;
+  - a malformed signature is `EINVAL:Invalid data`.
+
+  The 64 MiB cap (`MAX_FT_RSYNC_STREAM_BYTES`, Q102.5) applies to all signatures a session
+  holds together, so many waiting requests cannot each hold 64 MiB. A job at the front without
+  its whole signature returns `Waiting`, and everything behind it waits, keeping one file at a
+  time in request order. Once complete, the file is opened with the plain path's safe open and
+  identity check, and the delta goes out in packets of at most 4,096 bytes. With `zip=zlib` the
+  delta alone is one zlib stream (R102.23). Input is bounded at about 1 MiB per pump. Every
+  `TODO(102.17)` expectation in `rsync.rs` is gone; `Signature::block_count` and
+  `DeltaApplier::feed_all` are test-only, like `fill`. Fuzz replay passes. Callgrind against
+  `a16fc390`: `default_modes` −2.5%, `osc` −0.9%, `reply` −1.1%, the rest ±0.02%.
 
 ### 102.17 — Receive direction: rsync wiring
 

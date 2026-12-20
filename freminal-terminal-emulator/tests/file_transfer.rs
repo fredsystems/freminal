@@ -4392,7 +4392,6 @@ mod receive_data {
 
     const PATH_REFUSED: &str = "EPERM:Path not allowed";
     const DUPLICATE: &str = "EINVAL:Duplicate file id";
-    const INVALID_DELTA: &str = "EINVAL:Invalid delta";
     const READ_FAILED: &str = "EIO:Could not read";
     const INVALID_NAME: &str = "EINVAL:Invalid file name";
     const CHUNK: usize = 4096;
@@ -4876,15 +4875,6 @@ mod receive_data {
         assert_silent(&mut rig, "nothing to answer a request that has no fid");
     }
 
-    #[test]
-    fn an_rsync_request_is_not_served_yet() {
-        let mut rig = listed(0, |tree| write_file(&tree.join("a"), b"x"));
-
-        let got = fetch(&mut rig, "d1", "tree/a", ";tt=rsync");
-
-        assert_refused(&got, "d1", INVALID_DELTA);
-    }
-
     // ── one file at a time ──────────────────────────────────────────────────
 
     #[test]
@@ -5126,5 +5116,752 @@ mod receive_data {
             );
         }
         assert!(log_capture::warnings(&events).is_empty(), "{events:?}");
+    }
+
+    // ── a delta against the client's signature ──────────────────────────────
+
+    mod delta {
+        use freminal_terminal_emulator::terminal_handler::rsync::{
+            DeltaApplier, Progress, SignatureWriter, default_block_size,
+        };
+
+        use super::*;
+
+        const TOO_LARGE: &str = "EINVAL:Signature too large";
+        const INVALID_DATA: &str = "EINVAL:Invalid data";
+        /// The cap the tests that cross it run with. The real cap is 64 MiB,
+        /// which takes seconds to send through the parser.
+        const TEST_CAP: usize = 1 << 20;
+
+        fn length(bytes: &[u8]) -> u64 {
+            u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+        }
+
+        /// The signature of `old`, as the client would send it.
+        fn signature_of(old: &[u8]) -> Vec<u8> {
+            let mut writer = SignatureWriter::new(
+                std::io::Cursor::new(old.to_vec()),
+                default_block_size(length(old)),
+            )
+            .unwrap_or_else(|error| panic!("signature writer: {error}"));
+            let mut out = Vec::new();
+            loop {
+                match writer.fill(&mut out, 1 << 20) {
+                    Ok(Progress::More) => {}
+                    Ok(Progress::Done) => return out,
+                    Err(error) => panic!("signature: {error}"),
+                }
+            }
+        }
+
+        /// `old` with a stretch overwritten and a tail added: what the
+        /// terminal's file looks like when the client's copy is out of date.
+        fn changed(old: &[u8]) -> Vec<u8> {
+            let mut new = old.to_vec();
+            let middle = new.len() / 2;
+            new[middle..middle + 100].fill(0xAA);
+            new.extend_from_slice(b"a tail that was not there");
+            new
+        }
+
+        /// What the client makes of `delta` applied to its file `old`.
+        fn apply(old: &[u8], delta: &[u8]) -> Vec<u8> {
+            let mut applier = DeltaApplier::new(length(old), default_block_size(length(old)))
+                .unwrap_or_else(|error| panic!("applier: {error}"));
+            let mut basis = std::io::Cursor::new(old.to_vec());
+            let mut out = Vec::new();
+            applier
+                .feed_all(delta, &mut basis, &mut |bytes: &[u8]| {
+                    out.extend_from_slice(bytes);
+                    Ok(())
+                })
+                .unwrap_or_else(|error| panic!("apply: {error}"));
+            applier
+                .finish()
+                .unwrap_or_else(|error| panic!("finish: {error}"));
+            out
+        }
+
+        /// The signature as `data` packets of `piece` bytes and a bare
+        /// `end_data`.
+        fn send_signature(rig: &mut Rig, fid: &str, signature: &[u8], piece: usize) {
+            for chunk in signature.chunks(piece) {
+                rig.feed(&data("r1", fid, chunk));
+            }
+            rig.feed(&end_data("r1", fid, &[]));
+        }
+
+        /// The delta carried by `got`, which must be one file's packets in the
+        /// shape the protocol asks for.
+        fn delta_of(got: &[Packet], fid: &str) -> Vec<u8> {
+            assert!(!got.is_empty(), "a delta has at least its hash");
+            assert!(got.iter().all(|p| p.fid == fid));
+            assert!(got.iter().all(|p| p.bytes.len() <= CHUNK));
+            let (last, earlier) = got.split_last().unwrap_or_else(|| panic!("packets"));
+            assert!(last.last, "the last packet is end_data");
+            assert!(earlier.iter().all(|p| !p.last), "and only the last");
+            got.iter().flat_map(|p| p.bytes.iter().copied()).collect()
+        }
+
+        /// A listed rig, as [`listed`], whose sessions hold at most `cap`
+        /// bytes of signature in all.
+        fn listed_capped(cap: usize, build: impl FnOnce(&Path)) -> Rig {
+            let mut rig = Rig::asking();
+            rig.state
+                .handler
+                .set_file_transfer_signature_cap(u64::try_from(cap).unwrap_or(u64::MAX));
+            let tree = rig.home().join("tree");
+            fs::create_dir(&tree).unwrap_or_else(|error| panic!("dir: {error}"));
+            build(&tree);
+            let _ = start(&mut rig, "r1", 0, &["~/tree"]);
+            rig
+        }
+
+        /// A signature stream of at least `len` bytes that parses: a header
+        /// and entries in order.
+        fn long_signature(len: usize) -> Vec<u8> {
+            let mut out = Vec::with_capacity(len + 20);
+            out.extend_from_slice(&[0; 8]);
+            out.extend_from_slice(&1_u32.to_le_bytes());
+            let mut index = 0_u64;
+            while out.len() < len {
+                out.extend_from_slice(&index.to_le_bytes());
+                out.extend_from_slice(&[0; 12]);
+                index += 1;
+            }
+            out
+        }
+
+        // ── the round trip ──────────────────────────────────────────────────
+
+        #[test]
+        fn a_delta_is_sent_once_the_signature_has_arrived_and_updates_the_clients_file() {
+            let old = noise(300_000);
+            let new = changed(&old);
+            let mut rig = listed(0, |tree| write_file(&tree.join("a"), &new));
+
+            request(&mut rig, "d1", "tree/a", ";tt=rsync");
+            assert_eq!(
+                rig.replies(),
+                Vec::<Vec<u8>>::new(),
+                "nothing is sent before the signature"
+            );
+            send_signature(&mut rig, "d1", &signature_of(&old), 1000);
+            let got = packets(&rig.replies());
+
+            let delta = delta_of(&got, "d1");
+            assert!(
+                delta.len() < new.len() / 4,
+                "{} bytes of delta",
+                delta.len()
+            );
+            assert_eq!(apply(&old, &delta), new);
+        }
+
+        #[test]
+        fn the_last_bytes_of_the_signature_may_ride_on_end_data() {
+            let old = noise(50_000);
+            let new = changed(&old);
+            let mut rig = listed(0, |tree| write_file(&tree.join("a"), &new));
+            request(&mut rig, "d1", "tree/a", ";tt=rsync");
+
+            let signature = signature_of(&old);
+            let (head, tail) = signature.split_at(signature.len() - 7);
+            for chunk in head.chunks(4096) {
+                rig.feed(&data("r1", "d1", chunk));
+            }
+            rig.feed(&end_data("r1", "d1", tail));
+
+            let delta = delta_of(&packets(&rig.replies()), "d1");
+            assert_eq!(apply(&old, &delta), new);
+        }
+
+        #[test]
+        fn a_compressed_delta_is_one_zlib_stream_across_its_packets() {
+            let old = noise(300_000);
+            let new = changed(&old);
+            let mut rig = listed(0, |tree| write_file(&tree.join("a"), &new));
+            request(&mut rig, "d1", "tree/a", ";tt=rsync;zip=zlib");
+
+            send_signature(&mut rig, "d1", &signature_of(&old), 4096);
+            let got = packets(&rig.replies());
+
+            let compressed = delta_of(&got, "d1");
+            assert_eq!(compressed.first(), Some(&0x78), "RFC 1950 header");
+            let delta = inflate(&compressed).expect("a whole zlib stream");
+            assert_eq!(apply(&old, &delta), new);
+        }
+
+        #[test]
+        fn a_compressed_delta_that_needs_many_packets_arrives_whole() {
+            // Nothing in common, so the delta is the file itself and does not
+            // compress.
+            let old = noise(20_000);
+            let new = noise(200_000)[1000..].to_vec();
+            let mut rig = listed(0, |tree| write_file(&tree.join("a"), &new));
+            request(&mut rig, "d1", "tree/a", ";tt=rsync;zip=zlib");
+
+            send_signature(&mut rig, "d1", &signature_of(&old), 4096);
+            let got = packets(&rig.replies());
+
+            assert!(got.len() > 20, "{} packets", got.len());
+            let delta = inflate(&delta_of(&got, "d1")).expect("a whole zlib stream");
+            assert_eq!(apply(&old, &delta), new);
+        }
+
+        #[test]
+        fn a_client_that_already_has_the_file_gets_a_tiny_delta() {
+            let content = noise(300_000);
+            let mut rig = listed(0, |tree| write_file(&tree.join("a"), &content));
+            request(&mut rig, "d1", "tree/a", ";tt=rsync");
+
+            send_signature(&mut rig, "d1", &signature_of(&content), 4096);
+            let got = packets(&rig.replies());
+
+            let delta = delta_of(&got, "d1");
+            assert_eq!(got.len(), 1, "one packet");
+            assert!(delta.len() < 64, "{} bytes of delta", delta.len());
+            assert_eq!(apply(&content, &delta), content);
+        }
+
+        #[test]
+        fn a_client_with_an_empty_file_is_sent_all_of_it() {
+            let new = noise(10_000);
+            let mut rig = listed(0, |tree| write_file(&tree.join("a"), &new));
+            request(&mut rig, "d1", "tree/a", ";tt=rsync");
+
+            send_signature(&mut rig, "d1", &signature_of(b""), 4096);
+
+            let delta = delta_of(&packets(&rig.replies()), "d1");
+            assert_eq!(apply(b"", &delta), new);
+        }
+
+        #[test]
+        fn an_empty_local_file_is_a_delta_that_makes_an_empty_file() {
+            let old = noise(10_000);
+            let mut rig = listed(0, |tree| write_file(&tree.join("a"), b""));
+            request(&mut rig, "d1", "tree/a", ";tt=rsync");
+
+            send_signature(&mut rig, "d1", &signature_of(&old), 4096);
+
+            let delta = delta_of(&packets(&rig.replies()), "d1");
+            assert_eq!(apply(&old, &delta), b"");
+        }
+
+        // ── order ───────────────────────────────────────────────────────────
+
+        #[test]
+        fn a_request_waiting_for_its_signature_holds_the_requests_behind_it() {
+            let old = noise(40_000);
+            let new = changed(&old);
+            let mut rig = listed(0, |tree| {
+                write_file(&tree.join("a"), &new);
+                write_file(&tree.join("b"), b"plain file");
+            });
+            request(&mut rig, "d1", "tree/a", ";tt=rsync");
+            request(&mut rig, "d2", "tree/b", "");
+            assert_eq!(
+                rig.replies(),
+                Vec::<Vec<u8>>::new(),
+                "the second file waits for the first"
+            );
+
+            send_signature(&mut rig, "d1", &signature_of(&old), 4096);
+            let got = packets(&rig.replies());
+
+            let order: Vec<&str> = got.iter().map(|p| p.fid.as_str()).collect();
+            let first = order.iter().take_while(|fid| **fid == "d1").count();
+            assert!(first >= 1);
+            assert_eq!(&order[first..], ["d2"], "served in the order asked");
+            let delta: Vec<u8> = got[..first]
+                .iter()
+                .flat_map(|p| p.bytes.iter().copied())
+                .collect();
+            assert!(got[first - 1].last, "the delta ends before the next file");
+            assert_eq!(apply(&old, &delta), new);
+            assert_eq!(got[first].bytes, b"plain file");
+        }
+
+        #[test]
+        fn a_signature_may_arrive_while_an_earlier_file_is_still_being_sent() {
+            let old = noise(40_000);
+            let new = changed(&old);
+            let big = noise(5 * CHUNK);
+            let mut rig = listed(0, |tree| {
+                write_file(&tree.join("big"), &big);
+                write_file(&tree.join("a"), &new);
+            });
+            request(&mut rig, "d1", "tree/big", "");
+            request(&mut rig, "d2", "tree/a", ";tt=rsync");
+            // The signature comes before the first file has gone out.
+            send_signature(&mut rig, "d2", &signature_of(&old), 4096);
+
+            let got = packets(&rig.replies());
+
+            assert_eq!(got.iter().filter(|p| p.fid == "d1").count(), 5);
+            assert!(
+                got.iter().take(5).all(|p| p.fid == "d1"),
+                "the first file goes first"
+            );
+            let delta = delta_of(&got[5..], "d2");
+            assert_eq!(apply(&old, &delta), new);
+        }
+
+        #[test]
+        fn two_deltas_are_served_one_after_the_other() {
+            let old_a = noise(30_000);
+            let new_a = changed(&old_a);
+            let old_b = noise(20_000);
+            let new_b = changed(&old_b);
+            let mut rig = listed(0, |tree| {
+                write_file(&tree.join("a"), &new_a);
+                write_file(&tree.join("b"), &new_b);
+            });
+            request(&mut rig, "d1", "tree/a", ";tt=rsync");
+            request(&mut rig, "d2", "tree/b", ";tt=rsync");
+            // The later request's signature comes first.
+            send_signature(&mut rig, "d2", &signature_of(&old_b), 4096);
+            assert_eq!(rig.replies(), Vec::<Vec<u8>>::new(), "d1 is still first");
+            send_signature(&mut rig, "d1", &signature_of(&old_a), 4096);
+
+            let got = packets(&rig.replies());
+
+            let split = got.iter().position(|p| p.fid == "d2").expect("d2 is sent");
+            assert!(got[..split].iter().all(|p| p.fid == "d1"));
+            assert!(got[split..].iter().all(|p| p.fid == "d2"));
+            assert_eq!(apply(&old_a, &delta_of(&got[..split], "d1")), new_a);
+            assert_eq!(apply(&old_b, &delta_of(&got[split..], "d2")), new_b);
+        }
+
+        // ── what is refused ─────────────────────────────────────────────────
+
+        #[test]
+        fn a_symlink_cannot_be_asked_for_as_a_delta() {
+            let mut rig = listed(0, |tree| {
+                write_file(&tree.join("a.txt"), b"x");
+                symlink("a.txt", tree.join("rel"))
+                    .unwrap_or_else(|error| panic!("symlink: {error}"));
+            });
+
+            let got = fetch(&mut rig, "d1", "tree/rel", ";tt=rsync");
+
+            assert_refused(&got, "d1", PATH_REFUSED);
+        }
+
+        #[test]
+        fn a_directory_and_an_unlisted_path_are_refused_as_deltas() {
+            let mut rig = listed(0, |tree| {
+                fs::create_dir(tree.join("sub")).unwrap_or_else(|error| panic!("dir: {error}"));
+                write_file(&tree.join("a"), b"x");
+            });
+
+            let got = fetch(&mut rig, "d1", "tree/sub", ";tt=rsync");
+            assert_refused(&got, "d1", PATH_REFUSED);
+            let got = fetch(&mut rig, "d2", "nowhere", ";tt=rsync");
+            assert_refused(&got, "d2", PATH_REFUSED);
+        }
+
+        #[test]
+        fn data_for_a_file_that_is_not_waiting_for_a_signature_is_ignored() {
+            let old = noise(20_000);
+            let new = changed(&old);
+            let mut rig = listed(0, |tree| {
+                write_file(&tree.join("a"), &new);
+                write_file(&tree.join("b"), b"plain");
+            });
+            request(&mut rig, "d1", "tree/a", ";tt=rsync");
+
+            // Unknown, then a plain request's id, then a packet with no id.
+            rig.feed(&data("r1", "nope", b"junk"));
+            request(&mut rig, "d2", "tree/b", "");
+            rig.feed(&data("r1", "d2", b"junk"));
+            rig.feed("ac=data;id=r1;d=anVuaw");
+            assert_eq!(rig.replies(), Vec::<Vec<u8>>::new(), "nothing is said");
+
+            send_signature(&mut rig, "d1", &signature_of(&old), 4096);
+            // A packet after the signature is complete changes nothing.
+            rig.feed(&data("r1", "d1", b"late"));
+            rig.feed(&end_data("r1", "d1", b"later"));
+            let got = packets(&rig.replies());
+
+            let split = got.iter().position(|p| p.fid == "d2").expect("d2 is sent");
+            assert_eq!(apply(&old, &delta_of(&got[..split], "d1")), new);
+            assert_eq!(got[split].bytes, b"plain");
+            assert_eq!(got.len(), split + 1);
+        }
+
+        #[test]
+        fn a_malformed_signature_fails_that_file_and_the_next_request_is_served() {
+            let mut rig = listed(0, |tree| {
+                write_file(&tree.join("a"), b"local");
+                write_file(&tree.join("b"), b"plain");
+            });
+            // A header with a type field that is not zero.
+            let mut bad = vec![1, 0, 0, 0, 0, 0, 0, 0];
+            bad.extend_from_slice(&4096_u32.to_le_bytes());
+            request(&mut rig, "d1", "tree/a", ";tt=rsync");
+            request(&mut rig, "d2", "tree/b", "");
+
+            rig.feed(&data("r1", "d1", &bad));
+            rig.feed(&data("r1", "d1", &[0; 20]));
+            rig.feed(&end_data("r1", "d1", &[]));
+            let got = rig.replies();
+
+            assert_eq!(
+                got,
+                [
+                    status_bytes("r1", Some("d1"), INVALID_DATA, None),
+                    reply_wire(true, "r1", "d2", b"plain"),
+                ]
+            );
+        }
+
+        /// A listed rig with a delta requested as `d1` for a local file.
+        fn requesting() -> Rig {
+            let mut rig = listed(0, |tree| write_file(&tree.join("a"), b"local"));
+            request(&mut rig, "d1", "tree/a", ";tt=rsync");
+            rig
+        }
+
+        #[test]
+        fn a_signature_that_is_cut_short_or_missing_its_header_fails_that_file() {
+            let signature = signature_of(&noise(5000));
+
+            let mut rig = requesting();
+            rig.feed(&data("r1", "d1", &signature[..signature.len() - 3]));
+            rig.feed(&end_data("r1", "d1", &[]));
+            assert_refused(&rig.replies(), "d1", INVALID_DATA);
+
+            let mut rig = requesting();
+            rig.feed(&end_data("r1", "d1", &[]));
+            assert_refused(&rig.replies(), "d1", INVALID_DATA);
+
+            let mut rig = requesting();
+            rig.feed(&end_data("r1", "d1", &signature[..11]));
+            assert_refused(&rig.replies(), "d1", INVALID_DATA);
+        }
+
+        #[test]
+        fn a_signature_entry_out_of_order_fails_that_file_at_once() {
+            let signature = signature_of(&noise(5000));
+            let mut rig = requesting();
+
+            rig.feed(&data("r1", "d1", &signature[..12]));
+            rig.feed(&data("r1", "d1", &signature[12 + 20..12 + 40]));
+
+            assert_refused(&rig.replies(), "d1", INVALID_DATA);
+        }
+
+        #[test]
+        fn a_data_packet_that_is_not_base64_fails_that_file() {
+            let mut rig = requesting();
+
+            rig.feed("ac=data;id=r1;fid=d1;d=!!not base64!!");
+
+            assert_refused(&rig.replies(), "d1", INVALID_DATA);
+        }
+
+        #[test]
+        fn a_signature_over_the_cap_is_refused_and_the_next_request_is_served() {
+            let mut rig = listed_capped(TEST_CAP, |tree| {
+                write_file(&tree.join("a"), b"local");
+                write_file(&tree.join("b"), b"plain");
+            });
+            request(&mut rig, "d1", "tree/a", ";tt=rsync");
+            request(&mut rig, "d2", "tree/b", "");
+
+            let signature = long_signature(TEST_CAP + 8192);
+            for chunk in signature.chunks(CHUNK) {
+                rig.feed(&data("r1", "d1", chunk));
+            }
+            rig.feed(&end_data("r1", "d1", &[]));
+            let got = rig.replies();
+
+            assert_eq!(
+                got,
+                [
+                    status_bytes("r1", Some("d1"), TOO_LARGE, None),
+                    reply_wire(true, "r1", "d2", b"plain"),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_signature_of_exactly_the_cap_is_taken_and_one_entry_more_is_refused() {
+            // A header and a thousand entries.
+            let cap = 12 + 20 * 1000;
+            for (extra, refused) in [(0, false), (20, true)] {
+                let mut rig = listed_capped(cap, |tree| write_file(&tree.join("a"), b"local"));
+                request(&mut rig, "d1", "tree/a", ";tt=rsync");
+
+                let signature = long_signature(cap + extra);
+                assert_eq!(signature.len(), cap + extra);
+                for chunk in signature.chunks(CHUNK) {
+                    rig.feed(&data("r1", "d1", chunk));
+                }
+                rig.feed(&end_data("r1", "d1", &[]));
+                let got = rig.replies();
+
+                if refused {
+                    assert_refused(&got, "d1", TOO_LARGE);
+                } else {
+                    let sent = packets(&got);
+                    assert_eq!(sent.len(), 1, "the delta of a short file, and nothing else");
+                    assert!(sent[0].last);
+                }
+            }
+        }
+
+        #[test]
+        fn signatures_waiting_together_are_held_to_one_cap_between_them() {
+            let mut rig = listed_capped(TEST_CAP, |tree| {
+                write_file(&tree.join("a"), b"local a");
+                write_file(&tree.join("b"), b"local b");
+            });
+            request(&mut rig, "d1", "tree/a", ";tt=rsync");
+            request(&mut rig, "d2", "tree/b", ";tt=rsync");
+
+            // Each is under the cap alone, and the two together are over it.
+            let signature = long_signature(TEST_CAP / 2 + 4096);
+            for fid in ["d1", "d2"] {
+                for chunk in signature.chunks(CHUNK) {
+                    rig.feed(&data("r1", fid, chunk));
+                }
+            }
+            rig.feed(&end_data("r1", "d1", &[]));
+            let got = rig.replies();
+
+            let texts: Vec<String> = got
+                .iter()
+                .filter(|raw| !is_packet(raw))
+                .map(|raw| status_text(raw))
+                .collect();
+            assert_eq!(texts, [TOO_LARGE], "only the second was refused");
+            assert_eq!(
+                got.last(),
+                Some(&status_bytes("r1", Some("d2"), TOO_LARGE, None)),
+                "after the first file's delta"
+            );
+            let first = delta_of(&packets(&got[..got.len() - 1]), "d1");
+            assert!(first.len() >= 16, "the first file's delta was sent whole");
+        }
+
+        // ── what changed since the listing ──────────────────────────────────
+
+        #[test]
+        fn a_file_replaced_after_the_listing_is_refused_once_the_signature_is_in() {
+            let old = noise(5000);
+            let mut rig = listed(0, |tree| write_file(&tree.join("a"), b"listed"));
+            let path = tree_file(&rig, "a");
+            write_file(&tree_file(&rig, "a.next"), b"REPLACED");
+            fs::rename(tree_file(&rig, "a.next"), &path)
+                .unwrap_or_else(|error| panic!("rename: {error}"));
+            request_at(&mut rig, "d1", &path, ";tt=rsync");
+
+            send_signature(&mut rig, "d1", &signature_of(&old), 4096);
+            let got = rig.replies();
+
+            assert_refused(&got, "d1", PATH_REFUSED);
+        }
+
+        #[test]
+        fn a_file_that_has_gone_is_a_read_error_once_the_signature_is_in() {
+            let old = noise(5000);
+            let mut rig = listed(0, |tree| write_file(&tree.join("a"), b"listed"));
+            request(&mut rig, "d1", "tree/a", ";tt=rsync");
+            fs::remove_file(tree_file(&rig, "a")).unwrap_or_else(|error| panic!("remove: {error}"));
+
+            send_signature(&mut rig, "d1", &signature_of(&old), 4096);
+
+            assert_refused(&rig.replies(), "d1", READ_FAILED);
+        }
+
+        // ── pacing ──────────────────────────────────────────────────────────
+
+        #[test]
+        fn a_large_file_is_read_a_bounded_amount_per_pump() {
+            const LEN: usize = 8 << 20;
+            let content = noise(LEN);
+            let mut rig = listed(0, |tree| write_file(&tree.join("a"), &content));
+            request(&mut rig, "d1", "tree/a", ";tt=rsync");
+            send_signature(&mut rig, "d1", &signature_of(&content), 4096);
+
+            // The writer takes everything at once, so only the file's own
+            // reading limits a pump. Count how often the source gave the
+            // thread back.
+            let mut yields = 0;
+            let mut raw = rig.drain();
+            for _ in 0..1000 {
+                let progress = rig.pump_once();
+                raw.extend(rig.drain());
+                match progress {
+                    PacedProgress::Yielded => yields += 1,
+                    PacedProgress::Idle | PacedProgress::Blocked => break,
+                }
+            }
+
+            assert!(
+                yields >= 7,
+                "8 MiB read in {yields} yields: one pump read without bound"
+            );
+            let delta = delta_of(&packets(&raw), "d1");
+            assert_eq!(apply(&content, &delta), content);
+        }
+
+        #[test]
+        fn a_compressed_delta_of_a_large_file_is_read_a_bounded_amount_per_pump() {
+            const LEN: usize = 8 << 20;
+            let content = noise(LEN);
+            let mut rig = listed(0, |tree| write_file(&tree.join("a"), &content));
+            request(&mut rig, "d1", "tree/a", ";tt=rsync;zip=zlib");
+            send_signature(&mut rig, "d1", &signature_of(&content), 4096);
+
+            let mut yields = 0;
+            let mut raw = rig.drain();
+            for _ in 0..1000 {
+                let progress = rig.pump_once();
+                raw.extend(rig.drain());
+                match progress {
+                    PacedProgress::Yielded => yields += 1,
+                    PacedProgress::Idle | PacedProgress::Blocked => break,
+                }
+            }
+
+            assert!(yields >= 7, "8 MiB read in {yields} yields");
+            let delta = inflate(&delta_of(&packets(&raw), "d1")).expect("a whole zlib stream");
+            assert_eq!(apply(&content, &delta), content);
+        }
+
+        #[test]
+        fn a_stalled_writer_loses_nothing_of_a_delta() {
+            // A literal-heavy delta (many packets) through a queue that holds
+            // two replies, drained one at a time.
+            let old = noise(20_000);
+            let new = noise(200_000)[500..].to_vec();
+            let mut rig = Rig::with(FileTransferPolicy::Ask, 2);
+            let tree = rig.home().join("tree");
+            fs::create_dir(&tree).unwrap_or_else(|error| panic!("dir: {error}"));
+            write_file(&tree.join("a"), &new);
+            let _ = start(&mut rig, "r1", 0, &["~/tree"]);
+            request_at(&mut rig, "d1", &tree.join("a"), ";tt=rsync");
+            send_signature(&mut rig, "d1", &signature_of(&old), 4096);
+
+            let mut raw = Vec::new();
+            let mut stalled = false;
+            for _ in 0..10_000 {
+                let progress = rig.pump_once();
+                stalled |= progress == PacedProgress::Blocked;
+                let got = rig.drain();
+                assert!(got.len() <= 2, "the queue holds two replies");
+                raw.extend(got);
+                if progress == PacedProgress::Idle {
+                    break;
+                }
+            }
+
+            assert!(stalled, "the writer was behind at some point");
+            let delta = delta_of(&packets(&raw), "d1");
+            assert_eq!(apply(&old, &delta), new);
+        }
+
+        // ── ending a session ────────────────────────────────────────────────
+
+        #[test]
+        #[cfg(target_os = "linux")]
+        fn finish_drops_a_job_that_is_waiting_for_its_signature() {
+            let mut rig = listed(0, |tree| write_file(&tree.join("a"), b"local"));
+            request(&mut rig, "d1", "tree/a", ";tt=rsync");
+            rig.feed(&data("r1", "d1", &signature_of(&noise(1000))[..100]));
+
+            rig.feed("ac=finish;id=r1");
+            send_signature(&mut rig, "d1", &signature_of(&noise(1000)), 4096);
+
+            assert_eq!(rig.replies(), Vec::<Vec<u8>>::new(), "the session is gone");
+            assert_eq!(descriptors_below(rig.home()), 0);
+        }
+
+        // ── quiet levels ────────────────────────────────────────────────────
+
+        #[test]
+        fn a_refused_signature_is_hidden_at_quiet_two_and_the_delta_still_flows() {
+            let old = noise(20_000);
+            let new = changed(&old);
+            let mut rig = listed(2, |tree| {
+                write_file(&tree.join("a"), &new);
+                write_file(&tree.join("b"), b"local");
+            });
+            request(&mut rig, "d1", "tree/a", ";tt=rsync");
+            request(&mut rig, "d2", "tree/b", ";tt=rsync");
+            rig.feed(&data("r1", "d2", &[7; 12]));
+            rig.feed(&end_data("r1", "d2", &[]));
+            send_signature(&mut rig, "d1", &signature_of(&old), 4096);
+
+            let got = packets(&rig.replies());
+
+            assert_eq!(apply(&old, &delta_of(&got, "d1")), new);
+        }
+
+        // ── logs ────────────────────────────────────────────────────────────
+
+        #[test]
+        fn nothing_from_a_delta_reaches_a_log_line() {
+            let old = noise(20_000);
+            let new = changed(&old);
+            let mut rig = Rig::asking();
+            let tree = rig.home().join("treeSECRETDIR");
+            fs::create_dir(&tree).unwrap_or_else(|error| panic!("dir: {error}"));
+            write_file(&tree.join("fileSECRETNAME"), &new);
+            symlink("targetSECRETLINK", tree.join("linkSECRETNAME"))
+                .unwrap_or_else(|error| panic!("symlink: {error}"));
+            let signature = signature_of(&old);
+            let events = log_capture::capture(|| {
+                let _ = start(&mut rig, "r1", 0, &["~/treeSECRETDIR"]);
+                request_at(
+                    &mut rig,
+                    "FIDSECRET1",
+                    &tree.join("fileSECRETNAME"),
+                    ";tt=rsync",
+                );
+                request_at(
+                    &mut rig,
+                    "FIDSECRET2",
+                    &tree.join("linkSECRETNAME"),
+                    ";tt=rsync",
+                );
+                request_at(
+                    &mut rig,
+                    "FIDSECRET3",
+                    &tree.join("fileSECRETNAME"),
+                    ";tt=rsync",
+                );
+                for fid in ["FIDSECRET1", "FIDSECRET3", "FIDSECRET2", "FIDSECRET9"] {
+                    for chunk in signature.chunks(CHUNK) {
+                        rig.feed(&data("r1", fid, chunk));
+                    }
+                    rig.feed(&end_data("r1", fid, &[]));
+                }
+                rig.feed(&data("r1", "FIDSECRET3", &[9; 30]));
+                request_at(
+                    &mut rig,
+                    "FIDSECRET4",
+                    &tree.join("fileSECRETNAME"),
+                    ";tt=rsync",
+                );
+                rig.feed(&data("r1", "FIDSECRET4", &[0xFF; 40]));
+                let _ = rig.replies();
+                rig.feed("ac=finish;id=r1");
+            });
+            assert_ne!(events.len(), 0);
+            for (_, text) in &events {
+                for secret in ["SECRET", "r1"] {
+                    assert!(!text.contains(secret), "{secret} in log line {text:?}");
+                }
+                assert!(
+                    !text.contains(&rig.home().to_string_lossy().into_owned()),
+                    "the home path in {text:?}"
+                );
+            }
+            assert!(log_capture::warnings(&events).is_empty(), "{events:?}");
+        }
     }
 }

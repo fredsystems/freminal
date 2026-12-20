@@ -19,7 +19,7 @@ use freminal_common::buffer_states::{
     consent::ConsentId,
     file_transfer::{
         FtAction, FtCommand, FtDataEnd, FtError, FtName, FtQuiet, FtReply, FtStatus,
-        MAX_FT_DATA_BYTES, SafeString,
+        FtTransmission, MAX_FT_DATA_BYTES, SafeString,
     },
 };
 
@@ -27,8 +27,11 @@ use super::{
     FT_IDLE_EXPIRY,
     fs_read::{Listing, ListingLimits, ResolvedRequest, look_at_request},
     fs_write::DestinationRoot,
-    receive::{DataJob, DataRequests, DataStep, ListingJob, ListingStep, plan_data, refusal},
-    rsync::{Progress, SignatureWriter},
+    receive::{
+        DataJob, DataRequests, DataStep, ListingJob, ListingStep, SignatureIntake, plan_data,
+        refusal,
+    },
+    rsync::{MAX_FT_RSYNC_STREAM_BYTES, Progress, SignatureWriter},
     send::{SendTransfer, resolve_root},
     send_rsync::RsyncBasis,
 };
@@ -129,6 +132,10 @@ pub enum SessionStep {
     /// An accepted receive session asked for the data of a listed file: the
     /// handler hands the request to the session's reply source.
     DataRequest,
+    /// An accepted receive session sent a packet of the signature that goes
+    /// with a delta it asked for: the handler hands it to the session's reply
+    /// source.
+    SignaturePacket,
     /// The command broke the protocol: answer with an error and end the
     /// session.
     Violation,
@@ -177,8 +184,8 @@ impl Session {
     /// receive session accepts only the `file` commands it announced; anything
     /// else is a violation. Once a send session is accepted its file commands
     /// go to the handler; an accepted receive session answers a `file` command
-    /// as a request for data, and its other commands, which the receive
-    /// direction does not use yet, are logged and ignored.
+    /// as a request for data and its `data` and `end_data` commands as the
+    /// signature of a delta it asked for; its other commands are ignored.
     pub fn on_command(&mut self, command: &FtCommand) -> SessionStep {
         match (&mut self.state, self.direction) {
             (SessionState::Sending(_), _) => match command.action {
@@ -192,13 +199,7 @@ impl Session {
             (SessionState::Accepted { .. }, _) => match command.action {
                 FtAction::Finish => SessionStep::Abandon,
                 FtAction::File => SessionStep::DataRequest,
-                FtAction::Data | FtAction::EndData => {
-                    tracing::debug!(
-                        "OSC 5113 {} for an accepted session; not handled yet",
-                        command.action.wire()
-                    );
-                    SessionStep::Stay
-                }
+                FtAction::Data | FtAction::EndData => SessionStep::SignaturePacket,
                 FtAction::Send | FtAction::Receive | FtAction::Cancel | FtAction::Status => {
                     SessionStep::Stay
                 }
@@ -470,17 +471,33 @@ pub struct SessionReplies {
     listing: Option<Listing>,
     /// The ids the client has asked for data under.
     data_requests: DataRequests,
+    /// Bytes of signature the session's data jobs hold in memory, from the
+    /// first packet of each until the job ends. A signature is held until its
+    /// delta has been sent, and any number may be waiting at once, so the
+    /// total is capped like one.
+    signature_held: u64,
+    /// The most bytes of signature the session holds in all.
+    signature_cap: u64,
 }
 
 impl SessionReplies {
     /// An empty, open source.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_signature_cap(MAX_FT_RSYNC_STREAM_BYTES)
+    }
+
+    /// An empty, open source whose signatures may hold `signature_cap` bytes
+    /// in all.
+    #[must_use]
+    pub fn with_signature_cap(signature_cap: u64) -> Self {
         Self {
             queue: VecDeque::new(),
             intake: ReplyIntake::Open,
             listing: None,
             data_requests: DataRequests::default(),
+            signature_held: 0,
+            signature_cap,
         }
     }
 
@@ -516,13 +533,26 @@ impl SessionReplies {
             .admit(fid)
             .and_then(|()| plan_data(self.listing.as_ref(), command));
         match planned {
-            Ok(position) => self.queue.push_back(ReplyItem::Data(Box::new(DataJob::new(
-                id.clone(),
-                fid.clone(),
-                quiet,
-                position,
-                command.compression,
-            )))),
+            Ok(position) => {
+                let job = match command.transmission {
+                    FtTransmission::Simple => DataJob::new(
+                        id.clone(),
+                        fid.clone(),
+                        quiet,
+                        position,
+                        command.compression,
+                    ),
+                    FtTransmission::Rsync => DataJob::awaiting_signature(
+                        id.clone(),
+                        fid.clone(),
+                        quiet,
+                        position,
+                        command.compression,
+                        self.signature_cap,
+                    ),
+                };
+                self.queue.push_back(ReplyItem::Data(Box::new(job)));
+            }
             Err(error) => {
                 tracing::debug!("OSC 5113 data request refused");
                 if let Some(reply) = refusal(id, fid, quiet, error) {
@@ -532,17 +562,57 @@ impl SessionReplies {
         }
     }
 
+    /// Take a packet of the signature of a delta the client asked for: a
+    /// `data` or `end_data` command, whichever place in the queue its job is
+    /// in. A packet for a `fid` that is not waiting for a signature is
+    /// ignored.
+    pub fn signature_packet(&mut self, command: &FtCommand) {
+        let Some(fid) = command.file_id.as_ref() else {
+            tracing::debug!("OSC 5113 data without a file id for a receive session; ignored");
+            return;
+        };
+        let end = match command.action {
+            FtAction::EndData => FtDataEnd::Last,
+            _ => FtDataEnd::More,
+        };
+        let room = self.signature_cap.saturating_sub(self.signature_held);
+        let Some(job) = self.queue.iter_mut().find_map(|item| match item {
+            ReplyItem::Data(job) if job.is_collecting(fid) => Some(job),
+            _ => None,
+        }) else {
+            tracing::debug!("OSC 5113 data for a file that is not waiting for a signature");
+            return;
+        };
+        let before = job.signature_held();
+        let intake = job.take_signature(&command.data, end, room);
+        let after = job.signature_held();
+        self.signature_held = self
+            .signature_held
+            .saturating_sub(before)
+            .saturating_add(after);
+        if intake == SignatureIntake::Refused {
+            tracing::debug!("OSC 5113 a signature was refused");
+        }
+    }
+
     /// Drop every signature, started or not, closing the file of the one being
-    /// streamed, every data job, and every listing that has not finished.
-    /// Replies already queued are kept, in order.
+    /// streamed, every data job (with the signature it was collecting or
+    /// holding), and every listing that has not finished. Replies already
+    /// queued are kept, in order.
     pub fn drop_jobs(&mut self) {
         self.queue
             .retain(|item| matches!(item, ReplyItem::Reply(_)));
+        self.signature_held = 0;
     }
 
     /// Accept no more work: the source ends once its queue drains.
     pub const fn close(&mut self) {
         self.intake = ReplyIntake::Closed;
+    }
+
+    /// A data job has ended: the session no longer holds its signature.
+    const fn release_signature(&mut self, job: &DataJob) {
+        self.signature_held = self.signature_held.saturating_sub(job.signature_held());
     }
 
     /// The next reply of a signature, which was taken off the front of the
@@ -628,12 +698,24 @@ impl PacedSource for SessionReplies {
                         self.queue.push_front(ReplyItem::Data(job));
                         reply
                     }
-                    DataStep::Last(reply) => reply,
+                    DataStep::Last(reply) => {
+                        self.release_signature(&job);
+                        reply
+                    }
                     DataStep::Yield => {
                         self.queue.push_front(ReplyItem::Data(job));
                         return PacedStep::Yielded;
                     }
-                    DataStep::Silent => continue,
+                    // The front job lacks its signature, so what is behind it
+                    // waits: files go out one at a time, in order.
+                    DataStep::Pending => {
+                        self.queue.push_front(ReplyItem::Data(job));
+                        return PacedStep::Waiting;
+                    }
+                    DataStep::Silent => {
+                        self.release_signature(&job);
+                        continue;
+                    }
                 },
                 None => {
                     return match self.intake {
@@ -660,6 +742,31 @@ mod tests {
             Some(ReplyItem::Streaming(stream)) => stream.writer.input_read(),
             _ => 0,
         }
+    }
+
+    #[test]
+    fn a_new_source_holds_signatures_to_the_protocol_cap() {
+        assert_eq!(
+            SessionReplies::new().signature_cap,
+            MAX_FT_RSYNC_STREAM_BYTES,
+            "64 MiB"
+        );
+        assert_eq!(MAX_FT_RSYNC_STREAM_BYTES, 64 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_signature_for_a_job_that_is_not_waiting_for_one_is_ignored() {
+        let mut replies = SessionReplies::new();
+        let mut command = FtCommand::new(FtAction::Data);
+        command.file_id = SafeString::new("f1");
+        command.data = freminal_common::buffer_states::file_transfer::FtData::Bytes(vec![1; 40]);
+
+        replies.signature_packet(&command);
+        command.file_id = None;
+        replies.signature_packet(&command);
+
+        assert_eq!(replies.signature_held, 0);
+        assert!(replies.queue.is_empty());
     }
 
     #[test]

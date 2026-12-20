@@ -58,6 +58,7 @@ use freminal_common::{
 use fs_read::ListingLimits;
 use fs_write::DestinationRoot;
 use receive::ListingJob;
+use rsync::MAX_FT_RSYNC_STREAM_BYTES;
 use send::{SendStep, resolve_root};
 use session::{
     FtDirection, PromptRule, Session, SessionReplies, SessionState, SessionStep, SignatureJob,
@@ -194,6 +195,19 @@ impl FtCtx<'_> {
         }
     }
 
+    /// Hand a packet of the signature of a requested delta to session `key`'s
+    /// paced source, which gives it to the job it belongs to.
+    fn signature_packet(&mut self, key: SessionKey, command: &FtCommand) {
+        if let Some(source) = self
+            .paced
+            .source_mut::<SessionReplies>(ProtocolOwner::FileTransfer(key))
+        {
+            source.signature_packet(command);
+        } else {
+            tracing::debug!("OSC 5113 signature for a session with no reply source; dropped");
+        }
+    }
+
     /// Let session `key`'s queued replies go out and then end its source.
     fn close_replies(&mut self, key: SessionKey) {
         if let Some(source) = self
@@ -314,6 +328,9 @@ pub struct FileTransfers {
     fixed_root: Option<DestinationRoot>,
     /// The caps a receive listing is held to; the defaults except in tests.
     listing_limits: ListingLimits,
+    /// The most bytes of rsync signature a receive session holds, set only by
+    /// tests; `None` means [`rsync::MAX_FT_RSYNC_STREAM_BYTES`].
+    signature_cap: Option<u64>,
 }
 
 impl FileTransfers {
@@ -426,10 +443,12 @@ impl FileTransfers {
             tracing::debug!("OSC 5113 session keys exhausted; start ignored");
             return;
         };
-        let started = ctx.paced.start(
-            ProtocolOwner::FileTransfer(key),
-            Box::new(SessionReplies::new()),
+        let replies = SessionReplies::with_signature_cap(
+            self.signature_cap.unwrap_or(MAX_FT_RSYNC_STREAM_BYTES),
         );
+        let started = ctx
+            .paced
+            .start(ProtocolOwner::FileTransfer(key), Box::new(replies));
         if !matches!(started, PacedStart::Started) {
             tracing::debug!("OSC 5113 reply stream unavailable; start ignored");
             return;
@@ -557,6 +576,7 @@ impl FileTransfers {
             SessionStep::DataRequest => {
                 ctx.request_data(session.key, &session.id, session.quiet, command);
             }
+            SessionStep::SignaturePacket => ctx.signature_packet(session.key, command),
             SessionStep::Violation => {
                 let session = self.sessions.remove(pos);
                 ctx.reply(
@@ -778,6 +798,14 @@ impl TerminalHandler {
             max_entries,
             max_path_bytes,
         };
+    }
+
+    /// Hold the rsync signatures of receive sessions started from now on to
+    /// `cap` bytes in all, instead of the real cap. For tests: sending a
+    /// signature as large as the real cap is slow.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub const fn set_file_transfer_signature_cap(&mut self, cap: u64) {
+        self.file_transfers.signature_cap = Some(cap);
     }
 
     /// Whether a delta packet is partly applied, so that the program's output

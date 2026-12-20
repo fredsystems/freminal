@@ -29,6 +29,17 @@
 //! entry or an absolute symlink. The job opens nothing until it reaches the
 //! front of the queue, opens without following a symlink, and sends the data
 //! only if what it opened is the object the listing recorded.
+//!
+//! A request with `tt=rsync` is a request for a delta against a file the
+//! client already holds. Its job first collects the client's signature, which
+//! arrives as `data` packets and an `end_data` for the job's `fid` while the
+//! job may still be waiting behind earlier files; the signature is parsed as
+//! it arrives and is held in memory, so it is capped. When the job reaches the
+//! front and its signature is complete it opens the listed file the same safe
+//! way and sends the delta of that file against the signature, a bounded
+//! amount of reading at a time. A job that is first in the queue and still
+//! lacks its signature holds everything behind it: files go out one at a
+//! time, in the order they were asked for.
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -41,7 +52,7 @@ use flate2::{Compress, Compression, FlushCompress, Status};
 use freminal_common::buffer_states::{
     consent::RequestedKind,
     file_transfer::{
-        FtCommand, FtCompression, FtDataEnd, FtError, FtFileType, FtName, FtQuiet, FtReply,
+        FtCommand, FtCompression, FtData, FtDataEnd, FtError, FtFileType, FtName, FtQuiet, FtReply,
         FtStatus, FtTransmission, MAX_FT_DATA_BYTES, SafeString,
     },
 };
@@ -53,6 +64,7 @@ use super::{
         ListingLimits, StepBudget, Traversal, resolve_request, wire_path,
     },
     fs_write::DestinationRoot,
+    rsync::{DeltaGenerator, Progress, RsyncError, Signature, SignatureParser},
     session::FtReceiveSpec,
 };
 
@@ -355,7 +367,9 @@ impl DataRequests {
 /// Only a listed regular file or a listed symlink whose target is relative
 /// may be asked for. A path that was not listed (or any path, before the
 /// listing is complete) is refused like a path that is not allowed, so a
-/// client cannot tell the two apart. `tt=rsync` is not served yet.
+/// client cannot tell the two apart. A delta (`tt=rsync`) is made from file
+/// contents, so a symlink, whose data is its target text, cannot be asked for
+/// one.
 pub fn plan_data(listing: Option<&Listing>, command: &FtCommand) -> Result<usize, FtError> {
     let FtName::Valid(text) = &command.name else {
         return Err(FtError::InvalidName);
@@ -363,14 +377,10 @@ pub fn plan_data(listing: Option<&Listing>, command: &FtCommand) -> Result<usize
     let (position, entry) = listing
         .and_then(|listing| listing.find(text))
         .ok_or(FtError::PathRefused)?;
-    match (entry.kind, entry.link_form) {
-        (FtFileType::Regular, _) | (FtFileType::Symlink, Some(LinkForm::Relative)) => {}
+    match (entry.kind, entry.link_form, command.transmission) {
+        (FtFileType::Regular, _, _)
+        | (FtFileType::Symlink, Some(LinkForm::Relative), FtTransmission::Simple) => {}
         _ => return Err(FtError::PathRefused),
-    }
-    // A delta against a file the client already holds is not implemented in
-    // this direction yet; it is answered as a delta that cannot be used.
-    if command.transmission == FtTransmission::Rsync {
-        return Err(FtError::InvalidDelta);
     }
     Ok(position)
 }
@@ -582,12 +592,166 @@ impl<R: Read> ZlibStream<R> {
     }
 }
 
+/// How the bytes of a delta are put on the wire.
+enum DeltaEncoding {
+    /// As the generator makes them.
+    Plain,
+    /// As one zlib stream across all of the delta's packets.
+    Zlib(Box<DeltaDeflate>),
+}
+
+/// The compressor of a delta, and the delta bytes it has not taken yet.
+struct DeltaDeflate {
+    deflate: Compress,
+    /// Delta bytes made and not yet all taken by the compressor: at most one
+    /// generator step's output.
+    raw: Vec<u8>,
+    taken: usize,
+    scratch: Box<[u8]>,
+}
+
+/// Whether every byte of a delta's stream has been made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutputState {
+    /// There is more to make.
+    Running,
+    /// The stream is complete: what is pending is the last of it.
+    Complete,
+}
+
+/// The delta of a file against a signature, being sent.
+struct DeltaStream<R: Read> {
+    generator: DeltaGenerator<R>,
+    progress: Progress,
+    /// How much of the file had been read when the stream last yielded.
+    yield_mark: u64,
+    encoding: DeltaEncoding,
+    /// Bytes made and not yet sent: at most one packet and one step more.
+    pending: Vec<u8>,
+    output: OutputState,
+}
+
+impl<R: Read> DeltaStream<R> {
+    fn new(generator: DeltaGenerator<R>, compression: FtCompression) -> Self {
+        let encoding = match compression {
+            FtCompression::None => DeltaEncoding::Plain,
+            FtCompression::Zlib => DeltaEncoding::Zlib(Box::new(DeltaDeflate {
+                deflate: Compress::new(Compression::default(), true),
+                raw: Vec::new(),
+                taken: 0,
+                scratch: vec![0; MAX_FT_DATA_BYTES].into_boxed_slice(),
+            })),
+        };
+        Self {
+            generator,
+            progress: Progress::More,
+            yield_mark: 0,
+            encoding,
+            pending: Vec::new(),
+            output: OutputState::Running,
+        }
+    }
+
+    /// Make more of the stream: one bounded step of the generator and, for a
+    /// compressed delta, one step of the compressor.
+    fn advance(&mut self) -> Result<(), FtError> {
+        let read_failed = |error: RsyncError| {
+            tracing::debug!("OSC 5113 receive: making a delta failed: {error}");
+            FtError::ReadFailed
+        };
+        match &mut self.encoding {
+            DeltaEncoding::Plain => {
+                let room = (MAX_FT_DATA_BYTES + 1).saturating_sub(self.pending.len());
+                self.progress = self
+                    .generator
+                    .fill(&mut self.pending, room)
+                    .map_err(read_failed)?;
+                if self.progress == Progress::Done {
+                    self.output = OutputState::Complete;
+                }
+            }
+            DeltaEncoding::Zlib(zlib) => {
+                if zlib.taken >= zlib.raw.len() && self.progress == Progress::More {
+                    zlib.raw.clear();
+                    zlib.taken = 0;
+                    self.progress = self
+                        .generator
+                        .fill(&mut zlib.raw, MAX_FT_DATA_BYTES)
+                        .map_err(read_failed)?;
+                }
+                let flush = if zlib.taken >= zlib.raw.len() {
+                    if self.progress == Progress::More {
+                        // The generator gave the pump back with nothing to
+                        // compress yet.
+                        return Ok(());
+                    }
+                    FlushCompress::Finish
+                } else {
+                    FlushCompress::None
+                };
+                let rest = zlib.raw.get(zlib.taken..).unwrap_or(&[]);
+                let (before_in, before_out) = (zlib.deflate.total_in(), zlib.deflate.total_out());
+                let status = zlib
+                    .deflate
+                    .compress(rest, &mut zlib.scratch, flush)
+                    .map_err(|_| FtError::ReadFailed)?;
+                let consumed = usize::value_from(zlib.deflate.total_in().saturating_sub(before_in))
+                    .map_err(|_| FtError::ReadFailed)?;
+                let produced =
+                    usize::value_from(zlib.deflate.total_out().saturating_sub(before_out))
+                        .map_err(|_| FtError::ReadFailed)?;
+                zlib.taken += consumed;
+                self.pending
+                    .extend_from_slice(zlib.scratch.get(..produced).unwrap_or(&[]));
+                match status {
+                    Status::StreamEnd => self.output = OutputState::Complete,
+                    Status::Ok | Status::BufError => {
+                        if consumed == 0 && produced == 0 {
+                            // Neither input taken nor output made: the
+                            // compressor is stuck, and looping would never end.
+                            return Err(FtError::ReadFailed);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The next packet of at most [`MAX_FT_DATA_BYTES`] bytes and whether it
+    /// is the last, or a yield once about [`DATA_INPUT_PER_YIELD`] bytes of
+    /// the file have been read since the last one and the packet is still not
+    /// complete.
+    ///
+    /// A packet is complete once more than a packet's worth is held (or the
+    /// stream ends), so the last packet is known to be the last.
+    fn next_packet(&mut self) -> Result<StreamStep, FtError> {
+        while self.pending.len() <= MAX_FT_DATA_BYTES && self.output == OutputState::Running {
+            let read = self.generator.input_read();
+            if read.saturating_sub(self.yield_mark) >= DATA_INPUT_PER_YIELD {
+                self.yield_mark = read;
+                return Ok(StreamStep::Yield);
+            }
+            self.advance()?;
+        }
+        let (chunk, end) = if self.pending.len() <= MAX_FT_DATA_BYTES {
+            (std::mem::take(&mut self.pending), FtDataEnd::Last)
+        } else {
+            let rest = self.pending.split_off(MAX_FT_DATA_BYTES);
+            (std::mem::replace(&mut self.pending, rest), FtDataEnd::More)
+        };
+        Ok(StreamStep::Packet(chunk, end))
+    }
+}
+
 /// An open file, being sent.
 enum DataStream {
     Plain(PlainStream<File>),
     Zlib(Box<ZlibStream<File>>),
     /// A symlink's target text, compressed.
     ZlibText(Box<ZlibStream<std::io::Cursor<Vec<u8>>>>),
+    /// The delta of a file against the client's signature.
+    Delta(Box<DeltaStream<File>>),
 }
 
 impl DataStream {
@@ -596,6 +760,7 @@ impl DataStream {
             Self::Plain(stream) => stream.next_packet(),
             Self::Zlib(stream) => stream.next_packet(),
             Self::ZlibText(stream) => stream.next_packet(),
+            Self::Delta(stream) => stream.next_packet(),
         }
     }
 }
@@ -608,6 +773,20 @@ enum Opened {
     Text(Vec<u8>),
 }
 
+/// Look at the path of `entry` without following a symlink, and check that it
+/// is still the object that was listed.
+fn look_at(entry: &ListedEntry) -> Result<Metadata, FtError> {
+    let metadata = fs::symlink_metadata(&entry.path).map_err(|error| {
+        tracing::debug!("OSC 5113 receive: stat failed: {:?}", error.kind());
+        FtError::ReadFailed
+    })?;
+    if !same_object(&metadata, entry) {
+        tracing::debug!("OSC 5113 receive: a path no longer names what was listed");
+        return Err(FtError::PathRefused);
+    }
+    Ok(metadata)
+}
+
 /// Open the entry a data request named, after checking that the path still
 /// names the object that was listed.
 ///
@@ -617,14 +796,7 @@ enum Opened {
 /// refused ([`FtError::PathRefused`]) and nothing of it is read. A path that
 /// cannot be looked at or opened is [`FtError::ReadFailed`].
 fn open_entry(entry: &ListedEntry, compression: FtCompression) -> Result<Opened, FtError> {
-    let metadata = fs::symlink_metadata(&entry.path).map_err(|error| {
-        tracing::debug!("OSC 5113 receive: stat failed: {:?}", error.kind());
-        FtError::ReadFailed
-    })?;
-    if !same_object(&metadata, entry) {
-        tracing::debug!("OSC 5113 receive: a path no longer names what was listed");
-        return Err(FtError::PathRefused);
-    }
+    let metadata = look_at(entry)?;
     match entry.kind {
         FtFileType::Regular if metadata.file_type().is_file() => {
             open_file(entry, compression).map(Opened::File)
@@ -639,6 +811,18 @@ fn open_entry(entry: &ListedEntry, compression: FtCompression) -> Result<Opened,
 
 /// Open the listed regular file for reading.
 fn open_file(entry: &ListedEntry, compression: FtCompression) -> Result<DataStream, FtError> {
+    let reader = ChunkReader {
+        source: open_listed_file(entry)?,
+    };
+    Ok(match compression {
+        FtCompression::None => DataStream::Plain(PlainStream { reader, held: None }),
+        FtCompression::Zlib => DataStream::Zlib(Box::new(ZlibStream::new(reader))),
+    })
+}
+
+/// Open the listed regular file without following a symlink, and check that
+/// the handle is the object that was listed.
+fn open_listed_file(entry: &ListedEntry) -> Result<File, FtError> {
     let file = open_regular_kitty_file(&entry.path).map_err(|error| {
         tracing::debug!("OSC 5113 receive: open failed: {error}");
         match error {
@@ -657,11 +841,7 @@ fn open_file(entry: &ListedEntry, compression: FtCompression) -> Result<DataStre
         tracing::debug!("OSC 5113 receive: the opened file is not what was listed");
         return Err(FtError::PathRefused);
     }
-    let reader = ChunkReader { source: file };
-    Ok(match compression {
-        FtCompression::None => DataStream::Plain(PlainStream { reader, held: None }),
-        FtCompression::Zlib => DataStream::Zlib(Box::new(ZlibStream::new(reader))),
-    })
+    Ok(file)
 }
 
 /// The target of the listed symlink as text, if it is still a relative path.
@@ -695,14 +875,70 @@ fn link_text(entry: &ListedEntry, compression: FtCompression) -> Result<Opened, 
     }
 }
 
+/// Open the listed regular file `entry` to make its delta against
+/// `signature`, after checking that the path still names what was listed.
+///
+/// The checks are those of [`open_entry`]; a delta is only ever made from a
+/// regular file.
+fn open_delta(
+    entry: &ListedEntry,
+    signature: Signature,
+    compression: FtCompression,
+) -> Result<DataStream, FtError> {
+    let metadata = look_at(entry)?;
+    if entry.kind != FtFileType::Regular || !metadata.file_type().is_file() {
+        tracing::debug!("OSC 5113 receive: a path is no longer the kind that was listed");
+        return Err(FtError::PathRefused);
+    }
+    let file = open_listed_file(entry)?;
+    let generator = DeltaGenerator::new(signature, file).map_err(|error| {
+        tracing::debug!("OSC 5113 receive: no delta generator: {error}");
+        FtError::InvalidData
+    })?;
+    Ok(DataStream::Delta(Box::new(DeltaStream::new(
+        generator,
+        compression,
+    ))))
+}
+
+/// The error that answers a signature that could not be taken: one over the
+/// cap is too large, anything else is malformed.
+const fn signature_failure(error: RsyncError) -> FtError {
+    match error {
+        RsyncError::TooLarge => FtError::SignatureTooLarge,
+        _ => FtError::InvalidData,
+    }
+}
+
 /// Where a data job has got to.
 enum DataPhase {
     /// Not started: nothing is open.
     Waiting,
+    /// A delta was asked for and the client's signature is still arriving.
+    Collecting(Box<SignatureParser>),
+    /// The signature is complete; nothing is open until the job's turn.
+    Received(Box<Signature>),
+    /// The signature was refused; the job says so at its turn.
+    Failed(FtError),
     /// The file is open and its packets are being produced.
     Reading(Box<DataStream>),
     /// Everything has been sent, or the file has failed.
     Done,
+}
+
+/// What handing a data packet to a job that may be collecting a signature
+/// came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureIntake {
+    /// The job is not collecting a signature: the packet is not for it.
+    NotCollecting,
+    /// The packet was taken and more is expected.
+    Taken,
+    /// The packet ended the signature, which is complete.
+    Complete,
+    /// The signature was refused: the job drops what it had and answers with
+    /// an error at its turn.
+    Refused,
 }
 
 /// What a data job did when it was asked to go on.
@@ -717,6 +953,9 @@ pub enum DataStep {
     /// The job is over and has nothing to say (its error is one the client's
     /// `q` level suppresses).
     Silent,
+    /// The job is waiting for the client's signature and can send nothing
+    /// until it has all of it.
+    Pending,
 }
 
 /// The data of one listed entry, as work for a session's paced source.
@@ -731,6 +970,9 @@ pub struct DataJob {
     position: usize,
     compression: FtCompression,
     phase: DataPhase,
+    /// Signature bytes this job holds in memory, counted from the first packet
+    /// until the job ends.
+    signature_bytes: u64,
 }
 
 impl std::fmt::Debug for DataJob {
@@ -758,7 +1000,110 @@ impl DataJob {
             position,
             compression,
             phase: DataPhase::Waiting,
+            signature_bytes: 0,
         }
+    }
+
+    /// The delta of entry `position` of the session's listing against a
+    /// signature the client is yet to send, for file `fid` of session `id`.
+    /// `compression` applies to the delta only, and the signature may carry at
+    /// most `signature_cap` bytes.
+    #[must_use]
+    pub fn awaiting_signature(
+        id: SafeString,
+        fid: SafeString,
+        quiet: FtQuiet,
+        position: usize,
+        compression: FtCompression,
+        signature_cap: u64,
+    ) -> Self {
+        Self {
+            id,
+            fid,
+            quiet,
+            position,
+            compression,
+            phase: DataPhase::Collecting(Box::new(SignatureParser::with_cap(signature_cap))),
+            signature_bytes: 0,
+        }
+    }
+
+    /// Whether the job is waiting for packets of the signature for `fid`.
+    #[must_use]
+    pub fn is_collecting(&self, fid: &SafeString) -> bool {
+        self.fid == *fid && matches!(self.phase, DataPhase::Collecting(_))
+    }
+
+    /// How many bytes of signature the job holds in memory.
+    #[must_use]
+    pub const fn signature_held(&self) -> u64 {
+        self.signature_bytes
+    }
+
+    /// Take one packet of the signature: the bytes of `data`, the last packet
+    /// if `end` says so. `room` is how many more bytes the session may hold
+    /// across all of its signatures.
+    ///
+    /// A packet that is over `room`, malformed or the cause of a bad
+    /// signature is refused, and then so is every later one: the job answers
+    /// with the error at its turn and holds nothing.
+    pub fn take_signature(&mut self, data: &FtData, end: FtDataEnd, room: u64) -> SignatureIntake {
+        match std::mem::replace(&mut self.phase, DataPhase::Done) {
+            DataPhase::Collecting(parser) => self.collect(parser, data, end, room),
+            other => {
+                self.phase = other;
+                SignatureIntake::NotCollecting
+            }
+        }
+    }
+
+    /// Feed `data` to `parser`, which was taken out of the job's phase.
+    fn collect(
+        &mut self,
+        mut parser: Box<SignatureParser>,
+        data: &FtData,
+        end: FtDataEnd,
+        room: u64,
+    ) -> SignatureIntake {
+        let bytes: &[u8] = match data {
+            FtData::Absent => &[],
+            FtData::Bytes(bytes) => bytes,
+            FtData::Invalid => return self.refuse(FtError::InvalidData),
+        };
+        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        if len > room {
+            tracing::debug!("OSC 5113 receive: the signatures held are over the cap");
+            return self.refuse(FtError::SignatureTooLarge);
+        }
+        if let Err(error) = parser.feed(bytes) {
+            tracing::debug!("OSC 5113 receive: a signature was refused: {error}");
+            return self.refuse(signature_failure(error));
+        }
+        self.signature_bytes = self.signature_bytes.saturating_add(len);
+        match end {
+            FtDataEnd::More => {
+                self.phase = DataPhase::Collecting(parser);
+                SignatureIntake::Taken
+            }
+            FtDataEnd::Last => match parser.finish() {
+                Ok(signature) => {
+                    self.phase = DataPhase::Received(Box::new(signature));
+                    SignatureIntake::Complete
+                }
+                Err(error) => {
+                    tracing::debug!("OSC 5113 receive: a signature was refused: {error}");
+                    self.refuse(signature_failure(error))
+                }
+            },
+        }
+    }
+
+    /// Drop the signature collected so far; the job fails with `error` at its
+    /// turn.
+    fn refuse(&mut self, error: FtError) -> SignatureIntake {
+        self.phase = DataPhase::Failed(error);
+        self.signature_bytes = 0;
+        SignatureIntake::Refused
     }
 
     /// Go on: open the file, or produce its next packet. `listing` is the
@@ -767,6 +1112,21 @@ impl DataJob {
         loop {
             match std::mem::replace(&mut self.phase, DataPhase::Done) {
                 DataPhase::Done => return DataStep::Silent,
+                DataPhase::Failed(error) => return self.fail(error),
+                DataPhase::Collecting(parser) => {
+                    self.phase = DataPhase::Collecting(parser);
+                    return DataStep::Pending;
+                }
+                DataPhase::Received(signature) => {
+                    let opened = listing
+                        .and_then(|listing| listing.entries.get(self.position))
+                        .ok_or(FtError::PathRefused)
+                        .and_then(|entry| open_delta(entry, *signature, self.compression));
+                    match opened {
+                        Ok(stream) => self.phase = DataPhase::Reading(Box::new(stream)),
+                        Err(error) => return self.fail(error),
+                    }
+                }
                 DataPhase::Waiting => {
                     let opened = listing
                         .and_then(|listing| listing.entries.get(self.position))
@@ -955,6 +1315,205 @@ mod tests {
             assert_eq!(seen.len(), packets, "{len} bytes");
             assert_eq!(seen.iter().sum::<usize>(), len);
             assert!(seen.iter().all(|&n| n <= MAX_FT_DATA_BYTES));
+        }
+    }
+
+    /// The signature of `old` and its parsed form.
+    fn signature_of(old: &[u8]) -> (Vec<u8>, Signature) {
+        let len = u64::try_from(old.len()).unwrap_or(u64::MAX);
+        let mut writer = super::super::rsync::SignatureWriter::new(
+            std::io::Cursor::new(old.to_vec()),
+            super::super::rsync::default_block_size(len),
+        )
+        .expect("a writer");
+        let mut bytes = Vec::new();
+        while writer.fill(&mut bytes, 1 << 20).expect("a signature") == Progress::More {}
+        let mut parser = SignatureParser::new();
+        parser.feed(&bytes).expect("a valid signature");
+        (bytes, parser.finish().expect("a complete signature"))
+    }
+
+    fn job(cap: u64) -> DataJob {
+        DataJob::awaiting_signature(
+            SafeString::new("s").expect("id"),
+            SafeString::new("f").expect("fid"),
+            FtQuiet::Verbose,
+            0,
+            FtCompression::None,
+            cap,
+        )
+    }
+
+    fn bytes(data: &[u8]) -> FtData {
+        FtData::Bytes(data.to_vec())
+    }
+
+    #[test]
+    fn a_job_takes_its_signature_in_pieces_and_is_complete_at_end_data() {
+        let (signature, _) = signature_of(&[7; 5000]);
+        let mut job = job(1 << 20);
+        let fid = SafeString::new("f").expect("fid");
+        assert!(job.is_collecting(&fid));
+        assert!(!job.is_collecting(&SafeString::new("g").expect("fid")));
+
+        let (head, tail) = signature.split_at(30);
+        assert_eq!(
+            job.take_signature(&bytes(head), FtDataEnd::More, 1 << 20),
+            SignatureIntake::Taken
+        );
+        assert_eq!(job.signature_held(), 30);
+        assert!(matches!(job.step(None), DataStep::Pending));
+        assert_eq!(
+            job.take_signature(&bytes(tail), FtDataEnd::Last, 1 << 20),
+            SignatureIntake::Complete
+        );
+        assert!(
+            !job.is_collecting(&fid),
+            "a complete signature takes no more"
+        );
+        assert_eq!(
+            job.take_signature(&bytes(b"late"), FtDataEnd::More, 1 << 20),
+            SignatureIntake::NotCollecting
+        );
+        assert_eq!(
+            job.signature_held(),
+            u64::try_from(signature.len()).unwrap_or(0)
+        );
+    }
+
+    #[test]
+    fn a_plain_job_is_never_collecting() {
+        let mut job = DataJob::new(
+            SafeString::new("s").expect("id"),
+            SafeString::new("f").expect("fid"),
+            FtQuiet::Verbose,
+            0,
+            FtCompression::None,
+        );
+
+        assert!(!job.is_collecting(&SafeString::new("f").expect("fid")));
+        assert_eq!(
+            job.take_signature(&bytes(b"x"), FtDataEnd::More, 1 << 20),
+            SignatureIntake::NotCollecting
+        );
+        assert_eq!(job.signature_held(), 0);
+    }
+
+    #[test]
+    fn a_refused_signature_holds_nothing_and_fails_at_the_jobs_turn() {
+        let (signature, _) = signature_of(&[7; 5000]);
+        for (name, prefix, data, room, expected) in [
+            (
+                "over the room",
+                &signature[..20],
+                bytes(&signature),
+                5,
+                FtError::SignatureTooLarge,
+            ),
+            (
+                "not base64",
+                &signature[..20],
+                FtData::Invalid,
+                1 << 20,
+                FtError::InvalidData,
+            ),
+            (
+                "bad header",
+                &signature[..0],
+                bytes(&[9; 12]),
+                1 << 20,
+                FtError::InvalidData,
+            ),
+        ] {
+            let mut job = job(1 << 20);
+            assert_ne!(
+                job.take_signature(&bytes(prefix), FtDataEnd::More, 1 << 20),
+                SignatureIntake::Refused,
+                "{name}"
+            );
+
+            assert_eq!(
+                job.take_signature(&data, FtDataEnd::More, room),
+                SignatureIntake::Refused,
+                "{name}"
+            );
+
+            assert_eq!(job.signature_held(), 0, "{name}");
+            assert!(
+                matches!(job.step(None), DataStep::Last(reply) if reply == failure(
+                    &SafeString::new("s").expect("id"),
+                    &SafeString::new("f").expect("fid"),
+                    expected,
+                )),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_signature_cap_is_the_jobs_own_as_well_as_the_sessions() {
+        let (signature, _) = signature_of(&[7; 5000]);
+        let mut job = job(100);
+
+        assert_eq!(
+            job.take_signature(&bytes(&signature[..100]), FtDataEnd::More, u64::MAX),
+            SignatureIntake::Taken,
+            "exactly the cap"
+        );
+        assert_eq!(
+            job.take_signature(&bytes(&signature[100..101]), FtDataEnd::More, u64::MAX),
+            SignatureIntake::Refused,
+            "one byte past it"
+        );
+    }
+
+    /// A delta stream for a file that reads as `flaky(len, step)` against the
+    /// signature of `old`.
+    fn failing_delta(compression: FtCompression) -> DeltaStream<Flaky> {
+        let (_, signature) = signature_of(&[3; 1000]);
+        let generator = DeltaGenerator::new(signature, flaky(5000, 100)).expect("a generator");
+        DeltaStream::new(generator, compression)
+    }
+
+    #[test]
+    fn a_read_error_while_making_a_delta_fails_the_file_with_read_failed() {
+        for compression in [FtCompression::None, FtCompression::Zlib] {
+            let mut stream = failing_delta(compression);
+            let mut outcome = Ok(());
+            for _ in 0..100 {
+                match stream.next_packet() {
+                    Ok(StreamStep::Packet(_, FtDataEnd::Last)) => break,
+                    Ok(_) => {}
+                    Err(error) => {
+                        outcome = Err(error);
+                        break;
+                    }
+                }
+            }
+            assert_eq!(outcome, Err(FtError::ReadFailed));
+        }
+    }
+
+    #[test]
+    fn a_delta_stream_ends_its_last_packet_with_end_data_and_never_sends_an_empty_one() {
+        for compression in [FtCompression::None, FtCompression::Zlib] {
+            let (_, signature) = signature_of(&[3; 1000]);
+            let source = Finite(std::io::Cursor::new(vec![3; 1000]));
+            let generator = DeltaGenerator::new(signature, source).expect("a generator");
+            let mut stream = DeltaStream::new(generator, compression);
+            let mut sent = Vec::new();
+            loop {
+                match stream.next_packet().expect("a packet") {
+                    StreamStep::Packet(chunk, FtDataEnd::More) => sent.push(chunk),
+                    StreamStep::Packet(chunk, FtDataEnd::Last) => {
+                        sent.push(chunk);
+                        break;
+                    }
+                    StreamStep::Yield => {}
+                }
+            }
+            assert!(sent.iter().all(|chunk| !chunk.is_empty()));
+            assert!(sent.iter().all(|chunk| chunk.len() <= MAX_FT_DATA_BYTES));
         }
     }
 
