@@ -590,6 +590,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_block_draws_a_heart_with_vs16_from_the_face_an_ordinary_cell_of_it_uses() {
+        // Ordinary rows choose a cell's face from its first code point; a block
+        // does the same, so the heart is the same glyph in both.
+        for (scale, width) in [(2u8, 1u8), (2, 2), (1, 1)] {
+            let (runs, _, _) = shaped_block("\u{2764}\u{FE0F}", scale, width);
+            assert_eq!(runs.len(), 1, "s={scale} w={width}: one face");
+            let mut fm = crate::gui::test_support::test_font_manager();
+            let ordinary = fm.resolve_glyph('\u{2764}', runs[0].style).0;
+            assert_eq!(runs[0].face_id, ordinary, "s={scale} w={width}");
+        }
+    }
+
     fn glyph(cell_width: usize) -> ShapedGlyph {
         ShapedGlyph {
             glyph_id: 1,

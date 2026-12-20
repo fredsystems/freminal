@@ -644,6 +644,30 @@ fn a_widening_selector_never_widens_an_explicit_width_or_scaled_block_in_either_
 }
 
 #[test]
+fn a_scaled_heart_with_vs16_is_as_wide_as_its_scale_and_a_wide_emoji_twice_that() {
+    // A variation selector 16 widens only a single, unscaled cell, so at
+    // `s=2` the heart stays one cell wide (a 2 x 2 block) while an emoji that
+    // is wide on its own is 4 x 2. An explicit width is the program's choice
+    // of block, whatever the text.
+    for (metadata, text, columns) in [
+        ("s=2", "\u{1F680}", 4),
+        ("s=2", "\u{2764}\u{FE0F}", 2),
+        ("s=2:w=1", "\u{2764}\u{FE0F}", 2),
+        ("s=2:w=2", "\u{2764}\u{FE0F}", 4),
+        ("n=1:d=2", "\u{2764}\u{FE0F}", 2),
+    ] {
+        let (mut state, _rx) = make_state(20, 4);
+        feed(&mut state, &osc66(metadata, text));
+        assert_eq!(
+            block_at(&state, 0, 0),
+            Some((0, columns)),
+            "{metadata} {text:?}"
+        );
+        assert_eq!(cursor(&state), (columns, 0), "{metadata} {text:?}");
+    }
+}
+
+#[test]
 fn rep_after_a_tall_block_repeats_the_earlier_character() {
     let (mut state, _rx) = make_state(20, 4);
     feed(&mut state, "x");
