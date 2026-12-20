@@ -23,8 +23,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use freminal_clipboard::{
-    BackendKind, Clipboard, ClipboardError, CompletedRead, ReadOutcome, ReadToken, SelectionKind,
-    Waker,
+    BackendKind, Clipboard, ClipboardContent, ClipboardError, CompletedRead, MimeSupport, MimeType,
+    ReadOutcome, ReadToken, SelectionKind, Waker,
 };
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use tracing::{debug, info, warn};
@@ -62,7 +62,10 @@ pub fn idle_control_flow(
     match (earliest_deadline, backend) {
         (Some(deadline), _) => ControlFlow::WaitUntil(deadline),
         (None, BackendKind::WaylandGuest) => ControlFlow::WaitUntil(now + FAR_WAKE),
-        (None, BackendKind::Arboard) => ControlFlow::Wait,
+        (
+            None,
+            BackendKind::Arboard | BackendKind::X11 | BackendKind::Windows | BackendKind::Macos,
+        ) => ControlFlow::Wait,
     }
 }
 
@@ -70,7 +73,13 @@ pub fn idle_control_flow(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisplayKind {
     Wayland,
-    /// X11, macOS, Windows and anything else.
+    /// X11, through Xlib or XCB.
+    X11,
+    /// Windows.
+    Windows,
+    /// macOS, through `AppKit`.
+    Macos,
+    /// Anything else.
     Other,
 }
 
@@ -79,6 +88,9 @@ impl DisplayKind {
     pub(crate) const fn of(display: RawDisplayHandle) -> Self {
         match display {
             RawDisplayHandle::Wayland(_) => Self::Wayland,
+            RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_) => Self::X11,
+            RawDisplayHandle::Windows(_) => Self::Windows,
+            RawDisplayHandle::AppKit(_) => Self::Macos,
             _ => Self::Other,
         }
     }
@@ -87,10 +99,19 @@ impl DisplayKind {
 /// Why the arboard backend was chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArboardReason {
-    /// The window is not on Wayland, so there is no guest to try.
-    NotWayland,
+    /// The window is on neither Wayland nor X11, so there is no native
+    /// backend to try.
+    NoNativeBackend,
     /// The guest could not start, and arboard is the fallback.
     GuestFailed,
+    /// The X11 backend could not start, and arboard is the fallback.
+    X11Failed,
+    /// The Windows backend reported a failure on starting, and arboard is the
+    /// fallback. (It opens nothing at start, so a refused or busy clipboard
+    /// shows up in the operation that meets it instead.)
+    WindowsFailed,
+    /// The macOS backend could not start, and arboard is the fallback.
+    MacosFailed,
 }
 
 /// The backend a window's display gets.
@@ -98,26 +119,58 @@ pub enum ArboardReason {
 pub enum BackendChoice<G> {
     /// The Wayland guest started; this is the clipboard it built.
     Guest(G),
+    /// The X11 backend started; this is the clipboard it built.
+    X11(G),
+    /// The Windows backend started; this is the clipboard it built.
+    Windows(G),
+    /// The macOS backend started; this is the clipboard it built.
+    Macos(G),
     /// Use `Clipboard::arboard`.
     Arboard(ArboardReason),
 }
 
 /// Choose the backend for a display of kind `display`.
 ///
-/// `start_guest` runs only on Wayland, and only once. A failure is logged and
-/// answered with the arboard fallback, never propagated: a clipboard that
-/// cannot start must not stop the terminal from starting.
+/// `start_guest` runs only on Wayland, `start_x11` only on X11 and
+/// `start_windows` only on Windows and `start_macos` only on macOS, and each
+/// at most once. A failure is logged and answered with the arboard fallback,
+/// never propagated: a clipboard that cannot start must not stop the terminal
+/// from starting.
 pub fn choose_backend<G, E: Display>(
     display: DisplayKind,
     start_guest: impl FnOnce() -> Result<G, E>,
+    start_x11: impl FnOnce() -> Result<G, E>,
+    start_windows: impl FnOnce() -> Result<G, E>,
+    start_macos: impl FnOnce() -> Result<G, E>,
 ) -> BackendChoice<G> {
     match display {
-        DisplayKind::Other => BackendChoice::Arboard(ArboardReason::NotWayland),
+        DisplayKind::Other => BackendChoice::Arboard(ArboardReason::NoNativeBackend),
         DisplayKind::Wayland => match start_guest() {
             Ok(guest) => BackendChoice::Guest(guest),
             Err(error) => {
                 warn!(%error, "Wayland guest clipboard unavailable, using the fallback");
                 BackendChoice::Arboard(ArboardReason::GuestFailed)
+            }
+        },
+        DisplayKind::X11 => match start_x11() {
+            Ok(clipboard) => BackendChoice::X11(clipboard),
+            Err(error) => {
+                warn!(%error, "X11 clipboard unavailable, using the fallback");
+                BackendChoice::Arboard(ArboardReason::X11Failed)
+            }
+        },
+        DisplayKind::Windows => match start_windows() {
+            Ok(clipboard) => BackendChoice::Windows(clipboard),
+            Err(error) => {
+                warn!(%error, "Windows clipboard unavailable, using the fallback");
+                BackendChoice::Arboard(ArboardReason::WindowsFailed)
+            }
+        },
+        DisplayKind::Macos => match start_macos() {
+            Ok(clipboard) => BackendChoice::Macos(clipboard),
+            Err(error) => {
+                warn!(%error, "macOS clipboard unavailable, using the fallback");
+                BackendChoice::Arboard(ArboardReason::MacosFailed)
             }
         },
     }
@@ -174,6 +227,42 @@ fn start_wayland_guest(
     _display: RawDisplayHandle,
     _waker: Waker,
 ) -> Result<Clipboard, ClipboardError> {
+    Err(ClipboardError::Unsupported)
+}
+
+/// Starts the X11 clipboard on the display named by `$DISPLAY`.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn start_x11(waker: Waker) -> Result<Clipboard, ClipboardError> {
+    Clipboard::x11(waker)
+}
+
+/// Platforms without X11 have no such backend to start.
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn start_x11(_waker: Waker) -> Result<Clipboard, ClipboardError> {
+    Err(ClipboardError::Unsupported)
+}
+
+/// Starts the Windows clipboard backend.
+#[cfg(windows)]
+fn start_windows(waker: Waker) -> Result<Clipboard, ClipboardError> {
+    Clipboard::windows(waker)
+}
+
+/// Platforms other than Windows have no such backend to start.
+#[cfg(not(windows))]
+fn start_windows(_waker: Waker) -> Result<Clipboard, ClipboardError> {
+    Err(ClipboardError::Unsupported)
+}
+
+/// Starts the macOS clipboard backend.
+#[cfg(target_os = "macos")]
+fn start_macos(waker: Waker) -> Result<Clipboard, ClipboardError> {
+    Clipboard::macos(waker)
+}
+
+/// Platforms other than macOS have no such backend to start.
+#[cfg(not(target_os = "macos"))]
+fn start_macos(_waker: Waker) -> Result<Clipboard, ClipboardError> {
     Err(ClipboardError::Unsupported)
 }
 
@@ -234,6 +323,34 @@ impl ReadBackend for Clipboard {
     }
 }
 
+/// What an application read asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadRequest {
+    /// The selection's text.
+    Text,
+    /// The formats the selection is offered in.
+    MimeList,
+    /// The bytes of one format of the selection.
+    Mime(MimeType),
+}
+
+/// A [`ReadBackend`] that can also be asked for formats, which only the
+/// application's reads do: a paste is always text.
+pub trait MimeReadBackend: ReadBackend {
+    fn request_mime_list(&mut self, kind: SelectionKind, token: ReadToken);
+    fn request_mime(&mut self, kind: SelectionKind, mime: &MimeType, token: ReadToken);
+}
+
+impl MimeReadBackend for Clipboard {
+    fn request_mime_list(&mut self, kind: SelectionKind, token: ReadToken) {
+        Self::request_mime_list(self, kind, token);
+    }
+
+    fn request_mime(&mut self, kind: SelectionKind, mime: &MimeType, token: ReadToken) {
+        Self::request_mime(self, kind, mime, token);
+    }
+}
+
 /// Where a requester starts a clipboard read and later collects its answer.
 ///
 /// Every request gets a token that no other request of the process shares, and
@@ -256,6 +373,28 @@ pub trait ReadSource {
         &mut self,
         wanted: impl FnMut(&CompletedRead) -> bool,
     ) -> Vec<CompletedRead>;
+}
+
+/// A [`ReadSource`] that can start any read the application may ask for.
+pub trait AppReadSource: ReadSource {
+    /// Starts the read `request` of `kind`, with the guarantees of
+    /// [`ReadSource::request_text`].
+    fn request_read(&mut self, kind: SelectionKind, request: &ReadRequest) -> ReadToken;
+}
+
+/// Where the application's content writes go, and what they answer.
+pub trait ContentWriter {
+    /// Puts `content` on the selection `kind`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the clipboard refuses the write with; [`ClipboardError::Unavailable`]
+    /// when there is no clipboard.
+    fn write_content(
+        &mut self,
+        kind: SelectionKind,
+        content: &ClipboardContent,
+    ) -> Result<(), ClipboardError>;
 }
 
 /// Token allocation and the completed reads waiting for their requesters.
@@ -282,12 +421,41 @@ impl Reads {
         backend: Option<&mut impl ReadBackend>,
         kind: SelectionKind,
     ) -> ReadToken {
+        self.start(backend, kind, |backend, token| {
+            backend.request_text(kind, token);
+        })
+    }
+
+    /// Starts the application read `request` on `backend`, with the
+    /// guarantees of [`Self::request`].
+    pub(crate) fn request_read(
+        &mut self,
+        backend: Option<&mut impl MimeReadBackend>,
+        kind: SelectionKind,
+        request: &ReadRequest,
+    ) -> ReadToken {
+        self.start(backend, kind, |backend, token| match request {
+            ReadRequest::Text => backend.request_text(kind, token),
+            ReadRequest::MimeList => backend.request_mime_list(kind, token),
+            ReadRequest::Mime(mime) => backend.request_mime(kind, mime, token),
+        })
+    }
+
+    /// Allocates a token, lets `ask` start the read on `backend`, or answers
+    /// it as unavailable when there is none (before the first window, after
+    /// release).
+    fn start<B: ReadBackend>(
+        &mut self,
+        backend: Option<&mut B>,
+        kind: SelectionKind,
+        ask: impl FnOnce(&mut B, ReadToken),
+    ) -> ReadToken {
         let token = ReadToken(self.next_token);
         self.next_token = self.next_token.wrapping_add(1);
         if let Some(backend) = backend {
             backend.dispatch();
-            backend.request_text(kind, token);
-            // A backend that answered inside `request_text` has queued its
+            ask(backend, token);
+            // A backend that answered inside the request has queued its
             // answer and woken the loop, but the wake is only delivered on a
             // later turn. Taking the answer now lets the requester serve it
             // in this one.
@@ -345,6 +513,8 @@ pub enum SelectionAvailability {
 pub struct SelectionSupport {
     clipboard: SelectionAvailability,
     primary: SelectionAvailability,
+    clipboard_mime: MimeSupport,
+    primary_mime: MimeSupport,
 }
 
 impl SelectionSupport {
@@ -353,6 +523,8 @@ impl SelectionSupport {
     pub(crate) const NONE: Self = Self {
         clipboard: SelectionAvailability::Unavailable,
         primary: SelectionAvailability::Unavailable,
+        clipboard_mime: MimeSupport::TextOnly,
+        primary_mime: MimeSupport::TextOnly,
     };
 
     /// The support of a running clipboard, as `supports` answers it.
@@ -367,6 +539,27 @@ impl SelectionSupport {
         Self {
             clipboard: availability(SelectionKind::Clipboard),
             primary: availability(SelectionKind::Primary),
+            clipboard_mime: MimeSupport::TextOnly,
+            primary_mime: MimeSupport::TextOnly,
+        }
+    }
+
+    /// The same support, with how much content each selection can carry as
+    /// `mime_support` answers it. [`Self::probe`] assumes plain text only.
+    pub(crate) fn with_mime(self, mime_support: impl Fn(SelectionKind) -> MimeSupport) -> Self {
+        Self {
+            clipboard_mime: mime_support(SelectionKind::Clipboard),
+            primary_mime: mime_support(SelectionKind::Primary),
+            ..self
+        }
+    }
+
+    /// How much content `kind` can carry. [`MimeSupport::TextOnly`] when there
+    /// is no clipboard.
+    pub(crate) const fn mime_support(self, kind: SelectionKind) -> MimeSupport {
+        match kind {
+            SelectionKind::Clipboard => self.clipboard_mime,
+            SelectionKind::Primary => self.primary_mime,
         }
     }
 
@@ -428,14 +621,23 @@ impl ClipboardHost {
             .map_err(|error| debug!(%error, "window has no display handle"))
             .ok();
         let kind = raw.map_or(DisplayKind::Other, DisplayKind::of);
-        let choice = choose_backend(kind, || {
-            raw.map_or_else(
-                || Err(ClipboardError::Unavailable),
-                |raw| start_wayland_guest(raw, proxy_waker(proxy.clone())),
-            )
-        });
+        let choice = choose_backend(
+            kind,
+            || {
+                raw.map_or_else(
+                    || Err(ClipboardError::Unavailable),
+                    |raw| start_wayland_guest(raw, proxy_waker(proxy.clone())),
+                )
+            },
+            || start_x11(proxy_waker(proxy.clone())),
+            || start_windows(proxy_waker(proxy.clone())),
+            || start_macos(proxy_waker(proxy.clone())),
+        );
         let clipboard = match choice {
-            BackendChoice::Guest(clipboard) => clipboard,
+            BackendChoice::Guest(clipboard)
+            | BackendChoice::X11(clipboard)
+            | BackendChoice::Windows(clipboard)
+            | BackendChoice::Macos(clipboard) => clipboard,
             BackendChoice::Arboard(_) => Clipboard::arboard(proxy_waker(proxy.clone())),
         };
         info!(backend = ?clipboard.backend(), "clipboard backend chosen");
@@ -456,6 +658,7 @@ impl ClipboardHost {
         match &self.state {
             HostState::Running(clipboard) => {
                 SelectionSupport::probe(|kind| clipboard.supports(kind))
+                    .with_mime(|kind| clipboard.mime_support(kind))
             }
             HostState::NotStarted | HostState::Released => SelectionSupport::NONE,
         }
@@ -483,6 +686,24 @@ impl ClipboardHost {
             write_copies(&mut **clipboard, copies);
         } else {
             debug!("no clipboard is running, copies dropped");
+        }
+    }
+
+    /// Writes the application's `content` to `kind`.
+    ///
+    /// The backend is dispatched first, for the reason [`Self::write_copies`]
+    /// gives.
+    pub(crate) fn set_content(
+        &mut self,
+        kind: SelectionKind,
+        content: &ClipboardContent,
+    ) -> Result<(), ClipboardError> {
+        match &mut self.state {
+            HostState::Running(clipboard) => {
+                clipboard.dispatch();
+                clipboard.set_content(kind, content)
+            }
+            HostState::NotStarted | HostState::Released => Err(ClipboardError::Unavailable),
         }
     }
 
@@ -517,6 +738,23 @@ impl ReadSource for ClipboardHost {
     }
 }
 
+impl AppReadSource for ClipboardHost {
+    fn request_read(&mut self, kind: SelectionKind, request: &ReadRequest) -> ReadToken {
+        self.reads
+            .request_read(running(&mut self.state), kind, request)
+    }
+}
+
+impl ContentWriter for ClipboardHost {
+    fn write_content(
+        &mut self,
+        kind: SelectionKind,
+        content: &ClipboardContent,
+    ) -> Result<(), ClipboardError> {
+        self.set_content(kind, content)
+    }
+}
+
 /// The running clipboard, if there is one.
 fn running(state: &mut HostState) -> Option<&mut Clipboard> {
     match state {
@@ -531,7 +769,10 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use raw_window_handle::{WaylandDisplayHandle, XlibDisplayHandle};
+    use raw_window_handle::{
+        AndroidDisplayHandle, AppKitDisplayHandle, WaylandDisplayHandle, WindowsDisplayHandle,
+        XcbDisplayHandle, XlibDisplayHandle,
+    };
 
     use super::*;
 
@@ -541,9 +782,15 @@ mod tests {
     }
 
     #[test]
-    fn a_deadline_wins_for_both_backends() {
+    fn a_deadline_wins_for_every_backend() {
         let (now, deadline) = now_and_deadline();
-        for backend in [BackendKind::WaylandGuest, BackendKind::Arboard] {
+        for backend in [
+            BackendKind::WaylandGuest,
+            BackendKind::X11,
+            BackendKind::Windows,
+            BackendKind::Macos,
+            BackendKind::Arboard,
+        ] {
             assert_eq!(
                 idle_control_flow(backend, Some(deadline), now),
                 ControlFlow::WaitUntil(deadline),
@@ -562,53 +809,211 @@ mod tests {
     }
 
     #[test]
-    fn arboard_idles_on_wait() {
-        assert_eq!(
-            idle_control_flow(BackendKind::Arboard, None, Instant::now()),
-            ControlFlow::Wait
-        );
+    fn arboard_x11_windows_and_macos_idle_on_wait() {
+        for backend in [
+            BackendKind::Arboard,
+            BackendKind::X11,
+            BackendKind::Windows,
+            BackendKind::Macos,
+        ] {
+            assert_eq!(
+                idle_control_flow(backend, None, Instant::now()),
+                ControlFlow::Wait,
+                "{backend:?}"
+            );
+        }
     }
 
     #[test]
     fn display_kind_follows_the_raw_handle() {
         let wayland = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(NonNull::dangling()));
         let xlib = RawDisplayHandle::Xlib(XlibDisplayHandle::new(None, 0));
+        let xcb = RawDisplayHandle::Xcb(XcbDisplayHandle::new(None, 0));
+        let appkit = RawDisplayHandle::AppKit(AppKitDisplayHandle::new());
         assert_eq!(DisplayKind::of(wayland), DisplayKind::Wayland);
-        assert_eq!(DisplayKind::of(xlib), DisplayKind::Other);
+        assert_eq!(DisplayKind::of(xlib), DisplayKind::X11);
+        assert_eq!(DisplayKind::of(xcb), DisplayKind::X11);
+        assert_eq!(DisplayKind::of(appkit), DisplayKind::Macos);
+        assert_eq!(
+            DisplayKind::of(RawDisplayHandle::Android(AndroidDisplayHandle::new())),
+            DisplayKind::Other
+        );
+        assert_eq!(
+            DisplayKind::of(RawDisplayHandle::Windows(WindowsDisplayHandle::new())),
+            DisplayKind::Windows
+        );
+    }
+
+    /// Counts how often each starter ran and what each answers.
+    struct Starters {
+        guest: AtomicUsize,
+        x11: AtomicUsize,
+        windows: AtomicUsize,
+        macos: AtomicUsize,
+    }
+
+    impl Starters {
+        const fn new() -> Self {
+            Self {
+                guest: AtomicUsize::new(0),
+                x11: AtomicUsize::new(0),
+                windows: AtomicUsize::new(0),
+                macos: AtomicUsize::new(0),
+            }
+        }
+
+        fn choose(
+            &self,
+            display: DisplayKind,
+            guest: Result<u8, ClipboardError>,
+            x11: Result<u8, ClipboardError>,
+            windows: Result<u8, ClipboardError>,
+            macos: Result<u8, ClipboardError>,
+        ) -> BackendChoice<u8> {
+            choose_backend(
+                display,
+                || {
+                    self.guest.fetch_add(1, Ordering::SeqCst);
+                    guest
+                },
+                || {
+                    self.x11.fetch_add(1, Ordering::SeqCst);
+                    x11
+                },
+                || {
+                    self.windows.fetch_add(1, Ordering::SeqCst);
+                    windows
+                },
+                || {
+                    self.macos.fetch_add(1, Ordering::SeqCst);
+                    macos
+                },
+            )
+        }
+
+        fn runs(&self) -> (usize, usize, usize, usize) {
+            (
+                self.guest.load(Ordering::SeqCst),
+                self.x11.load(Ordering::SeqCst),
+                self.windows.load(Ordering::SeqCst),
+                self.macos.load(Ordering::SeqCst),
+            )
+        }
     }
 
     #[test]
     fn a_working_guest_is_chosen_on_wayland() {
-        let choice = choose_backend(DisplayKind::Wayland, || Ok::<_, ClipboardError>(7_u8));
+        let starters = Starters::new();
+        let choice = starters.choose(DisplayKind::Wayland, Ok(7), Ok(8), Ok(9), Ok(10));
         assert_eq!(choice, BackendChoice::Guest(7));
+        assert_eq!(
+            starters.runs(),
+            (1, 0, 0, 0),
+            "only the guest is tried, once"
+        );
     }
 
     #[test]
     fn a_failed_guest_falls_back_to_arboard() {
-        let choice: BackendChoice<u8> =
-            choose_backend(DisplayKind::Wayland, || Err(ClipboardError::Unavailable));
+        let starters = Starters::new();
+        let choice = starters.choose(
+            DisplayKind::Wayland,
+            Err(ClipboardError::Unavailable),
+            Ok(8),
+            Ok(9),
+            Ok(10),
+        );
         assert_eq!(choice, BackendChoice::Arboard(ArboardReason::GuestFailed));
+        assert_eq!(starters.runs(), (1, 0, 0, 0));
     }
 
     #[test]
-    fn the_guest_is_not_tried_off_wayland() {
-        let tried = AtomicUsize::new(0);
-        let choice: BackendChoice<u8> = choose_backend(DisplayKind::Other, || {
-            tried.fetch_add(1, Ordering::SeqCst);
-            Ok::<_, ClipboardError>(1)
-        });
-        assert_eq!(choice, BackendChoice::Arboard(ArboardReason::NotWayland));
-        assert_eq!(tried.load(Ordering::SeqCst), 0);
+    fn the_x11_backend_is_chosen_on_x11() {
+        let starters = Starters::new();
+        let choice = starters.choose(DisplayKind::X11, Ok(7), Ok(8), Ok(9), Ok(10));
+        assert_eq!(choice, BackendChoice::X11(8));
+        assert_eq!(
+            starters.runs(),
+            (0, 1, 0, 0),
+            "only the X11 backend is tried, once"
+        );
     }
 
     #[test]
-    fn the_guest_is_tried_once() {
-        let tried = AtomicUsize::new(0);
-        let _: BackendChoice<u8> = choose_backend(DisplayKind::Wayland, || {
-            tried.fetch_add(1, Ordering::SeqCst);
-            Err(ClipboardError::Unavailable)
-        });
-        assert_eq!(tried.load(Ordering::SeqCst), 1);
+    fn a_failed_x11_backend_falls_back_to_arboard() {
+        let starters = Starters::new();
+        let choice = starters.choose(
+            DisplayKind::X11,
+            Ok(7),
+            Err(ClipboardError::Unavailable),
+            Ok(9),
+            Ok(10),
+        );
+        assert_eq!(choice, BackendChoice::Arboard(ArboardReason::X11Failed));
+        assert_eq!(starters.runs(), (0, 1, 0, 0));
+    }
+
+    #[test]
+    fn the_windows_backend_is_chosen_on_windows() {
+        let starters = Starters::new();
+        let choice = starters.choose(DisplayKind::Windows, Ok(7), Ok(8), Ok(9), Ok(10));
+        assert_eq!(choice, BackendChoice::Windows(9));
+        assert_eq!(
+            starters.runs(),
+            (0, 0, 1, 0),
+            "only the Windows backend is tried, once"
+        );
+    }
+
+    #[test]
+    fn a_failed_windows_backend_falls_back_to_arboard() {
+        let starters = Starters::new();
+        let choice = starters.choose(
+            DisplayKind::Windows,
+            Ok(7),
+            Ok(8),
+            Err(ClipboardError::Unavailable),
+            Ok(10),
+        );
+        assert_eq!(choice, BackendChoice::Arboard(ArboardReason::WindowsFailed));
+        assert_eq!(starters.runs(), (0, 0, 1, 0));
+    }
+
+    #[test]
+    fn the_macos_backend_is_chosen_on_appkit() {
+        let starters = Starters::new();
+        let choice = starters.choose(DisplayKind::Macos, Ok(7), Ok(8), Ok(9), Ok(10));
+        assert_eq!(choice, BackendChoice::Macos(10));
+        assert_eq!(
+            starters.runs(),
+            (0, 0, 0, 1),
+            "only the macOS backend is tried, once"
+        );
+    }
+
+    #[test]
+    fn a_failed_macos_backend_falls_back_to_arboard() {
+        let starters = Starters::new();
+        let choice = starters.choose(
+            DisplayKind::Macos,
+            Ok(7),
+            Ok(8),
+            Ok(9),
+            Err(ClipboardError::Unavailable),
+        );
+        assert_eq!(choice, BackendChoice::Arboard(ArboardReason::MacosFailed));
+        assert_eq!(starters.runs(), (0, 0, 0, 1));
+    }
+
+    #[test]
+    fn no_native_backend_is_tried_elsewhere() {
+        let starters = Starters::new();
+        let choice = starters.choose(DisplayKind::Other, Ok(7), Ok(8), Ok(9), Ok(10));
+        assert_eq!(
+            choice,
+            BackendChoice::Arboard(ArboardReason::NoNativeBackend)
+        );
+        assert_eq!(starters.runs(), (0, 0, 0, 0));
     }
 
     #[test]
@@ -756,6 +1161,26 @@ mod tests {
         }
     }
 
+    impl MimeReadBackend for ScriptedBackend {
+        fn request_mime_list(&mut self, kind: SelectionKind, token: ReadToken) {
+            self.calls.push("request_mime_list");
+            self.done.push(CompletedRead {
+                token,
+                kind,
+                outcome: ReadOutcome::MimeList(Vec::new()),
+            });
+        }
+
+        fn request_mime(&mut self, kind: SelectionKind, mime: &MimeType, token: ReadToken) {
+            self.calls.push("request_mime");
+            self.done.push(CompletedRead {
+                token,
+                kind,
+                outcome: ReadOutcome::Bytes(mime.as_str().as_bytes().into()),
+            });
+        }
+    }
+
     #[test]
     fn tokens_are_distinct_and_only_grow() {
         let mut reads = Reads::new();
@@ -865,6 +1290,11 @@ mod tests {
     fn a_host_with_no_clipboard_supports_no_selection() {
         let mut host = ClipboardHost::new();
         let before_start = host.selection_support();
+        assert_eq!(
+            before_start.mime_support(SelectionKind::Clipboard),
+            MimeSupport::TextOnly,
+            "no clipboard carries nothing but text"
+        );
         assert_eq!(before_start, SelectionSupport::NONE);
         assert!(!before_start.supports(SelectionKind::Clipboard));
         assert!(!before_start.supports(SelectionKind::Primary));
@@ -908,6 +1338,118 @@ mod tests {
         assert_eq!(
             SelectionSupport::NONE.availability(SelectionKind::Clipboard),
             SelectionAvailability::Unavailable
+        );
+    }
+
+    fn png() -> MimeType {
+        MimeType::new("image/png").unwrap_or_else(|error| panic!("valid MIME type: {error}"))
+    }
+
+    #[test]
+    fn a_mime_list_request_and_a_mime_request_reach_the_backend_under_their_own_tokens() {
+        let mut reads = Reads::new();
+        let mut backend = ScriptedBackend::default();
+        let png = png();
+        let list = reads.request_read(
+            Some(&mut backend),
+            SelectionKind::Primary,
+            &ReadRequest::MimeList,
+        );
+        let bytes = reads.request_read(
+            Some(&mut backend),
+            SelectionKind::Clipboard,
+            &ReadRequest::Mime(png),
+        );
+        let text = reads.request_read(
+            Some(&mut backend),
+            SelectionKind::Clipboard,
+            &ReadRequest::Text,
+        );
+        assert_eq!(
+            [list, bytes, text],
+            [ReadToken(0), ReadToken(1), ReadToken(2)]
+        );
+        assert_eq!(
+            backend.calls,
+            [
+                "dispatch",
+                "request_mime_list",
+                "take", //
+                "dispatch",
+                "request_mime",
+                "take", //
+                "dispatch",
+                "request",
+                "take",
+            ]
+        );
+        let held = reads.take_where(|_| true);
+        assert_eq!(
+            held.iter()
+                .map(|read| (read.token, read.kind))
+                .collect::<Vec<_>>(),
+            [
+                (list, SelectionKind::Primary),
+                (bytes, SelectionKind::Clipboard)
+            ]
+        );
+        assert_eq!(held[0].outcome, ReadOutcome::MimeList(Vec::new()));
+        assert_eq!(
+            held[1].outcome,
+            ReadOutcome::Bytes(b"image/png".as_slice().into())
+        );
+    }
+
+    #[test]
+    fn a_mime_request_with_no_backend_is_answered_as_unavailable() {
+        let mut reads = Reads::new();
+        let token = reads.request_read(
+            None::<&mut ScriptedBackend>,
+            SelectionKind::Clipboard,
+            &ReadRequest::MimeList,
+        );
+        assert_eq!(
+            reads.take_where(|_| true),
+            [CompletedRead {
+                token,
+                kind: SelectionKind::Clipboard,
+                outcome: ReadOutcome::Failed(ClipboardError::Unavailable),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_content_write_with_no_clipboard_fails_as_unavailable() {
+        let mut host = ClipboardHost::new();
+        let content = ClipboardContent::from_text("x");
+        assert_eq!(
+            host.set_content(SelectionKind::Clipboard, &content),
+            Err(ClipboardError::Unavailable)
+        );
+        host.release();
+        assert_eq!(
+            host.set_content(SelectionKind::Primary, &content),
+            Err(ClipboardError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn mime_support_is_reported_per_selection_and_is_text_only_without_a_clipboard() {
+        let support = SelectionSupport::probe(|_| true).with_mime(|kind| match kind {
+            SelectionKind::Clipboard => MimeSupport::AnyMime,
+            SelectionKind::Primary => MimeSupport::TextOnly,
+        });
+        assert_eq!(
+            support.mime_support(SelectionKind::Clipboard),
+            MimeSupport::AnyMime
+        );
+        assert_eq!(
+            support.mime_support(SelectionKind::Primary),
+            MimeSupport::TextOnly
+        );
+        assert_eq!(
+            SelectionSupport::NONE.mime_support(SelectionKind::Clipboard),
+            MimeSupport::TextOnly
         );
     }
 }

@@ -17,6 +17,7 @@ mod fuzz;
 mod published_text;
 mod site_data;
 mod terminfo;
+mod test_x11;
 mod unicode_tables;
 mod vt;
 mod wayland_test;
@@ -192,6 +193,23 @@ enum Command {
     TestWayland {
         /// Measure the live test with `cargo llvm-cov` and write
         /// `target/lcov-wayland.info`
+        #[arg(long)]
+        coverage: bool,
+    },
+
+    /// Run the live X11 clipboard test under a virtual display
+    ///
+    /// Needs `xvfb-run` on `PATH`: run it in `nix develop .#gl-pixel` or
+    /// `.#wayland-test`. Runs `freminal-clipboard/tests/x11_clipboard.rs` under
+    /// `xvfb-run -a` with `FREMINAL_X11_TEST=1`. Not part of `test`: that test
+    /// skips itself without the variable.
+    ///
+    /// With `--coverage` the build and the run go through `cargo llvm-cov` and
+    /// a passing run is followed by an lcov report of the live test in
+    /// `target/lcov-x11.info` under the workspace root.
+    TestX11 {
+        /// Measure the live test with `cargo llvm-cov` and write
+        /// `target/lcov-x11.info`
         #[arg(long)]
         coverage: bool,
     },
@@ -420,6 +438,11 @@ impl Command {
             Self::Test => test(),
             Self::TestDocs => test_docs(),
             Self::TestWayland { coverage } => wayland_test::test_wayland(if coverage {
+                wayland_test::CoverageMode::On
+            } else {
+                wayland_test::CoverageMode::Off
+            }),
+            Self::TestX11 { coverage } => test_x11::test_x11(if coverage {
                 wayland_test::CoverageMode::On
             } else {
                 wayland_test::CoverageMode::Off
@@ -1554,6 +1577,20 @@ mod tests {
         assert!(matches!(
             measured.command,
             Command::TestWayland { coverage: true }
+        ));
+    }
+
+    #[test]
+    fn test_x11_measures_coverage_only_when_asked() {
+        let plain = Args::try_parse_from(["cargo xtask", "test-x11"]).unwrap();
+        assert!(matches!(
+            plain.command,
+            Command::TestX11 { coverage: false }
+        ));
+        let measured = Args::try_parse_from(["cargo xtask", "test-x11", "--coverage"]).unwrap();
+        assert!(matches!(
+            measured.command,
+            Command::TestX11 { coverage: true }
         ));
     }
 

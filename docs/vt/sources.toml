@@ -88,6 +88,12 @@ kind = "de-facto"
 url = "https://sw.kovidgoyal.net/kitty/clipboard/"
 
 [[source]]
+id = "kitty-paste-events"
+title = "Private Mode for Automatic Paste Notifications (mode 5522)"
+kind = "de-facto"
+url = "https://rockorager.dev/misc/bracketed-paste-mime/"
+
+[[source]]
 id = "kitty-color-stack"
 title = "Kitty: Color Control, and the Color-Stack Extension (OSC 21, XTPUSHCOLORS/XTPOPCOLORS)"
 kind = "de-facto"

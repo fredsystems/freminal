@@ -2329,6 +2329,46 @@ impl SettingsModal {
         });
     }
 
+    /// The `[security] kitty_clipboard_read` combo box and its warning.
+    fn show_kitty_clipboard_read_setting(&mut self, ui: &mut Ui) {
+        ui.label("Kitty Clipboard Read (OSC 5522):");
+        ui.add_space(2.0);
+        ComboBox::from_id_salt("security_kitty_clipboard_read")
+            .selected_text(kitty_clipboard_read_label(
+                self.draft.security.kitty_clipboard_read,
+            ))
+            .show_ui(ui, |ui| {
+                for policy in [
+                    config::KittyClipboardReadPolicy::Ask,
+                    config::KittyClipboardReadPolicy::Off,
+                ] {
+                    ui.selectable_value(
+                        &mut self.draft.security.kitty_clipboard_read,
+                        policy,
+                        kitty_clipboard_read_label(policy),
+                    )
+                    .clickable();
+                }
+            })
+            .response
+            .on_hover_text(
+                "Whether programs may read the system clipboard through the \
+                 kitty clipboard protocol. \"Ask unless allowed\" prompts you \
+                 before each read, except one you already allowed for the \
+                 session or one a paste event authorizes; \"Never\" refuses \
+                 every read. Listing which data types the clipboard holds \
+                 never prompts. Independent of the OSC 52 read setting \
+                 above.",
+            )
+            .clickable();
+        ui.add_space(4.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "A read prompts you unless you already allowed it for the \
+             session or a paste event authorizes it.",
+        );
+    }
+
     fn show_security_tab(&mut self, ui: &mut Ui) {
         ui.checkbox(
             &mut self.draft.security.allow_clipboard_read,
@@ -2382,6 +2422,10 @@ impl SettingsModal {
             "A program that can replace your clipboard can plant a command \
              you will later paste into a shell.",
         );
+
+        ui.add_space(12.0);
+
+        self.show_kitty_clipboard_read_setting(ui);
 
         ui.add_space(12.0);
 
@@ -3354,6 +3398,13 @@ const fn clipboard_write_policy_label(policy: config::ClipboardWritePolicy) -> &
     }
 }
 
+const fn kitty_clipboard_read_label(policy: config::KittyClipboardReadPolicy) -> &'static str {
+    match policy {
+        config::KittyClipboardReadPolicy::Ask => "Ask unless allowed",
+        config::KittyClipboardReadPolicy::Off => "Never",
+    }
+}
+
 const fn freminal_toast_routing_label(routing: config::FreminalToastRouting) -> &'static str {
     match routing {
         config::FreminalToastRouting::Toast => "Toast",
@@ -3717,6 +3768,18 @@ mod tests {
         );
         assert_eq!(
             clipboard_write_policy_label(config::ClipboardWritePolicy::Off),
+            "Never"
+        );
+    }
+
+    #[test]
+    fn kitty_clipboard_read_label_covers_every_variant() {
+        assert_eq!(
+            kitty_clipboard_read_label(config::KittyClipboardReadPolicy::Ask),
+            "Ask unless allowed"
+        );
+        assert_eq!(
+            kitty_clipboard_read_label(config::KittyClipboardReadPolicy::Off),
             "Never"
         );
     }

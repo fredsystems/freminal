@@ -93,7 +93,10 @@ pub mod clipboard_bench {
 pub use clipboard::SelectionAvailability;
 pub use error::Error;
 pub use event_loop::run;
-pub use freminal_clipboard::{ClipboardError, ReadOutcome, ReadToken, SelectionKind};
+pub use freminal_clipboard::{
+    BackendFailure, ClipboardContent, ClipboardError, InvalidMimeType, MAX_MIME_TYPE_BYTES,
+    MAX_WRITE_TYPES, MimeSupport, MimeType, ReadOutcome, ReadToken, SelectionKind,
+};
 pub use key_record::{
     ClipboardEvent, EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition,
 };
@@ -409,20 +412,43 @@ pub trait App {
     fn on_frame_withheld(&mut self, _window_id: WindowId, _handle: &WindowHandle<'_>) {}
 
     /// Called with the answer to a read started by
-    /// [`WindowHandle::request_clipboard_text`], on the main thread.
+    /// [`WindowHandle::request_clipboard_text`],
+    /// [`WindowHandle::request_clipboard_mime_list`] or
+    /// [`WindowHandle::request_clipboard_mime`], on the main thread.
     ///
     /// `token` is the one the request returned and `window_id` the window it
-    /// was made for. Each request is answered exactly once, even when the
-    /// clipboard could not serve it ([`ReadOutcome::Failed`]) and even when
-    /// `window_id` has been closed since. `kind` is the selection that was
-    /// read. Operations queued on `handle` are processed right after the
-    /// callback returns. The default ignores the answer.
-    fn on_clipboard_text(
+    /// was made for. The outcome is the one the request kind produces: text,
+    /// [`ReadOutcome::MimeList`] or [`ReadOutcome::Bytes`]. Each request is
+    /// answered exactly once, even when the clipboard could not serve it
+    /// ([`ReadOutcome::Failed`]) and even when `window_id` has been closed
+    /// since. `kind` is the selection that was read. Operations queued on
+    /// `handle` are processed right after the callback returns. The default
+    /// ignores the answer.
+    fn on_clipboard_read(
         &mut self,
         _window_id: WindowId,
         _token: ReadToken,
         _kind: SelectionKind,
         _outcome: ReadOutcome,
+        _handle: &WindowHandle<'_>,
+    ) {
+    }
+
+    /// Called with the result of a write started by
+    /// [`WindowHandle::set_clipboard_content`], on the main thread.
+    ///
+    /// `token` is the one the request returned and `window_id` the window it
+    /// was made for. Each request is answered exactly once, on the turn of the
+    /// event loop that applied it, even when the clipboard refused the content
+    /// (`result` is then the error) and even when `window_id` has been closed
+    /// since. Operations queued on `handle` are processed right after the
+    /// callback returns. The default ignores the result.
+    fn on_clipboard_write(
+        &mut self,
+        _window_id: WindowId,
+        _token: WriteToken,
+        _kind: SelectionKind,
+        _result: Result<(), ClipboardError>,
         _handle: &WindowHandle<'_>,
     ) {
     }
@@ -911,6 +937,11 @@ pub enum UserAttention {
     Reset,
 }
 
+/// Identifies one [`WindowHandle::set_clipboard_content`] request, and the
+/// [`App::on_clipboard_write`] call that answers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WriteToken(u64);
+
 /// Handle for requesting window operations from the [`App`].
 ///
 /// Passed by reference during event loop callbacks. Operations are queued
@@ -1064,7 +1095,7 @@ impl WindowHandle<'_> {
     /// Read the system selection `kind` on behalf of `window`, and return the
     /// token the answer will carry.
     ///
-    /// The answer arrives through [`App::on_clipboard_text`] with this token,
+    /// The answer arrives through [`App::on_clipboard_read`] with this token,
     /// exactly once for each request: on the same turn of the event loop when
     /// the backend can answer at once, otherwise when the data has arrived
     /// (another Wayland client has to send it). A read that cannot be served
@@ -1083,6 +1114,77 @@ impl WindowHandle<'_> {
             .borrow_mut()
             .push(WindowOp::RequestClipboardText(window, kind, token));
         token
+    }
+
+    /// Read the formats the system selection `kind` is offered in, on behalf
+    /// of `window`, and return the token the answer will carry.
+    ///
+    /// The answer is a [`ReadOutcome::MimeList`], delivered through
+    /// [`App::on_clipboard_read`] exactly once, with the same timing and the
+    /// same failure behaviour as [`WindowHandle::request_clipboard_text`]. A
+    /// clipboard that only carries text lists at most `text/plain`.
+    #[must_use]
+    pub fn request_clipboard_mime_list(&self, window: WindowId, kind: SelectionKind) -> ReadToken {
+        let token = self.app_tokens.allocate();
+        self.pending_ops
+            .borrow_mut()
+            .push(WindowOp::RequestClipboardMimeList(window, kind, token));
+        token
+    }
+
+    /// Read one format of the system selection `kind`, on behalf of `window`,
+    /// and return the token the answer will carry.
+    ///
+    /// The answer is a [`ReadOutcome::Bytes`], or [`ReadOutcome::Empty`] when
+    /// the selection holds nothing in that format, delivered through
+    /// [`App::on_clipboard_read`] exactly once, with the same timing and the
+    /// same failure behaviour as [`WindowHandle::request_clipboard_text`].
+    #[must_use]
+    pub fn request_clipboard_mime(
+        &self,
+        window: WindowId,
+        kind: SelectionKind,
+        mime: MimeType,
+    ) -> ReadToken {
+        let token = self.app_tokens.allocate();
+        self.pending_ops
+            .borrow_mut()
+            .push(WindowOp::RequestClipboardMime(window, kind, mime, token));
+        token
+    }
+
+    /// Put `content`, in every format it carries, on the system selection
+    /// `kind` on behalf of `window`, and return the token the result will
+    /// carry.
+    ///
+    /// Applied by the event loop after the current callback returns, the way
+    /// [`WindowHandle::set_clipboard_text`] is (dispatched first, so a Wayland
+    /// copy carries the latest input serial). The result arrives through
+    /// [`App::on_clipboard_write`] exactly once, on that same turn: `Ok` when
+    /// the clipboard took the content, otherwise the error (for instance
+    /// [`ClipboardError::NotRepresentable`] when the clipboard only carries
+    /// text and the content has none). Failures are logged without the
+    /// content.
+    #[must_use]
+    pub fn set_clipboard_content(
+        &self,
+        window: WindowId,
+        kind: SelectionKind,
+        content: ClipboardContent,
+    ) -> WriteToken {
+        let token = self.app_tokens.allocate_write();
+        self.pending_ops
+            .borrow_mut()
+            .push(WindowOp::SetClipboardContent(window, kind, content, token));
+        token
+    }
+
+    /// How much content the selection `kind` can carry, as of this callback:
+    /// any format on the Wayland guest, X11, Windows and macOS backends, plain text
+    /// only elsewhere and before the first window exists.
+    #[must_use]
+    pub const fn clipboard_mime_support(&self, kind: SelectionKind) -> MimeSupport {
+        self.selections.mime_support(kind)
     }
 
     /// Get a clone of the event loop proxy for cross-thread repaint requests.
@@ -1170,6 +1272,9 @@ pub(crate) enum WindowOp {
     PlaceOnMonitor(WindowId, MonitorTarget),
     SetClipboardText(SelectionKind, String),
     RequestClipboardText(WindowId, SelectionKind, ReadToken),
+    RequestClipboardMimeList(WindowId, SelectionKind, ReadToken),
+    RequestClipboardMime(WindowId, SelectionKind, MimeType, ReadToken),
+    SetClipboardContent(WindowId, SelectionKind, ClipboardContent, WriteToken),
 }
 
 #[cfg(test)]

@@ -82,22 +82,22 @@ const GATE: &str = "FREMINAL_WAYLAND_TEST";
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long the compile step may take.
-const BUILD_TIMEOUT: Duration = Duration::from_mins(45);
+pub const BUILD_TIMEOUT: Duration = Duration::from_mins(45);
 
 /// How long the test binary may run. Its own waits add up to well under this.
-const TEST_TIMEOUT: Duration = Duration::from_mins(5);
+pub const TEST_TIMEOUT: Duration = Duration::from_mins(5);
 
 /// How long `cargo llvm-cov clean --profraw-only` may take. It deletes a few
 /// dozen small files and compiles nothing; a minute is far beyond its cost and
 /// only stops a hung cargo.
-const CLEAN_TIMEOUT: Duration = Duration::from_mins(1);
+pub const CLEAN_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// How long `cargo llvm-cov report` may take. It merges the profiles of one
 /// short test run and exports lcov for the handful of binaries the test build
 /// produced, which takes a few seconds; five minutes is the same bound the live
 /// test itself gets ([`TEST_TIMEOUT`]) and leaves ample room on a slow or
 /// loaded runner while still stopping a hung `llvm-profdata`.
-const REPORT_TIMEOUT: Duration = Duration::from_mins(5);
+pub const REPORT_TIMEOUT: Duration = Duration::from_mins(5);
 
 /// Where the lcov report of the live run is written, relative to the
 /// workspace root (like `target/lcov.info` for `cargo xtask coverage`). It is
@@ -137,7 +137,7 @@ enum TestStep {
 
 /// One stage of the command, in the order [`phases`] gives them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
+pub enum Phase {
     /// Delete the report of an earlier invocation.
     DiscardOldReport,
     /// Compile the test.
@@ -153,7 +153,7 @@ enum Phase {
 /// The stages for `coverage`, in order. The command stops at the first one
 /// that fails, so the report exists only after a passing run, and without
 /// coverage nothing but the build and the run happens.
-const fn phases(coverage: CoverageMode) -> &'static [Phase] {
+pub const fn phases(coverage: CoverageMode) -> &'static [Phase] {
     match coverage {
         CoverageMode::Off => &[Phase::Build, Phase::Run],
         CoverageMode::On => &[
@@ -208,7 +208,7 @@ fn find_on_path(tool: &str, path: &OsStr) -> Option<PathBuf> {
 }
 
 /// The members of `tools` that are not on `path`.
-fn missing_tools<'a>(tools: &[&'a str], path: &OsStr) -> Vec<&'a str> {
+pub fn missing_tools<'a>(tools: &[&'a str], path: &OsStr) -> Vec<&'a str> {
     tools
         .iter()
         .copied()
@@ -347,13 +347,13 @@ impl Sway {
 /// Makes `command` the leader of a new process group, so that everything it
 /// starts (cargo, then the test binary) can be killed together.
 #[cfg(unix)]
-fn own_process_group(command: &mut Command) {
+pub fn own_process_group(command: &mut Command) {
     use std::os::unix::process::CommandExt;
     command.process_group(0);
 }
 
 #[cfg(not(unix))]
-const fn own_process_group(_command: &mut Command) {}
+pub const fn own_process_group(_command: &mut Command) {}
 
 /// Kills `child` and, where it leads its own process group (see
 /// [`own_process_group`]), every process in that group, then reaps `child`.
@@ -390,7 +390,7 @@ fn kill_process_tree(child: &mut Child) {
 /// only set the flag (`signal_hook::flag`), so no `unsafe` is needed, and they
 /// are not removed: the process exits when the command ends.
 #[cfg(unix)]
-fn install_interrupt_flag() -> Result<Arc<AtomicBool>> {
+pub fn install_interrupt_flag() -> Result<Arc<AtomicBool>> {
     use signal_hook::consts::{SIGINT, SIGTERM};
     let flag = Arc::new(AtomicBool::new(false));
     for signal in [SIGINT, SIGTERM] {
@@ -401,14 +401,14 @@ fn install_interrupt_flag() -> Result<Arc<AtomicBool>> {
 }
 
 #[cfg(not(unix))]
-fn install_interrupt_flag() -> Result<Arc<AtomicBool>> {
+pub fn install_interrupt_flag() -> Result<Arc<AtomicBool>> {
     bail!("`cargo xtask test-wayland` needs a Unix host: sway does not run elsewhere")
 }
 
 /// Waits for `child` for at most `timeout`; on expiry, or as soon as
 /// `interrupted` is set, kills it and its whole process group (see
 /// [`kill_process_tree`]) and fails.
-fn wait_with_timeout(
+pub fn wait_with_timeout(
     child: &mut Child,
     what: &str,
     timeout: Duration,
@@ -484,7 +484,7 @@ fn test_command(coverage: CoverageMode, step: TestStep, root: &Path) -> Command 
 }
 
 /// A `cargo` command started in the workspace `root`.
-fn root_command(root: &Path) -> Command {
+pub fn root_command(root: &Path) -> Command {
     let mut command = Command::new("cargo");
     command.current_dir(root);
     command
@@ -492,7 +492,7 @@ fn root_command(root: &Path) -> Command {
 
 /// The command that discards every profile written so far, see
 /// [`CLEAN_PROFILES_ARGS`].
-fn clean_profiles_command(root: &Path) -> Command {
+pub fn clean_profiles_command(root: &Path) -> Command {
     let mut command = root_command(root);
     command.args(CLEAN_PROFILES_ARGS);
     own_process_group(&mut command);
@@ -500,7 +500,7 @@ fn clean_profiles_command(root: &Path) -> Command {
 }
 
 /// The workspace root, found from this crate's manifest directory.
-fn workspace_root() -> Result<&'static Path> {
+pub fn workspace_root() -> Result<&'static Path> {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .ok_or_else(|| eyre!("could not determine workspace root"))
@@ -522,10 +522,16 @@ fn lcov_path(root: &Path) -> PathBuf {
 /// instrumented binaries and the profiles in the coverage target directory by
 /// itself and takes none of the package or test selection the test steps take.
 fn report_command(root: &Path) -> Command {
+    report_command_to(root, &lcov_path(root))
+}
+
+/// [`report_command`] writing to `output`, for a live test whose report has a
+/// file of its own (`test-x11`).
+pub fn report_command_to(root: &Path, output: &Path) -> Command {
     let mut command = root_command(root);
     command
         .args(["llvm-cov", "report", "--lcov", "--output-path"])
-        .arg(lcov_path(root));
+        .arg(output);
     own_process_group(&mut command);
     command
 }
@@ -533,8 +539,12 @@ fn report_command(root: &Path) -> Command {
 /// Deletes the report of an earlier invocation, so that a failed or interrupted
 /// run cannot leave a stale one looking current. Absent is fine.
 fn discard_old_report(root: &Path) -> Result<()> {
-    let path = lcov_path(root);
-    match fs::remove_file(&path) {
+    discard_report(&lcov_path(root))
+}
+
+/// [`discard_old_report`] for the report at `path`.
+pub fn discard_report(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error).with_context(|| format!("removing {}", path.display())),
@@ -543,7 +553,7 @@ fn discard_old_report(root: &Path) -> Result<()> {
 
 /// Fails unless the report at `path` is non-empty and holds at least one source
 /// file record (`SF:`), so that an empty report can never pass for a result.
-fn check_report(path: &Path) -> Result<()> {
+pub fn check_report(path: &Path) -> Result<()> {
     let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     if !text.lines().any(|line| line.starts_with("SF:")) {
         bail!(
@@ -556,7 +566,7 @@ fn check_report(path: &Path) -> Result<()> {
 
 /// Runs `command` to completion, bounded by `timeout`, and fails unless it
 /// succeeds.
-fn run_bounded(
+pub fn run_bounded(
     mut command: Command,
     what: &str,
     timeout: Duration,

@@ -51,7 +51,7 @@ mod driver_tests {
 
     use super::driver::{bytes_and_pending_paste, run, snapshot_for};
     use super::emission::{Delivery, deliver};
-    use crate::gui::view_state::PasteGuardMode;
+    use crate::gui::view_state::{PasteGuardMode, PasteOrigin};
     use freminal_common::buffer_states::modes::{
         application_escape_key::ApplicationEscapeKey, decbkm::Decbkm, decckm::Decckm,
         keypad::KeypadMode, lnm::Lnm, meta_sends_escape::MetaSendsEscape, s8c1t::S8c1t,
@@ -174,6 +174,11 @@ mod driver_tests {
         let pending = pending.pop_front().expect("a record-less paste is queued");
         assert_eq!(pending.text, "x");
         assert_eq!(pending.guard_mode, PasteGuardMode::Enforced);
+        assert_eq!(
+            pending.origin,
+            PasteOrigin::Injected,
+            "the drain still owes a pane with paste events a paste event"
+        );
     }
 
     #[test]

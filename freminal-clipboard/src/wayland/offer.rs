@@ -11,18 +11,20 @@
 
 use std::fmt;
 use std::io::{self, PipeReader, Read};
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nix::errno::Errno;
-use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use smithay_client_toolkit::data_device_manager::data_offer::{self, SelectionOffer};
 use smithay_client_toolkit::primary_selection::offer::PrimarySelectionOffer;
 
 use crate::completion::CompletionQueue;
+use crate::fd_wait::wait_readable;
 use crate::read_limits::{READ_CAP, READ_STALL_TIMEOUT, READ_TOTAL_TIMEOUT};
-use crate::{BackendFailure, ClipboardError, CompletedRead, ReadOutcome, ReadToken, SelectionKind};
+use crate::{
+    BackendFailure, ClipboardError, CompletedRead, MimeType, ReadOutcome, ReadToken, SelectionKind,
+    TEXT_PLAIN_READ_ORDER,
+};
 
 /// The MIME types a paste accepts, most preferred first. The first one the
 /// offer carries is read; an offer with none of them is treated as empty,
@@ -94,6 +96,54 @@ pub fn choose_mime(offered: &[String]) -> Option<&str> {
     })
 }
 
+/// How the bytes of a MIME read are delivered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadFormat {
+    /// The bytes as the owner wrote them: any format that is not text.
+    Raw,
+    /// A spelling of plain text: decoded as the encoding says and delivered as
+    /// UTF-8, so a Latin-1 `STRING` and a UTF-8 `text/plain` look alike to the
+    /// caller.
+    Text(TextEncoding),
+}
+
+/// What a MIME read of a foreign offer resolves to: the name to ask the owner
+/// for, and how to deliver what it writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MimeReadPlan {
+    /// The name as the offer spells it.
+    pub name: String,
+    /// How to deliver the bytes.
+    pub format: ReadFormat,
+}
+
+/// Chooses what to ask the owner of an offer carrying `offered` for, to
+/// answer a read of `wanted`.
+///
+/// A spelling of plain text takes the first of [`TEXT_PLAIN_READ_ORDER`] the
+/// offer carries. Any other name must be offered under exactly that name.
+/// `None` when the offer cannot answer the read.
+pub fn plan_mime_read(wanted: &MimeType, offered: &[String]) -> Option<MimeReadPlan> {
+    if wanted.is_text_plain_spelling() {
+        return TEXT_PLAIN_READ_ORDER.iter().find_map(|spelling| {
+            offered
+                .iter()
+                .find(|name| name.as_str() == *spelling)
+                .map(|name| MimeReadPlan {
+                    name: name.clone(),
+                    format: ReadFormat::Text(TextEncoding::for_mime(name)),
+                })
+        });
+    }
+    offered
+        .iter()
+        .find(|name| name.as_str() == wanted.as_str())
+        .map(|name| MimeReadPlan {
+            name: name.clone(),
+            format: ReadFormat::Raw,
+        })
+}
+
 /// What a paste request resolves to, before anything is sent.
 #[derive(Clone, PartialEq, Eq)]
 pub enum PastePlan {
@@ -106,13 +156,14 @@ pub enum PastePlan {
     Receive(String),
 }
 
-// Hand-written so that logging a plan never prints clipboard content.
+// Hand-written so that logging a plan never prints clipboard content or a
+// format name, which a program in the terminal chooses.
 impl fmt::Debug for PastePlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Local(text) => write!(f, "Local(<{} bytes>)", text.len()),
             Self::Nothing => f.write_str("Nothing"),
-            Self::Receive(mime) => f.debug_tuple("Receive").field(mime).finish(),
+            Self::Receive(mime) => write!(f, "Receive(<{} bytes>)", mime.len()),
         }
     }
 }
@@ -149,12 +200,34 @@ pub enum CurrentOffer {
     Primary(PrimarySelectionOffer),
 }
 
+/// The most MIME names freminal copies out of one foreign offer.
+///
+/// Another client can offer any number of names, and every copy is held while
+/// a paste plan, a read or a listing runs. The cut keeps the first names, the
+/// same bound the other backends put on their listings (1024), so a text type
+/// offered only after that many other names is not seen. The names smithay's
+/// data offer stores are not freminal's to bound.
+pub const MAX_OFFER_NAMES: usize = 1024;
+
+/// The first [`MAX_OFFER_NAMES`] of `names`, copied. A longer offer is noted
+/// in the debug log by its count; the names themselves are not logged.
+fn bounded_names(names: &[String]) -> Vec<String> {
+    if names.len() > MAX_OFFER_NAMES {
+        tracing::debug!(
+            count = names.len(),
+            kept = MAX_OFFER_NAMES,
+            "guest clipboard offer names cut at the bound"
+        );
+    }
+    names.iter().take(MAX_OFFER_NAMES).cloned().collect()
+}
+
 impl CurrentOffer {
-    /// The MIME types the offer carries.
+    /// The MIME types the offer carries, at most [`MAX_OFFER_NAMES`] of them.
     pub fn mime_types(&self) -> Vec<String> {
         match self {
-            Self::Clipboard(offer) => offer.with_mime_types(<[String]>::to_vec),
-            Self::Primary(offer) => offer.with_mime_types(<[String]>::to_vec),
+            Self::Clipboard(offer) => offer.with_mime_types(bounded_names),
+            Self::Primary(offer) => offer.with_mime_types(bounded_names),
         }
     }
 
@@ -232,6 +305,29 @@ impl ReadResult {
         match self.end {
             ReadEnd::Complete | ReadEnd::Capped if self.bytes.is_empty() => ReadOutcome::Empty,
             ReadEnd::Complete | ReadEnd::Capped => ReadOutcome::Text(encoding.decode(&self.bytes)),
+            ReadEnd::TimedOut => ReadOutcome::Failed(ClipboardError::TimedOut),
+            ReadEnd::Failed(_) => {
+                ReadOutcome::Failed(ClipboardError::Backend(BackendFailure::Other))
+            }
+        }
+    }
+}
+
+impl ReadResult {
+    /// The outcome to report for a read of one MIME type.
+    ///
+    /// Unlike [`ReadResult::into_outcome`] a read that hit the cap fails with
+    /// [`ClipboardError::TooLarge`] rather than delivering its prefix: half
+    /// of an image is not a smaller image. A read that ends with no bytes is
+    /// [`ReadOutcome::Empty`]; timeouts and failures discard what they had.
+    pub fn into_bytes_outcome(self, format: ReadFormat) -> ReadOutcome {
+        match self.end {
+            ReadEnd::Complete if self.bytes.is_empty() => ReadOutcome::Empty,
+            ReadEnd::Complete => ReadOutcome::Bytes(match format {
+                ReadFormat::Raw => Arc::from(self.bytes),
+                ReadFormat::Text(encoding) => Arc::from(encoding.decode(&self.bytes).into_bytes()),
+            }),
+            ReadEnd::Capped => ReadOutcome::Failed(ClipboardError::TooLarge),
             ReadEnd::TimedOut => ReadOutcome::Failed(ClipboardError::TimedOut),
             ReadEnd::Failed(_) => {
                 ReadOutcome::Failed(ClipboardError::Backend(BackendFailure::Other))
@@ -335,18 +431,6 @@ fn read_limited_clocked<R: Read + AsFd>(
     }
 }
 
-/// Waits up to `wait` for `fd` to have data to read, or to be closed by the
-/// writer. Returns whether it is ready; an interrupted wait is not an error.
-fn wait_readable(fd: BorrowedFd<'_>, wait: Duration) -> Result<bool, Errno> {
-    let timeout = PollTimeout::try_from(wait).unwrap_or(PollTimeout::MAX);
-    let mut fds = [PollFd::new(fd, PollFlags::POLLIN)];
-    match poll(&mut fds, timeout) {
-        Ok(ready) => Ok(ready > 0),
-        Err(Errno::EINTR) => Ok(false),
-        Err(errno) => Err(errno),
-    }
-}
-
 /// Reads `reader` on a short-lived thread named `freminal-clip-read`, decodes
 /// it as `encoding`, and pushes the result into `queue`, which also calls the
 /// waker.
@@ -362,6 +446,36 @@ pub fn spawn_read(
     token: ReadToken,
     encoding: TextEncoding,
     queue: Arc<CompletionQueue>,
+) -> Result<(), ClipboardError> {
+    spawn_read_with(reader, kind, token, queue, move |result| {
+        result.into_outcome(encoding)
+    })
+}
+
+/// [`spawn_read`] for one MIME type: the result is delivered through
+/// [`ReadResult::into_bytes_outcome`] with `format`.
+///
+/// # Errors
+///
+/// As [`spawn_read`].
+pub fn spawn_read_mime(
+    reader: PipeReader,
+    kind: SelectionKind,
+    token: ReadToken,
+    format: ReadFormat,
+    queue: Arc<CompletionQueue>,
+) -> Result<(), ClipboardError> {
+    spawn_read_with(reader, kind, token, queue, move |result| {
+        result.into_bytes_outcome(format)
+    })
+}
+
+fn spawn_read_with(
+    reader: PipeReader,
+    kind: SelectionKind,
+    token: ReadToken,
+    queue: Arc<CompletionQueue>,
+    finish: impl FnOnce(ReadResult) -> ReadOutcome + Send + 'static,
 ) -> Result<(), ClipboardError> {
     std::thread::Builder::new()
         .name("freminal-clip-read".to_owned())
@@ -380,7 +494,7 @@ pub fn spawn_read(
             queue.push(CompletedRead {
                 token,
                 kind,
-                outcome: result.into_outcome(encoding),
+                outcome: finish(result),
             });
         })
         .map(drop)
@@ -413,7 +527,22 @@ fn log_read(kind: SelectionKind, result: &ReadResult) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn debug_output_of_a_read_result_shows_no_payload() {
+        let result = ReadResult {
+            bytes: b"SECRETTEXT".to_vec(),
+            end: ReadEnd::Complete,
+        };
+        let shown = format!("{result:?}{result:#?}");
+        assert!(shown.contains("<10 bytes>"), "the length is shown");
+        let leaked = ["SECRETTEXT", "83, 69, 67"]
+            .iter()
+            .any(|marker| shown.contains(marker));
+        assert!(!leaked, "clipboard content appeared in the Debug output");
+    }
+
     use std::io::{PipeWriter, Write};
+    use std::os::fd::BorrowedFd;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
     use std::thread;
@@ -483,6 +612,20 @@ mod tests {
         assert_eq!(choose_mime(&mimes(&["utf8_string", "TEXT/PLAIN"])), None);
     }
 
+    // -- offer name bound --------------------------------------------------
+
+    #[test]
+    fn an_offer_of_the_bound_is_copied_whole_and_one_more_is_cut() {
+        let names =
+            |count: usize| -> Vec<String> { (0..count).map(|n| format!("x/{n}")).collect() };
+        assert_eq!(MAX_OFFER_NAMES, 1024);
+        let at = names(MAX_OFFER_NAMES);
+        assert_eq!(bounded_names(&at), at);
+        let past = names(MAX_OFFER_NAMES + 1);
+        assert_eq!(bounded_names(&past), at, "the first names are kept");
+        assert_eq!(bounded_names(&names(0)), Vec::<String>::new());
+    }
+
     // -- paste planning ----------------------------------------------------
 
     #[test]
@@ -516,6 +659,142 @@ mod tests {
         assert_eq!(
             plan_paste(None, Some(&offered)),
             PastePlan::Receive("UTF8_STRING".to_owned())
+        );
+    }
+
+    // -- MIME reads and listings --------------------------------------------
+
+    fn mime(name: &str) -> MimeType {
+        MimeType::new(name).expect("valid mime type")
+    }
+
+    fn plan(wanted: &str, offered: &[&str]) -> Option<(String, ReadFormat)> {
+        plan_mime_read(&mime(wanted), &mimes(offered)).map(|plan| (plan.name, plan.format))
+    }
+
+    #[test]
+    fn a_text_read_takes_the_first_spelling_of_the_read_order_the_offer_has() {
+        let all = [
+            "TEXT",
+            "STRING",
+            "UTF8_STRING",
+            "text/plain",
+            "text/plain;charset=utf-8",
+        ];
+        for (index, expected) in TEXT_PLAIN_READ_ORDER.iter().enumerate() {
+            let offered: Vec<&str> = TEXT_PLAIN_READ_ORDER.iter().skip(index).copied().collect();
+            let chosen = plan("text/plain", &offered).expect("a spelling is offered");
+            assert_eq!(chosen.0, *expected);
+        }
+        assert_eq!(
+            plan("UTF8_STRING", &all).map(|plan| plan.0),
+            Some("text/plain;charset=utf-8".to_owned()),
+            "any spelling asks for the same text"
+        );
+    }
+
+    #[test]
+    fn a_text_read_decodes_string_as_latin1_and_the_rest_as_utf8() {
+        assert_eq!(
+            plan("text/plain", &["STRING"]),
+            Some(("STRING".to_owned(), ReadFormat::Text(TextEncoding::Latin1)))
+        );
+        assert_eq!(
+            plan("text/plain", &["TEXT"]),
+            Some(("TEXT".to_owned(), ReadFormat::Text(TextEncoding::Utf8)))
+        );
+        let result = ReadResult {
+            bytes: vec![0x66, 0xE9],
+            end: ReadEnd::Complete,
+        };
+        assert_eq!(
+            result.into_bytes_outcome(ReadFormat::Text(TextEncoding::Latin1)),
+            ReadOutcome::Bytes(Arc::from("f\u{e9}".as_bytes()))
+        );
+    }
+
+    #[test]
+    fn a_text_read_of_an_offer_without_text_has_no_plan() {
+        assert_eq!(plan("text/plain", &["image/png"]), None);
+        // Matching is exact.
+        assert_eq!(plan("text/plain", &["TEXT/PLAIN", "utf8_string"]), None);
+    }
+
+    #[test]
+    fn another_format_is_read_only_under_its_exact_name() {
+        assert_eq!(
+            plan("image/png", &["text/plain", "image/png"]),
+            Some(("image/png".to_owned(), ReadFormat::Raw))
+        );
+        assert_eq!(plan("image/png", &["image/x-png", "text/plain"]), None);
+        assert_eq!(plan("image/png", &["image/PNG"]), None);
+    }
+
+    /// Reads a pipe holding `len` bytes with a cap of `cap`.
+    fn read_len(len: usize, cap: usize) -> ReadResult {
+        let (mut reader, writer) = pipe();
+        let handle = write_then_close(writer, vec![7_u8; len]);
+        let result = read_limited(&mut reader, cap, LONG, LONG);
+        drop(reader);
+        handle.join().expect("writer");
+        result
+    }
+
+    #[test]
+    fn data_exactly_the_cap_is_delivered_and_one_byte_more_fails_too_large() {
+        let at = read_len(100, 100).into_bytes_outcome(ReadFormat::Raw);
+        assert_eq!(at, ReadOutcome::Bytes(Arc::from(vec![7_u8; 100])));
+        let over = read_len(101, 100).into_bytes_outcome(ReadFormat::Raw);
+        assert_eq!(over, ReadOutcome::Failed(ClipboardError::TooLarge));
+        // The text spellings are held to the same cap: no prefix either.
+        let over_text = read_len(101, 100).into_bytes_outcome(ReadFormat::Text(TextEncoding::Utf8));
+        assert_eq!(over_text, ReadOutcome::Failed(ClipboardError::TooLarge));
+    }
+
+    #[test]
+    fn a_bytes_read_maps_empty_timeouts_and_failures() {
+        let result = |bytes: &[u8], end| ReadResult {
+            bytes: bytes.to_vec(),
+            end,
+        };
+        assert_eq!(
+            result(b"", ReadEnd::Complete).into_bytes_outcome(ReadFormat::Raw),
+            ReadOutcome::Empty
+        );
+        assert_eq!(
+            result(b"abc", ReadEnd::TimedOut).into_bytes_outcome(ReadFormat::Raw),
+            ReadOutcome::Failed(ClipboardError::TimedOut)
+        );
+        assert_eq!(
+            result(b"abc", ReadEnd::Failed(io::ErrorKind::BrokenPipe))
+                .into_bytes_outcome(ReadFormat::Raw),
+            ReadOutcome::Failed(ClipboardError::Backend(BackendFailure::Other))
+        );
+    }
+
+    #[test]
+    fn a_mime_read_thread_delivers_raw_bytes_through_the_queue() {
+        let (queue, probe) = counting_queue();
+        let (reader, mut writer) = pipe();
+        writer.write_all(&[0x89, b'P', 0x00, 0xff]).expect("write");
+        drop(writer);
+        spawn_read_mime(
+            reader,
+            SelectionKind::Clipboard,
+            ReadToken(4),
+            ReadFormat::Raw,
+            Arc::clone(&queue),
+        )
+        .expect("spawn");
+        probe.wait_for_wake();
+        let done = queue.take();
+        assert_eq!(
+            done,
+            vec![CompletedRead {
+                token: ReadToken(4),
+                kind: SelectionKind::Clipboard,
+                outcome: ReadOutcome::Bytes(Arc::from(&[0x89, b'P', 0x00, 0xff][..])),
+            }]
         );
     }
 
@@ -814,9 +1093,10 @@ mod tests {
         let shown = format!("{:?}", PastePlan::Local(text("hunter2")));
         assert!(!shown.contains("hunter2"), "{shown}");
         assert!(shown.contains("7 bytes"), "reports the length: {shown}");
-        // The MIME type is not clipboard content.
-        let shown = format!("{:?}", PastePlan::Receive("UTF8_STRING".to_owned()));
-        assert!(shown.contains("UTF8_STRING"), "{shown}");
+        // The MIME type is chosen by a program, so it is not printed either.
+        let shown = format!("{:?}", PastePlan::Receive("x-marker/type".to_owned()));
+        assert!(!shown.contains("x-marker"), "{shown}");
+        assert!(shown.contains("13 bytes"), "reports the length: {shown}");
         assert_eq!(format!("{:?}", PastePlan::Nothing), "Nothing");
     }
 
@@ -931,13 +1211,9 @@ mod tests {
             Arc::clone(&queue),
         )
         .expect("spawn");
-        // The thread is detached: wait for its completion.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut done = Vec::new();
-        while done.is_empty() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-            done = queue.take();
-        }
+        // The thread is detached: its completion wakes the probe.
+        probe.wait_for_wake();
+        let done = queue.take();
         assert_eq!(
             done,
             vec![CompletedRead {
@@ -946,7 +1222,6 @@ mod tests {
                 outcome: ReadOutcome::Text("pasted".to_owned()),
             }]
         );
-        probe.wait_for_wake();
         assert_eq!(probe.count(), 1);
     }
 }

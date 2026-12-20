@@ -169,7 +169,7 @@ impl TerminalHandler {
     }
 
     /// Count a dropped reply and log it, rate-limited.
-    fn note_dropped_reply(&self, reason: &str) {
+    pub(super) fn note_dropped_reply(&self, reason: &str) {
         let dropped = self
             .dropped_replies
             .fetch_add(1, Ordering::Relaxed)
@@ -359,6 +359,25 @@ impl TerminalHandler {
                     .collect::<Vec<_>>()
                     .join(",");
                 self.write_osc_response(&format!("99;i={id}:p=alive;{list}"));
+            }
+            // A write answer is a status: it is queued with the pane's other
+            // statuses so it is never dropped and never lands inside a stream,
+            // which needs `&mut self`: `handle_gui_reply` routes it there.
+            // Written here it is not sent.
+            GuiReply::KittyClipboardWrite { .. } => {
+                tracing::debug!("kitty clipboard write answer not written raw");
+            }
+            // A read answer is not one reply but a paced stream of packets, run
+            // by the read state machine, which needs `&mut self`:
+            // `handle_gui_reply` routes it there. Written here it is not sent.
+            GuiReply::KittyClipboardData { outcome, .. } => {
+                tracing::debug!(?outcome, "kitty clipboard read answer not written raw");
+            }
+            // A paste event issues a one-time password and streams three
+            // paced packets, which needs `&mut self`: `handle_gui_reply`
+            // routes it there. Written here it is not sent.
+            GuiReply::KittyPasteEvent { listing, .. } => {
+                tracing::debug!(?listing, "kitty paste event not written raw");
             }
         }
     }
@@ -960,6 +979,39 @@ mod tests {
         assert_eq!(super::osc99_reply_id(Some("\u{1b}")), "0");
         assert_eq!(super::osc99_reply_id(Some("x1")), "x1");
         assert_eq!(super::osc99_reply_id(None), "0");
+    }
+
+    #[test]
+    fn a_kitty_clipboard_read_answer_writes_nothing_until_the_read_state_machine_frames_it() {
+        use crate::io::KittyClipboardReadOutcome;
+        let (handler, rx) = handler_with_rx(S8c1t::SevenBit);
+        handler.write_gui_reply(&GuiReply::KittyClipboardData {
+            tag: None,
+            outcome: KittyClipboardReadOutcome::Error(crate::io::KittyClipboardStatus::Ebusy),
+        });
+        assert!(rx.try_recv().is_err(), "the answer is not written raw");
+    }
+
+    #[test]
+    fn a_kitty_clipboard_write_answer_writes_nothing_until_the_status_queue_frames_it() {
+        let (handler, rx) = handler_with_rx(S8c1t::SevenBit);
+        handler.write_gui_reply(&GuiReply::KittyClipboardWrite {
+            tag: None,
+            status: crate::io::KittyClipboardStatus::Done,
+        });
+        assert!(rx.try_recv().is_err(), "the answer is not written raw");
+    }
+
+    #[test]
+    fn a_paste_event_writes_nothing_until_the_paste_state_machine_frames_it() {
+        use crate::io::KittyMimeListing;
+        use freminal_common::buffer_states::kitty_clipboard::ClipboardLocation;
+        let (handler, rx) = handler_with_rx(S8c1t::SevenBit);
+        handler.write_gui_reply(&GuiReply::KittyPasteEvent {
+            location: ClipboardLocation::Clipboard,
+            listing: KittyMimeListing::new(vec!["text/plain".to_owned()]),
+        });
+        assert!(rx.try_recv().is_err(), "the event is not written raw");
     }
 
     #[test]

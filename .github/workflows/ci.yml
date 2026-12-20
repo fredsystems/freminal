@@ -233,7 +233,13 @@ jobs:
         with:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The clipboard crate's live tests run against the runner's own
+      # clipboard, which belongs to the job. They skip unless the variable is
+      # exactly `1`, so every other row leaves it empty.
       - run: cargo xtask test
+        env:
+          FREMINAL_WINDOWS_CLIPBOARD_TEST: ${{ matrix.os == 'windows-latest' && '1' || '' }}
+          FREMINAL_MACOS_CLIPBOARD_TEST: ${{ matrix.os == 'macos-latest' && '1' || '' }}
 
   # Dependency audit. Blocks PRs on new RustSec advisories and on cargo-deny
   # bans, licence, or source violations. The daily `security-audit.yml`

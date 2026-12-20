@@ -5,24 +5,41 @@ status = "done"
 summary = "Sets or queries the system clipboard with base64-encoded data."
 concepts = ["osc-parsing"]
 description = '''
-`Pc` names which selection (clipboard, primary, or a cut-buffer); `Pd` is the
-base64 payload, or `?` to query it back.
+`Pc` names where to write or read; `Pd` is the base64 payload, or `?` to query
+it back. Each `Pc` character is read on its own, as kitty does: `c` and `s` are
+the clipboard and `p` is the PRIMARY selection (X11 and Wayland). An empty `Pc`
+is the clipboard. A write goes to every distinct location named; a query is
+answered once per distinct location, in the order named, each reply carrying
+`c` or `p`. `q` (secondary selection), the cut buffers `0` to `7` and any other
+character are recognised and dropped, because freminal has none of them (xterm
+has); when nothing supported remains, the sequence does nothing. A location
+the platform lacks (PRIMARY on macOS and Windows) ignores a write and answers a
+query with an empty payload.
+
+Data is stored as the decoded bytes, unchanged, as `text/plain`, and data that
+decodes to nothing clears the location. A selection that can only carry text
+ignores a write whose bytes are not valid UTF-8, since they cannot be stored
+unchanged. A payload that is not valid base64 (a bad character, misplaced
+padding or a dangling single character) discards the write; trailing padding is
+optional. Queries read text.
 
 A write is governed by `[security] allow_clipboard_write` (`active_pane` by
 default — only the focused window's active pane may set the clipboard;
-`all`; or `off`) and is capped at 1 MiB, both as decoded bytes and as text
-after UTF-8 conversion; a write over the cap is dropped whole, never
-truncated, and shows no error. A query is answered only when
-`[security] allow_clipboard_read` is enabled (off by default); a denied query
-gets an empty reply. The reply text itself is cut at 100 KiB.
+`all`; or `off`) and is capped at 1 MiB of decoded bytes; a write over the cap
+is dropped whole, never truncated, and shows no error. A query is answered only
+when `[security] allow_clipboard_read` is enabled (off by default); a denied
+query gets an empty reply per location. The reply text itself is cut at
+100 KiB.
 '''
 internal_notes = '''
-Query reply framed by the handler, honours S8C1T,
-and echoes only valid selection characters (`c p q s 0`-`7`). OSC 52 has its
-own ~1.33 MiB accumulation limit (base64 size of the write cap plus 256
-bytes). Reply base64 is checked strictly (standard alphabet, trailing-only
-padding, length a multiple of 4) before being written; malformed becomes an
-empty reply.
+Query reply framed by the handler, honours S8C1T. The reply names its location
+with a fixed `c` or `p`, never with the characters the program sent. OSC 52 has
+its own ~1.33 MiB accumulation limit (base64 size of the write cap plus 256
+bytes). The parameters are taken from the raw body, not tokenised, so an
+all-digit payload such as `1234` is data. Reply base64 is checked strictly
+(standard alphabet, trailing-only padding, length a multiple of 4) before being
+written; malformed becomes an empty reply. A query is answered by the GUI side, so
+its reply can arrive after the reply to a DA1 sent right behind it.
 '''
 
 [[reference]]

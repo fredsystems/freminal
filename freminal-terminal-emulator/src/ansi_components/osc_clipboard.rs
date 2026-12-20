@@ -3,75 +3,72 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use freminal_common::buffer_states::osc::{AnsiOscToken, AnsiOscType};
+use freminal_common::buffer_states::osc::AnsiOscType;
 use freminal_common::buffer_states::terminal_output::TerminalOutput;
+use freminal_common::buffer_states::window_manipulation::{Osc52Payload, Osc52Selection};
 
 /// Maximum decoded size, in bytes, of an OSC 52 clipboard write.
 ///
-/// A set whose decoded payload is larger, or whose text after lossy UTF-8
-/// conversion is larger, is dropped with no `SetClipboard` emitted. The
-/// parser's accumulation cap for OSC 52 is derived from this value; see
+/// A set whose decoded payload is larger is dropped with no `SetClipboard`
+/// emitted. The parser's accumulation cap for OSC 52 is derived from this
+/// value; see
 /// [`MAX_OSC_CLIPBOARD_BYTES`](crate::ansi_components::osc::MAX_OSC_CLIPBOARD_BYTES).
 pub const MAX_OSC52_WRITE_BYTES: usize = 1024 * 1024;
 
 /// Handle OSC 52 clipboard set/query.
 ///
-/// `params[0]` = `OscValue(52)`, `params[1]` = selection string, `params[2]` = base64 or `?`.
-pub(super) fn handle_osc_clipboard(
-    params: &[Option<AnsiOscToken>],
-    raw_params: &[u8],
-    output: &mut Vec<TerminalOutput>,
-) {
-    let selection = match params.get(1) {
-        Some(Some(AnsiOscToken::String(s))) => s.clone(),
-        _ => "c".to_string(), // default to clipboard
+/// `raw_params` is the whole body, `52[;Pc[;Pd]]`, taken as raw bytes: `Pd` is
+/// base64 and so can be all digits (`1234`), which a numeric tokeniser would
+/// read as a number and drop. `Pc` names the locations (see
+/// [`Osc52Selection::parse`]); with none supported the sequence does nothing.
+/// `Pd` is `?` for a query, otherwise base64 of the bytes to write; data that
+/// decodes to nothing is a write of nothing, which clears the locations.
+pub(super) fn handle_osc_clipboard(raw_params: &[u8], output: &mut Vec<TerminalOutput>) {
+    let mut fields = raw_params.split(|b| *b == b';').skip(1);
+    let pc = fields.next();
+    let Some(data) = fields.next() else {
+        tracing::warn!("OSC 52: missing payload");
+        tracing::debug!(
+            "OSC 52: missing payload; sequence length {} bytes",
+            raw_params.len()
+        );
+        return;
     };
 
-    match params.get(2) {
-        Some(Some(AnsiOscToken::String(data))) if data == "?" => {
-            output.push(TerminalOutput::OscResponse(AnsiOscType::QueryClipboard(
+    let Some(selection) = Osc52Selection::parse(pc.unwrap_or_default()) else {
+        tracing::debug!(
+            "OSC 52: no supported selection named (Pc is {} bytes); ignored",
+            pc.map_or(0, <[u8]>::len)
+        );
+        return;
+    };
+
+    if data == b"?" {
+        output.push(TerminalOutput::OscResponse(AnsiOscType::QueryClipboard(
+            selection,
+        )));
+        return;
+    }
+
+    match freminal_common::base64::decode(data) {
+        Ok(decoded_bytes) if decoded_bytes.len() > MAX_OSC52_WRITE_BYTES => {
+            tracing::debug!(
+                "OSC 52: clipboard write dropped: {} decoded bytes exceeds the {MAX_OSC52_WRITE_BYTES}-byte cap",
+                decoded_bytes.len()
+            );
+        }
+        Ok(decoded_bytes) => {
+            output.push(TerminalOutput::OscResponse(AnsiOscType::SetClipboard(
                 selection,
+                Osc52Payload::new(decoded_bytes),
             )));
         }
-        Some(Some(AnsiOscToken::String(data))) => {
-            match freminal_common::base64::decode(data.as_bytes()) {
-                Ok(decoded_bytes) if decoded_bytes.len() > MAX_OSC52_WRITE_BYTES => {
-                    tracing::debug!(
-                        "OSC 52: clipboard write dropped: {} decoded bytes exceeds the {MAX_OSC52_WRITE_BYTES}-byte cap",
-                        decoded_bytes.len()
-                    );
-                }
-                Ok(decoded_bytes) => {
-                    // Each invalid byte becomes U+FFFD (three bytes), so the text
-                    // can be up to three times the decoded size; the cap applies
-                    // to what is handed on as well as to what was decoded.
-                    let content = String::from_utf8_lossy(&decoded_bytes).into_owned();
-                    if content.len() > MAX_OSC52_WRITE_BYTES {
-                        tracing::debug!(
-                            "OSC 52: clipboard write dropped: {} bytes of text after UTF-8 conversion exceeds the {MAX_OSC52_WRITE_BYTES}-byte cap",
-                            content.len()
-                        );
-                        return;
-                    }
-                    output.push(TerminalOutput::OscResponse(AnsiOscType::SetClipboard(
-                        selection, content,
-                    )));
-                }
-                Err(_) => {
-                    // The decode error names the offending byte, which is
-                    // program-controlled content, so only the length is logged.
-                    tracing::warn!("OSC 52: invalid base64 payload ({} bytes)", data.len());
-                    tracing::debug!(
-                        "OSC 52: invalid base64 payload; sequence length {} bytes",
-                        raw_params.len()
-                    );
-                }
-            }
-        }
-        _ => {
-            tracing::warn!("OSC 52: missing or invalid payload");
+        Err(_) => {
+            // The decode error names the offending byte, which is
+            // program-controlled content, so only the length is logged.
+            tracing::warn!("OSC 52: invalid base64 payload ({} bytes)", data.len());
             tracing::debug!(
-                "OSC 52: missing or invalid payload; sequence length {} bytes",
+                "OSC 52: invalid base64 payload; sequence length {} bytes",
                 raw_params.len()
             );
         }
@@ -85,6 +82,7 @@ mod tests {
     use crate::log_capture::{capture, warnings};
     use freminal_common::buffer_states::osc::AnsiOscType;
     use freminal_common::buffer_states::terminal_output::TerminalOutput;
+    use freminal_common::buffer_states::window_manipulation::{Osc52Payload, Osc52Selection};
 
     fn feed_osc(payload: &[u8]) -> Vec<TerminalOutput> {
         let mut parser = AnsiOscParser::new();
@@ -95,52 +93,96 @@ mod tests {
         output
     }
 
+    fn set(selection: Osc52Selection, bytes: &[u8]) -> TerminalOutput {
+        TerminalOutput::OscResponse(AnsiOscType::SetClipboard(
+            selection,
+            Osc52Payload::new(bytes.to_vec()),
+        ))
+    }
+
+    fn query(selection: Osc52Selection) -> TerminalOutput {
+        TerminalOutput::OscResponse(AnsiOscType::QueryClipboard(selection))
+    }
+
+    /// `OSC 52 ; <pc> ; <base64(data)> BEL`.
+    fn feed_set(pc: &str, data: &[u8]) -> Vec<TerminalOutput> {
+        let mut payload = format!("52;{pc};{}", freminal_common::base64::encode(data)).into_bytes();
+        payload.push(0x07);
+        feed_osc(&payload)
+    }
+
+    /// `OSC 52 ; <pc> ; ? BEL`.
+    fn feed_query(pc: &str) -> Vec<TerminalOutput> {
+        feed_osc(format!("52;{pc};?\x07").as_bytes())
+    }
+
     #[test]
     fn osc52_query_default_clipboard_selection() {
-        // OSC 52 ; c ; ? BEL — query the clipboard
-        let payload = b"52;c;?\x07";
-        let output = feed_osc(payload);
-        assert_eq!(output.len(), 1);
-        match &output[0] {
-            TerminalOutput::OscResponse(AnsiOscType::QueryClipboard(sel)) => {
-                assert_eq!(sel, "c");
-            }
-            other => panic!("Expected QueryClipboard, got: {other:?}"),
-        }
+        assert_eq!(feed_osc(b"52;c;?\x07"), [query(Osc52Selection::Clipboard)]);
     }
 
     #[test]
     fn osc52_set_clipboard_valid_base64() {
-        // OSC 52 ; c ; <base64("hello")> BEL
-        let b64 = freminal_common::base64::encode(b"hello");
-        let mut payload = format!("52;c;{b64}").into_bytes();
-        payload.push(0x07);
-        let output = feed_osc(&payload);
-        assert_eq!(output.len(), 1);
-        match &output[0] {
-            TerminalOutput::OscResponse(AnsiOscType::SetClipboard(sel, content)) => {
-                assert_eq!(sel, "c");
-                assert_eq!(content, "hello");
-            }
-            other => panic!("Expected SetClipboard, got: {other:?}"),
+        assert_eq!(
+            feed_set("c", b"hello"),
+            [set(Osc52Selection::Clipboard, b"hello")]
+        );
+    }
+
+    #[test]
+    fn osc52_each_selection_character_is_honoured() {
+        for (pc, expected) in [
+            ("c", Osc52Selection::Clipboard),
+            ("s", Osc52Selection::Clipboard),
+            ("p", Osc52Selection::Primary),
+            ("cp", Osc52Selection::ClipboardThenPrimary),
+            ("pc", Osc52Selection::PrimaryThenClipboard),
+            ("", Osc52Selection::Clipboard),
+        ] {
+            assert_eq!(feed_set(pc, b"x"), [set(expected, b"x")], "Pc {pc:?}");
+            assert_eq!(feed_query(pc), [query(expected)], "query Pc {pc:?}");
         }
     }
 
     #[test]
-    fn osc52_set_clipboard_custom_selection() {
-        // OSC 52 ; p ; <base64("world")> BEL — selection "p" (primary)
-        let b64 = freminal_common::base64::encode(b"world");
-        let mut payload = format!("52;p;{b64}").into_bytes();
-        payload.push(0x07);
-        let output = feed_osc(&payload);
-        assert_eq!(output.len(), 1);
-        match &output[0] {
-            TerminalOutput::OscResponse(AnsiOscType::SetClipboard(sel, content)) => {
-                assert_eq!(sel, "p");
-                assert_eq!(content, "world");
-            }
-            other => panic!("Expected SetClipboard, got: {other:?}"),
+    fn osc52_selections_q_and_cut_buffers_are_dropped() {
+        for pc in ["q", "0", "1", "2", "3", "4", "5", "6", "7", "x", "07", "q0"] {
+            assert_eq!(feed_set(pc, b"x"), [], "write, Pc {pc:?}");
+            assert_eq!(feed_query(pc), [], "query, Pc {pc:?}");
         }
+    }
+
+    #[test]
+    fn osc52_a_dropped_character_does_not_hide_a_supported_one() {
+        assert_eq!(feed_set("0p7", b"x"), [set(Osc52Selection::Primary, b"x")]);
+    }
+
+    #[test]
+    fn osc52_all_digit_payload_is_written() {
+        // "1234" is valid base64 for three bytes; it must not be read as a
+        // number.
+        assert_eq!(
+            feed_osc(b"52;c;1234\x07"),
+            [set(Osc52Selection::Clipboard, &[0xd7, 0x6d, 0xf8])]
+        );
+    }
+
+    #[test]
+    fn osc52_empty_data_is_a_write_of_nothing() {
+        assert_eq!(
+            feed_osc(b"52;c;\x07"),
+            [set(Osc52Selection::Clipboard, b"")]
+        );
+        assert_eq!(feed_osc(b"52;p;\x07"), [set(Osc52Selection::Primary, b"")]);
+    }
+
+    #[test]
+    fn osc52_binary_data_is_passed_unchanged() {
+        let bytes: Vec<u8> = (0..=255).collect();
+        assert_eq!(
+            feed_set("c", &bytes),
+            [set(Osc52Selection::Clipboard, &bytes)]
+        );
     }
 
     #[test]
@@ -149,6 +191,27 @@ mod tests {
         let payload = b"52;c;!!!invalid!!!\x07";
         let output = feed_osc(payload);
         assert_eq!(output, []);
+    }
+
+    #[test]
+    fn osc52_invalid_base64_variants_discard_the_write() {
+        // Misplaced padding and a dangling single character.
+        for data in ["YQ=A", "Y", "YWJj=", "=YWJj"] {
+            let payload = format!("52;c;{data}\x07");
+            assert_eq!(feed_osc(payload.as_bytes()), [], "{data}");
+        }
+    }
+
+    #[test]
+    fn osc52_trailing_padding_is_optional() {
+        assert_eq!(
+            feed_osc(b"52;c;YQ\x07"),
+            [set(Osc52Selection::Clipboard, b"a")]
+        );
+        assert_eq!(
+            feed_osc(b"52;c;YQ==\x07"),
+            [set(Osc52Selection::Clipboard, b"a")]
+        );
     }
 
     #[test]
@@ -167,49 +230,52 @@ mod tests {
     }
 
     #[test]
+    fn osc52_no_log_line_carries_any_payload() {
+        // A valid write, an invalid one, a query, a dropped selection and an
+        // oversized write, each with a recognisable payload or selection; no
+        // line may contain it.
+        let b64 = freminal_common::base64::encode(b"SECRETDATA");
+        let events = capture(|| {
+            feed_set("c", b"SECRETDATA");
+            feed_osc(format!("52;c;{b64}!\x07").as_bytes());
+            feed_osc(format!("52;q;{b64}\x07").as_bytes());
+            feed_osc(b"52;SECRETSEL;?\x07");
+            feed_set("c", &vec![b'a'; MAX_OSC52_WRITE_BYTES + 1]);
+        });
+        for (level, text) in &events {
+            assert!(
+                !text.contains("SECRET") && !text.contains(&b64),
+                "{level} line carries payload: {text}"
+            );
+        }
+    }
+
+    #[test]
     fn osc52_missing_payload_no_output() {
         // OSC 52 BEL — only one param, no payload
-        let payload = b"52\x07";
-        let output = feed_osc(payload);
-        assert_eq!(output, []);
+        assert_eq!(feed_osc(b"52\x07"), []);
+        // OSC 52 ; c BEL — a selection and no payload field at all.
+        assert_eq!(feed_osc(b"52;c\x07"), []);
     }
 
     #[test]
     fn osc52_query_with_st_terminator() {
         // OSC 52 ; c ; ? ST (ESC \)
-        let payload = b"52;c;?\x1b\\";
-        let output = feed_osc(payload);
-        assert_eq!(output.len(), 1);
-        assert!(matches!(
-            &output[0],
-            TerminalOutput::OscResponse(AnsiOscType::QueryClipboard(_))
-        ));
+        assert_eq!(
+            feed_osc(b"52;c;?\x1b\\"),
+            [query(Osc52Selection::Clipboard)]
+        );
     }
 
     #[test]
     fn osc52_default_selection_when_missing() {
-        // OSC 52 ; ; ? BEL — empty selection → default "c"
-        let payload = b"52;;?\x07";
-        let output = feed_osc(payload);
-        assert_eq!(output.len(), 1);
-        match &output[0] {
-            TerminalOutput::OscResponse(AnsiOscType::QueryClipboard(sel)) => {
-                assert_eq!(sel, "c");
-            }
-            other => panic!("Expected QueryClipboard, got: {other:?}"),
-        }
-    }
-
-    fn feed_set_of_len(decoded_len: usize) -> Vec<TerminalOutput> {
-        let b64 = freminal_common::base64::encode(&vec![b'a'; decoded_len]);
-        let mut payload = format!("52;c;{b64}").into_bytes();
-        payload.push(0x07);
-        feed_osc(&payload)
+        // OSC 52 ; ; ? BEL — empty selection → s0 → the clipboard
+        assert_eq!(feed_osc(b"52;;?\x07"), [query(Osc52Selection::Clipboard)]);
     }
 
     #[test]
     fn osc52_set_of_exactly_the_write_cap_is_emitted() {
-        let output = feed_set_of_len(MAX_OSC52_WRITE_BYTES);
+        let output = feed_set("c", &vec![b'a'; MAX_OSC52_WRITE_BYTES]);
         let [TerminalOutput::OscResponse(AnsiOscType::SetClipboard(sel, content))] =
             output.as_slice()
         else {
@@ -218,93 +284,29 @@ mod tests {
                 output.len()
             );
         };
-        assert_eq!(sel, "c");
+        assert_eq!(*sel, Osc52Selection::Clipboard);
         assert_eq!(content.len(), MAX_OSC52_WRITE_BYTES);
     }
 
     #[test]
     fn osc52_set_one_byte_over_the_write_cap_is_dropped() {
-        let output = feed_set_of_len(MAX_OSC52_WRITE_BYTES + 1);
-        assert_eq!(output, []);
-    }
-
-    fn feed_set_of_bytes(decoded: &[u8]) -> Vec<TerminalOutput> {
-        let b64 = freminal_common::base64::encode(decoded);
-        let mut payload = format!("52;c;{b64}").into_bytes();
-        payload.push(0x07);
-        feed_osc(&payload)
-    }
-
-    /// Bytes that decode under the cap but whose lossy UTF-8 text is `text_len`
-    /// bytes long: each `0xFF` becomes U+FFFD (three bytes), and the remainder
-    /// is made up with ASCII.
-    fn invalid_utf8_expanding_to(text_len: usize) -> Vec<u8> {
-        let replacement_len = char::REPLACEMENT_CHARACTER.len_utf8();
-        let mut decoded = vec![0xFF; text_len / replacement_len];
-        decoded.resize(decoded.len() + text_len % replacement_len, b'a');
-        decoded
+        assert_eq!(feed_set("c", &vec![b'a'; MAX_OSC52_WRITE_BYTES + 1]), []);
     }
 
     #[test]
-    fn osc52_set_of_invalid_utf8_expanding_past_the_write_cap_is_dropped() {
-        // 1 MiB of decoded bytes is within the decoded cap, but every byte is
-        // invalid UTF-8 and the lossy text would be three times the cap.
-        let output = feed_set_of_bytes(&vec![0xFF; MAX_OSC52_WRITE_BYTES]);
-        assert!(
-            output.is_empty(),
-            "expected no output, got {} outputs",
-            output.len()
+    fn osc52_set_of_invalid_utf8_at_the_write_cap_is_emitted_unchanged() {
+        // Binary data is not converted, so there is no second cap on a text
+        // expansion: the decoded size is the only limit.
+        let bytes = vec![0xFF; MAX_OSC52_WRITE_BYTES];
+        assert_eq!(
+            feed_set("c", &bytes),
+            [set(Osc52Selection::Clipboard, &bytes)]
         );
-    }
-
-    #[test]
-    fn osc52_set_of_invalid_utf8_expanding_one_byte_past_the_write_cap_is_dropped() {
-        let decoded = invalid_utf8_expanding_to(MAX_OSC52_WRITE_BYTES + 1);
-        assert!(decoded.len() <= MAX_OSC52_WRITE_BYTES);
-        let output = feed_set_of_bytes(&decoded);
-        assert!(
-            output.is_empty(),
-            "expected no output, got {} outputs",
-            output.len()
-        );
-    }
-
-    #[test]
-    fn osc52_set_of_invalid_utf8_expanding_to_exactly_the_write_cap_is_emitted() {
-        let output = feed_set_of_bytes(&invalid_utf8_expanding_to(MAX_OSC52_WRITE_BYTES));
-        let [TerminalOutput::OscResponse(AnsiOscType::SetClipboard(_, content))] =
-            output.as_slice()
-        else {
-            panic!(
-                "expected a single SetClipboard, got {} outputs",
-                output.len()
-            );
-        };
-        assert_eq!(content.len(), MAX_OSC52_WRITE_BYTES);
-    }
-
-    #[test]
-    fn osc52_set_of_invalid_utf8_expanding_to_just_under_the_write_cap_is_emitted() {
-        let output = feed_set_of_bytes(&invalid_utf8_expanding_to(MAX_OSC52_WRITE_BYTES - 1));
-        let [TerminalOutput::OscResponse(AnsiOscType::SetClipboard(_, content))] =
-            output.as_slice()
-        else {
-            panic!(
-                "expected a single SetClipboard, got {} outputs",
-                output.len()
-            );
-        };
-        assert_eq!(content.len(), MAX_OSC52_WRITE_BYTES - 1);
     }
 
     #[test]
     fn osc52_query_is_unaffected_by_the_write_cap() {
         // A query carries no payload; it must still be reported.
-        let output = feed_osc(b"52;c;?\x07");
-        assert_eq!(output.len(), 1);
-        assert!(matches!(
-            &output[0],
-            TerminalOutput::OscResponse(AnsiOscType::QueryClipboard(_))
-        ));
+        assert_eq!(feed_osc(b"52;c;?\x07"), [query(Osc52Selection::Clipboard)]);
     }
 }

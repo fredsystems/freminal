@@ -213,7 +213,8 @@ The full architecture invariants and what-not-to-leak rules live in the
   `check`, `check-windows`, `check-macos`, `check-gl-pixel`, `check-docs`, `lint`,
   `lint-markdown`, `test`, `test-wayland` (the live Wayland clipboard
   test under headless sway; needs `nix develop .#wayland-test`),
-  `coverage`, `deny`, `machete`, `terminfo`, `fuzz`, `fuzz-smoke`,
+  `test-x11` (the live X11 clipboard test under `xvfb-run`; needs
+  `nix develop .#gl-pixel` or `.#wayland-test`), `coverage`, `deny`, `machete`, `terminfo`, `fuzz`, `fuzz-smoke`,
   `fuzz-replay`, `fuzz-cmin`, `fuzz-list`.
 
 ### Terminal mode representation
