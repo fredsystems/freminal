@@ -195,8 +195,15 @@ impl BlockFrame {
             .mul_add(aligned(horizontal_share(sizing.horizontal)), left);
         let line_height = height * fraction * shrink;
         let block_top = -f32::from(block.placement.dy) * cell_height;
-        let text_top =
-            (height - line_height).mul_add(aligned(vertical_share(sizing.vertical)), block_top);
+        // Text shrunk to fit sits in the middle of the block's height rather
+        // than at its top (the protocol leaves the placement of text that does
+        // not fit to the terminal). A fraction keeps its own `v`.
+        let vertical = if shrink < 1.0 && sizing.fractional.is_none() {
+            vertical_share(VerticalAlign::Centre)
+        } else {
+            aligned(vertical_share(sizing.vertical))
+        };
+        let text_top = (height - line_height).mul_add(vertical, block_top);
 
         let size_px = f32::from(block.size_px.max(1));
         let draw_size_px =
@@ -744,8 +751,45 @@ mod tests {
             2,
         );
         assert!(near(f.shrink, 0.5));
-        assert!(near(f.text_top, 0.0), "at the block's top");
         assert!(near(f.area_left, 30.0), "at the block's left");
+        // Shrunk text sits in the middle whatever `v` says (the block is 40
+        // tall, the line 20).
+        assert!(near(f.text_top, 10.0), "{}", f.text_top);
+    }
+
+    #[test]
+    fn text_shrunk_to_fit_is_centred_in_the_blocks_height_on_every_row() {
+        // `s=3:w=1` holding three cells of text: a third of 60 pixels.
+        for dy in 0..3u8 {
+            let f = frame(plain(3), dy, 0, 3);
+            assert!(near(f.shrink, 1.0 / 3.0));
+            let top = f32::from(dy).mul_add(20.0, f.text_top);
+            let bottom = 60.0 - (top + f.line_height);
+            assert!(
+                near(top, bottom),
+                "row {dy}: gap above {top}, below {bottom}"
+            );
+            assert!(near(top, 20.0), "row {dy}: {top}");
+        }
+    }
+
+    #[test]
+    fn text_that_fits_stays_at_the_top_and_a_fraction_keeps_its_own_alignment() {
+        assert!(near(frame(plain(2), 0, 0, 1).text_top, 0.0));
+        let half = |v, natural| {
+            frame(
+                sizing(2, 1, Some((1, 2)), v, HorizontalAlign::Left),
+                0,
+                0,
+                natural,
+            )
+            .text_top
+        };
+        assert!(near(half(VerticalAlign::Top, 1), 0.0));
+        assert!(near(half(VerticalAlign::Bottom, 1), 20.0));
+        // Five cells at half size are wider than the two columns, so they are
+        // shrunk; `v` still places them.
+        assert!(near(half(VerticalAlign::Top, 5), 0.0));
     }
 
     #[test]
@@ -1468,8 +1512,10 @@ mod tests {
             // letter shrunk to a third of a double cell.
             let (rows, cell_w) = long_scene("abcdefghijkl", 2, 4, &mut atlas);
             assert!(cell_w >= 6.0, "premise: the cell is wide enough");
-            // The text is a third of a double cell tall, so it sits in the top row.
-            assert_eq!(rows.iter().map(Vec::len).sum::<usize>(), 12);
+            // The text is a third of a double cell tall and centred in the
+            // block, across the boundary between its two rows: every letter
+            // is drawn, cut in two there.
+            assert_eq!(rows.iter().map(Vec::len).sum::<usize>(), 24);
             // The same count of letters in a block a twentieth as wide draws
             // glyphs under a pixel across: none.
             let narrow = latin_text(2 * 400);
@@ -1531,18 +1577,33 @@ mod tests {
                 let bitmap_rows: f32 = slices.iter().map(|s| (s[7] - s[5]).abs()).sum();
                 (
                     bottom - top,
-                    bottom,
+                    (top, bottom),
                     bitmap_rows * f32::from(u16::try_from(atlas.size()).unwrap()),
                 )
             };
-            let (full_h, full_bottom, full_bitmap) = measure("H");
-            let (half_h, half_bottom, half_bitmap) = measure("HH");
+            let (full_h, (full_top, full_bottom), full_bitmap) = measure("H");
+            let (half_h, (half_top, half_bottom), half_bitmap) = measure("HH");
+            // The shrunk line is centred in the block: a quarter of the
+            // block's two cell heights lies above it.
+            let cell_h = f32::from(
+                u16::try_from(
+                    FontManager::new_for_tests(&Config::default(), 1.0)
+                        .unwrap()
+                        .cell_height(),
+                )
+                .unwrap(),
+            );
+            let centring = cell_h / 2.0;
+            assert!(
+                (half_top - (full_top / 2.0 + centring)).abs() <= 1.5,
+                "top {half_top} against {full_top}"
+            );
             assert!(
                 (half_h - full_h / 2.0).abs() <= 1.5,
                 "height {half_h} against {full_h}"
             );
             assert!(
-                (half_bottom - full_bottom / 2.0).abs() <= 1.5,
+                (half_bottom - (full_bottom / 2.0 + centring)).abs() <= 1.5,
                 "bottom {half_bottom} against {full_bottom}"
             );
             assert!(
