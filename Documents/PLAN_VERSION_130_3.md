@@ -3486,7 +3486,14 @@ is fixed or becomes a scheduled `102.CN` entry.
     instead of on `input_read`. *Verification:* a `DeltaStream`-level test with that signature
     and a source of at least 4 MiB asserts one `next_packet` does bounded work; the collisions
     test asserts work, not time; the send direction is checked for the same pattern.
-    *Scheduling:* this task, next.
+    *Scheduling:* this task, next. *Done (2026-12-20):* `DeltaGenerator::work_done` counts
+    input plus strong-hashed bytes, and `DeltaStream::next_packet` (plain and zlib) yields
+    after `DELTA_WORK_PER_YIELD` (1 MiB) of it. A `DeltaStream` test with that signature over
+    5 MiB of zeros asserts each call's work stays within the constant plus one step; the
+    collisions test asserts work. The other paced producers were checked: the signature job
+    (work equals input), receive data plain and zlib (input fed bounds deflate work), the
+    listing walk (budget per filesystem call), the delta applier (bytes written, floor 64)
+    and resolve batches (fixed count) do not have the mismatch.
   - **102.C32 — The listing does not check the parent the prompt showed (R2).** *Surface:*
     `receive.rs` compares only the kind at listing time; a symlinked parent retargeted between
     the prompt and the listing reads elsewhere. *Fix:* the pending spec keeps the canonical

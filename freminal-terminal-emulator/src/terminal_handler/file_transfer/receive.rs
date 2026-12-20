@@ -343,6 +343,12 @@ pub const MAX_FT_DATA_REQUESTS: usize = 10_000;
 /// work.
 const DATA_INPUT_PER_YIELD: u64 = 1 << 20;
 
+/// About how much generator work (source bytes examined plus bytes
+/// strong-hashed) a delta does before it yields its turn in the pump. Input
+/// alone cannot pace it: a signature that makes every window a weak candidate
+/// costs a block hash per position while the source barely advances.
+const DELTA_WORK_PER_YIELD: u64 = 1 << 20;
+
 /// The `fid`s a session has asked for data under, so that one is never used
 /// twice.
 #[derive(Debug, Default)]
@@ -626,7 +632,7 @@ enum OutputState {
 struct DeltaStream<R: Read> {
     generator: DeltaGenerator<R>,
     progress: Progress,
-    /// How much of the file had been read when the stream last yielded.
+    /// How much generator work had been done when the stream last yielded.
     yield_mark: u64,
     encoding: DeltaEncoding,
     /// Bytes made and not yet sent: at most one packet and one step more.
@@ -722,17 +728,17 @@ impl<R: Read> DeltaStream<R> {
     }
 
     /// The next packet of at most [`MAX_FT_DATA_BYTES`] bytes and whether it
-    /// is the last, or a yield once about [`DATA_INPUT_PER_YIELD`] bytes of
-    /// the file have been read since the last one and the packet is still not
-    /// complete.
+    /// is the last, or a yield once about [`DELTA_WORK_PER_YIELD`] of
+    /// generator work (bytes read plus bytes hashed) has been done since the
+    /// last one and the packet is still not complete.
     ///
     /// A packet is complete once more than a packet's worth is held (or the
     /// stream ends), so the last packet is known to be the last.
     fn next_packet(&mut self) -> Result<StreamStep, FtError> {
         while self.pending.len() <= MAX_FT_DATA_BYTES && self.output == OutputState::Running {
-            let read = self.generator.input_read();
-            if read.saturating_sub(self.yield_mark) >= DATA_INPUT_PER_YIELD {
-                self.yield_mark = read;
+            let work = self.generator.work_done();
+            if work.saturating_sub(self.yield_mark) >= DELTA_WORK_PER_YIELD {
+                self.yield_mark = work;
                 return Ok(StreamStep::Yield);
             }
             self.advance()?;
@@ -1518,6 +1524,51 @@ mod tests {
             }
             assert!(sent.iter().all(|chunk| !chunk.is_empty()));
             assert!(sent.iter().all(|chunk| chunk.len() <= MAX_FT_DATA_BYTES));
+        }
+    }
+
+    /// A signature of one block of the largest size whose weak hash matches
+    /// a run of zeros and whose strong hash matches nothing, so that every
+    /// window of a zero source costs a whole block hash and never matches.
+    fn zeros_that_never_confirm() -> Signature {
+        let block = super::super::rsync::MAX_RSYNC_BLOCK_SIZE;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&[0; 8]);
+        bytes.extend_from_slice(&block.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0x0bad_5eed_0bad_5eed_u64.to_le_bytes());
+        let mut parser = SignatureParser::new();
+        parser.feed(&bytes).expect("a valid signature");
+        parser.finish().expect("a complete signature")
+    }
+
+    #[test]
+    fn a_delta_that_hashes_a_block_per_byte_yields_after_bounded_work() {
+        // Reading barely advances while every position hashes a full block,
+        // so pacing on input alone would let one pump hash without end.
+        let block = u64::from(super::super::rsync::MAX_RSYNC_BLOCK_SIZE);
+        let one_step = 2 * block + 1;
+        for compression in [FtCompression::None, FtCompression::Zlib] {
+            let source = Finite(std::io::Cursor::new(vec![0; 5 << 20]));
+            let generator =
+                DeltaGenerator::new(zeros_that_never_confirm(), source).expect("a generator");
+            let mut stream = DeltaStream::new(generator, compression);
+
+            for call in 0..4 {
+                let before = stream.generator.work_done();
+                let step = stream.next_packet().expect("a step");
+                let grown = stream.generator.work_done() - before;
+                assert!(
+                    matches!(step, StreamStep::Yield),
+                    "{compression:?} call {call}: nothing is complete yet"
+                );
+                assert!(
+                    grown <= DELTA_WORK_PER_YIELD + one_step,
+                    "{compression:?} call {call}: {grown} bytes of work"
+                );
+            }
+            assert!(stream.generator.input_read() <= 5 << 20);
         }
     }
 

@@ -644,6 +644,8 @@ pub struct DeltaGenerator<R: Read> {
     stage: GeneratorStage,
     /// Bytes of the source read so far.
     input_read: u64,
+    /// Source bytes examined plus bytes strong-hashed so far.
+    work_done: u64,
 }
 
 impl<R: Read> DeltaGenerator<R> {
@@ -671,13 +673,27 @@ impl<R: Read> DeltaGenerator<R> {
             digest: XxHash3_128::new(),
             stage: GeneratorStage::Scanning,
             input_read: 0,
+            work_done: 0,
         })
     }
 
     /// How many bytes of the source have been read and hashed so far.
+    ///
+    /// Compiled only for tests: sessions pace on [`Self::work_done`].
+    #[cfg(any(test, feature = "test-utils"))]
     #[must_use]
     pub const fn input_read(&self) -> u64 {
         self.input_read
+    }
+
+    /// How much work the generator has done so far: source bytes examined
+    /// plus bytes strong-hashed. Unlike [`Self::input_read`] it grows even
+    /// when a signature makes every window cost a block hash and the source
+    /// barely advances, so a caller pacing itself on it is bounded in the
+    /// work it does, not only in the input it reads.
+    #[must_use]
+    pub const fn work_done(&self) -> u64 {
+        self.work_done
     }
 
     /// Append operations to `out` until at least `budget` bytes were added,
@@ -691,7 +707,9 @@ impl<R: Read> DeltaGenerator<R> {
         let start = out.len();
         let mut work = 0usize;
         while self.stage == GeneratorStage::Scanning {
-            work = work.saturating_add(self.step(out)?);
+            let stepped = self.step(out)?;
+            work = work.saturating_add(stepped);
+            self.work_done = self.work_done.saturating_add(len_u64(stepped));
             if out.len() - start >= budget || work >= MAX_WORK_PER_FILL {
                 break;
             }
@@ -1491,14 +1509,18 @@ mod tests {
         let source = vec![b' '; 4096];
         let mut generator = DeltaGenerator::new(sig, Cursor::new(source)).unwrap();
         let mut out = Vec::new();
-        let started = std::time::Instant::now();
         let progress = generator.fill(&mut out, usize::MAX).unwrap();
-        let elapsed = started.elapsed();
         assert_eq!(progress, Progress::Done);
         assert_eq!(generator.input_read(), 4096);
-        // Walking every candidate per position took seconds here; a binary
-        // search takes microseconds. The bound is generous on purpose.
-        assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+        // Each of the 4096 positions costs its step, the byte it reads and at
+        // most one strong hash of the one-byte window, however many entries
+        // share the weak value; the closing step costs one more. Walking every
+        // candidate would count `ENTRIES` hashes per position.
+        assert!(
+            generator.work_done() <= 4096 * 3 + 1,
+            "{}",
+            generator.work_done()
+        );
     }
 
     #[test]
