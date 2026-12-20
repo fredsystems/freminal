@@ -438,13 +438,19 @@ const fn resolve_pty_output_wake(
 
 /// Display-affecting state that changes with the passage of time rather than
 /// in response to input: `?2026` synchronized updates auto-resume after their
-/// timeout, and an OSC 9;4 progress report expires when it goes stale. Both are
-/// applied inside `build_snapshot`, so a snapshot built for any event can change
-/// what the GUI draws even when the event itself changed nothing.
+/// timeout, an OSC 9;4 progress report expires when it goes stale, and a
+/// chunked graphics transfer hold is released when its limit passes. All three
+/// are applied inside `build_snapshot`, so a snapshot built for any event can
+/// change what the GUI draws even when the event itself changed nothing.
+///
+/// The graphics hold is tracked by its monotonic expiry count rather than by
+/// whether a hold is active: a transfer that completes normally ends its hold
+/// without changing the count, so it adds no wake.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TimeDrivenState {
     synchronized_updates: SynchronizedUpdates,
     progress: ProgressReport,
+    graphics_hold_expiries: u64,
 }
 
 impl TimeDrivenState {
@@ -453,6 +459,7 @@ impl TimeDrivenState {
         Self {
             synchronized_updates: emulator.internal.modes.synchronized_updates.clone(),
             progress: emulator.internal.handler.progress(),
+            graphics_hold_expiries: emulator.graphics_hold_expiries(),
         }
     }
 }
@@ -586,18 +593,20 @@ enum CompactionBacklog {
 ///
 /// The wake is the earliest of the compaction cadence (only while a backlog
 /// remains) and the exact remaining time of each pending time-driven deadline:
-/// OSC 9;4 progress staleness and the `?2026` synchronized-update timeout.
-/// `None` for a deadline means "nothing pending", never "fire now".
+/// OSC 9;4 progress staleness, the `?2026` synchronized-update timeout and the
+/// chunked graphics transfer hold's limit. `None` for a deadline means "nothing
+/// pending", never "fire now".
 fn idle_wake_delay(
     backlog: CompactionBacklog,
     compaction_interval: std::time::Duration,
     progress_deadline: Option<std::time::Duration>,
     sync_deadline: Option<std::time::Duration>,
+    graphics_deadline: Option<std::time::Duration>,
 ) -> Option<std::time::Duration> {
-    let time_driven = match (progress_deadline, sync_deadline) {
-        (Some(progress), Some(sync)) => Some(progress.min(sync)),
-        (progress, sync) => progress.or(sync),
-    };
+    let time_driven = [progress_deadline, sync_deadline, graphics_deadline]
+        .into_iter()
+        .flatten()
+        .min();
     match backlog {
         CompactionBacklog::Pending => Some(time_driven.map_or(compaction_interval, |deadline| {
             deadline.min(compaction_interval)
@@ -607,7 +616,8 @@ fn idle_wake_delay(
 }
 
 /// The idle-arm timer for the emulator's current state: [`idle_wake_delay`]
-/// applied to the live progress and synchronized-update deadlines.
+/// applied to the live progress, synchronized-update and graphics-hold
+/// deadlines.
 fn idle_deadline_for(
     emulator: &TerminalEmulator,
     backlog: CompactionBacklog,
@@ -618,6 +628,7 @@ fn idle_deadline_for(
         compaction_interval,
         emulator.internal.handler.time_until_progress_stale(),
         emulator.time_until_sync_updates_timeout(),
+        emulator.time_until_graphics_hold_expires(),
     )
     .map_or_else(crossbeam_channel::never, crossbeam_channel::after)
 }
@@ -2491,16 +2502,17 @@ fn spawn_pty_consumer_thread(
                             // idle/battery goal. `continue` at the bottom still
                             // skips the trailing unconditional `post_event` call.
                             //
-                            // Two further, independent reasons for this arm to
-                            // fire: OSC 9;4 progress staleness expiry and the
-                            // `?2026` synchronized-update timeout (both below),
-                            // which — unlike compaction/compression — CAN
-                            // change what the GUI renders (the progress bar
+                            // Three further, independent reasons for this arm to
+                            // fire: OSC 9;4 progress staleness expiry, the
+                            // `?2026` synchronized-update timeout and the
+                            // chunked graphics transfer hold's limit (all
+                            // below), which — unlike compaction/compression —
+                            // CAN change what the GUI renders (the progress bar
                             // disappearing, drawing resuming), so they are
                             // allowed their own conditional `post_event` call,
                             // gated on `progress_became_inactive` /
-                            // `sync_timeout_due` so a tick that finds nothing
-                            // due stays silent.
+                            // `sync_timeout_due` / `graphics_hold_due` so a
+                            // tick that finds nothing due stays silent.
                             //
                             // Compact first, compress second: a row must be
                             // compacted before it is a
@@ -2539,9 +2551,19 @@ fn spawn_pty_consumer_thread(
                             let sync_timeout_due = emulator.time_until_sync_updates_timeout()
                                 == Some(std::time::Duration::ZERO);
 
-                            if progress_became_inactive || sync_timeout_due {
-                                // The cases this arm publishes: staleness expiry
-                                // or the synchronized-update timeout actually
+                            // A chunked graphics transfer hold whose limit has
+                            // passed: a program that went silent mid-transfer
+                            // would otherwise keep the held frame on screen
+                            // until unrelated activity. `Some(ZERO)` means the
+                            // limit has elapsed but no snapshot has released
+                            // the hold yet.
+                            let graphics_hold_due = emulator.time_until_graphics_hold_expires()
+                                == Some(std::time::Duration::ZERO);
+
+                            if progress_became_inactive || sync_timeout_due || graphics_hold_due {
+                                // The cases this arm publishes: staleness expiry,
+                                // the synchronized-update timeout or the
+                                // graphics hold's limit actually
                                 // changes what the GUI would render (the
                                 // progress bar disappearing, drawing resuming),
                                 // so unlike the byte-identical
@@ -5150,6 +5172,7 @@ mod tests {
         TimeDrivenState {
             synchronized_updates,
             progress: report,
+            graphics_hold_expiries: 0,
         }
     }
 
@@ -5224,7 +5247,7 @@ mod tests {
     #[test]
     fn idle_wake_delay_disarms_with_nothing_pending() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, None),
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, None, None),
             None,
             "no backlog and no deadline must keep the idle arm disarmed"
         );
@@ -5233,7 +5256,7 @@ mod tests {
     #[test]
     fn idle_wake_delay_uses_the_compaction_cadence_while_a_backlog_remains() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Pending, MS_100, None, None),
+            idle_wake_delay(CompactionBacklog::Pending, MS_100, None, None, None),
             Some(MS_100)
         );
         // Deadlines farther out than the next slice do not delay the drain.
@@ -5242,6 +5265,7 @@ mod tests {
                 CompactionBacklog::Pending,
                 MS_100,
                 Some(SEC_15),
+                Some(MS_200),
                 Some(MS_200)
             ),
             Some(MS_100)
@@ -5251,7 +5275,7 @@ mod tests {
     #[test]
     fn idle_wake_delay_arms_for_the_sync_deadline_alone() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, Some(MS_50)),
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, Some(MS_50), None),
             Some(MS_50)
         );
     }
@@ -5259,7 +5283,7 @@ mod tests {
     #[test]
     fn idle_wake_delay_arms_for_the_progress_deadline_alone() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, Some(SEC_15), None),
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, Some(SEC_15), None, None),
             Some(SEC_15)
         );
     }
@@ -5271,7 +5295,8 @@ mod tests {
                 CompactionBacklog::Drained,
                 MS_100,
                 Some(SEC_15),
-                Some(MS_200)
+                Some(MS_200),
+                None
             ),
             Some(MS_200),
             "the sync timeout is sooner than progress staleness"
@@ -5281,7 +5306,8 @@ mod tests {
                 CompactionBacklog::Drained,
                 MS_100,
                 Some(MS_50),
-                Some(MS_200)
+                Some(MS_200),
+                None
             ),
             Some(MS_50),
             "progress staleness is sooner than the sync timeout"
@@ -5291,10 +5317,56 @@ mod tests {
                 CompactionBacklog::Pending,
                 MS_100,
                 Some(MS_200),
-                Some(MS_50)
+                Some(MS_50),
+                None
             ),
             Some(MS_50),
             "a deadline sooner than the compaction slice wins over the cadence"
+        );
+    }
+
+    #[test]
+    fn idle_wake_delay_arms_for_the_graphics_deadline_alone() {
+        assert_eq!(
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, None, Some(MS_50)),
+            Some(MS_50)
+        );
+    }
+
+    #[test]
+    fn idle_wake_delay_picks_the_graphics_deadline_when_it_is_earliest() {
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                Some(SEC_15),
+                Some(MS_200),
+                Some(MS_50)
+            ),
+            Some(MS_50),
+            "the graphics limit is sooner than both other deadlines"
+        );
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                Some(SEC_15),
+                Some(MS_50),
+                Some(MS_200)
+            ),
+            Some(MS_50),
+            "a later graphics limit does not delay an earlier deadline"
+        );
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                Some(SEC_15),
+                Some(MS_200),
+                None
+            ),
+            Some(MS_200),
+            "an absent graphics deadline leaves the result unchanged"
         );
     }
 
@@ -5305,7 +5377,8 @@ mod tests {
                 CompactionBacklog::Drained,
                 MS_100,
                 None,
-                Some(std::time::Duration::ZERO)
+                Some(std::time::Duration::ZERO),
+                None
             ),
             Some(std::time::Duration::ZERO),
             "an already-due sync timeout must fire immediately, not disarm"
@@ -5891,7 +5964,13 @@ mod tests {
         // The idle delay the wake arm would choose is exactly that remaining time.
         let progress = emu.internal.handler.time_until_progress_stale();
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, progress, Some(aged)),
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                progress,
+                Some(aged),
+                None
+            ),
             Some(aged)
         );
         assert_eq!(
@@ -5917,6 +5996,201 @@ mod tests {
         assert!(
             deadline.try_recv().is_ok(),
             "a due timeout arms the idle timer for an immediate wake, not the 15 s cadence"
+        );
+    }
+
+    // ── chunked graphics transfer hold ────────────────────────────────────
+
+    /// The keys of a 4x3 RGBA image placed as image 1.
+    const IMAGE_KEYS: &str = "a=T,f=32,s=4,v=3,i=1,p=1,c=2,r=1,q=2";
+
+    /// A 16-character piece of base64 payload; four pieces make the image.
+    const IMAGE_PIECE: &str = "AAAAAAAAAAAAAAAA";
+
+    fn graphics_apc(keys: &str, payload: &str) -> Vec<u8> {
+        format!("\x1b_G{keys};{payload}\x1b\\").into_bytes()
+    }
+
+    /// An emulator mid-transfer: image 1 was placed and drawn, then the first
+    /// chunk of its retransmission arrived and a snapshot was built from it.
+    fn mid_transfer_emulator() -> (
+        TerminalEmulator,
+        crossbeam_channel::Receiver<freminal_common::pty_write::PtyWrite>,
+    ) {
+        let (mut emu, rx) = TerminalEmulator::new_headless(None);
+        let _ = emu.set_win_size(20, 5, 8, 16);
+        emu.handle_incoming_data(&graphics_apc(IMAGE_KEYS, &IMAGE_PIECE.repeat(4)));
+        assert!(!emu.build_snapshot().skip_draw);
+        emu.handle_incoming_data(&graphics_apc(&format!("{IMAGE_KEYS},m=1"), IMAGE_PIECE));
+        assert!(emu.build_snapshot().skip_draw, "the transfer is held");
+        (emu, rx)
+    }
+
+    #[test]
+    fn effective_repaint_request_upgrades_when_a_graphics_hold_was_released() {
+        let before = time_state(SynchronizedUpdates::Draw, ProgressUpdate::Clear);
+        let mut after = before.clone();
+        after.graphics_hold_expiries = 1;
+        assert_eq!(
+            effective_repaint_request(RepaintRequest::NotRequested, &before, &after),
+            RepaintRequest::Requested
+        );
+        assert_eq!(
+            effective_repaint_request(RepaintRequest::PtyOutput, &before, &after),
+            RepaintRequest::Requested
+        );
+    }
+
+    #[test]
+    fn idle_deadline_for_a_held_transfer_is_within_the_limit_then_due_once_it_passes() {
+        let (mut emu, _rx) = mid_transfer_emulator();
+
+        let remaining = emu
+            .time_until_graphics_hold_expires()
+            .expect("a held transfer has a deadline");
+        assert!(remaining <= MS_200, "at most the 200 ms limit remains");
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, SEC_15).capacity(),
+            Some(1),
+            "a silent program mid-transfer must leave the idle arm armed"
+        );
+
+        emu.backdate_time_driven_clocks(MS_200 + MS_50);
+        assert_eq!(
+            emu.time_until_graphics_hold_expires(),
+            Some(std::time::Duration::ZERO)
+        );
+        let deadline = idle_deadline_for(&emu, CompactionBacklog::Drained, SEC_15);
+        assert!(
+            deadline.try_recv().is_ok(),
+            "a due limit arms the idle timer for an immediate wake, not the 15 s cadence"
+        );
+    }
+
+    #[test]
+    fn no_repaint_publish_after_the_graphics_limit_wakes_and_draws() {
+        let (mut emu, _rx) = mid_transfer_emulator();
+        let arc_swap = ArcSwap::from_pointee(emu.build_snapshot());
+
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(request, RepaintRequest::NotRequested);
+        assert!(arc_swap.load().skip_draw, "still held inside the limit");
+
+        emu.backdate_time_driven_clocks(MS_200 + MS_50);
+
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(
+            request,
+            RepaintRequest::Requested,
+            "releasing the hold on its limit must wake the GUI even though the caller did not ask"
+        );
+        assert!(
+            !arc_swap.load().skip_draw,
+            "the stored snapshot is drawn once the limit passes"
+        );
+
+        let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
+        assert_eq!(
+            request,
+            RepaintRequest::NotRequested,
+            "the release is reported once"
+        );
+    }
+
+    #[test]
+    fn publish_after_a_transfer_completes_normally_adds_no_wake() {
+        let (mut emu, _rx) = mid_transfer_emulator();
+        let arc_swap = ArcSwap::from_pointee(emu.build_snapshot());
+
+        for piece in ["m=1", "m=1"] {
+            emu.handle_incoming_data(&graphics_apc(piece, IMAGE_PIECE));
+        }
+        emu.handle_incoming_data(&graphics_apc("m=0", IMAGE_PIECE));
+
+        for requested in [RepaintRequest::NotRequested, RepaintRequest::PtyOutput] {
+            let request = publish_snapshot(&mut emu, &arc_swap, requested);
+            assert_eq!(
+                request, requested,
+                "a transfer that finished inside the limit must not upgrade the wake"
+            );
+            assert!(
+                !arc_swap.load().skip_draw,
+                "the completed transfer is drawn"
+            );
+        }
+    }
+
+    /// Spawns a child that sends the first chunk of a graphics transfer and
+    /// then goes silent, and checks the consumer's idle arm publishes a drawn
+    /// snapshot once the limit passes, without any further input or output.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_silent_mid_transfer_is_presented_when_the_limit_passes() {
+        let command = [
+            String::from("/bin/sh"),
+            String::from("-c"),
+            format!(r"printf '\033_G{IMAGE_KEYS},m=1;{IMAGE_PIECE}\033\\'; sleep 6"),
+        ];
+        let cwd = std::env::temp_dir();
+        let args = <Args as clap::Parser>::parse_from(["freminal"]);
+        let channels = spawn_pty_tab(
+            &args,
+            100,
+            PtyTabInitialState {
+                theme: &freminal_common::themes::CATPPUCCIN_MOCHA,
+                auto_detect_urls: false,
+                cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
+                host_capabilities: HostCapabilities::default(),
+                color_scheme: ColorScheme::Dark,
+            },
+            &Arc::new(OnceLock::new()),
+            SpawnSize {
+                terminal: FreminalTerminalSize {
+                    width: 80,
+                    height: 24,
+                    pixel_width: 80 * 7,
+                    pixel_height: 24 * 15,
+                },
+                cell_px: (7, 15),
+            },
+            PtyTabConfig {
+                spawn: PaneSpawnChoice {
+                    program: PaneProgram::Command(&command),
+                    exit_policy: PaneExitPolicy::Close,
+                },
+                cwd: Some(&cwd),
+                shell_override: None,
+                extra_env: None,
+                recording_swap: RecordingSwap::default(),
+                recording_pane_id: 0,
+                term_program: TermProgramEnv::Omit,
+                sudo_terminfo: SudoTerminfo::Unchanged,
+                term: TermName::default(),
+            },
+        )
+        .expect("spawn a PTY child");
+
+        let poll = std::time::Duration::from_millis(10);
+        let wait_until = |condition: &dyn Fn(&TerminalSnapshot) -> bool,
+                          within: std::time::Duration| {
+            let started = std::time::Instant::now();
+            while started.elapsed() < within {
+                if condition(&channels.arc_swap.load()) {
+                    return true;
+                }
+                std::thread::sleep(poll);
+            }
+            false
+        };
+
+        assert!(
+            wait_until(&|snap| snap.skip_draw, std::time::Duration::from_secs(4)),
+            "the first chunk holds the frame"
+        );
+        assert!(
+            wait_until(&|snap| !snap.skip_draw, std::time::Duration::from_secs(3)),
+            "the idle arm must present the held frame once the limit passes, \
+             long before the silent program exits"
         );
     }
 

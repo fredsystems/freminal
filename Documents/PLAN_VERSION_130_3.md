@@ -4945,6 +4945,12 @@ without the payload. Protocol-visible state and every reply stay unchanged.
   and wakes the GUI when the limit passes; a build that releases a hold on its limit asks
   for a wake; a transfer that completes normally adds no wake. Tests for each.
 - **Stop:** `cargo xtask test` and clippy green.
+- **Done (2026-12-20).** `idle_wake_delay` takes the graphics deadline (earliest of three),
+  the idle arm publishes when the hold is due, and `TimeDrivenState` captures the expiry
+  count. Seven tests, including an end-to-end one with a real child that sends a first
+  chunk and goes silent (the idle arm presents within the limit). With the production
+  edits reverted, the deadline, publish-upgrade and end-to-end tests fail; the over-wake
+  guard and the hand-built comparison test pass either way, as expected.
 
 ### 204.5 — Performance gate
 
