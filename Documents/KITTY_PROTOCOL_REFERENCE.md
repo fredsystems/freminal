@@ -3179,6 +3179,17 @@ Caps and resources:
   listing that is walked while others hold memory gets only the room that is left, and gives its share back when its session ends. A
   capped listing ends with `EINVAL:Too many files` instead of `OK`; kitty has no cap. The
   pane's worst case for listings is that 64 MiB budget, however many sessions hold one.
+- **Queued replies are capped per session at 1,024 replies and 1 MiB** (the bytes counted
+  are what the replies write, `5113;ac=...` without the OSC framing). This is the replies queued
+  in answer to the client's commands, such as errors for a duplicate `fid` or a refused data
+  request, while the program is not reading; listing entries, file data and signature and
+  delta packets are written as they are produced and are not counted. Consecutive `PROGRESS`
+  replies for one file are merged into the latest, since the size they carry is cumulative; a
+  `PROGRESS` for another file, or any other reply between them, keeps them apart. A reply that
+  would go over either cap is not queued and **ends the session with no reply**, as an idle
+  one is ended: its prompt is withdrawn and its staged files are removed; the replies already
+  queued are still written. Replies to a `send` or `receive` that starts no session have their
+  own cap of 1,024 for the pane. kitty has no such cap.
 - A large delta copy holds the pane's output (and pauses reads from the child) instead of
   blocking the thread; kitty applies each packet synchronously.
 - **Reads never go under `/net` or `/misc`**, besides the prefixes writes refuse (`/proc`,

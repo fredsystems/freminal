@@ -38,6 +38,7 @@ mod fs_read;
 mod fs_write;
 mod receive;
 mod refusals;
+mod reply_cap;
 // Visible outside the crate only to the fuzz harness (through `test-utils`).
 pub mod rsync;
 mod send;
@@ -153,6 +154,25 @@ struct FtCtx<'a> {
     consent: &'a mut ConsentRequests,
     window_commands: &'a mut Vec<WindowManipulation>,
     paced: &'a mut PacedReplies,
+    /// The sessions whose reply queue overflowed during this operation. The
+    /// operation cannot end them where the reply was queued, so the caller
+    /// does, through [`FileTransfers::end_overflowed`].
+    overflowed: Vec<SessionKey>,
+}
+
+impl<'a> FtCtx<'a> {
+    const fn new(
+        consent: &'a mut ConsentRequests,
+        window_commands: &'a mut Vec<WindowManipulation>,
+        paced: &'a mut PacedReplies,
+    ) -> Self {
+        Self {
+            consent,
+            window_commands,
+            paced,
+            overflowed: Vec::new(),
+        }
+    }
 }
 
 impl FtCtx<'_> {
@@ -167,7 +187,9 @@ impl FtCtx<'_> {
             .paced
             .source_mut::<SessionReplies>(ProtocolOwner::FileTransfer(key))
         {
-            source.push(reply);
+            if source.push(reply).is_err() {
+                self.overflowed.push(key);
+            }
         } else {
             tracing::debug!("OSC 5113 reply for a session with no reply source; dropped");
         }
@@ -217,7 +239,9 @@ impl FtCtx<'_> {
             .paced
             .source_mut::<SessionReplies>(ProtocolOwner::FileTransfer(key))
         {
-            source.request_data(id, quiet, command);
+            if source.request_data(id, quiet, command).is_err() {
+                self.overflowed.push(key);
+            }
         } else {
             tracing::debug!("OSC 5113 data request for a session with no reply source; dropped");
         }
@@ -586,6 +610,19 @@ impl FileTransfers {
         }
     }
 
+    /// End every session whose reply queue overflowed, as an idle one is
+    /// ended: no reply, its prompt withdrawn, and its staged files, signatures
+    /// and listings dropped. What it had queued still goes out.
+    fn end_overflowed(&mut self, ctx: &mut FtCtx<'_>) {
+        for key in std::mem::take(&mut ctx.overflowed) {
+            if let Some(pos) = self.sessions.iter().position(|s| s.key == key) {
+                let session = self.sessions.remove(pos);
+                tracing::debug!("OSC 5113 session ended with too many replies queued");
+                ctx.end_session(&session);
+            }
+        }
+    }
+
     /// The policy was turned off: tell every client and drop every session.
     fn end_all_disabled(&mut self, ctx: &mut FtCtx<'_>) {
         for session in std::mem::take(&mut self.sessions) {
@@ -887,12 +924,13 @@ impl TerminalHandler {
             password: self.file_transfer_password.as_ref(),
             now,
         };
-        let mut ctx = FtCtx {
-            consent: &mut self.consent_requests,
-            window_commands: &mut self.window_commands,
-            paced: &mut self.paced_replies,
-        };
+        let mut ctx = FtCtx::new(
+            &mut self.consent_requests,
+            &mut self.window_commands,
+            &mut self.paced_replies,
+        );
         self.file_transfers.handle_command(&mut ctx, env, command);
+        self.file_transfers.end_overflowed(&mut ctx);
         self.require_batch_attention();
         self.pump_paced_replies(PumpTrigger::Activity);
     }
@@ -905,12 +943,13 @@ impl TerminalHandler {
         if self.file_transfers.is_empty() {
             return;
         }
-        let mut ctx = FtCtx {
-            consent: &mut self.consent_requests,
-            window_commands: &mut self.window_commands,
-            paced: &mut self.paced_replies,
-        };
+        let mut ctx = FtCtx::new(
+            &mut self.consent_requests,
+            &mut self.window_commands,
+            &mut self.paced_replies,
+        );
         self.file_transfers.fail_open_files(&mut ctx, error);
+        self.file_transfers.end_overflowed(&mut ctx);
         self.pump_paced_replies(PumpTrigger::Activity);
     }
 
@@ -975,11 +1014,11 @@ impl TerminalHandler {
     /// staged, and ignore OSC 5113 from now on, so the output still waiting is
     /// applied without anything able to hold it again.
     pub(crate) fn end_file_transfers_exited(&mut self) {
-        let mut ctx = FtCtx {
-            consent: &mut self.consent_requests,
-            window_commands: &mut self.window_commands,
-            paced: &mut self.paced_replies,
-        };
+        let mut ctx = FtCtx::new(
+            &mut self.consent_requests,
+            &mut self.window_commands,
+            &mut self.paced_replies,
+        );
         self.file_transfers.end_all_exited(&mut ctx);
     }
 
@@ -990,13 +1029,14 @@ impl TerminalHandler {
         if self.file_transfers.is_empty() {
             return;
         }
-        let mut ctx = FtCtx {
-            consent: &mut self.consent_requests,
-            window_commands: &mut self.window_commands,
-            paced: &mut self.paced_replies,
-        };
+        let mut ctx = FtCtx::new(
+            &mut self.consent_requests,
+            &mut self.window_commands,
+            &mut self.paced_replies,
+        );
         self.file_transfers.advance_holds(&mut ctx, now);
         self.file_transfers.advance_resolutions(&mut ctx, now);
+        self.file_transfers.end_overflowed(&mut ctx);
     }
 
     /// Whether a receive session still has paths to look at, so the next batch
@@ -1023,11 +1063,11 @@ impl TerminalHandler {
     /// Drop the sessions whose client has been silent for too long as of
     /// `now`.
     pub(super) fn expire_file_transfers_at(&mut self, now: Instant) {
-        let mut ctx = FtCtx {
-            consent: &mut self.consent_requests,
-            window_commands: &mut self.window_commands,
-            paced: &mut self.paced_replies,
-        };
+        let mut ctx = FtCtx::new(
+            &mut self.consent_requests,
+            &mut self.window_commands,
+            &mut self.paced_replies,
+        );
         self.file_transfers.expire(&mut ctx, now);
     }
 
@@ -1037,11 +1077,11 @@ impl TerminalHandler {
         if self.file_transfers.is_empty() {
             return;
         }
-        let mut ctx = FtCtx {
-            consent: &mut self.consent_requests,
-            window_commands: &mut self.window_commands,
-            paced: &mut self.paced_replies,
-        };
+        let mut ctx = FtCtx::new(
+            &mut self.consent_requests,
+            &mut self.window_commands,
+            &mut self.paced_replies,
+        );
         self.file_transfers.end_all_disabled(&mut ctx);
         self.pump_paced_replies(PumpTrigger::Activity);
     }
@@ -1070,11 +1110,12 @@ impl TerminalHandler {
             | ConsentReceipt::NotAsked { .. }
             | ConsentReceipt::Ignored => return,
         };
-        let mut ctx = FtCtx {
-            consent: &mut self.consent_requests,
-            window_commands: &mut self.window_commands,
-            paced: &mut self.paced_replies,
-        };
+        let mut ctx = FtCtx::new(
+            &mut self.consent_requests,
+            &mut self.window_commands,
+            &mut self.paced_replies,
+        );
         self.file_transfers.settle(&mut ctx, key, outcome);
+        self.file_transfers.end_overflowed(&mut ctx);
     }
 }

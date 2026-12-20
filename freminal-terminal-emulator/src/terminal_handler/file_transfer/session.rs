@@ -36,6 +36,7 @@ use super::{
         DataJob, DataRequests, DataStep, ListingJob, ListingStep, SignatureIntake, plan_data,
         refusal,
     },
+    reply_cap::{QueuedReplyCap, RepliesFull},
     rsync::{MAX_FT_RSYNC_STREAM_BYTES, Progress, SignatureWriter},
     send::{SendTransfer, resolve_root},
     send_rsync::RsyncBasis,
@@ -491,13 +492,59 @@ enum SignatureStep {
 /// block size, so the pump's bound on output bytes does not limit this work.
 const SIGNATURE_INPUT_PER_YIELD: u64 = 1 << 20;
 
+/// A reply queued in answer to a client command, with the bytes it was charged
+/// against the session's cap, so what is released when it is taken is what was
+/// charged when it was pushed.
+#[derive(Debug)]
+struct QueuedReply {
+    reply: FtReply,
+    bytes: usize,
+}
+
+/// Whether a [`SessionReplies`] source still takes replies. Once one has been
+/// refused for want of room, none after it is taken, so a smaller reply cannot
+/// slip in behind the one that was lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplyRoom {
+    /// Replies are taken while the caps allow.
+    Available,
+    /// A reply was refused: the session is being ended.
+    Overflowed,
+}
+
+/// The bytes `reply` writes, as the pump will serialise it.
+fn encoded_len(reply: &FtReply) -> usize {
+    let mut text = String::new();
+    reply.serialize_into(&mut text);
+    text.len()
+}
+
+/// Whether `new` supersedes `queued`: both are `PROGRESS` for the same file of
+/// the same session. The size they carry is cumulative, so the later one says
+/// all the earlier one did.
+fn supersedes(queued: &FtReply, new: &FtReply) -> bool {
+    /// The session and file a `PROGRESS` is about.
+    const fn progress_of(reply: &FtReply) -> Option<(&SafeString, &SafeString)> {
+        match reply {
+            FtReply::Status {
+                id,
+                file_id: Some(file),
+                status: FtStatus::Progress,
+                ..
+            } => Some((id, file)),
+            _ => None,
+        }
+    }
+    progress_of(queued).is_some() && progress_of(queued) == progress_of(new)
+}
+
 /// One thing a session has to say: a status, the signature of a file, the
 /// listing of the paths a receive session asked for, or the data of one of
 /// them.
 #[derive(Debug)]
 enum ReplyItem {
     /// A reply that is ready.
-    Reply(FtReply),
+    Reply(QueuedReply),
     /// A signature that has not been started.
     Waiting(SignatureJob),
     /// A signature that is being streamed.
@@ -544,6 +591,11 @@ pub struct SessionReplies {
     /// slot minus this is the item's place in `queue`, which stays right as
     /// the front is taken and put back.
     taken: u64,
+    /// The replies queued in answer to client commands, and what they write:
+    /// charged by [`Self::push`] and released when the pump takes one.
+    queued: QueuedReplyCap,
+    /// Whether a reply has been refused for want of room.
+    room: ReplyRoom,
 }
 
 impl SessionReplies {
@@ -565,7 +617,16 @@ impl SessionReplies {
             signature: budget.hold(),
             data_slots: HashMap::new(),
             taken: 0,
+            queued: QueuedReplyCap::default(),
+            room: ReplyRoom::Available,
         }
+    }
+
+    /// How many replies queued for client commands the source holds, and the
+    /// bytes they write.
+    #[cfg(test)]
+    pub(super) const fn queued_replies(&self) -> (usize, usize) {
+        self.queued.totals()
     }
 
     /// Take the item at the front of the queue.
@@ -609,8 +670,44 @@ impl SessionReplies {
     }
 
     /// Queue `reply` behind everything already queued.
-    pub fn push(&mut self, reply: FtReply) {
-        self.queue.push_back(ReplyItem::Reply(reply));
+    ///
+    /// A `PROGRESS` for the file whose `PROGRESS` is the last item replaces it
+    /// instead of following it. A reply that would take the session over
+    /// [`MAX_QUEUED_REPLIES`](super::reply_cap::MAX_QUEUED_REPLIES) or
+    /// [`MAX_QUEUED_REPLY_BYTES`](super::reply_cap::MAX_QUEUED_REPLY_BYTES) is
+    /// not queued and the source takes no more: the caller ends the session,
+    /// with no reply, as for an idle one. What is queued still goes out.
+    ///
+    /// # Errors
+    ///
+    /// [`RepliesFull`] when the reply was not queued.
+    pub fn push(&mut self, reply: FtReply) -> Result<(), RepliesFull> {
+        if self.room == ReplyRoom::Overflowed {
+            return Err(RepliesFull);
+        }
+        let bytes = encoded_len(&reply);
+        let charged = match self.queue.back_mut() {
+            Some(ReplyItem::Reply(last)) if supersedes(&last.reply, &reply) => {
+                let charged = self.queued.replace(last.bytes, bytes);
+                if charged.is_ok() {
+                    *last = QueuedReply { reply, bytes };
+                }
+                charged
+            }
+            _ => {
+                let charged = self.queued.charge(bytes);
+                if charged.is_ok() {
+                    self.queue
+                        .push_back(ReplyItem::Reply(QueuedReply { reply, bytes }));
+                }
+                charged
+            }
+        };
+        if charged.is_err() {
+            self.room = ReplyRoom::Overflowed;
+            tracing::debug!("OSC 5113 too many replies queued; session ends");
+        }
+        charged
     }
 
     /// Queue the signature `job` behind everything already queued.
@@ -630,10 +727,20 @@ impl SessionReplies {
     /// that is refused is answered with an error for its `fid` (unless `q`
     /// hides errors) in the same place in the order. A command with no `fid`
     /// names nothing to answer and is ignored.
-    pub fn request_data(&mut self, id: &SafeString, quiet: FtQuiet, command: &FtCommand) {
+    ///
+    /// # Errors
+    ///
+    /// [`RepliesFull`] when the refusal could not be queued (see
+    /// [`Self::push`]).
+    pub fn request_data(
+        &mut self,
+        id: &SafeString,
+        quiet: FtQuiet,
+        command: &FtCommand,
+    ) -> Result<(), RepliesFull> {
         let Some(fid) = command.file_id.as_ref() else {
             tracing::debug!("OSC 5113 data request without a file id; ignored");
-            return;
+            return Ok(());
         };
         let planned = self
             .data_requests
@@ -659,12 +766,11 @@ impl SessionReplies {
                     ),
                 };
                 self.push_data(fid, job);
+                Ok(())
             }
             Err(error) => {
                 tracing::debug!("OSC 5113 data request refused");
-                if let Some(reply) = refusal(id, fid, quiet, error) {
-                    self.push(reply);
-                }
+                refusal(id, fid, quiet, error).map_or(Ok(()), |reply| self.push(reply))
             }
         }
     }
@@ -778,7 +884,10 @@ impl PacedSource for SessionReplies {
         let mut silent_steps = 0_usize;
         loop {
             let reply = match self.take_front() {
-                Some(ReplyItem::Reply(reply)) => reply,
+                Some(ReplyItem::Reply(queued)) => {
+                    self.queued.release(queued.bytes);
+                    queued.reply
+                }
                 Some(ReplyItem::Waiting(job)) => {
                     let (id, fid) = (job.id.clone(), job.fid.clone());
                     match self.signature_reply(SignatureStream::open(job), id, fid) {
@@ -938,14 +1047,16 @@ mod tests {
         let safe = |text: &str| SafeString::new(text).expect("a safe string");
         let mut replies = SessionReplies::new();
         for _ in 0..50 {
-            replies.push(FtReply::Status {
-                id: safe("s"),
-                file_id: None,
-                status: FtStatus::Ok,
-                size: None,
-                transmission: None,
-                name: None,
-            });
+            replies
+                .push(FtReply::Status {
+                    id: safe("s"),
+                    file_id: None,
+                    status: FtStatus::Ok,
+                    size: None,
+                    transmission: None,
+                    name: None,
+                })
+                .expect("room for 50");
         }
         for n in 0..300 {
             let fid = safe(&format!("f{n}"));

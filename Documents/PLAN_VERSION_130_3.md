@@ -5060,6 +5060,13 @@ is fixed or becomes a scheduled `102.CN` entry.
     data requests (receive) stays bounded and ends at the cap; 1,023 and 1,024 items, and the
     byte cap minus and plus one, at the boundary; ordering below the caps unchanged; `PROGRESS`
     merging. *Scheduling:* this task, after 102.C52.
+    *Done (2026-12-20):* `reply_cap.rs` (`MAX_QUEUED_REPLIES`, `MAX_QUEUED_REPLY_BYTES`); bytes are
+    the serialised reply, measured once at push; streamed items never enter the queue and are not
+    counted; after one refusal the session's queue takes nothing more, so nothing slips in out of
+    order; overflowed sessions end through `end_session` after every entry point that queues
+    replies. Transfer benchmark against `4fa9ac95`, alternated on core 10: every row within
+    noise (`send_plain` −0.6%, `send_zlib` +0.3% to +2.5%, `receive_serve` and `chunk_parse`
+    ±1%).
   - **102.C54 — The config file's mode (Q102.12).** *Fix:* on Unix `save_config` creates a new
     file with mode `0600`; an existing file is tightened to `0600` only when the saved config
     holds `kitty_file_transfer_password`, never through a symlink (checked with
