@@ -2749,7 +2749,21 @@ A final review of `4684570a..HEAD` found nothing blocking:
 
   Verification: the new tests, the full suite, the gl-pixel suite, and callgrind on block
   emission, the ordinary foreground and the text insert path against `main` `c4a1a6e3`.
-  Scheduling: inside Task 104, before merge.
+  Scheduling: inside Task 104, before merge. **Done (2026-12-20):**
+  - Atlas reset (`c716d5f7`, `2c13540c`). The hazard also hit the ordinary path and predates
+    Task 104: growth, shelf eviction or a clear during a build left earlier instances with stale
+    UVs. The atlas now carries a layout epoch. `build_foreground_instances` builds again, at
+    most twice more, when the epoch moved. Each pane owns its atlas, and every build rewrites
+    all its instances, so nothing outside one build can hold stale UVs.
+  - Colour split (`2c13540c`): one instance per stretch of the same colour, one when uniform.
+  - Pixel test (`f1e7450a`): fails with block glyph emission disabled.
+  - Buffer (`386119ec`):
+    - `place_widened` tears tall blocks for all three widen sites.
+    - The DECDWL/DECDHL check covers the moved-up extent.
+    - A test-only pass counter replaces the 3 s clock assertion.
+  - Each new test failed before its fix. Ir: ordinary and uniform-block modes are within 0.25 %
+    of `8392916c` (block emission within 0.65 %, run to run), and the buffer driver is within
+    0.003 %.
 - **104.C15 — kitty master changes not tracked anywhere.** Surface: 104.18b (master delta).
   Task 191's stub (`PLAN_VERSION_130_4.md`) lists only bidi and partial draw. These are missing:
   - the rewritten IL rule, which keeps blocks partly scrolled off the screen bottom (conflicts
