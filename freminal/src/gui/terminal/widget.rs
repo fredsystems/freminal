@@ -2941,11 +2941,14 @@ pub(super) fn cursor_only_damage_with_extras(
 #[derive(Clone, Copy)]
 struct BoundedDamageSpans<'a> {
     /// The screen rows whose text the extra cursors recolour differently from
-    /// what is on screen: the rows of the old and the new overrides
-    /// (`ExtraCursorBaseline::text_damage_rows`), and the rows this build
-    /// drew that an earlier build had left out for want of atlas room. Empty
-    /// when neither applies.
+    /// what is on screen: the rows of the old and the new overrides, sorted
+    /// and deduplicated (`ExtraCursorBaseline::text_damage_rows`). Empty when
+    /// the recoloured text is unchanged.
     text_override_rows: &'a [usize],
+    /// The screen rows this build drew that a settled atlas shortfall had left
+    /// out: nothing else says their pixels changed. Empty unless an earlier
+    /// build settled short.
+    revived_rows: &'a [usize],
     /// This frame's selection highlight (derived from
     /// `screen_selection_rendered` at the call site).
     current_selection: Option<(usize, usize)>,
@@ -3034,8 +3037,9 @@ const fn empty_bounded_fallback(
 /// bounded damage source a [`VertexRebuild::Bounded`] outcome may carry,
 /// falling back to `empty_fallback` when no bound can be established.
 ///
-/// Seven row sources (and the rows of extra-cursor text recolouring,
-/// `spans.text_override_rows`, already screen rows) are unioned into one row
+/// Seven row sources (and two lists of screen rows: the extra-cursor text
+/// recolouring, `spans.text_override_rows`, and the rows this build drew that
+/// a settled atlas shortfall had left out, `spans.revived_rows`) are unioned into one row
 /// set before any row rect is built; the cursor's two quads then join the
 /// result as rects of their own:
 ///
@@ -3139,6 +3143,7 @@ fn build_bounded_damage(
     screen_rows.extend_from_slice(spans.current_search_rows);
     screen_rows.extend_from_slice(spans.previous_search_rows);
     screen_rows.extend_from_slice(spans.text_override_rows);
+    screen_rows.extend_from_slice(spans.revived_rows);
 
     // One rect per drawn cursor quad (previous and current stay separate, so
     // a long glide is not widened to the box spanning both). A quad that
@@ -4143,6 +4148,12 @@ impl FreminalTerminalWidget {
         // read fresh by the closure — it is not captured here, so it always
         // reflects whatever was last written to it.
         let mut is_cursor_only = false;
+        // A frame that draws nothing (skipped, or reusing the last upload)
+        // leaves no branch from an earlier frame behind.
+        #[cfg(test)]
+        {
+            cache.last_frame_rebuild_branch = RebuildBranch::Other;
+        }
 
         // How the cursor is drawn. Hidden when the terminal has hidden it
         // (DECTCEM ?25l); otherwise solid when focused, and styled by
@@ -4352,10 +4363,6 @@ impl FreminalTerminalWidget {
             // The cursor-only and full-rebuild branches below overwrite this
             // with the appropriate `PaneFrameDamage`.
             cache.last_frame_cursor_damage = crate::gui::renderer::PaneFrameDamage::Unchanged;
-            #[cfg(test)]
-            {
-                cache.last_frame_rebuild_branch = RebuildBranch::Other;
-            }
 
             // Hoisted out of the cursor-only arm (it is shared with the bounded-damage arm):
             // the bounded-damage full-rebuild arm below needs the same
@@ -4878,8 +4885,8 @@ impl FreminalTerminalWidget {
                     // the bounded damage below names them. Empty (no
                     // allocation, no per-row work) unless a build settled
                     // short.
-                    let mut revived_rows: Vec<usize> = {
-                        let remembered = cache.atlas_shortfall.left_out(snap.reflow_latest);
+                    let revived_rows: Vec<usize> = {
+                        let remembered = cache.atlas_shortfall.left_out(snap);
                         if remembered.is_empty() {
                             Vec::new()
                         } else {
@@ -5010,16 +5017,11 @@ impl FreminalTerminalWidget {
                             // doc comment.
                             let empty_fallback =
                                 empty_bounded_fallback(dirty.observations, &dirty.changed_rows);
-                            let repaint_rows: &[usize] = if revived_rows.is_empty() {
-                                &extra_text_rows
-                            } else {
-                                revived_rows.extend_from_slice(&extra_text_rows);
-                                &revived_rows
-                            };
                             let bounded = build_bounded_damage(
                                 &dirty.changed_rows,
                                 BoundedDamageSpans {
-                                    text_override_rows: repaint_rows,
+                                    text_override_rows: &extra_text_rows,
+                                    revived_rows: &revived_rows,
                                     current_selection: current_selection_screen_rows,
                                     previous_selection: previous_selection_screen_rows,
                                     current_hover: command_block_hover_rows_early,
@@ -8184,6 +8186,7 @@ mod build_bounded_damage_tests {
     const fn no_spans() -> BoundedDamageSpans<'static> {
         BoundedDamageSpans {
             text_override_rows: &[],
+            revived_rows: &[],
             current_selection: None,
             previous_selection: None,
             current_hover: None,
@@ -8309,6 +8312,43 @@ mod build_bounded_damage_tests {
             PaneFrameDamage::Region(vec![expected_run(2, 2), expected_run(7, 7)]),
             "bounded to the two named rows, as separate rects"
         );
+    }
+
+    /// Rows an earlier build left out for want of atlas room, drawn by this
+    /// one, are damaged on their own: no row changed, so nothing else names
+    /// them. Rows beside a changed row merge into its run.
+    #[test]
+    fn revived_rows_are_damaged_without_a_changed_row() {
+        let layout = identity_layout(20);
+
+        let alone = build_bounded_damage(
+            &ChangedRows::None,
+            BoundedDamageSpans {
+                revived_rows: &[4, 9],
+                ..no_spans()
+            },
+            &layout.row_map,
+            &layout,
+            geometry(),
+            EmptyBoundedDamage::Full,
+        );
+        assert_eq!(
+            alone,
+            PaneFrameDamage::Region(vec![expected_run(4, 4), expected_run(9, 9)])
+        );
+
+        let beside = build_bounded_damage(
+            &ChangedRows::Rows(vec![3]),
+            BoundedDamageSpans {
+                revived_rows: &[4],
+                ..no_spans()
+            },
+            &layout.row_map,
+            &layout,
+            geometry(),
+            EmptyBoundedDamage::Full,
+        );
+        assert_eq!(beside, PaneFrameDamage::Region(vec![expected_run(3, 4)]));
     }
 
     /// A selection that stays attached to its text while the

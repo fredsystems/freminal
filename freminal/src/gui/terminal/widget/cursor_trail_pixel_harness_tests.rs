@@ -158,6 +158,7 @@ const fn cursor_spans(
 ) -> BoundedDamageSpans<'static> {
     BoundedDamageSpans {
         text_override_rows: &[],
+        revived_rows: &[],
         current_selection: None,
         previous_selection: None,
         current_hover: None,

@@ -5,11 +5,12 @@
 
 //! Retrying the rows a glyph atlas had no room for, for as long as that helps.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use freminal_common::buffer_states::command_block::CommandBlockId;
 use freminal_common::buffer_states::row_number::RowNumber;
-use freminal_terminal_emulator::ReflowGeneration;
+use freminal_terminal_emulator::{ReflowGeneration, ReflowSince, snapshot::TerminalSnapshot};
 
 /// The row epoch recorded for a row whose last build left glyphs out. A real
 /// epoch counts up from zero and never reaches it, so the next diff reports the
@@ -151,14 +152,44 @@ impl AtlasShortfall {
         }
     }
 
-    /// The rows a settled shortfall left out, for a snapshot at `reflow`.
-    /// Empty when nothing settled short, and after a reflow: the rows were
-    /// numbered before it. (A reflow comes with a resize, which repaints the
-    /// whole pane, so nothing is lost by forgetting them.)
-    pub(super) fn left_out(&self, reflow: ReflowGeneration) -> &[LeftOutRow] {
+    /// The rows a settled shortfall left out, numbered as `snap` numbers
+    /// them. Empty when nothing settled short.
+    ///
+    /// Rows are translated through the reflows `snap` carries since the build
+    /// that left them out (a row a reflow dropped is forgotten; a fold is
+    /// named by its block and needs no translation). Nothing is translated or
+    /// allocated when no reflow came between, or when nothing settled short.
+    ///
+    /// When the snapshot's log no longer reaches back to the settled build (a
+    /// reset invalidated it, or it was pruned past that build) the rows cannot
+    /// be named any more and are forgotten: a row left out and then drawn
+    /// after such a gap is presented only when its row next changes. A reflow
+    /// does not by itself repaint the pane, so this is a limit, not a repaint.
+    pub(super) fn left_out<'a>(&'a self, snap: &'a TerminalSnapshot) -> Cow<'a, [LeftOutRow]> {
         match self {
-            Self::Settled(settled) if settled.reflow == reflow => &settled.rows,
-            _ => &[],
+            Self::Settled(settled) => {
+                Self::translated(&settled.rows, snap.reflow_since(settled.reflow))
+            }
+            _ => Cow::Borrowed(&[]),
+        }
+    }
+
+    /// `rows` after the reflows `since` describes.
+    fn translated<'a>(rows: &'a [LeftOutRow], since: ReflowSince<'_>) -> Cow<'a, [LeftOutRow]> {
+        match since {
+            ReflowSince::Current => Cow::Borrowed(rows),
+            ReflowSince::Gap => Cow::Borrowed(&[]),
+            ReflowSince::Stages(stages) => Cow::Owned(
+                rows.iter()
+                    .filter_map(|row| match *row {
+                        LeftOutRow::Row(number) => stages
+                            .iter()
+                            .try_fold((number, 0), |(row, col), stage| stage.map_cell(row, col))
+                            .map(|(row, _)| LeftOutRow::Row(row)),
+                        fold @ LeftOutRow::Fold(_) => Some(fold),
+                    })
+                    .collect(),
+            ),
         }
     }
 }
@@ -232,12 +263,33 @@ mod tests {
     }
 
     #[test]
-    fn a_settled_state_gives_its_rows_back_until_a_reflow() {
-        let state = AtlasShortfall::Settled(settled());
-        assert_eq!(state.left_out(ReflowGeneration::ZERO).len(), 2);
-        assert_eq!(state.left_out(ReflowGeneration::ZERO.next()), []);
-        assert_eq!(AtlasShortfall::None.left_out(ReflowGeneration::ZERO), []);
-        assert_eq!(retrying(2).left_out(ReflowGeneration::ZERO), []);
+    fn rows_are_kept_as_they_are_when_no_reflow_came_between() {
+        let rows = settled().rows;
+        assert_eq!(
+            AtlasShortfall::translated(&rows, ReflowSince::Current),
+            Cow::Borrowed(&*rows)
+        );
+    }
+
+    #[test]
+    fn a_gap_in_the_log_forgets_the_rows() {
+        let rows = settled().rows;
+        assert_eq!(*AtlasShortfall::translated(&rows, ReflowSince::Gap), []);
+    }
+
+    #[test]
+    fn a_fold_is_named_by_its_block_and_survives_every_stage() {
+        let fold = LeftOutRow::Fold(CommandBlockId(3));
+        assert_eq!(
+            *AtlasShortfall::translated(&[fold], ReflowSince::Stages(Vec::new())),
+            [fold]
+        );
+    }
+
+    #[test]
+    fn nothing_settled_short_has_no_rows_to_give_back() {
+        let rows: &[LeftOutRow] = &[];
+        assert_eq!(*AtlasShortfall::translated(rows, ReflowSince::Current), []);
     }
 
     #[test]

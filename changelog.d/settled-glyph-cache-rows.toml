@@ -1,3 +1,6 @@
 kind = "fixed"
 area = "rendering"
-summary = "Text that could not be drawn because the glyph cache was full now appears once there is room, without waiting for that line to change."
+summary = "Characters that were missing from a screen full of many different glyphs now appear as soon as there is room, instead of staying blank until their line changes."
+details = """
+A page with many large or varied characters at once can use up the space freminal keeps for drawn glyphs. Characters that did not fit were left blank and were never tried again, so they stayed missing until their own line changed. They are now drawn once there is room again.
+"""

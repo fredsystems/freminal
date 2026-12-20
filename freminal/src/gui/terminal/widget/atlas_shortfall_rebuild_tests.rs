@@ -211,17 +211,19 @@ enum UnrelatedChange {
 /// has room, and that build's damage names them, wherever folds and the scroll
 /// offset put them: the build is for an unrelated change, which alone would
 /// leave the newly drawn glyphs unpresented.
+///
+/// Answers the screen rows among the left-out ones that hold a fold's
+/// placeholder line.
 fn settled_rows_are_presented_when_drawn(
-    folded: bool,
-    filler: usize,
-    offset: usize,
+    make_pane: impl Fn() -> (ShowHarness, TerminalSnapshot),
     change: UnrelatedChange,
-) {
-    let (mut reference, reference_snap) = shifted_pane(folded, filler, offset);
+) -> Vec<usize> {
+    let (mut reference, reference_snap) = make_pane();
     reference.show_frame(&reference_snap, Vec::new());
     let wanted = glyphs_per_row(&reference);
 
-    let (mut harness, snap) = shifted_pane(folded, filler, offset);
+    let (mut harness, snap) = make_pane();
+    let offset = snap.scroll_offset;
     harness.render_state.lock().unwrap().atlas = GlyphAtlas::new(64, 64);
     let frames = show_until_settled(&mut harness, &snap);
     assert!(frames > 1, "the shortfall never retried");
@@ -264,6 +266,13 @@ fn settled_rows_are_presented_when_drawn(
     harness.show_frame(&snap, Vec::new());
     assert_eq!(snap.scroll_offset, offset, "the view is not where it was");
 
+    let layout = FoldLayout::new(&snap, &harness.view_state.folded_blocks);
+    let folds: Vec<usize> = dropped
+        .iter()
+        .copied()
+        .filter(|&row| matches!(layout.left_out_row(&snap, row), Some(LeftOutRow::Fold(_))))
+        .collect();
+
     let now = glyphs_per_row(&harness);
     for row in &dropped {
         assert_eq!(
@@ -284,7 +293,7 @@ fn settled_rows_are_presented_when_drawn(
     assert!(!damage.is_empty(), "the build reported no damage");
     let (_, cell_h) = harness.cell_size_f32();
     let top = harness.cache.pointer_report_inputs.terminal_rect.min.y;
-    for row in dropped {
+    for &row in &dropped {
         let row_top = cell_h.mul_add(row.approx_as::<f32>().unwrap_or(0.0), top);
         assert!(
             damage
@@ -293,31 +302,45 @@ fn settled_rows_are_presented_when_drawn(
             "screen row {row} was left out, then drawn, but the damage {damage:?} misses it"
         );
     }
+    folds
 }
 
 #[test]
 fn settled_rows_are_presented_when_drawn_on_an_unshifted_page() {
-    settled_rows_are_presented_when_drawn(false, 0, 0, UnrelatedChange::Output);
+    let _ = settled_rows_are_presented_when_drawn(
+        || shifted_pane(false, 0, 0),
+        UnrelatedChange::Output,
+    );
 }
 
 #[test]
 fn settled_rows_are_presented_when_drawn_under_a_fold() {
-    settled_rows_are_presented_when_drawn(true, 0, 0, UnrelatedChange::Output);
+    let _ =
+        settled_rows_are_presented_when_drawn(|| shifted_pane(true, 0, 0), UnrelatedChange::Output);
 }
 
 #[test]
 fn settled_rows_are_presented_when_drawn_under_a_fold_with_history_above() {
-    settled_rows_are_presented_when_drawn(true, 20, 0, UnrelatedChange::Output);
+    let _ = settled_rows_are_presented_when_drawn(
+        || shifted_pane(true, 20, 0),
+        UnrelatedChange::Output,
+    );
 }
 
 #[test]
 fn settled_rows_are_presented_when_drawn_under_a_scroll_offset() {
-    settled_rows_are_presented_when_drawn(false, 30, 2, UnrelatedChange::Selection);
+    let _ = settled_rows_are_presented_when_drawn(
+        || shifted_pane(false, 30, 2),
+        UnrelatedChange::Selection,
+    );
 }
 
 #[test]
 fn settled_rows_are_presented_when_drawn_under_a_fold_and_a_scroll_offset() {
-    settled_rows_are_presented_when_drawn(true, 30, 2, UnrelatedChange::Selection);
+    let _ = settled_rows_are_presented_when_drawn(
+        || shifted_pane(true, 30, 2),
+        UnrelatedChange::Selection,
+    );
 }
 
 /// A pane whose shortfall settled asks for no frame and reports no damage
@@ -396,4 +419,160 @@ fn a_left_out_row_keeps_its_identity_under_a_fold_and_a_scroll_offset() {
     );
     assert_eq!(folded.left_out_row(&snap, 4), Some(at(10)));
     assert_eq!(folded.left_out_row(&snap, 8), None);
+}
+
+/// Five busy rows, then a finished command block folded below them: the small
+/// atlas is spent before the placeholder line is reached, so the placeholder
+/// is among the rows left out.
+fn busy_then_folded_pane() -> (ShowHarness, TerminalSnapshot) {
+    use std::fmt::Write as _;
+
+    let mut harness = ShowHarness::new();
+    let mark = "freminal=1;fid=t1";
+    let mut text = String::new();
+    for row in 0..5_u8 {
+        let first = b'!' + row * 10;
+        text.extend((first..first + 30).map(char::from));
+        text.push_str("\r\n");
+    }
+    let _ = write!(
+        text,
+        "\x1b]133;A;{mark}\x07$ ls\x1b]133;B;{mark}\x07\r\n\x1b]133;C;{mark}\x07a\r\nb\r\nc\r\n\x1b]133;D;0;{mark}\x07\r\n"
+    );
+    let snap = harness.feed(text.as_bytes());
+    harness.view_state.fold_all(snap.command_blocks.iter());
+    (harness, snap)
+}
+
+/// A fold's placeholder line that the settled atlas left out is remembered by
+/// its block, and presented when a later build draws it.
+#[test]
+fn a_settled_fold_placeholder_is_presented_when_drawn() {
+    let folds =
+        settled_rows_are_presented_when_drawn(busy_then_folded_pane, UnrelatedChange::Selection);
+    assert!(
+        !folds.is_empty(),
+        "the small atlas left no fold placeholder out"
+    );
+}
+
+/// The atlas gains some room, not enough for everything: the build that
+/// finds it draws and presents some of the remembered rows, leaves the rest
+/// out, and the pane then retries and settles again instead of repainting for
+/// ever.
+#[test]
+fn partial_room_presents_the_rows_it_draws_and_the_pane_settles_again() {
+    let (mut reference, reference_snap) = shifted_pane(false, 0, 0);
+    reference.show_frame(&reference_snap, Vec::new());
+    let wanted = glyphs_per_row(&reference);
+
+    let (mut harness, snap) = shifted_pane(false, 0, 0);
+    harness.render_state.lock().unwrap().atlas = GlyphAtlas::new(64, 64);
+    show_until_settled(&mut harness, &snap);
+    let short = |harness: &ShowHarness| -> Vec<usize> {
+        let drawn = glyphs_per_row(harness);
+        wanted
+            .iter()
+            .filter(|(row, count)| drawn.get(row).copied().unwrap_or(0) < **count)
+            .map(|(row, _)| *row)
+            .collect()
+    };
+    let before = short(&harness);
+
+    harness.render_state.lock().unwrap().atlas = GlyphAtlas::new(PARTIAL_ATLAS, PARTIAL_ATLAS);
+    // A selection on a row that is fully drawn changes nothing else.
+    let row = (0..snap.term_height)
+        .find(|screen| !before.contains(screen))
+        .expect("every row was left out");
+    let layout = FoldLayout::new(&snap, &harness.view_state.folded_blocks);
+    let Some(LeftOutRow::Row(row)) = layout.left_out_row(&snap, row) else {
+        panic!("the row is not a buffer row");
+    };
+    let cell = |col| crate::gui::view_state::LogicalCell { col, row };
+    harness.view_state.selection.anchor = Some(cell(0));
+    harness.view_state.selection.end = Some(cell(2));
+    harness.view_state.selection.is_selecting = false;
+    harness.show_frame(&snap, Vec::new());
+
+    let after = short(&harness);
+    let drawn_now: Vec<usize> = before
+        .iter()
+        .copied()
+        .filter(|row| !after.contains(row))
+        .collect();
+    assert!(
+        !drawn_now.is_empty() && !after.is_empty(),
+        "the atlas gave no partial room (short before {before:?}, after {after:?})"
+    );
+    let damage = damage_rects(&harness).expect("the build repainted the whole pane, not its rows");
+    let (_, cell_h) = harness.cell_size_f32();
+    let top = harness.cache.pointer_report_inputs.terminal_rect.min.y;
+    for row in drawn_now {
+        let row_top = cell_h.mul_add(row.approx_as::<f32>().unwrap_or(0.0), top);
+        assert!(
+            damage
+                .iter()
+                .any(|d| d.min.y <= row_top + 0.5 && d.max.y >= row_top + cell_h - 0.5),
+            "screen row {row} was drawn with the room that appeared, but the damage {damage:?} misses it"
+        );
+    }
+    // Still short: the pane asks for another frame, and the retries end.
+    assert_ne!(harness.cache.take_pending_repaint_delay(), None);
+    show_until_settled(&mut harness, &snap);
+}
+
+/// An atlas edge, in pixels, that holds some of the rows 64 pixels could not
+/// and not all of them.
+const PARTIAL_ATLAS: u32 = 96;
+
+/// A settled state over `rows`, numbered as `snap` numbers them.
+fn settled_over(rows: Vec<LeftOutRow>, snap: &TerminalSnapshot) -> AtlasShortfall {
+    AtlasShortfall::Settled(LeftOutRows {
+        rows: rows.into(),
+        reflow: snap.reflow_latest,
+    })
+}
+
+/// A resize that re-wraps the rows above a left-out row renumbers it; the
+/// remembered number follows the text, and a fold is untouched.
+#[test]
+fn a_remembered_row_follows_its_text_through_a_reflow() {
+    let mut harness = ShowHarness::new();
+    let before = harness.feed(b"alpha\r\nbravo\r\ncharlie\r\n");
+    let bravo = harness.row_starting_with(&before, "bravo");
+    let fold = LeftOutRow::Fold(freminal_common::buffer_states::command_block::CommandBlockId(9));
+    let state = settled_over(vec![LeftOutRow::Row(bravo), fold], &before);
+
+    let after = harness.resize_to_cols(4);
+    assert!(after.reflow_latest > before.reflow_latest, "no reflow");
+    let moved = harness.row_starting_with(&after, "brav");
+    assert_ne!(moved, bravo, "the re-wrap did not move the row");
+    assert_eq!(
+        *state.left_out(&after),
+        [LeftOutRow::Row(moved), fold],
+        "the row did not follow its text"
+    );
+}
+
+/// A remembered row the reflow no longer has is forgotten, not renamed.
+#[test]
+fn a_remembered_row_a_reflow_drops_is_forgotten() {
+    let mut harness = ShowHarness::new();
+    let before = harness.feed(b"alpha\r\nbravo\r\n");
+    let past_the_end = before.row_number_at(before.total_rows + 50);
+    let state = settled_over(vec![LeftOutRow::Row(past_the_end)], &before);
+
+    let after = harness.resize_to_cols(4);
+    assert!(after.reflow_latest > before.reflow_latest, "no reflow");
+    assert!(state.left_out(&after).is_empty());
+}
+
+/// With no reflow since the settled build the rows are returned as they are.
+#[test]
+fn remembered_rows_are_unchanged_without_a_reflow() {
+    let mut harness = ShowHarness::new();
+    let snap = harness.feed(b"alpha\r\nbravo\r\n");
+    let row = LeftOutRow::Row(harness.row_starting_with(&snap, "bravo"));
+    let state = settled_over(vec![row], &snap);
+    assert_eq!(*state.left_out(&snap), [row]);
 }

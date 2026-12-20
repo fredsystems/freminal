@@ -158,12 +158,13 @@ impl GpuModel {
     }
 }
 
-/// Show `snap` and paint the frame the way the window would.
+/// Show `snap` and paint the frame the way the window would. Answers how it
+/// was painted, or `None` when nothing was presented.
 fn frame(
     harness: &mut ShowHarness,
     gpu: &mut GpuModel,
     snap: &TerminalSnapshot,
-) -> Result<(), String> {
+) -> Result<Option<Paint>, String> {
     harness.show_frame(snap, Vec::new());
     // What the paint callback uploads follows the branch the rebuild took; the
     // final damage, which overlay merges may have widened, only decides
@@ -183,13 +184,14 @@ fn frame(
         }],
     );
     if matches!(frame_damage, FrameDamage::None) {
-        return Ok(());
+        return Ok(None);
     }
     let mut rs = harness
         .render_state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    gpu.paint(&mut rs, how)
+    gpu.paint(&mut rs, how)?;
+    Ok(Some(how))
 }
 
 /// Each instance's geometry, colour and the pixels its atlas rectangle holds
@@ -341,7 +343,12 @@ fn cursor_only_frame_with_overlay_damage(first: u32, largest: u32) -> Result<(),
     // The block finishes and the cursor moves, with no cell written.
     let finish = format!("\x1b]133;D;0;{mark}\x07\x1b[3;7H");
     snap = harness.feed(finish.as_bytes());
-    frame(&mut harness, &mut gpu, &snap)?;
+    let painted = frame(&mut harness, &mut gpu, &snap)?;
+    if painted != Some(Paint::CursorOnly) {
+        return Err(format!(
+            "premise: the widened frame was painted {painted:?}, not cursor-only"
+        ));
+    }
     if harness.rebuild_branch() != RebuildBranch::CursorOnly {
         return Err(format!(
             "premise: the frame took {:?}, not the cursor-only branch",
