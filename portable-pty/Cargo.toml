@@ -12,6 +12,7 @@ license = "MIT"
 
 [dependencies]
 anyhow.workspace = true
+conv2.workspace = true
 downcast-rs.workspace = true
 filedescriptor.workspace = true
 libc.workspace = true

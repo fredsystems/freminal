@@ -303,10 +303,15 @@ impl From<std::process::ExitStatus> for ExitStatus {
 
             if let Some(signal) = status.signal() {
                 let signal_number = signal;
+                // SAFETY: `strsignal` takes a plain signal number and returns
+                // null or a NUL-terminated string in libc-owned storage that
+                // stays valid until the next `strsignal` call on this thread.
                 let signame = unsafe { libc::strsignal(signal) };
                 let signal = if signame.is_null() {
                     format!("Signal {signal}")
                 } else {
+                    // SAFETY: `signame` was checked non-null above, and the
+                    // string is copied out before any further libc call.
                     let signame = unsafe { std::ffi::CStr::from_ptr(signame) };
                     signame.to_string_lossy().to_string()
                 };
@@ -424,8 +429,10 @@ impl ChildKiller for ProcessSignaller {
 impl ChildKiller for ProcessSignaller {
     fn kill(&mut self) -> IoResult<()> {
         if let Some(pid) = self.pid {
-            let pid = libc::pid_t::try_from(pid)
+            let pid = <libc::pid_t as conv2::ValueFrom<u32>>::value_from(pid)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+            // SAFETY: `kill` takes plain integers and touches no memory; a pid
+            // that no longer exists fails with `ESRCH`.
             let result = unsafe { libc::kill(pid, libc::SIGHUP) };
             if result != 0 {
                 return Err(std::io::Error::last_os_error());
@@ -446,8 +453,10 @@ impl ChildKiller for std::process::Child {
             // On unix, we send the SIGHUP signal instead of trying to kill
             // the process. The default behavior of a process receiving this
             // signal is to be killed unless it configured a signal handler.
-            let pid = libc::pid_t::try_from(self.id())
+            let pid = <libc::pid_t as conv2::ValueFrom<u32>>::value_from(self.id())
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+            // SAFETY: `kill` takes plain integers and touches no memory; a pid
+            // that no longer exists fails with `ESRCH`.
             let result = unsafe { libc::kill(pid, libc::SIGHUP) };
             if result != 0 {
                 return Err(std::io::Error::last_os_error());

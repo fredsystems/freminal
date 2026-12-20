@@ -79,7 +79,10 @@
     extensions are tried first, appended to the whole name, and the bare name last; only
     regular files qualify. A caller can now observe: no panic on a `PATHEXT` with an empty
     entry; `grunt` resolves to `grunt.cmd` rather than an extensionless script beside it;
-    `pip3.12` resolves to `pip3.12.exe` instead of `pip3.exe`; a directory is never chosen.
+    `pip3.12` resolves to `pip3.12.exe` instead of `pip3.exe`; a directory is never chosen. The extensions are tried before the bare name even when the
+    name already has an extension or is a path, so `C:\tools\foo` with a `foo.exe` beside it
+    resolves to `foo.exe`, and `foo.cmd` probes `foo.cmd.COM` and the like first, as cmd.exe
+    searches.
     Reference: wezterm PRs #8499 and #8284.
 22. `cmdbuilder.rs` — on Windows, `add_windows_registry_env` keeps the `PATH` inherited from
     the launching process instead of replacing it with the registry value. The machine and
@@ -87,6 +90,42 @@
     entries through a pure UTF-16 helper (`merge_path_units`) that drops empty entries and
     repeats, comparing case-insensitively and keeping the first spelling. A caller can now
     observe: a `PATH` set by whoever started the process survives in every spawned
-    command, takes precedence over the registry entries, and no entry appears twice. With
+    command, takes precedence over the registry entries, and no entry appears twice (a repeat inside the inherited `PATH` itself is dropped too).
+    The case-insensitive comparison lowercases with Unicode rules rather than Windows' upcase
+    table, which differ for a few characters such as dotted and dotless I. With
     no inherited `PATH` the registry value is used; with no registry `Path` the inherited
     one is untouched. Reference: wezterm PR #8200.
+23. `win/mod.rs` — `Future::poll` for `WinChild` moves the duplicated process handle into the
+    waiter thread. The thread used to wait on a raw handle taken from a temporary duplicate
+    that was dropped right after the spawn, so it waited on a closed or reused handle. A
+    caller can now observe: an async wait on a Windows child completes when the child exits.
+    If the wait itself fails, the thread logs a warning, clears the `waiter_spawned` flag (now
+    an `Arc<AtomicBool>` shared with the thread) and wakes the task, so the next poll starts a
+    new waiter instead of leaving the future unwakeable. The `unsafe impl Send` wrapper for a
+    raw handle is gone because `OwnedHandle` is `Send`.
+24. `serial.rs` — on unix, `Reader::read` no longer discards the result of `poll`: a poll
+    interrupted by a signal is retried, and any other failure is returned as an `io::Error`
+    instead of falling through to a read on a descriptor that could not be polled.
+25. Vendoring-rule conformance across the crate; no behaviour change except where stated:
+    - Every `#[allow]` is gone. `unix.rs` binds `openpty`'s window-size pointer once, which
+      coerces to both the `*mut` (BSD, macOS) and `*const` (glibc, musl) parameter, so
+      `unnecessary_mut_passed` no longer fires. The `ioctl` requests (`TIOCSWINSZ`,
+      `TIOCGWINSZ`, `TIOCSCTTY`) go through a `conv2` conversion to the platform's request
+      type instead of `as _`; the `TIOCSCTTY` conversion happens before the fork, and a
+      failure is an `InvalidInput` error from the spawn. In `cmdbuilder.rs` the home
+      directory lookup that held `unsafe` moved from a `CommandBuilder` method into a free
+      function, so `unsafe_derive_deserialize` has nothing to flag. `win/pseudocon.rs` uses
+      windows-sys' own `HPCON` (an `isize`) instead of a local alias of `HANDLE`;
+      `ProcThreadAttributeList::set_pty` passes it to `UpdateProcThreadAttribute` as a
+      pointer built with `ptr::with_exposed_provenance`.
+    - Every `unsafe` block and `unsafe impl` has a `// SAFETY:` comment naming the
+      requirement and why it holds; the comments on the `TerminateProcess`,
+      `GetExitCodeProcess`, `GetProcessId` and `WaitForSingleObject` calls state the access
+      right each needs.
+    - Numeric conversions use `conv2` (`ValueFrom`) instead of std `try_from`, and the
+      `char as u16` casts in the Windows command-line quoting are `u16::from(byte)`.
+      The `kill` pid conversion, the pty size, the expansion buffer and the
+      `STARTUPINFOEXW` size keep their previous error behaviour.
+    - The `spawn_reports_error_when_script_interpreter_is_missing` test writes its script
+      with a separate `sh` process, so no descriptor open for writing in the test process can
+      be inherited by a child another test forks, which made the exec fail with `ETXTBSY`.

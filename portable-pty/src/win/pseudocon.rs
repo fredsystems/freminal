@@ -2,6 +2,7 @@ use super::WinChild;
 use crate::cmdbuilder::CommandBuilder;
 use crate::win::procthreadattr::ProcThreadAttributeList;
 use anyhow::{Error, bail, ensure};
+use conv2::ValueFrom;
 use filedescriptor::{FileDescriptor, OwnedHandle};
 use shared_library::shared_library;
 use std::ffi::OsString;
@@ -10,20 +11,15 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::{mem, ptr};
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, S_OK};
-use windows_sys::Win32::System::Console::COORD;
+use windows_sys::Win32::System::Console::{COORD, HPCON};
 use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION,
     STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 use windows_sys::core::HRESULT;
-
-// `HPCON` is the canonical Win32 ConPTY SDK type name (a pseudo-console
-// handle); keep the platform spelling rather than renaming to `Hpcon`.
-#[allow(clippy::upper_case_acronyms)]
-pub type HPCON = HANDLE;
 
 /// Flag to inherit the cursor position from the parent console.
 pub const PSEUDOCONSOLE_INHERIT_CURSOR: u32 = 0x1;
@@ -71,11 +67,16 @@ pub struct PseudoCon {
     con: HPCON,
 }
 
-// SAFETY: `PseudoCon` wraps a Windows `HANDLE` (an opaque kernel object pointer).  Windows
-// console handles are process-global and may be used from any thread; the kernel serialises
-// access internally.  `PseudoCon` owns the handle and closes it in `Drop`, so there is no
-// double-free risk.
+// SAFETY: `PseudoCon` wraps a pseudo-console handle, an opaque kernel object
+// identifier that carries no thread affinity: `ResizePseudoConsole` and
+// `ClosePseudoConsole` may be called from any thread, and the console host
+// serialises concurrent calls. `PseudoCon` is the sole owner and closes the
+// handle once, in `Drop`, so moving it to another thread cannot double-close.
 unsafe impl Send for PseudoCon {}
+// SAFETY: the only operations reachable through `&PseudoCon` are
+// `ResizePseudoConsole` and spawning with the handle as an attribute value;
+// both are thread-safe for the reasons given on the `Send` impl above, and
+// `PseudoCon` has no interior mutability.
 unsafe impl Sync for PseudoCon {}
 
 impl Drop for PseudoCon {
@@ -90,7 +91,8 @@ impl Drop for PseudoCon {
 impl PseudoCon {
     pub fn new(size: COORD, input: FileDescriptor, output: FileDescriptor) -> Result<Self, Error> {
         let funcs = conpty()?;
-        let mut con: HPCON = INVALID_HANDLE_VALUE;
+        // An invalid pseudo-console handle (-1) until `CreatePseudoConsole` fills it in.
+        let mut con: HPCON = -1;
         // SAFETY: `input` and `output` are open pipe ends owned here, and `con`
         // is a valid out-pointer for the call's duration.
         let result = unsafe {
@@ -132,7 +134,8 @@ impl PseudoCon {
     pub fn spawn_command(&self, cmd: &CommandBuilder) -> anyhow::Result<WinChild> {
         // SAFETY: `STARTUPINFOEXW` is plain data for which all-zero is valid.
         let mut si: STARTUPINFOEXW = unsafe { mem::zeroed() };
-        si.StartupInfo.cb = u32::try_from(mem::size_of::<STARTUPINFOEXW>())?;
+        si.StartupInfo.cb = u32::value_from(mem::size_of::<STARTUPINFOEXW>())
+            .map_err(|e| anyhow::anyhow!("STARTUPINFOEXW size does not fit a u32: {e}"))?;
         // Explicitly set the stdio handles as invalid handles otherwise
         // we can end up with a weird state where the spawned process can
         // inherit the explicitly redirected output handles from its parent.
@@ -195,7 +198,7 @@ impl PseudoCon {
 
         Ok(WinChild {
             proc: Mutex::new(proc),
-            waiter_spawned: AtomicBool::new(false),
+            waiter_spawned: Arc::new(AtomicBool::new(false)),
         })
     }
 }

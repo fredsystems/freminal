@@ -45,8 +45,14 @@ fn get_shell() -> String {
     use std::ffi::CStr;
     use std::str;
 
+    // SAFETY: `getpwuid` takes a plain uid and returns null or a pointer to a
+    // passwd record in libc-owned storage that stays valid until the next
+    // `getpw*` call on this thread; this function makes no such call before
+    // it has copied what it needs out of the record.
     let ent = unsafe { libc::getpwuid(libc::getuid()) };
     if !ent.is_null() {
+        // SAFETY: `ent` is non-null, so `pw_shell` is a NUL-terminated string
+        // inside the record; it is copied to an owned `String` immediately.
         let shell = unsafe { CStr::from_ptr((*ent).pw_shell) };
         match shell.to_str().map(str::to_owned) {
             Err(err) => {
@@ -107,44 +113,60 @@ fn get_base_env() -> BTreeMap<OsString, EnvEntry> {
     env
 }
 
+/// Reads a registry value as a string, expanding `%VAR%` references in
+/// `REG_EXPAND_SZ` values.
+#[cfg(windows)]
+fn reg_value_to_string(value: &winreg::RegValue) -> anyhow::Result<OsString> {
+    use conv2::ValueFrom;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
+    use winreg::enums::RegType;
+    use winreg::types::FromRegValue;
+    match value.vtype {
+        RegType::REG_EXPAND_SZ => {
+            // Decode rather than reinterpret: `value.bytes` is a `Vec<u8>`
+            // with no 2-byte alignment guarantee, so viewing it as `[u16]`
+            // in place would be undefined behaviour.
+            let (pairs, _) = value.bytes.as_chunks::<2>();
+            let mut src: Vec<u16> = pairs.iter().map(|&pair| u16::from_le_bytes(pair)).collect();
+            // `ExpandEnvironmentStringsW` reads up to a NUL terminator.
+            if src.last() != Some(&0) {
+                src.push(0);
+            }
+            // SAFETY: `src` is NUL-terminated (ensured above) and live for
+            // the call; a null destination with size 0 asks only for the
+            // required length.
+            let size = unsafe { ExpandEnvironmentStringsW(src.as_ptr(), std::ptr::null_mut(), 0) };
+            let mut buf = vec![
+                0u16;
+                usize::value_from(size).map_err(|e| anyhow::anyhow!(
+                    "expanded size {size} too large: {e}"
+                ))? + 1
+            ];
+            let buf_len = u32::value_from(buf.len()).map_err(|e| {
+                anyhow::anyhow!("expansion buffer length {} too large: {e}", buf.len())
+            })?;
+            // SAFETY: `src` is NUL-terminated and live for the call, and
+            // `buf` is a writable buffer of exactly `buf_len` `u16`s.
+            unsafe { ExpandEnvironmentStringsW(src.as_ptr(), buf.as_mut_ptr(), buf_len) };
+
+            let mut buf = buf.as_slice();
+            while matches!(buf.last(), Some(0)) {
+                buf = &buf[0..buf.len() - 1];
+            }
+            Ok(OsString::from_wide(buf))
+        }
+        _ => Ok(OsString::from_reg_value(value)?),
+    }
+}
+
 /// Merge the system and user environment from the registry into `env`,
 /// so a spawned shell sees variables set since this process started.
 #[cfg(windows)]
 fn add_windows_registry_env(env: &mut BTreeMap<OsString, EnvEntry>) {
     use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
-    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RegType};
-    use winreg::types::FromRegValue;
-    use winreg::{RegKey, RegValue};
-
-    fn reg_value_to_string(value: &RegValue) -> anyhow::Result<OsString> {
-        match value.vtype {
-            RegType::REG_EXPAND_SZ => {
-                // Decode rather than reinterpret: `value.bytes` is a `Vec<u8>`
-                // with no 2-byte alignment guarantee, so viewing it as `[u16]`
-                // in place would be undefined behaviour.
-                let (pairs, _) = value.bytes.as_chunks::<2>();
-                let mut src: Vec<u16> =
-                    pairs.iter().map(|&pair| u16::from_le_bytes(pair)).collect();
-                // `ExpandEnvironmentStringsW` reads up to a NUL terminator.
-                if src.last() != Some(&0) {
-                    src.push(0);
-                }
-                let size =
-                    unsafe { ExpandEnvironmentStringsW(src.as_ptr(), std::ptr::null_mut(), 0) };
-                let mut buf = vec![0u16; usize::try_from(size)? + 1];
-                let buf_len = u32::try_from(buf.len())?;
-                unsafe { ExpandEnvironmentStringsW(src.as_ptr(), buf.as_mut_ptr(), buf_len) };
-
-                let mut buf = buf.as_slice();
-                while matches!(buf.last(), Some(0)) {
-                    buf = &buf[0..buf.len() - 1];
-                }
-                Ok(OsString::from_wide(buf))
-            }
-            _ => Ok(OsString::from_reg_value(value)?),
-        }
-    }
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
     fn to_units(value: &OsStr) -> Vec<u16> {
         value.encode_wide().collect()
@@ -277,10 +299,6 @@ fn merge_path_units(first: Option<&[u16]>, second: &[u16]) -> Vec<u16> {
 /// The interface is intentionally similar to that of `std::process::Command`.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-// The `unsafe` in this type's methods is libc / Win32 FFI (`getpwuid`,
-// `ExpandEnvironmentStringsW`) and relies on no invariant of these fields, so a
-// deserialized value cannot make it unsound.
-#[cfg_attr(feature = "serde", allow(clippy::unsafe_derive_deserialize))]
 pub struct CommandBuilder {
     args: Vec<OsString>,
     envs: BTreeMap<OsString, EnvEntry>,
@@ -694,18 +712,32 @@ impl CommandBuilder {
             return Ok(home_dir.into());
         }
 
-        let ent = unsafe { libc::getpwuid(libc::getuid()) };
-        if ent.is_null() {
-            Ok("/".into())
-        } else {
-            use std::ffi::CStr;
-            use std::str;
-            let home = unsafe { CStr::from_ptr((*ent).pw_dir) };
-            home.to_str()
-                .map(str::to_owned)
-                .context("failed to resolve home dir")
-        }
+        passwd_home_dir()
     }
+}
+
+/// The current user's home directory from the passwd database, or `/` when the
+/// user has no entry. This is a free function so that no method of the
+/// (deserializable) `CommandBuilder` contains `unsafe`.
+#[cfg(unix)]
+fn passwd_home_dir() -> anyhow::Result<String> {
+    use std::ffi::CStr;
+    use std::str;
+
+    // SAFETY: `getpwuid` takes a plain uid and returns null or a pointer to a
+    // passwd record in libc-owned storage that stays valid until the next
+    // `getpw*` call on this thread; none is made before the copy below.
+    let ent = unsafe { libc::getpwuid(libc::getuid()) };
+    if ent.is_null() {
+        return Ok("/".into());
+    }
+    // SAFETY: `ent` is non-null, so `pw_dir` is a NUL-terminated string inside
+    // the record; it is copied to an owned `String` before the record can go
+    // stale.
+    let home = unsafe { CStr::from_ptr((*ent).pw_dir) };
+    home.to_str()
+        .map(str::to_owned)
+        .context("failed to resolve home dir")
 }
 
 /// Splits a `PATHEXT` value into extensions that each carry exactly one
@@ -846,7 +878,7 @@ impl CommandBuilder {
         exe.push(0);
 
         for arg in self.args.iter().skip(1) {
-            cmdline.push(' ' as u16);
+            cmdline.push(u16::from(b' '));
             anyhow::ensure!(
                 !arg.encode_wide().any(|c| c == 0),
                 "invalid encoding for command line argument {}",
@@ -864,46 +896,46 @@ impl CommandBuilder {
     fn append_quoted(arg: &OsStr, cmdline: &mut Vec<u16>) {
         if !arg.is_empty()
             && !arg.encode_wide().any(|c| {
-                c == ' ' as u16
-                    || c == '\t' as u16
-                    || c == '\n' as u16
-                    || c == '\x0b' as u16
-                    || c == '\"' as u16
+                c == u16::from(b' ')
+                    || c == u16::from(b'\t')
+                    || c == u16::from(b'\n')
+                    || c == u16::from(b'\x0b')
+                    || c == u16::from(b'"')
             })
         {
             cmdline.extend(arg.encode_wide());
             return;
         }
-        cmdline.push('"' as u16);
+        cmdline.push(u16::from(b'"'));
 
         let arg: Vec<_> = arg.encode_wide().collect();
         let mut i = 0;
         while i < arg.len() {
             let mut num_backslashes = 0;
-            while i < arg.len() && arg[i] == '\\' as u16 {
+            while i < arg.len() && arg[i] == u16::from(b'\\') {
                 i += 1;
                 num_backslashes += 1;
             }
 
             if i == arg.len() {
                 for _ in 0..num_backslashes * 2 {
-                    cmdline.push('\\' as u16);
+                    cmdline.push(u16::from(b'\\'));
                 }
                 break;
             } else if arg[i] == u16::from(b'"') {
                 for _ in 0..=(num_backslashes * 2) {
-                    cmdline.push('\\' as u16);
+                    cmdline.push(u16::from(b'\\'));
                 }
                 cmdline.push(arg[i]);
             } else {
                 for _ in 0..num_backslashes {
-                    cmdline.push('\\' as u16);
+                    cmdline.push(u16::from(b'\\'));
                 }
                 cmdline.push(arg[i]);
             }
             i += 1;
         }
-        cmdline.push('"' as u16);
+        cmdline.push(u16::from(b'"'));
     }
 }
 

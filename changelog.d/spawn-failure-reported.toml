@@ -1,5 +1,6 @@
 kind = "fixed"
 area = "tabs-and-panes"
+platforms = ["linux", "macos"]
 summary = "When the shell or program to start cannot be executed, freminal now reports the failure instead of opening a pane whose program silently exited."
 details = """
 This affected a program that cannot be run even though its file exists, such as a script whose

@@ -1,12 +1,12 @@
 use crate::{Child, ChildKiller, ExitStatus};
 use anyhow::Context as _;
 use std::io::{Error as IoError, Result as IoResult};
-use std::os::windows::io::{AsRawHandle, RawHandle};
+use std::os::windows::io::AsRawHandle;
 use std::pin::Pin;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use windows_sys::Win32::Foundation::STILL_ACTIVE;
+use windows_sys::Win32::Foundation::{STILL_ACTIVE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, GetProcessId, INFINITE, TerminateProcess, WaitForSingleObject,
 };
@@ -26,7 +26,7 @@ use filedescriptor::OwnedHandle;
 pub struct WinChild {
     proc: Mutex<OwnedHandle>,
     /// Tracks whether a waiter thread has already been spawned for `Future::poll`.
-    waiter_spawned: AtomicBool,
+    waiter_spawned: Arc<AtomicBool>,
 }
 
 /// Helper to lock the process handle mutex, converting a poisoned-mutex error
@@ -42,8 +42,10 @@ impl WinChild {
         let proc = lock_proc(&self.proc)?
             .try_clone()
             .map_err(|e| IoError::other(format!("failed to clone process handle: {e}")))?;
-        // SAFETY: `proc` is a live cloned process handle and `status` is a valid
-        // `u32` the call writes through for its duration.
+        // SAFETY: `GetExitCodeProcess` requires an open process handle with the
+        // `PROCESS_QUERY_LIMITED_INFORMATION` right and a writable `u32`.
+        // `proc` is an owned duplicate that stays open for the call (a
+        // `CreateProcessW` handle has full access), and `status` is a local.
         let res = unsafe { GetExitCodeProcess(proc.as_raw_handle(), &raw mut status) };
         if res != 0 {
             if status == STILL_ACTIVE_CODE {
@@ -60,7 +62,10 @@ impl WinChild {
         let proc = lock_proc(&self.proc)?
             .try_clone()
             .map_err(|e| IoError::other(format!("failed to clone process handle: {e}")))?;
-        // SAFETY: `proc` is a live process handle owned by this value.
+        // SAFETY: `TerminateProcess` requires an open process handle with the
+        // `PROCESS_TERMINATE` right. `proc` is an `OwnedHandle` that stays
+        // open for this whole call, and the handle `CreateProcessW` returned
+        // was duplicated with the same access rights as the original.
         let res = unsafe { TerminateProcess(proc.as_raw_handle(), 1) };
         let err = IoError::last_os_error();
         if res == 0 { Err(err) } else { Ok(()) }
@@ -92,7 +97,10 @@ impl ChildKiller for WinChildKiller {
         let Some(proc) = &self.proc else {
             return Err(IoError::other("no process handle available to kill"));
         };
-        // SAFETY: `proc` is a live process handle owned by this value.
+        // SAFETY: `TerminateProcess` requires an open process handle with the
+        // `PROCESS_TERMINATE` right. `proc` is an `OwnedHandle` that stays
+        // open for this whole call, and the handle `CreateProcessW` returned
+        // was duplicated with the same access rights as the original.
         let res = unsafe { TerminateProcess(proc.as_raw_handle(), 1) };
         let err = IoError::last_os_error();
         if res == 0 { Err(err) } else { Ok(()) }
@@ -116,14 +124,17 @@ impl Child for WinChild {
         let proc = lock_proc(&self.proc)?
             .try_clone()
             .map_err(|e| IoError::other(format!("failed to clone process handle: {e}")))?;
-        // SAFETY: `proc` is a live cloned process handle; waiting on it has no
-        // other preconditions.
+        // SAFETY: `WaitForSingleObject` requires an open handle with the
+        // `SYNCHRONIZE` right. `proc` is an owned duplicate that stays open for
+        // the call (a `CreateProcessW` handle has full access).
         unsafe {
             WaitForSingleObject(proc.as_raw_handle(), INFINITE);
         }
         let mut status: u32 = 0;
-        // SAFETY: `proc` is a live cloned process handle and `status` is a valid
-        // `u32` the call writes through for its duration.
+        // SAFETY: `GetExitCodeProcess` requires an open process handle with the
+        // `PROCESS_QUERY_LIMITED_INFORMATION` right and a writable `u32`.
+        // `proc` is an owned duplicate that stays open for the call (a
+        // `CreateProcessW` handle has full access), and `status` is a local.
         let res = unsafe { GetExitCodeProcess(proc.as_raw_handle(), &raw mut status) };
         if res != 0 {
             Ok(ExitStatus::with_exit_code(status))
@@ -134,7 +145,10 @@ impl Child for WinChild {
 
     fn process_id(&self) -> Option<u32> {
         let guard = lock_proc(&self.proc).ok()?;
-        // SAFETY: `guard` holds a live process handle.
+        // SAFETY: `GetProcessId` requires an open process handle with the
+        // `PROCESS_QUERY_LIMITED_INFORMATION` right. `guard` keeps the mutex
+        // locked, so the handle stays open for the call, and a handle from
+        // `CreateProcessW` carries full access.
         let res = unsafe { GetProcessId(guard.as_raw_handle()) };
         if res == 0 { None } else { Some(res) }
     }
@@ -161,38 +175,43 @@ impl std::future::Future for WinChild {
                     .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
                 {
-                    struct PassRawHandleToWaiterThread(pub RawHandle);
-                    // SAFETY: Windows HANDLEs are plain pointer-sized values that
-                    // are safe to send between threads.  The handle is kept alive
-                    // by the `Mutex<OwnedHandle>` in `WinChild` which outlives the
-                    // waiter thread (the Future cannot be dropped while being
-                    // polled).
-                    unsafe impl Send for PassRawHandleToWaiterThread {}
-
+                    // The waiter thread owns its own duplicate of the process
+                    // handle, so the handle stays open until the wait returns
+                    // even if this future is dropped first.
                     let proc = match lock_proc(&self.proc)
                         .map_err(anyhow::Error::from)
                         .and_then(|g| g.try_clone().map_err(anyhow::Error::from))
                     {
                         Ok(p) => p,
-                        Err(e) => return Poll::Ready(Err(e)),
+                        Err(e) => {
+                            self.waiter_spawned.store(false, Ordering::SeqCst);
+                            return Poll::Ready(Err(e));
+                        }
                     };
-                    let handle = PassRawHandleToWaiterThread(proc.as_raw_handle());
 
                     let waker = cx.waker().clone();
+                    let waiter_flag = Arc::clone(&self.waiter_spawned);
                     match std::thread::Builder::new()
                         .name("freminal-win-proc-waiter".to_string())
                         .spawn(move || {
-                            // Rebind the whole wrapper inside the closure so it
-                            // is captured by value as a `PassRawHandleToWaiterThread`
-                            // (which is `Send`). Under edition 2021+ disjoint
-                            // closure capture, referring to `handle.0` directly
-                            // would capture only the inner `*mut c_void` field —
-                            // which is not `Send` — defeating the wrapper's
-                            // `unsafe impl Send`.
-                            let handle = handle;
-                            unsafe {
-                                WaitForSingleObject(handle.0.cast(), INFINITE);
+                            // SAFETY: `proc` is an open process handle owned by
+                            // this closure, so it is valid for the whole call;
+                            // `WaitForSingleObject` has no other preconditions.
+                            let waited =
+                                unsafe { WaitForSingleObject(proc.as_raw_handle(), INFINITE) };
+                            if waited != WAIT_OBJECT_0 {
+                                log::warn!(
+                                    "waiting for a Windows process to exit failed: {}",
+                                    IoError::last_os_error()
+                                );
+                                // The wait did not observe an exit, so allow the
+                                // poll this wake triggers to start a new waiter;
+                                // otherwise the future could never complete.
+                                waiter_flag.store(false, Ordering::SeqCst);
                             }
+                            // Waking makes the executor poll again, which
+                            // observes the exit code. The handle is closed
+                            // after the wake, when `proc` drops.
                             waker.wake();
                         }) {
                         Ok(_) => {}

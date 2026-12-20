@@ -5301,6 +5301,39 @@ is fixed or becomes a `198.CN` entry.
   Any `allow` that cannot be removed is a stop with the exact case.
 - **Verification:** suite, clippy on all three targets (Windows with `--all-targets`).
 - **Scheduling:** this task, after 198.C4.
+- **Done (2026-12-20).**
+  - **R1:** the waiter thread owns its own duplicate handle. A failed wait clears
+    `waiter_spawned` (now `Arc<AtomicBool>`) before waking, so the next poll starts a new
+    waiter.
+  - **R4:** all four `allow`s removed:
+    - `openpty` takes a `&raw mut` window size, which coerces on every libc;
+    - a `conv2` `ioctl_request` helper;
+    - `passwd_home_dir` is a free function, so no `CommandBuilder` method holds `unsafe`;
+    - `HPCON` comes from `windows-sys`, as `isize`, passed through `with_exposed_provenance`.
+  - Every `unsafe` block has a real `SAFETY:` comment, except the one in
+    `UnixMasterWriter::drop`, which is the Task 197 lane's code (198.C7).
+  - `conv2` replaces `try_from` and `as`.
+  - **R13:** `platforms = ["linux", "macos"]`.
+  - **R14, R15:** `vendored.md` notes.
+  - **R17:** the script is written by a child `sh`, so the test holds no write descriptor
+    that a forked child could inherit.
+  - **R23:** `serial.rs` retries `EINTR` and propagates other `poll` errors.
+  - **R11:** comments.
+  - `vendored.md` entries 23–25. Windows clippy is clean with default, no-default and
+    `serde` features.
+
+#### 198.C7 — `UnixMasterWriter::drop` lacks a `SAFETY:` comment
+
+- **Surface:** `portable-pty/src/unix.rs`, the `unsafe { libc::tcgetattr(..) }` in
+  `UnixMasterWriter::drop` (found by 198.C5).
+- **Impact:** the only `unsafe` block in `portable-pty` without a `SAFETY:` comment, against
+  the vendoring rule.
+- **Fix scope:** that comment only. The lines belong to Task 197's change to the same `Drop`,
+  so this branch must not edit them before Task 197 lands.
+- **Verification:** `rg -n "unsafe" portable-pty/src` shows a `SAFETY:` comment on every
+  block; clippy.
+- **Scheduling:** this task, in the first commit after the orchestrator merges `main` (with
+  Task 197) into this branch. The final report flags it so the merge brings it back here.
 
 #### 198.C6 — Documentation findings (198.18 R18, R20, R21, R24 and skill gaps)
 

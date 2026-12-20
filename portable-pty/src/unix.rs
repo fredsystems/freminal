@@ -2,6 +2,7 @@
 
 use crate::{Child, CommandBuilder, MasterPty, PtyPair, PtySize, PtySystem, SlavePty};
 use anyhow::{Error, bail};
+use conv2::ValueInto;
 use filedescriptor::FileDescriptor;
 use libc::{self, winsize};
 use std::cell::RefCell;
@@ -19,6 +20,18 @@ pub use std::os::unix::io::RawFd;
 #[derive(Default)]
 pub struct UnixPtySystem {}
 
+/// Converts an `ioctl` request constant to the request type this platform's
+/// `ioctl` takes. libc types the constants and the parameter differently per
+/// platform (`c_ulong`, `c_int`, `c_uint`), so the destination is inferred
+/// from the call site.
+fn ioctl_request<T, R>(code: T) -> io::Result<R>
+where
+    T: ValueInto<R>,
+{
+    code.value_into()
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+}
+
 fn openpty(size: PtySize) -> anyhow::Result<(UnixMasterPty, UnixSlavePty)> {
     let mut master: RawFd = -1;
     let mut slave: RawFd = -1;
@@ -30,15 +43,21 @@ fn openpty(size: PtySize) -> anyhow::Result<(UnixMasterPty, UnixSlavePty)> {
         ws_ypixel: size.pixel_height,
     };
 
+    // BSD-derived libcs declare `openpty`'s window-size parameter as `*mut`
+    // while glibc and musl declare `*const`. A mutable raw pointer coerces to
+    // both, so binding it once serves every platform.
+    let size_ptr = &raw mut size;
+
+    // SAFETY: `openpty` requires `master` and `slave` to be writable `c_int`s
+    // and the window size to be readable; the name and termios arguments are
+    // optional and passed null. All three locals outlive the call.
     let result = unsafe {
-        // BSDish systems may require mut pointers to some args
-        #[allow(clippy::unnecessary_mut_passed)]
         libc::openpty(
             &raw mut master,
             &raw mut slave,
             ptr::null_mut(),
             ptr::null_mut(),
-            &raw mut size,
+            size_ptr,
         )
     };
 
@@ -49,11 +68,15 @@ fn openpty(size: PtySize) -> anyhow::Result<(UnixMasterPty, UnixSlavePty)> {
     let tty_name = tty_name(slave);
 
     let master = UnixMasterPty {
+        // SAFETY: `openpty` succeeded, so `master` is a freshly opened
+        // descriptor that nothing else owns; this is the only wrapper for it.
         fd: PtyFd(unsafe { FileDescriptor::from_raw_fd(master) }),
         took_writer: RefCell::new(false),
         tty_name,
     };
     let slave = UnixSlavePty {
+        // SAFETY: as for `master`: `slave` is a freshly opened descriptor
+        // that only this wrapper owns.
         fd: PtyFd(unsafe { FileDescriptor::from_raw_fd(slave) }),
     };
 
@@ -115,9 +138,12 @@ impl crate::PtyReader for PtyFd {
 }
 
 fn tty_name(fd: RawFd) -> Option<PathBuf> {
-    let mut buf = vec![0 as std::ffi::c_char; 128];
+    let mut buf: Vec<std::ffi::c_char> = vec![0; 128];
 
     loop {
+        // SAFETY: `ttyname_r` writes at most `buf.len()` bytes into `buf`,
+        // which is a live, writable buffer of exactly that length; `fd` is a
+        // plain number the call validates itself.
         let res = unsafe { libc::ttyname_r(fd, buf.as_mut_ptr(), buf.len()) };
 
         if res == libc::ERANGE {
@@ -127,11 +153,13 @@ fn tty_name(fd: RawFd) -> Option<PathBuf> {
                 // indicate buf is "too small".
                 return None;
             }
-            buf.resize(buf.len() * 2, 0 as std::ffi::c_char);
+            buf.resize(buf.len() * 2, 0);
             continue;
         }
 
         return if res == 0 {
+            // SAFETY: `ttyname_r` returned 0, so it wrote a NUL-terminated
+            // name inside `buf`, which stays borrowed while `cstr` is used.
             let cstr = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
             let osstr = OsStr::from_bytes(cstr.to_bytes());
             Some(PathBuf::from(osstr))
@@ -210,14 +238,10 @@ impl PtyFd {
             ws_ypixel: size.pixel_height,
         };
 
-        if unsafe {
-            libc::ioctl(
-                self.0.as_raw_fd(),
-                libc::TIOCSWINSZ as _,
-                &raw const ws_size,
-            )
-        } != 0
-        {
+        let request = ioctl_request(libc::TIOCSWINSZ)?;
+        // SAFETY: `TIOCSWINSZ` reads one `winsize` through the pointer, and
+        // `ws_size` is a live local; the fd is open because `self` owns it.
+        if unsafe { libc::ioctl(self.0.as_raw_fd(), request, &raw const ws_size) } != 0 {
             bail!(
                 "failed to ioctl(TIOCSWINSZ): {:?}",
                 io::Error::last_os_error()
@@ -228,8 +252,12 @@ impl PtyFd {
     }
 
     fn get_size(&self) -> Result<PtySize, Error> {
+        // SAFETY: `winsize` is plain integers, for which all-zero is valid.
         let mut size: winsize = unsafe { mem::zeroed() };
-        if unsafe { libc::ioctl(self.0.as_raw_fd(), libc::TIOCGWINSZ as _, &raw mut size) } != 0 {
+        let request = ioctl_request(libc::TIOCGWINSZ)?;
+        // SAFETY: `TIOCGWINSZ` writes one `winsize` through the pointer, and
+        // `size` is a live, writable local; the fd is open because `self` owns it.
+        if unsafe { libc::ioctl(self.0.as_raw_fd(), request, &raw mut size) } != 0 {
             bail!(
                 "failed to ioctl(TIOCGWINSZ): {:?}",
                 io::Error::last_os_error()
@@ -248,7 +276,17 @@ impl PtyFd {
 
         let mut cmd = builder.as_command()?;
         let controlling_tty = builder.get_controlling_tty();
+        // Converted before the fork: the closure below runs between `fork` and
+        // `exec`, where it must not do anything that can fail to convert.
+        let tiocsctty = ioctl_request(libc::TIOCSCTTY)?;
 
+        // SAFETY: `pre_exec` closures run in the forked child before `exec`,
+        // so they must be async-signal-safe. This one calls only `signal`,
+        // `sigprocmask`, `setsid`, `ioctl`, `fcntl` and `umask`, all of which
+        // are, plus `close_random_fds`, which allocates only when it
+        // enumerates `/dev/fd` and tolerates any failure there. The closure
+        // captures plain `Copy` values, so nothing it touches is shared with
+        // another thread of the parent.
         unsafe {
             cmd.stdin(self.as_stdio()?)
                 .stdout(self.as_stdio()?)
@@ -268,6 +306,7 @@ impl PtyFd {
                         libc::signal(*signo, libc::SIG_DFL);
                     }
 
+                    // `sigset_t` is plain integers, so all-zero is the empty set.
                     let empty_set: libc::sigset_t = std::mem::zeroed();
                     libc::sigprocmask(
                         libc::SIG_SETMASK,
@@ -280,17 +319,12 @@ impl PtyFd {
                         return Err(io::Error::last_os_error());
                     }
 
-                    // Clippy wants us to explicitly cast TIOCSCTTY using
-                    // type::from(), but the size and potentially signedness
-                    // are system dependent, which is why we're using `as _`.
-                    // Suppress this lint for this section of code.
-                    #[allow(clippy::cast_lossless)]
                     if controlling_tty {
                         // Set the pty as the controlling terminal.
                         // Failure to do this means that delivery of
                         // SIGWINCH won't happen when we resize the
                         // terminal, among other undesirable effects.
-                        if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                        if libc::ioctl(0, tiocsctty, 0) == -1 {
                             return Err(io::Error::last_os_error());
                         }
                     }
@@ -336,6 +370,8 @@ struct UnixSlavePty {
 
 /// Helper function to set the close-on-exec flag for a raw descriptor
 fn cloexec(fd: RawFd) -> Result<(), Error> {
+    // SAFETY: `F_GETFD` only reads the descriptor flags of the number it is
+    // given; it touches no memory, and a bad number fails with `EBADF`.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     if flags == -1 {
         bail!(
@@ -343,6 +379,8 @@ fn cloexec(fd: RawFd) -> Result<(), Error> {
             io::Error::last_os_error()
         );
     }
+    // SAFETY: `F_SETFD` only changes the descriptor flags of the number it is
+    // given; it touches no memory, and a bad number fails with `EBADF`.
     let result = unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
     if result == -1 {
         bail!(
@@ -399,6 +437,8 @@ impl MasterPty for UnixMasterPty {
     }
 
     fn process_group_leader(&self) -> Option<libc::pid_t> {
+        // SAFETY: `tcgetpgrp` only reads the foreground process group of the
+        // terminal behind the fd, which `self` keeps open; it touches no memory.
         match unsafe { libc::tcgetpgrp(self.fd.0.as_raw_fd()) } {
             pid if pid > 0 => Some(pid),
             _ => None,
@@ -515,8 +555,8 @@ mod termios_reader_tests {
 #[cfg(test)]
 mod spawn_failure_tests {
     use crate::{CommandBuilder, PtySize, PtySystem};
-    use std::io::{ErrorKind, Write};
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
 
     // When the program cannot be executed because its `#!` interpreter does not
     // exist, the spawn must report that failure to the caller. Closing every
@@ -526,15 +566,21 @@ mod spawn_failure_tests {
     fn spawn_reports_error_when_script_interpreter_is_missing() {
         let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let script = dir.path().join("broken-interpreter.sh");
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o755)
-            .open(&script)
-            .expect("create script");
-        file.write_all(b"#!/nonexistent/interpreter-for-freminal-test\n")
-            .expect("write script");
-        drop(file);
+        // The script is written by a separate `sh` process, never by this
+        // one. A descriptor this process held open for writing could be copied
+        // into a child forked by a concurrently running test and stay open
+        // until that child execs, making the exec below fail with `ETXTBSY`.
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(r#"printf '%s\n' "$1" > "$2""#)
+            .arg("sh")
+            .arg("#!/nonexistent/interpreter-for-freminal-test")
+            .arg(&script)
+            .status()
+            .expect("run sh to write the script");
+        assert!(status.success(), "writing the script failed: {status:?}");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("make the script executable");
 
         let pair = super::UnixPtySystem::default()
             .openpty(PtySize::default())

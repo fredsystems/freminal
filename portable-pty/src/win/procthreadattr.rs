@@ -1,7 +1,7 @@
-use crate::win::pseudocon::HPCON;
 use anyhow::{Error, ensure};
 use std::io::Error as IoError;
 use std::{mem, ptr};
+use windows_sys::Win32::System::Console::HPCON;
 use windows_sys::Win32::System::Threading::{
     DeleteProcThreadAttributeList, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
     UpdateProcThreadAttribute,
@@ -62,7 +62,8 @@ impl ProcThreadAttributeList {
                 self.as_mut_ptr(),
                 0,
                 PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-                con,
+                // The attribute value is the handle itself, passed as a pointer.
+                ptr::with_exposed_provenance(con.cast_unsigned()),
                 mem::size_of::<HPCON>(),
                 ptr::null_mut(),
                 ptr::null_mut(),

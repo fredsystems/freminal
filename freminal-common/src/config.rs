@@ -6136,6 +6136,11 @@ path = "/tmp/my.frag"
         // developer's real home directory is never touched.
         #[cfg(unix)]
         super::test_env::with_home(|_home| assert_shell_integration_fallback_is_user_writable());
+        // On Windows the per-user directory comes from the known-folder API,
+        // which ignores environment variables, so there is no way to redirect
+        // it to a throwaway directory: the resolver creates
+        // `%APPDATA%\Freminal\shell-integration` in the real profile. That is
+        // accepted because the Windows CI runners are ephemeral.
         #[cfg(not(unix))]
         {
             let _lock = SHELL_INTEGRATION_ENV_LOCK
@@ -6525,6 +6530,11 @@ mod platform_directory_tests {
     #[cfg(windows)]
     #[test]
     fn directories_resolve_under_the_known_folders() {
+        // Known folders ignore environment variables, so this test cannot be
+        // redirected to a throwaway profile; resolving the shell-integration
+        // directory below creates `%APPDATA%\Freminal\shell-integration` in
+        // the real profile. That is accepted because the Windows CI runners
+        // are ephemeral.
         let _lock = super::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
