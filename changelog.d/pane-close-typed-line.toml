@@ -1,0 +1,8 @@
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "Closing a pane, tab or window no longer runs a command that was typed but not entered."
+details = """
+The program running in the pane is now hung up when the pane closes, as a hardware terminal
+hangs up its line, and a shell that ignores the hangup is ended after five seconds.
+"""
+platforms = ["linux", "macos"]

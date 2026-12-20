@@ -12,6 +12,7 @@ pub use gui_reply::{
 };
 pub mod pane_spawn_env;
 pub use pane_spawn_env::{PaneProgram, PaneSpawnEnv};
+mod pane_teardown;
 pub mod pty;
 pub use pty::{FreminalPtyInputOutput, PtySpawnConfig, ReplyQueue};
 pub mod shell_features;
