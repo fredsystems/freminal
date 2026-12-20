@@ -342,21 +342,33 @@ impl FileDescriptor {
 
         // SAFETY: `GetStdHandle` takes one of the three standard-stream ids
         // and returns the process's handle for it, or a null/invalid value.
+        // Only the raw value is kept here; it is not wrapped in an owner yet.
         let raw_std_handle = unsafe { GetStdHandle(std_handle) };
-        // SAFETY: this wraps the process's own standard handle so it can be
-        // handed back to the caller, which is the documented behaviour of
-        // `redirect_stdio`; `OwnedHandle` tolerates null and invalid values.
-        let std_original = unsafe { Self::from_raw_handle(raw_std_handle) };
 
+        // The duplicate is made first and the original standard handle is not
+        // wrapped until the slot has been repointed: a failure before that
+        // point must not close a handle the process is still using, so an
+        // error here drops only the duplicate.
         let cloned_handle = OwnedHandle::dup(f)?;
-        // SAFETY: the handle given to `SetStdHandle` was just released by
-        // `into_raw_handle`, so it is open and now owned by the process's
-        // standard-stream slot.
-        if unsafe { SetStdHandle(std_handle, cloned_handle.into_raw_handle()) } == 0 {
-            Err(Error::SetStdHandle(std::io::Error::last_os_error()))
-        } else {
-            Ok(std_original)
+
+        // SAFETY: `cloned_handle` is still owned here, so the raw handle it
+        // yields is open for the duration of the call, and `SetStdHandle`
+        // accepts any open handle for one of the three standard-stream ids.
+        if unsafe { SetStdHandle(std_handle, cloned_handle.as_raw_handle()) } == 0 {
+            // The slot was not changed; dropping `cloned_handle` closes the
+            // duplicate, so nothing leaks.
+            return Err(Error::SetStdHandle(std::io::Error::last_os_error()));
         }
+        // The standard-stream slot now refers to the duplicate and owns it, so
+        // it must not be closed when `cloned_handle` goes away.
+        let _ = cloned_handle.into_raw_handle();
+
+        // SAFETY: `SetStdHandle` succeeded, so the standard-stream slot no
+        // longer refers to `raw_std_handle`; nothing else in this function
+        // closes it, so the caller becomes its sole owner, which is the
+        // documented behaviour of `redirect_stdio`. `OwnedHandle` tolerates
+        // null and invalid values.
+        Ok(unsafe { Self::from_raw_handle(raw_std_handle) })
     }
 }
 
@@ -694,6 +706,83 @@ mod test {
         let mut buf = [0u8; 5];
         assert_eq!(b.read(&mut buf).unwrap(), 5);
         assert_eq!(&buf, b"hello");
+    }
+
+    /// A borrowed raw handle that owns nothing, so a bogus value can be passed
+    /// as the redirect source without anything closing it.
+    struct BorrowedRaw(RawHandle);
+
+    impl AsRawHandle for BorrowedRaw {
+        fn as_raw_handle(&self) -> RawHandle {
+            self.0
+        }
+    }
+
+    /// Both tests change or inspect the process-wide standard output handle.
+    static STDOUT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn current_stdout() -> RawHandle {
+        // SAFETY: `GetStdHandle` takes a standard-stream id and returns the
+        // process's handle for it, or a null/invalid value.
+        unsafe { GetStdHandle(STD_OUTPUT_HANDLE) }
+    }
+
+    #[test]
+    fn redirect_stdio_round_trips_through_a_pipe() {
+        let _guard = STDOUT_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut pipe = Pipe::new().unwrap();
+        let original =
+            FileDescriptor::redirect_stdio_impl(&pipe.write, StdioDescriptor::Stdout).unwrap();
+
+        let message = b"redirected\n";
+        let mut num_wrote = 0_u32;
+        // SAFETY: the handle is the current standard output, which now refers
+        // to the open pipe duplicate; `message` is a live readable buffer of
+        // the given length, `num_wrote` is a live local, and a null
+        // `OVERLAPPED` selects synchronous I/O.
+        let wrote = unsafe {
+            WriteFile(
+                current_stdout(),
+                message.as_ptr(),
+                clamp_len_u32(message.len()),
+                &raw mut num_wrote,
+                ptr::null_mut(),
+            )
+        };
+
+        // Restore before asserting so a failure does not leave stdout
+        // redirected for the rest of the test run.
+        let restored = FileDescriptor::redirect_stdio_impl(&original, StdioDescriptor::Stdout);
+
+        assert_ne!(wrote, 0);
+        let restored = restored.unwrap();
+        let mut buf = vec![0_u8; message.len()];
+        pipe.read.read_exact(&mut buf).unwrap();
+        assert_eq!(buf, message);
+        drop(restored);
+    }
+
+    #[test]
+    fn failed_redirect_leaves_the_standard_handle_open_and_unchanged() {
+        let _guard = STDOUT_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = current_stdout();
+        // SAFETY: `GetFileType` accepts any handle value.
+        let type_before = unsafe { GetFileType(before) };
+
+        // A handle value that names nothing makes `DuplicateHandle` fail.
+        let bogus = BorrowedRaw(ptr::with_exposed_provenance_mut(0x00ff_fff0));
+        let result = FileDescriptor::redirect_stdio_impl(&bogus, StdioDescriptor::Stdout);
+
+        let after = current_stdout();
+        // SAFETY: as above.
+        let type_after = unsafe { GetFileType(after) };
+        assert!(result.is_err());
+        assert_eq!(before, after);
+        assert_eq!(type_before, type_after);
     }
 
     #[test]

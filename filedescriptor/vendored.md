@@ -73,3 +73,13 @@ import.
     `Error` variants, the descriptor traits and `StdioDescriptor`; `&raw const` / `&raw mut` and
     `.cast()` in place of pointer `as` casts; `[-1_i32; 2]` literals; and the smoke tests for
     `Pipe`, `socketpair`, `poll`, `dup`, and `set_non_blocking` on unix.
+12. `windows.rs` — `FileDescriptor::redirect_stdio_impl` no longer closes the process's
+    standard handle when the redirect fails. Upstream wrapped the current standard handle in an
+    owning `FileDescriptor` before duplicating the new handle and calling `SetStdHandle`, so a
+    failed `dup` or a failed `SetStdHandle` dropped that wrapper and ran `CloseHandle` on a
+    handle the process was still using; on the `SetStdHandle` failure path the duplicate was
+    also leaked. The duplicate is now made first and passed to `SetStdHandle` while still
+    owned, and the original handle is wrapped for return only after `SetStdHandle` succeeds.
+    A caller can now observe: a failed `redirect_stdio` returns the error and leaves the
+    standard handle open and unchanged, with no leaked duplicate; the success path and its
+    return value are unchanged. Freminal fix; there is no upstream PR.

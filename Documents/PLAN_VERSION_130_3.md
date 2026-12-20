@@ -5174,6 +5174,11 @@ is fixed or becomes a `198.CN` entry.
   Windows-only test that redirects stdout to a pipe and restores it. That test runs only on
   the Windows CI job, and the final report lists it.
 - **Scheduling:** this task, after 198.15 and before the review (198.18).
+- **Done (2026-12-20).** The function now duplicates first and calls `SetStdHandle` with the
+  still-owned duplicate. Only after success does it release the duplicate to the slot and wrap
+  the original. Two Windows-only tests: a round trip through a pipe, and a failed redirect
+  (an unduplicable handle value) that leaves stdout unchanged. Both compile clean and run only
+  on Windows CI. `filedescriptor/vendored.md` entry 12.
 
 #### 198.C2 — `filedescriptor` missing from the Nix package source and from `ATTRIBUTIONS.md`
 
