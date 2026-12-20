@@ -4830,10 +4830,16 @@ against `main`.
 
 - **R197.1 — Freminal hangs up the child itself.** When the write channel disconnects while
   the child is still running and its output has not ended, the writer thread sends `SIGHUP`
-  to the pty's foreground process group (when it is not the child's own) and to the child,
-  what the kernel does on a real hangup. It then waits, on the writer thread, a bounded grace
-  period for the child to be reaped and sends `SIGKILL` to the child if it is still running
-  (a shell that ignores `SIGHUP`). Nothing waits on the GUI thread.
+  and `SIGCONT` to the terminal's foreground process group (when it is not the child's own)
+  and to the child. On a real hangup the kernel signals only the session leader at once and
+  the foreground group once the leader exits (POSIX 11.1.10; Linux
+  `tty_signal_session_leader`, `disassociate_ctty`); freminal signals the group straight away
+  because a leader such as `su` blocks `SIGHUP` and never exits. It then waits, on the writer
+  thread, a bounded grace period (5 s) for the child to be reaped and sends `SIGKILL` to the
+  child if it is still running (a shell that ignores `SIGHUP`). Nothing waits on the GUI
+  thread. Peers: Alacritty sends `SIGHUP` and waits, kitty closes the master and sends `SIGHUP`
+  to the child's group, xterm sends `SIGHUP` to the group; none escalates. WezTerm's
+  `ChildKiller` escalates to `SIGKILL` after about 200 ms.
 - **R197.2 — Natural exits are not signalled.** A child that was reaped, or whose output
   reached end of file, before the write channel disconnected is left alone; the reaper
   records it under the same lock the writer checks, so a reaped pid is never signalled by
@@ -4856,6 +4862,16 @@ against `main`.
     flag, drop the read receiver and every write sender), wait for the child with a deadline,
     assert the file was never created and the child is gone.
 - Both must fail on the unfixed code; evidence recorded here.
+- **Done (2026-12-20), in `00dc538b` with 197.3–197.6** (a failing test cannot be committed on
+  its own). Before the fix: the `portable-pty` test read `"typed\n\u{4}|end"` instead of
+  `"typed|end"`. The interactive-`bash` test passed on the unfixed code: once the reader thread
+  exits (its `send` fails on bash's own echo) the master really closes, and the kernel's
+  `SIGHUP` usually beats bash to running the line, so that path is a race, not a guarantee. A
+  second test makes it deterministic: `sh -c 'stty -echo; …; read -r line; eval "$line"'`
+  writes nothing back, as `ssh` or `tmux` forwarding keystrokes would, so the reader stays
+  parked and the `\n` + `VEOF` alone decide the outcome. It failed 20 of 20 runs before the
+  fix. With the `Drop` removed but freminal's own hangup stubbed out, both end-to-end tests
+  fail at the 10 s deadline (the shell never ends), which is the evidence for R197.1.
 
 ### 197.3 — The fix
 
@@ -4865,6 +4881,13 @@ against `main`.
   shared state between the reader, writer and child-watcher threads.
 - **Tests:** the 197.2 tests pass; a child that ignores `SIGHUP` is killed after the grace
   period; a child that already exited is not signalled.
+- **Done (2026-12-20).** New `io/pane_teardown.rs` (`ChildTeardown`, `Hangup`,
+  `HangupOutcome`, `HANGUP_GRACE` = 5 s); the writer thread calls `end_child_on_close` after its
+  loop, also on the `take_writer` error path. Tests: hang-up within the grace period, `SIGKILL`
+  for a child ignoring `SIGHUP`, no signal after a reap, and the foreground group (a `set -m`
+  job behind a shell that defers `SIGHUP`; it fails with `Killed` if the group is not
+  signalled). The macOS 20 ms sleep before `take_writer` is removed: its only stated purpose
+  was the `VEOF` write.
 
 ### 197.4 — Exit log
 
@@ -4873,16 +4896,21 @@ against `main`.
   freminal hung up logs at `debug`, any other exit at `info`. The marker is a named enum.
   `portable-pty`'s `ExitStatus` is unchanged.
 - **Tests:** the level choice, and the marker recorded for each kind of exit.
+- **Done (2026-12-20).** `log_child_exit` logs `status_line()`; level from
+  `Hangup::exit_log_level`, tested directly and through `log_capture`.
 
 ### 197.5 — `portable-pty` 0.9.4
 
 - **Scope:** `portable-pty/Cargo.toml`, `Cargo.lock`, `portable-pty/vendored.md`.
 - **What:** patch bump (a behaviour fix with no API change) and a numbered "Changes from
   upstream" entry crediting WezTerm PR #8490.
+- **Done (2026-12-20).** Entry 14.
 
 ### 197.6 — Changelog
 
 - **Scope:** one `changelog.d/` fragment, `kind = "fixed"`.
+- **Done (2026-12-20).** `changelog.d/pane-close-typed-line.toml` (`tabs-and-panes`, Linux and
+  macOS).
 
 ### 197.7 — Gates
 
@@ -4896,6 +4924,57 @@ An adversarial `reviewer` pass over the whole diff, and a spec check of the tear
 POSIX hangup semantics and bash and zsh `SIGHUP` handling (`huponexit`, job forwarding).
 Every finding is fixed or becomes a `197.CN` entry.
 
+- **Done (2026-12-20).** Spec check (S) and adversarial review (A), no blocking findings.
+  - Fixed: the docs claimed freminal does what the kernel does on a hangup (S1, A2);
+    `SIGCONT` to the foreground group, with a test of a stopped group (S2, A13); grace-period
+    and pid-window wording (S10, S11, A6); the bash test wrote to the real `~/.bash_history`
+    (A1, now `HISTFILE=/dev/null` and `HOME` in the tempdir); `hang_up_tests` could leave
+    processes behind on failure (A4, kill-on-drop guard); the `take_writer` error path changed
+    Windows (A5, now Unix only and it still applies resizes); `pane_closed` returns nothing
+    (A7); the log matches on `Hangup` directly (A8, `exit_log_level` removed); bounded polls
+    sleep 1 ms instead of spinning (A9); the `portable-pty` test read has a 1 s timeout (A10);
+    the terminal is 400 columns so the echo is not wrapped (A11); changelog "ended" (A12).
+  - Confirmed accurate: `SIGCONT` to the child, `su` rationale, `> 1` guard, bash and zsh
+    behaviour (S3, S5–S7, S9); no existing behaviour depended on the EOF write (A).
+  - Recorded: S4 and A3 as 197.C2. The pid window (A6) is 197.C1.
+  - The brief's claim that Alacritty escalates to `SIGKILL` was refuted (S8); see R197.1.
+- The stopped-group test was flaky (3 of 30) until it waited for `sh` to start `sleep` before
+  stopping the group; 40 of 40 after. It is Linux only (it reads `/proc`).
+
 ### Task 197 cleanup entries
 
-None yet.
+### 197.C1 — Signal sent in the window between reap and record
+
+- **Surface:** 197.3 (`00dc538b`), task lead's own review.
+- **Impact:** the child-watcher thread reaps the child with `Child::wait` and only then takes
+  the teardown lock to record it. A pane closing in that window of a few instructions sends
+  `SIGHUP` (and after the grace period possibly `SIGKILL`) to a pid that is already free. On
+  Linux and macOS pids are handed out in sequence up to the system maximum, so reuse in that
+  window is not a practical risk; on a system with random pid allocation (OpenBSD, FreeBSD with
+  `kern.randompid`) it is less remote. WezTerm and Alacritty have the same window.
+- **Scope of fix:** wait with `waitid(P_PID, pid, WEXITED | WNOWAIT)` (no reap), take the lock,
+  then reap with `Child::wait` and record, so the pid stays a zombie, and therefore unusable,
+  until the record. Needs nix's `process` feature in `freminal-terminal-emulator/Cargo.toml`,
+  which is outside this task's file scope, or an equivalent wait in `portable-pty` (an API
+  addition, so not a patch release).
+- **Verification:** a unit test that the watcher records the exit before the pid is reaped.
+- **Scheduling:** orchestrator decision at the review of this task's PR: either approve the
+  one-line `Cargo.toml` feature here as a follow-up subtask, or fold it into the dependency PR
+  that takes `portable-pty` to 0.10.0.
+
+### 197.C2 — A process that keeps the slave open keeps a parked reader thread
+
+- **Surface:** 197.8 review (spec S4, adversarial A3), against `00dc538b`.
+- **Impact:** after the hang-up, a process outside the foreground group that ignores `SIGHUP`
+  (a `nohup` or disowned job, a job under zsh `NO_HUP`) keeps the slave open. With a real
+  hangup it would read end of file; here the reader thread's master clone keeps the line live,
+  so the process keeps a working terminal and the reader thread stays parked until it writes.
+  Not a regression: the old `\n` + `VEOF` path left the same thread and process behind.
+- **Scope of fix:** `freminal-terminal-emulator/src/io/pty.rs` reader thread.
+- **Approach:** make the reader wakeable (`poll` on the master and a self-pipe the writer
+  signals after `hang_up`), so the reader drops its clone and the last master close is a real
+  kernel hangup.
+- **Verification:** a test that a `nohup` job holding the slave sees end of file or `EIO`
+  after the pane closes, and that the reader thread exits.
+- **Scheduling:** a new v0.13.4 task, numbered by the orchestrator at the review of this PR;
+  it changes the reader's blocking model and is too large for this fix.

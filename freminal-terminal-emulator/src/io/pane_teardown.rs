@@ -9,13 +9,21 @@
 //! writer thread then drops the writer and the master. That alone does not
 //! hang the terminal up: the reader thread holds its own clone of the master
 //! descriptor and stays parked in `read()` until the child writes something
-//! or every slave descriptor closes. The writer thread therefore does what the
-//! kernel does when a terminal hangs up (POSIX, "General Terminal Interface",
-//! modem disconnect): it sends `SIGHUP` to the child, the session leader, and
-//! to the terminal's foreground process group. A child that ignores `SIGHUP`
-//! is killed after [`HANGUP_GRACE`]. Nothing is ever written into the
+//! or every slave descriptor closes. The writer thread therefore sends the
+//! signals a hangup leads to. On a real hangup the kernel sends `SIGHUP` and
+//! `SIGCONT` to the session leader (POSIX, "General Terminal Interface", modem
+//! disconnect; Linux `tty_signal_session_leader`), and the same pair to the
+//! terminal's foreground process group once the leader exits (Linux
+//! `disassociate_ctty`). Freminal signals the child, the session leader, and
+//! the foreground group straight away: a leader such as `su` that blocks
+//! `SIGHUP` waits for that group and would never exit. A child that ignores
+//! `SIGHUP` is killed after [`HANGUP_GRACE`]. Nothing is ever written into the
 //! terminal: a newline written on close completes the line the user was still
 //! typing, and the shell would run it.
+//!
+//! Unlike a real hangup the line stays usable: a process outside the
+//! foreground group that ignores `SIGHUP` (a `nohup` or disowned job) keeps
+//! its terminal, and the reader thread stays parked until it writes.
 //!
 //! [`ChildTeardown`] is the state the reader, writer and child-watcher threads
 //! share so a child that already ended is never signalled, and so the watcher
@@ -27,9 +35,8 @@ use std::time::Duration;
 
 /// How long a child freminal hung up gets to exit before it is killed.
 ///
-/// Long enough for a shell to save its history and for a foreground program
-/// to clean up after `SIGHUP`; the wait runs on the pane's PTY writer thread,
-/// never on the GUI thread.
+/// Long enough for a shell to save its history (bash does so on `SIGHUP`);
+/// the wait runs on the pane's PTY writer thread, never on the GUI thread.
 #[cfg(unix)]
 pub const HANGUP_GRACE: Duration = Duration::from_secs(5);
 
@@ -43,26 +50,15 @@ pub enum Hangup {
     SentOnClose,
 }
 
-impl Hangup {
-    /// The level a child's exit is logged at: an exit freminal caused by
-    /// closing the pane is routine, any other exit is worth seeing.
-    #[must_use]
-    pub const fn exit_log_level(self) -> tracing::Level {
-        match self {
-            Self::NotSent => tracing::Level::INFO,
-            Self::SentOnClose => tracing::Level::DEBUG,
-        }
-    }
-}
-
 /// Log how a pane's child ended, using freminal's own reading of the status
-/// (`portable-pty` reports a signal death with a made-up exit code of 1).
+/// (`portable-pty` reports a signal death with a made-up exit code of 1). An
+/// exit freminal caused by closing the pane is routine and logs at `debug`;
+/// any other exit is worth seeing and logs at `info`.
 pub fn log_child_exit(status: super::ChildExitStatus, hangup: Hangup) {
     let line = status.status_line();
-    if hangup.exit_log_level() == tracing::Level::DEBUG {
-        debug!("Child process ended after its pane closed: {line}");
-    } else {
-        info!("Child process ended: {line}");
+    match hangup {
+        Hangup::SentOnClose => debug!("Child process ended after its pane closed: {line}"),
+        Hangup::NotSent => info!("Child process ended: {line}"),
     }
 }
 
@@ -72,8 +68,8 @@ enum ChildStage {
     /// Running, and its terminal output has not ended.
     Running,
     /// The reader saw end of file: every slave descriptor is closed and the
-    /// reader thread has let go of its master clone, so dropping the master is
-    /// a real hangup and freminal sends nothing.
+    /// reader thread is about to let go of its master clone, so dropping the
+    /// master is a real hangup and freminal sends nothing.
     OutputEnded,
     /// Freminal hung the child up because its pane closed.
     HungUp,
@@ -145,14 +141,13 @@ impl ChildTeardown {
     }
 
     /// Record that the pane closed while the child was still running and its
-    /// output had not ended. Returns `true` when the caller must hang the
-    /// child up.
+    /// output had not ended, so its exit is logged as one freminal caused.
     ///
     /// On Windows this is all the writer thread does: dropping the master
     /// closes the pseudoconsole, which ends the processes attached to it.
     #[cfg(not(unix))]
-    pub fn pane_closed(&self) -> bool {
-        Self::close(&mut self.lock())
+    pub fn pane_closed(&self) {
+        let _ = Self::close(&mut self.lock());
     }
 
     /// Move a running child to [`ChildStage::HungUp`]; `true` when it was
@@ -188,15 +183,18 @@ impl ChildTeardown {
     /// group, read from the master before it is dropped. It gets `SIGHUP` as
     /// well when it is not the child's own group: a program such as `su` that
     /// blocks `SIGHUP` would otherwise leave the shell it started running.
-    /// The child also gets `SIGCONT`, as the kernel sends the session leader
-    /// on a hangup, so a stopped child can act on the `SIGHUP`.
+    /// Each also gets `SIGCONT`, as the kernel pairs the two, so a stopped
+    /// process can act on the `SIGHUP`.
     ///
     /// Signals go out under the lock the child-watcher thread takes to record
     /// the reap, so a child recorded as reaped is never signalled. The watcher
-    /// reaps before it takes that lock, which leaves a window of a few
-    /// instructions in which the pid is free but not yet recorded as such. On
-    /// Linux and macOS a freed pid is not handed out again that fast: pids are
-    /// allocated in sequence up to the system maximum before any is reused.
+    /// reaps before it takes that lock, though, so between its return from
+    /// `wait` and its record, which can include waiting out this function's
+    /// signalling, the pid is free but not yet recorded as such; the same holds
+    /// for the `SIGKILL` after the grace period. On Linux a freed pid is not
+    /// handed out again that fast, since pids are allocated cyclically up to the
+    /// system maximum. Waiting without reaping (`waitid` with `WNOWAIT`) or a
+    /// pidfd would close the window.
     #[cfg(unix)]
     pub fn hang_up(
         &self,
@@ -225,9 +223,9 @@ impl ChildTeardown {
     }
 }
 
-/// Send what the kernel sends on a hangup: `SIGHUP` to the foreground process
-/// group when it is not the child's own, then `SIGHUP` and `SIGCONT` to the
-/// child. The caller holds the teardown lock.
+/// Send `SIGHUP` and `SIGCONT` to the foreground process group when it is not
+/// the child's own, then to the child (see the module docs for how this
+/// differs from a real hangup). The caller holds the teardown lock.
 #[cfg(unix)]
 fn send_hangup(child: Option<nix::unistd::Pid>, foreground: Option<nix::unistd::Pid>) {
     use nix::sys::signal::{Signal, kill, killpg};
@@ -235,9 +233,11 @@ fn send_hangup(child: Option<nix::unistd::Pid>, foreground: Option<nix::unistd::
     if let Some(group) = foreground
         && group.as_raw() > 1
         && Some(group) != child
-        && let Err(e) = killpg(group, Signal::SIGHUP)
     {
-        debug!("SIGHUP to the foreground process group failed: {e}");
+        if let Err(e) = killpg(group, Signal::SIGHUP) {
+            debug!("SIGHUP to the foreground process group failed: {e}");
+        }
+        let _ = killpg(group, Signal::SIGCONT);
     }
     if let Some(pid) = child {
         if let Err(e) = kill(pid, Signal::SIGHUP) {
@@ -299,7 +299,11 @@ mod pane_close_tests {
     }
 
     impl Pane {
-        fn spawn(program: &str, args: &[&str]) -> Self {
+        fn spawn(
+            program: &str,
+            args: &[&str],
+            extra_env: Option<&std::collections::HashMap<String, String>>,
+        ) -> Self {
             let (write_tx, write_rx) = crossbeam_channel::unbounded::<PtyWrite>();
             let (reply_tx, reply_rx) = crossbeam_channel::bounded::<PtyWrite>(1);
             let (send_tx, read_rx) = crossbeam_channel::unbounded::<PtyRead>();
@@ -310,7 +314,7 @@ mod pane_close_tests {
                 )),
                 shell: None,
                 cwd: Some(std::path::Path::new("/")),
-                extra_env: None,
+                extra_env,
                 term: &TermName::default(),
                 term_program: TermProgramEnv::Omit,
                 sudo_terminfo: SudoTerminfo::Unchanged,
@@ -325,8 +329,10 @@ mod pane_close_tests {
                 send_tx,
                 spawn_cfg,
                 None,
+                // Wide enough that the prompt and a long temporary path fit on
+                // one line, so readline echoes the typed text verbatim.
                 &FreminalTerminalSize {
-                    width: 80,
+                    width: 400,
                     height: 24,
                     pixel_width: 0,
                     pixel_height: 0,
@@ -423,6 +429,7 @@ mod pane_close_tests {
                 "-c",
                 "stty -echo; printf 'rea''dy\\n'; IFS= read -r line; eval \"$line\"",
             ],
+            None,
         );
         pane.wait_for_output("ready");
         pane.type_text(&format!("touch {}", marker.display()));
@@ -445,7 +452,12 @@ mod pane_close_tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let marker = dir.path().join("ran");
 
-        let mut pane = Pane::spawn("bash", &["--norc", "--noprofile", "-i"]);
+        // bash saves its history on `SIGHUP`; keep it out of the real one.
+        let env = std::collections::HashMap::from([
+            (String::from("HISTFILE"), String::from("/dev/null")),
+            (String::from("HOME"), dir.path().display().to_string()),
+        ]);
+        let mut pane = Pane::spawn("bash", &["--norc", "--noprofile", "-i"], Some(&env));
         pane.type_text("PS1='rea''dy> '\n");
         pane.wait_for_output("ready> ");
         let typed = format!("touch {}", marker.display());
@@ -469,12 +481,6 @@ mod teardown_state_tests {
     use super::{ChildTeardown, Hangup, log_child_exit};
     use crate::io::ChildExitStatus;
     use tracing::Level;
-
-    #[test]
-    fn an_exit_freminal_caused_logs_at_debug_and_any_other_at_info() {
-        assert_eq!(Hangup::SentOnClose.exit_log_level(), Level::DEBUG);
-        assert_eq!(Hangup::NotSent.exit_log_level(), Level::INFO);
-    }
 
     #[test]
     fn the_exit_log_uses_freminals_reading_of_the_status_at_the_chosen_level() {
@@ -539,30 +545,68 @@ mod teardown_state_tests {
 #[cfg(all(test, unix))]
 mod hang_up_tests {
     use super::{ChildTeardown, Hangup, HangupOutcome};
+    use nix::sys::signal::{Signal, kill, killpg};
     use nix::unistd::Pid;
     use std::io::{BufRead, BufReader};
-    use std::os::unix::process::ExitStatusExt;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::process::{Command, ExitStatus, Stdio};
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     /// Upper bound on every wait in these tests; never a pause.
     const DEADLINE: Duration = Duration::from_secs(10);
 
-    /// Spawn `sh -c script`, wait for the script to print a line (its sign
-    /// that it is ready), and start a watcher thread that reaps it.
+    /// Processes a test started, killed when it returns or panics, so a
+    /// failing assertion leaves nothing running.
+    #[derive(Default)]
+    struct Leftovers {
+        pids: Vec<Pid>,
+        groups: Vec<Pid>,
+    }
+
+    impl Drop for Leftovers {
+        fn drop(&mut self) {
+            for group in &self.groups {
+                let _ = killpg(*group, Signal::SIGKILL);
+            }
+            for pid in &self.pids {
+                let _ = kill(*pid, Signal::SIGKILL);
+            }
+        }
+    }
+
+    fn pid_of(raw: u32) -> Pid {
+        let Ok(raw) = i32::try_from(raw) else {
+            panic!("pid {raw} does not fit an i32");
+        };
+        Pid::from_raw(raw)
+    }
+
+    /// Spawn `sh -c script` (in its own process group when `own_group`), wait
+    /// for the script to print a line (its sign that it is ready), and start a
+    /// watcher thread that reaps it.
     fn spawn_ready(
         script: &str,
+        own_group: bool,
         teardown: &Arc<ChildTeardown>,
+        leftovers: &mut Leftovers,
     ) -> (Pid, crossbeam_channel::Receiver<(ExitStatus, Hangup)>) {
-        let Ok(mut child) = Command::new("/bin/sh")
+        let mut command = Command::new("/bin/sh");
+        command
             .args(["-c", script])
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()
-        else {
+            .stdout(Stdio::piped());
+        if own_group {
+            command.process_group(0);
+        }
+        let Ok(mut child) = command.spawn() else {
             panic!("failed to spawn /bin/sh");
         };
+        let pid = pid_of(child.id());
+        leftovers.pids.push(pid);
+        if own_group {
+            leftovers.groups.push(pid);
+        }
         let Some(stdout) = child.stdout.take() else {
             panic!("the child's stdout must be piped");
         };
@@ -572,10 +616,6 @@ mod hang_up_tests {
             "failed to read the ready line"
         );
         assert_eq!(line.trim(), "ready");
-        let Ok(raw) = i32::try_from(child.id()) else {
-            panic!("pid {} does not fit an i32", child.id());
-        };
-        let pid = Pid::from_raw(raw);
         let (tx, rx) = crossbeam_channel::bounded(1);
         let watcher = Arc::clone(teardown);
         std::thread::spawn(move || {
@@ -588,38 +628,66 @@ mod hang_up_tests {
         (pid, rx)
     }
 
+    /// Poll `ready` until it holds, failing at the deadline. Used only for
+    /// state no event announces (a process stopping, a job taking the
+    /// terminal); the pause between polls is not what the test relies on.
+    fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + DEADLINE;
+        while !ready() {
+            assert!(Instant::now() < deadline, "timed out waiting until {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     #[test]
     fn a_child_that_exits_on_sighup_is_reaped_within_the_grace_period() {
+        let mut leftovers = Leftovers::default();
         let teardown = Arc::new(ChildTeardown::default());
-        let (pid, reaped) = spawn_ready("echo ready; exec sleep 600", &teardown);
+        let (pid, reaped) = spawn_ready(
+            "echo ready; exec sleep 600",
+            false,
+            &teardown,
+            &mut leftovers,
+        );
 
         let outcome = teardown.hang_up(Some(pid), None, DEADLINE);
 
         assert_eq!(outcome, HangupOutcome::Exited);
         let (status, hangup) = reaped.recv_timeout(DEADLINE).expect("reaped");
+        leftovers.pids.clear();
         assert_eq!(status.signal(), Some(nix::libc::SIGHUP));
         assert_eq!(hangup, Hangup::SentOnClose);
     }
 
     #[test]
     fn a_child_that_ignores_sighup_is_killed_after_the_grace_period() {
+        let mut leftovers = Leftovers::default();
         let teardown = Arc::new(ChildTeardown::default());
         // An ignored signal stays ignored across `exec`.
-        let (pid, reaped) = spawn_ready("trap '' HUP; echo ready; exec sleep 600", &teardown);
+        let (pid, reaped) = spawn_ready(
+            "trap '' HUP; echo ready; exec sleep 600",
+            false,
+            &teardown,
+            &mut leftovers,
+        );
 
         let outcome = teardown.hang_up(Some(pid), None, Duration::from_millis(100));
 
         assert_eq!(outcome, HangupOutcome::Killed);
         let (status, hangup) = reaped.recv_timeout(DEADLINE).expect("reaped");
+        leftovers.pids.clear();
         assert_eq!(status.signal(), Some(nix::libc::SIGKILL));
         assert_eq!(hangup, Hangup::SentOnClose);
     }
 
     #[test]
     fn a_child_that_was_already_reaped_is_not_signalled() {
+        let mut leftovers = Leftovers::default();
         let teardown = Arc::new(ChildTeardown::default());
-        let (pid, reaped) = spawn_ready("echo ready", &teardown);
+        let (pid, reaped) = spawn_ready("echo ready", false, &teardown, &mut leftovers);
         let (status, hangup) = reaped.recv_timeout(DEADLINE).expect("reaped");
+        // Reaped: the pid is no longer ours to signal.
+        leftovers.pids.clear();
         assert!(status.success());
         assert_eq!(hangup, Hangup::NotSent);
 
@@ -627,6 +695,54 @@ mod hang_up_tests {
             teardown.hang_up(Some(pid), None, DEADLINE),
             HangupOutcome::NotNeeded
         );
+    }
+
+    // A stopped foreground group must be continued as well as hung up: a
+    // process with a `SIGHUP` handler only runs it once it is continued, so
+    // without `SIGCONT` the signal would wait for the grace period to run out.
+    // Linux only: it reads the process state from `/proc`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stopped_foreground_group_is_continued_so_it_can_act_on_sighup() {
+        let mut leftovers = Leftovers::default();
+        let teardown = Arc::new(ChildTeardown::default());
+        let (group, reaped) = spawn_ready(
+            "trap 'exit 3' HUP; echo ready; sleep 600; exit 0",
+            true,
+            &teardown,
+            &mut leftovers,
+        );
+        // Stop the group only once `sh` waits on `sleep`: stopped any earlier,
+        // `sh` would note the trap and start `sleep` before running it.
+        let children = format!("/proc/{0}/task/{0}/children", group.as_raw());
+        wait_until("`sh` has started `sleep`", || {
+            std::fs::read_to_string(&children).is_ok_and(|text| {
+                text.split_whitespace().any(|child| {
+                    std::fs::read(format!("/proc/{child}/cmdline"))
+                        .is_ok_and(|cmd| cmd.starts_with(b"sleep\0"))
+                })
+            })
+        });
+        killpg(group, Signal::SIGSTOP).expect("stop the group");
+        // The state is the first field after the command name in
+        // `/proc/<pid>/stat`; `T` is stopped.
+        let stat = format!("/proc/{}/stat", group.as_raw());
+        wait_until("the group's leader is stopped", || {
+            std::fs::read_to_string(&stat).is_ok_and(|text| {
+                text.rsplit_once(") ")
+                    .is_some_and(|(_, rest)| rest.starts_with('T'))
+            })
+        });
+
+        // No child of its own: only the foreground group is signalled, and
+        // nothing is killed after the grace period.
+        let outcome = teardown.hang_up(None, Some(group), DEADLINE);
+
+        assert_eq!(outcome, HangupOutcome::Exited);
+        let (status, hangup) = reaped.recv_timeout(DEADLINE).expect("reaped");
+        leftovers.pids.clear();
+        assert_eq!(status.code(), Some(3), "{status:?}");
+        assert_eq!(hangup, Hangup::SentOnClose);
     }
 
     // A child that defers `SIGHUP` while it waits for a foreground job in its
@@ -638,6 +754,7 @@ mod hang_up_tests {
     fn the_terminals_foreground_group_is_hung_up_too() {
         use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
+        let mut leftovers = Leftovers::default();
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: 24,
@@ -655,23 +772,20 @@ mod hang_up_tests {
         cmd.cwd("/");
         let mut child = pair.slave.spawn_command(cmd).expect("spawn");
         drop(pair.slave);
-        let child_pid =
-            Pid::from_raw(i32::try_from(child.process_id().expect("pid")).expect("pid fits i32"));
+        let child_pid = pid_of(child.process_id().expect("pid"));
+        leftovers.pids.push(child_pid);
 
-        // Wait until `sleep` holds the foreground, bounded by the deadline.
-        let deadline = std::time::Instant::now() + DEADLINE;
-        let foreground = loop {
-            match pair.master.process_group_leader() {
-                Some(group) if group != child_pid.as_raw() => break Pid::from_raw(group),
-                _ => {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "the foreground job never took the terminal"
-                    );
-                    std::thread::yield_now();
-                }
-            }
-        };
+        let mut foreground = None;
+        wait_until("the foreground job takes the terminal", || {
+            foreground = pair
+                .master
+                .process_group_leader()
+                .filter(|group| *group != child_pid.as_raw())
+                .map(Pid::from_raw);
+            foreground.is_some()
+        });
+        let foreground = foreground.expect("foreground group");
+        leftovers.groups.push(foreground);
 
         let teardown = Arc::new(ChildTeardown::default());
         let (tx, reaped) = crossbeam_channel::bounded(1);
@@ -685,6 +799,7 @@ mod hang_up_tests {
 
         assert_eq!(outcome, HangupOutcome::Exited);
         let (status, hangup) = reaped.recv_timeout(DEADLINE).expect("reaped");
+        leftovers.pids.clear();
         assert_eq!(status.exit_code(), 0, "{status:?}");
         assert_eq!(hangup, Hangup::SentOnClose);
     }

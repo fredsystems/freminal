@@ -653,7 +653,7 @@ fn end_child_on_close(teardown: &ChildTeardown, master: &dyn MasterPty, child_pi
 /// child.
 #[cfg(not(unix))]
 fn end_child_on_close(teardown: &ChildTeardown, _master: &dyn MasterPty, _child_pid: Option<u32>) {
-    let _ = teardown.pane_closed();
+    teardown.pane_closed();
 }
 
 /// Configuration for spawning a PTY child process.
@@ -1205,10 +1205,20 @@ pub fn run_terminal(
                     Ok(writer) => writer,
                     Err(e) => {
                         error!("Failed to take writer: {e}");
-                        // Nothing can be written, but the child must still be
-                        // ended when the pane closes.
-                        while write_rx.recv().is_ok() {}
-                        end_child_on_close(&teardown, &*pair.master, child_pid);
+                        // Nothing can be written, but resizes still apply and
+                        // the child must still be ended when the pane closes.
+                        // On Windows the thread returns at once, as it always
+                        // has: dropping the master ends the child there.
+                        #[cfg(unix)]
+                        {
+                            let mut discard: Box<dyn std::io::Write + Send> =
+                                Box::new(std::io::sink());
+                            let mut failures = WriteFailures::default();
+                            run_writer_loop(&write_rx, &replies, |msg| {
+                                process_pty_write(&mut discard, &*pair.master, msg, &mut failures);
+                            });
+                            end_child_on_close(&teardown, &*pair.master, child_pid);
+                        }
                         return;
                     }
                 };

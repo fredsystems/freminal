@@ -509,8 +509,10 @@ mod writer_drop_tests {
 
         let mut t = tcgetattr(slave.fd.0.as_fd()).expect("tcgetattr");
         t.local_flags.remove(LocalFlags::ICANON | LocalFlags::ECHO);
-        t.control_chars[SpecialCharacterIndices::VMIN as usize] = 1;
-        t.control_chars[SpecialCharacterIndices::VTIME as usize] = 0;
+        // A read returns what is there, or nothing after one second, so a
+        // missing sentinel fails the test instead of hanging it.
+        t.control_chars[SpecialCharacterIndices::VMIN as usize] = 0;
+        t.control_chars[SpecialCharacterIndices::VTIME as usize] = 10;
         tcsetattr(slave.fd.0.as_fd(), SetArg::TCSANOW, &t).expect("tcsetattr");
 
         let mut writer = master.take_writer().expect("take_writer");
@@ -525,7 +527,7 @@ mod writer_drop_tests {
         let mut buf = [0u8; 64];
         while !received.ends_with(b"|end") {
             let n = slave_fd.read(&mut buf).expect("read slave");
-            assert!(n > 0, "the slave closed before the sentinel arrived");
+            assert!(n > 0, "the sentinel did not arrive; received {received:?}");
             received.extend_from_slice(&buf[..n]);
         }
         assert_eq!(
