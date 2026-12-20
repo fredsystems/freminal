@@ -64,7 +64,7 @@ use super::{
         wire_link_target, wire_path,
     },
     fs_write::DestinationRoot,
-    rsync::{DeltaGenerator, Progress, RsyncError, Signature, SignatureParser},
+    rsync::{DeltaGenerator, Progress, RsyncError, Signature, SignatureParser, signature_charge},
     session::FtReceiveSpec,
 };
 
@@ -1046,7 +1046,8 @@ impl DataJob {
         self.fid == *fid && matches!(self.phase, DataPhase::Collecting(_))
     }
 
-    /// How many bytes of signature the job holds in memory.
+    /// What the signature the job holds costs the pane's signature budget
+    /// (see [`signature_charge`]): the memory its parsed entries can occupy.
     #[must_use]
     pub const fn signature_held(&self) -> u64 {
         self.signature_bytes
@@ -1082,8 +1083,8 @@ impl DataJob {
             FtData::Bytes(bytes) => bytes,
             FtData::Invalid => return self.refuse(FtError::InvalidData),
         };
-        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        if len > room {
+        let cost = signature_charge(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        if cost > room {
             tracing::debug!("OSC 5113 receive: the signatures held are over the cap");
             return self.refuse(FtError::SignatureTooLarge);
         }
@@ -1091,7 +1092,7 @@ impl DataJob {
             tracing::debug!("OSC 5113 receive: a signature was refused: {error}");
             return self.refuse(signature_failure(error));
         }
-        self.signature_bytes = self.signature_bytes.saturating_add(len);
+        self.signature_bytes = self.signature_bytes.saturating_add(cost);
         match end {
             FtDataEnd::More => {
                 self.phase = DataPhase::Collecting(parser);
@@ -1373,7 +1374,9 @@ mod tests {
             job.take_signature(&bytes(head), FtDataEnd::More, 1 << 20),
             SignatureIntake::Taken
         );
-        assert_eq!(job.signature_held(), 30);
+        // 30 bytes of stream are charged at 32 bytes per 20 (twice the 16-byte
+        // parsed entry): ceil(30 * 32 / 20) = 48.
+        assert_eq!(job.signature_held(), 48);
         assert!(matches!(job.step(None), DataStep::Pending));
         assert_eq!(
             job.take_signature(&bytes(tail), FtDataEnd::Last, 1 << 20),
@@ -1389,7 +1392,8 @@ mod tests {
         );
         assert_eq!(
             job.signature_held(),
-            u64::try_from(signature.len()).unwrap_or(0)
+            signature_charge(u64::try_from(signature.len()).unwrap_or(0)),
+            "the two packets are charged at the same rate as one"
         );
     }
 

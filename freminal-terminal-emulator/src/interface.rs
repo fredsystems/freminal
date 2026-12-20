@@ -640,6 +640,9 @@ impl TerminalEmulator {
     /// program (`working`, `blocked`); `idle`, `done` and `error` stay. Called
     /// by the PTY consumer on the thread that owns the emulator, once it
     /// learns the child ended.
+    ///
+    /// Every file-transfer session ends with the child: no new replies are
+    /// sent, and replies already queued drain to the closed PTY.
     pub fn note_child_exited(&mut self) {
         self.internal.handler.note_child_exited();
     }

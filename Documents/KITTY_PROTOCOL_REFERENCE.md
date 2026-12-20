@@ -3142,9 +3142,11 @@ Caps and resources:
   budget, takes what it holds from it when a signature's first packet arrives, and gives it
   back when that file's delta has been sent or failed, or when the session ends in any way.
   A packet that does not fit in what is left fails that file with `EINVAL:Signature too
-  large`. Each 20 bytes of signature stream become a 16-byte table entry, so the pane's worst
-  case is 64 MiB of stream, which parses to at most 51.2 MiB of entries (the entry vector's
-  spare capacity can double that while a signature is still arriving). A delta has no total
+  large`. The budget counts memory, not stream: each 20-byte entry of the stream is charged
+  32 bytes, twice the 16-byte table entry it becomes (the entry vector's spare capacity can
+  double what it uses while a signature is still arriving), and a part of an entry is charged
+  at the same rate. The pane's worst case is therefore 64 MiB of budget, which is at most
+  about 40 MiB of stream and at most 64 MiB of table. A delta has no total
   byte cap, but the bytes it copies from the old file may not exceed 16 times the old
   file's size plus 64 MiB plus the literal bytes received; past that the file fails with
   `EINVAL`, the session's other files are unaffected, and sending that file again without
@@ -3177,8 +3179,8 @@ Caps and resources:
   channel closes, the held file fails and its staged file is deleted (the destination is never
   touched), every file-transfer session of the pane ends through the one session-end path
   (prompts withdrawn, staged files, signatures and listings dropped), and OSC 5113 is ignored
-  from then on (parsed, dropped, no reply). No reply is sent for the ended sessions: the child
-  is gone and nothing reads them. The output that was waiting behind the held packet, and the
+  from then on (parsed, dropped, no reply). No new reply is sent for the ended sessions: the
+  child is gone. Replies that were already queued drain to the closed PTY. The output that was waiting behind the held packet, and the
   bytes read after it, are then applied once, in order, so the program's last words still
   appear; nothing can hold again, so output read during the exit drain is applied as it
   arrives. A held delta is never finished on exit, which bounds the work (kitty finishes

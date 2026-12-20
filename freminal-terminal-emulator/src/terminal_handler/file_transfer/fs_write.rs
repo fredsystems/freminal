@@ -336,9 +336,36 @@ pub enum DirectoryOrigin {
 pub(super) type DirectoryKey = FileIdentity;
 
 /// What identifies a directory a session made. `std` has no stable volume and
-/// file index on this platform, so it is the canonical path.
+/// file index on this platform, so it is a 64-bit hash of the canonical path,
+/// compared as Windows compares paths (without regard to case).
+///
+/// The hash is keyed with a random state chosen when the process starts, so
+/// the program on the other end of the terminal, which chooses the names, cannot
+/// compute a name that collides with the path of a folder that already existed.
+/// A collision by chance has a probability of about 2^-64 a pair. If one
+/// happened, a folder that existed before would be counted as made by the
+/// session, and the only thing that costs is that its read-only attribute and
+/// modification time could be applied to it, the two bits of metadata Windows
+/// keeps for a directory.
 #[cfg(not(unix))]
-pub(super) type DirectoryKey = PathBuf;
+pub(super) type DirectoryKey = u64;
+
+/// The hash of `canonical_text`, a canonical directory path, under `state`.
+///
+/// The path is lower-cased first, as Windows treats `C:\Work` and `c:\work` as
+/// the same folder. Two paths that differ otherwise hash differently except by
+/// chance, and one path hashes differently under two states.
+#[cfg(any(not(unix), test))]
+fn path_hash(state: &std::hash::RandomState, canonical_text: &str) -> u64 {
+    std::hash::BuildHasher::hash_one(state, canonical_text.to_lowercase())
+}
+
+/// The random state every directory key of this process is hashed with.
+#[cfg(not(unix))]
+fn key_state() -> &'static std::hash::RandomState {
+    static STATE: std::sync::OnceLock<std::hash::RandomState> = std::sync::OnceLock::new();
+    STATE.get_or_init(std::hash::RandomState::new)
+}
 
 /// The key of the directory at the canonical path `canonical`, as it is now.
 /// `None` when it cannot be looked at: such a directory is then not counted
@@ -352,13 +379,14 @@ pub(super) fn directory_key(canonical: &Path) -> Option<DirectoryKey> {
         .map(|metadata| FileIdentity::of(&metadata))
 }
 
-/// The key of the directory at the canonical path `canonical`.
+/// The key of the directory at the canonical path `canonical`. `None` as on
+/// unix, and also when the path is not UTF-8 and so cannot be compared as text.
 #[cfg(not(unix))]
 pub(super) fn directory_key(canonical: &Path) -> Option<DirectoryKey> {
     std::fs::metadata(canonical)
         .ok()
-        .filter(std::fs::Metadata::is_dir)
-        .map(|_| canonical.to_path_buf())
+        .filter(std::fs::Metadata::is_dir)?;
+    canonical.to_str().map(|text| path_hash(key_state(), text))
 }
 
 /// The keys of the directories one call made, in the order made.
@@ -639,8 +667,8 @@ mod tests {
 
     use super::{
         DestinationRoot, DirectoryKey, DirectoryOrigin, EntryMetadata, STAGED_PREFIX, StagedFile,
-        directory_key, ensure_directory, is_windows_reserved_name, lexical_target, prepare_parent,
-        resolve_destination, windows_component_refused, windows_drive_split,
+        directory_key, ensure_directory, is_windows_reserved_name, lexical_target, path_hash,
+        prepare_parent, resolve_destination, windows_component_refused, windows_drive_split,
         windows_native_name_refused,
     };
 
@@ -993,6 +1021,30 @@ mod tests {
         assert!(prepare_parent(&dest_of(&root, "a/other"), &root, &links).is_ok());
         assert!(prepare_parent(&dest_of(&root, "a/linkage"), &root, &links).is_ok());
     }
+
+    #[test]
+    fn different_paths_have_different_keys_and_spellings_by_case_share_one() {
+        let state = std::hash::RandomState::new();
+
+        assert_ne!(
+            path_hash(&state, r"\\?\C:\Users\fred\a"),
+            path_hash(&state, r"\\?\C:\Users\fred\b")
+        );
+        assert_eq!(
+            path_hash(&state, r"\\?\C:\Users\fred\Work"),
+            path_hash(&state, r"\\?\c:\users\FRED\work"),
+            "Windows treats the two as one folder"
+        );
+        assert_eq!(
+            path_hash(&state, r"\\?\C:\Users\fred\Work"),
+            path_hash(&state, r"\\?\C:\Users\fred\Work"),
+            "the same path keeps its key"
+        );
+    }
+
+    // Whether two states give one path two keys is chance (about 2^-64 that
+    // they agree), so it is not asserted: a test of it would be a coin flip
+    // with a fixed bias, and the keying is `RandomState`'s to guarantee.
 
     #[test]
     fn ensure_directory_creates_nested_directories_and_accepts_existing() {

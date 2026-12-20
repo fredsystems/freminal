@@ -3521,9 +3521,18 @@ is fixed or becomes a scheduled `102.CN` entry.
     entry charges the parsed memory it can occupy (`size_of::<BlockEntry>()` × 2 for vector
     growth) when that exceeds its wire size, and `KITTY_PROTOCOL_REFERENCE.md` states it; the
     child-exit docs say no new replies are sent (queued ones drain to a closed PTY). On
-    Windows `DirectoryKey` becomes an XXH3-64 hash of the canonical path (a collision can
-    only apply the read-only attribute and mtime to an existing directory, the bits Windows
-    keeps). *Scheduling:* after 102.C33.
+    Windows `DirectoryKey` becomes a 64-bit hash of the canonical path; the orchestrator
+    required a randomly keyed hasher, since the client chooses the names and could craft a
+    collision with an unkeyed one. *Scheduling:* after 102.C33. *Done (2026-12-20):*
+    - `rsync::signature_charge`: each 20-byte entry charges 32 bytes (two `BlockEntry`s for
+      vector growth), rounded up; the pane's 64 MiB budget is then at most about 40 MiB of
+      stream. Reference updated; cap tests carry the arithmetic.
+    - Exit wording in `state/internal.rs`, `file_transfer/mod.rs`, `interface.rs` and the
+      reference.
+    - Windows: `RandomState::hash_one` (one process-wide `OnceLock<RandomState>`) over the
+      Unicode-lowercased canonical path; a non-UTF-8 or unreadable directory gets no key and
+      is treated as existing. The pure `path_hash` is tested on every platform: distinct paths
+      differ, case-only spellings agree.
   - **R6 (accepted).** `SignatureParser::finish` sorts up to about 3.35M entries once per
     signature in the command handler. It is bounded, happens once, and the code before C22
     sorted as much; per-pump work is what C22 and C31 bound.

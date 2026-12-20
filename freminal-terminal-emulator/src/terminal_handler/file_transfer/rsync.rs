@@ -74,6 +74,24 @@ const SIGNATURE_HEADER_LEN: usize = 12;
 /// The length of one signature entry: index, weak hash, strong hash.
 const SIGNATURE_ENTRY_LEN: usize = 20;
 
+/// What `wire_bytes` of signature stream cost the pane's signature budget.
+///
+/// A signature entry is 20 bytes on the wire but a parsed block entry is
+/// larger or smaller than that, and the entry vector may hold twice the room it
+/// uses while it grows. Each entry is therefore charged the greater of its wire
+/// size and twice its parsed size, so the budget bounds the memory the parsed
+/// entries can occupy and not just the bytes that arrived. The header and a
+/// partial entry are charged at the same rate, which only overcounts.
+#[must_use]
+pub fn signature_charge(wire_bytes: u64) -> u64 {
+    let wire_entry = len_u64(SIGNATURE_ENTRY_LEN);
+    let parsed_entry = len_u64(std::mem::size_of::<BlockEntry>().saturating_mul(2));
+    let charged_entry = wire_entry.max(parsed_entry);
+    wire_bytes
+        .saturating_mul(charged_entry)
+        .div_ceil(wire_entry)
+}
+
 /// The length of the `Hash` operation's digest (XXH3-128).
 const DIGEST_LEN: usize = 16;
 
@@ -1478,6 +1496,28 @@ mod tests {
         assert_eq!(
             parse_signature(&bytes, 20).unwrap_err(),
             RsyncError::BadEntry
+        );
+    }
+
+    #[test]
+    fn a_signature_is_charged_the_memory_its_entries_can_occupy() {
+        // A parsed entry is 16 bytes and the vector may hold twice that, so
+        // each 20 bytes of stream cost 32.
+        assert_eq!(std::mem::size_of::<BlockEntry>(), 16);
+        assert_eq!(signature_charge(0), 0);
+        assert_eq!(signature_charge(20), 32);
+        assert_eq!(signature_charge(40), 64);
+        assert_eq!(signature_charge(1), 2, "a part of an entry rounds up");
+        assert_eq!(signature_charge(30), 48);
+        assert_eq!(
+            signature_charge(MAX_FT_RSYNC_STREAM_BYTES),
+            107_374_183,
+            "64 MiB of stream is ceil(67,108,864 * 32 / 20), 1.6 times that, in budget"
+        );
+        assert_eq!(
+            signature_charge(u64::MAX),
+            u64::MAX.div_ceil(20),
+            "the product saturates and the charge stays finite"
         );
     }
 

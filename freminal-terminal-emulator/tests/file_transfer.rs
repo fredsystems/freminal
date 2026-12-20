@@ -5659,7 +5659,7 @@ mod receive_data {
 
     mod delta {
         use freminal_terminal_emulator::terminal_handler::rsync::{
-            DeltaApplier, Progress, SignatureWriter, default_block_size,
+            DeltaApplier, Progress, SignatureWriter, default_block_size, signature_charge,
         };
 
         use super::*;
@@ -5667,7 +5667,10 @@ mod receive_data {
         const TOO_LARGE: &str = "EINVAL:Signature too large";
         const INVALID_DATA: &str = "EINVAL:Invalid data";
         /// The cap the tests that cross it run with. The real cap is 64 MiB,
-        /// which takes seconds to send through the parser.
+        /// which takes seconds to send through the parser. The cap is in
+        /// charge units: each 20 bytes of stream cost 32, so a stream of half
+        /// the cap plus 4,096 bytes costs 1.6 * (524,288 + 4,096) = about
+        /// 845,000, under the cap alone and, with a second, over it.
         const TEST_CAP: usize = 1 << 20;
 
         fn length(bytes: &[u8]) -> u64 {
@@ -6125,14 +6128,30 @@ mod receive_data {
 
         #[test]
         fn a_signature_of_exactly_the_cap_is_taken_and_one_entry_more_is_refused() {
-            // A header and a thousand entries.
-            let cap = 12 + 20 * 1000;
+            // A header and a thousand entries: 20,012 bytes of stream. The cap
+            // counts what the packets are charged, which is 32 bytes for each
+            // 20 of stream (twice the 16-byte parsed entry), rounded up per
+            // packet, so the exact cap is the sum of the charges of the
+            // packets this stream is sent in.
+            let wire = 12 + 20 * 1000;
+            let charged = |signature: &[u8]| -> usize {
+                signature
+                    .chunks(CHUNK)
+                    .map(|chunk| {
+                        usize::try_from(signature_charge(length(chunk))).unwrap_or(usize::MAX)
+                    })
+                    .sum()
+            };
+            let cap = charged(&long_signature(wire));
+            assert!(cap > wire, "a charge is more than the stream: {cap}");
             for (extra, refused) in [(0, false), (20, true)] {
                 let mut rig = listed_capped(cap, |tree| write_file(&tree.join("a"), b"local"));
                 request(&mut rig, "d1", "tree/a", ";tt=rsync");
 
-                let signature = long_signature(cap + extra);
-                assert_eq!(signature.len(), cap + extra);
+                // One more entry adds at least its own 32-byte charge.
+                let signature = long_signature(wire + extra);
+                assert_eq!(signature.len(), wire + extra);
+                assert_eq!(charged(&signature) > cap, refused);
                 for chunk in signature.chunks(CHUNK) {
                     rig.feed(&data("r1", "d1", chunk));
                 }
