@@ -5142,6 +5142,17 @@ branch ride on that bump (R198.8 fixes the target versions for the task as a who
 
 - **What:** the full gate list on the final commit, `cargo tree -i winapi --target all -e
   normal` recorded here.
+- **Done (2026-12-20, on `26f4fcb3`).**
+  - All gates green:
+    - `cargo xtask test` (16,268 passed);
+    - clippy `-D warnings`;
+    - `check-windows`, `check-macos`, `check-docs`;
+    - `machete`, `deny`, `fmt`, `lint-markdown`, `changelog check`;
+    - `nix build .#freminal`.
+  - `cargo tree -i winapi --target all -e normal`: only `winapi` ← `ntapi` ← `sysinfo` ←
+    `freminal`. Before this task it was also reached through `filedescriptor` 0.8.3,
+    `portable-pty` and `freminal-terminal-emulator`.
+  - Including dev and build edges, `criterion`'s `page_size` and `vergen`'s `sysinfo` remain.
 
 ### 198.17 — Benchmarks
 
@@ -5149,6 +5160,21 @@ branch ride on that bump (R198.8 fixes the target versions for the task as a who
   the repository) and after (vendored 0.9.0), pinned with `taskset -c 12,13`, `setarch -R`,
   PSI `some avg10` under 2; callgrind instruction counts for the deterministic read/write
   loop. Gate 5% (`freminal-bench-table`). Results recorded here.
+- **Done (2026-12-20).** The bench and callgrind driver were run identically in two scratch
+  crates (crates.io 0.8.3 and the vendored 0.9.0), after 198.C4 made them interleave one
+  chunk at a time.
+  - Callgrind, 20,000 × 4 round trips (deterministic across repeats): 10,961,052 instructions
+    before, 10,960,869 after (−0.002%).
+  - Criterion `pipe_io/write_read_4x4k`, pinned to cores 12–13 with `setarch -R` and PSI
+    `some avg10` between 0.05 and 0.46, three alternating rounds:
+
+    | Round | Before (median) | After (median) |
+    | ----- | --------------- | -------------- |
+    | 1     | 687.19 ns       | 678.34 ns      |
+    | 2     | 683.21 ns       | 684.19 ns      |
+    | 3     | 682.01 ns       | 686.08 ns      |
+
+    The means are 684.1 ns and 682.9 ns (−0.2%), within noise and inside the 5% gate.
 
 ### 198.18 — Review
 
@@ -5156,6 +5182,14 @@ A `reviewer` pass over the whole branch diff against this section, with attentio
 `SAFETY:` comments that restate the code, cast replacements that change boundary behaviour,
 and error paths that used to panic and now return something a caller ignores. Every finding
 is fixed or becomes a `198.CN` entry.
+
+**Done (2026-12-20).** Three passes:
+
+- first pass: R1–R24, fixed in 198.C4, 198.C5 and 198.C6;
+- second pass: S1–S4 and N1–N7, fixed in 198.C8;
+- third pass: one nit, fixed in 198.C9.
+
+198.C7 waits for the merge of Task 197.
 
 ### Task 198 cleanup entries
 
