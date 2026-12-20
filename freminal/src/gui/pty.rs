@@ -1056,14 +1056,20 @@ pub struct SpawnSize {
 /// dropped.  Its reply traffic is bounded by this cap instead.
 pub(crate) const MAX_OUTSTANDING_REPORTS: usize = 256;
 
-/// Most finished kitty clipboard writes (`OSC 5522`) that may be waiting for the
-/// GUI for one pane.
+/// Most kitty clipboard writes (`OSC 5522`) that may be in the pipeline for one
+/// pane, from admission until the PTY thread has taken the answer.
 ///
 /// A write can hold up to 64 MiB, so it is not counted with the other commands
-/// and not charged to [`MAX_OUTSTANDING_VIEWPORT_BYTES`]: one at a time bounds a
-/// pane's queued writes to one write, and a second that arrives before the GUI
-/// has drained the first is refused (the pane answers `EBUSY`), never queued
-/// behind it.
+/// and not charged to [`MAX_OUTSTANDING_VIEWPORT_BYTES`]. The slot is taken when
+/// the PTY thread forwards the write and freed only when that thread consumes
+/// the write's answer (`GuiReply::KittyClipboardWrite`, success, failure or
+/// refusal; see [`WindowCommandBudget::release_kitty_write_answer`]), not when
+/// the GUI drains the command. So a pane has at most one write queued for the
+/// GUI, in flight, or answered and waiting in `input_tx`, which makes the
+/// answers waiting in `input_tx` a hard bound of one per pane, independent of
+/// how fast the GUI drains or the PTY thread reads. A second write meanwhile is
+/// refused (the pane answers `EBUSY` at once, without taking a slot), never
+/// queued behind it.
 pub(crate) const MAX_OUTSTANDING_KITTY_CLIPBOARD_WRITES: usize = 1;
 
 /// Most Viewport-class window commands that may be outstanding for one pane.
@@ -1315,7 +1321,15 @@ impl WindowCommandBudget {
     /// Release one outstanding command of `command`'s class and its payload
     /// bytes; the GUI calls this once per command it drains.  Saturates at zero
     /// so a mismatch can never wrap a counter.
+    ///
+    /// A kitty clipboard write is the exception: its slot is held until its
+    /// answer reaches the PTY thread, so draining the command releases nothing
+    /// (it carries no counted bytes either). See
+    /// [`Self::release_kitty_write_answer`].
     pub(crate) fn release(&self, command: &WindowCommand) {
+        if CommandClass::of(command) == CommandClass::KittyClipboardWrite {
+            return;
+        }
         // The closures always return `Some`, so the updates cannot fail.
         let _ = self.counter(CommandClass::of(command)).try_update(
             Ordering::Relaxed,
@@ -1330,6 +1344,17 @@ impl WindowCommandBudget {
                     Some(n.saturating_sub(bytes))
                 });
         }
+    }
+
+    /// Free the kitty clipboard write slot: the PTY thread has consumed the
+    /// answer to the one admitted write. Called once per answer; saturates at
+    /// zero so a mismatch can never wrap the counter.
+    pub(crate) fn release_kitty_write_answer(&self) {
+        let _ = self
+            .kitty_clipboard_writes
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                Some(n.saturating_sub(1))
+            });
     }
 
     /// Commands of `class` currently counted as outstanding.
@@ -1435,6 +1460,23 @@ fn note_dropped_command(dropped: &AtomicU64, class: CommandClass) {
         );
     } else {
         tracing::debug!("{label} window command dropped at the outstanding cap (#{total})");
+    }
+}
+
+/// Write a reply the GUI sent to the application, and free the kitty clipboard
+/// write slot when the reply is the answer to the admitted write.
+///
+/// The answer to an admitted write always arrives here, once: the GUI sends it
+/// as a completion that is never dropped. An answer the emulator writes itself
+/// (a write refused at the cap) never takes this path, and never took a slot.
+fn deliver_gui_reply(
+    emulator: &mut TerminalEmulator,
+    budget: &WindowCommandBudget,
+    reply: &GuiReply,
+) {
+    emulator.write_gui_reply(reply);
+    if matches!(reply, GuiReply::KittyClipboardWrite { .. }) {
+        budget.release_kitty_write_answer();
     }
 }
 
@@ -2198,7 +2240,7 @@ fn spawn_pty_consumer_thread(
                             // application's S8C1T mode. Deliberately not recorded
                             // to FREC: the recording captures user input
                             // (`PtyInput`), not terminal-to-application replies.
-                            emulator.write_gui_reply(&reply);
+                            deliver_gui_reply(emulator, &window_cmd_budget, &reply);
                         }
                         InputEvent::AutoDetectUrls(enabled) => {
                             emulator
@@ -4391,12 +4433,112 @@ mod tests {
         );
         assert_eq!(budget.outstanding(CommandClass::KittyClipboardWrite), 1);
 
+        // Draining the command does not free the slot; its answer does.
         budget.release(&kitty_write("a", 1));
+        assert_eq!(budget.outstanding(CommandClass::KittyClipboardWrite), 1);
+        budget.release_kitty_write_answer();
         assert_eq!(budget.outstanding(CommandClass::KittyClipboardWrite), 0);
         assert_eq!(
             budget.admit(&kitty_write("b", 1)),
             CommandAdmission::Admitted
         );
+    }
+
+    fn write_answer(status: KittyClipboardStatus) -> GuiReply {
+        GuiReply::KittyClipboardWrite { tag: None, status }
+    }
+
+    #[test]
+    fn while_a_write_answer_is_unconsumed_a_second_write_is_refused_ebusy() {
+        let (mut emulator, write_rx) = TerminalEmulator::new_headless(None);
+        let budget = WindowCommandBudget::default();
+        let dropped = AtomicU64::new(0);
+        assert_eq!(
+            budget.admit(&kitty_write("a", 1)),
+            CommandAdmission::Admitted
+        );
+        // The GUI drains the command: still no room.
+        budget.release(&kitty_write("a", 1));
+
+        let second = kitty_write("b", 1);
+        assert_eq!(budget.admit(&second), CommandAdmission::Dropped);
+        let _ = refuse_dropped_command(&mut emulator, &second, &dropped);
+        let mut written = Vec::new();
+        while let Ok(freminal_common::pty_write::PtyWrite::Write(bytes)) = write_rx.try_recv() {
+            written.extend_from_slice(&bytes);
+        }
+        assert_eq!(
+            written,
+            b"\x1b]5522;type=write:status=EBUSY:id=b\x1b\\".to_vec()
+        );
+        // Refusing took and released nothing.
+        assert_eq!(budget.outstanding(CommandClass::KittyClipboardWrite), 1);
+    }
+
+    #[test]
+    fn a_new_write_is_admitted_once_the_pty_side_consumes_the_answer() {
+        let (mut emulator, _write_rx) = TerminalEmulator::new_headless(None);
+        let budget = WindowCommandBudget::default();
+        assert_eq!(
+            budget.admit(&kitty_write("a", 1)),
+            CommandAdmission::Admitted
+        );
+        deliver_gui_reply(
+            &mut emulator,
+            &budget,
+            &write_answer(KittyClipboardStatus::Done),
+        );
+        assert_eq!(budget.outstanding(CommandClass::KittyClipboardWrite), 0);
+        assert_eq!(
+            budget.admit(&kitty_write("b", 1)),
+            CommandAdmission::Admitted
+        );
+    }
+
+    #[test]
+    fn every_kind_of_answer_to_an_admitted_write_frees_the_slot_exactly_once() {
+        for status in [
+            KittyClipboardStatus::Done,
+            KittyClipboardStatus::Efbig,
+            KittyClipboardStatus::Eperm,
+            KittyClipboardStatus::Enosys,
+            KittyClipboardStatus::Eio,
+            KittyClipboardStatus::Ebusy,
+            KittyClipboardStatus::Einval,
+        ] {
+            let (mut emulator, _write_rx) = TerminalEmulator::new_headless(None);
+            let budget = WindowCommandBudget::default();
+            assert_eq!(
+                budget.admit(&kitty_write("a", 1)),
+                CommandAdmission::Admitted
+            );
+            deliver_gui_reply(&mut emulator, &budget, &write_answer(status));
+            assert_eq!(
+                budget.outstanding(CommandClass::KittyClipboardWrite),
+                0,
+                "{status:?} leaked the slot"
+            );
+            // A second, unmatched answer cannot take it below zero or let a
+            // later write past the cap.
+            deliver_gui_reply(&mut emulator, &budget, &write_answer(status));
+            assert_eq!(budget.outstanding(CommandClass::KittyClipboardWrite), 0);
+        }
+    }
+
+    #[test]
+    fn an_answer_that_is_not_a_write_answer_leaves_the_slot_alone() {
+        let (mut emulator, _write_rx) = TerminalEmulator::new_headless(None);
+        let budget = WindowCommandBudget::default();
+        assert_eq!(
+            budget.admit(&kitty_write("a", 1)),
+            CommandAdmission::Admitted
+        );
+        deliver_gui_reply(
+            &mut emulator,
+            &budget,
+            &GuiReply::WindowState(WindowStateReport::Normal),
+        );
+        assert_eq!(budget.outstanding(CommandClass::KittyClipboardWrite), 1);
     }
 
     #[test]

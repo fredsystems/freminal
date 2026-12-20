@@ -19,7 +19,9 @@
 //! more than [`MAX_STATUSES_BEHIND_A_STREAM`] are waiting; then those waiting
 //! are written at once, taking turns with the stream, because a program that
 //! sends that many requests during one stream is better served by an answer
-//! in the middle of it than by none. A later status waits again. The streamed `OK`/`DATA`/`DONE` of a read
+//! in the middle of it than by none. A later status waits again, even while the
+//! status source that overflow started is still running: it is held, and joins
+//! that source at the stream's end or on the next overflow. The streamed `OK`/`DATA`/`DONE` of a read
 //! reply and of a paste event are not statuses and stay in their own sources.
 //!
 //! Only a program that has stopped reading its replies can fill the queue to
@@ -41,8 +43,10 @@ use super::TerminalHandler;
 use super::paced_replies::{HeldReplyRelease, PacedSource, PacedStart, PacedStep, PumpTrigger};
 use super::protocol_owner::ProtocolOwner;
 
-/// The most statuses that wait behind a running read reply or paste event
-/// before they are written at once, taking turns with it.
+/// The most statuses that wait behind a running read reply or paste event.
+///
+/// Past it they are written at once, taking turns with the stream. The count is of the
+/// statuses held for the stream, not of those a status source already has.
 pub const MAX_STATUSES_BEHIND_A_STREAM: usize = 16;
 
 /// The most statuses that wait to be written. A status past it is dropped and
@@ -107,15 +111,19 @@ impl TerminalHandler {
             self.note_dropped_reply("OSC 5522 status queue full");
             return;
         }
-        if let Some(source) = self.paced_replies.source_mut::<StatusSource>(STATUS_OWNER) {
+        if self.kitty_reply_streaming() {
+            // Held, even when a status source is already running because an
+            // earlier overflow started it: a status that came due inside a
+            // stream is written after it, not between its packets.
+            self.kitty_clipboard_reads.statuses.push(body);
+            if self.kitty_clipboard_reads.statuses.len() <= MAX_STATUSES_BEHIND_A_STREAM {
+                tracing::debug!("OSC 5522 status waits for the stream in progress");
+                return;
+            }
+        } else if let Some(source) = self.paced_replies.source_mut::<StatusSource>(STATUS_OWNER) {
             source.queue.push(body);
         } else {
             self.kitty_clipboard_reads.statuses.push(body);
-        }
-        let behind_a_stream = self.kitty_reply_streaming();
-        if behind_a_stream && self.kitty_statuses_waiting() <= MAX_STATUSES_BEHIND_A_STREAM {
-            tracing::debug!("OSC 5522 status waits for the stream in progress");
-            return;
         }
         // Pumped here whether the source was just started or was already
         // running (it may have yielded, or hold a chunk the writer now has room
@@ -130,16 +138,16 @@ impl TerminalHandler {
         self.kitty_clipboard_read_streaming() || self.kitty_paste_event_streaming()
     }
 
-    /// How many statuses are waiting to be written, a staged one included.
+    /// How many statuses are waiting to be written: those held for a stream,
+    /// those in the running source, and a staged one.
     fn kitty_statuses_waiting(&self) -> usize {
-        let queued = self
+        let in_source = self
             .paced_replies
             .source_ref::<StatusSource>(STATUS_OWNER)
-            .map_or_else(
-                || self.kitty_clipboard_reads.statuses.len(),
-                |s| s.queue.len(),
-            );
-        queued + usize::from(self.paced_replies.has_staged(STATUS_OWNER))
+            .map_or(0, |s| s.queue.len());
+        self.kitty_clipboard_reads.statuses.len()
+            + in_source
+            + usize::from(self.paced_replies.has_staged(STATUS_OWNER))
     }
 
     /// Whether the status source is running: statuses are being written, so a

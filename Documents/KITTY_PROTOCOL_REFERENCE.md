@@ -1984,7 +1984,7 @@ is `EINVAL`; one that inflates short of the raw size is `ENODATA`. For a file
 under `o=z` the read is bounded by `S=`, which is also the inflate bound for a
 PNG.
 
-### Clipboard limits
+### Graphics limits
 
 | Limit                    | Value                                                                                                                   |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
@@ -3201,7 +3201,9 @@ OSC 5522 ; key=value : key=value ... ; base64-payload ST
 10. **`kitty_clipboard_read = "off"` refuses the listing too** (`EPERM`). kitty has no such
     option.
 11. **A GUI-answered read can arrive after a following DA1.** A reply the PTY thread writes itself
-    (an error) is ordered before a DA1 sent behind the request. The listing and a granted read are
+    (an error) is ordered before a DA1 sent behind the request, with the two exceptions of the
+    status rule above (statuses are queued, never lost to a stream): while a read reply or paste
+    event is streaming in the pane, and while the program is not reading its replies. The listing and a granted read are
     produced by the GUI and can arrive after it, as OSC 52 queries do; ordering them would mean
     holding DA1, which changes an existing reply.
 12. **An in-flight read survives RIS and DECSTR.** Like every paced stream and consent request, a

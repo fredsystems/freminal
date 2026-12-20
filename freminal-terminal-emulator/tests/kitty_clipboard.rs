@@ -821,6 +821,42 @@ fn an_unknown_type_without_a_bare_item_leaves_a_write_alone() {
     assert_eq!(single_write(&rig.writes()).entries, text(b"a"));
 }
 
+// ── Debug output ────────────────────────────────────────────────────────────
+
+#[test]
+fn debug_output_of_a_handler_with_an_unfinished_write_shows_no_content() {
+    let mut rig = Rig::new(ANY_MIME_WITH_PRIMARY);
+    rig.feed(&osc("type=write:id=tagsecret"));
+    rig.feed(&wdata(
+        "application/x-hushed-type",
+        &encode(b"SECRETPAYLOA"),
+    ));
+    rig.feed(&osc(&format!(
+        "type=walias:mime={};{}",
+        encode(b"application/x-hushed-type"),
+        encode(b"alias/hushed")
+    )));
+    for shown in [
+        format!("{:?}", rig.state.handler),
+        format!("{:#?}", rig.state.handler),
+    ] {
+        assert!(
+            shown.contains("WriteInFlight"),
+            "the write is in the handler's Debug output"
+        );
+        for leaked in ["SECRETPAYLOA", "[83, 69", "hushed", "tagsecret"] {
+            assert!(
+                !shown.contains(leaked),
+                "{leaked:?} leaked into the Debug output"
+            );
+        }
+        assert!(
+            !shown.contains("83,\n"),
+            "no byte list in the pretty output either"
+        );
+    }
+}
+
 // ── Reset ───────────────────────────────────────────────────────────────────
 
 #[test]
@@ -829,7 +865,7 @@ fn ris_drops_a_write_in_flight_without_a_reply() {
     rig.feed(&osc("type=write:id=r1"));
     rig.feed(&wdata("text/plain", &encode(b"gone")));
     rig.feed(b"\x1bc");
-    let _ = rig.out();
+    assert!(rig.out().is_empty(), "a reset answers nothing");
     rig.feed(&wdata("text/plain", &encode(b"after")));
     rig.feed(&end());
     assert_eq!(rig.writes(), no_writes());
@@ -2569,6 +2605,44 @@ fn more_than_sixteen_statuses_during_a_stream_take_turns_with_it_each_written_on
 
     let ids = eperm_ids(&all);
     let want: Vec<String> = (0..20).map(|n| format!("e{n}")).collect();
+    assert_eq!(ids, want, "each once, in order");
+}
+
+#[test]
+fn a_status_during_a_stream_waits_for_its_end_even_when_an_earlier_overflow_started_the_source() {
+    let mut rig = Rig::new(ASKING);
+    let _ = ask_and_answer(&mut rig, "", ConsentDecision::Allowed);
+    assert_eq!(rig.read_commands().reads.len(), 1);
+    // A read answer far longer than the writer takes in one turn, with the
+    // writer unable to take any of it yet.
+    rig.block_writer();
+    let big = vec![b'A'; KITTY_CLIPBOARD_DATA_CHUNK_BYTES * 3000];
+    rig.gui_answers(&data_reply("", &[("text/plain", big.as_slice())]));
+    // The seventeenth status overflows the bound: the source starts with all of
+    // them and takes turns with the stream.
+    refused_reads(&mut rig, 0..17);
+    // With that source running, one more status arrives mid-stream.
+    refused_reads(&mut rig, 17..18);
+    let all = pump_until_idle(&mut rig);
+
+    let packets = packets_of(&all);
+    let stream_done = packets
+        .iter()
+        .position(|p| p.ends_with("status=DONE"))
+        .unwrap_or_else(|| panic!("the read reply ends in DONE"));
+    let late = packets
+        .iter()
+        .position(|p| p.contains(":id=e17"))
+        .unwrap_or_else(|| panic!("the late status is delivered"));
+    assert!(
+        stream_done < late,
+        "the late status follows the stream's DONE: {stream_done} {late}"
+    );
+    let ids: Vec<String> = packets
+        .iter()
+        .filter_map(|p| p.split_once(":id=e").map(|(_, n)| format!("e{n}")))
+        .collect();
+    let want: Vec<String> = (0..18).map(|n| format!("e{n}")).collect();
     assert_eq!(ids, want, "each once, in order");
 }
 

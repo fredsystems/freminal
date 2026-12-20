@@ -15,7 +15,7 @@ use super::panes::{Pane, PaneId, PaneInputGate, PaneLife};
 use super::tabs::{Tab, TabManager};
 use super::terminal::input::request_terminal_reset;
 use super::terminal::primary_selection::publish_settled_selection;
-use super::view_state::PasteGuardMode;
+use super::view_state::{PasteAudience, PasteGuardMode};
 use super::window::PerWindowState;
 
 /// What [`focus_pane_in_tabs`] did.
@@ -1145,7 +1145,12 @@ impl super::FreminalGui {
     /// enforced. A `Safe` analysis sends straight to the active pane; anything
     /// flagged opens the paste prompt. A paste arriving while a paste prompt
     /// is queued is ignored.
-    pub(super) fn guarded_paste_text(&self, win: &mut PerWindowState, text: String) {
+    pub(super) fn guarded_paste_text(
+        &self,
+        win: &mut PerWindowState,
+        text: String,
+        audience: PasteAudience,
+    ) {
         if win.consent.has_paste() {
             return;
         }
@@ -1156,7 +1161,7 @@ impl super::FreminalGui {
         let analysis = self.paste_guard.analyze(&text, &self.config.paste_guard);
 
         if analysis.is_safe() {
-            Self::send_paste_to_active_pane(win, text, self.config.security.kitty_clipboard_read);
+            Self::send_paste_to_active_pane(win, text, &audience);
         } else {
             // Capture the destination pane *now*, before the paste prompt
             // opens. With focus-follows-mouse enabled the user moving the
@@ -1167,8 +1172,10 @@ impl super::FreminalGui {
                 tab_id: tab.id,
                 pane_id: tab.active_pane,
             };
-            win.consent
-                .open_paste(super::consent::PastePrompt::new(text, analysis, target));
+            win.consent.open_paste(
+                super::consent::PastePrompt::new(text, analysis, target)
+                    .map(|prompt| prompt.with_audience(audience)),
+            );
         }
     }
 
@@ -1185,11 +1192,11 @@ impl super::FreminalGui {
     pub(super) fn send_paste_to_active_pane(
         win: &mut PerWindowState,
         payload: String,
-        read_policy: KittyClipboardReadPolicy,
+        audience: &PasteAudience,
     ) {
         let tab = win.tabs.active_tab_mut();
         let source = tab.active_pane;
-        let Some(life) = Self::send_paste_from(tab, source, payload, read_policy) else {
+        let Some(life) = Self::send_paste_from(tab, source, payload, audience) else {
             warn!("Paste: active tab has no active pane");
             return;
         };
@@ -1211,13 +1218,13 @@ impl super::FreminalGui {
         win: &mut PerWindowState,
         target: super::paste_guard::PasteTarget,
         payload: String,
-        read_policy: KittyClipboardReadPolicy,
+        audience: &PasteAudience,
     ) {
         let Some(tab) = win.tabs.iter_mut().find(|t| t.id == target.tab_id) else {
             warn!("Paste: target tab no longer exists; dropping paste");
             return;
         };
-        let Some(life) = Self::send_paste_from(tab, target.pane_id, payload, read_policy) else {
+        let Some(life) = Self::send_paste_from(tab, target.pane_id, payload, audience) else {
             warn!("Paste: target pane no longer exists; dropping paste");
             return;
         };
@@ -1239,7 +1246,7 @@ impl super::FreminalGui {
         tab: &mut Tab,
         source: PaneId,
         payload: String,
-        read_policy: KittyClipboardReadPolicy,
+        audience: &PasteAudience,
     ) -> Option<PaneLife> {
         let pane = tab.pane_tree.find_mut(source)?;
         if pane.gate_input() == PaneInputGate::CloseHeldPane {
@@ -1247,35 +1254,34 @@ impl super::FreminalGui {
         }
         let life = pane.life;
         let destinations = paste_destinations(tab, source);
-        Self::send_paste_to_panes(&destinations, payload, read_policy);
+        Self::send_paste_to_panes(&destinations, payload, audience);
         Some(life)
     }
 
     /// Send `payload` to each of `panes`, every one wrapped for bracketed paste
     /// from its own snapshot.
-    fn send_paste_to_panes(
-        panes: &[&Pane],
-        payload: String,
-        read_policy: KittyClipboardReadPolicy,
-    ) {
+    fn send_paste_to_panes(panes: &[&Pane], payload: String, audience: &PasteAudience) {
         let Some((last, rest)) = panes.split_last() else {
             return;
         };
         for pane in rest {
-            Self::send_paste_to_pane(pane, payload.clone(), read_policy);
+            Self::send_paste_to_pane(pane, payload.clone(), audience);
         }
-        Self::send_paste_to_pane(last, payload, read_policy);
+        Self::send_paste_to_pane(last, payload, audience);
     }
 
     /// Wrap `payload` for bracketed paste (when `pane` has it enabled) and
     /// send it to `pane`'s PTY.
-    fn send_paste_to_pane(pane: &Pane, payload: String, read_policy: KittyClipboardReadPolicy) {
-        let snap = pane.arc_swap.load();
-        // A pane that is told of the paste instead (see `paste_events`) gets
-        // no text and no bracketed-paste markers.
-        if super::paste_events::pane_is_told_of_paste(&snap, read_policy) {
+    fn send_paste_to_pane(pane: &Pane, payload: String, audience: &PasteAudience) {
+        // A pane that was told of the paste instead (see `paste_events`) gets
+        // no text and no bracketed-paste markers. That was decided when the
+        // paste was planned and is not looked at again here: the program may
+        // have changed its mode since, and a pane planned for text must still
+        // get it.
+        if !audience.takes_text(pane.id) {
             return;
         }
+        let snap = pane.arc_swap.load();
         let wrapped = wrap_bracketed_paste(payload, &snap.bracketed_paste, snap.s8c1t);
         if let Err(e) = pane.input_tx.send(InputEvent::Key(wrapped)) {
             error!("Paste: failed to send paste to PTY: {e}");
@@ -1799,7 +1805,8 @@ mod tests {
             let mut f = Fixture::new();
             f.set_broadcast(0);
 
-            f.gui.guarded_paste_text(&mut f.win, SAFE.to_owned());
+            f.gui
+                .guarded_paste_text(&mut f.win, SAFE.to_owned(), PasteAudience::everyone());
 
             assert!(!f.win.consent.has_paste());
             assert_eq!(f.tab_received(), ls_per_pane());
@@ -1814,7 +1821,8 @@ mod tests {
         fn without_broadcast_a_paste_reaches_only_the_active_pane() {
             let mut f = Fixture::new();
 
-            f.gui.guarded_paste_text(&mut f.win, SAFE.to_owned());
+            f.gui
+                .guarded_paste_text(&mut f.win, SAFE.to_owned(), PasteAudience::everyone());
 
             let [active, plain, raw, eight_bit] = f.tab_received();
             assert_eq!(active, vec![b"\x1b[200~ls\x1b[201~".to_vec()]);
@@ -1849,7 +1857,7 @@ mod tests {
             FreminalGui::send_paste_to_active_pane(
                 &mut f.win,
                 SAFE.to_owned(),
-                KittyClipboardReadPolicy::Ask,
+                &PasteAudience::everyone(),
             );
 
             assert_eq!(f.tab_received(), nothing_received());
@@ -1872,7 +1880,7 @@ mod tests {
             FreminalGui::send_paste_to_active_pane(
                 &mut f.win,
                 SAFE.to_owned(),
-                KittyClipboardReadPolicy::Ask,
+                &PasteAudience::everyone(),
             );
 
             let [active, _, raw, eight_bit] = ls_per_pane();
@@ -1904,7 +1912,7 @@ mod tests {
                 &mut f.win,
                 target,
                 SAFE.to_owned(),
-                KittyClipboardReadPolicy::Ask,
+                &PasteAudience::everyone(),
             );
 
             assert_eq!(f.tab_received(), nothing_received());
@@ -1919,7 +1927,7 @@ mod tests {
             FreminalGui::send_paste_to_active_pane(
                 &mut f.win,
                 FLAGGED.to_owned(),
-                KittyClipboardReadPolicy::Ask,
+                &PasteAudience::everyone(),
             );
 
             let [active, plain, raw, eight_bit] = f.tab_received();
@@ -1938,13 +1946,15 @@ mod tests {
             let mut f = Fixture::new();
             f.set_broadcast(0);
 
-            f.gui.guarded_paste_text(&mut f.win, FLAGGED.to_owned());
+            f.gui
+                .guarded_paste_text(&mut f.win, FLAGGED.to_owned(), PasteAudience::everyone());
 
             assert!(f.win.consent.has_paste());
             assert_eq!(f.tab_received(), nothing_received());
 
             // A second paste while the prompt is open is ignored, not queued.
-            f.gui.guarded_paste_text(&mut f.win, SAFE.to_owned());
+            f.gui
+                .guarded_paste_text(&mut f.win, SAFE.to_owned(), PasteAudience::everyone());
             assert_eq!(f.tab_received(), nothing_received());
             assert_eq!(received(&f.other_tab.1), Vec::<Vec<u8>>::new());
         }
@@ -1961,7 +1971,7 @@ mod tests {
                 &mut f.win,
                 target,
                 SAFE.to_owned(),
-                KittyClipboardReadPolicy::Ask,
+                &PasteAudience::everyone(),
             );
 
             assert_eq!(f.tab_received(), ls_per_pane());
@@ -1977,7 +1987,7 @@ mod tests {
                 &mut f.win,
                 target,
                 SAFE.to_owned(),
-                KittyClipboardReadPolicy::Ask,
+                &PasteAudience::everyone(),
             );
 
             let [active, plain, raw, eight_bit] = f.tab_received();
@@ -1996,7 +2006,7 @@ mod tests {
                 &mut f.win,
                 target,
                 SAFE.to_owned(),
-                KittyClipboardReadPolicy::Ask,
+                &PasteAudience::everyone(),
             );
 
             assert_eq!(f.tab_received(), nothing_received());
@@ -2018,7 +2028,7 @@ mod tests {
                 &mut f.win,
                 target,
                 SAFE.to_owned(),
-                KittyClipboardReadPolicy::Ask,
+                &PasteAudience::everyone(),
             );
 
             assert_eq!(f.tab_received(), nothing_received());
@@ -2843,6 +2853,7 @@ mod follow_up_tests {
                 text: text.to_owned(),
                 guard_mode: crate::gui::view_state::PasteGuardMode::Enforced,
                 origin: crate::gui::view_state::PasteOrigin::Requested,
+                audience: crate::gui::view_state::PasteAudience::everyone(),
             });
         }
     }
@@ -3461,7 +3472,7 @@ mod menu_copy_tests {
         FreminalGui::send_paste_to_active_pane(
             &mut win,
             "ls".to_owned(),
-            freminal_common::config::KittyClipboardReadPolicy::Ask,
+            &crate::gui::view_state::PasteAudience::everyone(),
         );
 
         assert!(matches!(
@@ -3488,7 +3499,7 @@ mod menu_copy_tests {
         FreminalGui::send_paste_to_active_pane(
             &mut win,
             "ls".to_owned(),
-            freminal_common::config::KittyClipboardReadPolicy::Ask,
+            &crate::gui::view_state::PasteAudience::everyone(),
         );
 
         assert!(input_rx.try_recv().is_err(), "nothing reaches the PTY");

@@ -130,6 +130,37 @@ pub(super) fn send_gui_reply(reply_tx: &Sender<InputEvent>, reply: GuiReply) {
     );
 }
 
+/// Send a reply that completes an operation the PTY thread is tracking, and so
+/// is never dropped for a full queue.
+///
+/// A kitty clipboard write answer, a kitty clipboard read answer and a paste
+/// event each end something the pane's emulator is waiting for: the program is
+/// blocked until the reply arrives, and a dropped one leaves it blocked for
+/// ever. They are therefore sent however many messages are queued, which is
+/// safe because each kind is bounded without a drop:
+///
+/// - a read answer: the emulator allows one read in flight per pane (a second
+///   is answered `EBUSY` by the emulator itself) and the next read cannot start
+///   until this answer has been taken, so at most one is ever queued;
+/// - a write answer: a pane has one write in the pipeline at a time
+///   (`MAX_OUTSTANDING_KITTY_CLIPBOARD_WRITES`), and its slot is freed only when
+///   the PTY thread has consumed the write's answer, so at most one write
+///   answer per pane is ever waiting here, however slowly the PTY thread reads.
+///   Every admitted write is answered once (queued writes by the GUI, a write
+///   the policy refuses at once, an unavailable selection, a backend failure);
+/// - a paste event: one per paste the user performs, not something a program
+///   can produce, and the emulator keeps only the newest while one waits.
+///
+/// Ordinary replies (reports and OSC 52 answers) still go through
+/// [`send_gui_reply`] and are dropped behind a large backlog.
+pub(super) fn send_gui_completion(reply_tx: &Sender<InputEvent>, reply: GuiReply) {
+    send_or_log!(
+        reply_tx,
+        InputEvent::Reply(reply),
+        "Failed to send GUI completion to the PTY thread"
+    );
+}
+
 /// Flags for [`handle_window_manipulation`] that control which commands are
 /// honoured for a given pane.
 #[allow(clippy::struct_excessive_bools)]
@@ -439,6 +470,15 @@ pub(super) enum Osc52ToastEvent {
     ReadBlocked,
 }
 
+/// Which write list of [`Osc52Events`] a write was queued on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WriteSource {
+    /// `OSC 52`: [`Osc52Events::writes`].
+    Osc52,
+    /// `OSC 5522`: [`Osc52Events::kitty_writes`].
+    Kitty,
+}
+
 /// What a window-manipulation drain collected for OSC 52: the events that
 /// become toasts, and the queries that still have to be answered.
 #[derive(Debug, Default)]
@@ -456,6 +496,10 @@ pub(super) struct Osc52Events {
     /// Permitted kitty clipboard writes (`OSC 5522`), waiting for the same
     /// caller for the same reason.
     pub(super) kitty_writes: Vec<KittyWriteRequest>,
+    /// Which of the two write lists each admitted write went to, in the order
+    /// the writes arrived. Two writes to one selection must land in that order
+    /// whichever protocol made them, and the lists alone cannot say it.
+    pub(super) write_order: Vec<WriteSource>,
     /// Kitty clipboard reads (`OSC 5522`) the PTY thread allowed, waiting for
     /// the same caller for the same reason.
     pub(super) kitty_reads: Vec<KittyReadRequest>,
@@ -862,6 +906,7 @@ pub(super) fn handle_window_manipulation(
                         selection,
                         bytes: content,
                     });
+                    osc52_events.write_order.push(WriteSource::Osc52);
                 } else {
                     tracing::debug!(
                         "OSC 52 clipboard write ({} bytes) dropped by policy {:?} (pane active: {}, window focused: {})",
@@ -898,9 +943,15 @@ pub(super) fn handle_window_manipulation(
                     Err(KittyClipboardStatus::Eperm)
                 };
                 match admitted {
-                    Ok(request) => osc52_events.kitty_writes.push(request),
+                    Ok(request) => {
+                        osc52_events.kitty_writes.push(request);
+                        osc52_events.write_order.push(WriteSource::Kitty);
+                    }
                     Err(status) => {
-                        send_gui_reply(reply_tx, GuiReply::KittyClipboardWrite { tag, status });
+                        send_gui_completion(
+                            reply_tx,
+                            GuiReply::KittyClipboardWrite { tag, status },
+                        );
                     }
                 }
             }
@@ -3182,6 +3233,50 @@ mod gui_reply_backlog_tests {
         while rx.try_recv().is_ok() {}
         send_gui_reply(&tx, GuiReply::WindowTitle(String::from("t")));
         assert_eq!(tx.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod gui_completion_backlog_tests {
+    use super::{MAX_QUEUED_GUI_REPLIES, send_gui_completion, send_gui_reply};
+    use crossbeam_channel::unbounded;
+    use freminal_common::buffer_states::kitty_clipboard::ClipboardLocation;
+    use freminal_terminal_emulator::io::{
+        GuiReply, InputEvent, KittyClipboardReadOutcome, KittyClipboardStatus, KittyMimeListing,
+    };
+
+    /// A reply the emulator waits for is kept behind a full queue; an ordinary
+    /// reply at the same depth is still dropped.
+    #[test]
+    fn completions_arrive_at_the_cap_and_ordinary_replies_do_not() {
+        let (tx, rx) = unbounded::<InputEvent>();
+        for _ in 0..MAX_QUEUED_GUI_REPLIES {
+            send_gui_reply(&tx, GuiReply::WindowTitle(String::from("t")));
+        }
+        assert_eq!(tx.len(), MAX_QUEUED_GUI_REPLIES);
+
+        let completions = [
+            GuiReply::KittyClipboardWrite {
+                tag: None,
+                status: KittyClipboardStatus::Done,
+            },
+            GuiReply::KittyClipboardData {
+                tag: None,
+                outcome: KittyClipboardReadOutcome::Error(KittyClipboardStatus::Ebusy),
+            },
+            GuiReply::KittyPasteEvent {
+                location: ClipboardLocation::Clipboard,
+                listing: KittyMimeListing::new(Vec::new()),
+            },
+        ];
+        for (n, completion) in completions.into_iter().enumerate() {
+            send_gui_completion(&tx, completion);
+            assert_eq!(tx.len(), MAX_QUEUED_GUI_REPLIES + n + 1, "completion {n}");
+        }
+        let depth = tx.len();
+        send_gui_reply(&tx, GuiReply::WindowTitle(String::from("t")));
+        assert_eq!(tx.len(), depth, "an ordinary reply is dropped");
+        drop(rx);
     }
 }
 

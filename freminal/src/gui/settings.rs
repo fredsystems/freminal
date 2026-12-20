@@ -2353,18 +2353,19 @@ impl SettingsModal {
             .response
             .on_hover_text(
                 "Whether programs may read the system clipboard through the \
-                 kitty clipboard protocol. \"Ask each time\" prompts you \
-                 before each read; \"Never\" refuses every read. Listing \
-                 which data types the clipboard holds is the only request \
-                 answered without a prompt. Independent of the OSC 52 read \
-                 setting above.",
+                 kitty clipboard protocol. \"Ask unless allowed\" prompts you \
+                 before each read, except one you already allowed for the \
+                 session or one a paste event authorizes; \"Never\" refuses \
+                 every read. Listing which data types the clipboard holds \
+                 never prompts. Independent of the OSC 52 read setting \
+                 above.",
             )
             .clickable();
         ui.add_space(4.0);
         ui.colored_label(
             ui.visuals().weak_text_color(),
-            "A read never happens silently: you are involved before a \
-             program sees your clipboard.",
+            "A read prompts you unless you already allowed it for the \
+             session or a paste event authorizes it.",
         );
     }
 
@@ -3399,7 +3400,7 @@ const fn clipboard_write_policy_label(policy: config::ClipboardWritePolicy) -> &
 
 const fn kitty_clipboard_read_label(policy: config::KittyClipboardReadPolicy) -> &'static str {
     match policy {
-        config::KittyClipboardReadPolicy::Ask => "Ask each time",
+        config::KittyClipboardReadPolicy::Ask => "Ask unless allowed",
         config::KittyClipboardReadPolicy::Off => "Never",
     }
 }
@@ -3775,7 +3776,7 @@ mod tests {
     fn kitty_clipboard_read_label_covers_every_variant() {
         assert_eq!(
             kitty_clipboard_read_label(config::KittyClipboardReadPolicy::Ask),
-            "Ask each time"
+            "Ask unless allowed"
         );
         assert_eq!(
             kitty_clipboard_read_label(config::KittyClipboardReadPolicy::Off),

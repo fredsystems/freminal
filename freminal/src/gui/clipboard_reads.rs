@@ -37,7 +37,8 @@
 //! window drops what was waiting for it. The windowing layer answers every
 //! request exactly once, which is what keeps a record from waiting for ever.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::sync::{Arc, Weak};
 
 use crossbeam_channel::Sender;
@@ -61,8 +62,10 @@ use super::FreminalGui;
 use super::kitty_clipboard::{KittyReads, KittyWrites, ReadStarter, list_outcome};
 use super::panes::PaneId;
 use super::paste_events::{PasteRead, request_paste_reads};
-use super::rendering::{Osc52Events, Osc52ToastEvent, send_gui_reply};
-use super::view_state::{PasteGuardMode, PasteOrigin, PendingPaste};
+use super::rendering::{
+    Osc52Events, Osc52ToastEvent, WriteSource, send_gui_completion, send_gui_reply,
+};
+use super::view_state::{PasteAudience, PasteGuardMode, PasteOrigin, PendingPaste};
 use super::window::PerWindowState;
 
 /// Maximum clipboard payload size (bytes) returned for an OSC 52 query.
@@ -294,6 +297,9 @@ enum ReadPurpose {
         /// a pane that has closed since is not mistaken for another.
         pane: PaneId,
         guard_mode: PasteGuardMode,
+        /// The panes told of the paste as an event, planned when it was asked
+        /// for, which the text is not sent to.
+        audience: PasteAudience,
     },
     /// The answer is the list of types a paste offers, to be reported to the
     /// panes that have paste events on as a paste event.
@@ -319,6 +325,9 @@ pub(super) struct ClipboardReads {
     /// OSC 52 writes drained from the panes and not carried out yet, for the
     /// same reason the queries wait. Taken by [`request_queued`].
     queued_writes: Vec<Osc52Write>,
+    /// Which of the two write queues each queued write is on, oldest first, so
+    /// OSC 52 and kitty writes are carried out in the order they arrived.
+    write_order: VecDeque<WriteSource>,
     /// Requested reads, by the token the windowing layer returned.
     awaiting: HashMap<ReadToken, ReadPurpose>,
     /// Kitty clipboard writes (`OSC 5522`): the ones waiting to be started and
@@ -339,12 +348,18 @@ impl ClipboardReads {
         self.queued.append(&mut events.queries);
         self.queued_writes.append(&mut events.writes);
         self.kitty_writes.queue(&mut events.kitty_writes);
+        self.write_order.extend(events.write_order.drain(..));
         self.kitty_reads.queue(&mut events.kitty_reads);
     }
 
-    /// Take the writes [`Self::queue_osc52_queries`] collected.
-    fn take_queued_writes(&mut self) -> Vec<Osc52Write> {
-        std::mem::take(&mut self.queued_writes)
+    /// Take the queued OSC 52 writes, the kitty writes' queue order and the
+    /// order the two kinds arrived in, to be carried out by
+    /// [`apply_writes_in_order`].
+    fn take_queued_writes(&mut self) -> (Vec<Osc52Write>, VecDeque<WriteSource>) {
+        (
+            std::mem::take(&mut self.queued_writes),
+            std::mem::take(&mut self.write_order),
+        )
     }
 
     /// Request a read for every queued query. `request` asks the windowing
@@ -359,12 +374,19 @@ impl ClipboardReads {
 
     /// Record that the read `token` is for a paste into `pane`, to run under
     /// `mode`.
-    pub(super) fn track_paste(&mut self, token: ReadToken, pane: PaneId, mode: PasteGuardMode) {
+    pub(super) fn track_paste(
+        &mut self,
+        token: ReadToken,
+        pane: PaneId,
+        mode: PasteGuardMode,
+        audience: PasteAudience,
+    ) {
         self.awaiting.insert(
             token,
             ReadPurpose::Paste {
                 pane,
                 guard_mode: mode,
+                audience,
             },
         );
     }
@@ -472,7 +494,11 @@ pub(super) fn complete_clipboard_read(
             }
             ReadCompletion::NothingToShow
         }
-        Some(ReadPurpose::Paste { pane, guard_mode }) => {
+        Some(ReadPurpose::Paste {
+            pane,
+            guard_mode,
+            audience,
+        }) => {
             let text = pasted_text(outcome);
             if text.is_empty() {
                 return ReadCompletion::NothingToShow;
@@ -489,6 +515,7 @@ pub(super) fn complete_clipboard_read(
                 text,
                 guard_mode,
                 origin: PasteOrigin::Requested,
+                audience,
             });
             ReadCompletion::FrameNeeded
         }
@@ -522,7 +549,7 @@ fn report_paste_event(
             debug!("paste event for a pane that closed, dropped");
             continue;
         };
-        send_gui_reply(
+        send_gui_completion(
             &pane.reply_tx,
             GuiReply::KittyPasteEvent {
                 location,
@@ -630,13 +657,12 @@ pub(super) fn request_queued(
     window_id: WindowId,
     handle: &WindowHandle<'_>,
 ) -> Vec<Osc52ToastEvent> {
-    let toasts = win
-        .clipboard_reads
-        .take_queued_writes()
-        .iter()
-        .filter_map(|write| apply_osc52_write(write, window_id, handle))
-        .collect();
-    win.clipboard_reads.kitty_writes.apply_queued(
+    let (osc52_writes, order) = win.clipboard_reads.take_queued_writes();
+    let toasts = apply_writes_in_order(
+        osc52_writes,
+        order,
+        &mut win.clipboard_reads.kitty_writes,
+        |write| apply_osc52_write(write, window_id, handle),
         |kind| handle.clipboard_supports(kind),
         |kind, content| handle.set_clipboard_content(window_id, kind, content),
     );
@@ -645,6 +671,44 @@ pub(super) fn request_queued(
         .apply_queued(&mut HandleStarter { window_id, handle });
     win.clipboard_reads
         .request_queued(|kind| handle.request_clipboard_text(window_id, kind));
+    toasts
+}
+
+/// Carry out the queued OSC 52 writes and the kitty clipboard writes in the
+/// order they arrived, and return the toasts the OSC 52 ones earn.
+///
+/// Two writes to one selection must leave the later one on the clipboard
+/// whichever protocol made it, so the two kinds are applied in one ordered
+/// pass, `order` naming which kind comes next. `osc52` carries out one OSC 52
+/// write; `support` and `start` are for the kitty ones (see
+/// [`KittyWrites::apply_next`]). A write the order does not account for is
+/// carried out after the rest; the app never queues one without it.
+fn apply_writes_in_order<T: Copy + Eq + Hash>(
+    osc52_writes: Vec<Osc52Write>,
+    order: VecDeque<WriteSource>,
+    kitty: &mut KittyWrites<T>,
+    mut osc52: impl FnMut(&Osc52Write) -> Option<Osc52ToastEvent>,
+    support: impl Fn(SelectionKind) -> SelectionAvailability,
+    mut start: impl FnMut(SelectionKind, ClipboardContent) -> T,
+) -> Vec<Osc52ToastEvent> {
+    let mut toasts = Vec::new();
+    let mut osc52_writes = osc52_writes.into_iter();
+    for source in order {
+        match source {
+            WriteSource::Osc52 => {
+                if let Some(write) = osc52_writes.next() {
+                    toasts.extend(osc52(&write));
+                }
+            }
+            WriteSource::Kitty => {
+                let _ = kitty.apply_next(&support, &mut start);
+            }
+        }
+    }
+    for write in osc52_writes {
+        toasts.extend(osc52(&write));
+    }
+    kitty.apply_queued(&support, &mut start);
     toasts
 }
 
@@ -756,6 +820,7 @@ mod tests {
             queries,
             writes: Vec::new(),
             kitty_writes: Vec::new(),
+            write_order: Vec::new(),
             kitty_reads: Vec::new(),
         }
     }
@@ -781,7 +846,8 @@ mod tests {
     /// paste does.
     fn track_paste(win: &mut PerWindowState, token: ReadToken, mode: PasteGuardMode) {
         let pane = win.tabs.active_tab().active_pane;
-        win.clipboard_reads.track_paste(token, pane, mode);
+        win.clipboard_reads
+            .track_paste(token, pane, mode, PasteAudience::everyone());
     }
 
     /// A window of `tabs` tabs with one pane each, and the pane ids in tab order.
@@ -918,7 +984,12 @@ mod tests {
     #[test]
     fn a_completion_removes_its_record_and_a_second_one_finds_none() {
         let mut reads = ClipboardReads::default();
-        reads.track_paste(ReadToken(7), PaneId::first(), PasteGuardMode::Enforced);
+        reads.track_paste(
+            ReadToken(7),
+            PaneId::first(),
+            PasteGuardMode::Enforced,
+            PasteAudience::everyone(),
+        );
         assert!(matches!(
             reads.finish(ReadToken(7)),
             Some(ReadPurpose::Paste {
@@ -1348,13 +1419,112 @@ mod tests {
             queries: Vec::new(),
             writes: vec![first.clone(), second.clone()],
             kitty_writes: Vec::new(),
+            write_order: vec![WriteSource::Osc52, WriteSource::Osc52],
             kitty_reads: Vec::new(),
         };
         reads.queue_osc52_queries(&mut events);
         assert!(events.writes.is_empty(), "the events no longer hold them");
 
-        assert_eq!(reads.take_queued_writes(), [first, second]);
-        assert_eq!(reads.take_queued_writes(), vec![]);
+        let (writes, order) = reads.take_queued_writes();
+        assert_eq!(writes, [first, second]);
+        assert_eq!(order, [WriteSource::Osc52, WriteSource::Osc52]);
+        let (writes, order) = reads.take_queued_writes();
+        assert_eq!(writes, vec![]);
+        assert!(order.is_empty());
+    }
+
+    /// What one ordered pass of writes did, in the order it did it.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Applied {
+        Osc52(Vec<u8>),
+        Kitty(Vec<u8>),
+    }
+
+    fn osc52_write(bytes: &[u8]) -> Osc52Write {
+        Osc52Write {
+            selection: Osc52Selection::Clipboard,
+            bytes: Osc52Payload::new(bytes.to_vec()),
+        }
+    }
+
+    fn kitty_write(
+        tx: &Arc<Sender<InputEvent>>,
+        bytes: &[u8],
+    ) -> crate::gui::kitty_clipboard::KittyWriteRequest {
+        let data =
+            freminal_common::buffer_states::window_manipulation::KittyClipboardWriteData::new(
+                vec![("text/plain".to_owned(), bytes.to_vec())],
+                Vec::new(),
+            );
+        crate::gui::kitty_clipboard::admit_write(tx, None, ClipboardLocation::Clipboard, data)
+            .unwrap_or_else(|status| panic!("an admissible write, got {status:?}"))
+    }
+
+    /// Run the writes `arrivals` names through one ordered pass, and say what
+    /// was applied and in which order.
+    fn applied_in_order(arrivals: &[WriteSource]) -> Vec<Applied> {
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let tx = Arc::new(tx);
+        let mut osc52_writes = Vec::new();
+        let mut kitty_requests = Vec::new();
+        for (n, source) in arrivals.iter().enumerate() {
+            let value = vec![u8::try_from(n).unwrap_or(0)];
+            match source {
+                WriteSource::Osc52 => osc52_writes.push(osc52_write(&value)),
+                WriteSource::Kitty => kitty_requests.push(kitty_write(&tx, &value)),
+            }
+        }
+        let mut kitty = KittyWrites::<u32>::default();
+        kitty.queue(&mut kitty_requests);
+        let log = std::cell::RefCell::new(Vec::new());
+        let _toasts = apply_writes_in_order(
+            osc52_writes,
+            arrivals.iter().copied().collect(),
+            &mut kitty,
+            |write| {
+                log.borrow_mut()
+                    .push(Applied::Osc52(write.bytes.as_slice().to_vec()));
+                None
+            },
+            |_| AVAILABLE,
+            |_, content| {
+                let bytes = content
+                    .bytes_for(&MimeType::text_plain())
+                    .map(|b| b.to_vec())
+                    .unwrap_or_default();
+                log.borrow_mut().push(Applied::Kitty(bytes));
+                1_u32
+            },
+        );
+        log.into_inner()
+    }
+
+    #[test]
+    fn a_kitty_write_that_arrived_before_an_osc52_write_is_applied_first_so_osc52_wins() {
+        let applied = applied_in_order(&[WriteSource::Kitty, WriteSource::Osc52]);
+        assert_eq!(applied, [Applied::Kitty(vec![0]), Applied::Osc52(vec![1])]);
+    }
+
+    #[test]
+    fn an_osc52_write_that_arrived_before_a_kitty_write_is_applied_first_so_kitty_wins() {
+        let applied = applied_in_order(&[WriteSource::Osc52, WriteSource::Kitty]);
+        assert_eq!(applied, [Applied::Osc52(vec![0]), Applied::Kitty(vec![1])]);
+    }
+
+    #[test]
+    fn interleaved_writes_keep_their_arrival_order() {
+        use WriteSource::{Kitty, Osc52};
+        let applied = applied_in_order(&[Osc52, Kitty, Osc52, Kitty, Kitty]);
+        assert_eq!(
+            applied,
+            [
+                Applied::Osc52(vec![0]),
+                Applied::Kitty(vec![1]),
+                Applied::Osc52(vec![2]),
+                Applied::Kitty(vec![3]),
+                Applied::Kitty(vec![4]),
+            ]
+        );
     }
 
     #[test]

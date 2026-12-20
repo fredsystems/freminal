@@ -697,8 +697,14 @@ mod tests {
         assert_eq!(format!("{payload:?}"), "Osc52Payload(<10 bytes>)");
         let command = WindowManipulation::SetClipboard(Osc52Selection::Primary, payload);
         let shown = format!("{command:?} {command:#?}");
-        assert!(!shown.contains("SECRET"), "{shown}");
-        assert!(!shown.contains("83"), "no decimal byte list: {shown}");
+        assert!(
+            !shown.contains("SECRET"),
+            "the SECRET marker leaked into the Debug output"
+        );
+        assert!(
+            !shown.contains("83"),
+            "a decimal byte list leaked into the Debug output"
+        );
     }
 
     #[test]
@@ -717,9 +723,15 @@ mod tests {
             data,
         };
         let shown = format!("{command:?} {command:#?}");
-        assert!(shown.contains("2 types, 12 bytes, 1 aliases"), "{shown}");
+        assert!(
+            shown.contains("2 types, 12 bytes, 1 aliases"),
+            "the counts summary is missing from the Debug output"
+        );
         for secret in ["SECRET", "secret", "alias/name", "other"] {
-            assert!(!shown.contains(secret), "{secret} in {shown}");
+            assert!(
+                !shown.contains(secret),
+                "the marker {secret:?} leaked into the Debug output"
+            );
         }
     }
 

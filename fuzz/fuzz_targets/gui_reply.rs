@@ -24,7 +24,10 @@
 //! otherwise; the live ids of `Osc99Alive` are all pieces after the first.
 //! The listing of `KittyPasteEvent` is every piece (its location follows the
 //! parity of `x`), and the target turns the paste-events mode on first, so the
-//! three packets and their one-time password are written and checked.
+//! three packets and their one-time password are written and checked. A
+//! `KittyClipboardData` answer is written only to a read that is waiting for
+//! it, so before each write of one the target starts a read of `text/plain`
+//! and allows it, and the answer's `OK`, `DATA` and `DONE` packets are checked.
 //! Inputs shorter than nine bytes are ignored.
 //!
 //! `Clipboard::base64_payload` is taken raw like every other string: the writer
@@ -38,8 +41,14 @@
 
 use std::sync::Arc;
 
+use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision};
 use freminal_common::buffer_states::kitty_clipboard::{ClipboardLocation, RequestTag};
 use freminal_common::buffer_states::modes::s8c1t::S8c1t;
+use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+use freminal_common::config::KittyClipboardReadPolicy;
+use freminal_common::host_capabilities::{
+    ClipboardMimeSupport, HostCapabilities, KittyClipboardSupport, PrimarySelection,
+};
 use freminal_common::pty_write::PtyWrite;
 use freminal_fuzz::check_reply_text;
 use freminal_terminal_emulator::interface::TerminalEmulator;
@@ -163,6 +172,35 @@ fn build_reply(variant: u8, x: usize, y: usize, pieces: &[&[u8]]) -> GuiReply {
     }
 }
 
+/// The base64 of `text/plain`, the one type the armed read asks for.
+const READ_OF_TEXT: &[u8] = b"\x1b]5522;type=read:id=fuzz;dGV4dC9wbGFpbg==\x1b\\";
+
+/// Put the emulator's kitty clipboard read in the state where it waits for the
+/// GUI's answer: a read of `text/plain` that the user has allowed. Without it
+/// a `KittyClipboardData` reply is ignored and nothing is written to check.
+fn arm_read(emulator: &mut TerminalEmulator) {
+    emulator
+        .internal
+        .handler
+        .set_host_capabilities(HostCapabilities {
+            kitty_clipboard: KittyClipboardSupport {
+                primary: PrimarySelection::Available,
+                mime: ClipboardMimeSupport::AnyMime,
+                read_policy: KittyClipboardReadPolicy::Ask,
+            },
+            ..HostCapabilities::default()
+        });
+    emulator.internal.handle_incoming_data(READ_OF_TEXT);
+    let commands = std::mem::take(&mut emulator.internal.window_commands);
+    for command in commands {
+        if let WindowManipulation::RequestConsent { id, .. } = command {
+            let _receipt = emulator
+                .internal
+                .deliver_consent(id, ConsentAnswer::Decided(ConsentDecision::Allowed));
+        }
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     let [variant, x0, x1, x2, x3, y0, y1, y2, y3, strings @ ..] = data else {
         return;
@@ -182,6 +220,11 @@ fuzz_target!(|data: &[u8]| {
     emulator.handle_incoming_data(b"\x1b[?5522h");
     for mode in [S8c1t::SevenBit, S8c1t::EightBit] {
         emulator.internal.handler.set_s8c1t_mode(mode);
+        if matches!(reply, GuiReply::KittyClipboardData { .. }) {
+            arm_read(&mut emulator);
+            // Drain what arming wrote; only the answer's packets are checked.
+            while write_rx.try_recv().is_ok() {}
+        }
         emulator.write_gui_reply(&reply);
         for write in write_rx.try_iter() {
             if let PtyWrite::Write(bytes) = write {

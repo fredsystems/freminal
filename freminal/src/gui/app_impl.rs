@@ -1179,6 +1179,10 @@ impl freminal_windowing::App for FreminalGui {
             // Subsequent window — check if a layout window is waiting, otherwise
             // spawn a default single-pane PTY tab.
             if !self.pending_layout_windows.is_empty() {
+                // The layout's panes carry the clipboard backend's answers,
+                // so ask before building them, as a window with one default
+                // pane does.
+                self.observe_clipboard_backend(handle, None);
                 if let Some(cmds) = self.build_window_from_pending_layout(
                     window_id,
                     ctx,
@@ -4252,8 +4256,12 @@ impl freminal_windowing::App for FreminalGui {
                 // A paste the windowing layer injected as text has not been
                 // reported to the panes with paste events on yet; their
                 // programs are told of it, and the text is for the rest.
-                if pending.origin == super::view_state::PasteOrigin::Injected
-                    && super::paste_events::begin_injected_paste_events(
+                //
+                // That plan is the paste's audience: the panes told of it get
+                // no text, whatever their mode is by the time the text is
+                // delivered (a prompt can be open for a while).
+                let audience = if pending.origin == super::view_state::PasteOrigin::Injected {
+                    let (text, planned) = super::paste_events::begin_injected_paste_events(
                         &mut win,
                         self.config.security.kitty_clipboard_read,
                         || {
@@ -4262,18 +4270,20 @@ impl freminal_windowing::App for FreminalGui {
                                 freminal_windowing::SelectionKind::Clipboard,
                             )
                         },
-                    ) == super::paste_events::TextPaste::NotWanted
-                {
-                    continue;
-                }
+                    );
+                    if text == super::paste_events::TextPaste::NotWanted {
+                        continue;
+                    }
+                    planned
+                } else {
+                    pending.audience
+                };
                 match pending.guard_mode {
-                    PasteGuardMode::Enforced => self.guarded_paste_text(&mut win, pending.text),
+                    PasteGuardMode::Enforced => {
+                        self.guarded_paste_text(&mut win, pending.text, audience);
+                    }
                     PasteGuardMode::Bypassed if !pending.text.is_empty() => {
-                        Self::send_paste_to_active_pane(
-                            &mut win,
-                            pending.text,
-                            self.config.security.kitty_clipboard_read,
-                        );
+                        Self::send_paste_to_active_pane(&mut win, pending.text, &audience);
                     }
                     PasteGuardMode::Bypassed => {}
                 }
@@ -5690,6 +5700,10 @@ impl FreminalGui {
         for w in &resolved.windows {
             self.pending_layout_windows.push_back(w.clone());
         }
+
+        // The layout's panes carry the clipboard backend's answers, so ask
+        // before building them, as a window with one default pane does.
+        self.observe_clipboard_backend(handle, None);
 
         // Build this first window by popping the first queued entry.
         let cmds_opt = self.build_window_from_pending_layout(

@@ -32,6 +32,7 @@ use freminal_terminal_emulator::{
 use tracing::debug;
 
 use super::mouse::ImmediateMouseReportState;
+use super::panes::PaneId;
 use super::panes::copy_request::CopyTracker;
 
 /// Duration of one text-blink tick (~167 ms).
@@ -1158,6 +1159,41 @@ pub enum PasteOrigin {
     Injected,
 }
 
+/// Which panes a paste's text is not sent to because their program was told of
+/// the paste instead (see `paste_events`).
+///
+/// Decided once, when the paste is planned, and carried with the text to
+/// whichever pane receives it. A pane's mode can change between the plan and
+/// the delivery (a paste prompt can sit open, a clipboard read takes time):
+/// the plan is what was promised to each program, so a pane planned for text
+/// still gets the text and a pane already told of the paste does not get it
+/// twice.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PasteAudience {
+    /// The panes told of the paste as an event.
+    told: Vec<PaneId>,
+}
+
+impl PasteAudience {
+    /// An audience in which every pane takes the text.
+    #[must_use]
+    pub const fn everyone() -> Self {
+        Self { told: Vec::new() }
+    }
+
+    /// An audience in which the panes `told` get no text.
+    #[must_use]
+    pub const fn except_told(told: Vec<PaneId>) -> Self {
+        Self { told }
+    }
+
+    /// Whether the pane `id` takes the text.
+    #[must_use]
+    pub fn takes_text(&self, id: PaneId) -> bool {
+        !self.told.contains(&id)
+    }
+}
+
 /// A paste payload awaiting handling by the GUI layer.
 ///
 /// Queued by `write_input_to_terminal` when an `Event::Paste` arrives (the
@@ -1175,6 +1211,9 @@ pub struct PendingPaste {
     pub guard_mode: PasteGuardMode,
     /// Where the text came from.
     pub origin: PasteOrigin,
+    /// The panes the text is for. An injected paste has not been planned yet
+    /// and carries [`PasteAudience::everyone`] until the drain plans it.
+    pub audience: PasteAudience,
 }
 
 /// What [`PendingPastes::push`] did with a paste.
@@ -2264,6 +2303,7 @@ mod tests {
             text: text.to_owned(),
             guard_mode,
             origin: PasteOrigin::Requested,
+            audience: PasteAudience::everyone(),
         }
     }
 

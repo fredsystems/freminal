@@ -754,9 +754,11 @@ in
           description = ''
             Whether applications may read the system clipboard through the
             kitty clipboard protocol (OSC 5522). "ask" prompts before each
-            read that is not already allowed; "off" refuses every read. A read
-            is never silent: the list of data types the clipboard holds is the
-            only request answered without a prompt. Independent of
+            read unless it is already authorized, by an "allow for this
+            session" grant (for a password and a clipboard or selection) or by
+            a paste event's one-time password; "off" refuses every read.
+            Listing the data types the clipboard holds never prompts.
+            Independent of
             allow_clipboard_read, which covers OSC 52 only.
             Null uses the default ("ask").
           '';

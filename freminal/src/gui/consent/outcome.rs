@@ -108,7 +108,7 @@ impl FreminalGui {
                     win,
                     prompt.target(),
                     prompt.confirmed_payload(),
-                    self.config.security.kitty_clipboard_read,
+                    prompt.audience(),
                 );
                 SettingsTeardown::NotNeeded
             }

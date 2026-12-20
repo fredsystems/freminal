@@ -59,7 +59,7 @@ use freminal_windowing::{
 };
 use tracing::debug;
 
-use super::rendering::send_gui_reply;
+use super::rendering::send_gui_completion;
 
 /// A write the security policy permitted, waiting for a caller that has a window
 /// handle to start it.
@@ -129,7 +129,7 @@ fn answer(reply: &Weak<Sender<InputEvent>>, tag: Option<RequestTag>, status: Kit
         debug!("kitty clipboard write answered after its pane closed, reply dropped");
         return;
     };
-    send_gui_reply(&reply_tx, GuiReply::KittyClipboardWrite { tag, status });
+    send_gui_completion(&reply_tx, GuiReply::KittyClipboardWrite { tag, status });
 }
 
 /// The status a finished write is answered with.
@@ -400,7 +400,7 @@ fn answer_read(
         debug!("kitty clipboard read answered after its pane closed, reply dropped");
         return;
     };
-    send_gui_reply(&reply_tx, GuiReply::KittyClipboardData { tag, outcome });
+    send_gui_completion(&reply_tx, GuiReply::KittyClipboardData { tag, outcome });
 }
 
 /// What a finished read of one type contributes.
@@ -707,6 +707,15 @@ fn plan_types<T>(names: &[ClipboardBytes], mime_support: MimeSupport) -> Vec<Typ
     slots
 }
 
+/// What [`KittyWrites::apply_next`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NextWrite {
+    /// A write was taken off the queue (started, or refused).
+    Started,
+    /// No write was queued.
+    NoneQueued,
+}
+
 /// One window's kitty clipboard writes: the ones waiting to be started, and the
 /// ones started and not yet answered.
 ///
@@ -747,21 +756,34 @@ impl<T: Copy + Eq + Hash> KittyWrites<T> {
         support: impl Fn(SelectionKind) -> SelectionAvailability,
         mut start: impl FnMut(SelectionKind, ClipboardContent) -> T,
     ) {
-        for request in self.queued.drain(..) {
-            if support(request.kind) == SelectionAvailability::Unavailable {
-                debug!("kitty clipboard write to an unavailable selection refused");
-                answer(&request.reply, request.tag, KittyClipboardStatus::Enosys);
-                continue;
-            }
-            let token = start(request.kind, request.content);
-            self.awaiting.insert(
-                token,
-                KittyWriteAnswer {
-                    reply: request.reply,
-                    tag: request.tag,
-                },
-            );
+        while self.apply_next(&support, &mut start) == NextWrite::Started {}
+    }
+
+    /// Start the oldest queued write, as [`Self::apply_queued`] does for each.
+    /// [`NextWrite::NoneQueued`] when nothing was waiting.
+    pub(super) fn apply_next(
+        &mut self,
+        support: &impl Fn(SelectionKind) -> SelectionAvailability,
+        start: &mut impl FnMut(SelectionKind, ClipboardContent) -> T,
+    ) -> NextWrite {
+        if self.queued.is_empty() {
+            return NextWrite::NoneQueued;
         }
+        let request = self.queued.remove(0);
+        if support(request.kind) == SelectionAvailability::Unavailable {
+            debug!("kitty clipboard write to an unavailable selection refused");
+            answer(&request.reply, request.tag, KittyClipboardStatus::Enosys);
+            return NextWrite::Started;
+        }
+        let token = start(request.kind, request.content);
+        self.awaiting.insert(
+            token,
+            KittyWriteAnswer {
+                reply: request.reply,
+                tag: request.tag,
+            },
+        );
+        NextWrite::Started
     }
 
     /// Answer the write that `token` started with its `result`. A token this

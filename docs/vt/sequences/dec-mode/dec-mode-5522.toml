@@ -20,7 +20,7 @@ kitty answers DECRQM with 1 or 2; freminal matches. The GUI reads the snapshot f
 `GuiReply::KittyPasteEvent`; the PTY thread issues the password (`terminal_handler/kitty_paste_event.rs`),
 so the password never exists on the GUI side. Differences from kitty: freminal's password is random and
 expires after 60 s (kitty's is not bounded in time), the paste guard is skipped for a pane with the mode on,
-and an empty or unlistable selection sends no event at all.
+and an empty or unlistable selection still sends an event, whose one `DATA` packet is empty.
 '''
 
 [[reference]]

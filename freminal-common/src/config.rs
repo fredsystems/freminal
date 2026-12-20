@@ -713,15 +713,16 @@ pub enum ClipboardWritePolicy {
 /// kitty clipboard protocol (OSC 5522).
 ///
 /// A read can expose a password or a token, and any program able to print to
-/// the terminal -- including a remote host over `ssh` -- can ask for one. Even
-/// with `ask` a read never happens silently: the user is prompted first.
-/// Listing which data types the clipboard holds is the one request answered
-/// without a prompt.
+/// the terminal -- including a remote host over `ssh` -- can ask for one. With
+/// `ask`, a read prompts the user unless it is already authorized: by an
+/// "allow for this session" grant (given for a password and a clipboard or
+/// selection), or by the one-time password of a paste event. Listing which data
+/// types the clipboard holds never prompts. `off` refuses every read.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum KittyClipboardReadPolicy {
-    /// Ask the user before each read that is not already allowed. Default.
+    /// Ask the user before each read that is not already authorized. Default.
     #[default]
     Ask,
     /// Refuse every read. The application is told the read was denied.
@@ -756,16 +757,17 @@ pub struct SecurityConfig {
     pub allow_clipboard_write: ClipboardWritePolicy,
 
     /// Whether applications may read the system clipboard through the kitty
-    /// clipboard protocol (OSC 5522). Independent of
-    /// [`allow_clipboard_read`](Self::allow_clipboard_read), which governs
-    /// OSC 52 only.
+    /// clipboard protocol (OSC 5522). Independent of `allow_clipboard_read`,
+    /// which governs OSC 52 only.
     ///
-    /// - `"ask"` -- prompt before each read that is not already allowed
+    /// - `"ask"` -- prompt before each read that is not already authorized
     ///   (default)
     /// - `"off"` -- refuse every read
     ///
-    /// A read is never silent: only the list of available data types is
-    /// answered without a prompt.
+    /// A read is authorized without a prompt by an "allow for this session"
+    /// grant (given for a password and a clipboard or selection) or by the
+    /// one-time password of a paste event. Listing the available data types
+    /// never prompts.
     pub kitty_clipboard_read: KittyClipboardReadPolicy,
 
     /// Allow applications to make the terminal read local files and shared

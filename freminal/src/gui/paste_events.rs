@@ -43,7 +43,7 @@ use freminal_windowing::ReadToken;
 use super::actions::paste_destinations;
 use super::panes::PaneId;
 use super::tabs::Tab;
-use super::view_state::PasteGuardMode;
+use super::view_state::{PasteAudience, PasteGuardMode};
 use super::window::PerWindowState;
 
 /// Whether a paste still has text to send to some pane.
@@ -91,6 +91,12 @@ impl PasteDelivery {
             event_panes: Vec::new(),
             text: TextPaste::Wanted,
         }
+    }
+
+    /// The panes the text of this paste is not sent to, because they are told
+    /// of it as an event.
+    pub(super) fn audience(&self) -> PasteAudience {
+        PasteAudience::except_told(self.event_panes.clone())
     }
 
     /// Decide the delivery of a paste into `source` of `tab`, from the
@@ -153,11 +159,12 @@ pub(super) fn request_paste_reads(
     if !delivery.event_panes.is_empty() {
         let token = request(PasteRead::MimeList);
         win.clipboard_reads
-            .track_paste_event(token, delivery.event_panes, location);
+            .track_paste_event(token, delivery.event_panes.clone(), location);
     }
     if delivery.text == TextPaste::Wanted {
         let token = request(PasteRead::Text);
-        win.clipboard_reads.track_paste(token, source, guard_mode);
+        win.clipboard_reads
+            .track_paste(token, source, guard_mode, delivery.audience());
     }
 }
 
@@ -171,18 +178,18 @@ pub(super) fn begin_injected_paste_events(
     win: &mut PerWindowState,
     read_policy: KittyClipboardReadPolicy,
     request_list: impl FnOnce() -> ReadToken,
-) -> TextPaste {
+) -> (TextPaste, PasteAudience) {
     let source = win.tabs.active_tab().active_pane;
     let delivery = delivery_for(win, source, read_policy);
     if !delivery.event_panes.is_empty() {
         let token = request_list();
         win.clipboard_reads.track_paste_event(
             token,
-            delivery.event_panes,
+            delivery.event_panes.clone(),
             ClipboardLocation::Clipboard,
         );
     }
-    delivery.text
+    (delivery.text, delivery.audience())
 }
 
 #[cfg(test)]
@@ -579,10 +586,11 @@ mod tests {
     fn an_injected_paste_into_a_pane_with_the_mode_is_told_and_drops_its_text() {
         let mut f = Fixture::new(PasteEvents::Enabled);
         let mut asked = 0;
-        let text = begin_injected_paste_events(&mut f.win, KittyClipboardReadPolicy::Ask, || {
-            asked += 1;
-            ReadToken(7)
-        });
+        let (text, _audience) =
+            begin_injected_paste_events(&mut f.win, KittyClipboardReadPolicy::Ask, || {
+                asked += 1;
+                ReadToken(7)
+            });
         assert_eq!(text, TextPaste::NotWanted);
         assert_eq!(asked, 1);
         let _ = complete_clipboard_read(
@@ -600,10 +608,12 @@ mod tests {
     #[test]
     fn an_injected_paste_without_the_mode_asks_for_nothing() {
         let mut f = Fixture::new(PasteEvents::Disabled);
-        let text = begin_injected_paste_events(&mut f.win, KittyClipboardReadPolicy::Ask, || {
-            panic!("no read is needed")
-        });
+        let (text, audience) =
+            begin_injected_paste_events(&mut f.win, KittyClipboardReadPolicy::Ask, || {
+                panic!("no read is needed")
+            });
         assert_eq!(text, TextPaste::Wanted);
+        assert_eq!(audience, PasteAudience::everyone());
     }
 
     // ── text for panes without the mode ─────────────────────────────────────
@@ -613,11 +623,8 @@ mod tests {
         let mut f = Fixture::new(PasteEvents::Disabled);
         f.set_broadcast();
 
-        FreminalGui::send_paste_to_active_pane(
-            &mut f.win,
-            "ls".to_owned(),
-            KittyClipboardReadPolicy::Ask,
-        );
+        let audience = f.delivery().audience();
+        FreminalGui::send_paste_to_active_pane(&mut f.win, "ls".to_owned(), &audience);
 
         let keys = |rx: &Receiver<InputEvent>| -> Vec<Vec<u8>> {
             rx.try_iter()
@@ -639,11 +646,8 @@ mod tests {
     fn a_pane_with_the_mode_on_gets_no_bracketed_paste_markers() {
         let mut f = Fixture::new(PasteEvents::Enabled);
 
-        FreminalGui::send_paste_to_active_pane(
-            &mut f.win,
-            "ls".to_owned(),
-            KittyClipboardReadPolicy::Ask,
-        );
+        let audience = f.delivery().audience();
+        FreminalGui::send_paste_to_active_pane(&mut f.win, "ls".to_owned(), &audience);
 
         assert!(
             f.source
@@ -652,6 +656,101 @@ mod tests {
                 .all(|event| !matches!(event, InputEvent::Key(_))),
             "neither ?2004 wrapping nor raw text"
         );
+    }
+
+    // ── a mode that changes between the plan and the delivery ───────────────
+
+    fn keys(rx: &Receiver<InputEvent>) -> Vec<Vec<u8>> {
+        rx.try_iter()
+            .filter_map(|event| match event {
+                InputEvent::Key(bytes) => Some(bytes),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The program in `id` turns paste events on.
+    fn turn_mode_on(f: &Fixture, id: PaneId) {
+        if let Some(pane) = f.win.tabs.active_tab().pane_tree.find(id) {
+            pane.arc_swap
+                .store(Arc::new(snapshot(PasteEvents::Enabled)));
+        }
+    }
+
+    #[test]
+    fn a_paste_planned_as_text_is_still_text_when_the_mode_comes_on_before_delivery() {
+        let mut f = Fixture::new(PasteEvents::Disabled);
+        let audience = f.delivery().audience();
+        assert!(audience.takes_text(f.source.0), "planned as text");
+
+        turn_mode_on(&f, f.source.0);
+        FreminalGui::send_paste_to_active_pane(&mut f.win, "ls".to_owned(), &audience);
+
+        assert_eq!(
+            keys(&f.source.1),
+            vec![b"\x1b[200~ls\x1b[201~".to_vec()],
+            "the text the plan promised is delivered, not dropped"
+        );
+    }
+
+    #[test]
+    fn a_pane_told_of_a_paste_gets_no_text_even_if_the_mode_goes_off_before_delivery() {
+        let mut f = Fixture::new(PasteEvents::Enabled);
+        let audience = f.delivery().audience();
+        assert!(!audience.takes_text(f.source.0), "planned as an event");
+
+        if let Some(pane) = f.win.tabs.active_tab().pane_tree.find(f.source.0) {
+            pane.arc_swap
+                .store(Arc::new(snapshot(PasteEvents::Disabled)));
+        }
+        FreminalGui::send_paste_to_active_pane(&mut f.win, "ls".to_owned(), &audience);
+
+        assert!(keys(&f.source.1).is_empty(), "told once, not sent text too");
+    }
+
+    #[test]
+    fn a_requested_paste_keeps_its_plan_through_the_read_and_the_drain() {
+        let mut f = Fixture::new(PasteEvents::Disabled);
+        let mut asked = Vec::new();
+        request_paste_reads(
+            &mut f.win,
+            f.source.0,
+            PasteGuardMode::Bypassed,
+            KittyClipboardReadPolicy::Ask,
+            ClipboardLocation::Clipboard,
+            recording(&mut asked),
+        );
+        assert_eq!(asked, vec![PasteRead::Text]);
+        let _ = complete_clipboard_read(
+            &mut f.win,
+            ReadToken(1),
+            ReadOutcome::Text("ls".to_owned()),
+            &Config::default().security,
+        );
+
+        // The program turns the mode on while the read was in flight.
+        turn_mode_on(&f, f.source.0);
+
+        // What the frame drain does with the queued paste.
+        let Some(pending) = f.win.take_pending_paste() else {
+            panic!("the finished read queued a paste");
+        };
+        FreminalGui::send_paste_to_active_pane(&mut f.win, pending.text, &pending.audience);
+        assert_eq!(keys(&f.source.1), vec![b"\x1b[200~ls\x1b[201~".to_vec()]);
+    }
+
+    #[test]
+    fn an_injected_paste_planned_as_text_survives_the_mode_coming_on() {
+        let mut f = Fixture::new(PasteEvents::Disabled);
+        let (text, audience) =
+            begin_injected_paste_events(&mut f.win, KittyClipboardReadPolicy::Ask, || {
+                panic!("no list is needed")
+            });
+        assert_eq!(text, TextPaste::Wanted);
+
+        turn_mode_on(&f, f.source.0);
+        FreminalGui::send_paste_to_active_pane(&mut f.win, "ls".to_owned(), &audience);
+        assert_eq!(keys(&f.source.1), vec![b"\x1b[200~ls\x1b[201~".to_vec()]);
     }
 
     // ── reads switched off ──────────────────────────────────────────────────
@@ -689,7 +788,8 @@ mod tests {
     #[test]
     fn with_reads_off_an_injected_paste_keeps_its_text_and_asks_for_no_list() {
         let mut f = Fixture::new(PasteEvents::Enabled);
-        let text = begin_injected_paste_events(&mut f.win, OFF, || panic!("no list is read"));
+        let (text, _audience) =
+            begin_injected_paste_events(&mut f.win, OFF, || panic!("no list is read"));
         assert_eq!(text, TextPaste::Wanted);
     }
 
@@ -701,7 +801,8 @@ mod tests {
         assert_eq!(delivery.event_panes, Vec::<PaneId>::new());
         assert_eq!(delivery.text, TextPaste::Wanted);
 
-        FreminalGui::send_paste_to_active_pane(&mut f.win, "ls".to_owned(), OFF);
+        let audience = delivery.audience();
+        FreminalGui::send_paste_to_active_pane(&mut f.win, "ls".to_owned(), &audience);
 
         let keys = |rx: &Receiver<InputEvent>| -> Vec<Vec<u8>> {
             rx.try_iter()

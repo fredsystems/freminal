@@ -16,7 +16,7 @@
 
 use std::sync::Arc;
 
-use freminal_common::base64::encode;
+use freminal_common::base64::{decode, encode};
 use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision, ConsentId};
 use freminal_common::buffer_states::kitty_clipboard::{ClipboardLocation, RequestTag};
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
@@ -74,9 +74,48 @@ fn forbidden() -> Vec<String> {
 }
 
 fn assert_payload_free(context: &str, logs: &[Captured]) {
+    assert_free_of(context, logs, &forbidden());
+}
+
+/// The password a paste event issued, as the program receives it: base64 in
+/// the first packet's `pw` item. Returns the encoded text and the bytes.
+fn issued_password(out: &[u8]) -> (String, Vec<u8>) {
+    let text = String::from_utf8_lossy(out);
+    let Some((_, after)) = text.split_once(":pw=") else {
+        panic!("a paste event carries a password: {text:?}");
+    };
+    let encoded = after
+        .split([';', '\x1b'])
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let Ok(raw) = decode(encoded.as_bytes()) else {
+        panic!("the password is base64: {encoded:?}");
+    };
+    (encoded, raw)
+}
+
+/// Every spelling a log might use for a password: its encoded text, with and
+/// without padding, and its decoded bytes in hex and as a decimal list.
+fn password_spellings(encoded: &str, raw: &[u8]) -> Vec<String> {
+    let hex = raw
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let decimal = raw.iter().map(u8::to_string).collect::<Vec<_>>().join(", ");
+    vec![
+        encoded.to_owned(),
+        encoded.trim_end_matches('=').to_owned(),
+        hex,
+        decimal,
+    ]
+}
+
+fn assert_free_of(context: &str, logs: &[Captured], needles: &[String]) {
     assert!(!logs.is_empty(), "{context}: nothing was captured");
     for (level, message) in logs {
-        for needle in forbidden() {
+        for needle in needles {
             assert!(
                 !message.contains(needle.as_str()),
                 "{context}: {level} log holds {needle:?}: {message}"
@@ -87,7 +126,7 @@ fn assert_payload_free(context: &str, logs: &[Captured]) {
 
 struct Rig {
     state: TerminalState,
-    _rx: crossbeam_channel::Receiver<PtyWrite>,
+    rx: crossbeam_channel::Receiver<PtyWrite>,
 }
 
 impl Rig {
@@ -99,11 +138,22 @@ impl Rig {
             clipboard_read,
             ..HostCapabilities::default()
         });
-        Self { state, _rx: rx }
+        Self { state, rx }
     }
 
     fn feed(&mut self, bytes: &[u8]) {
         self.state.handle_incoming_data(bytes);
+    }
+
+    /// Every byte written to the PTY since the last call.
+    fn pty_out(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        while let Ok(message) = self.rx.try_recv() {
+            if let PtyWrite::Write(bytes) = message {
+                out.extend_from_slice(&bytes);
+            }
+        }
+        out
     }
 
     /// The consent requests queued so far, taking every window command.
@@ -326,6 +376,7 @@ fn a_read_refused_by_policy_and_a_listing_log_none_of_the_names() {
 #[test]
 fn a_paste_event_and_the_read_it_authorises_log_none_of_the_password_or_names() {
     let mut rig = Rig::new(ASKING, ClipboardRead::Denied);
+    let mut issued = None;
     let logs = logs_of(&mut rig, |rig| {
         rig.feed(b"\x1b[?5522h");
         rig.state
@@ -334,9 +385,20 @@ fn a_paste_event_and_the_read_it_authorises_log_none_of_the_password_or_names() 
                 location: ClipboardLocation::Clipboard,
                 listing: KittyMimeListing::new(vec![MIME.to_owned(), "text/plain".to_owned()]),
             });
-        // The password the event issued is random; a read with another
-        // password is the same path as far as logging goes, and a wrong one
-        // is refused or asked about.
+        // The password the event actually issued authorises one read without
+        // a prompt; a log that held it would let anyone reading the log do the
+        // same.
+        let (encoded, raw) = issued_password(&rig.pty_out());
+        rig.feed(&read_of(
+            &format!(":id=e0:name={}:pw={encoded}", encode(NAME.as_bytes())),
+            &["text/plain"],
+        ));
+        assert!(
+            rig.consents().is_empty(),
+            "the issued password reads without a prompt"
+        );
+        issued = Some((encoded, raw));
+        // A read with another password is refused or asked about.
         rig.feed(&read_of(
             &format!(
                 ":id=e1:name={}:pw={}",
@@ -364,6 +426,14 @@ fn a_paste_event_and_the_read_it_authorises_log_none_of_the_password_or_names() 
         "the paste event path ran: {logs:?}"
     );
     assert_payload_free("paste event", &logs);
+    let Some((encoded, raw)) = issued else {
+        panic!("the paste event issued a password");
+    };
+    assert_free_of(
+        "paste event password",
+        &logs,
+        &password_spellings(&encoded, &raw),
+    );
 }
 
 #[test]

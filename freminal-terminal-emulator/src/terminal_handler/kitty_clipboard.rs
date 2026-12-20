@@ -95,7 +95,6 @@ impl WriteError {
 }
 
 /// One MIME type's data so far.
-#[derive(Debug)]
 struct WriteEntry {
     /// The type name: non-empty printable ASCII, so valid UTF-8.
     mime: String,
@@ -103,8 +102,19 @@ struct WriteEntry {
     data: Vec<u8>,
 }
 
+/// Shows how much was collected and nothing of it: the type name is chosen by
+/// the program and the bytes are what the user copied, and neither belongs in a
+/// log or a panic message.
+impl std::fmt::Debug for WriteEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WriteEntry")
+            .field("name_len", &self.mime.len())
+            .field("bytes", &self.data.len())
+            .finish()
+    }
+}
+
 /// A write that has started and not ended.
-#[derive(Debug)]
 pub(super) struct WriteInFlight {
     /// The request's `id`, echoed in every answer.
     tag: Option<RequestTag>,
@@ -119,6 +129,20 @@ pub(super) struct WriteInFlight {
     open: Option<(usize, StreamDecoder)>,
     /// Decoded bytes held, over every entry.
     total_bytes: usize,
+}
+
+/// Counts and state only: no type name, alias, byte or request id.
+impl std::fmt::Debug for WriteInFlight {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WriteInFlight")
+            .field("has_tag", &self.tag.is_some())
+            .field("location", &self.location)
+            .field("entries", &self.entries)
+            .field("aliases", &self.aliases.len())
+            .field("receiving", &self.open.is_some())
+            .field("total_bytes", &self.total_bytes)
+            .finish()
+    }
 }
 
 /// Where a pane's kitty clipboard write stands.
