@@ -5567,14 +5567,14 @@ mod tests {
 
     #[test]
     fn a_linear_selection_on_the_lower_row_of_a_block_highlights_every_row_and_column() {
-        let selection = Some((3, 1, 3, 1));
+        let selection = Some((3, 1, 4, 1));
         let blocks = blocks_for(selection, SelectionShape::Linear);
         let got = selection_quads(selection, SelectionShape::Linear, &blocks);
         // The selection's own cell, then each row of the block (columns 2-4).
         assert_same_rects(
             &got,
             &[
-                [24.0, 16.0, 32.0, 32.0],
+                [24.0, 16.0, 40.0, 32.0],
                 [16.0, 0.0, 40.0, 16.0],
                 [16.0, 16.0, 40.0, 32.0],
             ],
@@ -5606,8 +5606,36 @@ mod tests {
     }
 
     #[test]
-    fn is_cell_highlighted_adds_the_block_slices_to_the_selection() {
+    fn a_press_on_a_block_highlights_its_cell_and_not_the_block() {
         let sel = Some((3, 1, 3, 1));
+        let blocks = blocks_for(sel, SelectionShape::Linear);
+        assert_eq!(blocks, []);
+        assert!(is_cell_highlighted(
+            1,
+            3,
+            sel,
+            SelectionShape::Linear,
+            &blocks
+        ));
+        assert!(!is_cell_highlighted(
+            0,
+            3,
+            sel,
+            SelectionShape::Linear,
+            &blocks
+        ));
+        assert!(!is_cell_highlighted(
+            1,
+            2,
+            sel,
+            SelectionShape::Linear,
+            &blocks
+        ));
+    }
+
+    #[test]
+    fn is_cell_highlighted_adds_the_block_slices_to_the_selection() {
+        let sel = Some((3, 1, 4, 1));
         let blocks = blocks_for(sel, SelectionShape::Linear);
         for col in 2..=4 {
             for row in 0..=1 {

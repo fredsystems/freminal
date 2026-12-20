@@ -56,7 +56,8 @@ pub fn blocks_cover(blocks: &[SelectedBlockRow], row: usize, col: usize) -> bool
         .is_some_and(|slice| slice.covers(row, col))
 }
 
-/// The slices of every block that `selection` covers any cell of.
+/// The slices of every block that `selection` covers any cell of. A selection
+/// of a single cell covers none: it is a press that has not moved.
 ///
 /// The slices come out ascending by `(row, col_begin)` and never overlap, which
 /// `blocks_cover` relies on: `spans` is ascending by row, then column, and
@@ -76,7 +77,11 @@ pub fn selected_block_rows(
     shape: SelectionShape,
     to_screen: impl Fn(usize) -> Option<usize>,
 ) -> Vec<SelectedBlockRow> {
-    if spans.is_empty() || selection.is_none() {
+    // A selection of one cell is a press that has not crossed a cell boundary:
+    // release collapses it, as for ordinary text, so it paints as the one cell
+    // and does not claim a block.
+    let one_cell = selection.is_some_and(|(c0, r0, c1, r1)| (c0, r0) == (c1, r1));
+    if spans.is_empty() || selection.is_none() || one_cell {
         return Vec::new();
     }
     // The snapshot row a slice is on and its block's top row, which may be
@@ -193,7 +198,7 @@ mod tests {
 
     #[test]
     fn a_linear_selection_on_the_top_row_covers_the_whole_block() {
-        let got = rows(&block(), Some((9, 0, 9, 0)), SelectionShape::Linear);
+        let got = rows(&block(), Some((9, 0, 10, 0)), SelectionShape::Linear);
         assert_eq!(got, vec![(0, 4, 9), (1, 4, 9)]);
     }
 
@@ -231,7 +236,7 @@ mod tests {
         let mut spans = block();
         spans.push(span(10, 15, 0, 4));
         spans.push(span(11, 15, 1, 4));
-        let got = rows(&spans, Some((16, 1, 16, 1)), SelectionShape::Linear);
+        let got = rows(&spans, Some((16, 1, 17, 1)), SelectionShape::Linear);
         assert_eq!(got, vec![(0, 15, 18), (1, 15, 18)]);
     }
 
@@ -356,11 +361,38 @@ mod tests {
         let got = selected_block_rows(
             &spans,
             RowNumber::new(11),
-            Some((5, 0, 5, 0)),
+            Some((5, 0, 6, 0)),
             SelectionShape::Linear,
             Some,
         );
         assert_eq!(got.len(), 1);
         assert!(got[0].covers(0, 4) && got[0].covers(0, 9) && !got[0].covers(0, 10));
+    }
+
+    #[test]
+    fn a_press_that_has_not_left_its_cell_claims_no_block() {
+        // One cell on the block's top row, on its lower row, and as a
+        // rectangle: all a press, which release collapses.
+        for (selection, shape) in [
+            ((5, 0, 5, 0), SelectionShape::Linear),
+            ((5, 1, 5, 1), SelectionShape::Linear),
+            ((5, 1, 5, 1), SelectionShape::Block),
+        ] {
+            assert_eq!(rows(&block(), Some(selection), shape), NONE);
+        }
+    }
+
+    #[test]
+    fn crossing_one_cell_boundary_inside_the_block_claims_all_of_it() {
+        // Along a row, and down to the cell below.
+        let whole = vec![(0, 4, 9), (1, 4, 9)];
+        assert_eq!(
+            rows(&block(), Some((5, 0, 6, 0)), SelectionShape::Linear),
+            whole
+        );
+        assert_eq!(
+            rows(&block(), Some((5, 0, 5, 1)), SelectionShape::Block),
+            whole
+        );
     }
 }
