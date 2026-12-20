@@ -138,6 +138,7 @@ tracing = "0.1.44"
 tracing-appender = "0.2.5"
 tracing-log = "0.2.0"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "parking_lot"] }
+twox-hash = { version = "2.1.5", default-features = false, features = ["alloc", "xxhash3_128", "xxhash3_64"] }
 # Held on the 1.13 line: its Unicode version must equal the width tables'
 # (`freminal-common/src/buffer_states/unicode_cells/tables.rs`), which follow
 # the version kitty's text-sizing spec names (Unicode 17). 1.14 moves to

@@ -2744,6 +2744,43 @@ listed below.
   - Malformed headers and operations are rejected.
   - Property tests with random edits.
   - The fuzz target runs in `fuzz-replay`.
+- **Done (2026-12-19).** `file_transfer/rsync.rs`, pure, written from the spec and R102.29:
+  - `SignatureWriter` and `SignatureParser`: the parser takes any split and requires each entry's
+    index to equal its position, which is stricter than the spec needs and keeps the table at
+    20 bytes per entry.
+  - `DeltaGenerator`: rolling weak hash confirmed by XXH3-64; consecutive matches become
+    `BlockRange`; literal runs are capped at 64 KiB per `Data`; the final `Hash` is the XXH3-128
+    digest, big-endian.
+  - `DeltaApplier`: streams `Data`, checks block indices against the old file, enforces
+    R102.38's copy bound, and checks `Hash` at `finish`.
+
+  Each `fill`/`feed` stops after about 1 MiB of work, because one `BlockRange` can name the whole
+  old file; the caller resumes a paused copy. `twox-hash = "2.1.5"` (`alloc`, `xxhash3_64`,
+  `xxhash3_128`) was already in the graph through `lz4_flex`, so only its features change. The
+  fuzz target `rsync_delta` has six seeds and runs in `fuzz-replay`. The fuzz crate now enables
+  `test-utils` on the emulator to reach the module. There are 45 unit tests, including proptest
+  edits and the R102.38 amplification and boundary tests. Callgrind is unchanged from 102.12.
+  The module carries `expect(dead_code, reason = "TODO(102.14) ...")`.
+- **R102.38 — rsync caps (maintainer ruling, 2026-12-19) (differs from kitty).** Only what is
+  held in memory is capped (Q102.5): a received signature is capped at
+  `MAX_FT_RSYNC_STREAM_BYTES` (64 MiB). A delta is streamed and has no total byte cap: `Data`
+  payloads go to the output as they arrive. Its output is bounded instead: the bytes copied from
+  the old file (`Block` and `BlockRange`) may not exceed
+  `FT_RSYNC_COPY_BASIS_MULTIPLE` (16) × the old file's size + `FT_RSYNC_COPY_ALLOWANCE`
+  (64 MiB) + the literal bytes received, with saturating arithmetic. A copy that would cross it
+  fails that file with `EINVAL`, and the session's other files are unaffected. Plain data is
+  written 1:1 with what arrives and zlib by at most about 1,000:1, but one 13-byte `BlockRange`
+  can copy the whole old file, as often as it is repeated. Evidence from kitty 0.51.1:
+  - the kitten never sends `sz` on a send-direction `file` command (`kittens/transfer/send.go`,
+    `metadata_command`, lines 652–667), so there is no declared size to cap at;
+  - kitty bounds nothing: rsync output, plain data and inflated zlib are written without a size
+    check (`kitty/file_transmission.py` `DestFile.write_data` and `PatchFile.write`;
+    `kittens/transfer/algorithm.c` `apply_op`), and a block past the end of the old file is not
+    even rejected;
+  - its generator merges only consecutive ascending indices into a `BlockRange` and repeats a
+    matched block as a separate op (`tools/rsync/algorithm.go`), so a legitimate delta of
+    repetitive content copies beyond the old file. A multiple of its size alone would refuse
+    those, hence the multiple and the allowance.
 
 ### 102.14 — Send direction: rsync wiring
 
@@ -2831,7 +2868,9 @@ listed below.
     protocols", with the deviations (including R102.37).
   - The user docs page covering the policy, the password, where files may go, the overwrite
     rule and which permission bits are kept (R102.37: setuid and setgid are dropped)
-    (`freminal-user-docs` decides which page).
+    (`freminal-user-docs` decides which page). It also states R102.38's effect: a file whose
+    delta would copy far more than the old file holds (a pathologically repetitive file sent
+    with `--transmit-deltas`) fails, and sending it again without deltas works.
   - A `changelog.d/` fragment.
   - Then `vt check`, `lint-markdown`, `changelog check` and `site-data`.
 

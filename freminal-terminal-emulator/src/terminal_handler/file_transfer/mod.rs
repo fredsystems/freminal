@@ -29,6 +29,16 @@
 
 mod bypass;
 mod fs_write;
+// Visible outside the crate only to the fuzz harness (through `test-utils`);
+// the receive and send halves that call it are wired by a later change.
+#[cfg_attr(
+    not(any(test, feature = "test-utils")),
+    expect(
+        dead_code,
+        reason = "TODO(102.14): the rsync halves are not wired in yet"
+    )
+)]
+pub mod rsync;
 mod send;
 mod session;
 

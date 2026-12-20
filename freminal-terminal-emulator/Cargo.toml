@@ -36,6 +36,7 @@ tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+twox-hash.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["fs", "hostname", "mman", "signal", "term", "user"] }
