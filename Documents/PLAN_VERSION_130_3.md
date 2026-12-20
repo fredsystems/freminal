@@ -5171,6 +5171,26 @@ is fixed or becomes a scheduled `102.CN` entry.
     bounds the bytes charged (path text and fixed per-entry and per-name costs); allocator and
     spare capacity come on top. No code change unless one is trivial. *Scheduling:* this task. *Done
     (2026-12-20):* wording only.
+  - **102.C64 — Final review of the second-review fixes (R1–R7, none blocking).** *R1:* the C61
+    test fails the first read, when nothing is charged yet, so deleting the frame's refund still
+    passes; let the fault fire after a number of successful reads and assert the held budget, no
+    pending names, and the failed root. *R2:* a doc link still names `replace_with_hard_link`;
+    point it at `stage_hard_link` and `land_staged_link`. *R3:* the same-file guard in
+    `land_staged_link` cannot be reached from `make_hard_links` (its dedup and own-target check
+    come first); say it is defensive and unit-test it directly. *R4:* test a column after
+    non-ASCII text. *R5 (layouts):* `LayoutError::Parse` still keeps `toml::de::Error` with its
+    source line, and a layout's `env` values can hold secrets; render it as C62 does. *R6:* a
+    missing blank line between tests. *R7:* the `make_hard_links` doc gives the old reason for
+    the dedup. *Scheduling:* this task.
+  - **102.C65 — Parse messages quote the failing key's own value (R5; maintainer).** serde's
+    and toml's messages quote the value that failed (``unknown variant `bogus` ``), so a password
+    typed into the wrong key would be shown in the error. Only the password key's own message is
+    fixed (C62). *Scheduling:* decided by Q102.13.
+  - **Q102.13 — Redact every value in config parse messages? (maintainer).** *Recommendation:*
+    no. The quoted value is what makes the message useful, the message is shown only to the
+    user locally (stderr, the log, a toast), and the password key itself never echoes. If the
+    maintainer wants it, replace quoted values in the message with a fixed marker (C65, this
+    task).
   - **Q102.11 — Cap on queued session replies (CodeRabbit 4995004036; maintainer).** After
     consent, a client that stops reading and keeps sending duplicate `fid`s (send) or refused
     data requests (receive) grows `SessionReplies` without limit, about one byte per byte
