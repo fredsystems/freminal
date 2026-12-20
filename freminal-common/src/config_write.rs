@@ -1,0 +1,219 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! Writing the config file, and who may read it afterwards.
+//!
+//! On Unix a config file that is created is readable by its owner alone, and
+//! an existing one is made so when what is being saved holds the file-transfer
+//! bypass password. The mode is never changed through a symbolic link (a
+//! config linked into a read-only store is left as it is) and never fails the
+//! save: a mode that cannot be changed is logged by error kind and the write
+//! stands. Elsewhere the file is written as by [`std::fs::write`].
+
+use std::io;
+use std::path::Path;
+
+/// What the config being saved holds, as far as who may read the file goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigContents {
+    /// A password (a non-empty `kitty_file_transfer_password`): an existing
+    /// file is made readable by its owner alone.
+    HoldsPassword,
+    /// No password: an existing file keeps its mode.
+    NoPassword,
+}
+
+/// Write `text` to the config file at `target`, creating it if need be.
+///
+/// # Errors
+///
+/// The error of creating or writing the file. A failure to set its mode is
+/// not an error.
+pub fn write_config_file(target: &Path, text: &str, contents: ConfigContents) -> io::Result<()> {
+    write_with_mode(target, text, contents)
+}
+
+#[cfg(not(unix))]
+fn write_with_mode(target: &Path, text: &str, _contents: ConfigContents) -> io::Result<()> {
+    std::fs::write(target, text)
+}
+
+/// What is at the config path before it is written.
+#[cfg(unix)]
+enum Existing {
+    /// Nothing: the write creates the file.
+    Missing,
+    /// A symbolic link, followed by the write and never by a mode change.
+    Link,
+    /// Something that is not a link.
+    Present,
+}
+
+#[cfg(unix)]
+fn write_with_mode(target: &Path, text: &str, contents: ConfigContents) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let existing = match std::fs::symlink_metadata(target) {
+        Ok(meta) if meta.file_type().is_symlink() => Existing::Link,
+        Ok(_) => Existing::Present,
+        Err(_) => Existing::Missing,
+    };
+    // The mode applies only to a file this creates: an existing file keeps its
+    // own unless it is tightened below.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(target)?;
+    // Tightened before the password is written, so the text never sits in a
+    // file others can read; the truncating open has already emptied it.
+    if matches!(existing, Existing::Present) && contents == ConfigContents::HoldsPassword {
+        tighten(&file, target);
+    }
+    file.write_all(text.as_bytes())?;
+    Ok(())
+}
+
+/// Make the open `file`, found at `target` before it was opened, readable by
+/// its owner alone, if it is still the regular file that was there.
+///
+/// The mode is set on the handle, never by path, so it cannot follow a link.
+/// Between the check before the open and the open itself a process running as
+/// the same user could put a link at `target`; the handle would then be the
+/// link's target. That is compared here (device and inode of the handle
+/// against what is at the path now), which narrows the window to the
+/// comparison; a process that can win it already has the access to the
+/// config that the mode is there to keep from other users.
+#[cfg(unix)]
+fn tighten(file: &std::fs::File, target: &Path) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let still_that_file = match (file.metadata(), std::fs::symlink_metadata(target)) {
+        (Ok(opened), Ok(path)) => {
+            opened.is_file()
+                && !path.file_type().is_symlink()
+                && opened.dev() == path.dev()
+                && opened.ino() == path.ino()
+        }
+        _ => false,
+    };
+    if !still_that_file {
+        tracing::debug!("config file mode left as it is: the path is not the file written");
+        return;
+    }
+    if let Err(error) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+        tracing::debug!("config file mode not changed: {:?}", error.kind());
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use super::*;
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o7777
+    }
+
+    fn set_mode(path: &Path, bits: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).expect("chmod");
+    }
+
+    #[test]
+    fn a_new_file_is_readable_by_its_owner_alone() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+
+        write_config_file(&path, "a = 1\n", ConfigContents::NoPassword).expect("write");
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "a = 1\n");
+
+        let other = dir.path().join("with-password.toml");
+        write_config_file(&other, "a = 1\n", ConfigContents::HoldsPassword).expect("write");
+        assert_eq!(mode(&other), 0o600);
+    }
+
+    #[test]
+    fn an_existing_file_saved_without_a_password_keeps_its_mode() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "old = 1\n").expect("write");
+        set_mode(&path, 0o644);
+
+        write_config_file(&path, "new = 2\n", ConfigContents::NoPassword).expect("write");
+
+        assert_eq!(mode(&path), 0o644);
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "new = 2\n");
+    }
+
+    #[test]
+    fn an_existing_file_saved_with_a_password_becomes_readable_by_its_owner_alone() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "old = 1\n").expect("write");
+        set_mode(&path, 0o644);
+
+        write_config_file(&path, "new = 2\n", ConfigContents::HoldsPassword).expect("write");
+
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "new = 2\n");
+    }
+
+    #[test]
+    fn a_config_that_is_a_link_keeps_its_targets_mode_and_the_save_succeeds() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let target = dir.path().join("real.toml");
+        let link = dir.path().join("config.toml");
+        std::fs::write(&target, "old = 1\n").expect("write");
+        set_mode(&target, 0o644);
+        symlink(&target, &link).expect("symlink");
+
+        write_config_file(&link, "new = 2\n", ConfigContents::HoldsPassword).expect("write");
+
+        assert_eq!(mode(&target), 0o644, "the target's mode is left alone");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .expect("metadata")
+                .file_type()
+                .is_symlink(),
+            "the link is still a link"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).expect("read"),
+            "new = 2\n",
+            "the write goes through the link as before"
+        );
+    }
+
+    #[test]
+    fn a_handle_that_is_not_what_is_at_the_path_is_not_tightened() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let real = dir.path().join("real.toml");
+        let other = dir.path().join("other.toml");
+        std::fs::write(&real, "").expect("write");
+        std::fs::write(&other, "").expect("write");
+        set_mode(&real, 0o644);
+        let handle = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&real)
+            .expect("open");
+
+        let other_before = mode(&other);
+
+        // The path now names a different file than the handle.
+        tighten(&handle, &other);
+
+        assert_eq!(mode(&real), 0o644, "the handle's file is left alone");
+        assert_eq!(mode(&other), other_before, "so is what the path names");
+    }
+}

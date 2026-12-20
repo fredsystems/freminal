@@ -5075,6 +5075,10 @@ is fixed or becomes a scheduled `102.CN` entry.
     an existing `0644` file without a password stays `0644`; with a password it becomes `0600`;
     a config path that is a symlink keeps its target's mode and the save succeeds.
     *Scheduling:* this task, after 102.C53.
+    *Done (2026-12-20):* `freminal-common/src/config_write.rs` (crate-private); the existing
+    file is tightened on its open handle after an identity check against the path, before the
+    text is written, so a password never sits in a file others can read. `save_config` is the
+    only writer of the config file. Changelog fragment `config-file-private.toml`.
   - **Q102.11 — Cap on queued session replies (CodeRabbit 4995004036; maintainer).** After
     consent, a client that stops reading and keeps sending duplicate `fid`s (send) or refused
     data requests (receive) grows `SessionReplies` without limit, about one byte per byte

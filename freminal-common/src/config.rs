@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::buffer_states::modes::theme::ColorScheme;
+use crate::config_write::{ConfigContents, write_config_file};
 use crate::keybindings::{BindingMap, KeyAction, KeyCombo};
 use crate::term_name::{TermPlatform, validate_term_name};
 use crate::themes;
@@ -2566,6 +2567,10 @@ pub fn config_layer_paths_with(
 /// The config is validated before writing so that invalid values are
 /// never persisted to disk.
 ///
+/// On Unix a new file is created readable by its owner alone, and an existing
+/// file is made so when `config` holds a file-transfer password; see
+/// `write_config_file`. A mode that cannot be set never fails the save.
+///
 /// # Errors
 ///
 /// Returns `ConfigError` if validation fails, serialization fails,
@@ -2591,7 +2596,12 @@ pub fn save_config(config: &Config, path: Option<&Path>) -> Result<(), ConfigErr
     let toml_str =
         toml::to_string_pretty(config).map_err(|e| ConfigError::Serialize(e.to_string()))?;
 
-    fs::write(&target, toml_str).map_err(|source| ConfigError::Write {
+    let contents = if config.security.kitty_file_transfer_password.is_some() {
+        ConfigContents::HoldsPassword
+    } else {
+        ConfigContents::NoPassword
+    };
+    write_config_file(&target, &toml_str, contents).map_err(|source| ConfigError::Write {
         path: target,
         source,
     })
@@ -5861,6 +5871,34 @@ path = "/tmp/my.frag"
         let mut cfg = Config::default();
         cfg.logging.level = Some("debug".to_string());
         assert_eq!(cfg.file_log_level(), "debug");
+    }
+
+    // --- the mode save_config leaves the file with ---
+
+    #[cfg(unix)]
+    #[test]
+    fn save_config_makes_the_file_private_only_when_it_holds_a_password() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode =
+            |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o7777;
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "").expect("write");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod");
+
+        save_config(&Config::default(), Some(&path)).expect("save");
+        assert_eq!(mode(&path), 0o644, "no password: the mode is kept");
+
+        let mut with_password = Config::default();
+        with_password.security.kitty_file_transfer_password =
+            FileTransferPassword::new("s3cret".to_owned());
+        save_config(&with_password, Some(&path)).expect("save");
+        assert_eq!(mode(&path), 0o600, "a password: owner only");
+
+        let fresh = dir.path().join("fresh.toml");
+        save_config(&Config::default(), Some(&fresh)).expect("save");
+        assert_eq!(mode(&fresh), 0o600, "a new file is owner only");
     }
 
     // --- save_config / load_config with explicit path ---
