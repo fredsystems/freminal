@@ -94,7 +94,7 @@ harfrust = "0.15.0"
 # no new version; the default hasher is unused.
 hashbrown = { version = "0.17.2", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-libc = "0.2.191"
+libc = "0.2.192"
 log = "0.4.35"
 lz4_flex = "0.14.2"
 nix = "0.32.0"
@@ -126,7 +126,7 @@ schemars = "1.2.3"
 semver = "1.0.28"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-serial2 = "0.2.40"
+serial2 = "0.2.41"
 sha2 = "0.11.3"
 shared_library = "0.1.9"
 shell-words = "1.1.1"
@@ -170,6 +170,11 @@ wayland-backend = { version = "0.3.17", features = ["client_system", "dlopen"] }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "unstable"] }
 winapi = "0.3.9"
+# The one `windows-sys` version for the Windows FFI freminal controls: the
+# vendored `filedescriptor` and `portable-pty`, and the kitty graphics file and
+# shared-memory code. 0.101 is also the version `polling`, `dirs-sys`,
+# `os_pipe` and clap's `anstyle` crates already resolve.
+windows-sys = { version = "0.101.0", default-features = false }
 # default-features is off because winit's default `wayland-csd-adwaita` pulls
 # sctk-adwaita -> ab_glyph -> owned_ttf_parser -> ttf-parser (unmaintained,
 # RUSTSEC-2026-0192). The list below is winit 0.30's default set with

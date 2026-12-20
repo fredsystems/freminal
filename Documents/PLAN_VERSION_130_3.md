@@ -4934,6 +4934,10 @@ branch ride on that bump (R198.8 fixes the target versions for the task as a who
   `libc` 0.2.191 → 0.2.192 and `serial2` 0.2.40 → 0.2.41 (R198.7(a): dependencies of the
   vendored crates); update the duplicate-versions comment.
 - **Verification:** the suite, `cargo deny check`, `check-windows`, `check-macos`.
+- **Done (2026-12-20).** `windows-sys` 0.101.0 added (no user yet); `libc` 0.2.192 and
+  `serial2` 0.2.41 in `Cargo.lock` and `fuzz/Cargo.lock`. The duplicate-versions comment is
+  unchanged: 0.101 was already in the graph. Suite, clippy, `cargo deny check`,
+  `check-windows` and `check-macos` green.
 
 ### 198.4 — Vendor `filedescriptor`: plain import
 
