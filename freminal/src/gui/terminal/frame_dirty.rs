@@ -392,27 +392,28 @@ impl CursorQuadRect {
     /// formula the quad builders anchor their geometry on, so the rect and the
     /// pixels cannot drift apart. The width is scaled by `x_scale` so a
     /// DECDWL/DECDHL row's magnified cursor is fully covered.
+    ///
+    /// `pane` is the viewport's `(width, height)` in the same pixels. Only
+    /// the part of the cursor inside the pane is drawn, so only that part is
+    /// damage: a magnified cursor at the right edge or a block reaching below
+    /// the last row would otherwise name pixels of the chrome or of the
+    /// sibling pane beside it.
     #[must_use]
-    pub(super) fn of(params: &CursorDrawParams, cell_width: u32, cell_height: u32) -> Self {
+    pub(super) fn of(
+        params: &CursorDrawParams,
+        cell_width: u32,
+        cell_height: u32,
+        pane: (f32, f32),
+    ) -> Self {
         let (x, y, width, height) = params.drawn_rect(cell_width, cell_height);
-        if x >= 0.0 && y >= 0.0 {
-            return Self {
-                x,
-                y,
-                width,
-                height,
-            };
-        }
-        // A block whose top rows are above the pane (or whose first columns
-        // are left of it) extends past the viewport. Only the part inside the
-        // pane is drawn, and only that part is damage: the rest would name
-        // pixels of the chrome around the pane.
         let (left, top) = (x.max(0.0), y.max(0.0));
+        let right = (x + width).min(pane.0);
+        let bottom = (y + height).min(pane.1);
         Self {
             x: left,
             y: top,
-            width: (x + width - left).max(0.0),
-            height: (y + height - top).max(0.0),
+            width: (right - left).max(0.0),
+            height: (bottom - top).max(0.0),
         }
     }
 
@@ -429,8 +430,9 @@ impl CursorQuadRect {
         cell_width: u32,
         cell_height: u32,
         range: CursorVertRange,
+        pane: (f32, f32),
     ) -> Option<Self> {
-        (range.len > 0).then(|| Self::of(params, cell_width, cell_height))
+        (range.len > 0).then(|| Self::of(params, cell_width, cell_height, pane))
     }
 
     /// This rect as the `(x, y, width, height)` tuple
@@ -5177,7 +5179,7 @@ mod evaluate_frame_dirty_state_tests {
         let params = quad_params(1.0);
         let (ox, oy) = params.pixel_origin(10, 20);
 
-        let rect = CursorQuadRect::of(&params, 10, 20);
+        let rect = CursorQuadRect::of(&params, 10, 20, WHOLE_SURFACE);
 
         assert_eq!(rect.x.to_bits(), ox.to_bits());
         assert_eq!(rect.y.to_bits(), oy.to_bits());
@@ -5191,7 +5193,7 @@ mod evaluate_frame_dirty_state_tests {
     /// rect covers the magnified cursor; the y extent is unaffected.
     #[test]
     fn cursor_quad_rect_of_doubles_x_origin_and_width_on_a_double_width_row() {
-        let rect = CursorQuadRect::of(&quad_params(2.0), 10, 20);
+        let rect = CursorQuadRect::of(&quad_params(2.0), 10, 20, WHOLE_SURFACE);
 
         assert_eq!(rect.x.to_bits(), 50.0_f32.to_bits());
         assert_eq!(rect.y.to_bits(), 25.0_f32.to_bits());
@@ -5232,15 +5234,43 @@ mod evaluate_frame_dirty_state_tests {
     #[test]
     fn cursor_quad_rect_of_a_block_cell_is_the_whole_block() {
         for at in [(0, 0), (3, 0), (0, 1), (2, 1)] {
-            let rect = CursorQuadRect::of(&block_params(at, 6.0), 10, 20);
+            let rect = CursorQuadRect::of(&block_params(at, 6.0), 10, 20, WHOLE_SURFACE);
             assert_eq!(rect.as_damage_cell(), (40.0, 120.0, 40.0, 40.0), "{at:?}");
         }
+    }
+
+    /// A pane too large for any test cursor to reach its edge.
+    const WHOLE_SURFACE: (f32, f32) = (f32::MAX, f32::MAX);
+
+    /// A cursor reaching past the pane's right or bottom edge damages only the
+    /// part inside it, so a split's sibling pane or the chrome beside it is
+    /// never named.
+    #[test]
+    fn cursor_quad_rect_of_a_block_past_the_pane_edges_is_clamped_to_them() {
+        // The block is x 40..80, y 120..160; the pane ends at 60 by 150.
+        let rect = CursorQuadRect::of(&block_params((0, 0), 6.0), 10, 20, (60.0, 150.0));
+        assert_eq!(rect.as_damage_cell(), (40.0, 120.0, 20.0, 30.0));
+        // Wholly past an edge it has no extent at all.
+        let beyond = CursorQuadRect::of(&block_params((0, 0), 6.0), 10, 20, (30.0, 150.0));
+        assert_eq!(beyond.as_damage_cell(), (40.0, 120.0, 0.0, 30.0));
+    }
+
+    /// The drawn rect is bounded the same way.
+    #[test]
+    fn a_drawn_cursor_rect_is_clamped_to_the_pane_too() {
+        let params = block_params((0, 0), 6.0);
+        let some = CursorVertRange { start: 0, len: 6 };
+        let rect = CursorQuadRect::drawn(&params, 10, 20, some, (60.0, 150.0));
+        assert_eq!(
+            rect.map(CursorQuadRect::as_damage_cell),
+            Some((40.0, 120.0, 20.0, 30.0))
+        );
     }
 
     /// A block whose top row is above the pane damages only the part inside it.
     #[test]
     fn cursor_quad_rect_of_a_block_partly_above_the_pane_is_clamped_to_it() {
-        let rect = CursorQuadRect::of(&block_params((0, 1), -1.0), 10, 20);
+        let rect = CursorQuadRect::of(&block_params((0, 1), -1.0), 10, 20, WHOLE_SURFACE);
         assert_eq!(rect.as_damage_cell(), (40.0, 0.0, 40.0, 20.0));
     }
 
@@ -5252,9 +5282,9 @@ mod evaluate_frame_dirty_state_tests {
         let mut cache = PaneRenderCache::new();
         let range = CursorVertRange { start: 0, len: 6 };
         let on_block = block_params((2, 1), 6.0);
-        cache.previous_cursor_quad = CursorQuadRect::drawn(&on_block, 10, 20, range);
+        cache.previous_cursor_quad = CursorQuadRect::drawn(&on_block, 10, 20, range, WHOLE_SURFACE);
 
-        let current = CursorQuadRect::of(&ordinary_params(1.0, 1.0), 10, 20);
+        let current = CursorQuadRect::of(&ordinary_params(1.0, 1.0), 10, 20, WHOLE_SURFACE);
         let damage = super::super::widget::cursor_only_damage(
             current,
             cache.previous_cursor_quad,
@@ -5285,7 +5315,7 @@ mod evaluate_frame_dirty_state_tests {
     #[test]
     fn damage_for_a_cursor_on_a_block_is_bounded_to_the_block() {
         use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
-        let rect = CursorQuadRect::of(&block_params((1, 0), 6.0), 10, 20);
+        let rect = CursorQuadRect::of(&block_params((1, 0), 6.0), 10, 20, WHOLE_SURFACE);
         let damage = super::super::widget::cursor_only_damage(rect, Some(rect), 0.0, 0.0, 800);
         let bounded =
             PaneDamageRect::from_cursor_cells(0.0, 0.0, 800, &[(40.0, 120.0, 40.0, 40.0)]);
@@ -5300,10 +5330,14 @@ mod evaluate_frame_dirty_state_tests {
         let mut params = block_params((0, 0), 6.0);
         let on = CursorVertRange { start: 0, len: 6 };
         let off = CursorVertRange { start: 0, len: 0 };
-        assert_eq!(CursorQuadRect::drawn(&params, 10, 20, off), None);
+        assert_eq!(
+            CursorQuadRect::drawn(&params, 10, 20, off, WHOLE_SURFACE),
+            None
+        );
         params.blink_on = CursorBlinkPhase::On;
         assert_eq!(
-            CursorQuadRect::drawn(&params, 10, 20, on).map(CursorQuadRect::as_damage_cell),
+            CursorQuadRect::drawn(&params, 10, 20, on, WHOLE_SURFACE)
+                .map(CursorQuadRect::as_damage_cell),
             Some((40.0, 120.0, 40.0, 40.0))
         );
     }
@@ -5315,10 +5349,13 @@ mod evaluate_frame_dirty_state_tests {
         let none = CursorVertRange { start: 7, len: 0 };
         let some = CursorVertRange { start: 7, len: 6 };
 
-        assert_eq!(CursorQuadRect::drawn(&params, 10, 20, none), None);
         assert_eq!(
-            CursorQuadRect::drawn(&params, 10, 20, some),
-            Some(CursorQuadRect::of(&params, 10, 20))
+            CursorQuadRect::drawn(&params, 10, 20, none, WHOLE_SURFACE),
+            None
+        );
+        assert_eq!(
+            CursorQuadRect::drawn(&params, 10, 20, some, WHOLE_SURFACE),
+            Some(CursorQuadRect::of(&params, 10, 20, WHOLE_SURFACE))
         );
     }
 
@@ -5568,7 +5605,7 @@ mod evaluate_frame_dirty_state_tests {
             block: None,
             extras: Vec::new(),
         };
-        CursorQuadRect::of(&params, 10, 20)
+        CursorQuadRect::of(&params, 10, 20, WHOLE_SURFACE)
     }
 
     /// A fold above the cursor shortens the rendered window, so the cursor is

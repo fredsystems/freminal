@@ -4294,6 +4294,8 @@ impl FreminalTerminalWidget {
             // block and so cannot see this local binding.
             let (vp_left_px, vp_top_px, fb_height_px) =
                 viewport_framebuffer_geometry(ui, terminal_rect, ppp);
+            // The viewport's own size, which bounds every cursor damage rect.
+            let pane_px = (terminal_rect.width() * ppp, terminal_rect.height() * ppp);
 
             // Avoiding the multi-pane fan-out: this pane's own
             // rect, so a full rebuild below can report bounded damage
@@ -4384,7 +4386,7 @@ impl FreminalTerminalWidget {
                 // what they draw changed: an unchanged extra is already
                 // correct on screen.
                 cache.last_frame_cursor_damage = cursor_only_damage_with_extras(
-                    CursorQuadRect::of(&cursor_draw, cell_w, cell_h),
+                    CursorQuadRect::of(&cursor_draw, cell_w, cell_h, pane_px),
                     cache.previous_cursor_quad,
                     ExtraQuads::changed_since(
                         &extra_quads,
@@ -4415,7 +4417,7 @@ impl FreminalTerminalWidget {
                     patch_cursor_only_deco_verts(&mut rs.deco_verts, range, &cursor_verts);
                 rs.cursor_vert_range = Some(patched);
                 drop(rs);
-                drawn_quad = CursorQuadRect::drawn(&cursor_draw, cell_w, cell_h, patched);
+                drawn_quad = CursorQuadRect::drawn(&cursor_draw, cell_w, cell_h, patched, pane_px);
             } else if let Some(full_rebuild_damage) = full_rebuild {
                 // Full rebuild path: the whole pane changed, so the frame
                 // must clear + present fully -- or, when the change is
@@ -4699,6 +4701,7 @@ impl FreminalTerminalWidget {
                         screen_inversion: snap.screen_inversion,
                         // With nothing recoloured the pass is unchanged.
                         extra_text: (!extra_text.is_empty()).then_some(&extra_text),
+                        term_width_cols: snap.term_width,
                     };
                     build_foreground_instances(
                         &rendered_shaped_lines,
@@ -4753,7 +4756,8 @@ impl FreminalTerminalWidget {
                         selected_pixels,
                     );
                     rs_ref.cursor_vert_range = Some(cursor_range);
-                    drawn_quad = CursorQuadRect::drawn(&cursor_draw, cell_w, cell_h, cursor_range);
+                    drawn_quad =
+                        CursorQuadRect::drawn(&cursor_draw, cell_w, cell_h, cursor_range, pane_px);
                     rs_ref.cell_width_px = f32::approx_from(cell_w).unwrap_or(0.0);
                     rs_ref.cell_height_px = f32::approx_from(cell_h).unwrap_or(0.0);
                     rs_ref.bg_opacity = bg_opacity;
@@ -8604,6 +8608,9 @@ mod build_bounded_damage_tests {
 
 #[cfg(all(test, target_os = "linux", feature = "gl-pixel"))]
 mod cursor_trail_pixel_harness_tests;
+
+#[cfg(test)]
+mod text_sizing_page_damage_tests;
 
 #[cfg(test)]
 mod cursor_only_damage_tests {

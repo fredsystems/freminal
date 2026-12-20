@@ -114,6 +114,8 @@ pub(super) struct BlockFrame {
     cell_height: f32,
     /// How many columns the block covers on this row.
     columns: usize,
+    /// The right edge of the pane in pixels; nothing is drawn past it.
+    viewport_right: f32,
 }
 
 /// What [`BlockFrame::new`] needs about the run, the font and the row.
@@ -131,6 +133,8 @@ pub(super) struct BlockInputs {
     pub ascent: f32,
     /// The base font's pixels per em.
     pub base_ppem: f32,
+    /// The right edge of the pane in pixels, or `f32::MAX` when it is not known.
+    pub viewport_right: f32,
 }
 
 /// The share of the area's width or height before the area: `0` for left or
@@ -169,6 +173,7 @@ impl BlockFrame {
             cell_height,
             ascent,
             base_ppem,
+            viewport_right,
         } = *inputs;
         let sizing = block.placement.sizing;
         let scale = f32::from(sizing.scale.get());
@@ -226,6 +231,7 @@ impl BlockFrame {
             cell_width,
             cell_height,
             columns,
+            viewport_right,
         }
     }
 
@@ -263,6 +269,11 @@ pub(super) fn emit_block_pass(
     colors: &ResolvedColors,
 ) {
     let (atlas, font_manager) = surroundings;
+    let viewport_right = if opts.term_width_cols == 0 {
+        f32::MAX
+    } else {
+        gl_f32(opts.term_width_cols) * gl_f32_u32(font_manager.cell_width())
+    };
     for (row_idx, line) in shaped_lines.iter().enumerate() {
         let row_params =
             RowGlyphParams::new(line.line_width, gl_f32_u32(cell_height), row_idx, ascent);
@@ -283,6 +294,7 @@ pub(super) fn emit_block_pass(
                     row_text,
                     opts,
                     colors,
+                    viewport_right,
                 },
             );
         }
@@ -299,6 +311,8 @@ pub(super) struct BlockStyle<'a> {
     pub opts: &'a FgRenderOptions<'a>,
     /// The resolved palette.
     pub colors: &'a ResolvedColors,
+    /// The right edge of the pane in pixels, or `f32::MAX` when not known.
+    pub viewport_right: f32,
 }
 
 /// Emit one row's slice of a block run, coloured cell by cell as ordinary text
@@ -344,7 +358,13 @@ fn emit_block_row(
         }
         None => normal_fg,
     };
-    emit_block_run(instances, run, block, surroundings, &fg_at);
+    emit_block_run(
+        instances,
+        run,
+        block,
+        surroundings,
+        (&fg_at, style.viewport_right),
+    );
 }
 
 /// Emit one row's slice of a block run: one instance per glyph that reaches
@@ -357,7 +377,7 @@ fn emit_block_run(
     run: &ShapedRun,
     block: ShapedBlock,
     surroundings: (&mut GlyphAtlas, &FontManager, &RowGlyphParams),
-    fg_at: &dyn Fn(usize) -> [f32; 4],
+    (fg_at, viewport_right): (&dyn Fn(usize) -> [f32; 4], f32),
 ) {
     let (atlas, font_manager, row_params) = surroundings;
     let [cell_top, cell_bottom] = row_params.cell_y_range;
@@ -368,6 +388,7 @@ fn emit_block_run(
         cell_height: cell_bottom - cell_top,
         ascent: row_params.baseline_y - cell_top,
         base_ppem: font_manager.rasterization_ppem(),
+        viewport_right,
     });
     for glyph in &run.glyphs {
         let pen = frame.pen_x(glyph.x_px);
@@ -549,7 +570,9 @@ fn push_clipped(
     }
 
     let min_x = frame.left * row_params.x_scale;
-    let max_x = (frame.left + frame.width) * row_params.x_scale;
+    // A double-width row doubles the block's extent, which can pass the pane's
+    // right edge; the pane is the limit, as the row's damage rect is.
+    let max_x = ((frame.left + frame.width) * row_params.x_scale).min(frame.viewport_right);
     let [min_y, max_y] = row_params.cell_y_range;
     let x0 = x.max(min_x);
     let x1 = (x + width).min(max_x);
@@ -648,6 +671,7 @@ mod tests {
             cell_height: CELL.1,
             ascent: CELL.2,
             base_ppem: CELL.3,
+            viewport_right: f32::MAX,
         })
     }
 
@@ -956,6 +980,45 @@ mod tests {
             pushed(&quad(0.0, -15.0, 10.0, 10.0), 0.0, &f),
             Vec::<f32>::new()
         );
+    }
+
+    #[test]
+    fn a_double_width_row_does_not_double_a_block_past_the_pane() {
+        // A one-row block over x 20..40, on a row drawn twice as wide: its
+        // extent is 40..80, but the pane ends at 60.
+        let mut f = frame(plain(1), 0, 2, 1);
+        f.viewport_right = 60.0;
+        let mut params = row(0.0);
+        params.x_scale = 2.0;
+        let mut out = Vec::new();
+        push_clipped(
+            &mut out,
+            &quad(20.0, 0.0, 20.0, 20.0),
+            &|_| [1.0; 4],
+            &f,
+            &params,
+        );
+        assert_eq!(out.len(), 13);
+        assert!(near(out[0], 40.0) && near(out[0] + out[2], 60.0), "{out:?}");
+        // The texture is cut where the quad is, not squeezed.
+        assert!(near(out[4], 0.0) && near(out[6], 0.5), "{out:?}");
+
+        let beyond = frame_with_viewport(plain(1), 2, 30.0);
+        let mut none = Vec::new();
+        push_clipped(
+            &mut none,
+            &quad(20.0, 0.0, 20.0, 20.0),
+            &|_| [1.0; 4],
+            &beyond,
+            &params,
+        );
+        assert_eq!(none, Vec::<f32>::new(), "wholly past the pane");
+    }
+
+    fn frame_with_viewport(sizing: TextSizing, col_start: usize, right: f32) -> BlockFrame {
+        let mut f = frame(sizing, 0, col_start, 1);
+        f.viewport_right = right;
+        f
     }
 
     #[test]
@@ -1440,6 +1503,41 @@ mod tests {
                     "column 5 selected"
                 );
             }
+        }
+
+        #[test]
+        fn a_block_is_not_drawn_past_the_right_edge_of_the_pane() {
+            let cell_w = f32::from(
+                u16::try_from(
+                    FontManager::new_for_tests(&Config::default(), 1.0)
+                        .unwrap()
+                        .cell_width(),
+                )
+                .unwrap(),
+            );
+            let right_edges = |cols| -> Vec<f32> {
+                solid_block(&FgRenderOptions {
+                    term_width_cols: cols,
+                    ..FgRenderOptions::all_visible(None)
+                })
+                .iter()
+                .flatten()
+                .map(|i| i[0] + i[2])
+                .collect()
+            };
+            // The block covers columns 4 and 5, so it ends at column 6.
+            assert!(
+                right_edges(0).iter().all(|e| super::near(*e, 6.0 * cell_w)),
+                "an unknown width bounds nothing"
+            );
+            let cut = right_edges(5);
+            assert_eq!(cut.len(), 2, "a slice for each row");
+            assert!(cut.iter().all(|e| super::near(*e, 5.0 * cell_w)), "{cut:?}");
+            assert_eq!(
+                right_edges(4),
+                Vec::<f32>::new(),
+                "a block wholly past the edge draws nothing"
+            );
         }
 
         #[test]

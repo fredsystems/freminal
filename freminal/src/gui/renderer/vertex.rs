@@ -264,6 +264,11 @@ pub struct FgRenderOptions<'a> {
     /// impose on the cells under them, or `None` when no extra recolours any
     /// text. `None` leaves every instance exactly as it is without extras.
     pub extra_text: Option<&'a ExtraCursorTextOverrides>,
+    /// The pane's width in columns, which bounds what a text sizing block may
+    /// draw on a double-width row (its cells are twice as wide there, so a
+    /// block in the right half would otherwise reach past the pane). `0` means
+    /// the width is not known and nothing is bounded.
+    pub term_width_cols: usize,
 }
 
 impl FgRenderOptions<'_> {
@@ -279,6 +284,7 @@ impl FgRenderOptions<'_> {
             text_blink_fast_visible: true,
             screen_inversion: ScreenInversion::Normal,
             extra_text: None,
+            term_width_cols: 0,
         }
     }
 }
@@ -3286,6 +3292,11 @@ mod tests {
             let held = atlas.entry_uv_rects();
             let (chunks, rest) = instances.as_chunks::<FG_INSTANCE_FLOATS>();
             assert_eq!(rest, [] as [f32; 0]);
+            // A pass that drew nothing would satisfy every check below.
+            assert!(
+                !chunks.is_empty(),
+                "frame {frame}: the pinned pass drew nothing"
+            );
             for (n, i) in chunks.iter().enumerate() {
                 let own = &i[4..8];
                 assert!(
