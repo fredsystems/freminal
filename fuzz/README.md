@@ -111,8 +111,8 @@ fuzz/
   working corpus (the first directory on the libFuzzer command line), never
   here.
 - **`dict/`** holds libFuzzer dictionaries: lists of tokens (escape-sequence
-  introducers, CSI/OSC/DCS/APC openers, sixel and kitty-graphics keys, wide and
-  combining UTF-8) that libFuzzer splices into inputs, so a run does not have
+  introducers, CSI/OSC/DCS/APC openers, sixel and kitty-graphics keys, OSC 66
+  text-sizing keys, wide and combining UTF-8) that libFuzzer splices into inputs, so a run does not have
   to rediscover `ESC [ ? 1 0 4 9 h` byte by byte. `xtask` passes
   `-dict=<repo>/fuzz/dict/<file>` to every `fuzz` and `fuzz-smoke` run (and so
   to the nightly job) for the targets that have one. `ansi_parser` and

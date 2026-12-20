@@ -15,6 +15,7 @@ use crate::buffer_states::{
     pointer_shape::PointerShapeOp,
     program_status::ProgramStatusCommand,
     progress::ProgressUpdate,
+    text_sizing::{TextSizing, TextSizingText},
     url::Url,
     window_manipulation::{Osc52Payload, Osc52Selection},
 };
@@ -120,9 +121,8 @@ pub enum OscTarget {
     /// OSC 22 — kitty pointer shapes: set, push, pop and query the pointer
     /// (mouse cursor) shape.  Only a query is answered.
     PointerShape,
-    /// OSC 66 — Konsole/zsh color-scheme notification (one-way; no response).
-    /// Silently consumed.
-    ColorSchemeNotification,
+    /// OSC 66 — kitty text sizing: `OSC 66 ; metadata ; text ST`.
+    TextSizing,
     /// OSC 9 — iTerm2/WezTerm desktop notification.  The entire payload after
     /// `9;` is the notification body; there is no separate title.  One-way,
     /// fire-and-forget.
@@ -200,7 +200,7 @@ impl From<&AnsiOscToken> for OscTarget {
             AnsiOscToken::OscValue(code @ 10..=19) => Self::DynamicColors(*code),
             AnsiOscToken::OscValue(22) => Self::PointerShape,
             AnsiOscToken::OscValue(52) => Self::Clipboard,
-            AnsiOscToken::OscValue(66) => Self::ColorSchemeNotification,
+            AnsiOscToken::OscValue(66) => Self::TextSizing,
             AnsiOscToken::OscValue(104) => Self::ResetPaletteColor,
             AnsiOscToken::OscValue(code @ 110..=119) => Self::ResetDynamicColor(*code),
             AnsiOscToken::OscValue(133) => Self::Ftcs,
@@ -373,6 +373,10 @@ pub enum AnsiOscType {
     /// records consume it, and the one thing it can do there is remove
     /// `working` and `blocked` records, so it needs no trust.
     PromptStartSeen,
+    /// OSC 66 — a validated kitty text sizing sequence: its metadata and its
+    /// text. A sequence the parser rejects produces nothing. The text is
+    /// stream content, and [`TextSizingText`]'s `Debug` prints only its length.
+    TextSizing(TextSizing, TextSizingText),
     /// OSC 5113 — a kitty file-transfer command, parsed and validated.
     KittyFileTransfer(Box<FtCommand>),
     /// An OSC 5113 packet within its cap that is not a command: no recognised
@@ -466,6 +470,7 @@ impl std::fmt::Display for AnsiOscType {
             Self::ConEmuWorkingDirectory(path) => write!(f, "ConEmuWorkingDirectory({path:?})"),
             Self::ProgramStatus(command) => write!(f, "ProgramStatus({command})"),
             Self::PromptStartSeen => write!(f, "PromptStartSeen"),
+            Self::TextSizing(sizing, text) => write!(f, "TextSizing({sizing:?}, {}B)", text.len()),
             Self::KittyFileTransfer(command) => {
                 write!(f, "KittyFileTransfer({:?})", command.action)
             }
@@ -1089,10 +1094,10 @@ mod tests {
     }
 
     #[test]
-    fn osc_target_from_token_color_scheme_notification() {
+    fn osc_target_from_token_text_sizing() {
         assert_eq!(
             OscTarget::from(&AnsiOscToken::OscValue(66)),
-            OscTarget::ColorSchemeNotification
+            OscTarget::TextSizing
         );
     }
 
@@ -1377,6 +1382,16 @@ mod tests {
     #[test]
     fn display_ansi_osc_prompt_start_seen() {
         assert_eq!(AnsiOscType::PromptStartSeen.to_string(), "PromptStartSeen");
+    }
+
+    #[test]
+    fn display_and_debug_ansi_osc_text_sizing_omit_the_text() {
+        let text = TextSizingText::from_bytes(b"SECRETPAYLOAD").unwrap();
+        let osc = AnsiOscType::TextSizing(TextSizing::default(), text);
+        for shown in [osc.to_string(), format!("{osc:?}")] {
+            assert!(!shown.contains("SECRET"), "got: {shown}");
+            assert!(shown.contains("13"), "got: {shown}");
+        }
     }
 
     #[test]

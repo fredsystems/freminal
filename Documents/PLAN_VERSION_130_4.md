@@ -11,26 +11,40 @@ Tasks 142–145 (unscroll, DECCARA/DECSACE, colour control and the colour stack,
 shell-integration compatibility), 180 (tab groups) and 181 (shell prompt after Reset
 Terminal) moved here from v0.13.2 on 2026-12-14, when v0.13.2 was re-scoped. Task 189 and the
 kitty 1.0 watch (Tasks 190–192, TENTATIVE) were added on 2026-12-18 from the kitty re-audit.
+Task 193 (cluster-table reclamation) was added on 2026-12-19 from Task 104's review, and Task
+194 (pending-wrap cursor state) on 2026-12-20 from its final review.
+Task 199 (wakeable PTY reader) was added on 2026-12-20 from Task 197's review (197.C2).
+Task 200 (SGR decoration completion) was added on 2026-12-20 by the maintainer.
+Task 201 (program-status attention) was added on 2026-12-20 by the maintainer.
+Task 202 (kitty file transmission consent) was added on 2026-12-20 by the maintainer.
+Task 203 (triple-click line selection on wide words) was added on 2026-12-20 by the maintainer.
 Task 196 (OSC parser bulk terminator scan) was added on 2026-12-20 from Task 102's transfer
 benchmark (cleanup entry 102.C35).
 Every task is an enriched stub, decomposed at activation.
 
 ## Tasks
 
-| #   | Task                                  | Milestone | Scope | Status    | Depends on                         |
-| --- | ------------------------------------- | --------- | ----- | --------- | ---------------------------------- |
-| 142 | Unscroll (`CSI Ps + T`)               | v0.13.4   | M     | Planned   | 128                                |
-| 143 | DECCARA / DECSACE                     | v0.13.4   | M     | Planned   | 128, 140                           |
-| 144 | Color Control (OSC 21) & Colour Stack | v0.13.4   | L     | Planned   | 128, 129, 130, 132                 |
-| 145 | Kitty Shell-Integration Compatibility | v0.13.4   | M     | Planned   | 129; maintainer decision           |
-| 180 | Tab Groups and Tab Bar Revamp         | v0.13.4   | L     | Stub      | 97                                 |
-| 181 | Shell Prompt After Reset Terminal     | v0.13.4   | S     | Stub      | 170                                |
-| 105 | Kitty Drag & Drop (OSC 72)            | v0.13.4   | XL    | Planned   | 102, 133; windowing DnD capability |
-| 189 | Kitty Keyboard: Lock-State Bits       | v0.13.4   | S     | Stub      | 137; winit lock state              |
-| 190 | Kitty 1.0 Input Protocols             | v0.13.4   | L     | Tentative | kitty 1.0; 128–130, 141            |
-| 191 | Kitty 1.0 Text and Rendering          | v0.13.4   | XL    | Tentative | kitty 1.0; 104                     |
-| 192 | Kitty 1.0 Small Additions             | v0.13.4   | M     | Tentative | kitty 1.0; 105, 135                |
-| 196 | OSC Parser Bulk Terminator Scan       | v0.13.4   | M     | Stub      | 102                                |
+| #   | Task                                      | Milestone | Scope | Status    | Depends on                         |
+| --- | ----------------------------------------- | --------- | ----- | --------- | ---------------------------------- |
+| 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | Planned   | 128                                |
+| 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Planned   | 128, 140                           |
+| 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Planned   | 128, 129, 130, 132                 |
+| 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Planned   | 129; maintainer decision           |
+| 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Stub      | 97                                 |
+| 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Stub      | 170                                |
+| 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned   | 102, 133; windowing DnD capability |
+| 189 | Kitty Keyboard: Lock-State Bits           | v0.13.4   | S     | Stub      | 137; winit lock state              |
+| 199 | Wakeable PTY Reader                       | v0.13.4   | M     | Stub      | 197                                |
+| 200 | SGR Decoration Completion                 | v0.13.4   | L     | Stub      | 104, 140                           |
+| 201 | Program-Status Attention                  | v0.13.4   | M     | Stub      | 76, 186                            |
+| 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Stub      | 133, 146, 148, 187                 |
+| 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Stub      | 104                                |
+| 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative | kitty 1.0; 128–130, 141            |
+| 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative | kitty 1.0; 104                     |
+| 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative | kitty 1.0; 105, 135                |
+| 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | Stub      | 104                                |
+| 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Stub      | 104                                |
+| 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Stub      | 102                                |
 
 ---
 
@@ -286,6 +300,336 @@ stack's pins).
 
 ---
 
+## Task 193 — Cluster and Block-Text Table Reclamation (stub, v0.13.4)
+
+**Goal.** Free the entries of a pane's cluster table that no row uses any more, so a
+long session never runs out of room for grapheme clusters or text sizing block text. Added on
+2026-12-19 by maintainer ruling, from Task 104's review (104.19, finding R4; entry 104.C21).
+
+**Problem.**
+
+- The cluster table (`freminal-common/src/buffer_states/cluster_table.rs`) is append-only and
+  deduplicated by design: it never shrinks.
+- Every distinct multi-code-point cluster, and every distinct block text longer than an inline
+  cluster, stays counted for the life of the pane. Block text has its own 256 KiB budget
+  (`MAX_MULTICELL_TABLE_BYTES`), and the entry count is shared.
+- When the table is full the two kinds fail differently:
+  - an ordinary cluster falls back to U+FFFD;
+  - a block's text is dropped and the block vanishes.
+- A realistic trigger: a program that redraws a 20-byte `w≠0` clock every second runs out after
+  about 13 000 distinct texts (a few hours). Every mark attached to a long block also interns a
+  whole new copy of its text.
+- Task 104 documents the limit (the code comment on `intern_multicell`,
+  `KITTY_PROTOCOL_REFERENCE.md`'s text-sizing differences list, `docs/kitty-protocols.md`).
+
+**Where ids live** (any sweep has to see all of them):
+
+- live cells;
+- `CompactRow` bytes;
+- LZ4-compressed scrollback blocks;
+- `Arc` snapshots the GUI holds, which read the table through `ClusterTableView`;
+- saved cursor and other saved state.
+
+**Likely design: option (a), reference counts or a generation mark at the idle tick.**
+
+- Mark every id that a row on screen or in the scrollback uses, and free the rest.
+- Costs:
+  - A pass that decompresses all compressed scrollback (or a per-block id summary, written at
+    compression time, so the pass can skip decompression).
+  - A GUI snapshot epoch, so an id is not reused while a snapshot that names it is still
+    held.
+  - Id reuse must not change the meaning of a cell that survives the sweep.
+- It runs on the PTY thread's existing idle tick, and must add no per-cell cost to the
+  ordinary write path.
+
+**Recorded alternatives.**
+
+- (b) Block text in its own table, freed on RIS, ED 3 or empty scrollback. Simple, but it does
+  not help a long session, and it leaves ordinary clusters unchanged.
+- (c) A per-pane cap with an eviction policy for `w≠0` texts. This needs a decision on what an
+  evicted block shows.
+
+**Open questions (decide at activation).**
+
+- Whether the sweep frees ids eagerly or only when the table is near full.
+- Whether block text should fall back to something visible, as U+FFFD does for clusters, while
+  the budget is exhausted.
+- Benchmarks: the idle compaction and compression ticks (`freminal-bench-table`) gate the sweep.
+
+---
+
+## Task 194 — Pending-Wrap Cursor State (stub, v0.13.4)
+
+**Goal.** Keep "a wrap is pending" as cursor state of its own, separate from the cursor column,
+as xterm does, so freminal can tell a pending wrap at the right margin from a cursor moved to
+the column after it. Added on 2026-12-20 by maintainer ruling, from Task 104's final review
+(entry 104.C26).
+
+**Problem.** freminal stores a pending wrap as a column one past the line end: `x == width` at
+the screen edge, and `x == right + 1` at the right margin when DECLRMM is on. With DECLRMM on,
+`right + 1` is also an ordinary column that CUP, CHA and HPA can reach, so the two states
+collide. Two cases follow.
+
+1. **The column just after the right margin.** `Buffer::wrap_bounds_at`
+   (`freminal-buffer/src/buffer/attach.rs`) treats a cursor right of the right margin as
+   printing to the screen edge, following xterm's `dotext`
+   (`right = cur_col > rmargin ? last_col : rmargin`). At `x == right + 1` it must assume a
+   pending wrap and use the margin span. So `CSI ?69h`, `CSI 4;5s`, `CSI 1;6H`, `a` prints at
+   (1, 3) in freminal and at (0, 5) in xterm. The same holds for text sizing blocks.
+2. **VS16 or SARA AM at the start of a wrapped row.** `last_wrap_column` (`attach.rs`) finds
+   the previous cell at the end of a wrapped row by assuming the row's write ran to the
+   margin, because the buffer does not record where that write started. If a line started
+   right of the margin and ran to the screen edge before wrapping, a VS16 or SARA AM arriving
+   as the next row's first character misses its cell. The one-write path handles the same text.
+   The same-row case was fixed in Task 104.
+
+**Tests that pin the current behaviour** (reverse them when this lands):
+
+- `text_written_in_the_column_after_the_right_margin_wraps_as_a_pending_wrap_does` and
+  `a_block_written_in_the_column_after_the_right_margin_wraps_as_a_pending_wrap_does`
+  (`freminal-terminal-emulator/tests/text_sizing.rs`), for case 1.
+- `rep_after_a_text_only_widen_repeats_a_narrow_cell`
+  (`freminal-terminal-emulator/tests/unicode_cells_split_chunks.rs`), for case 1. A heart at
+  `right + 1` stays text-only under a later VS16.
+- Case 2 has no pinning test. This task adds a one-write against two-write test for it.
+- Related tests that must keep passing:
+  - `writing_right_of_the_right_margin_runs_to_the_screen_edge_then_wraps_to_the_left_margin`
+    (`freminal-buffer/src/buffer/reverse_wrap_tests.rs`);
+  - `a_variation_selector_right_of_the_right_margin_widens_the_cell_in_one_write_or_two`
+    (`unicode_cells_split_chunks.rs`).
+
+**Likely approach.**
+
+- A pending-wrap state on the cursor, as a named enum (not a `bool`, per
+  `freminal-state-representation`), set by a write that fills the line and cleared by every
+  cursor movement, as xterm's `do_wrap` flag is.
+- With the state, `wrap_bounds_at` uses `x > right` for a cursor that is not pending wrap.
+- For case 2, either a per-row record of the column a wrapped row ended at, or the pending-wrap
+  state carried to the continuation row's first write.
+- It touches every cursor and wrap path (CUP and friends, DECSC/DECRC, reverse wrap, DECAWM,
+  REP, resize and reflow, the alternate screen), so it is a cursor-model change, not text
+  sizing.
+
+**Open questions (decide at activation).**
+
+- Whether saved-cursor state (DECSC) carries the pending wrap, as xterm's does.
+- Whether the reverse-wrap modes (`?45`, `?1045`) need changes once the state is explicit.
+- Benchmarks: the text insert path and the cursor ops rows (`freminal-bench-table`).
+
+---
+
+## Task 199 — Wakeable PTY Reader (stub, v0.13.4)
+
+**Goal.** Closing a pane really hangs its terminal up, so nothing that holds the slave open
+outlives the pane with a working terminal, and the pane's reader thread always exits. Added on
+2026-12-20 (maintainer) from Task 197's review entry 197.C2. Depends on Task 197, whose
+teardown it completes.
+
+**The problem (found in Task 197).** Each pane's PTY reader thread
+(`run_terminal`, `freminal-terminal-emulator/src/io/pty.rs`) holds its own clone of the master
+descriptor and blocks in `read()`. It returns only when the child writes or every slave
+descriptor closes. So when the pane closes and the writer thread drops its master, the last
+master descriptor is still open and the kernel performs no hangup. Task 197 works around this by
+signalling: `SIGHUP` and `SIGCONT` to the foreground process group and the child, `SIGKILL` to
+the child after 5 s (`io/pane_teardown.rs`). A process outside the foreground group that
+ignores `SIGHUP` (a `nohup` or disowned job, a job under zsh `NO_HUP`) is not reached: it keeps
+a working terminal, where a real hangup would give it end of file or `EIO`, and the reader
+thread stays parked until it writes. Not a regression: the old newline-and-`VEOF` teardown left
+the same thread and process behind.
+
+**Design direction (decide details at activation).**
+
+- Make the reader wakeable: wait with `poll` on the master descriptor and a self-pipe (or an
+  equivalent such as an `eventfd`) that the writer thread signals at teardown. On the wake the
+  reader drops its clone, so the writer's drop of the master is the last close and the kernel
+  hangs the line up.
+- Keep the reader event-driven: an idle pane must stay at zero CPU (no timeout loop).
+- Decide whether Task 197's explicit signals stay. The foreground-group `SIGHUP` is still needed
+  for a leader that blocks `SIGHUP` (`su`); the `SIGKILL` escalation may become unnecessary.
+- Windows (ConPTY) is unaffected: closing the pseudoconsole already ends the child.
+- On macOS, also close 197.C3 here: wait for the child's exit without reaping it, which nix
+  offers there only through kqueue (`EVFILT_PROC`, `NOTE_EXIT`; nix's `event` feature).
+- Tests: a `nohup` job holding the slave sees end of file or `EIO` after the pane closes, and
+  the reader thread exits.
+
+---
+
+## Task 200 — SGR Decoration Completion (stub, v0.13.4)
+
+**Goal.** Implement every SGR attribute in 50–65 and 73–75 that `docs/vt/sequences/sgr/` still
+lists as a stub: 53/55 overline; 51/52/54 framed, encircled, neither; 60–65 ideogram lines and
+stress marking; 73/74/75 superscript, subscript, neither (mintty). Added on 2026-12-20
+(maintainer). Depends on Task 104 (fractional-scale rendering) and Task 140 (underline and SGR
+parity).
+
+**Spec status.**
+
+- ECMA-48 8.3.117 defines 50–65. The semantics are settled; only the drawing geometry is a
+  freminal decision.
+- 73–75 are mintty extensions, documented only in mintty's Tips wiki. mintty's source is GPLv3:
+  clean room, documentation only, no reading of its code.
+
+**Durable decisions (already made).**
+
+- **SGR 50** (disable proportional spacing) stays a no-op: freminal is a monospace terminal and
+  SGR 26 is not implemented. No work beyond keeping its entry accurate.
+- **No mintty private forms.** `CSI ? 4 m` / `CSI ? 5 m` are not implemented: `CSI ? Ps m` is
+  xterm's XTQMODKEYS.
+- **Superscript and subscript** reuse Task 104's fractional-scale drawing within a single cell,
+  not multicell blocks. Recommended: half size, top- or bottom-aligned, matching kitty's own
+  `n=1:d=2:w=1` superscript example. Needs a maintainer ruling at activation.
+- **Overline** uses the underline decoration path (`freminal/src/gui/renderer/decorations.rs`).
+- **Storage.** `FontDecorationFlags` (`freminal-common/src/buffer_states/fonts.rs`) is a `u8`
+  with only bits 6–7 free; the full set needs more. At activation, check whether widening to
+  `u16` grows `Cell` or `Row`. Any growth is a stop for the maintainer.
+- **State representation.** Each attribute is a named enum carried through the snapshot, never
+  a `bool`.
+- **Completion steps.** `docs/vt` entries (status and gaps), changelog fragment, an XTGETTCAP and
+  terminfo check, and callgrind on the ordinary foreground build.
+
+**Activation plan.**
+
+1. Read-only survey: which terminals implement each code (from their documentation), the
+   storage layout and its size impact, and the geometry rulings to put to the maintainer
+   (frame, circle, ideogram lines, stress mark, super/subscript size).
+2. Decompose, cheapest first: superscript, subscript and overline, then framed, encircled and
+   the ideogram attributes.
+
+---
+
+## Task 201 — Program-Status Attention (stub, v0.13.4)
+
+**Goal.** A program that reports itself `blocked` over OSC 7501 (waiting on the user) can reach
+a user who is in another tab, window or workspace. Added on 2026-12-20 (maintainer). Depends on
+Task 186 (program status, complete) and Task 76's notification routing.
+
+**The problem.** Task 186's ruling R186.1 limited OSC 7501 presentation to a tab badge and
+tooltip, with no desktop notifications, so a `blocked` program cannot get the attention of a
+user looking elsewhere. The case that prompted this: opencode reports `state=blocked` with
+`kind=question` and `kind=permission`, as well as `done` and `working`, and today the only sign
+is the tab badge.
+
+**Scope.**
+
+1. **Notification on transition.** When a record becomes `blocked`, and optionally `done` or
+   `error`, in a pane the user is not looking at (defined at activation: tab not visible,
+   window unfocused, or both), route it through the full `NotificationRouting` (Toast / System
+   / Both / SystemWhenUnfocused / Disabled). It is terminal-application-driven, so per
+   `freminal-toast-options` it does not use the restricted `FreminalToastRouting`.
+   - One config key per state, wired per `freminal-config-options`; defaults ruled at
+     activation.
+   - Rate-limited, per spec PS26 ("SHOULD rate-limit effects outside the terminal"), which
+     R186.1 marked n/a.
+   - The notification says which terminal and tab it came from (PS24). `title` and `msg` are
+     shown only after the existing `sanitize_for_display`
+     (`freminal/src/gui/program_status_badge.rs`).
+2. **Window urgency hint.** Optionally ask the window manager for attention (winit
+   `request_user_attention`, already reachable through `freminal/src/gui/viewport_effects.rs`):
+   a taskbar flash, or the urgent workspace on Hyprland and other Wayland compositors through
+   xdg-activation where supported. A config toggle; the hint clears when the user focuses the
+   window. Document the behaviour per platform.
+3. **An icon per kind of `blocked`.** `question`: question mark (`ChromeIcon::Question`, already
+   in `freminal/src/gui/icons.rs`); `permission` and `auth`: icons chosen at activation; no
+   kind: the hand (`ChromeIcon::Hand`), as today. Changes `ProgramStatusBadge::icon()` in
+   `program_status_badge.rs` (today every `blocked` maps to `Hand`) and any badge-width layout
+   in `freminal/src/gui/tab_strip_layout.rs`.
+
+**Durable decisions (already made).**
+
+- OSC 9;4 stays separate; R186.2 is unchanged.
+- Nothing reaches the desktop for `working`.
+- All program-supplied text is untrusted (`freminal-trust-boundary`).
+- No sound, unless ruled otherwise at activation.
+- R186.3's acknowledgement model decides when a `done` or `error` notification is stale.
+
+**Docs at activation.** The user docs in `docs/` on program status and notifications,
+`config_example.toml`, and the "Program status (OSC 7501)" section of
+`KITTY_PROTOCOL_REFERENCE.md`, whose PS24 and PS26 entries change.
+
+---
+
+## Task 202 — Kitty File Transmission Consent (stub, v0.13.4)
+
+**Goal.** Images sent with kitty graphics file transmission (`t=f`, `t=t`, `t=s`) work after a
+user's consent instead of failing silently, and a refusal is visible to the user. Added on
+2026-12-20 (maintainer). Depends on Tasks 133 (shared consent prompt), 146 (the first `ask`
+policy), 148 (the security default) and 187 (`t=s` non-blocking open).
+
+**The problem (found 2026-12-20 from a maintainer recording).**
+
+- nvim's image plugin sends kitty graphics with `t=f` (a PNG file path, here under
+  `/nix/store`), `f=100`, `q=2`.
+- freminal refuses `t=f`, `t=t` and `t=s` by default (`[security] allow_kitty_file_transfer =
+  false`, Task 148's trust-boundary default), and `q=2` suppresses the failure reply, so the
+  plugin never falls back to `t=d` and the images silently do not show.
+- WezTerm and Ghostty allow file transmission by default, so the same nvim setup works there.
+  Expect this to be a common first-run complaint.
+
+**Scope.**
+
+1. **Tri-state policy.** `allow_kitty_file_transfer` (a `bool`) becomes `allow` / `ask` /
+   `deny`, using Task 133's shared consent prompt as Task 146's `[security]
+   kitty_clipboard_read` does (that one is `ask` / `off`, default `ask`).
+   - Consent scope (per pane, per session or per program; how long a grant lasts) is ruled at
+     activation.
+   - The old `bool` stays accepted (`true` -> `allow`, `false` -> `deny`). Wired per
+     `freminal-config-options`: `ConfigPartial` and `apply_partial`, the Settings UI,
+     `config_example.toml`, the home-manager module (which declares the option today) and the
+     NixOS module if it carries `[security]` by then (it does not today).
+   - The GUI reports the policy to the emulator as a host capability
+     (`kitty_file_transmission` in `freminal/src/gui/host_capabilities.rs`, today `Allowed` /
+     `Refused`); that type gains the `ask` case or an equivalent.
+   - Default ruled at activation; the orchestrator recommends `ask`.
+   - The prompt does not reveal file contents, and shows the path as untrusted text
+     (`freminal-trust-boundary`: payload-free logs, sanitised display).
+   - Under `ask`, a transmission waiting on the prompt never blocks the PTY thread. Design the
+     pending state, how many requests may wait at once and what happens past that limit, and
+     the behaviour on timeout and on denial.
+2. **Visible refusal.** When a file transmission is refused (`deny`, or `ask` denied or timed
+   out), show a freminal toast once per pane, even under `q=2`, saying why and naming the
+   setting. It is a freminal-derived toast, so per `freminal-toast-options` it uses
+   `FreminalToastRouting` with its own category and config key. The reply to the program stays
+   exactly what the spec and Task 148 require.
+3. **Docs.** User docs in `docs/`: a note on images in editors and viewers that use file
+   transmission, and how to allow it. The graphics section of `KITTY_PROTOCOL_REFERENCE.md`,
+   `config_example.toml`, and a changelog fragment.
+
+**Durable decisions (already made).**
+
+- `t=d` is unaffected.
+- `t=s` stays always refused on OpenBSD.
+- The existing path rules (regular files only, sensitive locations refused, uniform failure
+  replies) still bound whatever `allow` permits.
+- Nothing in this task changes what a program can learn from replies.
+
+---
+
+## Task 203 — Triple-Click Line Selection on Wide Words (stub, v0.13.4)
+
+**Goal.** A triple-click selects the line on a word more than one column wide, as it does on a
+single-column word. Scheduled on 2026-12-20 (maintainer). Depends on Task 104, whose pinning
+test this replaces.
+
+**The problem.** Found by a Task 104 implementer on 2026-12-20. On a word more than one column
+wide, ordinary text or a Task 104 multicell block, the third click only dismisses the word
+selection, so line selection cannot be reached there. Pre-existing behaviour, not Task 104's.
+The Task 104 branch pins it with
+`a_third_click_on_a_block_dismisses_the_word_like_it_does_for_text`
+(`freminal/src/gui/terminal/input.rs`). Recorded as 104.C33 in `PLAN_VERSION_130_3.md`, which
+names the likely cause: the second click's word selection is still active when the third press
+lands, and the press handler clears an existing selection before it counts clicks.
+
+**Scope.**
+
+- Find where the click counter (`ViewState::click_count`, `freminal/src/gui/view_state.rs`) or
+  the word-to-line transition (the `click_count >= 3` branches in `input.rs`) loses the third
+  click for multi-column words.
+- Make the triple-click select the line, matching single-column words.
+- Change the pinning test to assert the fixed behaviour, and add tests for ordinary wide words,
+  CJK, and a multicell block.
+
+---
+
 ## Task 196 — OSC Parser Bulk Terminator Scan (stub, v0.13.4)
 
 **Goal.** Make long OSC payloads cheap to parse. Added on 2026-12-20 from cleanup entry
@@ -339,7 +683,9 @@ Changes to protocols that already have a task are recorded on that task's stub, 
 
 - Bidi: BDSM (`CSI 8 h`), `?2501`, SCP (`CSI Ps ; Ps SP k`). Large.
 - The glyph protocol (a third-party proposal; TENTATIVE twice over).
-- Text-sizing partial draw (`x`/`y`/`c`/`r` keys) folds into Task 104 if it is still open.
+- Text-sizing partial draw (`x`/`y`/`c`/`r` keys) lands here, not in Task 104, which stays at
+  kitty v0.51.1 (R104.14). It changes the block model: a part with `x > 0` has no top-left
+  cell, which freminal's text reading, reflow and mark attachment rely on.
 - If `?2501` ships, it joins the bare XTSAVE set (R141.1).
 
 ### Task 192 — Kitty 1.0 Small Additions (stub, TENTATIVE)

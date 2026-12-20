@@ -1224,8 +1224,9 @@ fn right_of_the_right_margin_without_modes_a_large_count_stops_at_the_left_margi
 
 /// DECLRMM on with margins at columns 2..=7 and a pending wrap at the screen
 /// edge, which only the margins coming back after a write made without them
-/// (VT52 mode turns DECLRMM off and its exit restores it) can produce: writing
-/// with the margins in force never goes right of them.
+/// (VT52 mode turns DECLRMM off and its exit restores it) produces here. With
+/// the margins in force, a write that starts right of them reaches the screen
+/// edge as well, as xterm's does.
 fn pending_wrap_right_of_the_margins() -> Buffer {
     let mut buf = buffer_with_scrollback(30);
     with_margins(&mut buf);
@@ -1243,19 +1244,30 @@ fn pending_wrap_right_of_the_margins() -> Buffer {
     buf
 }
 
+/// A cursor right of the right margin has no right margin until the text wraps
+/// (xterm `dotext`), so a write reaches the screen edge; the next character
+/// wraps to the left margin (xterm `WrapLine`).
 #[test]
-fn writing_outside_the_margins_cannot_reach_the_screen_edge() {
+fn writing_right_of_the_right_margin_runs_to_the_screen_edge_then_wraps_to_the_left_margin() {
     let mut buf = buffer_with_scrollback(30);
-    with_margins(&mut buf);
-    go_to(&mut buf, WIDTH - 2, 3);
+    with_margins(&mut buf); // columns 2..=7
+    go_to(&mut buf, WIDTH - 1, 3);
 
-    buf.insert_text(&text("ab"));
-
-    assert_ne!(
+    buf.insert_text(&text("a"));
+    assert_eq!(
         buf.cursor().pos.x,
         WIDTH,
-        "a write right of the margins wraps instead of reaching the edge"
+        "the write reached the screen edge"
     );
+
+    buf.insert_text(&text("b"));
+    assert_eq!(
+        screen_pos(&buf),
+        (3, 4),
+        "after the left margin, one row down"
+    );
+    let row = &buf.visible_rows(0)[4];
+    assert_eq!(row.cells()[2].tchar(), &TChar::Ascii(b'b'));
 }
 
 #[test]

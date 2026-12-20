@@ -48,7 +48,6 @@ Every sequence freminal does not fully support, most important first, then in th
 | `OSC 21 ; key = value ; … ST`                 | Kitty Color Control                                         | osc       | missing | low         | v0.13.4 |
 | `OSC 30001 ST`                                | Kitty Push Colors Onto Stack                                | osc       | missing | low         | v0.13.4 |
 | `OSC 30101 ST`                                | Kitty Pop Colors From Stack                                 | osc       | missing | low         | v0.13.4 |
-| `OSC 66 ; meta ; text ST`                     | Kitty Text Sizing                                           | osc       | stub    | low         | v0.13.3 |
 | `OSC 72 ; … ST`                               | Kitty Drag and Drop                                         | osc       | missing | low         | v0.13.4 |
 | `OSC 777 ; notify ; title ; body ST`          | rxvt-unicode Extension Command (Desktop Notification)       | osc       | partial | low         | —       |
 | `APC Pt ST`                                   | Other APC Sub-command                                       | apc       | stub    | low         | —       |

@@ -19,6 +19,14 @@
 //! `to_bytes` reproduces the fuzz input: the decoder accepts non-canonical
 //! encodings, which the module does not promise to preserve.
 //!
+//! A second round trip builds a row of text sizing block cells with arbitrary
+//! geometry (every scale, width, fraction, alignment and offset the geometry
+//! accepts, with text in the cell or in the table) and asserts the same
+//! survival through `from_row`, `to_bytes`, `from_bytes` and `to_row`. The
+//! first four bytes of every input are also read as a geometry word:
+//! `from_bits` must either refuse them or accept exactly the word
+//! `to_bits` gives back.
+//!
 //! The decoder also yields `TChar::Cluster` cells whenever the input carries
 //! the cluster tag, with any id; such a cell resolves to U+FFFD against a table
 //! that does not hold it. Because random bytes reach that tag only rarely, the
@@ -36,7 +44,11 @@ use freminal_buffer::{
     row::{Row, RowJoin, RowOrigin},
 };
 use freminal_common::buffer_states::{
-    cell_width::WidthSource, cluster_table::ClusterTable, format_tag::FormatTag, tchar::TChar,
+    cell_width::WidthSource,
+    cluster_table::ClusterTable,
+    format_tag::FormatTag,
+    tchar::TChar,
+    text_sizing::{FractionalScale, HorizontalAlign, MulticellGeometry, TextScale, VerticalAlign},
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -105,9 +117,106 @@ fn assert_cluster_row_round_trips(text: &str) {
     }
 }
 
+/// Build a row of text sizing block cells with arbitrary geometry from `data`.
+///
+/// Every eight bytes make one cell: a scale, a width, a fraction, the two
+/// alignments, a column and a row offset, the text, and the cell's width
+/// source and whether an ordinary cell follows it. Out-of-range values are
+/// folded into range, so nearly every chunk gives a geometry; a chunk whose
+/// fraction is improper is dropped.
+fn row_of_multicells(data: &[u8], table: &mut ClusterTable) -> Row {
+    let mut cells = Vec::new();
+    let (chunks, _) = data.as_chunks::<8>();
+    for chunk in chunks {
+        let scale = TextScale::clamped(u32::from(chunk[0]));
+        let width = chunk[1] % 7 + 1;
+        let fractional = FractionalScale::new(chunk[2] & 0x0F, chunk[2] >> 4);
+        let vertical = VerticalAlign::from_clamped(u32::from(chunk[3] & 0x03));
+        let horizontal = HorizontalAlign::from_clamped(u32::from((chunk[3] >> 2) & 0x03));
+        let columns = scale.get() * width;
+        let dx = chunk[4] % columns;
+        let dy = chunk[5] % scale.get();
+        let text = match chunk[6] % 4 {
+            0 => TChar::Ascii(chunk[6]),
+            1 => TChar::Space,
+            2 => TChar::from('中'),
+            _ => TChar::from_multicell_text(&"m".repeat(15 + usize::from(chunk[6])), table)
+                .unwrap_or(TChar::Space),
+        };
+        let source = if chunk[7] & 1 == 0 {
+            WidthSource::Natural
+        } else {
+            WidthSource::Explicit
+        };
+        let Some(geometry) =
+            MulticellGeometry::new(scale, width, fractional, vertical, horizontal, dx, dy)
+        else {
+            continue;
+        };
+        assert_eq!(
+            MulticellGeometry::from_bits(geometry.to_bits()),
+            Some(geometry),
+            "a geometry changed across its own bits"
+        );
+        cells.push(Cell::new_multicell(
+            text,
+            FormatTag::default(),
+            geometry,
+            source,
+        ));
+        if chunk[7] & 2 != 0 {
+            cells.push(Cell::blank_with_tag(FormatTag::default()));
+        }
+    }
+    Row::from_cells(
+        cells.len().max(1),
+        RowOrigin::HardBreak,
+        RowJoin::NewLogicalLine,
+        cells,
+    )
+}
+
+fn assert_multicell_row_round_trips(data: &[u8]) {
+    let mut table = ClusterTable::new();
+    let row = row_of_multicells(data, &mut table);
+    let compact = CompactRow::from_row(&row);
+    assert_eq!(
+        compact.to_row().cells(),
+        row.cells(),
+        "multicell cells changed across the in-memory round trip"
+    );
+    let encoded = compact.to_bytes();
+    let Some((decoded, consumed)) = CompactRow::from_bytes(&encoded) else {
+        panic!("a row with multicell cells failed to decode");
+    };
+    assert_eq!(
+        consumed,
+        encoded.len(),
+        "from_bytes must consume every byte"
+    );
+    assert_eq!(
+        decoded.to_row().cells(),
+        row.cells(),
+        "multicell cells changed across the byte round trip"
+    );
+    assert_eq!(
+        decoded.cells().count(),
+        row.cells().len(),
+        "the in-place reader lost cells"
+    );
+}
+
 fuzz_target!(|data: &[u8]| {
     if let Ok(text) = std::str::from_utf8(data) {
         assert_cluster_row_round_trips(text);
+    }
+    assert_multicell_row_round_trips(data);
+
+    if let Some(word) = data.first_chunk::<4>() {
+        let bits = u32::from_le_bytes(*word);
+        if let Some(geometry) = MulticellGeometry::from_bits(bits) {
+            assert_eq!(geometry.to_bits(), bits, "from_bits accepted a spelling");
+        }
     }
 
     let Some((row, consumed)) = CompactRow::from_bytes(data) else {
