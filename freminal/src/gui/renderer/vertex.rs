@@ -1031,12 +1031,50 @@ pub fn build_foreground_instances(
 ) {
     // Making room in the atlas for a glyph can move, overwrite or rescale
     // glyphs that instances already pushed in this build point at. Such a
-    // build is repeated against the settled layout; a working set larger than
-    // the atlas can keep moving it, so the repeats are bounded and the last
-    // build stands.
+    // build is repeated against the settled layout, out of line: most builds
+    // leave the layout alone.
+    let epoch = atlas.layout_epoch();
+    build_foreground_pass(
+        shaped_lines,
+        (&mut *atlas, font_manager),
+        (cell_height, ascent),
+        (opts, colors),
+        instances,
+    );
+    if atlas.layout_epoch() != epoch {
+        settle_foreground_instances(
+            shaped_lines,
+            (atlas, font_manager),
+            (cell_height, ascent),
+            (opts, colors),
+            instances,
+        );
+    }
+}
+
+/// Build the foreground instances again after the atlas layout moved during a
+/// build; see [`build_foreground_instances`].
+///
+/// A working set larger than the atlas can keep moving the layout, so the
+/// repeats are bounded. The last build holds every glyph it uses in place,
+/// which leaves it with only instances that sample what they were built from:
+/// a glyph it cannot place that way is left out of this frame.
+#[cold]
+#[inline(never)]
+fn settle_foreground_instances(
+    shaped_lines: &[Arc<ShapedLine>],
+    surroundings: (&mut GlyphAtlas, &FontManager),
+    (cell_height, ascent): (u32, f32),
+    (opts, colors): (&FgRenderOptions<'_>, &ResolvedColors),
+    instances: &mut Vec<f32>,
+) {
     const REPEATS: usize = 2;
-    for attempt in 0..=REPEATS {
+    let (atlas, font_manager) = surroundings;
+    for attempt in 1..=REPEATS {
         let epoch = atlas.layout_epoch();
+        if attempt == REPEATS {
+            atlas.pin_layout();
+        }
         build_foreground_pass(
             shaped_lines,
             (&mut *atlas, font_manager),
@@ -1044,10 +1082,11 @@ pub fn build_foreground_instances(
             (opts, colors),
             instances,
         );
-        if atlas.layout_epoch() == epoch || attempt == REPEATS {
-            return;
+        if atlas.layout_epoch() == epoch {
+            break;
         }
     }
+    atlas.unpin_layout();
 }
 
 /// One build of the foreground instances; see [`build_foreground_instances`].
@@ -3115,6 +3154,91 @@ mod tests {
                     "an instance samples a glyph the atlas no longer holds ({atlas_size} px): {i:?}"
                 );
             }
+        }
+    }
+
+    /// A working set that never fits the atlas keeps it evicting through every
+    /// repeat of the build. What is returned must still sample the glyphs it
+    /// was built from: a glyph that cannot be kept is left out, never drawn
+    /// from pixels another glyph has since taken.
+    #[test]
+    fn a_working_set_larger_than_the_atlas_returns_only_instances_that_sample_their_own_glyph() {
+        use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+
+        let mut fm = FontManager::new_for_tests(&Config::default(), 1.0).unwrap();
+        let cell_w = conv2::ConvUtil::approx_as::<f32>(fm.cell_width()).unwrap();
+        let (cell_h, ascent) = (fm.cell_height(), fm.ascent());
+        let letters = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        let chars: Vec<TChar> = letters.iter().map(|&b| TChar::Ascii(b)).collect();
+        let tag = FormatTag {
+            start: 0,
+            end: chars.len(),
+            ..FormatTag::default()
+        };
+        let lines = crate::gui::shaping::ShapingCache::new().shape_visible(
+            &VisibleContent {
+                chars: &chars,
+                widths: &crate::gui::test_support::natural_widths(&chars),
+                tags: &[tag],
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: VisibleRowKeys::none(),
+            },
+            &mut fm,
+            cell_w,
+            LigatureShaping::Disabled,
+        );
+        let ppem: u32 = conv2::ConvUtil::approx_as::<u32>(fm.rasterization_ppem()).unwrap_or(16);
+        // Room for a few glyphs, a small fraction of the line's fifty-two.
+        let atlas_size = (ppem * 2).next_power_of_two();
+        let mut atlas = GlyphAtlas::new(atlas_size, atlas_size);
+        let mut instances = Vec::new();
+        for frame in 0..3 {
+            let before = atlas.layout_epoch();
+            build_foreground_instances(
+                &lines,
+                &mut atlas,
+                &fm,
+                cell_h,
+                ascent,
+                &FgRenderOptions::all_visible(None),
+                &mocha_colors(),
+                &mut instances,
+            );
+            assert!(
+                atlas.layout_epoch() > before,
+                "premise: frame {frame} evicts"
+            );
+            let held = atlas.entry_uv_rects();
+            let (chunks, rest) = instances.as_chunks::<FG_INSTANCE_FLOATS>();
+            assert_eq!(rest, [] as [f32; 0]);
+            for (n, i) in chunks.iter().enumerate() {
+                let own = &i[4..8];
+                assert!(
+                    held.iter().any(|h| {
+                        let e = 1e-6;
+                        (own[0] - h[0]).abs() < e
+                            && (own[1] - h[1]).abs() < e
+                            && (own[2] - h[2]).abs() < e
+                            && (own[3] - h[3]).abs() < e
+                    }),
+                    "frame {frame}: instance {n} samples a glyph the atlas no longer holds: {i:?}"
+                );
+                // Two letters sharing one rectangle means one of them shows
+                // the other's pixels.
+                for later in &chunks[n + 1..] {
+                    assert!(
+                        own != &later[4..8],
+                        "frame {frame}: two instances sample one rectangle: {own:?}"
+                    );
+                }
+            }
+            assert!(
+                chunks.len() < letters.len(),
+                "premise: not every glyph fits ({} drawn)",
+                chunks.len()
+            );
         }
     }
 

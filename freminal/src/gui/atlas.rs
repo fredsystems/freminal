@@ -122,6 +122,17 @@ struct Shelf {
     glyph_count: u32,
 }
 
+/// Whether making room in the atlas may disturb glyphs a build has already
+/// used; see [`GlyphAtlas::pin_layout`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayoutPin {
+    /// Any shelf may be evicted, and the atlas may grow or be cleared.
+    Free,
+    /// Shelves used at or after this generation stay where they are, and the
+    /// atlas neither grows nor clears.
+    HeldSince(u64),
+}
+
 /// Tracks a rectangular region that was modified and needs GPU upload.
 #[derive(Debug, Clone, Copy)]
 pub struct DirtyRect {
@@ -169,6 +180,8 @@ pub struct GlyphAtlas {
     /// rescales every UV). An instance built from an entry before such a
     /// change samples the wrong pixels afterwards.
     layout_epoch: u64,
+    /// Whether making room may disturb glyphs a build has already used.
+    layout_pin: LayoutPin,
     /// Swash scale context for rasterisation (one per atlas instance).
     scale_ctx: ScaleContext,
     /// Regions modified since the last call to [`Self::take_dirty_rects`].
@@ -201,6 +214,7 @@ impl GlyphAtlas {
             shelves: Vec::new(),
             generation: 0,
             layout_epoch: 0,
+            layout_pin: LayoutPin::Free,
             scale_ctx: ScaleContext::new(),
             dirty_rects: Vec::new(),
             full_reupload: true, // First frame needs a full upload.
@@ -213,6 +227,22 @@ impl GlyphAtlas {
     #[must_use]
     pub const fn layout_epoch(&self) -> u64 {
         self.layout_epoch
+    }
+
+    /// Start holding every glyph looked up or placed from now on where it is,
+    /// until [`Self::unpin_layout`]. While held, making room only evicts a
+    /// shelf nothing has touched since this call, and never grows or clears
+    /// the atlas; a glyph that cannot be placed that way is refused. The
+    /// instances of a build made under the hold therefore sample the glyphs
+    /// they were built from, however large the working set.
+    pub const fn pin_layout(&mut self) {
+        self.generation += 1;
+        self.layout_pin = LayoutPin::HeldSince(self.generation);
+    }
+
+    /// End the hold started by [`Self::pin_layout`].
+    pub const fn unpin_layout(&mut self) {
+        self.layout_pin = LayoutPin::Free;
     }
 
     /// Return the current atlas texture size in pixels (square).
@@ -520,6 +550,10 @@ impl GlyphAtlas {
             self.evict_shelf(idx);
             return self.fit_shelf(padded_w, padded_h);
         }
+        // Growth rescales and a clear erases glyphs the hold keeps in place.
+        if matches!(self.layout_pin, LayoutPin::HeldSince(_)) {
+            return None;
+        }
         while self.try_grow() {
             if let Some(idx) = self.fit_shelf(padded_w, padded_h) {
                 return Some(idx);
@@ -712,10 +746,14 @@ impl GlyphAtlas {
     /// The least recently used shelf whose height is at least `padded_h`, or
     /// `None` when every shelf is shorter.
     fn lru_shelf_at_least(&self, padded_h: u32) -> Option<usize> {
+        let held_since = match self.layout_pin {
+            LayoutPin::Free => u64::MAX,
+            LayoutPin::HeldSince(generation) => generation,
+        };
         self.shelves
             .iter()
             .enumerate()
-            .filter(|(_, shelf)| shelf.height >= padded_h)
+            .filter(|(_, shelf)| shelf.height >= padded_h && shelf.last_used < held_since)
             .min_by_key(|(_, shelf)| shelf.last_used)
             .map(|(idx, _)| idx)
     }
