@@ -41,7 +41,7 @@ use freminal_common::buffer_states::{
 
 #[cfg(unix)]
 use super::super::host_fs::FileIdentity;
-use super::super::host_fs::is_refused_kitty_path;
+use super::super::host_fs::is_refused_read_path;
 use super::budget::BudgetHold;
 #[cfg(any(windows, test))]
 use super::fs_write::windows_native_name_refused;
@@ -221,7 +221,7 @@ fn resolve_with_parent(
 ) -> Result<(PathBuf, Option<PathBuf>), FtError> {
     let home = root.map_or_else(|| Path::new(""), |root| root.home.as_path());
     let path = lexical_target(text, home)?;
-    if !path.is_absolute() || is_refused_kitty_path(&path) {
+    if !path.is_absolute() || is_refused_read_path(&path) {
         return Err(FtError::PathRefused);
     }
     let canonical_parent = path
@@ -432,7 +432,7 @@ fn resolves_to_refused(path: &Path, canonical_parent: Option<&Path>) -> bool {
     let (Some(name), Some(canonical)) = (path.file_name(), canonical_parent) else {
         return false;
     };
-    is_refused_kitty_path(&canonical.join(name))
+    is_refused_read_path(&canonical.join(name))
 }
 
 /// The refused prefixes only exist on unix.
@@ -913,7 +913,7 @@ impl Traversal {
         shown: Option<RequestedKind>,
         budget: &mut StepBudget,
     ) -> Result<(), Skip> {
-        if is_refused_kitty_path(&path) {
+        if is_refused_read_path(&path) {
             return Err(Skip::Unavailable);
         }
         budget.spend();

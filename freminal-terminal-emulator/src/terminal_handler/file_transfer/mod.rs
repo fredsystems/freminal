@@ -66,6 +66,7 @@ use receive::ListingJob;
 use refusals::RefusalReplies;
 use rsync::MAX_FT_RSYNC_STREAM_BYTES;
 use send::{SendStep, resolve_root};
+pub(super) use session::ResolveWork;
 use session::{
     FtDirection, PromptRule, Session, SessionReplies, SessionState, SessionStep, SignatureJob,
 };
@@ -83,6 +84,13 @@ pub const MAX_FT_SESSIONS_PER_DIRECTION: usize = 10;
 /// The most paths one receive session may ask for. Each is buffered until the
 /// user is asked, so the announced count is bounded before any is accepted.
 pub const MAX_FT_RECEIVE_SPECS: usize = 1024;
+
+/// How many requested paths a receive session looks at in one pump before it
+/// yields. Looking at a path is a `canonicalize` and a `stat`, which is
+/// microseconds on a local disk but can stall on a slow or network mount, so
+/// the work is cut into batches that let keystrokes and output through
+/// between them. 32 keeps a full 1,024-path request to 32 batches.
+pub const MAX_FT_RESOLVED_PER_PUMP: usize = 32;
 
 /// How long a session may go without a command from the client before it is
 /// dropped. kitty expires an idle session after the same ten minutes.
@@ -633,7 +641,7 @@ impl FileTransfers {
         };
         match session.on_command(command) {
             SessionStep::Stay => {}
-            SessionStep::SpecsComplete => self.ask_for_receive(ctx, pos),
+            SessionStep::SpecsComplete => session.begin_resolving(),
             SessionStep::SendCommand => self.apply_send(ctx, pos, command),
             SessionStep::DataRequest => {
                 ctx.request_data(session.key, &session.id, session.quiet, command);
@@ -745,15 +753,47 @@ impl FileTransfers {
         }
     }
 
-    /// A receive session has every path it announced: ask the user.
+    /// Whether any receive session is still looking at the paths it asked for.
+    fn resolution_work(&self) -> ResolveWork {
+        if self.sessions.iter().any(Session::is_resolving) {
+            ResolveWork::Pending
+        } else {
+            ResolveWork::Idle
+        }
+    }
+
+    /// Look at the next batch of paths of every resolving session, and ask the
+    /// user (or, for a bypassed session, begin) for each that has none left.
+    ///
+    /// Looking at the paths as the listing will is what lets the prompt show
+    /// what will be read and the listing tell when a path has become something
+    /// else since. It is done a batch per pump, and counts as the terminal
+    /// working for the session, so a long request neither stalls the pane nor
+    /// expires.
+    fn advance_resolutions(&mut self, ctx: &mut FtCtx<'_>, now: Instant) {
+        let root = resolve_root(self.fixed_root.as_ref());
+        let mut resolved = Vec::new();
+        for session in &mut self.sessions {
+            if !session.is_resolving() {
+                continue;
+            }
+            if session.resolve_batch(root.as_ref()) == ResolveWork::Idle {
+                resolved.push(session.key);
+            }
+            session.touch(now);
+        }
+        for key in resolved {
+            if let Some(pos) = self.position_by_key(key) {
+                self.ask_for_receive(ctx, pos);
+            }
+        }
+    }
+
+    /// A receive session has looked at every path it announced: ask the user.
     fn ask_for_receive(&mut self, ctx: &mut FtCtx<'_>, pos: usize) {
         let Some(session) = self.sessions.get_mut(pos) else {
             return;
         };
-        // Resolve and look at every path now, as the listing will, so the
-        // prompt shows what will be read and the listing can tell when a path
-        // has become something else since.
-        session.resolve_specs(resolve_root(self.fixed_root.as_ref()).as_ref());
         if session.prompt == PromptRule::Bypassed {
             begin_accepted(
                 ctx,
@@ -943,8 +983,9 @@ impl TerminalHandler {
         self.file_transfers.end_all_exited(&mut ctx);
     }
 
-    /// Apply one more bounded step of each partly applied delta packet, as of
-    /// `now`, without pumping the replies it queued.
+    /// Apply one more bounded step of each partly applied delta packet and
+    /// look at the next batch of paths of each resolving receive session, as
+    /// of `now`, without pumping the replies they queued.
     pub(super) fn advance_file_transfer_holds_at(&mut self, now: Instant) {
         if self.file_transfers.is_empty() {
             return;
@@ -955,6 +996,16 @@ impl TerminalHandler {
             paced: &mut self.paced_replies,
         };
         self.file_transfers.advance_holds(&mut ctx, now);
+        self.file_transfers.advance_resolutions(&mut ctx, now);
+    }
+
+    /// Whether a receive session still has paths to look at, so the next batch
+    /// is due at once.
+    pub(super) fn file_transfer_resolving(&self) -> ResolveWork {
+        if self.file_transfers.is_empty() {
+            return ResolveWork::Idle;
+        }
+        self.file_transfers.resolution_work()
     }
 
     /// Note, as of `now`, the sessions whose reply source made progress in the

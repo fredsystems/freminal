@@ -77,6 +77,24 @@ pub(super) fn is_refused_kitty_path(canonical: &std::path::Path) -> bool {
         .any(|prefix| canonical.starts_with(Path::new(prefix)))
 }
 
+/// Whether `path` lies under a prefix that must never be read: those of
+/// [`is_refused_kitty_path`], plus `/net` and `/misc`.
+///
+/// `/net` and `/misc` are the autofs defaults: looking at a path below them
+/// (even only to see whether it exists) can make this machine mount, and
+/// contact, another host, and a program that names such a path must not be
+/// able to start that. Only reads are refused here; a destination is checked
+/// by [`is_refused_kitty_path`] alone, so a home that is itself on such a
+/// mount still works.
+pub(super) fn is_refused_read_path(path: &std::path::Path) -> bool {
+    use std::path::Path;
+
+    is_refused_kitty_path(path)
+        || ["/net", "/misc"]
+            .iter()
+            .any(|prefix| path.starts_with(Path::new(prefix)))
+}
+
 /// Open `canonical` read-only and confirm the handle is a regular file.
 ///
 /// On unix the file is opened `O_NONBLOCK` so that opening a FIFO cannot
@@ -153,7 +171,23 @@ fn require_regular_file(file: std::fs::File) -> Result<std::fs::File, HostFileEr
 
 #[cfg(test)]
 mod tests {
-    use super::is_refused_kitty_path;
+    use super::{is_refused_kitty_path, is_refused_read_path};
+
+    #[test]
+    fn autofs_prefixes_are_refused_for_reads_only_and_component_wise() {
+        use std::path::Path;
+
+        for refused in ["/net", "/net/host/x", "/misc", "/misc/y/z", "/proc/self"] {
+            assert!(is_refused_read_path(Path::new(refused)), "{refused}");
+        }
+        for allowed in ["/network/x", "/miscellany", "/tmp/net", "/home/me/net/x"] {
+            assert!(!is_refused_read_path(Path::new(allowed)), "{allowed}");
+        }
+        assert!(
+            !is_refused_kitty_path(Path::new("/net/host/x")),
+            "a destination is not refused by the read rule"
+        );
+    }
 
     #[test]
     fn refused_prefix_is_component_wise() {

@@ -42,6 +42,7 @@ use std::time::{Duration, Instant};
 
 use crate::interface::{MAX_QUEUED_REPLY_BYTES, REPLY_QUEUE_CAPACITY};
 
+use super::file_transfer::ResolveWork;
 use super::pty_writer::PacedWrite;
 use super::{InputHold, ProtocolOwner, TerminalHandler};
 
@@ -517,7 +518,9 @@ impl TerminalHandler {
     /// anything else that is ready first.
     #[must_use]
     pub fn time_until_paced_retry(&self) -> Option<Duration> {
-        if self.file_transfer_hold() == InputHold::Held {
+        if self.file_transfer_hold() == InputHold::Held
+            || self.file_transfer_resolving() == ResolveWork::Pending
+        {
             return Some(Duration::ZERO);
         }
         self.paced_replies.time_until_retry()

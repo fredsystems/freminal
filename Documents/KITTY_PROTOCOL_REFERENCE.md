@@ -3163,6 +3163,16 @@ Caps and resources:
   pane's worst case for listings is that 64 MiB budget, however many sessions hold one.
 - A large delta copy holds the pane's output (and pauses reads from the child) instead of
   blocking the thread; kitty applies each packet synchronously.
+- **Reads never go under `/net` or `/misc`**, besides the prefixes writes refuse (`/proc`,
+  `/sys`, `/dev`). These are the autofs defaults, where looking at a path can make the machine
+  mount and contact another host. Such a path is matched on its text and on its resolved parent,
+  and is shown as skipped. A destination is not refused there. kitty has no such rule.
+- **A receive looks at its requested paths in batches before the user is asked.** Once every
+  announced path has arrived, 32 paths are looked at per pump, with the pane yielding between
+  batches, instead of all (up to 1,024) at once. The client hears nothing meanwhile, a command
+  other than `cancel` is a protocol violation as while waiting for the answer, `cancel` ends the
+  session, and each batch counts as activity so the session does not expire. The prompt (or, for
+  a matching password, the `OK`) follows the last batch. kitty looks at nothing before asking.
 - **When the program ends, file transfer ends with it.** On child exit, or when the read
   channel closes, the held file fails and its staged file is deleted (the destination is never
   touched), every file-transfer session of the pane ends through the one session-end path

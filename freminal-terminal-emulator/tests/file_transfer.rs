@@ -172,8 +172,23 @@ impl Rig {
         let _ = self.answer_receipt(id, decision);
     }
 
+    /// One pump, then what the handler queued for the GUI is handed on, as the
+    /// pane's pump does.
     fn pump_once(&mut self) -> PacedProgress {
-        self.state.pump_paced_replies(PumpTrigger::Activity)
+        let progress = self.state.pump_paced_replies(PumpTrigger::Activity);
+        let queued = self.state.handler.take_window_commands();
+        self.state.window_commands.extend(queued);
+        progress
+    }
+
+    /// Pump until a window command is queued, and say how many pumps it took.
+    fn pump_until_asked(&mut self) -> usize {
+        let mut pumps = 0;
+        while self.state.window_commands.is_empty() && pumps < 500 {
+            self.pump_once();
+            pumps += 1;
+        }
+        pumps
     }
 
     /// Everything on the reply channel, releasing its bytes the way the
@@ -504,9 +519,14 @@ fn a_receive_at_the_path_cap_asks_with_every_path_carried_in_full() {
     for n in 0..MAX_FT_RECEIVE_SPECS {
         rig.feed(&file("r1", &format!("f{n}"), &format!("{long}{n}")));
     }
+    let pumps = rig.pump_until_asked();
 
     let commands = rig.window_commands();
 
+    assert!(
+        (2..500).contains(&pumps),
+        "the paths are looked at in several batches, not at once: {pumps}"
+    );
     assert_eq!(commands.len(), 1, "one prompt for the whole session");
     let WindowManipulation::RequestConsent {
         protocol:
@@ -524,6 +544,69 @@ fn a_receive_at_the_path_cap_asks_with_every_path_carried_in_full() {
         requested.paths()[MAX_FT_RECEIVE_SPECS - 1].path().as_str(),
         format!("{long}{}", MAX_FT_RECEIVE_SPECS - 1)
     );
+}
+
+#[test]
+fn paths_under_the_autofs_mounts_are_shown_as_skipped() {
+    let mut rig = Rig::asking();
+    rig.feed(&receive("r1", "2", 0));
+    rig.feed(&file("r1", "f1", "/net/host/x"));
+    rig.feed(&file("r1", "f2", "/misc/y"));
+    rig.pump_until_asked();
+
+    let commands = rig.window_commands();
+
+    let WindowManipulation::RequestConsent { protocol, .. } = &commands[0] else {
+        panic!("not a consent request: {commands:?}");
+    };
+    assert_eq!(
+        *protocol,
+        ConsentProtocol::file_receive_kinds([
+            ("/net/host/x", RequestedKind::Skipped),
+            ("/misc/y", RequestedKind::Skipped)
+        ])
+    );
+}
+
+#[test]
+fn a_receive_is_cancelled_while_its_paths_are_still_being_looked_at() {
+    let mut rig = Rig::asking();
+    rig.feed(&receive("r1", "100", 0));
+    for n in 0..100 {
+        rig.feed(&file("r1", &format!("f{n}"), &format!("/home/u/p{n}")));
+    }
+    assert_nothing_queued(&mut rig, "the user is not asked while paths are looked at");
+
+    rig.feed("ac=cancel;id=r1");
+
+    assert_eq!(rig.statuses(), ["CANCELED"]);
+    rig.pump_once();
+    assert_nothing_queued(&mut rig, "a cancelled session never asks");
+}
+
+#[test]
+fn a_bypassed_receive_looks_at_its_paths_in_batches_before_it_begins() {
+    let mut rig = Rig::asking_with_password("hunter2");
+    rig.feed(&format!(
+        "ac=receive;id=r1;sz=100;pw={}",
+        pw_for("r1", "hunter2")
+    ));
+    for n in 0..100 {
+        rig.feed(&file("r1", &format!("f{n}"), &format!("~/p{n}")));
+    }
+    assert!(rig.drain().is_empty(), "nothing is said while resolving");
+
+    let mut pumps = 0;
+    while rig.drain().is_empty() && pumps < 500 {
+        rig.pump_once();
+        pumps += 1;
+    }
+
+    assert!(
+        (2..500).contains(&pumps),
+        "begun in several batches: {pumps}"
+    );
+    assert_nothing_queued(&mut rig, "a matching password asks nobody");
 }
 
 #[test]

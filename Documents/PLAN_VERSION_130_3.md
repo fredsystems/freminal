@@ -3461,7 +3461,19 @@ is fixed or becomes a scheduled `102.CN` entry.
       withdrawn and a command after exit ignored. Callgrind unchanged.
     - **R102.46 — `/net` and `/misc` are refused for reads, and requested paths are resolved in
       bounded steps before the prompt (differs from kitty) (102.C28).** The paced source
-      resolves the specs with a step budget, then raises the consent request.
+      resolves the specs with a step budget, then raises the consent request. *Done
+      (2026-12-20):* `host_fs::is_refused_read_path` adds `/net` and `/misc` (by component) to
+      `/proc`, `/sys` and `/dev` for reads; destinations are unchanged. A receive with all its
+      specs enters `SessionState::Resolving` and is resolved `MAX_FT_RESOLVED_PER_PUMP` (32)
+      specs per pump, in `advance_file_transfer_holds_at` before the paced sources are taken
+      out, so the consent queue is reachable without a new channel; `time_until_paced_retry`
+      is zero while one resolves. Then `ask_for_receive` raises the prompt or begins on a
+      bypass, as before. While resolving nothing is replied, other commands are a violation
+      as while awaiting consent, `cancel` replies `CANCELED`, and each batch counts as
+      activity. A symlink whose target lies under `/net` is refused only after
+      `canonicalize` has resolved it, which can still trigger the mount; that is one bounded
+      batch step, before consent, and accepted. Four new tests; the 1,024-path consent test
+      now pumps until asked.
 
 ## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, not started)
 

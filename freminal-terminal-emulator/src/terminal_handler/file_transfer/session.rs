@@ -28,7 +28,7 @@ use freminal_common::buffer_states::{
 };
 
 use super::{
-    FT_IDLE_EXPIRY,
+    FT_IDLE_EXPIRY, MAX_FT_RESOLVED_PER_PUMP,
     budget::{BudgetHold, ByteBudget},
     fs_read::{Listing, ListingLimits, ResolvedRequest, look_at_request},
     fs_write::DestinationRoot,
@@ -77,6 +77,15 @@ pub enum SessionState {
         /// The ones that have arrived.
         specs: Vec<FtReceiveSpec>,
     },
+    /// A receive session that has every path it announced and is looking at
+    /// them, a few at a time, before the user is asked. The client hears
+    /// nothing meanwhile.
+    Resolving {
+        /// The paths; those before `done` have been looked at.
+        specs: Vec<FtReceiveSpec>,
+        /// How many have been looked at.
+        done: usize,
+    },
     /// The user has been asked and has not answered.
     AwaitingConsent {
         /// The pending request, withdrawn if the session ends first.
@@ -92,6 +101,15 @@ pub enum SessionState {
     /// A send session the user agreed to, and which was told `OK`: the files
     /// it is receiving.
     Sending(SendTransfer),
+}
+
+/// Whether a resolving session has paths left to look at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolveWork {
+    /// Paths are left: the next batch is due at once.
+    Pending,
+    /// Nothing left to look at.
+    Idle,
 }
 
 /// Whether the user is asked before the session is accepted.
@@ -216,7 +234,10 @@ impl Session {
             // A client that talks before the terminal has said `OK` is
             // dropped without a word.
             (_, FtDirection::Send) => SessionStep::Abandon,
-            (SessionState::AwaitingConsent { .. }, FtDirection::Receive) => SessionStep::Violation,
+            (
+                SessionState::Resolving { .. } | SessionState::AwaitingConsent { .. },
+                FtDirection::Receive,
+            ) => SessionStep::Violation,
             (SessionState::CollectingSpecs { expected, specs }, FtDirection::Receive) => {
                 if command.action != FtAction::File {
                     return SessionStep::Violation;
@@ -243,25 +264,48 @@ impl Session {
     pub fn take_specs(&mut self) -> Vec<FtReceiveSpec> {
         match &mut self.state {
             SessionState::CollectingSpecs { specs, .. }
+            | SessionState::Resolving { specs, .. }
             | SessionState::AwaitingConsent { specs, .. }
             | SessionState::Accepted { specs } => std::mem::take(specs),
             SessionState::Sending(_) => Vec::new(),
         }
     }
 
-    /// Resolve every collected path against `root`, as the listing will, and
-    /// record what is there. The listing later refuses a path that is
-    /// something else by then.
-    pub fn resolve_specs(&mut self, root: Option<&DestinationRoot>) {
-        let (SessionState::CollectingSpecs { specs, .. }
-        | SessionState::AwaitingConsent { specs, .. }
-        | SessionState::Accepted { specs }) = &mut self.state
-        else {
-            return;
+    /// A receive session has every path it announced: start looking at them.
+    pub fn begin_resolving(&mut self) {
+        let specs = self.take_specs();
+        self.state = SessionState::Resolving { specs, done: 0 };
+    }
+
+    /// Look at the next [`MAX_FT_RESOLVED_PER_PUMP`] paths of a session that
+    /// is resolving against `root`, as the listing will, and record what is
+    /// there. The listing later refuses a path that is something else by
+    /// then. [`ResolveWork::Idle`] when every path has been looked at, or the
+    /// session is not resolving.
+    pub fn resolve_batch(&mut self, root: Option<&DestinationRoot>) -> ResolveWork {
+        let SessionState::Resolving { specs, done } = &mut self.state else {
+            return ResolveWork::Idle;
         };
-        for spec in specs {
-            spec.resolved = look_at_request(&spec.name, root);
+        let end = done
+            .saturating_add(MAX_FT_RESOLVED_PER_PUMP)
+            .min(specs.len());
+        if let Some(batch) = specs.get_mut(*done..end) {
+            for spec in batch {
+                spec.resolved = look_at_request(&spec.name, root);
+            }
         }
+        *done = end;
+        if end >= specs.len() {
+            ResolveWork::Idle
+        } else {
+            ResolveWork::Pending
+        }
+    }
+
+    /// Whether the session is still looking at the paths it was asked for.
+    #[must_use]
+    pub const fn is_resolving(&self) -> bool {
+        matches!(self.state, SessionState::Resolving { .. })
     }
 
     /// Whether the session is waiting for the user's answer.
