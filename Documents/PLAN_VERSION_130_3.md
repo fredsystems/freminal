@@ -2158,6 +2158,24 @@ measurement harness where the bench table names them.
   - A run of `terminal_state` and `ansi_parser` for 300 s each.
   - Any finding becomes a `104.CN` entry, with its reproducer in `fuzz/regressions/` committed
     together with its fix.
+- **Done (2026-12-19).**
+  - Seeds: 138 `osc66_*` for `terminal_state` (format `[cols][rows][chunk seed][stream]`, some
+    with a resize mid-stream) and 130 for `ansi_parser`. They cover:
+    - every key at in-range, boundary and out-of-range values, and invalid metadata;
+    - terminators, padding, C0, C1 and ill-formed UTF-8, and text at 4095, 4096 and 4097 bytes;
+    - overwrite rules 1–4, including later-write VS15, VS16 and SARA AM;
+    - wrapping with DECAWM on and off, and tall blocks;
+    - every editing control over a block, alternate screens and resets;
+    - the 104.C17 and 104.C18 crafted inputs.
+  - Dictionary (deviation): xtask maps both targets to `ansi.dict` and passes one `-dict`, so a
+    separate `osc66.dict` would never be read. Its 95 new tokens (23 were already there) went
+    into `ansi.dict` instead, and `fuzz/README.md` says so.
+  - `nightly-plan.txt` is unchanged. Every target is listed, and its time follows coverage
+    growth.
+  - Runs: replay ok on every target. 300 s each, with no crash, leak, timeout or OOM, and no
+    artifacts:
+    - `terminal_state` ran 58 841 executions, cov 25 675, ft 114 099;
+    - `ansi_parser` ran 250 038 executions, cov 6160, ft 35 600.
 
 ### 104.17 — Documentation
 
