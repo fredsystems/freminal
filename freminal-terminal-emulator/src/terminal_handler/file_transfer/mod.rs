@@ -972,9 +972,8 @@ impl TerminalHandler {
 
     /// The program has ended: end every file-transfer session (no new replies
     /// are sent; ones already queued drain to the closed PTY), delete what they
-    /// staged, and ignore
-    /// OSC 5113 from now on, so the output still waiting is applied without
-    /// anything able to hold it again.
+    /// staged, and ignore OSC 5113 from now on, so the output still waiting is
+    /// applied without anything able to hold it again.
     pub(crate) fn end_file_transfers_exited(&mut self) {
         let mut ctx = FtCtx {
             consent: &mut self.consent_requests,

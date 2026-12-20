@@ -3592,7 +3592,9 @@ is fixed or becomes a scheduled `102.CN` entry.
     per entry while a signature table grows or shrinks) next to the signature worst case in
     `KITTY_PROTOCOL_REFERENCE.md`; reflow the ragged comments (`state/internal.rs`,
     `file_transfer/mod.rs`, the reference near the exit note); the `deliver_consent` doc
-    names the clipboard-read settling. *Scheduling:* after 102.C38.
+    names the clipboard-read settling. *Scheduling:* after 102.C38. *Done (2026-12-20):*
+    `OscRawBody` and its test deleted (no other use); the reference states the transient
+    peak; the three comments reflowed; `deliver_consent` names the clipboard settling.
   - **102.C40 — Benchmark robustness (R4–R7).** *Fix:* `receive_serve` builds its request in
     the wire form or is Unix-only like the rsync IDs; it asserts the served bytes equal the
     file; `chunk_parse` asserts once that the packet is accepted; `Rig::replies` pumps until

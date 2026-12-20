@@ -605,7 +605,9 @@ impl TerminalHandler {
     /// The receipt names the owner and the answer; an id that is not
     /// pending (unknown, already answered or withdrawn) is ignored. A file
     /// transfer session that owns the request is told the result, and answers
-    /// the program through its own reply stream.
+    /// the program through its own reply stream. A kitty clipboard read that
+    /// owns the request is settled too: it carries on, or is refused, as soon
+    /// as its answer arrives.
     pub fn deliver_consent(&mut self, id: ConsentId, answer: ConsentAnswer) -> ConsentReceipt {
         let receipt = self.consent_requests.deliver(id, answer);
         self.route_file_transfer_consent(&receipt);

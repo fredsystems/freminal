@@ -274,53 +274,6 @@ impl UrlResponse {
     }
 }
 
-/// The body of an OSC sequence that is carried unparsed.
-///
-/// The body is terminal output and may hold paths, file contents or clipboard
-/// data, so neither `Debug` nor `Display` shows it: both give its length only.
-/// Any log or trace that formats a value holding one stays payload-free.
-#[derive(Eq, PartialEq, Clone)]
-pub struct OscRawBody(Vec<u8>);
-
-impl OscRawBody {
-    /// Wrap `body`, the OSC body exactly as received (number included,
-    /// terminator removed).
-    #[must_use]
-    pub fn new(body: &[u8]) -> Self {
-        Self(body.to_vec())
-    }
-
-    /// The body bytes.
-    #[must_use]
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.0
-    }
-
-    /// The body length, in bytes.
-    #[must_use]
-    pub const fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Whether the body is empty.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-impl std::fmt::Debug for OscRawBody {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "OscRawBody({} bytes)", self.0.len())
-    }
-}
-
-impl std::fmt::Display for OscRawBody {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} bytes", self.0.len())
-    }
-}
-
 #[derive(Eq, PartialEq, Debug, Default, Clone)]
 pub enum AnsiOscType {
     #[default]
@@ -1326,19 +1279,6 @@ mod tests {
                 OscTarget::Unknown
             );
         }
-    }
-
-    #[test]
-    fn raw_kitty_file_transfer_body_shows_its_length_and_never_its_bytes() {
-        let body = OscRawBody::new(b"5113;SECRETMARK");
-        for shown in [format!("{body:?}"), format!("{body}"), format!("{body:#?}")] {
-            assert!(!shown.contains("SECRET"), "got: {shown}");
-            assert!(!shown.contains("5113"), "got: {shown}");
-            assert!(shown.contains("15 bytes"), "got: {shown}");
-        }
-        assert_eq!(body.as_bytes(), b"5113;SECRETMARK");
-        assert_eq!(body.len(), 15);
-        assert!(!body.is_empty());
     }
 
     #[test]

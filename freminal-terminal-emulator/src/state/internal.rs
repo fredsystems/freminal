@@ -828,10 +828,11 @@ impl TerminalState {
     ///
     /// The held file fails and every session ends (staged files are deleted,
     /// prompts withdrawn; no new replies are sent, and replies already queued
-    /// drain to the closed PTY), and OSC 5113 is ignored from here on. With nothing able to hold, one pass acts
-    /// on the waiting outputs in order and then parses the bytes that waited,
-    /// so what the program printed last reaches the screen and the waiting
-    /// work is emptied. Safe to call again: later calls find nothing to do.
+    /// drain to the closed PTY), and OSC 5113 is ignored from here on. With
+    /// nothing able to hold, one pass acts on the waiting outputs in order and
+    /// then parses the bytes that waited, so what the program printed last
+    /// reaches the screen and the waiting work is emptied. Safe to call again:
+    /// later calls find nothing to do.
     pub(crate) fn finish_deferred_work(&mut self) {
         self.handler.end_file_transfers_exited();
         self.resume_deferred_outputs();
