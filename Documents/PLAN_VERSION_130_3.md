@@ -6384,3 +6384,26 @@ Every finding is fixed or becomes a `197.CN` entry.
   are alive, and `ps -A -o pid,ppid,pgid,tpgid,stat,wchan,command` rows for the child, its
   children and both groups (state letter, terminal foreground group, wait channel). Everything
   goes into the panic message. Root cause and fix follow from the next macOS CI log.
+- **Confirmed cause (2026-12-20, from the diagnostics on `8a924ce5`).** On macOS the outer
+  shell had taken the terminal back, run its trap and begun exiting (`ps` state `E`, command
+  `(bash)`, not yet a zombie) while `sleep`'s group was gone. XNU's `proc_exit` makes an
+  exiting controlling process call `ttywait` before revoking the terminal
+  (`bsd/kern/kern_exit.c`), and `ttywait` (`bsd/kern/tty.c`) sleeps while the output queue is
+  not empty and the line is connected, until a signal or the drain timeout. The shell had
+  written its job report when the job died, and the test had stopped reading the master after
+  `ready`, so the exit waited for the test's `SIGKILL`. Linux does not wait for unread output
+  at exit.
+- **Production had the same gap, fixed in `51654db0`.** On close the consumer thread returns
+  and drops the read channel (`freminal/src/gui/pty.rs`, `InputOutcome::Closed`); the writer
+  thread keeps the master open through the hang-up's grace period (`end_child_on_close`); and
+  the reader stopped at its first read after the close (the `send` failure in `run_terminal`'s
+  reader). Anything the child wrote after that was never read: on macOS every exiting shell
+  that printed anything on its way out waited 5 s and was killed, and on any platform a child
+  writing more than the terminal buffer holds blocked until killed. The reader now keeps
+  reading, and discarding, until the child has been reaped (`ReaderDelivery::Draining`,
+  `ChildTeardown::child_reaped`). Test
+  `output_written_while_the_child_exits_is_drained_after_the_close`: a child that writes
+  about 400 KB from its `HUP` trap and exits 3 ends `Exited(3)` in about 0.1 s, and
+  `Signalled(9)` after 5 s without the fix (deterministic on Linux).
+- **Test fix.** The foreground-group test reads the master for its whole run, as freminal's
+  reader does, instead of stopping at `ready`. The failure-only diagnostics stay.

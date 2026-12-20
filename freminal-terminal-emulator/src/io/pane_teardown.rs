@@ -964,16 +964,23 @@ mod hang_up_tests {
         let child_pid = pid_of(child.process_id().expect("pid"));
         leftovers.pids.push(child_pid);
 
+        // The terminal is read for the whole test, as freminal's reader does:
+        // on macOS an exiting session leader waits in the kernel until its
+        // output (here the shell's report that the job was hung up) is read.
         let mut reader = pair.master.try_clone_reader().expect("reader");
         let (ready_tx, ready_rx) = crossbeam_channel::bounded(1);
         std::thread::spawn(move || {
+            let mut ready_tx = Some(ready_tx);
             let mut seen = Vec::new();
             let mut buf = [0_u8; 256];
             while let Ok(n @ 1..) = reader.read(&mut buf) {
-                seen.extend_from_slice(&buf[..n]);
-                if seen.windows(5).any(|w| w == b"ready") {
-                    let _ = ready_tx.send(());
-                    break;
+                if ready_tx.is_some() {
+                    seen.extend_from_slice(&buf[..n]);
+                    if seen.windows(5).any(|w| w == b"ready")
+                        && let Some(tx) = ready_tx.take()
+                    {
+                        let _ = tx.send(());
+                    }
                 }
             }
         });
