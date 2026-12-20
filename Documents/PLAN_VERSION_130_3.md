@@ -4985,6 +4985,16 @@ pinned to cores 14 and 15 (`taskset -c 14,15`). 195.1 first. Then 195.2 → 195.
   regressions plus a 300 s run before and after, and compare `cov`/`ft`. Every committed
   regression must still replay clean.
 - **Verification:** contract defaults; the before/after figures go in the Done note.
+- **Done (2026-12-20). Kept.** Every committed regression replays clean; no finding. Runs
+  pinned to cores 14–15, each from seeds and regressions only (76 inputs):
+
+  | `HOST_CAPABILITIES`             | INITED cov / ft | 300 s cov / ft  | Execs  | exec/s | Corpus |
+  | ------------------------------- | --------------- | --------------- | ------ | ------ | ------ |
+  | Before (`CONSERVATIVE`)         | 18,122 / 46,430 | 24,339 / 104,594 | 43,778 | 145    | 5,208  |
+  | After (ask, PRIMARY, any MIME)  | 18,150 / 46,434 | 24,789 / 108,563 | 58,453 | 194    | 5,941  |
+
+  The INITED figures over the same inputs are the fair comparison (+28 `cov`); the 300 s runs
+  are noisy but agree in direction.
 
 ### 195.5 — Dictionaries
 
