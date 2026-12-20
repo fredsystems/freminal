@@ -6188,6 +6188,11 @@ PR. Task 198's PR lands before this one; no Task 198 code is vendored or copied 
 - **Prohibitions:** no change inside `portable-pty`; no environment contents in any message;
   no `anyhow` dependency in the library crate.
 - **Stop condition:** suite and clippy green.
+- **Done (2026-12-20).** `io/spawn_failure.rs`; `PtyInitError::StartProgram`,
+  `InterfaceError::spawn_failure`. The probe mirrors `portable-pty`'s Unix `search_path`:
+  only an absolute path or one starting `./` or `../` is checked directly, and other
+  relative names go through PATH. End-to-end tests: a bare nonexistent command gives
+  `NotInPath`, an absolute one `NoSuchFile`.
 
 ### 206.2 — GUI wording, layout panel detail, logs
 
@@ -6204,6 +6209,9 @@ PR. Task 198's PR lands before this one; no Task 198 code is vendored or copied 
   recorded error names the program and a not-found reason; the fragment.
 - **Prohibitions:** no environment contents; no wording that says "shell" for a command.
 - **Stop condition:** suite, clippy, `changelog check` green.
+- **Done (2026-12-20).** `gui/spawn_error.rs` (`describe_spawn_error`,
+  `session_failure_detail`); `last_layout_spawn_error` field; fragment
+  `changelog.d/spawn-error-names-program.toml`.
 
 ### 206.3 — Review and gates
 
@@ -6212,6 +6220,23 @@ PR. Task 198's PR lands before this one; no Task 198 code is vendored or copied 
   gates: `cargo xtask test`, clippy, `machete`, `check-windows`, `check-macos`,
   `check-docs`, `changelog check`, `lint-markdown`.
 - **Stop condition:** every finding dispositioned and gates green.
+- **Done (2026-12-20).** The review found nothing blocking. All findings were fixed except
+  R12, which is deliberate:
+  - R1: the probe uses `access(X_OK)` / `access(F_OK)` as `search_path` does, not mode bits.
+  - R2: tests use `freminal_common::test_temp::tempdir()`.
+  - R3: the probe's home directory falls back to the password database.
+  - R4: `StartProgram` documents that setup failures before exec land there, with the OS
+    error as the reason.
+  - R5: the emulator log at the spawn site is `debug!`; the GUI logs at error level.
+  - R6: reasons read "does not exist", "is a directory", "is not executable".
+  - R7: two test docs corrected.
+  - R8: `report_startup_session_failure` extracted from the startup path and tested with a
+    missing layout shell.
+  - R9: field doc on `last_layout_spawn_error`.
+  - R10: fragment area `ui`.
+  - R11: the non-program fallback omits the internal "failed to initialize PTY" link.
+  - R12 (v0.13.3 roadmap row lacks 206): not changed, because the orchestrator assigned the
+    version-row ranges to another branch.
 
 ### 206.4 — End-to-end exec-failure test (added after merging `main` with Task 198)
 
