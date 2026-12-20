@@ -143,7 +143,8 @@ pub trait MasterPty: Downcast + Send {
     }
     /// Obtain a writable handle; writing to it will send data to the
     /// slave end.
-    /// Dropping the writer will send EOF to the slave end.
+    /// Dropping the writer writes nothing to the slave end; it does not
+    /// send EOF.
     /// It is invalid to take the writer more than once.
     ///
     /// # Errors

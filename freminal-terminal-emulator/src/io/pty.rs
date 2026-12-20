@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{collections::HashMap, io::Write, path::Path, path::PathBuf};
 
 use super::child_exit_status::ChildExitStatus;
+use super::pane_teardown::{ChildTeardown, log_child_exit};
 use super::shell_features::{SudoTerminfo, apply_shell_features_env};
 use super::term_program_env::TermProgramEnv;
 use super::{PtyRead, PtyWrite};
@@ -632,6 +633,29 @@ fn process_pty_write(
     }
 }
 
+/// The pane closed: hang its child up if it is still running, and kill it if
+/// it outlives the grace period (see `pane_teardown`).  Runs on the PTY writer
+/// thread, which still holds the master, so the foreground process group can
+/// be read from it.
+#[cfg(unix)]
+fn end_child_on_close(teardown: &ChildTeardown, master: &dyn MasterPty, child_pid: Option<u32>) {
+    use nix::unistd::Pid;
+
+    let child = child_pid
+        .and_then(|pid| i32::try_from(pid).ok())
+        .map(Pid::from_raw);
+    let foreground = master.process_group_leader().map(Pid::from_raw);
+    let _ = teardown.hang_up(child, foreground, super::pane_teardown::HANGUP_GRACE);
+}
+
+/// The pane closed: dropping the master closes the pseudoconsole, which ends
+/// the processes attached to it, so this only records that freminal ended the
+/// child.
+#[cfg(not(unix))]
+fn end_child_on_close(teardown: &ChildTeardown, _master: &dyn MasterPty, _child_pid: Option<u32>) {
+    let _ = teardown.pane_closed();
+}
+
 /// Configuration for spawning a PTY child process.
 pub struct PtySpawnConfig<'a> {
     /// Optional explicit command to run instead of the shell.
@@ -1020,20 +1044,30 @@ pub fn run_terminal(
     // that we've spawned the child.
     drop(pair.slave);
 
+    // What the reader, writer and child-watcher threads share to end the
+    // child when the pane closes (see `pane_teardown`).
+    let teardown = Arc::new(ChildTeardown::default());
+
     // Spawn a child-watcher thread.  On Unix the PTY reader thread
     // usually detects child exit via `read() == 0`, but on Windows the
     // ConPTY keeps the read pipe open after the child exits so the
     // reader blocks indefinitely.  This watcher provides a reliable
     // cross-platform "child exited" signal.
     let (child_exit_tx, child_exit_rx) = crossbeam_channel::bounded::<ChildExitStatus>(1);
+    let teardown_watcher = Arc::clone(&teardown);
     std::thread::Builder::new()
         .name(format!("freminal-child-watcher-{pane_id}"))
         .spawn(move || {
             // `child.wait()` blocks until the child process exits.
-            let exit = match child.wait() {
+            let waited = child.wait();
+            // Recorded straight after the reap, so the writer thread never
+            // signals a pid this thread has already released.
+            let hangup = teardown_watcher.mark_reaped();
+            let exit = match waited {
                 Ok(status) => {
-                    info!("Child process exited with status: {status:?}");
-                    ChildExitStatus::from_exit_status(&status)
+                    let exit = ChildExitStatus::from_exit_status(&status);
+                    log_child_exit(exit, hangup);
+                    exit
                 }
                 Err(e) => {
                     error!("Failed to wait on child process: {e}");
@@ -1082,6 +1116,7 @@ pub fn run_terminal(
     // anomaly, so it can exit quietly instead of logging an error.
     let reader_shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let reader_shutdown_thread = std::sync::Arc::clone(&reader_shutdown);
+    let teardown_reader = Arc::clone(&teardown);
 
     std::thread::Builder::new()
         .name(format!("freminal-pty-read-{pane_id}"))
@@ -1101,6 +1136,7 @@ pub fn run_terminal(
             while let Ok(amount_read) = reader.read(buf) {
                 if amount_read == 0 {
                     info!("PTY closed (read returned 0 bytes); reader thread exiting");
+                    teardown_reader.output_ended();
                     return;
                 }
 
@@ -1156,6 +1192,8 @@ pub fn run_terminal(
                     return;
                 }
             }
+            // A read error ends the output just as end of file does.
+            teardown_reader.output_ended();
         })
         .map_err(|e| PtyInitError::Spawn(format!("spawn pty-read thread: {e}")))?;
 
@@ -1163,23 +1201,14 @@ pub fn run_terminal(
         std::thread::Builder::new()
             .name(format!("freminal-pty-write-{pane_id}"))
             .spawn(move || {
-                if cfg!(target_os = "macos") {
-                    // macOS quirk: the child and reader must be started and
-                    // allowed a brief grace period to run before we allow
-                    // the writer to drop. Otherwise, the data we send to
-                    // the kernel to trigger EOF is interleaved with the
-                    // data read by the reader! WTF!?
-                    // This appears to be a race condition for very short
-                    // lived processes on macOS.
-                    // I'd love to find a more deterministic solution to
-                    // this than sleeping.
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-
                 let mut writer = match pair.master.take_writer() {
                     Ok(writer) => writer,
                     Err(e) => {
                         error!("Failed to take writer: {e}");
+                        // Nothing can be written, but the child must still be
+                        // ended when the pane closes.
+                        while write_rx.recv().is_ok() {}
+                        end_child_on_close(&teardown, &*pair.master, child_pid);
                         return;
                     }
                 };
@@ -1199,6 +1228,11 @@ pub fn run_terminal(
                 run_writer_loop(&write_rx, &replies, |msg| {
                     process_pty_write(&mut writer, &*pair.master, msg, &mut failures);
                 });
+                // Every write sender is gone: the pane closed.  Dropping the
+                // writer writes nothing into the terminal, so a line the user
+                // was still typing is never completed and run.
+                drop(writer);
+                end_child_on_close(&teardown, &*pair.master, child_pid);
             })
             .map_err(|e| PtyInitError::Spawn(format!("spawn pty-write thread: {e}")))?;
     }
