@@ -1049,28 +1049,73 @@ fn tessellate_head_band_tail(
 /// runs the app's `update` and captures its signals, which avoids two
 /// simultaneous `&mut app` borrows in the caller.
 ///
+/// egui runs the closure more than once for a frame when a widget asks for
+/// another pass (a popup or tooltip sizing itself, a new grid). The app
+/// advances its change baselines on every call, so a later pass reports only
+/// what changed since the pass before it: a content change made visible in the
+/// first pass is `Unchanged` in the second. The frame's damage is therefore the
+/// union over every pass; only the last pass's band range and requested delay
+/// describe the frame that is painted.
+///
+/// `glow` is whatever the app's closure is handed beside the context: the GL
+/// context in production, anything in a test that has none.
+///
 /// Extracted from [`paint_frame_impl`] solely to keep that function under
 /// clippy's `too_many_lines` threshold, per `freminal-extend-or-extract`;
 /// nothing here touches GL.
-fn run_ui_pass<S, F>(
-    surface: &S,
+fn run_ui_pass<G, F>(
+    glow: &G,
     ctx: &egui::Context,
     raw_input: egui::RawInput,
     mut ui_fn: F,
 ) -> (egui::FullOutput, crate::FrameSignals)
 where
-    S: FrameSurface,
-    F: FnMut(&egui::Context, &glow::Context) -> crate::FrameSignals,
+    F: FnMut(&egui::Context, &G) -> crate::FrameSignals,
 {
     let mut signals = crate::FrameSignals {
         frame_damage: crate::FrameDamage::Full,
         band_range: 0..0,
         terminal_requested_delay: None,
     };
+    let mut passes = 0_u32;
     let full_output = ctx.run_ui(raw_input, |root_ui| {
-        signals = ui_fn(&*root_ui, surface.glow());
+        let pass = ui_fn(&*root_ui, glow);
+        signals = if passes == 0 {
+            pass
+        } else {
+            crate::FrameSignals {
+                frame_damage: merge_pass_damage(
+                    std::mem::replace(&mut signals.frame_damage, crate::FrameDamage::None),
+                    pass.frame_damage,
+                ),
+                band_range: pass.band_range,
+                terminal_requested_delay: pass.terminal_requested_delay,
+            }
+        };
+        passes += 1;
     });
+    #[cfg(feature = "frame-profiling")]
+    if 1 < passes {
+        tracing::debug!(
+            target: "freminal_windowing::present",
+            passes,
+            damage = ?signals.frame_damage,
+            "multi-pass frame: damage merged across passes"
+        );
+    }
     (full_output, signals)
+}
+
+/// The damage of two passes of one frame: everything either of them reported.
+fn merge_pass_damage(earlier: FrameDamage, later: FrameDamage) -> FrameDamage {
+    match (earlier, later) {
+        (FrameDamage::Full, _) | (_, FrameDamage::Full) => FrameDamage::Full,
+        (FrameDamage::None, other) | (other, FrameDamage::None) => other,
+        (FrameDamage::Partial(mut rects), FrameDamage::Partial(more)) => {
+            rects.extend(more);
+            FrameDamage::Partial(rects)
+        }
+    }
 }
 
 /// Paint one egui frame into `surface`.
@@ -1187,7 +1232,7 @@ where
     // report, terminal-band range, and the app's own requested repaint
     // delay, used below to decide the clear/present path and the
     // head/band/tail split.
-    let (mut full_output, signals) = run_ui_pass(surface, ctx, raw_input, ui_fn);
+    let (mut full_output, signals) = run_ui_pass(surface.glow(), ctx, raw_input, ui_fn);
     #[cfg(feature = "frame-profiling")]
     let run_ui_elapsed = run_ui_start.elapsed();
 
@@ -1413,7 +1458,7 @@ mod tests {
     use super::{
         DamageHistory, FramePresentation, FrameSurface, MAX_SWAP_DAMAGE_RECTS,
         PartialPresentDecision, PartialPresentSupport, ResolvedPartialPresent,
-        decide_partial_present,
+        decide_partial_present, merge_pass_damage, run_ui_pass,
     };
     use crate::{DamageRect, FrameDamage};
 
@@ -2354,6 +2399,110 @@ mod tests {
             history.swap_damage_rects(&current, 0, SIZE_PX, region),
             vec![region]
         );
+    }
+
+    /// A comparable view of a [`FrameDamage`].
+    #[derive(Debug, PartialEq, Eq)]
+    enum Shape {
+        None,
+        Full,
+        Partial(Vec<DamageRect>),
+    }
+
+    fn shape(damage: &FrameDamage) -> Shape {
+        match damage {
+            FrameDamage::None => Shape::None,
+            FrameDamage::Full => Shape::Full,
+            FrameDamage::Partial(rects) => Shape::Partial(rects.clone()),
+        }
+    }
+
+    /// What a pass reports as the frame's damage, in test form.
+    fn pass_signals(damage: FrameDamage) -> crate::FrameSignals {
+        crate::FrameSignals {
+            frame_damage: damage,
+            band_range: 0..0,
+            terminal_requested_delay: None,
+        }
+    }
+
+    /// egui re-runs the app's closure when a widget asks for another pass, and
+    /// the app reports only what changed since the previous call, so the second
+    /// pass of a frame that changed something reports nothing. The frame's
+    /// damage is still what the first pass reported.
+    #[test]
+    fn a_later_pass_that_reports_nothing_does_not_discard_the_first_passs_damage() {
+        let ctx = egui::Context::default();
+        let mut calls = 0_u32;
+        let (output, signals) = run_ui_pass(&(), &ctx, egui::RawInput::default(), |ctx, ()| {
+            calls += 1;
+            if calls == 1 {
+                ctx.request_discard("test: ask for a second pass");
+                pass_signals(FrameDamage::Partial(vec![rect_at(20)]))
+            } else {
+                pass_signals(FrameDamage::None)
+            }
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(calls, 2, "premise: egui ran a second pass");
+        assert_eq!(
+            shape(&signals.frame_damage),
+            Shape::Partial(vec![rect_at(20)])
+        );
+    }
+
+    /// The same, with both passes reporting a rect: the frame covers both.
+    #[test]
+    fn the_damage_of_two_passes_is_the_union_of_their_rects() {
+        let ctx = egui::Context::default();
+        let mut calls = 0_u32;
+        let (output, signals) = run_ui_pass(&(), &ctx, egui::RawInput::default(), |ctx, ()| {
+            calls += 1;
+            if calls == 1 {
+                ctx.request_discard("test: ask for a second pass");
+                pass_signals(FrameDamage::Partial(vec![rect_at(20)]))
+            } else {
+                pass_signals(FrameDamage::Partial(vec![rect_at(40)]))
+            }
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(
+            shape(&signals.frame_damage),
+            Shape::Partial(vec![rect_at(20), rect_at(40)])
+        );
+    }
+
+    /// A frame of one pass is passed through untouched, and a pass that
+    /// reports the whole surface makes the frame a full one whichever pass it
+    /// was.
+    #[test]
+    fn full_damage_in_any_pass_makes_the_frame_full() {
+        assert_eq!(
+            shape(&merge_pass_damage(FrameDamage::Full, FrameDamage::None)),
+            Shape::Full
+        );
+        assert_eq!(
+            shape(&merge_pass_damage(FrameDamage::None, FrameDamage::Full)),
+            Shape::Full
+        );
+        assert_eq!(
+            shape(&merge_pass_damage(
+                FrameDamage::Partial(vec![rect_at(0)]),
+                FrameDamage::Full
+            )),
+            Shape::Full
+        );
+        assert_eq!(
+            shape(&merge_pass_damage(FrameDamage::None, FrameDamage::None)),
+            Shape::None
+        );
+
+        let ctx = egui::Context::default();
+        let (output, signals) = run_ui_pass(&(), &ctx, egui::RawInput::default(), |_, ()| {
+            pass_signals(FrameDamage::None)
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(shape(&signals.frame_damage), Shape::None);
     }
 
     /// End to end through `resolve`: the `Partial` presentation carries the

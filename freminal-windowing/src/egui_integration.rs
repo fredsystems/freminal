@@ -810,7 +810,7 @@ impl EguiState {
         // compositor about a frame with no new content) and the buffer
         // swap entirely, rather than swapping a framebuffer that was never
         // touched.
-        let swap_result = match paint_output.presentation {
+        let swap_result = match &paint_output.presentation {
             FramePresentation::None => None,
             FramePresentation::Full => {
                 // Pre-present notify for Wayland frame pacing
@@ -820,7 +820,7 @@ impl EguiState {
             FramePresentation::Partial { swap_rects, .. } => {
                 // Pre-present notify for Wayland frame pacing
                 window.pre_present_notify();
-                Some(gl_state.swap_buffers_with_damage(&swap_rects))
+                Some(gl_state.swap_buffers_with_damage(swap_rects))
             }
         };
         #[cfg(feature = "frame-profiling")]
@@ -828,6 +828,39 @@ impl EguiState {
         // A frame that failed to swap was recorded as presented; the history
         // must not be used to rebuild the next frame from it.
         self.damage_history.note_swap_outcome(swap_result.as_ref());
+        // One line per frame for the partial-present decision, so a stale
+        // region on screen can be matched to the buffer age the driver
+        // reported and the region that was repainted. Off in default builds.
+        #[cfg(feature = "frame-profiling")]
+        {
+            let (age, region, swap_rects) =
+                match (&paint_output.decision, &paint_output.presentation) {
+                    (
+                        PartialPresentDecision::Taken { age, region },
+                        FramePresentation::Partial { swap_rects, .. },
+                    ) => (Some(*age), Some(*region), swap_rects.len()),
+                    (PartialPresentDecision::BlockedByBufferAge { age }, _) => {
+                        (Some(*age), None, 0)
+                    }
+                    _ => (None, None, 0),
+                };
+            let swap = match &swap_result {
+                None => "none",
+                Some(Ok(())) => "ok",
+                Some(Err(_)) => "failed",
+            };
+            tracing::debug!(
+                target: "freminal_windowing::present",
+                window_id = ?crate::WindowId(window.id()),
+                frame = self.frame_profile.frame_counter,
+                decision = ?paint_output.decision,
+                buffer_age = ?age,
+                redraw_region = ?region,
+                swap_rects = swap_rects,
+                swap,
+                "present"
+            );
+        }
         if let Some(Err(e)) = swap_result {
             tracing::error!("swap_buffers failed: {e}");
         }
