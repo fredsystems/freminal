@@ -11,7 +11,7 @@ re-tessellating, and re-painting the "chrome" (menu bar, tab bar, borders,
 overlays) on frames where the chrome provably did not change, while always
 freshly rebuilding the terminal band. To do this correctly it relies on a
 number of **undocumented, internal behaviours** of the egui stack
-(`egui`, `epaint`, `egui_glow`, `egui-winit`) at version **0.38.0**.
+(`egui`, `epaint`, `egui_glow`, `egui-winit`) at version **0.38.1**.
 
 These behaviours are not part of any crate's public API contract. A version
 bump — even a patch bump — could silently change one of them. The failure mode
@@ -21,7 +21,7 @@ all), just wrong pixels, ghosted chrome, or stale overlays at runtime.
 
 To contain that risk:
 
-- `egui`, `egui_glow`, and `egui-winit` are **exact-pinned** (`=0.38.0`) in the
+- `egui`, `egui_glow`, and `egui-winit` are **exact-pinned** (`=0.38.1`) in the
   workspace `Cargo.toml`, as a matched set. This is deliberate — do not "clean
   it up" to a caret range.
 - `glow` is separately held at **0.17** (a caret range, not an exact pin)
@@ -607,6 +607,81 @@ checklist. This file is only for the silent, undocumented, internal behaviours.
 
 One entry per bump. Record what was checked and how, so the next bump can tell
 a genuine re-verification from a rubber stamp.
+
+### 0.38.0 → 0.38.1
+
+Method: extracted the 0.38.0 and 0.38.1 `egui`, `egui_glow`, `egui-winit`,
+`epaint`, `emath`, `ecolor` and `epaint_default_fonts` crates from crates.io and
+ran `diff -rq` over each pair (excluding `.cargo_vcs_info.json`,
+`Cargo.toml.orig` and `Cargo.lock`), then `diff -u` on every file that differed
+and on the seven `Cargo.toml` files. Only four source files changed; every
+`Cargo.toml` differs by version lines alone. Every file named in the assumption
+rows was compared directly (the rows' `Upstream` line references were not
+re-measured; find the equivalent code by name).
+
+| File | Diff | Assumptions discharged |
+| --- | --- | --- |
+| `egui_glow/src/painter.rs` | identical | A1, A2 |
+| `epaint/src/textures.rs` | identical | A2 |
+| `egui/src/data/output.rs` | identical | A2 |
+| `egui/src/layers.rs` | identical | A3 |
+| `epaint/src/tessellator.rs` | identical | A4, A5 |
+| `egui/src/context.rs` | identical | A5, A7, A8, A10, A17 |
+| `epaint/src/texture_atlas.rs` | identical | A6 (upstream half) |
+| `epaint/src/text/glyph_atlas.rs` | identical | A6 |
+| `epaint/src/image.rs` | identical | A6 (delta half) |
+| `egui/src/ui.rs` | identical | A9 |
+| `egui/src/hit_test.rs` | identical | A11 |
+| `egui/src/data/input/raw_input.rs` | identical | A14 |
+| `egui-winit/src/clipboard.rs` | identical | A15 |
+| `egui/src/widgets/text_edit/builder.rs` | identical | A17 |
+| `egui/src/widgets/text_edit/state.rs` | identical | A17 |
+| `egui/src/memory/mod.rs` | identical | A17 |
+| `egui-winit/src/lib.rs` | doc comments only (`create_window`, `apply_viewport_builder_to_window`) | A13, A14, A15 |
+| `egui/src/response.rs` | doc comment on `interact_pointer_pos` only | none |
+| `emath/src/lib.rs` | `round_to_decimals` early return for 1074 or more places, plus a test | none |
+| `epaint/src/text/font_face.rs` | hinting engine and glyph styles cached; monochrome `EBDT` strikes not colour | none |
+
+Outcome: **all live assumptions held unchanged** (A12 stays retired). A16 rests
+on winit 0.30.13, which did not move. Notes:
+
+- **A13, A14.** `egui-winit/src/lib.rs` changed in doc comments and one
+  comment only; `pixels_per_point`, `State::new` and the `Focused` arm are
+  untouched.
+- **A15.** egui-winit's `[features] default` set (`clipboard`, `links`,
+  `wayland`, `winit/default`, `x11`) is unchanged, so the explicit list stands,
+  and `clipboard` is still off in the workspace. `egui_glow` 0.38.1 still
+  declares `glow = "0.17.0"`. `epaint` 0.38.1 still declares `harfrust` 0.15.0
+  and `skrifa` 0.49.0, so the `<0.16` `harfrust` hold stands.
+
+Behaviour changes outside the table, checked against freminal:
+
+- `epaint/src/text/font_face.rs` now keeps the hinting `Engine` (and, for the
+  auto-hinter, the font's `GlyphStyles`) beside the `HintingInstance` and
+  reuses it when the instance is reconfigured, instead of letting skrifa
+  recompute the styles on every size change. This changes the cost of
+  rasterising egui chrome text at mixed sizes, not its output, and no
+  assumption rests on it.
+- The same file no longer counts monochrome `EBDT` bitmap strikes as colour
+  glyphs, so they are tinted with the text colour. It is behind egui's
+  `color_fonts` feature, which freminal does not enable.
+- `emath::round_to_decimals` returns its input unchanged for 1074 or more
+  decimal places instead of overflowing the formatter precision. freminal
+  does not call it directly.
+
+A15 graph checks, run with `--target all`: `cargo tree -i ttf-parser` and
+`cargo tree -i smithay-clipboard` both report no matching package, and
+`cargo tree -i wl-clipboard-rs` shows `arboard` as its only parent
+(`arboard` then `freminal-clipboard`).
+
+Pixel verification: both offscreen harnesses pass under `FREMINAL_REQUIRE_GL=1`
+in the `gl-pixel` dev shell with `xvfb-run`: the `freminal` `pixel_harness`
+tests (55 passed) and `freminal-windowing` with `gl-offscreen` (424 passed,
+including the `frame_paint_harness` and `gl_context_offscreen` tests), and
+`cargo xtask check-gl-pixel` is clean. The manual smoke of the scenarios the
+harnesses do not paint (overlays left idle, an OS theme switch, a scale-factor
+change, multi-pane with a post-process shader) is still outstanding: this lane
+could not open windows, so the maintainer runs it before the bump merges.
 
 ### 0.37.0 → 0.38.0
 
