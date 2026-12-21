@@ -228,6 +228,35 @@ pub struct Row {
     blocks: RowBlocks,
 }
 
+/// The column of the wide glyph's head when column `col` holds one of its
+/// continuations; `None` for any other cell, or a continuation with no head.
+fn head_of_continuation(cells: &[Cell], col: usize) -> Option<usize> {
+    if !cells.get(col)?.is_continuation() {
+        return None;
+    }
+    let mut head = col;
+    while cells[head].is_continuation() {
+        head = head.checked_sub(1)?;
+    }
+    cells[head].is_head().then_some(head)
+}
+
+/// Blank, with `tag`, the whole wide glyph that column `col` splits: when `col`
+/// holds a continuation, its head and every continuation after it. Anything
+/// else at `col` is left alone.
+fn blank_glyph_split_at(cells: &mut [Cell], col: usize, tag: &FormatTag) {
+    let Some(head) = head_of_continuation(cells, col) else {
+        return;
+    };
+    cells[head] = Cell::blank_with_tag(tag.clone());
+    for cell in cells.iter_mut().skip(head + 1) {
+        if !cell.is_continuation() {
+            break;
+        }
+        *cell = Cell::blank_with_tag(tag.clone());
+    }
+}
+
 /// Pop trailing blank cells to maintain the sparse-row invariant.
 ///
 /// A cell is a trimmable blank when it is a space that belongs to no text sizing
@@ -1695,6 +1724,15 @@ impl Row {
     /// Like `insert_spaces_at`, but shifts only within `[col, right_limit)`.
     /// Cells at or beyond `right_limit` are not affected; cells shifted beyond
     /// the limit are discarded.  `right_limit` must be ≤ `self.width`.
+    ///
+    /// Wide glyphs are kept whole:
+    ///
+    /// - A cursor on a glyph's continuation backs up to its head, so the blanks
+    ///   go in before the glyph, which moves right intact.
+    /// - A glyph that straddles the right limit before the shift, and one the
+    ///   shift leaves with its head in the last column and its continuation
+    ///   discarded, is blanked whole with `tag`. The first reaches one cell
+    ///   past the limit: the glyph has no room on either side of it.
     pub fn insert_spaces_at_with_right_limit(
         &mut self,
         col: usize,
@@ -1713,14 +1751,6 @@ impl Row {
 
         self.dirty = true;
 
-        let insert_len = n.min(limit.saturating_sub(col));
-        let old_len = self.cells_vec_mut().len().min(limit); // only cells inside the margin matter
-
-        let needed_len = (old_len + insert_len).max(col + insert_len).min(limit);
-        if needed_len == 0 {
-            return;
-        }
-
         // Ensure storage up to `limit` (fill with default blanks).
         if self.cells_vec_mut().len() < limit {
             self.cells_vec_mut()
@@ -1729,19 +1759,29 @@ impl Row {
 
         let cells = self.cells_vec_mut();
 
-        // Shift cells [col..limit-insert_len) right by insert_len within [col, limit).
+        // A glyph that straddles the limit is blanked whole before anything
+        // moves, so neither half survives alone.
+        blank_glyph_split_at(cells, limit, tag);
+
+        // The blanks go in at the head of the glyph the cursor is on.
+        let at = head_of_continuation(cells, col).unwrap_or(col);
+        let insert_len = n.min(limit.saturating_sub(at));
+
+        // Shift cells [at..limit-insert_len) right by insert_len within [at, limit).
         let shift_end = limit.saturating_sub(insert_len);
-        for i in (col..shift_end).rev() {
-            let dest = i + insert_len;
-            if dest < limit {
-                cells.swap(dest, i);
-            }
+        for i in (at..shift_end).rev() {
+            cells.swap(i + insert_len, i);
         }
 
-        // Fill [col..col+insert_len) with blanks.
-        let fill_end = (col + insert_len).min(limit);
-        for cell in cells.iter_mut().take(fill_end).skip(col) {
+        // Fill [at..at+insert_len) with blanks.
+        let fill_end = (at + insert_len).min(limit);
+        for cell in cells.iter_mut().take(fill_end).skip(at) {
             *cell = Cell::blank_with_tag(tag.clone());
+        }
+
+        // A head the shift left in the last column has lost its continuation.
+        if cells[limit - 1].is_head() {
+            cells[limit - 1] = Cell::blank_with_tag(tag.clone());
         }
 
         // Clamp storage to logical width.
@@ -1758,6 +1798,13 @@ impl Row {
     /// `[col+n, right_limit)` shift left to fill the gap; blanks (tagged with
     /// `tag`) are inserted at the end of `[right_limit-n, right_limit)`.
     /// Cells outside `[col, right_limit)` are not affected.
+    ///
+    /// Wide glyphs are kept whole, as `delete_cells_at` keeps them: a cursor on
+    /// a continuation backs up to the head and deletes the whole glyph, a
+    /// cursor on a head deletes its continuation with it, and a glyph the
+    /// deleted range ends inside is blanked with `tag`. A glyph that straddles
+    /// the right limit is blanked whole too, reaching one cell past the limit,
+    /// because the shift would otherwise leave its halves apart.
     pub fn delete_cells_at_with_right_limit(
         &mut self,
         col: usize,
@@ -1777,8 +1824,6 @@ impl Row {
 
         self.dirty = true;
 
-        let delete_n = n.min(limit.saturating_sub(col));
-
         // Ensure storage up to `limit`.
         if self.cells_vec_mut().len() < limit {
             self.cells_vec_mut()
@@ -1787,8 +1832,24 @@ impl Row {
 
         let cells = self.cells_vec_mut();
 
-        // Shift cells [col+delete_n, limit) left by delete_n.
-        for i in col..limit.saturating_sub(delete_n) {
+        // A glyph that straddles the limit goes before anything moves.
+        blank_glyph_split_at(cells, limit, tag);
+
+        // The deletion starts at the head of the glyph the cursor is on, and a
+        // head takes its continuation with it.
+        let start = head_of_continuation(cells, col).unwrap_or(col);
+        let mut logical_end = start.saturating_add(n);
+        if cells[start].is_head() {
+            logical_end = logical_end.max(start + cells[start].columns());
+        }
+        let delete_n = logical_end.saturating_sub(start).min(limit - start);
+
+        // A glyph the deleted range ends inside would be left with its
+        // continuation alone at the start of the shifted cells.
+        blank_glyph_split_at(cells, start + delete_n, tag);
+
+        // Shift cells [start+delete_n, limit) left by delete_n.
+        for i in start..limit.saturating_sub(delete_n) {
             cells.swap(i, i + delete_n);
         }
 
@@ -4042,5 +4103,133 @@ mod tests {
         ));
         assert_eq!(row.cells(), &[] as &[Cell]);
         assert!(!row.dirty);
+    }
+}
+
+#[cfg(test)]
+mod right_limit_wide_glyph_tests {
+    //! ICH and DCH confined to a right margin keep wide glyphs whole, as the
+    //! unconfined versions do.
+
+    use freminal_common::buffer_states::{format_tag::FormatTag, tchar::TChar};
+
+    use super::Row;
+
+    /// `text` on a row of width 10 starting at column 0: `中` and `文` are the
+    /// two wide glyphs, every other character is a narrow one.
+    fn row_of(text: &str) -> Row {
+        let mut row = Row::new(10);
+        let cells: Vec<TChar> = text.chars().map(TChar::from).collect();
+        row.insert_text(0, &cells, &FormatTag::default());
+        row
+    }
+
+    /// The first `columns` cells as one character each: `W` for the head of
+    /// `中`, `V` for the head of `文`, `~` for a continuation, `_` for a blank,
+    /// and the character itself for a narrow cell.
+    fn shape(row: &Row, columns: usize) -> String {
+        (0..columns)
+            .map(|col| match row.cells().get(col) {
+                None => '_',
+                Some(cell) if cell.is_continuation() => '~',
+                Some(cell) if cell.is_head() && *cell.tchar() == TChar::from('中') => 'W',
+                Some(cell) if cell.is_head() => 'V',
+                Some(cell) => match cell.tchar() {
+                    TChar::Ascii(byte) => char::from(*byte),
+                    _ => '_',
+                },
+            })
+            .collect()
+    }
+
+    fn delete(row: &mut Row, col: usize, n: usize, limit: usize) {
+        row.delete_cells_at_with_right_limit(col, n, limit, &FormatTag::default());
+    }
+
+    fn insert(row: &mut Row, col: usize, n: usize, limit: usize) {
+        row.insert_spaces_at_with_right_limit(col, n, &FormatTag::default(), limit);
+    }
+
+    #[test]
+    fn dch_on_a_head_takes_the_continuation_with_it() {
+        let mut row = row_of("A中B");
+        delete(&mut row, 1, 1, 8);
+        assert_eq!(shape(&row, 4), "AB__");
+    }
+
+    #[test]
+    fn dch_on_a_continuation_deletes_the_whole_glyph() {
+        let mut row = row_of("A中B");
+        delete(&mut row, 2, 1, 8);
+        assert_eq!(shape(&row, 4), "AB__");
+    }
+
+    #[test]
+    fn dch_whose_range_ends_inside_a_glyph_blanks_that_glyph() {
+        // Deleting three cells from column 0 ends on the continuation of 中.
+        let mut row = row_of("AB中C");
+        delete(&mut row, 0, 3, 8);
+        assert_eq!(shape(&row, 4), "_C__");
+    }
+
+    #[test]
+    fn dch_pulling_a_glyph_across_the_right_margin_blanks_it_whole() {
+        // The head is in the last column inside the margin and its
+        // continuation is the first column outside it.
+        let mut row = row_of("ABCDEFG中H");
+        assert_eq!(shape(&row, 10), "ABCDEFGW~H");
+        delete(&mut row, 0, 1, 8);
+        assert_eq!(shape(&row, 10), "BCDEFG___H");
+    }
+
+    #[test]
+    fn dch_keeps_a_glyph_wholly_inside_the_margin() {
+        let mut row = row_of("AB中C");
+        delete(&mut row, 0, 1, 8);
+        assert_eq!(shape(&row, 5), "BW~C_");
+    }
+
+    #[test]
+    fn ich_on_a_continuation_inserts_before_the_glyph() {
+        let mut row = row_of("A中B");
+        insert(&mut row, 2, 1, 8);
+        assert_eq!(shape(&row, 5), "A_W~B");
+    }
+
+    #[test]
+    fn ich_on_a_head_moves_the_glyph_whole() {
+        let mut row = row_of("A中B");
+        insert(&mut row, 1, 2, 8);
+        assert_eq!(shape(&row, 6), "A__W~B");
+    }
+
+    #[test]
+    fn ich_pushing_a_glyph_across_the_right_margin_blanks_its_head() {
+        // The glyph would end with its head in the last column inside the
+        // margin and its continuation cut off.
+        let mut row = row_of("AB中");
+        assert_eq!(shape(&row, 4), "ABW~");
+        insert(&mut row, 0, 1, 4);
+        assert_eq!(shape(&row, 5), "_AB__");
+    }
+
+    #[test]
+    fn ich_with_a_glyph_straddling_the_margin_blanks_it_whole() {
+        // The head is the last column inside the margin, the continuation the
+        // first column outside it.
+        let mut row = row_of("ABC中");
+        assert_eq!(shape(&row, 5), "ABCW~");
+        insert(&mut row, 0, 1, 4);
+        assert_eq!(shape(&row, 5), "_ABC_");
+    }
+
+    #[test]
+    fn ich_that_leaves_the_glyph_room_keeps_it() {
+        let mut row = row_of("A中");
+        insert(&mut row, 0, 2, 6);
+        // The continuation is a trailing blank, which storage trims, so the
+        // head is the last stored cell.
+        assert_eq!(shape(&row, 5), "__AW_");
+        assert!(row.cells()[3].is_head());
     }
 }

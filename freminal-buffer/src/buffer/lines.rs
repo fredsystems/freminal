@@ -836,3 +836,65 @@ mod line_feed_row_reuse_tests {
         assert_eq!(before - after, spare_bytes);
     }
 }
+
+#[cfg(test)]
+mod declrmm_wide_glyph_tests {
+    //! ICH and DCH with left/right margins set keep wide glyphs whole.
+
+    use freminal_common::buffer_states::{modes::declrmm::Declrmm, tchar::TChar};
+
+    use crate::{
+        buffer::Buffer,
+        cell::{Cell, CellRole},
+    };
+
+    /// A 10 column buffer holding `中文x` with margins 2..9 set, the cursor
+    /// at column 0 (left of the left margin, where DECSLRM puts it).
+    fn buffer_with_margins() -> Buffer {
+        let mut buf = Buffer::new(10, 3);
+        let text: Vec<TChar> = "中文x".chars().map(TChar::from).collect();
+        buf.insert_text(&text);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(2, 9);
+        buf
+    }
+
+    fn roles(buf: &Buffer) -> Vec<CellRole> {
+        buf.rows()[0].cells().iter().map(Cell::role).collect()
+    }
+
+    #[test]
+    fn dch_on_a_wide_head_with_margins_removes_the_whole_glyph() {
+        let mut buf = buffer_with_margins();
+        buf.delete_chars(1);
+        // 文 and x are what is left, no filler without its head.
+        assert_eq!(
+            roles(&buf),
+            [
+                CellRole::WideHead,
+                CellRole::WideContinuation,
+                CellRole::Narrow
+            ]
+        );
+        assert_eq!(buf.rows()[0].cells()[0].tchar(), &TChar::from('文'));
+    }
+
+    #[test]
+    fn ich_on_a_continuation_with_margins_keeps_the_glyph_whole() {
+        let mut buf = buffer_with_margins();
+        buf.set_cursor_pos(Some(1), Some(0));
+        buf.insert_spaces(1);
+        // The blank goes in before 中, which moves right with its filler.
+        assert_eq!(
+            roles(&buf),
+            [
+                CellRole::Narrow,
+                CellRole::WideHead,
+                CellRole::WideContinuation,
+                CellRole::WideHead,
+                CellRole::WideContinuation,
+                CellRole::Narrow
+            ]
+        );
+    }
+}

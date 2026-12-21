@@ -8226,6 +8226,15 @@ a `195.CN` entry.
   the feature off, a unit test of the accessor; no callgrind if the default build's code is
   confirmed unchanged. It feeds the work-per-pump oracle in 195.14. Implemented as 195.14a.
 
+- **195.Q2 — ECH with left/right margins.** The sources do not settle ECH under DECLRMM:
+  VT510 says it "works inside or outside the scrolling margins" and says nothing about the right
+  margin; xterm ignores the margins (`ClearRight` erases from the cursor towards the screen
+  edge). freminal clamps the count to the right margin, and with the cursor right of the right
+  margin erases exactly one cell (an accident of the arithmetic). *Options:* (a) follow xterm:
+  ignore the margins entirely; (b) keep the clamp, and make the right-of-margin case erase up to
+  the screen edge, or nothing. *Recommendation:* (a), since xterm is the only implementation
+  evidence and VT510's "works outside" points the same way. Until ruled, ECH is unchanged.
+
 ### Task 195 cleanup entries
 
 #### 195.C1 — `ClaimedText`'s `Debug` prints the program-supplied text
@@ -8307,3 +8316,74 @@ a `195.CN` entry.
   pinned: `buffer_resize` −8.8% to +2.9%, `reflow_full_depth` −1.7% to +1.2%, all within noise
   of the gate. The two other noise failures had the same cause and pass. The reproducer is
   committed with 195.11.
+
+#### 195.C4 — ICH and DCH with DECLRMM on split wide glyphs
+
+- **Surface:** `multicell_ops` (195.11) noise runs. On a 10-column row holding `中文x`, with
+  DECLRMM on and margins 2..9, DCH 1 at column 0 leaves
+  `[WideContinuation, WideHead, WideContinuation, Narrow]`: an orphan filler, which the
+  flatten drops, so the rest of the row draws one column left of its cells. Without DECLRMM
+  the same DCH removes the whole glyph.
+- **Cause:** `Row::delete_cells_at_with_right_limit` and `Row::insert_spaces_at_with_right_limit`
+  (`freminal-buffer/src/row.rs`), the DECLRMM paths, do none of the wide-glyph cleanup their
+  unlimited siblings do: nothing for a cursor on a head or a continuation, nothing for a pair
+  the shift splits at the right margin.
+- **Impact:** any ICH or DCH with left/right margins set can leave orphan fillers or headless
+  pairs, shifting what is drawn against the cells (selection, copy and search then disagree
+  with the screen). Pre-existing; not Task 104's.
+- **Scope of fix:** the two `row.rs` functions: the same cleanup the unlimited versions do at
+  the cursor, and a pair crossing the right limit after the shift blanked whole (to the erase
+  tag); regression tests in `row.rs` (DCH and ICH, cursor on a head, on a continuation, a pair
+  pushed across and pulled across the right margin); the reproducer in
+  `fuzz/regressions/multicell_ops/`; then an orphan-filler oracle in `multicell_ops`.
+- **Verification:** the tests fail before the fix; contract defaults; `buffer_resize` is
+  unaffected, so no benchmark gate applies beyond the existing `buffer` edit benches named in
+  `freminal-bench-table`, if any cover ICH/DCH.
+- **Scheduling:** this task, before 195.11 is committed. Changelog fragment: yes (a shipped
+  rendering bug: wide characters shifted under left/right margins).
+- **Fixed (2026-12-20).** Two private helpers in `row.rs` (`head_of_continuation`,
+  `blank_glyph_split_at`) used by both limited functions: a glyph straddling the limit is
+  blanked whole first (reaching one cell past the margin: the glyph has room on neither side);
+  a cursor on a continuation backs up to the head; DCH on a head takes its continuation, and a
+  glyph the deleted range ends inside is blanked; after an ICH shift a head left in the last
+  column is blanked. The unlimited functions are unchanged. Ten `row.rs` tests (eight fail
+  before the fix; two are guards) and two `Buffer` tests; fragment
+  `margins-insert-delete-wide-characters`. No ICH/DCH benchmark exists in
+  `freminal-bench-table`; the change adds O(1) checks per call. The `Buffer` tests and the
+  reproducer place the cursor left of the left margin; 195.C5 makes that a no-op and moves them
+  inside the margins.
+
+#### 195.C5 — ICH and DCH with the cursor outside the left/right margins
+
+- **Surface:** the 195.C4 reproducer has the cursor left of the left margin, and freminal
+  still shifts the cells from the cursor to the right margin.
+- **Question:** whether ICH and DCH should act at all when the cursor is outside the margins.
+  Terminal semantics: settled only by the cited sources (xterm ctlseqs and its behaviour, the
+  VT510 manual), not by inference.
+- **Scope:** a read-only check of the sources cited in `docs/vt/sequences/csi/csi-dch.toml`,
+  `csi-ich.toml` and `csi-decslrm.toml`. If they settle it and freminal differs, fix it in
+  `Buffer::insert_spaces`/`delete_chars` with tests and the `docs/vt` entries; if they do
+  not, record that and leave the behaviour alone.
+- **Scheduling:** this task, after 195.C4.
+- **Audit (2026-12-20).** Settled for four of the five operations:
+  - **ICH, DCH:** VT510 (`ICH.html`, `DCH.html`: "has no effect outside the scrolling
+    margins") and xterm (`InsertChar`/`DeleteChar` return unless the cursor column is inside
+    the left/right margins) agree: a no-op. freminal already no-ops right of the right margin
+    (`col >= limit`) but acts from the cursor to the right margin when the cursor is left of
+    the left margin, after already erasing placements and blocks.
+  - **IL, DL:** VT510 (`IL.html`, `DL.html`) and xterm (`InsertLine`/`DeleteLine` return when
+    the row is outside the top/bottom region or the column outside the left/right margins)
+    agree: a no-op. freminal checks only top/bottom. Inside the margins, ECMA-48 (8.3.67,
+    8.3.32: the active position moves to the line home position) and xterm
+    (`set_cur_col(ScrnLeftMargin)`) agree that the cursor moves to the left margin; the
+    handler and buffer paths are checked for whether freminal does.
+  - **ECH:** not settled (VT510: "works inside or outside the scrolling margins", silent on
+    clamping; xterm ignores the margins and erases to the screen edge; freminal clamps to the
+    right margin and erases one cell when right of it). Escalated as 195.Q2; behaviour left
+    alone until ruled.
+- **Fix (this task, after 195.C4):** ICH, DCH, IL and DL do nothing (no placement, block or
+  cell change) when DECLRMM is on and the cursor column is outside the margins; IL and DL
+  also when the row is outside the region (already so); IL and DL move the cursor to the left
+  margin if freminal does not already. Tests per case; `docs/vt` entries for ICH, DCH, IL, DL
+  and DECSLRM updated with the VT510 citations (`freminal-escape-sequence-docs`); a changelog
+  fragment.
