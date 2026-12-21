@@ -1,0 +1,315 @@
+version = "0.13.3"
+date = "2026-12-21"
+highlights = '''
+freminal now supports kitty's newest protocols: programs can draw larger, smaller and
+fractionally sized text (OSC 66), copy files to and from your machine, such as with
+`kitten transfer` over ssh, once you turn it on and confirm (OSC 5113), read and write the
+clipboard in any data type after asking you (OSC 5522), draw the extra cursors of multi-cursor
+editors, and show their status on the tab. A new layout picker loads a saved layout from a key
+binding, confirmation prompts now appear one at a time, and programs can save and restore modes
+and push the screen into scrollback. This release also brings editing with left and right
+margins in line with xterm, names the program and reason when a shell cannot start, no longer
+runs a typed but unentered command when its pane closes, and keeps program content out of debug
+logs.
+'''
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "`CSI ? 5 W` (DECST8C) resets the tab stops to every 8 columns."
+
+[[entry]]
+kind = "added"
+area = "clipboard"
+summary = "Programs can read and write the clipboard in any data type with kitty's clipboard protocol, and a read asks you first unless you already allowed it."
+details = '''
+Programs write several data types at once (text, images, any MIME type) and read them back with `OSC 5522`, from the clipboard or the PRIMARY selection where the platform has one. Listing the types the clipboard holds needs no prompt; reading their contents asks, unless that read is already authorized (an "allow for this session" grant, or a paste event's one-time password), and the prompt names the tab and pane that asked. A program that gives a password and a name can be allowed for the rest of the pane's life, and the next request with that password is answered without a prompt; the password is never stored, only a digest. Set `[security] kitty_clipboard_read = "off"` to refuse every read, the listing included. Writes follow `[security] allow_clipboard_write`. A program can also turn on paste events (`CSI ? 5522 h`): when you paste, it is told what the clipboard holds and given a one-time password instead of being sent text, so no bracketed paste is sent and the paste guard does not run; the program's own read then goes ahead without a prompt, once, within a minute, or asks you as usual. Data types other than text work on Linux (Wayland and X11), macOS and Windows; where freminal can only reach a text clipboard, other types are refused, and macOS and Windows have no PRIMARY selection.
+'''
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "Programs can copy files to and from your machine with kitty's file-transfer protocol, such as `kitten transfer` over ssh, after you confirm."
+details = '''
+Transfers are off by default. Set `kitty_file_transfer = "ask"` under `[security]` to get a
+confirmation prompt for every transfer; with `"off"` every transfer is refused. To let one trusted
+program skip the prompt, set `kitty_file_transfer_password` under `[security]` (stored in plain
+text); `kitten transfer` cannot use it, so run it without `-p` and approve the prompt.
+
+Files sent to your machine are written only inside your home directory, replace an existing file
+at that name, and never get the setuid or setgid bits. The prompt for reading files from your
+machine lists every requested path in full and marks folders, which are read with everything inside
+them. Folders, symbolic links, compression and rsync-style deltas all work; a delta that would copy
+far more than the old file holds fails, and sending that file again without deltas works.
+'''
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "Multi-cursor editors can now draw extra cursors with kitty's multiple-cursors protocol."
+details = '''
+Programs place block, beam or underline cursors on cells or rectangles with `CSI > Ps ; ... SP q`, set their color and the text color under them, and can query what is set. Extra cursors blink and look like the main cursor, are not hidden when the main cursor is, and are removed when the screen is cleared with `CSI 2 J`, `CSI 3 J` or `CSI 22 J`, when switching screens or when the terminal is reset.
+'''
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "Programs can draw larger, smaller and fractionally sized text with kitty's text sizing protocol (OSC 66)."
+details = '''
+Text is drawn in a block of cells with a scale of 1 to 7, an explicit width, and a fraction with vertical and horizontal alignment, so headlines, subscripts and superscripts work. Writing over a block, the insert, delete and erase controls, scrolling and resizing handle blocks as the specification describes. Selecting a block copies its text once, and the cursor is drawn over the whole block when it sits on one. Text wider than its width is shrunk to fit, and a resize erases a block unless each of its rows keeps its columns.
+'''
+
+[[entry]]
+kind = "added"
+area = "layouts"
+summary = "The `load_layout` key binding now opens a filterable layout picker, which works even when the menu bar is hidden."
+details = '''
+The picker lists the same layouts as the Layouts menu. Type to filter by name, use Up and Down
+to move the highlight, and press Enter or click to load a layout; Escape closes it. The action
+has no default key, so bind it under `[keybindings]` in `config.toml`.
+'''
+
+[[entry]]
+kind = "added"
+area = "terminal"
+summary = "Programs can save and restore terminal modes, move the screen into scrollback, and learn when the mouse leaves a pane."
+details = '''
+`CSI ? s` and `CSI ? r` save and restore the modes that have no side effects, and
+`CSI ? Pm s` and `CSI ? Pm r` save and restore the modes you list, as xterm does. `CSI 22 J` pushes
+the screen, including images, into the scrollback and leaves it blank. A program using SGR-pixel
+mouse reporting (`?1016`) now receives a leave report when the pointer leaves its pane or the window.
+'''
+
+[[entry]]
+kind = "added"
+area = "shell-integration"
+summary = "Programs can report the working directory with `OSC 9 ; 9 ; path`."
+details = '''
+The path is validated the same way as an OSC 7 report: it must be absolute, valid UTF-8 and free
+of control characters.
+'''
+
+[[entry]]
+kind = "added"
+area = "tabs-and-panes"
+summary = "Programs can report their status (working, blocked, done, failed) with kitty's program-status protocol, and each tab shows it."
+details = '''
+A tab shows a badge for the most urgent status its active pane's programs have reported, with a
+tooltip holding the program name, title and message. A finished or failed badge goes away when you
+switch to the tab, move focus to that pane or type in it, and a working or blocked one goes away when the shell
+exits or starts a new prompt. Nothing is shown outside the freminal window, and the separate
+`OSC 9;4` progress bar is unchanged.
+'''
+
+[[entry]]
+kind = "changed"
+area = "ui"
+summary = "Confirmation prompts now appear one at a time, and a close confirmation appears in front of any other prompt."
+details = '''
+Paste, broadcast and close confirmations used to be able to share the screen. They now queue, and
+asking to close a pane, tab or window shows its confirmation at once.
+'''
+
+[[entry]]
+kind = "performance"
+area = "terminal"
+summary = "Scrolling, inserting lines and deleting lines with left and right margins set no longer slow down as the line count grows."
+details = '''
+With margins set (`?69`), scrolling the region by many lines at once (SU, SD, IL and DL) moved the
+lines one at a time, so the cost grew with the square of the screen height. On a 300x120 screen a
+120-line scroll dropped from about 58 ms to about 0.4 ms.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "rendering"
+summary = "The command-block gutter color and duration label update when a command finishes or scrolls away, instead of staying stale until the pane is redrawn."
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Erase characters (ECH) ignores the left and right margins and erases towards the screen edge, as xterm does."
+details = '''
+With left and right margins set (`?69`), ECH stopped at the right margin, and erased a single cell
+when the cursor was right of it. It now erases the requested number of cells from the cursor, up
+to the screen edge, wherever the cursor is.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "rendering"
+summary = "After the graphics driver fails to show a frame, the next frame is redrawn in full, so parts of the window can no longer keep old content."
+details = '''
+freminal redraws only what changed when the driver allows it. A frame that failed to reach the screen was still counted as shown, so a later partial redraw could leave stale pixels. If the driver keeps failing, freminal retries less and less often rather than redrawing at full speed.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "graphics"
+summary = "Images that a program updates rapidly no longer flicker."
+details = '''
+A program that re-sent an image in pieces many times a second could show a frame without the
+image while the new copy arrived. freminal now briefly waits for the last piece before redrawing.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "ICH, DCH, IL and DL do nothing with the cursor outside the left and right margins, and IL and DL move the cursor to the left margin."
+details = '''
+With left and right margins set (`?69`), ICH, DCH, IL and DL previously changed the line even when
+the cursor was left of the left margin. They now have no effect there, as the VT510 manual and
+xterm specify. IL and DL, when they act, now also move the cursor to the left margin (the first
+column when no margins are set), as xterm does. Text and text-sizing blocks written in insert mode
+outside the margins overwrite instead of shifting, as in xterm.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "Inserting or deleting characters with left and right margins set no longer splits wide characters or shifts the text after them."
+details = '''
+With `?69` set, ICH and DCH could leave half of a wide character behind, so the rest of the
+line was drawn one column away from where it was stored and selection, copy and search
+disagreed with the screen. A wide character is now deleted or moved whole, and one that either
+margin would cut in two is blanked, the half outside the margin included.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "A pane opens in the root directory when its home directory does not exist, instead of failing to start."
+details = '''
+This affected new tabs, splits and layout panes with no usable starting directory, including a
+layout pane whose directory could not be checked in time on a heavily loaded system.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "rendering"
+summary = "A change on screen is no longer left undrawn when the interface lays out a frame twice."
+details = '''
+When the interface laid a frame out twice, only the changes seen in the second layout were redrawn, so a change seen in the first could stay off screen until something else redrew that area or the window lost focus.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "notifications"
+summary = "ConEmu OSC 9 sub-commands, such as progress reports, no longer show up as notifications."
+details = '''
+A malformed progress report is discarded instead of being shown as notification text.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "clipboard"
+summary = "OSC 52 now honors PRIMARY and the other selections it names, clears on empty data, keeps binary data intact, and no longer drops all-digit payloads."
+
+[[entry]]
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "Closing a pane, tab or window no longer runs a command that was typed but not entered."
+details = '''
+The program running in the pane is now hung up when the pane closes, as a hardware terminal
+hangs up its line, and a shell that ignores the hangup is ended after five seconds.
+'''
+platforms = ["linux", "macos"]
+
+[[entry]]
+kind = "fixed"
+area = "rendering"
+summary = "The padlock at a password prompt no longer leaves stale icons behind when the cursor trail animates, and no longer stays put while the view scrolls."
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "`CSI ? 1048 h` and `l` no longer save or restore the cursor while `?1046` forbids the alternate screen, as in xterm."
+
+[[entry]]
+kind = "fixed"
+area = "rendering"
+summary = "Characters that were missing from a screen full of many different glyphs now appear as soon as there is room, instead of staying blank until their line changes."
+details = '''
+A page with many large or varied characters at once can use up the space freminal keeps for drawn glyphs. Characters that did not fit were left blank and were never tried again, so they stayed missing until their own line changed. They are now drawn once there is room again.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "ui"
+summary = "When a shell or command cannot be started, the error now names the program and the reason."
+details = '''
+The startup error panel, the new tab, split and window messages, and the layout error panel all show it.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "When the shell or program to start cannot be executed, freminal now reports the failure instead of opening a pane whose program silently exited."
+details = '''
+This affected a program that cannot be run even though its file exists, such as a script whose
+interpreter is missing.
+'''
+platforms = ["linux", "macos"]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "With left and right margins set, text printed two or more columns right of the right margin now runs to the screen edge before wrapping, as in xterm."
+details = '''
+It used to wrap at the right margin. After the wrap, text continues from the left margin.
+'''
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "On Windows, panes now keep the `PATH` freminal was started with instead of having it replaced."
+details = '''
+The system and user `PATH` entries from the registry are added after it, without duplicates, so a
+`PATH` set by a dev shell, a script or a parent terminal is no longer lost in new panes.
+'''
+platforms = ["windows"]
+
+[[entry]]
+kind = "fixed"
+area = "terminal"
+summary = "On Windows, starting a program by name no longer crashes when `PATHEXT` has an empty entry, and finds the right file."
+details = '''
+A name like `grunt` now finds `grunt.cmd` instead of an extensionless script beside it, `pip3.12`
+finds `pip3.12.exe`, and a directory with a matching name is no longer picked.
+'''
+platforms = ["windows"]
+
+[[entry]]
+kind = "security"
+area = "config"
+summary = "Saving settings creates the config file readable by you alone, and makes an existing one so when it holds a file-transfer password."
+details = '''
+A config file that is a symbolic link, such as one managed by a Nix home-manager module, is left
+as it is, and a mode that cannot be changed never stops the settings from being saved.
+'''
+platforms = ["linux", "macos"]
+
+[[entry]]
+kind = "security"
+area = "graphics"
+summary = "A named pipe planted under a kitty graphics shared-memory name can no longer freeze a pane, or be deleted if you own it."
+details = '''
+Only affected setups with `[security] allow_kitty_file_transfer = true`. Shared-memory images
+are now opened without waiting, and anything that is not a shared-memory object is refused and
+left in place. On OpenBSD, shared-memory transmission is now always refused: the system's
+shared-memory call cannot be made safe against this, so send images directly or as files
+instead.
+'''
+
+[[entry]]
+kind = "security"
+area = "terminal"
+summary = "Debug and trace logs no longer record clipboard data, notification text, titles, links, file paths or other content sent by programs."
+details = '''
+Programs running in the terminal can send content inside escape sequences: clipboard writes,
+desktop notifications, window titles, hyperlinks, working directories, images and file
+transfers. With debug or trace logging turned on, parts of that content could end up in the log
+file, including whenever a later, unrelated sequence failed to parse. Logs now record which kind
+of sequence arrived, its length and why it was rejected, never what it carried. Pasted and typed
+text and toast text are kept out of the logs as well.
+'''

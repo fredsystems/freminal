@@ -1,8 +1,0 @@
-kind = "fixed"
-area = "terminal"
-summary = "Erase characters (ECH) ignores the left and right margins and erases towards the screen edge, as xterm does."
-details = """
-With left and right margins set (`?69`), ECH stopped at the right margin, and erased a single cell
-when the cursor was right of it. It now erases the requested number of cells from the cursor, up
-to the screen edge, wherever the cursor is.
-"""

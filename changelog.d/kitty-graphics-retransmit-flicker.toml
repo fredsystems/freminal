@@ -1,7 +1,0 @@
-kind = "fixed"
-area = "graphics"
-summary = "Images that a program updates rapidly no longer flicker."
-details = """
-A program that re-sent an image in pieces many times a second could show a frame without the
-image while the new copy arrived. freminal now briefly waits for the last piece before redrawing.
-"""

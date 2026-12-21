@@ -532,7 +532,7 @@ collide. Two cases follow.
   REP, resize and reflow, the alternate screen), so it is a cursor-model change, not text
   sizing.
 
-**Also (195.C9, `PLAN_VERSION_130_3.md`, scheduled here 2026-12-20).** With a wrap pending at
+**Also (from v0.13.3, entry 195.C9, scheduled here 2026-12-20).** With a wrap pending at
 the right margin, xterm's ICH and DCH act on the last column and clear the pending wrap;
 freminal's do nothing, because the cursor is recorded one column past the margin (Task 195's
 outside-margin guard deliberately treats a pending-wrap cursor as on the last column for IL and
@@ -582,11 +582,11 @@ the same thread and process behind.
   offers there only through kqueue (`EVFILT_PROC`, `NOTE_EXIT`; nix's `event` feature).
 - Tests: a `nohup` job holding the slave sees end of file or `EIO` after the pane closes, and
   the reader thread exits.
-- Also fix 102.C42 (`PLAN_VERSION_130_3.md`): the child-exit Close branch in `gui/pty.rs`
+- Also fix 102.C42 (from v0.13.3): the child-exit Close branch in `gui/pty.rs`
   returns without storing `reader_shutdown`, so a background job still writing makes the
   reader's send fail as `Anomalous` (an `error!` log) instead of draining. Store it before both
   Close-policy returns; test with a child that exits while a background job keeps writing.
-- Also fix 197.C3 (`PLAN_VERSION_130_3.md`, moved here by the maintainer on 2026-12-20). *Surface:*
+- Also fix 197.C3 (from v0.13.3, moved here by the maintainer on 2026-12-20). *Surface:*
   Task 197's 197.C1 fix. *Impact:* nix offers `waitid` with `WNOWAIT` only on Linux, Android
   and FreeBSD, so on macOS the child-watcher still reaps before it takes the teardown lock, and
   a pane closing in that instant can signal a pid that was just freed (unlikely: macOS hands
@@ -772,8 +772,8 @@ wide, ordinary text or a Task 104 multicell block, the third click only dismisse
 selection, so line selection cannot be reached there. Pre-existing behaviour, not Task 104's.
 The Task 104 branch pins it with
 `a_third_click_on_a_block_dismisses_the_word_like_it_does_for_text`
-(`freminal/src/gui/terminal/input.rs`). Recorded as 104.C33 in `PLAN_VERSION_130_3.md`, which
-names the likely cause: the second click's word selection is still active when the third press
+(`freminal/src/gui/terminal/input.rs`). Recorded as v0.13.3 entry 104.C33, which named the
+likely cause: the second click's word selection is still active when the third press
 lands, and the press handler clears an existing selection before it counts clicks.
 
 **Scope.**
@@ -798,7 +798,7 @@ stored cells (and selection, copy and search match the screen). Added on 2026-12
 (maintainer) from Task 195's question 195.Q3. Depends on Task 104 (the multicell buffer model
 the fixes must respect) and Task 195 (the `multicell_ops` target and its wide-glyph check).
 
-**Evidence (195.C6, `PLAN_VERSION_130_3.md`).** Task 195 added a wide-glyph check to the
+**Evidence (from v0.13.3, entry 195.C6).** Task 195 added a wide-glyph check to the
 `multicell_ops` fuzz target (an orphan continuation, or a head without its continuation unless
 it is the row's last stored cell). Turned on, 166 of 400 deterministic noise inputs fail:
 
@@ -831,7 +831,7 @@ conventions the rest should follow.
 ## Task 196 — OSC Parser Bulk Terminator Scan (stub, v0.13.4)
 
 **Goal.** Make long OSC payloads cheap to parse. Added on 2026-12-20 from cleanup entry
-102.C35 (`PLAN_VERSION_130_3.md`, Task 102, "Transfer benchmark"): the parser does per-byte
+102.C35 (from v0.13.3, Task 102, "Transfer benchmark"): the parser does per-byte
 work for every byte of an OSC string, so every protocol that carries a large OSC body (file
 transfer OSC 5113, clipboard OSC 52 and OSC 5522, iTerm2 images OSC 1337) pays it.
 
@@ -1049,6 +1049,12 @@ Changes to protocols that already have a task are recorded on that task's stub, 
   kitty v0.51.1 (R104.14). It changes the block model: a part with `x > 0` has no top-left
   cell, which freminal's text reading, reflow and mark attachment rely on.
 - If `?2501` ships, it joins the bare XTSAVE set (R141.1).
+- Other kitty master width and text-sizing changes (from v0.13.3, entry 104.C15), each
+  re-read at activation: the rewritten IL rule, which keeps blocks partly scrolled off the
+  screen bottom (freminal erases such a block at once); spacing marks widening
+  a cell up to 4 columns (conflicts with `CellWidth`'s 2-column limit); ten precomposed
+  letters becoming width 2; a variation selector after a spacing mark having no effect; and
+  the move to Unicode 18, which goes through the `freminal-unicode-tables` watch.
 
 ### Task 192 — Kitty 1.0 Small Additions (stub, TENTATIVE)
 

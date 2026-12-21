@@ -1,8 +1,0 @@
-kind = "performance"
-area = "terminal"
-summary = "Scrolling, inserting lines and deleting lines with left and right margins set no longer slow down as the line count grows."
-details = """
-With margins set (`?69`), scrolling the region by many lines at once (SU, SD, IL and DL) moved the
-lines one at a time, so the cost grew with the square of the screen height. On a 300x120 screen a
-120-line scroll dropped from about 58 ms to about 0.4 ms.
-"""
