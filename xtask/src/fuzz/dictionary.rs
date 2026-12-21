@@ -23,12 +23,16 @@ const DICT_DIR: [&str; 2] = ["fuzz", "dict"];
 /// the parser alone. A mapping (rather than a copy named after each target)
 /// keeps a single file to maintain. The parser, config and layout targets each
 /// have a dictionary of their own keys; `terminal_state_host_media` builds its
-/// escape sequences itself, so a dictionary would never reach it.
+/// escape sequences itself, and the structured `kitty_clipboard_session`,
+/// `multicell_ops` and `file_transfer_session` targets decode their input into
+/// operations, so a dictionary would never reach any of them.
 pub(super) fn dictionary_file_name(target: &str) -> Option<&'static str> {
     match target {
         "ansi_parser" | "terminal_state" => Some("ansi.dict"),
         "kitty_graphics_parse" => Some("kitty_graphics.dict"),
         "osc99_parse" => Some("osc99.dict"),
+        "kitty_clipboard_parse" => Some("kitty_clipboard.dict"),
+        "file_transfer_wire" => Some("file_transfer.dict"),
         "sixel_parse" => Some("sixel.dict"),
         "config_toml" => Some("config_toml.dict"),
         "layout_toml" => Some("layout_toml.dict"),
@@ -67,6 +71,8 @@ mod tests {
         for (target, file) in [
             ("kitty_graphics_parse", "kitty_graphics.dict"),
             ("osc99_parse", "osc99.dict"),
+            ("kitty_clipboard_parse", "kitty_clipboard.dict"),
+            ("file_transfer_wire", "file_transfer.dict"),
             ("sixel_parse", "sixel.dict"),
             ("config_toml", "config_toml.dict"),
             ("layout_toml", "layout_toml.dict"),
@@ -83,6 +89,9 @@ mod tests {
             "compact_row",
             "gui_reply",
             "terminal_state_host_media",
+            "kitty_clipboard_session",
+            "multicell_ops",
+            "file_transfer_session",
             "no_such_target",
         ] {
             assert_eq!(dictionary_file_name(target), None, "{target}");
@@ -122,6 +131,8 @@ mod tests {
             ("ansi_parser", 90),
             ("kitty_graphics_parse", 50),
             ("osc99_parse", 30),
+            ("kitty_clipboard_parse", 30),
+            ("file_transfer_wire", 60),
             ("sixel_parse", 20),
             ("config_toml", 100),
             ("layout_toml", 30),

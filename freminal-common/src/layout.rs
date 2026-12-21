@@ -61,6 +61,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::config::ParseDetail;
+
 // ---------------------------------------------------------------------------
 //  Error types
 // ---------------------------------------------------------------------------
@@ -77,12 +79,11 @@ pub enum LayoutError {
     },
 
     /// A TOML parse error occurred.
-    #[error("TOML parse error in {path}: {source}")]
-    Parse {
-        path: PathBuf,
-        #[source]
-        source: toml::de::Error,
-    },
+    ///
+    /// Shown as the parser's message and the line and column, never the text
+    /// of the line: a pane's `env` values can hold secrets.
+    #[error("TOML parse error in {path}: {detail}")]
+    Parse { path: PathBuf, detail: ParseDetail },
 
     /// The layout definition is structurally invalid.
     #[error("Invalid layout: {0}")]
@@ -330,9 +331,9 @@ impl Layout {
     ///
     /// Returns `LayoutError::Parse` if the TOML is malformed.
     pub fn from_str_content(path: &Path, content: &str) -> Result<Self, LayoutError> {
-        toml::from_str(content).map_err(|source| LayoutError::Parse {
+        toml::from_str(content).map_err(|error| LayoutError::Parse {
             path: path.to_path_buf(),
-            source,
+            detail: ParseDetail::new(&error, content),
         })
     }
 
@@ -1140,6 +1141,18 @@ project_dir = "~/default"
   directory = "${project_dir}"
   command = "echo $1"
 "#;
+
+    #[test]
+    fn a_parse_error_shows_a_line_and_column_and_never_an_env_value() {
+        let text = "[layout]\nname = \"x\"\n\n[[tabs]]\ntitle = \"t\"\n\n  [[tabs.panes]]\n  id = \"p\"\n  env = { A = 1, SECRET = \"SECRET-ENV\" }\n";
+        let err =
+            Layout::from_str_content(Path::new("l.toml"), text).expect_err("A is not a string");
+        let shown = err.to_string();
+        assert!(matches!(err, LayoutError::Parse { .. }), "{shown}");
+        assert!(shown.contains("line 9, column "), "{shown}");
+        assert!(!shown.contains("SECRET-ENV"), "{shown}");
+        assert!(!format!("{err:?}").contains("SECRET-ENV"));
+    }
 
     #[test]
     fn fill_default_directory_only_fills_panes_without_one() {

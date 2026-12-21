@@ -1,11 +1,10 @@
 [package]
 name = "portable-pty"
-version = "0.9.3"
+version = "0.10.0"
 # Originally authored by Wez Furlong as part of wezterm; the `authors` key is
 # deprecated by Cargo, so attribution is retained here as a comment.
 edition.workspace = true
-# Vendored from wezterm: deliberately has no `[lints] workspace = true`, so the
-# workspace clippy policy (`[workspace.lints.clippy]`) does not apply here.
+rust-version.workspace = true
 description = "Cross platform pty interface"
 documentation = "https://docs.rs/portable-pty"
 repository = "https://github.com/wezterm/wezterm"
@@ -13,11 +12,11 @@ license = "MIT"
 
 [dependencies]
 anyhow.workspace = true
+conv2.workspace = true
 downcast-rs.workspace = true
 filedescriptor.workspace = true
 libc.workspace = true
 log.workspace = true
-nix = { workspace = true, features = ["fs", "term"] }
 serde = { workspace = true, features = ["derive"], optional = true }
 serial2.workspace = true
 shell-words.workspace = true
@@ -29,16 +28,18 @@ futures.workspace = true
 smol.workspace = true
 tempfile.workspace = true
 
+[target."cfg(unix)".dependencies]
+nix = { workspace = true, features = ["fs", "term", "user"] }
+
 [target."cfg(windows)".dependencies]
 bitflags.workspace = true
 shared_library.workspace = true
-winapi = { workspace = true, features = [
-  "consoleapi",
-  "fileapi",
-  "handleapi",
-  "namedpipeapi",
-  "synchapi",
-  "winuser",
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Console",
+  "Win32_System_Environment",
+  "Win32_System_Threading",
 ] }
 winreg.workspace = true
 

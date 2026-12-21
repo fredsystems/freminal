@@ -1,0 +1,162 @@
+\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m1. The protocol examples\x1b[0m\x0a
+\x1b[0mExpect: every line below is the example from the protocol text, in order. \x0a
+Double and triple sized text, half-height text with one cell per character, \x0a
+then the same half-height text with two characters per cell (Ha lf), then the \x0a
+width and fractional-scale examples. The last two lines are not from the \x0a
+protocol text: a flag and a ZWJ sequence (woman technologist) must each fill \x0a
+their block like the rocket beside them, neither shrunk nor shifted right. A \x0a
+heart with VS16 at s=2 stays a 2x2 block (VS16 widens only unscaled cells), \x0a
+so it is drawn half the size of the rocket, filling its own block.\x1b[0m\x0a
+\x1b[33mDiffers from kitty: the legacy body "66;dark" (no text field) draws nothing \x0a
+in freminal; nothing to compare here.\x1b[0m\x0a
+\x0a
+s=2: \x1b]66;s=2;Double sized text\x07\x0a
+\x0a
+s=3: \x1b]66;s=3;Triple sized text\x07\x0a
+\x0a
+\x0a
+n=1:d=2: \x1b]66;n=1:d=2;Half sized text\x07\x0a
+n=1:d=2:w=1 (two characters per cell): \x1b]66;n=1:d=2:w=1;Ha\x07\x1b]66;n=1:d=2:w=1;lf\x07\x0a
+w=0 split, s=2 "abc": \x1b]66;s=2;abc\x07\x0a
+\x0a
+cool-cat with w=1 per character, w=2 for the cat: \x1b]66;w=1;c\x07\x1b]66;w=1;o\x07\x1b]66;w=1;o\x07\x1b]66;w=1;l\x07\x1b]66;w=1;-\x07\x1b]66;w=2;\xf0\x9f\x90\x88\x07\x0a
+same, w=0 for cool- then w=2 for the cat:           \x1b]66;;cool-\x07\x1b]66;w=2;\xf0\x9f\x90\x88\x07\x0a
+superscript pairs n=1:d=2:w=1: x\x1b]66;n=1:d=2:w=1;ab\x07\x1b]66;n=1:d=2:w=1;cd\x07\x1b]66;n=1:d=2:w=1;ef\x07\x0a
+subscript pairs n=1:d=2:w=1:v=1: x\x1b]66;n=1:d=2:w=1:v=1;ab\x07\x1b]66;n=1:d=2:w=1:v=1;cd\x07\x0a
+normal size, half a line above and below (s=2:n=1:d=2:v=2): \x1b]66;s=2:n=1:d=2:v=2;Centred\x07\x0a
+\x0a
+emoji sequences at s=2, each as large as the rocket: \x1b]66;s=2;\xf0\x9f\x9a\x80\x07\x1b]66;s=2;\xf0\x9f\x87\xba\xf0\x9f\x87\xb8\x07\x1b]66;s=2;\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb\x07\x0a
+\x0a
+a heart with VS16 at s=2 is a 2x2 block, half the rocket (VS16 widens only unscaled cells): \x1b]66;s=2;\xe2\x9d\xa4\xef\xb8\x8f\x07\x0a
+\x0a
+the same in w=2 blocks, then text-style grin (VS15) in w=1: \x1b]66;w=2;\xf0\x9f\x9a\x80\x07\x1b]66;w=2;\xf0\x9f\x87\xba\xf0\x9f\x87\xb8\x07\x1b]66;w=2;\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb\x07\x1b]66;w=1;\xf0\x9f\x98\x80\xef\xb8\x8e\x07\x0a
+\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m2. Scales 1 to 7\x1b[0m\x0a
+\x1b[0mExpect: the word "Hi" at s=1..7, side by side. Each block is s*2 columns wide \x0a
+and s rows tall, drawn at s times the base size; the blocks should be \x0a
+bottom-clean (no clipping, no overlap with the next one).\x1b[0m\x0a
+\x1b[33mDiffers from kitty: none.\x1b[0m\x0a
+\x1b[7;2H\x1b[97;44m\x1b]66;s=1;Hi\x07\x1b[0m\x1b[15;2Hs=1\x1b[7;6H\x1b[97;44m\x1b]66;s=2;Hi\x07\x1b[0m\x1b[15;6Hs=2\x1b[7;12H\x1b[97;44m\x1b]66;s=3;Hi\x07\x1b[0m\x1b[15;12Hs=3\x1b[7;20H\x1b[97;44m\x1b]66;s=4;Hi\x07\x1b[0m\x1b[15;20Hs=4\x1b[7;30H\x1b[97;44m\x1b]66;s=5;Hi\x07\x1b[0m\x1b[15;30Hs=5\x1b[7;42H\x1b[97;44m\x1b]66;s=6;Hi\x07\x1b[0m\x1b[15;42Hs=6\x1b[7;56H\x1b[97;44m\x1b]66;s=7;Hi\x07\x1b[0m\x1b[15;56Hs=7\x1b[17;2HRendered size should grow with s; backgrounds (blue) show each block extent.\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m3. Fractional scale alignment\x1b[0m\x0a
+\x1b[0mExpect: two frames of 2x2 cells (blue background). Inside each, the letter A \x0a
+is scaled by the fraction and placed by v (0 top, 1 bottom, 2 centred) and h \x0a
+(0 left, 1 right, 2 centred). Left frame n=1:d=2 (half size), right frame \x0a
+n=2:d=3 (two thirds). The cell counts never change.\x1b[0m\x0a
+\x1b[33mDiffers from kitty: v or h above 2 is clamped to 2 (centred) in freminal; \x0a
+kitty treats 3 as top / right. The last block on the page uses v=3:h=3.\x1b[0m\x0a
+\x1b[9;2Hn=1:d=2  s=2:w=1\x1b[10;2H\x1b[97;44m\x1b]66;s=2:w=1:n=1:d=2:v=0:h=0;A\x07\x1b[0m\x1b[12;2Hv=0 h=0\x1b[10;14H\x1b[97;44m\x1b]66;s=2:w=1:n=1:d=2:v=0:h=1;A\x07\x1b[0m\x1b[12;14Hv=0 h=1\x1b[10;26H\x1b[97;44m\x1b]66;s=2:w=1:n=1:d=2:v=0:h=2;A\x07\x1b[0m\x1b[12;26Hv=0 h=2\x1b[14;2H\x1b[97;44m\x1b]66;s=2:w=1:n=1:d=2:v=1:h=0;A\x07\x1b[0m\x1b[16;2Hv=1 h=0\x1b[14;14H\x1b[97;44m\x1b]66;s=2:w=1:n=1:d=2:v=1:h=1;A\x07\x1b[0m\x1b[16;14Hv=1 h=1\x1b[14;26H\x1b[97;44m\x1b]66;s=2:w=1:n=1:d=2:v=1:h=2;A\x07\x1b[0m\x1b[16;26Hv=1 h=2\x1b[18;2H\x1b[97;44m\x1b]66;s=2:w=1:n=1:d=2:v=2:h=0;A\x07\x1b[0m\x1b[20;2Hv=2 h=0\x1b[18;14H\x1b[97;44m\x1b]66;s=2:w=1:n=1:d=2:v=2:h=1;A\x07\x1b[0m\x1b[20;14Hv=2 h=1\x1b[18;26H\x1b[97;44m\x1b]66;s=2:w=1:n=1:d=2:v=2:h=2;A\x07\x1b[0m\x1b[20;26Hv=2 h=2\x1b[9;42Hn=2:d=3  s=2:w=1\x1b[10;42H\x1b[97;44m\x1b]66;s=2:w=1:n=2:d=3:v=0:h=0;A\x07\x1b[0m\x1b[12;42Hv=0 h=0\x1b[10;54H\x1b[97;44m\x1b]66;s=2:w=1:n=2:d=3:v=0:h=1;A\x07\x1b[0m\x1b[12;54Hv=0 h=1\x1b[10;66H\x1b[97;44m\x1b]66;s=2:w=1:n=2:d=3:v=0:h=2;A\x07\x1b[0m\x1b[12;66Hv=0 h=2\x1b[14;42H\x1b[97;44m\x1b]66;s=2:w=1:n=2:d=3:v=1:h=0;A\x07\x1b[0m\x1b[16;42Hv=1 h=0\x1b[14;54H\x1b[97;44m\x1b]66;s=2:w=1:n=2:d=3:v=1:h=1;A\x07\x1b[0m\x1b[16;54Hv=1 h=1\x1b[14;66H\x1b[97;44m\x1b]66;s=2:w=1:n=2:d=3:v=1:h=2;A\x07\x1b[0m\x1b[16;66Hv=1 h=2\x1b[18;42H\x1b[97;44m\x1b]66;s=2:w=1:n=2:d=3:v=2:h=0;A\x07\x1b[0m\x1b[20;42Hv=2 h=0\x1b[18;54H\x1b[97;44m\x1b]66;s=2:w=1:n=2:d=3:v=2:h=1;A\x07\x1b[0m\x1b[20;54Hv=2 h=1\x1b[18;66H\x1b[97;44m\x1b]66;s=2:w=1:n=2:d=3:v=2:h=2;A\x07\x1b[0m\x1b[20;66Hv=2 h=2\x1b[22;2H\x1b[97;44m\x1b]66;s=2:w=1:n=1:d=2:v=3:h=3;A\x07\x1b[0m\x1b[22;6Hv=3 h=3 (out of range)\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m4. Explicit width w=1..7\x1b[0m\x0a
+\x1b[0mExpect: left column s=1, right column s=2. For each w a blue block with "Hi" \x0a
+(fits, drawn at natural size in w cells) and a green block with a ten-letter \x0a
+word (too wide; it is shrunk uniformly so every letter stays visible). The \x0a
+block is s*w cells wide.\x1b[0m\x0a
+\x1b[33mDiffers from kitty: text wider than its w cells is shrunk to fit in freminal; \x0a
+kitty draws it at full size and clips the overflow. At the bottom, a \x0a
+30-letter text in w=2 shows all 30 letters shrunk in freminal; kitty keeps \x0a
+only the first 24 code points of any w!=0 text.\x1b[0m\x0a
+\x1b[11;2Hs=1\x1b[12;2H\x1b[97;44m\x1b]66;s=1:w=1;Hi\x07\x1b[30;42m\x1b]66;s=1:w=1;ABCDEFGHIJ\x07\x1b[0m w=1\x1b[13;2H\x1b[97;44m\x1b]66;s=1:w=2;Hi\x07\x1b[30;42m\x1b]66;s=1:w=2;ABCDEFGHIJ\x07\x1b[0m w=2\x1b[14;2H\x1b[97;44m\x1b]66;s=1:w=3;Hi\x07\x1b[30;42m\x1b]66;s=1:w=3;ABCDEFGHIJ\x07\x1b[0m w=3\x1b[15;2H\x1b[97;44m\x1b]66;s=1:w=4;Hi\x07\x1b[30;42m\x1b]66;s=1:w=4;ABCDEFGHIJ\x07\x1b[0m w=4\x1b[16;2H\x1b[97;44m\x1b]66;s=1:w=5;Hi\x07\x1b[30;42m\x1b]66;s=1:w=5;ABCDEFGHIJ\x07\x1b[0m w=5\x1b[17;2H\x1b[97;44m\x1b]66;s=1:w=6;Hi\x07\x1b[30;42m\x1b]66;s=1:w=6;ABCDEFGHIJ\x07\x1b[0m w=6\x1b[18;2H\x1b[97;44m\x1b]66;s=1:w=7;Hi\x07\x1b[30;42m\x1b]66;s=1:w=7;ABCDEFGHIJ\x07\x1b[0m w=7\x1b[11;42Hs=2\x1b[12;42H\x1b[97;44m\x1b]66;s=2:w=1;Hi\x07\x1b[30;42m\x1b]66;s=2:w=1;ABCDEFGHIJ\x07\x1b[0m w=1\x1b[14;42H\x1b[97;44m\x1b]66;s=2:w=2;Hi\x07\x1b[30;42m\x1b]66;s=2:w=2;ABCDEFGHIJ\x07\x1b[0m w=2\x1b[16;42H\x1b[97;44m\x1b]66;s=2:w=3;Hi\x07\x1b[30;42m\x1b]66;s=2:w=3;ABCDEFGHIJ\x07\x1b[0m w=3\x1b[18;42H\x1b[97;44m\x1b]66;s=2:w=4;Hi\x07\x1b[30;42m\x1b]66;s=2:w=4;ABCDEFGHIJ\x07\x1b[0m w=4\x1b[20;42H\x1b[97;44m\x1b]66;s=2:w=5;Hi\x07\x1b[30;42m\x1b]66;s=2:w=5;ABCDEFGHIJ\x07\x1b[0m w=5\x1b[22;42H\x1b[97;44m\x1b]66;s=2:w=6;Hi\x07\x1b[30;42m\x1b]66;s=2:w=6;ABCDEFGHIJ\x07\x1b[0m w=6\x1b[24;42H\x1b[97;44m\x1b]66;s=2:w=7;Hi\x07\x1b[30;42m\x1b]66;s=2:w=7;ABCDEFGHIJ\x07\x1b[0m w=7\x1b[28;2H30 letters, w=2, s=1 and s=2:\x1b[29;2H\x1b[30;43m\x1b]66;s=1:w=2;abcdefghijklmnopqrstuvwxyz0123\x07\x1b[0m\x1b[29;12H\x1b[30;43m\x1b]66;s=2:w=2;abcdefghijklmnopqrstuvwxyz0123\x07\x1b[0m\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m5. Overwrite rules\x1b[0m\x0a
+\x1b[0mExpect: rule 1 (top row): an accent joins the A; VS15 halves the \x0a
+natural-width watch block to 2x2 (right half blank); VS16 does not widen the \x0a
+scaled heart block (plain heart+VS16 beside it does widen); VS15 does not \x0a
+shrink a w=2 block. Rule 2: writing Z on the top-left cell removes the whole \x0a
+block. Rule 3: Z on another top-row cell of a 3x3 block replaces the whole \x0a
+block with blanks. Rule 4: ZZ written on a lower row of a 2x2 block lands to \x0a
+the right of the block, whether DECAWM is on or off.\x1b[0m\x0a
+\x1b[33mDiffers from kitty: none known.\x1b[0m\x0a
+\x1b[11;2H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\xcc\x81\x1b[0m\x1b[15;2Hrule 1 accent\x1b[11;21H\x1b[97;44m\x1b]66;s=2;\xe2\x8c\x9a\x07\xef\xb8\x8e\x1b[0m\x1b[15;21Hrule 1 VS15 halves\x1b[11;40H\x1b[97;44m\x1b]66;s=2;\xe2\x9d\xa4\x07\xef\xb8\x8f\x1b[0m \xe2\x9d\xa4\xef\xb8\x8f\x1b[15;40HVS16 no widen\x1b[11;59H\x1b[97;44m\x1b]66;s=2:w=2;\xe2\x8c\x9a\x07\xef\xb8\x8e\x1b[0m\x1b[15;59HVS15 with w=2\x1b[18;2H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\x1b[0m\x1b[18;2HZ\x1b[22;2Hrule 2 top-left\x1b[18;21H\x1b[97;44m\x1b]66;s=3:w=1;A\x07\x1b[0m\x1b[18;22HZ\x1b[22;21Hrule 3 top row\x1b[18;40H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\x1b[0m\x1b[19;40HZZ\x1b[22;40Hrule 4 DECAWM on\x1b[18;59H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\x1b[0m\x1b[?7l\x1b[19;59HZZ\x1b[?7h\x1b[22;59Hrule 4 DECAWM off\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m6a. Wrapping and blocks that do not fit\x1b[0m\x0a
+\x1b[0mExpect: a) DECAWM on: a 4-wide block started two cells from the right edge \x0a
+moves to the start of the next line. b) DECAWM off: the block backs up and \x0a
+ends flush with the right edge. c) inside a 3-row scroll region an s=4 block \x0a
+is discarded (nothing drawn, cursor unchanged) while an s=3 block (green) is \x0a
+drawn.\x1b[0m\x0a
+\x1b[33mDiffers from kitty: none; both follow kitty. To see the whole-screen discard, \x0a
+shrink the window below 49 columns (or below 7 rows) and send "s=7:w=7" by \x0a
+hand. Afterwards try resizing the window narrower and wider: freminal keeps a \x0a
+block only if all its rows keep it in the same columns, otherwise erases it; \x0a
+kitty relocates whole blocks.\x1b[0m\x0a
+\x1b[13;1Ha) DECAWM on, s=2:w=2 started 2 cells from the right edge:\x1b[14;79H\x1b[97;44m\x1b]66;s=2:w=2;AB\x07\x1b[0m\x1b[18;1Hb) DECAWM off, same block:\x1b[?7l\x1b[19;79H\x1b[97;44m\x1b]66;s=2:w=2;AB\x07\x1b[0m\x1b[?7h\x1b[22;1Hc) 3-row scroll region: s=4 discarded (left), s=3 drawn (right):\x1b[23;25r\x1b[23;2H\x1b[97;41m\x1b]66;s=4:w=1;D\x07\x1b[23;20H\x1b[30;42m\x1b]66;s=3:w=1;K\x07\x1b[0m\x1b[r\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m6b. A block at the bottom row\x1b[0m\x0a
+\x1b[0mExpect: five numbered lines at the bottom, then an s=3 block written on the \x0a
+last row. The screen scrolls up two lines, the block is drawn on the last \x0a
+three rows with its top row where the cursor was moved to, and nothing is \x0a
+discarded.\x1b[0m\x0a
+\x1b[33mDiffers from kitty: none; follows kitty.\x1b[0m\x0a
+\x1b[20;1Hbottom line 1\x1b[21;1Hbottom line 2\x1b[22;1Hbottom line 3\x1b[23;1Hbottom line 4\x1b[24;1Hbottom line 5\x1b[24;20H\x1b[97;44m\x1b]66;s=3:w=1;Q\x07\x1b[0m\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m7a. ICH, DCH, ECH\x1b[0m\x0a
+\x1b[0mExpect: each card has blocks A (2x2), B (3x3), C (2x2, wide), single-row \x0a
+blocks E and F, in dotted rows. ICH 2 and DCH 2 at the cursor just right of \x0a
+B: C and the E right of B are erased, A and B stay. ECH 2 on B: B is erased, \x0a
+the rest stays.\x1b[0m\x0a
+\x1b[33mDiffers from kitty: none.\x1b[0m\x0a
+\x1b[9;2H................................\x1b[10;2H................................\x1b[11;2H................................\x1b[12;2H................................\x1b[9;6H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\x1b[9;12H\x1b[97;42m\x1b]66;s=3:w=1;B\x07\x1b[10;20H\x1b[97;45m\x1b]66;s=2:w=2;CC\x07\x1b[11;16H\x1b[30;43m\x1b]66;s=1:w=2;E\x07\x1b[12;10H\x1b]66;s=1:w=2;E\x07\x1b[12;30H\x1b[30;46m\x1b]66;s=1:w=2;F\x07\x1b[0m\x1b[8;2HICH 2 right of B (row 3)\x1b[11;15H\x1b[2@\x1b[15;2H................................\x1b[16;2H................................\x1b[17;2H................................\x1b[18;2H................................\x1b[15;6H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\x1b[15;12H\x1b[97;42m\x1b]66;s=3:w=1;B\x07\x1b[16;20H\x1b[97;45m\x1b]66;s=2:w=2;CC\x07\x1b[17;16H\x1b[30;43m\x1b]66;s=1:w=2;E\x07\x1b[18;10H\x1b]66;s=1:w=2;E\x07\x1b[18;30H\x1b[30;46m\x1b]66;s=1:w=2;F\x07\x1b[0m\x1b[14;2HDCH 2 right of B (row 3)\x1b[17;15H\x1b[2P\x1b[21;2H................................\x1b[22;2H................................\x1b[23;2H................................\x1b[24;2H................................\x1b[21;6H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\x1b[21;12H\x1b[97;42m\x1b]66;s=3:w=1;B\x07\x1b[22;20H\x1b[97;45m\x1b]66;s=2:w=2;CC\x07\x1b[23;16H\x1b[30;43m\x1b]66;s=1:w=2;E\x07\x1b[24;10H\x1b]66;s=1:w=2;E\x07\x1b[24;30H\x1b[30;46m\x1b]66;s=1:w=2;F\x07\x1b[0m\x1b[20;2HECH 2 on B (row 2)\x1b[22;13H\x1b[2X\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m7b. EL 0, 1, 2\x1b[0m\x0a
+\x1b[0mExpect: cursor on B in row 2. EL 0 (to end of line): B and C erased, A stays. \x0a
+EL 1 (to cursor): A and B erased, C stays. EL 2 (whole line): A, B and C all \x0a
+erased.\x1b[0m\x0a
+\x1b[33mDiffers from kitty: none.\x1b[0m\x0a
+\x1b[8;2H................................\x1b[9;2H................................\x1b[10;2H................................\x1b[11;2H................................\x1b[8;6H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\x1b[8;12H\x1b[97;42m\x1b]66;s=3:w=1;B\x07\x1b[9;20H\x1b[97;45m\x1b]66;s=2:w=2;CC\x07\x1b[10;16H\x1b[30;43m\x1b]66;s=1:w=2;E\x07\x1b[11;10H\x1b]66;s=1:w=2;E\x07\x1b[11;30H\x1b[30;46m\x1b]66;s=1:w=2;F\x07\x1b[0m\x1b[7;2HEL 0\x1b[9;13H\x1b[0K\x1b[14;2H................................\x1b[15;2H................................\x1b[16;2H................................\x1b[17;2H................................\x1b[14;6H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\x1b[14;12H\x1b[97;42m\x1b]66;s=3:w=1;B\x07\x1b[15;20H\x1b[97;45m\x1b]66;s=2:w=2;CC\x07\x1b[16;16H\x1b[30;43m\x1b]66;s=1:w=2;E\x07\x1b[17;10H\x1b]66;s=1:w=2;E\x07\x1b[17;30H\x1b[30;46m\x1b]66;s=1:w=2;F\x07\x1b[0m\x1b[13;2HEL 1\x1b[15;13H\x1b[1K\x1b[20;2H................................\x1b[21;2H................................\x1b[22;2H................................\x1b[23;2H................................\x1b[20;6H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\x1b[20;12H\x1b[97;42m\x1b]66;s=3:w=1;B\x07\x1b[21;20H\x1b[97;45m\x1b]66;s=2:w=2;CC\x07\x1b[22;16H\x1b[30;43m\x1b]66;s=1:w=2;E\x07\x1b[23;10H\x1b]66;s=1:w=2;E\x07\x1b[23;30H\x1b[30;46m\x1b]66;s=1:w=2;F\x07\x1b[0m\x1b[19;2HEL 2\x1b[21;13H\x1b[2K\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m7c. ED 0\x1b[0m\x0a
+\x1b[0mExpect: cursor on B in row 2, ED 0 (cursor to end of screen): B and C erased, \x0a
+A stays; the rest of the screen below is cleared.\x1b[0m\x0a
+\x1b[33mDiffers from kitty: none.\x1b[0m\x0a
+\x1b[7;2H................................\x1b[8;2H................................\x1b[9;2H................................\x1b[10;2H................................\x1b[7;6H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\x1b[7;12H\x1b[97;42m\x1b]66;s=3:w=1;B\x07\x1b[8;20H\x1b[97;45m\x1b]66;s=2:w=2;CC\x07\x1b[9;16H\x1b[30;43m\x1b]66;s=1:w=2;E\x07\x1b[10;10H\x1b]66;s=1:w=2;E\x07\x1b[10;30H\x1b[30;46m\x1b]66;s=1:w=2;F\x07\x1b[0m\x1b[8;13H\x1b[0J\x1b[22;1HED 0 done. Blocks that touched the erased region must be gone.\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m7c. ED 1\x1b[0m\x0a
+\x1b[0mExpect: cursor on B in row 2, ED 1 (start of screen to cursor): the screen \x0a
+above and A and B are erased, C stays.\x1b[0m\x0a
+\x1b[33mDiffers from kitty: none.\x1b[0m\x0a
+\x1b[7;2H................................\x1b[8;2H................................\x1b[9;2H................................\x1b[10;2H................................\x1b[7;6H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\x1b[7;12H\x1b[97;42m\x1b]66;s=3:w=1;B\x07\x1b[8;20H\x1b[97;45m\x1b]66;s=2:w=2;CC\x07\x1b[9;16H\x1b[30;43m\x1b]66;s=1:w=2;E\x07\x1b[10;10H\x1b]66;s=1:w=2;E\x07\x1b[10;30H\x1b[30;46m\x1b]66;s=1:w=2;F\x07\x1b[0m\x1b[8;13H\x1b[1J\x1b[22;1HED 1 done. Blocks that touched the erased region must be gone.\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m7c. ED 2\x1b[0m\x0a
+\x1b[0mExpect: ED 2 (whole screen): everything is erased, including every block.\x1b[0m\x0a
+\x1b[33mDiffers from kitty: none.\x1b[0m\x0a
+\x1b[6;2H................................\x1b[7;2H................................\x1b[8;2H................................\x1b[9;2H................................\x1b[6;6H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\x1b[6;12H\x1b[97;42m\x1b]66;s=3:w=1;B\x07\x1b[7;20H\x1b[97;45m\x1b]66;s=2:w=2;CC\x07\x1b[8;16H\x1b[30;43m\x1b]66;s=1:w=2;E\x07\x1b[9;10H\x1b]66;s=1:w=2;E\x07\x1b[9;30H\x1b[30;46m\x1b]66;s=1:w=2;F\x07\x1b[0m\x1b[7;13H\x1b[2J\x1b[22;1HED 2 done. Blocks that touched the erased region must be gone.\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m7d. IL\x1b[0m\x0a
+\x1b[0mExpect: cursor in row 2, IL 1. A and B (split by the insertion line) are \x0a
+erased; C (starting on that line) moves down intact; the single-row blocks \x0a
+move down. The red Z block at the bottom edge is pushed off and must be \x0a
+erased.\x1b[0m\x0a
+\x1b[33mDiffers from kitty: when IL (or SD or RI) pushes rows of a block off the \x0a
+bottom edge, freminal erases the whole block at once; kitty leaves it drawn, \x0a
+clipped, until the next line scrolls in.\x1b[0m\x0a
+\x1b[11;2H................................\x1b[12;2H................................\x1b[13;2H................................\x1b[14;2H................................\x1b[11;6H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\x1b[11;12H\x1b[97;42m\x1b]66;s=3:w=1;B\x07\x1b[12;20H\x1b[97;45m\x1b]66;s=2:w=2;CC\x07\x1b[13;16H\x1b[30;43m\x1b]66;s=1:w=2;E\x07\x1b[14;10H\x1b]66;s=1:w=2;E\x07\x1b[14;30H\x1b[30;46m\x1b]66;s=1:w=2;F\x07\x1b[0m\x1b[10;2HIL 1 at row 2\x1b[23;2H\x1b[97;41m\x1b]66;s=2:w=1;Z\x07\x1b[0m\x1b[12;1H\x1b[1L\x1b[20;1HRed Z block should be gone (pushed off the bottom).\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m7e. DL\x1b[0m\x0a
+\x1b[0mExpect: cursor in row 2, DL 1: every block touching the deleted row (A, B and \x0a
+C) is erased; the single-row blocks below move up.\x1b[0m\x0a
+\x1b[33mDiffers from kitty: none.\x1b[0m\x0a
+\x1b[7;2H................................\x1b[8;2H................................\x1b[9;2H................................\x1b[10;2H................................\x1b[7;6H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\x1b[7;12H\x1b[97;42m\x1b]66;s=3:w=1;B\x07\x1b[8;20H\x1b[97;45m\x1b]66;s=2:w=2;CC\x07\x1b[9;16H\x1b[30;43m\x1b]66;s=1:w=2;E\x07\x1b[10;10H\x1b]66;s=1:w=2;E\x07\x1b[10;30H\x1b[30;46m\x1b]66;s=1:w=2;F\x07\x1b[0m\x1b[6;2HDL 1 at row 2\x1b[8;1H\x1b[1M\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m7f. Scroll within a region\x1b[0m\x0a
+\x1b[0mExpect: both cards have a 3-row scroll region on rows 2 to 4. Top card SU 1: \x0a
+A and B (crossing the region top) and C (its top row is scrolled out) are \x0a
+erased, G moves up one row intact. Bottom card SD 1: A and B erased, C moves \x0a
+down intact, G (pushed past the region bottom) is erased.\x1b[0m\x0a
+\x1b[33mDiffers from kitty: SD pushing G past the region bottom: freminal erases the \x0a
+whole block at once; kitty leaves it drawn, clipped, until the next line \x0a
+scrolls in (as in 7d).\x1b[0m\x0a
+\x1b[11;2H................................\x1b[12;2H................................\x1b[13;2H................................\x1b[14;2H................................\x1b[11;6H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\x1b[11;12H\x1b[97;42m\x1b]66;s=3:w=1;B\x07\x1b[12;20H\x1b[97;45m\x1b]66;s=2:w=2;CC\x07\x1b[13;16H\x1b[30;43m\x1b]66;s=1:w=2;E\x07\x1b[14;10H\x1b]66;s=1:w=2;E\x07\x1b[14;30H\x1b[30;46m\x1b]66;s=1:w=2;F\x07\x1b[0m\x1b[13;26H\x1b[97;41m\x1b]66;s=2:w=1;G\x07\x1b[0m\x1b[10;2HSU 1, region rows 2-4\x1b[18;2H................................\x1b[19;2H................................\x1b[20;2H................................\x1b[21;2H................................\x1b[18;6H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\x1b[18;12H\x1b[97;42m\x1b]66;s=3:w=1;B\x07\x1b[19;20H\x1b[97;45m\x1b]66;s=2:w=2;CC\x07\x1b[20;16H\x1b[30;43m\x1b]66;s=1:w=2;E\x07\x1b[21;10H\x1b]66;s=1:w=2;E\x07\x1b[21;30H\x1b[30;46m\x1b]66;s=1:w=2;F\x07\x1b[0m\x1b[20;26H\x1b[97;41m\x1b]66;s=2:w=1;G\x07\x1b[0m\x1b[17;2HSD 1, region rows 2-4\x1b[12;14r\x1b[1S\x1b[r\x1b[19;21r\x1b[1T\x1b[r\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m7g. Full-screen scroll\x1b[0m\x0a
+\x1b[0mExpect: SU 2 on the whole screen: the card moves up intact. Then more lines \x0a
+are scrolled so the top rows of A and B leave the screen. The part still \x0a
+visible should look right and, if you scroll back through history, the whole \x0a
+blocks reappear.\x1b[0m\x0a
+\x1b[33mDiffers from kitty: none; follows kitty.\x1b[0m\x0a
+\x1b[9;2H................................\x1b[10;2H................................\x1b[11;2H................................\x1b[12;2H................................\x1b[9;6H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\x1b[9;12H\x1b[97;42m\x1b]66;s=3:w=1;B\x07\x1b[10;20H\x1b[97;45m\x1b]66;s=2:w=2;CC\x07\x1b[11;16H\x1b[30;43m\x1b]66;s=1:w=2;E\x07\x1b[12;10H\x1b]66;s=1:w=2;E\x07\x1b[12;30H\x1b[30;46m\x1b]66;s=1:w=2;F\x07\x1b[0m\x1b[8;2Hfull-screen SU\x1b[2S\x1b[7S\x1b[24;1Hscrolled; use the scrollback to see the whole blocks\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m7h. DECDWL on rows with blocks\x1b[0m\x0a
+\x1b[0mExpect: DECDWL on card row 1 (holding A and B, both taller than one row) \x0a
+erases those blocks. DECDWL on row 4 (single-row blocks E and F) keeps them \x0a
+as wide characters, doubled on screen. On the last line DECDWL is set, then \x0a
+an s=2 sequence (ignored, nothing drawn) and a w=2 s=1 block (drawn double \x0a
+width).\x1b[0m\x0a
+\x1b[33mDiffers from kitty: kitty has no DECDWL, so there is nothing to compare; this \x0a
+checks freminal only.\x1b[0m\x0a
+\x1b[11;2H................................\x1b[12;2H................................\x1b[13;2H................................\x1b[14;2H................................\x1b[11;6H\x1b[97;44m\x1b]66;s=2:w=1;A\x07\x1b[11;12H\x1b[97;42m\x1b]66;s=3:w=1;B\x07\x1b[12;20H\x1b[97;45m\x1b]66;s=2:w=2;CC\x07\x1b[13;16H\x1b[30;43m\x1b]66;s=1:w=2;E\x07\x1b[14;10H\x1b]66;s=1:w=2;E\x07\x1b[14;30H\x1b[30;46m\x1b]66;s=1:w=2;F\x07\x1b[0m\x1b[11;1H\x1b#6\x1b[14;1H\x1b#6\x1b[16;1H\x1b#6\x1b]66;s=2;X\x07\x1b[97;44m\x1b]66;s=1:w=2;YZ\x07\x1b[0m\x1b[11;1H\x1b#5\x1b[14;1H\x1b#5\x1b[16;1H\x1b#5\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m8. CPR support probe\x1b[0m\x0a
+\x1b[0mExpect: the three reported columns: baseline, then baseline+2 after w=2 \x0a
+(width supported), then baseline+4 after s=2 (scale supported). A terminal \x0a
+without the protocol reports the same column three times.\x1b[0m\x0a
+\x1b[33mDiffers from kitty: none.\x1b[0m\x0a
+stdin is not a terminal; skipping the probe.\x0a
+\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m9. Cursor on a block\x1b[0m\x0a
+\x1b[0mExpect: a 3x3 block with the cursor sitting on one of its cells. A block \x0a
+cursor covers all nine cells, an underline cursor runs under the bottom row \x0a
+across the full width, a bar cursor covers the first column of every row. \x0a
+Repeat at the top-left and bottom-right cells; the large cursor should appear \x0a
+on every cell. Click another window to see the hollow (unfocused) cursor: an \x0a
+outline around the whole block.\x1b[0m\x0a
+\x1b[33mDiffers from kitty: freminal draws the large cursor on any cell of the block; \x0a
+kitty draws it only when the cursor is on the top-left cell. An unfocused \x0a
+hollow cursor outlines the whole block in freminal and one cell in kitty.\x1b[0m\x0a
+\x1b[13;10H\x1b[97;44m\x1b]66;s=3:w=1;M\x07\x1b[0m\x1b[?25h\x1b[2 q\x1b[17;2H\x1b[2Kcursor shape: steady block, on the middle cell\x1b[4 q\x1b[17;2H\x1b[2Kcursor shape: steady underline, on the middle cell\x1b[6 q\x1b[17;2H\x1b[2Kcursor shape: steady bar, on the middle cell\x1b[2 q\x1b[17;2H\x1b[2Kblock cursor on the top-left cell\x1b[17;2H\x1b[2Kblock cursor on the bottom-right cell\x1b[0 q\x1b[0m\x1b[r\x1b[?7h\x1b[H\x1b[2J\x1b[1m10. Copy and search\x1b[0m\x0a
+\x1b[0mExpect: a 14x2 block reading "Copy me" between two lines of ordinary text. \x0a
+Select from the start of the line above to the end of the line below with the \x0a
+mouse and paste elsewhere: the block text is copied once, in place, ("Copy \x0a
+me" once). A selection that touches any cell of the block, on either row, \x0a
+highlights the whole 14x2 block and copies "Copy me" once; try one that \x0a
+starts on the lower row. Search for "Copy me" in the terminal search: it \x0a
+should be found.\x1b[0m\x0a
+\x1b[33mDiffers from kitty: none known.\x1b[0m\x0a
+\x1b[11;1Hline above the block\x1b[12;1Hbefore <\x1b]66;s=2:w=7;Copy me\x07> after\x1b[14;1Hline below the block\x1b[16;1HTry a rectangular selection too.\x1b[24;1H\x0a
+\x1b[r\x1b[?7h\x1b[?25h\x1b[0 q\x1b[0m

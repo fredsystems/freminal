@@ -1816,4 +1816,26 @@ mod tests {
 
         assert_eq!(jump_to_next_command(&mut vs, &snap), None);
     }
+    /// Search finds the text of a block once, however many rows the block
+    /// covers, and the match starts at the block's top-left cell.
+    #[test]
+    fn run_search_finds_the_text_of_a_block_once_at_its_top_left_cell() {
+        use freminal_terminal_emulator::interface::TerminalEmulator;
+
+        let mut emu = TerminalEmulator::dummy_for_bench();
+        emu.handle_incoming_data(b"ab\x1b]66;s=3:w=1;Q\x07cd");
+        let snap = emu.build_snapshot();
+        let (found, err) = run_search(
+            "Q",
+            false,
+            false,
+            &snap.visible_chars,
+            &snap.visible_widths,
+            &snap.clusters,
+            snap.row_base,
+        );
+        assert!(err.is_none());
+        assert_eq!(found.len(), 1, "once, not once per row of the block");
+        assert_eq!(found[0].col_start, 2);
+    }
 }

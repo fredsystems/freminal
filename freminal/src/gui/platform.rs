@@ -71,9 +71,10 @@ pub fn system_beep() {
     #[cfg(target_os = "windows")]
     {
         // `MessageBeep(MB_OK)` plays the default system sound.  `MB_OK` is
-        // `0x00000000`, so we just pass `0` to avoid pulling in winapi
-        // constants.  The return value (BOOL) indicates success; we ignore
-        // it because a failure to beep must not disrupt the terminal.
+        // `0x00000000`, so we just pass `0` rather than add a Windows API
+        // binding crate to this crate for one constant.  The return value
+        // (BOOL) indicates success; we ignore it because a failure to beep
+        // must not disrupt the terminal.
         unsafe extern "system" {
             fn MessageBeep(uType: u32) -> i32;
         }

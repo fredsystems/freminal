@@ -1,0 +1,8 @@
+kind = "fixed"
+area = "terminal"
+summary = "On Windows, starting a program by name no longer crashes when `PATHEXT` has an empty entry, and finds the right file."
+details = """
+A name like `grunt` now finds `grunt.cmd` instead of an extensionless script beside it, `pip3.12`
+finds `pip3.12.exe`, and a directory with a matching name is no longer picked.
+"""
+platforms = ["windows"]

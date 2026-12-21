@@ -1,7 +1,10 @@
 //! Working with pseudo-terminals
 
-use crate::{Child, CommandBuilder, MasterPty, PtyPair, PtySize, PtySystem, SlavePty};
+use crate::{
+    Child, CommandBuilder, ControllingTty, MasterPty, PtyPair, PtySize, PtySystem, SlavePty,
+};
 use anyhow::{Error, bail};
+use conv2::ValueInto;
 use filedescriptor::FileDescriptor;
 use libc::{self, winsize};
 use std::cell::RefCell;
@@ -19,6 +22,22 @@ pub use std::os::unix::io::RawFd;
 #[derive(Default)]
 pub struct UnixPtySystem {}
 
+/// Converts an `ioctl` request constant to the request type this platform's
+/// `ioctl` takes. libc types the constants and the parameter differently per
+/// platform (`c_ulong`, `c_int`, `c_uint`), so the destination is inferred
+/// from the call site.
+fn ioctl_request<T, R>(code: T) -> io::Result<R>
+where
+    T: Copy + std::fmt::Display + ValueInto<R>,
+{
+    code.value_into().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("ioctl request {code} does not fit this platform's ioctl request type"),
+        )
+    })
+}
+
 fn openpty(size: PtySize) -> anyhow::Result<(UnixMasterPty, UnixSlavePty)> {
     let mut master: RawFd = -1;
     let mut slave: RawFd = -1;
@@ -30,15 +49,21 @@ fn openpty(size: PtySize) -> anyhow::Result<(UnixMasterPty, UnixSlavePty)> {
         ws_ypixel: size.pixel_height,
     };
 
+    // BSD-derived libcs declare `openpty`'s window-size parameter as `*mut`
+    // while glibc and musl declare `*const`. A mutable raw pointer coerces to
+    // both, so binding it once serves every platform.
+    let size_ptr = &raw mut size;
+
+    // SAFETY: `openpty` requires `master` and `slave` to be writable `c_int`s
+    // and the window size to be readable; the name and termios arguments are
+    // optional and passed null. All three locals outlive the call.
     let result = unsafe {
-        // BSDish systems may require mut pointers to some args
-        #[allow(clippy::unnecessary_mut_passed)]
         libc::openpty(
             &raw mut master,
             &raw mut slave,
             ptr::null_mut(),
             ptr::null_mut(),
-            &raw mut size,
+            size_ptr,
         )
     };
 
@@ -49,11 +74,15 @@ fn openpty(size: PtySize) -> anyhow::Result<(UnixMasterPty, UnixSlavePty)> {
     let tty_name = tty_name(slave);
 
     let master = UnixMasterPty {
+        // SAFETY: `openpty` succeeded, so `master` is a freshly opened
+        // descriptor that nothing else owns; this is the only wrapper for it.
         fd: PtyFd(unsafe { FileDescriptor::from_raw_fd(master) }),
         took_writer: RefCell::new(false),
         tty_name,
     };
     let slave = UnixSlavePty {
+        // SAFETY: as for `master`: `slave` is a freshly opened descriptor
+        // that only this wrapper owns.
         fd: PtyFd(unsafe { FileDescriptor::from_raw_fd(slave) }),
     };
 
@@ -115,9 +144,12 @@ impl crate::PtyReader for PtyFd {
 }
 
 fn tty_name(fd: RawFd) -> Option<PathBuf> {
-    let mut buf = vec![0 as std::ffi::c_char; 128];
+    let mut buf: Vec<std::ffi::c_char> = vec![0; 128];
 
     loop {
+        // SAFETY: `ttyname_r` writes at most `buf.len()` bytes into `buf`,
+        // which is a live, writable buffer of exactly that length; `fd` is a
+        // plain number the call validates itself.
         let res = unsafe { libc::ttyname_r(fd, buf.as_mut_ptr(), buf.len()) };
 
         if res == libc::ERANGE {
@@ -127,11 +159,13 @@ fn tty_name(fd: RawFd) -> Option<PathBuf> {
                 // indicate buf is "too small".
                 return None;
             }
-            buf.resize(buf.len() * 2, 0 as std::ffi::c_char);
+            buf.resize(buf.len() * 2, 0);
             continue;
         }
 
         return if res == 0 {
+            // SAFETY: `ttyname_r` returned 0, so it wrote a NUL-terminated
+            // name inside `buf`, which stays borrowed while `cstr` is used.
             let cstr = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
             let osstr = OsStr::from_bytes(cstr.to_bytes());
             Some(PathBuf::from(osstr))
@@ -152,12 +186,20 @@ fn tty_name(fd: RawFd) -> Option<PathBuf> {
 /// also need to make an effort to clean up the mess.
 ///
 /// This function enumerates the open filedescriptors in the current process
-/// and then will forcibly call close(2) on each open fd that is numbered
-/// 3 or higher, effectively closing all descriptors except for the stdio
-/// streams.
+/// and marks each one numbered 3 or higher close-on-exec, so that every
+/// descriptor except the stdio streams is closed when the program is
+/// executed.
+///
+/// The descriptors are marked rather than closed immediately because the
+/// standard library reports an exec failure to the parent through a
+/// close-on-exec pipe.  Closing that pipe here would make the parent see
+/// end-of-file, as if exec had succeeded, and the error (for example a script
+/// whose interpreter does not exist) would be lost.  A descriptor that is
+/// already close-on-exec stays open until exec, so the pipe survives a
+/// failed exec and the parent receives the error.
 ///
 /// The implementation of this function relies on `/dev/fd` being available
-/// to provide the list of open fds.  Any errors in enumerating or closing
+/// to provide the list of open fds.  Any errors in enumerating or marking
 /// the fds are silently ignored.
 pub fn close_random_fds() {
     // FreeBSD, macOS and presumably other BSDish systems have /dev/fd as
@@ -178,8 +220,16 @@ pub fn close_random_fds() {
             }
         }
         for fd in fds {
+            // SAFETY: `fcntl` with `F_GETFD`/`F_SETFD` only reads or changes the
+            // descriptor flags of the fd number it is given; it touches no memory
+            // and does not close or reuse the descriptor. A number that went stale
+            // (such as the directory handle used for enumeration) makes `fcntl`
+            // fail with `EBADF`, which is ignored.
             unsafe {
-                libc::close(fd);
+                let flags = libc::fcntl(fd, libc::F_GETFD);
+                if flags >= 0 {
+                    libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                }
             }
         }
     }
@@ -194,14 +244,10 @@ impl PtyFd {
             ws_ypixel: size.pixel_height,
         };
 
-        if unsafe {
-            libc::ioctl(
-                self.0.as_raw_fd(),
-                libc::TIOCSWINSZ as _,
-                &raw const ws_size,
-            )
-        } != 0
-        {
+        let request = ioctl_request(libc::TIOCSWINSZ)?;
+        // SAFETY: `TIOCSWINSZ` reads one `winsize` through the pointer, and
+        // `ws_size` is a live local; the fd is open because `self` owns it.
+        if unsafe { libc::ioctl(self.0.as_raw_fd(), request, &raw const ws_size) } != 0 {
             bail!(
                 "failed to ioctl(TIOCSWINSZ): {:?}",
                 io::Error::last_os_error()
@@ -212,8 +258,12 @@ impl PtyFd {
     }
 
     fn get_size(&self) -> Result<PtySize, Error> {
+        // SAFETY: `winsize` is plain integers, for which all-zero is valid.
         let mut size: winsize = unsafe { mem::zeroed() };
-        if unsafe { libc::ioctl(self.0.as_raw_fd(), libc::TIOCGWINSZ as _, &raw mut size) } != 0 {
+        let request = ioctl_request(libc::TIOCGWINSZ)?;
+        // SAFETY: `TIOCGWINSZ` writes one `winsize` through the pointer, and
+        // `size` is a live, writable local; the fd is open because `self` owns it.
+        if unsafe { libc::ioctl(self.0.as_raw_fd(), request, &raw mut size) } != 0 {
             bail!(
                 "failed to ioctl(TIOCGWINSZ): {:?}",
                 io::Error::last_os_error()
@@ -232,7 +282,21 @@ impl PtyFd {
 
         let mut cmd = builder.as_command()?;
         let controlling_tty = builder.get_controlling_tty();
+        // Converted before the fork: the closure below runs between `fork` and
+        // `exec`, where it must not do anything that can fail to convert.
+        let tiocsctty = ioctl_request(libc::TIOCSCTTY)?;
 
+        // SAFETY: `pre_exec` closures run in the forked child before `exec`,
+        // where POSIX allows only async-signal-safe calls once the parent is
+        // multithreaded. The closure calls `signal`, `sigprocmask`, `setsid`,
+        // `ioctl`, `fcntl` and `umask`, all of which are. It also calls
+        // `close_random_fds`, which is not: it collects the `/dev/fd` entries
+        // into a `Vec`, so it allocates between fork and exec. That is sound
+        // in practice only because glibc, musl and macOS libSystem keep malloc
+        // usable in the child after fork (their fork handlers reset the
+        // allocator locks); it is not guaranteed by POSIX. The closure
+        // captures plain `Copy` values, so nothing it touches is shared with
+        // another thread of the parent.
         unsafe {
             cmd.stdin(self.as_stdio()?)
                 .stdout(self.as_stdio()?)
@@ -252,6 +316,7 @@ impl PtyFd {
                         libc::signal(*signo, libc::SIG_DFL);
                     }
 
+                    // `sigset_t` is plain integers, so all-zero is the empty set.
                     let empty_set: libc::sigset_t = std::mem::zeroed();
                     libc::sigprocmask(
                         libc::SIG_SETMASK,
@@ -264,17 +329,12 @@ impl PtyFd {
                         return Err(io::Error::last_os_error());
                     }
 
-                    // Clippy wants us to explicitly cast TIOCSCTTY using
-                    // type::from(), but the size and potentially signedness
-                    // are system dependent, which is why we're using `as _`.
-                    // Suppress this lint for this section of code.
-                    #[allow(clippy::cast_lossless)]
-                    if controlling_tty {
+                    if controlling_tty == ControllingTty::Acquire {
                         // Set the pty as the controlling terminal.
                         // Failure to do this means that delivery of
                         // SIGWINCH won't happen when we resize the
                         // terminal, among other undesirable effects.
-                        if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                        if libc::ioctl(0, tiocsctty, 0) == -1 {
                             return Err(io::Error::last_os_error());
                         }
                     }
@@ -320,6 +380,8 @@ struct UnixSlavePty {
 
 /// Helper function to set the close-on-exec flag for a raw descriptor
 fn cloexec(fd: RawFd) -> Result<(), Error> {
+    // SAFETY: `F_GETFD` only reads the descriptor flags of the number it is
+    // given; it touches no memory, and a bad number fails with `EBADF`.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     if flags == -1 {
         bail!(
@@ -327,6 +389,8 @@ fn cloexec(fd: RawFd) -> Result<(), Error> {
             io::Error::last_os_error()
         );
     }
+    // SAFETY: `F_SETFD` only changes the descriptor flags of the number it is
+    // given; it touches no memory, and a bad number fails with `EBADF`.
     let result = unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
     if result == -1 {
         bail!(
@@ -383,6 +447,8 @@ impl MasterPty for UnixMasterPty {
     }
 
     fn process_group_leader(&self) -> Option<libc::pid_t> {
+        // SAFETY: `tcgetpgrp` only reads the foreground process group of the
+        // terminal behind the fd, which `self` keeps open; it touches no memory.
         match unsafe { libc::tcgetpgrp(self.fd.0.as_raw_fd()) } {
             pid if pid > 0 => Some(pid),
             _ => None,
@@ -394,29 +460,15 @@ impl MasterPty for UnixMasterPty {
     }
 }
 
-/// Represents the master end of a pty.
-/// EOT will be sent, and then the file descriptor will be closed when
-/// the Pty is dropped.
+/// The writable end of the master side of a pty.
+///
+/// Dropping it closes its copy of the file descriptor and writes nothing:
+/// a newline written then would complete whatever line the program on the
+/// slave side was still reading, as if Enter had been pressed. A program
+/// that reads until end of file must be sent the EOF character on an empty
+/// line before the writer is dropped.
 struct UnixMasterWriter {
     fd: PtyFd,
-}
-
-impl Drop for UnixMasterWriter {
-    fn drop(&mut self) {
-        // Use MaybeUninit::uninit() rather than MaybeUninit::zeroed().assume_init()
-        // to avoid creating an invalid libc::termios value before tcgetattr succeeds.
-        let mut t = std::mem::MaybeUninit::<libc::termios>::uninit();
-        if unsafe { libc::tcgetattr(self.fd.0.as_raw_fd(), t.as_mut_ptr()) } == 0 {
-            // SAFETY: tcgetattr succeeded, so t is now fully initialised.
-            let t = unsafe { t.assume_init() };
-            // EOF is only interpreted after a newline, so if it is set,
-            // we send a newline followed by EOF.
-            let eot = t.c_cc[libc::VEOF];
-            if eot != 0 {
-                let _ = self.fd.0.write_all(&[b'\n', eot]);
-            }
-        }
-    }
 }
 
 impl Write for UnixMasterWriter {
@@ -473,11 +525,9 @@ mod termios_reader_tests {
         // the master fd (a stand-in for what `sudo`/`getpass` does on the slave
         // side — both ends share one termios).
         let raw_fd = pair.master.as_raw_fd().expect("as_raw_fd");
-        let borrowed = unsafe {
-            // SAFETY: raw_fd is a valid, open master fd owned by `pair` for the
-            // duration of this test.
-            std::os::fd::BorrowedFd::borrow_raw(raw_fd)
-        };
+        // SAFETY: raw_fd is a valid, open master fd owned by `pair` for the
+        // duration of this test.
+        let borrowed = unsafe { std::os::fd::BorrowedFd::borrow_raw(raw_fd) };
         let mut t = tcgetattr(borrowed.as_fd()).expect("tcgetattr");
         t.local_flags.remove(LocalFlags::ECHO);
         t.local_flags.insert(LocalFlags::ICANON);
@@ -492,6 +542,107 @@ mod termios_reader_tests {
         assert!(
             updated.local_flags.contains(LocalFlags::ICANON),
             "reader clone should observe ICANON still set"
+        );
+    }
+}
+
+#[cfg(test)]
+mod spawn_failure_tests {
+    use crate::{CommandBuilder, PtySize, PtySystem};
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    // When the program cannot be executed because its `#!` interpreter does not
+    // exist, the spawn must report that failure to the caller. Closing every
+    // descriptor in the child before exec would also close the pipe the standard
+    // library uses to return the exec error, and the spawn would wrongly succeed.
+    #[test]
+    fn spawn_reports_error_when_script_interpreter_is_missing() {
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let script = dir.path().join("broken-interpreter.sh");
+        // The script is written by a separate `sh` process, never by this
+        // one. A descriptor this process held open for writing could be copied
+        // into a child forked by a concurrently running test and stay open
+        // until that child execs, making the exec below fail with `ETXTBSY`.
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(r#"printf '%s\n' "$1" > "$2""#)
+            .arg("sh")
+            .arg("#!/nonexistent/interpreter-for-freminal-test")
+            .arg(&script)
+            .status()
+            .expect("run sh to write the script");
+        assert!(status.success(), "writing the script failed: {status:?}");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("make the script executable");
+
+        let pair = super::UnixPtySystem::default()
+            .openpty(PtySize::default())
+            .expect("openpty");
+        let result = pair.slave.spawn_command(CommandBuilder::new(&script));
+
+        let Err(err) = result else {
+            panic!("spawning a script with a missing interpreter must fail");
+        };
+        let io_err = err
+            .downcast_ref::<std::io::Error>()
+            .unwrap_or_else(|| panic!("error is not an io::Error: {err:?}"));
+        assert_eq!(io_err.kind(), ErrorKind::NotFound, "{io_err:?}");
+    }
+}
+
+#[cfg(test)]
+mod writer_drop_tests {
+    use crate::{MasterPty, PtySize};
+    use nix::sys::termios::{LocalFlags, SetArg, SpecialCharacterIndices, tcgetattr, tcsetattr};
+    use std::io::{Read, Write};
+    use std::os::fd::AsFd;
+
+    // Dropping the writer must add nothing to the terminal's input. A
+    // terminal emulator drops it when a pane closes; a newline written then
+    // completes the line the user was still typing, and the shell runs it.
+    //
+    // The slave is put in non-canonical mode so every byte that reaches it can
+    // be read at once, whether or not it ends a line. After the writer is
+    // dropped a sentinel goes in through the master's own descriptor, so
+    // everything read up to the sentinel is exactly what the slave received.
+    #[test]
+    fn dropping_the_writer_adds_nothing_to_the_slave_input() {
+        let (master, slave) = super::openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("openpty");
+
+        let mut t = tcgetattr(slave.fd.0.as_fd()).expect("tcgetattr");
+        t.local_flags.remove(LocalFlags::ICANON | LocalFlags::ECHO);
+        // A read returns what is there, or nothing after one second, so a
+        // missing sentinel fails the test instead of hanging it.
+        t.control_chars[SpecialCharacterIndices::VMIN as usize] = 0;
+        t.control_chars[SpecialCharacterIndices::VTIME as usize] = 10;
+        tcsetattr(slave.fd.0.as_fd(), SetArg::TCSANOW, &t).expect("tcsetattr");
+
+        let mut writer = master.take_writer().expect("take_writer");
+        writer.write_all(b"typed").expect("write typed bytes");
+        drop(writer);
+
+        let mut sentinel = master.fd.try_clone().expect("clone master fd");
+        sentinel.write_all(b"|end").expect("write sentinel");
+
+        let mut slave_fd = slave.fd;
+        let mut received = Vec::new();
+        let mut buf = [0u8; 64];
+        while !received.ends_with(b"|end") {
+            let n = slave_fd.read(&mut buf).expect("read slave");
+            assert!(n > 0, "the sentinel did not arrive; received {received:?}");
+            received.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(
+            String::from_utf8_lossy(&received),
+            "typed|end",
+            "the slave must receive only what was written, nothing on drop"
         );
     }
 }

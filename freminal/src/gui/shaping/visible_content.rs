@@ -36,6 +36,8 @@ pub struct VisibleContent<'a, C: ClusterLookup> {
     /// line, top to bottom. A line past the end of the slice is single width.
     pub line_widths: &'a [LineWidth],
     /// The content identity of each line, or
-    /// [`VisibleRowKeys::none`] when the lines are unkeyed.
+    /// [`VisibleRowKeys::none`] when the lines are unkeyed. It also carries the
+    /// window's text sizing blocks ([`VisibleRowKeys::with_multicells`]); a
+    /// line shapes those cells as scaled block runs.
     pub row_keys: VisibleRowKeys<'a>,
 }

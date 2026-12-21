@@ -90,6 +90,12 @@ pub(super) fn push_run_decorations(
     let stroke = frame.stroke_size * layout.y_scale;
 
     let col_end = run.col_start + run_col_count(run);
+    // A run that owns no columns (a block's text split across font faces gives
+    // every run but the last none) has nothing to draw: the run that ends the
+    // text draws the decoration across the block.
+    if run.block.is_some() && col_end == run.col_start {
+        return;
+    }
     let x0 = gl_f32(run.col_start) * gl_f32_u32(cell_width) * scale;
     let x1 = gl_f32(col_end) * gl_f32_u32(cell_width) * scale;
 
@@ -454,6 +460,7 @@ mod decoration_geometry {
             color: cursor_f(&themes::CATPPUCCIN_MOCHA, None),
             x_scale: 1.0,
             blink_on: CursorBlinkPhase::Off,
+            block: None,
             extras: Vec::new(),
         }
     }
@@ -556,6 +563,7 @@ mod decoration_geometry {
                 colors,
                 url: None,
                 blink: BlinkState::None,
+                block: None,
             });
             col_start += cells;
         }
@@ -580,6 +588,7 @@ mod decoration_geometry {
                 cursor: &hidden_cursor(),
                 selection: None,
                 selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: 0,
@@ -1002,6 +1011,7 @@ mod decoration_geometry {
                 colors: default_colors(),
                 url: None,
                 blink: BlinkState::None,
+                block: None,
             }],
             line_width: lw,
         })

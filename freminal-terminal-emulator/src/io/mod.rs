@@ -12,6 +12,7 @@ pub use gui_reply::{
 };
 pub mod pane_spawn_env;
 pub use pane_spawn_env::{PaneProgram, PaneSpawnEnv};
+mod pane_teardown;
 pub mod pty;
 pub use pty::{FreminalPtyInputOutput, PtySpawnConfig, ReplyQueue};
 pub mod shell_features;
@@ -163,6 +164,17 @@ pub enum InputEvent {
     /// at pane-spawn time. It changes nothing visible, so it requests no
     /// repaint.
     HostCapabilitiesChange(freminal_common::host_capabilities::HostCapabilities),
+    /// The password that lets a file transfer skip its confirmation prompt
+    /// changed (or was cleared, `None`) while a pane was already running.
+    ///
+    /// Sent by the GUI when a config change alters
+    /// `[security] kitty_file_transfer_password`. The PTY thread calls
+    /// `handler.set_file_transfer_password()`, exactly like the initial seed
+    /// applied at pane-spawn time. It is kept out of
+    /// [`InputEvent::HostCapabilitiesChange`] because that value is `Copy` and
+    /// logged; the password's `Debug` output is redacted. It changes nothing
+    /// visible, so it requests no repaint.
+    FileTransferBypassChange(Option<freminal_common::config::FileTransferPassword>),
     /// A reply only the GUI can produce (window geometry, title, clipboard,
     /// OSC 99 reports), carried as data so the PTY thread frames it in the
     /// application's S8C1T mode.
@@ -247,4 +259,23 @@ pub enum WindowCommand {
     /// reply back to the PTY thread as an `InputEvent::Reply` carrying a
     /// [`GuiReply`] (sent on the pane's `input_tx`).
     Report(freminal_common::buffer_states::window_manipulation::WindowManipulation),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::InputEvent;
+    use freminal_common::config::FileTransferPassword;
+
+    #[test]
+    fn file_transfer_bypass_change_debug_never_shows_the_password() {
+        let event = InputEvent::FileTransferBypassChange(FileTransferPassword::new(
+            "marker-pw-1234".to_owned(),
+        ));
+        let rendered = format!("{event:?}");
+        assert!(!rendered.contains("marker-pw-1234"), "leaked: {rendered}");
+        assert!(rendered.contains("<redacted>"));
+
+        let cleared = format!("{:?}", InputEvent::FileTransferBypassChange(None));
+        assert!(cleared.contains("None"));
+    }
 }

@@ -1,0 +1,15 @@
+kind = "added"
+area = "terminal"
+summary = "Programs can copy files to and from your machine with kitty's file-transfer protocol, such as `kitten transfer` over ssh, after you confirm."
+details = """
+Transfers are off by default. Set `kitty_file_transfer = "ask"` under `[security]` to get a
+confirmation prompt for every transfer; with `"off"` every transfer is refused. To let one trusted
+program skip the prompt, set `kitty_file_transfer_password` under `[security]` (stored in plain
+text); `kitten transfer` cannot use it, so run it without `-p` and approve the prompt.
+
+Files sent to your machine are written only inside your home directory, replace an existing file
+at that name, and never get the setuid or setgid bits. The prompt for reading files from your
+machine lists every requested path in full and marks folders, which are read with everything inside
+them. Folders, symbolic links, compression and rsync-style deltas all work; a delta that would copy
+far more than the old file holds fails, and sending that file again without deltas works.
+"""

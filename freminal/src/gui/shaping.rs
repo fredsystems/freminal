@@ -20,7 +20,9 @@ use freminal_common::buffer_states::{
     cluster_table::ClusterLookup,
     fonts::{BlinkState, FontDecorationFlags, FontWeight},
     format_tag::FormatTag,
+    multicell_span::MulticellSpan,
     tchar::TChar,
+    text_sizing::TextSizing,
     unicode_cells::{CodepointWidth, codepoint_width},
     unicode_placeholder::is_placeholder,
 };
@@ -29,16 +31,19 @@ use freminal_terminal_emulator::LineWidth;
 use super::font_manager::{FaceId, FontManager, GlyphStyle};
 use super::ligature_shaping::LigatureShaping;
 
+mod block_runs;
 mod placement;
 mod row_keys;
 mod visible_content;
 
+pub use block_runs::{BlockPlacement, ShapedBlock, fit_shrink, scale_factor, scaled_size_px};
+use block_runs::{LineCells, segment_line_with_blocks, shaped_block_run};
 use placement::{
     GlyphScratch, GlyphTemplate, ShaperOutput, TemplateGlyph, build_shaped_glyphs,
     build_shaped_run_from_template, build_tofu_glyphs,
 };
-use row_keys::LineKey;
 pub use row_keys::VisibleRowKeys;
+use row_keys::{LineKey, hash_block_shapes};
 pub use visible_content::VisibleContent;
 
 // ---------------------------------------------------------------------------
@@ -78,6 +83,9 @@ pub struct TextRun {
     pub char_widths: Vec<usize>,
     /// Blink state for all characters in this run.
     pub blink: BlinkState,
+    /// Set when this run is one row's slice of a text sizing block: the
+    /// block's text as one run, with its sizing. `None` for ordinary text.
+    pub block: Option<BlockPlacement>,
 }
 
 /// The output of shaping a single [`TextRun`].
@@ -132,6 +140,10 @@ pub struct ShapedRun {
     pub url: Option<Arc<freminal_common::buffer_states::url::Url>>,
     /// Blink state for all glyphs in this run.
     pub blink: BlinkState,
+    /// Set for a text sizing block's run: its sizing, the pixel size to
+    /// rasterise its glyphs at, and the text's natural width. `None` for
+    /// ordinary text, whose glyphs are rasterised at the base size.
+    pub block: Option<ShapedBlock>,
 }
 
 /// Shaped output for a single terminal line.
@@ -212,6 +224,12 @@ struct RunKey<'a> {
     /// because the same text shapes to different glyphs with `calt`/`liga`
     /// on versus off.
     ligatures: LigatureShaping,
+    /// The sizing of the text sizing block the run is a slice of, or `None`
+    /// for ordinary text. The same text at another size is another run: a
+    /// block's text is laid out at its own scale, so a template shaped for
+    /// one sizing must never serve another. The block's row (`dy`) is not
+    /// part of the identity, so every row of one block shares one template.
+    sizing: Option<TextSizing>,
     /// The run's UTF-8 text content.
     text: &'a str,
     /// Per-character column widths, from [`TextRun::char_widths`].
@@ -232,6 +250,7 @@ struct RunEntry {
     hash: u64,
     face_id: FaceId,
     ligatures: LigatureShaping,
+    sizing: Option<TextSizing>,
     text: String,
     char_widths: Vec<usize>,
     template: GlyphTemplate,
@@ -241,6 +260,7 @@ impl RunEntry {
     fn matches(&self, key: &RunKey<'_>) -> bool {
         self.face_id == key.face_id
             && self.ligatures == key.ligatures
+            && self.sizing == key.sizing
             && self.text == key.text
             && self.char_widths == key.char_widths
     }
@@ -327,6 +347,7 @@ impl RunCache {
             hash,
             face_id: key.face_id,
             ligatures: key.ligatures,
+            sizing: key.sizing,
             text: key.text.to_owned(),
             char_widths: key.char_widths.to_vec(),
             template,
@@ -521,7 +542,7 @@ impl ShapingCache {
         let row_keys = if content.row_keys.len() == line_count {
             content.row_keys
         } else {
-            VisibleRowKeys::none()
+            content.row_keys.without_epochs()
         };
 
         // Resize cache to match line count.
@@ -549,6 +570,7 @@ impl ShapingCache {
                 .copied()
                 .unwrap_or_default();
             let key = row_keys.key(line_idx);
+            let blocks = row_keys.blocks(line_idx);
 
             let keyed_hit = key.and_then(|key| {
                 self.entries
@@ -577,6 +599,9 @@ impl ShapingCache {
                     let mut h = FxHasher::default();
                     line_hash.hash(&mut h);
                     std::mem::discriminant(&lw).hash(&mut h);
+                    if !blocks.is_empty() {
+                        hash_blocks(blocks, content.clusters, &mut h);
+                    }
                     line_hash = h.finish();
                 }
 
@@ -601,15 +626,14 @@ impl ShapingCache {
                         self.run_cache.rotate();
                         run_cache_rotated = true;
                     }
-                    let runs = segment_line(
-                        line_chars,
-                        line_widths,
-                        content.tags,
-                        content.clusters,
+                    let cells = LineCells {
+                        chars: line_chars,
+                        widths: line_widths,
+                        tags: content.tags,
+                        clusters: content.clusters,
                         global_offset,
-                        content.term_width,
-                        font_manager,
-                    );
+                    };
+                    let runs = segment_cells(&cells, blocks, content.term_width, font_manager);
                     let shaped_runs =
                         self.shape_runs_via_run_cache(&runs, font_manager, cell_width, ligatures);
                     let shaped_line = Arc::new(ShapedLine {
@@ -700,6 +724,7 @@ impl ShapingCache {
         let key = RunKey {
             face_id: run.face_id,
             ligatures,
+            sizing: run.block.map(|block| block.sizing),
             text: &run.text,
             char_widths: &run.char_widths,
         };
@@ -715,7 +740,7 @@ impl ShapingCache {
             template
         };
 
-        build_shaped_run_from_template(
+        shaped_run_from_template(
             run,
             &template,
             cell_width,
@@ -916,6 +941,19 @@ fn hash_line(
     hasher.finish()
 }
 
+/// Feed `hasher` the text sizing blocks of a line: their shapes and their
+/// text. A lower row of a block holds only a space in the line's characters,
+/// so the block text is read from the slice itself; without it two lines that
+/// differ only in a block's text would hash alike.
+#[cold]
+#[inline(never)]
+fn hash_blocks<H: Hasher>(blocks: &[MulticellSpan], clusters: &impl ClusterLookup, hasher: &mut H) {
+    hash_block_shapes(blocks, hasher);
+    for block in blocks {
+        block.text.as_bytes_with(clusters).hash(hasher);
+    }
+}
+
 // ---------------------------------------------------------------------------
 //  Run segmentation
 // ---------------------------------------------------------------------------
@@ -1084,6 +1122,7 @@ fn segment_line(
                 text: run_text.clone(),
                 char_widths: run_char_widths.clone(),
                 blink: current_tag.blink,
+                block: None,
             });
 
             // A mid-line run owns exactly-sized copies; the scratch keeps its
@@ -1118,10 +1157,36 @@ fn segment_line(
             text: run_text,
             char_widths: run_char_widths,
             blink: current_tag.blink,
+            block: None,
         });
     }
 
     runs
+}
+
+/// Segment one line into runs: [`segment_line`] when the line has no text
+/// sizing blocks, which is every line of an ordinary window, and the block
+/// aware segmentation otherwise.
+#[inline]
+fn segment_cells<C: ClusterLookup>(
+    cells: &LineCells<'_, C>,
+    blocks: &[MulticellSpan],
+    term_width: usize,
+    font_manager: &mut FontManager,
+) -> Vec<TextRun> {
+    if blocks.is_empty() {
+        segment_line(
+            cells.chars,
+            cells.widths,
+            cells.tags,
+            cells.clusters,
+            cells.global_offset,
+            term_width,
+            font_manager,
+        )
+    } else {
+        segment_line_with_blocks(cells, term_width, font_manager, blocks)
+    }
 }
 
 /// Whether `tch` is a kitty Unicode placeholder cell: a cluster that starts
@@ -1318,6 +1383,7 @@ pub fn shape_placeholder_line(
                 text: run_text.clone(),
                 char_widths: run_char_widths.clone(),
                 blink: BlinkState::None,
+                block: None,
             });
             run_text.clear();
             run_char_widths.clear();
@@ -1343,6 +1409,7 @@ pub fn shape_placeholder_line(
             text: run_text,
             char_widths: run_char_widths,
             blink: BlinkState::None,
+            block: None,
         });
     }
 
@@ -1371,11 +1438,25 @@ fn shape_single_run(
     ligatures: LigatureShaping,
 ) -> ShapedRun {
     let template = shape_run_canonical(run, font_manager, ligatures, &mut GlyphScratch::default());
-    build_shaped_run_from_template(
+    shaped_run_from_template(
         run,
         &template,
         cell_width,
         font_manager.rasterization_ppem(),
+    )
+}
+
+/// Rebase a run's template onto its real position and size: a block's run at
+/// the block's scale, any other run at the base size.
+fn shaped_run_from_template(
+    run: &TextRun,
+    template: &[TemplateGlyph],
+    cell_width: f32,
+    base_ppem: f32,
+) -> ShapedRun {
+    run.block.map_or_else(
+        || build_shaped_run_from_template(run, template, cell_width, base_ppem),
+        |block| shaped_block_run(run, block, template, cell_width, base_ppem),
     )
 }
 
@@ -1518,6 +1599,7 @@ mod tests {
             text: text.to_string(),
             char_widths: vec![1; width],
             blink: BlinkState::None,
+            block: None,
         }
     }
 
@@ -2509,6 +2591,7 @@ mod tests {
         RunKey {
             face_id: FaceId::PrimaryRegular,
             ligatures: LigatureShaping::Disabled,
+            sizing: None,
             text,
             char_widths: widths,
         }
@@ -5135,5 +5218,459 @@ mod tag_cursor {
             cursor.tag_at(9).font_weight,
             freminal_common::buffer_states::fonts::FontWeight::Bold
         );
+    }
+}
+
+/// Text sizing blocks through the shaping cache: a block's text is a run of
+/// its own that carries its sizing, shaped separately from the same text at
+/// another size.
+#[cfg(test)]
+mod block_sizing {
+    use super::{
+        BlockPlacement, ShapedBlock, ShapedLine, ShapingCache, VisibleContent, VisibleRowKeys,
+        scaled_size_px,
+    };
+    use crate::gui::font_manager::FontManager;
+    use crate::gui::ligature_shaping::LigatureShaping;
+    use crate::gui::test_support::{test_font_manager, text_run};
+    use conv2::{ApproxFrom, ConvUtil, RoundToNearest};
+    use freminal_common::buffer_states::{
+        cluster_table::ClusterTableView,
+        format_tag::FormatTag,
+        multicell_span::MulticellSpan,
+        row_number::RowNumber,
+        tchar::TChar,
+        text_sizing::{ExplicitWidth, TextScale, TextSizing},
+    };
+    use std::sync::Arc;
+
+    fn sizing(scale: u8, width: u8) -> TextSizing {
+        TextSizing {
+            scale: TextScale::clamped(u32::from(scale)),
+            width: ExplicitWidth::clamped(u32::from(width)),
+            ..TextSizing::default()
+        }
+    }
+
+    fn placement(scale: u8, width: u8, dy: u8) -> BlockPlacement {
+        BlockPlacement {
+            sizing: sizing(scale, width),
+            columns: scale * width,
+            dy,
+            offset_columns: 0,
+            trailing_columns: 0,
+        }
+    }
+
+    /// One row's slice of a block of `ch` at `scale` and `width`, at `col`.
+    fn span(row: u64, col: usize, dy: u8, scale: u8, width: u8, ch: u8) -> MulticellSpan {
+        MulticellSpan {
+            row: RowNumber::new(row),
+            col,
+            columns: scale * width,
+            dy,
+            sizing: sizing(scale, width),
+            text: TChar::Ascii(ch),
+        }
+    }
+
+    /// A line `a`, a block cell and `b`, as the snapshot flattens a block row:
+    /// one entry of `columns` columns for the whole block row. The block's
+    /// top row holds its text; a lower row holds a space.
+    fn row_with_block(
+        left: u8,
+        block: Option<u8>,
+        right: u8,
+        columns: u8,
+    ) -> (Vec<TChar>, Vec<u8>) {
+        (
+            vec![
+                TChar::Ascii(left),
+                block.map_or(TChar::Space, TChar::Ascii),
+                TChar::Ascii(right),
+            ],
+            vec![1, columns, 1],
+        )
+    }
+
+    /// `rows` joined by `NewLine`, with a zero width for each separator.
+    fn join(rows: &[(Vec<TChar>, Vec<u8>)]) -> (Vec<TChar>, Vec<u8>) {
+        let mut chars = Vec::new();
+        let mut widths = Vec::new();
+        for (i, (row_chars, row_widths)) in rows.iter().enumerate() {
+            if i > 0 {
+                chars.push(TChar::NewLine);
+                widths.push(0);
+            }
+            chars.extend_from_slice(row_chars);
+            widths.extend_from_slice(row_widths);
+        }
+        (chars, widths)
+    }
+
+    fn cell_width(fm: &FontManager) -> f32 {
+        fm.cell_width().approx_as::<f32>().unwrap()
+    }
+
+    fn shape(
+        cache: &mut ShapingCache,
+        fm: &mut FontManager,
+        window: &(Vec<TChar>, Vec<u8>),
+        keys: VisibleRowKeys<'_>,
+    ) -> Vec<Arc<ShapedLine>> {
+        let tags = [FormatTag {
+            start: 0,
+            end: window.0.len(),
+            ..FormatTag::default()
+        }];
+        let cell_w = cell_width(fm);
+        cache.shape_visible(
+            &VisibleContent {
+                chars: &window.0,
+                widths: &window.1,
+                tags: &tags,
+                clusters: &ClusterTableView::default(),
+                term_width: 80,
+                line_widths: &[],
+                row_keys: keys,
+            },
+            fm,
+            cell_w,
+            LigatureShaping::Disabled,
+        )
+    }
+
+    fn shape_run(
+        cache: &mut ShapingCache,
+        fm: &FontManager,
+        text: &str,
+        block: Option<BlockPlacement>,
+    ) -> super::ShapedRun {
+        let mut run = text_run(text, &vec![1; text.chars().count()]);
+        run.block = block;
+        cache.shape_run_via_run_cache(&run, fm, cell_width(fm), LigatureShaping::Disabled)
+    }
+
+    fn block_of(line: &ShapedLine) -> Vec<ShapedBlock> {
+        line.runs.iter().filter_map(|run| run.block).collect()
+    }
+
+    #[test]
+    fn a_scaled_run_shapes_separately_from_the_same_text_unscaled() {
+        let fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+
+        let plain = shape_run(&mut cache, &fm, "A", None);
+        let scaled = shape_run(&mut cache, &fm, "A", Some(placement(2, 1, 0)));
+        assert_eq!(cache.stats().run_misses, 2, "two identities, two shapes");
+        assert_eq!(cache.stats().run_hits, 0);
+        assert!(plain.block.is_none(), "ordinary text carries no sizing");
+        assert!(scaled.block.is_some(), "a block run carries its sizing");
+
+        shape_run(&mut cache, &fm, "A", None);
+        shape_run(&mut cache, &fm, "A", Some(placement(2, 1, 0)));
+        assert_eq!(
+            cache.stats().run_hits,
+            2,
+            "each identity hits its own entry"
+        );
+        assert_eq!(cache.stats().run_misses, 2);
+    }
+
+    #[test]
+    fn the_run_cache_distinguishes_sizes() {
+        let fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+
+        shape_run(&mut cache, &fm, "A", Some(placement(2, 1, 0)));
+        shape_run(&mut cache, &fm, "A", Some(placement(3, 1, 0)));
+        assert_eq!(cache.stats().run_misses, 2, "another scale is another run");
+
+        shape_run(&mut cache, &fm, "A", Some(placement(2, 2, 0)));
+        assert_eq!(cache.stats().run_misses, 3, "another width is another run");
+    }
+
+    #[test]
+    fn the_rows_of_one_block_share_one_shaped_template() {
+        let fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+
+        let top = shape_run(&mut cache, &fm, "A", Some(placement(2, 1, 0)));
+        let lower = shape_run(&mut cache, &fm, "A", Some(placement(2, 1, 1)));
+        assert_eq!(cache.stats().run_misses, 1, "the first row shapes the text");
+        assert_eq!(cache.stats().run_hits, 1, "the lower row reuses it");
+        assert_eq!(top.glyphs.len(), lower.glyphs.len());
+        assert_eq!(top.glyphs[0].glyph_id, lower.glyphs[0].glyph_id);
+        assert_eq!(top.glyphs[0].x_px.to_bits(), lower.glyphs[0].x_px.to_bits());
+        assert_eq!(lower.block.unwrap().placement.dy, 1);
+    }
+
+    #[test]
+    fn a_block_run_carries_its_size_and_scaled_positions() {
+        let fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        let cw = cell_width(&fm);
+
+        let run = shape_run(&mut cache, &fm, "ab", Some(placement(2, 1, 0)));
+        let block = run.block.unwrap();
+        assert_eq!(
+            block.size_px,
+            scaled_size_px(fm.rasterization_ppem(), sizing(2, 1))
+        );
+        assert_eq!(block.natural_columns, 2);
+        // The second glyph sits one cell on, at the block's scale.
+        let step = run.glyphs[1].x_px - run.glyphs[0].x_px;
+        let expected = 2.0 * cw;
+        assert!((step - expected).abs() < 1e-3, "step {step}, cell {cw}");
+    }
+
+    #[test]
+    fn a_block_at_scale_one_is_placed_like_ordinary_text() {
+        let fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+
+        let plain = shape_run(&mut cache, &fm, "ab", None);
+        let block = shape_run(&mut cache, &fm, "ab", Some(placement(1, 1, 0)));
+        assert_eq!(
+            block.block.unwrap().size_px,
+            <u16 as ApproxFrom<f32, RoundToNearest>>::approx_from(fm.rasterization_ppem()).unwrap()
+        );
+        for (a, b) in plain.glyphs.iter().zip(&block.glyphs) {
+            assert_eq!(a.glyph_id, b.glyph_id);
+            assert_eq!(a.x_px.to_bits(), b.x_px.to_bits());
+        }
+    }
+
+    #[test]
+    fn a_blocks_origin_stays_on_the_unscaled_grid() {
+        let fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        let cw = cell_width(&fm);
+
+        let mut run = text_run("a", &[1]);
+        run.col_start = 5;
+        run.block = Some(placement(3, 1, 0));
+        let shaped = cache.shape_run_via_run_cache(&run, &fm, cw, LigatureShaping::Disabled);
+        let expected = 5.0 * cw;
+        assert!(
+            (shaped.glyphs[0].x_px - expected).abs() < 1e-3,
+            "origin {}, expected {expected}",
+            shaped.glyphs[0].x_px
+        );
+    }
+
+    #[test]
+    fn blocks_are_shaped_when_the_epochs_do_not_line_up_with_the_lines() {
+        let mut fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        let window = join(&[row_with_block(b'a', Some(b'X'), b'b', 2)]);
+        let spans = [span(0, 1, 0, 2, 1, b'X')];
+        // Three epochs for one line: the keys belong to another window.
+        let epochs = [1, 2, 3];
+        let keys = VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(&spans);
+
+        let lines = shape(&mut cache, &mut fm, &window, keys);
+
+        assert_eq!(block_of(&lines[0]).len(), 1, "the block is still drawn");
+        assert_eq!(lines[0].runs.len(), 3);
+    }
+
+    #[test]
+    fn a_lower_row_of_a_block_is_shaped_with_its_row_number() {
+        let mut fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        let top = row_with_block(b'a', Some(b'X'), b'b', 2);
+        let lower = row_with_block(b'a', None, b'b', 2);
+        let window = join(&[top, lower]);
+        let spans = [span(0, 1, 0, 2, 1, b'X'), span(1, 1, 1, 2, 1, b'X')];
+        let epochs = [1, 1];
+        let keys = VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(&spans);
+
+        let lines = shape(&mut cache, &mut fm, &window, keys);
+
+        assert_eq!(block_of(&lines[0])[0].placement.dy, 0);
+        assert_eq!(block_of(&lines[1])[0].placement.dy, 1);
+    }
+
+    #[test]
+    fn a_line_with_a_block_shapes_it_as_a_run_of_its_own() {
+        let mut fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        let window = join(&[row_with_block(b'a', Some(b'X'), b'b', 2)]);
+        let spans = [span(0, 1, 0, 2, 1, b'X')];
+        let epochs = [1];
+        let keys = VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(&spans);
+
+        let lines = shape(&mut cache, &mut fm, &window, keys);
+
+        let runs = &lines[0].runs;
+        assert_eq!(runs.len(), 3, "text before, the block, text after");
+        assert!(runs[0].block.is_none() && runs[2].block.is_none());
+        assert_eq!(runs[0].col_start, 0);
+        assert_eq!(runs[1].col_start, 1);
+        assert_eq!(runs[2].col_start, 3, "text after resumes past the block");
+        let block = runs[1].block.unwrap();
+        assert_eq!(block.placement.sizing, sizing(2, 1));
+        assert_eq!(block.placement.columns, 2);
+        assert_eq!(block.placement.dy, 0);
+    }
+
+    #[test]
+    fn a_window_without_spans_shapes_every_cell_as_ordinary_text() {
+        let mut fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        let window = join(&[row_with_block(b'a', Some(b'X'), b'b', 2)]);
+        let epochs = [1];
+
+        let lines = shape(
+            &mut cache,
+            &mut fm,
+            &window,
+            VisibleRowKeys::new(RowNumber::ZERO, &epochs),
+        );
+
+        assert_eq!(block_of(&lines[0]).len(), 0);
+        assert_eq!(lines[0].runs.len(), 1, "one ordinary run");
+    }
+
+    #[test]
+    fn the_lower_rows_of_a_block_reuse_the_top_rows_shaping() {
+        let mut fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        let window = join(&[
+            row_with_block(b'a', Some(b'X'), b'b', 2),
+            row_with_block(b'c', None, b'd', 2),
+        ]);
+        let spans = [span(0, 1, 0, 2, 1, b'X'), span(1, 1, 1, 2, 1, b'X')];
+        let epochs = [1, 2];
+        let keys = VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(&spans);
+
+        let lines = shape(&mut cache, &mut fm, &window, keys);
+
+        let top = lines[0].runs[1].block.unwrap();
+        let lower_run = &lines[1].runs[1];
+        let lower = lower_run.block.unwrap();
+        assert_eq!(top.placement.dy, 0);
+        assert_eq!(lower.placement.dy, 1);
+        assert_eq!(top.size_px, lower.size_px);
+        assert!(!lower_run.glyphs.is_empty(), "the slice has glyphs to draw");
+        assert_eq!(
+            lower_run.glyphs[0].glyph_id, lines[0].runs[1].glyphs[0].glyph_id,
+            "the lower row draws the block's text, not its own space"
+        );
+        // 'a', block, 'b' / 'c', block, 'd': five distinct texts, one shared.
+        assert_eq!(cache.stats().run_misses, 5);
+        assert_eq!(cache.stats().run_hits, 1, "the lower row hit the template");
+    }
+
+    #[test]
+    fn another_block_sizing_under_the_same_epoch_reshapes_the_line() {
+        let mut fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        let window = join(&[row_with_block(b'a', Some(b'X'), b'b', 2)]);
+        let epochs = [1];
+
+        let double = [span(0, 1, 0, 2, 1, b'X')];
+        let keys = VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(&double);
+        let first = shape(&mut cache, &mut fm, &window, keys);
+        let size_double = block_of(&first[0])[0].size_px;
+
+        // Same epoch, same characters, same block width: only the scale
+        // differs, so only the key and the line hash can tell.
+        let window3 = join(&[row_with_block(b'a', Some(b'X'), b'b', 3)]);
+        let triple = [span(0, 1, 0, 3, 1, b'X')];
+        let keys3 = VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(&triple);
+        let before = cache.stats();
+        let second = shape(&mut cache, &mut fm, &window3, keys3);
+        let size_triple = block_of(&second[0])[0].size_px;
+
+        assert_eq!(cache.stats().misses - before.misses, 1, "re-shaped");
+        assert_eq!(cache.stats().keyed_hits, before.keyed_hits);
+        assert!(size_triple > size_double, "{size_triple} > {size_double}");
+    }
+
+    #[test]
+    fn the_line_hash_tells_block_sizings_apart_when_keys_differ() {
+        let mut fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        let window = join(&[row_with_block(b'a', Some(b'X'), b'b', 2)]);
+        let double = [span(0, 1, 0, 2, 1, b'X')];
+        let epochs_a = [1];
+        let keys = VisibleRowKeys::new(RowNumber::ZERO, &epochs_a).with_multicells(&double);
+        shape(&mut cache, &mut fm, &window, keys);
+        let before = cache.stats();
+
+        // A new epoch sends the lookup to the hash. The characters and widths
+        // are identical and so is the block's size in columns; only the scale
+        // and width split differ.
+        let scaled = [span(0, 1, 0, 1, 2, b'X')];
+        let epochs_b = [2];
+        let keys = VisibleRowKeys::new(RowNumber::ZERO, &epochs_b).with_multicells(&scaled);
+        shape(&mut cache, &mut fm, &window, keys);
+        assert_eq!(cache.stats().misses - before.misses, 1, "re-shaped");
+
+        // The same sizing under another epoch is a hash hit.
+        let epochs_c = [3];
+        let keys = VisibleRowKeys::new(RowNumber::ZERO, &epochs_c).with_multicells(&scaled);
+        let before = cache.stats();
+        shape(&mut cache, &mut fm, &window, keys);
+        assert_eq!(cache.stats().misses, before.misses);
+        assert_eq!(cache.stats().hits - before.hits, 1);
+    }
+
+    #[test]
+    fn a_lower_rows_block_text_decides_its_line_hash() {
+        let mut fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        // The lower row's characters are a space either way; only the span
+        // knows the block text.
+        let window = join(&[row_with_block(b'c', None, b'd', 2)]);
+        let x = [span(0, 1, 1, 2, 1, b'X')];
+        let y = [span(0, 1, 1, 2, 1, b'Y')];
+        let epochs_x = [1];
+        let keys_x = VisibleRowKeys::new(RowNumber::ZERO, &epochs_x).with_multicells(&x);
+        let a = shape(&mut cache, &mut fm, &window, keys_x);
+
+        let epochs_y = [2];
+        let keys_y = VisibleRowKeys::new(RowNumber::ZERO, &epochs_y).with_multicells(&y);
+        let before = cache.stats();
+        let b = shape(&mut cache, &mut fm, &window, keys_y);
+
+        assert_eq!(cache.stats().misses - before.misses, 1, "text changed");
+        assert_ne!(
+            a[0].runs[1].glyphs[0].glyph_id,
+            b[0].runs[1].glyphs[0].glyph_id
+        );
+    }
+
+    #[test]
+    fn a_font_size_change_resizes_blocks() {
+        let mut fm = test_font_manager();
+        let mut cache = ShapingCache::new();
+        let window = join(&[row_with_block(b'a', Some(b'X'), b'b', 2)]);
+        let spans = [span(0, 1, 0, 2, 1, b'X')];
+        let epochs = [1];
+        let keys = VisibleRowKeys::new(RowNumber::ZERO, &epochs).with_multicells(&spans);
+
+        let before = shape(&mut cache, &mut fm, &window, keys);
+        let size_before = block_of(&before[0])[0].size_px;
+        assert_eq!(
+            size_before,
+            scaled_size_px(fm.rasterization_ppem(), sizing(2, 1))
+        );
+
+        assert!(fm.set_font_size(fm.font_size_pt() + 8.0).unwrap());
+        // Production clears the cache on every font change.
+        cache.clear();
+        let stats = cache.stats();
+        let after = shape(&mut cache, &mut fm, &window, keys);
+        let size_after = block_of(&after[0])[0].size_px;
+
+        assert_eq!(cache.stats().misses - stats.misses, 1, "re-shaped");
+        assert_eq!(
+            size_after,
+            scaled_size_px(fm.rasterization_ppem(), sizing(2, 1))
+        );
+        assert!(size_after > size_before, "{size_after} > {size_before}");
     }
 }

@@ -63,6 +63,7 @@ unconditionally: there is no per-row incremental vertex path today.
 | LF-heavy scroll / scrollback limit                                                                                                    | `bench_lf_heavy`                                  | `bench_lf_heavy`                      |
 | LF-heavy scroll with BCE background                                                                                                   | `bench_lf_heavy_bce`                              | `bench_lf_heavy_bce`                  |
 | Scrolls inside a partial DECSTBM region (LF/IND, autowrap, SU, SD, IL, DL; primary and alternate)                                     | `bench_region_scroll`                             | `bench_region_scroll`                 |
+| Scrolls with DECLRMM margins set on a 300x120 screen (SU and SD by 1, 10 and 120 lines)                                               | `bench_region_scroll_declrmm`                     | `bench_region_scroll_declrmm`         |
 | Buffer resize / reflow                                                                                                                | `buffer_resize`                                   | `bench_resize`                        |
 | Extreme softwrap                                                                                                                      | `softwrap_heavy`                                  | `bench_softwrap_heavy`                |
 | Visible-window flatten                                                                                                                | `bench_visible_flatten`                           | `bench_visible_flatten`               |
@@ -309,6 +310,45 @@ and IDs:
 | ------------------- | --------- | --------------------------------------------------------------------------------------------------------------- |
 | `clipboard_routing` | `empty`   | Routing an empty command list: the steady-frame cost every drawn frame pays                                     |
 | `clipboard_routing` | `typical` | One `CopyText` among three `OpenUrl` commands: the split into a selection write and the commands left for winit |
+
+## freminal-terminal-emulator/benches/file_transfer_benches.rs
+
+The kitty file-transfer protocol (OSC 5113), driven through
+`TerminalState::handle_incoming_data` with a temporary home, the paced reply
+pump and a drained reply channel. Session creation, consent and file setup are
+untimed. Every file is 4 MiB (half compressible, half noise) in 4096-byte data
+packets, and each ID asserts once, before measuring, that the transfer produced
+the right bytes. Run it with
+`cargo bench -p freminal-terminal-emulator --bench file_transfer_benches`.
+Group `bench_file_transfer`; `receive_serve` and the rsync IDs are Unix-only (a
+data request names the absolute path as the listing reported it, and there is
+no wire form for a Windows path):
+
+| ID                          | What it isolates                                                                                |
+| --------------------------- | ----------------------------------------------------------------------------------------------- |
+| `send_plain/4MiB`           | A send session writing the file through to the committed file at `finish`                       |
+| `send_zlib/4MiB`            | The same with `zip=zlib`: inflate plus write                                                    |
+| `receive_serve/4MiB`        | A receive session serving the file as data replies, drained                                     |
+| `rsync_signature/4MiB`      | A send session offering an existing file as a delta: the signature of the old file              |
+| `rsync_delta_apply/4MiB`    | Streaming a delta (a few blocks differ) in and committing the new file                          |
+| `rsync_delta_generate/4MiB` | A receive session fed the client's signature producing the delta of the local file              |
+| `chunk_parse/4096`          | One 4096-byte data packet parsed and written to a live session (per-iteration setup is untimed) |
+
+## filedescriptor/benches/pipe_io.rs
+
+The PTY thread's reads and writes go through the vendored `filedescriptor`
+crate's `Read` / `Write` implementations (`portable-pty` hands the master side
+out as a `FileDescriptor`). The group times that layer alone over an anonymous
+pipe, so a change to the crate's I/O path (the length conversions, the error
+handling, a `libc` or `windows-sys` upgrade) is measured without a PTY or a
+child process. One chunk is written and drained at a time so the loop fits
+every platform's default pipe buffer (about 4 KiB on Windows). No other
+benchmark reaches this crate. Run it with
+`cargo bench -p filedescriptor pipe_io`.
+
+| Group ID  | ID                | What it isolates                                                               |
+| --------- | ----------------- | ------------------------------------------------------------------------------ |
+| `pipe_io` | `write_read_4x4k` | One 4 KiB `write_all` then the `read_exact` that drains it, four times per run |
 
 ## Gate rules in this repo
 

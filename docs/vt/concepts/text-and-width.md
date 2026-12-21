@@ -43,6 +43,10 @@ is dropped.
 
 The kitty text-sizing protocol lets a client tell the terminal exactly how
 many cells a run of text should occupy, overriding the width rules above,
-using the `w=` key on an OSC 66 sequence. Freminal's cell storage already
-tracks whether a cell's width is natural or explicit, but nothing currently
-sets an explicit width: freminal does not yet implement OSC 66 itself.
+using the `w=` key on an OSC 66 sequence. Freminal implements that sequence
+(OSC 66 in the sequence reference), and a cell written with a non-zero `w` has an
+explicit width: the variation selectors and the spacing marks above never
+change it. `w` is the width before scaling: the block occupies `s*w` columns
+(`s=2:w=3` takes six), and all the text in the sequence is drawn in that
+block, shrunk to fit if it is wider. With `w=0`, the text is split into cells
+by the rules on this page and each cell becomes a block of the requested scale.

@@ -12,11 +12,12 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::base_dirs::BaseDirs;
 use crate::buffer_states::modes::theme::ColorScheme;
+use crate::config_write::{ConfigContents, write_config_file};
 use crate::keybindings::{BindingMap, KeyAction, KeyCombo};
 use crate::term_name::{TermPlatform, validate_term_name};
 use crate::themes;
-use directories::BaseDirs;
 
 // ---------------------------------------------------------------------------------------------
 //  Top-level Config Structure
@@ -709,6 +710,75 @@ pub enum ClipboardWritePolicy {
     Off,
 }
 
+/// Whether programs may use the kitty file-transfer protocol (OSC 5113) to
+/// copy files to or from this machine.
+///
+/// A transfer reads or writes files chosen by whatever is writing to the
+/// terminal, including a remote host over `ssh` or untrusted `cat` output, so
+/// the default refuses every transfer.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum KittyFileTransferPolicy {
+    /// Refuse every file transfer, without asking.  Default.
+    #[default]
+    Off,
+    /// Ask before each file transfer, and perform it only if the user agrees.
+    Ask,
+}
+
+/// The password that lets a file transfer skip the confirmation prompt.
+///
+/// The value is stored as plain text in the configuration file. Its `Debug`
+/// output is redacted so it cannot reach a log line, and it has no `Display`
+/// implementation.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(transparent))]
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct FileTransferPassword(String);
+
+impl FileTransferPassword {
+    /// Wrap `password`, or return `None` when it is empty (an empty password
+    /// means "no password").
+    #[must_use]
+    pub fn new(password: String) -> Option<Self> {
+        if password.is_empty() {
+            None
+        } else {
+            Some(Self(password))
+        }
+    }
+
+    /// The password text. For the bypass check only: never log it, print it
+    /// or put it in an error.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for FileTransferPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FileTransferPassword(<redacted>)")
+    }
+}
+
+/// Read an optional password from TOML, treating an empty string as absent.
+fn deserialize_file_transfer_password<'de, D>(
+    deserializer: D,
+) -> Result<Option<FileTransferPassword>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // The serde message for a value of the wrong type quotes the value, and
+    // this one may be a password, so the failure says only what was expected.
+    let raw = Option::<String>::deserialize(deserializer).map_err(|_| {
+        <D::Error as serde::de::Error>::custom("the file-transfer password must be a string")
+    })?;
+    Ok(raw.and_then(FileTransferPassword::new))
+}
+
 /// Whether an application may ask to read the system clipboard through the
 /// kitty clipboard protocol (OSC 5522).
 ///
@@ -783,6 +853,34 @@ pub struct SecurityConfig {
     /// refused.
     pub allow_kitty_file_transfer: bool,
 
+    /// Whether programs may copy files to or from this machine with the kitty
+    /// file-transfer protocol (OSC 5113).  This is separate from
+    /// `allow_kitty_file_transfer`, which only governs the graphics protocol's
+    /// file and shared-memory image transmission.
+    ///
+    /// - `"off"` -- refuse every transfer without asking (default)
+    /// - `"ask"` -- ask before each transfer and perform it only if you agree
+    ///
+    /// A transfer reads or writes files chosen by whatever is writing to the
+    /// terminal, including a remote host over `ssh`, which is why the default
+    /// refuses.
+    pub kitty_file_transfer: KittyFileTransferPolicy,
+
+    /// A password that lets a file transfer skip the confirmation prompt when
+    /// the program supplies the same password.
+    ///
+    /// Default: unset (no transfer skips the prompt); an empty string also
+    /// means unset.  It has an effect only when `kitty_file_transfer` is
+    /// `"ask"`; with `"off"` every transfer is refused regardless.  The
+    /// password is stored in plain text in this file, so keep the file private
+    /// and do not reuse a password that matters elsewhere.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_file_transfer_password",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub kitty_file_transfer_password: Option<FileTransferPassword>,
+
     /// Allow applications to change the window through XTWINOPS escape
     /// sequences (`CSI Ps ; Ps ; Ps t`): de-iconify (1), minimize (2), move
     /// (3), resize in pixels (4) or characters (8), maximize/restore (9) and
@@ -811,6 +909,8 @@ impl Default for SecurityConfig {
             allow_clipboard_write: ClipboardWritePolicy::default(),
             kitty_clipboard_read: KittyClipboardReadPolicy::default(),
             allow_kitty_file_transfer: false,
+            kitty_file_transfer: KittyFileTransferPolicy::default(),
+            kitty_file_transfer_password: None,
             allow_window_ops: false,
             password_indicator: true,
         }
@@ -2022,7 +2122,9 @@ impl Config {
     /// the config schema, or [`ConfigError::Validation`] if the resulting
     /// configuration is out of range.
     pub fn from_toml_str(contents: &str) -> Result<Self, ConfigError> {
-        let partial = parse_partial(contents).map_err(|source| ConfigError::ParseStr { source })?;
+        let partial = parse_partial(contents).map_err(|error| ConfigError::ParseStr {
+            detail: ParseDetail::new(&error, contents),
+        })?;
         let mut cfg = Self::default();
         cfg.apply_partial(partial);
         cfg.shell.sanitize_term(&mut Vec::new());
@@ -2261,6 +2363,48 @@ impl Config {
 // ---------------------------------------------------------------------------------------------
 //  Errors
 // ---------------------------------------------------------------------------------------------
+/// Where in a config text a parse failed, and why, without any of its text.
+///
+/// `toml::de::Error` displays a snippet of the offending line, and a line of a
+/// config can hold the file-transfer password. This keeps the parser's message
+/// and the position and drops the snippet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseDetail {
+    message: String,
+    /// 1-based line and column of the start of the error, when it has a span.
+    position: Option<(usize, usize)>,
+}
+
+impl ParseDetail {
+    pub(crate) fn new(error: &toml::de::Error, source: &str) -> Self {
+        let position = error.span().map(|span| {
+            let mut start = span.start.min(source.len());
+            while !source.is_char_boundary(start) {
+                start -= 1;
+            }
+            let before = &source[..start];
+            let line = before.matches('\n').count() + 1;
+            let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+            (line, before[line_start..].chars().count() + 1)
+        });
+        Self {
+            message: error.message().to_owned(),
+            position,
+        }
+    }
+}
+
+impl std::fmt::Display for ParseDetail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.position {
+            Some((line, column)) => {
+                write!(f, "line {line}, column {column}: {}", self.message)
+            }
+            None => f.write_str(&self.message),
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("I/O error reading {path}: {source}")]
@@ -2270,18 +2414,11 @@ pub enum ConfigError {
         source: std::io::Error,
     },
 
-    #[error("TOML parse error in {path}: {source}")]
-    Parse {
-        path: PathBuf,
-        #[source]
-        source: toml::de::Error,
-    },
+    #[error("TOML parse error in {path}: {detail}")]
+    Parse { path: PathBuf, detail: ParseDetail },
 
-    #[error("TOML parse error: {source}")]
-    ParseStr {
-        #[source]
-        source: toml::de::Error,
-    },
+    #[error("TOML parse error: {detail}")]
+    ParseStr { detail: ParseDetail },
 
     #[error("Invalid configuration: {0}")]
     Validation(String),
@@ -2471,6 +2608,10 @@ pub fn config_layer_paths_with(
 /// The config is validated before writing so that invalid values are
 /// never persisted to disk.
 ///
+/// On Unix a new file is created readable by its owner alone, and an existing
+/// file is made so when `config` holds a file-transfer password; see
+/// `write_config_file`. A mode that cannot be set never fails the save.
+///
 /// # Errors
 ///
 /// Returns `ConfigError` if validation fails, serialization fails,
@@ -2496,7 +2637,12 @@ pub fn save_config(config: &Config, path: Option<&Path>) -> Result<(), ConfigErr
     let toml_str =
         toml::to_string_pretty(config).map_err(|e| ConfigError::Serialize(e.to_string()))?;
 
-    fs::write(&target, toml_str).map_err(|source| ConfigError::Write {
+    let contents = if config.security.kitty_file_transfer_password.is_some() {
+        ConfigContents::HoldsPassword
+    } else {
+        ConfigContents::NoPassword
+    };
+    write_config_file(&target, &toml_str, contents).map_err(|source| ConfigError::Write {
         path: target,
         source,
     })
@@ -2571,9 +2717,9 @@ fn load_partial(path: &Path, warnings: &mut Vec<String>) -> Result<ConfigPartial
 
     collect_deprecated_key_warnings(path, &contents, warnings);
 
-    parse_partial(&contents).map_err(|source| ConfigError::Parse {
+    parse_partial(&contents).map_err(|error| ConfigError::Parse {
         path: path.to_path_buf(),
-        source,
+        detail: ParseDetail::new(&error, &contents),
     })
 }
 
@@ -2744,6 +2890,129 @@ pub fn log_dir() -> Option<PathBuf> {
     }
 
     None
+}
+
+/// Process-environment helpers shared by every test module that mutates
+/// `HOME`, `XDG_*` or the shell-integration variables.
+#[cfg(test)]
+pub(crate) mod test_env {
+    use std::ffi::OsString;
+    use std::sync::Mutex;
+
+    /// Serializes every test that mutates process-wide environment variables
+    /// consulted by the directory functions (`HOME`, `XDG_*_HOME`,
+    /// `FREMINAL_RESOURCES_DIR`, `XDG_DATA_DIRS`).  It is the only such lock,
+    /// so lock order cannot deadlock.  `PoisonError` is ignored: a panicking
+    /// test poisons the lock but its guards still restore the variables on
+    /// unwind.
+    pub static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Takes [`ENV_LOCK`], ignoring poisoning.
+    #[cfg(unix)]
+    pub fn lock_env() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// RAII guard that sets (or removes) an env var on creation and restores
+    /// the previous value on drop, even if the test panics.  Hold
+    /// [`ENV_LOCK`] while it is alive.
+    pub struct EnvVarGuard {
+        key: &'static str,
+        prev: Option<OsString>,
+    }
+
+    impl EnvVarGuard {
+        pub fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+            let prev = std::env::var_os(key);
+            // SAFETY: test code; concurrent mutation is serialized via `ENV_LOCK`.
+            unsafe {
+                std::env::set_var(key, value);
+            }
+            Self { key, prev }
+        }
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        pub fn remove(key: &'static str) -> Self {
+            let prev = std::env::var_os(key);
+            // SAFETY: test code; concurrent mutation is serialized via `ENV_LOCK`.
+            unsafe {
+                std::env::remove_var(key);
+            }
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            // SAFETY: test code; concurrent mutation is serialized via `ENV_LOCK`.
+            unsafe {
+                if let Some(ref v) = self.prev {
+                    std::env::set_var(self.key, v);
+                } else {
+                    std::env::remove_var(self.key);
+                }
+            }
+        }
+    }
+
+    /// Runs `f` with `HOME` pointing at a fresh absolute temp directory and
+    /// clearing the `XDG_*_HOME` variables on Linux/BSD so nothing resolves outside it,
+    /// and holding [`ENV_LOCK`] for the duration.  Other variables are left as they are.
+    #[cfg(unix)]
+    pub fn with_home<R>(f: impl FnOnce(&std::path::Path) -> R) -> R {
+        let _lock = lock_env();
+        let dir = crate::test_temp::tempdir().expect("failed to create temp home");
+        let home = dir.path().to_path_buf();
+        let _g_home = EnvVarGuard::set("HOME", &home);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let _g_xdg =
+            ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"].map(EnvVarGuard::remove);
+        f(&home)
+    }
+
+    /// How an `XDG_*_HOME` variable is presented to the code under test.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[derive(Debug, Clone, Copy)]
+    pub enum XdgCase {
+        /// Set to an absolute path outside `HOME`.
+        Absolute,
+        /// Not set at all.
+        Unset,
+        /// Set to a relative path, which the XDG spec says to ignore.
+        Relative,
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    impl XdgCase {
+        pub const ALL: [Self; 3] = [Self::Absolute, Self::Unset, Self::Relative];
+    }
+
+    /// Runs `f(home, base)` where `base` is the base directory the code under
+    /// test must resolve for `var` in the given case: the variable's own
+    /// value when absolute, otherwise `home.join(default_under_home)`.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub fn with_xdg_base<R>(
+        var: &'static str,
+        default_under_home: &str,
+        case: XdgCase,
+        f: impl FnOnce(&std::path::Path, &std::path::Path) -> R,
+    ) -> R {
+        with_home(|home| {
+            let xdg_dir = crate::test_temp::tempdir().expect("failed to create temp xdg dir");
+            let default_base: std::path::PathBuf = home.join(default_under_home);
+            let (_guard, base) = match case {
+                XdgCase::Absolute => (
+                    EnvVarGuard::set(var, xdg_dir.path()),
+                    xdg_dir.path().to_path_buf(),
+                ),
+                XdgCase::Unset => (EnvVarGuard::remove(var), default_base),
+                XdgCase::Relative => (EnvVarGuard::set(var, "relative/xdg"), default_base),
+            };
+            f(home, &base)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -4102,6 +4371,9 @@ mode = "none"
         original.security.kitty_clipboard_read = KittyClipboardReadPolicy::Off;
         original.security.allow_kitty_file_transfer =
             !Config::default().security.allow_kitty_file_transfer;
+        original.security.kitty_file_transfer = KittyFileTransferPolicy::Ask;
+        original.security.kitty_file_transfer_password =
+            FileTransferPassword::new("guard-secret".to_owned());
         original.security.allow_window_ops = !Config::default().security.allow_window_ops;
         original.paste_guard.patterns = !Config::default().paste_guard.patterns;
         original.close_guard.unknown_blocks = !Config::default().close_guard.unknown_blocks;
@@ -4198,6 +4470,20 @@ mode = "none"
         assert_eq!(
             loaded.security.allow_kitty_file_transfer, original.security.allow_kitty_file_transfer,
             "security.allow_kitty_file_transfer dropped"
+        );
+        assert_eq!(
+            loaded.security.kitty_file_transfer,
+            KittyFileTransferPolicy::Ask,
+            "security.kitty_file_transfer dropped"
+        );
+        assert_eq!(
+            loaded
+                .security
+                .kitty_file_transfer_password
+                .as_ref()
+                .map(FileTransferPassword::expose),
+            Some("guard-secret"),
+            "security.kitty_file_transfer_password dropped"
         );
         assert_eq!(
             loaded.security.allow_window_ops, original.security.allow_window_ops,
@@ -4670,6 +4956,41 @@ mode = "both"
     }
 
     #[test]
+    fn a_parse_error_shows_a_line_and_column_and_never_the_password() {
+        let inline = "version = 1\n\nsecurity = { allow_window_ops = \"bogus\", kitty_file_transfer_password = \"SECRET-PW\" }\n";
+        let err = Config::from_toml_str(inline).expect_err("bogus policy");
+        let shown = err.to_string();
+        assert!(matches!(err, ConfigError::ParseStr { .. }), "{shown}");
+        assert!(shown.contains("line 3, column "), "{shown}");
+        assert!(!shown.contains("SECRET-PW"), "{shown}");
+        assert!(!format!("{err:?}").contains("SECRET-PW"));
+
+        // A password of the wrong type: its value must not be quoted either.
+        let wrong = "[security]\nkitty_file_transfer_password = [\"SECRET-PW\"]\n";
+        let shown = Config::from_toml_str(wrong)
+            .expect_err("an array is not a password")
+            .to_string();
+        assert!(shown.contains("line 2, column "), "{shown}");
+        assert!(!shown.contains("SECRET-PW"), "{shown}");
+
+        let number = "[security]\nkitty_file_transfer_password = 987654\n";
+        let shown = Config::from_toml_str(number)
+            .expect_err("a number is not a password")
+            .to_string();
+        assert!(!shown.contains("987654"), "{shown}");
+    }
+
+    #[test]
+    fn the_column_of_a_parse_error_counts_characters_not_bytes() {
+        // Two-byte characters before the error on its line: the `;` is the
+        // 15th character and the 17th byte.
+        let text = "[font]\nfamily = \"éé\" ; size = x\n";
+        let err = Config::from_toml_str(text).expect_err("not toml");
+        let shown = err.to_string();
+        assert!(shown.contains("line 2, column 15"), "{shown}");
+    }
+
+    #[test]
     fn keyboard_config_roundtrip() {
         let mut cfg = Config::default();
         cfg.keyboard.macos_option_as_alt = MacosOptionAsAlt::Left;
@@ -4806,6 +5127,88 @@ allow_clipboard_read = true
         let deserialized: Config =
             toml::from_str(&toml_str).expect("serialized TOML should round-trip");
         assert!(deserialized.security.allow_kitty_file_transfer);
+    }
+
+    #[test]
+    fn kitty_file_transfer_defaults_to_off_with_no_password() {
+        let security = Config::default().security;
+        assert_eq!(security.kitty_file_transfer, KittyFileTransferPolicy::Off);
+        assert!(security.kitty_file_transfer_password.is_none());
+    }
+
+    #[test]
+    fn kitty_file_transfer_policy_roundtrip_and_apply_partial() {
+        for (policy, text) in [
+            (
+                KittyFileTransferPolicy::Off,
+                "kitty_file_transfer = \"off\"",
+            ),
+            (
+                KittyFileTransferPolicy::Ask,
+                "kitty_file_transfer = \"ask\"",
+            ),
+        ] {
+            let mut cfg = Config::default();
+            cfg.security.kitty_file_transfer = policy;
+            let toml_str = toml::to_string_pretty(&cfg).expect("Config should serialize");
+            assert!(toml_str.contains(text), "missing {text} in:\n{toml_str}");
+
+            let partial: ConfigPartial = toml::from_str(&toml_str).expect("valid TOML");
+            let mut loaded = Config::default();
+            loaded.apply_partial(partial);
+            assert_eq!(loaded.security.kitty_file_transfer, policy);
+        }
+    }
+
+    #[test]
+    fn kitty_file_transfer_password_roundtrip_and_apply_partial() {
+        let mut cfg = Config::default();
+        cfg.security.kitty_file_transfer_password = FileTransferPassword::new("s3cret".to_owned());
+        let toml_str = toml::to_string_pretty(&cfg).expect("Config should serialize");
+        assert!(toml_str.contains("kitty_file_transfer_password = \"s3cret\""));
+
+        let partial: ConfigPartial = toml::from_str(&toml_str).expect("valid TOML");
+        let mut loaded = Config::default();
+        loaded.apply_partial(partial);
+        assert_eq!(
+            loaded
+                .security
+                .kitty_file_transfer_password
+                .as_ref()
+                .map(FileTransferPassword::expose),
+            Some("s3cret")
+        );
+    }
+
+    #[test]
+    fn kitty_file_transfer_password_is_omitted_when_unset() {
+        let toml_str = toml::to_string_pretty(&Config::default()).expect("Config should serialize");
+        assert!(!toml_str.contains("kitty_file_transfer_password"));
+    }
+
+    #[test]
+    fn kitty_file_transfer_empty_password_means_none() {
+        let cfg: Config = toml::from_str(
+            r#"
+[security]
+kitty_file_transfer_password = ""
+"#,
+        )
+        .expect("valid TOML");
+        assert!(cfg.security.kitty_file_transfer_password.is_none());
+        assert!(FileTransferPassword::new(String::new()).is_none());
+    }
+
+    #[test]
+    fn kitty_file_transfer_password_never_appears_in_debug_output() {
+        let mut cfg = Config::default();
+        cfg.security.kitty_file_transfer_password =
+            FileTransferPassword::new("hunter2-marker".to_owned());
+        let rendered = format!("{cfg:?}");
+        assert!(!rendered.contains("hunter2-marker"), "leaked in Config");
+        assert!(rendered.contains("<redacted>"));
+        let alone = format!("{:?}", cfg.security.kitty_file_transfer_password);
+        assert!(!alone.contains("hunter2-marker"), "leaked in Option");
     }
 
     #[test]
@@ -5669,6 +6072,34 @@ path = "/tmp/my.frag"
         assert_eq!(cfg.file_log_level(), "debug");
     }
 
+    // --- the mode save_config leaves the file with ---
+
+    #[cfg(unix)]
+    #[test]
+    fn save_config_makes_the_file_private_only_when_it_holds_a_password() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode =
+            |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o7777;
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "").expect("write");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod");
+
+        save_config(&Config::default(), Some(&path)).expect("save");
+        assert_eq!(mode(&path), 0o644, "no password: the mode is kept");
+
+        let mut with_password = Config::default();
+        with_password.security.kitty_file_transfer_password =
+            FileTransferPassword::new("s3cret".to_owned());
+        save_config(&with_password, Some(&path)).expect("save");
+        assert_eq!(mode(&path), 0o600, "a password: owner only");
+
+        let fresh = dir.path().join("fresh.toml");
+        save_config(&Config::default(), Some(&fresh)).expect("save");
+        assert_eq!(mode(&fresh), 0o600, "a new file is owner only");
+    }
+
     // --- save_config / load_config with explicit path ---
 
     #[test]
@@ -5915,46 +6346,7 @@ path = "/tmp/my.frag"
         );
     }
 
-    /// RAII guard that sets an env var on creation and restores the previous
-    /// value (or removes it) on drop — even if the test panics.
-    struct EnvVarGuard {
-        key: &'static str,
-        prev: Option<std::ffi::OsString>,
-    }
-
-    impl EnvVarGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let prev = std::env::var_os(key);
-            // SAFETY: test code — concurrent mutation of this env var
-            // across tests is serialized via `ENV_LOCK`.
-            unsafe {
-                std::env::set_var(key, value);
-            }
-            Self { key, prev }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            unsafe {
-                if let Some(ref v) = self.prev {
-                    std::env::set_var(self.key, v);
-                } else {
-                    std::env::remove_var(self.key);
-                }
-            }
-        }
-    }
-
-    /// Serializes tests that mutate process-wide env vars consulted by
-    /// [`shell_integration_dir`] (`FREMINAL_RESOURCES_DIR`,
-    /// `XDG_DATA_DIRS`).  Without this lock, two such tests running on
-    /// concurrent harness threads would observe each other's mutations
-    /// and flake non-deterministically.  `PoisonError` is intentionally
-    /// ignored: a panicking test poisons the lock but the underlying
-    /// guards still restore the env vars on unwind, so subsequent tests
-    /// can safely proceed.
-    static SHELL_INTEGRATION_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use super::test_env::{ENV_LOCK as SHELL_INTEGRATION_ENV_LOCK, EnvVarGuard};
 
     /// Candidates whose system and user files are `system` and `user`, and
     /// whose `FREMINAL_CONFIG` names `freminal_config`.
@@ -6047,11 +6439,28 @@ path = "/tmp/my.frag"
     #[test]
     fn shell_integration_dir_is_some_on_supported_platforms() {
         // Serialize against the other env-var-touching tests below so
-        // none of us observes a sibling test's transient mutations.
-        let _lock = SHELL_INTEGRATION_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // none of us observes a sibling test's transient mutations.  On
+        // Unix the fallback is resolved inside a throwaway `HOME` so the
+        // developer's real home directory is never touched.
+        #[cfg(unix)]
+        super::test_env::with_home(|_home| assert_shell_integration_fallback_is_user_writable());
+        // On Windows the per-user directory comes from the known-folder API,
+        // which ignores environment variables, so there is no way to redirect
+        // it to a throwaway directory: the resolver creates
+        // `%APPDATA%\Freminal\shell-integration` in the real profile. That is
+        // accepted because the Windows CI runners are ephemeral.
+        #[cfg(not(unix))]
+        {
+            let _lock = SHELL_INTEGRATION_ENV_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert_shell_integration_fallback_is_user_writable();
+        }
+    }
 
+    /// Resolves the per-user fallback with both packaging overrides cleared and
+    /// checks its last two path components.  The caller holds the env lock.
+    fn assert_shell_integration_fallback_is_user_writable() {
         // Clear both packaging-related overrides so the resolver is
         // guaranteed to fall through to the per-user data dir (variant 3).
         // The empty-string guards still restore whatever the CI host had
@@ -6325,5 +6734,136 @@ mod schema_tests {
         assert!(problems.is_empty(), "{problems:#?}");
         assert!(enums >= 13, "the walk found only {enums} enums");
         assert!(values >= 40, "the walk found only {values} enum values");
+    }
+}
+
+/// The exact paths the per-user directory functions resolve on each platform.
+#[cfg(test)]
+mod platform_directory_tests {
+    use super::test_env::EnvVarGuard;
+    use super::*;
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    mod xdg {
+        use super::super::test_env::{XdgCase, with_xdg_base};
+        use super::*;
+
+        #[test]
+        fn user_config_path_follows_an_absolute_xdg_config_home_else_the_home_default() {
+            for case in XdgCase::ALL {
+                with_xdg_base("XDG_CONFIG_HOME", ".config", case, |_home, base| {
+                    assert_eq!(
+                        user_config_path(),
+                        Some(base.join("freminal").join("config.toml")),
+                        "{case:?}"
+                    );
+                });
+            }
+        }
+
+        #[test]
+        fn recording_library_dir_follows_an_absolute_xdg_config_home_else_the_home_default() {
+            for case in XdgCase::ALL {
+                with_xdg_base("XDG_CONFIG_HOME", ".config", case, |_home, base| {
+                    assert_eq!(
+                        recording_library_dir(),
+                        Some(base.join("freminal").join("recordings")),
+                        "{case:?}"
+                    );
+                });
+            }
+        }
+
+        #[test]
+        fn layout_library_dir_follows_an_absolute_xdg_config_home_else_the_home_default() {
+            for case in XdgCase::ALL {
+                with_xdg_base("XDG_CONFIG_HOME", ".config", case, |_home, base| {
+                    assert_eq!(
+                        layout_library_dir(),
+                        Some(base.join("freminal").join("layouts")),
+                        "{case:?}"
+                    );
+                });
+            }
+        }
+
+        #[test]
+        fn shell_integration_dir_fallback_follows_xdg_config_home_else_the_home_default() {
+            for case in XdgCase::ALL {
+                with_xdg_base("XDG_CONFIG_HOME", ".config", case, |_home, base| {
+                    let _g_res = EnvVarGuard::set("FREMINAL_RESOURCES_DIR", "");
+                    let _g_xdg = EnvVarGuard::set("XDG_DATA_DIRS", "");
+                    assert_eq!(
+                        shell_integration_dir(),
+                        Some(ShellIntegrationDir::UserWritable(
+                            base.join("freminal").join("shell-integration")
+                        )),
+                        "{case:?}"
+                    );
+                });
+            }
+        }
+
+        #[test]
+        fn log_dir_follows_an_absolute_xdg_state_home_else_the_home_default() {
+            for case in XdgCase::ALL {
+                with_xdg_base("XDG_STATE_HOME", ".local/state", case, |_home, base| {
+                    assert_eq!(log_dir(), Some(base.join("freminal")), "{case:?}");
+                });
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn directories_resolve_under_library_in_home() {
+        super::test_env::with_home(|home| {
+            let support = home.join("Library/Application Support/Freminal");
+            assert_eq!(user_config_path(), Some(support.join("config.toml")));
+            assert_eq!(recording_library_dir(), Some(support.join("recordings")));
+            assert_eq!(layout_library_dir(), Some(support.join("layouts")));
+            assert_eq!(log_dir(), Some(home.join("Library/Logs/Freminal")));
+
+            let _g_res = EnvVarGuard::set("FREMINAL_RESOURCES_DIR", "");
+            let _g_xdg = EnvVarGuard::set("XDG_DATA_DIRS", "");
+            assert_eq!(
+                shell_integration_dir(),
+                Some(ShellIntegrationDir::UserWritable(
+                    support.join("shell-integration")
+                ))
+            );
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn directories_resolve_under_the_known_folders() {
+        // Known folders ignore environment variables, so this test cannot be
+        // redirected to a throwaway profile; resolving the shell-integration
+        // directory below creates `%APPDATA%\Freminal\shell-integration` in
+        // the real profile. That is accepted because the Windows CI runners
+        // are ephemeral.
+        let _lock = super::test_env::ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The expected bases come from `dirs`, which asks the Known Folder
+        // API as the production paths do; `%APPDATA%` and `%LOCALAPPDATA%`
+        // can be redirected independently of the folders.
+        let roaming = dirs::data_dir().expect("the roaming known folder resolves");
+        let local = dirs::data_local_dir().expect("the local known folder resolves");
+        let freminal = roaming.join("Freminal");
+
+        assert_eq!(user_config_path(), Some(freminal.join("config.toml")));
+        assert_eq!(recording_library_dir(), Some(freminal.join("recordings")));
+        assert_eq!(layout_library_dir(), Some(freminal.join("layouts")));
+        assert_eq!(log_dir(), Some(local.join("Freminal").join("logs")));
+
+        let _g_res = EnvVarGuard::set("FREMINAL_RESOURCES_DIR", "");
+        assert_eq!(
+            shell_integration_dir(),
+            Some(ShellIntegrationDir::UserWritable(
+                freminal.join("shell-integration")
+            ))
+        );
     }
 }

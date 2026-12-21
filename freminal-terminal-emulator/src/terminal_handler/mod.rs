@@ -62,8 +62,9 @@ use freminal_common::{
         window_manipulation::WindowManipulation,
     },
     colors::{ColorPalette, DynamicColorSlot, ResolvedColors},
+    config::FileTransferPassword,
     cursor::CursorVisualStyle,
-    host_capabilities::{HostCapabilities, Osc99Support},
+    host_capabilities::{FileTransferPolicy, HostCapabilities, Osc99Support},
     pty_write::{FreminalTerminalSize, PtyWrite},
     term_name::TermName,
     themes::ThemePalette,
@@ -81,6 +82,8 @@ use std::time::Instant;
 
 use freminal_buffer::buffer::{AttachOutcome, Buffer, PrevCellRef};
 
+mod batch_attention;
+pub use batch_attention::BatchAttention;
 mod chunk_assembler;
 use chunk_assembler::BoundedChunkAssembler;
 mod color_state;
@@ -90,9 +93,16 @@ pub use consent_requests::{ConsentReceipt, ConsentRefused, ConsentRequests, MAX_
 mod cursor_ops;
 mod dcs;
 mod edit_ops;
+mod file_transfer;
+use file_transfer::FileTransfers;
+pub use file_transfer::{InputHold, MAX_FT_RECEIVE_SPECS, MAX_FT_SESSIONS_PER_DIRECTION};
+// The rsync core is pure; the fuzz harness drives it directly.
+#[cfg(any(test, feature = "test-utils"))]
+pub use file_transfer::rsync;
 mod graphics_iterm2;
 mod graphics_kitty;
 mod graphics_sixel;
+mod host_fs;
 mod input_reporting_reset;
 pub use input_reporting_reset::InputReportingReset;
 mod kitty_clipboard;
@@ -144,6 +154,7 @@ mod scroll_ops;
 pub use scroll_ops::PtyResizeSend;
 mod sgr;
 mod shell_integration;
+mod text_sizing;
 mod vt52_saved_modes;
 use vt52_saved_modes::Vt52SavedModes;
 mod window_ops;
@@ -392,6 +403,11 @@ pub struct TerminalHandler {
     /// Host-dependent capability facts (configuration and platform) the GUI
     /// supplies; see [`HostCapabilities`]. Default is everything unsupported.
     host_capabilities: HostCapabilities,
+    /// The password that lets a file transfer skip its confirmation prompt
+    /// (`[security] kitty_file_transfer_password`), supplied by the GUI.
+    /// Configuration, not terminal state, so a reset keeps it. Its `Debug`
+    /// output is redacted; it is never logged.
+    file_transfer_password: Option<FileTransferPassword>,
     /// The `TERM` the pane's child was given; XTGETTCAP `TN` reports it so the two cannot
     /// desync. Set once at spawn; default is the platform default.
     term_name: TermName,
@@ -457,6 +473,9 @@ pub struct TerminalHandler {
     /// produced it, parses every payload with a fresh parser and processes
     /// the result in event order.
     tmux_passthrough_queue: Vec<Vec<u8>>,
+    /// Whether the output loop has follow-up work: a queued tmux payload or a
+    /// file-transfer hold.
+    batch_attention: BatchAttention,
     /// Current xterm `modifyOtherKeys` level (0, 1, or 2).
     ///
     /// Set by `CSI > 4 ; Pv m`.  Level 0 is the default (disabled).
@@ -574,6 +593,11 @@ pub struct TerminalHandler {
     /// Terminal-scoped and not reset: a transfer is not screen state, so RIS
     /// and DECSTR leave it running.
     paced_replies: PacedReplies,
+    /// Live kitty file-transfer sessions (OSC 5113).
+    ///
+    /// Terminal-scoped and not reset: a transfer is not screen state, so RIS
+    /// and DECSTR leave it running.
+    file_transfers: FileTransfers,
     /// The kitty clipboard write (`OSC 5522`) being collected, if any.
     ///
     /// Terminal-scoped, not [`ScreenScoped`]. RIS drops a write in flight
@@ -619,9 +643,14 @@ impl TerminalHandler {
     /// nobody was asked) to the request's owner.
     ///
     /// The receipt names the owner and the answer; an id that is not
-    /// pending (unknown, already answered or withdrawn) is ignored.
+    /// pending (unknown, already answered or withdrawn) is ignored. A file
+    /// transfer session that owns the request is told the result, and answers
+    /// the program through its own reply stream. A kitty clipboard read that
+    /// owns the request is settled too: it carries on, or is refused, as soon
+    /// as its answer arrives.
     pub fn deliver_consent(&mut self, id: ConsentId, answer: ConsentAnswer) -> ConsentReceipt {
         let receipt = self.consent_requests.deliver(id, answer);
+        self.route_file_transfer_consent(&receipt);
         // A kitty clipboard read carries on, or is refused, as soon as its
         // answer arrives; the receipt is returned either way.
         match receipt {
@@ -675,6 +704,7 @@ impl TerminalHandler {
             pre_deccolm_width: None,
             reflow_log: Arc::default(),
             host_capabilities: HostCapabilities::default(),
+            file_transfer_password: None,
             term_name: TermName::default(),
             pointer_shape_stack: ScreenScoped::default(),
             progress: ProgressReport::default(),
@@ -686,6 +716,7 @@ impl TerminalHandler {
             cell_pixel_height: 16,
             cell_size_knowledge: scroll_ops::CellSizeKnowledge::Unknown,
             tmux_passthrough_queue: Vec::new(),
+            batch_attention: BatchAttention::None,
             modify_other_keys_level: 0,
             application_escape_key: ApplicationEscapeKey::Reset,
             in_band_resize_enabled: InBandResizeMode::Reset,
@@ -705,6 +736,7 @@ impl TerminalHandler {
             multi_cursor: multi_cursor::MultiCursorState::default(),
             consent_requests: ConsentRequests::new(),
             paced_replies: PacedReplies::new(),
+            file_transfers: FileTransfers::default(),
             kitty_clipboard_write: KittyClipboardWrite::default(),
             kitty_clipboard_reads: KittyClipboardReads::default(),
         }
@@ -774,6 +806,27 @@ impl TerminalHandler {
             self.pending_osc99.clear();
         }
         self.host_capabilities = host_capabilities;
+        // Turning the policy off ends transfers already running, not only
+        // those not yet started.
+        if matches!(host_capabilities.file_transfer, FileTransferPolicy::Refused) {
+            self.end_file_transfers_disabled();
+        }
+    }
+
+    /// Set the file-transfer bypass password (`None` clears it).
+    ///
+    /// Called with the GUI's value at pane spawn and again whenever a config
+    /// change alters it. Not touched by a terminal reset: it is configuration,
+    /// not terminal state. The value is never logged.
+    pub fn set_file_transfer_password(&mut self, password: Option<FileTransferPassword>) {
+        self.file_transfer_password = password;
+    }
+
+    /// The file-transfer bypass password, if one is configured. For the
+    /// bypass check only: never log it or put it in a reply.
+    #[must_use]
+    pub const fn file_transfer_password(&self) -> Option<&FileTransferPassword> {
+        self.file_transfer_password.as_ref()
     }
 
     /// The `TERM` the pane's child was given, as reported by XTGETTCAP `TN`.
@@ -1255,7 +1308,20 @@ impl TerminalHandler {
                 unicode_cells::Segmenter::segment(None, decoded, self.buffer.clusters_mut());
             return (segmented, None);
         };
-        let segmented = if let Some(bytes) = cell.text.inline_bytes() {
+        let segmented = if cell.multicell.is_some() {
+            // A block's text can be far longer than a cell's: segment against
+            // its tail only, so the per-cell cap does not stop a code point
+            // joining the block. The caller appends what attached.
+            let owned = std::str::from_utf8(cell.text.as_bytes_with(self.buffer.clusters()))
+                .ok()
+                .map(str::to_owned);
+            let prev = owned.as_deref().map(|text| unicode_cells::PrevCell {
+                text: unicode_cells::attach_tail(text),
+                width: cell.width,
+                source: cell.source,
+            });
+            unicode_cells::Segmenter::segment(prev, decoded, self.buffer.clusters_mut())
+        } else if let Some(bytes) = cell.text.inline_bytes() {
             let prev = std::str::from_utf8(bytes)
                 .ok()
                 .map(|text| unicode_cells::PrevCell {
@@ -4766,6 +4832,31 @@ mod tests {
         };
         handler.set_host_capabilities(caps);
         assert_eq!(handler.host_capabilities(), caps);
+    }
+
+    #[test]
+    fn file_transfer_password_is_set_cleared_and_survives_resets() {
+        let mut handler = TerminalHandler::new(80, 24);
+        assert!(handler.file_transfer_password().is_none());
+
+        handler.set_file_transfer_password(FileTransferPassword::new("pw".to_owned()));
+        assert_eq!(
+            handler
+                .file_transfer_password()
+                .map(FileTransferPassword::expose),
+            Some("pw")
+        );
+
+        handler.soft_reset();
+        assert!(
+            handler.file_transfer_password().is_some(),
+            "DECSTR keeps it"
+        );
+        handler.full_reset();
+        assert!(handler.file_transfer_password().is_some(), "RIS keeps it");
+
+        handler.set_file_transfer_password(None);
+        assert!(handler.file_transfer_password().is_none());
     }
 
     #[test]

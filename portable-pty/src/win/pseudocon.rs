@@ -2,6 +2,7 @@ use super::WinChild;
 use crate::cmdbuilder::CommandBuilder;
 use crate::win::procthreadattr::ProcThreadAttributeList;
 use anyhow::{Error, bail, ensure};
+use conv2::ValueFrom;
 use filedescriptor::{FileDescriptor, OwnedHandle};
 use shared_library::shared_library;
 use std::ffi::OsString;
@@ -9,36 +10,28 @@ use std::io::Error as IoError;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::{mem, ptr};
-use winapi::shared::minwindef::DWORD;
-use winapi::shared::winerror::{HRESULT, S_OK};
-use winapi::um::handleapi::INVALID_HANDLE_VALUE;
-use winapi::um::processthreadsapi::{CreateProcessW, PROCESS_INFORMATION};
-use winapi::um::winbase::{
-    CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, S_OK};
+use windows_sys::Win32::System::Console::{COORD, HPCON};
+use windows_sys::Win32::System::Threading::{
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
-use winapi::um::wincon::COORD;
-use winapi::um::winnt::HANDLE;
-
-// `HPCON` is the canonical Win32 ConPTY SDK type name (a pseudo-console
-// handle); keep the platform spelling rather than renaming to `Hpcon`.
-#[allow(clippy::upper_case_acronyms)]
-pub type HPCON = HANDLE;
+use windows_sys::core::HRESULT;
 
 /// Flag to inherit the cursor position from the parent console.
-pub const PSEUDOCONSOLE_INHERIT_CURSOR: DWORD = 0x1;
+pub const PSEUDOCONSOLE_INHERIT_CURSOR: u32 = 0x1;
 
-pub const PSEUDOCONSOLE_RESIZE_QUIRK: DWORD = 0x2;
-pub const PSEUDOCONSOLE_WIN32_INPUT_MODE: DWORD = 0x4;
+pub const PSEUDOCONSOLE_RESIZE_QUIRK: u32 = 0x2;
+pub const PSEUDOCONSOLE_WIN32_INPUT_MODE: u32 = 0x4;
 
 shared_library!(ConPtyFuncs,
     pub fn CreatePseudoConsole(
         size: COORD,
         hInput: HANDLE,
         hOutput: HANDLE,
-        flags: DWORD,
+        flags: u32,
         hpc: *mut HPCON
     ) -> HRESULT,
     pub fn ResizePseudoConsole(hpc: HPCON, size: COORD) -> HRESULT,
@@ -73,16 +66,22 @@ pub struct PseudoCon {
     con: HPCON,
 }
 
-// SAFETY: `PseudoCon` wraps a Windows `HANDLE` (an opaque kernel object pointer).  Windows
-// console handles are process-global and may be used from any thread; the kernel serialises
-// access internally.  `PseudoCon` owns the handle and closes it in `Drop`, so there is no
-// double-free risk.
+// SAFETY: `PseudoCon` wraps a pseudo-console handle, an opaque kernel object
+// identifier that carries no thread affinity: `ResizePseudoConsole` and
+// `ClosePseudoConsole` may be called from any thread, and the console host
+// serialises concurrent calls. `PseudoCon` is the sole owner and closes the
+// handle once, in `Drop`, so moving it to another thread cannot double-close.
 unsafe impl Send for PseudoCon {}
+// SAFETY: the only operations reachable through `&PseudoCon` are
+// `ResizePseudoConsole` and spawning with the handle as an attribute value;
+// both are thread-safe for the reasons given on the `Send` impl above, and
+// `PseudoCon` has no interior mutability.
 unsafe impl Sync for PseudoCon {}
 
 impl Drop for PseudoCon {
     fn drop(&mut self) {
         if let Ok(funcs) = conpty() {
+            // SAFETY: `self.con` is the owned handle, closed exactly once here.
             unsafe { (funcs.ClosePseudoConsole)(self.con) };
         }
     }
@@ -91,12 +90,15 @@ impl Drop for PseudoCon {
 impl PseudoCon {
     pub fn new(size: COORD, input: FileDescriptor, output: FileDescriptor) -> Result<Self, Error> {
         let funcs = conpty()?;
-        let mut con: HPCON = INVALID_HANDLE_VALUE;
+        // An invalid pseudo-console handle (-1) until `CreatePseudoConsole` fills it in.
+        let mut con: HPCON = -1;
+        // SAFETY: `input` and `output` are open pipe ends owned here, and `con`
+        // is a valid out-pointer for the call's duration.
         let result = unsafe {
             (funcs.CreatePseudoConsole)(
                 size,
-                input.as_raw_handle().cast(),
-                output.as_raw_handle().cast(),
+                input.as_raw_handle(),
+                output.as_raw_handle(),
                 PSEUDOCONSOLE_INHERIT_CURSOR
                     | PSEUDOCONSOLE_RESIZE_QUIRK
                     | PSEUDOCONSOLE_WIN32_INPUT_MODE,
@@ -116,6 +118,7 @@ impl PseudoCon {
 
     pub fn resize(&self, size: COORD) -> Result<(), Error> {
         let funcs = conpty()?;
+        // SAFETY: `self.con` is the live pseudo-console handle this value owns.
         let result = unsafe { (funcs.ResizePseudoConsole)(self.con, size) };
         ensure!(
             result == S_OK,
@@ -128,8 +131,10 @@ impl PseudoCon {
     }
 
     pub fn spawn_command(&self, cmd: &CommandBuilder) -> anyhow::Result<WinChild> {
+        // SAFETY: `STARTUPINFOEXW` is plain data for which all-zero is valid.
         let mut si: STARTUPINFOEXW = unsafe { mem::zeroed() };
-        si.StartupInfo.cb = u32::try_from(mem::size_of::<STARTUPINFOEXW>())?;
+        si.StartupInfo.cb = u32::value_from(mem::size_of::<STARTUPINFOEXW>())
+            .map_err(|e| anyhow::anyhow!("STARTUPINFOEXW size does not fit a u32: {e}"))?;
         // Explicitly set the stdio handles as invalid handles otherwise
         // we can end up with a weird state where the spawned process can
         // inherit the explicitly redirected output handles from its parent.
@@ -145,6 +150,7 @@ impl PseudoCon {
         attrs.set_pty(self.con)?;
         si.lpAttributeList = attrs.as_mut_ptr();
 
+        // SAFETY: `PROCESS_INFORMATION` is plain data for which all-zero is valid.
         let mut pi: PROCESS_INFORMATION = unsafe { mem::zeroed() };
 
         let (mut exe, mut cmdline) = cmd.cmdline()?;
@@ -152,6 +158,9 @@ impl PseudoCon {
 
         let cwd = cmd.current_directory();
 
+        // SAFETY: the command line and environment block are NUL-terminated
+        // UTF-16 buffers that outlive the call; `si` carries the attribute
+        // list kept alive by `attrs`; `pi` is a valid out-pointer.
         let res = unsafe {
             CreateProcessW(
                 exe.as_mut_slice().as_mut_ptr(),
@@ -180,12 +189,15 @@ impl PseudoCon {
 
         // Make sure we close out the thread handle so we don't leak it;
         // we do this simply by making it owned
-        let _main_thread = unsafe { OwnedHandle::from_raw_handle(pi.hThread.cast()) };
-        let proc = unsafe { OwnedHandle::from_raw_handle(pi.hProcess.cast()) };
+        // SAFETY: `CreateProcessW` succeeded, so both handles are valid and
+        // owned by us; each is wrapped exactly once.
+        let _main_thread = unsafe { OwnedHandle::from_raw_handle(pi.hThread) };
+        // SAFETY: as above.
+        let proc = unsafe { OwnedHandle::from_raw_handle(pi.hProcess) };
 
         Ok(WinChild {
             proc: Mutex::new(proc),
-            waiter_spawned: AtomicBool::new(false),
+            waiter: Arc::default(),
         })
     }
 }

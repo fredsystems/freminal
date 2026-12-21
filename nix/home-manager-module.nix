@@ -124,6 +124,8 @@ let
           allow_clipboard_write
           kitty_clipboard_read
           allow_kitty_file_transfer
+          kitty_file_transfer
+          kitty_file_transfer_password
           allow_window_ops
           password_indicator
           ;
@@ -775,6 +777,48 @@ in
             remove) a path of its choosing and probe the reply to learn whether
             it succeeded. Direct transmission (t=d) is unaffected.
             Null uses the default (false).
+          '';
+        };
+
+        kitty_file_transfer = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "off"
+              "ask"
+            ]
+          );
+          default = null;
+          description = ''
+            Whether programs may copy files to or from this machine with the
+            kitty file-transfer protocol (OSC 5113). "off" refuses every
+            transfer without asking; "ask" asks before each transfer and
+            performs it only if you agree. Separate from
+            allow_kitty_file_transfer, which only governs the graphics
+            protocol's file and shared-memory image transmission.
+            Null uses the default ("off").
+          '';
+        };
+
+        kitty_file_transfer_password = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = ''
+            A password that lets a file transfer skip the confirmation prompt
+            when the program supplies the same password. It has an effect only
+            when kitty_file_transfer is "ask". WARNING: setting this option
+            writes the password into the generated config.toml, a read-only
+            link into the world-readable Nix store, so any local user can
+            read it. Do not reuse a password that matters elsewhere. To keep
+            it out of the store, leave this null and point the
+            FREMINAL_CONFIG environment variable at a file outside the store,
+            for example one managed by sops-nix or agenix, that holds a
+            complete [security] section. A later file's section replaces an
+            earlier one whole, so that file must repeat every other
+            [security] setting you want to keep. This module marks the
+            configuration as managed, so the Settings window opens read-only
+            and never saves: it does not copy a password from that file into
+            another one.
+            Null leaves it unset (every transfer asks).
           '';
         };
 

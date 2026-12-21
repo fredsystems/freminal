@@ -34,10 +34,7 @@ pub(super) const fn visible_window_start(snap: &TerminalSnapshot) -> usize {
 /// snapshot). `extra_rows` from command-block folding is intentionally NOT
 /// included here: this returns the start of the *normal* visible window, which
 /// is the reference point fold math is expressed against.
-pub(super) const fn visible_window_start_for(
-    snap: &TerminalSnapshot,
-    scroll_offset: usize,
-) -> usize {
+pub const fn visible_window_start_for(snap: &TerminalSnapshot, scroll_offset: usize) -> usize {
     snap.total_rows
         .saturating_sub(snap.term_height)
         .saturating_sub(scroll_offset)

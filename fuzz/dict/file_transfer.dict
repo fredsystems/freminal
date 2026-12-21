@@ -1,0 +1,96 @@
+# libFuzzer dictionary for `file_transfer_wire`.
+#
+# The target hands the body after `5113;` to `parse_file_transfer`: a
+# `;`-separated list of `key=value` items
+# (https://sw.kovidgoyal.net/kitty/file-transfer-protocol/), spaces ignored,
+# integers `[0-9]+` with `-1` meaning unspecified. `n`, `d`, `pw` and `st` are
+# base64. Its other half reads `0xFF`-separated pieces for a reply, so one
+# `\xff` token is here too. Tokens are bare: no introducer.
+#
+# Format: one `"token"` per line (optionally `name="token"`), `\xNN` escapes,
+# `\\` and `\"` for backslash and quote, `#` starts a comment.
+
+# --- Actions --------------------------------------------------------------
+ac_send="ac=send"
+ac_file="ac=file"
+ac_data="ac=data"
+ac_end_data="ac=end_data"
+ac_receive="ac=receive"
+ac_cancel="ac=cancel"
+ac_status="ac=status"
+ac_finish="ac=finish"
+ac_unknown="ac=x"
+ac_empty="ac="
+
+# --- Enumerated keys -----------------------------------------------------
+zip_none="zip=none"
+zip_zlib="zip=zlib"
+zip_bad="zip=gzip"
+ft_regular="ft=regular"
+ft_directory="ft=directory"
+ft_symlink="ft=symlink"
+ft_link="ft=link"
+ft_bad="ft=socket"
+tt_simple="tt=simple"
+tt_rsync="tt=rsync"
+tt_bad="tt=other"
+
+# --- Ids and safe strings ------------------------------------------------
+key_id="id="
+key_fid="fid="
+key_pr="pr="
+id_simple="id=a1"
+id_symbols="id=a:b./@-_"
+id_bad="id=a b"
+id_semicolon="id=a;b"
+
+# --- Integers ------------------------------------------------------------
+key_q="q="
+q_0="q=0"
+q_1="q=1"
+q_2="q=2"
+key_mod="mod="
+mod_zero="mod=0"
+mod_big="mod=1700000000000000000"
+key_prm="prm="
+prm_644="prm=420"
+prm_777="prm=511"
+key_sz="sz="
+sz_unspecified="sz=-1"
+sz_zero="sz=0"
+sz_i64_max="sz=9223372036854775807"
+sz_overflow="sz=9223372036854775808"
+sz_neg="sz=-2"
+
+# --- Base64 values: name, data, password, status --------------------------
+key_n="n="
+key_d="d="
+key_pw="pw="
+key_st="st="
+n_abs="n=L3RtcC9h"
+n_rel="n=YS9i"
+n_dotdot="n=Li4vYQ=="
+n_dot="n=Lg=="
+n_nul="n=YQBi"
+d_one="d=YQ=="
+pw_secret="pw=c2VjcmV0"
+st_ok="st=T0s="
+st_started="st=U1RBUlRFRA=="
+st_progress="st=UFJPR1JFU1M="
+st_canceled="st=Q0FOQ0VMRUQ="
+st_eperm="st=RVBFUk06VXNlciByZWZ1c2VkIHRoZSB0cmFuc2Zlcg=="
+st_enoent="st=RU5PRU5UOkRvZXMgbm90IGV4aXN0"
+st_einval="st=RUlOVkFMOkludmFsaWQgZmlsZSBuYW1l"
+
+# --- Separators and shapes -----------------------------------------------
+sep_item=";"
+sep_space=" "
+eq="="
+bare_key="id"
+send_open="ac=send;id=1"
+file_header="ac=file;id=1;fid=1;ft=regular;n=L3RtcC9h"
+data_chunk="ac=data;id=1;fid=1;d=YQ=="
+end_data_chunk="ac=end_data;id=1;fid=1"
+receive_open="ac=receive;id=1;n=L3RtcC9h"
+finish_all="ac=finish;id=1"
+reply_separator="\xff"

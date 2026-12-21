@@ -5,4 +5,7 @@
 
 pub use freminal_common::buffer_states::terminal_sections::TerminalSections;
 
+mod deferred_outputs;
 pub mod internal;
+
+pub use deferred_outputs::ResumedOutput;
