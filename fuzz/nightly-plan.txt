@@ -19,15 +19,23 @@
 
 # Sits on the trust boundary (terminal output), grew every night, gained 1,030
 # edges on the first night with the newest code, and is the slowest per input.
-# Still the largest entry, a little smaller to make room for the session target.
-terminal_state 38
-# The host-media paths of terminal_state, against a private fixture.
-terminal_state_host_media 8
+# Still the largest entry, trimmed to make room for the session targets, which
+# reach the protocols it cannot (their capabilities are closed here).
+terminal_state 34
+# The host-media paths of terminal_state, against a private fixture. Trimmed
+# for the file-transfer session target, which shares its fixture model.
+terminal_state_host_media 6
 # Whole OSC 5522 sessions against a fake GUI. Runs at about 74 exec/s (every
 # input is a program of up to 256 operations through the real emulator) and
 # was still gaining coverage at the end of a 300 s run (cov 6656, ft 31850), so
 # it has the second-largest share.
 kitty_clipboard_session 14
+# Whole OSC 5113 sessions against a private fixture and a fake GUI: 62 to 80
+# exec/s (each execution builds and removes the fixture) and still gaining
+# coverage at the end of a 300 s run (cov 10,446 to 10,849, ft 41,671 to
+# 45,036), so it gets six minutes, from terminal_state and the host-media
+# target. File transfer writes to disk, so it runs under the default sandbox.
+file_transfer_session 6
 # Structured edits around text sizing blocks, straight on a Buffer. Runs at
 # 500 to 600 exec/s on a warm corpus (1,500 to 2,800 on a fresh one) and still
 # gained coverage through the last quarter of a 300 s run (cov 10031 to 10036,
