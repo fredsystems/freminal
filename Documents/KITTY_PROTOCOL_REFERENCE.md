@@ -1,6 +1,11 @@
 # Kitty Protocol Reference (freminal implementation notes)
 
-Last updated: 2026-12-19 — Task 104 — new "Text sizing (OSC 66)" section, moved out of
+Last updated: 2026-12-21 — the maintainer's manual checks passed on the 0.13.3 build: the text
+sizing roadmap row no longer reads "visual check against kitty pending", and the clipboard
+platform table records the `kitten clipboard` check (verified by the maintainer on 2026-12-21).
+No other section changed.
+
+Earlier: 2026-12-19 — Task 104 — new "Text sizing (OSC 66)" section, moved out of
 the future-version stubs and checked against kitty 0.51.1: the keys and limits, placement
 and the wrap rules, the four overwrite rules, the editing controls, scrolling, resize,
 copy and search, the large cursor, rendering (per-row slices, shrink-to-fit, fractional
@@ -213,7 +218,7 @@ achievable and verifiable.
 | Color control (OSC 21) and colour stack | v0.13.2   | 144                                                   | Not covered                                           |
 | Shell integration compatibility         | v0.13.2   | 145                                                   | Not covered                                           |
 | File transfer over TTY (OSC 5113)       | v0.13.3   | 102                                                   | Filled in; conformant, with the differences listed    |
-| Text sizing (OSC 66)                    | v0.13.3   | 104                                                   | Filled in; visual check against kitty pending         |
+| Text sizing (OSC 66)                    | v0.13.3   | 104                                                   | Filled in; visual check passed (2026-12-21)           |
 | Clipboard (OSC 5522)                    | v0.13.3   | 146                                                   | Filled in; conformant (differences listed below)      |
 | Drag and drop (OSC 72)                  | v0.13.4   | 105                                                   | Stub (stable upstream; blocked locally by winit 0.30) |
 
@@ -3787,10 +3792,12 @@ answers from that.
 | Wayland (freminal's own guest)  | any          | yes     | A foreign offer's names are bounded at 1024. A copy made through the fallback (no serial or focus) carries the plain-text form only.                                                                                                                                           | Live test under headless sway                                   |
 | Wayland (data-control fallback) | text only    | yes     | Through arboard, used when the guest cannot start.                                                                                                                                                                                                                             | Unit tests                                                      |
 | X11                             | any          | yes     | Own selection owner on `x11rb`: `TARGETS`, INCR both ways (256 KiB chunks, 8 concurrent, 2 s stall), clipboard-manager handoff at exit (500 ms). `STRING` and `TEXT` are read but not offered (ICCCM defines them as Latin-1). New atom names are budgeted at 256 per process. | Live test under Xvfb                                            |
-| macOS                           | mapped types | no      | `NSPasteboard` through a MIME-to-UTI map (`text/plain`, `image/png`, `text/html`, `text/rtf`, `image/tiff`, `application/pdf`; other names as a reversible private type; a foreign UTI is listed as itself).                                                                   | Compile-checked only; never run by the developers               |
-| Windows                         | any          | no      | `clipboard-win`: `CF_UNICODETEXT`, registered `PNG` and `HTML Format`, other names registered by name (256 distinct names per process). HTML reads back as the CF_HTML document, not byte-identical.                                                                           | Compile-checked and CI-run only; not yet run on Windows by hand |
+| macOS                           | mapped types | no      | `NSPasteboard` through a MIME-to-UTI map (`text/plain`, `image/png`, `text/html`, `text/rtf`, `image/tiff`, `application/pdf`; other names as a reversible private type; a foreign UTI is listed as itself).                                                                   | Live test in CI; manual check passed (below)                    |
+| Windows                         | any          | no      | `clipboard-win`: `CF_UNICODETEXT`, registered `PNG` and `HTML Format`, other names registered by name (256 distinct names per process). HTML reads back as the CF_HTML document, not byte-identical.                                                                           | Live test in CI; manual check passed (below)                    |
 
-The macOS and Windows rows are unverified on real machines until the maintainer's manual check.
+The maintainer's manual check with `kitten clipboard` and paste events passed: verified by the
+maintainer on 2026-12-21 on the 0.13.3 build. The live tests also run on the hosted macOS and
+Windows CI runners on every pull request.
 
 ---
 

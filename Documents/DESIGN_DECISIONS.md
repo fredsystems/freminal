@@ -3092,9 +3092,17 @@ GUI holds only a `Weak` path back to the pane's input channel, so a queued
 prompt never keeps a closed pane alive, and the decision goes to that pane's
 channel alone. `ConsentId` is per emulator, so a prompt is keyed by pane and id
 together. The emulator keeps the set of ids it awaits and ignores, with a
-payload-free log, an answer for any other id. A request dropped over the
-budget never reaches the GUI, so the PTY thread answers it denied at once, the
-same path as a user's Deny.
+payload-free log, an answer for any other id. The handler's registry allocates
+ids, never reuses them, caps pending requests at `MAX_PENDING_CONSENTS` (32), and
+delivers each decision to its owning protocol exactly once.
+
+A request the Report budget or the pane's prompt queue refused was never shown,
+so it is not the user's Deny: it is answered at once as
+`ConsentAnswer::NotAsked` (`ConsentNotAsked::ReportBudgetFull` or
+`PromptQueueFull`), and the protocol reports it as busy (file transfer answers
+`EBUSY`), not as a refusal. A withdrawal of an admitted, unanswered request skips
+the Report cap, because a stale prompt must always be removable, but is still
+counted; withdrawals are therefore bounded by admitted requests.
 
 ### Claimed text
 
@@ -3106,15 +3114,448 @@ overflow count, and a send request carries no paths at all.
 
 ---
 
+## Saved Modes and Extra Cursors (Tasks 141, 103)
+
+The wire behaviour of both protocols is in `KITTY_PROTOCOL_REFERENCE.md` ("Miscellaneous
+protocol extensions", "Multiple cursors"). This section records why they are built the way
+they are.
+
+### One save slot across three owners
+
+Mode state is split between `TerminalModes`, handler fields and the `Buffer`, so XTSAVE and
+XTRESTORE use one global slot on the handler (`SavedModes`) holding one `Mode` per
+`SavedModeKey`. The bare and explicit-list forms share it. Keys exist per saved value, not
+per DEC code: xterm codes that share one value (the mouse tracking level, the mouse
+encoding, the alternate screen variants) must save and restore as one. A restore replays the
+saved mode through the ordinary set/reset path, so the side effects of `?6`, `?3` and `?2048`
+come from the existing code instead of a second per-mode restore that could drift from it.
+Rejected: xterm's per-mode bit stack for `?2004`, and a slot per screen. A bare restore with
+nothing saved falls back to the power-on defaults.
+
+### Extra cursors are protocol state
+
+Extra cursors are not cursor state. They live in a dense, row-major shape grid sized to the
+screen, allocated on the first set and freed when it empties, so a coordinate group is a
+slice fill and a maximal request costs about as much as the same number of ED 2s. They reach
+the GUI as `TerminalSnapshot::extra_cursors: Arc<ExtraCursors>`, cached on the extras
+generation and on the identity of the resolved colour `Arc`, so an OSC 4 change rebuilds
+indexed colours. The snapshot carries none while scrolled back, and is not gated on
+DECTCEM.
+
+The GUI draws extras in the cursor tail of the decoration vertices. Their damage is
+BOUNDABLE-NOW: one rect per drawn run, only when the drawn extras changed, so a far,
+unchanged extra never widens a blink's damage and the feature adds no `Full` trigger. The
+zero-extras path stays byte-identical to the path before the feature, because an earlier
+form of the check cost 14 % on the cursor-only damage benchmark. One function
+(`extra_cursor_cell_look`) owns the cell colour table, shared by the frame builder and the
+pixel harness.
+
+---
+
+## Kitty Text Sizing (Task 104)
+
+The protocol rules, caps and differences from kitty are in `KITTY_PROTOCOL_REFERENCE.md`,
+"Text sizing (OSC 66)". This section records the model behind them.
+
+### Blocks are cells, not an overlay
+
+Every cell a block covers carries `CellRole::Multicell(MulticellGeometry)`, and the cell
+with `dx == 0` holds the text. Because blocks are cells, the alternate screen, RIS, DECSTR,
+scrollback, compaction and reflow need no special case. The geometry packs scale, `w`, `n`,
+`d`, `v`, `h`, `dx` and `dy` into 4 bytes, and its first byte is a `#[repr(u8)]` scale enum
+whose spare values give `CellRole` its niche: `CellRole` stays 4 bytes and `Cell` 64.
+Rejected: a `NonZeroU32` payload, whose single niche would have taken `Cell` to 72 bytes.
+Compact rows without blocks are byte-identical to before; a row's geometry sits in an
+optional boxed side vector.
+
+### A row marker keeps the ordinary path free
+
+Each row carries `RowBlocks { Absent, SingleRow, Tall }`, which only rises while the row
+lives and is rebuilt from the geometry when a compact row is expanded. Every block-aware
+path (erase, scroll, flatten, reflow, compaction) tests the marker first, and `Absent` rows
+take the loop that existed before blocks, with the block paths out of line. Rule for future
+work: a feature that must look at every cell is gated on a row-level marker. Ungated
+per-cell checks measured +5–7 % on compaction and reflow and +1.9 % on flatten; gated, the
+ordinary path stayed within noise.
+
+### Block text has its own budget
+
+Block text is interned under its own per-entry cap (`MAX_MULTICELL_TEXT_BYTES`, 4096) and
+its own table budget (`MAX_MULTICELL_TABLE_BYTES`, 256 KiB), counted apart from the
+ordinary cluster budget; without the split, 4096-byte entries would starve ordinary
+clusters after a few hundred distinct texts. A refused intern discards the whole sequence
+rather than drawing U+FFFD. The table never shrinks: a correct sweep would have to
+decompress all compressed scrollback and coordinate with snapshots the GUI still holds,
+which is an architectural change of its own (scheduled separately), not part of the
+protocol.
+
+### Damage stays row-granular
+
+`TerminalSnapshot::multicells` is `None` when there are no blocks; a shared empty `Arc`
+cost 9.6 % on the idle frame. Row epochs compare each row's block spans, and format-tag runs
+break at block edges, so every row of a block changes epoch together and row-granular damage
+is exact. Blocks add no full-repaint trigger. `MulticellSpan` lives in `freminal-common` so
+the GUI can name it without depending on `freminal-buffer`.
+
+### Rendering in row slices
+
+Each row of a block draws its own slice: glyphs are rasterised at the drawn size, shifted by
+`-dy` cell heights and clipped to that row, generalising the DECDHL bottom-half technique so
+a bounded rebuild of one row is correct. Blocks draw in a separate cold pass, because a
+branch inside the ordinary glyph loop cost 3.2 % in instructions. Text wider than its block
+is shrunk to fit rather than rasterised at full size, since a 4096-byte `w=1` text would
+otherwise emit millions of instances; a slice is capped in instances and a base glyph keeps
+at most `MAX_ATTACHED_GLYPHS` (8) marks. All scales render, not only integer ones.
+
+Unscaled text keeps clipping at its cell. Overflow into the row above cannot be bounded by
+row-epoch damage, so it was ruled out.
+
+### The atlas has a layout epoch
+
+Atlas growth, shelf eviction or a clear during a foreground build leaves earlier instances
+with stale UVs. This predates blocks and could also hit ordinary text. The atlas carries a
+`layout_epoch`, and the foreground build rebuilds at most twice more when it moved. The
+final pass pins the layout: shelves it touched are not evicted and growth or clearing is
+refused, so a glyph that cannot be placed is dropped and its row is rebuilt on a later frame
+(see "Frames During Chunked Graphics Transfers" for how those rows are presented). Each pane
+owns its atlas, so nothing outside one build can hold stale UVs.
+
+### Placement work is bounded
+
+Placing blocks has one `(W+1)(H+1)` pass budget per call, after which the remaining blocks
+are discarded, and a block is discarded when a pass returns to a (row, column) it already
+tried. Ordinary cluster insertion bounds forced wraps with a stall guard forgiven only
+`height + 1` times per call; a reset on every wrap loops forever on a row that cannot
+scroll. A crafted 4096-block wall went from 9.1 s to 18 ms.
+
+### One margin rule
+
+`Buffer::wrap_bounds_at` is the single wrap rule for text and blocks, following xterm: the
+right margin applies unless the cursor is already right of it, in which case the line runs
+to the screen edge, and a wrap lands on the left margin.
+
+---
+
+## Kitty File Transfer (Task 102)
+
+The wire rules, caps, refusals and differences from kitty are in `KITTY_PROTOCOL_REFERENCE.md`,
+"File transfer over TTY (OSC 5113)". This section records the structure behind them.
+
+### Paced replies are never dropped
+
+The ordinary reply queue is bounded and drops over budget, which is right for query replies
+and wrong for file data and status: a lost `OK` or `CANCELED` hangs the client. A protocol
+owner therefore runs a paced source that produces one framed body per step, and a pump emits
+it only while the bytes in flight stay under `PACED_REPLY_IN_FLIGHT_BYTES` (a quarter of the
+reply budget), which leaves room for DA1 and CPR. A chunk that does not fit is staged, not
+dropped, and a pump yields after 1 MiB so parsing and input interleave. Every status reply,
+not only data, goes through the owner's source. Retries run on their own arm of the PTY
+consumer with a 1 ms to 100 ms backoff, separate from the compaction idle tick. Ordinary
+replies may overtake paced chunks; order is kept per owner. Rejected: a worker thread per
+session, which needs a new channel into the consumer.
+
+Every paced producer yields on a work counter, not on bytes read or wall-clock time: delta
+generation counts input plus strong-hashed bytes, each delta op costs at least a minimum
+toward the copy bound, and silent failed requests yield after a fixed number of steps. A
+crafted signature once froze the PTY thread; any new paced producer must state its work
+unit.
+
+### Bounded I/O on the PTY thread
+
+File work runs on the PTY thread in bounded steps (at most one 4096-byte chunk per command,
+64 KiB inflate steps), with no worker thread. The accepted cost is that a slow filesystem can
+stall its own pane for one chunk. A long rsync copy enters `InputHold::Held`: the rest of the
+output batch is deferred in order with its parser modes, PTY reads stop (which throttles the
+child), keys, Ctrl-C, resize and focus still pass, and the paced retry advances the copy.
+
+The output loop reads one `BatchAttention` field per output and runs the tmux queue and hold
+check only when it is set, keeping plain text free of file-transfer cost; a per-output
+`matches!` had cost about 1.2 % of the plain-text parse.
+
+### Commit order makes the symlink rule structural
+
+Nothing is written to a destination until the transfer finishes. Files go to a temporary
+file beside the destination (mode `0600`) and are renamed in arrival order, so the last file
+to one destination wins. Hard links come next, then symlinks, then metadata. Since symlinks
+exist only from the commit on, no data is written after any link exists, so a symlink sent
+earlier can never redirect a later write. Safe opens (no follow, regular file only, device
+and inode identity) live in one module, `host_fs`, shared with graphics `t=f`, so the two
+cannot diverge.
+
+### Secrets in the config
+
+The bypass password reaches the PTY thread on the pane's input channel at spawn and on every
+config apply, survives RIS and DECSTR, has a redacting `Debug` and is never logged. Config and
+layout parse errors show the parser's message with line and column, never the source line,
+because that line can hold the password or a layout `env` secret; the password's own
+deserialiser returns a fixed text. Redacting every quoted value was rejected: the quoted
+value is what makes a typo findable, and the message is only shown locally. Saving creates
+new config files `0600`, and tightens an existing file to `0600` only when the saved config
+contains the password, on the open handle after an identity check and never through a
+symlink. A failed mode change never fails the save; a file still readable by others is
+warned about once, without its path. Always tightening was rejected because it would change
+modes users set deliberately.
+
+### Tests never need setuid
+
+Tests also run inside the Nix build sandbox, whose seccomp filter refuses setuid and setgid
+`chmod`. Tests therefore use modes without those bits, and the special-bit masks are tested
+as pure functions. CI builds the Nix package so that this is exercised.
+
+---
+
+## Kitty Clipboard (OSC 5522) (Task 146)
+
+The wire format, limits, consent rules and differences from kitty are in
+`KITTY_PROTOCOL_REFERENCE.md`, "Clipboard (OSC 5522 and OSC 52)".
+
+### Policy
+
+Writes follow `allow_clipboard_write` with no prompt, evaluated when the write ends so a
+write is never lost to a policy change mid-stream. Reads have their own key,
+`[security] kitty_clipboard_read = "ask" | "off"` (default `ask`), separate from OSC 52's
+boolean `allow_clipboard_read`: OSC 5522 never reads silently (only the type listing, a
+session allow-list match and a paste-event password skip the prompt), and a boolean cannot
+express "ask". The prompt names the tab and pane, never the program's `name`. OSC 5522
+base64 is strict and canonical while OSC 52 stays lenient, deliberately.
+
+The PTY thread assembles a write with a strict streaming decode, capped at 64 MiB, and hands
+the GUI one content message, admitted outside the viewport byte budget, one per pane.
+
+### MIME layer and backends
+
+`freminal-clipboard` has a MIME API beside the unchanged text API, and each backend reports
+`MimeSupport::{TextOnly, AnyMime}` truthfully; the protocol layer answers from that report
+and a `TextOnly` backend fails a non-text write at once. The Wayland guest carries any type,
+X11 uses its own `x11rb` selection owner (TARGETS, INCR) in place of arboard, macOS uses
+`NSPasteboard` through a MIME-to-UTI map, and Windows uses `clipboard-win` with registered
+formats; arboard remains only as the text fallback. None of these needed new `unsafe`, and
+their crates are exact-pinned at versions already in the graph.
+
+Names a program controls become permanent server or OS objects, so each has a
+process-lifetime budget: 256 created X11 atoms and 256 registered Windows formats. A name
+already known costs nothing.
+
+On macOS, objc2's `generalPasteboard` panics when there is no pasteboard (under launchd) and
+has no safe accessor, so arboard's constructor runs first as the check and a dedicated
+pasteboard thread fetches it once; there is no `catch_unwind`. On Windows there is no startup
+probe: the sequence number is 0 in a fresh session, and opening the clipboard also fails
+under contention, so each operation reports its own failure instead.
+
+### Paste events
+
+DECRQM `?5522` is how a program detects OSC 5522 at all. With the mode set and the read
+policy not `off`, every paste action (binding, menu, context menu, middle-click PRIMARY)
+becomes a paste event: the pane gets no text, no paste guard and no bracketed-paste markers.
+With the policy `off` a paste stays ordinary text, since the program could never read the
+data. The one-time password is 16 random bytes, scoped to the location, single use, valid for
+60 s, honoured only with a `name`, and consumed only by a read; a new paste event retires
+older passwords for the same location, and turning the mode off drops them.
+
+### Status replies and reads
+
+All OSC 5522 statuses go through one paced queue per pane, so none is dropped or lands inside
+a stream. Normally they wait for a running read reply or paste event to end; past 16 waiting
+they take turns with the stream, and past 4,096 a status is dropped and counted. Dropping the
+newest past 16 was rejected. A status may follow a later DA1 only while a stream runs or the
+program has stopped reading replies; holding DA1 was rejected because it changes an existing
+reply.
+
+The session allow-list is per pane, stores a SHA-256 of the password plus the location,
+compares in constant time, holds at most 64 entries, survives RIS and DECSTR and is never
+persisted. The types of one read are fetched one at a time, because X11 allows four
+concurrent reads and macOS queues 16, and parallel extras would fail and look absent. A type
+that fails to read ends the whole read with `EBUSY`; an absent or unrepresentable type is
+omitted.
+
+### OSC 52
+
+OSC 52 writes are carried out where the `WindowHandle` is, not through the egui context,
+which cannot reach PRIMARY or the content API, and its parameters are raw bytes, because
+digit-only payloads were once eaten by the numeric token parser.
+
+---
+
+## Program Status and Terminal Controls (Tasks 186, 187, 188)
+
+### Program status (OSC 7501)
+
+The protocol rules are in `KITTY_PROTOCOL_REFERENCE.md`. OSC `9;4` progress is deliberately not
+mapped onto the root record, and a status change raises no notification, toast or sound, so
+there is nothing to rate-limit. Acknowledgement state lives on `ViewState`, because the
+typing path has no `Pane`. Closing a dead background tab must not acknowledge or focus the
+tab it reveals, and a no-op tab switch acknowledges nothing. Focus stays per tab: the active
+pane of every tab is the one told it is focused.
+
+Debug logs and the trace ring redact payloads by default: every OSC except the structural
+colour and pointer numbers, and every DCS and APC, is recorded as its number and length only,
+so a new handler is redacted until someone allowlists it. The OSC length cap is selected from
+the finished number; an unfinished number past the cap is held as pending and re-checked at
+every terminator, because zero-padded numbers otherwise escaped their caps.
+
+### Graphics `t=s` opens
+
+`/dev/shm` is world-writable, so a FIFO planted there made a shared-memory open block the PTY
+thread, and a FIFO the user owned was unlinked. The open is non-blocking, no-follow and
+no-controlling-tty, and requires a regular file before reading or unlinking. macOS and
+FreeBSD are exempt because their objects live in kernel namespaces that this check cannot
+see (macOS reports no `S_IFREG`; FreeBSD rejects `O_NONBLOCK`). On OpenBSD `t=s` is refused.
+DragonFly creates intermediate directories on `ENOENT`; refusing that was declined because it
+would break the spec's `app-group-id/name` form.
+
+### OSC 9 and DECST8C
+
+ConEmu sub-command bodies (`1` to `12`, no leading zero, then `;` or the end) are never shown
+as notifications. `9;4` is progress when valid and discarded when malformed, and `9;9;<path>`
+reports the working directory through the OSC 7 sink with the same trust rules; a rejected
+path clears the directory, as OSC 7 does. DECST8C follows VT510 and kitty: only
+`CSI ? 5 W` with exactly one parameter resets tab stops. xterm also accepts an empty or `0`
+parameter and ignores extra ones; freminal deliberately does not.
+
+### Layout picker
+
+The layout picker is a floating overlay drawn in `update()`, so a hidden menu bar does not
+affect it. It loads into the window it was opened in, with no confirmation, through the same
+load function as the menu, lists the cached discovered layouts, and yields to any open
+dialog, search bar or history palette. The layouts directory is injected into the GUI so
+tests never touch the real one.
+
+---
+
+## Pane Close and Child Hang-Up (Task 197)
+
+Closing a pane, tab or window must never run a half-typed line. The writer used to write a
+newline and `VEOF` when dropped, which submitted whatever was typed; that is gone. Closing the
+master does not hang up the terminal, because the reader thread holds a cloned master in
+`read()`. So on close the writer thread sends `SIGHUP` then `SIGCONT` to the terminal's
+foreground process group (when it is not the child's own) and to the child, at once, because
+a leader such as `su` blocks `SIGHUP` and never exits. After a 5 s grace period a child still
+running gets `SIGKILL`. A child already reaped, or whose output reached EOF, is never
+signalled. Rejected: keeping the write, and removing it without signalling, which would leave
+the shell and its reader alive forever. Among peers, Alacritty and xterm do not escalate to
+`SIGKILL`; WezTerm does after about 200 ms.
+
+The child watcher waits with `waitid(WEXITED | WNOWAIT)` where available and reaps and
+records under the same lock the hang-up signals under, so a signalled pid is running or a
+zombie and cannot have been reused. After close the reader keeps reading and discarding until
+the child is reaped: a child writing on its way out would otherwise block, and on macOS an
+exiting shell waits for its output queue to drain, which cost every close the full grace
+period and a kill. A child freminal hung up is logged at `debug` and other exits at `info`,
+using the exit status's own description, because portable-pty's raw status reports signal
+deaths as exit code 1.
+
+---
+
+## Abandoned Dependencies and Vendored Crates (Task 198)
+
+The vendoring rule, the registration points and the per-crate change logs are in the
+`freminal-vendored-crates` skill and each crate's `vendored.md`.
+
+### `dirs` replaces `directories`
+
+`directories` is archived upstream. `dirs` 7 computes every path with the same `dirs-sys`
+expression, so no path changed. `freminal-common`'s `BaseDirs` keeps the old all-or-nothing
+answer: it is `None` without a home directory (Unix) or without the profile, roaming and
+local folders (Windows), because callers rely on one "cannot be determined" answer rather
+than per-directory gaps. That gate has no test, accepted: Linux falls back to the passwd entry
+when `HOME` is unset, and a Windows known folder cannot be removed in a test. If `dirs` ever
+stops using the same `dirs-sys` functions, the path-pinning tests must be re-checked.
+
+### `windows-sys`, not `winapi`
+
+`winapi` has had no release activity for years, so freminal's own Windows FFI, including the
+vendored `filedescriptor` (which replaced the crates.io 0.8.3 that depends on `winapi`), uses
+`windows-sys`, one version, declared once as a workspace dependency. `winapi` still reaches
+the lockfile through `sysinfo` and some dev and build dependencies; that is outside freminal's
+control and accepted.
+
+### Windows process launch
+
+The vendored launcher mirrors `CreateProcessW` and `SearchPathW`: a name that already ends in a
+`PATHEXT` extension is tried only as written; otherwise the extensions are tried first and the
+bare name last. The child's `PATH` is the launching process's `PATH` followed by registry
+entries not already present (compared case-insensitively), joined the way `std::env::join_paths`
+does. Upstream tried an extension before an exact `tool.exe` and split `PATH` on every `;`;
+both could start the wrong program.
+
+### Exec failures are reported
+
+The Unix launcher marks inherited descriptors close-on-exec instead of closing them, which
+keeps the standard library's exec-error pipe alive, so a failed exec (for example a missing
+interpreter) makes the spawn return an error instead of a pane that dies at once. See "Spawn
+Failure Reporting" for how it is shown.
+
+---
+
+## Frames During Chunked Graphics Transfers (Task 204)
+
+The limits, cooldown and reply timing are in `KITTY_PROTOCOL_REFERENCE.md`, "Frames during a
+chunked transfer".
+
+A program that re-sends a stored image id as a chunked transfer has the old image deleted at
+the first chunk (spec-correct, and what kitty does), so a frame drawn before the last chunk
+flickers. While a replacing transfer is receiving, the PTY thread marks snapshots `skip_draw`.
+This reuses the `?2026` path rather than a parallel one: the snapshot is still published, the
+GUI stays a pure reader, and the deferred scroll edge, cursor baselines and damage already
+handle `skip_draw`. The hold changes no protocol state and no reply.
+
+The synchronized-update timeout is deliberately not shared, because its expiry resets
+`?2026`, which DECRQM reports, and the graphics hold must change nothing a program can see.
+The hold limit is a separate constant derived from the same 200 ms, so freminal has one
+figure for "the longest a program may keep the screen from updating". The 50 ms cooldown
+exists because, with a single drawn snapshot between runs, the next transfer's first chunk
+replaced it before the GUI loaded it and the screen stayed frozen.
+
+The hold is per pane (maintainer ruling): every tab, split and window has its own emulator
+and snapshot, so a program sending back-to-back replacing transfers can only keep its own
+pane on an old frame, which it can already do with `?2026`. A cooldown after every run was
+rejected because it brings the flicker back. Delaying the old image's deletion to the final
+chunk was rejected as a protocol-timing change. A held frame during a drag-resize repaints the
+previous render state at the new size, as inside `?2026`; the maintainer checked it on a
+release binary and found nothing beyond what `?2026` programs already show.
+
+### Merging damage passes
+
+`FrameDamage::Partial` with no rectangles means "present everything". Merged with another
+pass's rectangles it would shrink the frame to those rectangles, so an empty `Partial` merges
+as `Full` against anything, and the merged damage states the fallback outright.
+
+### Rows left out by the atlas
+
+When a build settles with rows left out because the glyph atlas was full, the rows are
+remembered by stable identity (a logical row, or a command-block fold), translated through
+the reflow log, and a later build that draws one adds its screen rows to that build's bounded
+damage. This is not a full or pane-wide repaint, and a settled shortfall requests no frame,
+so an idle screen does not rebuild. If the reflow log no longer reaches back to the settling
+build, the rows are forgotten and presented when they next change (maintainer ruling); a
+pane-wide fallback was rejected.
+
+---
+
+## Spawn Failure Reporting (Task 206)
+
+A spawn failure carries the program kind (`Shell` or `Command`), the program name and the
+reason. The name is `argv[0]` as given, never taken from the environment. The reason is, in
+order: an `io::Error` anywhere in the vendored launcher's error chain, then on Unix a probe of
+the path that mirrors the launcher's search and never prints `PATH`, then the first line of
+the launcher's message. An error either prints its source or returns it from `source()`,
+never both; callers show or log the chain with `{e:#}`. The GUI words the fatal panel, the
+toasts and the layout "Failed to start session" panel from the typed failure: "shell" or
+"command", or "terminal" when the failure was not starting the program, and never "shell" for
+a command. The spawn path is not fuzzed, because the program comes from the command line,
+config or a layout, never from terminal output.
+
+---
+
 ## Workspace Lint Configuration (issue 552)
 
 ### Where the lints live
 
 The clippy lint set is declared once, in `[workspace.lints.clippy]` in the root
 `Cargo.toml`, and inherited with `[lints] workspace = true` by every first-party
-crate: `freminal`, `freminal-buffer`, `freminal-common`, `freminal-notify`,
-`freminal-terminal-emulator`, `freminal-windowing`, `xtask` and the vendored
-`portable-pty`. The crate-root
+crate: `freminal`, `freminal-buffer`, `freminal-clipboard`, `freminal-common`,
+`freminal-notify`, `freminal-terminal-emulator`, `freminal-windowing`, `xtask`
+and the vendored `portable-pty` and `filedescriptor`. The crate-root
 `#![deny(...)]` blocks that used to repeat the set in every `lib.rs` / `main.rs`
 are gone. `xtask` previously lacked the `cargo`, `unwrap_used` and `expect_used`
 lints and now gets the full set.
@@ -3126,7 +3567,13 @@ Windows defects -- an unaligned `[u16]` view of registry bytes (undefined
 behaviour), an under-aligned buffer handed to Win32 as a
 `PROC_THREAD_ATTRIBUTE_LIST`, and a console size cast that wrapped silently. Freminal's copy has diverged from upstream
 (`portable-pty/vendored.md` lists the changes), so a re-sync is a manual merge
-in any case.
+in any case. The vendored `filedescriptor` followed under the same rule.
+
+Every gate (`test`, `check`, clippy, `check-windows`, coverage) runs over the
+whole workspace (`--workspace`), vendored crates included, and `check-macos`
+over the same scope minus `freminal` and `freminal-notify`: a gate
+that skips a crate does not check the lints that crate is held to, and a new
+member is covered without anyone remembering to add it.
 
 ### Why `[workspace.lints]` and not crate-root attributes
 
@@ -3294,3 +3741,33 @@ detected. Code that no fuzz target reaches is not covered by this.
 do not see `fuzz/Cargo.lock`. That is accepted: the fuzz crate never ships, and
 its only direct dependencies beyond the workspace crates are `libfuzzer-sys`
 and `toml` (`arbitrary` is pulled in transitively by `libfuzzer-sys`).
+
+### Reachability, work counters and redacted `Debug` (Task 195)
+
+The procedure is in the `freminal-fuzz-coverage` skill and `fuzz/README.md`; these are the
+reasons behind it.
+
+- **`cargo xtask fuzz-audit` is advisory and always exits 0.** "A target links the crate" is
+  not "a target reaches the path": every target that links the emulator reaches every buffer
+  file, so a hard failure would be noise. Reachability is judged per policy and capability
+  gate by the reviewer and at the release gate.
+- **Work bounds are asserted with counters, not time.** The file-transfer work meter is
+  compiled only under `test-utils`, has no public API outside it and changes no behaviour; the
+  bound it checks is per live session, per yield. A timing assertion would be flaky, and an
+  unobservable bound cannot be checked.
+- **Program-supplied text is redacted in `Debug` by type.** The consent and file-transfer
+  types that hold claimed text, paths and names print lengths and kinds only. The
+  payload-free rule covers `Debug`, not just log calls, and a fuzz oracle checks it.
+- **DECLRMM edits (maintainer rulings).** With left/right margins on, ICH, DCH, IL and DL do
+  nothing when the cursor column is outside the margins (VT510 and xterm agree). ECH ignores
+  the margins and erases toward the screen edge, following xterm, since VT510 is silent. A
+  wide glyph cut by the right margin under ICH or DCH is blanked whole, both halves, even the
+  half outside the margin: xterm leaves an orphan half there, which freminal's rows cannot
+  hold. IRM shifts nothing outside the margins and the text overwrites there, as in xterm.
+- **Recorded no-fuzz decisions.** OSC 52 reads stay denied in `terminal_state`, so the
+  emulator's own reply and selection-name sanitising stay under the reply check. Pane
+  teardown, spawn, the Windows `PATH` and `PATHEXT` search and the home-directory fallback are
+  driven by pane lifecycle and environment, not terminal bytes. The kitty clipboard refusals
+  for an unavailable PRIMARY and a text-only backend depend on platform capability and are
+  covered by integration tests; the clipboard targets report PRIMARY and every type as
+  available.
