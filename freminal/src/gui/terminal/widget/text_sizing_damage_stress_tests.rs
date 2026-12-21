@@ -38,21 +38,24 @@ use freminal_windowing::{DamageHistory, DamageRect, FrameDamage};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-/// Cases a default `cargo test` runs.
-const DEFAULT_CASES: u64 = 120;
-/// The environment variable that overrides [`DEFAULT_CASES`].
+/// Seeds a default `cargo test` runs for each combination of [`Knobs`].
+const DEFAULT_SEEDS: u64 = 1;
+/// The environment variable that overrides [`DEFAULT_SEEDS`]: how many seeds
+/// every combination of knobs runs (a deep sweep raises it).
 const CASES_VAR: &str = "FREMINAL_DAMAGE_STRESS_CASES";
-/// Steps (frames the pane renders, or tries to) in one generated case.
-const STEPS_PER_CASE: usize = 70;
+/// Steps (frames the pane renders, or tries to) in one case. Each case pays
+/// for a fresh glyph atlas, so a few long cases cost less than many short
+/// ones.
+const STEPS_PER_CASE: usize = 120;
 /// The exerciser's bytes, with every control byte written as `\xNN`.
 const EXERCISER: &str = include_str!("text_sizing_exerciser.escaped.txt");
 
-/// The number of cases to run.
-fn cases() -> u64 {
+/// The number of seeds to run for each combination of knobs.
+fn seeds_per_combination() -> u64 {
     std::env::var(CASES_VAR)
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(DEFAULT_CASES)
+        .unwrap_or(DEFAULT_SEEDS)
 }
 
 /// The exerciser script's output, decoded.
@@ -293,18 +296,53 @@ fn cover(
 ) {
     let (vp_left, vp_top) = (f32_of(geo.pane_x), f32_of(geo.pane_y));
     let (pane_right, pane_bottom) = (vp_left + f32_of(geo.pane_w), vp_top + f32_of(geo.pane_h));
-    for y in geo.pane_y..(geo.pane_y + geo.pane_h).min(geo.height) {
-        let centre_y = f32_of(y) + 0.5;
-        if centre_y < vp_top + top || centre_y >= (vp_top + bottom).min(pane_bottom) {
-            continue;
-        }
-        for x in geo.pane_x..geo.pane_x + geo.pane_w {
-            let centre_x = f32_of(x) + 0.5;
-            if centre_x >= vp_left + left && centre_x < (vp_left + right).min(pane_right) {
-                pixels[y * geo.width + x] ^= value;
-            }
+    let rows = centred_span(
+        geo.pane_y,
+        (geo.pane_y + geo.pane_h).min(geo.height),
+        |c| c >= vp_top + top,
+        |c| c < (vp_top + bottom).min(pane_bottom),
+    );
+    let columns = centred_span(
+        geo.pane_x,
+        geo.pane_x + geo.pane_w,
+        |c| c >= vp_left + left,
+        |c| c < (vp_left + right).min(pane_right),
+    );
+    for y in rows {
+        for pixel in &mut pixels[y * geo.width + columns.start..y * geo.width + columns.end] {
+            *pixel ^= value;
         }
     }
+}
+
+/// The pixels along one axis in `from..to` whose centre (the pixel index plus
+/// one half) satisfies both `after_start` and `before_end`. Both predicates
+/// are monotone in the centre (`after_start` goes from false to true,
+/// `before_end` from true to false), so each edge is found by bisection
+/// instead of by testing every pixel, and the result is exactly the set a
+/// pixel-by-pixel test selects.
+fn centred_span(
+    from: usize,
+    to: usize,
+    after_start: impl Fn(f32) -> bool,
+    before_end: impl Fn(f32) -> bool,
+) -> std::ops::Range<usize> {
+    // The first index in `from..to` where `holds` is true, or `to`.
+    let first = |from: usize, holds: &dyn Fn(usize) -> bool| {
+        let (mut low, mut high) = (from, to.max(from));
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if holds(mid) {
+                high = mid;
+            } else {
+                low = mid + 1;
+            }
+        }
+        low
+    };
+    let start = first(from, &|i| after_start(f32_of(i) + 0.5));
+    let end = first(start, &|i| !before_end(f32_of(i) + 0.5));
+    start..end
 }
 
 /// A damage rect (bottom-left origin) as pixel bounds (top-left origin).
@@ -439,6 +477,10 @@ impl Surface {
     /// The first pixel where the screen differs from `target`.
     fn first_difference(&self, target: &Pixels) -> Option<(usize, usize)> {
         let screen = &self.buffers[self.displayed?];
+        // Equal buffers are the common case: one slice comparison settles it.
+        if screen == target {
+            return None;
+        }
         let at = screen.iter().zip(target).position(|(a, b)| a != b)?;
         Some((at % self.geo.width, at / self.geo.width))
     }
@@ -474,6 +516,61 @@ fn geometry_of(harness: &ShowHarness) -> Geometry {
         pane_w: to(rect.width()),
         cell_h: to(cell_h),
         pane_h: to(rect.height()),
+    }
+}
+
+/// Where a case's output comes from.
+#[derive(Clone, Copy, Debug)]
+enum SourceKind {
+    Generated,
+    Exerciser,
+}
+
+/// How often a case's swaps fail.
+#[derive(Clone, Copy, Debug)]
+enum SwapFailures {
+    Never,
+    /// One swap in this many fails.
+    OneIn(usize),
+}
+
+impl SwapFailures {
+    /// Whether the swap of the frame being presented fails.
+    fn fails(self, rng: &mut Rng) -> bool {
+        match self {
+            Self::Never => false,
+            Self::OneIn(n) => rng.one_in(n),
+        }
+    }
+}
+
+/// The settings every case is run under. They are enumerated, not drawn: each
+/// combination runs, so none depends on a seed happening to pick it.
+#[derive(Clone, Copy, Debug)]
+struct Knobs {
+    /// The number of back buffers.
+    depth: usize,
+    source: SourceKind,
+    swaps: SwapFailures,
+}
+
+impl Knobs {
+    /// Every combination: depth 1 to 4, both sources, swaps that never fail
+    /// and swaps that sometimes do.
+    fn all() -> Vec<Self> {
+        let mut all = Vec::new();
+        for depth in 1..=4 {
+            for source in [SourceKind::Generated, SourceKind::Exerciser] {
+                for swaps in [SwapFailures::Never, SwapFailures::OneIn(12)] {
+                    all.push(Self {
+                        depth,
+                        source,
+                        swaps,
+                    });
+                }
+            }
+        }
+        all
     }
 }
 
@@ -580,20 +677,23 @@ fn cursor_bookkeeping_problem(harness: &ShowHarness, snap: &TerminalSnapshot) ->
 }
 
 /// Run one seeded case. Returns the first mismatch, if any, as a message.
-fn run_case(seed: u64, steps: usize, cursor: CursorSetup) -> Result<CaseStats, String> {
+fn run_case(
+    seed: u64,
+    steps: usize,
+    cursor: CursorSetup,
+    knobs: Knobs,
+) -> Result<CaseStats, String> {
     let mut rng = Rng(seed);
     let mut harness = ShowHarness::new();
-    let mut source = if rng.one_in(2) {
-        Source::Exerciser {
+    let mut source = match knobs.source {
+        SourceKind::Exerciser => Source::Exerciser {
             bytes: exerciser_bytes(),
             at: 0,
-        }
-    } else {
-        Source::Generated
+        },
+        SourceKind::Generated => Source::Generated,
     };
     cursor.apply(&mut harness);
-    let depth = 1 + rng.below(4);
-    let swap_fail_one_in = if rng.one_in(3) { 12 } else { usize::MAX };
+    let depth = knobs.depth;
     let mut trace = Trace::default();
     // The first frame fixes the geometry.
     let first = harness.feed(b"");
@@ -603,7 +703,7 @@ fn run_case(seed: u64, steps: usize, cursor: CursorSetup) -> Result<CaseStats, S
     let mut stats = CaseStats::default();
     let mut snap = first;
     let mut last_rows = rows_of(&snap);
-    trace.note(format!("seed {seed:#x} depth {depth}"));
+    trace.note(format!("seed {seed:#x} {knobs:?}"));
 
     for step in 0..steps {
         // Several PTY reads between two frames; sometimes a long run.
@@ -620,6 +720,7 @@ fn run_case(seed: u64, steps: usize, cursor: CursorSetup) -> Result<CaseStats, S
         if reads > 1 {
             stats.skipped += reads - 1;
         }
+        stats.longest_skip = stats.longest_skip.max(reads.saturating_sub(1));
         let selection_touched = rng.one_in(5);
         if selection_touched {
             set_selection(&mut harness, &snap, &mut rng);
@@ -649,7 +750,7 @@ fn run_case(seed: u64, steps: usize, cursor: CursorSetup) -> Result<CaseStats, S
         };
         let target = render(&harness, &snap, geo);
         let prev_rows = std::mem::replace(&mut last_rows, rows_of(&snap));
-        let swap_fails = rng.one_in(swap_fail_one_in);
+        let swap_fails = knobs.swaps.fails(&mut rng);
         let presented = surface.present(&mut rng, damage, &target, swap_fails);
         stats.note_presented(presented.as_ref(), swap_fails);
         trace.note(format!(
@@ -708,6 +809,11 @@ fn set_selection(harness: &mut ShowHarness, snap: &TerminalSnapshot, rng: &mut R
 #[derive(Default, Debug, Clone, Copy)]
 struct CaseStats {
     frames: usize,
+    /// Most snapshots skipped between two frames.
+    longest_skip: usize,
+    /// Frames drawn with the cursor's blink on and off.
+    blink_on_frames: usize,
+    blink_off_frames: usize,
     presented: usize,
     snapshots: usize,
     skipped: usize,
@@ -722,8 +828,25 @@ struct CaseStats {
     oldest_age: u64,
 }
 
-/// A sweep over `n` seeds starting at `from`.
 impl CaseStats {
+    /// Fold the stats of another case into these.
+    fn add(&mut self, s: Self) {
+        self.frames += s.frames;
+        self.presented += s.presented;
+        self.snapshots += s.snapshots;
+        self.skipped += s.skipped;
+        self.failed_swaps += s.failed_swaps;
+        self.unsynced_frames += s.unsynced_frames;
+        self.cursor_drawn += s.cursor_drawn;
+        self.cursor_hidden += s.cursor_hidden;
+        self.glide_frames += s.glide_frames;
+        self.partial += s.partial;
+        self.blink_on_frames += s.blink_on_frames;
+        self.blink_off_frames += s.blink_off_frames;
+        self.longest_skip = self.longest_skip.max(s.longest_skip);
+        self.oldest_age = self.oldest_age.max(s.oldest_age);
+    }
+
     /// Count how the frame just shown was presented.
     fn note_presented(&mut self, presented: Option<&Presented>, swap_fails: bool) {
         self.frames += 1;
@@ -741,6 +864,10 @@ impl CaseStats {
 
     /// Count what the cursor did on the frame just shown.
     fn note_cursor(&mut self, harness: &ShowHarness) {
+        match harness.cache.previous_cursor_blink_phase {
+            CursorBlinkPhase::On => self.blink_on_frames += 1,
+            CursorBlinkPhase::Off => self.blink_off_frames += 1,
+        }
         if harness.cache.previous_cursor_quad.is_some() {
             self.cursor_drawn += 1;
         } else {
@@ -752,40 +879,85 @@ impl CaseStats {
     }
 }
 
-fn sweep(from: u64, n: u64, cursor: CursorSetup) -> CaseStats {
-    let mut total = CaseStats::default();
-    for seed in from..from + n {
-        match run_case(
-            seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1,
-            STEPS_PER_CASE,
-            cursor,
-        ) {
-            Ok(s) => {
-                total.frames += s.frames;
-                total.presented += s.presented;
-                total.snapshots += s.snapshots;
-                total.skipped += s.skipped;
-                total.failed_swaps += s.failed_swaps;
-                total.unsynced_frames += s.unsynced_frames;
-                total.cursor_drawn += s.cursor_drawn;
-                total.cursor_hidden += s.cursor_hidden;
-                total.glide_frames += s.glide_frames;
-                total.partial += s.partial;
-                total.oldest_age = total.oldest_age.max(s.oldest_age);
+/// Run `seeds` seeds under every combination of knobs, and check that each
+/// combination reached what it is there to reach: its depth's oldest buffer,
+/// failed swaps exactly where the knob allows them, partial repaints, and
+/// runs of skipped snapshots, short and long. Returns the stats of every
+/// combination.
+fn sweep(seeds: u64, cursor: CursorSetup) -> Vec<(Knobs, CaseStats)> {
+    let mut all = Vec::new();
+    for (index, knobs) in Knobs::all().into_iter().enumerate() {
+        let mut total = CaseStats::default();
+        for seed in 0..seeds {
+            let numbered = u64::try_from(index).unwrap_or(0) * 1_000_003 + seed;
+            match run_case(
+                numbered.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1,
+                STEPS_PER_CASE,
+                cursor,
+                knobs,
+            ) {
+                Ok(s) => total.add(s),
+                Err(message) => panic!("{message}"),
             }
-            Err(message) => panic!("{message}"),
         }
+        assert_reached(knobs, &total, seeds);
+        all.push((knobs, total));
+    }
+    all
+}
+
+/// What a combination of knobs must have exercised.
+fn assert_reached(knobs: Knobs, s: &CaseStats, seeds: u64) {
+    let frames = STEPS_PER_CASE * usize::try_from(seeds).unwrap_or(1);
+    assert_eq!(s.frames, frames, "{knobs:?}: {s:?}");
+    assert!(s.partial > 0, "{knobs:?} never repainted a region: {s:?}");
+    assert!(
+        s.longest_skip >= 10,
+        "{knobs:?} never skipped a long run of snapshots: {s:?}"
+    );
+    assert!(
+        s.skipped > s.snapshots / 2,
+        "{knobs:?} skipped too few snapshots: {s:?}"
+    );
+    if knobs.depth == 1 {
+        assert_eq!(s.oldest_age, 1, "{knobs:?}: {s:?}");
+    } else {
+        // A buffer comes round at least once per `depth` presents.
+        assert!(
+            s.oldest_age >= u64::try_from(knobs.depth).unwrap_or(u64::MAX),
+            "{knobs:?} never painted into a buffer of its full age: {s:?}"
+        );
+    }
+    match knobs.swaps {
+        SwapFailures::Never => {
+            assert_eq!(s.failed_swaps + s.unsynced_frames, 0, "{knobs:?}: {s:?}");
+        }
+        SwapFailures::OneIn(_) => {
+            assert!(
+                s.failed_swaps > 0 && s.unsynced_frames > 0,
+                "{knobs:?} never failed a swap: {s:?}"
+            );
+        }
+    }
+}
+
+/// The sum of every combination's stats.
+fn total_of(all: &[(Knobs, CaseStats)]) -> CaseStats {
+    let mut total = CaseStats::default();
+    for (_, s) in all {
+        total.add(*s);
     }
     total
 }
 
 #[test]
 fn a_pane_that_skips_snapshots_never_leaves_a_back_buffer_stale() {
-    let stats = sweep(0, cases(), CursorSetup::SteadyBlock);
+    let all = sweep(seeds_per_combination(), CursorSetup::SteadyBlock);
+    let stats = total_of(&all);
     eprintln!("damage stress: {stats:?}");
     assert!(
-        stats.partial > 0 && stats.skipped > 0 && stats.oldest_age > 1,
-        "{stats:?}"
+        stats.cursor_drawn > 0 && stats.cursor_hidden > 0,
+        "the cursor was never both drawn and hidden: {stats:?}"
     );
 }
 
@@ -800,17 +972,20 @@ fn gpu_coverage(
     let (left, right) = (vp_left + quad.x, vp_left + quad.x + quad.width);
     let (top, bottom) = (vp_top + quad.y, vp_top + quad.y + quad.height);
     let (pane_right, pane_bottom) = (vp_left + f32_of(geo.pane_w), vp_top + f32_of(geo.pane_h));
-    for y in geo.pane_y..geo.pane_y + geo.pane_h {
-        let centre_y = f32_of(y) + 0.5;
-        if centre_y < top || centre_y >= bottom.min(pane_bottom) {
-            continue;
-        }
-        for x in geo.pane_x..geo.pane_x + geo.pane_w {
-            let centre_x = f32_of(x) + 0.5;
-            if centre_x >= left && centre_x < right.min(pane_right) {
-                pixels[y * geo.width + x] = 0xFFFF_00FF;
-            }
-        }
+    let rows = centred_span(
+        geo.pane_y,
+        geo.pane_y + geo.pane_h,
+        |c| c >= top,
+        |c| c < bottom.min(pane_bottom),
+    );
+    let columns = centred_span(
+        geo.pane_x,
+        geo.pane_x + geo.pane_w,
+        |c| c >= left,
+        |c| c < right.min(pane_right),
+    );
+    for y in rows {
+        pixels[y * geo.width + columns.start..y * geo.width + columns.end].fill(0xFFFF_00FF);
     }
 }
 
@@ -819,34 +994,70 @@ fn f32_of(value: usize) -> f32 {
     f32::from(u16::try_from(value).unwrap_or(u16::MAX))
 }
 
+/// Steps in one gliding case.
+const TRAIL_STEPS: usize = 100;
+/// Seeds a default `cargo test` runs for each depth and swap-failure setting
+/// of the gliding test; the seed's number also picks the cell size and the
+/// pane's offset, so the seeds together walk every value of each.
+const DEFAULT_TRAIL_SEEDS: u64 = 60;
+
+/// What a gliding case exercised.
+#[derive(Default, Debug, Clone, Copy)]
+struct TrailStats {
+    steps: usize,
+    partial: usize,
+    failed_swaps: usize,
+    /// Frames whose quad sat on a fractional column or row.
+    fractional: usize,
+    /// Frames whose quad was a double-width one.
+    wide: usize,
+    oldest_age: u64,
+}
+
 /// A cursor that glides to fractional positions, with the frames it skips and
 /// the back buffers it lands on, leaves no pixel of an earlier quad behind.
-fn run_trail_case(seed: u64) -> Result<(), String> {
+/// `number` picks the cell size and the pane's offset.
+fn run_trail_case(
+    seed: u64,
+    number: usize,
+    depth: usize,
+    swaps: SwapFailures,
+) -> Result<TrailStats, String> {
     let mut rng = Rng(seed);
-    let (cell_w, cell_h) = (8 + rng.below(6), 14 + rng.below(10));
+    let (cell_w, cell_h) = (8 + number % 6, 14 + number % 10);
     let (cols, rows) = (30, 16);
     let geo = Geometry {
         width: cols * cell_w + 24,
         height: rows * cell_h + 17,
-        pane_x: 5 + rng.below(9),
-        pane_y: 3 + rng.below(7),
+        pane_x: 5 + number % 9,
+        pane_y: 3 + number % 7,
         pane_w: cols * cell_w,
         cell_h,
         pane_h: rows * cell_h,
     };
     let fb_height = i32::try_from(geo.height).unwrap_or(0);
     let pane_px = (f32_of(geo.pane_w), f32_of(geo.pane_h));
-    let mut surface = Surface::new(geo, 1 + rng.below(4));
+    let mut surface = Surface::new(geo, depth);
     let mut previous: Option<crate::gui::terminal::frame_dirty::CursorQuadRect> = None;
     let mut trace = Vec::new();
-    for step in 0..80 {
+    let mut stats = TrailStats::default();
+    for step in 0..TRAIL_STEPS {
         let x_scale = if rng.one_in(6) { 2.0 } else { 1.0 };
+        let col = f32_of(rng.below(cols * 100)) / 100.0;
+        let row = f32_of(rng.below(rows * 100)) / 100.0;
+        stats.steps += 1;
+        if col.fract() != 0.0 || row.fract() != 0.0 {
+            stats.fractional += 1;
+        }
+        if x_scale > 1.0 {
+            stats.wide += 1;
+        }
         let params = CursorDrawParams {
             appearance: CursorAppearance::Solid(
                 freminal_common::cursor::CursorVisualStyle::BlockCursorSteady,
             ),
-            col: f32_of(rng.below(cols * 100)) / 100.0,
-            row: f32_of(rng.below(rows * 100)) / 100.0,
+            col,
+            row,
             color: [1.0, 1.0, 0.0, 1.0],
             x_scale,
             blink_on: CursorBlinkPhase::On,
@@ -875,8 +1086,17 @@ fn run_trail_case(seed: u64) -> Result<(), String> {
         );
         let mut target = vec![0_u32; geo.width * geo.height];
         gpu_coverage(&mut target, geo, current);
-        let swap_fails = rng.one_in(15);
+        let swap_fails = swaps.fails(&mut rng);
         let presented = surface.present(&mut rng, damage, &target, swap_fails);
+        if let Some(p) = &presented {
+            stats.oldest_age = stats.oldest_age.max(p.age);
+            if p.kind == "partial" {
+                stats.partial += 1;
+            }
+            if swap_fails {
+                stats.failed_swaps += 1;
+            }
+        }
         previous = Some(current);
         trace.push(format!("step {step}: {current:?}"));
         if swap_fails && presented.is_some() {
@@ -889,14 +1109,54 @@ fn run_trail_case(seed: u64) -> Result<(), String> {
             ));
         }
     }
-    Ok(())
+    Ok(stats)
 }
 
 #[test]
 fn a_gliding_cursor_leaves_no_stale_pixel_at_any_buffer_age() {
-    for seed in 0..cases().max(300) {
-        if let Err(message) = run_trail_case(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1) {
-            panic!("{message}");
+    let seeds = seeds_per_combination().max(DEFAULT_TRAIL_SEEDS);
+    let mut combination = 0_u64;
+    for depth in 1..=4 {
+        for swaps in [SwapFailures::Never, SwapFailures::OneIn(15)] {
+            let mut total = TrailStats::default();
+            for number in 0..usize::try_from(seeds).unwrap_or(1) {
+                combination += 1;
+                match run_trail_case(
+                    combination.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
+                    number,
+                    depth,
+                    swaps,
+                ) {
+                    Ok(s) => {
+                        total.steps += s.steps;
+                        total.partial += s.partial;
+                        total.failed_swaps += s.failed_swaps;
+                        total.fractional += s.fractional;
+                        total.wide += s.wide;
+                        total.oldest_age = total.oldest_age.max(s.oldest_age);
+                    }
+                    Err(message) => panic!("{message}"),
+                }
+            }
+            eprintln!("gliding stress, depth {depth}, {swaps:?}: {total:?}");
+            assert!(
+                total.partial > 0 && total.fractional > total.steps / 2 && total.wide > 0,
+                "depth {depth}, {swaps:?}: {total:?}"
+            );
+            if depth == 1 {
+                assert_eq!(total.oldest_age, 1, "depth {depth}: {total:?}");
+            } else {
+                assert!(
+                    total.oldest_age >= u64::try_from(depth).unwrap_or(u64::MAX),
+                    "depth {depth} never painted into a buffer of its full age: {total:?}"
+                );
+            }
+            match swaps {
+                SwapFailures::Never => assert_eq!(total.failed_swaps, 0, "{total:?}"),
+                SwapFailures::OneIn(_) => {
+                    assert!(total.failed_swaps > 0, "depth {depth}: {total:?}");
+                }
+            }
         }
     }
 }
@@ -959,10 +1219,17 @@ fn a_cursor_over_a_block_that_shrinks_leaves_no_old_quad_behind() {
 /// the buffer after every frame.
 #[test]
 fn a_blinking_gliding_bar_leaves_no_stale_pixel_on_any_back_buffer() {
-    let stats = sweep(0, cases(), CursorSetup::BlinkingBarGliding);
+    let all = sweep(seeds_per_combination(), CursorSetup::BlinkingBarGliding);
+    let stats = total_of(&all);
     eprintln!("blinking bar stress: {stats:?}");
-    assert!(
-        stats.cursor_drawn > 0 && stats.cursor_hidden > 0 && stats.glide_frames > 0,
-        "the cursor did not both blink and glide: {stats:?}"
-    );
+    for (knobs, s) in &all {
+        assert!(
+            s.cursor_drawn > 0
+                && s.cursor_hidden > 0
+                && s.blink_on_frames > 0
+                && s.blink_off_frames > 0
+                && s.glide_frames > 0,
+            "{knobs:?}: the cursor did not both blink and glide: {s:?}"
+        );
+    }
 }

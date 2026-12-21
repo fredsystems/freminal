@@ -30,15 +30,18 @@ FFI code reached).
 | Target                      | Covers                                                                                                                                                                                                                                                                | Invariants asserted                                                                                                                                                                                                                     |
 |-----------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `ansi_parser`               | `FreminalAnsiParser::push` alone, one parser instance across several chunks (split CSI/OSC/DCS/APC and UTF-8 sequences); every output is `Display`ed.                                                                                                                 | No invariant.                                                                                                                                                                                                                           |
-| `terminal_state`            | The whole emulator headlessly, OSC 99 supported, OSC 52 and OSC 5522 reads denied (writes, `?5522` and the denial replies run), resized once, idle compaction, scrolled snapshots (at most 16 per input): parser, handler, buffer, reflow, replies, `build_snapshot`. | One well-framed reply each (ESC, BEL only as framing; no C0, DEL, `DCS tmux;`; a CSI is params, intermediates, then one final byte); `FF FF` inputs replay old reproducers. **Sandbox mandatory**, see [Why a sandbox](#why-a-sandbox). |
+| `terminal_state`            | The whole emulator headlessly, OSC 99 supported, OSC 52 reads denied, OSC 5522 reads asked, never answered (PRIMARY, any MIME), resized once, idle compaction, scrolled snapshots (at most 16 per input): parser, handler, buffer, reflow, replies, `build_snapshot`. | One well-framed reply each (ESC, BEL only as framing; no C0, DEL, `DCS tmux;`; a CSI is params, intermediates, then one final byte); `FF FF` inputs replay old reproducers. **Sandbox mandatory**, see [Why a sandbox](#why-a-sandbox). |
 | `terminal_state_host_media` | `terminal_state` with kitty host media (`t=f`, `t=t`, `t=s`) allowed, so the file-window and shared-memory limits are reached. The input is decoded into transmission commands against a private fixture, never forwarded as bytes.                                   | No invariant. Hermetic by construction: runs safely without a sandbox, see [Why a sandbox](#why-a-sandbox).                                                                                                                             |
 | `gui_reply`                 | `TerminalEmulator::write_gui_reply` for every `GuiReply` variant (including the kitty clipboard write status, read data and paste event), with S8C1T off and on; arbitrary strings and numbers.                                                                       | Every reply is one well-framed sequence with no C0, DEL, `DCS tmux;` or Unicode control character in its body; a CSI is params, intermediates, then one final byte.                                                                     |
+| `kitty_clipboard_session`   | Whole OSC 5522 sessions against a fake GUI: writes (chunking, `walias`, `id` shapes, aborts), reads, listings, consent and GUI answers, paste events, `?5522`, RIS/DECSTR mid-transfer, a stalled writer, raw bytes.                                                  | One terminal status per request; well-framed replies; consent, read-type, write-size and write-type caps; no payload, MIME name, `name` or `pw` in any log (half the runs capture logs) or command `Debug`; output linear in input.     |
+| `multicell_ops`             | A small `Buffer`, no parser: text sizing blocks of every sizing, text with marks and selectors, editing and scrolling controls, regions, margins, line attributes, resizes and reflows, both alternate screens, idle compaction, RIS.                                 | Blocks whole (or excused where the buffer documents a tear); row marks cover cells; incremental flatten equals full merge; spans match cells; a changed row has a new epoch; compaction is lossless.                                    |
 | `string_caps`               | APC, OSC, OSC 52, DCS (sixel, tmux, other) and CSI size caps, by expanding a short spec in 64 KiB pieces. The two 64 MiB caps (DCS, OSC 1337) are not reached: those strings are fed 1 MiB (64 MiB times out).                                                        | Open APC, DCS, CSI hold at most their cap; title at most 4096 bytes; clipboard at most 1 MiB; parser idle after a close (unless the block holds ESC, CAN, SUB or C1). Hermetic: files refused.                                          |
 | `frec_parse`                | `parse_recording_from_bytes`: FREC v2 header, MessagePack metadata, event stream, seek index, footer.                                                                                                                                                                 | No invariant.                                                                                                                                                                                                                           |
 | `kitty_graphics_parse`      | `parse_kitty_graphics`: APC envelope, control data, `key=value` keys, base64 payload. Parsing only, never touches the filesystem.                                                                                                                                     | No invariant.                                                                                                                                                                                                                           |
 | `osc99_parse`               | `parse_osc_99` (kitty notifications); input is split at the first `;` into metadata and payload.                                                                                                                                                                      | No invariant.                                                                                                                                                                                                                           |
 | `kitty_clipboard_parse`     | `parse_kitty_clipboard` (kitty clipboard, OSC 5522): metadata split at the first `;`, `key=value` keys, strict base64 in `mime`, `name` and `pw`, `id` sanitising.                                                                                                    | `Debug` output stays bounded; `id` stays within its character set and cap; the payload is a suffix of the input; decoded values are never longer than the input.                                                                        |
 | `file_transfer_wire`        | `parse_file_transfer` (kitty file transfer, OSC 5113) on the body after `5113;`, and the `FtReply` serialiser on a reply built from the input. Pure: never touches the filesystem.                                                                                    | Replies are printable ASCII, unpadded, and parse back as commands; `Debug` never prints a name.                                                                                                                                         |
+| `file_transfer_session`     | Whole OSC 5113 sessions against a fake GUI and a private fixture: send and receive, the bypass password, every file type with rsync, zlib and setuid metadata, `..`/`~`/symlink names, consent answers, a clock, RIS/DECSTR, a stalled writer, raw bytes.             | `outside/` unchanged; no setuid, staged file or live session after exit; one terminal status per session; framed replies; no payload or path in logs; bounded work. **Sandbox recommended**: see [Why a sandbox](#why-a-sandbox).       |
 | `rsync_delta`               | `DeltaApplier` fed a delta in pieces against a fixed basis; `SignatureParser` fed a signature, then `DeltaGenerator` and the applier on what parsed. Readers and sinks are in memory: never touches the filesystem.                                                   | A finished generated delta is non-empty; otherwise none beyond no panic, hang or out-of-memory (stream caps and range checks).                                                                                                          |
 | `sixel_parse`               | `parse_sixel` on DCS inner content; attacker-controlled raster size, repeat counts and colour registers (the likeliest runaway allocation).                                                                                                                           | No invariant.                                                                                                                                                                                                                           |
 | `compact_row`               | `CompactRow::from_bytes` (the scrollback compression format), then `to_row` and re-encode.                                                                                                                                                                            | Consumed length never exceeds the input; `from_bytes(row.to_bytes())` succeeds and consumes every byte; re-encoding is stable (compared on the encoding).                                                                               |
@@ -112,17 +115,20 @@ fuzz/
   here.
 - **`dict/`** holds libFuzzer dictionaries: lists of tokens (escape-sequence
   introducers, CSI/OSC/DCS/APC openers, sixel and kitty-graphics keys, OSC 66
-  text-sizing keys, wide and combining UTF-8) that libFuzzer splices into inputs, so a run does not have
+  text-sizing keys, OSC 5522 clipboard and OSC 5113 file-transfer keys, wide and
+  combining UTF-8) that libFuzzer splices into inputs, so a run does not have
   to rediscover `ESC [ ? 1 0 4 9 h` byte by byte. `xtask` passes
   `-dict=<repo>/fuzz/dict/<file>` to every `fuzz` and `fuzz-smoke` run (and so
   to the nightly job) for the targets that have one. `ansi_parser` and
   `terminal_state` share `ansi.dict`. `kitty_graphics_parse` uses
   `kitty_graphics.dict`, `osc99_parse` `osc99.dict`, `sixel_parse` `sixel.dict`,
-  `config_toml` `config_toml.dict` and `layout_toml` `layout_toml.dict`: their
-  own keys and values, taken from the kitty protocol specs,
+  `kitty_clipboard_parse` `kitty_clipboard.dict`, `file_transfer_wire`
+  `file_transfer.dict`, `config_toml` `config_toml.dict` and `layout_toml`
+  `layout_toml.dict`: their own keys and values, taken from the kitty protocol specs,
   `config_example.toml` and `Documents/LAYOUT_FORMAT.md`. The mapping is
-  `dictionary_file_name` in `xtask/src/fuzz/dictionary.rs`. Replay and corpus
-  merge do not use them. The
+  `dictionary_file_name` in `xtask/src/fuzz/dictionary.rs`. The structured
+  session targets (`kitty_clipboard_session`, `file_transfer_session`, `multicell_ops`) have none: their input is decoded,
+  not parsed. Replay and corpus merge do not use them. The
   repository is bound read-only at its real path inside the sandbox, so the
   file is visible there. A target with no mapping, or whose file is missing, runs
   without one.
@@ -164,17 +170,18 @@ cargo xtask fuzz-corpus pull                # fetch the persistent corpus
 cargo xtask fuzz-corpus push                # minimise, commit and publish it
 ```
 
-Short aliases exist: `fz`, `fs`, `fr`, `fcm`, `fl`.
+Short aliases exist: `fz`, `fs`, `fr`, `fcm`, `fl`, `fau`.
 
-| Subcommand               | What it does                                                                                                                                               |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fuzz <t> [--time SECS]` | Builds the target and fuzzes it for `--time` seconds (default 300). `--on-crash stop` (default) ends at the first finding.                                 |
-| `--on-crash keep-going`  | Fork mode (`-fork=<jobs>`, ignoring crashes, OOMs and timeouts): collects every finding as an artifact. `--jobs N` sets the workers; stop mode ignores it. |
-| `fuzz-smoke`             | Builds and fuzzes every target briefly in stop mode, prints a summary table, exits non-zero if any target failed.                                          |
-| `fuzz-replay`            | Lints and tests this crate, then runs every file in `seeds/<t>` and `regressions/<t>` once through its target, naming any file that fails. The CI gate.    |
-| `fuzz-cmin <t>`          | libFuzzer merge: rewrites `<corpus-root>/<t>` as a minimal corpus with the same coverage.                                                                  |
-| `fuzz-cmin --all`        | The same for every target; targets with no working corpus are skipped.                                                                                     |
-| `fuzz-corpus pull\|push` | Syncs the working corpus with the private corpus repository; see [Persistent corpus](#persistent-corpus).                                                  |
+| Subcommand               | What it does                                                                                                                                                                                                                                                                                           |
+|--------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `fuzz <t> [--time SECS]` | Builds the target and fuzzes it for `--time` seconds (default 300). `--on-crash stop` (default) ends at the first finding.                                                                                                                                                                             |
+| `--on-crash keep-going`  | Fork mode (`-fork=<jobs>`, ignoring crashes, OOMs and timeouts): collects every finding as an artifact. `--jobs N` sets the workers; stop mode ignores it.                                                                                                                                             |
+| `fuzz-smoke`             | Builds and fuzzes every target briefly in stop mode, prints a summary table, exits non-zero if any target failed.                                                                                                                                                                                      |
+| `fuzz-replay`            | Lints and tests this crate, then runs every file in `seeds/<t>` and `regressions/<t>` once through its target, naming any file that fails. The CI gate.                                                                                                                                                |
+| `fuzz-cmin <t>`          | libFuzzer merge: rewrites `<corpus-root>/<t>` as a minimal corpus with the same coverage.                                                                                                                                                                                                              |
+| `fuzz-cmin --all`        | The same for every target; targets with no working corpus are skipped.                                                                                                                                                                                                                                 |
+| `fuzz-corpus pull\|push` | Syncs the working corpus with the private corpus repository; see [Persistent corpus](#persistent-corpus).                                                                                                                                                                                              |
+| `fuzz-audit <base>`      | Advisory release gate: for each `.rs` file changed since `<base>` under the parser, handler, buffer and protocol paths, lists the targets that reach its crate and every `HostCapabilities` value a target sets closed. Exits 0; works without the fuzz shell. See the `freminal-fuzz-coverage` skill. |
 
 `fuzz-cmin` replaces the corpus by renaming, so an interrupted run is
 recoverable. It merges `<corpus-root>/<t>` into `<t>.cmin`, parks the original
@@ -332,6 +339,25 @@ and only the corpus and artifact directories bound read-write. Consequences:
   under `--sandbox none` (which the required CI replay uses). Do not "fix"
   its coverage gaps by forwarding raw bytes to it: that would make it as
   dangerous as `terminal_state` without the sandbox.
+- `file_transfer_session` writes files, so it runs under the sandbox by default.
+  It is hermetic like `terminal_state_host_media`: every path is inside a
+  private per-execution directory, its `root/` is the file-transfer home and is
+  checked to be so before anything runs (`set_file_transfer_home` falls back to
+  the real home for a path it cannot use, so the check is the guard), every
+  symbolic link the fixture makes points inside the directory, and every name
+  the harness can send (a file name, a link target, a receive path) leads
+  inside it too, except one receive path that does not exist and is only ever
+  read; a receive is approved only when every path it carries is inside it.
+  One execution in sixteen also builds a large fixture (a sparse 12 MiB file
+  and a directory of 1,200 entries), so the work and listing bounds can be
+  exceeded. The sandbox is the second line:
+  the target exists to find a confinement bug, and a confinement bug is a
+  write outside the fixture. Fuzzing it must use the default sandbox: pass
+  `--sandbox none` only in a disposable environment. The required CI replay
+  does run it with `--sandbox none` and writes into a real temp dir; that is
+  safe because the seeds and regressions are hermetic (every path they name is
+  inside the fixture, which the replay removes), not because the replay is
+  sandboxed.
 - `--sandbox none` runs on the host. Use it **only in disposable environments**
   (CI VMs, throwaway containers). Never on a workstation with data you care
   about. The bwrap sandbox is Linux-only, so on other platforms you must pass
@@ -440,7 +466,7 @@ and the job runs on a self-hosted machine, so only maintainer-controlled code ma
 reach it.
 
 **Time plan.** Each target's minutes come from [`nightly-plan.txt`](nightly-plan.txt)
-(98 minutes in total). Targets whose coverage was still growing get more time,
+(90 minutes in total). Targets whose coverage was still growing get more time,
 and plateaued ones get a short top-up run. Retune it after long runs: compare
 `cov` / `ft` growth over the last quarter of each target's run. A manual
 dispatch with `minutes_per_target` set gives every target that many minutes

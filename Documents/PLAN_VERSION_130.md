@@ -22,13 +22,13 @@ milestones that ship as point releases. This document is the overview: goal, tas
 reference specs, the compliance audit, the common-work analysis and the design decisions that
 span milestones. Each milestone's tasks live in their own document:
 
-| Milestone | Codename                                   | Tasks                                     | Plan document                                         | Status      |
-| --------- | ------------------------------------------ | ----------------------------------------- | ----------------------------------------------------- | ----------- |
-| v0.13.0   | Foundations, Safety & Small Conformance    | 126–132, 138–140, 147–151                 | `PLAN_VERSION_130_0.md` and `PLAN_VERSION_130_0_b.md` | Complete    |
-| v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159                          | `PLAN_VERSION_130_1.md`                               | Complete    |
-| v0.13.2   | Clipboard, Changelog & Website             | 19, 97, 160–179, 182–184                  | `PLAN_VERSION_130_2.md`                               | Complete    |
-| v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 102–104, 133, 141, 146, 185–188, 197, 205 | `PLAN_VERSION_130_3.md`                               | In progress |
-| v0.13.4   | Drag & Drop                                | 105, 142–145, 180, 181, 189–194, 199–203  | `PLAN_VERSION_130_4.md`                               | Planned     |
+| Milestone | Codename                                   | Tasks                                              | Plan document                                         | Status      |
+| --------- | ------------------------------------------ | -------------------------------------------------- | ----------------------------------------------------- | ----------- |
+| v0.13.0   | Foundations, Safety & Small Conformance    | 126–132, 138–140, 147–151                          | `PLAN_VERSION_130_0.md` and `PLAN_VERSION_130_0_b.md` | Complete    |
+| v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159                                   | `PLAN_VERSION_130_1.md`                               | Complete    |
+| v0.13.2   | Clipboard, Changelog & Website             | 19, 97, 160–179, 182–184                           | `PLAN_VERSION_130_2.md`                               | Complete    |
+| v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 102–104, 133, 141, 146, 185–188, 195, 197, 205     | `PLAN_VERSION_130_3.md`                               | In progress |
+| v0.13.4   | Drag & Drop                                | 105, 142–145, 180, 181, 189–194, 196, 199–203, 207 | `PLAN_VERSION_130_4.md`                               | Planned     |
 
 **Tiered decomposition.** Per `plan-decomposition`, a task carries a full subtask breakdown
 only once its milestone is activated. Every v0.13.0 task was decomposed and is complete.
@@ -83,7 +83,7 @@ re-decomposed at activation.
 | 163 | Output-Flood CPU Against Peers              | v0.13.2   | M     | Complete    | 156                                |
 | 133 | Shared Consent Prompt                       | v0.13.3   | M     | Complete    | None                               |
 | 104 | Kitty Text Sizing (OSC 66)                  | v0.13.3   | XL    | Complete    | 129, 134, 103                      |
-| 102 | Kitty File Transfer (OSC 5113)              | v0.13.3   | XL    | In progress | 129, 130, 133                      |
+| 102 | Kitty File Transfer (OSC 5113)              | v0.13.3   | XL    | Complete    | 129, 130, 133                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | v0.13.3   | XL    | Complete    | 129, 130, 133                      |
 | 105 | Kitty Drag & Drop (OSC 72)                  | v0.13.4   | XL    | Planned     | 102, 133; windowing DnD capability |
 | 186 | Kitty Program Status (OSC 7501)             | v0.13.3   | M     | Complete    | 129, 130, 131, 72                  |
@@ -95,12 +95,14 @@ re-decomposed at activation.
 | 192 | Kitty 1.0 Small Additions                   | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
 | 193 | Cluster and Block-Text Table Reclamation    | v0.13.4   | L     | Stub        | 104                                |
 | 194 | Pending-Wrap Cursor State                   | v0.13.4   | M     | Stub        | 104                                |
+| 195 | v0.13.3 Fuzz Coverage                       | v0.13.3   | L     | In progress | 102, 104, 146                      |
 | 197 | Pane Close Submits Typed Input              | v0.13.3   | S     | Complete    | None                               |
 | 199 | Wakeable PTY Reader                         | v0.13.4   | M     | Stub        | 197                                |
 | 200 | SGR Decoration Completion                   | v0.13.4   | L     | Stub        | 104, 140                           |
 | 201 | Program-Status Attention                    | v0.13.4   | M     | Stub        | 76, 186                            |
 | 202 | Kitty File Transmission Consent             | v0.13.4   | M     | Stub        | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words   | v0.13.4   | S     | Stub        | 104                                |
+| 207 | Wide-Glyph Integrity Across Buffer Ops      | v0.13.4   | L     | Stub        | 104, 195                           |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks

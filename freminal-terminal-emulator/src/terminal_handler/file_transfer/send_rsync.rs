@@ -30,6 +30,8 @@ use super::rsync::{DeltaApplier, DeltaStep, PendingDelta, RsyncError};
 #[cfg(unix)]
 use super::send::MIN_FT_RSYNC_BASIS_BYTES;
 use super::send::{ChunkEnd, Inflater, SendFile, file_error, file_status};
+#[cfg(any(test, feature = "test-utils"))]
+use super::work_meter::WorkMeter;
 
 /// The existing destination file an rsync transfer works from, as it stood
 /// when the transfer began.
@@ -47,11 +49,22 @@ use super::send::{ChunkEnd, Inflater, SendFile, file_error, file_status};
 /// which `std` offers on unix only. Elsewhere no file qualifies and this type
 /// has no value.
 #[cfg(unix)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RsyncBasis {
     path: PathBuf,
     identity: FileIdentity,
     len: u64,
+}
+
+#[cfg(unix)]
+impl std::fmt::Debug for RsyncBasis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RsyncBasis")
+            .field("path", &super::redacted::RedactedPath(&self.path))
+            .field("identity", &self.identity)
+            .field("len", &self.len)
+            .finish()
+    }
 }
 
 #[cfg(unix)]
@@ -154,6 +167,9 @@ pub(super) struct RsyncDelta {
     basis: File,
     /// The packet being applied, while some of it is left.
     pub(super) packet: Option<HeldPacket>,
+    /// Where the bytes the applier writes are counted.
+    #[cfg(any(test, feature = "test-utils"))]
+    work: WorkMeter,
 }
 
 impl std::fmt::Debug for RsyncDelta {
@@ -204,7 +220,17 @@ impl RsyncDelta {
             applier,
             basis: file,
             packet: None,
+            #[cfg(any(test, feature = "test-utils"))]
+            work: WorkMeter::default(),
         })
+    }
+
+    /// The delta, counting the bytes it writes into `work`.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub(super) fn with_work_meter(mut self, work: WorkMeter) -> Self {
+        self.work = work;
+        self
     }
 
     /// Apply one bounded step (about a megabyte of copying at most) of the
@@ -219,10 +245,15 @@ impl RsyncDelta {
                 .map(|_| ())
                 .map_err(|_| RsyncError::Io(std::io::ErrorKind::Other))
         };
-        match packet
+        #[cfg(any(test, feature = "test-utils"))]
+        let written_before = self.applier.written();
+        let stepped = packet
             .pending
-            .step(&mut self.applier, &mut self.basis, &mut sink)
-        {
+            .step(&mut self.applier, &mut self.basis, &mut sink);
+        #[cfg(any(test, feature = "test-utils"))]
+        self.work
+            .add_bytes(self.applier.written().saturating_sub(written_before));
+        match stepped {
             Ok(DeltaStep::More) => DeltaOutcome::Pending,
             Ok(DeltaStep::Done) => {
                 let end = packet.end;

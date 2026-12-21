@@ -1,0 +1,1275 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! The oracles: the rules the buffer is held to, checked after operations.
+//!
+//! Two kinds run. The **structure** oracles read the rows after every
+//! operation: the cursor, the row block marks, and that every text sizing
+//! block is whole. The **snapshot** oracles run the flatten the way a frame
+//! does and read what it produced: the extracted spans, the row epochs, and
+//! that the incremental flatten agrees with a full merge.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use freminal_buffer::{
+    buffer::Buffer,
+    cell::Cell,
+    row::{LineWidth, Row, RowBlocks},
+};
+use freminal_common::buffer_states::{
+    buffer_type::BufferType,
+    cluster_table::ClusterTable,
+    format_tag::FormatTag,
+    multicell_span::MulticellSpan,
+    row_number::RowNumber,
+    tchar::TChar,
+    text_sizing::{ExplicitWidth, MulticellGeometry, TextSizing},
+};
+
+/// Which of the flatten's vectors differed from the full merge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlattenVector {
+    /// The characters.
+    Chars,
+    /// The format tags.
+    Tags,
+    /// The row offsets.
+    RowOffsets,
+    /// The URL tag indices.
+    UrlTagIndices,
+    /// The column widths.
+    Widths,
+}
+
+/// What an oracle found wrong. Rows are indices into `Buffer::rows`, except
+/// where a variant says it is a window row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OracleFailure {
+    /// The cursor is below the last row.
+    CursorBelowRows { y: usize, rows: usize },
+    /// The cursor is more than one column past the right edge.
+    CursorPastWidth { x: usize, width: usize },
+    /// A row's block mark is lower than its cells need.
+    RowMarkBelowCells {
+        row: usize,
+        mark: RowBlocks,
+        needed: RowBlocks,
+    },
+    /// A wide glyph's filler cell is not right after a head.
+    OrphanFiller { row: usize, col: usize },
+    /// A wide glyph's head has no filler after it, though the row goes on or
+    /// has room for one.
+    HeadWithoutFiller { row: usize, col: usize },
+    /// A block cell's column offset reaches left of the row.
+    OffsetLeftOfRow { row: usize, col: usize },
+    /// A non-origin block cell has no origin cell that agrees with it.
+    OrphanCell { row: usize, col: usize },
+    /// A block reaches past the right edge of its row.
+    BlockPastRightEdge {
+        row: usize,
+        col: usize,
+        right_edge: usize,
+        width: usize,
+    },
+    /// A block reaches below the last retained row.
+    BlockPastBottom { row: usize, rows: usize },
+    /// A cell the block covers does not exist.
+    BlockCellMissing { row: usize, col: usize },
+    /// A cell the block covers is not that block's cell at that offset.
+    BlockCellDiffers { row: usize, col: usize },
+    /// A row of the block holds different text from the block's top row.
+    BlockTextDiffers { row: usize, col: usize },
+    /// A block's text names a cluster the table does not hold.
+    ClusterUnresolved { row: usize, col: usize },
+    /// The snapshot's block spans differ from the ones the rows' cells make.
+    SpansDiffer {
+        expected: usize,
+        actual: usize,
+        first_difference: Option<usize>,
+    },
+    /// The snapshot has a different number of row epochs than visible rows.
+    EpochCountDiffers { visible_rows: usize, epochs: usize },
+    /// A window row renders differently from the last snapshot but kept its
+    /// epoch, which would leave stale pixels on screen.
+    EpochUnderReported { window_row: usize },
+    /// The incremental flatten and the full merge disagree.
+    FlattenDiffers(FlattenVector),
+    /// Compaction changed what a row holds.
+    CompactionChangedRow { row: usize },
+}
+
+/// Why a block is not held to being whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Exemption {
+    /// The block's top rows have left the retained rows: scrollback eviction
+    /// drops the oldest rows, and the alternate screen drops top rows when it
+    /// shrinks, so the rows that remain are the lower part of the block.
+    TopRowsEvicted,
+    /// The block lies partly in the scrollback and partly on the screen.
+    /// Erasing and scrolling edit only the rows on the screen and never touch
+    /// history, so a block that crosses the boundary may be torn there.
+    StraddlesHistory,
+    /// A block of the same size and text was found in one of the two states
+    /// above earlier. Rows have no identity the oracle can read, and what is
+    /// left of such a block moves with the rows (a scroll down carries the
+    /// lower rows of a block whose top is gone away from the top of the
+    /// buffer, and scrolling carries a straddling block wholly into history),
+    /// so the block is followed by what it is.
+    AlreadyPartial,
+}
+
+/// Whether a block is held to being whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// Every cell of the block must exist.
+    Whole,
+    /// The block is not checked, for the stated reason.
+    Exempt(Exemption),
+}
+
+/// What a block is, for following a partial one as its rows move: its size
+/// and sizing (the geometry of its top-left cell), its text, and the column of
+/// its left edge.
+///
+/// Rows have no identity the oracle can read, so a remnant is followed by what
+/// it is. Scrolling moves rows vertically and never changes a column, so the
+/// column tells a remnant from a fresh block of the same size and text
+/// somewhere else. An exemption ends when no remnant with its signature is
+/// left; two blocks that agree in all four while a remnant exists stay
+/// indistinguishable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct BlockSignature {
+    geometry_bits: u32,
+    text: TChar,
+    column: usize,
+}
+
+/// What a window row held at the last snapshot.
+struct RowRender {
+    line_width: LineWidth,
+    cells: Vec<Cell>,
+}
+
+/// The visible window as the last snapshot saw it.
+struct WindowRender {
+    rows: Vec<RowRender>,
+    epochs: Arc<[u64]>,
+}
+
+/// Whether the wide glyph rule ([`OracleFailure::OrphanFiller`],
+/// [`OracleFailure::HeadWithoutFiller`]) is held to.
+///
+/// The rule is correct and unit-tested, but it catches wide-glyph splits that
+/// other `freminal-buffer` operations already made before this harness
+/// existed (an insert that starts inside a glyph, an erase that ends inside
+/// one, a trailing filler trimmed from a row, and similar). Those are being
+/// fixed separately, so the rule is skipped by default: holding to it now
+/// would fail on almost every input for reasons unrelated to what a given
+/// input exercises.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WideGlyphRule {
+    /// Every row is checked.
+    Checked,
+    /// No row is checked.
+    #[default]
+    Skipped,
+}
+
+/// Whether the lower rows of a block must exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LowerRows {
+    /// Every row of the block must be whole.
+    Required,
+    /// The block's top is in the scrollback, so its lower rows may have been
+    /// erased: erasing edits only the screen, and one operation can scroll a
+    /// block into history and erase what is still on screen before any check
+    /// sees it straddle. Only the lower rows go, so once a row has gone every
+    /// row below it must have gone too.
+    MayBeLost,
+}
+
+/// The rows of the block whose top-left cell is at (`row`, `col`): each holds
+/// the block's cells with its own offsets and the block's text, as `lower`
+/// says.
+fn check_block_rows(
+    (row, col): (usize, usize),
+    geometry: MulticellGeometry,
+    text: Option<TChar>,
+    rows: &[Row],
+    lower: LowerRows,
+) -> Result<(), OracleFailure> {
+    let may_lose_lower_rows = lower == LowerRows::MayBeLost;
+    let mut lost_from = None;
+    for block_row in 0..geometry.rows() {
+        let at = row + block_row;
+        let cells = rows[at].cells();
+        let mut present = 0;
+        for block_col in 0..geometry.columns() {
+            let (Ok(offset_x), Ok(offset_y)) = (u8::try_from(block_col), u8::try_from(block_row))
+            else {
+                continue;
+            };
+            let Some(cell) = cells.get(col + block_col) else {
+                if may_lose_lower_rows && block_row > 0 {
+                    continue;
+                }
+                return Err(OracleFailure::BlockCellMissing {
+                    row: at,
+                    col: col + block_col,
+                });
+            };
+            if cell.multicell() == geometry.with_offset(offset_x, offset_y) {
+                present += 1;
+            } else if !(may_lose_lower_rows && block_row > 0) {
+                return Err(OracleFailure::BlockCellDiffers {
+                    row: at,
+                    col: col + block_col,
+                });
+            }
+        }
+        if may_lose_lower_rows && block_row > 0 {
+            if present == 0 {
+                lost_from.get_or_insert(at);
+                continue;
+            }
+            if lost_from.is_some() || present != geometry.columns() {
+                return Err(OracleFailure::BlockCellDiffers { row: at, col });
+            }
+        }
+        if cells.get(col).map(|cell| *cell.tchar()) != text {
+            return Err(OracleFailure::BlockTextDiffers { row: at, col });
+        }
+    }
+    Ok(())
+}
+
+/// The oracles' memory between operations.
+#[derive(Default)]
+pub struct Oracles {
+    /// Whether the wide glyph rule is held to.
+    wide_glyphs: WideGlyphRule,
+    /// Every tall block seen in a state the buffer is documented to leave partial
+    /// ([`Exemption`]), by what it is.
+    /// Each screen keeps its own, since the rows of the one not showing are
+    /// not scanned and their remnants are still there.
+    partial: HashMap<BufferType, HashSet<BlockSignature>>,
+    /// The screen the check in progress is over.
+    screen: BufferType,
+    /// The partial blocks the check in progress has met; they replace
+    /// `partial` when it ends, so an exemption lasts only as long as a
+    /// remnant it excuses is still there.
+    observed: HashSet<BlockSignature>,
+    /// The window at the last snapshot, for the epoch rule.
+    previous: Option<WindowRender>,
+}
+
+/// Whether two cells render the same: role and text, and every format
+/// attribute a renderer draws. The tag's own position in a flat vector and a
+/// cell's width source are not drawn.
+fn cells_render_alike(a: &Cell, b: &Cell) -> bool {
+    a.role() == b.role() && a.tchar() == b.tchar() && tags_alike(a.tag(), b.tag())
+}
+
+fn tags_alike(a: &FormatTag, b: &FormatTag) -> bool {
+    a.colors == b.colors
+        && a.font_weight == b.font_weight
+        && a.font_decorations == b.font_decorations
+        && a.url == b.url
+        && a.blink == b.blink
+}
+
+/// The cells of `row` the flatten draws: all but the fillers.
+fn drawn_cells(row: &RowRender) -> Vec<&Cell> {
+    row.cells
+        .iter()
+        .filter(|cell| !cell.is_continuation())
+        .collect()
+}
+
+/// Whether two rows of stored cells render the same.
+///
+/// The flatten a frame draws from leaves out every filler cell that follows a
+/// wide glyph's head, so what is compared is the cells left once those are
+/// gone, a missing cell at the end standing for a blank: trailing blanks are
+/// trimmed from storage, and a row that lost its filler draws the same.
+fn rows_render_alike(a: &RowRender, b: &RowRender) -> bool {
+    if a.line_width != b.line_width {
+        return false;
+    }
+    let blank = Cell::blank_with_tag(FormatTag::default());
+    let (left, right) = (drawn_cells(a), drawn_cells(b));
+    let len = left.len().max(right.len());
+    (0..len).all(|col| {
+        cells_render_alike(
+            left.get(col).copied().unwrap_or(&blank),
+            right.get(col).copied().unwrap_or(&blank),
+        )
+    })
+}
+
+fn render_of(row: &Row) -> RowRender {
+    RowRender {
+        line_width: row.line_width,
+        cells: row.cells().to_vec(),
+    }
+}
+
+impl Oracles {
+    /// A fresh set of oracles, with no history.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A fresh set of oracles that also hold to the wide glyph rule as `rule`
+    /// says.
+    #[must_use]
+    pub fn with_wide_glyph_rule(rule: WideGlyphRule) -> Self {
+        Self {
+            wide_glyphs: rule,
+            ..Self::default()
+        }
+    }
+
+    /// Forget the blocks that were partial: after a reflow or a reset they
+    /// are erased or gone, and one that is left must be whole.
+    pub fn forget_rows(&mut self) {
+        self.partial.clear();
+        self.observed.clear();
+    }
+
+    /// The structure oracles, after one operation.
+    ///
+    /// # Errors
+    /// Returns the first rule the buffer breaks.
+    pub fn check_structure(&mut self, buffer: &Buffer) -> Result<(), OracleFailure> {
+        let rows = buffer.rows();
+        let width = buffer.terminal_width();
+        let cursor = buffer.cursor().pos;
+        if cursor.y >= rows.len() {
+            return Err(OracleFailure::CursorBelowRows {
+                y: cursor.y,
+                rows: rows.len(),
+            });
+        }
+        if cursor.x > width {
+            return Err(OracleFailure::CursorPastWidth { x: cursor.x, width });
+        }
+        let screen_start = rows.len().saturating_sub(buffer.terminal_height());
+        self.screen = buffer.kind();
+        self.check_rows(rows, screen_start, buffer.clusters())
+    }
+
+    /// The block and row mark rules over `rows`, whose screen starts at index
+    /// `screen_start` (the rows before it are scrollback).
+    ///
+    /// # Errors
+    /// Returns the first rule the rows break.
+    pub fn check_rows(
+        &mut self,
+        rows: &[Row],
+        screen_start: usize,
+        clusters: &ClusterTable,
+    ) -> Result<(), OracleFailure> {
+        self.observed.clear();
+        for (index, row) in rows.iter().enumerate() {
+            if row.is_evicted() {
+                continue;
+            }
+            let cells = row.cells();
+            let needed = RowBlocks::of_cells(cells);
+            if row.blocks() < needed {
+                return Err(OracleFailure::RowMarkBelowCells {
+                    row: index,
+                    mark: row.blocks(),
+                    needed,
+                });
+            }
+            if self.wide_glyphs == WideGlyphRule::Checked {
+                check_wide_glyphs(index, row)?;
+            }
+            for (col, cell) in cells.iter().enumerate() {
+                if let Some(geometry) = cell.multicell() {
+                    self.check_block_cell(rows, screen_start, clusters, (index, col), geometry)?;
+                }
+            }
+        }
+        // Every check scans every row a remnant can be on, so a signature not
+        // met above has no remnant left, and a fresh block like it is held to
+        // being whole again.
+        self.partial
+            .insert(self.screen, std::mem::take(&mut self.observed));
+        Ok(())
+    }
+
+    /// Whether the block `signature` of which a cell at index `row` is the
+    /// `dy`th row, and which is `block_rows` tall, is held to being whole.
+    fn standing(
+        &mut self,
+        screen_start: usize,
+        row: usize,
+        dy: usize,
+        block_rows: usize,
+        signature: BlockSignature,
+    ) -> Standing {
+        let exemption = match row.checked_sub(dy) {
+            None => Some(Exemption::TopRowsEvicted),
+            Some(origin_row)
+                if origin_row < screen_start && origin_row + block_rows > screen_start =>
+            {
+                Some(Exemption::StraddlesHistory)
+            }
+            Some(_)
+                if self
+                    .partial
+                    .get(&self.screen)
+                    .is_some_and(|set| set.contains(&signature)) =>
+            {
+                Some(Exemption::AlreadyPartial)
+            }
+            Some(_) => None,
+        };
+        match exemption {
+            Some(reason) => {
+                if block_rows > 1 {
+                    self.observed.insert(signature);
+                }
+                Standing::Exempt(reason)
+            }
+            None => Standing::Whole,
+        }
+    }
+
+    /// The rules for one block cell at `row`, `col`.
+    ///
+    /// The top-left cell checks the whole block (every cell exists, with the
+    /// block's fields and its own offset, inside the row width, and the same
+    /// text on every row); every other cell checks that its own top-left cell
+    /// agrees. Together they say that every block cell belongs to a block
+    /// whose cells all exist.
+    fn check_block_cell(
+        &mut self,
+        rows: &[Row],
+        screen_start: usize,
+        clusters: &ClusterTable,
+        (row, col): (usize, usize),
+        geometry: MulticellGeometry,
+    ) -> Result<(), OracleFailure> {
+        let (dx, dy) = (usize::from(geometry.dx()), usize::from(geometry.dy()));
+        let Some(origin_col) = col.checked_sub(dx) else {
+            return Err(OracleFailure::OffsetLeftOfRow { row, col });
+        };
+        // Every row of a block holds the block's text at its left edge.
+        let Some(text) = rows[row].cells().get(origin_col).map(|cell| *cell.tchar()) else {
+            return Err(OracleFailure::BlockCellMissing {
+                row,
+                col: origin_col,
+            });
+        };
+        let signature = BlockSignature {
+            geometry_bits: geometry
+                .with_offset(0, 0)
+                .map_or(0, MulticellGeometry::to_bits),
+            text,
+            column: origin_col,
+        };
+        if let Standing::Exempt(_) =
+            self.standing(screen_start, row, dy, geometry.rows(), signature)
+        {
+            return Ok(());
+        }
+        let origin_row = row - dy;
+        let Some(origin_cells) = rows
+            .get(origin_row)
+            .filter(|row| !row.is_evicted())
+            .map(Row::cells)
+        else {
+            return Ok(());
+        };
+
+        if dx != 0 || dy != 0 {
+            let agrees = origin_cells
+                .get(origin_col)
+                .and_then(Cell::multicell)
+                .is_some_and(|origin| Some(origin) == geometry.with_offset(0, 0));
+            return if agrees {
+                Ok(())
+            } else {
+                Err(OracleFailure::OrphanCell { row, col })
+            };
+        }
+
+        let width = rows[row].max_width();
+        let right_edge = col + geometry.columns();
+        if right_edge > width {
+            return Err(OracleFailure::BlockPastRightEdge {
+                row,
+                col,
+                right_edge,
+                width,
+            });
+        }
+        if row + geometry.rows() > rows.len() {
+            return Err(OracleFailure::BlockPastBottom {
+                row,
+                rows: rows.len(),
+            });
+        }
+        let text = Some(text);
+        let lower_rows = if row < screen_start {
+            LowerRows::MayBeLost
+        } else {
+            LowerRows::Required
+        };
+        check_block_rows((row, col), geometry, text, rows, lower_rows)?;
+        if let Some(TChar::Cluster(id)) = text
+            && clusters.get(id).is_none()
+        {
+            return Err(OracleFailure::ClusterUnresolved { row, col });
+        }
+        Ok(())
+    }
+
+    /// Everything the retained rows hold, for [`Self::check_rows_unchanged`].
+    #[must_use]
+    pub fn capture_rows(buffer: &Buffer) -> Vec<(Vec<Cell>, LineWidth)> {
+        buffer
+            .rows()
+            .iter()
+            .filter(|row| !row.is_evicted())
+            .map(|row| (row.cells().to_vec(), row.line_width))
+            .collect()
+    }
+
+    /// Compaction only changes how rows are stored: every row holds exactly
+    /// what it held before.
+    ///
+    /// # Errors
+    /// Returns the first row that changed.
+    pub fn check_rows_unchanged(
+        before: &[(Vec<Cell>, LineWidth)],
+        buffer: &Buffer,
+    ) -> Result<(), OracleFailure> {
+        first_changed_row(before, &Self::capture_rows(buffer)).map_or(Ok(()), |row| {
+            Err(OracleFailure::CompactionChangedRow { row })
+        })
+    }
+
+    /// The snapshot oracles: flatten the visible window the way a frame does
+    /// and check what comes out.
+    ///
+    /// # Errors
+    /// Returns the first rule the flatten breaks.
+    pub fn check_snapshot(&mut self, buffer: &mut Buffer) -> Result<(), OracleFailure> {
+        let (chars, tags, offsets, urls, widths) =
+            buffer.visible_as_tchars_and_tags_extended_arc(0, 0);
+        let epochs = buffer.visible_row_epochs(0, 0);
+        let spans = buffer.visible_multicell_spans(0, 0);
+
+        let (full_chars, full_tags, full_offsets, full_urls, full_widths) =
+            buffer.visible_as_tchars_tags_widths_full_merge(0);
+        let incremental = FlattenParts {
+            chars: &chars,
+            tags: &tags,
+            offsets: &offsets,
+            urls: &urls,
+            widths: &widths,
+        };
+        let full = FlattenParts {
+            chars: &full_chars,
+            tags: &full_tags,
+            offsets: &full_offsets,
+            urls: &full_urls,
+            widths: &full_widths,
+        };
+        if let Some(vector) = first_flatten_difference(&incremental, &full) {
+            return Err(OracleFailure::FlattenDiffers(vector));
+        }
+
+        let visible = buffer.visible_rows(0);
+        if epochs.len() != visible.len() {
+            return Err(OracleFailure::EpochCountDiffers {
+                visible_rows: visible.len(),
+                epochs: epochs.len(),
+            });
+        }
+
+        let first = buffer.rows().len().saturating_sub(visible.len());
+        let expected = spans_of_rows(visible, buffer.row_number_at(first));
+        if *spans != *expected {
+            return Err(OracleFailure::SpansDiffer {
+                expected: expected.len(),
+                actual: spans.len(),
+                first_difference: spans
+                    .iter()
+                    .zip(&expected)
+                    .position(|(actual, wanted)| actual != wanted),
+            });
+        }
+
+        let now: Vec<RowRender> = visible.iter().map(render_of).collect();
+        if let Some(previous) = &self.previous
+            && let Some(window_row) = first_under_reported(previous, &now, &epochs)
+        {
+            return Err(OracleFailure::EpochUnderReported { window_row });
+        }
+        self.previous = Some(WindowRender { rows: now, epochs });
+        Ok(())
+    }
+}
+
+/// The wide glyph rule for one row: every filler cell directly follows a head,
+/// and every head is directly followed by its filler. A head may be the last
+/// stored cell while the row has room for its filler, because storage trims
+/// trailing blanks and a filler is one; a head in the last column of the row
+/// has no room for one.
+fn check_wide_glyphs(index: usize, row: &Row) -> Result<(), OracleFailure> {
+    let cells = row.cells();
+    for (col, cell) in cells.iter().enumerate() {
+        if cell.is_continuation() && !col.checked_sub(1).is_some_and(|prev| cells[prev].is_head()) {
+            return Err(OracleFailure::OrphanFiller { row: index, col });
+        }
+        if cell.is_head() {
+            let has_filler = cells.get(col + 1).is_some_and(Cell::is_continuation);
+            let may_be_trimmed = col + 1 == cells.len() && col + 1 < row.max_width();
+            if !has_filler && !may_be_trimmed {
+                return Err(OracleFailure::HeadWithoutFiller { row: index, col });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The first window row that renders differently from the last snapshot and
+/// kept its epoch. Only windows of the same height are compared: a window
+/// that grew or shrank has no row-for-row correspondence.
+fn first_under_reported(
+    previous: &WindowRender,
+    now: &[RowRender],
+    epochs: &[u64],
+) -> Option<usize> {
+    if previous.rows.len() != now.len() {
+        return None;
+    }
+    previous
+        .rows
+        .iter()
+        .zip(now)
+        .enumerate()
+        .find(|(window_row, (before, after))| {
+            !rows_render_alike(before, after)
+                && previous.epochs.get(*window_row) == epochs.get(*window_row)
+        })
+        .map(|(window_row, _)| window_row)
+}
+
+/// The first row whose cells or line width differ between two captures, or
+/// the length of the shorter capture when their lengths differ.
+fn first_changed_row(
+    before: &[(Vec<Cell>, LineWidth)],
+    after: &[(Vec<Cell>, LineWidth)],
+) -> Option<usize> {
+    if before.len() != after.len() {
+        return Some(before.len().min(after.len()));
+    }
+    before.iter().zip(after).position(|(a, b)| a != b)
+}
+
+/// The vectors a flatten produces.
+struct FlattenParts<'a> {
+    chars: &'a [TChar],
+    tags: &'a [FormatTag],
+    offsets: &'a [usize],
+    urls: &'a [usize],
+    widths: &'a [u8],
+}
+
+/// The first vector in which two flattens differ.
+fn first_flatten_difference(a: &FlattenParts<'_>, b: &FlattenParts<'_>) -> Option<FlattenVector> {
+    if a.chars != b.chars {
+        Some(FlattenVector::Chars)
+    } else if a.tags != b.tags {
+        Some(FlattenVector::Tags)
+    } else if a.offsets != b.offsets {
+        Some(FlattenVector::RowOffsets)
+    } else if a.urls != b.urls {
+        Some(FlattenVector::UrlTagIndices)
+    } else if a.widths != b.widths {
+        Some(FlattenVector::Widths)
+    } else {
+        None
+    }
+}
+
+/// The spans the visible rows' cells make, the first row being numbered
+/// `first`: one for the top-left column of a block on every row it covers, in
+/// row then column order.
+fn spans_of_rows(visible: &[Row], first: RowNumber) -> Vec<MulticellSpan> {
+    let mut spans = Vec::new();
+    for (offset, row) in visible.iter().enumerate() {
+        let number = first.saturating_add(offset);
+        for (col, cell) in row.cells().iter().enumerate() {
+            let Some(geometry) = cell.multicell().filter(|g| g.dx() == 0) else {
+                continue;
+            };
+            spans.push(MulticellSpan {
+                row: number,
+                col,
+                columns: u8::try_from(geometry.columns()).unwrap_or(u8::MAX),
+                dy: geometry.dy(),
+                sizing: TextSizing {
+                    scale: geometry.scale(),
+                    width: ExplicitWidth::new(geometry.width()).unwrap_or_default(),
+                    fractional: geometry.fractional(),
+                    vertical: geometry.vertical(),
+                    horizontal: geometry.horizontal(),
+                },
+                text: *cell.tchar(),
+            });
+        }
+    }
+    spans
+}
+
+#[cfg(test)]
+mod tests {
+    use freminal_buffer::row::{RowJoin, RowOrigin};
+    use freminal_common::buffer_states::{
+        cell_width::WidthSource,
+        text_sizing::{TextScale, TextSizing},
+    };
+
+    use super::*;
+
+    static ONE: [TChar; 1] = [TChar::Ascii(b'a')];
+    static TWO: [TChar; 1] = [TChar::Ascii(b'b')];
+
+    fn sizing(scale: u32, width: u32) -> TextSizing {
+        TextSizing {
+            scale: TextScale::clamped(scale),
+            width: ExplicitWidth::clamped(width),
+            ..TextSizing::default()
+        }
+    }
+
+    /// The block cell at (`dx`, `dy`) of a block with `sizing` and natural or
+    /// explicit `width`, holding `text` when it is a left-edge cell.
+    fn block_cell(sizing: TextSizing, width: u8, dx: u8, dy: u8, text: TChar) -> Cell {
+        let geometry = MulticellGeometry::origin(sizing, width)
+            .and_then(|origin| origin.with_offset(dx, dy))
+            .expect("a valid offset");
+        Cell::new_multicell(
+            if dx == 0 { text } else { TChar::Space },
+            FormatTag::default(),
+            geometry,
+            WidthSource::Natural,
+        )
+    }
+
+    /// One row of a block: its `columns` cells at `col`.
+    fn block_row(sizing: TextSizing, width: u8, dy: u8, text: TChar, col: usize) -> Vec<Cell> {
+        let columns = u8::try_from(usize::from(sizing.scale.get()) * usize::from(width))
+            .expect("a small block");
+        let mut cells: Vec<Cell> = (0..col)
+            .map(|_| Cell::blank_with_tag(FormatTag::default()))
+            .collect();
+        cells.extend((0..columns).map(|dx| block_cell(sizing, width, dx, dy, text)));
+        cells
+    }
+
+    fn row_of(cells: Vec<Cell>) -> Row {
+        Row::from_cells(20, RowOrigin::HardBreak, RowJoin::NewLogicalLine, cells)
+    }
+
+    /// A whole 2-row block (2 columns by 2 rows) at column 3 of rows 1 and 2.
+    fn whole_block_rows() -> Vec<Row> {
+        let block = sizing(2, 0);
+        let text = TChar::Ascii(b'a');
+        vec![
+            row_of(Vec::new()),
+            row_of(block_row(block, 1, 0, text, 3)),
+            row_of(block_row(block, 1, 1, text, 3)),
+            row_of(Vec::new()),
+        ]
+    }
+
+    fn check(rows: &[Row], screen_start: usize) -> Result<(), OracleFailure> {
+        Oracles::new().check_rows(rows, screen_start, &ClusterTable::new())
+    }
+
+    fn wide_cells(shape: &str) -> Vec<Cell> {
+        shape
+            .chars()
+            .map(|c| match c {
+                'W' => Cell::new(
+                    TChar::from('\u{4e2d}'),
+                    FormatTag::default(),
+                    freminal_common::buffer_states::cell_width::CellWidth::Double,
+                    WidthSource::Natural,
+                ),
+                '~' => Cell::wide_continuation(),
+                _ => Cell::new(
+                    TChar::Ascii(b'x'),
+                    FormatTag::default(),
+                    freminal_common::buffer_states::cell_width::CellWidth::Single,
+                    WidthSource::Natural,
+                ),
+            })
+            .collect()
+    }
+
+    fn wide_check(shape: &str) -> Result<(), OracleFailure> {
+        check_wide_glyphs(0, &row_of(wide_cells(shape)))
+    }
+
+    #[test]
+    fn a_filler_after_its_head_passes_and_a_trimmed_filler_does_too() {
+        assert_eq!(wide_check("xW~x"), Ok(()));
+        // The filler is a trailing blank, which storage trims.
+        assert_eq!(wide_check("xW"), Ok(()));
+    }
+
+    #[test]
+    fn a_filler_with_no_head_before_it_is_an_orphan() {
+        assert_eq!(
+            wide_check("~Wx"),
+            Err(OracleFailure::OrphanFiller { row: 0, col: 0 })
+        );
+        assert_eq!(
+            wide_check("x~"),
+            Err(OracleFailure::OrphanFiller { row: 0, col: 1 })
+        );
+    }
+
+    #[test]
+    fn a_head_followed_by_another_cell_is_missing_its_filler() {
+        assert_eq!(
+            wide_check("Wx"),
+            Err(OracleFailure::HeadWithoutFiller { row: 0, col: 0 })
+        );
+    }
+
+    #[test]
+    fn the_wide_glyph_rule_is_held_to_only_when_asked() {
+        let rows = vec![row_of(wide_cells("~Wx"))];
+        let clusters = ClusterTable::new();
+        assert_eq!(Oracles::new().check_rows(&rows, 0, &clusters), Ok(()));
+        assert_eq!(
+            Oracles::with_wide_glyph_rule(WideGlyphRule::Checked).check_rows(&rows, 0, &clusters),
+            Err(OracleFailure::OrphanFiller { row: 0, col: 0 })
+        );
+    }
+
+    #[test]
+    fn a_head_in_the_last_column_has_no_room_for_a_filler() {
+        // The test rows are 20 columns wide.
+        let shape = format!("{}W", "x".repeat(19));
+        assert_eq!(
+            wide_check(&shape),
+            Err(OracleFailure::HeadWithoutFiller { row: 0, col: 19 })
+        );
+    }
+
+    #[test]
+    fn a_whole_block_passes() {
+        assert_eq!(check(&whole_block_rows(), 0), Ok(()));
+    }
+
+    /// A whole 3-row block (3 columns by 3 rows) at column 3 of rows 1 to 3,
+    /// with the rows listed in `lost` replaced by blank rows.
+    fn three_row_block_rows(lost: &[usize]) -> Vec<Row> {
+        let block = sizing(3, 0);
+        let text = TChar::Ascii(b'a');
+        let mut rows = vec![row_of(Vec::new())];
+        for dy in 0..3u8 {
+            let at = 1 + usize::from(dy);
+            rows.push(if lost.contains(&at) {
+                row_of(Vec::new())
+            } else {
+                row_of(block_row(block, 1, dy, text, 3))
+            });
+        }
+        rows.push(row_of(Vec::new()));
+        rows
+    }
+
+    #[test]
+    fn a_block_in_history_may_have_lost_its_lower_rows() {
+        // The screen starts below the block, so all of it is in the scrollback.
+        assert_eq!(check(&three_row_block_rows(&[3]), 4), Ok(()));
+        assert_eq!(check(&three_row_block_rows(&[2, 3]), 4), Ok(()));
+    }
+
+    #[test]
+    fn a_block_in_history_cannot_have_a_row_back_below_a_lost_one() {
+        assert_eq!(
+            check(&three_row_block_rows(&[2]), 4),
+            Err(OracleFailure::BlockCellDiffers { row: 3, col: 3 })
+        );
+    }
+
+    #[test]
+    fn a_block_wholly_on_the_screen_cannot_lose_a_lower_row() {
+        assert_eq!(
+            check(&three_row_block_rows(&[3]), 0),
+            Err(OracleFailure::BlockCellMissing { row: 3, col: 3 })
+        );
+    }
+
+    #[test]
+    fn a_missing_cell_of_a_block_is_reported() {
+        let mut rows = whole_block_rows();
+        // The right half of the top row is gone.
+        let mut cells = rows[1].cells().to_vec();
+        cells.truncate(4);
+        rows[1] = row_of(cells);
+        assert_eq!(
+            check(&rows, 0),
+            Err(OracleFailure::BlockCellMissing { row: 1, col: 4 })
+        );
+    }
+
+    #[test]
+    fn a_cell_with_another_blocks_fields_is_reported() {
+        let mut rows = whole_block_rows();
+        let other = sizing(3, 0);
+        let mut cells = rows[2].cells().to_vec();
+        cells[4] = block_cell(other, 1, 1, 1, TChar::Ascii(b'a'));
+        rows[2] = row_of(cells);
+        assert_eq!(
+            check(&rows, 0),
+            Err(OracleFailure::BlockCellDiffers { row: 2, col: 4 })
+        );
+    }
+
+    #[test]
+    fn a_lower_row_holding_other_text_is_reported() {
+        let mut rows = whole_block_rows();
+        rows[2] = row_of(block_row(sizing(2, 0), 1, 1, TChar::Ascii(b'b'), 3));
+        assert_eq!(
+            check(&rows, 0),
+            Err(OracleFailure::BlockTextDiffers { row: 2, col: 3 })
+        );
+    }
+
+    #[test]
+    fn a_lower_row_without_its_top_row_is_an_orphan() {
+        let mut rows = whole_block_rows();
+        rows[1] = row_of(Vec::new());
+        assert_eq!(
+            check(&rows, 0),
+            Err(OracleFailure::OrphanCell { row: 2, col: 3 })
+        );
+    }
+
+    #[test]
+    fn a_block_past_the_right_edge_or_the_bottom_is_reported() {
+        let block = sizing(2, 0);
+        let text = TChar::Ascii(b'a');
+        let mut at_the_edge = Row::from_cells(
+            4,
+            RowOrigin::HardBreak,
+            RowJoin::NewLogicalLine,
+            block_row(block, 1, 0, text, 3),
+        );
+        at_the_edge.set_max_width(4);
+        let rows = vec![at_the_edge, row_of(block_row(block, 1, 1, text, 3))];
+        assert_eq!(
+            check(&rows, 0),
+            Err(OracleFailure::BlockPastRightEdge {
+                row: 0,
+                col: 3,
+                right_edge: 5,
+                width: 4
+            })
+        );
+
+        let rows = vec![row_of(block_row(block, 1, 0, text, 3))];
+        assert_eq!(
+            check(&rows, 0),
+            Err(OracleFailure::BlockPastBottom { row: 0, rows: 1 })
+        );
+    }
+
+    #[test]
+    fn a_row_mark_below_what_its_cells_need_is_reported() {
+        let mut rows = whole_block_rows();
+        rows[1] = Row::from_cells_marked(
+            20,
+            RowOrigin::HardBreak,
+            RowJoin::NewLogicalLine,
+            block_row(sizing(2, 0), 1, 0, TChar::Ascii(b'a'), 3),
+            RowBlocks::Absent,
+        );
+        assert_eq!(
+            check(&rows, 0),
+            Err(OracleFailure::RowMarkBelowCells {
+                row: 1,
+                mark: RowBlocks::Absent,
+                needed: RowBlocks::Tall
+            })
+        );
+    }
+
+    #[test]
+    fn a_block_text_naming_a_cluster_the_table_lacks_is_reported() {
+        // An id the table never issued.
+        let unissued = TChar::Cluster(freminal_common::buffer_states::tchar::ClusterId::from_raw(
+            7,
+        ));
+        let block = sizing(1, 3);
+        let rows = vec![row_of(block_row(block, 3, 0, unissued, 0))];
+        assert_eq!(
+            check(&rows, 0),
+            Err(OracleFailure::ClusterUnresolved { row: 0, col: 0 })
+        );
+    }
+
+    #[test]
+    fn the_lower_rows_of_a_block_whose_top_rows_are_gone_are_not_checked() {
+        // Scrollback eviction took the rows up to the block's top; what is left starts at the block's
+        // second row.
+        let mut rows = whole_block_rows();
+        rows.drain(..2);
+        assert_eq!(check(&rows, 0), Ok(()));
+    }
+
+    #[test]
+    fn a_torn_block_across_the_history_boundary_stays_unchecked_once_in_history() {
+        // The block's top row is the last row of history and its lower row is
+        // on the screen, where an erase blanked it.
+        let mut rows = whole_block_rows();
+        rows[2] = row_of(Vec::new());
+        let mut oracles = Oracles::new();
+        let clusters = ClusterTable::new();
+        assert_eq!(oracles.check_rows(&rows, 2, &clusters), Ok(()));
+        // After more output the whole block is in history and still torn.
+        assert_eq!(oracles.check_rows(&rows, 3, &clusters), Ok(()));
+        // The same shape is allowed without having seen the block straddle:
+        // one operation can do both.
+        assert_eq!(Oracles::new().check_rows(&rows, 3, &clusters), Ok(()));
+    }
+
+    #[test]
+    fn a_partial_block_is_followed_by_what_it_is_not_where_it_is() {
+        let mut oracles = Oracles::new();
+        let clusters = ClusterTable::new();
+        let mut rows = whole_block_rows();
+        rows.drain(..2);
+        assert_eq!(oracles.check_rows(&rows, 0, &clusters), Ok(()));
+        // A scroll down carries the remnant away from the top.
+        rows.insert(0, row_of(Vec::new()));
+        assert_eq!(oracles.check_rows(&rows, 0, &clusters), Ok(()));
+        // Another block of a different size is not excused by it.
+        let other = sizing(3, 0);
+        let text = TChar::Ascii(b'a');
+        let torn = vec![
+            row_of(Vec::new()),
+            row_of(block_row(other, 1, 1, text, 3)),
+            row_of(block_row(other, 1, 2, text, 3)),
+        ];
+        assert_eq!(
+            oracles.check_rows(&torn, 0, &clusters),
+            Err(OracleFailure::OrphanCell { row: 1, col: 3 })
+        );
+    }
+
+    #[test]
+    fn a_block_of_the_same_size_and_text_elsewhere_is_still_held_to_being_whole() {
+        let mut oracles = Oracles::new();
+        let clusters = ClusterTable::new();
+        // The remnant: the lower row of a block at column 3 whose top is gone.
+        let mut rows = whole_block_rows();
+        rows.drain(..2);
+        assert_eq!(oracles.check_rows(&rows, 0, &clusters), Ok(()));
+        // A fresh block of the same size and text at column 8, wholly on the
+        // screen, with its lower row erased.
+        let block = sizing(2, 0);
+        let text = TChar::Ascii(b'a');
+        let torn = vec![row_of(block_row(block, 1, 0, text, 8)), row_of(Vec::new())];
+        assert_eq!(
+            oracles.check_rows(&torn, 0, &clusters),
+            Err(OracleFailure::BlockCellMissing { row: 1, col: 8 })
+        );
+    }
+
+    #[test]
+    fn a_remnant_on_the_primary_screen_stays_excused_across_the_alternate_screen() {
+        let mut oracles = Oracles::new();
+        let clusters = ClusterTable::new();
+        let mut rows = whole_block_rows();
+        rows.drain(..2);
+        assert_eq!(oracles.check_rows(&rows, 0, &clusters), Ok(()));
+        // The alternate screen is up: the primary rows are not scanned.
+        oracles.screen = BufferType::Alternate;
+        assert_eq!(
+            oracles.check_rows(&[row_of(Vec::new())], 0, &clusters),
+            Ok(())
+        );
+        // Back on the primary screen the remnant has scrolled down a row, so
+        // only the memory of it excuses it: its top row is no longer gone.
+        oracles.screen = BufferType::Primary;
+        let mut scrolled = vec![row_of(Vec::new())];
+        scrolled.extend(rows);
+        assert_eq!(oracles.check_rows(&scrolled, 0, &clusters), Ok(()));
+    }
+
+    #[test]
+    fn an_exemption_ends_once_its_remnant_is_gone() {
+        let mut oracles = Oracles::new();
+        let clusters = ClusterTable::new();
+        let mut rows = whole_block_rows();
+        rows.drain(..2);
+        assert_eq!(oracles.check_rows(&rows, 0, &clusters), Ok(()));
+        // The remnant still exists on a later check and is still excused.
+        assert_eq!(oracles.check_rows(&rows, 0, &clusters), Ok(()));
+        // The remnant is gone.
+        assert_eq!(
+            oracles.check_rows(&[row_of(Vec::new())], 0, &clusters),
+            Ok(())
+        );
+        // A fresh block with the same signature, its lower row missing.
+        let block = sizing(2, 0);
+        let text = TChar::Ascii(b'a');
+        let torn = vec![row_of(block_row(block, 1, 0, text, 3)), row_of(Vec::new())];
+        assert_eq!(
+            oracles.check_rows(&torn, 0, &clusters),
+            Err(OracleFailure::BlockCellMissing { row: 1, col: 3 })
+        );
+    }
+
+    #[test]
+    fn spans_follow_the_left_edge_cell_of_every_row_of_a_block() {
+        let rows = whole_block_rows();
+        let spans = spans_of_rows(&rows, RowNumber::new(10));
+        let seen: Vec<(u64, usize, u8, u8)> = spans
+            .iter()
+            .map(|span| (span.row.get(), span.col, span.columns, span.dy))
+            .collect();
+        assert_eq!(seen, vec![(11, 3, 2, 0), (12, 3, 2, 1)]);
+        assert!(spans.iter().all(|span| span.text == TChar::Ascii(b'a')));
+    }
+
+    #[test]
+    fn a_row_that_changed_but_kept_its_epoch_is_under_reported() {
+        let blank = || RowRender {
+            line_width: LineWidth::Normal,
+            cells: Vec::new(),
+        };
+        let drawn = || RowRender {
+            line_width: LineWidth::Normal,
+            cells: vec![Cell::new(
+                TChar::Ascii(b'x'),
+                FormatTag::default(),
+                freminal_common::buffer_states::cell_width::CellWidth::Single,
+                WidthSource::Natural,
+            )],
+        };
+        let previous = WindowRender {
+            rows: vec![blank(), blank()],
+            epochs: Arc::from([1, 2]),
+        };
+        let now = vec![blank(), drawn()];
+        assert_eq!(first_under_reported(&previous, &now, &[1, 2]), Some(1));
+        assert_eq!(first_under_reported(&previous, &now, &[1, 9]), None);
+        // A window of another height has no row to compare.
+        assert_eq!(first_under_reported(&previous, &now[..1], &[1]), None);
+        // An unchanged row may keep its epoch.
+        assert_eq!(
+            first_under_reported(&previous, &[blank(), blank()], &[1, 2]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_filler_without_its_head_is_not_drawn() {
+        // The flatten drops a filler cell wherever it is, so a row that has
+        // one in front of its text draws the same as one without.
+        let text = Cell::new(
+            TChar::Ascii(b'x'),
+            FormatTag::default(),
+            freminal_common::buffer_states::cell_width::CellWidth::Single,
+            WidthSource::Natural,
+        );
+        let orphan = RowRender {
+            line_width: LineWidth::Normal,
+            cells: vec![Cell::wide_continuation(), text.clone()],
+        };
+        let plain = RowRender {
+            line_width: LineWidth::Normal,
+            cells: vec![text],
+        };
+        assert!(rows_render_alike(&orphan, &plain));
+    }
+
+    #[test]
+    fn a_lost_wide_glyph_filler_draws_the_same() {
+        let head = Cell::new(
+            TChar::from('\u{4e2d}'),
+            FormatTag::default(),
+            freminal_common::buffer_states::cell_width::CellWidth::Double,
+            WidthSource::Natural,
+        );
+        let with_filler = RowRender {
+            line_width: LineWidth::Normal,
+            cells: vec![head.clone(), Cell::wide_continuation()],
+        };
+        let without = RowRender {
+            line_width: LineWidth::Normal,
+            cells: vec![head],
+        };
+        assert!(rows_render_alike(&with_filler, &without));
+        let other_line = RowRender {
+            line_width: LineWidth::DoubleWidth,
+            cells: vec![without.cells[0].clone()],
+        };
+        assert!(!rows_render_alike(&with_filler, &other_line));
+    }
+
+    #[test]
+    fn flatten_differences_name_the_vector() {
+        let parts = |chars: &'static [TChar], widths: &'static [u8]| FlattenParts {
+            chars,
+            tags: &[],
+            offsets: &[0],
+            urls: &[],
+            widths,
+        };
+        assert_eq!(
+            first_flatten_difference(&parts(&ONE, &[1]), &parts(&ONE, &[1])),
+            None
+        );
+        assert_eq!(
+            first_flatten_difference(&parts(&ONE, &[1]), &parts(&TWO, &[1])),
+            Some(FlattenVector::Chars)
+        );
+        assert_eq!(
+            first_flatten_difference(&parts(&ONE, &[1]), &parts(&ONE, &[2])),
+            Some(FlattenVector::Widths)
+        );
+    }
+
+    #[test]
+    fn a_compaction_that_changed_a_row_names_it() {
+        let cells = |c: u8| {
+            vec![Cell::new(
+                TChar::Ascii(c),
+                FormatTag::default(),
+                freminal_common::buffer_states::cell_width::CellWidth::Single,
+                WidthSource::Natural,
+            )]
+        };
+        let before = vec![
+            (cells(b'a'), LineWidth::Normal),
+            (cells(b'b'), LineWidth::Normal),
+        ];
+        assert_eq!(first_changed_row(&before, &before.clone()), None);
+        let mut after = before.clone();
+        after[1] = (cells(b'c'), LineWidth::Normal);
+        assert_eq!(first_changed_row(&before, &after), Some(1));
+        assert_eq!(first_changed_row(&before, &after[..1]), Some(1));
+    }
+}

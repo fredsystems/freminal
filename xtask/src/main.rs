@@ -359,6 +359,16 @@ enum Command {
     #[command(visible_alias = "fcr")]
     FuzzCorpus(fuzz::FuzzCorpusArgs),
 
+    /// Report which fuzz targets reach the code a change touched (advisory)
+    ///
+    /// Compares `<BASE>...HEAD` and, for each changed `.rs` file under the
+    /// parser, handler, buffer and protocol paths, lists the fuzz targets whose
+    /// sources import its crate, then every `HostCapabilities` value a target
+    /// sets to a closed variant. A release gate: ask whether each changed file
+    /// is reachable. Always exits 0 unless git fails; works on stable.
+    #[command(visible_alias = "fau")]
+    FuzzAudit(fuzz::FuzzAuditArgs),
+
     /// Summarise downloaded nightly fuzz logs as markdown
     ///
     /// Takes one or more `gh run view <id> --log` outputs and prints, per run
@@ -460,6 +470,7 @@ impl Command {
             Self::FuzzReplay(args) => fuzz::fuzz_replay(&args),
             Self::FuzzCmin(args) => fuzz::fuzz_cmin(&args),
             Self::FuzzCorpus(args) => fuzz::fuzz_corpus(&args),
+            Self::FuzzAudit(args) => fuzz::fuzz_audit(&args),
             Self::FuzzReport(args) => fuzz::fuzz_report(&args),
             Self::Changelog { action } => changelog::run(action),
             Self::Vt { action } => vt::run(&action),

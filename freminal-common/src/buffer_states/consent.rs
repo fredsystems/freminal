@@ -8,7 +8,7 @@
 //! What a program in a pane asks permission for, how the request is bounded,
 //! and how the user answered.
 
-use std::fmt::Write;
+use std::fmt::{self, Write};
 use std::ops::RangeInclusive;
 
 use super::file_transfer::MAX_FT_PATH_BYTES;
@@ -117,8 +117,17 @@ pub enum SessionChoice {
 /// Text a program supplied, shown to the user as the program's claim: control and
 /// format characters are removed and the length is capped when it is built, so
 /// nothing later has to remember to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` prints only the length: the text is whatever the program chose, and
+/// a log line must not carry it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ClaimedText(String);
+
+impl fmt::Debug for ClaimedText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ClaimedText(<{} bytes>)", self.0.len())
+    }
+}
 
 impl ClaimedText {
     /// A program-supplied name: sanitised and capped at
@@ -172,10 +181,19 @@ pub enum PathFit {
 /// [`PathFit::Cut`]: the text is the escaped form up to the cap (never inside
 /// a character or an escape) followed by `…`, and the caller must not treat
 /// the path as shown in full.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` prints only the length and the fit: the path is whatever the program
+/// chose, and a log line must not carry it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ShownPath {
     text: String,
     fit: PathFit,
+}
+
+impl fmt::Debug for ShownPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ShownPath(<{} bytes>, {:?})", self.text.len(), self.fit)
+    }
 }
 
 impl ShownPath {
@@ -532,6 +550,50 @@ pub enum ConsentAnswer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claimed_text_debug_prints_only_the_length() {
+        let text = ClaimedText::name("SECRET-MARKER-xyz");
+        assert_eq!(format!("{text:?}"), "ClaimedText(<17 bytes>)");
+    }
+
+    #[test]
+    fn a_marker_never_reaches_the_debug_output_of_a_consent_request() {
+        let marker = "SECRET-MARKER-xyz";
+        let clipboard = ConsentProtocol::clipboard(
+            ClipboardOperation::Read,
+            ClipboardLocation::Clipboard,
+            Some(marker),
+        );
+        let text = format!("{clipboard:?}");
+        assert!(!text.contains("MARKER"), "{text}");
+        assert!(!text.contains("xyz"), "{text}");
+    }
+
+    #[test]
+    fn a_marker_path_never_reaches_the_debug_output_of_a_file_receive() {
+        let marker = "/SECRET-MARKER-xyz/file";
+        let receive = ConsentProtocol::file_receive([marker]);
+        let linked = ConsentProtocol::file_receive_requested([RequestedPath::new(
+            marker,
+            RequestedKind::File,
+        )
+        .reached_through_link("/LINK-MARKER-xyz")]);
+        let paths = RequestedPaths::new([(marker, RequestedKind::File)]);
+        for text in [
+            format!("{receive:?}"),
+            format!("{linked:?}"),
+            format!("{paths:?}"),
+            format!("{:?}", ShownPath::new(marker)),
+        ] {
+            assert!(!text.contains("MARKER"), "{text}");
+            assert!(!text.contains("xyz"), "{text}");
+        }
+        assert_eq!(
+            format!("{:?}", ShownPath::new("abc")),
+            "ShownPath(<3 bytes>, Whole)"
+        );
+    }
 
     #[test]
     fn a_path_exactly_at_the_cap_is_kept_whole() {

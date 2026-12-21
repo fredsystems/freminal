@@ -493,7 +493,6 @@ impl Signature {
 }
 
 /// Accumulates a signature fed in pieces of any size.
-#[derive(Debug)]
 pub struct SignatureParser {
     cap: u64,
     consumed: u64,
@@ -501,6 +500,18 @@ pub struct SignatureParser {
     /// The record being assembled: the header, then each entry.
     record: Vec<u8>,
     entries: Vec<BlockEntry>,
+}
+
+impl std::fmt::Debug for SignatureParser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignatureParser")
+            .field("cap", &self.cap)
+            .field("consumed", &self.consumed)
+            .field("block_size", &self.block_size)
+            .field("record", &super::redacted::RedactedBytes(&self.record))
+            .field("entries", &self.entries.len())
+            .finish()
+    }
 }
 
 impl Default for SignatureParser {
@@ -1104,6 +1115,16 @@ impl DeltaApplier {
         }
     }
 
+    /// How many bytes the applier has written so far: copied from the basis
+    /// plus the literal payload.
+    ///
+    /// Compiled only for tests: it is the work the send session counts.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub const fn written(&self) -> u64 {
+        self.copied.saturating_add(self.literal)
+    }
+
     /// Feed `bytes` completely, resuming paused copies, for a caller that does
     /// not pace its work.
     ///
@@ -1282,11 +1303,19 @@ pub enum DeltaStep {
 /// much of its input it used. A caller that must not spend more than that at
 /// once keeps the piece here and calls [`Self::step`] again later, so the
 /// unused bytes are fed again and a paused copy resumes.
-#[derive(Debug)]
 pub struct PendingDelta {
     bytes: Vec<u8>,
     /// How many bytes of `bytes` the applier has used.
     used: usize,
+}
+
+impl std::fmt::Debug for PendingDelta {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingDelta")
+            .field("bytes", &super::redacted::RedactedBytes(&self.bytes))
+            .field("used", &self.used)
+            .finish()
+    }
 }
 
 impl PendingDelta {

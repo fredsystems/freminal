@@ -12,6 +12,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use freminal_common::buffer_states::file_transfer::{FtError, SafeString};
@@ -48,7 +49,7 @@ impl CommitFailures {
 
 /// What the first step of a commit left on disk, which the later steps work
 /// from.
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Landed {
     /// Every entry that exists now: committed files, directories, and links
     /// still to be made. Symlinks name their targets from here.
@@ -61,6 +62,18 @@ struct Landed {
     symlinks: Vec<(Placement, LinkSource)>,
     /// Directories this session made, for their metadata.
     directories: Vec<Placement>,
+}
+
+impl fmt::Debug for Landed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Landed")
+            .field("places", &self.places.len())
+            .field("files", &self.files.len())
+            .field("hard_links", &self.hard_links.len())
+            .field("symlinks", &self.symlinks.len())
+            .field("directories", &self.directories.len())
+            .finish()
+    }
 }
 
 /// Carry out `finish`, in this order:

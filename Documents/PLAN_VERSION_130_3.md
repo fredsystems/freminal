@@ -15,7 +15,10 @@ and 146 were activated on 2026-12-18 (maintainer: decomposed, not started). Each
 per-subtask breakdown, a requirement map against kitty 0.51.1 and a numbered list of questions for the maintainer. They stay
 `Planned` until work starts, and no branch exists yet. Their order and shared files are under
 "Execution model for Tasks 104, 102 and 146": the 186.C4 fix lands first, then Task 102's
-Phase 0, which both 102 and 146 build on; 104 runs in parallel.
+Phase 0, which both 102 and 146 build on; 104 runs in parallel. Task 195 (fuzz coverage for
+the three new protocols, the `freminal-fuzz-coverage` skill and a release-time fuzzing gate)
+was added and activated on 2026-12-20 at the maintainer's request; its 104 and 102 targets
+were waiting for those merges, which landed on 2026-12-20.
 
 The shared consent prompt and the three large new protocols that need it or the width work:
 text sizing (OSC 66), file transfer (OSC 5113) and the kitty clipboard (OSC 5522). Tasks 141
@@ -31,12 +34,13 @@ when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`
 | 103 | Multiple Cursors                 | v0.13.3   | L     | Complete    | 127, 128, 131, 132, 141 |
 | 133 | Shared Consent Prompt            | v0.13.3   | M     | Complete    | None                    |
 | 104 | Kitty Text Sizing (OSC 66)       | v0.13.3   | XL    | Complete    | 129, 134, 103           |
-| 102 | Kitty File Transfer (OSC 5113)   | v0.13.3   | XL    | In progress | 129, 130, 133           |
+| 102 | Kitty File Transfer (OSC 5113)   | v0.13.3   | XL    | Complete    | 129, 130, 133           |
 | 146 | Kitty Clipboard (OSC 5522)       | v0.13.3   | XL    | Complete    | 102.1–102.4, 133        |
 | 185 | Layout Picker                    | v0.13.3   | S     | Complete    | 184                     |
 | 186 | Kitty Program Status (OSC 7501)  | v0.13.3   | M     | Complete    | 129, 130, 131, 72       |
 | 187 | Graphics `t=s` Non-Blocking Open | v0.13.3   | S     | Complete    | 135, 148                |
 | 188 | Kitty 0.51 Terminal Controls     | v0.13.3   | S     | Complete    | 76, 21                  |
+| 195 | v0.13.3 Fuzz Coverage            | v0.13.3   | L     | In progress | 102, 104, 146           |
 | 197 | Pane Close Submits Typed Input   | v0.13.3   | S     | Complete    | None                    |
 
 ---
@@ -3016,7 +3020,7 @@ recommendation above.
   explicit `w` widens under VS16 and SARA AM / LAO AM. 104.C11 makes separate writes do the
   same, and its tests pin this.
 
-## Task 102 — Kitty File Transfer (OSC 5113) (v0.13.3; decomposed 2026-12-18, not started)
+## Task 102 — Kitty File Transfer (OSC 5113) (v0.13.3; decomposed 2026-12-18, complete 2026-12-20)
 
 **Goal.** Implement the file-transfer protocol in both directions, as released in kitty 0.51.1
 (`docs/file-transfer-protocol.rst` at tag `v0.51.1`, read in full on 2026-12-18; the master text
@@ -7657,6 +7661,8 @@ Every finding is fixed or becomes a `197.CN` entry.
   macOS, run by the macOS CI job.
 - **Scheduling:** Task 199 (v0.13.4), which reworks the same teardown and may use kqueue for
   the wakeable reader on macOS as well; listed in its stub.
+- **Moved to Task 199** (maintainer, 2026-12-20): carried into the stub's scope next to 102.C42,
+  `PLAN_VERSION_130_4.md`.
 
 ### 197.C4 — Process-group number reuse between `tcgetpgrp` and `killpg`
 
@@ -7738,3 +7744,1023 @@ Every finding is fixed or becomes a `197.CN` entry.
   `Signalled(9)` after 5 s without the fix (deterministic on Linux).
 - **Test fix.** The foreground-group test reads the master for its whole run, as freminal's
   reader does, instead of stopping at `ready`. The failure-only diagnostics stay.
+
+## Task 195 — v0.13.3 Fuzz Coverage (v0.13.3; activated 2026-12-20)
+
+**Goal.** Make fuzzing actually reach the three v0.13.3 protocols, with oracles beyond "does
+not panic", and make "does fuzzing reach this change?" a question every change and every
+release answers.
+
+**Activated on 2026-12-20 (maintainer request).** Branch `task-195/fuzz-coverage`, one pull
+request against `main`. Recon against `c4a1a6e3` found:
+
+- **OSC 66 (Task 104)** is reached only through `terminal_state`, about 160–210 exec/s, which
+  checks reply framing and crashes only. No target asserts the block-geometry invariants.
+- **OSC 5522 (Task 146, merged)**: `terminal_state` runs with
+  `KittyClipboardSupport::CONSERVATIVE` (read policy `Off`, PRIMARY unavailable, text only), so
+  every read is refused at the gate, and it drops every window command, so no consent, read
+  answer or write completion is ever answered. Consent, the session allow-list, paste
+  passwords, the paced `OK`/`DATA`/`DONE` stream and the status queue run only in unit tests.
+  `kitty_clipboard_parse` (1 nightly minute) covers the parser; `gui_reply` covers the reply
+  serialiser.
+- **OSC 5113 (Task 102, not merged)**: `terminal_state` runs with file transfer refused. The
+  session state machine, path rules, writes, symlinks, held deltas, budgets and paced pumps
+  are never fuzzed. 102.19 adds only the wire and `rsync_delta` targets. 102's review found an
+  incomplete bounded-work fix (C22: one pump could still hash about 64 GiB) whose unit test
+  checked one call; a stateful target with a work counter would have caught it.
+- **Harness API.** Everything a fake GUI needs is public: `set_host_capabilities`,
+  `internal.window_commands` (`RequestConsent`, `WithdrawConsent`, `ReadClipboardContent`,
+  `SetClipboardContent`), `receive_consent_answer`, `write_gui_reply`
+  (`KittyClipboardWrite`, `KittyClipboardData`, `KittyPasteEvent`) and
+  `pump_paced_replies(PumpTrigger)`. Internal sizes (allow-list length, pending consents,
+  paste tokens, write assembly) are private; the oracles observe them only through the
+  written bytes and the window commands. Logs go through `tracing`;
+  `freminal_terminal_emulator::log_capture` exists behind the `test-utils` feature.
+- **Non-determinism.** Paste passwords come from `getrandom` and expire on `Instant` (60 s).
+  Their value never changes control flow inside one execution, and expiry is out of reach in
+  one run, so a reproducer still replays; the harness learns a password by parsing the paste
+  event it wrote.
+
+**Design (orchestrator).**
+
+- **New targets are structured, not byte streams.** A stateful target decodes its input into
+  operations (as `terminal_state_host_media` does) and builds each escape sequence itself, so
+  the oracle knows exactly which requests were made and a corpus input stays meaningful when
+  the harness changes. Each target may carry a small "raw bytes" operation so the parser's
+  error paths interleave with the structured ones.
+- **Oracle state lives in `fuzz/src/`**, one module per target, with unit tests that
+  `fuzz-replay` runs (it lints and tests the fuzz crate first). Targets stay thin.
+- **No production API changes.** If an oracle needs an internal size, the subtask stops and
+  the question goes to the maintainer.
+- **`test-utils` in the fuzz crate.** `fuzz/Cargo.toml` enables
+  `freminal-terminal-emulator/test-utils` for `log_capture`. The fuzz crate is outside the
+  workspace and never ships, so test-only helpers there do not reach a release build.
+- **File-transfer confinement** extends the existing bwrap sandbox only if the target cannot be
+  hermetic by construction; the preferred design is hermetic (a per-iteration directory under
+  the process temp dir, as `terminal_state_host_media` does, with HOME pointed into it), so it
+  is safe under `--sandbox none` in the required CI replay.
+
+**Order and execution model.** One implementer at a time in the worktree, fuzz runs included,
+pinned to cores 14 and 15 (`taskset -c 14,15`). 195.1 first. Then 195.2 → 195.3 → 195.4,
+195.5, 195.6, 195.7, 195.8, 195.9 in order. 195.10–195.12 start after Task 104 merges to `main`
+(the orchestrator merges `main` into this branch), and 195.13–195.15 after Task 102 merges.
+195.16 runs after this pull request merges. 195.17 closes the task.
+
+**Contract defaults** for every implementation subtask below, unless it overrides them:
+
+- **Verification:** `cargo xtask test`, `cargo clippy --workspace --all-targets --all-features
+  -- -D warnings`, and `nix develop .#fuzz --command cargo xtask fuzz-replay`, all through the
+  worktree's dev shells. A new target also gets `cargo xtask fuzz <t> --time 300` under
+  `taskset -c 14,15`, with exec/s, `cov` and `ft` recorded in the Done note.
+- **Prohibitions:** no file outside the subtask's scope; no production code change (a finding
+  is reported, not fixed in the harness); no harness `unwrap`/`expect`/panic outside the
+  asserted oracles; do not proceed to the next subtask.
+- **Findings:** any crash or oracle failure is a real bug. In `main` code it becomes a
+  `195.CN` entry, fixed with its reproducer in `fuzz/regressions/<t>/` and a regression test
+  in the owning crate. In unmerged 104 or 102 code the task lead stops and reports.
+- **Stop:** report the files changed and the verification results, then wait for review.
+
+### 195.1 — Plan bookkeeping
+
+- **Scope:** this section, `Documents/MASTER_PLAN.md`, `Documents/PLAN_VERSION_130.md`.
+- **What:** the task section, the Task Summary row (`In progress`), the v0.13.3 task lists and
+  the Completion Tracking row (started 2026-12-20).
+- **Verification:** `cargo xtask lint-markdown`.
+
+### 195.2 — `kitty_clipboard_session`: operation decoder and oracle ledger
+
+- **Scope:** new `fuzz/src/kitty_clipboard_session.rs`, `fuzz/src/lib.rs` (the `mod` line),
+  `fuzz/Cargo.toml` (`features = ["test-utils"]` on `freminal-terminal-emulator`, and
+  `tracing` if `Level` must be named).
+- **What:**
+  - `enum Op`, decoded from bytes by `fn decode_ops(&[u8]) -> Vec<Op>` with at most
+    `MAX_OPS = 256` operations:
+    - `Write { tag, location, entries: Vec<(mime, data)>, aliases, split_seed, abort }`:
+      the opening `type=write`, `wdata` chunks split at fuzzer-chosen offsets (not multiples
+      of 4), `walias`, then the empty end packet; `abort` replaces the end with bad base64,
+      CAN or SUB, or stops early.
+    - `Read { tag, location, types, pw, name }` and `List { tag, location }`.
+    - `AnswerConsent { which, answer }` (`Allowed`, `AllowedForSession`, `Denied`,
+      `NotAsked(ReportBudgetFull | PromptQueueFull)`, or a stale id).
+    - `AnswerRead { which, outcome }` (types with fuzzer data, a listing, or an error status).
+    - `AnswerWrite { which, status }` (each `KittyClipboardStatus`).
+    - `PasteEvent { location, listing }`, `ReadWithPastePassword { tag, name }`.
+    - `Mode5522(Set | Reset | Query)`, `Ris`, `Decstr`, `SetReadPolicy(Ask | Off)`.
+    - `StallWriter(bool)` (stop or resume draining the write channel) and `Pump`.
+    - `Raw(bytes)`, at most 256 bytes, fed as is.
+  - Packet builders that produce the OSC 5522 bytes for each op, unit-tested byte-exact
+    against the kitty spec examples.
+  - `struct Ledger`: every request the harness issued (keyed by a harness-unique `id` tag),
+    the packets parsed back from the write channel, and the documented exceptions:
+    - a write in flight when RIS arrives gets no reply;
+    - a write replaced by a new `type=write` gets no reply (CW7);
+    - an invalid read is ignored (CE3);
+    - write packets after an error are ignored until the next `type=write` (CW4);
+    - a request whose tag sanitises to nothing is checked by order only.
+  - Oracle functions, each returning `Result<(), OracleFailure>`:
+    - `check_terminal_statuses`: after quiescence (every pending consent, read and write
+      answered, and the pump `Idle` with the writer draining), every request has exactly one
+      terminal status (`DONE` or an `E*` code), unless an exception above applies, and none
+      has two;
+    - `check_framing`: every written packet passes `check_reply_bytes` and parses as
+      `OSC 5522`, with `DATA` chunks of at most 4096 raw bytes, each padded;
+    - `check_caps`: at most `MAX_PENDING_CONSENTS` consent requests outstanding, at most
+      `MAX_KITTY_CLIPBOARD_READ_TYPES` types in one read answer, no write larger than
+      `MAX_KITTY_CLIPBOARD_WRITE_BYTES` handed to the GUI;
+    - `check_no_payload`: no clipboard data, MIME name, `name` or `pw` marker in any captured
+      log line (raw, base64, hex or decimal, as `tests/kitty_clipboard_logs.rs` checks) or in
+      the `Debug` output of any window command;
+    - `check_bounded`: bytes written are bounded by a linear function of the bytes fed plus
+      the bytes the fake GUI supplied, and the window-command count per op is bounded.
+- **Deliverable:** the module and its unit tests (decoder totality on arbitrary bytes, each
+  builder, each oracle failing on a hand-made violation).
+- **Verification:** contract defaults (fuzz-replay runs these unit tests).
+- **Done (2026-12-20).** `fuzz/src/kitty_clipboard_session/` (`ops`, `packets`, `ledger`,
+  `oracles`, `session`; only `Op`, `decode_ops`, `OracleFailure` and `Session` are public).
+  Exceptions as listed, plus: a GUI answer to a read nobody waits for, or a consent answer for
+  an unknown or answered id, must be ignored; a raw-bytes operation exempts the write left
+  open and lifts the upper bound on untagged statuses; missing statuses are excused only up to
+  `dropped_replies` (a full status queue). A write cancelled by CAN or SUB mid-packet is owed
+  one status (`EINVAL`), as the code does. Review: the provisional exemption for the consent
+  request's `name` was removed by fixing 195.C1; the overflow exemption was narrowed to the
+  dropped count; the module was split by concept. 87 fuzz-crate tests; fuzz-replay,
+  `cargo xtask test` and clippy pass.
+
+### 195.3 — `kitty_clipboard_session`: the target, seeds and run
+
+- **Scope:** new `fuzz/fuzz_targets/kitty_clipboard_session.rs`, the `[[bin]]` entry in
+  `fuzz/Cargo.toml`, new `fuzz/seeds/kitty_clipboard_session/`,
+  `fuzz/regressions/kitty_clipboard_session/.gitkeep`, `fuzz/README.md` (the target row).
+- **What:** a headless emulator with `KittyClipboardSupport { read_policy: Ask, primary:
+  Available, mime: AnyMime }`. Apply each op from 195.2; after each, take the window commands
+  into the fake GUI's pending lists, drain the write channel unless stalled, pump, and run
+  `check_framing`, `check_caps` and `check_no_payload`. At the end, resume draining, answer
+  everything still pending in input order, pump to `Idle`, then run
+  `check_terminal_statuses` and `check_bounded`. Logs are captured with `log_capture` for the
+  whole execution. The target touches no files.
+- **Seeds:** one per op family (each write shape, each read consent outcome, listing, session
+  allow then a prompt-free read, paste event then a password read, `?5522` and RIS/DECSTR
+  mid-write and mid-read, a stalled multi-megabyte read).
+- **Verification:** contract defaults, with the 300 s run.
+- **Done (2026-12-20).** Target, 40 seeds (a test checks each decodes to its op family and
+  passes every oracle), README row. The fuzzer found three harness bugs, fixed with their
+  reproducers in `fuzz/regressions/kitty_clipboard_session/`: the per-op window-command bound
+  ignored one `Bell` per BEL byte, and raw bytes could spell a marker into the parser's
+  recent-bytes log line (twice; raw bytes now have every marker spelling broken). No
+  production finding. Speed: 8 exec/s at first; measured, then fixed in the harness. The cost
+  was trace-level log capture (now on only when the first byte's low bit is set, so half the
+  executions check every log level) and multi-megabyte data (now 8 KiB per input, 4 KiB with
+  logs captured, plus at most one GUI-supplied item of up to 1.25 MiB, which keeps the paced
+  stream's 1 MiB yield reachable); `wdata` chunking scales with length. The remaining cost
+  is about 44 µs per `handle_incoming_data` call under instrumentation, with up to 256
+  operations per execution, so 74 exec/s is accepted: each execution is a whole multi-request
+  session (`terminal_state`, at about 210 exec/s, never answers one). `-max_len` stays at the
+  default (libFuzzer settled near 600 bytes).
+
+  | Run (300 s, cores 14–15, empty corpus + seeds) | Execs  | exec/s | cov   | ft     | Corpus | Findings |
+  | ---------------------------------------------- | ------ | ------ | ----- | ------ | ------ | -------- |
+  | Before the speed fixes                         | 2,491  | 8      | 5,778 | 25,213 | 727    | none     |
+  | Final                                          | 22,357 | 74     | 6,656 | 31,850 | 1,532  | none     |
+
+### 195.4 — `terminal_state` reaches kitty clipboard consent
+
+- **Scope:** `fuzz/fuzz_targets/terminal_state.rs` (`HOST_CAPABILITIES` and its doc comment),
+  `fuzz/README.md` (the row).
+- **What:** set `kitty_clipboard` to `{ read_policy: Ask, primary: Available, mime: AnyMime }`.
+  The target still drops window commands, so a read waits for consent forever and later reads
+  get `EBUSY`; the consent-request, `EBUSY`, PRIMARY and any-MIME write paths now run. File
+  transfer stays refused. Keep the change only if it adds coverage: run the current seeds and
+  regressions plus a 300 s run before and after, and compare `cov`/`ft`. Every committed
+  regression must still replay clean.
+- **Verification:** contract defaults; the before/after figures go in the Done note.
+- **Done (2026-12-20). Kept.** Every committed regression replays clean; no finding. Runs
+  pinned to cores 14–15, each from seeds and regressions only (76 inputs):
+
+  | `HOST_CAPABILITIES`            | INITED cov / ft | 300 s cov / ft   | Execs  | exec/s | Corpus |
+  | ------------------------------ | --------------- | ---------------- | ------ | ------ | ------ |
+  | Before (`CONSERVATIVE`)        | 18,122 / 46,430 | 24,339 / 104,594 | 43,778 | 145    | 5,208  |
+  | After (ask, PRIMARY, any MIME) | 18,150 / 46,434 | 24,789 / 108,563 | 58,453 | 194    | 5,941  |
+
+  The INITED figures over the same inputs are the fair comparison (+28 `cov`); the 300 s runs
+  are noisy but agree in direction.
+
+### 195.5 — Dictionaries
+
+- **Scope:** `fuzz/dict/ansi.dict`, new `fuzz/dict/kitty_clipboard.dict`, new
+  `fuzz/dict/file_transfer.dict`, `xtask/src/fuzz/dictionary.rs` (mapping and its tests),
+  `fuzz/README.md` (dictionary list).
+- **What:**
+  - OSC 5522 tokens in `ansi.dict` (`\x1b]5522;`, `type=read`, `type=write`, `type=wdata`,
+    `type=walias`, `loc=primary`, `mime=`, `id=`, `pw=`, `name=`, `Lg==`, `\x1b[?5522h`,
+    `\x1b[?5522l`, `\x1b[?5522$p`).
+  - OSC 5113 tokens in `ansi.dict` (the introducer and the action, key and status names the
+    merged parser accepts, taken from its code and the kitty spec).
+  - Any OSC 66 key the merged parser accepts that `ansi.dict` still lacks (`s`, `w`, `n`, `d`,
+    `v`, `h`).
+  - `kitty_clipboard.dict` (the metadata keys) for `kitty_clipboard_parse`, and
+    `file_transfer.dict` (the 5113 keys and values) for `file_transfer_wire`. The structured
+    session targets take none: their input is decoded, not parsed.
+- **Verification:** contract defaults plus `cargo nextest run -p xtask`; a 120 s run of
+  `kitty_clipboard_parse` and `file_transfer_wire` each with the new dictionary (pinned),
+  `cov`/`ft` recorded.
+
+*Changed after merging `main` (2026-12-20):* Task 102 merged with its wire targets but no
+dictionary, so the 5113 tokens land here rather than in 195.14.
+
+- **Done (2026-12-20).** `ansi.dict` +51 tokens (5522 and 5113; OSC 66 already had every
+  key); new `kitty_clipboard.dict` (38 bare tokens: the target parses the body after
+  `5522;`) and `file_transfer.dict` (73 bare tokens, plus the `0xFF` splitter its reply half
+  uses); mapping and tests in `xtask`. 120 s each, pinned, no finding:
+  `kitty_clipboard_parse` 401 cov / 1,118 ft at 143 k exec/s (401 / 1,129 without),
+  `file_transfer_wire` 1,147 / 3,742 at 66.8 k exec/s (1,144 / 3,772 without). Both are small
+  and saturate within the run either way; the dictionaries stay for longer runs.
+
+### 195.6 — Nightly plan and README
+
+- **Scope:** `fuzz/nightly-plan.txt`, `fuzz/README.md`.
+- **What:** give `kitty_clipboard_session` real minutes (taken from plateaued targets, total
+  unchanged at 90 unless the reason is recorded), raise `kitty_clipboard_parse` if its 195.5
+  dictionary run still grows, and record why in the file's comments. The README target table
+  lists every target.
+- **Verification:** `cargo xtask lint-markdown`; the nightly-plan parser test in `xtask`.
+- **Done (2026-12-20).** `kitty_clipboard_session` 14 minutes (it had no entry, so it would
+  have run the 10-minute default); total back to 90 (it was 99 after Task 102, 109 with that
+  default) by trimming targets that saturate or plateau: `terminal_state` 40→38,
+  `terminal_state_host_media` 12→8, `frec_parse` 8→5, `config_toml` and `layout_toml` 6→3,
+  `gui_reply` 2→1, `file_transfer_wire` 4→1, `rsync_delta` 4→2, `ansi_parser` and
+  `sixel_parse` 2→1. Each change is commented in the file, which now says a new target takes
+  its minutes from a plateaued one. `kitty_clipboard_parse` stays at 1 (no growth with its
+  dictionary). README total corrected (it said 98). There is no `xtask` test of the plan
+  file (the workflow checks names at run time); every name was checked by hand.
+
+### 195.7 — Skill `freminal-fuzz-coverage`
+
+- **Scope:** new `.opencode/skills/freminal-fuzz-coverage/SKILL.md`, `agents.md` (skill table).
+- **What:** the skill that makes every change answer "does this need fuzzing, and does existing
+  fuzzing actually reach it?": reachability through policy and capability gates, an oracle
+  beyond panics, stateful versus parser-only targets and exec-speed expectations, seeds and
+  dictionaries, nightly minutes, the reproducer-with-the-fix rule (cross-referencing
+  `freminal-trust-boundary`), work bounds as counters, the sandbox rule for filesystem targets,
+  and recording the decision in the PR and the subtask's Done note.
+- **Verification:** `cargo xtask lint-markdown`.
+- **Done (2026-12-20).** The skill, modelled on `freminal-trust-boundary`'s shape, and its
+  `agents.md` row. A generic cross-repo draft went to the orchestrator in the task report.
+
+### 195.8 — `cargo xtask fuzz-audit <base>`
+
+- **Scope:** new `xtask/src/fuzz/audit.rs`, `xtask/src/fuzz/mod.rs`, `xtask/src/main.rs` (the
+  subcommand), `fuzz/README.md` (subcommand table).
+- **What:** advisory report. For `git diff --name-only <base>...HEAD`, list changed `.rs` files
+  under the parser, handler, buffer and protocol paths (`freminal-terminal-emulator/src/`,
+  `freminal-buffer/src/`, `freminal-common/src/buffer_states/`); for each, the fuzz targets
+  whose source imports from that crate; and, per target, every `HostCapabilities` field set to
+  a closed value (`Refused`, `Off`, `Denied`, `Unavailable`, `TextOnly`, `CONSERVATIVE`).
+  Exit 0 always (advisory). Pure functions over strings are unit-tested; the git call is a thin
+  wrapper.
+- **Verification:** contract defaults plus `cargo nextest run -p xtask`.
+- **Done (2026-12-20). Advisory, not a hard gate**: "reaches the crate" is not "reaches the
+  path" (every target that links the emulator reaches every buffer file), so a hard failure
+  would be noise; the judgement stays with the reviewer and the release gate. Targets come
+  from `fuzz/Cargo.toml`; a target's sources are its file plus every `freminal_fuzz::` module
+  it names; closed gates are filtered to the capability types read at run time from
+  `host_capabilities.rs` (falling back, with a note, to every match). Works on stable; alias
+  `fau`; 11 unit tests (572 in `xtask`). Against `c4a1a6e3` it lists the changed buffer,
+  common and emulator files and five closed gates (`terminal_state`'s three, `string_caps`'s
+  file transmission, and the session target's own `Off` policy choice).
+
+### 195.9 — Release gate
+
+- **Scope:** `.opencode/skills/freminal-release/SKILL.md`.
+- **What:** a fuzzing verification step in the beta bump and in the stable release: for the
+  diff since the previous release tag (`cargo xtask fuzz-audit <tag>`), every new or changed
+  trust-boundary or stateful path has a target that reaches it, or a recorded reason;
+  `fuzz-replay` passes; the nightly has run on the release commit's targets with no open
+  findings; new seeds are in the persistent corpus. No changelog fragment (not user-visible,
+  per `freminal-changelog`).
+- **Verification:** `cargo xtask lint-markdown`.
+- **Done (2026-12-20).** A "Fuzzing gate" section (five steps: `fuzz-audit` against the
+  previous tag, reachability or a recorded reason per path, `fuzz-replay`, a nightly on the
+  release's targets with no open finding, seeds in the persistent corpus), run as beta step 5
+  and in stable step 5, plus a stop condition. Confirmed with `freminal-changelog`: a skill
+  change needs no fragment.
+
+### 195.10 — `multicell_ops`: buffer API audit (after Task 104 merges; read-only)
+
+- **Scope:** no code. The merged `freminal-buffer` multicell model and its debug consistency
+  checks.
+- **What:** record the public `Buffer` calls a structured driver needs for each operation in
+  195.11, how block geometry is stored, and which invariants are checkable through public
+  accessors. If an invariant needs a non-public accessor, stop and ask.
+- **Done (2026-12-20).** Every driver call is public: `Buffer::new` plus
+  `with_scrollback_limit`; `insert_multicells(TextSizing, &[MulticellBlock], Irm)`;
+  `insert_text`/`insert_clusters`, and for marks, VS15 and VS16 the handler's sequence
+  (`previous_cell_for_attach`, `Segmenter::segment`, `apply_attach`, then the clusters);
+  `insert_spaces`, `delete_chars`, `erase_chars`, `erase_line*`, `erase_*display*`,
+  `erase_scrollback`, `insert_lines`, `delete_lines`, `scroll_region_up_n`/`down_n`,
+  `handle_lf`, `handle_ri`, `handle_cr`; `set_scroll_region`, `set_declrmm`,
+  `set_left_right_margins`, `set_wrap`, `set_cursor_line_width`, `set_cursor_pos`,
+  `set_size`, `switch_to_alternate[_cleared]`, `switch_to_primary`, `full_reset`,
+  `compact_idle_scrollback`. Geometry is per cell (`Cell::multicell() ->
+  Option<MulticellGeometry>` with `dx`, `dy`, `columns`, `rows` and the block fields); the
+  text sits on the `dx == 0` cell; there is no block id. Observation is public (`rows()`,
+  `Row::cells()`/`resolve_cell`/`blocks()`, `clusters()`, `cursor()`,
+  `visible_row_epochs`, `visible_multicell_spans`, the incremental and full-merge flattens).
+  **No existing check covers multicell cells**: `debug_assert_invariants` (cursor, row
+  counts, region, cache lengths) is crate-private and fires on its own under the fuzz build's
+  debug assertions, as do `debug_verify_epochs` and the incremental-versus-full merge check
+  inside the flatten; the block oracle is new harness code. Soft gap: `RowNumber` per row is
+  not public, so spans are compared in visible-row order. No production change needed.
+
+### 195.11 — `multicell_ops`: driver and oracles (after 195.10)
+
+- **Scope:** new `fuzz/src/multicell_ops/` (`ops.rs`, `oracles.rs`, `mod.rs`), new
+  `fuzz/fuzz_targets/multicell_ops.rs`, `fuzz/Cargo.toml` (the `[[bin]]`, and
+  `freminal-common` `test-utils` if a constructor needs it), `fuzz/seeds/multicell_ops/`,
+  `fuzz/regressions/multicell_ops/.gitkeep`, `fuzz/README.md` (the row).
+- **What:** structured ops decoded from the input, applied directly to a small `Buffer`
+  (widths and heights from `freminal_fuzz::grid_size`, small scrollback limits so eviction
+  happens): place a block with any `s/w/n/d/v/h` and either width source; write text
+  including combining marks, VS15 and VS16 (through the attach sequence above); ICH, DCH,
+  ECH, EL 0/1/2, ED 0/1/2/3/22, IL, DL, SU, SD, LF, RI, CR, CUP; DECSTBM; DECLRMM and margins;
+  DECAWM; IRM on block and text inserts; DECDWL/DECDHL; resize and reflow; alternate screen
+  enter (both forms) and leave; idle compaction; full reset. The driver shadows the state it
+  set (margins, modes) because the buffer exposes no getters for them.
+- **Oracles after every op** (taken from the 104 rulings, TS11–TS28, R104.7, R104.12–R104.15):
+  - every multicell cell belongs to a block whose cells all exist with the same block fields
+    and the matching `dx`/`dy`, inside the row width; exempt only the rows of a block that
+    crosses out of the retained rows (scrollback eviction, the alternate screen dropping a top
+    row, the history rule that edits only on-screen rows);
+  - the text on every `dx == 0` cell of a block is the same per row, and a cluster id
+    resolves in `clusters()`;
+  - `Row::blocks()` covers the row's cells (`RowBlocks::of_cells`);
+  - cursor `y < rows().len()` and `x <= width`;
+  - after the flatten, `visible_multicell_spans` equals the spans rebuilt from the visible
+    rows' cells, in order; `visible_row_epochs` has one entry per visible row, and a row whose
+    cells did not change keeps its epoch while a row whose cells changed gets a new one; the
+    incremental flatten equals the full merge;
+  - the crate's own debug checks pass (they panic under the fuzz build's debug assertions).
+- **Verification:** contract defaults; exec/s against `terminal_state` (target: orders of
+  magnitude above). An oracle failure that the rulings do not explain is a finding.
+- **Done (2026-12-20).** `fuzz/src/multicell_ops/` (`ops`, `driver`, `oracles`, `tests`,
+  `test_support`): 31 tags, 29 op families, the attach sequence replayed as the handler does it,
+  shadowed margins and modes. Oracles: blocks whole with matching fields, offsets and per-row
+  text inside the row; cluster ids resolve; marks cover cells; cursor in bounds; at a snapshot
+  spacing of 1–7 ops, incremental flatten equals the full merge, spans equal the cells, a row
+  that renders differently has a new epoch; compaction changes no row. Exemptions, each a
+  documented buffer behaviour: top rows evicted or dropped by the alternate screen; a block
+  whose top row is in history may lose lower rows from the first lost one down (edits never
+  touch history); a remnant already seen in either state. A wide-glyph rule exists but ships
+  `Skipped` (195.C6). 41 seeds (one per family plus combined shapes) checked by a test, 5
+  regressions replayed by a test, a 64-input noise test. Findings: 195.C3 and 195.C4
+  (fixed), 195.C6 (pending 195.Q3), 195.C7 (oracle). Final 300 s run, pinned, warm corpus:
+  88,464 execs, about 294 exec/s (455 early, falling as inputs lengthen), cov 10,103 → 10,149,
+  ft 45,144 → 46,382, corpus 3,725 units, no finding. **Exec/s misses the contract's target**
+  (about 2–4× `terminal_state`, not orders of magnitude): measured in release, applying the ops
+  alone runs at 8,171 inputs/s and the full oracle set at 5,687, so the oracles cost about 30%;
+  the fuzz build's sanitizer instrumentation and the buffer operations dominate. Accepted.
+
+### 195.12 — `multicell_ops`: run and nightly minutes (after 195.11)
+
+- **Scope:** `fuzz/nightly-plan.txt`, the Done note.
+- **What:** the 300 s run; nightly minutes with the reason.
+- **Done (2026-12-20).** 4 minutes, coverage still growing through the last quarter of the
+  run; taken from `frec_parse` 5→3, `config_toml` and `layout_toml` 3→2 (the lowest-risk,
+  slowest-growing local-file parsers). Total 90.
+
+### 195.13 — `file_transfer_session`: audit (after Task 102 merges; read-only)
+
+- **Scope:** no code. The merged OSC 5113 handler, its destination rules, budgets and paced
+  pumps.
+- **What:** record how the handler chooses its root and HOME, whether every filesystem call
+  can be confined to a per-iteration directory without a production change, and whether a
+  work counter (bytes hashed, read, written per pump) is observable. If either needs a
+  production API change, stop and ask.
+- **Done (2026-12-20).**
+  - **Writes are confinable without a production change.** `set_file_transfer_home(&Path)`
+    (behind `test-utils`) roots every send destination, directory walk, staged file, link and
+    metadata change; it needs an existing absolute directory, and silently falls back to the
+    real home directory otherwise, so the harness checks that precondition itself first.
+  - **Reads are not confined** (R102.4, 102.C17): a receive session reads any path outside
+    `/proc`, `/sys`, `/dev` (except `/dev/shm`), `/net` and `/misc` once consent is given, and
+    resolves (`canonicalize`, `stat`) the requested paths before the prompt. The prompt carries
+    the resolved paths (`RequestedPaths`, `through_link`, `overflow`).
+  - **Work per pump is not observable.** The rsync generator's `work_done()` is public only on
+    a generator driven directly; inside the emulator it is in a private streaming job. No
+    accessor sums work per pump. A deterministic work-bound oracle needs a new accessor (for
+    example a `test-utils` `TerminalHandler::file_transfer_work_done() -> u64`): a production
+    crate change, escalated to the orchestrator as 195.Q1.
+  - Also observable: `file_transfer_session_count()` (`test-utils`), `pump_paced_replies_at`
+    (injected clock, `test-utils`), `finish_deferred_output()` (child exit: sessions end and
+    staged files are deleted), `has_deferred_output()`. No threads, no randomness that changes
+    control flow (`tempfile` names only), mode bits masked to `0o1777`.
+
+### 195.14a — File-transfer work counter (R195.1)
+
+- **Scope:** `freminal-terminal-emulator/src/terminal_handler/file_transfer/` (the streaming
+  jobs that hash, read or write: rsync delta generation and apply, signature intake, data
+  intake, listing) and `terminal_handler/file_transfer/mod.rs` (the accessor), plus a unit
+  test there.
+- **What:** each job adds the work it already measures (the generator's `work_done`, bytes
+  read and written) to a per-handler counter that exists only under
+  `#[cfg(any(test, feature = "test-utils"))]`, read by
+  `TerminalHandler::file_transfer_work_done() -> u64`. Without the feature the code is
+  identical to before: no field, no arithmetic.
+- **Deliverable:** the accessor and a unit test that drives a delta over several pumps and
+  checks the counter grows by at most the per-yield bound each pump.
+- **Verification:** contract defaults; `cargo build --release -p freminal-terminal-emulator`
+  produces the same code with the feature off (shown by `cargo asm` or by the absence of the
+  field under `cfg`, reviewed); `check-windows`, `check-macos`.
+- **Done (2026-12-20).** A gated `WorkMeter` (`file_transfer/work_meter.rs`, two shared
+  saturating `AtomicU64` totals) in `FileTransfers.work`, cloned into every session's reply
+  source and send transfer, so work survives the jobs that did it. Each job is measured by its
+  own cumulative figure before and after a step: delta generation (`work_done`), file reads
+  (`ChunkReader`), signature reads, delta apply (`DeltaApplier::written`). Accessors
+  `file_transfer_work_done()` (bytes) and `file_transfer_listing_steps()` (filesystem calls);
+  the per-pump bound is in the doc comment: per live session, its per-yield constant plus one
+  step (delta 1 MiB + `2 × MAX_RSYNC_BLOCK_SIZE + 1`; signature 1 MiB + one block; listing 512
+  steps; delta apply 1 MiB + one block plus the held packet's literals), sessions capped at 10
+  per direction; a plain file read is bounded by the pump's 256-chunk output cap. Four
+  integration tests (`test-utils` only), each counting site checked by disabling it. Every
+  field, addition and accessor is under the `cfg`; the default build keeps only behaviour-free
+  reshaping (the listing budget is made by the caller, a `const fn` constructor, results bound
+  to locals). Checked by benchmark rather than callgrind: `file_transfer_benches` (built with
+  the counter on, so an upper bound) against HEAD, pinned: all seven rows within −0.4% to
+  +1.4%, five with no change detected. Feature-off clippy clean; `check-windows` and
+  `check-macos` pass.
+
+### 195.14 — `file_transfer_session`: driver, confinement and oracles (after 195.13)
+
+- **Scope:** new `fuzz/src/file_transfer_session/` (`ops.rs`, `fixture.rs`, `oracles.rs`,
+  `session.rs`, `mod.rs`), new `fuzz/fuzz_targets/file_transfer_session.rs`,
+  `fuzz/Cargo.toml`, `fuzz/seeds/file_transfer_session/`,
+  `fuzz/regressions/file_transfer_session/.gitkeep`, `fuzz/README.md` (the row). Not
+  `xtask/src/fuzz/sandbox.rs`: the design below is hermetic.
+- **Fixture (hermetic by construction):** per execution, a fresh directory under the process
+  temp dir (as `terminal_state_host_media` does) holding `root/` (the file-transfer home,
+  pre-populated with a few files, a nested directory, a symlink to a file inside `root/` and
+  one to `outside/`) and `outside/` (sentinel files and a directory). `root/` is canonicalised
+  and checked to be an existing absolute directory before `set_file_transfer_home`; if not,
+  the input is skipped. The whole directory is removed at the end.
+- **Driver:** a headless emulator with `FileTransferPolicy::Ask`, structured ops building
+  each OSC 5113 sequence (the 102 integration tests are the model): send sessions (files,
+  directories, symlinks with `path:` targets limited to names inside the fixture, `fid:` and
+  `fid_abs:` links, hard links, data chunks with and without compression, metadata including
+  `prm` with setuid, setgid and sticky bits and `mod` times, rsync against existing files,
+  `..`, `~` and absolute names inside or outside `root/`), receive sessions over fixture
+  paths, `cancel`, quiet levels, the bypass password (set and wrong), consent answers in
+  fuzzer order, pumps with an injected clock (including idle expiry), RIS and DECSTR, a
+  stalled writer, `finish_deferred_output`, and raw bytes with every `5113` broken (so the
+  harness controls every path a session names).
+- **Fake GUI rule:** a receive consent is denied unless every carried path is inside the
+  fixture, `overflow()` is zero and no path has `through_link`; otherwise the fuzzer's choice
+  applies. This keeps content reads inside the fixture.
+- **Oracles:**
+  - `outside/` (and the fixture directory outside `root/`) is byte-for-byte unchanged:
+    names, types, sizes, modes, contents, symlink targets, snapshot before and after;
+  - nothing anywhere in the fixture has a setuid or setgid bit;
+  - no `.freminal-ft-*` staged file remains after `finish_deferred_output`, and
+    `file_transfer_session_count()` is then zero;
+  - every started session ends with exactly one terminal status or a documented exception
+    (R102.27 silent drops past the session cap, idle expiry, RIS and DECSTR leave sessions
+    alone per R102.28);
+  - at most `MAX_FT_SESSIONS_PER_DIRECTION` sessions per direction;
+  - every written packet is a well-framed reply; payload-free logs (ids, names, paths, data,
+    passwords) as in `kitty_clipboard_session`;
+  - the pump count to quiescence and the bytes written per pump are bounded
+    (`MAX_PACED_BYTES_PER_PUMP` plus one packet);
+  - **work per pump as a counter: pending 195.Q1.** Until ruled, the target documents the gap.
+- **Verification:** contract defaults.
+- **Done (2026-12-20).** `fuzz/src/file_transfer_session/` (`ops`, `fixture`, `oracles`,
+  `session`): 17 op families (send and receive sessions, every `file` type, rsync with real
+  deltas up to a 64× amplified copy, zlib, `prm` with setuid/setgid/sticky, `mod`, link targets
+  of every form, signatures, garbage, finish, cancel, consent answers including stale and
+  not-asked, pumps, clock advance to idle expiry, RIS, DECSTR, a stalled writer, child exit,
+  listing limits, the signature cap, raw bytes with `5113` broken). Fixture per execution
+  under the process temp dir: `root/` (small files, a 70,000-byte file so rsync is offered,
+  a subdirectory, four symlinks inside the fixture) and `outside/`. The home precondition is
+  checked, and a denied q=2 receive probe confirms `~` resolves to `root/` before any op, so
+  the real home is never used. Fake GUI: a receive consent is denied unless every carried path
+  is inside the fixture, nothing overflows and nothing is reached through a link; receive
+  names are fixture paths and `/nonexistent-freminal-fuzz/...` only (bypassed receives skip
+  consent, so the vocabulary is what bounds them). Oracles: `outside/` and the fixture top
+  level unchanged; no setuid/setgid; no staged file and no live session after child exit; at
+  most one terminal status per session and file, with the documented silent cases exempt;
+  the session cap (on the combined count the handler exposes); every reply well framed with
+  only the kitten's keys and no path in a status; payload-free logs and window-command `Debug`
+  in four spellings; bytes per pump; work per feed and per pump within 8 MiB + 8 KiB per live
+  session and 1,024 listing steps (seeds peak at 13% of the work bound: the fixture is small by
+  design, so the oracle is live but not stressed). 29 seeds and 2 harness regressions, checked
+  by tests. Runs under the default sandbox; the required replay runs unsandboxed, which is safe
+  because seeds and regressions name only fixture paths. Host checked after the runs: `$HOME`
+  unchanged, none of the vocabulary's names anywhere outside the fuzz directory. RSS is flat
+  per execution (about 274 MB after 5,000 replays of one input); the 408 → 623 MB climb in the
+  run is corpus growth. Found: 195.C11.
+
+### 195.15 — `file_transfer_session`: run and nightly minutes (after 195.14)
+
+- **Scope:** `fuzz/nightly-plan.txt`, the Done note.
+- **What:** the 300 s run; nightly minutes with the reason.
+- **Done (2026-12-20).** 300 s, pinned, default sandbox, from a 1,310-input corpus left by two
+  earlier runs: 18,769 execs, 62–80 exec/s, cov 10,446 → 10,849, ft 41,671 → 45,036, corpus
+  1,626, still growing; no finding. Nightly: 6 minutes, from `terminal_state` 38→34 and
+  `terminal_state_host_media` 8→6. Total 90.
+
+### 195.16 — Publish the new seeds to the persistent corpus (after merge)
+
+- **Scope:** none in this repository. After this pull request merges, run
+  `nix develop .#fuzz --command cargo xtask fuzz-corpus pull`, a short run of each new target,
+  then `cargo xtask fuzz-corpus push` (maintainer or orchestrator; it publishes to the private
+  corpus repository). The next nightly picks the targets up from `fuzz/Cargo.toml` either way.
+
+### 195.17 — Review
+
+A `reviewer` pass over the branch diff against this section. Every finding is fixed or becomes
+a `195.CN` entry.
+
+- **Done (2026-12-20).** `reviewer` over `8c39d9de...HEAD` against this section: no blocking
+  finding; every verification passed in its own run. Findings and dispositions, all fixed in this
+  task:
+  - **R1** (should-fix): `multicell_ops` excused any block with a remnant's size and text. Now
+    keyed by size, text and left column (vertical scrolls keep the column; reflow clears the
+    set); a same-signature block elsewhere is held to whole. Accepted limit, stated in the
+    source: a fresh block matching all three is still excused, since rows have no identity the
+    oracle can read. `e46987b7`.
+  - **R2** (should-fix): the work and listing oracles of `file_transfer_session` could not fire
+    on a 70 KB fixture. A large-fixture mode (high nibble of byte 0 = `0xF`): a sparse
+    `huge.bin` (12 MiB since the PR review, above the 8 MiB command bound) and a `many/`
+    directory of 1,200 entries; per-window bounds (pump 6 MiB + 8 KiB and 512 listing steps
+    per live session, command 8 MiB + 8 KiB and 1,024); a test that a missing yield is
+    reported; three large seeds using 18–100% of the bounds; the huge file is used at most
+    twice per execution so no input passes libFuzzer's timeout.
+  - **R3** (should-fix): the send vocabulary named `/etc/freminal-fuzz-x` and
+    `/freminal-fuzz-x`, and `path:` targets came from it. Both replaced by absolute names under
+    the fixture outside `root/`, which the unchanged-outside oracle guards; tests that every
+    vocabulary name and every name a seed or regression picks stays inside the fixture (the
+    required replay runs unsandboxed); wording corrected.
+  - **R4** (should-fix) and **R13** (nit): `fuzz-audit` stopped at the first `#[cfg(test)]` and
+    treated `//` in a string as a comment. Now it skips only a `#[cfg(test)]` module
+    (brace-tracked) and strips comments outside string literals; three tests. Same five gates.
+  - **R5, R6, R7, R8, R9** (nits): fragment overlap removed; DECSLRM description rewrapped;
+    `terminal_state.rs` doc rewrapped; skill wording on module layout and hermetic names;
+    dictionary doc and test name all three structured targets.
+  - **R10** (nit): the counted column shift clamps its count (overflow test). **R14** (nit): DCH
+    and ICH delete placements over the whole glyph their row operation touches (two tests).
+  - **R11, R12** (nits): this section's questions and entries sorted; 196 added to the v0.13.4
+    row of `PLAN_VERSION_130.md`. `24710d25`.
+  - Final `file_transfer_session` 300 s run after R2/R3: 11,985 execs, 39 exec/s (small inputs
+    164–175 exec/s, large 0.4–34), cov 11,486 → 11,682, ft 47,516 → 48,577, no finding; host
+    check clean.
+- **PR #675 review (CodeRabbit, 2026-12-20).** 15 items (14 inline, 1 outside the diff), each
+  checked against the code; 13 fixed, 2 declined:
+  - DCH deleted no placement over the glyph straddling the right margin (blanked under R195.4):
+    fixed, test. ICH/DCH on a continuation at the left margin backed up to a head outside it
+    (introduced by 195.C4; DCH moved an inside cell outside the margin): the straddling glyph
+    is now blanked whole and the operation runs from the cursor, per the xterm reading in
+    195.C4 and R195.4; row and buffer tests, `docs/vt` ICH/DCH and the fragment cover either
+    margin. Callgrind against `8c39d9de`: ICH/DCH with and without margins −1.2% to +1.5%,
+    text unchanged. `8a403d39`.
+  - `multicell_ops`: remnant exemptions now expire when the remnant is gone, kept per screen
+    (found by the noise set: a primary remnant during the alternate screen); corpus and
+    regression reads fail with the path instead of reading as empty. `8a403d39`.
+  - File transfer: the test-utils read counter counts each read (bytes before a failing read
+    were missed); the Debug test uses an rsync-eligible basis and asserts the delta (no new
+    leak); the harness checks reply ids exactly (missing or never-started ids are faults;
+    every `FtReply` carries an id) and the cap per direction (two test-utils accessors);
+    harness bools became enums; an empty payload is one empty piece. The first 120 s run left
+    a near-timeout input (the huge signature sent one byte per packet): `HUGE_LEN` 32 → 12 MiB
+    and payloads over 64 KiB are never cut below a full packet. `87f8ff4b`.
+  - Kitty clipboard: `break_spellings` loops to a fixpoint (nine markers left one, a false
+    leak); cleanup answers are charged as supplied data (a 256-byte tag and 64 types wrote
+    21,890 bytes against 14,736); a mode reply is framing-checked before it is recorded;
+    `check_layout` takes the payload. `87f8ff4b`.
+  - Second round, IRM with DECLRMM (CodeRabbit asked whether 195.C5's gate regressed insert-mode
+    printing and OSC 66 blocks, which open columns through `insert_spaces`): not a regression.
+    xterm (`util.c` 1.1046 and 414: `WriteText` calls `InsertChar` in insert mode, which returns
+    unless `ScrnIsColInMargins`) shifts nothing outside the margins and the text overwrites;
+    VT510 IRM is silent on margins. freminal already does this. Six handler tests pin it (left
+    of the margin narrow, wide and block fail with the gate removed; right of the margin and the
+    two inside controls hold either way); IRM `docs/vt` entry and the fragment describe it.
+  - Declined: Task 205 in the v0.13.3 row is planned on `task-205/text-sizing-followups` and
+    was in the row on `main` before this branch; its definition lands with that branch.
+  - 120 s runs after the fixes: `multicell_ops` 287 exec/s, cov 10,299; `file_transfer_session`
+    40 exec/s, cov 11,717; `kitty_clipboard_session` 102 exec/s, cov 7,437; no finding; host
+    check clean.
+
+### Task 195 questions for the orchestrator
+
+- **195.Q1 — Work counter for file transfer.** The bounded-work oracle the task asks for needs
+  a per-pump work count from the OSC 5113 handler, which no API exposes. *Recommendation:* add
+  `#[cfg(any(test, feature = "test-utils"))] pub fn file_transfer_work_done(&self) -> u64` on
+  `TerminalHandler`, a running sum of the source bytes examined and strong-hashed by every
+  delta generator, signature bytes read and data bytes written, so the target can assert
+  `delta per pump <= DELTA_WORK_PER_YIELD + one block step` across many pumps. It is
+  test-only, but it is a change to production crates.
+- **195.Q2 — ECH with left/right margins.** The sources do not settle ECH under DECLRMM:
+  VT510 says it "works inside or outside the scrolling margins" and says nothing about the right
+  margin; xterm ignores the margins (`ClearRight` erases from the cursor towards the screen
+  edge). freminal clamps the count to the right margin, and with the cursor right of the right
+  margin erases exactly one cell (an accident of the arithmetic). *Options:* (a) follow xterm:
+  ignore the margins entirely; (b) keep the clamp, and make the right-of-margin case erase up to
+  the screen edge, or nothing. *Recommendation:* (a), since xterm is the only implementation
+  evidence and VT510's "works outside" points the same way. Until ruled, ECH is unchanged.
+- **195.Q3 — Where the wide-glyph integrity sweep (195.C6) runs.** With a wide-glyph oracle on,
+  166 of 400 `multicell_ops` noise inputs fail across ordinary text writes, attach, unlimited
+  ICH, ECH, EL, ED, IL/DL and scrolls: a buffer-wide pre-existing class, not Task 104's and not
+  a fuzz-coverage change. *Options:* (a) a new task of its own in v0.13.3 or v0.13.4 (audit the
+  `Row` wide-pair invariant and which states are legitimate, then fix per operation, then turn
+  the oracle on); (b) inside Task 195. *Recommendation:* (a): it is a correctness sweep across
+  `freminal-buffer` with its own benchmark gates, and Task 195 ships the oracle gated off with
+  the reason recorded, so the sweep's last step is flipping it on.
+- **195.Q4 — A wide glyph straddling the right margin under ICH/DCH (195.C4).** xterm leaves an
+  orphan (ICH: the outside half stays; DCH: the outside half is blanked and the head is left
+  without its continuation), with no deliberate rule. freminal's rows cannot hold orphans, so
+  matching xterm cell for cell is not possible. *Options:* (a) blank the whole glyph, both
+  halves, including the cell outside the margin (committed in 195.C4; it is what xterm's DCH
+  does to the outside cell, and what xterm does to the head outside the left margin); (b) blank
+  the inside half and leave the outside half untouched as an orphan continuation, which breaks
+  the row invariant; (c) leave the straddling glyph untouched and confine the shift to stop
+  short of it (no cell outside the margin changes, but the shift is one column shorter than
+  asked, which no source describes). *Recommendation:* (a).
+- **R195.1 (orchestrator, 2026-12-20): approved.** A `#[cfg(feature = "test-utils")]`
+  accessor in `freminal-terminal-emulator` (for example
+  `TerminalHandler::file_transfer_work_done() -> u64`) summing the streaming jobs' work
+  counters, following `file_transfer_session_count()` and `set_file_transfer_home`. No change
+  to production behaviour or the default build, no new non-gated public API, zero cost with
+  the feature off, a unit test of the accessor; no callgrind if the default build's code is
+  confirmed unchanged. It feeds the work-per-pump oracle in 195.14. Implemented as 195.14a.
+- **R195.2 (maintainer, 2026-12-20), on 195.Q2: (a), follow xterm.** With DECLRMM set, ECH
+  ignores the left and right margins and erases n cells from the cursor towards the screen
+  edge (clamped to the line), wherever the cursor is. Wide-glyph integrity holds at both erase
+  edges. Fixed in this task as 195.C8.
+- **R195.3 (maintainer, 2026-12-20), on 195.Q3: a new task.** The wide-glyph sweep is Task 207,
+  "Wide-Glyph Integrity Across Buffer Operations", v0.13.4 (`PLAN_VERSION_130_4.md`). 195.C6
+  moved there; `multicell_ops` ships its wide-glyph check as `WideGlyphRule::Skipped`.
+- **R195.4 (maintainer, 2026-12-20), on 195.Q4: (a).** A wide glyph straddling the right margin
+  under ICH/DCH with DECLRMM is blanked whole, both halves, including the cell outside the
+  margin. xterm leaves an orphan there (ICH keeps the outside half, DCH blanks it and orphans the
+  head), which freminal's rows cannot hold; every orphan-free outcome changes the outside cell,
+  and xterm's own DCH and left-margin repair change it too. As committed in 195.C4.
+
+### Task 195 cleanup entries
+
+#### 195.C1 — `ClaimedText`'s `Debug` prints the program-supplied text
+
+- **Surface:** 195.2, building `check_no_payload`. A `WindowManipulation::RequestConsent` for
+  an OSC 5522 read carries `ConsentProtocol::Clipboard { name: Option<ClaimedText>, .. }`, and
+  `ClaimedText` (`freminal-common/src/buffer_states/consent.rs`) derives `Debug`, so any
+  `{:?}` of the command prints the program's `name` (and, for file transfer, the claimed
+  paths) in full.
+- **Impact:** no production log formats a consent request today (the one `{window_event:?}`
+  line in `freminal/src/gui/rendering.rs` is reached only by mutating XTWINOPS), so nothing
+  leaks now; but the payload-free rule (`freminal-trust-boundary`) covers `Debug` output, and
+  146.17 made `MimeType`'s `Debug` length-only for the same reason.
+- **Scope of fix:** `freminal-common/src/buffer_states/consent.rs` (a manual `Debug` for
+  `ClaimedText` printing only its length) and a unit test there.
+- **Approach:** as `MimeType` in 146.17: `ClaimedText(<n> bytes)`. Display for the prompt is
+  unchanged.
+- **Verification:** the unit test (a marker in the text never appears in `{:?}`), contract
+  defaults; `kitty_clipboard_session` checks the `name` marker in consent requests with no
+  exemption. No callgrind: `Debug` is not on any measured path.
+- **Scheduling:** this task, committed before 195.2.
+- **Fixed (2026-12-20).** Manual `Debug` printing `ClaimedText(<n bytes>)`; two unit tests
+  (exact output, and a marker absent from clipboard and file-receive `ConsentProtocol` and
+  `RequestedPaths`). No test depended on the old text. Not user-visible: no changelog fragment.
+- **After merging `main` (2026-12-20):** Task 102 moved requested paths from `ClaimedText` to
+  a new `ShownPath`, so the test now covers the clipboard request only; `ShownPath` is 195.C2.
+
+#### 195.C2 — `ShownPath`'s `Debug` prints the program-supplied path
+
+- **Surface:** merging `main` (Task 102, PR #673) into this branch. `ShownPath`
+  (`freminal-common/src/buffer_states/consent.rs`) holds a file-transfer path a program sent,
+  escaped for display, and derives `Debug`, so `{:?}` of a `RequestConsent` for a receive, or
+  of `RequestedPaths`, prints every path.
+- **Impact:** as 195.C1: no production log formats a consent request today, but the
+  payload-free rule covers `Debug`, and `file_transfer_session` (195.14) checks it.
+- **Scope of fix:** `consent.rs`: a manual `Debug` for `ShownPath` printing the length and
+  `PathFit` only; the 195.C1 test extended to a file-receive `ConsentProtocol` and
+  `RequestedPaths`.
+- **Verification:** the unit test; contract defaults. No callgrind (`Debug` is off every
+  measured path).
+- **Scheduling:** this task, the commit after the merge.
+- **Fixed (2026-12-20).** Manual `Debug`: `ShownPath(<n bytes>, Whole|Cut)`; a test covers a
+  file-receive request, a path reached through a link, `RequestedPaths` and a bare `ShownPath`.
+  The other consent and file-transfer types hold only these or already print lengths
+  (`SafeString`, `FtName`). Not user-visible: no changelog fragment.
+
+#### 195.C3 — A width-changing reflow can keep half of a multicell block
+
+- **Surface:** `multicell_ops` (195.11), first noise runs. On a 2-column screen, CUP to row 1,
+  then OSC 66 `s=2` with text `aZ` (two 2×2 blocks, the second wrapping), then a resize to 132
+  columns. The block rows are soft-wrap-joined to their neighbours, so the reflow joins all four
+  rows into one logical line; the first block's top row keeps column 0 and its bottom row is
+  erased, the second block's top row is erased and its bottom row survives. The result is a
+  half block and an orphan lower row (`BlockTextDiffers` at row 2). Two noise inputs fail the
+  same way, one surfacing only after leaving the alternate screen (the tear is in the parked
+  primary).
+- **Impact:** R104.7 says a reflowed block survives only whole (every cell keeps its column,
+  its rows land on consecutive new rows, it fits) and is otherwise erased on every row. A torn
+  block renders a fragment of scaled text and breaks the span and copy rules that assume whole
+  blocks. Task 104 is on `main`, unreleased.
+- **Scope of fix:** the width-changing reflow in `freminal-buffer` (`buffer/resize_and_alt.rs`
+  and its multicell resize helpers): decide survival per block, over all its rows, before any
+  row of it is kept or erased; a regression test in `freminal-buffer` for the shape above and
+  for the parked-primary path; the reproducer in `fuzz/regressions/multicell_ops/`.
+- **Verification:** the regression tests fail before the fix; contract defaults; the
+  `multicell_ops` oracles pass on the reproducer and the noise set. Reflow is
+  benchmark-mandated: `buffer_resize` and `reflow_full_depth` before and after, pinned, within
+  the 15% gate.
+- **Scheduling:** this task, before 195.11 is committed (the target cannot run cleanly
+  without it). No changelog fragment: Task 104 is unreleased, so no shipped behaviour changes.
+- **Fixed (2026-12-20).** Cause: survival was judged per run of cells on the new rows, finding a
+  block's other rows by new-row arithmetic and its stacking by geometry equality alone; a
+  reflow joins rows, and the second block's lower row has the same geometry as the first's, so
+  the first block's top row counted as stacked. Now every block cell records its old row and
+  column, cells are grouped by the block's old top-left corner, and a block is kept only if all
+  its cells are present, each in its old column, on consecutive rows from the top-left cell, and
+  it fits; otherwise every cell is blanked. The parked primary uses the same path. Two
+  regression tests (joined rows; through the alternate screen) fail before the fix. Benchmarks,
+  pinned: `buffer_resize` −8.8% to +2.9%, `reflow_full_depth` −1.7% to +1.2%, all within noise
+  of the gate. The two other noise failures had the same cause and pass. The reproducer is
+  committed with 195.11.
+
+#### 195.C4 — ICH and DCH with DECLRMM on split wide glyphs
+
+- **Surface:** `multicell_ops` (195.11) noise runs. On a 10-column row holding `中文x`, with
+  DECLRMM on and margins 2..9, DCH 1 at column 0 leaves
+  `[WideContinuation, WideHead, WideContinuation, Narrow]`: an orphan filler, which the
+  flatten drops, so the rest of the row draws one column left of its cells. Without DECLRMM
+  the same DCH removes the whole glyph.
+- **Cause:** `Row::delete_cells_at_with_right_limit` and `Row::insert_spaces_at_with_right_limit`
+  (`freminal-buffer/src/row.rs`), the DECLRMM paths, do none of the wide-glyph cleanup their
+  unlimited siblings do: nothing for a cursor on a head or a continuation, nothing for a pair
+  the shift splits at the right margin.
+- **Impact:** any ICH or DCH with left/right margins set can leave orphan fillers or headless
+  pairs, shifting what is drawn against the cells (selection, copy and search then disagree
+  with the screen). Pre-existing; not Task 104's.
+- **Scope of fix:** the two `row.rs` functions: the same cleanup the unlimited versions do at
+  the cursor, and a pair crossing the right limit after the shift blanked whole (to the erase
+  tag); regression tests in `row.rs` (DCH and ICH, cursor on a head, on a continuation, a pair
+  pushed across and pulled across the right margin); the reproducer in
+  `fuzz/regressions/multicell_ops/`; then an orphan-filler oracle in `multicell_ops`.
+- **Verification:** the tests fail before the fix; contract defaults; `buffer_resize` is
+  unaffected, so no benchmark gate applies beyond the existing `buffer` edit benches named in
+  `freminal-bench-table`, if any cover ICH/DCH.
+- **Scheduling:** this task, before 195.11 is committed. Changelog fragment: yes (a shipped
+  rendering bug: wide characters shifted under left/right margins).
+- **Fixed (2026-12-20).** Two private helpers in `row.rs` (`head_of_continuation`,
+  `blank_glyph_split_at`) used by both limited functions: a glyph straddling the limit is
+  blanked whole first (reaching one cell past the margin: the glyph has room on neither side);
+  a cursor on a continuation backs up to the head; DCH on a head takes its continuation, and a
+  glyph the deleted range ends inside is blanked; after an ICH shift a head left in the last
+  column is blanked. The unlimited functions are unchanged. Ten `row.rs` tests (eight fail
+  before the fix; two are guards) and two `Buffer` tests; fragment
+  `margins-insert-delete-wide-characters`. No ICH/DCH benchmark exists in
+  `freminal-bench-table`; the change adds O(1) checks per call. The `Buffer` tests and the
+  reproducer place the cursor left of the left margin; 195.C5 makes that a no-op and moves them
+  inside the margins.
+- **xterm check (2026-12-20, orchestrator request), read from `ThomasDickey/xterm-snapshots`
+  `util.c` and `screen.c`, not run.** xterm has no margin-aware wide-character handling: the
+  shift in `ScrnInsertChar`/`ScrnDeleteChar` moves cells blindly, and the only repairs are the
+  generic `DamagedCells` (`util.c:177`) pre-clears and the `ClearCells` widening
+  (`screen.c:853-859`), from the changelog entry "check for partial overwrite or deletion of
+  multi-column characters ... fill the remainder ... with blanks". For a glyph straddling the
+  right margin: ICH overwrites the head and leaves the half outside the margin as an orphan
+  (the `kr > kl` guard at `screen.c:1361-1363` skips the clear); DCH moves the head and blanks
+  the outside half through the `ClearCells` widening (`screen.c:1442`), orphaning the head. A
+  head pushed into the last column inside the margin is blanked whole by both (agrees with
+  freminal). At the left margin xterm's pre-clear blanks the head outside the margin (agrees
+  with freminal's back-up to the head). So xterm does not settle the straddle case: its
+  outcomes are orphans, which freminal's row model does not allow, and every orphan-free
+  outcome has to change the cell outside the margin. Raised as 195.Q4; the committed behaviour
+  (blank the whole glyph, including the outside half, which is also what xterm's DCH does to
+  that cell) stands until ruled.
+- **Ruled (maintainer, 2026-12-20): R195.4, option (a)**, the committed behaviour. No code
+  change; the `docs/vt` ICH and DCH entries describe it (195.C5).
+
+#### 195.C5 — ICH and DCH with the cursor outside the left/right margins
+
+- **Surface:** the 195.C4 reproducer has the cursor left of the left margin, and freminal
+  still shifts the cells from the cursor to the right margin.
+- **Question:** whether ICH and DCH should act at all when the cursor is outside the margins.
+  Terminal semantics: settled only by the cited sources (xterm ctlseqs and its behaviour, the
+  VT510 manual), not by inference.
+- **Scope:** a read-only check of the sources cited in `docs/vt/sequences/csi/csi-dch.toml`,
+  `csi-ich.toml` and `csi-decslrm.toml`. If they settle it and freminal differs, fix it in
+  `Buffer::insert_spaces`/`delete_chars` with tests and the `docs/vt` entries; if they do
+  not, record that and leave the behaviour alone.
+- **Scheduling:** this task, after 195.C4.
+- **Audit (2026-12-20).** Settled for four of the five operations:
+  - **ICH, DCH:** VT510 (`ICH.html`, `DCH.html`: "has no effect outside the scrolling
+    margins") and xterm (`InsertChar`/`DeleteChar` return unless the cursor column is inside
+    the left/right margins) agree: a no-op. freminal already no-ops right of the right margin
+    (`col >= limit`) but acts from the cursor to the right margin when the cursor is left of
+    the left margin, after already erasing placements and blocks.
+  - **IL, DL:** VT510 (`IL.html`, `DL.html`) and xterm (`InsertLine`/`DeleteLine` return when
+    the row is outside the top/bottom region or the column outside the left/right margins)
+    agree: a no-op. freminal checks only top/bottom. Inside the margins, ECMA-48 (8.3.67,
+    8.3.32: the active position moves to the line home position) and xterm
+    (`set_cur_col(ScrnLeftMargin)`) agree that the cursor moves to the left margin; the
+    handler and buffer paths are checked for whether freminal does.
+  - **ECH:** not settled (VT510: "works inside or outside the scrolling margins", silent on
+    clamping; xterm ignores the margins and erases to the screen edge; freminal clamps to the
+    right margin and erases one cell when right of it). Escalated as 195.Q2; behaviour left
+    alone until ruled.
+- **Fix (this task, after 195.C4):** ICH, DCH, IL and DL do nothing (no placement, block or
+  cell change) when DECLRMM is on and the cursor column is outside the margins; IL and DL
+  also when the row is outside the region (already so); IL and DL move the cursor to the left
+  margin if freminal does not already. Tests per case; `docs/vt` entries for ICH, DCH, IL, DL
+  and DECSLRM updated with the VT510 citations (`freminal-escape-sequence-docs`); a changelog
+  fragment.
+- **Fixed (2026-12-20, `39e7f205`).** `Buffer::cursor_margin_column` (a pending-wrap cursor
+  counts as the last column written) guards `insert_spaces`, `delete_chars`, `insert_lines` and
+  `delete_lines` before any placement or block work; IL and DL move the cursor to the left
+  margin (column 0 without DECLRMM) on both screens. Thirteen tests (eleven fail before; the two
+  right-of-margin ICH/DCH guards already held); eight existing tests that encoded the old
+  behaviour moved the cursor inside the margins, and `dl_cursor_column_unchanged_after_delete`
+  became `dl_moves_cursor_to_the_left_edge`. The 195.C4 tests and reproducer now sit inside the
+  margins. `docs/vt` ICH, DCH, IL, DL (VT510 references, xterm notes, R195.4 for ICH/DCH) and
+  DECSLRM; coverage re-rendered; fragment `margins-ignore-edits-outside`. Found: 195.C9.
+
+#### 195.C6 — Wide glyphs are split by many buffer operations
+
+- **Surface:** the wide-glyph oracle added to `multicell_ops` during 195.C4 (every
+  `WideContinuation` directly after its head; every head followed by its continuation unless
+  it is the last stored cell). Turned on, 166 of the 400 noise inputs fail: `HeadWithoutFiller`
+  after text writes (119), and orphan fillers after attach, unlimited ICH (a head pushed into
+  the last column; ICH on a continuation), ECH (starting on a continuation, or ending inside a
+  glyph, where the blank can pass the right margin), EL, ED, IL/DL and scrolls. ICH or DCH on a
+  continuation backs up to a head that can lie left of the left margin.
+- **Impact:** the drawn text shifts against the stored cells after the affected operation;
+  selection, copy and search disagree with the screen. Some classes may be oracle artefacts
+  (the text-write class most of all), which the audit settles first.
+- **Scope of fix:** audit the `Row` wide-pair invariant (which shapes are legitimate:
+  pending-wrap, trimmed trailing continuations), correct the oracle to it, then fix each
+  operation with tests and its benchmark gate; then set the oracle to `Checked`.
+- **Verification:** the oracle on, the 400-input noise set and a 300 s run clean.
+- **Scheduling:** pending 195.Q3 (recommended: its own task). Until then the oracle ships as
+  `WideGlyphRule::Skipped`, with the reason in the source.
+- **Moved to Task 207** (maintainer, 2026-12-20, R195.3): "Wide-Glyph Integrity Across Buffer
+  Operations", `PLAN_VERSION_130_4.md`. The check stays `Skipped` in the shipped target.
+
+#### 195.C7 — An IRM block insert can leave a block's cells inconsistent
+
+- **Surface:** `multicell_ops` 120 s run after 195.C4. Minimised input on a 132×8 grid: an
+  `s=2` block of 30 `m`, IRM on, an `s=7` block of 30 `m`; the oracle reports
+  `BlockCellDiffers` (a block cell whose fields or offsets do not match its block).
+- **Impact:** Task 104 code on `main`, unreleased. A block with inconsistent cells renders or
+  copies wrongly, and the rules that assume whole blocks break.
+- **Scope of fix:** root-cause in `freminal-buffer` (`insert_multicells` under `Irm::Insert`,
+  the shift and erase paths it calls); a regression test; the reproducer in
+  `fuzz/regressions/multicell_ops/`.
+- **Verification:** the test fails before the fix; contract defaults; a 300 s `multicell_ops`
+  run. Benchmarks only if a hot path changes.
+- **Scheduling:** this task, before 195.11 is committed. No fragment (Task 104 unreleased).
+- **Resolved (2026-12-20): an oracle error, not a production bug.** Within the one `s=7`
+  insert, wrapped lines scroll the first line's blocks into history, and a later line draws
+  over their on-screen rows; `blank_tall_block` erases only on-screen rows and never edits
+  history, as documented. The oracle only excused a block it had already seen straddle between
+  operations. It now lets a block whose top row is in the scrollback lose its lower rows, as
+  long as every row below a lost one is lost too; a block wholly on screen must still be whole.
+  Reproducer `block_scrolled_into_history_then_torn`; no production change.
+
+#### 195.C8 — ECH honours the left/right margins, unlike xterm
+
+- **Surface:** the 195.C5 audit. With DECLRMM on, `Buffer::erase_chars`
+  (`freminal-buffer/src/buffer/erase.rs`) clamps the count to the right margin, and with the
+  cursor right of the right margin erases exactly one cell (an accident of
+  `saturating_sub(..) + 1`).
+- **Ruling:** R195.2. xterm's `ClearRight` (reached from `CASE_ECH` through `do_erase_char`)
+  has no margin check and erases from the cursor towards the screen edge; VT510 `ECH.html`:
+  "ECH works inside or outside the scrolling margins".
+- **Impact:** a program erasing characters with margins set sees fewer cells erased than in
+  xterm, and the right-of-margin case erases a stray single cell.
+- **Scope of fix:** `erase_chars` (n cells from the cursor, clamped to the line, margins
+  ignored), keeping wide glyphs whole at both erase edges as the existing unlimited ECH does at
+  its edges (an edge on a continuation reaches back to its head; an edge inside a glyph blanks
+  the glyph); any placement or block erase it calls widened to the same range; tests for the
+  cursor inside, left of and right of the margins, each failing before the fix; the
+  `docs/vt` ECH entry (and DECSLRM's "confines ECH" wording) with both citations; a changelog
+  fragment.
+- **Verification:** contract defaults; `cargo xtask vt check`; changelog check.
+- **Scheduling:** this task, with 195.C5.
+- **Fixed (2026-12-20).** `erase_chars` lost its DECLRMM clamp: `n` cells from the cursor,
+  clamped by the row, for cells, placements and blocks alike; the end-cut glyph rule is the
+  unlimited ECH's (the start-on-continuation orphan stays with Task 207). Six tests (all fail
+  before); three tests that encoded the clamp renamed and inverted; `docs/vt` ECH (VT510 and
+  xterm) and DECSLRM; fragment `ech-ignores-margins`. 120 s run clean (244 exec/s, cov 10,177);
+  found 195.C10, and the pending-wrap ECH case added to 195.C9.
+
+#### 195.C9 — ICH and DCH do nothing while a wrap is pending
+
+- **Surface:** the 195.C5 implementer. With the cursor in a pending wrap (recorded at
+  `x == right + 1`), xterm's ICH and DCH act on the last column and clear the wrap; freminal's
+  row shift starts past the margin and returns.
+- **Impact:** a program that inserts or deletes characters right after writing the last column
+  sees no change where xterm changes the last cell. Pre-existing.
+- **Also:** with DECLRMM and a pending wrap, ECH (195.C8) erases from `right + 1`; xterm erases
+  from the last column written.
+- **Scope of fix:** needs the pending wrap as explicit cursor state, which is Task 194's subject.
+- **Scheduling:** Task 194 (v0.13.4), added to its stub.
+
+#### 195.C10 — SU and SD with DECLRMM cost O(n × rows × columns)
+
+- **Surface:** `multicell_ops` 120 s run during 195.C8: two slow units (about 30 s each under
+  the fuzz build, 1.5 s in release), about 18 `ScrollDown(300)` with DECLRMM on.
+- **Cause:** `scroll_slice_up_confined`/`scroll_slice_down_confined_n`
+  (`freminal-buffer/src/buffer/scroll.rs`) repeat a one-line column shift `n` times; `n` is
+  clamped to the region height, so one SU/SD with margins is quadratic in the height (about
+  60 ms on a 300×120 region against 46 µs without DECLRMM, which rotates rows).
+- **Impact:** terminal output (`CSI ? 69 h`, `CSI s`, then repeated `CSI 300 T`) can burn
+  tens of milliseconds of PTY-thread time per sequence on a tall window: a trust-boundary cost
+  (`freminal-trust-boundary`: work proportional to a sender-supplied count).
+- **Scope of fix:** an `n`-line column shift that moves each cell once (O(rows × columns)) for
+  SU, SD, and the IL/DL paths that use the same loop; identical results to the repeated shift
+  (a test comparing both on random grids, and the existing DECLRMM scroll tests); a benchmark
+  for DECLRMM SU/SD if `freminal-bench-table` has none, before and after; the two slow inputs as
+  `multicell_ops` regressions.
+- **Verification:** contract defaults; benchmark within the gate on the non-DECLRMM scroll
+  rows; the new DECLRMM rows improve.
+- **Scheduling:** this task, after 195.C8. Changelog fragment: yes (performance with margins
+  set) if the summary rules allow; otherwise none.
+- **Fixed (2026-12-20).** `scroll_slice_{up,down}_columns` take a count and move each cell once
+  (row `r` takes the margin columns of row `r ± n`; rows with no source copy the erased edge
+  row, as the chain leaves them); block marks are raised to what `n` steps would leave
+  (`raised_block_marks`, `Row::raise_blocks`); every row in the band is marked dirty and its
+  cache cleared as before. SU, SD, IL and DL call the counted form once; the non-DECLRMM path is
+  unchanged. A 600-grid equivalence test against a copy of the old one-line shift (cells, dirty
+  flags, marks, cache slots), checked by three mutations. New benchmark
+  `bench_region_scroll_declrmm` (300×120): `su_n120` 57.8 ms → 393 µs, `sd_n120` 57.8 ms →
+  474 µs, `n10` −90%, `n1` −2%; `bench_region_scroll` unchanged (no change detected). Two
+  regressions; fragment `margins-scroll-cost`. Final `multicell_ops` 300 s run on the fixed code:
+  97,942 execs, 321 exec/s at the end, cov 10,188 → 10,210, ft 46,979 → 48,092, corpus 4,072,
+  no finding.
+
+#### 195.C11 — File-transfer types holding program-supplied paths derive `Debug`
+
+- **Surface:** the 195.14 implementer's audit of `terminal_handler/file_transfer/`. The wire
+  types redact (`SafeString`, `FtName`, `FtData`, `FtSecret`, `FtCommand`, `FtReply` have
+  manual `Debug`), but ten private types holding a `PathBuf` built from a program-supplied name
+  derive `Debug` and would print it: `Landed`, `PreparedParent`, `MadeDirectory`, `StagedFile`,
+  `StagedPath`, `Placement`, `LinkSource`, `SendTransfer`, `RsyncBasis`, `DestinationRoot`.
+  `FileTransfers`, `Session`, `SessionReplies`, `FileTable`, `Entry` and `TerminalHandler`
+  (all deriving `Debug`) print them transitively.
+- **Impact:** as 195.C1 and 195.C2: nothing formats them today (every log prints
+  `error.kind()` or a fixed code), but the payload-free rule covers `Debug`, and a future
+  `{:?}` of the handler would leak paths and names a program sent.
+- **Scope of fix:** a manual `Debug` for each listed type that prints lengths, kinds and
+  counts only (one shared helper for a redacted path if that is cleaner); a test that formats
+  a handler with a live send and receive session and finds none of the session's names or
+  fixture paths in the output.
+- **Verification:** the test fails before the fix; contract defaults. No benchmark (`Debug` is
+  off every measured path).
+- **Scheduling:** this task, after 195.14. No changelog fragment (no user-visible change).
+- **Fixed (2026-12-20).** New `file_transfer/redacted.rs` (`RedactedPath`, `RedactedName`,
+  `RedactedBytes`, each printing `<n bytes>`); manual `Debug` on the ten listed types and four
+  more found by a second scan for client bytes (`SendFile`, `StreamStep`, `PendingDelta`,
+  `SignatureParser`), printing lengths, counts and non-sensitive enums. The containers keep
+  their derive: everything under them is now redacted. Test
+  `the_debug_form_of_a_handler_holds_no_name_path_link_target_or_data` formats the handler with
+  a send session mid-transfer (staged file, rsync delta, made directory, links) and a resolved
+  receive listing; it fails before the fix. `check-windows`, `check-macos` and `fuzz-replay`
+  pass.
+
+#### 195.C12 — Text-sizing damage stress tests run near the CI timeout on Windows
+
+- **Surface:** PR #675 CI, Test windows-latest on `f8427056`. Two Task 104 tests in
+  `freminal/src/gui/terminal/widget/text_sizing_damage_stress_tests.rs` hit nextest's 120 s
+  terminate-after (slow-timeout 30 s × 4):
+  `a_pane_that_skips_snapshots_never_leaves_a_back_buffer_stale` and `a_blinking_gliding_bar_leaves_no_stale_pixel_on_any_back_buffer`. They ran in 90.5–93.3 s
+  on the two previous runs, and `a_gliding_cursor_leaves_no_stale_pixel_at_any_buffer_age` in
+  59–61 s. Linux debug: 29.3 s, 28.8 s and 21.9 s. Pre-existing (on `main` with Task 104), not
+  touched by this task; a slow test that crosses the limit by chance is a flaky test.
+- **Cause (callgrind, debug, 3 cases):** 54% `ShowHarness::show_frame`, of which 46% is glyph
+  rasterization (skrifa hinting in a debug build): every one of 120 random cases builds a fresh
+  harness and atlas and re-rasterizes every glyph at every block size. 32% is
+  `Surface::first_difference`, an element-wise compare of the whole framebuffer every frame;
+  8% the model's own `render`.
+- **Scope of fix:** test-only. The atlas stays per case (its state is covered: the dropped-glyph
+  row retry feeds damage). The full-buffer compare and coverage loops become slice operations;
+  the per-case random knobs (buffer depth, byte source, swap failures; the gliding test's cell
+  size and pane offset) become an enumeration with longer cases, so the warm-up is paid fewer
+  times and every combination is run rather than drawn. No timeout, override, ignore or
+  platform skip; no assertion weakened.
+- **Verification:** before and after times; `CaseStats` totals compared; new assertions that
+  each combination reaches its properties (buffer age, failed swaps, skips, blink and glide);
+  mutations of the damage history, the cursor's old quad, the full present after a failed swap
+  and the block row damage fail the reduced tests as they fail the original ones.
+- **Scheduling:** this task (CI on PR #675).
+- **Fixed (2026-12-21).** `first_difference` compares the buffers with one slice equality and
+  searches only on a mismatch; `cover` and `gpu_coverage` find the covered rows and columns by
+  bisection and fill slices (identical to the per-pixel versions on 200,000 random quads with
+  finite, fractional, out-of-pane and infinite edges, checked against the final code). The
+  sweeps enumerate buffer depth 1–4 × byte source × swap failures (16 combinations, 120 frames
+  each); the gliding test enumerates depth × swap failures (8 combinations, 60 seeds each,
+  walking every cell size and pane offset). `FREMINAL_DAMAGE_STRESS_CASES` is now seeds per
+  combination. New per-combination assertions: exact frame count, partial repaints, a skip run of
+  at least 10 snapshots, the depth's buffer age reached, failed swaps exactly where enabled,
+  both blink phases and glide (blinking sweep), fractional and double-width quads (gliding).
+  Linux: 28.7 → 3.7 s, 28.7 → 3.6 s, 21.5 → 0.7 s. The sweeps run 1,920 frames instead of
+  8,400 (per-frame cost about 1 ms plus 0.11 s of atlas warm-up per case); the gliding test
+  48,000 steps instead of 24,000. Mutations (age ignored in `redraw_region`, the cursor's previous
+  quad dropped on either path, no full present owed after a failed swap, row damage cut to the
+  top changed row) fail the same tests before and after.

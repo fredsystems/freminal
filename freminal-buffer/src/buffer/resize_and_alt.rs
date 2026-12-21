@@ -23,7 +23,7 @@ use crate::row::{Row, RowBlocks, RowJoin, RowOrigin};
 
 use super::command_block_log::CommandBlockLog;
 use super::cursor::SavedCursorPin;
-use super::multicell::{ScreenLimit, erase_unsound_blocks, moved_block_cells};
+use super::multicell::{PlacedBlockCell, ScreenLimit, erase_unsound_blocks, placed_block_cells};
 use super::reflow_remap::{OldRowMeta, ReflowRemap};
 use super::{Buffer, ParkedScreen, RowStore};
 use crate::image_store::ImageStore;
@@ -616,15 +616,19 @@ impl Buffer {
         // command-block / prompt / placement row numbers after reflow.
         let mut line_new_starts: Vec<usize> = Vec::with_capacity(old_row_meta.len());
 
-        // The cells of blocks that landed in another column than they had, over
-        // every line that holds a block.
-        let mut moved_block_cells_found: Vec<(usize, usize)> = Vec::new();
+        // The cells of blocks, over every line that holds a block, with where
+        // each was before the reflow.
+        let mut placed_block_cells_found: Vec<PlacedBlockCell> = Vec::new();
+        // The row number the next logical line's first old row had.
+        let mut old_row_cursor: usize = 0;
         let mut any_block_line = false;
 
         for (line_idx, line) in logical_lines.into_iter().enumerate() {
             // Determine origin for the first row of this logical line.
             let first_origin = line.first().map_or(RowOrigin::HardBreak, |r| r.origin);
             let is_cursor_line = cursor_logical_line == Some(line_idx);
+            let line_old_first_row = old_row_cursor;
+            old_row_cursor += line.len();
 
             // Record where this logical line's new rows start (for cursor and
             // block/prompt row mapping).
@@ -773,11 +777,12 @@ impl Buffer {
 
             if line_blocks != RowBlocks::Absent {
                 any_block_line = true;
-                moved_block_cells(
+                placed_block_cells(
                     &new_rows[line_start_idx..],
                     line_start_idx,
+                    line_old_first_row,
                     &old_row_starts,
-                    &mut moved_block_cells_found,
+                    &mut placed_block_cells_found,
                 );
             }
 
@@ -827,7 +832,7 @@ impl Buffer {
         if any_block_line {
             erase_unsound_blocks(
                 &mut new_rows,
-                &moved_block_cells_found,
+                &placed_block_cells_found,
                 ScreenLimit {
                     width: new_width,
                     height: self.height,
