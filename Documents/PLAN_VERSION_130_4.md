@@ -43,15 +43,15 @@ Lanes run in parallel worktrees (`parallel-work-isolation`). Tasks within a lane
 order given, one after another. Each task is decomposed when its lane reaches it, against the
 code as it then exists.
 
-| Lane | Area               | Order                       | Note                             |
-| ---- | ------------------ | --------------------------- | -------------------------------- |
-| A    | Buffer correctness | 207 → 194 → 142 → 143 → 193 | Strictly sequential              |
-| B    | PTY                | 199                         | Also closes 197.C3 and 102.C42   |
-| C    | Parser and render  | 196 → 144 → 200             | 200 waits for Lane A's `Cell`    |
-| D    | GUI and policy     | 203 → 181 → 202 → 201 → 180 | 180 last: it rewrites the strip  |
-| E    | Shell integration  | 145 → 211                   | 211 needs 145's block model      |
-| F    | Infrastructure     | 208, 209, 210               | 208 in a session with maintainer |
-| —    | Blocked            | 105, 189                    | Windowing stack; see the stubs   |
+| Lane | Area               | Order                       | Note                                               |
+| ---- | ------------------ | --------------------------- | -------------------------------------------------- |
+| A    | Buffer correctness | 207 → 194 → 142 → 143 → 193 | Strictly sequential                                |
+| B    | PTY                | 199                         | Also closes 197.C3 and 102.C42                     |
+| C    | Parser and render  | 196 → 144 → 200             | 200 waits for Lane A's 194                         |
+| D    | GUI and policy     | 203 → 202 → 201 → 180       | 180 last: it rewrites the strip                    |
+| E    | Shell integration  | 145 → 181 → 211             | One editor for the shell scripts                   |
+| F    | Infrastructure     | 208, 209, 210               | 209 before Lane D reaches 202; 208 with maintainer |
+| —    | Blocked            | 105, 189                    | Windowing stack; see the stubs                     |
 
 Why each lane is ordered as it is:
 
@@ -64,13 +64,21 @@ Why each lane is ordered as it is:
   197.C3 (macOS reap without `WNOWAIT`) and 102.C42 (the child-exit Close branch).
 - **Lane C.** Task 196 changes the OSC string path before Task 144 adds OSC 21 traffic to it.
   Task 200 may widen `FontDecorationFlags`, and any `Cell` or `Row` growth is a maintainer
-  stop, so its size check runs only after Lane A has settled `Cell`.
+  stop, so its size check runs only once `Cell` is settled. Tasks 207 and 194 are the Lane A
+  tasks that change `Cell`; 142, 143 and 193 do not. So 200 waits for Lane A's 194, not for
+  the whole of Lane A.
 - **Lane D.** Task 201 changes the tab strip's badge layout (`tab_strip_layout.rs`), and Task
-  180 rewrites the tab strip, so 180 comes after 201. Tasks 203, 181 and 202 are smaller and
-  independent of the strip.
-- **Lane E.** Task 211 builds on the command-block model Task 145 changes.
-- **Lane F.** The three tasks share no code and may run in any order. Task 208 runs in a
-  dedicated session with the maintainer, who owns the cache and its secret.
+  180 rewrites the tab strip, so 180 comes after 201. Tasks 203 and 202 are smaller and
+  independent of the strip. Task 202 waits for Task 209 (Lane F), so its new config keys carry
+  the Settings-location and "since" data from the start; 201 follows 202, so it does too.
+- **Lane E.** Task 181's mechanism may be a shell-integration hook. Running it after Task 145
+  keeps the shell scripts with one editor. Task 211 builds on the command-block model Task 145
+  changes.
+- **Lane F.** The three tasks share no code and may run in any order, except that Task 209
+  lands before Lane D reaches Task 202. Task 208 runs in a dedicated session with the
+  maintainer, who owns the cache and its secret.
+- **Across lanes.** Tasks 203 (Lane D) and 211 (Lane E) both edit
+  `freminal/src/gui/terminal/input.rs`: expect a merge conflict in the file, not in the logic.
 - **Blocked.** Tasks 105 and 189 wait on winit; neither has an approved FFI route.
 
 ## Tasks
@@ -375,6 +383,9 @@ plain RIS, so the screen is cleared with the cursor at the top left and the shel
 know; the prompt only reappears after the next command finishes. WezTerm's
 `ResetTerminal` behaves the same way.
 
+**Sequencing (2026-12-21).** Lane E, after Task 145: its mechanism may be a shell-integration
+hook, and running it after 145 keeps the shell scripts with one editor.
+
 **Scope (decide details at activation).**
 
 - Research how kitty and Ghostty bring the prompt back after their reset actions (for
@@ -597,6 +608,10 @@ stress marking; 73/74/75 superscript, subscript, neither (mintty). Added on 2026
 (maintainer). Depends on Task 104 (fractional-scale rendering) and Task 140 (underline and SGR
 parity).
 
+**Sequencing (2026-12-21).** Lane C; starts only after Lane A's Task 194 lands. Tasks 207 and
+194 are the ones that change `Cell`, so the `Cell`/`Row` size check below runs against the
+settled layout. Lane A's later tasks (142, 143, 193) do not change `Cell` and are not waited for.
+
 **Spec status.**
 
 - ECMA-48 8.3.117 defines 50–65. The semantics are settled; only the drawing geometry is a
@@ -637,6 +652,9 @@ parity).
 **Goal.** A program that reports itself `blocked` over OSC 7501 (waiting on the user) can reach
 a user who is in another tab, window or workspace. Added on 2026-12-20 (maintainer). Depends on
 Task 186 (program status, complete) and Task 76's notification routing.
+
+**Sequencing (2026-12-21).** Lane D, after Task 202, and therefore after Task 209 (Lane F) has
+landed: the new config keys carry their Settings location and "since" version from the start.
 
 **The problem.** Task 186's ruling R186.1 limited OSC 7501 presentation to a tab badge and
 tooltip, with no desktop notifications, so a `blocked` program cannot get the attention of a
@@ -689,6 +707,10 @@ is the tab badge.
 user's consent instead of failing silently, and a refusal is visible to the user. Added on
 2026-12-20 (maintainer). Depends on Tasks 133 (shared consent prompt), 146 (the first `ask`
 policy), 148 (the security default) and 187 (`t=s` non-blocking open).
+
+**Sequencing (2026-12-21).** Lane D; starts only after Task 209 (Lane F) has landed, so the
+reshaped `allow_kitty_file_transfer` option and the new toast key carry their Settings location
+and "since" version from the start.
 
 **The problem (found 2026-12-20 from a maintainer recording).**
 
@@ -762,6 +784,9 @@ lands, and the press handler clears an existing selection before it counts click
 - Make the triple-click select the line, matching single-column words.
 - Change the pinning test to assert the fixed behaviour, and add tests for ordinary wide words,
   CJK, and a multicell block.
+
+**Expected merge conflict.** Task 211 (Lane E) also edits `freminal/src/gui/terminal/input.rs`.
+The conflict is in the file, not in the logic; whichever lands second resolves it.
 
 ---
 
@@ -883,6 +908,9 @@ it in the Settings window, what the Home Manager and NixOS modules call it, and 
 it appeared. Added on 2026-12-21 (maintainer) from issue #671. Depends on Task 19 (the
 `site-data` bundle).
 
+**Sequencing (2026-12-21).** Lane F; lands before Lane D reaches Task 202, so the config keys
+Tasks 202 and 201 add carry the new data from the start.
+
 **What exists.** `cargo xtask site-data` already exports `config.json` from the config schema
 (`xtask/src/site_data/config.rs`): each option's key, type, default, description and allowed
 values (`freminal-site-data`).
@@ -968,6 +996,8 @@ whose command-block model it uses to know where the prompt and its input are.
   and `freminal-reply-path`'s rules for generated key sequences.
 - Gated by shell integration being active in the pane; a click elsewhere keeps today's
   selection behaviour.
+- **Expected merge conflict.** Task 203 (Lane D) also edits `freminal/src/gui/terminal/input.rs`.
+  The conflict is in the file, not in the logic; whichever lands second resolves it.
 
 **Open questions (decide at activation).**
 
@@ -983,10 +1013,11 @@ Decomposed at activation.
 ## Unicode 18 (out of scope)
 
 Issue #626 (Unicode 18) and `unicode-segmentation` 1.14, which moves to Unicode 18, stay out of
-v0.13.4. The gate in `freminal-unicode-tables` is unmet: kitty's latest release, v0.51.1,
-predates kitty's move to Unicode 18 and its spacing-marks change, even though the text-sizing
-spec on kitty's master branch already names Unicode 18. The plan: when a kitty release ships
-the Unicode 18 spec, run the skill's upgrade procedure, treating the spacing-marks change as a
+v0.13.4. The gate in `freminal-unicode-tables` is the **published** text-sizing spec page at
+sw.kovidgoyal.net, which tracks kitty releases. On 2026-12-21 it still says the algorithm is
+"based on Unicode version 17", so the gate is unmet. Only kitty's master source names Unicode
+18 (with its spacing-marks change), and kitty's latest release, v0.51.1, predates both. The
+plan: when the published page names Unicode 18, run the skill's upgrade procedure, treating the spacing-marks change as a
 rule change (a design change, not a data refresh), and raise the tables and
 `unicode-segmentation` together. Until then the `renovate.json` hold on `unicode-segmentation`
 stays.
