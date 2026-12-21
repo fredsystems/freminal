@@ -7944,14 +7944,34 @@ pinned to cores 14 and 15 (`taskset -c 14,15`). 195.1 first. Then 195.2 → 195.
 
 ### 195.5 — Dictionaries
 
-- **Scope:** `fuzz/dict/ansi.dict`, new `fuzz/dict/kitty_clipboard.dict`,
-  `xtask/src/fuzz/dictionary.rs` (mapping and its tests), `fuzz/README.md` (dictionary list).
-- **What:** OSC 5522 tokens in `ansi.dict` (`\x1b]5522;`, `type=read`, `type=write`,
-  `type=wdata`, `type=walias`, `loc=primary`, `mime=`, `id=`, `pw=`, `name=`, `Lg==`,
-  `\x1b[?5522h`, `\x1b[?5522l`, `\x1b[?5522$p`); a `kitty_clipboard.dict` with the metadata
-  keys for `kitty_clipboard_parse`. OSC 66 and OSC 5113 tokens are added by 195.11 and 195.14
-  against the merged code.
-- **Verification:** contract defaults plus `cargo nextest run -p xtask`.
+- **Scope:** `fuzz/dict/ansi.dict`, new `fuzz/dict/kitty_clipboard.dict`, new
+  `fuzz/dict/file_transfer.dict`, `xtask/src/fuzz/dictionary.rs` (mapping and its tests),
+  `fuzz/README.md` (dictionary list).
+- **What:**
+  - OSC 5522 tokens in `ansi.dict` (`\x1b]5522;`, `type=read`, `type=write`, `type=wdata`,
+    `type=walias`, `loc=primary`, `mime=`, `id=`, `pw=`, `name=`, `Lg==`, `\x1b[?5522h`,
+    `\x1b[?5522l`, `\x1b[?5522$p`).
+  - OSC 5113 tokens in `ansi.dict` (the introducer and the action, key and status names the
+    merged parser accepts, taken from its code and the kitty spec).
+  - Any OSC 66 key the merged parser accepts that `ansi.dict` still lacks (`s`, `w`, `n`, `d`,
+    `v`, `h`).
+  - `kitty_clipboard.dict` (the metadata keys) for `kitty_clipboard_parse`, and
+    `file_transfer.dict` (the 5113 keys and values) for `file_transfer_wire`. The structured
+    session targets take none: their input is decoded, not parsed.
+- **Verification:** contract defaults plus `cargo nextest run -p xtask`; a 120 s run of
+  `kitty_clipboard_parse` and `file_transfer_wire` each with the new dictionary (pinned),
+  `cov`/`ft` recorded.
+
+*Changed after merging `main` (2026-12-20):* Task 102 merged with its wire targets but no
+dictionary, so the 5113 tokens land here rather than in 195.14.
+
+- **Done (2026-12-20).** `ansi.dict` +51 tokens (5522 and 5113; OSC 66 already had every
+  key); new `kitty_clipboard.dict` (38 bare tokens: the target parses the body after
+  `5522;`) and `file_transfer.dict` (73 bare tokens, plus the `0xFF` splitter its reply half
+  uses); mapping and tests in `xtask`. 120 s each, pinned, no finding:
+  `kitty_clipboard_parse` 401 cov / 1,118 ft at 143 k exec/s (401 / 1,129 without),
+  `file_transfer_wire` 1,147 / 3,742 at 66.8 k exec/s (1,144 / 3,772 without). Both are small
+  and saturate within the run either way; the dictionaries stay for longer runs.
 
 ### 195.6 — Nightly plan and README
 

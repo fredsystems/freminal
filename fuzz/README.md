@@ -113,17 +113,20 @@ fuzz/
   here.
 - **`dict/`** holds libFuzzer dictionaries: lists of tokens (escape-sequence
   introducers, CSI/OSC/DCS/APC openers, sixel and kitty-graphics keys, OSC 66
-  text-sizing keys, wide and combining UTF-8) that libFuzzer splices into inputs, so a run does not have
+  text-sizing keys, OSC 5522 clipboard and OSC 5113 file-transfer keys, wide and
+  combining UTF-8) that libFuzzer splices into inputs, so a run does not have
   to rediscover `ESC [ ? 1 0 4 9 h` byte by byte. `xtask` passes
   `-dict=<repo>/fuzz/dict/<file>` to every `fuzz` and `fuzz-smoke` run (and so
   to the nightly job) for the targets that have one. `ansi_parser` and
   `terminal_state` share `ansi.dict`. `kitty_graphics_parse` uses
   `kitty_graphics.dict`, `osc99_parse` `osc99.dict`, `sixel_parse` `sixel.dict`,
-  `config_toml` `config_toml.dict` and `layout_toml` `layout_toml.dict`: their
-  own keys and values, taken from the kitty protocol specs,
+  `kitty_clipboard_parse` `kitty_clipboard.dict`, `file_transfer_wire`
+  `file_transfer.dict`, `config_toml` `config_toml.dict` and `layout_toml`
+  `layout_toml.dict`: their own keys and values, taken from the kitty protocol specs,
   `config_example.toml` and `Documents/LAYOUT_FORMAT.md`. The mapping is
-  `dictionary_file_name` in `xtask/src/fuzz/dictionary.rs`. Replay and corpus
-  merge do not use them. The
+  `dictionary_file_name` in `xtask/src/fuzz/dictionary.rs`. The structured
+  session targets (`kitty_clipboard_session`) have none: their input is decoded,
+  not parsed. Replay and corpus merge do not use them. The
   repository is bound read-only at its real path inside the sandbox, so the
   file is visible there. A target with no mapping, or whose file is missing, runs
   without one.
