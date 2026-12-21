@@ -3175,8 +3175,8 @@ Caps and resources:
   matched block as a separate op, so the allowance is needed for legitimate repetitive
   content.
 - **Listing caps:** 10,000 files per send session, 1,024 requested paths and 100,000
-  listing entries per receive session. The memory of the listings is capped at 64 MiB for
-  the whole pane, shared by its receive sessions: each admitted entry is charged its path
+  listing entries per receive session. The bytes the listings are charged are capped at 64 MiB
+  for the whole pane, shared by its receive sessions: each admitted entry is charged its path
   bytes plus a fixed cost for its record and its slot in the path index (the size of the
   entry record plus 8 bytes, 136 bytes on 64-bit Linux), so many tiny names are
   cut by that cost and long paths by their text. The names of a directory the walk has read
@@ -3244,7 +3244,9 @@ Wire and parsing:
 - **`q`:** the directory `OK` follows the spec (suppressed at `q>=1`); a receive listing's
   entries and closing `OK` are data and are never suppressed, as in kitty.
 - **A hard link to an untransmitted `fid`**, or any link target that cannot be represented
-  locally, is `EINVAL:Unknown link target` and nothing is created.
+  locally, is `EINVAL:Unknown link target` and nothing is created. A hard link names the file
+  that landed at its target's path, so when a later file of the same transfer replaced it
+  there, the link is to the later file, as in kitty.
 - A reset (RIS, DECSTR) does not touch sessions, as in kitty; closing the pane or turning the
   policy off does.
 - **Replacing a destination** (kitty also overwrites): the new content is staged in a temporary

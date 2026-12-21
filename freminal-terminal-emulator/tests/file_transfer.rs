@@ -7195,6 +7195,27 @@ fn two_hard_links_that_swap_two_names_follow_identity_and_leave_no_staged_name()
 
 #[test]
 #[cfg(unix)]
+fn a_hard_link_to_a_file_a_later_file_replaced_at_its_path_links_the_later_file() {
+    // The spec is silent on this. kitty links whatever is at the target's path
+    // when the link is made, and so does this: both files come from the same
+    // sender in the same consented session, so nothing is gained by refusing.
+    let mut rig = Rig::accepted("s1", 0);
+    put(&mut rig, "a", "x", b"alpha");
+    put(&mut rig, "b", "x", b"beta");
+    put_link(&mut rig, "h", "y", "link", "fid:a");
+    let _ = rig.replies();
+
+    assert_eq!(finish(&mut rig), Vec::<Vec<u8>>::new());
+
+    let home = rig.home();
+    assert_eq!(std::fs::read(home.join("x")).expect("read"), b"beta");
+    assert_eq!(std::fs::read(home.join("y")).expect("read"), b"beta");
+    assert_eq!(inode_of(&home.join("y")), inode_of(&home.join("x")));
+    assert_eq!(staged_names(home), Vec::<String>::new());
+}
+
+#[test]
+#[cfg(unix)]
 fn two_hard_links_to_one_destination_leave_no_staged_name() {
     let mut rig = Rig::accepted("s1", 0);
     put(&mut rig, "a", "a.txt", b"alpha");

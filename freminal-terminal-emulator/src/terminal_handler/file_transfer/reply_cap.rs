@@ -492,9 +492,8 @@ mod tests {
     fn a_duplicate_start_with_a_full_queue_ends_the_session_and_withdraws_its_prompt() {
         let mut rig = BlockedReader::new();
         rig.feed("ac=send;id=s1");
-        // Before the user has answered, queue replies by the one route open to
-        // a client: a session pushing to its own source. Fill the source
-        // directly, then let the next command overflow it.
+        // Fill the session's reply queue to the cap before the user has
+        // answered, so a reply queued now would overflow it.
         let key = rig.key.expect("the session has a key");
         {
             let source = rig
@@ -509,7 +508,9 @@ mod tests {
         assert_eq!(rig.sessions(), 1);
         assert_eq!(rig.withdrawals(), 0);
 
-        // A command that is answered: a second `send` for the same id.
+        // A second `send` with the same id ends the session directly through
+        // the duplicate-start path. It queues no reply, so the full queue is
+        // not what ends it.
         rig.feed("ac=send;id=s1");
 
         assert_eq!(rig.sessions(), 0, "the session ended");

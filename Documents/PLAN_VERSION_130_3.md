@@ -5193,6 +5193,27 @@ is fixed or becomes a scheduled `102.CN` entry.
     user locally (stderr, the log, a toast), and the password key itself never echoes. If the
     maintainer wants it, replace quoted values in the message with a fixed marker (C65, this
     task).
+  - **CodeRabbit's third pass (against `d4a753b0`).** Three small items.
+  - **102.C66 — The listing-caps paragraph still opens with "capped at 64 MiB".** *Fix:* say the
+    budget caps the bytes charged, consistent with the worst-case sentence (C63). *Scheduling:*
+    this task. *Done (2026-12-20).*
+  - **102.C67 — The duplicate-start test's comments describe an overflow.** *Fix:* say the
+    duplicate `send` ends the session directly (no reply queued). *Scheduling:* this task. *Done
+    (2026-12-20).*
+  - **102.C68 — A hard link to a file replaced at its own path links to the replacement.**
+    *Surface:* two regular files land at one path in order, so the later replaces the earlier
+    (by design); a hard link to the earlier `fid` then links to the later file. kitty does the
+    same (it resolves `fid:` to the target's current path when it links); the spec is silent.
+    *Ruled (2026-12-20, orchestrator):* follow kitty. The spec is silent, kitty's observable
+    behaviour breaks the tie, and there is no trust-boundary reason to differ: both files come
+    from the same sender in the same consented session, so linking whatever landed at that path
+    exposes nothing new. *Fix:* no behaviour change; a regression test pins it as a deliberate
+    choice (two regular files to one destination, then a hard link to the first `fid` links the
+    second file, no failure, no staged name). C58's staging order is unaffected and its tests
+    stay. *Scheduling:* this task. *Done (2026-12-20):* test
+    `a_hard_link_to_a_file_a_later_file_replaced_at_its_path_links_the_later_file`; the reference's
+    hard-link bullet says so; `commit.rs` unchanged. A failed hard link of any kind is the uniform
+    session-level `EIO:Failed to commit`.
   - **Q102.11 — Cap on queued session replies (CodeRabbit 4995004036; maintainer).** After
     consent, a client that stops reading and keeps sending duplicate `fid`s (send) or refused
     data requests (receive) grows `SessionReplies` without limit, about one byte per byte
