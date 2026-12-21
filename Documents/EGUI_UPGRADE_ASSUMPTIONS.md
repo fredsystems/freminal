@@ -619,28 +619,28 @@ and on the seven `Cargo.toml` files. Only four source files changed; every
 rows was compared directly (the rows' `Upstream` line references were not
 re-measured; find the equivalent code by name).
 
-| File | Diff | Assumptions discharged |
-| --- | --- | --- |
-| `egui_glow/src/painter.rs` | identical | A1, A2 |
-| `epaint/src/textures.rs` | identical | A2 |
-| `egui/src/data/output.rs` | identical | A2 |
-| `egui/src/layers.rs` | identical | A3 |
-| `epaint/src/tessellator.rs` | identical | A4, A5 |
-| `egui/src/context.rs` | identical | A5, A7, A8, A10, A17 |
-| `epaint/src/texture_atlas.rs` | identical | A6 (upstream half) |
-| `epaint/src/text/glyph_atlas.rs` | identical | A6 |
-| `epaint/src/image.rs` | identical | A6 (delta half) |
-| `egui/src/ui.rs` | identical | A9 |
-| `egui/src/hit_test.rs` | identical | A11 |
-| `egui/src/data/input/raw_input.rs` | identical | A14 |
-| `egui-winit/src/clipboard.rs` | identical | A15 |
-| `egui/src/widgets/text_edit/builder.rs` | identical | A17 |
-| `egui/src/widgets/text_edit/state.rs` | identical | A17 |
-| `egui/src/memory/mod.rs` | identical | A17 |
-| `egui-winit/src/lib.rs` | doc comments only (`create_window`, `apply_viewport_builder_to_window`) | A13, A14, A15 |
-| `egui/src/response.rs` | doc comment on `interact_pointer_pos` only | none |
-| `emath/src/lib.rs` | `round_to_decimals` early return for 1074 or more places, plus a test | none |
-| `epaint/src/text/font_face.rs` | hinting engine and glyph styles cached; monochrome `EBDT` strikes not colour | none |
+| File                                    | Diff                                                                         | Assumptions discharged |
+| --------------------------------------- | ---------------------------------------------------------------------------- | ---------------------- |
+| `egui_glow/src/painter.rs`              | identical                                                                    | A1, A2                 |
+| `epaint/src/textures.rs`                | identical                                                                    | A2                     |
+| `egui/src/data/output.rs`               | identical                                                                    | A2                     |
+| `egui/src/layers.rs`                    | identical                                                                    | A3                     |
+| `epaint/src/tessellator.rs`             | identical                                                                    | A4, A5                 |
+| `egui/src/context.rs`                   | identical                                                                    | A5, A7, A8, A10, A17   |
+| `epaint/src/texture_atlas.rs`           | identical                                                                    | A6 (upstream half)     |
+| `epaint/src/text/glyph_atlas.rs`        | identical                                                                    | A6                     |
+| `epaint/src/image.rs`                   | identical                                                                    | A6 (delta half)        |
+| `egui/src/ui.rs`                        | identical                                                                    | A9                     |
+| `egui/src/hit_test.rs`                  | identical                                                                    | A11                    |
+| `egui/src/data/input/raw_input.rs`      | identical                                                                    | A14                    |
+| `egui-winit/src/clipboard.rs`           | identical                                                                    | A15                    |
+| `egui/src/widgets/text_edit/builder.rs` | identical                                                                    | A17                    |
+| `egui/src/widgets/text_edit/state.rs`   | identical                                                                    | A17                    |
+| `egui/src/memory/mod.rs`                | identical                                                                    | A17                    |
+| `egui-winit/src/lib.rs`                 | doc comments only (`create_window`, `apply_viewport_builder_to_window`)      | A13, A14, A15          |
+| `egui/src/response.rs`                  | doc comment on `interact_pointer_pos` only                                   | none                   |
+| `emath/src/lib.rs`                      | `round_to_decimals` early return for 1074 or more places, plus a test        | none                   |
+| `epaint/src/text/font_face.rs`          | hinting engine and glyph styles cached; monochrome `EBDT` strikes not colour | none                   |
 
 Outcome: **all live assumptions held unchanged** (A12 stays retired). A16 rests
 on winit 0.30.13, which did not move. Notes:
