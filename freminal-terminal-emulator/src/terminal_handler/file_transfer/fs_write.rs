@@ -32,6 +32,7 @@
 //! log; the path and the message never do.
 
 use std::ffi::OsString;
+use std::fmt;
 use std::fs::FileTimes;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -49,12 +50,13 @@ use super::fs_metadata::{
     EntryMetadata, ignored, inherit_replaced_permissions, permission_bits, set_handle_permissions,
     system_time_from_nanos,
 };
+use super::redacted::{RedactedName, RedactedPath};
 
 /// The name prefix of a staged file, so a stray one is recognisable.
 pub(super) const STAGED_PREFIX: &str = ".freminal-ft-";
 
 /// The directory every destination must stay inside.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DestinationRoot {
     /// The home directory as the environment gave it. Names are resolved and
     /// confined against this lexically.
@@ -443,7 +445,6 @@ fn walk_to_parent(
 }
 
 /// The directory a file is about to be written into, ready for it.
-#[derive(Debug)]
 pub struct PreparedParent {
     /// The canonical parent directory, inside home.
     dir: PathBuf,
@@ -497,7 +498,7 @@ pub fn prepare_parent(
 
 /// A directory named by a `ft=directory` entry, and what this call made of the
 /// way to it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct MadeDirectory {
     /// Its canonical path.
     pub path: PathBuf,
@@ -532,7 +533,6 @@ pub fn ensure_directory(
 /// The temporary file is created exclusively with owner-only permissions, so
 /// no other process shares it and nothing is ever written to the destination
 /// until [`StagedPath::commit`]. Dropping it deletes the temporary file.
-#[derive(Debug)]
 pub struct StagedFile {
     temp: NamedTempFile,
     target: PathBuf,
@@ -642,7 +642,6 @@ impl StagedFile {
 ///
 /// Dropping it deletes the temporary file, which is how a cancel, an expiry, a
 /// policy change and a closed pane clean up.
-#[derive(Debug)]
 pub struct StagedPath {
     temp: TempPath,
     target: PathBuf,
@@ -667,6 +666,58 @@ impl StagedPath {
             apply_read_only(&self.target, bits);
         }
         Ok(())
+    }
+}
+
+impl fmt::Debug for DestinationRoot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DestinationRoot")
+            .field("home", &RedactedPath(&self.home))
+            .field("canonical_home", &RedactedPath(&self.canonical_home))
+            .finish()
+    }
+}
+
+impl fmt::Debug for PreparedParent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreparedParent")
+            .field("dir", &RedactedPath(&self.dir))
+            .field("file_name", &RedactedName(&self.file_name))
+            .field("created", &self.created.len())
+            .finish()
+    }
+}
+
+impl fmt::Debug for MadeDirectory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MadeDirectory")
+            .field("path", &RedactedPath(&self.path))
+            .field("origin", &self.origin)
+            .field("created_above", &self.created_above.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for StagedFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StagedFile")
+            .field("temp", &RedactedPath(self.temp.path()))
+            .field("target", &RedactedPath(&self.target))
+            .field("written", &self.written)
+            .field("metadata", &self.metadata)
+            .finish()
+    }
+}
+
+impl fmt::Debug for StagedPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut debug = f.debug_struct("StagedPath");
+        debug
+            .field("temp", &RedactedPath(&self.temp))
+            .field("target", &RedactedPath(&self.target));
+        #[cfg(windows)]
+        debug.field("permissions", &self.permissions);
+        debug.finish()
     }
 }
 

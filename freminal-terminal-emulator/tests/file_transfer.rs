@@ -1043,6 +1043,104 @@ fn no_log_line_carries_an_id_a_name_or_data() {
     );
 }
 
+/// What a program sent: nothing of it may be in the `Debug` form of a
+/// handler holding live sessions made of it.
+#[test]
+#[cfg(unix)]
+fn the_debug_form_of_a_handler_holds_no_name_path_link_target_or_data() {
+    let mut rig = Rig::accepted("SENDIDMARK", 0);
+    // An existing file for the delta basis, and one the receive will list.
+    std::fs::write(rig.home().join("BASISNAMEMARK"), vec![7_u8; 4096]).expect("basis");
+    std::fs::write(rig.home().join("RECVNAMEMARK"), b"RECVDATAMARK").expect("listed file");
+
+    // A file part way through its data: staged, with its temporary file.
+    rig.feed(&file("SENDIDMARK", "FIDSTAGEDMARK", "NAMESTAGEDMARK"));
+    rig.feed(&data("SENDIDMARK", "FIDSTAGEDMARK", b"DATAMARK"));
+    // A delta against an existing file, before its first data: prepared.
+    rig.feed(&file_with(
+        "SENDIDMARK",
+        "FIDDELTAMARK",
+        "BASISNAMEMARK",
+        "tt=rsync",
+    ));
+    // A directory made on the way to a file, and a file waiting below it.
+    rig.feed(&file_with(
+        "SENDIDMARK",
+        "FIDDIRMARK",
+        "DIRMADEMARK/INNERMARK",
+        "ft=directory",
+    ));
+    rig.feed(&file(
+        "SENDIDMARK",
+        "FIDPREPMARK",
+        "DIRMADEMARK/NAMEPREPMARK",
+    ));
+    // A link whose target is still arriving, and one whose target is complete.
+    rig.feed(&file_with(
+        "SENDIDMARK",
+        "FIDLINKMARK",
+        "NAMELINKMARK",
+        "ft=symlink",
+    ));
+    rig.feed(&data("SENDIDMARK", "FIDLINKMARK", b"LINKTARGETMARK"));
+    rig.feed(&file_with(
+        "SENDIDMARK",
+        "FIDREADYMARK",
+        "NAMEREADYMARK",
+        "ft=symlink",
+    ));
+    rig.feed(&end_data("SENDIDMARK", "FIDREADYMARK", b"READYTARGETMARK"));
+    let _ = rig.replies();
+
+    // A receive session whose listing has been resolved.
+    rig.feed(&receive("RECVIDMARK", "1", 0));
+    rig.feed(&file("RECVIDMARK", "FIDRECVMARK", "~/RECVNAMEMARK"));
+    let ids = rig.requested_ids();
+    rig.answer(ids[0], ConsentDecision::Allowed);
+    for _ in 0..4 {
+        let _ = rig.pump_once();
+    }
+    rig.feed(&format!(
+        "ac=file;id=RECVIDMARK;fid=FIDRECVMARK;n={}",
+        b64("~/RECVNAMEMARK")
+    ));
+    rig.feed("ac=data;id=RECVIDMARK;fid=FIDRECVMARK");
+    let _ = rig.replies();
+
+    let text = format!("{:?}", rig.state.handler);
+    let home = rig.home().to_string_lossy().into_owned();
+    for secret in [
+        "SENDIDMARK",
+        "RECVIDMARK",
+        "FIDSTAGEDMARK",
+        "FIDDELTAMARK",
+        "FIDDIRMARK",
+        "FIDPREPMARK",
+        "FIDLINKMARK",
+        "FIDREADYMARK",
+        "FIDRECVMARK",
+        "NAMESTAGEDMARK",
+        "BASISNAMEMARK",
+        "DIRMADEMARK",
+        "INNERMARK",
+        "NAMEPREPMARK",
+        "NAMELINKMARK",
+        "NAMEREADYMARK",
+        "RECVNAMEMARK",
+        "LINKTARGETMARK",
+        "READYTARGETMARK",
+        "DATAMARK",
+        "RECVDATAMARK",
+        home.as_str(),
+    ] {
+        assert!(!text.contains(secret), "{secret} in the Debug form");
+    }
+    assert!(
+        text.contains("Staged") && text.contains("DestinationRoot"),
+        "the sessions are live, so the form shows their shape: {text}"
+    );
+}
+
 // ── password bypass ─────────────────────────────────────────────────────────
 
 /// The `pw` value a client sends: base64 of `sha256:` and the lowercase hex

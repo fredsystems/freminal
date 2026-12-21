@@ -494,12 +494,25 @@ impl<R: Read> ChunkReader<R> {
 }
 
 /// What asking a file's stream for its next packet came to.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum StreamStep {
     /// A packet, and whether it is the last.
     Packet(Vec<u8>, FtDataEnd),
     /// The stream has done its share of reading for now.
     Yield,
+}
+
+impl std::fmt::Debug for StreamStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Packet(bytes, end) => f
+                .debug_tuple("Packet")
+                .field(&super::redacted::RedactedBytes(bytes))
+                .field(end)
+                .finish(),
+            Self::Yield => f.write_str("Yield"),
+        }
+    }
 }
 
 /// A file sent as it is: each packet is the next chunk, and the chunk after it

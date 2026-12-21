@@ -8592,6 +8592,15 @@ a `195.CN` entry.
 - **Verification:** the test fails before the fix; contract defaults. No benchmark (`Debug` is
   off every measured path).
 - **Scheduling:** this task, after 195.14. No changelog fragment (no user-visible change).
+- **Fixed (2026-12-20).** New `file_transfer/redacted.rs` (`RedactedPath`, `RedactedName`,
+  `RedactedBytes`, each printing `<n bytes>`); manual `Debug` on the ten listed types and four
+  more found by a second scan for client bytes (`SendFile`, `StreamStep`, `PendingDelta`,
+  `SignatureParser`), printing lengths, counts and non-sensitive enums. The containers keep
+  their derive: everything under them is now redacted. Test
+  `the_debug_form_of_a_handler_holds_no_name_path_link_target_or_data` formats the handler with
+  a send session mid-transfer (staged file, rsync delta, made directory, links) and a resolved
+  receive listing; it fails before the fix. `check-windows`, `check-macos` and `fuzz-replay`
+  pass.
 
 #### 195.C9 — ICH and DCH do nothing while a wrap is pending
 

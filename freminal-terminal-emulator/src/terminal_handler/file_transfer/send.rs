@@ -30,6 +30,7 @@
 //! a path, data) is logged or sent back.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::path::PathBuf;
 
 use conv2::ValueFrom;
@@ -47,6 +48,7 @@ use super::fs_write::{
     DestinationRoot, DirectoryKey, DirectoryOrigin, PreparedParent, StagedFile, StagedPath,
     ensure_directory, prepare_parent, resolve_destination,
 };
+use super::redacted::{RedactedBytes, RedactedPath};
 use super::send_rsync::{RsyncBasis, RsyncDelta, delta_chunk, step_delta};
 use super::session::SignatureJob;
 #[cfg(any(test, feature = "test-utils"))]
@@ -217,7 +219,7 @@ impl Staging {
 
 /// What a link points at, as its data named it and as far as it could be
 /// checked without the other files.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum LinkSource {
     /// A hard link to the regular file with this `fid`.
     Hard(SafeString),
@@ -230,7 +232,7 @@ pub(super) enum LinkSource {
 }
 
 /// Where an entry of the session goes, and the metadata it carries.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(super) struct Placement {
     /// The destination as the client named it, normalised lexically. This is
     /// what the user would call the path, and what an absolute symlink holds.
@@ -243,7 +245,6 @@ pub(super) struct Placement {
 }
 
 /// One file of a send session, by the `fid` the client gave it.
-#[derive(Debug)]
 pub(super) enum SendFile {
     /// A regular file whose destination is checked and whose directories
     /// exist, but whose temporary file is not created until its first data
@@ -452,7 +453,6 @@ pub(super) enum ChunkEnd {
 }
 
 /// The state of one accepted send session.
-#[derive(Debug)]
 pub struct SendTransfer {
     /// Where files may go; `None` when home is unknown, so every file is
     /// refused.
@@ -480,6 +480,84 @@ pub struct SendTransfer {
     /// Where the work of the session's deltas is counted.
     #[cfg(any(test, feature = "test-utils"))]
     work: WorkMeter,
+}
+
+impl fmt::Debug for LinkSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Hard(fid) => f.debug_tuple("Hard").field(fid).finish(),
+            Self::Relative(fid) => f.debug_tuple("Relative").field(fid).finish(),
+            Self::Absolute(fid) => f.debug_tuple("Absolute").field(fid).finish(),
+            Self::Path(target) => f.debug_tuple("Path").field(&RedactedPath(target)).finish(),
+        }
+    }
+}
+
+impl fmt::Debug for Placement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Placement")
+            .field("lexical", &RedactedPath(&self.lexical))
+            .field("canonical", &RedactedPath(&self.canonical))
+            .field("metadata", &self.metadata)
+            .finish()
+    }
+}
+
+impl fmt::Debug for SendFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Prepared {
+                parent,
+                compression,
+                metadata,
+                rsync,
+            } => f
+                .debug_struct("Prepared")
+                .field("parent", parent)
+                .field("compression", compression)
+                .field("metadata", metadata)
+                .field("rsync", rsync)
+                .finish(),
+            Self::Staged {
+                staged,
+                inflater,
+                delta,
+            } => f
+                .debug_struct("Staged")
+                .field("staged", staged)
+                .field("inflater", inflater)
+                .field("delta", delta)
+                .finish(),
+            Self::Finished { staged } => {
+                f.debug_struct("Finished").field("staged", staged).finish()
+            }
+            Self::Link { kind, target_bytes } => f
+                .debug_struct("Link")
+                .field("kind", kind)
+                .field("target_bytes", &RedactedBytes(target_bytes))
+                .finish(),
+            Self::LinkReady { source } => {
+                f.debug_struct("LinkReady").field("source", source).finish()
+            }
+            Self::Directory { origin } => {
+                f.debug_struct("Directory").field("origin", origin).finish()
+            }
+            Self::Failed => f.write_str("Failed"),
+        }
+    }
+}
+
+impl fmt::Debug for SendTransfer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SendTransfer")
+            .field("root", &self.root)
+            .field("files", &self.files)
+            .field("open_staged", &self.open_staged)
+            .field("session_symlinks", &self.session_symlinks.len())
+            .field("created_directories", &self.created_directories.len())
+            .field("held", &self.held)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SendTransfer {

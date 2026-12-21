@@ -49,11 +49,22 @@ use super::work_meter::WorkMeter;
 /// which `std` offers on unix only. Elsewhere no file qualifies and this type
 /// has no value.
 #[cfg(unix)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RsyncBasis {
     path: PathBuf,
     identity: FileIdentity,
     len: u64,
+}
+
+#[cfg(unix)]
+impl std::fmt::Debug for RsyncBasis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RsyncBasis")
+            .field("path", &super::redacted::RedactedPath(&self.path))
+            .field("identity", &self.identity)
+            .field("len", &self.len)
+            .finish()
+    }
 }
 
 #[cfg(unix)]

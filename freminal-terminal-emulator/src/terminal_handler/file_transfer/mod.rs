@@ -37,6 +37,7 @@ mod fs_metadata;
 mod fs_read;
 mod fs_write;
 mod receive;
+mod redacted;
 mod refusals;
 mod reply_cap;
 // Visible outside the crate only to the fuzz harness (through `test-utils`).
