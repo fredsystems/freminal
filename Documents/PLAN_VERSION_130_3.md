@@ -8723,3 +8723,44 @@ a `195.CN` entry.
   a send session mid-transfer (staged file, rsync delta, made directory, links) and a resolved
   receive listing; it fails before the fix. `check-windows`, `check-macos` and `fuzz-replay`
   pass.
+
+#### 195.C12 — Text-sizing damage stress tests run near the CI timeout on Windows
+
+- **Surface:** PR #675 CI, Test windows-latest on `f8427056`. Two Task 104 tests in
+  `freminal/src/gui/terminal/widget/text_sizing_damage_stress_tests.rs` hit nextest's 120 s
+  terminate-after (slow-timeout 30 s × 4):
+  `a_pane_that_skips_snapshots_never_leaves_a_back_buffer_stale` and `a_blinking_gliding_bar_leaves_no_stale_pixel_on_any_back_buffer`. They ran in 90.5–93.3 s
+  on the two previous runs, and `a_gliding_cursor_leaves_no_stale_pixel_at_any_buffer_age` in
+  59–61 s. Linux debug: 29.3 s, 28.8 s and 21.9 s. Pre-existing (on `main` with Task 104), not
+  touched by this task; a slow test that crosses the limit by chance is a flaky test.
+- **Cause (callgrind, debug, 3 cases):** 54% `ShowHarness::show_frame`, of which 46% is glyph
+  rasterization (skrifa hinting in a debug build): every one of 120 random cases builds a fresh
+  harness and atlas and re-rasterizes every glyph at every block size. 32% is
+  `Surface::first_difference`, an element-wise compare of the whole framebuffer every frame;
+  8% the model's own `render`.
+- **Scope of fix:** test-only. The atlas stays per case (its state is covered: the dropped-glyph
+  row retry feeds damage). The full-buffer compare and coverage loops become slice operations;
+  the per-case random knobs (buffer depth, byte source, swap failures; the gliding test's cell
+  size and pane offset) become an enumeration with longer cases, so the warm-up is paid fewer
+  times and every combination is run rather than drawn. No timeout, override, ignore or
+  platform skip; no assertion weakened.
+- **Verification:** before and after times; `CaseStats` totals compared; new assertions that
+  each combination reaches its properties (buffer age, failed swaps, skips, blink and glide);
+  mutations of the damage history, the cursor's old quad, the full present after a failed swap
+  and the block row damage fail the reduced tests as they fail the original ones.
+- **Scheduling:** this task (CI on PR #675).
+- **Fixed (2026-12-21).** `first_difference` compares the buffers with one slice equality and
+  searches only on a mismatch; `cover` and `gpu_coverage` find the covered rows and columns by
+  bisection and fill slices (identical to the per-pixel versions on 200,000 random quads with
+  finite, fractional, out-of-pane and infinite edges, checked against the final code). The
+  sweeps enumerate buffer depth 1–4 × byte source × swap failures (16 combinations, 120 frames
+  each); the gliding test enumerates depth × swap failures (8 combinations, 60 seeds each,
+  walking every cell size and pane offset). `FREMINAL_DAMAGE_STRESS_CASES` is now seeds per
+  combination. New per-combination assertions: exact frame count, partial repaints, a skip run of
+  at least 10 snapshots, the depth's buffer age reached, failed swaps exactly where enabled,
+  both blink phases and glide (blinking sweep), fractional and double-width quads (gliding).
+  Linux: 28.7 → 3.7 s, 28.7 → 3.6 s, 21.5 → 0.7 s. The sweeps run 1,920 frames instead of
+  8,400 (per-frame cost about 1 ms plus 0.11 s of atlas warm-up per case); the gliding test
+  48,000 steps instead of 24,000. Mutations (age ignored in `redraw_region`, the cursor's previous
+  quad dropped on either path, no full present owed after a failed swap, row damage cut to the
+  top changed row) fail the same tests before and after.
