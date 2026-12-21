@@ -9627,7 +9627,8 @@ without the payload. Protocol-visible state and every reply stay unchanged.
   200 ms pause and then presents normally. A run that reached the limit (released by it, or
   carried past it by a synchronized update) is followed by `GRAPHICS_TRANSFER_HOLD_COOLDOWN`
   (50 ms): a transfer that the first snapshot built in the cooldown finds in progress is not
-  held, so drawn snapshots keep being published for longer than the GUI's frame interval
+  held (a `?2026` block begun in the cooldown still holds as usual), so unless the program
+  holds them itself, drawn snapshots keep being published for longer than the GUI's frame interval
   and actually reach the screen (204.8 R1: with a single drawn snapshot, the next transfer's
   first chunk replaced it in the `ArcSwap` before the GUI loaded it). The guarantee is per
   run: every run of held snapshots ends in a drawn snapshot within 200 ms; a synchronized
@@ -9848,8 +9849,9 @@ without the payload. Protocol-visible state and every reply stay unchanged.
 
 - **Done (2026-12-21).** Four CodeRabbit threads:
   - `draw_hold.rs:171`: a transfer is judged by the snapshot that first finds it in progress,
-    not by when it was parsed. That is intended (every snapshot built inside the cooldown is
-    drawn, which is the cooldown's purpose); the docs claimed "starts during the cooldown".
+    not by when it was parsed. That is intended (no snapshot built inside the cooldown is
+    held for a transfer, which is the cooldown's purpose; a `?2026` block begun in the
+    cooldown still holds); the docs claimed "starts during the cooldown".
     Doc fixed in `draw_hold.rs` and the reference; unit test
     `a_transfer_first_seen_after_the_cooldown_is_held`.
   - `draw_hold.rs:199`: "at most 200 ms in every 250 ms" was wrong: the cooldown follows only

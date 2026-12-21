@@ -55,7 +55,8 @@ pub const GRAPHICS_TRANSFER_HOLD_LIMIT: Duration = Duration::from_millis(SYNC_UP
 /// Without a pause, a stream of back-to-back transfers would be held again the
 /// instant a run reached the limit, and the single drawn snapshot could be
 /// replaced before the GUI loaded it, leaving the screen frozen. During the
-/// cooldown drawn snapshots keep being published for longer than the GUI's
+/// cooldown no snapshot is held for a transfer, so unless a synchronized update
+/// holds them, drawn snapshots keep being published for longer than the GUI's
 /// frame interval (more than three frames at 60 Hz and one at 20 Hz, and far
 /// beyond the 4 ms PTY coalescing window), so the screen updates.
 ///
@@ -67,8 +68,10 @@ pub const GRAPHICS_TRANSFER_HOLD_LIMIT: Duration = Duration::from_millis(SYNC_UP
 /// Eligibility is decided when a snapshot is built. A transfer already in
 /// progress at the first snapshot built during the cooldown is never held. A
 /// transfer parsed during the cooldown whose first snapshot is built after the
-/// cooldown has ended counts as new and may be held; every snapshot built
-/// inside the cooldown is drawn, which is what the cooldown is for.
+/// cooldown has ended counts as new and may be held; no snapshot built inside
+/// the cooldown is held for a transfer, which is what the cooldown is for. The
+/// cooldown does not affect a synchronized update: `?2026` begun during it
+/// still holds snapshots.
 pub const GRAPHICS_TRANSFER_HOLD_COOLDOWN: Duration = Duration::from_millis(50);
 
 /// Whether `?2026` is suppressing drawing for the snapshot being built.

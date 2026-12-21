@@ -2052,8 +2052,9 @@ and only the redraw waits.
   is held for a transfer. Eligibility is decided when a snapshot is built: a
   transfer that the first snapshot built during the cooldown finds in progress is
   never held, while one parsed during the cooldown whose first snapshot is built
-  after it ended counts as new and may be held. Every snapshot built inside the
-  cooldown is drawn.
+  after it ended counts as new and may be held. The cooldown only stops a
+  transfer from holding: a synchronized update (`?2026`) begun during it still
+  holds snapshots as usual, under its own timeout.
 - A run that ends inside the limit (the transfer completes) gets no cooldown. A
   program that sends replacing transfers back to back with only a moment between
   them can therefore keep the screen from showing a new frame, with one drawn
