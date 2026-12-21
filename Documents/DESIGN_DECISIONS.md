@@ -3130,7 +3130,8 @@ encoding, the alternate screen variants) must save and restore as one. A restore
 saved mode through the ordinary set/reset path, so the side effects of `?6`, `?3` and `?2048`
 come from the existing code instead of a second per-mode restore that could drift from it.
 Rejected: xterm's per-mode bit stack for `?2004`, and a slot per screen. A bare restore with
-nothing saved falls back to the power-on defaults.
+nothing saved falls back to the power-on defaults, while the list form restores each listed
+mode's reset value; RIS and DECSTR clear the keys the bare form set.
 
 ### Extra cursors are protocol state
 
@@ -3376,7 +3377,7 @@ digit-only payloads were once eaten by the numeric token parser.
 
 ---
 
-## Program Status and Terminal Controls (Tasks 186, 187, 188)
+## Program Status, Terminal Controls and the Layout Picker (Tasks 185, 186, 187, 188)
 
 ### Program status (OSC 7501)
 
@@ -3398,8 +3399,10 @@ every terminator, because zero-padded numbers otherwise escaped their caps.
 `/dev/shm` is world-writable, so a FIFO planted there made a shared-memory open block the PTY
 thread, and a FIFO the user owned was unlinked. The open is non-blocking, no-follow and
 no-controlling-tty, and requires a regular file before reading or unlinking. macOS and
-FreeBSD are exempt because their objects live in kernel namespaces that this check cannot
-see (macOS reports no `S_IFREG`; FreeBSD rejects `O_NONBLOCK`). On OpenBSD `t=s` is refused.
+FreeBSD keep shared-memory names in a kernel table, so there is no FIFO to block on, and they
+open with `O_RDONLY` only (FreeBSD rejects `O_NONBLOCK`). FreeBSD still requires a regular
+file; macOS skips that check because `pshm_stat` reports no file type. On OpenBSD `t=s` is
+refused.
 DragonFly creates intermediate directories on `ENOENT`; refusing that was declined because it
 would break the spec's `app-group-id/name` form.
 
@@ -3487,7 +3490,7 @@ Failure Reporting" for how it is shown.
 
 ---
 
-## Frames During Chunked Graphics Transfers (Task 204)
+## Frames During Chunked Graphics Transfers (Tasks 204, 205)
 
 The limits, cooldown and reply timing are in `KITTY_PROTOCOL_REFERENCE.md`, "Frames during a
 chunked transfer".
@@ -3742,10 +3745,10 @@ do not see `fuzz/Cargo.lock`. That is accepted: the fuzz crate never ships, and
 its only direct dependencies beyond the workspace crates are `libfuzzer-sys`
 and `toml` (`arbitrary` is pulled in transitively by `libfuzzer-sys`).
 
-### Reachability, work counters and redacted `Debug` (Task 195)
+### Reachability, work counters and redacted `Debug`
 
-The procedure is in the `freminal-fuzz-coverage` skill and `fuzz/README.md`; these are the
-reasons behind it.
+Added with the v0.13.3 fuzz coverage. The procedure is in the `freminal-fuzz-coverage` skill
+and `fuzz/README.md`; these are the reasons behind it.
 
 - **`cargo xtask fuzz-audit` is advisory and always exits 0.** "A target links the crate" is
   not "a target reaches the path": every target that links the emulator reaches every buffer

@@ -1,8 +1,9 @@
 # Kitty Protocol Reference (freminal implementation notes)
 
 Last updated: 2026-12-21 — the maintainer's manual checks passed on the 0.13.3 build: the text
-sizing roadmap row no longer reads "visual check against kitty pending", and the clipboard
-platform table records the `kitten clipboard` check (verified by the maintainer on 2026-12-21).
+sizing roadmap row no longer reads "visual check against kitty pending", and the note under
+the clipboard platform table records the `kitten clipboard` check (verified by the maintainer
+on 2026-12-21); the macOS and Windows rows now say what CI proves.
 No other section changed.
 
 Earlier: 2026-12-19 — Task 104 — new "Text sizing (OSC 66)" section, moved out of
@@ -3792,8 +3793,8 @@ answers from that.
 | Wayland (freminal's own guest)  | any          | yes     | A foreign offer's names are bounded at 1024. A copy made through the fallback (no serial or focus) carries the plain-text form only.                                                                                                                                           | Live test under headless sway                                   |
 | Wayland (data-control fallback) | text only    | yes     | Through arboard, used when the guest cannot start.                                                                                                                                                                                                                             | Unit tests                                                      |
 | X11                             | any          | yes     | Own selection owner on `x11rb`: `TARGETS`, INCR both ways (256 KiB chunks, 8 concurrent, 2 s stall), clipboard-manager handoff at exit (500 ms). `STRING` and `TEXT` are read but not offered (ICCCM defines them as Latin-1). New atom names are budgeted at 256 per process. | Live test under Xvfb                                            |
-| macOS                           | mapped types | no      | `NSPasteboard` through a MIME-to-UTI map (`text/plain`, `image/png`, `text/html`, `text/rtf`, `image/tiff`, `application/pdf`; other names as a reversible private type; a foreign UTI is listed as itself).                                                                   | Live test in CI; manual check passed (below)                    |
-| Windows                         | any          | no      | `clipboard-win`: `CF_UNICODETEXT`, registered `PNG` and `HTML Format`, other names registered by name (256 distinct names per process). HTML reads back as the CF_HTML document, not byte-identical.                                                                           | Live test in CI; manual check passed (below)                    |
+| macOS                           | mapped types | no      | `NSPasteboard` through a MIME-to-UTI map (`text/plain`, `image/png`, `text/html`, `text/rtf`, `image/tiff`, `application/pdf`; other names as a reversible private type; a foreign UTI is listed as itself).                                                                   | Live test in CI                                                 |
+| Windows                         | any          | no      | `clipboard-win`: `CF_UNICODETEXT`, registered `PNG` and `HTML Format`, other names registered by name (256 distinct names per process). HTML reads back as the CF_HTML document, not byte-identical.                                                                           | Live test in CI                                                 |
 
 The maintainer's manual check with `kitten clipboard` and paste events passed: verified by the
 maintainer on 2026-12-21 on the 0.13.3 build. The live tests also run on the hosted macOS and
