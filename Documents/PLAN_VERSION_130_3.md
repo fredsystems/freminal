@@ -9771,6 +9771,12 @@ without the payload. Protocol-visible state and every reply stay unchanged.
   `kitty_retransmit_same_id_and_number`, `kitty_session_tiny_chunks`), so `DrawHold::decide`
   runs on every transfer state the fuzzer reaches. The transfer state machine itself only
   gained a serial. `fuzz-replay` is run in the final gate.
+- **Run (2026-12-21, after merging `main` `29711d78`).** `terminal_state` leaves direct
+  graphics transmission open (only `t=f/t/s` file transmission is refused), so chunked
+  retransmissions reach `DrawHold::decide`. 300 s: 80,276 runs at 266 exec/s, `cov` 27,589,
+  `ft` 125,214, no findings; `fuzz-replay` green. No hold-specific oracle: the hold's
+  property is a wall-clock bound, which the `draw_hold` unit tests check with an injected
+  clock, and it changes no protocol state a fuzz oracle could compare.
 
 ### 204.8 — Reviews
 
