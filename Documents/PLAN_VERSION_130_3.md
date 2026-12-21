@@ -8487,6 +8487,33 @@ a `195.CN` entry.
   fragment.
 - **Verification:** contract defaults; `cargo xtask vt check`; changelog check.
 - **Scheduling:** this task, with 195.C5.
+- **Fixed (2026-12-20).** `erase_chars` lost its DECLRMM clamp: `n` cells from the cursor,
+  clamped by the row, for cells, placements and blocks alike; the end-cut glyph rule is the
+  unlimited ECH's (the start-on-continuation orphan stays with Task 207). Six tests (all fail
+  before); three tests that encoded the clamp renamed and inverted; `docs/vt` ECH (VT510 and
+  xterm) and DECSLRM; fragment `ech-ignores-margins`. 120 s run clean (244 exec/s, cov 10,177);
+  found 195.C10, and the pending-wrap ECH case added to 195.C9.
+
+#### 195.C10 — SU and SD with DECLRMM cost O(n × rows × columns)
+
+- **Surface:** `multicell_ops` 120 s run during 195.C8: two slow units (about 30 s each under
+  the fuzz build, 1.5 s in release), about 18 `ScrollDown(300)` with DECLRMM on.
+- **Cause:** `scroll_slice_up_confined`/`scroll_slice_down_confined_n`
+  (`freminal-buffer/src/buffer/scroll.rs`) repeat a one-line column shift `n` times; `n` is
+  clamped to the region height, so one SU/SD with margins is quadratic in the height (about
+  60 ms on a 300×120 region against 46 µs without DECLRMM, which rotates rows).
+- **Impact:** terminal output (`CSI ? 69 h`, `CSI s`, then repeated `CSI 300 T`) can burn
+  tens of milliseconds of PTY-thread time per sequence on a tall window: a trust-boundary cost
+  (`freminal-trust-boundary`: work proportional to a sender-supplied count).
+- **Scope of fix:** an `n`-line column shift that moves each cell once (O(rows × columns)) for
+  SU, SD, and the IL/DL paths that use the same loop; identical results to the repeated shift
+  (a test comparing both on random grids, and the existing DECLRMM scroll tests); a benchmark
+  for DECLRMM SU/SD if `freminal-bench-table` has none, before and after; the two slow inputs as
+  `multicell_ops` regressions.
+- **Verification:** contract defaults; benchmark within the gate on the non-DECLRMM scroll
+  rows; the new DECLRMM rows improve.
+- **Scheduling:** this task, after 195.C8. Changelog fragment: yes (performance with margins
+  set) if the summary rules allow; otherwise none.
 
 #### 195.C9 — ICH and DCH do nothing while a wrap is pending
 
@@ -8495,6 +8522,8 @@ a `195.CN` entry.
   row shift starts past the margin and returns.
 - **Impact:** a program that inserts or deletes characters right after writing the last column
   sees no change where xterm changes the last cell. Pre-existing.
+- **Also:** with DECLRMM and a pending wrap, ECH (195.C8) erases from `right + 1`; xterm erases
+  from the last column written.
 - **Scope of fix:** needs the pending wrap as explicit cursor state, which is Task 194's subject.
 - **Scheduling:** Task 194 (v0.13.4), added to its stub.
 
