@@ -432,6 +432,8 @@ pub(crate) fn capture_atlas_swap_damage_step(
 
     driver.set_atlas(step_atlas);
     set_blend_for(&off, step);
+    // SAFETY: plain state calls on the context `off` owns, which is current
+    // on this thread for the whole capture.
     unsafe {
         off.gl().enable(glow::SCISSOR_TEST);
         off.gl().scissor(0, 0, 0, 0);
@@ -439,16 +441,22 @@ pub(crate) fn capture_atlas_swap_damage_step(
     driver.draw_frame(&gl, step);
     let left_out_after = driver.left_out_rows().to_vec();
 
+    // SAFETY: plain state calls on the context `off` owns, which is current
+    // on this thread for the whole capture.
     unsafe {
         off.gl().clear_color(0.0, 0.0, 0.0, 0.0);
     }
     for (x, y, w, h) in scissors_for(&left_out_before, &left_out_after) {
+        // SAFETY: plain state calls on the context `off` owns, which is current
+        // on this thread for the whole capture.
         unsafe {
             off.gl().scissor(x, y, w, h);
             off.gl().clear(glow::COLOR_BUFFER_BIT);
         }
         driver.draw_frame(&gl, step);
     }
+    // SAFETY: plain state calls on the context `off` owns, which is current
+    // on this thread for the whole capture.
     unsafe {
         off.gl().disable(glow::SCISSOR_TEST);
     }
