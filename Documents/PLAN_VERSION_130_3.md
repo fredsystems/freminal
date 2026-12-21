@@ -8488,6 +8488,16 @@ a `195.CN` entry.
 - **Verification:** contract defaults; `cargo xtask vt check`; changelog check.
 - **Scheduling:** this task, with 195.C5.
 
+#### 195.C9 — ICH and DCH do nothing while a wrap is pending
+
+- **Surface:** the 195.C5 implementer. With the cursor in a pending wrap (recorded at
+  `x == right + 1`), xterm's ICH and DCH act on the last column and clear the wrap; freminal's
+  row shift starts past the margin and returns.
+- **Impact:** a program that inserts or deletes characters right after writing the last column
+  sees no change where xterm changes the last cell. Pre-existing.
+- **Scope of fix:** needs the pending wrap as explicit cursor state, which is Task 194's subject.
+- **Scheduling:** Task 194 (v0.13.4), added to its stub.
+
 #### 195.C5 — ICH and DCH with the cursor outside the left/right margins
 
 - **Surface:** the 195.C4 reproducer has the cursor left of the left margin, and freminal

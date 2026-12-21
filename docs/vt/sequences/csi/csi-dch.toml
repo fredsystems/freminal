@@ -7,7 +7,9 @@ summary = "Deletes Ps characters at the cursor, shifting the rest of the line le
 description = '''
 Vacated cells, including the right edge the shift leaves behind, take only
 the current background colour (BCE); with DECLRMM on, the shift is
-confined to the right margin.
+confined to the right margin, and nothing happens while the cursor is outside
+the left and right margins. A wide character the right margin would cut in two
+is blanked whole, including its half outside the margin.
 '''
 example = 'printf "\e[2P"'
 internal_notes = '''
@@ -16,11 +18,21 @@ behind, take only the current background colour (BCE, Task 140.2; plain
 DCH fills the edge too, as xterm and kitty do, and with a default
 background the row stays sparse); with DECLRMM on, the shift is confined
 to the right margin".
+
+With DECLRMM on and the cursor outside the margins, `Buffer::delete_chars`
+returns before touching placements, blocks or cells (VT510 DCH.html: "DCH has
+no effect outside the scrolling margins"; xterm `DeleteChar` returns unless
+`ScrnIsColInMargins`). A glyph cut by the right margin is blanked whole, as in
+ICH.
 '''
 
 [[reference]]
 source = "ecma-48"
 section = "8.3.26"
+
+[[reference]]
+source = "vt510"
+page = "DCH.html"
 
 [[reference]]
 source = "xterm-ctlseqs"

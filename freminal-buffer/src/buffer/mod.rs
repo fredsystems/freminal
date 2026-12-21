@@ -7984,8 +7984,9 @@ mod lf_ri_il_dl_tests {
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(3, 6); // 1-based → 0-based: 2..5
         // set_left_right_margins homes cursor to (0,0); move to row 1.
+        // The cursor must be inside the margins, or IL and DL do nothing.
         buf.cursor.pos.y = 1;
-        buf.cursor.pos.x = 0;
+        buf.cursor.pos.x = 2;
 
         buf.insert_lines(1);
 
@@ -8053,8 +8054,9 @@ mod lf_ri_il_dl_tests {
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(3, 7); // 1-based → 0-based: 2..6
         // set_left_right_margins homes cursor to (0,0); move to row 2.
+        // The cursor must be inside the margins, or IL and DL do nothing.
         buf.cursor.pos.y = 2;
-        buf.cursor.pos.x = 0;
+        buf.cursor.pos.x = 2;
 
         buf.insert_lines(1);
 
@@ -8187,8 +8189,9 @@ mod lf_ri_il_dl_tests {
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(3, 6); // 1-based → 0-based: 2..5
         // set_left_right_margins homes cursor to (0,0); move to row 1.
+        // The cursor must be inside the margins, or IL and DL do nothing.
         buf.cursor.pos.y = 1;
-        buf.cursor.pos.x = 0;
+        buf.cursor.pos.x = 2;
 
         buf.delete_lines(1);
 
@@ -8263,8 +8266,9 @@ mod lf_ri_il_dl_tests {
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(3, 7); // 1-based → 0-based: 2..6
         // set_left_right_margins homes cursor to (0,0); move to row 2.
+        // The cursor must be inside the margins, or IL and DL do nothing.
         buf.cursor.pos.y = 2;
-        buf.cursor.pos.x = 0;
+        buf.cursor.pos.x = 2;
 
         buf.delete_lines(1);
 
@@ -8368,8 +8372,9 @@ mod column_scroll_and_misc_tests {
         buf.scroll_region_left = 2;
         buf.scroll_region_right = 6;
 
-        // Cursor at row 1 (inside default scroll region)
+        // Cursor at row 1 (inside default scroll region), inside the margins.
         buf.cursor.pos.y = 1;
+        buf.cursor.pos.x = 2;
         buf.delete_lines(1);
 
         // Row 1 cols 2..6 should now have content from row 2 (was 'C')
@@ -8401,6 +8406,7 @@ mod column_scroll_and_misc_tests {
         buf.scroll_region_right = 6;
 
         buf.cursor.pos.y = 1;
+        buf.cursor.pos.x = 2;
         buf.insert_lines(1);
 
         // Row 1 cols 2..6 should be blank (new line inserted)
@@ -9567,6 +9573,7 @@ mod coverage_gap_tests {
 
         // Set scroll region and trigger IL (which uses column scroll)
         buf.cursor.pos.y = 1;
+        buf.cursor.pos.x = 2;
         buf.insert_lines(1);
 
         // Row 1 should have blanks in the margin area

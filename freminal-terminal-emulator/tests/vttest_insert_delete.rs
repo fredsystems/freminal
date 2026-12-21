@@ -321,14 +321,15 @@ fn dl_deletes_multiple_lines() {
 }
 
 #[test]
-fn dl_cursor_column_unchanged_after_delete() {
+fn dl_moves_cursor_to_the_left_edge() {
     let mut h = VtTestHelper::new_default();
     h.feed_str("AAAA\r\nBBBB\r\nCCCC");
     // Position cursor at row 1, col 3.
     h.feed(b"\x1b[2;4H"); // CUP row=2, col=4 → (x=3, y=1)
     h.feed(b"\x1b[M"); // DL(1)
-    // Cursor row stays at y=1; col stays at x=3.
-    h.assert_cursor_pos(3, 1);
+    // The cursor row stays at y=1; the column returns to the left margin
+    // (column 0 with no margins set).
+    h.assert_cursor_pos(0, 1);
     h.assert_row(0, "AAAA");
     h.assert_row(1, "CCCC");
 }

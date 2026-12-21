@@ -413,6 +413,14 @@ collide. Two cases follow.
   REP, resize and reflow, the alternate screen), so it is a cursor-model change, not text
   sizing.
 
+**Also (195.C9, `PLAN_VERSION_130_3.md`, scheduled here 2026-12-20).** With a wrap pending at
+the right margin, xterm's ICH and DCH act on the last column and clear the pending wrap;
+freminal's do nothing, because the cursor is recorded one column past the margin (Task 195's
+outside-margin guard deliberately treats a pending-wrap cursor as on the last column for IL and
+DL, but the row shift for ICH and DCH still starts at `x == right + 1` and returns). With the
+explicit state, ICH and DCH act on the last column and clear the pending wrap; tests at the
+screen edge and at a DECLRMM right margin.
+
 **Open questions (decide at activation).**
 
 - Whether saved-cursor state (DECSC) carries the pending wrap, as xterm's does.

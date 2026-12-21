@@ -27,6 +27,16 @@ use crate::buffer::{
     multicell::CellShift,
 };
 
+/// Whether the cursor's column lets ICH, DCH, IL and DL act: with DECLRMM on
+/// they have no effect while the cursor is outside the left and right margins.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MarginColumn {
+    /// The cursor is between the margins, or DECLRMM is off.
+    Inside,
+    /// DECLRMM is on and the cursor is left or right of the margins.
+    Outside,
+}
+
 /// Where [`Buffer::cursor_back`]'s walk up the screen ended, as a screen row.
 enum RowWalk {
     /// Every wrap found a row to go to, and this is the last one.
@@ -44,6 +54,36 @@ enum RowsAbove {
     /// A row has a row above it only when it continues that row's logical line
     /// (`?45`).
     SoftWrapped,
+}
+
+impl Buffer {
+    /// Whether the cursor's column is between the left and right margins,
+    /// always so while DECLRMM is off. A cursor holding a pending wrap sits on
+    /// the last column written, so it counts as that column and not as the
+    /// column past the right margin that [`Buffer::cursor`] records it at.
+    fn cursor_margin_column(&self) -> MarginColumn {
+        if self.declrmm_enabled != Declrmm::Enabled {
+            return MarginColumn::Inside;
+        }
+        let (row, x) = (self.cursor.pos.y, self.cursor.pos.x);
+        let column = self.pending_wrap_column(row, x).unwrap_or(x);
+        if (self.scroll_region_left..=self.scroll_region_right).contains(&column) {
+            MarginColumn::Inside
+        } else {
+            MarginColumn::Outside
+        }
+    }
+
+    /// Move the cursor to the left margin (column 0 while DECLRMM is off), as
+    /// IL and DL do: ECMA-48 puts the active position on the line home
+    /// position, and xterm sets the column to the left margin.
+    const fn move_cursor_to_left_margin(&mut self) {
+        self.cursor.pos.x = if matches!(self.declrmm_enabled, Declrmm::Enabled) {
+            self.scroll_region_left
+        } else {
+            0
+        };
+    }
 }
 
 impl Buffer {
@@ -553,10 +593,13 @@ impl Buffer {
     }
 
     /// IL – Insert Lines within DECSTBM region.
+    ///
+    /// With DECLRMM on, nothing happens while the cursor is outside the left
+    /// and right margins. Otherwise the cursor moves to the left margin.
     /// Insert `n` blank lines at the cursor row, shifting lines down and
     /// discarding at the bottom of the region.
     pub fn insert_lines(&mut self, n: usize) {
-        if n == 0 {
+        if n == 0 || self.cursor_margin_column() == MarginColumn::Outside {
             return;
         }
 
@@ -584,6 +627,7 @@ impl Buffer {
                     count,
                 );
 
+                self.move_cursor_to_left_margin();
                 self.debug_assert_invariants();
             }
 
@@ -602,16 +646,20 @@ impl Buffer {
                 self.scroll_slice_down_confined_n(row, b, count);
                 self.shift_placements_for_lines((row, b), IndexDirection::Down, count);
 
+                self.move_cursor_to_left_margin();
                 self.debug_assert_invariants();
             }
         }
     }
 
     /// DL – Delete Lines within DECSTBM region.
+    ///
+    /// With DECLRMM on, nothing happens while the cursor is outside the left
+    /// and right margins. Otherwise the cursor moves to the left margin.
     /// Delete `n` lines at the cursor row, shifting lines up and
     /// inserting blanks at the bottom of the region.
     pub fn delete_lines(&mut self, n: usize) {
-        if n == 0 {
+        if n == 0 || self.cursor_margin_column() == MarginColumn::Outside {
             return;
         }
 
@@ -640,6 +688,7 @@ impl Buffer {
                     count,
                 );
 
+                self.move_cursor_to_left_margin();
                 self.debug_assert_invariants();
             }
 
@@ -660,6 +709,7 @@ impl Buffer {
                 }
                 self.shift_placements_for_lines((row, b), IndexDirection::Up, count);
 
+                self.move_cursor_to_left_margin();
                 self.debug_assert_invariants();
             }
         }
@@ -670,7 +720,7 @@ impl Buffer {
         let row = self.cursor.pos.y;
         let col = self.cursor.pos.x;
 
-        if row >= self.rows.len() {
+        if row >= self.rows.len() || self.cursor_margin_column() == MarginColumn::Outside {
             return;
         }
 
@@ -720,8 +770,9 @@ impl Buffer {
         let row = self.cursor.pos.y;
         let col = self.cursor.pos.x;
 
-        if row >= self.rows.len() {
-            // Row doesn't even exist — nothing to delete.
+        if row >= self.rows.len() || self.cursor_margin_column() == MarginColumn::Outside {
+            // No such row, or the cursor is outside the margins: nothing to
+            // delete.
             return;
         }
 
@@ -848,11 +899,11 @@ mod declrmm_wide_glyph_tests {
         cell::{Cell, CellRole},
     };
 
-    /// A 10 column buffer holding `中文x` with margins 2..9 set, the cursor
-    /// at column 0 (left of the left margin, where DECSLRM puts it).
+    /// A 10 column buffer holding `a中文x` with margins 2..9 set (columns 1
+    /// to 8), the cursor at column 0, outside them: callers place it.
     fn buffer_with_margins() -> Buffer {
         let mut buf = Buffer::new(10, 3);
-        let text: Vec<TChar> = "中文x".chars().map(TChar::from).collect();
+        let text: Vec<TChar> = "a中文x".chars().map(TChar::from).collect();
         buf.insert_text(&text);
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(2, 9);
@@ -866,28 +917,31 @@ mod declrmm_wide_glyph_tests {
     #[test]
     fn dch_on_a_wide_head_with_margins_removes_the_whole_glyph() {
         let mut buf = buffer_with_margins();
+        buf.set_cursor_pos(Some(1), Some(0));
         buf.delete_chars(1);
-        // 文 and x are what is left, no filler without its head.
+        // a, 文 and x are what is left, no filler without its head.
         assert_eq!(
             roles(&buf),
             [
+                CellRole::Narrow,
                 CellRole::WideHead,
                 CellRole::WideContinuation,
                 CellRole::Narrow
             ]
         );
-        assert_eq!(buf.rows()[0].cells()[0].tchar(), &TChar::from('文'));
+        assert_eq!(buf.rows()[0].cells()[1].tchar(), &TChar::from('文'));
     }
 
     #[test]
     fn ich_on_a_continuation_with_margins_keeps_the_glyph_whole() {
         let mut buf = buffer_with_margins();
-        buf.set_cursor_pos(Some(1), Some(0));
+        buf.set_cursor_pos(Some(2), Some(0));
         buf.insert_spaces(1);
         // The blank goes in before 中, which moves right with its filler.
         assert_eq!(
             roles(&buf),
             [
+                CellRole::Narrow,
                 CellRole::Narrow,
                 CellRole::WideHead,
                 CellRole::WideContinuation,
@@ -896,5 +950,160 @@ mod declrmm_wide_glyph_tests {
                 CellRole::Narrow
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod margin_column_tests {
+    //! With DECLRMM on, ICH, DCH, IL and DL do nothing while the cursor is
+    //! outside the left and right margins, and IL and DL move the cursor to
+    //! the left margin when they act.
+
+    use freminal_common::buffer_states::{
+        cell_width::WidthSource,
+        modes::{declrmm::Declrmm, irm::Irm},
+        tchar::TChar,
+        text_sizing::{TextScale, TextSizing},
+    };
+
+    use crate::buffer::{Buffer, MulticellBlock};
+
+    /// A 10x4 buffer with every row holding `abcdefghij`, margins on columns
+    /// 2 to 5 (`cdef`), and the cursor on row 1.
+    fn margined_buffer() -> Buffer {
+        let mut buf = Buffer::new(10, 4);
+        for row in 0..4 {
+            buf.cursor.pos.y = row;
+            buf.cursor.pos.x = 0;
+            let text: Vec<TChar> = "abcdefghij".bytes().map(TChar::Ascii).collect();
+            buf.insert_text(&text);
+        }
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6);
+        buf.cursor.pos.y = 1;
+        buf
+    }
+
+    /// Every cell's text, row by row, and the cursor position.
+    fn state(buf: &Buffer) -> (Vec<Vec<TChar>>, (usize, usize)) {
+        let rows = buf
+            .rows()
+            .iter()
+            .map(|row| row.cells().iter().map(|cell| *cell.tchar()).collect())
+            .collect();
+        (rows, (buf.cursor.pos.x, buf.cursor.pos.y))
+    }
+
+    fn assert_no_op_at(column: usize, op: fn(&mut Buffer, usize)) {
+        let mut buf = margined_buffer();
+        buf.cursor.pos.x = column;
+        let before = state(&buf);
+        op(&mut buf, 1);
+        assert_eq!(state(&buf), before);
+    }
+
+    #[test]
+    fn ich_left_of_the_left_margin_does_nothing() {
+        assert_no_op_at(1, Buffer::insert_spaces);
+    }
+
+    #[test]
+    fn ich_right_of_the_right_margin_does_nothing() {
+        assert_no_op_at(7, Buffer::insert_spaces);
+    }
+
+    #[test]
+    fn dch_left_of_the_left_margin_does_nothing() {
+        assert_no_op_at(1, Buffer::delete_chars);
+    }
+
+    #[test]
+    fn dch_right_of_the_right_margin_does_nothing() {
+        assert_no_op_at(7, Buffer::delete_chars);
+    }
+
+    #[test]
+    fn il_left_of_the_left_margin_does_nothing() {
+        assert_no_op_at(1, Buffer::insert_lines);
+    }
+
+    #[test]
+    fn il_right_of_the_right_margin_does_nothing() {
+        assert_no_op_at(7, Buffer::insert_lines);
+    }
+
+    #[test]
+    fn dl_left_of_the_left_margin_does_nothing() {
+        assert_no_op_at(1, Buffer::delete_lines);
+    }
+
+    #[test]
+    fn dl_right_of_the_right_margin_does_nothing() {
+        assert_no_op_at(7, Buffer::delete_lines);
+    }
+
+    #[test]
+    fn ich_left_of_the_left_margin_leaves_a_block_to_its_right_alone() {
+        let mut buf = margined_buffer();
+        buf.set_declrmm(Declrmm::Disabled);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 4;
+        let sizing = TextSizing {
+            scale: TextScale::new(2).expect("a valid scale"),
+            ..TextSizing::default()
+        };
+        let block = MulticellBlock {
+            text: TChar::Ascii(b'm'),
+            width: 1,
+            source: WidthSource::Natural,
+        };
+        buf.insert_multicells(sizing, &[block], Irm::Replace);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(7, 9);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 1;
+        let before = state(&buf);
+        buf.insert_spaces(1);
+        assert_eq!(state(&buf), before);
+    }
+
+    #[test]
+    fn il_inside_the_margins_moves_the_cursor_to_the_left_margin() {
+        let mut buf = margined_buffer();
+        buf.cursor.pos.x = 4;
+        buf.insert_lines(1);
+        assert_eq!((buf.cursor.pos.x, buf.cursor.pos.y), (2, 1));
+    }
+
+    #[test]
+    fn dl_inside_the_margins_moves_the_cursor_to_the_left_margin() {
+        let mut buf = margined_buffer();
+        buf.cursor.pos.x = 4;
+        buf.delete_lines(1);
+        assert_eq!((buf.cursor.pos.x, buf.cursor.pos.y), (2, 1));
+    }
+
+    #[test]
+    fn il_and_dl_without_margins_move_the_cursor_to_column_zero() {
+        let mut buf = margined_buffer();
+        buf.set_declrmm(Declrmm::Disabled);
+        buf.cursor.pos.x = 4;
+        buf.insert_lines(1);
+        assert_eq!(buf.cursor.pos.x, 0);
+        buf.cursor.pos.x = 4;
+        buf.delete_lines(1);
+        assert_eq!(buf.cursor.pos.x, 0);
+    }
+
+    #[test]
+    fn il_with_a_wrap_pending_at_the_right_margin_acts() {
+        let mut buf = margined_buffer();
+        // A cursor that has written the last margin column rests one past it
+        // but is still on that column, which is inside the margins.
+        buf.cursor.pos.x = buf.scroll_region_right + 1;
+        buf.insert_lines(1);
+        assert_eq!(buf.cursor.pos.x, 2);
+        let blank_row = &buf.rows()[1];
+        assert_eq!(blank_row.cells()[2].tchar(), &TChar::Space);
     }
 }
