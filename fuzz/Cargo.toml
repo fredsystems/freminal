@@ -56,6 +56,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "multicell_ops"
+path = "fuzz_targets/multicell_ops.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "frec_parse"
 path = "fuzz_targets/frec_parse.rs"
 test = false

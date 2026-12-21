@@ -6,6 +6,7 @@
 
 pub mod host_media;
 pub mod kitty_clipboard_session;
+pub mod multicell_ops;
 
 /// The terminal widths, in columns, a header byte selects.
 ///

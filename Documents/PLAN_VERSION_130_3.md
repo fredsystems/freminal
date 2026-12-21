@@ -8099,11 +8099,31 @@ dictionary, so the 5113 tokens land here rather than in 195.14.
   - the crate's own debug checks pass (they panic under the fuzz build's debug assertions).
 - **Verification:** contract defaults; exec/s against `terminal_state` (target: orders of
   magnitude above). An oracle failure that the rulings do not explain is a finding.
+- **Done (2026-12-20).** `fuzz/src/multicell_ops/` (`ops`, `driver`, `oracles`, `tests`,
+  `test_support`): 31 tags, 29 op families, the attach sequence replayed as the handler does it,
+  shadowed margins and modes. Oracles: blocks whole with matching fields, offsets and per-row
+  text inside the row; cluster ids resolve; marks cover cells; cursor in bounds; at a snapshot
+  spacing of 1–7 ops, incremental flatten equals the full merge, spans equal the cells, a row
+  that renders differently has a new epoch; compaction changes no row. Exemptions, each a
+  documented buffer behaviour: top rows evicted or dropped by the alternate screen; a block
+  whose top row is in history may lose lower rows from the first lost one down (edits never
+  touch history); a remnant already seen in either state. A wide-glyph rule exists but ships
+  `Skipped` (195.C6). 41 seeds (one per family plus combined shapes) checked by a test, 5
+  regressions replayed by a test, a 64-input noise test. Findings: 195.C3 and 195.C4
+  (fixed), 195.C6 (pending 195.Q3), 195.C7 (oracle). Final 300 s run, pinned, warm corpus:
+  88,464 execs, about 294 exec/s (455 early, falling as inputs lengthen), cov 10,103 → 10,149,
+  ft 45,144 → 46,382, corpus 3,725 units, no finding. **Exec/s misses the contract's target**
+  (about 2–4× `terminal_state`, not orders of magnitude): measured in release, applying the ops
+  alone runs at 8,171 inputs/s and the full oracle set at 5,687, so the oracles cost about 30%;
+  the fuzz build's sanitizer instrumentation and the buffer operations dominate. Accepted.
 
 ### 195.12 — `multicell_ops`: run and nightly minutes (after 195.11)
 
 - **Scope:** `fuzz/nightly-plan.txt`, the Done note.
 - **What:** the 300 s run; nightly minutes with the reason.
+- **Done (2026-12-20).** 4 minutes, coverage still growing through the last quarter of the
+  run; taken from `frec_parse` 5→3, `config_toml` and `layout_toml` 3→2 (the lowest-risk,
+  slowest-growing local-file parsers). Total 90.
 
 ### 195.13 — `file_transfer_session`: audit (after Task 102 merges; read-only)
 
@@ -8225,6 +8245,26 @@ a `195.CN` entry.
   to production behaviour or the default build, no new non-gated public API, zero cost with
   the feature off, a unit test of the accessor; no callgrind if the default build's code is
   confirmed unchanged. It feeds the work-per-pump oracle in 195.14. Implemented as 195.14a.
+
+- **195.Q3 — Where the wide-glyph integrity sweep (195.C6) runs.** With a wide-glyph oracle on,
+  166 of 400 `multicell_ops` noise inputs fail across ordinary text writes, attach, unlimited
+  ICH, ECH, EL, ED, IL/DL and scrolls: a buffer-wide pre-existing class, not Task 104's and not
+  a fuzz-coverage change. *Options:* (a) a new task of its own in v0.13.3 or v0.13.4 (audit the
+  `Row` wide-pair invariant and which states are legitimate, then fix per operation, then turn
+  the oracle on); (b) inside Task 195. *Recommendation:* (a): it is a correctness sweep across
+  `freminal-buffer` with its own benchmark gates, and Task 195 ships the oracle gated off with
+  the reason recorded, so the sweep's last step is flipping it on.
+
+- **195.Q4 — A wide glyph straddling the right margin under ICH/DCH (195.C4).** xterm leaves an
+  orphan (ICH: the outside half stays; DCH: the outside half is blanked and the head is left
+  without its continuation), with no deliberate rule. freminal's rows cannot hold orphans, so
+  matching xterm cell for cell is not possible. *Options:* (a) blank the whole glyph, both
+  halves, including the cell outside the margin (committed in 195.C4; it is what xterm's DCH
+  does to the outside cell, and what xterm does to the head outside the left margin); (b) blank
+  the inside half and leave the outside half untouched as an orphan continuation, which breaks
+  the row invariant; (c) leave the straddling glyph untouched and confine the shift to stop
+  short of it (no cell outside the margin changes, but the shift is one column shorter than
+  asked, which no source describes). *Recommendation:* (a).
 
 - **195.Q2 — ECH with left/right margins.** The sources do not settle ECH under DECLRMM:
   VT510 says it "works inside or outside the scrolling margins" and says nothing about the right
@@ -8352,6 +8392,62 @@ a `195.CN` entry.
   `freminal-bench-table`; the change adds O(1) checks per call. The `Buffer` tests and the
   reproducer place the cursor left of the left margin; 195.C5 makes that a no-op and moves them
   inside the margins.
+- **xterm check (2026-12-20, orchestrator request), read from `ThomasDickey/xterm-snapshots`
+  `util.c` and `screen.c`, not run.** xterm has no margin-aware wide-character handling: the
+  shift in `ScrnInsertChar`/`ScrnDeleteChar` moves cells blindly, and the only repairs are the
+  generic `DamagedCells` (`util.c:177`) pre-clears and the `ClearCells` widening
+  (`screen.c:853-859`), from the changelog entry "check for partial overwrite or deletion of
+  multi-column characters ... fill the remainder ... with blanks". For a glyph straddling the
+  right margin: ICH overwrites the head and leaves the half outside the margin as an orphan
+  (the `kr > kl` guard at `screen.c:1361-1363` skips the clear); DCH moves the head and blanks
+  the outside half through the `ClearCells` widening (`screen.c:1442`), orphaning the head. A
+  head pushed into the last column inside the margin is blanked whole by both (agrees with
+  freminal). At the left margin xterm's pre-clear blanks the head outside the margin (agrees
+  with freminal's back-up to the head). So xterm does not settle the straddle case: its
+  outcomes are orphans, which freminal's row model does not allow, and every orphan-free
+  outcome has to change the cell outside the margin. Raised as 195.Q4; the committed behaviour
+  (blank the whole glyph, including the outside half, which is also what xterm's DCH does to
+  that cell) stands until ruled.
+
+#### 195.C6 — Wide glyphs are split by many buffer operations
+
+- **Surface:** the wide-glyph oracle added to `multicell_ops` during 195.C4 (every
+  `WideContinuation` directly after its head; every head followed by its continuation unless
+  it is the last stored cell). Turned on, 166 of the 400 noise inputs fail: `HeadWithoutFiller`
+  after text writes (119), and orphan fillers after attach, unlimited ICH (a head pushed into
+  the last column; ICH on a continuation), ECH (starting on a continuation, or ending inside a
+  glyph, where the blank can pass the right margin), EL, ED, IL/DL and scrolls. ICH or DCH on a
+  continuation backs up to a head that can lie left of the left margin.
+- **Impact:** the drawn text shifts against the stored cells after the affected operation;
+  selection, copy and search disagree with the screen. Some classes may be oracle artefacts
+  (the text-write class most of all), which the audit settles first.
+- **Scope of fix:** audit the `Row` wide-pair invariant (which shapes are legitimate:
+  pending-wrap, trimmed trailing continuations), correct the oracle to it, then fix each
+  operation with tests and its benchmark gate; then set the oracle to `Checked`.
+- **Verification:** the oracle on, the 400-input noise set and a 300 s run clean.
+- **Scheduling:** pending 195.Q3 (recommended: its own task). Until then the oracle ships as
+  `WideGlyphRule::Skipped`, with the reason in the source.
+
+#### 195.C7 — An IRM block insert can leave a block's cells inconsistent
+
+- **Surface:** `multicell_ops` 120 s run after 195.C4. Minimised input on a 132×8 grid: an
+  `s=2` block of 30 `m`, IRM on, an `s=7` block of 30 `m`; the oracle reports
+  `BlockCellDiffers` (a block cell whose fields or offsets do not match its block).
+- **Impact:** Task 104 code on `main`, unreleased. A block with inconsistent cells renders or
+  copies wrongly, and the rules that assume whole blocks break.
+- **Scope of fix:** root-cause in `freminal-buffer` (`insert_multicells` under `Irm::Insert`,
+  the shift and erase paths it calls); a regression test; the reproducer in
+  `fuzz/regressions/multicell_ops/`.
+- **Verification:** the test fails before the fix; contract defaults; a 300 s `multicell_ops`
+  run. Benchmarks only if a hot path changes.
+- **Scheduling:** this task, before 195.11 is committed. No fragment (Task 104 unreleased).
+- **Resolved (2026-12-20): an oracle error, not a production bug.** Within the one `s=7`
+  insert, wrapped lines scroll the first line's blocks into history, and a later line draws
+  over their on-screen rows; `blank_tall_block` erases only on-screen rows and never edits
+  history, as documented. The oracle only excused a block it had already seen straddle between
+  operations. It now lets a block whose top row is in the scrollback lose its lower rows, as
+  long as every row below a lost one is lost too; a block wholly on screen must still be whole.
+  Reproducer `block_scrolled_into_history_then_torn`; no production change.
 
 #### 195.C5 — ICH and DCH with the cursor outside the left/right margins
 
