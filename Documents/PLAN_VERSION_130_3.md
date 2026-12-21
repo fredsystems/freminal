@@ -3020,7 +3020,7 @@ recommendation above.
   explicit `w` widens under VS16 and SARA AM / LAO AM. 104.C11 makes separate writes do the
   same, and its tests pin this.
 
-## Task 102 — Kitty File Transfer (OSC 5113) (v0.13.3; decomposed 2026-12-18, not started)
+## Task 102 — Kitty File Transfer (OSC 5113) (v0.13.3; decomposed 2026-12-18, complete 2026-12-20)
 
 **Goal.** Implement the file-transfer protocol in both directions, as released in kitty 0.51.1
 (`docs/file-transfer-protocol.rst` at tag `v0.51.1`, read in full on 2026-12-18; the master text
@@ -8105,3 +8105,7 @@ a `195.CN` entry.
 - **Verification:** the unit test; contract defaults. No callgrind (`Debug` is off every
   measured path).
 - **Scheduling:** this task, the commit after the merge.
+- **Fixed (2026-12-20).** Manual `Debug`: `ShownPath(<n bytes>, Whole|Cut)`; a test covers a
+  file-receive request, a path reached through a link, `RequestedPaths` and a bare `ShownPath`.
+  The other consent and file-transfer types hold only these or already print lengths
+  (`SafeString`, `FtName`). Not user-visible: no changelog fragment.
