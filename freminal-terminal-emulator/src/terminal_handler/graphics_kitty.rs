@@ -47,6 +47,9 @@ use freminal_common::host_capabilities::KittyFileTransmission;
 
 use super::TerminalHandler;
 use super::chunk_assembler::{BoundedChunkAssembler, ChunkEncoding, ChunkLimits};
+#[cfg(unix)]
+use super::host_fs::FileIdentity;
+use super::host_fs::{HostFileError, is_refused_kitty_path, open_regular_kitty_file};
 use super::kitty_placement_size::{
     KittyPlacementBasis, kitty_placement_size, kitty_virtual_placement_size,
 };
@@ -279,27 +282,11 @@ enum KittyFileError {
     Delete(std::io::Error),
 }
 
-/// The identity of a filesystem object: device and inode.
-///
-/// Two handles refer to the same object exactly when their identities are
-/// equal. Unix only: other platforms have no `(dev, ino)` pair in `std`, and
-/// need none, because the prefixes this module refuses (`/proc`, `/sys`,
-/// `/dev`) only exist on unix.
-#[cfg(unix)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FileIdentity {
-    dev: u64,
-    ino: u64,
-}
-
-#[cfg(unix)]
-impl FileIdentity {
-    /// The identity of the object `metadata` was taken from.
-    fn of(metadata: &std::fs::Metadata) -> Self {
-        use std::os::unix::fs::MetadataExt;
-        Self {
-            dev: metadata.dev(),
-            ino: metadata.ino(),
+impl From<HostFileError> for KittyFileError {
+    fn from(error: HostFileError) -> Self {
+        match error {
+            HostFileError::Open(e) => Self::Open(e),
+            HostFileError::NotRegularFile => Self::NotRegularFile,
         }
     }
 }
@@ -356,55 +343,6 @@ struct LoadedKittyFile {
     /// names by then.
     #[cfg(unix)]
     identity: FileIdentity,
-}
-
-/// Whether `canonical` lies under a prefix that must never be read.
-///
-/// `/proc`, `/sys` and `/dev` expose live kernel state and device nodes
-/// (`/dev/zero`, `/proc/self/mem`, ...). `/dev/shm` is the one exception:
-/// it is an ordinary tmpfs that kitty clients legitimately use. The test is
-/// component-wise, so `/procfoo` is not matched.
-fn is_refused_kitty_path(canonical: &std::path::Path) -> bool {
-    use std::path::Path;
-
-    if canonical.starts_with("/dev/shm") {
-        return false;
-    }
-    ["/proc", "/sys", "/dev"]
-        .iter()
-        .any(|prefix| canonical.starts_with(Path::new(prefix)))
-}
-
-/// Open `canonical` read-only and confirm the handle is a regular file.
-///
-/// On unix the file is opened `O_NONBLOCK` so that opening a FIFO cannot
-/// block the PTY thread, and `O_NOFOLLOW` so that a final component swapped
-/// for a symlink after canonicalisation fails to open instead of being
-/// followed. The type check is done on the opened handle (`fstat`), not on
-/// the path, so it cannot be raced.
-fn open_regular_kitty_file(canonical: &std::path::Path) -> Result<std::fs::File, KittyFileError> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-
-    #[cfg(unix)]
-    {
-        use nix::fcntl::OFlag;
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags((OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW).bits());
-    }
-
-    let file = options.open(canonical).map_err(KittyFileError::Open)?;
-    require_regular_file(file)
-}
-
-/// Confirm that `file` is a regular file, judging by the handle itself.
-fn require_regular_file(file: std::fs::File) -> Result<std::fs::File, KittyFileError> {
-    let metadata = file.metadata().map_err(KittyFileError::Open)?;
-    if metadata.is_file() {
-        Ok(file)
-    } else {
-        Err(KittyFileError::NotRegularFile)
-    }
 }
 
 /// How a file opened for a deleting `t=t` read was obtained.
@@ -4718,18 +4656,18 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
-    use super::{
-        FileIdentity, KittyFileUse, delete_kitty_temp_file, load_kitty_file,
-        open_regular_kitty_file, verify_opened_kitty_file,
-    };
     use super::{
         FileWindow, FinalPathStep, HandlePathCheck, KittyFileError, MAX_FINAL_PATH_UNITS,
         MAX_KITTY_IMAGE_DIMENSION, MAX_SHM_NAME_BYTES, PayloadLimits, ShmBoundsError,
         WIN32_ERROR_ACCESS_DENIED, WIN32_ERROR_SHARING_VIOLATION, check_handle_path,
         decode_png_limited, delete_open_refusal_allows_plain_read, final_path_step,
-        is_refused_kitty_path, is_reparse_point_attributes, kitty_path_allowed_on_windows,
-        read_capped, shm_name_is_safe, shm_read_bounds,
+        is_reparse_point_attributes, kitty_path_allowed_on_windows, read_capped, shm_name_is_safe,
+        shm_read_bounds,
+    };
+    #[cfg(unix)]
+    use super::{
+        HostFileError, KittyFileUse, delete_kitty_temp_file, load_kitty_file,
+        open_regular_kitty_file, verify_opened_kitty_file,
     };
     #[cfg(all(unix, not(target_os = "macos")))]
     use super::{KITTY_SHM_READ_CHUNK, read_kitty_shm_object};
@@ -10138,7 +10076,7 @@ mod tests {
         let _ = std::fs::remove_file(&target);
 
         assert!(
-            matches!(result, Err(KittyFileError::Open(_))),
+            matches!(result, Err(HostFileError::Open(_))),
             "O_NOFOLLOW must refuse a symlink as the final component"
         );
     }
@@ -10418,23 +10356,6 @@ mod tests {
             matches!(result, Err(KittyFileError::NotLocalPath)),
             "a UNC path must be refused without resolving it"
         );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn kitty_file_identity_distinguishes_files() {
-        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
-        let a = dir.path().join("a");
-        let b = dir.path().join("b");
-        std::fs::write(&a, b"a").expect("write a");
-        std::fs::write(&b, b"b").expect("write b");
-
-        let id_a1 = FileIdentity::of(&std::fs::File::open(&a).unwrap().metadata().unwrap());
-        let id_a2 = FileIdentity::of(&std::fs::File::open(&a).unwrap().metadata().unwrap());
-        let id_b = FileIdentity::of(&std::fs::File::open(&b).unwrap().metadata().unwrap());
-
-        assert_eq!(id_a1, id_a2, "the same file has one identity");
-        assert_ne!(id_a1, id_b, "different files have different identities");
     }
 
     #[test]
@@ -10806,19 +10727,6 @@ mod tests {
         );
 
         assert_file_refused(&handler, &rx, 987);
-    }
-
-    #[test]
-    fn kitty_file_refused_prefix_is_component_wise() {
-        use std::path::Path;
-
-        assert!(is_refused_kitty_path(Path::new("/proc/self/status")));
-        assert!(is_refused_kitty_path(Path::new("/sys/kernel")));
-        assert!(is_refused_kitty_path(Path::new("/dev/zero")));
-        assert!(!is_refused_kitty_path(Path::new("/dev/shm/img")));
-        assert!(!is_refused_kitty_path(Path::new("/procfoo/img")));
-        assert!(!is_refused_kitty_path(Path::new("/devices/img")));
-        assert!(!is_refused_kitty_path(Path::new("/tmp/img")));
     }
 
     #[test]

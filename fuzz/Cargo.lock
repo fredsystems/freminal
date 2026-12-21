@@ -492,6 +492,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "twox-hash",
  "vergen",
  "winapi",
 ]
@@ -827,7 +828,7 @@ dependencies = [
 
 [[package]]
 name = "portable-pty"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "bitflags",

@@ -95,7 +95,7 @@ re-decomposed at activation.
 | 192 | Kitty 1.0 Small Additions                   | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
 | 193 | Cluster and Block-Text Table Reclamation    | v0.13.4   | L     | Stub        | 104                                |
 | 194 | Pending-Wrap Cursor State                   | v0.13.4   | M     | Stub        | 104                                |
-| 197 | Pane Close Submits Typed Input              | v0.13.3   | S     | In progress | None                               |
+| 197 | Pane Close Submits Typed Input              | v0.13.3   | S     | Complete    | None                               |
 | 199 | Wakeable PTY Reader                         | v0.13.4   | M     | Stub        | 197                                |
 | 200 | SGR Decoration Completion                   | v0.13.4   | L     | Stub        | 104, 140                           |
 | 201 | Program-Status Attention                    | v0.13.4   | M     | Stub        | 76, 186                            |

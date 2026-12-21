@@ -18,6 +18,8 @@ Task 200 (SGR decoration completion) was added on 2026-12-20 by the maintainer.
 Task 201 (program-status attention) was added on 2026-12-20 by the maintainer.
 Task 202 (kitty file transmission consent) was added on 2026-12-20 by the maintainer.
 Task 203 (triple-click line selection on wide words) was added on 2026-12-20 by the maintainer.
+Task 196 (OSC parser bulk terminator scan) was added on 2026-12-20 from Task 102's transfer
+benchmark (cleanup entry 102.C35).
 Every task is an enriched stub, decomposed at activation.
 
 ## Tasks
@@ -42,6 +44,7 @@ Every task is an enriched stub, decomposed at activation.
 | 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative | kitty 1.0; 105, 135                |
 | 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | Stub      | 104                                |
 | 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Stub      | 104                                |
+| 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Stub      | 102                                |
 
 ---
 
@@ -448,6 +451,10 @@ the same thread and process behind.
   offers there only through kqueue (`EVFILT_PROC`, `NOTE_EXIT`; nix's `event` feature).
 - Tests: a `nohup` job holding the slave sees end of file or `EIO` after the pane closes, and
   the reader thread exits.
+- Also fix 102.C42 (`PLAN_VERSION_130_3.md`): the child-exit Close branch in `gui/pty.rs`
+  returns without storing `reader_shutdown`, so a background job still writing makes the
+  reader's send fail as `Anomalous` (an `error!` log) instead of draining. Store it before both
+  Close-policy returns; test with a child that exits while a background job keeps writing.
 
 ---
 
@@ -624,6 +631,38 @@ lands, and the press handler clears an existing selection before it counts click
 - Make the triple-click select the line, matching single-column words.
 - Change the pinning test to assert the fixed behaviour, and add tests for ordinary wide words,
   CJK, and a multicell block.
+
+---
+
+## Task 196 — OSC Parser Bulk Terminator Scan (stub, v0.13.4)
+
+**Goal.** Make long OSC payloads cheap to parse. Added on 2026-12-20 from cleanup entry
+102.C35 (`PLAN_VERSION_130_3.md`, Task 102, "Transfer benchmark"): the parser does per-byte
+work for every byte of an OSC string, so every protocol that carries a large OSC body (file
+transfer OSC 5113, clipboard OSC 52 and OSC 5522, iTerm2 images OSC 1337) pays it.
+
+**Finding.** Callgrind of the `bench_file_transfer` send benchmark (4 MiB in 4096-byte
+packets, each about 5.5 KB of base64) puts about 60% of instructions in the OSC per-byte path
+(`AnsiOscParser::push`, `FreminalAnsiParser::push_to_limit`, `ansiparser_inner_osc`) and about
+7% in `freminal_common::base64::decode`; the file-transfer code itself is a few percent.
+`send_plain/4MiB` takes 57.1 ms (about 70 MiB/s) and `chunk_parse/4096` 45.8 µs per packet.
+
+**Approach (decide details at activation).** In the OSC string state, scan ahead for the
+next byte that ends or aborts the string (BEL, ESC, and the C1 bytes the parser honours,
+including CAN and SUB) in bulk, and append the run in one step. Whether base64 decoding also
+needs work is measured after the parser change, not assumed.
+
+**Constraints.**
+
+- No behaviour change: the same OSC size cap and oversize handling, the same CAN/SUB abort
+  rules, the same terminators in 7-bit and 8-bit forms, the same split-across-reads
+  behaviour. The parser's tests and `cargo xtask fuzz-replay` pass unchanged.
+- Gated by `freminal-bench-table` and `performance-benchmarks`. Bench IDs:
+  `bench_file_transfer/send_plain/4MiB`, `send_zlib/4MiB` and `chunk_parse/4096`
+  (`benches/file_transfer_benches.rs`); `bench_parse_osc_heavy` (`hyperlinks`, `prompts`);
+  and `bench_parse_kitty_apc_chunks` as a control (kitty graphics is APC, so check at
+  activation whether it shares the path). Plain-text and flood benches must not regress past
+  the gate.
 
 ---
 

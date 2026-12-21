@@ -37,7 +37,7 @@ when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`
 | 186 | Kitty Program Status (OSC 7501)  | v0.13.3   | M     | Complete    | 129, 130, 131, 72       |
 | 187 | Graphics `t=s` Non-Blocking Open | v0.13.3   | S     | Complete    | 135, 148                |
 | 188 | Kitty 0.51 Terminal Controls     | v0.13.3   | S     | Complete    | 76, 21                  |
-| 197 | Pane Close Submits Typed Input   | v0.13.3   | S     | In progress | None                    |
+| 197 | Pane Close Submits Typed Input   | v0.13.3   | S     | Complete    | None                    |
 
 ---
 
@@ -3154,7 +3154,7 @@ requirements).**
 | FR3 | Receive           | Recursive listing; symlinks not followed and sent as symlinks; `fid`=client id, `st`=actual id, `pr`             | 102.15         |
 | FR4 | Receive           | The listing ends with `OK` carrying `n=` the home directory                                                      | 102.15         |
 | FR5 | Receive           | A listing error replies per client `fid` (for example `ENOENT`)                                                  | 102.15         |
-| FR6 | Receive           | Data by path; never for directories or absolute symlinks; one file at a time; 4096-byte chunks                   | 102.16         |
+| FR6 | Receive           | Data by path; never for directories (any symlink is served, R102.40); one file at a time; 4096-byte chunks       | 102.16, C19    |
 | FR7 | Receive           | A read error replies `EIO` for the file                                                                          | 102.16         |
 | FR8 | Receive           | `finish` ends the session                                                                                        | 102.16         |
 | FC1 | Cancel            | `cancel` drops the session at any time and replies `CANCELED`                                                    | 102.8          |
@@ -3445,6 +3445,10 @@ listed below.
   - *Verification:* a parser test per cancel byte, in the cap and over it.
   - *Scheduling:* 102.6 (the 5113 parser) and 146.10 (the 5522 parser). Whichever lands first
     adds the parser half for both numbers.
+  - *Merge note (2026-12-19):* 102.6 added the parser half for both numbers
+    (`AnsiOscType::KittyFileTransferCancelled`, `KittyClipboardCancelled`), and 146.10 added the
+    same variants independently with the same names. The duplicate is expected, and whichever
+    pull request merges second resolves it. The names are kept as they are.
 - **102.C3 — An owner could not reach its running paced source (review S10).**
   - *Surface:* `paced_replies.rs`.
   - *Impact:* 102.15–102.16 and 146.14 must add to a running stream (the next file, an `EIO`,
@@ -3660,6 +3664,116 @@ listed below.
   - kitty's RIS behaviour (the stub says sessions survive).
   - Re-check the stub's rsync wire details (FD3–FD6) against the kitten's observable behaviour.
 - **Stop:** if an answer contradicts the Design or an accepted recommendation.
+- **Done (2026-12-19).** Spec at `master` and `v0.51.1` fetched and compared: identical. kitty's
+  `file_transmission.py`, the kitten (`kittens/transfer/`) and `tools/rsync/` were read for
+  observable behaviour only (clean room). No answer contradicts the Design or a ruling. Records
+  (where spec and kitty differ, the record says which freminal follows):
+  - **R102.11 — base64.** kitty's terminal emits unpadded and decodes leniently. The kitten
+    decodes every field with `RawStdEncoding` and aborts on padding. freminal emits unpadded and
+    accepts both.
+  - **R102.12 — Never emit a key the kitten does not know.** The kitten aborts on an unknown
+    key, although the spec says unknown keys are ignored. Replies carry only `ac`, `id`, `fid`,
+    `st`, `sz`, `tt`, `n` and `d`.
+  - **R102.13 — Status strings.** `CODE` or `CODE:text`, no space after the colon. The kitten
+    matches `OK`, `STARTED`, `PROGRESS` and `CANCELED` exactly and treats anything else as an
+    error to display. kitty's error texts embed local paths and OS messages; freminal's use
+    fixed texts with no path or OS text (`freminal-trust-boundary`) (differs from kitty). The
+    refusal is exactly `EPERM:User refused the transfer`. kitty never sends `EIO`; freminal uses
+    `EIO` for read and write failures, as the spec's examples do.
+  - **R102.14 — Malformed commands.** kitty replies nothing to an unknown action, a bad enum or
+    integer, a missing `id`, or a command for an unknown id; freminal does the same. An invalid
+    `safe_string` value is treated as absent (kitty strips the bad characters) (differs from
+    kitty). The spec's encoded example has spaces around `;`, which "should be ignored", so
+    ASCII spaces around a key or value are trimmed.
+  - **R102.15 — Chunk over 4096 bytes.** kitty does not check. The kitten never sends more than
+    4096 raw bytes per `d=` in any mode (plain, zlib, rsync delta, signature), so freminal
+    enforces FS6: an over-size or undecodable `d` fails that file with `EINVAL` (differs from
+    kitty). 102.C6's ruling stands: 4096 raw bytes is about 5.5 KiB of base64, inside the 16 KiB
+    packet cap.
+  - **R102.16 — Paths.** kitty accepts a relative path that does not start with `~/` and
+    resolves it against HOME; freminal does the same (the spec's "relative to the HOME
+    directory"), then applies R102.4's confinement after resolving `..` lexically. kitty
+    accepts `..`, NUL and over-long paths and lets the OS fail; freminal refuses NUL and
+    enforces FM1's 255/4096-byte limits (`EINVAL`).
+  - **R102.17 — Duplicate `fid`** in a send session: `EINVAL` for that `fid`, the first entry
+    kept.
+  - **R102.18 — `finish`.** kitty replies nothing on success, in either direction, and the
+    kitten quits without waiting. A commit error replies a session-level error (no `fid`),
+    subject to `q`. Files still unfinished at `finish` are not committed: their temporary files
+    are deleted (kitty leaves partial files in place) (differs from kitty).
+  - **R102.19 — `receive` count.** Fewer `file` commands than `sz` wait until idle expiry. More
+    before `OK` reply `EINVAL` and drop the session (FR1). `sz` of 0 or unspecified replies
+    `ENOENT:No files found`.
+  - **R102.20 — Cancel before `OK`.** kitty drops a pending session silently. The spec says a
+    cancel at any time replies `CANCELED`, and the client must wait for it, so freminal replies
+    `CANCELED` (subject to `q`) and withdraws the prompt (differs from kitty).
+  - **R102.21 — Quiet.** kitty: `q>=1` suppresses `OK`, `STARTED`, `PROGRESS` and `CANCELED`;
+    `q=2` also suppresses errors. kitty never suppresses a directory's `OK`, the listing's final
+    `OK` with `n=` HOME, or `ENOENT:No files found`. freminal follows the spec for the directory
+    `OK` (an acknowledgement, suppressed at `q>=1`) and for errors (suppressed at `q=2`), and
+    follows kitty for the listing's `ac=file` entries and its final `OK`: they are the data of a
+    receive session and are never suppressed.
+  - **R102.22 — rsync, send direction.** `STARTED` carries `tt=rsync` only when the destination
+    exists, is a regular file with `nlink == 1`, is not a symlink, and acknowledgements are on
+    (`q=0`); otherwise `STARTED` omits `tt` and the kitten falls back to plain data. kitty
+    applies the delta to a temporary file beside the destination and renames it, as the Design
+    does.
+  - **R102.23 — zlib with rsync.** Allowed together. Only the delta is compressed, as one zlib
+    stream across all of its packets; signatures are never compressed, in either direction.
+    kitty puts no cap on inflated output; freminal inflates in bounded steps.
+  - **R102.24 — `PROGRESS`.** kitty sends it for each data packet that advances the bytes
+    written. The spec says after each data packet, so freminal sends it for every `data`
+    packet, with `sz` the cumulative bytes written; `end_data` gets `OK` instead.
+  - **R102.25 — Metadata.** kitty applies permissions, then mtime (as both atime and mtime),
+    each only when given. Directories are created with the default mode (umask applies), and
+    their metadata is applied at `finish`, deepest first, errors ignored. Links get metadata
+    without following. When `prm` is omitted, freminal keeps the replaced file's permission bits,
+    or leaves a new file at the temporary file's `0600` (kitty's rsync path gives `0600`; its
+    plain path is undefined) (differs from kitty).
+  - **R102.26 — Links.** The kitten sends a hard link's data as `fid:<id>`, while the spec shows
+    the bare id; freminal accepts both. A hard link to an untransmitted `fid` fails that file
+    with `EINVAL`. `fid:` makes a relative symlink, `fid_abs:` an absolute one to that file's
+    destination, and `path:` the literal target, which kitty does not check; freminal creates it
+    as given (FL3: a target that cannot be represented locally is not created, `EINVAL`). Any
+    other prefix is `EINVAL`. Links get `STARTED`, and `OK` with `sz` on `end_data`.
+  - **R102.27 — Session caps and expiry.** 10 per direction, per window; 10 minutes idle. Neither
+    replies: an over-cap session is ignored, an expired one dropped. kitty checks expiry lazily
+    (on the next command or a timer).
+  - **R102.28 — RIS.** kitty's reset never touches transfers (confirms R102.6).
+  - **R102.29 — rsync wire.** Confirms FD3–FD6, all little-endian, with these refinements:
+    - The header's four type fields must be 0; `block_size` 0 or over 1 MiB is rejected.
+    - The strong hash is the XXH3-64 digest as a little-endian `u64`.
+    - The `Hash` op is `u16` length 16, then the XXH3-128 digest in its canonical big-endian
+      form (high 64 bits first), over the whole output; it is the last op, and a missing one is
+      an error.
+    - `BlockRange` carries the start index and `N` additional blocks (N+1 copied).
+    - Weak hash: `a` is the byte sum, `b` the sum of `(len - i) * byte[i]`, both mod 65536,
+      weak = `a + 65536 * b`; a short final block is hashed over its own length.
+    - Block size: `round(sqrt(size))`, 6144 when the size is 0. A reader accepts any size from
+      1 to 1 MiB.
+  - **R102.30 — Receive-direction data.** The client requests data with `ac=file`, its own new
+    `fid`, and `n` = an absolute path from the listing, plus `tt=rsync` / `zip=zlib`. A
+    signature arrives as `data` packets and a bare `end_data`. The terminal sends one file at a
+    time, in request order, as `data` packets of at most 4096 bytes, the last as `end_data` with
+    the final chunk; an empty file is a bare `end_data`; a symlink's data is its target text in
+    one `end_data`.
+  - **R102.31 — Replies to `file` (send).** A directory gets `OK`; a regular file, symlink or
+    hard link gets `STARTED`. kitty adds `n=` (the local absolute path) and `sz=` (the existing
+    size) to both; the kitten does not need them, and freminal omits them so no local path
+    leaks (differs from kitty).
+  - **R102.32 — Listing.** Each entry carries `fid` (the client's), `st` (a counter from 0, as a
+    string), `pr`, `n` (absolute), `sz`, `mod`, `prm`, and `ft` except for regular files, plus
+    `d` = the target's `st` for a link whose target is listed. A failing spec replies an error
+    per client `fid` before the entries; freminal uses one uniform `ENOENT:Does not exist` for
+    every listing failure (kitty varies the code) (differs from kitty). The final `OK` has no
+    `fid` and `n` = HOME.
+  - **R102.33 — Bypass.** The `sha256:` scheme hashes `id;password`; kitty also accepts
+    `kitty-1:`, and the stock kitten sends only `kitty-1` (when `KITTY_PUBLIC_KEY` is set). A
+    `sha256:` value that does not match is refused without a prompt
+    (`EPERM:User refused the transfer`), as kitty does. Any other prefix, or none, prompts.
+  - **R102.34 — Refusals with nobody asked.** Policy `off` replies `EPERM:File transfer is
+    disabled`. A consent request the budget refused (`NotAsked`, 102.C7) replies
+    `EBUSY:Too many pending requests`. Neither says the user refused.
 
 ### 102.6 — Wire types, parser and reply serializer
 
@@ -3688,6 +3802,18 @@ listed below.
   - Unknown and invalid keys.
   - A round trip of every `FtReply` shape.
   - The fuzz target runs in `fuzz-replay`.
+- **Done (2026-12-19).** `buffer_states/file_transfer.rs` holds the caps (`MAX_FT_*`), the
+  enums, `SafeString`, `FtName` / `FtData` (each with an `Invalid` arm so the handler can answer
+  `EINVAL`), `FtSecret` (redacting `Debug`, `expose()` only), `FtQuiet::allows(FtReplyClass)`
+  (R102.21), `FtError` with the fixed texts of R102.13 and R102.34, and `FtReply` (`Status`,
+  `ListingEntry`, `ListingDone`, `Data`) serialised unpadded with only the R102.12 keys.
+  `osc_file_transfer.rs` parses the body: spaces trimmed, empty values skipped, last duplicate
+  wins, a bad `ac`/`zip`/`ft`/`tt` makes it `KittyFileTransferMalformed`. `parse_file_transfer`
+  is `pub` because the fuzz crate calls it. 102.C10's parser half is done for both numbers:
+  `KittyFileTransferCancelled` and `KittyClipboardCancelled` are emitted once for a CAN/SUB-cut
+  packet, in the cap or over it. New fuzz target `file_transfer_wire` (12 seeds); its
+  `nightly-plan.txt` entry is 102.19's. Callgrind against `a16fc390`: `osc` +0.03% Ir, every
+  other ordinary path identical.
 
 ### 102.7 — Configuration and capability wiring
 
@@ -3709,6 +3835,16 @@ listed below.
   - A config change reaches a running pane.
   - The password never appears in `Debug` output or in any log line.
   - `cargo xtask site-data` still generates.
+- **Done (2026-12-19).** `[security] kitty_file_transfer` (`KittyFileTransferPolicy`, `off` /
+  `ask`) and `kitty_file_transfer_password` (`FileTransferPassword`, redacted `Debug`, an empty
+  string loads as unset), with the guard test, `config_example.toml`, a Settings selector and a
+  masked field, and the home-manager options (`nixos-module.nix` has no `[security]` keys).
+  `HostCapabilities::file_transfer` (`FileTransferPolicy::{Refused, Ask}`) carries the policy.
+  The password reaches the PTY thread at spawn (`PtyTabInitialState`) and on every config apply
+  (`InputEvent::FileTransferBypassChange`, sent from `broadcast_config_host_capabilities`, which
+  serves both Apply and reload). The handler keeps it through RIS and DECSTR; `reset()`'s
+  saved-cursor lines moved into `clear_saved_cursors` to stay under `too_many_lines`. Callgrind:
+  every ordinary path within ±0.3% Ir of base.
 
 ### 102.8 — Session lifecycle, consent, cancel and quiet
 
@@ -3732,6 +3868,18 @@ listed below.
   - A denial replies `EPERM`.
   - The cap and duplicate rules.
   - Replies are byte-exact, framed for S8C1T, and unpadded.
+- **Done (2026-12-19).** `terminal_handler/file_transfer/{mod.rs, session.rs}`: `FileTransfers`
+  (sessions keyed by wire `id`, `SessionKey`s never reused, `MAX_FT_SESSIONS_PER_DIRECTION` 10,
+  `MAX_FT_RECEIVE_SPECS` 1024), the `Session` state machine (`CollectingSpecs`,
+  `AwaitingConsent`, `Accepted`) and `SessionReplies`, the paced source that carries every reply
+  (102.C4). `FtCtx::reply` is FQ1's one place. Consent uses `SessionChoice::NotOffered` (no
+  allow-list: every session is approved); `deliver_consent` routes the receipt to the session.
+  `NotAsked` and a refused request answer `EBUSY` (102.C7, R102.34). A refusal that starts no
+  session (policy `off`, `sz` 0 or over the cap) goes out on a one-shot closed source. `q` is the
+  starting command's. 28 integration tests in `tests/file_transfer.rs`, including a stalled
+  reader receiving every status. Callgrind: `default_modes` +1.03% Ir, all of it inside
+  `ansiparser_inner_csi`, which this subtask does not touch (codegen layout, as in 102.C12);
+  every other ordinary path within ±0.3%. Found: 102.C15.
 
 ### 102.9 — Bypass and expiry
 
@@ -3750,6 +3898,25 @@ listed below.
   - A wrong password, a missing password, and a password configured while the policy is `off`.
   - The comparison is constant-time: it goes through `subtle`, asserted by type.
   - Expiry with a test-controlled `Instant`, injected through a session constructor.
+- **Done (2026-12-19).** `file_transfer/bypass.rs`: `check_bypass` hashes `id;password` with
+  `sha2` and compares lowercase hex through `subtle` (`ct_eq`); `Matched` skips the prompt,
+  `Mismatched` is refused (R102.33), another scheme or no password prompts. `subtle = "2.6.1"`
+  joins the workspace. `FT_IDLE_EXPIRY` (10 min): every command expires idle sessions first and
+  touches its own, and the pump expires them too; expiry is silent and withdraws the prompt.
+  There is no timer of its own, so an idle pane with no stream expires on its next command or
+  pump, as kitty checks lazily (R102.27). 102.C9: the entry point pumps once after a command
+  that queued a reply, so `OK` or a refusal precedes a later DA1 in the same read. 102.C15 is
+  done: a capability change to `Refused` ends every session with `EPERM:File transfer is
+  disabled`. `TerminalEmulator::pump_paced_replies` now forwards the window commands a pump
+  queued (a withdrawal), and the paced-retry arm publishes them, so a stale prompt does not wait
+  for the next PTY read.
+  - **Hot path.** The first build put the session check before the idle return and cost the idle
+    pump +26% Ir; the emulator-level drain cost it +263%. Both pumps are now an `#[inline]`
+    length check with the work out of line (`pump_running_sources`,
+    `pump_paced_replies_busy`), which every live session's running source makes sound. Against
+    `a16fc390`: handler `pump_idle` 6 Ir per call (base 19), emulator `pump_idle_emu` 8 Ir (base
+    19). The other ordinary paths are within ±0.2%, except `default_modes`, which moves between
+    +0% and +1.03% from build to build, all in `ansiparser_inner_csi` (codegen layout).
 
 ### 102.10 — Destinations and safe writes
 
@@ -3772,6 +3939,34 @@ listed below.
     destination.
   - The temporary file sits beside the destination, and the rename is atomic.
   - On Windows, path classification, checked with `check-windows`.
+- **Done (2026-12-19).** `terminal_handler/host_fs.rs` holds the four helpers, moved unchanged,
+  with its own `HostFileError` that graphics converts (`From`), so graphics behaviour and logs
+  are unchanged. `file_transfer/fs_write.rs`: `DestinationRoot` (HOME as given and canonical),
+  `resolve_destination` (`~/`, HOME-relative names per R102.16, `/C:/` on Windows through
+  `classify_windows_path`, lexical `..`, confinement strictly inside HOME, the forbidden
+  prefixes; on Windows also `:` in a component and DOS device names), `prepare_parent` /
+  `ensure_directory` (one `create_dir` per missing component, every existing directory
+  canonicalised and confined before anything is created below it, the session-symlink check
+  for FX7), and `StagedFile` (`.freminal-ft-` temp beside the destination, `0600`) /
+  `StagedPath` (no open fd after `finish_data`; `commit` is an atomic rename that replaces a
+  symlink or hard link at the destination rather than writing through it, which is how FX2
+  holds; dropping either deletes the temp). Errors are `FtError` codes; logs carry the
+  `ErrorKind` only.
+  - **R102.35 — Pre-existing symlinked directories inside HOME.** A directory on the way that is a
+    symlink made before the session is followed when its canonical target stays inside HOME,
+    and refused otherwise (kitty follows any). A local process running as the user could swap a
+    directory for a symlink between the check and the `create_dir`; such a process can already
+    write anywhere the user can, so this is outside the remote threat the confinement answers.
+    *Amended (2026-12-20, 102.C52):* the same holds for every check-then-use step of the
+    protocol, not only `create_dir`: staging and the commit rename by path, directory metadata,
+    the receive walk (children rebuilt from the walked path) and data reads, and the identity
+    check off Unix, where no identity is available. Each needs a local process running as the
+    user to swap a path component between the check and the use; the remote client cannot do
+    that, and such a process already has the user's access. freminal does not use
+    descriptor-relative operations for this; it compares identities where it already records
+    them.
+  - The module carries `expect(dead_code, reason = "TODO(102.11) ...")` until 102.11 wires it in;
+    102.11 removes it.
 
 ### 102.11 — Send direction: files, directories, compression
 
@@ -3787,6 +3982,35 @@ listed below.
   - A write error ignores the rest of that file.
   - A zlib file, and a zlib bomb inflated in bounded steps without unbounded memory.
   - Overwriting an existing file.
+- **Done (2026-12-19).** `file_transfer/send.rs`: an accepted send session is
+  `SessionState::Sending(SendTransfer)`. Each `file` command is resolved and confined, and its
+  parent is prepared. A directory is created and acknowledged `OK`. A regular file, symlink or
+  hard link replies `STARTED`. Data for an unknown or failed fid is dropped. Every data packet
+  replies `PROGRESS` with the cumulative size, and `end_data` replies `OK` with the total. zlib
+  is inflated in fixed 64 KiB steps (`FT_INFLATE_STEP`); a stream that has not ended at
+  `end_data`, or trailing bytes, is `EINVAL`. `finish` renames the finished files in the order
+  their `file` commands arrived, so a later file to the same destination wins; staged but
+  unfinished files are dropped. The 10,000-file cap is enforced. 102.C6 and 102.C10 (handler half)
+  are done: an oversized packet fails every open file with `EINVAL:Packet too large`, a cut
+  packet with `EINVAL:Packet lost`. Receive sessions are unaffected. Link targets are only
+  collected here; creating them is 102.12. Tests inject HOME through `set_file_transfer_home`
+  (test-utils).
+  - **R102.36 — Staging is lazy, and at most 16 files are open at once.** The temporary file is
+    created on a file's first data packet, not at `STARTED`. The kitten announces every file
+    before sending any data, so holding a descriptor from `STARTED` would let a 10,000-file
+    transfer exhaust the descriptors the GUI process shares. A session may hold
+    `MAX_FT_OPEN_STAGED_PER_SESSION = 16` staged files open at once; a data packet that would
+    open a 17th fails that file with `EINVAL:Too many files`. This differs from kitty, which has
+    no such cap; the kitten sends one file's data at a time, so it never reaches it.
+  - **R102.37 — Setuid and setgid are never set (maintainer ruling, 2026-12-19) (differs from
+    kitty).** Of a received mode only the read, write and execute bits and sticky (`0o1777`) are
+    applied, to files and directories alike; setuid and setgid are dropped. The same mask applies
+    when an omitted mode copies the mode of the file being replaced, so replacing a setuid file
+    does not make the new content setuid. A file from a remote host made setuid to the local user
+    would let anyone who can reach it run it as that user. kitty applies the low twelve bits, and
+    the spec asks for setuid and setgid as best effort.
+  - Callgrind against `a16fc390`: every ordinary path is within ±0.02%, except `reply` (−0.02%).
+    `pump_idle` and `pump_idle_emu` are unchanged from 102.9.
 
 ### 102.12 — Send direction: commit, links and metadata
 
@@ -3802,6 +4026,30 @@ listed below.
   - An untranslatable target, per the 102.5 records.
   - A symlink sent earlier in the session never redirects a later write (FX7).
   - Metadata is applied, and omitted metadata is not.
+- **Done (2026-12-19).** Every entry keeps its lexical and canonical destination and its
+  metadata, and links prepare their parent at `file` time. Link data is checked at `end_data`
+  (hard link `fid:<id>` or a bare id naming a regular file in the session; symlink `fid:`,
+  `fid_abs:` or `path:`). Every failure is `EINVAL:Unknown link target`, including a `path:`
+  target that cannot be represented here (on Windows: UNC, device, drive-relative and rooted
+  forms). `finish` runs in this order, and any failure is one `CommitFailed` while the other
+  steps still run:
+  1. renames in arrival order;
+  2. hard links, created under a temporary name and renamed over the destination;
+  3. symlinks the same way, refused when another entry of the session lies at or below the
+     link's destination, lexically or canonically (FX7);
+  4. symlink mtime with `utimensat(NoFollowSymlink)` (never chmodded);
+  5. directory metadata deepest first, skipping directories under a session symlink. Each is
+     re-confined to HOME and opened with `O_NOFOLLOW | O_DIRECTORY`.
+
+  Regular-file mode and mtime are set on the temporary file's handle before it closes. An omitted
+  mode keeps the replaced regular file's bits, or `0600` for a new file. Hard links take the
+  target's metadata. A relative `fid:` symlink is computed between canonical paths (the link is
+  made in the canonical parent); `fid_abs:` uses the target's lexical destination. On Windows the
+  read-only bit is set after the rename, and directory metadata and symlink mtime are skipped.
+  Replacing a read-only file on Windows fails the rename. FX7 holds structurally during the
+  session, because symlinks exist only from `finish`, which ends it. Callgrind against
+  `a16fc390`: within ±0.05% except `default_modes` +0.45% (`ansiparser_inner_csi` layout, as
+  before). 102.C16 records the module split.
 
 ### 102.13 — rsync core (pure)
 
@@ -3823,6 +4071,43 @@ listed below.
   - Malformed headers and operations are rejected.
   - Property tests with random edits.
   - The fuzz target runs in `fuzz-replay`.
+- **Done (2026-12-19).** `file_transfer/rsync.rs`, pure, written from the spec and R102.29:
+  - `SignatureWriter` and `SignatureParser`: the parser takes any split and requires each entry's
+    index to equal its position, which is stricter than the spec needs and keeps the table at
+    20 bytes per entry.
+  - `DeltaGenerator`: rolling weak hash confirmed by XXH3-64; consecutive matches become
+    `BlockRange`; literal runs are capped at 64 KiB per `Data`; the final `Hash` is the XXH3-128
+    digest, big-endian.
+  - `DeltaApplier`: streams `Data`, checks block indices against the old file, enforces
+    R102.38's copy bound, and checks `Hash` at `finish`.
+
+  Each `fill`/`feed` stops after about 1 MiB of work, because one `BlockRange` can name the whole
+  old file; the caller resumes a paused copy. `twox-hash = "2.1.5"` (`alloc`, `xxhash3_64`,
+  `xxhash3_128`) was already in the graph through `lz4_flex`, so only its features change. The
+  fuzz target `rsync_delta` has six seeds and runs in `fuzz-replay`. The fuzz crate now enables
+  `test-utils` on the emulator to reach the module. There are 45 unit tests, including proptest
+  edits and the R102.38 amplification and boundary tests. Callgrind is unchanged from 102.12.
+  The module carries `expect(dead_code, reason = "TODO(102.14) ...")`.
+- **R102.38 — rsync caps (maintainer ruling, 2026-12-19) (differs from kitty).** Only what is
+  held in memory is capped (Q102.5): a received signature is capped at
+  `MAX_FT_RSYNC_STREAM_BYTES` (64 MiB). A delta is streamed and has no total byte cap: `Data`
+  payloads go to the output as they arrive. Its output is bounded instead: the bytes copied from
+  the old file (`Block` and `BlockRange`) may not exceed
+  `FT_RSYNC_COPY_BASIS_MULTIPLE` (16) × the old file's size + `FT_RSYNC_COPY_ALLOWANCE`
+  (64 MiB) + the literal bytes received, with saturating arithmetic. A copy that would cross it
+  fails that file with `EINVAL`, and the session's other files are unaffected. Plain data is
+  written 1:1 with what arrives and zlib by at most about 1,000:1, but one 13-byte `BlockRange`
+  can copy the whole old file, as often as it is repeated. Evidence from kitty 0.51.1:
+  - the kitten never sends `sz` on a send-direction `file` command (`kittens/transfer/send.go`,
+    `metadata_command`, lines 652–667), so there is no declared size to cap at;
+  - kitty bounds nothing: rsync output, plain data and inflated zlib are written without a size
+    check (`kitty/file_transmission.py` `DestFile.write_data` and `PatchFile.write`;
+    `kittens/transfer/algorithm.c` `apply_op`), and a block past the end of the old file is not
+    even rejected;
+  - its generator merges only consecutive ascending indices into a `BlockRange` and repeats a
+    matched block as a separate op (`tools/rsync/algorithm.go`), so a legitimate delta of
+    repetitive content copies beyond the old file. A multiple of its size alone would refuse
+    those, hence the multiple and the allowance.
 
 ### 102.14 — Send direction: rsync wiring
 
@@ -3837,6 +4122,48 @@ listed below.
   - A missing destination falls back per the 102.5 records.
   - A symlink or multi-link destination is never used as the rsync basis.
   - The signature is paced under a stalled writer.
+- **Done (2026-12-19).** A regular file with `tt=rsync` gets `STARTED tt=rsync` only when the
+  session is `q=0` and the destination opens without following a symlink as a regular file with
+  `nlink == 1` (`host_fs::open_single_link_file`). Its identity and length are recorded and the
+  file is closed. Otherwise the reply is a plain `STARTED`. Windows is never offered rsync,
+  because stable `std` has no link count there. `SessionReplies` is a FIFO of replies and
+  signature jobs:
+  - A job opens the old file when it reaches the front, re-checks its identity, length and link
+    count, and emits `data` packets of at most 4096 bytes, the last as `end_data`.
+  - It yields after `SIGNATURE_INPUT_PER_YIELD` (1 MiB) of input through the new
+    `PacedStep::Yielded`, so a pump never hashes an unbounded amount.
+  - An open or read failure is `EIO:Could not read` for that fid.
+
+  The delta opens the old file again on its first packet and re-checks it (a change is `EIO`).
+  zlib is inflated per packet (at most about 4 MiB) before it is applied. Delta errors are
+  `EINVAL:Invalid delta`, and the session's other files are unaffected. `PROGRESS` is sent once a
+  packet is fully applied, and `OK sz=<output>` after `finish()`. The rsync module's
+  receive-only items keep a narrowed `expect(dead_code, reason = "TODO(102.17) ...")`.
+  - **R102.39 — A large delta copy holds the pane's output instead of blocking it.** The core
+    pauses after about 1 MiB of copying. The handler then enters `InputHold::Held`:
+    - The dispatch loop stops right after the 5113 output, at any tmux depth. The rest of the
+      batch, including the rest of a tmux payload, is kept in order in
+      `state/deferred_outputs.rs`, with the parser modes travelling with it.
+    - Reads that reach the emulator while held are kept raw and parsed after the hold, under the
+      modes the deferred output set.
+    - The existing paced pump advances the held copy one bounded step per pass, and
+      `time_until_paced_retry` returns zero while held, so the consumer's existing retry arm
+      drives it. There is no new timer, channel or thread.
+    - The consumer stops taking PTY reads while held, which throttles the child; keys, Ctrl-C,
+      resize and focus still go through.
+    - When the copy completes, the deferred output is applied, which may hold again, and the
+      consumer publishes a snapshot as after a read.
+    - A session that ends (cancel, expiry, policy off, pane close) drops its held work and
+      releases the hold.
+    - A child exit, or a read channel that closes, finishes the held work synchronously so the
+      program's last output still lands.
+
+    kitty applies each packet synchronously.
+  - Callgrind against `a16fc390`:
+    - `default_modes` +1.2%. In `process_outputs_at_depth` that is 1 Ir per output for the
+      5113 check, and the rest is code layout in its callees.
+    - `osc` +0.06%, `reply` +0.4%, the rest within ±0.01%.
+    - The idle pumps are 6 Ir (handler, base 19) and 11 Ir (emulator, base 19) per call.
 
 ### 102.15 — Receive direction: listing
 
@@ -3854,6 +4181,33 @@ listed below.
   - The home path in the final `OK`.
   - The entry cap.
   - Pacing under a stalled writer.
+- **Done (2026-12-19).** `file_transfer/fs_read.rs` resolves each requested path like the write
+  side does (`~`, HOME-relative names, lexical `..`, the Windows `/C:/` mapping). Reads are not
+  confined to HOME, but the forbidden prefixes and Windows UNC and device paths are refused, and
+  so is a symlinked directory leading into one. The walk uses `symlink_metadata` only and never
+  follows a link, the requested path included. It is depth-first in name order, resumable, and
+  yields after a bounded number of filesystem calls per pump (`PacedStep::Yielded`).
+  `file_transfer/receive.rs` holds `ListingJob`, queued on `SessionReplies` behind the accepting
+  `OK` (after consent or a bypass). It sends:
+  - a uniform `ENOENT:Does not exist` per failing spec, first;
+  - the entries, with `st` from 0, `pr`, absolute `n`, `sz`, `mod`, `prm`, `ft`, and `d` for a
+    link whose target is listed (a hard link is a later entry with a (device, inode) seen
+    before);
+  - the closing `OK` with `n` = HOME.
+
+  The caps are `MAX_FT_LISTING_ENTRIES` (100,000) and `MAX_FT_LISTING_BYTES` (64 MiB of path
+  text held until emission). Hitting either sends the gathered entries, then
+  `EINVAL:Too many files` instead of `OK`. Unreadable child directories, FIFOs, sockets, devices
+  and non-UTF-8 names are skipped. The listing table stays on `SessionReplies` for 102.16.
+  Windows permissions follow the spec on both sides:
+  - Reading: `0o444`, plus `0o222` unless the file is read-only, plus `0o111` for `exe`, `com`,
+    `bat` and `cmd` files and for directories (our reading of the spec).
+  - Writing (a fix to 102.12): a file is read-only when the owner's write bit (`0o200`) is
+    clear.
+
+  Callgrind against `a16fc390`: `default_modes` +1.5% (102.14 was +1.2%). This subtask does not
+  touch the parse or dispatch path, so the difference is code layout. The rest are within
+  ±0.06%.
 
 ### 102.16 — Receive direction: data and compression
 
@@ -3862,6 +4216,9 @@ listed below.
   - FR6–FR8 and FL5.
   - A data request must name a regular file or relative symlink from this session's listing;
     anything else replies `EPERM`. That is FX7 on the receive side.
+  - The file is opened without following its final component and must have the (device, inode)
+    the listing recorded; otherwise `EPERM` (102.C17). An intermediate directory replaced by a
+    symlink after the listing therefore cannot redirect the read.
   - Reads are lazy, 4096 bytes per chunk, through `host_fs` opens, paced.
   - FZ1 outbound.
   - FR7.
@@ -3871,6 +4228,46 @@ listed below.
   - Directories and absolute symlinks are refused.
   - One file at a time.
   - A read error replies `EIO`.
+- **Done (2026-12-19).** In an accepted receive session, `ac=file` with the client's new `fid` and
+  `n` naming a listed entry is a data request. Allowed are a listed regular file or a listed
+  relative symlink. Anything else replies `EPERM:Path not allowed`: unlisted, a request before
+  the listing completes, a directory, an absolute symlink, a hard-link entry (FL5). Other
+  errors:
+  - a duplicate data `fid` is `EINVAL:Duplicate file id`;
+  - `MAX_FT_DATA_REQUESTS` (10,000), the send side's cap, is `EINVAL:Too many files` past it;
+  - `tt=rsync` is `EINVAL:Invalid delta` until 102.17.
+
+  Requests are served one at a time in order, by a data job on `SessionReplies`; only the job at
+  the front holds a descriptor. A file is opened safely (no follow, regular) and must have the
+  listing's (device, inode); otherwise `EPERM`. A stat, open or read failure is
+  `EIO:Could not read` (FR7). Data goes out in packets of at most 4,096 bytes, the last as
+  `end_data`, and an empty file is a bare `end_data`. With `zip=zlib`:
+  - one zlib stream spans the file's packets;
+  - input is bounded at about 1 MiB per pump (`Yielded`);
+  - a symlink's target text is compressed too, because the client decompresses whatever it
+    receives for that fid.
+
+  A symlink is re-checked (same identity, still relative) and sent as its target text; a
+  non-UTF-8 target is `EPERM`. `finish` ends the session and drops queued jobs. On Windows, std
+  exposes no (device, inode): the kind is re-checked, but a swap between the check and the open
+  is not caught there. Callgrind: no ordinary path above `a16fc390` (`default_modes` −2.0%,
+  `osc` −0.8%, `reply` −0.9%, the rest ±0.02%).
+- **Done (2026-12-19, 102.17).** A data request with `tt=rsync` for a listed regular file
+  becomes a data job that collects the client's signature (`data` packets and a bare
+  `end_data`, routed to the job by `fid` wherever it waits); a symlink with `tt=rsync` is
+  `EPERM:Path not allowed`. Errors:
+  - over the cap is `EINVAL:Signature too large`;
+  - a malformed signature is `EINVAL:Invalid data`.
+
+  The 64 MiB cap (`MAX_FT_RSYNC_STREAM_BYTES`, Q102.5) applies to all signatures a session
+  holds together, so many waiting requests cannot each hold 64 MiB. A job at the front without
+  its whole signature returns `Waiting`, and everything behind it waits, keeping one file at a
+  time in request order. Once complete, the file is opened with the plain path's safe open and
+  identity check, and the delta goes out in packets of at most 4,096 bytes. With `zip=zlib` the
+  delta alone is one zlib stream (R102.23). Input is bounded at about 1 MiB per pump. Every
+  `TODO(102.17)` expectation in `rsync.rs` is gone; `Signature::block_count` and
+  `DeltaApplier::feed_all` are test-only, like `fill`. Fuzz replay passes. Callgrind against
+  `a16fc390`: `default_modes` −2.5%, `osc` −0.9%, `reply` −1.1%, the rest ±0.02%.
 
 ### 102.17 — Receive direction: rsync wiring
 
@@ -3889,6 +4286,16 @@ listed below.
     path, a status text, data or `pw`.
 - **Tests:** a full-parser log capture of every session path finds no name, data or password
   bytes.
+- **Done (2026-12-19).** The audit found every log line already payload-free: they carry action
+  names, counts, sizes, `FtError` variants, `io::ErrorKind`, the fixed-text `RsyncError`, and
+  `io::Error` displays (an OS error string without the path). `SafeString`'s `Debug` prints only
+  its length. The 186.C4 rule redacts OSC 5113 bodies in the trace ring
+  (`ansi_components/tracer.rs` `redact_string`, called from `ansi.rs` `redact_ended_string`,
+  with 5113 in the `ansi.rs` redaction test list). One new test drives every send and receive
+  path through `TerminalState::handle_incoming_data` with marked ids, fids, names, link
+  targets, data and password. It finds no marker (raw or base64 at each alignment), no `pw`
+  value and no HOME path in any captured line or trace-ring snapshot. A break-check that logs
+  a fid fails it.
 
 ### 102.19 — Fuzz
 
@@ -3899,7 +4306,26 @@ listed below.
 - **What:**
   - Seeds for every action, and a 300 s run of each new target and of `terminal_state`.
   - Each finding becomes a `102.CN` entry, with its reproducer committed together with its fix.
-  - No fuzz target touches the real filesystem.
+  - The two new targets touch no real filesystem; `terminal_state` refuses OSC 5113 but still
+    needs the sandbox (102.C52).
+- **Done (2026-12-19).** 53 seeds: 23 for `file_transfer_wire` (with the existing ones, every
+  action keyword, metadata, links, `tt=rsync`, `zip=zlib`, status forms, quiet levels, padded
+  and unpadded base64, an over-long value), 26 for `rsync_delta` (literal, copy, range and hash
+  ops, truncations, bad headers, block sizes from zero to past the maximum), and 4 refused OSC
+  5113 sequences for `terminal_state` (BEL and ST, a tmux passthrough, a split sequence).
+  `nightly-plan.txt` gives each new target 4 minutes (98 in total), and the README's target
+  table has the `rsync_delta` row. `file_transfer_wire.rs` and `rsync_delta.rs` are in-memory.
+  `terminal_state.rs` sets the file-transfer policy `Refused`, which keeps OSC 5113 off the
+  filesystem, but the target as a whole still needs the sandbox (`fuzz/README.md`; corrected by
+  102.C52). 300 s runs on `67d60796` alone, no findings:
+
+  | Target               | Executions | exec/s | Final cov / ft   |
+  | -------------------- | ---------- | ------ | ---------------- |
+  | `file_transfer_wire` | 18.5 M     | 61,536 | 1,192 / 4,017    |
+  | `rsync_delta`        | 6.5 M      | 21,588 | 732 / 1,937      |
+  | `terminal_state`     | 47,283     | 157    | 24,394 / 105,055 |
+
+  `terminal_state` ran on a clean export of the same tree. `fuzz-replay` passes.
 
 ### 102.20 — Documentation
 
@@ -3907,11 +4333,25 @@ listed below.
   - `docs/vt/sequences/osc/osc-5113.toml` (to `done`).
   - `docs/kitty-protocols.md` (lines 23 and 168–170).
   - `Documents/KITTY_PROTOCOL_REFERENCE.md`: the section moved out of "Future-version
-    protocols", with the deviations.
-  - The user docs page covering the policy, the password, where files may go and the overwrite
-    rule (`freminal-user-docs` decides which page).
+    protocols", with the deviations (including R102.37).
+  - The user docs page covering the policy, the password, where files may go, the overwrite
+    rule and which permission bits are kept (R102.37: setuid and setgid are dropped)
+    (`freminal-user-docs` decides which page). It also states R102.38's effect: a file whose
+    delta would copy far more than the old file holds (a pathologically repetitive file sent
+    with `--transmit-deltas`) fails, and sending it again without deltas works.
   - A `changelog.d/` fragment.
   - Then `vt check`, `lint-markdown`, `changelog check` and `site-data`.
+- **Done (2026-12-19).** `osc-5113.toml` is `done`. `docs/kitty-protocols.md` has a "File
+  transfer" section (the page that already covers the kitty protocols and the graphics file
+  option): the policy, `kitten transfer` examples, where files may be written, the replace rule,
+  the permission bits kept, both prompts, the `sha256:` password and why `kitten transfer -p`
+  cannot use it, the delta copy cap, and other differences. `KITTY_PROTOCOL_REFERENCE.md` has
+  the full section with every divergence and its reason. `changelog.d/kitty-file-transfer.toml`
+  names both keys. Also fixed:
+  - `esc-ris.toml` said RIS ends "any in-flight kitty … file transfer"; it means the kitty
+    graphics transfer, and OSC 5113 sessions are kept. Coverage files regenerated.
+  - `check-docs` failed on this task's code: the outer `///` on `pub mod file_transfer` made
+    rustdoc resolve the module doc's links in the parent; the outer line is removed.
 
 ### 102.21 — Interop check (maintainer)
 
@@ -3919,13 +4359,904 @@ listed below.
 - **What:** the maintainer runs `kitten transfer` in both directions with `--transmit-deltas`,
   compression, a directory tree with links, a refusal, a cancel, and the bypass password (the
   kitten's `sha256` option, if it has one). Differences become `102.CN` entries.
+- **Steps (prepared 2026-12-19).** Build the branch (`cargo build --release`) and run
+  `kitten transfer` (kitty 0.51.x) in a freminal pane, locally or over `ssh`. The kitten's
+  `download` (the default) writes into this machine (freminal's send direction); `upload` reads
+  from it (freminal's receive direction). Destinations on this machine must be under HOME.
+  1. **Setup.** In `config.toml`, set `[security] kitty_file_transfer = "ask"` and
+     `kitty_file_transfer_password = "interop-pw"`. Make a test tree on the kitten's side:
+     `mkdir -p t/sub && head -c 3M /dev/urandom > t/big.bin && seq 1 200000 > t/text.txt &&
+     ln -s text.txt t/rel-link && ln -s /etc/hostname t/abs-link && ln t/text.txt t/hard &&
+     chmod 4755 t/text.txt && touch -d 2001-02-03 t/sub/old`.
+  2. **Download a tree.** `kitten transfer --confirm-paths t ~/ft-in/` (create `~/ft-in` first).
+     Approve the prompt. Expect: an identical tree (`diff -r`, `stat`), both symlinks as links
+     with their targets unchanged, `hard` a hard link of `text.txt` (same inode), `sub/old`'s
+     mtime kept, `text.txt` mode `0755` (setuid dropped by design).
+  3. **Refusal.** Repeat step 2 and press Deny. Expect the kitten to report the refusal
+     (`EPERM:User refused the transfer`) and nothing written.
+  4. **Bypass.** kitty's kitten cannot send a `sha256:` bypass (its `-p` needs kitty's
+     `KITTY_PUBLIC_KEY`), so `kitten transfer -p interop-pw …` is expected to fail before it
+     sends anything. Send one file with the spec's bypass from the shell instead, on this
+     machine, and print the replies:
+
+     ```sh
+     ftpw() { printf 'sha256:%s' "$(printf '%s;%s' "$1" "$2" | sha256sum | cut -d' ' -f1)" | base64 -w0; }
+     b64() { printf '%s' "$1" | base64 -w0; }
+     id=interop1
+     printf '\e]5113;ac=send;id=%s;pw=%s\e\\' "$id" "$(ftpw "$id" interop-pw)"
+     printf '\e]5113;ac=file;id=%s;fid=f1;n=%s\e\\' "$id" "$(b64 "$HOME/ft-in/bypass.txt")"
+     printf '\e]5113;ac=end_data;id=%s;fid=f1;d=%s\e\\' "$id" "$(b64 hello)"
+     printf '\e]5113;ac=finish;id=%s\e\\' "$id"
+     stty -echo; timeout 1 cat -v; stty echo
+     ```
+
+     Expect no prompt, replies `OK`, `STARTED` and `OK` (with `sz=5`), and `~/ft-in/bypass.txt`
+     holding `hello`. Run it again with `id=interop2` and `ftpw "$id" nope`: expect no prompt, a
+     refusal for the session, and no file written.
+  5. **Compression.** `kitten transfer --compress=always t/text.txt ~/ft-in/c.txt` and
+     `--compress=never`; both files match.
+  6. **Deltas, download.** Change a few bytes in the middle of `t/big.bin`
+     (`printf 'X' | dd of=t/big.bin bs=1 seek=1500000 conv=notrunc`), then
+     `kitten transfer -x t/big.bin ~/ft-in/t/big.bin` (the copy step 2 made). Expect a fast
+     transfer and an identical file (`cmp t/big.bin ~/ft-in/t/big.bin`). (Corrected by 102.C52:
+     the step first named `~/ft-in/big.bin`, which does not exist, so as run on 2026-12-20 it may
+     have been a plain transfer rather than a delta.)
+  7. **Upload (receive direction).** `kitten transfer -d upload ~/ft-in/t ./back/` (with
+     `back/` existing). Expect: the prompt lists the full resolved path marked "folder, and
+     everything inside it"; the copy matches; links come back as links.
+  8. **Deltas, upload.** Change `~/ft-in/t/big.bin` as in step 6, then
+     `kitten transfer -d upload -x ~/ft-in/t/big.bin back/t/big.bin`; `cmp` matches.
+  9. **Cancel.** Start `kitten transfer t/big.bin ~/ft-in/cancel.bin` on a large file (use
+     `head -c 2G /dev/zero` over ssh to slow it) and press Ctrl-C. Expect the kitten to exit,
+     no `cancel.bin` and no leftover temporary file in `~/ft-in`, and the pane still usable.
+  10. **Policy off.** Set `kitty_file_transfer = "off"`, reload, and repeat step 4's script with
+      the right password and a new `id`. Expect `EPERM:File transfer is disabled`, no prompt and
+      no file.
+  11. **Outside HOME.** `kitten transfer t/text.txt /tmp/x.txt` is refused with
+      `EPERM:Path not allowed`.
+
+  What to look for besides the expectations: any kitten error text, a hang (the pane stops
+  responding while a transfer is held), keys not reaching the shell during a transfer, or a
+  prompt that names a path differently from what was asked. Report each difference; it becomes
+  a `102.CN` entry.
+- *Done (2026-12-20, maintainer):* passed in full with `kitten transfer` (kitten 0.51.1) on
+  binary `8d19fd9b`. Downloads of a small file, a 5 MB file and a folder with subfolders match
+  byte for byte; the upload matches; the consent prompt worked; the maintainer accepted the
+  remaining cases as passed. An 84-file folder took 1.86 s in freminal and 2.49 s in kitty. A
+  relative destination resolves against home, as documented. The kitten sends `CSI * x`
+  (DECSACE) on exit, which freminal logs as unhandled; that is Task 143, so no new entry.
 
 ### 102.22 — Review
 
 A `reviewer` pass over the whole task diff against this section, including Phase 0. Every finding
 is fixed or becomes a scheduled `102.CN` entry.
 
-## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, started 2026-12-19)
+### Task 102 cleanup entries (Phases A–E)
+
+- **102.C15 — Turning the policy `off` leaves live sessions running.**
+  - *Surface:* 102.8 review. The policy is checked only when a session starts.
+  - *Impact:* a user who switches `[security] kitty_file_transfer` to `off` mid-transfer expects
+    transfers to stop; an accepted session would keep writing or reading files.
+  - *Fix:* when a capability change moves `file_transfer` to `Refused`, end every session through
+    the one drop path (withdraw prompts, delete temporary files once 102.10 exists), replying
+    `EPERM:File transfer is disabled` subject to `q`.
+  - *Verification:* a test that a session accepted under `ask` is ended, with that reply, when the
+    capabilities change to `Refused`, and that a later command for it is ignored.
+  - *Scheduling:* 102.9, which owns the other non-command session ends (expiry).
+- **102.C16 — `send.rs` and `fs_write.rs` hold more than one concept.**
+  - *Surface:* 102.12 implementer report. They are about 1,300 and 1,500 lines. `send.rs` holds
+    the per-file state machine and the `finish` commit (landing, links, metadata); `fs_write.rs`
+    holds destination resolution, staging, link creation and metadata setting.
+  - *Impact:* maintainability only; no behaviour change.
+  - *Fix:* move the `finish` commit steps out of `send.rs` into `file_transfer/commit.rs`, and the
+    link and metadata helpers out of `fs_write.rs` into `file_transfer/fs_links.rs` and
+    `fs_metadata.rs` (`freminal-module-cohesion`), with no wider visibility than now.
+  - *Verification:* the existing tests pass unchanged; `git diff --stat` shows moves only.
+  - *Scheduling:* this task, after 102.14 (rsync also edits `send.rs` and `fs_write.rs`) and
+    before 102.15.
+  - *Done (2026-12-19):* moves only, with the same test count (5630 in the crate). There are four
+    new files: `commit.rs`, `fs_links.rs`, `fs_metadata.rs`, and `send_rsync.rs` (the delta path
+    and `RsyncBasis`). The items used across them are `pub(super)` within `file_transfer`;
+    nothing is wider. `send.rs` is now 1,433 lines and `fs_write.rs` 1,250.
+- **102.C17 — The receive prompt does not show what will be read.**
+  - *Surface:* orchestrator review, 2026-12-19. Reads are not confined to HOME (R102.4 covers
+    writes only), so receive-direction safety rests on the consent prompt. Checked against Task
+    133's prompt (`freminal-common/src/buffer_states/consent.rs`, `freminal/src/gui/consent/`):
+    - The prompt carries only the first 16 paths (`MAX_CONSENT_PATHS`), each cut at 256 bytes
+      (`MAX_CONSENT_PATH_BYTES`), with the rest only counted ("… and N more"). There is no
+      scrolling.
+    - Paths are shown as the program sent them: `~/…` and HOME-relative names are not expanded.
+    - Nothing says a directory is sent with everything inside it, so a request for `~` does not
+      read as the whole home folder.
+    - Control and format characters (bidi controls, zero-width) are removed, not shown. A
+      path holding one therefore displays as a different path, which could be one that exists.
+  - *Impact:* a user can approve reading files they were not shown, or a disguised path.
+  - *Fix:*
+    - The terminal resolves each spec as the listing will (`~` and HOME-relative expansion,
+      lexical normalisation, the Windows mapping) and looks at it with `symlink_metadata` before
+      asking. The prompt carries every requested path in full: up to the 1,024 cap (Q102.5), each
+      up to `MAX_FT_PATH_BYTES`. A request holds at most 4 MiB of path text, and the ten receive
+      sessions a pane allows hold at most 40 MiB.
+    - Each path is marked with what it is: a folder "and everything inside it", a symbolic link
+      "sent as a link, not followed", missing or refused "skipped". The list is in a scroll area
+      of bounded height.
+    - For paths, control and format characters are shown as visible escapes (`\u{202E}`) instead
+      of being removed. Clipboard names keep today's sanitising.
+    - At listing time a spec whose kind differs from what the prompt showed (a file that became a
+      directory or a link, say) is refused with `ENOENT:Does not exist`.
+  - *Verification:*
+    - Unit tests: escaping in `consent.rs`, including bidi, zero-width and C0/C1 characters; 1,024
+      paths of 4,096 bytes carried in full.
+    - A `freminal/src/gui/consent` body test: each marking appears, `~` appears as the expanded
+      HOME path, and the list is scrollable.
+    - Integration tests: a directory spec is marked recursive; a spec whose kind changed after
+      consent is refused.
+  - *Scheduling:* this task, right after 102.15 and before 102.16. It touches Task 133's consent
+    files (`consent.rs`, `gui/consent/protocol.rs`), which Task 146 also uses for clipboard
+    prompts. The clipboard name path is left unchanged, so the overlap is confined to the
+    file-receive arm.
+  - *Done (2026-12-19):*
+    - The specs are resolved (`fs_read::look_at_request`) and looked at with `symlink_metadata`
+      before asking, and on the bypass path too.
+    - `ConsentProtocol::file_receive_kinds` carries every path, up to 1,024, as a `ShownPath`
+      with a `RequestedKind`: folder, file, symbolic link, other, skipped, or too long to show.
+    - `ShownPath` shows control and format characters as `\u{XXXX}` and a literal backslash as
+      `\\`, so the text `\u{202E}` and a real U+202E never look alike. It is at most
+      `MAX_FT_PATH_BYTES` bytes. A longer escaped form is cut with "…", marked "too long to show
+      in full, skipped", and never read. A request therefore holds at most
+      1,024 × (`MAX_FT_PATH_BYTES` + 3) bytes; the per-pane queue's 16 MiB budget admits one
+      such request into an empty budget, as for any report.
+    - The prompt shows a count line, then a scroll area at most 200 points tall with each full
+      path and its marker. `ClaimedText::name` and the clipboard prompt are unchanged.
+    - The listing refuses, with `ENOENT`, a spec whose kind differs from the one shown,
+      including a path that was missing at consent and exists later.
+  - *Symlinks in a requested tree:* the listing never follows one, the top-level path included;
+    a link is listed as a link and its data is its target text (102.15, FL5). The read side adds
+    the guard in 102.16: a data request is served only for an entry of this session's listing,
+    opened without following its final component, and only when its (device, inode) matches the
+    listing's. A directory swapped for a symlink between listing and read therefore cannot
+    redirect a read outside the paths shown.
+- **102.C18 — The output dispatch loop pays for the hold on every output.**
+  - *Surface:* orchestrator review of the `default_modes` trend (+0.45%, +1.2%, +1.5% at
+    102.13–102.15). A per-function diff (`callgrind_annotate --inclusive=no`) of `a16fc390`
+    against `661c335a` puts the gain in 102.14 code, not layout:
+    - `TerminalState::process_outputs_at_depth`: +792,006 Ir, about 12 per output. About 4 of
+      those are the file-transfer check (`matches!` on `KittyFileTransfer` plus the
+      `payload_hold` test), which runs on every output.
+    - The inlined `Vec` `IntoIter` in `process_tmux_passthrough_queue`: +395,994 Ir, about 6 per
+      output. The queue now runs a real iterator over an empty vector so that it can save the
+      leftover payloads.
+    - `ansiparser_inner_csi`: +198,000 Ir. 102 did not touch it, so this is layout.
+  - *Impact:* about 1.2 points of the 1.5% on ordinary output, for a hold that ordinary text can
+    never cause.
+  - *Fix:* the handler keeps a named state that is set only when a tmux payload is queued or a
+    file-transfer hold begins. The loop reads that one field per output, and only when it is set
+    runs the tmux queue and the hold check. Plain text then reaches neither.
+  - *Verification:*
+    - The existing hold, tmux and RIS tests pass unchanged.
+    - Callgrind `default_modes` is at or below about +0.5% against `a16fc390`, with the
+      per-function table before and after, and the other modes no worse.
+  - *Scheduling:* this task, right after 102.C17 and before 102.16.
+  - *Done (2026-12-19):*
+    - `terminal_handler/batch_attention.rs` holds `BatchAttention::{None, Needed}`. It is set
+      where a tmux payload is queued (`dcs.rs`, the only push) and where a 5113 command is
+      handled (the only way a hold begins).
+    - The loop reads that one field per output and calls the out-of-line `attend_to_batch` only
+      when it is `Needed`. `attend_to_batch` runs the tmux queue and the hold check in the same
+      order as before. The per-output `matches!` and the empty `IntoIter` are gone.
+    - The field survives both reset kinds. In `reset.rs` a two-line `reset_wrap_modes` helper
+      keeps `reset` under the line limit; Task 146 also edits that file.
+    - Callgrind against `a16fc390`:
+
+      | Mode            | Change |
+      | --------------- | ------ |
+      | `default_modes` | −1.16% |
+      | `osc`           | −0.76% |
+      | `reply`         | −0.83% |
+      | Other modes     | ±0.02% |
+
+    - Self-cost diff for `default_modes`:
+      - `process_outputs_at_depth` −1,518,042 Ir;
+      - `ansiparser_inner_csi` +750,000 Ir (untouched, layout);
+      - the attention read about 1 Ir per output.
+- **Spec-conformance review (2026-12-19).** A `reviewer` compared the spec with the branch,
+  statement by statement. Every normative statement is implemented and tested, or recorded as a
+  divergence, except the findings below (R1–R10). Their dispositions:
+  - **R102.40 — An absolute symlink's target is sent (ruling, from the review's R1).** Spec line
+    174 says the client must not request absolute symlinks; lines 331–332 say the terminal must
+    send a symbolic link's target. kitty (the tie-breaker) serves any symlink, and its kitten
+    requests absolute ones, then waits for `end_data` and ignores status replies, so refusing
+    hangs `kitten transfer -d upload` on a tree holding one. The terminal therefore sends the
+    target text of any listed symlink. Nothing is followed: only the link's own text is read,
+    after the same identity re-check. FR6's "never for absolute symlinks" is withdrawn. Fixed by
+    102.C19.
+  - **R102.41 — Recorded divergences (from the review's R5, R7, R8, R10 and two more).** Each
+    is kept, for the reason given (differs from kitty):
+    - A `pw` arriving when no password is configured shows the prompt; kitty refuses without
+      asking. Asking is the safer of the two and costs a legitimate client nothing.
+    - A listed symlink's `d` is matched by its lexical target; kitty uses `realpath`, which
+      follows links, and the listing never follows one. A chain of links, or `..` through a
+      symlinked directory, gets no `d`; the client then creates the link from its target text,
+      which is correct.
+    - One inode reached through two requested paths is listed twice as `regular`, not once plus
+      a `link`. The client receives the bytes twice; the result is the same files.
+    - With HOME unknown the closing `OK` carries an empty `n`. Every HOME-relative spec has
+      failed by then; there is no true value to send.
+    - A capped listing ends with `EINVAL:Too many files` instead of `OK` (Q102.5); kitty has no
+      cap.
+  - **102.C19 — Absolute symlinks are refused in the receive direction.** *Surface:* the
+    review's R1 (blocking, interop). *Impact:* `kitten transfer -d upload` hangs on a tree with
+    an absolute symlink. *Fix:* serve any listed symlink's target text (R102.40), in
+    `receive.rs` `plan_data` and `link_text`; the request stays refused for directories and
+    hard-link entries. *Verification:* the refusal test becomes a test that an absolute symlink
+    arrives as its target text, plain and zlib; a swapped link is still refused. *Scheduling:*
+    this task, next. *Done (2026-12-19):* `plan_data` accepts any listed symlink with
+    `tt=simple`; `link_text` refuses only a non-UTF-8 target (`EPERM`, now at serve time, with
+    its own test). `LinkForm` is gone. Tests: an absolute symlink plain and zlib, a swapped
+    absolute link refused, an absolute link as a delta refused, directories and hard-link
+    entries still refused. Callgrind unchanged from 102.17.
+  - **102.C20 — A session can expire while the terminal is streaming.** *Surface:* the review's
+    R2. Only a client command refreshes a session, so a receive-direction file or a long
+    signature that streams for longer than `FT_IDLE_EXPIRY` without a client command is dropped
+    without a word. kitty counts its own writes as activity. *Fix:* the session's activity time
+    is refreshed whenever its paced source emits a reply. *Verification:* a test (with the
+    injected clock the expiry tests use) that a session streaming past `FT_IDLE_EXPIRY` is not
+    dropped, and that one silent in both directions still is. *Scheduling:* this task, after
+    102.C19. *Done (2026-12-19):* the pump records each owner whose source queued a chunk or
+    yielded (did bounded work), and `FileTransfers::refresh` touches those sessions with the
+    pump's one clock reading. A step of a held delta packet touches its session too. Waiting,
+    or a chunk that found no room, does not count, so a stalled reader or a missing signature
+    still expires. `Session::touch` never moves the time backwards. Tests with the injected
+    clock: a file stream, a signature stream and a held delta each past `FT_IDLE_EXPIRY`
+    survive; a session waiting for a signature and one with a stalled reader are dropped.
+    Callgrind unchanged, idle pumps included.
+  - **102.C21 — Small metadata gaps.** *Surface:* the review's R4, R6, R9 and the atime note.
+    *Fix:*
+    - Windows: a symlink's target text sent in the receive direction uses `/` (spec line 280),
+      as the send direction already does.
+    - A listed directory carries its `st_size` in `sz`, as kitty does.
+    - An absolute name spelled with HOME's canonical form (HOME itself a symlink) is inside
+      HOME: the HOME check accepts HOME as given or canonicalised.
+    - A received regular file gets its atime set to the given mtime too, as symlinks already
+      do and as kitty does.
+
+    *Verification:* a unit test per item (the Windows mapping as a pure function on every
+    platform). *Scheduling:* this task, after 102.C20.
+
+    *Done (2026-12-19):*
+    - `fs_read::wire_link_target` sends a Windows target in the inverse of the send side's
+      `path:` mapping: `C:\x\y` as `/C:/x/y`, `..\a\b` as `../a/b`. UNC, verbatim,
+      drive-relative and rooted targets are refused (`EPERM`), as the send side refuses them.
+      A round-trip test runs both directions on every platform.
+    - A listed directory's `sz` is its `st_size`.
+    - `DestinationRoot::in_given_spelling` maps a name under HOME's canonical form (computed
+      once with the root) onto HOME as given. Siblings, HOME itself and `..` escapes stay
+      refused, and R102.35 is unchanged.
+    - A received regular file's atime and mtime are both set with `File::set_times`.
+
+    Callgrind unchanged.
+  - **The review's R3 (interop steps).** kitty's kitten cannot send a `sha256:` bypass (its `-p`
+    needs kitty's `KITTY_PUBLIC_KEY`), and a wrong `sha256:` value is refused without a prompt.
+    Steps 4 and 10 of 102.21 are rewritten to send the bypass from a shell script.
+- **Adversarial review, 102.22 (2026-12-19).** A `reviewer` attacked the branch diff
+  (`a16fc390..HEAD`); findings R1–R15. Each is an entry below. Entries marked *needs a ruling*
+  wait for the orchestrator and maintainer; the rest are scheduled in this task in order.
+  - **102.C22 — A crafted signature makes delta generation unbounded per pump (R1, blocking).**
+    *Surface:* `rsync.rs` `Signature::find` walks every entry sharing a weak hash and hashes the
+    window for each; `fill` bounds only file input. A signature of 3.35M entries with one weak
+    value took 4.29 s per 4 KiB in the reviewer's measurement (about 18 minutes per pump). A
+    single entry with a 1 MiB block and weak 0 hashes a whole MiB at every position of a zero
+    run. *Impact:* a program allowed to read one file freezes the pane's PTY thread. *Fix:*
+    entries are held sorted by (weak, strong) with duplicates dropped (lowest index kept), and a
+    lookup is one binary search per weak hit; every strong hash computed counts its window
+    bytes toward the `fill` work bound, so one pump is bounded by hashing work as well as by
+    input. *Verification:* the reviewer's two signatures as unit tests: one `fill` returns
+    `Progress::More` after bounded work, with `input_read` far below the file length; the delta
+    still round-trips for normal signatures; callgrind and the rsync fuzz target. *Scheduling:*
+    this task, next. *Done (2026-12-19):* `Signature` holds one sorted `Vec<BlockEntry>`
+    (weak, strong, index; 16 bytes an entry, as before) with duplicate (weak, strong) pairs
+    dropped, keeping the lowest index, the block a match copies. A lookup is a binary search
+    on weak, then, only on a hit, one strong hash and a binary search on (weak, strong). `fill`
+    counts strong-hashed bytes as work and stops at `MAX_WORK_PER_FILL` (128 KiB; at 1 MiB a
+    block-matching source read too little per `fill` for the sessions' 1 MiB yield, and two
+    pacing tests saw 6 yields instead of 7). The reviewer's reproducer: 200,000 entries went
+    from 221 ms to 190 µs per 4 KiB, and 3,350,000 entries take 238 µs. Three unit tests
+    cover the colliding entries, the hashing bound and the lowest duplicate. Fuzz replay and a
+    120 s `rsync_delta` run pass. A source whose every window hits a weak value still costs one
+    block hash per byte; that slows only that one transfer, across many bounded pumps, and is
+    accepted.
+  - **102.C23 — The receive prompt shows a path through a symlinked parent (R2).** *Surface:*
+    `fs_read.rs` `look_at_valid` shows the lexical path; a parent that is a symlink (one a
+    send session may have created) makes the prompt show `~/Downloads/proj/id_ed25519` while
+    `~/.ssh/id_ed25519` is read. *Fix:* when the canonical parent differs from the lexical one,
+    the prompt marks the path "reached through a symbolic link to" followed by the canonical
+    path (escaped like any path); the listing's paths are unchanged. *Verification:* a spec whose parent is a
+    symlink carries the marker and the canonical path; one without does not. *Scheduling:*
+    this task, after 102.C22. *Done (2026-12-19):* `RequestedPath` carries
+    `through_link: Option<ShownPath>`, escaped and capped like the shown path (a cut one makes
+    the entry `TooLongToShow`); a request holds at most 1,024 × 2 × (`MAX_FT_PATH_BYTES` + 3)
+    bytes. The parent is canonicalised once per spec, for both the refused-prefix check and
+    the marker. On Windows `\\?\X:\…` maps to `/X:/…`; a canonical path with no wire form
+    (UNC, device), or a non-UTF-8 one, makes the spec `Skipped`. Only parents count: a final
+    symlink is shown as a symbolic link already. When HOME itself lies under a symlink (for
+    example `/home` → `/var/home`), every path carries the marker; on Windows a path typed in a
+    different case than the disk's also does. Both are noisy but true. Listing paths are
+    unchanged.
+  - **102.C24 — A send approval discloses small files through the signature (R3,
+    ruled: R102.42).** *Surface:* `send.rs` offers rsync for any existing destination; a 32-byte file
+    gets 6-byte blocks with 96 bits of unkeyed hash each, brute-forceable offline, and a cancel
+    leaves no trace. *Recommendation:* offer `tt=rsync` only when the existing file is at least
+    64 KiB (the client then sends the file whole, which the spec allows); document in
+    `docs/kitty-protocols.md` that approving a send lets the program replace any file in HOME.
+  - **102.C25 — The bypass password can be guessed online and a captured `pw` replays (R4,
+    ruled: R102.43).** *Surface:* `mod.rs`, `bypass.rs`: no attempt limit; an id can be reused
+    after its session ends. *Recommendation:* after 3 mismatches in one emulator, `pw` is
+    ignored (the prompt is shown) for that emulator's life; an id that has bypassed once cannot
+    bypass again in that emulator; the doc comment claiming a captured `pw` is useless for any
+    other session is corrected.
+  - **102.C26 — Directory metadata loosens existing directories (R5, ruled: R102.44).**
+    *Surface:* `commit.rs`, `fs_metadata.rs`: an existing `~/.ssh` named with `ft=directory`
+    and `prm=511` becomes 0777 at `finish`. *Recommendation:* mode and mtime are applied only to
+    directories this session created; existing directories are left as they are.
+  - **102.C27 — Child exit finishes held deltas without a bound (R6, ruled: R102.45; changes
+    R102.39).** *Surface:* `state/internal.rs` `finish_deferred_work` loops a held copy and
+    every later deferred delta to completion on the PTY thread (up to 16 × basis + 64 MiB +
+    literals each). *Recommendation:* on child exit, the held file fails as a session end does
+    (staged file deleted) and every file-transfer session of the pane ends; the deferred output
+    is then applied with OSC 5113 commands ignored, so nothing more can hold.
+  - **102.C28 — Specs are probed before consent, unbudgeted, which can trigger automounts (R7,
+    ruled: R102.46).** *Surface:* `session.rs` `resolve_specs` runs `canonicalize` and
+    `symlink_metadata` on up to 1,024 specs synchronously; on an autofs `-hosts` machine,
+    `/net/<host>/x` makes this machine contact a host and can stall the pane before any prompt.
+    *Recommendation:* add `/net` and `/misc` (the autofs defaults) to the refused read prefixes,
+    and resolve specs in the session's paced source with a step budget before the prompt is
+    raised.
+  - **102.C29 — Small review nits (R8, R10–R15).** *Fix:*
+    - R8: each delta op counts at least 64 bytes toward the per-feed copy bound.
+    - R10: `ShownPath` escapes general categories `Cf`, `Zl` and `Zp` too (U+00AD, U+2028/2029,
+      U+206A–206F, U+FFF9–FFFB, tag characters), via a small table checked against
+      `unicode-segmentation`'s data or the UCD files already vendored; clipboard names keep
+      today's stripping list.
+    - R11: the stale "ignored for now" comment in `osc.rs`.
+    - R12: `osc-5113.toml` lists `EISDIR` among the reply codes.
+    - R13: refused starts share one paced source per pane instead of one each.
+    - R14: on Windows a component ending in `.` or a space is refused.
+    - R15: signature packets find their job through a map keyed by fid.
+
+    *Verification:* a test per item (R14 as a pure function on every platform). *Scheduling:*
+    this task, after 102.C23.
+
+    *Done (2026-12-19):*
+    - R8: `MIN_COPY_COST` (64) per op; a 2-byte basis does at most 16,384 copies a feed.
+    - R10: `ShownPath` escapes `Cc` and the table `INVISIBLE_FORMAT_AND_SEPARATORS` (`Cf`,
+      `Zl`, `Zp`). A test checks the table against the vendored `DerivedGeneralCategory.txt`
+      exactly. Clipboard names keep their stripping list.
+    - R11, R12: the `osc.rs` comment is rewritten; `osc-5113.toml` lists `EISDIR`.
+    - R13: `ProtocolOwner::FileTransferRefusals` with one `RefusalReplies` source per pane,
+      started on demand and ended when drained, holding at most `MAX_QUEUED_REFUSALS` (1,024)
+      in order; past that a refusal is dropped with a debug log, as one was before when no
+      source was free.
+    - R14: `windows_component_refused` (colon, device names, trailing `.` or space), tested on
+      every platform.
+    - R15: `SessionReplies` maps fid to queue slot (front moves counted, stale entries removed
+      when found; `drop_jobs` clears it).
+
+    Callgrind unchanged; fuzz replay passes.
+  - **102.C30 — Memory caps are per session, not per pane (R9).** Ten consented sessions can
+    hold about 540 MB of signatures, and as much listing text. *Fix:* the signature and listing
+    byte caps become per-pane budgets shared by the pane's sessions (the session's share is
+    whatever remains), and `KITTY_PROTOCOL_REFERENCE.md` states the per-pane worst case.
+    *Verification:* a second session's signature is refused once the first holds the cap.
+    *Scheduling:* this task, after 102.C29. *Done (2026-12-19):* `file_transfer/budget.rs`
+    holds `ByteBudget` (a pool shared by the pane's sessions; an atomic only because the paced
+    source must be `Send`) and `BudgetHold`, which gives back what it holds when dropped, so
+    every end path releases. Signatures draw on a 64 MiB pane budget, and a job is offered the
+    pane's remaining room. Listings draw on `MAX_FT_LISTING_MEMORY_BYTES` (64 MiB per pane):
+    each entry charges its path bytes plus its record (`size_of::<ListedEntry>()` and an index
+    slot, 136 bytes on 64-bit Linux), and the walk ends with `EINVAL:Too many files` at the
+    room. `drop_jobs` also drops a finished listing, so its memory returns when the session
+    ends. `KITTY_PROTOCOL_REFERENCE.md` states the per-pane worst cases. Callgrind below
+    `a16fc390` on every mode.
+  - **Maintainer rulings on 102.C24–C28 (2026-12-19).** Each follows the entry's
+    recommendation. They are scheduled in this task in order, C24 first, one at a time:
+    - **R102.42 — rsync is offered only for an existing file of at least 64 KiB (differs from
+      kitty) (102.C24).** A named constant; a smaller file gets plain `STARTED` and is sent
+      whole. `docs/kitty-protocols.md` says that approving a send lets the program replace any
+      file in HOME. *Done (2026-12-20):* `MIN_FT_RSYNC_BASIS_BYTES` (64 KiB) in `send.rs`;
+      `RsyncBasis::probe` declines a smaller basis by the opened handle's length, from the same
+      fstat that checks a single link. The spec makes `STARTED` without `tt=rsync` a simple
+      transfer. Tests: 1 KiB is sent whole with no signature; exactly 64 KiB is offered and
+      one byte less is not. Five existing rsync tests now use 70,000-byte bases.
+    - **R102.43 — Bypass attempts are limited and an id bypasses once (differs from kitty)
+      (102.C25).** After 3 wrong `sha256:` values in one emulator, `pw` is ignored and the
+      prompt is shown for that emulator's lifetime. A session id that has bypassed once cannot
+      bypass again in that emulator. The doc comment about captured values is corrected.
+      *Done (2026-12-20):* `bypass.rs` `BypassLedger` on `FileTransfers` (mismatch count,
+      `BypassGate::{Open, Closed}`, used ids bounded by `MAX_FT_BYPASSED_IDS` = 1,024; a full
+      list asks the user). The third mismatch is refused, then every `pw` prompts; a mismatch
+      with a used id still counts. The ledger survives RIS and DECSTR with the sessions. Docs
+      updated; five integration tests and two unit tests.
+    - **R102.44 — Directory mode and mtime apply only to directories this session created
+      (differs from kitty) (102.C26).** *Done (2026-12-20):* `DirectoryOrigin::{Created,
+      Existing}` is decided by the `mkdir` itself (`AlreadyExists`, an existing or symlinked
+      directory is `Existing`). The send session remembers every directory its `mkdir` made,
+      intermediates included, so a directory entry sent after a child that made it still
+      counts as created. Only `Created` entries reach `apply_directory_metadata`; unnamed
+      intermediates still get none. Docs updated; three integration tests.
+    - **R102.45 — Child exit ends file transfer (amends R102.39) (102.C27).** On child exit
+      the held file fails (its staged file deleted), the pane's file-transfer sessions end, and
+      the deferred output is applied with OSC 5113 ignored, so the program's last output still
+      appears and nothing can hold again. *Done (2026-12-20):* `FileTransferIntake::{Open,
+      Closed}` on `FileTransfers`; once closed a 5113 command is dropped with a debug log and
+      no reply. `end_file_transfers_exited` closes it and ends every session through the one
+      session-end path (prompts withdrawn, staged files deleted, no replies: nothing reads
+      them). `finish_deferred_work` then applies the deferred output in one pass. In
+      `gui/pty.rs` `finish_before_pane_ends` also runs before the 200 ms drain, so reads there
+      are applied directly and `deferred.raw` cannot grow. `finish_file_transfer_hold` and
+      `advance_file_transfer_holds` are gone. The exit test now asserts the held file fails
+      with no temporary file left and the destination untouched; two new tests cover prompts
+      withdrawn and a command after exit ignored. Callgrind unchanged.
+    - **R102.46 — `/net` and `/misc` are refused for reads, and requested paths are resolved in
+      bounded steps before the prompt (differs from kitty) (102.C28).** The paced source
+      resolves the specs with a step budget, then raises the consent request. *Done
+      (2026-12-20):* `host_fs::is_refused_read_path` adds `/net` and `/misc` (by component) to
+      `/proc`, `/sys` and `/dev` for reads; destinations are unchanged. A receive with all its
+      specs enters `SessionState::Resolving` and is resolved `MAX_FT_RESOLVED_PER_PUMP` (32)
+      specs per pump, in `advance_file_transfer_holds_at` before the paced sources are taken
+      out, so the consent queue is reachable without a new channel; `time_until_paced_retry`
+      is zero while one resolves. Then `ask_for_receive` raises the prompt or begins on a
+      bypass, as before. While resolving nothing is replied, other commands are a violation
+      as while awaiting consent, `cancel` replies `CANCELED`, and each batch counts as
+      activity. A symlink whose target lies under `/net` is refused only after
+      `canonicalize` has resolved it, which can still trigger the mount; that is one bounded
+      batch step, before consent, and accepted. Four new tests; the 1,024-path consent test
+      now pumps until asked.
+- **Focused review of the fixes (2026-12-20).** A `reviewer` attacked `df9e05e3..HEAD`
+  (102.C19–C30 and the ruled C24–C28); findings R1–R7. Every other fix was found sound.
+  - **102.C31 — One pump can still do unbounded hashing in a receive delta (R1, blocking;
+    R4).** *Surface:* `receive.rs` `DeltaStream::next_packet` calls `fill` until 1 MiB of input
+    or a packet of output; with one 1 MiB-block entry of weak 0 against zeros, each `fill`
+    stops after one step but neither exit fires for about 65,536 steps, about 64 GiB of
+    hashing in one pump. The C22 test of `fill` alone passes with the hole open, and its
+    many-collisions test asserts wall-clock time. *Fix:* `DeltaGenerator` keeps a running work
+    counter (input plus strong-hashed bytes); the delta stream (plain and zlib) yields on it
+    instead of on `input_read`. *Verification:* a `DeltaStream`-level test with that signature
+    and a source of at least 4 MiB asserts one `next_packet` does bounded work; the collisions
+    test asserts work, not time; the send direction is checked for the same pattern.
+    *Scheduling:* this task, next. *Done (2026-12-20):* `DeltaGenerator::work_done` counts
+    input plus strong-hashed bytes, and `DeltaStream::next_packet` (plain and zlib) yields
+    after `DELTA_WORK_PER_YIELD` (1 MiB) of it. A `DeltaStream` test with that signature over
+    5 MiB of zeros asserts each call's work stays within the constant plus one step; the
+    collisions test asserts work. The other paced producers were checked: the signature job
+    (work equals input), receive data plain and zlib (input fed bounds deflate work), the
+    listing walk (budget per filesystem call), the delta applier (bytes written, floor 64)
+    and resolve batches (fixed count) do not have the mismatch.
+  - **102.C32 — The listing does not check the parent the prompt showed (R2).** *Surface:*
+    `receive.rs` compares only the kind at listing time; a symlinked parent retargeted between
+    the prompt and the listing reads elsewhere. *Fix:* the pending spec keeps the canonical
+    parent shown (or that it was not reached through a link); at listing time the spec is
+    refused with `ENOENT` if the canonical parent differs. *Verification:* an integration
+    test that retargets the parent after consent. *Scheduling:* after 102.C31. *Done
+    (2026-12-20):* `ResolvedRequest.parent` is `ShownParent::{Direct, Through(String)}`;
+    `resolve_request_as_shown` recomputes it at listing time with the C23 function and
+    refuses a spec whose parent differs (or can no longer be shown) through the uniform
+    `ENOENT`. Bypass sessions use the same path; the rig cannot retarget between their
+    resolve and listing, so only the consented case is tested. One unit test, three
+    integration tests.
+  - **102.C33 — `created_directories` grows without a useful bound (R3).** *Surface:*
+    `send.rs` keeps full canonical paths in a `Vec` with a linear `contains`; deep names can
+    hold gigabytes and make each directory entry scan millions of paths. *Fix:* a `HashSet` of
+    `FileIdentity` (device, inode), compared by identity. *Verification:* the C26 tests, and a
+    unit test that a deep chain costs one identity per directory. *Scheduling:* after
+    102.C32. *Done (2026-12-20):* `DirectoryKey` is `FileIdentity` (16 bytes) on unix, taken
+    right after `create_dir` succeeds; a directory whose key cannot be read is treated as
+    existing. `created_directories` is a `HashSet<DirectoryKey>`. `SessionState::Sending`
+    boxes its `SendTransfer` (clippy `large_enum_variant` on Windows). On Windows std has no
+    file identity, so the key is still the canonical path there; 102.C34 replaces it with a
+    64-bit hash of that path.
+  - **102.C34 — Signature memory charge and exit wording (R5, R7).** *Fix:* each signature
+    entry charges the parsed memory it can occupy (`size_of::<BlockEntry>()` × 2 for vector
+    growth) when that exceeds its wire size, and `KITTY_PROTOCOL_REFERENCE.md` states it; the
+    child-exit docs say no new replies are sent (queued ones drain to a closed PTY). On
+    Windows `DirectoryKey` becomes a 64-bit hash of the canonical path; the orchestrator
+    required a randomly keyed hasher, since the client chooses the names and could craft a
+    collision with an unkeyed one. *Scheduling:* after 102.C33. *Done (2026-12-20):*
+    - `rsync::signature_charge`: each 20-byte entry charges 32 bytes (two `BlockEntry`s for
+      vector growth), rounded up; the pane's 64 MiB budget is then at most about 40 MiB of
+      stream. Reference updated; cap tests carry the arithmetic.
+    - Exit wording in `state/internal.rs`, `file_transfer/mod.rs`, `interface.rs` and the
+      reference.
+    - Windows: `RandomState::hash_one` (one process-wide `OnceLock<RandomState>`) over the
+      Unicode-lowercased canonical path; a non-UTF-8 or unreadable directory gets no key and
+      is treated as existing. The pure `path_hash` is tested on every platform: distinct paths
+      differ, case-only spellings agree.
+  - **R6 (accepted).** `SignatureParser::finish` sorts up to about 3.35M entries once per
+    signature in the command handler. It is bounded, happens once, and the code before C22
+    sorted as much; per-pump work is what C22 and C31 bound.
+- **R102.47 — The emulator-level idle pump costs one instruction more than `main` (maintainer
+  ruling, 2026-12-20).** After merging `main` (`c4a1a6e3`, Task 146), callgrind's
+  `pump_idle_emu` went from 10 to 11 Ir per idle call (+10%), over the +5% gate. Accepted.
+  `TerminalEmulator::pump_paced_replies` checks two things besides running streams, and
+  both are needed. Output can wait behind a held packet whose session ended outside a pump
+  (for example when the policy is turned off). Window commands can be raised outside parsing
+  (consent delivery, prompts from the paced resolution). Without these checks, either would
+  wait until the next PTY read. The handler-level idle pump is 40% below `main` (1.8M vs
+  3.0M Ir), and `default_modes` is 2.4% below.
+- **Final review (2026-12-20).** A `reviewer` attacked the not-yet-reviewed parts: fixes
+  102.C31–C34, the merge of `main` (`fb80ede4`) and the transfer benchmark; findings R1–R13,
+  none blocking. The merge was found to lose nothing from either side.
+  - **102.C36 — A shown parent can still be retargeted between gather and visit (R1).**
+    *Surface:* `receive.rs` checks `ShownParent` when the spec is gathered, but the root is
+    visited and walked through the written path, possibly pumps later. *Fix:* carry
+    `ShownParent` into the root and check it again when the root is visited (and before its
+    children are walked); a mismatch fails the spec with the uniform `ENOENT`.
+    *Verification:* a test that retargets the link after gather and before the visit (a large
+    first spec, or a one-step budget). *Scheduling:* this task, next. *Done (2026-12-20):*
+    `Traversal` roots carry `ShownRoot { kind, parent }`; just before a shown root's identity
+    is recorded, its parent is canonicalised again (one budget step) and compared by
+    `parent_is_as_shown`, shared with the gather check, which now also refuses a parent that
+    resolves under a refused prefix. The walk still uses the written path (a canonical walk
+    would need a separate wire prefix on every entry); the remaining window is between this
+    check and the visit's `symlink_metadata`. A unit test (one-step budget) and an
+    integration test (a 5,000-file first spec) both fail with the check disabled.
+  - **102.C37 — Directory keys: Windows case folding, a link swap, inode reuse (R2, R8,
+    R9).** *Surface:* `fs_write.rs` `path_hash` lowercases with Unicode rules, which NTFS
+    does not use (KELVIN SIGN lowercases to `k`), and per-directory case sensitivity exists,
+    so a client can make two different folders share a key; `directory_key` follows links.
+    *Fix:* hash the canonical path text unchanged (a case mismatch then falls on the safe
+    side, treated as existing); take the key with `symlink_metadata` and give no key to a
+    link; document inode reuse (a directory the session made, deleted and its inode reused
+    by a new one, can count as created; a directory that existed before the session never
+    can) next to the key. *Verification:* the `path_hash` test expects case-only spellings
+    to differ; a unit test that a link gets no key. *Scheduling:* after 102.C36. *Done
+    (2026-12-20):* `path_hash` hashes the canonical text unchanged under the process-wide
+    `RandomState`; `directory_key` uses `symlink_metadata` on every platform, so a link swapped
+    in after `canonicalize` gets no key; inode reuse is documented on `DirectoryKey`. Tests:
+    case-only spellings differ; a link and a file get no key.
+  - **102.C38 — One pump can fail up to 10,000 data requests in a row (R13).** *Surface:*
+    `session.rs` `DataStep::Silent => continue` has no per-pump bound; at `q=2` each may be
+    an `open()`. *Fix:* count silent steps in the pump and yield after a named bound.
+    *Verification:* a test with many failing requests at `q=2` that counts yields.
+    *Scheduling:* after 102.C37. *Done (2026-12-20):* `MAX_SILENT_STEPS_PER_PUMP` (64; each
+    may open and stat the old file, so about a hundred filesystem calls per pump, as one
+    listing step) ends the pump with `Yielded`; the next pump resumes from the queue. Test:
+    1,000 silent failures yield 15 times. The other loops over client-supplied counts were
+    checked and are bounded: listing job phases, the failure and entry skips at `q=2`
+    (in-memory, capped by the listing caps), the data job's phase changes, and refusals (one
+    per command). Callgrind unchanged.
+  - **102.C39 — Merge and wording leftovers (R3, R10, R11, R12).** *Fix:* delete the now
+    unused `OscRawBody` and its test; state the transient reallocation peak (about 48 bytes
+    per entry while a signature table grows or shrinks) next to the signature worst case in
+    `KITTY_PROTOCOL_REFERENCE.md`; reflow the ragged comments (`state/internal.rs`,
+    `file_transfer/mod.rs`, the reference near the exit note); the `deliver_consent` doc
+    names the clipboard-read settling. *Scheduling:* after 102.C38. *Done (2026-12-20):*
+    `OscRawBody` and its test deleted (no other use); the reference states the transient
+    peak; the three comments reflowed; `deliver_consent` names the clipboard settling.
+  - **102.C40 — Benchmark robustness (R4–R7).** *Fix:* `receive_serve` builds its request in
+    the wire form or is Unix-only like the rsync IDs; it asserts the served bytes equal the
+    file; `chunk_parse` asserts once that the packet is accepted; `Rig::replies` pumps until
+    nothing is deferred and no retry is due. *Scheduling:* after 102.C39. *Done
+    (2026-12-20):* a data request must name the path as the listing reported it (absolute),
+    and no Windows wire form is available to the rig, so `receive_serve` is Unix-only like
+    the rsync IDs (skill row updated); it asserts the served bytes equal the file;
+    `chunk_parse` checks once that the measured packet, followed by the rest and `finish`,
+    commits the file; `Rig::replies` stops only on an empty drain with no immediate retry
+    due (output waits only while a packet is held, which keeps the retry at zero), with a
+    panicking safety cap.
+- **Interaction review after merging `main` (2026-12-20).** A `reviewer` checked file transfer
+  against Task 104 (OSC 66) and Task 197 (pane-close teardown) at `8d19fd9b`; findings R1–R3, none
+  blocking. OSC caps, oversize and CAN/SUB signalling, handler dispatch, deferred bytes, the
+  child-exit finish, 197's drain mode, the reply path and consent were found sound.
+  - **102.C41 — Two interactions have no test (R1, R3).** *Surface:* closing a pane with a
+    transfer in flight returns from the PTY thread without `finish_before_pane_ends`; cleanup
+    then relies on drop order (staged temporary files deleted when the emulator drops, prompts
+    removed by `drop_closed_pane_prompts`, the writer ending when the last sender drops). And no
+    test puts OSC 66 output behind a held delta. *Fix:* tests only. A `gui/pty.rs` test that
+    stages a file, holds a delta, drops the input channel, joins the PTY thread, and asserts the
+    temporary file is gone and the thread returned; a `tests/file_transfer.rs` test that feeds a
+    held delta, then an OSC 66 block and a combining mark, and asserts nothing is drawn while held
+    and both land in order after it. *Scheduling:* this task, next. *Done (2026-12-20):* tests
+    only, all passing against the merged code (20 runs each). In `gui/pty.rs`, the real consumer
+    thread with the input sender dropped: one over a held large delta (whether the paced retry
+    finishes the delta first varies, and the assertions hold either way since nothing commits
+    without `finish`) and a deterministic one over a half-received plain file. Both assert the
+    thread exits, `reader_shutdown` is raised, no temporary file is left and the destination is
+    untouched. In `tests/file_transfer.rs`, an OSC 66 block and a combining mark behind a held
+    delta are not drawn while held and land in order after it (rows 0 and 1 read `X` plus
+    U+0301, cursor at column 2).
+  - **102.C42 — A child exit with the pane set to close leaves the reader unaware (R2;
+    unverified, predates 102 and 197).** *Surface:* `gui/pty.rs`, the child-exit Close branch,
+    returns without storing `reader_shutdown`; a background job still writing to the terminal
+    then makes the reader's send fail as `Anomalous` (an `error!` log) instead of draining.
+    *Fix:* store `reader_shutdown` before both Close-policy returns; test with a child that exits
+    while a background job keeps writing. *Scheduling:* Task 199 (Wakeable PTY Reader,
+    v0.13.4), which owns the reader's shutdown; not a file-transfer change.
+- **PR #673 CI and review (2026-12-20).**
+  - **102.C43 — Tests that assumed Linux (CI: 9 on macOS, 9 on Windows).** All 18 were test
+    assumptions; no production change. macOS: the temporary directory sits under the `/var`
+    link (tests now use a canonical home), `/proc` is Linux only, APFS refuses non-UTF-8 names,
+    the 1,024-byte path limit and the 1,023-byte link-target limit. Windows: rsync is never
+    offered (no link count), so held-delta and rsync expiry tests are `cfg(unix)`; a test sent a
+    native `C:\` path instead of the wire form; control characters cannot be in a name; and a
+    test used `canonicalize`'s verbatim `\\?\` path, which has no wire form (production strips
+    it; a portable pure-function test now pins that). Every gate carries its reason; the Linux
+    assertions are unchanged. *Done (2026-12-20).*
+  - **CodeRabbit review (19 threads, 3 review-body items).** Verified by a `reviewer` against
+    the code, the spec and these rulings. The entries below fix them; the threads on the
+    same-user race (directory swapped mid-walk, staged writes and directory metadata after a
+    swap) are covered by R102.35 and answered by its amendment in 102.C52.
+  - **102.C44 — A malformed packet is dropped without failing the transfer.** *Surface:* a
+    5113 body with a bad enum (`zip=gzip`) becomes `KittyFileTransferMalformed`, which the
+    handler only logs; with `q=2`, data `A`, a malformed data `B`, then `end_data` `C` and
+    `finish` commit `AC` over the destination. *Fix:* the handler fails every open file of the
+    pane, as for CAN/SUB and oversize (C6/C10: nothing is completed from the packets that
+    remain). Differs from kitty, which logs and goes on; recorded in the reference. *Test:* the
+    sequence leaves an existing destination untouched; a valid three-packet file still lands.
+    *Scheduling:* this task. *Done (2026-12-20):* the malformed arm fails the open
+    files with `EINVAL:Packet lost`; the reference lists it as differing from kitty.
+  - **102.C45 — Commit ordering and duplicate hard links.** *Surface:* directory metadata is
+    applied deepest-first by lexical depth, so an in-HOME alias (R102.35) can put a parent
+    before its real child, and a mode of `000` then blocks the child's metadata; two hard-link
+    entries to one destination leave a `.freminal-ft-*` name, because POSIX `rename` between two
+    links to one inode does nothing. *Fix:* sort by canonical depth; skip a hard link whose
+    canonical destination was already linked in this commit. *Tests:* the aliased pair gets the
+    child's mode and mtime; two hard links to one destination leave no staged name.
+    *Scheduling:* this task. *Done (2026-12-20):* both tests fail without the fix.
+  - **102.C46 — Listing: drive-relative link targets, buffered names, unreadable roots.**
+    *Surface:* a Windows link target `C:` (drive-relative) becomes `/C:`, the drive root;
+    directory names buffered by the walk are not charged to the listing budget, so the stated
+    64 MiB worst case does not hold (up to about 28 MB more per session); a requested directory
+    that cannot be read is listed as empty and complete. *Fix:* refuse a bare `X:` link target;
+    charge buffered names to the budget and cut the directory when the charge fails, as the
+    entry cap does; fail a requested root whose `read_dir` fails (kitty refuses an unreadable
+    root), keeping kitty's silence for unreadable directories inside it. *Tests:* the `C:` row
+    refused and `C:\` kept; peak charge stays within a small budget during the walk; a
+    `chmod 000` root fails while an empty root lists as complete. *Scheduling:* this task.
+    *Done (2026-12-20):* names are charged their text plus a name-list slot; the text is
+    released as each is visited and the slots when the directory ends or the walk stops.
+  - **102.C47 — Two bools in `send.rs`.** `Inflater.ended` and the two bool parameters of
+    `count_staged` become named enums (`freminal-state-representation`). *Scheduling:* this
+    task. *Done (2026-12-20):* `InflateEnd` and `Staging`.
+  - **102.C48 — Wakes after output resumed outside the output path.** *Surface:* an input that
+    does not request a repaint can finish a held packet in the activity pump, which discards the
+    resumed-output signal, so the GUI is not woken; a consent withdrawal forwarded after a
+    policy change is not woken either; the paced retry does not re-arm the idle deadline after
+    applying output, so resumed output that starts a synchronized update can leave drawing
+    suppressed. *Fix:* return the pump's work to `post_event` and request a repaint when output
+    resumed or commands were forwarded; recompute the idle arming after retry-driven output.
+    *Tests:* both cases, and a reply-only pump stays quiet. *Scheduling:* this task.
+    *Done (2026-12-20):* `PumpWork` returns the pump's work and `repaint_after_pump` upgrades
+    only `NotRequested`; one `rearm_after_publish` serves the output paths and the retry arm.
+  - **102.C49 — Policy and password changes as two events.** *Surface:* a config change sends
+    the host capabilities and then the bypass password; a PTY read parsed between them can see
+    `ask` with the old password. *Fix:* send the password first, so every interleaving refuses or
+    prompts. *Test:* the order of the two events. *Scheduling:* this task. *Done (2026-12-20).*
+  - **102.C50 — The Settings password editor has no tests.** Headless tests for entering,
+    replacing and clearing the password, re-syncing after reload or reset, and Apply.
+    *Scheduling:* this task. *Done (2026-12-20):* driven through real pointer and key events.
+  - **102.C51 — Fuzz harness false positive.** *Surface:* `file_transfer_wire` asserts a name
+    of 16 or more bytes is absent from the command's Debug text, but the name
+    `compression: None` matches a static field. *Fix:* compare the Debug text of two commands
+    that differ only in an equal-length name; commit the reproducer under `fuzz/regressions/`.
+    *Scheduling:* this task. *Done (2026-12-20):* reproducer
+    `fuzz/regressions/file_transfer_wire/name-text-matches-a-debug-field` fails the old harness
+    and passes the new one.
+  - **102.C52 — Docs, and R102.35 amended to the whole same-user race.** The remote ssh
+    examples escape the tilde (`\~/`) so the remote shell does not expand it; step 6 of 102.21
+    names `~/ft-in/t/big.bin` (as run, it may not have exercised download deltas); the fuzz
+    claim limits "in memory" to `file_transfer_wire` and `rsync_delta` (`terminal_state` still
+    needs the sandbox); the home-manager option no longer says to edit the generated read-only
+    `config.toml`. R102.35 is amended (below) and stated in the reference; the doc comment of
+    `apply_directory_metadata` stops overclaiming, and it compares the opened directory with the
+    identity recorded when the session made it (C33), skipping metadata when they differ.
+    *Scheduling:* this task. *Done (2026-12-20):* the opened directory's identity is looked up in
+    the session's set of directories it created (a swap between two of them is the same-user
+    race of R102.35); the walk's module doc says the shown-parent check is made at the roots.
+  - **102.C53 — Cap on queued session replies (Q102.11).** *Fix:* per-session caps on queued
+    `ReplyItem::Reply` items, 1,024 items and 1 MiB (named constants, as `MAX_QUEUED_REFUSALS`),
+    charged at push and released at take, in both directions; consecutive `PROGRESS` replies for
+    one file merge into the latest; overflow ends the session through the one drop path with no
+    reply. *Tests:* a blocked reader with repeated duplicate `fid`s (send) and repeated refused
+    data requests (receive) stays bounded and ends at the cap; 1,023 and 1,024 items, and the
+    byte cap minus and plus one, at the boundary; ordering below the caps unchanged; `PROGRESS`
+    merging. *Scheduling:* this task, after 102.C52.
+    *Done (2026-12-20):* `reply_cap.rs` (`MAX_QUEUED_REPLIES`, `MAX_QUEUED_REPLY_BYTES`); bytes are
+    the serialised reply, measured once at push; streamed items never enter the queue and are not
+    counted; after one refusal the session's queue takes nothing more, so nothing slips in out of
+    order; overflowed sessions end through `end_session` after every entry point that queues
+    replies. Transfer benchmark against `4fa9ac95`, alternated on core 10: every row within
+    noise (`send_plain` −0.6%, `send_zlib` +0.3% to +2.5%, `receive_serve` and `chunk_parse`
+    ±1%).
+  - **102.C54 — The config file's mode (Q102.12).** *Fix:* on Unix `save_config` creates a new
+    file with mode `0600`; an existing file is tightened to `0600` only when the saved config
+    holds `kitty_file_transfer_password`, never through a symlink (checked with
+    `symlink_metadata`), and a mode change that fails is logged at debug level without the path
+    and does not fail the save. Other platforms unchanged. *Tests (Unix):* a new file is `0600`;
+    an existing `0644` file without a password stays `0644`; with a password it becomes `0600`;
+    a config path that is a symlink keeps its target's mode and the save succeeds.
+    *Scheduling:* this task, after 102.C53.
+    *Done (2026-12-20):* `freminal-common/src/config_write.rs` (crate-private); the existing
+    file is tightened on its open handle after an identity check against the path, before the
+    text is written, so a password never sits in a file others can read. `save_config` is the
+    only writer of the config file. Changelog fragment `config-file-private.toml`.
+  - **102.C55 — The review fixes moved the parser's codegen (callgrind against `aefa0094`).**
+    *Surface:* after C44–C47, with no parser source changed, the default release profile (16
+    codegen units) put `push_to_limit` together differently: the OSC path's
+    `outcome != ParserOutcome::Continue` became an out-of-line derived `eq` plus drop glue per
+    byte (osc +4.9% Ir), and the ascii path gained register-allocation code with no source line
+    (+1.9% Ir). With `codegen-units=1` main and HEAD are flat (ascii ±0, osc −0.5%), so this is
+    partitioning, bisected to `e57d1ddd`. *Fix:* the two enum comparisons in the parser
+    (`ansi.rs`, `ansi_components/osc.rs`) use `matches!`, which needs no call or temporary
+    whatever the partitioning. *Result:* default-profile Ir against `aefa0094`: osc +0.7%,
+    ascii +1.85%, pty_read +1.9%, cjk +0.8%, emoji +0.9%, reply +0.7%, sgr −0.5%,
+    default_modes −1.4%; all under 2%. Timed on the default-feature build that ships (the
+    criterion benches build the crate with `test-utils`, a different compile, and were noisy
+    in both directions): raw parse +3.6%, `handle_incoming_data` ascii +0.8%, osc −3.7%, best
+    of four alternated runs on core 10 at PSI 0.00; all under 5%. *Done (2026-12-20).*
+  - **102.C56 — Final review of the PR #673 round (R1–R6, none blocking).** *R1:* the C48
+    tests call the helpers directly, so removing either call from the consumer loop would pass
+    them; move the retry arm's work and the post-event repaint decision into functions the loop
+    calls, and test those (a retry that applies a deferred `?2026h` arms the idle deadline; a
+    non-repainting input whose pump resumes output requests a wake). *R2:* the hard-link dedup
+    claims a destination before its target is found, so a first link to a missing target blocks
+    a valid second one; claim it only once the target is found. *R3:* the canonical-depth
+    ordering test proves nothing as root; detect root and say so, as the unreadable-root test
+    does. *R4:* the reference's same-user bullet sits under the receive direction but covers
+    both; move it to the trust-boundary list and reflow the long budget line. *R5:* a file that
+    appears between the check and the create is written without tightening; when saving a
+    password, tighten whenever the path is not a link (the identity check stays). *R6:* the
+    home-manager text adds that Settings Apply saves the whole merged config into the file it
+    loaded, so a password from a `FREMINAL_CONFIG` file is copied into a writable `config.toml`
+    (made owner-only). *Scheduling:* this task. *Done (2026-12-20):* R1: `BatchPublisher::publish`
+    is the body of `post_event` and `after_paced_retry` the retry arm, so the loop keeps only the
+    proxy call and assignments; the tests drive those functions and fail when the upgrade or the
+    re-arm inside them is removed (a wake cannot be observed from a thread test, since the repaint
+    proxy needs a real event loop). R2–R5 as written. R6: Settings Apply saves the merged config to
+    `--config` or the user `config.toml`, not to the `FREMINAL_CONFIG` file; under the home-manager
+    module Settings is read-only (`managed_by`), so no save happens, and the option text says so.
+  - **CodeRabbit's second review (against `73cfab4b`).** Four new threads, two follow-ups on
+    threads answered in the first round, and one outside-diff item.
+  - **102.C57 — A password saved into a file that is not private is silent.** *Surface:* a
+    config path that is a symlink to a `0644` file, or a mode change that fails, saves the
+    password into a file others can read, as the Q102.12 ruling intends (never change a mode
+    through a link, never fail the save). *Fix:* keep the ruling; after the write, when the
+    config holds a password and the opened file grants group or other access, log one `warn!`
+    without the path. *Test:* the link case warns, a private file does not (log capture).
+    *Scheduling:* this task. *Done (2026-12-20):* tested through the decision function
+    `password_is_exposed` (the crate has no log capture).
+  - **102.C58 — Hard links resolve their target by path.** *Surface:* `landed.files` maps a
+    `fid` to the path it landed at, and each link is made from that path when its turn comes, so
+    an earlier link that replaced the path redirects a later one (`put a`, `put b`, link `h1` at
+    `a` to `b`, link `h2` at `c` to `a`: `c` gets `b`'s content), and two links can rename one
+    inode over another name and leave a staged name (`h1` at `a` to `b`, `h2` at `b` to `a`).
+    *Fix:* keep each target's identity: first make every link as a staged name in its
+    destination's directory while each landed path still names its own file, then rename them
+    into place in order; a staged name whose destination already is that file is deleted
+    instead of renamed. *Tests:* both reproducers (content by identity, no staged name left), and
+    the existing hard-link tests unchanged. *Scheduling:* this task. *Done (2026-12-20):* `stage_hard_link` and
+    `land_staged_link`; both reproducers fail on the old order. Windows renames replace, so a
+    same-file destination leaves no name there either (not run on Windows).
+  - **102.C59 — The overflow test does not overflow.** *Surface:* the test of the session ended
+    at the cap went through the duplicate-`send` path, which removes the session itself, so it
+    passes if `end_overflowed` stops withdrawing the prompt. *Fix:* push the 1,025th reply through
+    the real reply path, run `end_overflowed`, assert the session ended and the prompt was
+    withdrawn; keep the duplicate-start case as its own test. *Scheduling:* this task. *Done
+    (2026-12-20):* both fail without the withdrawal.
+  - **102.C60 — The ordering test's early return skips the metadata assertions.** *Fix:* the
+    parent's and child's mode and the child's mtime are asserted unconditionally; only the
+    check that the order mattered is skipped when the process can read a mode-`000` directory.
+    *Scheduling:* this task. *Done (2026-12-20):* every assertion is unconditional; as root the
+    test still runs and simply does not prove the order (commented).
+  - **102.C61 — An iteration error in a requested directory is only logged.** *Surface:* a
+    `ReadDir::next` error while listing a requested root ends its entries silently, so the
+    request succeeds with entries left out. *Fix:* fail the requested root as a `read_dir`
+    failure does (uniform reply); the nested case stays silent (kitty parity, accepted). *Test:*
+    through a fault-injection seam on the walk's directory reader if no real error can be
+    produced. *Scheduling:* this task. *Done (2026-12-20):* `DirReader` with a `cfg(test)` fault set;
+    frames carry `FrameOrigin`; a failed requested root gives back its charges and is failed.
+  - **102.C62 — A config parse error can print the transfer password (outside the diff).**
+    *Surface:* `ConfigError::Parse` and `ConfigError::ParseStr` keep `toml::de::Error`, whose
+    display includes the offending source line; a line holding `kitty_file_transfer_password`
+    (an inline `[security]` table, or an invalid password value) reaches stderr at startup and
+    the log and an error toast on reload. *Fix:* render parse errors with the parser's message
+    and the line and column, never the source text, and make sure no deserialisation message
+    echoes the password. *Test:* an invalid `kitty_file_transfer` next to a password in an
+    inline table, and an invalid password value: the rendered error has the position and no
+    password. *Scheduling:* this task. *Done (2026-12-20):* `ParseDetail` (message, line, column);
+    the password deserialiser's error is a fixed text (serde's quoted the value). The inline-table
+    test uses `allow_window_ops = "bogus"`, since a bad `kitty_file_transfer` loads leniently.
+  - **102.C63 — The listing budget bounds what is charged, not all memory.** *Surface:* each
+    buffered name is charged its text and one slot, but the name list can hold spare capacity,
+    so the reference's "worst case is that 64 MiB budget" overstates. *Fix:* say the budget
+    bounds the bytes charged (path text and fixed per-entry and per-name costs); allocator and
+    spare capacity come on top. No code change unless one is trivial. *Scheduling:* this task. *Done
+    (2026-12-20):* wording only.
+  - **102.C64 — Final review of the second-review fixes (R1–R7, none blocking).** *R1:* the C61
+    test fails the first read, when nothing is charged yet, so deleting the frame's refund still
+    passes; let the fault fire after a number of successful reads and assert the held budget, no
+    pending names, and the failed root. *R2:* a doc link still names `replace_with_hard_link`;
+    point it at `stage_hard_link` and `land_staged_link`. *R3:* the same-file guard in
+    `land_staged_link` cannot be reached from `make_hard_links` (its dedup and own-target check
+    come first); say it is defensive and unit-test it directly. *R4:* test a column after
+    non-ASCII text. *R5 (layouts):* `LayoutError::Parse` still keeps `toml::de::Error` with its
+    source line, and a layout's `env` values can hold secrets; render it as C62 does. *R6:* a
+    missing blank line between tests. *R7:* the `make_hard_links` doc gives the old reason for
+    the dedup. *Scheduling:* this task. *Done (2026-12-20):* the fault fires after a count of good
+    reads (`ReadFault::After`) and the test fails without either refund; `ParseDetail` is shared
+    with `LayoutError::Parse`; the column test counts characters.
+  - **102.C65 — Parse messages quote the failing key's own value (R5; maintainer).** serde's
+    and toml's messages quote the value that failed (``unknown variant `bogus` ``), so a password
+    typed into the wrong key would be shown in the error. Only the password key's own message is
+    fixed (C62). *Scheduling:* decided by Q102.13. *Closed (2026-12-20): declined* under the
+    maintainer's ruling on Q102.13.
+  - **Q102.13 — Redact every value in config parse messages? (maintainer).** *Recommendation:*
+    no. The quoted value is what makes the message useful, the message is shown only to the
+    user locally (stderr, the log, a toast), and the password key itself never echoes. If the
+    maintainer wants it, replace quoted values in the message with a fixed marker (C65, this
+    task).
+    *Ruled (2026-12-20, maintainer):* no change. The quoted value is what makes a typo findable,
+    the message is shown only locally, the password key never echoes its value, and C62 already
+    dropped the source line from every parse error. C65 is closed as declined.
+  - **CodeRabbit's third pass (against `d4a753b0`).** Three small items.
+  - **102.C66 — The listing-caps paragraph still opens with "capped at 64 MiB".** *Fix:* say the
+    budget caps the bytes charged, consistent with the worst-case sentence (C63). *Scheduling:*
+    this task. *Done (2026-12-20).*
+  - **102.C67 — The duplicate-start test's comments describe an overflow.** *Fix:* say the
+    duplicate `send` ends the session directly (no reply queued). *Scheduling:* this task. *Done
+    (2026-12-20).*
+  - **102.C68 — A hard link to a file replaced at its own path links to the replacement.**
+    *Surface:* two regular files land at one path in order, so the later replaces the earlier
+    (by design); a hard link to the earlier `fid` then links to the later file. kitty does the
+    same (it resolves `fid:` to the target's current path when it links); the spec is silent.
+    *Ruled (2026-12-20, orchestrator):* follow kitty. The spec is silent, kitty's observable
+    behaviour breaks the tie, and there is no trust-boundary reason to differ: both files come
+    from the same sender in the same consented session, so linking whatever landed at that path
+    exposes nothing new. *Fix:* no behaviour change; a regression test pins it as a deliberate
+    choice (two regular files to one destination, then a hard link to the first `fid` links the
+    second file, no failure, no staged name). C58's staging order is unaffected and its tests
+    stay. *Scheduling:* this task. *Done (2026-12-20):* test
+    `a_hard_link_to_a_file_a_later_file_replaced_at_its_path_links_the_later_file`; the reference's
+    hard-link bullet says so; `commit.rs` unchanged. A failed hard link of any kind is the uniform
+    session-level `EIO:Failed to commit`.
+  - **Q102.11 — Cap on queued session replies (CodeRabbit 4995004036; maintainer).** After
+    consent, a client that stops reading and keeps sending duplicate `fid`s (send) or refused
+    data requests (receive) grows `SessionReplies` without limit, about one byte per byte
+    written; streamed `PROGRESS` at `q=0` grows the same way. *Recommendation:* cap queued replies
+    per session at 1,024 items and 1 MiB (as `MAX_QUEUED_REFUSALS`), coalesce consecutive
+    `PROGRESS` for one file, and on overflow end the session through the one drop path with no
+    reply. *Scheduling:* 102.C53, this task, once answered.
+    *Ruled (2026-12-20, maintainer):* accepted as recommended, with boundary tests at both caps
+    and named constants.
+  - **Q102.12 — The config file's mode (CodeRabbit review body; maintainer).** `save_config`
+    (Settings Apply) writes the file with the default mode (often `0644`), and it can now hold
+    `kitty_file_transfer_password`. *Recommendation:* create new files `0600`, and tighten an
+    existing file to `0600` only when it holds a password. *Scheduling:* 102.C54, this task, once
+    answered.
+    *Ruled (2026-12-20, maintainer):* accepted, with one addition: changing the mode never
+    follows a symlink and never fails the save. If the config path is a symlink (home-manager
+    links it into the read-only store) or the mode cannot be changed, it is left as it is and
+    logged at debug level, without the path. Unix only; elsewhere the mode handling does nothing.
+- **Transfer benchmark (2026-12-20).** None existed. `benches/file_transfer_benches.rs`,
+  group `bench_file_transfer`, drives the protocol through `handle_incoming_data` with a
+  temporary home (4 MiB files, 4096-byte packets, setup untimed). First run (core 10, ASLR
+  off, PSI 0.42): `send_plain` 57.1 ms (70 MiB/s), `send_zlib` 34.2 ms, `receive_serve`
+  2.87 ms, `rsync_signature` 1.27 ms, `rsync_delta_apply` 2.02 ms, `rsync_delta_generate`
+  5.14 ms, `chunk_parse/4096` 45.8 µs. Rows added to the `freminal-bench-table` skill.
+  - **102.C35 — A send's data packets cost about 50 µs each in the general OSC parser.**
+    *Surface:* callgrind of the bench puts about 60% of instructions in
+    `AnsiOscParser::push`, `FreminalAnsiParser::push_to_limit` and
+    `ansiparser_inner_osc` (per-byte work over the 5.5 KB base64 body), and 7% in
+    `base64::decode`. File-transfer code itself is a few percent. *Impact:* sends run at
+    about 70 MiB/s; every long OSC payload (graphics, OSC 52, OSC 5522) pays the same per-byte
+    cost. *Fix:* in the OSC string state, scan for the terminator (BEL, ESC, the C1 ST/CAN/SUB
+    the parser honours) in bulk and append the run at once, keeping the size cap and every
+    abort rule. *Verification:* the parser's tests and fuzz-replay unchanged; the `osc`
+    callgrind mode and `chunk_parse` improve; no other mode regresses past the gate.
+    *Scheduling:* not in this task: it changes the shared hot parser, outside the file
+    transfer scope, and is a performance change with its own gate. *Moved to Task 196*
+    ("OSC Parser Bulk Terminator Scan", `PLAN_VERSION_130_4.md`, v0.13.4; 2026-12-20).
+
+## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, complete 2026-12-20)
 
 **Goal.** Implement OSC 5522 as released in kitty 0.51.1 (`docs/clipboard.rst` at tag
 `v0.51.1`, read in full on 2026-12-18, together with master and the ancillary paste-events
@@ -6112,7 +7443,7 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `188.C
 - **Resolved (2026-12-18) by R188.3.** Maintainer kept the VT510/kitty rule; no code
   change. The xterm difference is recorded in `csi-decst8c.toml`'s `internal_notes`.
 
-## Task 197 — Closing a Pane Must Not Submit Typed Input (v0.13.3)
+## Task 197 — Closing a Pane Must Not Submit Typed Input (v0.13.3; complete 2026-12-20)
 
 **Goal.** Closing a pane, tab or window must never run a line the user typed but did not
 enter. Added and started on 2026-12-20. Branch `task-197/pane-close-teardown`, one PR

@@ -941,6 +941,7 @@ mod tests {
             match source.next_chunk(&mut out) {
                 PacedStep::Emitted => all.push(out),
                 PacedStep::Waiting => panic!("a read source never waits"),
+                PacedStep::Yielded => panic!("a read source never yields"),
                 PacedStep::Done => return all,
             }
         }
