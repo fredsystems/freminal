@@ -8036,6 +8036,11 @@ dictionary, so the 5113 tokens land here rather than in 195.14.
   findings; new seeds are in the persistent corpus. No changelog fragment (not user-visible,
   per `freminal-changelog`).
 - **Verification:** `cargo xtask lint-markdown`.
+- **Done (2026-12-20).** A "Fuzzing gate" section (five steps: `fuzz-audit` against the
+  previous tag, reachability or a recorded reason per path, `fuzz-replay`, a nightly on the
+  release's targets with no open finding, seeds in the persistent corpus), run as beta step 5
+  and in stable step 5, plus a stop condition. Confirmed with `freminal-changelog`: a skill
+  change needs no fragment.
 
 ### 195.10 — `multicell_ops`: buffer API audit (after Task 104 merges; read-only)
 
