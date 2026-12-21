@@ -21,7 +21,10 @@ was added and activated on 2026-12-20 at the maintainer's request; its 104 and 1
 were waiting for those merges, which landed on 2026-12-20. Task 198 (abandoned dependencies
 and vendored-crate hygiene) was added and started on 2026-12-20, on its own branch and pull
 request, and merged on 2026-12-21 (PR #676). Task 204 (no frame drawn mid-way through a
-chunked graphics transfer) was added and started on 2026-12-20 by maintainer ruling R204.1.
+chunked graphics transfer) was added and started on 2026-12-20 by maintainer ruling R204.1
+and merged on 2026-12-21 (PR #679). Task 205 (text-sizing review follow-ups) merged on
+2026-12-21 (PR #680). Task 206 (spawn error details, from 198.C3) was added on 2026-12-20 and
+merged on 2026-12-21 (PR #681).
 
 The shared consent prompt and the three large new protocols that need it or the width work:
 text sizing (OSC 66), file transfer (OSC 5113) and the kitty clipboard (OSC 5522). Tasks 141
@@ -46,7 +49,9 @@ when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`
 | 195 | v0.13.3 Fuzz Coverage            | v0.13.3   | L     | Complete    | 102, 104, 146           |
 | 197 | Pane Close Submits Typed Input   | v0.13.3   | S     | Complete    | None                    |
 | 198 | Abandoned Deps & Vendored Crates | v0.13.3   | M     | Complete    | None                    |
-| 204 | Chunked Graphics Frame Hold      | v0.13.3   | M     | In progress | 136, 187                |
+| 204 | Chunked Graphics Frame Hold      | v0.13.3   | M     | Complete    | 136, 187                |
+| 205 | Text Sizing Review Follow-Ups    | v0.13.3   | S     | Complete    | 104                     |
+| 206 | Spawn Error Details              | v0.13.3   | S     | Complete    | 198                     |
 
 ---
 
@@ -9942,7 +9947,7 @@ flicker this task fixes.
 - *Scheduling:* accepted as is (maintainer, 2026-12-20): no follow-up task. The cadence is
   stated in the reference's "Frames during a chunked transfer".
 
-## Task 205 — Text Sizing Review Follow-Ups (v0.13.3)
+## Task 205 — Text Sizing Review Follow-Ups (v0.13.3; complete 2026-12-21)
 
 **Goal.** Fix the five CodeRabbit findings left open by the final review of PR #670 (Task 104).
 Branch `task-205/text-sizing-followups` from `main` `61648282`.
@@ -10131,10 +10136,161 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `205.C
   run whose report lists `freminal-windowing/src/modifier_tracker.rs` above 90%. Scheduling:
   the orchestrator, at this PR's review; the maintainer ruled that CI does not change in this
   PR.
-- **Done (dependency refresh before 0.13.3-beta.2).** `cargo xtask coverage` now runs over
+- **Done (dependency refresh before the 0.13.3 release).** `cargo xtask coverage` now runs over
   `LINT_PACKAGE_SCOPE` (`--workspace`), like `test_libs`, so `xtask` is covered too. A local run
   lists `freminal-windowing/src/modifier_tracker.rs` at 97.9% (730 of 746 lines), plus
   `portable-pty/src/cmdbuilder.rs` at 80.8% and `filedescriptor/src/lib.rs` at 82.0%. The
   coverage job itself is unchanged; it runs `cargo xtask coverage`, so it picks up the new scope
   without a workflow edit. The job's duration was not measured: it runs more packages now, so it
   takes longer by roughly the time of those packages' tests.
+
+## Task 206 — Spawn Error Details (v0.13.3; complete 2026-12-21)
+
+**Goal.** When freminal cannot start a shell or a command, the fatal panel, the toasts and the
+log say which program and why. Branch `task-206/spawn-error-details`, one PR against `main`.
+
+**Origin.** Cleanup entry 198.C3, found on the Task 198 branch while tracing 198.8. Task 198
+makes `portable-pty` mark inherited descriptors close-on-exec, so an exec failure reaches the
+caller. When it does, the user sees "The shell could not be started: failed to initialize
+PTY": no program, no OS error, and "shell" even for a `-e` command.
+
+**Ruling (maintainer, 2026-12-20).** Its own task and PR in v0.13.3, landing after Task 205's
+PR. Task 198's PR lands before this one; no Task 198 code is vendored or copied here.
+
+**Findings (recon 2026-12-20, against `main` `61648282`).**
+
+- `InterfaceError::PtyInit` (`freminal-terminal-emulator/src/error.rs:59-61`) displays
+  "failed to initialize PTY" and returns `PtyInitError` from `source()`. The GUI callers
+  format the `anyhow` error with `{e}`, which prints only that outer message:
+  `app_impl.rs:1323-1326` (new window), `app_impl.rs:5498-5504` (first window),
+  `tab_spawning.rs:146-151` (tab), `:257-262` (split), `:423-428` (layout pane).
+- `spawn_command` failures become `PtyInitError::Spawn(e.to_string())`
+  (`io/pty.rs:1013-1016`), which loses the program and `anyhow` context.
+- On Unix, `portable-pty`'s `search_path` already rejects a program that does not exist,
+  is a directory or is not executable before forking, so that path reaches the caller on
+  `main` today. Its PATH-search message lists every PATH entry, which is environment
+  content and must not reach the UI or the log. The exec-failure path (a script whose
+  interpreter is missing) reaches the caller only with Task 198.
+- Layout panes always start a shell (the leaf's `shell`, else the configured one); the
+  leaf's `command` is typed into it afterwards. The startup pane runs the `-e` or
+  positional command when there is one.
+- The layout catch-all panel "Failed to start session" (`app_impl.rs:5744-5764`) carries no
+  error detail.
+- `docs/` does not describe startup errors, so no user-docs change.
+
+**Design.**
+
+- **Error formatting convention.** An error either prints its source or returns it from
+  `source()`, never both, so chain formatters do not print it twice.
+  `InterfaceError::PtyInit` keeps its Display and its source. Every caller that shows or
+  logs a spawn error formats the chain (`{e:#}`), or words the message from the typed
+  failure below.
+- **`SpawnFailure`** (new module `io/spawn_failure.rs`): the program's kind, its name and
+  the reason. It prints all three and has no `source()`. `PtyInitError::StartProgram` wraps it
+  transparently; `InterfaceError::spawn_failure()` finds it.
+- **`SpawnedProgramKind { Shell, Command }`**: a named enum per
+  `freminal-state-representation`. "Shell" is the configured shell: the pane's shell
+  override, `--shell`, or the default shell. "Command" is an explicit program.
+- **Program name**: `argv[0]` as given, or the shell `portable-pty` resolves for the default
+  program. Never the environment.
+- **Reason**, in order of precedence:
+  1. an `io::Error` anywhere in the `portable-pty` error chain (the OS error);
+  2. on Unix, a probe of the program path (does not exist, not found in PATH, is a
+     directory, not executable) that never prints the PATH;
+  3. otherwise the first line of the `portable-pty` message.
+- **GUI**: one helper words the fatal panel title, the panel detail and the toast detail.
+  It says "shell" or "command" from the typed failure, and "terminal" when the failure was
+  not starting the program (opening the pty, say). The layout catch-all panel shows the
+  last layout-pane spawn error.
+
+### 206.1 — Typed spawn failure in the emulator
+
+- **Scope:** `freminal-terminal-emulator/src/io/spawn_failure.rs` (new),
+  `freminal-terminal-emulator/src/io/mod.rs` (module and re-exports),
+  `freminal-terminal-emulator/src/io/pty.rs` (`PtyInitError::StartProgram`; the
+  `spawn_command` error site in `run_terminal`), `freminal-terminal-emulator/src/error.rs`
+  (`InterfaceError::spawn_failure`), tests in those files.
+- **What:** `SpawnedProgramKind`, `SpawnFailureReason`, `SpawnFailure` as in the design.
+  The `spawn_command` failure builds a `SpawnFailure` and does not use `PtyInitError::Spawn`.
+  Other `PtyInitError::Spawn` sites (opening the pty, threads, reader clone) are unchanged.
+- **Deliverable:** the types, the error site, and unit tests: Display for a shell, a `-e`
+  command and a layout-pane shell names the program and the reason; an `io::Error` in the
+  chain is the reason and keeps its OS text; the Unix probe reports not-found, not-in-PATH,
+  directory and not-executable without printing PATH; an end-to-end `run_terminal` with a
+  nonexistent program returns `StartProgram` naming it with a not-found reason.
+- **Prohibitions:** no change inside `portable-pty`; no environment contents in any message;
+  no `anyhow` dependency in the library crate.
+- **Stop condition:** suite and clippy green.
+- **Done (2026-12-20).** `io/spawn_failure.rs`; `PtyInitError::StartProgram`,
+  `InterfaceError::spawn_failure`. The probe mirrors `portable-pty`'s Unix `search_path`:
+  only an absolute path or one starting `./` or `../` is checked directly, and other
+  relative names go through PATH. End-to-end tests: a bare nonexistent command gives
+  `NotInPath`, an absolute one `NoSuchFile`.
+
+### 206.2 — GUI wording, layout panel detail, logs
+
+- **Scope:** a new `freminal/src/gui/spawn_error.rs`, `freminal/src/gui/mod.rs` (module, a
+  last-spawn-error field), `freminal/src/gui/app_impl.rs` (first window, new window, layout
+  catch-all), `freminal/src/gui/tab_spawning.rs` (tab, split, layout pane), tests, and a
+  `changelog.d/` fragment (`kind = "fixed"`).
+- **What:** every caller words its panel or toast through the helper and logs `{e:#}`. The
+  first-window title is "Failed to start shell", "Failed to start command" or "Failed to start
+  terminal" to match. A layout-pane spawn failure records its message; the "Failed to start
+  session" panel shows it when there is one.
+- **Deliverable:** the helper with unit tests (shell, command, layout pane, non-program
+  failure, no doubled text); a `spawn_pane_from_leaf` test with a nonexistent shell whose
+  recorded error names the program and a not-found reason; the fragment.
+- **Prohibitions:** no environment contents; no wording that says "shell" for a command.
+- **Stop condition:** suite, clippy, `changelog check` green.
+- **Done (2026-12-20).** `gui/spawn_error.rs` (`describe_spawn_error`,
+  `session_failure_detail`); `last_layout_spawn_error` field; fragment
+  `changelog.d/spawn-error-names-program.toml`.
+
+### 206.3 — Review and gates
+
+- **Scope:** the whole branch diff.
+- **What:** adversarial review against this section; every finding fixed or recorded here;
+  gates: `cargo xtask test`, clippy, `machete`, `check-windows`, `check-macos`,
+  `check-docs`, `changelog check`, `lint-markdown`.
+- **Stop condition:** every finding dispositioned and gates green.
+- **Done (2026-12-20).** The review found nothing blocking. All findings were fixed except
+  R12, which is deliberate:
+  - R1: the probe uses `access(X_OK)` / `access(F_OK)` as `search_path` does, not mode bits.
+  - R2: tests use `freminal_common::test_temp::tempdir()`.
+  - R3: the probe's home directory falls back to the password database.
+  - R4: `StartProgram` documents that setup failures before exec land there, with the OS
+    error as the reason.
+  - R5: the emulator log at the spawn site is `debug!`; the GUI logs at error level.
+  - R6: reasons read "does not exist", "is a directory", "is not executable".
+  - R7: two test docs corrected.
+  - R8: `report_startup_session_failure` extracted from the startup path and tested with a
+    missing layout shell.
+  - R9: field doc on `last_layout_spawn_error`.
+  - R10: fragment area `ui`.
+  - R11: the non-program fallback omits the internal "failed to initialize PTY" link.
+  - R12 (v0.13.3 roadmap row lacks 206): not changed, because the orchestrator assigned the
+    version-row ranges to another branch.
+
+### 206.4 — End-to-end exec-failure test (added after merging `main` with Task 198)
+
+- **Scope:** `freminal-terminal-emulator/src/io/pty.rs` tests (or `spawn_failure.rs`).
+- **What:** a script whose `#!` interpreter does not exist, started as a command, yields
+  `StartProgram` naming the script with the OS not-found error. On `main` without Task 198
+  the exec failure does not reach the caller, so this test cannot pass before that merge.
+- **Scheduling:** added once `main` with Task 198 is merged into this branch (or, if this
+  PR merges first, as a follow-up commit on `main` right after Task 198). The orchestrator
+  owns that merge.
+- **Done (2026-12-21, after merging `main` `75a8f9a8`).** The premise holds: the vendored
+  `portable-pty` returns the exec failure as an `io::Error` (`NotFound`), and 206.1's chain
+  lookup makes it the `Os` reason. No vendored change. The test is
+  `run_terminal_reports_an_exec_failure_with_the_os_error`. It asserts kind `Command`, the
+  script path as the program, `Os` with `NotFound` and "os error" in the text. It fails with
+  the `io::Error` lookup disabled (the reason becomes `Other`), and before Task 198 the spawn
+  returned `Ok`.
+- **Fuzzing (`freminal-fuzz-coverage`):** none needed for this task. The program, shell and
+  layout come from the command line, the config or a layout file, never from terminal output,
+  and no input stream can steer the spawn path or its error text.
+
+### Task 206 cleanup entries
+
+None yet.

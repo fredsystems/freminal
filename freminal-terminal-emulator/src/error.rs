@@ -57,8 +57,24 @@ pub enum InterfaceError {
     #[error("failed to send to PTY write channel: {0}")]
     PtySendFailed(String),
     /// PTY initialization failed while constructing a new emulator.
+    ///
+    /// The message stays short because the cause is returned from `source()`;
+    /// an error prints its source or returns it, never both. Callers that show
+    /// or log it format the chain (`{e:#}`), or word the message from
+    /// [`InterfaceError::spawn_failure`].
     #[error("failed to initialize PTY")]
     PtyInit(#[from] crate::io::pty::PtyInitError),
+}
+
+impl InterfaceError {
+    /// The failure to start the shell or command, when that is what went wrong.
+    #[must_use]
+    pub const fn spawn_failure(&self) -> Option<&crate::io::SpawnFailure> {
+        match self {
+            Self::PtyInit(error) => error.spawn_failure(),
+            Self::PtySendFailed(_) => None,
+        }
+    }
 }
 
 /// Errors produced by the `TerminalState` write path.
@@ -144,4 +160,62 @@ pub enum ParserFailures {
     UnhandledDECSTRCommand(String),
     #[error("Invalid multiple cursors (CSI > ... SP q) sequence: {0}")]
     UnhandledMultiCursorCommand(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::io::pty::PtyInitError;
+    use crate::io::{SpawnFailure, SpawnFailureReason, SpawnedProgramKind};
+
+    fn start_program_error() -> PtyInitError {
+        PtyInitError::StartProgram(SpawnFailure::new(
+            SpawnedProgramKind::Command,
+            String::from("btop"),
+            SpawnFailureReason::NotInPath,
+        ))
+    }
+
+    #[test]
+    fn interface_error_finds_the_spawn_failure() {
+        let error = InterfaceError::from(start_program_error());
+        let failure = error.spawn_failure().expect("a spawn failure");
+        assert_eq!(failure.program(), "btop");
+        assert_eq!(failure.kind(), SpawnedProgramKind::Command);
+    }
+
+    #[test]
+    fn interface_error_without_a_spawn_failure_has_none() {
+        assert!(
+            InterfaceError::PtySendFailed(String::from("closed"))
+                .spawn_failure()
+                .is_none()
+        );
+        let other = InterfaceError::from(PtyInitError::Spawn(String::from("openpty")));
+        assert!(other.spawn_failure().is_none());
+    }
+
+    #[test]
+    fn start_program_display_is_the_failure_display() {
+        let failure_text = match start_program_error() {
+            PtyInitError::StartProgram(failure) => failure.to_string(),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(start_program_error().to_string(), failure_text);
+    }
+
+    #[test]
+    fn interface_error_returns_the_cause_from_source_and_prints_it_once() {
+        let error = InterfaceError::from(start_program_error());
+        assert_eq!(error.to_string(), "failed to initialize PTY");
+        let source = std::error::Error::source(&error).expect("source");
+        assert!(source.to_string().contains("btop"));
+
+        let chained = format!("{:#}", anyhow::Error::from(error));
+        assert_eq!(chained.matches("btop").count(), 1, "{chained}");
+        assert!(
+            chained.starts_with("failed to initialize PTY: "),
+            "{chained}"
+        );
+    }
 }
