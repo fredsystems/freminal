@@ -1,6 +1,8 @@
 //! Working with pseudo-terminals
 
-use crate::{Child, CommandBuilder, MasterPty, PtyPair, PtySize, PtySystem, SlavePty};
+use crate::{
+    Child, CommandBuilder, ControllingTty, MasterPty, PtyPair, PtySize, PtySystem, SlavePty,
+};
 use anyhow::{Error, bail};
 use conv2::ValueInto;
 use filedescriptor::FileDescriptor;
@@ -327,7 +329,7 @@ impl PtyFd {
                         return Err(io::Error::last_os_error());
                     }
 
-                    if controlling_tty {
+                    if controlling_tty == ControllingTty::Acquire {
                         // Set the pty as the controlling terminal.
                         // Failure to do this means that delivery of
                         // SIGWINCH won't happen when we resize the

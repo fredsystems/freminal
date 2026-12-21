@@ -9401,8 +9401,8 @@ is fixed or becomes a `198.CN` entry.
     description, and its comment now states the residual risk.
   - S3: the `pre_exec` comment names the libc fork-handler reliance.
   - S4: a shared `ProcessWaiter`. Every poll registers its waker before the exit check, and
-    a failed wait is recorded and reported instead of respawning. No unit test: it runs only
-    on Windows.
+    a failed wait is recorded and reported instead of respawning. It runs only on Windows;
+    it is tested by 198.C10 R1 on the Windows CI job.
   - N1–N4, N6, N7 fixed. N5: the Nix package sets `doCheck = false`, so no `sh` is needed
     there.
 
@@ -9424,3 +9424,64 @@ is fixed or becomes a `198.CN` entry.
   On `Exited`, `poll` reads the exit code directly, so code 259 completes; a failed read is
   `Ready(Err)`. `query_exit_code` is shared with `is_complete`, whose behaviour is unchanged.
   Windows clippy is clean on every feature set.
+
+#### 198.C10 — PR #676 review findings (R1–R6) and the vendored bool parameters (R7)
+
+- **Surface:** the CodeRabbit review of PR #676 at `8fe4b38a`, six threads, and one finding
+  of the same class found while checking them.
+  - **R1** (plan, 198.C8 note): the 198.C8/C9 Windows `ProcessWaiter` has no test: a newer
+    waker replacing the stored one, a recorded failure reported without a new waiter, and
+    exit code 259 completing.
+  - **R2** (`filedescriptor/src/lib.rs`): `set_non_blocking(bool)` is a bool parameter on a
+    public signature, against `freminal-state-representation`. The vendored-crates rule holds
+    vendored code to first-party rules.
+  - **R3** (`filedescriptor/src/unix.rs`): no test reaches the `redirect_stdio` rollback taken
+    when clearing close-on-exec fails after `dup2`. That failure cannot be provoked on a
+    descriptor `dup2` has just installed, so the clear step needs a seam.
+  - **R4** (`freminal-common` Windows path tests): the expected bases come from `APPDATA` and
+    `LOCALAPPDATA`. `dirs` resolves Known Folders, so a redirected variable fails a correct
+    path, and a missing one panics before the check.
+  - **R5** (`portable-pty/src/cmdbuilder.rs`, `merge_path_units`): `PATH` is split on every
+    `;`, but `std::env::split_paths`, which `search_path` uses, keeps a `;` inside a quoted
+    entry. Merging `"C:\A;X";"C:\B;X"` drops the second directory as a duplicate fragment.
+    Upstream #8200 has the same split.
+  - **R6** (`cmdbuilder.rs`, `search_path`): `PATHEXT` extensions are tried before the bare
+    name even when the name already ends in one, so `tool.exe` runs `tool.exe.exe` if both
+    exist. `CreateProcessW` appends `.exe` only "if the file name does not contain an
+    extension", and `SearchPathW` adds its extension "only if the specified file name does not
+    end with an extension". Upstream #8284 has the same order. R198.5's reason for
+    extensions-first is extensionless scripts beside `name.cmd`, which this case is not.
+  - **R7** (`cmdbuilder.rs`): `set_controlling_tty(bool)` / `get_controlling_tty() -> bool`
+    and the `EnvEntry::is_from_base_env` field are bools of the same class as R2.
+- **Impact:** R5 and R6 can start the wrong program, or fail to find one, on Windows. R1 and
+  R3 leave new behaviour without a test that fails if it regresses. R2, R4 and R7 are rule
+  and robustness findings.
+- **Fix scope:**
+  - R1: `#[cfg(test)]` tests in `portable-pty/src/win/mod.rs`.
+  - R2: a `BlockingMode` enum in `filedescriptor`, through both platforms.
+  - R3: a private seam taking the close-on-exec step, plus Unix tests.
+  - R4: the Windows tests in `app_state.rs`, `window_state.rs` and `config.rs` take their
+    bases from `dirs`, with production unchanged.
+  - R5: a quote-aware split in `merge_path_units`.
+  - R6: the exact name first when its extension is a `PATHEXT` entry.
+  - R7: named enums in `CommandBuilder`.
+  - `vendored.md` entries for R2, R5, R6 and R7. Both crates ride their branch bumps
+    (`filedescriptor` 0.9.0, `portable-pty` 0.10.0).
+- **Verification:** a regression test for each of R1, R3, R5 and R6. R1, R4 and the Windows
+  half of R6 run only on the Windows CI job; locally they are compiled and linted by
+  `check-windows`. Then the full gates.
+- **Scheduling:** this task, before the PR merges.
+- **Done (2026-12-21).**
+  - R1: five Windows-only tests in `win/mod.rs`: waker replacement, the same waker once, a
+    failure keeping its kind and message, a recorded failure ending the future without a new
+    waiter, and exit code 259 completing (it times out without 198.C9).
+  - R2: `filedescriptor::BlockingMode` (`vendored.md` 18).
+  - R3: `redirect_stdio_with` takes the close-on-exec step. Two stdin-only tests; removing the
+    rollback fails the first.
+  - R4: expected bases from `dirs::data_dir()` and `dirs::data_local_dir()`.
+  - R5: quote-aware `split_path_units`; entries compared without quotes (`vendored.md` 27).
+  - R6: `has_pathext_extension` puts the exact name first (`vendored.md` 28). The Windows
+    test has a competing `grunt.cmd.exe`.
+  - R7: `portable_pty::ControllingTty` and the private `EnvSource` (`vendored.md` 29).
+  - Gates green, including `check-windows`, `check-macos` and `fuzz-replay`. R1, R4 and the
+    Windows half of R5 and R6 run on the Windows CI job only.

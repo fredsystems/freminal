@@ -379,3 +379,149 @@ impl std::future::Future for WinChild {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::Future;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::AtomicUsize;
+    use std::task::Wake;
+    use std::time::{Duration, Instant};
+
+    /// A waker that counts how many times it is woken.
+    #[derive(Default)]
+    struct CountingWake(AtomicUsize);
+
+    impl CountingWake {
+        fn count(&self) -> usize {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Wake for CountingWake {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn counting_waker() -> (Arc<CountingWake>, Waker) {
+        let counter = Arc::new(CountingWake::default());
+        let waker = Waker::from(Arc::clone(&counter));
+        (counter, waker)
+    }
+
+    /// A waker that unparks the thread it was made on.
+    struct UnparkWake(std::thread::Thread);
+
+    impl Wake for UnparkWake {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    /// Wraps a spawned child in a `WinChild` around a duplicate of its handle.
+    fn win_child(child: &std::process::Child, waiter: Arc<ProcessWaiter>) -> WinChild {
+        WinChild {
+            proc: Mutex::new(OwnedHandle::dup(child).unwrap()),
+            waiter,
+        }
+    }
+
+    #[test]
+    fn a_newer_waker_replaces_the_stored_one() {
+        let waiter = ProcessWaiter::default();
+        let (first, first_waker) = counting_waker();
+        let (second, second_waker) = counting_waker();
+        waiter.register(&first_waker).unwrap();
+        waiter.register(&second_waker).unwrap();
+
+        waiter.finish(None);
+
+        assert_eq!(first.count(), 0);
+        assert_eq!(second.count(), 1);
+    }
+
+    #[test]
+    fn registering_the_same_waker_twice_wakes_it_once() {
+        let waiter = ProcessWaiter::default();
+        let (counter, waker) = counting_waker();
+        let same_task = waker.clone();
+        waiter.register(&same_task).unwrap();
+        waiter.register(&waker).unwrap();
+
+        waiter.finish(None);
+
+        assert_eq!(counter.count(), 1);
+    }
+
+    #[test]
+    fn a_recorded_failure_keeps_its_kind_and_message() {
+        let waiter = ProcessWaiter::default();
+        assert!(waiter.outcome().unwrap().is_none());
+
+        waiter.finish(Some(IoError::new(ErrorKind::TimedOut, "wait went wrong")));
+
+        match waiter.outcome().unwrap() {
+            Some(WaitEnd::Failed(err)) => {
+                assert_eq!(err.kind(), ErrorKind::TimedOut);
+                assert_eq!(err.to_string(), "wait went wrong");
+            }
+            _ => panic!("expected a recorded failure"),
+        }
+    }
+
+    #[test]
+    fn a_recorded_failure_is_reported_without_a_new_waiter() {
+        let mut child = Command::new("cmd")
+            .args(["/C", "ping", "-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let waiter = Arc::new(ProcessWaiter::default());
+        waiter.spawned.store(true, Ordering::SeqCst);
+        waiter.finish(Some(IoError::other("the wait failed")));
+        let mut win = win_child(&child, waiter);
+
+        let (counter, waker) = counting_waker();
+        let polled = Pin::new(&mut win).poll(&mut Context::from_waker(&waker));
+
+        let reported = matches!(polled, Poll::Ready(Err(_)));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(
+            reported,
+            "the failure should end the future, not leave it pending"
+        );
+        assert_eq!(counter.count(), 0);
+    }
+
+    #[test]
+    fn a_process_that_exits_with_the_still_active_code_completes() {
+        let mut child = Command::new("cmd")
+            .args(["/C", "exit", "259"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut win = win_child(&child, Arc::default());
+        let waker = Waker::from(Arc::new(UnparkWake(std::thread::current())));
+        let mut cx = Context::from_waker(&waker);
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let status = loop {
+            if let Poll::Ready(result) = Pin::new(&mut win).poll(&mut cx) {
+                break result;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the future never completed for an exit code of 259"
+            );
+            std::thread::park_timeout(Duration::from_millis(100));
+        };
+
+        child.wait().unwrap();
+        assert_eq!(status.unwrap().exit_code(), 259);
+    }
+}

@@ -6846,8 +6846,11 @@ mod platform_directory_tests {
         let _lock = super::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let roaming = PathBuf::from(std::env::var_os("APPDATA").expect("APPDATA is set"));
-        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA is set"));
+        // The expected bases come from `dirs`, which asks the Known Folder
+        // API as the production paths do; `%APPDATA%` and `%LOCALAPPDATA%`
+        // can be redirected independently of the folders.
+        let roaming = dirs::data_dir().expect("the roaming known folder resolves");
+        let local = dirs::data_local_dir().expect("the local known folder resolves");
         let freminal = roaming.join("Freminal");
 
         assert_eq!(user_config_path(), Some(freminal.join("config.toml")));

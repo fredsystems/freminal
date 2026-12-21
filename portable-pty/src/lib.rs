@@ -46,7 +46,7 @@ use std::io::Result as IoResult;
 use std::os::windows::prelude::{AsRawHandle, RawHandle};
 
 pub mod cmdbuilder;
-pub use cmdbuilder::CommandBuilder;
+pub use cmdbuilder::{CommandBuilder, ControllingTty};
 
 #[cfg(unix)]
 pub mod unix;

@@ -394,6 +394,15 @@ pub struct FileDescriptor {
     handle: OwnedHandle,
 }
 
+/// Whether reads and writes on a descriptor wait for data or return at once.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum BlockingMode {
+    /// Reads and writes wait until they can make progress.
+    Blocking,
+    /// Reads and writes that cannot make progress fail with `WouldBlock`.
+    NonBlocking,
+}
+
 /// Names one of the process's standard streams.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum StdioDescriptor {
@@ -485,8 +494,8 @@ impl FileDescriptor {
     ///
     /// Returns an error if the operating system rejects the mode change, or,
     /// on Windows, if the descriptor is not a socket.
-    pub fn set_non_blocking(&mut self, non_blocking: bool) -> Result<()> {
-        self.set_non_blocking_impl(non_blocking)
+    pub fn set_non_blocking(&mut self, mode: BlockingMode) -> Result<()> {
+        self.set_non_blocking_impl(mode)
     }
 
     /// Attempt to redirect stdio to the underlying handle and return

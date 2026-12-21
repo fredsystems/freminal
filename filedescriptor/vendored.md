@@ -115,3 +115,9 @@ import.
     returned as `Error::Poll`, like the non-macOS unix `poll_impl`, instead of `Error::Io`, so
     a caller matches one error variant for a failed poll on every unix (`portable-pty`'s
     serial reader retries an interrupted poll by matching it).
+18. `lib.rs`, `unix.rs`, `windows.rs` — public API change, carried by this copy's 0.9.0:
+    `FileDescriptor::set_non_blocking` takes the new exported enum
+    `BlockingMode { Blocking, NonBlocking }` instead of a `bool`; the native flag is chosen
+    only at the `FIONBIO` call. Behaviour is unchanged. `redirect_stdio_impl` on unix now
+    delegates to a private function that takes the step clearing close-on-exec as a parameter,
+    so a test can reach the rollback of item 13; the public behaviour is the same.

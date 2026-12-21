@@ -160,3 +160,28 @@
     itself (freminal sends `SIGHUP` to it and the terminal's foreground process
     group). Same approach as WezTerm PR #8490
     (<https://github.com/wezterm/wezterm/pull/8490>); written independently.
+27. `cmdbuilder.rs` — `merge_path_units` (item 22) splits `PATH` at a `;` only outside double
+    quotes, toggling on every `"` the way `std::env::split_paths` does on Windows, which
+    `search_path` uses. Each entry is kept verbatim, quotes included, and is compared with its
+    quotes removed, so `"C:\Tools"` and `C:\Tools` are one directory (the first form seen is
+    kept); an entry empty once its quotes are removed is dropped. A caller can now observe: a
+    `PATH` of `"C:\A;X";"C:\B;X"` survives the merge with both directories, where it used to be
+    cut at the `;` inside the quotes into fragments that the dedup then partly dropped. WezTerm
+    PR #8200 splits on every `;`, so it has the same defect; this is freminal's own fix.
+28. `cmdbuilder.rs` — the Windows `search_path` (item 21) tries the exact name before the
+    appended `PATHEXT` extensions when the name's final extension (`Path::extension`) is itself
+    a `PATHEXT` entry, compared case-insensitively; otherwise the order is unchanged
+    (extensions, then the bare name), so `pip3.12` still finds `pip3.12.exe`. The decision is
+    the pure helper `has_pathext_extension`. `CreateProcessW` and `SearchPathW` add an
+    extension only to a name that has none, so `tool.exe` is that file. A caller can now
+    observe: `tool.exe` resolves to `tool.exe`, not `tool.exe.exe` when both exist, and
+    `grunt.cmd` to `grunt.cmd`, not `grunt.cmd.exe`. The reason for extensions first
+    (an extensionless script beside `name.cmd`) does not apply to such a name. WezTerm
+    PR #8284 has the extensions-first order for every name; this is freminal's own fix.
+29. `cmdbuilder.rs`, `unix.rs`, `lib.rs` — public API change, carried by this copy's 0.10.0:
+    `CommandBuilder::set_controlling_tty` and `get_controlling_tty` take and return the new
+    exported enum `ControllingTty { Acquire, Skip }` (default `Acquire`, the old `true`)
+    instead of a `bool`, with serde derives under the same `serde` feature as the builder. The
+    private `EnvEntry::is_from_base_env: bool` became `source: EnvSource` (`BaseEnv`,
+    `Explicit`); its serialized form changes with it, which only matters to a caller that
+    persists a serialized `CommandBuilder`. Behaviour is unchanged.

@@ -1,7 +1,7 @@
 use crate::{
-    AsRawFileDescriptor, AsRawSocketDescriptor, Error, FileDescriptor, FromRawFileDescriptor,
-    FromRawSocketDescriptor, HandleType, IntoRawFileDescriptor, IntoRawSocketDescriptor,
-    OwnedHandle, Pipe, Result, StdioDescriptor,
+    AsRawFileDescriptor, AsRawSocketDescriptor, BlockingMode, Error, FileDescriptor,
+    FromRawFileDescriptor, FromRawSocketDescriptor, HandleType, IntoRawFileDescriptor,
+    IntoRawSocketDescriptor, OwnedHandle, Pipe, Result, StdioDescriptor,
 };
 use conv2::ValueFrom;
 use std::os::unix::prelude::*;
@@ -345,8 +345,11 @@ impl FileDescriptor {
     }
 
     #[inline]
-    pub(crate) fn set_non_blocking_impl(&mut self, non_blocking: bool) -> Result<()> {
-        let on = libc::c_int::from(non_blocking);
+    pub(crate) fn set_non_blocking_impl(&mut self, mode: BlockingMode) -> Result<()> {
+        let on: libc::c_int = match mode {
+            BlockingMode::Blocking => 0,
+            BlockingMode::NonBlocking => 1,
+        };
         // SAFETY: `self.handle` is an open descriptor owned by `self`, and
         // `FIONBIO` reads one `c_int` through the pointer, which refers to the
         // live local `on`.
@@ -410,6 +413,18 @@ impl FileDescriptor {
         f: &F,
         stdio: StdioDescriptor,
     ) -> Result<Self> {
+        Self::redirect_stdio_with(f, stdio, Self::no_cloexec)
+    }
+
+    /// The body of `redirect_stdio_impl`, with the step that clears
+    /// close-on-exec on the redirected descriptor passed in. That step cannot
+    /// be made to fail on a descriptor `dup2` has just installed, so a test
+    /// injects a failing one to reach the rollback.
+    fn redirect_stdio_with<F: AsRawFileDescriptor>(
+        f: &F,
+        stdio: StdioDescriptor,
+        clear_cloexec: impl Fn(RawFd) -> Result<()>,
+    ) -> Result<Self> {
         let std_descriptor = match stdio {
             StdioDescriptor::Stdin => libc::STDIN_FILENO,
             StdioDescriptor::Stdout => libc::STDOUT_FILENO,
@@ -429,11 +444,13 @@ impl FileDescriptor {
         // replace, and the stream it held is still reachable through
         // `std_original`, which the caller gets back.
         let _ = unsafe { Self::dup2(f, std_descriptor) }?.into_raw_fd();
-        if let Err(err) = Self::no_cloexec(std_descriptor) {
+        if let Err(err) = clear_cloexec(std_descriptor) {
             // The process is left as it was: put the original stream back
             // and re-clear close-on-exec, which `dup2` set. Both steps are
             // best effort because there is no further fallback; the error
-            // from `no_cloexec` is the one reported.
+            // from the first clear is the one reported. The re-clear is the
+            // real step, not the injected one, so the restored original is
+            // left inheritable exactly as it was found.
             //
             // SAFETY: as above; `std_original` is open and owned by this
             // function, and `std_descriptor` is the number being restored.
@@ -811,10 +828,81 @@ mod tests {
         assert!(matches!(err, Error::Dup { fd: f, .. } if f == i64::from(fd)));
     }
 
+    /// Serialises the tests that replace descriptor 0: the descriptor table is
+    /// shared by every test thread in the process.
+    static STDIN_REDIRECT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Which file a descriptor refers to.
+    fn identity(fd: RawFd) -> (libc::dev_t, libc::ino_t) {
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `fstat` writes a whole `stat` through the pointer, which
+        // refers to live uninitialised storage of that type.
+        let res = unsafe { libc::fstat(fd, st.as_mut_ptr()) };
+        assert_eq!(res, 0, "fstat({fd}) failed");
+        // SAFETY: `fstat` returned 0, so it initialised the whole structure.
+        let st = unsafe { st.assume_init() };
+        (st.st_dev, st.st_ino)
+    }
+
+    fn has_cloexec(fd: RawFd) -> bool {
+        // SAFETY: `F_GETFD` takes no pointer arguments and only reads `fd`.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert_ne!(flags, -1, "F_GETFD({fd}) failed");
+        flags & libc::FD_CLOEXEC != 0
+    }
+
+    #[test]
+    fn redirect_stdio_rolls_back_when_clearing_close_on_exec_fails() {
+        let _guard = STDIN_REDIRECT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = identity(libc::STDIN_FILENO);
+        let pipe = Pipe::new().unwrap();
+        assert_ne!(identity(pipe.read.as_raw_fd()), before);
+
+        let err = FileDescriptor::redirect_stdio_with(&pipe.read, StdioDescriptor::Stdin, |_| {
+            Err(Error::Cloexec(std::io::Error::other("injected failure")))
+        })
+        .unwrap_err();
+
+        assert!(matches!(err, Error::Cloexec(_)), "got {err:?}");
+        assert_eq!(identity(libc::STDIN_FILENO), before);
+        assert!(!has_cloexec(libc::STDIN_FILENO));
+    }
+
+    #[test]
+    fn redirect_stdio_installs_the_stream_and_hands_back_the_original() {
+        let _guard = STDIN_REDIRECT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = identity(libc::STDIN_FILENO);
+        let pipe = Pipe::new().unwrap();
+        let pipe_identity = identity(pipe.read.as_raw_fd());
+        assert_ne!(pipe_identity, before);
+
+        let original =
+            FileDescriptor::redirect_stdio_impl(&pipe.read, StdioDescriptor::Stdin).unwrap();
+        let during = (
+            identity(libc::STDIN_FILENO),
+            has_cloexec(libc::STDIN_FILENO),
+        );
+        // Put stdin back before asserting, so a failure does not leave the
+        // process reading from the pipe.
+        let restored = FileDescriptor::redirect_stdio_impl(&original, StdioDescriptor::Stdin);
+        let after = (
+            identity(libc::STDIN_FILENO),
+            has_cloexec(libc::STDIN_FILENO),
+        );
+
+        assert_eq!(during, (pipe_identity, false));
+        assert!(restored.is_ok());
+        assert_eq!(after, (before, false));
+    }
+
     #[test]
     fn set_non_blocking_makes_an_empty_read_would_block() {
         let (mut a, _b) = socketpair_impl().unwrap();
-        a.set_non_blocking(true).unwrap();
+        a.set_non_blocking(BlockingMode::NonBlocking).unwrap();
         let mut buf = [0_u8; 1];
         let err = a.read(&mut buf).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::WouldBlock);

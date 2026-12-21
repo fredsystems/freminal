@@ -1,7 +1,8 @@
 use crate::{
-    AsRawFileDescriptor, AsRawSocketDescriptor, Error, FileDescriptor, FromRawFileDescriptor,
-    FromRawSocketDescriptor, HandleType, IntoRawFileDescriptor, IntoRawSocketDescriptor,
-    OwnedHandle, Pipe, Result, StdioDescriptor, clamp_len_i32, clamp_len_u32,
+    AsRawFileDescriptor, AsRawSocketDescriptor, BlockingMode, Error, FileDescriptor,
+    FromRawFileDescriptor, FromRawSocketDescriptor, HandleType, IntoRawFileDescriptor,
+    IntoRawSocketDescriptor, OwnedHandle, Pipe, Result, StdioDescriptor, clamp_len_i32,
+    clamp_len_u32,
 };
 use conv2::ValueFrom;
 use std::io::{self, Error as IoError};
@@ -318,12 +319,15 @@ impl FileDescriptor {
     }
 
     #[inline]
-    pub(crate) fn set_non_blocking_impl(&mut self, non_blocking: bool) -> Result<()> {
+    pub(crate) fn set_non_blocking_impl(&mut self, mode: BlockingMode) -> Result<()> {
         if !self.handle.is_socket_handle() {
             return Err(Error::OnlySocketsNonBlocking);
         }
 
-        let mut on = u32::from(non_blocking);
+        let mut on = match mode {
+            BlockingMode::Blocking => 0_u32,
+            BlockingMode::NonBlocking => 1_u32,
+        };
         // SAFETY: the descriptor was just confirmed to be a socket, and
         // `argp` points at the live local `on`, which `FIONBIO` reads.
         let res = unsafe { ioctlsocket(self.as_socket_descriptor(), FIONBIO, &raw mut on) };

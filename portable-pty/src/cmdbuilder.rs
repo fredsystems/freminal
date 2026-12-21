@@ -10,13 +10,39 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Component;
 use std::path::Path;
 
+/// Where an environment variable came from.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+enum EnvSource {
+    /// Inherited from the base environment.
+    BaseEnv,
+    /// Set explicitly by the caller.
+    Explicit,
+}
+
+/// Whether the pty becomes the child's controlling terminal.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum ControllingTty {
+    /// Make the pty the child's controlling terminal. This is usually what
+    /// you want.
+    #[default]
+    Acquire,
+    /// Leave the child without the pty as its controlling terminal, which may
+    /// be needed when crossing container boundaries (eg: flatpak) to work
+    /// around issues like:
+    /// <https://github.com/flatpak/flatpak/issues/3697>
+    /// <https://github.com/flatpak/flatpak/issues/3285>
+    Skip,
+}
+
 /// Used to deal with Windows having case-insensitive environment variables.
 #[derive(Clone, Debug, PartialEq, PartialOrd)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 struct EnvEntry {
-    /// Whether or not this environment variable came from the base environment,
-    /// as opposed to having been explicitly set by the caller.
-    is_from_base_env: bool,
+    /// Whether this environment variable came from the base environment, as
+    /// opposed to having been explicitly set by the caller.
+    source: EnvSource,
 
     /// For case-insensitive platforms, the environment variable key in its preferred casing.
     preferred_key: OsString,
@@ -76,7 +102,7 @@ fn get_base_env() -> BTreeMap<OsString, EnvEntry> {
             (
                 EnvEntry::map_key(key.clone()),
                 EnvEntry {
-                    is_from_base_env: true,
+                    source: EnvSource::BaseEnv,
                     preferred_key: key,
                     value,
                 },
@@ -92,7 +118,7 @@ fn get_base_env() -> BTreeMap<OsString, EnvEntry> {
             env.insert(
                 EnvEntry::map_key("SHELL".into()),
                 EnvEntry {
-                    is_from_base_env: true,
+                    source: EnvSource::BaseEnv,
                     preferred_key: "SHELL".into(),
                     value: get_shell().into(),
                 },
@@ -185,7 +211,7 @@ fn add_windows_registry_env(env: &mut BTreeMap<OsString, EnvEntry>) {
                     env.insert(
                         EnvEntry::map_key(name.clone().into()),
                         EnvEntry {
-                            is_from_base_env: true,
+                            source: EnvSource::BaseEnv,
                             preferred_key: name.into(),
                             value,
                         },
@@ -212,7 +238,7 @@ fn add_windows_registry_env(env: &mut BTreeMap<OsString, EnvEntry>) {
                     env.insert(
                         EnvEntry::map_key(name.clone().into()),
                         EnvEntry {
-                            is_from_base_env: true,
+                            source: EnvSource::BaseEnv,
                             preferred_key: name.into(),
                             value,
                         },
@@ -234,7 +260,7 @@ fn add_windows_registry_env(env: &mut BTreeMap<OsString, EnvEntry>) {
         env.insert(
             EnvEntry::map_key("PATH".into()),
             EnvEntry {
-                is_from_base_env: true,
+                source: EnvSource::BaseEnv,
                 preferred_key: inherited_path
                     .map_or_else(|| OsString::from("Path"), |entry| entry.preferred_key),
                 value: OsString::from_wide(&value),
@@ -243,29 +269,62 @@ fn add_windows_registry_env(env: &mut BTreeMap<OsString, EnvEntry>) {
     }
 }
 
+/// Splits a Windows search path into its entries at every `;` outside double
+/// quotes, as `std::env::split_paths` does: a `"` toggles the quoted state and
+/// stays in the entry, so `"C:\A;X";C:\B` is two entries and the first keeps
+/// its quotes and its `;`.
+#[cfg(any(windows, test))]
+fn split_path_units(units: &[u16]) -> Vec<&[u16]> {
+    let separator = u16::from(b';');
+    let quote = u16::from(b'"');
+    let mut entries = Vec::new();
+    let mut start = 0;
+    let mut quoted = false;
+    for (index, unit) in units.iter().enumerate() {
+        if *unit == quote {
+            quoted = !quoted;
+        } else if *unit == separator && !quoted {
+            entries.push(&units[start..index]);
+            start = index + 1;
+        }
+    }
+    entries.push(&units[start..]);
+    entries
+}
+
 /// Join the `;`-separated entries of `first` and then `second` into one
 /// search path, dropping empty entries and any entry already seen, compared
 /// case-insensitively. Entries keep the casing they were first seen with.
-/// Works on UTF-16 code units, the form Windows stores paths in, so it needs
-/// no lossy conversion.
+/// A `;` inside double quotes does not separate entries, matching
+/// `std::env::split_paths`, which `search_path` uses. Entries are kept
+/// verbatim, quotes included, but compared with the quotes removed, so
+/// `"C:\Tools"` and `C:\Tools` are one directory; an entry that is empty once
+/// its quotes are removed is dropped. Works on UTF-16 code units, the form
+/// Windows stores paths in, so it needs no lossy conversion.
 #[cfg(any(windows, test))]
 fn merge_path_units(first: Option<&[u16]>, second: &[u16]) -> Vec<u16> {
     let separator = u16::from(b';');
+    let quote = u16::from(b'"');
     let mut seen = std::collections::HashSet::new();
     let mut result: Vec<u16> = Vec::new();
     for entry in first
         .into_iter()
         .chain(std::iter::once(second))
-        .flat_map(|units| units.split(|unit| *unit == separator))
+        .flat_map(split_path_units)
     {
-        if entry.is_empty() {
+        let unquoted: Vec<u16> = entry
+            .iter()
+            .copied()
+            .filter(|unit| *unit != quote)
+            .collect();
+        if unquoted.is_empty() {
             continue;
         }
         // Malformed entries fold ASCII only, so distinct ones never collapse
         // to the same replacement character.
-        let key: Vec<u16> = String::from_utf16(entry).map_or_else(
+        let key: Vec<u16> = String::from_utf16(&unquoted).map_or_else(
             |_| {
-                entry
+                unquoted
                     .iter()
                     .map(|unit| {
                         if (u16::from(b'A')..=u16::from(b'Z')).contains(unit) {
@@ -298,7 +357,7 @@ pub struct CommandBuilder {
     cwd: Option<OsString>,
     #[cfg(unix)]
     pub(crate) umask: Option<libc::mode_t>,
-    controlling_tty: bool,
+    controlling_tty: ControllingTty,
 }
 
 impl CommandBuilder {
@@ -311,7 +370,7 @@ impl CommandBuilder {
             cwd: None,
             #[cfg(unix)]
             umask: None,
-            controlling_tty: true,
+            controlling_tty: ControllingTty::Acquire,
         }
     }
 
@@ -324,22 +383,19 @@ impl CommandBuilder {
             cwd: None,
             #[cfg(unix)]
             umask: None,
-            controlling_tty: true,
+            controlling_tty: ControllingTty::Acquire,
         }
     }
 
-    /// Set whether we should set the pty as the controlling terminal.
-    /// The default is true, which is usually what you want, but you
-    /// may need to set this to false if you are crossing container
-    /// boundaries (eg: flatpak) to workaround issues like:
-    /// <https://github.com/flatpak/flatpak/issues/3697>
-    /// <https://github.com/flatpak/flatpak/issues/3285>
-    pub const fn set_controlling_tty(&mut self, controlling_tty: bool) {
+    /// Set whether the pty becomes the child's controlling terminal.
+    /// The default is [`ControllingTty::Acquire`], which is usually what you
+    /// want; see [`ControllingTty::Skip`] for when it is not.
+    pub const fn set_controlling_tty(&mut self, controlling_tty: ControllingTty) {
         self.controlling_tty = controlling_tty;
     }
 
     #[must_use]
-    pub const fn get_controlling_tty(&self) -> bool {
+    pub const fn get_controlling_tty(&self) -> ControllingTty {
         self.controlling_tty
     }
 
@@ -353,7 +409,7 @@ impl CommandBuilder {
             cwd: None,
             #[cfg(unix)]
             umask: None,
-            controlling_tty: true,
+            controlling_tty: ControllingTty::Acquire,
         }
     }
 
@@ -438,7 +494,7 @@ impl CommandBuilder {
         self.envs.insert(
             EnvEntry::map_key(key.clone()),
             EnvEntry {
-                is_from_base_env: false,
+                source: EnvSource::Explicit,
                 preferred_key: key,
                 value,
             },
@@ -464,7 +520,7 @@ impl CommandBuilder {
         let key = key.as_ref().into();
         self.envs.get(&EnvEntry::map_key(key)).map(
             |EnvEntry {
-                 is_from_base_env: _,
+                 source: _,
                  preferred_key: _,
                  value,
              }| value.as_os_str(),
@@ -493,13 +549,12 @@ impl CommandBuilder {
     pub fn iter_extra_env_as_str(&self) -> impl Iterator<Item = (&str, &str)> {
         self.envs.values().filter_map(
             |EnvEntry {
-                 is_from_base_env,
+                 source,
                  preferred_key,
                  value,
-             }| {
-                if *is_from_base_env {
-                    None
-                } else {
+             }| match source {
+                EnvSource::BaseEnv => None,
+                EnvSource::Explicit => {
                     let key = preferred_key.to_str()?;
                     let value = value.to_str()?;
                     Some((key, value))
@@ -672,7 +727,7 @@ impl CommandBuilder {
         cmd.env("SHELL", shell);
         cmd.envs(self.envs.values().map(
             |EnvEntry {
-                 is_from_base_env: _,
+                 source: _,
                  preferred_key,
                  value,
              }| (preferred_key.as_os_str(), value.as_os_str()),
@@ -752,6 +807,19 @@ fn pathext_extensions(pathext: &OsStr) -> Vec<String> {
         .collect()
 }
 
+/// Whether the final extension of `exe` is one of `extensions` (as produced by
+/// [`pathext_extensions`], each with its leading `.`), compared
+/// case-insensitively. `pip3.12` has the extension `.12`, which is no
+/// `PATHEXT` entry; `tool.exe` and `grunt.CMD` have one.
+#[cfg(any(windows, test))]
+fn has_pathext_extension(exe: &OsStr, extensions: &[String]) -> bool {
+    let Some(extension) = Path::new(exe).extension() else {
+        return false;
+    };
+    let dotted = format!(".{}", extension.to_string_lossy()).to_lowercase();
+    extensions.iter().any(|ext| ext.to_lowercase() == dotted)
+}
+
 #[cfg(windows)]
 impl CommandBuilder {
     fn search_path(&self, exe: &OsStr) -> OsString {
@@ -760,9 +828,19 @@ impl CommandBuilder {
                 self.get_env("PATHEXT")
                     .unwrap_or_else(|| OsStr::new(".EXE")),
             );
+            // CreateProcessW and SearchPathW add an extension only to a name
+            // that has none, so a name already ending in a `PATHEXT` entry is
+            // that file: `tool.exe` must not become `tool.exe.exe`.
+            let exact_first = has_pathext_extension(exe, &extensions);
             for dir in std::env::split_paths(&path) {
-                // Extensions come first: a package manager can leave an
-                // extensionless shell script next to `name.cmd`, and
+                // Directories never qualify, for either form of the name.
+                let exact = dir.join(exe);
+                if exact_first && exact.is_file() {
+                    return exact.into_os_string();
+                }
+
+                // Otherwise extensions come first: a package manager can
+                // leave an extensionless shell script next to `name.cmd`, and
                 // CreateProcessW cannot run the script. Each extension is
                 // appended to the whole name rather than replacing an
                 // existing one, so `pip3.12` finds `pip3.12.exe`, not
@@ -776,10 +854,9 @@ impl CommandBuilder {
                     }
                 }
 
-                // Then exactly the user's string; directories never qualify.
-                let candidate = dir.join(exe);
-                if candidate.is_file() {
-                    return candidate.into_os_string();
+                // Then exactly the user's string.
+                if !exact_first && exact.is_file() {
+                    return exact.into_os_string();
                 }
             }
         }
@@ -821,7 +898,7 @@ impl CommandBuilder {
         let mut block = vec![];
 
         for EnvEntry {
-            is_from_base_env: _,
+            source: _,
             preferred_key,
             value,
         } in self.envs.values()
@@ -1088,6 +1165,7 @@ mod tests {
     fn search_path_keeps_an_explicit_extension() {
         let dir = freminal_common::test_temp::tempdir().unwrap();
         std::fs::write(dir.path().join("grunt.cmd"), "").unwrap();
+        std::fs::write(dir.path().join("grunt.cmd.exe"), "").unwrap();
         let found = search_in(dir.path(), ".COM;.EXE;.BAT;.CMD", "grunt.cmd");
         assert_eq!(found, dir.path().join("grunt.cmd").into_os_string());
     }
@@ -1206,5 +1284,91 @@ mod tests {
             merge_path_units(Some(&units(r"C:\Ärger")), &units(r"c:\ärger")),
             units(r"C:\Ärger")
         );
+    }
+
+    #[test]
+    fn merge_path_keeps_a_semicolon_inside_quotes() {
+        let first = units(r#""C:\A;X";"C:\B;X""#);
+        assert_eq!(merge_path_units(Some(&first), &[]), first);
+        assert_eq!(
+            merge_path_units(Some(&units(r#""C:\A;X""#)), &units(r#""C:\B;X""#)),
+            first
+        );
+        // Both halves of a quoted entry are not mistaken for entries of
+        // their own: `X"` would otherwise be a duplicate of itself.
+        assert_eq!(
+            merge_path_units(None, &units(r#""C:\A;X";"C:\B;X";D:\Z"#)),
+            units(r#""C:\A;X";"C:\B;X";D:\Z"#)
+        );
+    }
+
+    #[test]
+    fn merge_path_compares_entries_without_their_quotes() {
+        assert_eq!(
+            merge_path_units(Some(&units(r#""C:\Tools""#)), &units(r"C:\Tools")),
+            units(r#""C:\Tools""#)
+        );
+        assert_eq!(
+            merge_path_units(Some(&units(r"C:\Tools")), &units(r#""c:\tools""#)),
+            units(r"C:\Tools")
+        );
+    }
+
+    #[test]
+    fn merge_path_drops_an_entry_that_is_only_quotes() {
+        assert_eq!(
+            merge_path_units(Some(&units(r#"C:\A;"";""#)), &units(r"D:\B")),
+            units(r"C:\A;D:\B")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn merged_path_splits_back_into_the_same_directories() {
+        use std::os::windows::ffi::OsStringExt;
+        let merged = merge_path_units(None, &units(r#""C:\A;X";"C:\B;X""#));
+        let value = OsString::from_wide(&merged);
+        let dirs: Vec<_> = std::env::split_paths(&value).collect();
+        assert_eq!(
+            dirs,
+            [
+                std::path::PathBuf::from(r"C:\A;X"),
+                std::path::PathBuf::from(r"C:\B;X")
+            ]
+        );
+    }
+
+    fn has_ext(exe: &str, pathext: &str) -> bool {
+        has_pathext_extension(OsStr::new(exe), &exts(pathext))
+    }
+
+    #[test]
+    fn a_name_ending_in_a_pathext_entry_has_an_extension() {
+        assert!(has_ext("tool.exe", ".COM;.EXE"));
+        assert!(has_ext("grunt.CMD", ".com;.cmd"));
+        assert!(has_ext(r"C:\tools\grunt.cmd", ".CMD"));
+    }
+
+    #[test]
+    fn a_name_without_a_pathext_extension_is_not_one() {
+        assert!(!has_ext("pip3.12", ".COM;.EXE"));
+        assert!(!has_ext("grunt", ".COM;.EXE;.CMD"));
+        assert!(!has_ext("tool.exe", ""));
+        assert!(!has_ext(".exe", ".EXE"));
+        assert!(!has_ext("tool.", ".EXE"));
+    }
+
+    #[test]
+    fn only_the_final_extension_counts() {
+        assert!(has_ext("grunt.cmd.exe", ".EXE"));
+        assert!(!has_ext("grunt.cmd.exe", ".CMD"));
+    }
+
+    #[test]
+    fn controlling_tty_defaults_to_acquire_and_can_be_skipped() {
+        let mut cmd = CommandBuilder::new("dummy");
+        assert_eq!(cmd.get_controlling_tty(), ControllingTty::Acquire);
+        cmd.set_controlling_tty(ControllingTty::Skip);
+        assert_eq!(cmd.get_controlling_tty(), ControllingTty::Skip);
     }
 }

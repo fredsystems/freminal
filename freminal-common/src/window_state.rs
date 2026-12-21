@@ -405,7 +405,9 @@ mod tests {
         let _lock = crate::config::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let roaming = PathBuf::from(std::env::var_os("APPDATA").expect("APPDATA is set"));
+        // `dirs` asks the Known Folder API for the roaming folder, as the
+        // production path does; `%APPDATA%` can be redirected independently.
+        let roaming = dirs::data_dir().expect("the roaming known folder resolves");
         assert_eq!(
             window_state_path(),
             Some(roaming.join("Freminal").join("window_state.toml"))
