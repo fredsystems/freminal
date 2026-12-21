@@ -20,6 +20,8 @@ Task 202 (kitty file transmission consent) was added on 2026-12-20 by the mainta
 Task 203 (triple-click line selection on wide words) was added on 2026-12-20 by the maintainer.
 Task 196 (OSC parser bulk terminator scan) was added on 2026-12-20 from Task 102's transfer
 benchmark (cleanup entry 102.C35).
+Task 207 (wide-glyph integrity across buffer operations) was added on 2026-12-20 by the
+maintainer from Task 195's `multicell_ops` findings (cleanup entry 195.C6, question 195.Q3).
 Every task is an enriched stub, decomposed at activation.
 
 ## Tasks
@@ -39,6 +41,7 @@ Every task is an enriched stub, decomposed at activation.
 | 201 | Program-Status Attention                  | v0.13.4   | M     | Stub      | 76, 186                            |
 | 202 | Kitty File Transmission Consent           | v0.13.4   | M     | Stub      | 133, 146, 148, 187                 |
 | 203 | Triple-Click Line Selection on Wide Words | v0.13.4   | S     | Stub      | 104                                |
+| 207 | Wide-Glyph Integrity Across Buffer Ops    | v0.13.4   | L     | Stub      | 104, 195                           |
 | 190 | Kitty 1.0 Input Protocols                 | v0.13.4   | L     | Tentative | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative | kitty 1.0; 105, 135                |
@@ -455,6 +458,17 @@ the same thread and process behind.
   returns without storing `reader_shutdown`, so a background job still writing makes the
   reader's send fail as `Anomalous` (an `error!` log) instead of draining. Store it before both
   Close-policy returns; test with a child that exits while a background job keeps writing.
+- Also fix 197.C3 (`PLAN_VERSION_130_3.md`, moved here by the maintainer on 2026-12-20). *Surface:*
+  Task 197's 197.C1 fix. *Impact:* nix offers `waitid` with `WNOWAIT` only on Linux, Android
+  and FreeBSD, so on macOS the child-watcher still reaps before it takes the teardown lock, and
+  a pane closing in that instant can signal a pid that was just freed (unlikely: macOS hands
+  out pids in sequence up to 99999, but the guarantee is missing). *Fix:* in
+  `wait_for_exit_without_reaping` (`io/pane_teardown.rs`), register `EVFILT_PROC` with
+  `NOTE_EXIT` on a kqueue and wait for the event (`ESRCH` on registration means the child is
+  already a zombie), then reap under the lock as on Linux; this needs nix's `event` feature in
+  `freminal-terminal-emulator/Cargo.toml`. *Verification:*
+  `an_exited_child_stays_a_zombie_until_its_reap_is_recorded` enabled on macOS, run by the
+  macOS CI job.
 
 ---
 
@@ -631,6 +645,44 @@ lands, and the press handler clears an existing selection before it counts click
 - Make the triple-click select the line, matching single-column words.
 - Change the pinning test to assert the fixed behaviour, and add tests for ordinary wide words,
   CJK, and a multicell block.
+
+---
+
+## Task 207 — Wide-Glyph Integrity Across Buffer Operations (stub, v0.13.4)
+
+**Goal.** No buffer operation leaves half of a wide glyph behind: every continuation cell
+directly follows its head and every head keeps its continuation, so what is drawn matches the
+stored cells (and selection, copy and search match the screen). Added on 2026-12-20
+(maintainer) from Task 195's question 195.Q3. Depends on Task 104 (the multicell buffer model
+the fixes must respect) and Task 195 (the `multicell_ops` target and its wide-glyph check).
+
+**Evidence (195.C6, `PLAN_VERSION_130_3.md`).** Task 195 added a wide-glyph check to the
+`multicell_ops` fuzz target (an orphan continuation, or a head without its continuation unless
+it is the row's last stored cell). Turned on, 166 of 400 deterministic noise inputs fail:
+
+- `HeadWithoutFiller` after ordinary text writes: 119 (possibly partly a check artefact; settled
+  first);
+- orphan continuations after attaching marks or selectors to a cell;
+- unlimited ICH: a head pushed into the last column keeps no continuation, and ICH on a
+  continuation leaves an orphan;
+- ECH starting on a continuation (`A中B`, ECH at column 2, leaves an orphan head), or ending
+  inside a glyph;
+- EL, ED, IL/DL and scrolls leaving orphan continuations;
+- ICH or DCH on a continuation backing up to a head that lies left of the left margin.
+
+Task 195 fixed the DECLRMM-limited ICH and DCH (195.C4, with the right-margin straddle rule
+R195.4: blank the whole glyph, both halves) and ECH under margins (195.C8); those set the
+conventions the rest should follow.
+
+**Order (decide details at activation).**
+
+1. Settle which shapes are legitimate in a stored row (trimmed trailing continuations,
+   pending-wrap at the last column, a wide glyph at the last column with autowrap off) against
+   the `Row` model and xterm's behaviour, and correct the check to that rule.
+2. Fix each operation class above, with a regression test each and its benchmark gate from
+   `freminal-bench-table` (text writes are the hottest path).
+3. Switch `multicell_ops`'s wide-glyph check from `WideGlyphRule::Skipped` to `Checked`; the
+   400-input noise set and a 300 s run must be clean.
 
 ---
 

@@ -7661,6 +7661,8 @@ Every finding is fixed or becomes a `197.CN` entry.
   macOS, run by the macOS CI job.
 - **Scheduling:** Task 199 (v0.13.4), which reworks the same teardown and may use kqueue for
   the wakeable reader on macOS as well; listed in its stub.
+- **Moved to Task 199** (maintainer, 2026-12-20): carried into the stub's scope next to 102.C42,
+  `PLAN_VERSION_130_4.md`.
 
 ### 197.C4 — Process-group number reuse between `tcgetpgrp` and `killpg`
 
@@ -8245,6 +8247,18 @@ a `195.CN` entry.
   to production behaviour or the default build, no new non-gated public API, zero cost with
   the feature off, a unit test of the accessor; no callgrind if the default build's code is
   confirmed unchanged. It feeds the work-per-pump oracle in 195.14. Implemented as 195.14a.
+- **R195.2 (maintainer, 2026-12-20), on 195.Q2: (a), follow xterm.** With DECLRMM set, ECH
+  ignores the left and right margins and erases n cells from the cursor towards the screen
+  edge (clamped to the line), wherever the cursor is. Wide-glyph integrity holds at both erase
+  edges. Fixed in this task as 195.C8.
+- **R195.3 (maintainer, 2026-12-20), on 195.Q3: a new task.** The wide-glyph sweep is Task 207,
+  "Wide-Glyph Integrity Across Buffer Operations", v0.13.4 (`PLAN_VERSION_130_4.md`). 195.C6
+  moved there; `multicell_ops` ships its wide-glyph check as `WideGlyphRule::Skipped`.
+- **R195.4 (maintainer, 2026-12-20), on 195.Q4: (a).** A wide glyph straddling the right margin
+  under ICH/DCH with DECLRMM is blanked whole, both halves, including the cell outside the
+  margin. xterm leaves an orphan there (ICH keeps the outside half, DCH blanks it and orphans the
+  head), which freminal's rows cannot hold; every orphan-free outcome changes the outside cell,
+  and xterm's own DCH and left-margin repair change it too. As committed in 195.C4.
 
 - **195.Q3 — Where the wide-glyph integrity sweep (195.C6) runs.** With a wide-glyph oracle on,
   166 of 400 `multicell_ops` noise inputs fail across ordinary text writes, attach, unlimited
@@ -8408,6 +8422,8 @@ a `195.CN` entry.
   outcome has to change the cell outside the margin. Raised as 195.Q4; the committed behaviour
   (blank the whole glyph, including the outside half, which is also what xterm's DCH does to
   that cell) stands until ruled.
+- **Ruled (maintainer, 2026-12-20): R195.4, option (a)**, the committed behaviour. No code
+  change; the `docs/vt` ICH and DCH entries describe it (195.C5).
 
 #### 195.C6 — Wide glyphs are split by many buffer operations
 
@@ -8427,6 +8443,8 @@ a `195.CN` entry.
 - **Verification:** the oracle on, the 400-input noise set and a 300 s run clean.
 - **Scheduling:** pending 195.Q3 (recommended: its own task). Until then the oracle ships as
   `WideGlyphRule::Skipped`, with the reason in the source.
+- **Moved to Task 207** (maintainer, 2026-12-20, R195.3): "Wide-Glyph Integrity Across Buffer
+  Operations", `PLAN_VERSION_130_4.md`. The check stays `Skipped` in the shipped target.
 
 #### 195.C7 — An IRM block insert can leave a block's cells inconsistent
 
@@ -8448,6 +8466,27 @@ a `195.CN` entry.
   operations. It now lets a block whose top row is in the scrollback lose its lower rows, as
   long as every row below a lost one is lost too; a block wholly on screen must still be whole.
   Reproducer `block_scrolled_into_history_then_torn`; no production change.
+
+#### 195.C8 — ECH honours the left/right margins, unlike xterm
+
+- **Surface:** the 195.C5 audit. With DECLRMM on, `Buffer::erase_chars`
+  (`freminal-buffer/src/buffer/erase.rs`) clamps the count to the right margin, and with the
+  cursor right of the right margin erases exactly one cell (an accident of
+  `saturating_sub(..) + 1`).
+- **Ruling:** R195.2. xterm's `ClearRight` (reached from `CASE_ECH` through `do_erase_char`)
+  has no margin check and erases from the cursor towards the screen edge; VT510 `ECH.html`:
+  "ECH works inside or outside the scrolling margins".
+- **Impact:** a program erasing characters with margins set sees fewer cells erased than in
+  xterm, and the right-of-margin case erases a stray single cell.
+- **Scope of fix:** `erase_chars` (n cells from the cursor, clamped to the line, margins
+  ignored), keeping wide glyphs whole at both erase edges as the existing unlimited ECH does at
+  its edges (an edge on a continuation reaches back to its head; an edge inside a glyph blanks
+  the glyph); any placement or block erase it calls widened to the same range; tests for the
+  cursor inside, left of and right of the margins, each failing before the fix; the
+  `docs/vt` ECH entry (and DECSLRM's "confines ECH" wording) with both citations; a changelog
+  fragment.
+- **Verification:** contract defaults; `cargo xtask vt check`; changelog check.
+- **Scheduling:** this task, with 195.C5.
 
 #### 195.C5 — ICH and DCH with the cursor outside the left/right margins
 
