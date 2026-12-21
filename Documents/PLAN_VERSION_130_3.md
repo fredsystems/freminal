@@ -8230,11 +8230,40 @@ dictionary, so the 5113 tokens land here rather than in 195.14.
     (`MAX_PACED_BYTES_PER_PUMP` plus one packet);
   - **work per pump as a counter: pending 195.Q1.** Until ruled, the target documents the gap.
 - **Verification:** contract defaults.
+- **Done (2026-12-20).** `fuzz/src/file_transfer_session/` (`ops`, `fixture`, `oracles`,
+  `session`): 17 op families (send and receive sessions, every `file` type, rsync with real
+  deltas up to a 64× amplified copy, zlib, `prm` with setuid/setgid/sticky, `mod`, link targets
+  of every form, signatures, garbage, finish, cancel, consent answers including stale and
+  not-asked, pumps, clock advance to idle expiry, RIS, DECSTR, a stalled writer, child exit,
+  listing limits, the signature cap, raw bytes with `5113` broken). Fixture per execution
+  under the process temp dir: `root/` (small files, a 70,000-byte file so rsync is offered,
+  a subdirectory, four symlinks inside the fixture) and `outside/`. The home precondition is
+  checked, and a denied q=2 receive probe confirms `~` resolves to `root/` before any op, so
+  the real home is never used. Fake GUI: a receive consent is denied unless every carried path
+  is inside the fixture, nothing overflows and nothing is reached through a link; receive
+  names are fixture paths and `/nonexistent-freminal-fuzz/...` only (bypassed receives skip
+  consent, so the vocabulary is what bounds them). Oracles: `outside/` and the fixture top
+  level unchanged; no setuid/setgid; no staged file and no live session after child exit; at
+  most one terminal status per session and file, with the documented silent cases exempt;
+  the session cap (on the combined count the handler exposes); every reply well framed with
+  only the kitten's keys and no path in a status; payload-free logs and window-command `Debug`
+  in four spellings; bytes per pump; work per feed and per pump within 8 MiB + 8 KiB per live
+  session and 1,024 listing steps (seeds peak at 13% of the work bound: the fixture is small by
+  design, so the oracle is live but not stressed). 29 seeds and 2 harness regressions, checked
+  by tests. Runs under the default sandbox; the required replay runs unsandboxed, which is safe
+  because seeds and regressions name only fixture paths. Host checked after the runs: `$HOME`
+  unchanged, none of the vocabulary's names anywhere outside the fuzz directory. RSS is flat
+  per execution (about 274 MB after 5,000 replays of one input); the 408 → 623 MB climb in the
+  run is corpus growth. Found: 195.C11.
 
 ### 195.15 — `file_transfer_session`: run and nightly minutes (after 195.14)
 
 - **Scope:** `fuzz/nightly-plan.txt`, the Done note.
 - **What:** the 300 s run; nightly minutes with the reason.
+- **Done (2026-12-20).** 300 s, pinned, default sandbox, from a 1,310-input corpus left by two
+  earlier runs: 18,769 execs, 62–80 exec/s, cov 10,446 → 10,849, ft 41,671 → 45,036, corpus
+  1,626, still growing; no finding. Nightly: 6 minutes, from `terminal_state` 38→34 and
+  `terminal_state_host_media` 8→6. Total 90.
 
 ### 195.16 — Publish the new seeds to the persistent corpus (after merge)
 
@@ -8543,6 +8572,26 @@ a `195.CN` entry.
   regressions; fragment `margins-scroll-cost`. Final `multicell_ops` 300 s run on the fixed code:
   97,942 execs, 321 exec/s at the end, cov 10,188 → 10,210, ft 46,979 → 48,092, corpus 4,072,
   no finding.
+
+#### 195.C11 — File-transfer types holding program-supplied paths derive `Debug`
+
+- **Surface:** the 195.14 implementer's audit of `terminal_handler/file_transfer/`. The wire
+  types redact (`SafeString`, `FtName`, `FtData`, `FtSecret`, `FtCommand`, `FtReply` have
+  manual `Debug`), but ten private types holding a `PathBuf` built from a program-supplied name
+  derive `Debug` and would print it: `Landed`, `PreparedParent`, `MadeDirectory`, `StagedFile`,
+  `StagedPath`, `Placement`, `LinkSource`, `SendTransfer`, `RsyncBasis`, `DestinationRoot`.
+  `FileTransfers`, `Session`, `SessionReplies`, `FileTable`, `Entry` and `TerminalHandler`
+  (all deriving `Debug`) print them transitively.
+- **Impact:** as 195.C1 and 195.C2: nothing formats them today (every log prints
+  `error.kind()` or a fixed code), but the payload-free rule covers `Debug`, and a future
+  `{:?}` of the handler would leak paths and names a program sent.
+- **Scope of fix:** a manual `Debug` for each listed type that prints lengths, kinds and
+  counts only (one shared helper for a redacted path if that is cleaner); a test that formats
+  a handler with a live send and receive session and finds none of the session's names or
+  fixture paths in the output.
+- **Verification:** the test fails before the fix; contract defaults. No benchmark (`Debug` is
+  off every measured path).
+- **Scheduling:** this task, after 195.14. No changelog fragment (no user-visible change).
 
 #### 195.C9 — ICH and DCH do nothing while a wrap is pending
 

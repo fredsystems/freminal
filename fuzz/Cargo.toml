@@ -8,12 +8,15 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+flate2 = "1.1.11"
 freminal-buffer = { path = "../freminal-buffer" }
 freminal-common = { path = "../freminal-common" }
 # `test-utils` exposes the pure rsync core to `rsync_delta` and `log_capture`
 # to `kitty_clipboard_session`.
 freminal-terminal-emulator = { path = "../freminal-terminal-emulator", features = ["test-utils"] }
 libfuzzer-sys = "0.4.13"
+# The bypass password's hash, which `file_transfer_session` builds as a client does.
+sha2 = "0.11.3"
 
 # Keep this crate out of the root workspace: it needs a nightly toolchain and
 # sanitizer flags that must never leak into the normal build. The root
@@ -44,6 +47,13 @@ bench = false
 [[bin]]
 name = "terminal_state_host_media"
 path = "fuzz_targets/terminal_state_host_media.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "file_transfer_session"
+path = "fuzz_targets/file_transfer_session.rs"
 test = false
 doc = false
 bench = false

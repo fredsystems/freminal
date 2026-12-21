@@ -463,10 +463,12 @@ dependencies = [
 name = "freminal-fuzz"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "freminal-buffer",
  "freminal-common",
  "freminal-terminal-emulator",
  "libfuzzer-sys",
+ "sha2",
 ]
 
 [[package]]

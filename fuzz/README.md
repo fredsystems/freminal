@@ -41,6 +41,7 @@ FFI code reached).
 | `osc99_parse`               | `parse_osc_99` (kitty notifications); input is split at the first `;` into metadata and payload.                                                                                                                                                                      | No invariant.                                                                                                                                                                                                                           |
 | `kitty_clipboard_parse`     | `parse_kitty_clipboard` (kitty clipboard, OSC 5522): metadata split at the first `;`, `key=value` keys, strict base64 in `mime`, `name` and `pw`, `id` sanitising.                                                                                                    | `Debug` output stays bounded; `id` stays within its character set and cap; the payload is a suffix of the input; decoded values are never longer than the input.                                                                        |
 | `file_transfer_wire`        | `parse_file_transfer` (kitty file transfer, OSC 5113) on the body after `5113;`, and the `FtReply` serialiser on a reply built from the input. Pure: never touches the filesystem.                                                                                    | Replies are printable ASCII, unpadded, and parse back as commands; `Debug` never prints a name.                                                                                                                                         |
+| `file_transfer_session`     | Whole OSC 5113 sessions against a fake GUI and a private fixture: send and receive, the bypass password, every file type with rsync, zlib and setuid metadata, `..`/`~`/symlink names, consent answers, a clock, RIS/DECSTR, a stalled writer, raw bytes.             | `outside/` unchanged; no setuid, staged file or live session after exit; one terminal status per session; framed replies; no payload or path in logs; bounded work. **Sandbox recommended**: see [Why a sandbox](#why-a-sandbox).       |
 | `rsync_delta`               | `DeltaApplier` fed a delta in pieces against a fixed basis; `SignatureParser` fed a signature, then `DeltaGenerator` and the applier on what parsed. Readers and sinks are in memory: never touches the filesystem.                                                   | A finished generated delta is non-empty; otherwise none beyond no panic, hang or out-of-memory (stream caps and range checks).                                                                                                          |
 | `sixel_parse`               | `parse_sixel` on DCS inner content; attacker-controlled raster size, repeat counts and colour registers (the likeliest runaway allocation).                                                                                                                           | No invariant.                                                                                                                                                                                                                           |
 | `compact_row`               | `CompactRow::from_bytes` (the scrollback compression format), then `to_row` and re-encode.                                                                                                                                                                            | Consumed length never exceeds the input; `from_bytes(row.to_bytes())` succeeds and consumes every byte; re-encoding is stable (compared on the encoding).                                                                               |
@@ -126,7 +127,7 @@ fuzz/
   `layout_toml.dict`: their own keys and values, taken from the kitty protocol specs,
   `config_example.toml` and `Documents/LAYOUT_FORMAT.md`. The mapping is
   `dictionary_file_name` in `xtask/src/fuzz/dictionary.rs`. The structured
-  session targets (`kitty_clipboard_session`, `multicell_ops`) have none: their input is decoded,
+  session targets (`kitty_clipboard_session`, `file_transfer_session`, `multicell_ops`) have none: their input is decoded,
   not parsed. Replay and corpus merge do not use them. The
   repository is bound read-only at its real path inside the sandbox, so the
   file is visible there. A target with no mapping, or whose file is missing, runs
@@ -338,6 +339,20 @@ and only the corpus and artifact directories bound read-write. Consequences:
   under `--sandbox none` (which the required CI replay uses). Do not "fix"
   its coverage gaps by forwarding raw bytes to it: that would make it as
   dangerous as `terminal_state` without the sandbox.
+- `file_transfer_session` writes files, so it runs under the sandbox by default.
+  It is hermetic like `terminal_state_host_media`: every path is inside a
+  private per-execution directory, its `root/` is the file-transfer home and is
+  checked to be so before anything runs (`set_file_transfer_home` falls back to
+  the real home for a path it cannot use, so the check is the guard), every
+  symbolic link points inside the directory, and a receive is approved only
+  when every path it carries is inside it. The sandbox is the second line:
+  the target exists to find a confinement bug, and a confinement bug is a
+  write outside the fixture. Fuzzing it must use the default sandbox: pass
+  `--sandbox none` only in a disposable environment. The required CI replay
+  does run it with `--sandbox none` and writes into a real temp dir; that is
+  safe because the seeds and regressions are hermetic (every path they name is
+  inside the fixture, which the replay removes), not because the replay is
+  sandboxed.
 - `--sandbox none` runs on the host. Use it **only in disposable environments**
   (CI VMs, throwaway containers). Never on a workstation with data you care
   about. The bwrap sandbox is Linux-only, so on other platforms you must pass
