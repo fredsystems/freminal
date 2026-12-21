@@ -865,7 +865,10 @@ mod tests {
         })
         .unwrap_err();
 
-        assert!(matches!(err, Error::Cloexec(_)), "got {err:?}");
+        match &err {
+            Error::Cloexec(source) => assert_eq!(source.to_string(), "injected failure"),
+            other => panic!("expected the injected Error::Cloexec, got {other:?}"),
+        }
         assert_eq!(identity(libc::STDIN_FILENO), before);
         assert!(!has_cloexec(libc::STDIN_FILENO));
     }
