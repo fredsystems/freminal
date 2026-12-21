@@ -26,7 +26,7 @@ assert_cmd = "2.2.2"
 # Direct dependency for the Linux/BSD notification service: `Timer` bounds its
 # `NO_AUTO_START` calls. Its timer runs on async-io's own reactor thread, so
 # it works inside `zbus::block_on`.
-async-io = "2.6.0"
+async-io = "2.7.0"
 bitflags = "2.13.2"
 cargo_metadata = "0.23.1"
 clap = { version = "4.6.10", features = ["derive"] }
@@ -106,7 +106,7 @@ nix = "0.32.0"
 # D-Bus backends would pull the unmaintained zbus 5 crates (RUSTSEC-2026-0370
 # to -0372), and the `images` features are unused (icons are decoded
 # with the workspace `image` crate).
-notify-rust = { version = "4.19.0", default-features = false }
+notify-rust = { version = "4.19.1", default-features = false }
 # The macOS clipboard backend's bindings. The versions the winit 0.30 stack
 # already pulls in, so the graph holds one copy of each. Only
 # safe functions are used: `declareTypes:owner:`, `addTypes:owner:`, the
@@ -121,7 +121,7 @@ proptest = "1.12.0"
 raw-window-handle = "0.6.2"
 regex = "1.13.2"
 rmp-serde = "1.3.1"
-rustc-hash = "2.1.4"
+rustc-hash = "2.1.5"
 schemars = "1.2.3"
 semver = "1.0.28"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -137,10 +137,10 @@ smol = "2.0.2"
 # Constant-time comparison of passwords: the kitty clipboard session allow-list's
 # digests and the file-transfer bypass password.
 subtle = "2.6.1"
-swash = "0.2.10"
+swash = "0.2.11"
 sys-locale = "0.3.2"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
-tar = "0.4.46"
+tar = "0.4.47"
 # Direct dependency for every Windows notification: the OSC 99 untracked leg
 # (built directly so its image is an `appLogoOverride`) and OSC 9 / 777 /
 # 133 D / Test Notification (the same toast style).
@@ -150,10 +150,10 @@ tempfile = "3.27.0"
 test-log = { version = "0.2.21", features = ["trace"] }
 thiserror = "2.0.21"
 toml = "1.2.3"
-tracing = "0.1.44"
-tracing-appender = "0.2.5"
+tracing = "0.1.45"
+tracing-appender = "0.2.6"
 tracing-log = "0.2.0"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter", "parking_lot"] }
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "parking_lot"] }
 twox-hash = { version = "2.1.5", default-features = false, features = ["alloc", "xxhash3_128", "xxhash3_64"] }
 # Held on the 1.13 line: its Unicode version must equal the width tables'
 # (`freminal-common/src/buffer_states/unicode_cells/tables.rs`), which follow
@@ -203,7 +203,7 @@ x11rb = "0.13.2"
 # `tracing`, with no `log` fallback), so the `zbus=warn` filters in `main.rs`
 # only have an effect with it. Listed with `default-features = false` so the
 # choice is explicit and a future default (for example `tokio`) cannot slip in.
-zbus = { version = "6.6.0", default-features = false, features = ["default-rt", "proxy", "tracing"] }
+zbus = { version = "6.8.0", default-features = false, features = ["default-rt", "proxy", "tracing"] }
 
 # Members opt in with `[lints] workspace = true`. Every member does, including
 # the vendored `portable-pty` (see `portable-pty/vendored.md`).
@@ -242,7 +242,9 @@ cast_possible_wrap = "deny"
 #     and its siblings (block2, objc2-app-kit, objc2-foundation, objc2-ui-kit),
 #     rustix 0.38/1 with linux-raw-sys,
 #     windows-sys 0.52/0.59/0.61, bitflags 1 (core-graphics), redox_syscall
-#     0.4/0.5/0.9, jni-sys 0.3/0.4 (ndk), downcast-rs 1 (wayland-backend);
+#     0.4/0.5/0.9, jni-sys 0.3/0.4 (ndk), downcast-rs 1 (wayland-backend),
+#     windows-link 0.100 (jni 0.22.5, Android-only, via winit's android-activity
+#     and webbrowser);
 #   - thiserror 1 via conv2 and calloop;
 #   - windows-sys and windows-link 0.101 on Windows via polling (async-io),
 #     async-signal, dirs-sys (dirs), os_pipe (duct) and clap's
@@ -251,8 +253,8 @@ cast_possible_wrap = "deny"
 #   - syn 2 via older proc-macros (tracing-attributes, thiserror-impl 1,
 #     zerocopy-derive, num_enum_derive, test-log, enumn, the jni macros,
 #     windows-implement / windows-interface) beside syn 3;
-#   - skrifa 0.44 / 0.49 and read-fonts 0.41 / 0.46 via swash 0.2.10, which caps
-#     skrifa at 0.44, while epaint (egui 0.38) and harfrust 0.15 share the
+#   - skrifa 0.50 / 0.49 and read-fonts 0.47 / 0.46 via swash 0.2.11, which uses
+#     skrifa 0.50, while epaint (egui 0.38) and harfrust 0.15 share the
 #     0.49 / 0.46 pair.
 # Duplicate tracking lives in `deny.toml` (`[bans] multiple-versions = "warn"`);
 # `cargo deny check` lists them. Revisit when the windowing stack moves.
