@@ -20,7 +20,8 @@ the three new protocols, the `freminal-fuzz-coverage` skill and a release-time f
 was added and activated on 2026-12-20 at the maintainer's request; its 104 and 102 targets
 were waiting for those merges, which landed on 2026-12-20. Task 198 (abandoned dependencies
 and vendored-crate hygiene) was added and started on 2026-12-20, on its own branch and pull
-request.
+request, and merged on 2026-12-21 (PR #676). Task 204 (no frame drawn mid-way through a
+chunked graphics transfer) was added and started on 2026-12-20 by maintainer ruling R204.1.
 
 The shared consent prompt and the three large new protocols that need it or the width work:
 text sizing (OSC 66), file transfer (OSC 5113) and the kitty clipboard (OSC 5522). Tasks 141
@@ -44,7 +45,8 @@ when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`
 | 188 | Kitty 0.51 Terminal Controls     | v0.13.3   | S     | Complete    | 76, 21                  |
 | 195 | v0.13.3 Fuzz Coverage            | v0.13.3   | L     | Complete    | 102, 104, 146           |
 | 197 | Pane Close Submits Typed Input   | v0.13.3   | S     | Complete    | None                    |
-| 198 | Abandoned Deps & Vendored Crates | v0.13.3   | M     | In progress | None                    |
+| 198 | Abandoned Deps & Vendored Crates | v0.13.3   | M     | Complete    | None                    |
+| 204 | Chunked Graphics Frame Hold      | v0.13.3   | M     | In progress | 136, 187                |
 
 ---
 
@@ -8791,7 +8793,7 @@ a `195.CN` entry.
   quad dropped on either path, no full present owed after a failed swap, row damage cut to the
   top changed row) fail the same tests before and after.
 
-## Task 198 — Abandoned Dependencies and Vendored-Crate Hygiene (v0.13.3)
+## Task 198 — Abandoned Dependencies and Vendored-Crate Hygiene (v0.13.3; complete 2026-12-21)
 
 **Goal.** Act on the 2026-12-20 audit of the 20 crates Renovate flagged as abandoned: move
 off the two that are genuinely unmaintained in our graph (`directories`, `winapi`), vendor
@@ -9554,3 +9556,388 @@ is fixed or becomes a `198.CN` entry.
     `vendored.md` files were rewrapped at the same time.
   - The Linux tests failed against the `e15501b0` function bodies; the Windows-only tests run
     on the Windows CI job. Gates green.
+
+## Task 204 — Hold Frames During Chunked Graphics Transfers (v0.13.3)
+
+**Goal.** A program that retransmits an image as a chunked kitty graphics transfer must never
+have a frame drawn between the transfer's first and last chunk. Added to v0.13.3 by the
+maintainer's ruling of 2026-12-20. Branch `task-204/hold-frames-chunked-graphics`, one PR
+against `main`.
+
+**Diagnosis (2026-12-20).** A Rust terminal game flickers. Its recording (17 s, 7,505 events,
+decoded with `sequence_decoder.py`) shows:
+
+- About 41 times a second it retransmits image 1 as a chunked transfer (`m=1` … `m=0`) with
+  `a=T,f=32,s=360,v=270,c=160,r=60,i=1,p=1,o=z,C=1,z=-1`, outside its `CSI ? 2026`
+  synchronized updates (which wrap only its text).
+- At the first chunk freminal deletes image 1 and all its placements. That is spec-correct
+  ("When re-transmitting image data for a specific id, the existing image and all its
+  placements must be deleted") and matches kitty (checked in Task 136). It stays.
+- The defect is that a frame can be drawn while the transfer is still receiving chunks, so it
+  shows the deleted-but-not-yet-replaced state. The 4 ms `PTY_COALESCE_WINDOW`
+  (`freminal-windowing/src/repaint_schedule.rs`) and `drain_pty_reads`
+  (`freminal/src/gui/pty.rs`) hide it for most transfers, but 9 of the 702 transfers spanned
+  more than 4 ms (up to 9 ms), and any other repaint trigger (cursor blink, another pane, the
+  mouse) can also land in the gap.
+- Feeding the recording one PTY read per snapshot (a headless replay) shows snapshots with
+  image 1 absent after it first appeared; each is a frame that can flicker.
+
+**Ruling R204.1 (maintainer, 2026-12-20).** While a kitty graphics chunked transfer is in
+progress (`KittyTransfer::Receiving`), the PTY thread holds back presenting a new frame until
+the transfer completes or fails. It reuses the mechanism freminal already has for DECSET 2026
+synchronized updates rather than building a parallel one. The hold is bounded by a time
+limit, so a program that never sends the final chunk cannot freeze the display: the
+synchronized-update timeout is reused if possible, otherwise a named constant with a
+justified value. When the limit fires, freminal presents normally and logs at `debug`
+without the payload. Protocol-visible state and every reply stay unchanged.
+
+**Design (recon 2026-12-20).**
+
+- **The mechanism being reused.** `?2026` does not stop snapshots being published: each
+  snapshot carries `skip_draw` (`TerminalSnapshot::skip_draw`, computed in
+  `TerminalEmulator::build_snapshot` from `SnapshotModeFields`). The GUI keeps its last drawn
+  render state on a `skip_draw` frame (`widget.rs`, `CursorFrame::Skipped`; the image
+  textures come from `snap_images`, which only a drawn frame refreshes), and
+  `DeferredChangeFlags` carries the scroll edge across skipped frames. The hold therefore
+  sets `skip_draw` while a transfer is receiving: the snapshot is still published (the GUI
+  stays a pure reader of it), the frame is not redrawn from it, and every consumer of
+  `skip_draw` (deferred scroll edge, cursor baselines, damage) behaves exactly as it does for
+  a synchronized update. Nothing the GUI reads besides the snapshot is added.
+- **What holds.** Only a `KittyTransfer::Receiving` transfer whose first chunk removed a
+  stored image (`a=t`/`a=T` naming one): only that has a gap to hide. A first-time transfer,
+  `a=f`, `a=p` and a chunked `a=q` delete nothing and do not hold (narrowed from "any
+  display-changing action" by review finding R2 of 204.8). `Discarding` does not hold: the
+  transfer has already failed and nothing is coming. A single unchunked APC (any size, any
+  medium, including `t=f/t/s`, whose payload is a path) is parsed and handled in one call, so
+  deletion and re-creation land in the same snapshot and nothing needs to be held. A
+  `t=f/t/s` path split over chunks is an ordinary chunked transfer and holds.
+- **The limit.** `GRAPHICS_TRANSFER_HOLD_LIMIT`, 200 ms, the same value as the
+  synchronized-update timeout (`SYNC_UPDATES_TIMEOUT_MS`) and derived from it, so freminal
+  has one figure for "the longest a program may keep the screen from updating". The
+  synchronized-update timeout itself cannot be shared as-is: on expiry it resets the
+  `?2026` mode (which DECRQM reports), and the graphics hold must change nothing a program
+  can observe. 200 ms is more than twenty times the longest measured transfer (9 ms), so a
+  real transfer is not cut short, and short enough that a stuck transfer reads as a
+  brief pause rather than a freeze.
+- **Bounding the total hold.** The limit is measured from the start of the current run of
+  held snapshots (held for either reason), not from the start of each transfer, and the run
+  ends only when a drawn snapshot is built. Back-to-back transfers therefore cannot extend a
+  run past the limit. Each transfer carries a serial number; once the limit fires for a
+  transfer, that transfer is not held again, so a transfer that never completes costs one
+  200 ms pause and then presents normally. A run that reached the limit (released by it, or
+  carried past it by a synchronized update) is followed by `GRAPHICS_TRANSFER_HOLD_COOLDOWN`
+  (50 ms): a transfer that the first snapshot built in the cooldown finds in progress is not
+  held (a `?2026` block begun in the cooldown still holds as usual), so unless the program
+  holds them itself, drawn snapshots keep being published for longer than the GUI's frame interval
+  and actually reach the screen (204.8 R1: with a single drawn snapshot, the next transfer's
+  first chunk replaced it in the `ArcSwap` before the GUI loaded it). The guarantee is per
+  run: every run of held snapshots ends in a drawn snapshot within 200 ms; a synchronized
+  update keeps its own independent 200 ms timeout as today, so a run that mixes both is at
+  most 400 ms. A run that ends inside the limit gets no cooldown, so back-to-back replacing
+  transfers can keep their own pane on an old frame (accepted, R204.2). The graphics
+  deadline is not armed while a synchronized update holds; the sync timeout's wake applies
+  both.
+- **Waking when the limit fires on a silent program.** The PTY consumer's idle arm already
+  wakes for the synchronized-update deadline; it gains the hold deadline too, and a build
+  that releases a hold on its limit upgrades its wake the way the sync timeout does
+  (`TimeDrivenState`, via a monotonic expiry count so a transfer that completes normally adds
+  no wake for a hidden pane).
+- **Nesting with synchronized updates.** `skip_draw = sync_holds || graphics_holds`. Sync
+  inside a transfer, a transfer inside sync, and overlapping either way all stay held until
+  both have ended (or their limits fire); the sync timeout's behaviour is unchanged.
+- **Replies.** Replies are written to the reply queue during parsing
+  (`freminal-reply-path`), never through the snapshot, so a held frame delays none of them.
+- **Panes.** Each pane's PTY thread owns its emulator and its hold, so one pane's transfer
+  holds only that pane.
+- **Resets and abandonment.** RIS returns the transfer to `Idle`
+  (`reset_in_flight_transfers`), a different command abandons it (`Idle`), a chunk error
+  moves it to `Discarding`: each ends the hold at the next snapshot, by construction of the
+  predicate. DECSTR leaves the transfer alone, so the hold continues exactly as long as the
+  transfer does.
+- **Common path.** With no transfer in progress and no synchronized update `build_snapshot`
+  adds one enum check on the transfer state and reads no clock; `handle_incoming_data` adds
+  one counter increment per transfer start.
+
+### 204.1 — Plan
+
+- **Scope:** this section, `MASTER_PLAN.md` (Task Summary, Completion Tracking, the v0.13.3
+  row), `PLAN_VERSION_130.md` (milestone and task tables).
+- **Deliverable:** the plan committed. **Done (2026-12-20).**
+
+### 204.2 — Benchmark the chunked-graphics path (bench first)
+
+- **Action class:** IMPLEMENTATION.
+- **Scope:** `freminal-terminal-emulator/benches/buffer_benches.rs`; the catalog row in
+  `.opencode/skills/freminal-bench-table/SKILL.md`.
+- **Deliverable:** a group `bench_kitty_chunked_retransmit` that replays one game-shaped
+  retransmission (a placed image re-sent as a 4-chunk `a=T` transfer) through
+  `handle_incoming_data`, building a snapshot after every chunk, as the PTY consumer does when
+  reads arrive apart; and a baseline for it, `bench_handle_incoming_data`,
+  `bench_build_snapshot` and `bench_flood_pipeline` captured on the pre-fix code, plus
+  callgrind instruction counts of `handle_incoming_data` + `build_snapshot` for the ASCII,
+  CJK and SGR-heavy payloads.
+- **Prohibitions:** no production code change.
+- **Stop:** the bench compiles and the baseline is recorded under this subtask.
+
+### 204.3 — Emulator: the hold, its limit and tests
+
+- **Action class:** IMPLEMENTATION.
+- **Scope:** `freminal-terminal-emulator/src/interface.rs` (the hold state, the limit, the
+  combination with `skip_draw`, a read-only `time_until_graphics_hold_expires`, the expiry
+  count accessor, the test clock), `terminal_handler/mod.rs` (the transfer serial and a
+  crate-visible predicate), `terminal_handler/graphics_kitty.rs` (assign the serial at
+  transfer start), `terminal_handler/reset.rs` only if its exhaustive field table requires
+  it, and a new `freminal-terminal-emulator/tests/graphics_transfer_hold.rs`.
+- **Deliverable:** R204.1 in the emulator. Tests, each failing before the change:
+  a retransmission fed one chunk per read with a snapshot after each, asserting no drawn
+  snapshot (`skip_draw == false`) shows image 1 absent once it has appeared; a transfer that
+  never completes is presented once the limit passes, and is not held again; back-to-back
+  transfers spanning more than the limit still produce a drawn snapshot within it; sync
+  inside a transfer and a transfer inside sync, both orders of ending; a DA1 sent between
+  chunks is answered before the final chunk arrives; a chunked `a=q` and a `Discarding` tail
+  do not hold; RIS and a different command abandoning the transfer end the hold; DECSTR
+  mid-transfer leaves it in place. The existing deletion-then-recreation tests stay unchanged.
+- **Prohibitions:** no change to the transfer state machine's protocol behaviour, to any
+  reply, or to the `?2026` timeout; no GUI change.
+- **Stop:** `cargo xtask test` and clippy green.
+- **Done (2026-12-20).** The pure state machine is `draw_hold.rs` (`DrawHold::decide`, time
+  injected, 11 unit tests); `KittyTransferSerial` and `kitty_transfer_awaiting_display` in
+  the handler; `build_snapshot` folds both holds into `skip_draw`. 14 integration tests in
+  `tests/graphics_transfer_hold.rs`; with the transfer ignored, 11 fail. The three that pass
+  either way are the chunked query (a "does not hold" case) and the two nesting orders where
+  `?2026` is still active at every checked snapshot. `TerminalHandler::reset` gained a table
+  row and its RIS saved-cursor loop moved into `clear_saved_cursors` (same behaviour) to stay
+  under `too_many_lines`.
+
+### 204.4 — PTY thread: wake when the limit fires
+
+- **Action class:** IMPLEMENTATION.
+- **Scope:** `freminal/src/gui/pty.rs` (`idle_wake_delay` / `idle_deadline_for`, the idle
+  arm's publish condition, `TimeDrivenState`) and its tests.
+- **Deliverable:** a pane whose program goes silent mid-transfer publishes a drawn snapshot
+  and wakes the GUI when the limit passes; a build that releases a hold on its limit asks
+  for a wake; a transfer that completes normally adds no wake. Tests for each.
+- **Stop:** `cargo xtask test` and clippy green.
+- **Done (2026-12-20).** `idle_wake_delay` takes the graphics deadline (earliest of three),
+  the idle arm publishes when the hold is due, and `TimeDrivenState` captures the expiry
+  count. Seven tests, including an end-to-end one with a real child that sends a first
+  chunk and goes silent (the idle arm presents within the limit). With the production
+  edits reverted, the deadline, publish-upgrade and end-to-end tests fail; the over-wake
+  guard and the hand-built comparison test pass either way, as expected.
+
+### 204.5 — Performance gate
+
+- **Deliverable:** callgrind and timed runs (cores 8,9, `setarch -R`, PSI `some avg10`
+  under 2) of the 204.2 set against the baseline; the common path flat (5% gate); the
+  chunked-graphics row and the recording's replay (counts of gap-showing drawn snapshots)
+  before and after, recorded here.
+- **Stop:** a row over the gate, confirmed on a re-run, is reported to the orchestrator.
+- **Done (2026-12-20), measured on the final code (`aa767370`) against `c4a1a6e3`.**
+  Callgrind (instructions, 300 iterations; the arbiter):
+
+  | Workload | Before        | After         | Change  |
+  | -------- | ------------- | ------------- | ------- |
+  | ASCII    | 235,480,182   | 235,482,973   | +0.001% |
+  | CJK      | 426,793,071   | 426,795,868   | +0.001% |
+  | SGR      | 1,701,796,354 | 1,692,514,027 | -0.5%   |
+  | Replay   | 5,858,634,110 | 5,861,469,732 | +0.05%  |
+
+  `handle_incoming_data` is unchanged on ASCII and CJK; `build_snapshot` adds about five
+  instructions per call with no transfer in progress (no clock read). Timed (best of two
+  interleaved passes, cores 8,9, `setarch -R`, PSI under 2): every `bench_handle_incoming_data`,
+  `bench_build_snapshot`, `flood_pipeline` and `bench_kitty_chunked_retransmit` row within
+  ±5% except two faster ones (`mixed` -8.0%, `partial_dirty` -6.8%, noise); the largest
+  increases are `dirty_emoji_zwj_flags` +4.5% and `seq_batch1` +4.5%, which callgrind does
+  not reproduce. Recording replay (one snapshot per PTY read): drawn snapshots showing the
+  gap 4,875 -> 103, visible vanish edges 698 -> 5. All remaining gaps follow one of the four
+  transfers the program corrupted, or its own `a=d` on exit (`204.C1`); the rise from 72
+  (before the review fixes) is the transfer after each failure, which replaces nothing and
+  so no longer holds.
+
+### 204.6 — Documentation
+
+- **Scope:** `Documents/KITTY_PROTOCOL_REFERENCE.md` (graphics: no frame mid-transfer, the
+  limit), a `changelog.d/` fragment (`fix`: images updated rapidly by a program no longer
+  flicker), `docs/kitty-protocols.md` if it covers graphics behaviour of this kind.
+- **Stop:** `cargo xtask changelog check` and `cargo xtask lint-markdown` clean.
+- **Done (2026-12-20).** New "Frames during a chunked transfer" subsection in the graphics
+  part of the reference (not listed as a difference: no kitty comparison was made), fragment
+  `changelog.d/kitty-graphics-retransmit-flicker.toml` (`fixed`, `graphics`), one sentence in
+  `docs/kitty-protocols.md`. `apc-kitty-graphics.toml` unchanged: what the sequence supports
+  did not change, only when frames are drawn.
+
+### 204.7 — Fuzzing
+
+- **Deliverable:** confirm whether a fuzz target drives `build_snapshot` across a chunked
+  transfer; if none does, extend the closest target so the hold path runs under fuzzing.
+  `fuzz-replay` green.
+- **Decision (2026-12-20).** No new target: `terminal_state` builds up to 16 snapshots per
+  input between chunks, and its seeds include chunked graphics (`apc_kitty_graphics_chunked`,
+  `kitty_retransmit_same_id_and_number`, `kitty_session_tiny_chunks`), so `DrawHold::decide`
+  runs on every transfer state the fuzzer reaches. The transfer state machine itself only
+  gained a serial. `fuzz-replay` is run in the final gate.
+- **Run (2026-12-21, after merging `main` `29711d78`).** `terminal_state` leaves direct
+  graphics transmission open (only `t=f/t/s` file transmission is refused), so chunked
+  retransmissions reach `DrawHold::decide`. 300 s: 80,276 runs at 266 exec/s, `cov` 27,589,
+  `ft` 125,214, no findings; `fuzz-replay` green. No hold-specific oracle: the hold's
+  property is a wall-clock bound, which the `draw_hold` unit tests check with an injected
+  clock, and it changes no protocol state a fuzz oracle could compare.
+
+### 204.8 — Reviews
+
+- An adversarial review of the branch (architecture invariants: lock-free transport and
+  the GUI as a pure reader; starvation; the limit), and a spec-conformance review against
+  the kitty graphics spec confirming nothing protocol-visible changed. Every finding is fixed
+  or becomes a `204.CN` entry.
+- **Done (2026-12-20).** Spec-conformance review: no protocol-visible change. Its four nits,
+  all fixed in the 204.8 commit:
+  - S1: the reference claimed the spec requires deletion at the first chunk; it requires
+    the deletion only; reworded.
+  - S2: "never shows the gap" ignored the limit; reworded.
+  - S3: the user doc's wording; reworded (and the hold narrowed by R2).
+  - S4: DECRQM `?2026` and `q=` reply bytes across a limit release were untested; tests
+    added.
+
+  Adversarial review dispositions:
+  - R1 (blocking): back-to-back transfers could keep the screen frozen, because the single
+    drawn snapshot after a release was overwritten before the GUI loaded it. Fixed: the
+    50 ms cooldown, with unit and cadence tests. The remaining throttling of a benign
+    back-to-back same-id stream is `204.C3`.
+
+  Final whole-branch review dispositions (all fixed in the 204.9 commit):
+  - F1 (should-fix): the cooldown started at the limit release even while `?2026` held, so
+    a run a synchronized update extended could end in one short-lived drawn snapshot with
+    no cooldown. Fixed: the cooldown starts at the drawn build that ends a run in which the
+    limit fired (`LimitRelease`), and also after any run that held for a transfer and
+    lasted the full limit (`GraphicsInRun`), including a transfer that completed under sync.
+  - F2: the reference did not say the replacement is named by `i=`. Fixed.
+  - F3: a transfer that starts in the cooldown is never held; now stated (made precise in
+    204.10: judged by the first snapshot that finds it in progress).
+  - F4: a limit release under `?2026` counted an expiry and woke the GUI for a held frame.
+    Fixed: the expiry is counted at the drawn build.
+  - F5: the real-pty test's child cleanup was unchecked. Checked: no `sleep 30` remains
+    after the test.
+  - F6: tests added for a chunked `a=t` replacement (holds) and an `I=` transmit (does not).
+  - R2 (should-fix): transfers with no gap held the pane. Fixed: only a transfer whose start
+    removed a stored image holds (`ReplacedImage`), with tests for first-time `a=T`, `a=f`
+    and `a=p`.
+  - R3 (should-fix): docs promised a bound that did not hold. Fixed with R1; the reference
+    states the 200 ms limit, the cooldown and the 400 ms combined case, and the user doc and
+    changelog no longer promise a fixed figure.
+  - R4: a clock read on every snapshot. Fixed: `decide` takes the clock lazily; a unit test
+    counts reads.
+  - R5: the end-to-end test could pass for the wrong reason and depended on catching the
+    held window. Fixed: a marker printed after the first chunk, `sleep 30`, drawn snapshot
+    within 2 s of the marker.
+  - R6: the idle arm could wake for a frame still held by `?2026`. Fixed: no graphics
+    deadline while sync holds.
+  - R7: the DA1 test does not fail without the change except at its setup; kept as
+    documentation of reply ordering, not counted as a must-fail test.
+  - R8: missing tests (combined 400 ms case, resize and alternate-screen switch mid-transfer,
+    the cadence). Added.
+  - R9: an orphaned comment and the lost "crashes" rationale. Fixed.
+  - R10: a held frame during a drag-resize repaints the old buffers at the new size, now on
+    every replacing transfer rather than only inside `?2026` blocks: `204.C2`.
+
+### 204.9 — Final review fixes
+
+- **Done (2026-12-20).** The final whole-branch review's findings (listed under 204.8),
+  with unit tests for the mixed `?2026` sequences; each new cooldown test fails with its
+  production change reverted, except the two that pin unchanged no-cooldown behaviour.
+
+### 204.10 — PR #679 review fixes
+
+- **Done (2026-12-21).** Four CodeRabbit threads:
+  - `draw_hold.rs:171`: a transfer is judged by the snapshot that first finds it in progress,
+    not by when it was parsed. That is intended (no snapshot built inside the cooldown is
+    held for a transfer, which is the cooldown's purpose; a `?2026` block begun in the
+    cooldown still holds); the docs claimed "starts during the cooldown".
+    Doc fixed in `draw_hold.rs` and the reference; unit test
+    `a_transfer_first_seen_after_the_cooldown_is_held`.
+  - `draw_hold.rs:199`: "at most 200 ms in every 250 ms" was wrong: the cooldown follows only
+    runs that reached the limit. Docs now state the real guarantee (every run ends in a drawn
+    snapshot within 200 ms, 400 ms with `?2026`; back-to-back runs that each end inside the
+    limit get no cooldown). Unit test `a_run_that_ends_inside_the_limit_gets_no_cooldown`.
+    Whether to change the policy is `204.C4`.
+  - `graphics_transfer_hold.rs:426` and `pty.rs:7063`: the cadence test retried when real
+    time ran long, and the still-held assertion depended on real time staying under 200 ms.
+    Both now run on a test-controlled frame-hold clock (`set_frame_hold_clock`,
+    `advance_frame_hold_clock`, compiled only for tests and `test-utils`; release builds
+    call `Instant::now` as before). No test in either file reads real elapsed time against
+    the 200 ms or 50 ms windows except the real-PTY timer test, which asserts only "drawn
+    within 2 s of the marker". With the cooldown disabled or the hold removed, the rewritten
+    tests fail.
+
+### Ruling R204.2 (maintainer, 2026-12-21)
+
+204.C4 is ruled (a): the hold policy stays as documented, with no follow-up task. The hold
+is per pane: `DrawHold` is a field of `TerminalEmulator`, and every tab, split pane and
+window gets its own emulator, consumer thread and snapshot `ArcSwap` from `spawn_pty_tab`.
+A program sending back-to-back replacing transfers can therefore keep only its own pane on
+an old frame, which it can already do with `?2026` or by not writing at all; other panes,
+the chrome and input are unaffected. A cooldown after every run would bring back the
+flicker this task fixes.
+
+### Task 204 cleanup entries
+
+**204.C1 — Four of the recording's transfers fail, leaving 72 drawn gap snapshots.**
+
+- *Surface:* the 204.5 replay of the recording after 204.3 (`fa906f33`).
+- *Impact:* 72 drawn snapshots still lack image 1 (5 visible vanish edges). Four transfers
+  end with `EINVAL: zlib decompression failed`; the fifth edge is the program's own `a=d`
+  on exit.
+- *Cause:* the program writes one of its `?2026` text frames into the middle of an APC
+  payload (two writers sharing the tty). freminal ends an APC at a bare ESC and dispatches
+  the body so far (`ansi_components/apc.rs`, `apc_parser_inner`; deliberate, documented in
+  `docs/vt/concepts/dcs-apc-limits.md` and `osc-parsing.md`), so the chunk is truncated and
+  the image fails to decode. The image is then genuinely absent in protocol state, in any
+  terminal.
+- *Scope of fix:* none in freminal; the corrupt stream is the program's.
+- *Verification:* the replay's remaining gaps all follow an `EINVAL` reply or the `a=d`.
+- *Scheduling:* closed in this task as not a freminal defect (2026-12-20).
+
+**204.C2 — A held frame during a window resize.**
+
+- *Surface:* 204.8 adversarial review, R10.
+- *Impact:* while a frame is held, the GUI repaints its previous render state at the new
+  viewport size. This already happens inside `?2026` blocks; with this task it can also
+  happen during any replacing transfer (each a few milliseconds). Its look during a
+  drag-resize has not been seen.
+- *Scope of fix:* none expected; if the stale frame looks wrong, the resize path would draw
+  through the hold (a GUI-side damage decision, `freminal-damage-model`).
+- *Verification:* drag-resize a freminal window while the recorded game runs; look for
+  artefacts beyond what `?2026` programs already show.
+- *Scheduling:* the maintainer runs the check before merge (ruling 2026-12-20) on a release
+  binary of the final branch; it opens a window on the desktop, so an agent does not run it.
+
+**204.C4 — Back-to-back runs that each end inside the limit get no cooldown.**
+
+- *Surface:* PR #679 review (CodeRabbit, `draw_hold.rs:199`).
+- *Impact:* a program that sends replacing transfers back to back, each completing inside
+  200 ms with only a moment between them, gets one drawn snapshot between runs that the
+  GUI may not load before the next held snapshot replaces it, so the screen can stay on an
+  old frame for as long as the program keeps it up. A program can already do the same with
+  back-to-back `?2026` blocks. The recorded game (24 ms between transfers) is drawn after
+  every transfer.
+- *Scope of fix:* a policy change beyond R204.1. A cooldown after every held run would
+  stop holding the game's next transfer and bring back the flicker this task removes; a
+  workable rule would need a bound measured across runs (for example, held time in a
+  sliding window).
+- *Verification:* a unit test pinning the chosen rule against a stream of sub-limit runs.
+- *Scheduling:* closed 2026-12-21: ruled (a) by R204.2, no change.
+
+**204.C3 — A benign back-to-back stream of replacing transfers is throttled.**
+
+- *Surface:* 204.8 adversarial review, R1 (remainder after the cooldown fix).
+- *Impact:* a program that re-sends the same image id back to back, faster than the PTY
+  drains, so every snapshot is built mid-transfer, is held for 200 ms, drawn for 50 ms,
+  and so on. Before this task such a stream was drawn every snapshot but flickered. The
+  game in the recording leaves 24 ms between transfers and is not affected.
+- *Scope of fix:* publish a drawn snapshot at the moment a held transfer completes, which
+  means splitting the PTY consumer's drain batch at a completion (a completion counter from
+  the handler and a split in `drain_pty_reads`), or delaying the old image's deletion to
+  the final chunk (a protocol-timing change that needs a ruling).
+- *Verification:* a bench or test with a continuous same-id stream drawing at every
+  completion.
+- *Scheduling:* accepted as is (maintainer, 2026-12-20): no follow-up task. The cadence is
+  stated in the reference's "Frames during a chunked transfer".

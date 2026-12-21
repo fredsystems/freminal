@@ -240,11 +240,12 @@ impl TerminalHandler {
             progress_updated_at,
             multipart_state,
             kitty_transfer,
-            cell_pixel_width: _, // font metrics, not terminal state: survives both
-            cell_pixel_height: _, // font metrics, not terminal state: survives both
-            cell_size_knowledge: _, // describes the font metrics above: survives both
+            kitty_transfer_counter: _, // an identity source, not protocol state: survives both
+            cell_pixel_width: _,       // font metrics, not terminal state: survives both
+            cell_pixel_height: _,      // font metrics, not terminal state: survives both
+            cell_size_knowledge: _,    // describes the font metrics above: survives both
             tmux_passthrough_queue: _, // payloads awaiting the parser: survives both
-            batch_attention: _,  // says a payload or a hold is waiting: survives both
+            batch_attention: _,        // says a payload or a hold is waiting: survives both
             modify_other_keys_level,
             application_escape_key,
             in_band_resize_enabled,

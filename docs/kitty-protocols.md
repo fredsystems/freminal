@@ -39,7 +39,7 @@ Inline images work. Programs such as `kitten icat` can transmit, place, delete, 
 kitten icat picture.png
 ```
 
-Freminal supports the PNG format and raw 24-bit and 32-bit pixel data, relative placements, Unicode placeholders, layering above and below text, and images that scroll with their text. A placement follows its text through scrolling and window resizes. Details are on the [kitty graphics](/docs/vt/apc-kitty-graphics/) reference page, and the [APC string limits](vt/concepts/dcs-apc-limits.md) apply.
+Freminal supports the PNG format and raw 24-bit and 32-bit pixel data, relative placements, Unicode placeholders, layering above and below text, and images that scroll with their text. A placement follows its text through scrolling and window resizes. Details are on the [kitty graphics](/docs/vt/apc-kitty-graphics/) reference page, and the [APC string limits](vt/concepts/dcs-apc-limits.md) apply. When a program replaces an image by sending it in pieces, freminal usually waits for the last piece before redrawing, and only for a moment, so images a program updates many times a second do not flicker.
 
 Reading an image from a file or shared memory on your machine is off by default, because a program, including one on a remote host, could otherwise make the terminal read paths of its choosing. Images sent directly through the terminal always work, so `kitten icat --transfer-mode=stream` is unaffected. To let programs ask the terminal to read local files, set this in your config:
 

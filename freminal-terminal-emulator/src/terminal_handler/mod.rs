@@ -172,12 +172,46 @@ struct MultipartImageState {
     data: BoundedChunkAssembler,
 }
 
+/// Identifies one Kitty graphics chunked transfer among those a handler has
+/// started, so a consumer can tell a transfer it has already dealt with from a
+/// new one. Serials wrap; they are compared only for equality.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KittyTransferSerial(u64);
+
+impl KittyTransferSerial {
+    /// A serial with a chosen value, for tests of consumers that only compare
+    /// serials.
+    #[cfg(test)]
+    pub(crate) const fn for_test(n: u64) -> Self {
+        Self(n)
+    }
+
+    /// The serial after this one.
+    const fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
+/// Whether starting a transmit removed a stored image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplacedImage {
+    /// A stored image of that id, with its placements, was removed.
+    Removed,
+    /// Nothing was stored under the id (or the command names none).
+    NothingStored,
+}
+
 /// In-progress state for a Kitty graphics chunked transfer.
 ///
 /// Accumulates control data from the first chunk and decoded payload bytes from
 /// subsequent `m=1` chunks until a `m=0` final chunk arrives.
 #[derive(Debug)]
 struct KittyImageState {
+    /// Which transfer this is.
+    serial: KittyTransferSerial,
+    /// Whether the transfer's first chunk removed a stored image. Only then is
+    /// there a gap between the deletion and the replacement to keep from view.
+    replaced: ReplacedImage,
     /// Control data from the first chunk of the transfer.
     control: KittyControlData,
     /// Accumulated decoded payload bytes from all chunks so far, under the
@@ -409,6 +443,11 @@ pub struct TerminalHandler {
     /// subsequent `m=1` chunks, and consumed by a final `m=0` chunk. A cap
     /// error moves it to `Discarding` until the transfer's final chunk.
     kitty_transfer: KittyTransfer,
+    /// The serial given to the most recently started chunked transfer.
+    ///
+    /// Only an identity source: it lets a consumer tell one transfer from the
+    /// next. It is not protocol state and no reset touches it.
+    kitty_transfer_counter: KittyTransferSerial,
     /// Width of a single terminal cell in pixels (updated on resize).
     ///
     /// Used by image handlers (iTerm2, Kitty, Sixel) to convert pixel
@@ -672,6 +711,7 @@ impl TerminalHandler {
             progress_updated_at: None,
             multipart_state: None,
             kitty_transfer: KittyTransfer::Idle,
+            kitty_transfer_counter: KittyTransferSerial(0),
             cell_pixel_width: 8,
             cell_pixel_height: 16,
             cell_size_knowledge: scroll_ops::CellSizeKnowledge::Unknown,
@@ -913,6 +953,22 @@ impl TerminalHandler {
         self.progress_updated_at = self
             .progress_updated_at
             .and_then(|updated_at| updated_at.checked_sub(by));
+    }
+
+    /// The serial of the chunked graphics transfer that is replacing a stored
+    /// image, if one is in progress.
+    ///
+    /// `Some` only while a transfer is `Receiving` and its first chunk removed
+    /// a stored image: that is the only transfer with a gap (the image gone,
+    /// its replacement not yet arrived) a drawn frame could show. A first-time
+    /// transmit, a frame, a put and a query remove nothing, and an `Idle` or
+    /// `Discarding` transfer has nothing more to deliver, so each gives `None`.
+    /// Read-only: it changes no protocol state.
+    pub(crate) fn kitty_transfer_awaiting_display(&self) -> Option<KittyTransferSerial> {
+        let KittyTransfer::Receiving(state) = &self.kitty_transfer else {
+            return None;
+        };
+        (state.replaced == ReplacedImage::Removed).then_some(state.serial)
     }
 
     /// Set the configured cursor shape / blink style, and apply it.

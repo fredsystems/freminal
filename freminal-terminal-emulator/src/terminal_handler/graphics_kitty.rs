@@ -54,7 +54,7 @@ use super::kitty_placement_size::{
     KittyPlacementBasis, kitty_placement_size, kitty_virtual_placement_size,
 };
 use super::placement_evictions::log_placement_evictions;
-use super::{KittyImageState, KittyTransfer};
+use super::{KittyImageState, KittyTransfer, ReplacedImage};
 use crate::ansi_components::apc::MAX_APC_BYTES;
 
 /// Default gap (ms) kitty applies to a newly-created animation frame when
@@ -1904,7 +1904,7 @@ impl TerminalHandler {
         // A transmit that replaces a stored image frees it as its data starts
         // to arrive, as for an unchunked one: the id is gone even if the
         // transfer then fails.
-        self.discard_kitty_image_replaced_by(
+        let replaced = self.discard_kitty_image_replaced_by(
             &cmd.control,
             cmd.control.action.unwrap_or(KittyAction::Transmit),
         );
@@ -1929,7 +1929,10 @@ impl TerminalHandler {
             "Kitty graphics: started chunked transfer (id={:?})",
             cmd.control.image_id,
         );
+        self.kitty_transfer_counter = self.kitty_transfer_counter.next();
         self.kitty_transfer = KittyTransfer::Receiving(Box::new(KittyImageState {
+            serial: self.kitty_transfer_counter,
+            replaced,
             control: cmd.control,
             data,
         }));
@@ -4239,13 +4242,22 @@ impl TerminalHandler {
     /// one. The old image, its placements and its frames go first, before the
     /// new data is read or validated, so a transmit that then fails leaves the
     /// id gone rather than holding stale data.
-    fn discard_kitty_image_replaced_by(&mut self, control: &KittyControlData, action: KittyAction) {
+    ///
+    /// Reports whether a stored image was removed; it changes nothing about
+    /// what is removed or when.
+    fn discard_kitty_image_replaced_by(
+        &mut self,
+        control: &KittyControlData,
+        action: KittyAction,
+    ) -> ReplacedImage {
         if matches!(
             action,
             KittyAction::Transmit | KittyAction::TransmitAndDisplay
         ) && let Some(client_id) = control.sent_image_id()
         {
-            self.discard_kitty_image_for_retransmit(u64::from(client_id));
+            self.discard_kitty_image_for_retransmit(u64::from(client_id))
+        } else {
+            ReplacedImage::NothingStored
         }
     }
 
@@ -4257,10 +4269,10 @@ impl TerminalHandler {
     /// shown only by a relative placement that went with the cascade is left
     /// with no placement, and is freed like any image whose last placement
     /// went that way ([`Self::settle_deleted_images`]). Does nothing when the
-    /// id is not stored.
-    fn discard_kitty_image_for_retransmit(&mut self, id: u64) {
+    /// id is not stored, and says which of the two happened.
+    fn discard_kitty_image_for_retransmit(&mut self, id: u64) -> ReplacedImage {
         if !self.buffer.image_store().contains(id) {
-            return;
+            return ReplacedImage::NothingStored;
         }
         tracing::debug!("Kitty graphics: transmit replaces stored image id={id}");
         let removed = self
@@ -4268,6 +4280,7 @@ impl TerminalHandler {
             .remove_placements_matching(PlacementSelector::Image(id), VirtualPolicy::AlsoRemove);
         self.buffer.image_store_mut().remove(id);
         self.settle_deleted_images(&removed, &[], ImageDataDisposition::Keep);
+        ReplacedImage::Removed
     }
 
     /// Resolve `a=p`/`a=T` `X=`/`Y=` control keys into a [`SubCellOffset`]
