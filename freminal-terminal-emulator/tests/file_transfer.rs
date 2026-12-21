@@ -226,6 +226,18 @@ impl Rig {
         }
     }
 
+    /// The bytes of work the file-transfer jobs have done so far.
+    #[cfg(unix)]
+    fn work(&self) -> u64 {
+        self.state.handler.file_transfer_work_done()
+    }
+
+    /// The filesystem calls the receive listings have made so far.
+    #[cfg(unix)]
+    fn listing_steps(&self) -> u64 {
+        self.state.handler.file_transfer_listing_steps()
+    }
+
     /// The decoded `st` of every reply, oldest first.
     fn statuses(&mut self) -> Vec<String> {
         self.replies().iter().map(|raw| status_text(raw)).collect()
@@ -3663,6 +3675,47 @@ mod rsync_send {
         assert_eq!(read(&rig, "large.bin"), old);
     }
 
+    #[test]
+    fn a_send_session_counts_the_signature_it_reads_and_the_bytes_a_delta_writes_per_step() {
+        /// A step copies a megabyte, and one more block at the most.
+        const STEP_BOUND: u64 = (1 << 20) + 1024 * 1024;
+        let (mut rig, old, delta) = ready_to_copy_a_large_file();
+        let old_len = u64::try_from(old.len()).unwrap_or(u64::MAX);
+        assert_eq!(
+            rig.work(),
+            old_len,
+            "the old file was read once to make its signature"
+        );
+
+        // The command that carries the packet applies its first step, and the
+        // pump that follows it applies the second.
+        let before = rig.work();
+        rig.feed(&end_data("s1", "f1", &delta));
+        let command = rig.work() - before;
+        assert!(command <= 2 * STEP_BOUND, "{command}");
+        let mut steps = Vec::new();
+        for _ in 0..200 {
+            if rig.state.handler.file_transfer_hold() != InputHold::Held {
+                break;
+            }
+            let before = rig.work();
+            rig.pump_once();
+            steps.push(rig.work() - before);
+        }
+
+        assert!(steps.iter().all(|&grown| grown <= STEP_BOUND), "{steps:?}");
+        assert!(
+            steps.iter().filter(|&&grown| grown > 0).count() >= 3,
+            "the copy took several steps: {steps:?}"
+        );
+        assert!(command > 0, "the first steps ran with the command");
+        assert_eq!(
+            rig.work(),
+            2 * old_len,
+            "the delta copied the old file whole, once"
+        );
+    }
+
     /// The text of the cell at column `x` of row `y` of the visible screen.
     fn screen_text_at(rig: &Rig, y: usize, x: usize) -> String {
         let buffer = rig.state.handler.buffer();
@@ -5772,6 +5825,78 @@ mod receive_data {
         assert!(log_capture::warnings(&events).is_empty(), "{events:?}");
     }
 
+    // ── the work counter ────────────────────────────────────────────────────
+
+    #[test]
+    fn a_file_read_for_the_client_adds_the_bytes_it_read_to_the_work_counter() {
+        let content = noise(3 << 20);
+        for extra in ["", ";zip=zlib"] {
+            let mut rig = listed(0, |tree| write_file(&tree.join("a"), &content));
+            let before = rig.work();
+
+            let got = fetch(&mut rig, "d1", "tree/a", extra);
+
+            assert!(!got.is_empty(), "{extra}: the file was sent");
+            assert_eq!(
+                rig.work() - before,
+                u64::try_from(content.len()).unwrap_or(u64::MAX),
+                "{extra}: the file is read once, whole"
+            );
+        }
+    }
+
+    #[test]
+    fn a_listing_adds_its_filesystem_calls_to_the_counter_and_no_pump_adds_more_than_a_turn() {
+        /// What one turn of a listing may spend.
+        const STEPS_PER_TURN: u64 = 512;
+        const FILES: u64 = 1500;
+        let mut rig = Rig::asking();
+        let tree = rig.home().join("tree");
+        fs::create_dir(&tree).unwrap_or_else(|error| panic!("dir: {error}"));
+        for n in 0..FILES {
+            write_file(&tree.join(format!("f{n:04}")), b"x");
+        }
+        rig.feed(&receive("r1", "1", 0));
+        rig.feed(&file("r1", "f1", "~/tree"));
+        let ids = rig.requested_ids();
+        assert_eq!(
+            rig.listing_steps(),
+            0,
+            "nothing is listed before the answer"
+        );
+
+        // The answer starts the listing and pumps once; the pumps after it
+        // finish it.
+        let mut turns = Vec::new();
+        let before = rig.listing_steps();
+        rig.answer(ids[0], ConsentDecision::Allowed);
+        turns.push(rig.listing_steps() - before);
+        for _ in 0..200 {
+            let before = rig.listing_steps();
+            let progress = rig.pump_once();
+            turns.push(rig.listing_steps() - before);
+            let _ = rig.drain();
+            if !matches!(progress, PacedProgress::Yielded) {
+                break;
+            }
+        }
+
+        assert!(
+            turns.iter().all(|&grown| grown <= STEPS_PER_TURN),
+            "{turns:?}"
+        );
+        assert!(
+            turns.iter().filter(|&&grown| grown > 0).count() >= 3,
+            "the walk took several turns: {turns:?}"
+        );
+        assert!(
+            rig.listing_steps() >= FILES,
+            "every entry costs a call: {} steps",
+            rig.listing_steps()
+        );
+        assert_eq!(rig.work(), 0, "listing is not counted as bytes");
+    }
+
     // ── a delta against the client's signature ──────────────────────────────
 
     mod delta {
@@ -5964,6 +6089,52 @@ mod receive_data {
             assert!(got.len() > 20, "{} packets", got.len());
             let delta = inflate(&delta_of(&got, "d1")).expect("a whole zlib stream");
             assert_eq!(apply(&old, &delta), new);
+        }
+
+        #[test]
+        fn a_delta_adds_its_work_to_the_counter_and_no_pump_adds_more_than_the_bound() {
+            use freminal_terminal_emulator::terminal_handler::rsync::MAX_RSYNC_BLOCK_SIZE;
+
+            // A pump's delta work is the work limit (1 MiB) and one generator
+            // step, which reads a block and hashes a block.
+            const BOUND: u64 = (1 << 20) + 2 * (MAX_RSYNC_BLOCK_SIZE as u64) + 1;
+            // The client has the file already, so the generator reads all of
+            // it and strong-hashes every block that matches.
+            let content = noise(6 << 20);
+            let mut rig = listed(0, |tree| write_file(&tree.join("a"), &content));
+            request(&mut rig, "d1", "tree/a", ";tt=rsync");
+            let signature = signature_of(&content);
+            let start = rig.work();
+            for chunk in signature.chunks(4096) {
+                rig.feed(&data("r1", "d1", chunk));
+            }
+            assert_eq!(rig.work(), start, "taking a signature is not paced work");
+
+            // The last packet completes the signature and the pump it
+            // triggers starts the delta; the pumps after it finish it.
+            let mut pumps = Vec::new();
+            let before = rig.work();
+            rig.feed(&end_data("r1", "d1", &[]));
+            pumps.push(rig.work() - before);
+            for _ in 0..200 {
+                let before = rig.work();
+                let progress = rig.pump_once();
+                pumps.push(rig.work() - before);
+                let _ = rig.drain();
+                if !matches!(progress, PacedProgress::Yielded) {
+                    break;
+                }
+            }
+
+            assert!(pumps.iter().all(|&grown| grown <= BOUND), "{pumps:?}");
+            assert!(
+                pumps.iter().filter(|&&grown| grown > 0).count() >= 4,
+                "the delta took several pumps: {pumps:?}"
+            );
+            assert!(
+                rig.work() - start >= length(&content),
+                "at least every byte of the file was read: {pumps:?}"
+            );
         }
 
         #[test]

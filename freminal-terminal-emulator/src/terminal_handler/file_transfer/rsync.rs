@@ -1104,6 +1104,16 @@ impl DeltaApplier {
         }
     }
 
+    /// How many bytes the applier has written so far: copied from the basis
+    /// plus the literal payload.
+    ///
+    /// Compiled only for tests: it is the work the send session counts.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub const fn written(&self) -> u64 {
+        self.copied.saturating_add(self.literal)
+    }
+
     /// Feed `bytes` completely, resuming paused copies, for a caller that does
     /// not pace its work.
     ///

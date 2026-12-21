@@ -44,6 +44,8 @@ pub mod rsync;
 mod send;
 mod send_rsync;
 mod session;
+#[cfg(any(test, feature = "test-utils"))]
+mod work_meter;
 
 #[cfg(test)]
 mod expiry_tests;
@@ -71,6 +73,8 @@ pub(super) use session::ResolveWork;
 use session::{
     FtDirection, PromptRule, Session, SessionReplies, SessionState, SessionStep, SignatureJob,
 };
+#[cfg(any(test, feature = "test-utils"))]
+use work_meter::WorkMeter;
 
 use super::{
     ConsentReceipt, ConsentRequests, PacedReplies, PacedStart, ProtocolOwner, PumpTrigger,
@@ -419,6 +423,9 @@ pub struct FileTransfers {
     bypass: BypassLedger,
     /// Closed when the program has ended.
     intake: FileTransferIntake,
+    /// The work every job of every session has done, for tests and fuzzing.
+    #[cfg(any(test, feature = "test-utils"))]
+    work: WorkMeter,
 }
 
 impl Default for FileTransfers {
@@ -432,6 +439,8 @@ impl Default for FileTransfers {
             listing_limits: ListingLimits::default(),
             listing_budget: ByteBudget::new(MAX_FT_LISTING_MEMORY_BYTES),
             signature_budget: ByteBudget::new(MAX_FT_RSYNC_STREAM_BYTES),
+            #[cfg(any(test, feature = "test-utils"))]
+            work: WorkMeter::default(),
         }
     }
 }
@@ -547,6 +556,8 @@ impl FileTransfers {
             return;
         };
         let replies = SessionReplies::with_signature_budget(&self.signature_budget);
+        #[cfg(any(test, feature = "test-utils"))]
+        let replies = replies.with_work_meter(self.work.clone());
         let started = ctx
             .paced
             .start(ProtocolOwner::FileTransfer(key), Box::new(replies));
@@ -568,16 +579,17 @@ impl FileTransfers {
             }
             (FtDirection::Send, PromptRule::Bypassed) => {
                 ctx.reply(key, command.quiet, status_reply(id, FtStatus::Ok));
-                SessionState::Sending(Box::new(send::SendTransfer::new(resolve_root(
-                    self.fixed_root.as_ref(),
-                ))))
+                let transfer = send::SendTransfer::new(resolve_root(self.fixed_root.as_ref()));
+                #[cfg(any(test, feature = "test-utils"))]
+                let transfer = transfer.with_work_meter(self.work.clone());
+                SessionState::Sending(Box::new(transfer))
             }
             (FtDirection::Receive, _) => SessionState::CollectingSpecs {
                 expected,
                 specs: Vec::new(),
             },
         };
-        self.sessions.push(Session::new(
+        let session = Session::new(
             key,
             id.clone(),
             direction,
@@ -585,7 +597,10 @@ impl FileTransfers {
             state,
             prompt,
             env.now,
-        ));
+        );
+        #[cfg(any(test, feature = "test-utils"))]
+        let session = session.with_work_meter(self.work.clone());
+        self.sessions.push(session);
     }
 
     /// Drop every session that has been idle for longer than
@@ -997,6 +1012,76 @@ impl TerminalHandler {
     #[must_use]
     pub const fn file_transfer_session_count(&self) -> usize {
         self.file_transfers.sessions.len()
+    }
+
+    /// How much work the terminal's file-transfer jobs have done since it was
+    /// created, in bytes, for tests that check the pacing of a pump. The total
+    /// only grows, and keeps what a session did after the session has ended.
+    ///
+    /// Each job adds what its own pacing already measures:
+    ///
+    /// - a delta being made for a receive session: the generator's work, the
+    ///   source bytes it read plus the bytes it strong-hashed;
+    /// - a file being sent plainly or compressed: the bytes read from the file;
+    /// - a signature being streamed: the bytes read from the old file;
+    /// - a delta being applied for a send session: the bytes the applier wrote,
+    ///   copied from the old file plus literal.
+    ///
+    /// Listing is counted apart, in filesystem calls (see
+    /// [`Self::file_transfer_listing_steps`]). The cheap per-command work (the
+    /// parse of a signature packet, the write of a plain packet) is not
+    /// counted: it is bounded by the size of the command, not paced.
+    ///
+    /// # What a pump can add
+    ///
+    /// A pump ends at the first source that yields, and a source yields once
+    /// its own work since its last yield reaches the limit below, so the total
+    /// grows by at most the sum over live sessions of what one session's
+    /// source can do in the pump:
+    ///
+    /// - a delta: `DELTA_WORK_PER_YIELD` (1 MiB) plus one generator step, which
+    ///   reads one block and hashes one block, so at most
+    ///   `2 * MAX_RSYNC_BLOCK_SIZE + 1` (2 MiB and a byte) with the largest
+    ///   block size: 3 MiB and a byte in all;
+    /// - a file read for the client: `DATA_INPUT_PER_YIELD` (1 MiB) plus one
+    ///   chunk, and for a plain file, which never yields, at most the pump's
+    ///   own output bound (`MAX_PACED_CHUNKS_PER_PUMP` chunks of
+    ///   `MAX_FT_DATA_BYTES`, 1 MiB) plus the chunk read ahead;
+    /// - a signature: `SIGNATURE_INPUT_PER_YIELD` (1 MiB) plus one block, so at
+    ///   most 2 MiB.
+    ///
+    /// The delta is the largest, so a pump adds at most 3 MiB and a byte per
+    /// live receive session, and a session count is capped by
+    /// `MAX_FT_SESSIONS_PER_DIRECTION`. A data job that ends without a reply
+    /// does not end the call: one call runs up to `MAX_SILENT_STEPS_PER_PUMP`
+    /// such jobs, each within its own bound, but a job can end silently
+    /// part-way through a file only when reading it fails.
+    ///
+    /// The send direction applies a delta packet in bounded steps too: each
+    /// step copies at most `MAX_COPY_PER_FEED` (1 MiB) plus one block (at most
+    /// `MAX_RSYNC_BLOCK_SIZE`, 1 MiB) from the old file, and writes the
+    /// literals of the packet it holds, whose inflated size is at most about
+    /// 4 MiB (see `send_rsync`). A pump runs one step per session that holds a
+    /// packet, and a command that carries a packet runs the first.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn file_transfer_work_done(&self) -> u64 {
+        self.file_transfers.work.bytes()
+    }
+
+    /// How many filesystem calls the terminal's receive listings have made
+    /// since it was created, for tests that check the pacing of a pump. The
+    /// total only grows.
+    ///
+    /// A listing makes at most `FT_LISTING_STEPS_PER_PUMP` (512) calls each
+    /// time its session's source is asked for a chunk, and it yields, ending
+    /// the pump, whenever it has not finished, so a pump adds at most that many
+    /// per live receive session. The batches of paths a session looks at
+    /// before its user is asked (`MAX_FT_RESOLVED_PER_PUMP`) are not counted.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn file_transfer_listing_steps(&self) -> u64 {
+        self.file_transfers.work.listing_steps()
     }
 
     /// Whether a delta packet is partly applied, so that the program's output

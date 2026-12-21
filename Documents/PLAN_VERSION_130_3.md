@@ -8170,6 +8170,23 @@ dictionary, so the 5113 tokens land here rather than in 195.14.
 - **Verification:** contract defaults; `cargo build --release -p freminal-terminal-emulator`
   produces the same code with the feature off (shown by `cargo asm` or by the absence of the
   field under `cfg`, reviewed); `check-windows`, `check-macos`.
+- **Done (2026-12-20).** A gated `WorkMeter` (`file_transfer/work_meter.rs`, two shared
+  saturating `AtomicU64` totals) in `FileTransfers.work`, cloned into every session's reply
+  source and send transfer, so work survives the jobs that did it. Each job is measured by its
+  own cumulative figure before and after a step: delta generation (`work_done`), file reads
+  (`ChunkReader`), signature reads, delta apply (`DeltaApplier::written`). Accessors
+  `file_transfer_work_done()` (bytes) and `file_transfer_listing_steps()` (filesystem calls);
+  the per-pump bound is in the doc comment: per live session, its per-yield constant plus one
+  step (delta 1 MiB + `2 × MAX_RSYNC_BLOCK_SIZE + 1`; signature 1 MiB + one block; listing 512
+  steps; delta apply 1 MiB + one block plus the held packet's literals), sessions capped at 10
+  per direction; a plain file read is bounded by the pump's 256-chunk output cap. Four
+  integration tests (`test-utils` only), each counting site checked by disabling it. Every
+  field, addition and accessor is under the `cfg`; the default build keeps only behaviour-free
+  reshaping (the listing budget is made by the caller, a `const fn` constructor, results bound
+  to locals). Checked by benchmark rather than callgrind: `file_transfer_benches` (built with
+  the counter on, so an upper bound) against HEAD, pinned: all seven rows within −0.4% to
+  +1.4%, five with no change detected. Feature-off clippy clean; `check-windows` and
+  `check-macos` pass.
 
 ### 195.14 — `file_transfer_session`: driver, confinement and oracles (after 195.13)
 

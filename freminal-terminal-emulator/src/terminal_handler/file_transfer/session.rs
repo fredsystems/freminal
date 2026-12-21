@@ -27,6 +27,8 @@ use freminal_common::buffer_states::{
     },
 };
 
+#[cfg(any(test, feature = "test-utils"))]
+use super::work_meter::WorkMeter;
 use super::{
     FT_IDLE_EXPIRY, MAX_FT_RESOLVED_PER_PUMP,
     budget::{BudgetHold, ByteBudget},
@@ -142,6 +144,10 @@ pub struct Session {
     /// When the session last had a command from the client, or a reply or
     /// work from the terminal.
     last_activity: Instant,
+    /// Where the session's send transfer counts its work, when the terminal
+    /// keeps count.
+    #[cfg(any(test, feature = "test-utils"))]
+    work: Option<WorkMeter>,
 }
 
 /// What the handler must do after a command has been applied to a session.
@@ -188,7 +194,17 @@ impl Session {
             state,
             prompt,
             last_activity: now,
+            #[cfg(any(test, feature = "test-utils"))]
+            work: None,
         }
+    }
+
+    /// The session, counting the work of its send transfer into `work`.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn with_work_meter(mut self, work: WorkMeter) -> Self {
+        self.work = Some(work);
+        self
     }
 
     /// Note that the session was active at `now`: the client sent a command,
@@ -321,7 +337,13 @@ impl Session {
     pub fn accept(&mut self, fixed_root: Option<&DestinationRoot>) {
         self.state = match self.direction {
             FtDirection::Send => {
-                SessionState::Sending(Box::new(SendTransfer::new(resolve_root(fixed_root))))
+                let transfer = SendTransfer::new(resolve_root(fixed_root));
+                #[cfg(any(test, feature = "test-utils"))]
+                let transfer = match &self.work {
+                    Some(work) => transfer.with_work_meter(work.clone()),
+                    None => transfer,
+                };
+                SessionState::Sending(Box::new(transfer))
             }
             FtDirection::Receive => SessionState::Accepted {
                 specs: self.take_specs(),
@@ -413,6 +435,12 @@ impl std::fmt::Debug for SignatureStream {
 }
 
 impl SignatureStream {
+    /// How much of the file has been read so far.
+    #[cfg(any(test, feature = "test-utils"))]
+    const fn work(&self) -> u64 {
+        self.writer.input_read()
+    }
+
     /// Open the basis of `job` and begin its signature.
     ///
     /// A basis that is no longer the file the client was told about, or that
@@ -596,6 +624,9 @@ pub struct SessionReplies {
     queued: QueuedReplyCap,
     /// Whether a reply has been refused for want of room.
     room: ReplyRoom,
+    /// Where the jobs queued here count their work.
+    #[cfg(any(test, feature = "test-utils"))]
+    work: WorkMeter,
 }
 
 impl SessionReplies {
@@ -619,7 +650,17 @@ impl SessionReplies {
             taken: 0,
             queued: QueuedReplyCap::default(),
             room: ReplyRoom::Available,
+            #[cfg(any(test, feature = "test-utils"))]
+            work: WorkMeter::default(),
         }
+    }
+
+    /// The source, counting the work of the jobs queued here into `work`.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn with_work_meter(mut self, work: WorkMeter) -> Self {
+        self.work = work;
+        self
     }
 
     /// How many replies queued for client commands the source holds, and the
@@ -842,7 +883,16 @@ impl SessionReplies {
         id: SafeString,
         fid: SafeString,
     ) -> Option<FtReply> {
-        let step = stream.and_then(|mut stream| stream.next_packet().map(|step| (stream, step)));
+        #[cfg(any(test, feature = "test-utils"))]
+        let work = self.work.clone();
+        let step = stream.and_then(|mut stream| {
+            #[cfg(any(test, feature = "test-utils"))]
+            let before = stream.work();
+            let next = stream.next_packet();
+            #[cfg(any(test, feature = "test-utils"))]
+            work.add_bytes(stream.work().saturating_sub(before));
+            next.map(|step| (stream, step))
+        });
         match step {
             Ok((stream, SignatureStep::Packet(reply, FtDataEnd::More))) => {
                 self.put_front(ReplyItem::Streaming(Box::new(stream)));
@@ -902,51 +952,66 @@ impl PacedSource for SessionReplies {
                         None => return PacedStep::Yielded,
                     }
                 }
-                Some(ReplyItem::Listing(mut job)) => match job.step() {
-                    ListingStep::Reply(reply) => {
-                        self.put_front(ReplyItem::Listing(job));
-                        reply
-                    }
-                    ListingStep::Yield => {
-                        self.put_front(ReplyItem::Listing(job));
-                        return PacedStep::Yielded;
-                    }
-                    // What follows the listing in the queue goes next.
-                    ListingStep::Finished(listing) => {
-                        self.listing = Some(listing);
-                        continue;
-                    }
-                },
-                Some(ReplyItem::Data(mut job)) => match job.step(self.listing.as_ref()) {
-                    DataStep::Reply(reply) => {
-                        self.put_front(ReplyItem::Data(job));
-                        reply
-                    }
-                    DataStep::Last(reply) => {
-                        self.release_signature(&job);
-                        reply
-                    }
-                    DataStep::Yield => {
-                        self.put_front(ReplyItem::Data(job));
-                        return PacedStep::Yielded;
-                    }
-                    // The front job lacks its signature, so what is behind it
-                    // waits: files go out one at a time, in order.
-                    DataStep::Pending => {
-                        self.put_front(ReplyItem::Data(job));
-                        return PacedStep::Waiting;
-                    }
-                    DataStep::Silent => {
-                        self.release_signature(&job);
-                        silent_steps = silent_steps.saturating_add(1);
-                        if silent_steps >= MAX_SILENT_STEPS_PER_PUMP {
-                            // The queue holds what is left and the job is
-                            // gone, so the next pump carries on from here.
+                Some(ReplyItem::Listing(mut job)) => {
+                    #[cfg(any(test, feature = "test-utils"))]
+                    let before = job.steps();
+                    let step = job.step();
+                    #[cfg(any(test, feature = "test-utils"))]
+                    self.work
+                        .add_listing_steps(job.steps().saturating_sub(before));
+                    match step {
+                        ListingStep::Reply(reply) => {
+                            self.put_front(ReplyItem::Listing(job));
+                            reply
+                        }
+                        ListingStep::Yield => {
+                            self.put_front(ReplyItem::Listing(job));
                             return PacedStep::Yielded;
                         }
-                        continue;
+                        // What follows the listing in the queue goes next.
+                        ListingStep::Finished(listing) => {
+                            self.listing = Some(listing);
+                            continue;
+                        }
                     }
-                },
+                }
+                Some(ReplyItem::Data(mut job)) => {
+                    #[cfg(any(test, feature = "test-utils"))]
+                    let before = job.work();
+                    let step = job.step(self.listing.as_ref());
+                    #[cfg(any(test, feature = "test-utils"))]
+                    self.work.add_bytes(job.work().saturating_sub(before));
+                    match step {
+                        DataStep::Reply(reply) => {
+                            self.put_front(ReplyItem::Data(job));
+                            reply
+                        }
+                        DataStep::Last(reply) => {
+                            self.release_signature(&job);
+                            reply
+                        }
+                        DataStep::Yield => {
+                            self.put_front(ReplyItem::Data(job));
+                            return PacedStep::Yielded;
+                        }
+                        // The front job lacks its signature, so what is behind it
+                        // waits: files go out one at a time, in order.
+                        DataStep::Pending => {
+                            self.put_front(ReplyItem::Data(job));
+                            return PacedStep::Waiting;
+                        }
+                        DataStep::Silent => {
+                            self.release_signature(&job);
+                            silent_steps = silent_steps.saturating_add(1);
+                            if silent_steps >= MAX_SILENT_STEPS_PER_PUMP {
+                                // The queue holds what is left and the job is
+                                // gone, so the next pump carries on from here.
+                                return PacedStep::Yielded;
+                            }
+                            continue;
+                        }
+                    }
+                }
                 None => {
                     return match self.intake {
                         ReplyIntake::Open => PacedStep::Waiting,

@@ -94,9 +94,8 @@ struct Gather {
 }
 
 impl Gather {
-    /// Resolve and walk for one turn.
-    fn run(&mut self) -> Advance {
-        let mut budget = StepBudget::new(FT_LISTING_STEPS_PER_PUMP);
+    /// Resolve and walk for one turn, spending `budget`.
+    fn run(&mut self, budget: &mut StepBudget) -> Advance {
         while !budget.is_spent() {
             let Some((index, name, shown)) = self.pending.pop_front() else {
                 break;
@@ -121,7 +120,7 @@ impl Gather {
             }
         }
         if self.pending.is_empty() {
-            self.traversal.advance(&mut budget)
+            self.traversal.advance(budget)
         } else {
             Advance::Yielded
         }
@@ -164,6 +163,9 @@ pub struct ListingJob {
     /// The home directory as it goes in the closing reply.
     home: String,
     phase: Phase,
+    /// The filesystem calls the job has made so far.
+    #[cfg(any(test, feature = "test-utils"))]
+    steps: u64,
 }
 
 impl std::fmt::Debug for ListingJob {
@@ -206,25 +208,44 @@ impl ListingJob {
                 root,
                 traversal: Traversal::with_hold(limits, hold),
             })),
+            #[cfg(any(test, feature = "test-utils"))]
+            steps: 0,
         }
+    }
+
+    /// How many filesystem calls the job has made so far.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub const fn steps(&self) -> u64 {
+        self.steps
     }
 
     /// Go on: gather for one turn, or produce the next reply.
     pub fn step(&mut self) -> ListingStep {
         loop {
             match std::mem::replace(&mut self.phase, Phase::Gone) {
-                Phase::Gathering(mut gather) => match gather.run() {
-                    Advance::Yielded => {
-                        self.phase = Phase::Gathering(gather);
-                        return ListingStep::Yield;
+                Phase::Gathering(mut gather) => {
+                    let mut budget = StepBudget::new(FT_LISTING_STEPS_PER_PUMP);
+                    let advance = gather.run(&mut budget);
+                    #[cfg(any(test, feature = "test-utils"))]
+                    {
+                        let spent = FT_LISTING_STEPS_PER_PUMP.saturating_sub(budget.remaining());
+                        self.steps = self
+                            .steps
+                            .saturating_add(u64::try_from(spent).unwrap_or(u64::MAX));
                     }
-                    Advance::Finished => {
-                        self.phase = Phase::Sending(Box::new(Sending {
-                            listing: gather.traversal.finish(),
-                            stage: Stage::Failures(0),
-                        }));
+                    match advance {
+                        Advance::Yielded => {
+                            self.phase = Phase::Gathering(gather);
+                            return ListingStep::Yield;
+                        }
+                        Advance::Finished => {
+                            self.phase = Phase::Sending(Box::new(Sending {
+                                listing: gather.traversal.finish(),
+                                stage: Stage::Failures(0),
+                            }));
+                        }
                     }
-                },
+                }
                 Phase::Sending(mut sending) => match self.next_reply(&mut sending) {
                     Some(reply) => {
                         self.phase = Phase::Sending(sending);
@@ -431,9 +452,20 @@ const fn same_object(_metadata: &Metadata, _entry: &ListedEntry) -> bool {
 /// Reads a file in chunks of [`MAX_FT_DATA_BYTES`].
 struct ChunkReader<R> {
     source: R,
+    /// The bytes read from `source` so far.
+    #[cfg(any(test, feature = "test-utils"))]
+    read: u64,
 }
 
 impl<R: Read> ChunkReader<R> {
+    const fn new(source: R) -> Self {
+        Self {
+            source,
+            #[cfg(any(test, feature = "test-utils"))]
+            read: 0,
+        }
+    }
+
     /// The next chunk: [`MAX_FT_DATA_BYTES`] bytes unless the file ends first,
     /// and empty once it has. A read that fails is [`FtError::ReadFailed`].
     fn chunk(&mut self) -> Result<Vec<u8>, FtError> {
@@ -451,6 +483,12 @@ impl<R: Read> ChunkReader<R> {
             }
         }
         chunk.truncate(filled);
+        #[cfg(any(test, feature = "test-utils"))]
+        {
+            self.read = self
+                .read
+                .saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
+        }
         Ok(chunk)
     }
 }
@@ -769,6 +807,18 @@ enum DataStream {
 }
 
 impl DataStream {
+    /// The work the stream has done so far: the bytes read from the file or,
+    /// for a delta, the generator's work.
+    #[cfg(any(test, feature = "test-utils"))]
+    fn work(&self) -> u64 {
+        match self {
+            Self::Plain(stream) => stream.reader.read,
+            Self::Zlib(stream) => stream.reader.read,
+            Self::ZlibText(stream) => stream.reader.read,
+            Self::Delta(stream) => stream.generator.work_done(),
+        }
+    }
+
     fn next_packet(&mut self) -> Result<StreamStep, FtError> {
         match self {
             Self::Plain(stream) => stream.next_packet(),
@@ -825,9 +875,7 @@ fn open_entry(entry: &ListedEntry, compression: FtCompression) -> Result<Opened,
 
 /// Open the listed regular file for reading.
 fn open_file(entry: &ListedEntry, compression: FtCompression) -> Result<DataStream, FtError> {
-    let reader = ChunkReader {
-        source: open_listed_file(entry)?,
-    };
+    let reader = ChunkReader::new(open_listed_file(entry)?);
     Ok(match compression {
         FtCompression::None => DataStream::Plain(PlainStream { reader, held: None }),
         FtCompression::Zlib => DataStream::Zlib(Box::new(ZlibStream::new(reader))),
@@ -880,9 +928,7 @@ fn link_text(entry: &ListedEntry, compression: FtCompression) -> Result<Opened, 
         // file, so the text is compressed like file data: one packet when the
         // stream fits in one, more otherwise.
         FtCompression::Zlib => {
-            let reader = ChunkReader {
-                source: std::io::Cursor::new(text.as_bytes().to_vec()),
-            };
+            let reader = ChunkReader::new(std::io::Cursor::new(text.as_bytes().to_vec()));
             Ok(Opened::File(DataStream::ZlibText(Box::new(
                 ZlibStream::new(reader),
             ))))
@@ -988,6 +1034,9 @@ pub struct DataJob {
     /// Signature bytes this job holds in memory, counted from the first packet
     /// until the job ends.
     signature_bytes: u64,
+    /// The work the job's stream has done, kept after the stream is gone.
+    #[cfg(any(test, feature = "test-utils"))]
+    work: u64,
 }
 
 impl std::fmt::Debug for DataJob {
@@ -1016,6 +1065,8 @@ impl DataJob {
             compression,
             phase: DataPhase::Waiting,
             signature_bytes: 0,
+            #[cfg(any(test, feature = "test-utils"))]
+            work: 0,
         }
     }
 
@@ -1040,7 +1091,17 @@ impl DataJob {
             compression,
             phase: DataPhase::Collecting(Box::new(SignatureParser::with_cap(signature_cap))),
             signature_bytes: 0,
+            #[cfg(any(test, feature = "test-utils"))]
+            work: 0,
         }
+    }
+
+    /// The work the job has done so far, in bytes: read from its file or, for
+    /// a delta, the generator's work. Kept after the job's file is closed.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub const fn work(&self) -> u64 {
+        self.work
     }
 
     /// Whether the job is waiting for packets of the signature for `fid`.
@@ -1158,20 +1219,31 @@ impl DataJob {
                         Err(error) => return self.fail(error),
                     }
                 }
-                DataPhase::Reading(mut stream) => match stream.next_packet() {
-                    Ok(StreamStep::Packet(chunk, FtDataEnd::More)) => {
-                        self.phase = DataPhase::Reading(stream);
-                        return DataStep::Reply(self.packet(chunk, FtDataEnd::More));
+                DataPhase::Reading(mut stream) => {
+                    #[cfg(any(test, feature = "test-utils"))]
+                    let before = stream.work();
+                    let next = stream.next_packet();
+                    #[cfg(any(test, feature = "test-utils"))]
+                    {
+                        self.work = self
+                            .work
+                            .saturating_add(stream.work().saturating_sub(before));
                     }
-                    Ok(StreamStep::Packet(chunk, FtDataEnd::Last)) => {
-                        return DataStep::Last(self.packet(chunk, FtDataEnd::Last));
+                    match next {
+                        Ok(StreamStep::Packet(chunk, FtDataEnd::More)) => {
+                            self.phase = DataPhase::Reading(stream);
+                            return DataStep::Reply(self.packet(chunk, FtDataEnd::More));
+                        }
+                        Ok(StreamStep::Packet(chunk, FtDataEnd::Last)) => {
+                            return DataStep::Last(self.packet(chunk, FtDataEnd::Last));
+                        }
+                        Ok(StreamStep::Yield) => {
+                            self.phase = DataPhase::Reading(stream);
+                            return DataStep::Yield;
+                        }
+                        Err(error) => return self.fail(error),
                     }
-                    Ok(StreamStep::Yield) => {
-                        self.phase = DataPhase::Reading(stream);
-                        return DataStep::Yield;
-                    }
-                    Err(error) => return self.fail(error),
-                },
+                }
             }
         }
     }
@@ -1256,13 +1328,11 @@ mod tests {
 
     #[test]
     fn a_chunk_is_filled_across_short_reads_and_an_interrupted_one() {
-        let mut reader = ChunkReader {
-            source: Flaky {
-                left: vec![7; MAX_FT_DATA_BYTES + 10],
-                step: 3,
-                interrupt_first: true,
-            },
-        };
+        let mut reader = ChunkReader::new(Flaky {
+            left: vec![7; MAX_FT_DATA_BYTES + 10],
+            step: 3,
+            interrupt_first: true,
+        });
 
         let chunk = reader.chunk().expect("a full chunk");
 
@@ -1274,9 +1344,7 @@ mod tests {
         // The first chunk and the one read ahead both succeed; the file then
         // fails in the middle of its data.
         let mut stream = PlainStream {
-            reader: ChunkReader {
-                source: flaky(MAX_FT_DATA_BYTES, 1000),
-            },
+            reader: ChunkReader::new(flaky(MAX_FT_DATA_BYTES, 1000)),
             held: None,
         };
 
@@ -1288,9 +1356,7 @@ mod tests {
     #[test]
     fn a_read_error_after_a_packet_still_fails_the_file() {
         let mut stream = PlainStream {
-            reader: ChunkReader {
-                source: flaky(2 * MAX_FT_DATA_BYTES, 1 << 20),
-            },
+            reader: ChunkReader::new(flaky(2 * MAX_FT_DATA_BYTES, 1 << 20)),
             held: None,
         };
 
@@ -1301,9 +1367,7 @@ mod tests {
 
     #[test]
     fn a_read_error_fails_the_zlib_stream_with_read_failed() {
-        let mut stream = ZlibStream::new(ChunkReader {
-            source: flaky(0, 1),
-        });
+        let mut stream = ZlibStream::new(ChunkReader::new(flaky(0, 1)));
 
         assert_eq!(stream.next_packet().err(), Some(FtError::ReadFailed));
     }
@@ -1312,9 +1376,7 @@ mod tests {
     fn the_last_chunk_of_a_file_is_known_to_be_the_last_without_a_trailing_empty_one() {
         for (len, packets) in [(0, 1), (1, 1), (4096, 1), (4097, 2), (8192, 2), (8193, 3)] {
             let mut stream = PlainStream {
-                reader: ChunkReader {
-                    source: Finite(std::io::Cursor::new(vec![1; len])),
-                },
+                reader: ChunkReader::new(Finite(std::io::Cursor::new(vec![1; len]))),
                 held: None,
             };
             let mut seen = Vec::new();

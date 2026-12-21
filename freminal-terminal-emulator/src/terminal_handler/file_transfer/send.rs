@@ -49,6 +49,8 @@ use super::fs_write::{
 };
 use super::send_rsync::{RsyncBasis, RsyncDelta, delta_chunk, step_delta};
 use super::session::SignatureJob;
+#[cfg(any(test, feature = "test-utils"))]
+use super::work_meter::WorkMeter;
 
 /// The most files one send session may name. A client that names more gets
 /// `EINVAL` for each one past the limit and nothing is created for it.
@@ -475,6 +477,9 @@ pub struct SendTransfer {
     /// The file whose delta has a packet only partly applied, if any. At most
     /// one: the session's input waits until it is done.
     held: Option<SafeString>,
+    /// Where the work of the session's deltas is counted.
+    #[cfg(any(test, feature = "test-utils"))]
+    work: WorkMeter,
 }
 
 impl SendTransfer {
@@ -488,7 +493,17 @@ impl SendTransfer {
             session_symlinks: Vec::new(),
             created_directories: HashSet::new(),
             held: None,
+            #[cfg(any(test, feature = "test-utils"))]
+            work: WorkMeter::default(),
         }
+    }
+
+    /// The transfer, counting the work of its deltas into `work`.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn with_work_meter(mut self, work: WorkMeter) -> Self {
+        self.work = work;
+        self
     }
 
     /// Whether a packet is partly applied, so that the program's output must
@@ -747,15 +762,19 @@ impl SendTransfer {
                 Ok((staged, inflater)) => match rsync {
                     None => stage_chunk(id, fid, staged, inflater, &command.data, end),
                     Some(basis) => match RsyncDelta::open(&basis) {
-                        Ok(delta) => delta_chunk(
-                            id,
-                            fid,
-                            staged,
-                            inflater,
-                            Box::new(delta),
-                            &command.data,
-                            end,
-                        ),
+                        Ok(delta) => {
+                            #[cfg(any(test, feature = "test-utils"))]
+                            let delta = delta.with_work_meter(self.work.clone());
+                            delta_chunk(
+                                id,
+                                fid,
+                                staged,
+                                inflater,
+                                Box::new(delta),
+                                &command.data,
+                                end,
+                            )
+                        }
                         Err(error) => (SendFile::Failed, Some(file_error(id, fid, error))),
                     },
                 },

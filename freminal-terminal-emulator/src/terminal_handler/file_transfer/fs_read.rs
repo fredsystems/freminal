@@ -797,6 +797,13 @@ impl StepBudget {
     pub const fn is_spent(self) -> bool {
         self.0 == 0
     }
+
+    /// How many calls are left.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub const fn remaining(self) -> usize {
+        self.0
+    }
 }
 
 /// How far a call to [`Traversal::advance`] got.
