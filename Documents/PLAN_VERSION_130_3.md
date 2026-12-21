@@ -9861,6 +9861,16 @@ without the payload. Protocol-visible state and every reply stay unchanged.
     within 2 s of the marker". With the cooldown disabled or the hold removed, the rewritten
     tests fail.
 
+### Ruling R204.2 (maintainer, 2026-12-21)
+
+204.C4 is ruled (a): the hold policy stays as documented, with no follow-up task. The hold
+is per pane: `DrawHold` is a field of `TerminalEmulator`, and every tab, split pane and
+window gets its own emulator, consumer thread and snapshot `ArcSwap` from `spawn_pty_tab`.
+A program sending back-to-back replacing transfers can therefore keep only its own pane on
+an old frame, which it can already do with `?2026` or by not writing at all; other panes,
+the chrome and input are unaffected. A cooldown after every run would bring back the
+flicker this task fixes.
+
 ### Task 204 cleanup entries
 
 **204.C1 — Four of the recording's transfers fail, leaving 72 drawn gap snapshots.**
@@ -9907,8 +9917,7 @@ without the payload. Protocol-visible state and every reply stay unchanged.
   workable rule would need a bound measured across runs (for example, held time in a
   sliding window).
 - *Verification:* a unit test pinning the chosen rule against a stream of sub-limit runs.
-- *Scheduling:* the orchestrator's ruling on PR #679: keep as documented, or open a
-  follow-up task in v0.13.4.
+- *Scheduling:* closed 2026-12-21: ruled (a) by R204.2, no change.
 
 **204.C3 — A benign back-to-back stream of replacing transfers is throttled.**
 
