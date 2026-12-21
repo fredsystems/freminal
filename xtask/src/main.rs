@@ -794,17 +794,21 @@ fn check_readme() -> Result<()> {
 /// Generate code coverage report
 ///
 /// Runs the tests under `cargo-nextest` (`llvm-cov nextest`), the same runner
-/// as [`test_libs`]. Doctests are not included, as they were not under plain
-/// `cargo llvm-cov` either.
+/// as [`test_libs`], over the same packages ([`LINT_PACKAGE_SCOPE`], every
+/// workspace package). The workspace's `default-members` would leave out
+/// `freminal-windowing`, `portable-pty` and `filedescriptor`, so their tests
+/// would never contribute coverage. Doctests are not included, as they were not
+/// under plain `cargo llvm-cov` either.
 fn coverage() -> Result<()> {
-    run_cargo(vec![
-        "llvm-cov",
-        "nextest",
+    let mut args = vec!["llvm-cov", "nextest"];
+    args.extend(LINT_PACKAGE_SCOPE);
+    args.extend([
         "--lcov",
         "--output-path",
         "target/lcov.info",
         "--all-features",
-    ])
+    ]);
+    run_cargo(args)
 }
 
 /// Lint formatting, typos, clippy, docs, and markdown

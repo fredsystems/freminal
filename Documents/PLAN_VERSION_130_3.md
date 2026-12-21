@@ -10131,3 +10131,9 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `205.C
   run whose report lists `freminal-windowing/src/modifier_tracker.rs` above 90%. Scheduling:
   the orchestrator, at this PR's review; the maintainer ruled that CI does not change in this
   PR.
+- **Done (dependency refresh before 0.13.3-beta.2).** `cargo xtask coverage` now runs over
+  `LINT_PACKAGE_SCOPE` (`--workspace`), like `test_libs`, so `xtask` is covered too. A local run
+  lists `freminal-windowing/src/modifier_tracker.rs` at 97.9% (730 of 746 lines), plus
+  `portable-pty/src/cmdbuilder.rs` at 80.8% and `filedescriptor/src/lib.rs` at 82.0%. The
+  coverage job itself is unchanged; it runs `cargo xtask coverage`, so it picks up the new scope
+  without a workflow edit.
