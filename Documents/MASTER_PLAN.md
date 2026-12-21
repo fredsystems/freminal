@@ -27,7 +27,7 @@ and plan document maintenance rules.
 | v0.13.0 | Kitty: Foundations & Safety              | `PLAN_VERSION_130_0.md`, `PLAN_VERSION_130_0_b.md`                    | 126–132, 138–140, 147–151                               | Complete    |
 | v0.13.1 | Kitty: Shipped-Protocol Conformance      | `PLAN_VERSION_130_1.md`                                               | 134–137, 152–159                                        | Complete    |
 | v0.13.2 | Clipboard, Changelog & Website           | `PLAN_VERSION_130_2.md`                                               | 19, 97, 160–179, 182–184                                | Complete    |
-| v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | `PLAN_VERSION_130_3.md`                                               | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206 | Complete    |
+| v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206 | Complete    |
 | v0.13.4 | Kitty: Drag & Drop                       | `PLAN_VERSION_130_4.md`                                               | 105, 142–145, 180, 181, 189–194, 196, 199–203, 207      | Planned     |
 | v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96                                               | Stub        |
 | v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86                                                      | Stub        |
@@ -45,7 +45,7 @@ features on top of latent correctness debt.
 **Retiring completed plans.** Once a version is complete and nothing open still depends on its
 plan document, the document is deleted: its durable decisions move to `DESIGN_DECISIONS.md` (and
 format specs to their own reference documents), open items move to `FUTURE_PLANS.md` or a later
-stub, and the full text stays in git history. v0.3.0–v0.12.0 have been retired this way.
+stub, and the full text stays in git history. v0.3.0–v0.12.0 and v0.13.3 have been retired this way.
 
 **Tiered planning.** Per the `freminal-version-activation` skill, plan documents are written
 in two tiers. An activated version carries a **full per-subtask breakdown**, written against the
@@ -221,9 +221,9 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 99  | Kitty Desktop Notifications (OSC 99)        | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | v0.9.0 (Task 76)              |
 | 100 | Kitty Graphics Protocol Completion          | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | Task 13                       |
 | 101 | Kitty Keyboard Compliance (encoding-only)   | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | Task 35                       |
-| 102 | Kitty File Transfer (OSC 5113)              | `PLAN_VERSION_130_3.md` (Task 102)            | Complete    | Tasks 129, 130, 133           |
-| 103 | Multiple Cursors (CSI)                      | `PLAN_VERSION_130_3.md` (Task 103)            | Complete    | Tasks 127, 128, 131, 132, 141 |
-| 104 | Kitty Text Sizing (OSC 66)                  | `PLAN_VERSION_130_3.md` (Task 104)            | Complete    | Tasks 103, 129, 134           |
+| 102 | Kitty File Transfer (OSC 5113)              | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 129, 130, 133           |
+| 103 | Multiple Cursors (CSI)                      | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 127, 128, 131, 132, 141 |
+| 104 | Kitty Text Sizing (OSC 66)                  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 103, 129, 134           |
 | 105 | Kitty Drag & Drop (OSC 72)                  | `PLAN_VERSION_130_4.md` (Task 105)            | Planned     | Tasks 102, 133; winit DnD     |
 | 106 | Pre-0.9.0 Bug Closure (Release Gate)        | See `DESIGN_DECISIONS.md`                     | Complete    | v0.9.0 features               |
 | 107 | Build Version Embedding                     | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
@@ -252,7 +252,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 130 | Reverse-Path & Capability-Query Consistency | `PLAN_VERSION_130_0.md` (Task 130)            | Complete    | Task 129                      |
 | 131 | Screen-Scoped State & Reset Lifecycle       | `PLAN_VERSION_130_0.md` (Task 131)            | Complete    | Task 130.1-130.3 (foundation) |
 | 132 | Colour Foundation                           | `PLAN_VERSION_130_0.md` (Task 132)            | Complete    | Task 126                      |
-| 133 | Shared Consent Prompt                       | `PLAN_VERSION_130_3.md` (Task 133)            | Complete    | None                          |
+| 133 | Shared Consent Prompt                       | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 134 | Unicode Width & Segmentation Conformance    | `PLAN_VERSION_130_1.md` (Task 134)            | Complete    | None                          |
 | 135 | Graphics Protocol Conformance               | `PLAN_VERSION_130_1.md` (Task 135)            | Complete    | Tasks 126, 129–131            |
 | 136 | Graphics Placement Model & Z-Layers         | `PLAN_VERSION_130_1.md` (Task 136)            | Complete    | Tasks 134, 135 (part A)       |
@@ -260,7 +260,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 138 | Desktop Notifications (OSC 99) Conformance  | `PLAN_VERSION_130_0_b.md` (Task 138)          | Complete    | Tasks 129, 130                |
 | 139 | Pointer Shapes (OSC 22) Completion          | `PLAN_VERSION_130_0_b.md` (Task 139)          | Complete    | Tasks 129–131                 |
 | 140 | Underline & SGR Parity                      | `PLAN_VERSION_130_0_b.md` (Task 140)          | Complete    | None                          |
-| 141 | Misc Protocol Extensions                    | `PLAN_VERSION_130_3.md` (Task 141)            | Complete    | Tasks 128, 131                |
+| 141 | Misc Protocol Extensions                    | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 128, 131                |
 | 142 | Unscroll (CSI + T)                          | `PLAN_VERSION_130_4.md` (Task 142)            | Planned     | Task 128                      |
 | 143 | DECCARA / DECSACE                           | `PLAN_VERSION_130_4.md` (Task 143)            | Planned     | Tasks 128, 140                |
 | 144 | Color Control (OSC 21) & Colour Stack       | `PLAN_VERSION_130_4.md` (Task 144)            | Planned     | Tasks 128–130, 132            |
@@ -290,30 +290,30 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 182 | Changelog: Fragments and History            | `PLAN_VERSION_130_2.md` (Task 182)            | Complete    | None                          |
 | 183 | Escape-Sequence Reference as Data           | `PLAN_VERSION_130_2.md` (Task 183)            | Complete    | Task 182                      |
 | 184 | Pre-Release Fixes From the User Docs        | `PLAN_VERSION_130_2.md` (Task 184)            | Complete    | Task 19 (Phase C)             |
-| 185 | Layout Picker                               | `PLAN_VERSION_130_3.md` (Task 185)            | Complete    | Task 184                      |
-| 186 | Kitty Program Status (OSC 7501)             | `PLAN_VERSION_130_3.md` (Task 186)            | Complete    | Tasks 72, 129, 130, 131       |
-| 187 | Graphics `t=s` Non-Blocking Open            | `PLAN_VERSION_130_3.md` (Task 187)            | Complete    | Tasks 135, 148                |
-| 188 | Kitty 0.51 Terminal Controls                | `PLAN_VERSION_130_3.md` (Task 188)            | Complete    | Tasks 21, 76                  |
+| 185 | Layout Picker                               | See `DESIGN_DECISIONS.md`                     | Complete    | Task 184                      |
+| 186 | Kitty Program Status (OSC 7501)             | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 72, 129, 130, 131       |
+| 187 | Graphics `t=s` Non-Blocking Open            | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 135, 148                |
+| 188 | Kitty 0.51 Terminal Controls                | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 21, 76                  |
 | 189 | Kitty Keyboard: Lock-State Bits             | `PLAN_VERSION_130_4.md` (Task 189)            | Stub        | Task 137; winit lock state    |
 | 190 | Kitty 1.0 Input Protocols (TENTATIVE)       | `PLAN_VERSION_130_4.md` (Task 190)            | Tentative   | kitty 1.0; Tasks 128–130, 141 |
 | 191 | Kitty 1.0 Text & Rendering (TENTATIVE)      | `PLAN_VERSION_130_4.md` (Task 191)            | Tentative   | kitty 1.0; Task 104           |
 | 192 | Kitty 1.0 Small Additions (TENTATIVE)       | `PLAN_VERSION_130_4.md` (Task 192)            | Tentative   | kitty 1.0; Tasks 105, 135     |
 | 193 | Cluster and Block-Text Table Reclamation    | `PLAN_VERSION_130_4.md` (Task 193)            | Stub        | Task 104                      |
 | 194 | Pending-Wrap Cursor State                   | `PLAN_VERSION_130_4.md` (Task 194)            | Stub        | Task 104                      |
-| 195 | v0.13.3 Fuzz Coverage                       | `PLAN_VERSION_130_3.md` (Task 195)            | Complete    | Tasks 102, 104, 146           |
+| 195 | v0.13.3 Fuzz Coverage                       | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102, 104, 146           |
 | 196 | OSC Parser Bulk Terminator Scan             | `PLAN_VERSION_130_4.md` (Task 196)            | Stub        | Task 102                      |
-| 197 | Pane Close Submits Typed Input              | `PLAN_VERSION_130_3.md` (Task 197)            | Complete    | None                          |
-| 198 | Abandoned Deps & Vendored-Crate Hygiene     | `PLAN_VERSION_130_3.md` (Task 198)            | Complete    | None                          |
+| 197 | Pane Close Submits Typed Input              | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
+| 198 | Abandoned Deps & Vendored-Crate Hygiene     | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 199 | Wakeable PTY Reader                         | `PLAN_VERSION_130_4.md` (Task 199)            | Stub        | Task 197                      |
 | 200 | SGR Decoration Completion                   | `PLAN_VERSION_130_4.md` (Task 200)            | Stub        | Tasks 104, 140                |
 | 201 | Program-Status Attention                    | `PLAN_VERSION_130_4.md` (Task 201)            | Stub        | Tasks 76, 186                 |
 | 202 | Kitty File Transmission Consent             | `PLAN_VERSION_130_4.md` (Task 202)            | Stub        | Tasks 133, 146, 148, 187      |
 | 203 | Triple-Click Line Selection on Wide Words   | `PLAN_VERSION_130_4.md` (Task 203)            | Stub        | Task 104                      |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | `PLAN_VERSION_130_4.md` (Task 207)            | Stub        | Tasks 104, 195                |
-| 206 | Spawn Error Details                         | `PLAN_VERSION_130_3.md` (Task 206)            | Complete    | Task 198                      |
-| 146 | Kitty Clipboard (OSC 5522)                  | `PLAN_VERSION_130_3.md` (Task 146)            | Complete    | Tasks 102.1-102.4, 133        |
-| 204 | Chunked Graphics Frame Hold                 | `PLAN_VERSION_130_3.md` (Task 204)            | Complete    | Tasks 136, 187                |
-| 205 | Text Sizing Review Follow-Ups               | `PLAN_VERSION_130_3.md` (Task 205)            | Complete    | Task 104                      |
+| 206 | Spawn Error Details                         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 198                      |
+| 146 | Kitty Clipboard (OSC 5522)                  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102.1-102.4, 133        |
+| 204 | Chunked Graphics Frame Hold                 | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 136, 187                |
+| 205 | Text Sizing Review Follow-Ups               | See `DESIGN_DECISIONS.md`                     | Complete    | Task 104                      |
 | 147 | v0.13.0 Correctness Cleanup                 | `PLAN_VERSION_130_0_b.md` (Task 147)          | Complete    | Tasks 130, 131                |
 | 148 | Security & Fuzz Findings Remediation        | `PLAN_VERSION_130_0_b.md` (Task 148)          | Complete    | None                          |
 | 149 | zbus 6 Migration & Notification Backends    | `PLAN_VERSION_130_0_b.md` (Task 149)          | Complete    | Task 138                      |
@@ -1006,7 +1006,6 @@ Update this section as tasks complete:
 - `Documents/PLAN_VERSION_130_0_b.md` — v0.13.0 tasks 138–140, 147–151 (complete)
 - `Documents/PLAN_VERSION_130_1.md` — v0.13.1 tasks (134–137, 152–159)
 - `Documents/PLAN_VERSION_130_2.md` — v0.13.2 "Clipboard, Changelog & Website" (97, 160–179, 182–184; Task 19 phases A and C)
-- `Documents/PLAN_VERSION_130_3.md` — v0.13.3 (141, 103, 133, 185 activated 2026-12-17; 186–188 on 2026-12-18; 102, 104, 146 decomposed 2026-12-18; 197 added 2026-12-20; 195 and 205 added 2026-12-20; 198 added 2026-12-20; 204 added 2026-12-20; 206 added 2026-12-20)
 - `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stubs (105, 142–145, 180, 181, 189, 193, 194, 196, 199–203, 207; kitty 1.0 watch 190–192)
 - `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (stubs, Tasks 78–83, 96)
 - `Documents/PLAN_VERSION_150.md` — v0.15.0 "Remote" (stub, Task 86)
