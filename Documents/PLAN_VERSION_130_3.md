@@ -8001,6 +8001,8 @@ dictionary, so the 5113 tokens land here rather than in 195.14.
   `freminal-trust-boundary`), work bounds as counters, the sandbox rule for filesystem targets,
   and recording the decision in the PR and the subtask's Done note.
 - **Verification:** `cargo xtask lint-markdown`.
+- **Done (2026-12-20).** The skill, modelled on `freminal-trust-boundary`'s shape, and its
+  `agents.md` row. A generic cross-repo draft went to the orchestrator in the task report.
 
 ### 195.8 — `cargo xtask fuzz-audit <base>`
 
