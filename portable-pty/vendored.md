@@ -92,12 +92,14 @@
     entries through a pure UTF-16 helper (`merge_path_units`) that drops empty entries and
     repeats, comparing case-insensitively and keeping the first spelling. A caller can now
     observe: a `PATH` set by whoever started the process survives in every spawned
-    command, takes precedence over the registry entries, and no entry appears twice (a repeat
-    inside the inherited `PATH` itself is dropped too).
+    command, takes precedence over the registry entries, and when a registry `Path` exists no
+    entry of the merged value appears twice (a repeat inside the inherited `PATH` itself is
+    dropped too).
     The case-insensitive comparison lowercases with Unicode rules rather than Windows' upcase
     table, which differ for a few characters such as dotted and dotless I. With
-    no inherited `PATH` the registry value is used; with no registry `Path` the inherited
-    one is untouched. Reference: wezterm PR #8200.
+    no inherited `PATH` the registry value is used; with no registry `Path` nothing is merged,
+    so the inherited one is kept exactly as it was, repeats included. Reference: wezterm PR
+    #8200.
 23. `win/mod.rs` — `Future::poll` for `WinChild` moves the duplicated process handle into the
     waiter thread. The thread used to wait on a raw handle taken from a temporary duplicate
     that was dropped right after the spawn, so it waited on a closed or reused handle. A
