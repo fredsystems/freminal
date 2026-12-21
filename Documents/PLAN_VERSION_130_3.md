@@ -8271,3 +8271,39 @@ a `195.CN` entry.
   file-receive request, a path reached through a link, `RequestedPaths` and a bare `ShownPath`.
   The other consent and file-transfer types hold only these or already print lengths
   (`SafeString`, `FtName`). Not user-visible: no changelog fragment.
+
+#### 195.C3 — A width-changing reflow can keep half of a multicell block
+
+- **Surface:** `multicell_ops` (195.11), first noise runs. On a 2-column screen, CUP to row 1,
+  then OSC 66 `s=2` with text `aZ` (two 2×2 blocks, the second wrapping), then a resize to 132
+  columns. The block rows are soft-wrap-joined to their neighbours, so the reflow joins all four
+  rows into one logical line; the first block's top row keeps column 0 and its bottom row is
+  erased, the second block's top row is erased and its bottom row survives. The result is a
+  half block and an orphan lower row (`BlockTextDiffers` at row 2). Two noise inputs fail the
+  same way, one surfacing only after leaving the alternate screen (the tear is in the parked
+  primary).
+- **Impact:** R104.7 says a reflowed block survives only whole (every cell keeps its column,
+  its rows land on consecutive new rows, it fits) and is otherwise erased on every row. A torn
+  block renders a fragment of scaled text and breaks the span and copy rules that assume whole
+  blocks. Task 104 is on `main`, unreleased.
+- **Scope of fix:** the width-changing reflow in `freminal-buffer` (`buffer/resize_and_alt.rs`
+  and its multicell resize helpers): decide survival per block, over all its rows, before any
+  row of it is kept or erased; a regression test in `freminal-buffer` for the shape above and
+  for the parked-primary path; the reproducer in `fuzz/regressions/multicell_ops/`.
+- **Verification:** the regression tests fail before the fix; contract defaults; the
+  `multicell_ops` oracles pass on the reproducer and the noise set. Reflow is
+  benchmark-mandated: `buffer_resize` and `reflow_full_depth` before and after, pinned, within
+  the 15% gate.
+- **Scheduling:** this task, before 195.11 is committed (the target cannot run cleanly
+  without it). No changelog fragment: Task 104 is unreleased, so no shipped behaviour changes.
+- **Fixed (2026-12-20).** Cause: survival was judged per run of cells on the new rows, finding a
+  block's other rows by new-row arithmetic and its stacking by geometry equality alone; a
+  reflow joins rows, and the second block's lower row has the same geometry as the first's, so
+  the first block's top row counted as stacked. Now every block cell records its old row and
+  column, cells are grouped by the block's old top-left corner, and a block is kept only if all
+  its cells are present, each in its old column, on consecutive rows from the top-left cell, and
+  it fits; otherwise every cell is blanked. The parked primary uses the same path. Two
+  regression tests (joined rows; through the alternate screen) fail before the fix. Benchmarks,
+  pinned: `buffer_resize` −8.8% to +2.9%, `reflow_full_depth` −1.7% to +1.2%, all within noise
+  of the gate. The two other noise failures had the same cause and pass. The reproducer is
+  committed with 195.11.

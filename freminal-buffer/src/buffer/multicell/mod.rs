@@ -1220,7 +1220,9 @@ mod resize;
 mod scroll_room_tests;
 #[cfg(test)]
 mod shift_tests;
-pub(in crate::buffer) use resize::{ScreenLimit, erase_unsound_blocks, moved_block_cells};
+pub(in crate::buffer) use resize::{
+    PlacedBlockCell, ScreenLimit, erase_unsound_blocks, placed_block_cells,
+};
 
 #[cfg(test)]
 mod tests {
