@@ -8289,8 +8289,9 @@ a `195.CN` entry.
     on a 70 KB fixture. A large-fixture mode (high nibble of byte 0 = `0xF`): a sparse
     `huge.bin` (12 MiB since the PR review, above the 8 MiB command bound) and a `many/`
     directory of 1,200 entries; per-window bounds (pump 6 MiB + 8 KiB and 512 listing steps
-    per live session, command 8 MiB + 8 KiB and 1,024); a test that a missing yield is reported; three large seeds using 18–100% of the bounds; the huge file is
-    used at most twice per execution so no input passes libFuzzer's timeout.
+    per live session, command 8 MiB + 8 KiB and 1,024); a test that a missing yield is
+    reported; three large seeds using 18–100% of the bounds; the huge file is used at most
+    twice per execution so no input passes libFuzzer's timeout.
   - **R3** (should-fix): the send vocabulary named `/etc/freminal-fuzz-x` and
     `/freminal-fuzz-x`, and `path:` targets came from it. Both replaced by absolute names under
     the fixture outside `root/`, which the unchanged-outside oracle guards; tests that every
