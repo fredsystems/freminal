@@ -1,9 +1,0 @@
-kind = "added"
-area = "terminal"
-summary = "Programs can save and restore terminal modes, move the screen into scrollback, and learn when the mouse leaves a pane."
-details = """
-`CSI ? s` and `CSI ? r` save and restore the modes that have no side effects, and
-`CSI ? Pm s` and `CSI ? Pm r` save and restore the modes you list, as xterm does. `CSI 22 J` pushes
-the screen, including images, into the scrollback and leaves it blank. A program using SGR-pixel
-mouse reporting (`?1016`) now receives a leave report when the pointer leaves its pane or the window.
-"""

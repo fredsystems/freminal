@@ -1,7 +1,0 @@
-kind = "fixed"
-area = "tabs-and-panes"
-summary = "A pane opens in the root directory when its home directory does not exist, instead of failing to start."
-details = """
-This affected new tabs, splits and layout panes with no usable starting directory, including a
-layout pane whose directory could not be checked in time on a heavily loaded system.
-"""
