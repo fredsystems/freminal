@@ -5259,6 +5259,29 @@ is fixed or becomes a scheduled `102.CN` entry.
     *Scheduling:* not in this task: it changes the shared hot parser, outside the file
     transfer scope, and is a performance change with its own gate. *Moved to Task 196*
     ("OSC Parser Bulk Terminator Scan", `PLAN_VERSION_130_4.md`, v0.13.4; 2026-12-20).
+- **After the merge (2026-12-21).** Found through fredsystems/nixos#3405, which moved its
+  freminal input to `8c39d9de` (this task's merge) and could not build the package.
+  - **102.C69 — Two tests set setuid on a file, which the Nix build sandbox refuses.**
+    *Surface:* the package's `doCheck` runs the test suite inside the Nix build sandbox, and
+    two tests seed a file with mode `0o4755`/`0o4751`:
+    `fs_read::tests::permissions_and_modification_time_are_read_from_the_file` and
+    `tests/file_transfer.rs::setuid_and_setgid_are_never_set_and_sticky_is_kept`. On Linux the
+    sandbox's seccomp filter answers `EPERM` to a chmod that sets setuid or setgid; on macOS the
+    bit does not stay set. *Impact:* `nix build .#freminal` failed on every system, so no flake
+    consumer could update. *Why CI missed it:* no job built the Nix package. The `test` matrix
+    runs on the runner, where setting setuid on one's own file is allowed. *Fix:* test only.
+    Each filesystem test uses a mode without setuid, setgid or sticky (`0o751`; the replaced
+    setuid file is dropped from the integration test), and reading the special bits is proved
+    on the mode itself. Two existing computations were named for that, with no behaviour
+    change: `fs_read::unix_permissions` (the mode-to-listing mask, beside `windows_permissions`)
+    and `fs_metadata::applied_bits` (the mask both a client's mode and a replaced file's mode
+    pass through). New tests:
+    `unix_permissions_keep_setuid_setgid_and_sticky_and_drop_the_file_type` and
+    `a_replaced_files_setuid_and_setgid_are_not_passed_on_and_sticky_is`, each shown to fail
+    when its mask is changed. A `--no-fail-fast` sandbox build found no other failing test.
+    *CI:* a new `nix-build` job in `ci.yml` (ubuntu-latest and macos-latest) runs
+    `nix build .#freminal --print-build-logs`, which includes `doCheck`, and is listed in
+    `CI Success`. *Scheduling:* this task, after its merge. *Done (2026-12-21).*
 
 ## Task 146 — Kitty Clipboard (OSC 5522) (v0.13.3; decomposed 2026-12-18, complete 2026-12-20)
 

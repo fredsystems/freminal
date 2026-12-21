@@ -57,12 +57,16 @@ pub(super) fn system_time_from_nanos(nanos: i64) -> Option<SystemTime> {
 /// user.
 const APPLIED_MODE_BITS: u32 = 0o1777;
 
+/// The bits of `mode` a transfer applies (see [`APPLIED_MODE_BITS`]), whether
+/// the mode came from the client or from the file being replaced.
+const fn applied_bits(mode: u32) -> u32 {
+    mode & APPLIED_MODE_BITS
+}
+
 /// The bits of `raw` a transfer applies (see [`APPLIED_MODE_BITS`]), or `None`
 /// when it is negative or does not fit a mode.
 pub(super) fn permission_bits(raw: i64) -> Option<u32> {
-    u32::value_from(raw)
-        .ok()
-        .map(|bits| bits & APPLIED_MODE_BITS)
+    u32::value_from(raw).ok().map(applied_bits)
 }
 
 /// Set `bits` as the mode of the open `file`.
@@ -89,7 +93,7 @@ pub(super) fn inherit_replaced_permissions(file: &std::fs::File, target: &Path) 
     if let Ok(meta) = std::fs::symlink_metadata(target)
         && meta.is_file()
     {
-        set_handle_permissions(file, meta.permissions().mode() & APPLIED_MODE_BITS);
+        set_handle_permissions(file, applied_bits(meta.permissions().mode()));
     }
 }
 
@@ -300,6 +304,19 @@ mod tests {
         assert_eq!(permission_bits(0o17_0755), Some(0o755));
         assert_eq!(permission_bits(-2), None);
         assert_eq!(permission_bits(i64::MAX), None);
+    }
+
+    // The mode a replaced file passes on, tested on the mode rather than on a
+    // file given setuid or setgid: a build sandbox (Nix's on Linux and on
+    // macOS) refuses or drops those bits on files it creates.
+    #[test]
+    fn a_replaced_files_setuid_and_setgid_are_not_passed_on_and_sticky_is() {
+        assert_eq!(applied_bits(0o4755), 0o755, "setuid");
+        assert_eq!(applied_bits(0o2750), 0o750, "setgid");
+        assert_eq!(applied_bits(0o6755), 0o755, "both");
+        assert_eq!(applied_bits(0o1755), 0o1755, "sticky");
+        assert_eq!(applied_bits(0o10_4755), 0o755, "a regular file's mode");
+        assert_eq!(applied_bits(0o640), 0o640, "plain bits");
     }
 
     // ---- directory metadata ----
