@@ -12,10 +12,10 @@
 # a target's exec/s or reach (compare `cov` / `ft` growth over the last
 # quarter of each target's run).
 #
-# The total is 90 minutes. A new target takes its minutes from a plateaued one
-# so the total stays put; the 99-minute plan before the kitty clipboard session
-# target was already over it, and that target had no entry (so it ran the
-# 10-minute default).
+# The total is 90 minutes. A new target takes its minutes from a plateaued or
+# low-risk one so the total stays put; the 99-minute plan before the kitty
+# clipboard session target was already over it, and that target had no entry
+# (so it ran the 10-minute default).
 
 # Sits on the trust boundary (terminal output), grew every night, gained 1,030
 # edges on the first night with the newest code, and is the slowest per input.
@@ -28,12 +28,19 @@ terminal_state_host_media 8
 # was still gaining coverage at the end of a 300 s run (cov 6656, ft 31850), so
 # it has the second-largest share.
 kitty_clipboard_session 14
+# Structured edits around text sizing blocks, straight on a Buffer. Runs at
+# 500 to 600 exec/s on a warm corpus (1,500 to 2,800 on a fresh one) and still
+# gained coverage through the last quarter of a 300 s run (cov 10031 to 10036,
+# ft 43724 to 44495), so it gets four minutes: the three local-file parsers
+# below gave up four between them, being the lowest-risk targets with the
+# slowest growth.
+multicell_ops 4
 # Local-file parsers: slow, steady growth and low risk (their input is a file
 # the user loads, not terminal output), so a modest top-up each; trimmed to pay
-# for the session target.
-frec_parse 5
-config_toml 3
-layout_toml 3
+# for the session target and again for the multicell target.
+frec_parse 3
+config_toml 2
+layout_toml 2
 # Flat until the newest code arrived, then growing again.
 compact_row 4
 kitty_graphics_parse 4
