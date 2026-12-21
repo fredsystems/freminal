@@ -68,8 +68,10 @@ use freminal_common::buffer_states::fonts::FontDecorationFlags;
 use freminal_common::buffer_states::format_tag::FormatTag;
 use freminal_common::buffer_states::modes::decscnm::ScreenInversion;
 use freminal_common::buffer_states::multi_cursor::{ExtraCursors, ResolvedExtraCursorColor};
+use freminal_common::buffer_states::multicell_span::MulticellSpan;
 use freminal_common::buffer_states::row_number::RowNumber;
 use freminal_common::buffer_states::tchar::TChar;
+use freminal_common::buffer_states::text_sizing::{ExplicitWidth, TextScale, TextSizing};
 use freminal_common::colors::{ColorPalette, DynamicColorOverrides, ResolvedColors, TerminalColor};
 use freminal_common::config::BackgroundImageMode;
 use freminal_common::cursor::CursorVisualStyle;
@@ -103,12 +105,16 @@ fn shape_synthetic_grid(
     frame: &SyntheticFrame,
     cell_width: f32,
 ) -> Vec<Arc<ShapedLine>> {
-    let (chars, widths, tags) = synthetic_grid(
+    let (mut chars, mut widths, mut tags) = synthetic_grid(
         frame.cols,
         frame.rows,
         frame.reversed_cell,
         frame.explicit_background_cell,
     );
+    let spans = frame
+        .double_block
+        .map(|(at, text)| place_double_block(&mut chars, &mut widths, &mut tags, frame, at, text))
+        .unwrap_or_default();
     shaping.shape_visible(
         &VisibleContent {
             chars: &chars,
@@ -117,12 +123,102 @@ fn shape_synthetic_grid(
             clusters: &ClusterTableView::default(),
             term_width: frame.cols,
             line_widths: &[],
-            row_keys: VisibleRowKeys::none(),
+            // No epochs, so every line is hashed; the block slices are
+            // addressed by row from the first row.
+            row_keys: VisibleRowKeys::none().with_multicells(&spans),
         },
         font_manager,
         cell_width,
         LigatureShaping::Disabled,
     )
+}
+
+/// Turn the two-by-two cells at `(col, row)` into one double-size block of
+/// `text`: the top row's two cells become one entry of two columns holding it, the
+/// lower row's a blank one, and each carries its slice of the block. Returns
+/// the slices. The cells' own formats are replaced by a plain tag on the block's
+/// entries; every other tag is kept, moved to where its cells now are.
+fn place_double_block(
+    chars: &mut Vec<TChar>,
+    widths: &mut Vec<u8>,
+    tags: &mut Vec<FormatTag>,
+    frame: &SyntheticFrame,
+    (col, row): (u16, u16),
+    text: DoubleBlockText,
+) -> Vec<MulticellSpan> {
+    let text = match text {
+        DoubleBlockText::X => TChar::Ascii(b'X'),
+        DoubleBlockText::Blank => TChar::Space,
+    };
+    let (col, row) = (usize::from(col), usize::from(row));
+    if col + 2 > frame.cols || row + 2 > frame.rows {
+        return Vec::new();
+    }
+    let stride = frame.cols + 1;
+    // The lower row first, so the top row's offset is still where it was.
+    for (r, ch) in [(row + 1, TChar::Space), (row, text)] {
+        let at = r * stride + col;
+        chars.splice(at..at + 2, [ch]);
+        widths.splice(at..at + 2, [2]);
+    }
+    // Each row lost the entry after its block's: where each block entry now is.
+    let block_entries = [row * stride + col, (row + 1) * stride + col - 1];
+    let removed = [row * stride + col + 1, (row + 1) * stride + col + 1];
+    *tags = rebase_tags(tags, &removed, &block_entries);
+    let sizing = TextSizing {
+        scale: TextScale::clamped(2),
+        width: ExplicitWidth::clamped(1),
+        ..TextSizing::default()
+    };
+    [0u8, 1]
+        .into_iter()
+        .map(|dy| MulticellSpan {
+            row: RowNumber::new(u64::try_from(row).unwrap_or(0) + u64::from(dy)),
+            col,
+            columns: 2,
+            dy,
+            sizing,
+            text,
+        })
+        .collect()
+}
+
+/// The tags of a grid from which the entries at `removed` (indices in the old
+/// grid) were taken out and the `block_entries` (indices in the new one)
+/// added: every tag keeps what it formatted, moved to where that now is, and
+/// the block entries alone get the plain format.
+fn rebase_tags(old: &[FormatTag], removed: &[usize], block_entries: &[usize]) -> Vec<FormatTag> {
+    let moved = |index: usize| index - removed.iter().filter(|&&gone| gone < index).count();
+    let mut tags: Vec<FormatTag> = Vec::new();
+    for tag in old {
+        let (mut start, end) = (moved(tag.start), moved(tag.end));
+        // What the tag covers, less the block entries.
+        while start < end {
+            if block_entries.contains(&start) {
+                start += 1;
+                continue;
+            }
+            let stop = (start..end)
+                .find(|index| block_entries.contains(index))
+                .unwrap_or(end);
+            tags.push(FormatTag {
+                start,
+                end: stop,
+                ..tag.clone()
+            });
+            start = stop;
+        }
+    }
+    for &entry in block_entries {
+        tags.push(FormatTag {
+            start: entry,
+            end: entry + 1,
+            colors: StateColors::default().with_reverse_video(ReverseVideo::Off),
+            ..FormatTag::default()
+        });
+    }
+    tags.sort_by_key(|tag| tag.start);
+    tags
 }
 
 /// `reversed_cell` is the `(col, row)` of one cell drawn with SGR 7
@@ -223,6 +319,7 @@ pub fn synthetic_cursor(frame: &SyntheticFrame) -> CursorDrawParams {
         color: cursor_f(&CATPPUCCIN_MOCHA, None),
         x_scale: 1.0,
         blink_on: CursorBlinkPhase::On,
+        block: None,
         extras: frame
             .extra_runs
             .iter()
@@ -289,6 +386,15 @@ fn synthetic_extra_text(frame: &SyntheticFrame) -> ExtraCursorTextOverrides {
             })
             .collect(),
     )
+}
+
+/// What a synthetic double-size block holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoubleBlockText {
+    /// An `X`.
+    X,
+    /// No text.
+    Blank,
 }
 
 /// Whether the synthetic frame includes a visible cursor.
@@ -437,6 +543,11 @@ pub struct SyntheticFrame {
     /// The extra-cursor runs drawn after the main cursor, in the order they
     /// were added.
     pub extra_runs: [Option<SyntheticExtraRun>; MAX_SYNTHETIC_EXTRA_RUNS],
+    /// The `(col, row)` of a double-size block covering two columns by two
+    /// rows, if any, and what it holds. It replaces the grid's own cells
+    /// there, and the grid's reversed and explicit-background marks do not
+    /// combine with it.
+    pub double_block: Option<((u16, u16), DoubleBlockText)>,
     /// The extra cursors' shared colour pair, `(text, cursor)` (the protocol's
     /// `30` and `40`). Defaults to both unset: the main cursor's colours.
     pub extra_colors: (ResolvedExtraCursorColor, ResolvedExtraCursorColor),
@@ -461,10 +572,31 @@ impl SyntheticFrame {
             cursor_position_centicells: (0, 0),
             images: [None; MAX_SYNTHETIC_IMAGES],
             extra_runs: [None; MAX_SYNTHETIC_EXTRA_RUNS],
+            double_block: None,
             extra_colors: (
                 ResolvedExtraCursorColor::Unset,
                 ResolvedExtraCursorColor::Unset,
             ),
+        }
+    }
+
+    /// Draw a double-size `X` over the two-by-two cells at `(col, row)`.
+    #[must_use]
+    pub const fn with_double_block(self, col: u16, row: u16) -> Self {
+        Self {
+            double_block: Some(((col, row), DoubleBlockText::X)),
+            ..self
+        }
+    }
+
+    /// Replace the two-by-two cells at `(col, row)` with a double-size block
+    /// of no text: the same cells are taken out of the grid as
+    /// [`Self::with_double_block`] takes, and nothing is drawn in them.
+    #[must_use]
+    pub const fn with_blank_double_block(self, col: u16, row: u16) -> Self {
+        Self {
+            double_block: Some(((col, row), DoubleBlockText::Blank)),
+            ..self
         }
     }
 
@@ -896,6 +1028,7 @@ impl HeadlessRenderer {
                 cursor: &cursor,
                 selection: None,
                 selection_shape: SelectionShape::Linear,
+                selected_blocks: &[],
                 match_highlights: &[],
                 command_block_hover_rows: None,
                 term_width_cols: frame.cols,
@@ -917,6 +1050,7 @@ impl HeadlessRenderer {
             &FgRenderOptions {
                 screen_inversion: frame.screen_inversion,
                 extra_text: (!extra_text.is_empty()).then_some(&extra_text),
+                term_width_cols: frame.cols,
                 ..FgRenderOptions::all_visible(None)
             },
             &colors,
@@ -1120,7 +1254,11 @@ pub fn record_cursor_only(
 #[cfg(test)]
 mod tests {
     use super::super::gl_facade::surface::GL_CALL_SURFACE;
-    use super::{SyntheticFrame, record_frame};
+    use super::{
+        DoubleBlockText, FormatTag, SyntheticFrame, place_double_block, record_frame,
+        synthetic_grid,
+    };
+    use freminal_common::buffer_states::tchar::TChar;
 
     #[test]
     fn records_a_well_formed_log_for_a_trivial_frame() {
@@ -1149,5 +1287,114 @@ mod tests {
             .filter(|call| call.method == "use_program")
             .count();
         assert!(programs > 0, "a frame with content binds a shader program");
+    }
+
+    const COLS: usize = 10;
+    const ROWS: usize = 5;
+    /// The block's top-left cell.
+    const AT: (usize, usize) = (4, 1);
+
+    /// The colours of the entry at `index`, which the tags must cover once.
+    fn colors_at(tags: &[FormatTag], index: usize) -> super::StateColors {
+        let covering: Vec<&FormatTag> = tags
+            .iter()
+            .filter(|tag| tag.start <= index && index < tag.end)
+            .collect();
+        assert_eq!(covering.len(), 1, "entry {index} is covered once");
+        covering[0].colors
+    }
+
+    /// A grid's characters and tags.
+    type Marked = (Vec<TChar>, Vec<FormatTag>);
+
+    /// The grid with `reversed` and `explicit` marked, before and after the
+    /// block at [`AT`] with `text` is placed over it.
+    fn grids(
+        reversed: Option<(usize, usize)>,
+        explicit: Option<(usize, usize)>,
+        text: DoubleBlockText,
+    ) -> (Marked, Marked) {
+        let (chars, widths, tags) = synthetic_grid(COLS, ROWS, reversed, explicit);
+        let before = (chars.clone(), tags.clone());
+        let (mut after_chars, mut after_widths, mut after_tags) = (chars, widths, tags);
+        let mut frame = SyntheticFrame::new(COLS, ROWS);
+        frame.reversed_cell = reversed;
+        frame.explicit_background_cell = explicit;
+        let spans = place_double_block(
+            &mut after_chars,
+            &mut after_widths,
+            &mut after_tags,
+            &frame,
+            (u16::try_from(AT.0).unwrap(), u16::try_from(AT.1).unwrap()),
+            text,
+        );
+        assert_eq!(spans.len(), 2);
+        (before, (after_chars, after_tags))
+    }
+
+    /// Every cell outside the block keeps its character and its format, and
+    /// the tags still cover each entry exactly once.
+    fn assert_marks_kept(
+        reversed: Option<(usize, usize)>,
+        explicit: Option<(usize, usize)>,
+        text: DoubleBlockText,
+    ) {
+        let (before, after) = grids(reversed, explicit, text);
+        let stride = COLS + 1;
+        let in_block = |col: usize, row: usize| {
+            (AT.0..AT.0 + 2).contains(&col) && (AT.1..AT.1 + 2).contains(&row)
+        };
+        for row in 0..ROWS {
+            for col in (0..COLS).filter(|&col| !in_block(col, row)) {
+                let old = row * stride + col;
+                // The block took one entry from each of its two rows.
+                let taken_before = [AT.1, AT.1 + 1]
+                    .iter()
+                    .filter(|&&r| r < row || (r == row && col > AT.0 + 1))
+                    .count();
+                let new = old - taken_before;
+                assert_eq!(after.0[new], before.0[old], "cell ({col}, {row})");
+                assert_eq!(
+                    colors_at(&after.1, new),
+                    colors_at(&before.1, old),
+                    "the format of cell ({col}, {row})"
+                );
+            }
+        }
+        assert!(
+            (0..after.0.len()).all(|index| {
+                colors_at(&after.1, index);
+                true
+            }),
+            "every entry is covered"
+        );
+    }
+
+    #[test]
+    fn a_marked_cell_outside_the_double_block_keeps_its_format() {
+        // Before the block, on its rows after it, and below it.
+        assert_marks_kept(Some((7, 1)), Some((8, 2)), DoubleBlockText::X);
+        assert_marks_kept(Some((1, 3)), Some((0, 0)), DoubleBlockText::X);
+    }
+
+    #[test]
+    fn the_blank_block_keeps_the_same_marks_as_the_x_block() {
+        assert_marks_kept(Some((7, 1)), Some((8, 2)), DoubleBlockText::Blank);
+        let (_, x) = grids(Some((7, 1)), Some((8, 2)), DoubleBlockText::X);
+        let (_, blank) = grids(Some((7, 1)), Some((8, 2)), DoubleBlockText::Blank);
+        assert_eq!(x.1, blank.1, "the tags do not depend on the text");
+    }
+
+    #[test]
+    fn a_mark_on_a_cell_the_block_replaces_is_dropped_with_it() {
+        let (_, (_, tags)) = grids(
+            Some((AT.0, AT.1)),
+            Some((AT.0 + 1, AT.1 + 1)),
+            DoubleBlockText::X,
+        );
+        let plain = super::StateColors::default().with_reverse_video(super::ReverseVideo::Off);
+        let stride = COLS + 1;
+        assert_eq!(colors_at(&tags, AT.1 * stride + AT.0), plain);
+        assert_eq!(colors_at(&tags, (AT.1 + 1) * stride + AT.0 - 1), plain);
     }
 }

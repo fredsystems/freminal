@@ -2898,3 +2898,78 @@ mod extra_cursor_colour_pixel_tests {
         );
     }
 }
+
+/// A double-size glyph read back as pixels: it occupies the two-by-two cells
+/// of its block, spills into none of the cells around them, and is drawn in
+/// both of the block's rows.
+#[cfg(test)]
+mod text_sizing_block_pixel_tests {
+    use super::super::headless::{CursorPresence, SyntheticFrame};
+    use super::PixelFrame;
+
+    const COLS: usize = 20;
+    const ROWS: usize = 6;
+    /// The block's top-left cell; the block covers two columns by two rows.
+    const BLOCK: (u32, u32) = (4, 1);
+
+    fn plain() -> SyntheticFrame {
+        SyntheticFrame::new(COLS, ROWS).with_cursor(CursorPresence::Hidden)
+    }
+
+    /// The pixels that differ between two captures of the same size, as
+    /// `(x, y)`.
+    fn differing(a: &PixelFrame, b: &PixelFrame) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        for y in 0..a.height {
+            for x in 0..a.width {
+                if a.pixel(x, y) != b.pixel(x, y) {
+                    out.push((x, y));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_double_size_glyph_fills_its_block_rows_and_nothing_around_them() {
+        let block = plain().with_double_block(4, 1);
+        let Some(with) = super::tests::capture_or_skip(&block, "text-sizing-block") else {
+            return;
+        };
+        // The same block with no text: the grid's letters under it are taken
+        // out in both, so only the block's own glyph can differ.
+        let blank = plain().with_blank_double_block(4, 1);
+        let Some(without) = super::tests::capture_or_skip(&blank, "text-sizing-blank") else {
+            return;
+        };
+        let cw = with.width / u32::try_from(COLS).unwrap();
+        let ch = with.height / u32::try_from(ROWS).unwrap();
+        let changed = differing(&with, &without);
+        assert!(!changed.is_empty(), "the block drew something");
+
+        let (left, top) = (BLOCK.0 * cw, BLOCK.1 * ch);
+        for &(x, y) in &changed {
+            assert!(
+                x >= left && x < left + 2 * cw && y >= top && y < top + 2 * ch,
+                "pixel ({x}, {y}) changed outside the block ({left}, {top}) {}x{}",
+                2 * cw,
+                2 * ch
+            );
+        }
+        let in_row = |row: u32| {
+            changed
+                .iter()
+                .filter(|&&(_, y)| y >= (BLOCK.1 + row) * ch && y < (BLOCK.1 + row + 1) * ch)
+                .count()
+        };
+        assert!(in_row(0) > 0, "the top row draws its slice");
+        assert!(in_row(1) > 0, "the lower row draws its slice");
+
+        let ys: Vec<u32> = changed.iter().map(|&(_, y)| y).collect();
+        let height = ys.iter().max().unwrap() - ys.iter().min().unwrap();
+        assert!(
+            height > ch,
+            "the glyph is taller than one cell: {height} px"
+        );
+    }
+}

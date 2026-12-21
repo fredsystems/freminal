@@ -1,22 +1,91 @@
 family = "osc"
 name = "Kitty Text Sizing"
 syntax = "OSC 66 ; meta ; text ST"
-status = "stub"
-summary = "Not implemented: the whole sequence, including the text it carries, is consumed and dropped, so nothing is shown."
-concepts = ["osc-parsing", "text-and-width"]
+status = "done"
+summary = "Draws text in a block of cells at a larger or fractional size, or with an explicit width."
 description = '''
-Kitty's protocol for drawing text at a different cell size (multi-cell
-glyphs, sub/superscript, scaled text). Freminal does not implement it: the
-sequence is recognised, a warning is logged, and the whole payload, including
-the text it carries, is discarded, so nothing is drawn. This is not the same sequence as Contour's
-color-scheme notification, which uses `CSI ? 996 n` / DEC private mode
-`?2031` instead.
+Kitty's text sizing protocol. `meta` is a colon-separated list of `key=value`
+pairs and `text` is the text to draw, at most 4096 bytes. The keys are `s`
+(scale, 1 to 7), `w` (width in cells, 0 to 7; 0 lets the terminal work the
+width out as it does for ordinary text), `n` and `d` (a fractional scale,
+numerator and denominator, each 0 to 15, with `d` greater than `n`), and `v`
+and `h` (vertical and horizontal alignment of a fractionally scaled area, 0 to
+2). The text fills a block `s*w` cells wide and `s` cells tall; with `w=0` each
+character gets its own block, `s` cells tall and `s` times its natural width
+wide (a wide character's block is `2s` by `s`). The cursor ends up on the row
+where the block starts, `s*w` cells to the right when `w` is non-zero; with
+`w=0` it advances by the sum of the generated blocks' widths (`s=2:w=0` with
+`AB` advances four columns).
+
+A block that does not fit on the line wraps to the next one, or with autowrap
+off backs up to fit; a block larger than the screen is discarded. Writing over
+a block follows kitty's rules: a combining character joins the block,
+overwriting the top-left cell erases it, overwriting another cell of its top
+row turns it into spaces, and text meeting a lower row skips past the block.
+Insert, delete and erase controls (ICH, DCH, ECH, EL, ED, IL, DL) and scrolling
+inside margins erase the blocks they would split. Copying a selection copies a
+block's text once, and a search finds it once. A window resize keeps a block
+only if every row of it keeps its columns.
+
+Text wider than its `w` cells is shrunk to fit and centred vertically. When the cursor is on any cell
+of a block, it is drawn over the whole block. Freminal does not reply to this
+sequence: a program detects support by asking for the cursor position before
+and after drawing a test string.
+
+Differences from kitty: `v` or `h` above 2 is treated as 2; text over 4096
+bytes, or with C1 controls or ill-formed UTF-8, is ignored whole; text wider
+than `w` is shrunk where kitty clips it; a block pushed off the bottom by IL,
+SD or RI is erased at once; a resize erases a block unless every row keeps it
+in the same columns, where kitty moves it; the large cursor shows on every
+cell of a block, where kitty shows it on the top-left cell only; and a scaled
+block on a double-width line is ignored. Freminal follows the version 0.51.1
+specification, not kitty's unreleased 1.0 additions such as partial draw.
+'''
+example = 'printf "\e]66;s=2;Big\a\n\n"'
+concepts = ["osc-parsing", "text-and-width"]
+internal_notes = '''
+Types are in `freminal-common/src/buffer_states/text_sizing.rs`
+(`TextSizing`, `MulticellGeometry`) and `multicell_span.rs` (`MulticellSpan`,
+the snapshot's block list). The parser is `ansi_components/osc_text_sizing.rs`
+with the body cap in the OSC layer (`OscLimit::TextSizing`): text at most
+`MAX_TEXT_SIZING_TEXT_BYTES` (4096), metadata at most
+`MAX_TEXT_SIZING_METADATA_BYTES` (256), at most `MAX_TEXT_SIZING_KEYS` pairs.
+The OSC layer strips C0 and DEL before the parser, so only C1 controls and
+ill-formed UTF-8 drop the sequence. An unknown key, a pair with no `=` or a
+non-numeric value drops the sequence; the last of a duplicate key wins; a
+number out of range is clamped; an inconsistent fraction is ignored. The
+legacy `66;dark` body (metadata, no text) draws nothing and moves nothing.
+
+The handler is `terminal_handler/text_sizing.rs`; placement, the overwrite
+rules and every editing control are in `freminal-buffer/src/buffer/multicell/`
+(`insert_multicells`, `erase_blocks_*`) and `Row::cleanup_wide_overwrite`. Each
+cell a block covers carries `CellRole::Multicell(MulticellGeometry)` (a 4-byte
+packed value, so `Cell` stays 64 bytes); the cell at `dx == 0` holds the text
+and the rest hold spaces. Multicell text is interned under its own 256 KiB
+budget; a refused entry discards the sequence. The `w=0` text is segmented with
+no previous cell, so a leading zero-width code point is dropped (the
+specification's rule 1 would add it to the block before the cursor, and kitty
+drops it). A mark whose previous cell is a block's lower row is dropped, as in
+kitty. Only `s > 1` counts as scaled for the VS16 and SARA AM / LAO AM width
+rules; a block with `w` set never widens. OSC 66 never updates the character
+REP repeats.
+
+Row epochs compare each row's block spans, so every row of a block redraws with
+it and damage stays bounded. The GUI shapes a block's text as one run per font face,
+all in one block frame carrying its `TextSizing` (`shaping/block_runs.rs`).
+It rasterises each glyph at its drawn size, `max(1, round(ppem * s * n/d *
+shrink))`, drops glyphs narrower than one pixel and keeps at most 8 marks per
+base, and draws each row's slice of the glyphs in
+`renderer/vertex/block_glyphs.rs`. The large cursor is
+`renderer/vertex/cursor_block.rs`. Resize handling is
+`buffer/multicell/resize.rs`. No terminfo capability describes OSC 66, so
+XTGETTCAP and `res/freminal.ti` are unchanged.
 '''
 
 [[reference]]
 source = "kitty-text-sizing"
 anchor = "the-escape-code"
 
-[gap]
-importance = "low"
-planned = "v0.13.3"
+[[reference]]
+source = "freminal-kitty-reference"
+section = "Text sizing (OSC 66)"

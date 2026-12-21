@@ -11,29 +11,62 @@
 # Retune when a target plateaus, a fix unblocks one, or a harness change moves
 # a target's exec/s or reach (compare `cov` / `ft` growth over the last
 # quarter of each target's run).
+#
+# The total is 90 minutes. A new target takes its minutes from a plateaued or
+# low-risk one so the total stays put; the 99-minute plan before the kitty
+# clipboard session target was already over it, and that target had no entry
+# (so it ran the 10-minute default).
 
 # Sits on the trust boundary (terminal output), grew every night, gained 1,030
 # edges on the first night with the newest code, and is the slowest per input.
-terminal_state 40
-# The host-media paths of terminal_state, against a private fixture.
-terminal_state_host_media 12
+# Still the largest entry, trimmed to make room for the session targets, which
+# reach the protocols it cannot (their capabilities are closed here).
+terminal_state 34
+# The host-media paths of terminal_state, against a private fixture. Trimmed
+# for the file-transfer session target, which shares its fixture model.
+terminal_state_host_media 6
+# Whole OSC 5522 sessions against a fake GUI. Runs at about 74 exec/s (every
+# input is a program of up to 256 operations through the real emulator) and
+# was still gaining coverage at the end of a 300 s run (cov 6656, ft 31850), so
+# it has the second-largest share.
+kitty_clipboard_session 14
+# Whole OSC 5113 sessions against a private fixture and a fake GUI: 62 to 80
+# exec/s (each execution builds and removes the fixture) and still gaining
+# coverage at the end of a 300 s run (cov 10,446 to 10,849, ft 41,671 to
+# 45,036), so it gets six minutes, from terminal_state and the host-media
+# target. File transfer writes to disk, so it runs under the default sandbox.
+file_transfer_session 6
+# Structured edits around text sizing blocks, straight on a Buffer. Runs at
+# 500 to 600 exec/s on a warm corpus (1,500 to 2,800 on a fresh one) and still
+# gained coverage through the last quarter of a 300 s run (cov 10031 to 10036,
+# ft 43724 to 44495), so it gets four minutes: the three local-file parsers
+# below gave up four between them, being the lowest-risk targets with the
+# slowest growth.
+multicell_ops 4
 # Local-file parsers: slow, steady growth and low risk (their input is a file
-# the user loads, not terminal output), so a modest top-up each.
-frec_parse 8
-config_toml 6
-layout_toml 6
+# the user loads, not terminal output), so a modest top-up each; trimmed to pay
+# for the session target and again for the multicell target.
+frec_parse 3
+config_toml 2
+layout_toml 2
 # Flat until the newest code arrived, then growing again.
 compact_row 4
 kitty_graphics_parse 4
-# The GUI-originated reply serialiser: tiny, so a short run saturates it.
-gui_reply 2
+# The GUI-originated reply serialiser: tiny, so one minute saturates it.
+gui_reply 1
+# Untrusted wire input from the file-transfer protocol (OSC 5113 metadata, and
+# the rsync signature and delta streams); both are in-memory only. The wire
+# target runs near 65,000 exec/s and the clipboard parser near 140,000, and
+# each reached its plateau within a 120 s run with its dictionary, so one
+# minute is enough for either; the rsync delta target keeps two.
+file_transfer_wire 1
+kitty_clipboard_parse 1
+rsync_delta 2
 # Parser size caps through a short spec; each input can take a second or two.
 string_caps 2
 # Plateaued: no new coverage over seven nightly runs. Their gains will come
 # from dictionaries and seeds, not from time.
-ansi_parser 2
-sixel_parse 2
+ansi_parser 1
+sixel_parse 1
 osc99_parse 1
-# New with the kitty clipboard protocol; a short run until its growth is known.
-kitty_clipboard_parse 1
 base64 1

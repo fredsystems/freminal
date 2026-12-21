@@ -10,8 +10,8 @@ use super::osc99::Osc99Filter;
 use super::visual_preview::{PreviewTrigger, VisualPreview};
 use egui::{self, ComboBox, DragValue, FontFamily, Panel, Slider, Ui};
 use freminal_common::config::{
-    self, BackgroundImageMode, Config, CursorShapeConfig, GutterPosition, TabBarPosition,
-    TabTitlePolicy, ThemeMode, UnfocusedCursorStyle,
+    self, BackgroundImageMode, Config, CursorShapeConfig, FileTransferPassword, GutterPosition,
+    TabBarPosition, TabTitlePolicy, ThemeMode, UnfocusedCursorStyle,
 };
 use freminal_common::keybindings::{BindingMap, KeyAction, KeyCombo};
 use freminal_common::term_name::{TermPlatform, validate_term_name};
@@ -314,6 +314,15 @@ pub struct SettingsModal {
     /// invalid, ready to display. Refreshed alongside the text.
     osc99_filters_errors: Vec<String>,
 
+    /// The text box behind `[security] kitty_file_transfer_password`, exactly
+    /// as typed (an empty box means no password). Kept apart from the draft's
+    /// `Option` because an empty box and an unset password are the same
+    /// value, and the box must be able to hold the empty string while the
+    /// user retypes. [`Self::show_file_transfer_password_field`] re-derives it
+    /// whenever the draft stops matching it (open, reload, reset). Never
+    /// logged.
+    file_transfer_password_text: String,
+
     /// Set by `show_security_tab` when the user clicks "Test Paste".  Consumed
     /// by `show` / `show_standalone` which return it as
     /// `SettingsAction::TestPaste` so the app can open the confirm dialog with
@@ -344,6 +353,7 @@ impl SettingsModal {
             pending_test_notification: false,
             osc99_filters_text: String::new(),
             osc99_filters_errors: Vec::new(),
+            file_transfer_password_text: String::new(),
             pending_test_paste: false,
         }
     }
@@ -2140,6 +2150,86 @@ impl SettingsModal {
         );
     }
 
+    /// Render the kitty file-transfer (OSC 5113) policy selector and the
+    /// masked bypass-password field beneath it.
+    fn show_file_transfer_setting(&mut self, ui: &mut Ui) {
+        ui.label("Kitty File Transfer (OSC 5113):");
+        ui.add_space(2.0);
+        ComboBox::from_id_salt("security_kitty_file_transfer")
+            .selected_text(kitty_file_transfer_policy_label(
+                self.draft.security.kitty_file_transfer,
+            ))
+            .show_ui(ui, |ui| {
+                for policy in [
+                    config::KittyFileTransferPolicy::Off,
+                    config::KittyFileTransferPolicy::Ask,
+                ] {
+                    ui.selectable_value(
+                        &mut self.draft.security.kitty_file_transfer,
+                        policy,
+                        kitty_file_transfer_policy_label(policy),
+                    )
+                    .clickable();
+                }
+            })
+            .response
+            .on_hover_text(
+                "Whether programs may copy files to or from this machine with \
+                 the kitty file-transfer protocol. \"Never\" refuses every \
+                 transfer without asking; \"Ask first\" asks before each \
+                 transfer and performs it only if you agree. Separate from \
+                 the graphics file transmission option above.",
+            )
+            .clickable();
+        ui.add_space(4.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "A transfer reads or writes files chosen by whatever is writing \
+             to the terminal, including a remote host over ssh.",
+        );
+
+        ui.add_space(8.0);
+        self.show_file_transfer_password_field(ui);
+    }
+
+    /// Render the masked `[security] kitty_file_transfer_password` field. An
+    /// empty field means no password.
+    fn show_file_transfer_password_field(&mut self, ui: &mut Ui) {
+        // The draft changed under the text box (Settings opened, config
+        // reloaded, defaults restored): show the draft's password.
+        if FileTransferPassword::new(self.file_transfer_password_text.clone())
+            != self.draft.security.kitty_file_transfer_password
+        {
+            self.file_transfer_password_text = self
+                .draft
+                .security
+                .kitty_file_transfer_password
+                .as_ref()
+                .map(|password| password.expose().to_owned())
+                .unwrap_or_default();
+        }
+
+        ui.horizontal(|ui| {
+            ui.label("Transfer password:");
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.file_transfer_password_text)
+                    .password(true)
+                    .desired_width(200.0),
+            );
+            if response.changed() {
+                self.draft.security.kitty_file_transfer_password =
+                    FileTransferPassword::new(self.file_transfer_password_text.clone());
+            }
+        });
+        ui.add_space(4.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "Lets a transfer that supplies this password skip the prompt. \
+             Works only with \"Ask first\". Leave empty for no password. It \
+             is stored in plain text in config.toml.",
+        );
+    }
+
     /// Render the "OSC 99 filters" editor: a multi-line box with one
     /// `[notifications] osc99_filters` rule per line, and the rules that
     /// cannot be compiled listed beneath it.
@@ -2450,6 +2540,10 @@ impl SettingsModal {
              This is a potential security risk if untrusted programs run \
              inside the terminal.",
         );
+
+        ui.add_space(12.0);
+
+        self.show_file_transfer_setting(ui);
 
         ui.add_space(12.0);
 
@@ -3398,6 +3492,13 @@ const fn clipboard_write_policy_label(policy: config::ClipboardWritePolicy) -> &
     }
 }
 
+const fn kitty_file_transfer_policy_label(policy: config::KittyFileTransferPolicy) -> &'static str {
+    match policy {
+        config::KittyFileTransferPolicy::Off => "Never",
+        config::KittyFileTransferPolicy::Ask => "Ask first",
+    }
+}
+
 const fn kitty_clipboard_read_label(policy: config::KittyClipboardReadPolicy) -> &'static str {
     match policy {
         config::KittyClipboardReadPolicy::Ask => "Ask unless allowed",
@@ -3769,6 +3870,18 @@ mod tests {
         assert_eq!(
             clipboard_write_policy_label(config::ClipboardWritePolicy::Off),
             "Never"
+        );
+    }
+
+    #[test]
+    fn kitty_file_transfer_policy_label_covers_every_variant() {
+        assert_eq!(
+            kitty_file_transfer_policy_label(config::KittyFileTransferPolicy::Off),
+            "Never"
+        );
+        assert_eq!(
+            kitty_file_transfer_policy_label(config::KittyFileTransferPolicy::Ask),
+            "Ask first"
         );
     }
 
@@ -4604,5 +4717,195 @@ mod tests {
             path
         );
         assert_eq!(modal.selected_startup_layout(), Some(0));
+    }
+    // ── the file-transfer password field ────────────────────────────────────
+
+    /// Draw the password field for one frame under `events`, and return the
+    /// rect of the text `wanted` when it was painted.
+    fn password_frame(
+        ctx: &egui::Context,
+        modal: &mut SettingsModal,
+        events: Vec<egui::Event>,
+        wanted: &str,
+    ) -> Option<egui::Rect> {
+        let raw_input = egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw_input, |ui| modal.show_file_transfer_password_field(ui));
+        let found = output
+            .shapes
+            .iter()
+            .find_map(|clipped| find_text(&clipped.shape, wanted));
+        output.drop_without_applying_deltas();
+        found
+    }
+
+    /// Click into the text box, which is drawn to the right of its label.
+    fn focus_password_box(ctx: &egui::Context, modal: &mut SettingsModal) {
+        const LABEL: &str = "Transfer password:";
+        let label = password_frame(ctx, modal, Vec::new(), LABEL)
+            .unwrap_or_else(|| panic!("{LABEL:?} is drawn"));
+        let pos = egui::pos2(label.right() + 60.0, label.center().y);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        password_frame(ctx, modal, vec![egui::Event::PointerMoved(pos)], LABEL);
+        password_frame(ctx, modal, vec![button(true)], LABEL);
+        password_frame(ctx, modal, vec![button(false)], LABEL);
+    }
+
+    /// Type `text` into the focused box.
+    fn type_into_password_box(ctx: &egui::Context, modal: &mut SettingsModal, text: &str) {
+        password_frame(
+            ctx,
+            modal,
+            vec![egui::Event::Text(text.to_owned())],
+            "Transfer password:",
+        );
+    }
+
+    /// A key press that selects everything in the focused box.
+    fn select_all_in_password_box(ctx: &egui::Context, modal: &mut SettingsModal) {
+        let modifiers = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..egui::Modifiers::NONE
+        };
+        password_frame(
+            ctx,
+            modal,
+            vec![egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: Some(egui::Key::A),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            "Transfer password:",
+        );
+    }
+
+    fn press_backspace_in_password_box(ctx: &egui::Context, modal: &mut SettingsModal) {
+        password_frame(
+            ctx,
+            modal,
+            vec![egui::Event::Key {
+                key: egui::Key::Backspace,
+                physical_key: Some(egui::Key::Backspace),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            "Transfer password:",
+        );
+    }
+
+    fn draft_password(modal: &SettingsModal) -> Option<String> {
+        modal
+            .draft
+            .security
+            .kitty_file_transfer_password
+            .as_ref()
+            .map(|password| password.expose().to_owned())
+    }
+
+    #[test]
+    fn typing_a_password_sets_the_draft() {
+        let mut modal = SettingsModal::new(None);
+        let ctx = egui::Context::default();
+        assert_eq!(draft_password(&modal), None);
+
+        focus_password_box(&ctx, &mut modal);
+        type_into_password_box(&ctx, &mut modal, "hunter2");
+
+        assert_eq!(draft_password(&modal).as_deref(), Some("hunter2"));
+    }
+
+    #[test]
+    fn typing_over_the_password_replaces_it_in_the_draft() {
+        let mut modal = SettingsModal::new(None);
+        modal.draft.security.kitty_file_transfer_password =
+            FileTransferPassword::new("first".to_owned());
+        let ctx = egui::Context::default();
+
+        focus_password_box(&ctx, &mut modal);
+        select_all_in_password_box(&ctx, &mut modal);
+        type_into_password_box(&ctx, &mut modal, "second");
+
+        assert_eq!(draft_password(&modal).as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn emptying_the_box_clears_the_password_in_the_draft() {
+        let mut modal = SettingsModal::new(None);
+        modal.draft.security.kitty_file_transfer_password =
+            FileTransferPassword::new("first".to_owned());
+        let ctx = egui::Context::default();
+
+        focus_password_box(&ctx, &mut modal);
+        select_all_in_password_box(&ctx, &mut modal);
+        press_backspace_in_password_box(&ctx, &mut modal);
+
+        assert_eq!(draft_password(&modal), None);
+        assert_eq!(modal.file_transfer_password_text, "");
+    }
+
+    #[test]
+    fn a_draft_changed_under_the_box_shows_in_the_box() {
+        let mut modal = SettingsModal::new(None);
+        let ctx = egui::Context::default();
+        password_frame(&ctx, &mut modal, Vec::new(), "Transfer password:");
+        assert_eq!(modal.file_transfer_password_text, "");
+
+        // A reload brings a password in.
+        modal.sync_from_config(&{
+            let mut config = Config::default();
+            config.security.kitty_file_transfer_password =
+                FileTransferPassword::new("from-disk".to_owned());
+            config
+        });
+        password_frame(&ctx, &mut modal, Vec::new(), "Transfer password:");
+        assert_eq!(modal.file_transfer_password_text, "from-disk");
+
+        // Restoring defaults takes it out again.
+        modal.sync_from_config(&Config::default());
+        password_frame(&ctx, &mut modal, Vec::new(), "Transfer password:");
+        assert_eq!(modal.file_transfer_password_text, "");
+        assert_eq!(draft_password(&modal), None);
+    }
+
+    #[test]
+    fn apply_writes_the_typed_password_and_clearing_it_removes_it() {
+        let (mut modal, dir) = modal_with_temp_config();
+        let path = dir.path().join("config.toml");
+        let ctx = egui::Context::default();
+
+        focus_password_box(&ctx, &mut modal);
+        type_into_password_box(&ctx, &mut modal, "hunter2");
+        assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
+        let saved = config::load_config(Some(&path)).expect("the saved config loads");
+        assert_eq!(
+            saved
+                .security
+                .kitty_file_transfer_password
+                .as_ref()
+                .map(|password| password.expose().to_owned())
+                .as_deref(),
+            Some("hunter2")
+        );
+
+        select_all_in_password_box(&ctx, &mut modal);
+        press_backspace_in_password_box(&ctx, &mut modal);
+        assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
+        let saved = config::load_config(Some(&path)).expect("the saved config loads");
+        assert_eq!(saved.security.kitty_file_transfer_password, None);
     }
 }

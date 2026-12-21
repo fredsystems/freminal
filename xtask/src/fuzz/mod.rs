@@ -35,6 +35,7 @@
 
 mod args;
 mod artifacts;
+mod audit;
 mod cmin;
 mod corpus_repo;
 mod dictionary;
@@ -73,6 +74,7 @@ use self::{
     sandbox::ensure_inputs_visible,
 };
 pub use self::{
+    audit::{fuzz_audit, FuzzAuditArgs},
     corpus_repo::FuzzCorpusArgs,
     report::{fuzz_report, FuzzReportArgs},
     sandbox::Sandbox,

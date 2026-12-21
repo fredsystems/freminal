@@ -1249,6 +1249,11 @@ impl freminal_windowing::App for FreminalGui {
                         self.osc99_daemon.get(),
                         self.clipboard_backend.get(),
                     ),
+                    file_transfer_password: self
+                        .config
+                        .security
+                        .kitty_file_transfer_password
+                        .clone(),
                     color_scheme: self.config.theme.mode.color_scheme(if os_dark_mode {
                         ColorScheme::Dark
                     } else {
@@ -3349,6 +3354,20 @@ impl freminal_windowing::App for FreminalGui {
                         unfocused_style: self.config.cursor.unfocused_style,
                     },
                     pane_focus,
+                );
+                // Why a pane does or does not ask for a blink wake: a blinking
+                // cursor that is hidden, unfocused or steady asks for none, and
+                // the window then sleeps until something else wakes it.
+                #[cfg(feature = "frame-profiling")]
+                tracing::debug!(
+                    target: "freminal::repaint_need",
+                    pane = ?pane_id,
+                    focus = ?pane_focus,
+                    window_focused,
+                    show_cursor = pane_snap.show_cursor,
+                    style = ?pane_snap.cursor_visual_style,
+                    delay = ?repaint_need.delay,
+                    "pane repaint need"
                 );
 
                 // Broadcast input: only the active pane fans out its
@@ -5453,6 +5472,7 @@ impl FreminalGui {
                     self.osc99_daemon.get(),
                     self.clipboard_backend.get(),
                 ),
+                file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
                 color_scheme: self.config.theme.mode.color_scheme(if os_dark_mode {
                     ColorScheme::Dark
                 } else {

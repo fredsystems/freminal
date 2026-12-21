@@ -21,10 +21,13 @@ use freminal_common::buffer_states::{
 
 use crate::{
     cell::Cell,
-    row::{Row, RowJoin, RowOrigin},
+    row::{Row, RowBlocks, RowJoin, RowOrigin},
 };
 
-use crate::buffer::{Buffer, images::TouchedCells};
+use crate::buffer::{
+    Buffer,
+    images::{IndexDirection, TouchedCells},
+};
 
 impl Buffer {
     /// Return the [`LineWidth`](crate::row::LineWidth) for each row in the visible window.
@@ -227,11 +230,25 @@ impl Buffer {
     /// is shifted (`scroll_slice_up`). Centralises the DECLRMM decision shared
     /// by SU, the primary LF/IND/RI/NEL path, and IL/DL.
     pub(in crate::buffer) fn scroll_slice_up_confined(&mut self, first: usize, last: usize) {
+        self.scroll_slice_up_confined_n(first, last, 1);
+    }
+
+    /// Scroll rows `[first, last]` UP by `n` lines, honouring DECLRMM. With
+    /// margins the cells move once (see [`Buffer::scroll_slice_up_columns`]);
+    /// without them the whole rows shift `n` times.
+    pub(in crate::buffer) fn scroll_slice_up_confined_n(
+        &mut self,
+        first: usize,
+        last: usize,
+        n: usize,
+    ) {
         if self.declrmm_enabled == Declrmm::Enabled {
             let (left, right) = (self.scroll_region_left, self.scroll_region_right);
-            self.scroll_slice_up_columns(first, last, left, right);
+            self.scroll_slice_up_columns((first, last), (left, right), n);
         } else {
-            self.scroll_slice_up(first, last);
+            for _ in 0..n {
+                self.scroll_slice_up(first, last);
+            }
         }
     }
 
@@ -250,11 +267,11 @@ impl Buffer {
         last: usize,
         n: usize,
     ) {
-        for _ in 0..n {
-            if self.declrmm_enabled == Declrmm::Enabled {
-                let (left, right) = (self.scroll_region_left, self.scroll_region_right);
-                self.scroll_slice_down_columns(first, last, left, right);
-            } else {
+        if self.declrmm_enabled == Declrmm::Enabled {
+            let (left, right) = (self.scroll_region_left, self.scroll_region_right);
+            self.scroll_slice_down_columns((first, last), (left, right), n);
+        } else {
+            for _ in 0..n {
                 self.scroll_slice_down(first, last);
             }
         }
@@ -264,6 +281,7 @@ impl Buffer {
     pub(in crate::buffer) fn scroll_region_up_primary(&mut self) {
         let (t, b) = self.scroll_region_rows();
         if t < b {
+            self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Up, 1);
             self.scroll_slice_up_confined(t, b);
             self.scroll_placements_up(1);
         }
@@ -273,6 +291,7 @@ impl Buffer {
     pub(in crate::buffer) fn scroll_region_down_primary(&mut self) {
         let (t, b) = self.scroll_region_rows();
         if t < b {
+            self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Down, 1);
             self.scroll_slice_down_confined(t, b);
             self.scroll_placements_down(1);
         }
@@ -331,6 +350,12 @@ impl Buffer {
                     // `scrollInMargins` confines the scroll to the DECSLRM
                     // margins. This applies to both screens (WrapLine ->
                     // xtermIndex -> xtermScroll), matching the primary path.
+                    self.erase_blocks_torn_by_scroll(
+                        self.scroll_region_top,
+                        self.scroll_region_bottom,
+                        IndexDirection::Up,
+                        1,
+                    );
                     if self.declrmm_margins_are_partial() {
                         self.scroll_slice_up_confined(
                             self.scroll_region_top,
@@ -356,9 +381,10 @@ impl Buffer {
         // Region indices are inclusive, so region has (b - t + 1) rows.
         let region_size = b - t + 1;
         let clamped = n.min(region_size);
-        for _ in 0..clamped {
-            self.scroll_slice_up_confined(t, b);
+        if clamped > 0 {
+            self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Up, clamped);
         }
+        self.scroll_slice_up_confined_n(t, b, clamped);
         self.scroll_placements_up(clamped);
     }
 
@@ -373,6 +399,9 @@ impl Buffer {
         // Region indices are inclusive, so region has (b - t + 1) rows.
         let region_size = b - t + 1;
         let clamped = n.min(region_size);
+        if clamped > 0 {
+            self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Down, clamped);
+        }
         self.scroll_slice_down_confined_n(t, b, clamped);
         self.scroll_placements_down(clamped);
     }
@@ -420,19 +449,19 @@ impl Buffer {
 
         let top_slot_join = self.rows[first].join;
 
+        // Each row moves up by swapping with the one below it, so no row is
+        // cloned (a clone copies every cell and allocates): the row that was in
+        // slot `first` is carried down to `last` and replaced below.
         for row_idx in first..last {
-            let next = self.rows[row_idx + 1].clone();
-            self.rows[row_idx] = next;
+            self.rows.swap(row_idx, row_idx + 1);
             // Rotate the cache entry in lockstep: a moved row keeps its cached
             // flat representation (it hasn't changed content, only position).
             let cache = self.rows.cache_mut();
             cache[row_idx] = cache[row_idx + 1].take();
         }
 
-        // The original rows[last] was not shifted (the loop only copies
-        // rows[row_idx+1] into rows[row_idx] for row_idx in first..last), so
-        // its content now exists twice: once moved into rows[last - 1] and
-        // once still here. Blanking it removes the duplicate.
+        // The swaps carried the row that was in slot `first` (the one
+        // scrolled out of the slice) down to `last`. Replace it with a blank.
         let new_row = Row::new(self.width);
         // Scroll-created blank rows use default background (no BCE).
         // See `push_row` comment for rationale.
@@ -471,18 +500,18 @@ impl Buffer {
 
         let top_slot_join = self.rows[first].join;
 
+        // As in `scroll_slice_up`, rows move by swapping, not by cloning: the
+        // row that was in slot `last` is carried up to `first` and replaced
+        // below.
         for row_idx in (first + 1..=last).rev() {
-            let prev = self.rows[row_idx - 1].clone();
-            self.rows[row_idx] = prev;
+            self.rows.swap(row_idx - 1, row_idx);
             // Rotate the cache entry in lockstep.
             let cache = self.rows.cache_mut();
             cache[row_idx] = cache[row_idx - 1].take();
         }
 
-        // The original rows[first] was not shifted (the loop only copies
-        // rows[row_idx-1] into rows[row_idx] for row_idx in first+1..=last),
-        // so its content now exists twice: once moved into rows[first + 1] and
-        // once still here. Blanking it removes the duplicate.
+        // The swaps carried the row that was in slot `last` (the one scrolled
+        // out of the slice) up to `first`. Replace it with a blank.
         let new_row = Row::new(self.width);
         // Scroll-created blank rows use default background (no BCE).
         // See `push_row` comment for rationale.
@@ -512,19 +541,26 @@ impl Buffer {
     }
 
     /// Column-selective scroll-up: shifts cells within `[left_col, right_col]`
-    /// on rows `[first, last]` up by one, without touching cells outside that
-    /// horizontal range.  Used by `insert_lines` / `delete_lines` when DECLRMM
-    /// is active.
+    /// on rows `[first, last]` up by `n` lines, without touching cells outside
+    /// that horizontal range. Used by SU, IL/DL and the margin-confined line
+    /// feed paths when DECLRMM is active.
+    ///
+    /// Every cell moves once: row `r` takes the margin columns of row `r + n`,
+    /// and the rows that have no row `n` below them are blank, as `n` repeated
+    /// one-line shifts leave them. Only the raised block marks differ in how
+    /// they are reached (see [`Buffer::raised_block_marks`]).
     pub(in crate::buffer) fn scroll_slice_up_columns(
         &mut self,
-        first: usize,
-        last: usize,
-        left_col: usize,
-        right_col: usize,
+        (first, last): (usize, usize),
+        (left_col, right_col): (usize, usize),
+        n: usize,
     ) {
-        if first >= last || last >= self.rows.len() || left_col > right_col {
+        if n == 0 || first >= last || last >= self.rows.len() || left_col > right_col {
             return;
         }
+        // Past the height of the region every row is blank; the clamp keeps
+        // the arithmetic below from overflowing on a huge count.
+        let n = n.min(last - first + 1);
         // Delete the sixel and iTerm2 placements that cover a cell of the
         // columns [left_col, right_col] on any of the rows [first, last]:
         // the shift overwrites those cells, and a placement cannot be torn.
@@ -533,85 +569,138 @@ impl Buffer {
             left_col..right_col + 1,
         ));
         let tag = self.erase_tag();
-        for row_idx in first..last {
-            // Copy cells [left_col, right_col] from row_idx+1 into row_idx.
-            // Use resolve_cell to handle sparse rows correctly — columns
-            // beyond the stored cell count are treated as implicit blanks.
-            let src_cells: Vec<_> = (left_col..=right_col)
-                .map(|col| self.rows[row_idx + 1].resolve_cell(col))
-                .collect();
-            let row = &mut self.rows[row_idx];
-            // Ensure storage.
-            if row.cells_mut().len() < right_col + 1 {
-                let width = row.width();
-                while row.cells_mut().len() < (right_col + 1).min(width) {
-                    row.cells_mut_push(Cell::blank_with_tag(FormatTag::default()));
-                }
-            }
-            for (offset, cell) in src_cells.into_iter().enumerate() {
-                let dst = left_col + offset;
-                if dst <= right_col && dst < row.cells().len() {
-                    row.cells_mut()[dst] = cell;
-                }
-            }
-            row.mark_dirty();
-            self.rows.cache_mut()[row_idx] = None;
+        let marks =
+            self.raised_block_marks((first, last), (left_col, right_col), n, IndexDirection::Up);
+        // Rows that still have a row `n` below them take its cells. Each reads
+        // a row below it that has not been written yet.
+        for row_idx in first..last.saturating_sub(n - 1).max(first) {
+            self.copy_margin_columns(row_idx, row_idx + n, (left_col, right_col));
         }
-        // Blank [left_col, right_col] on the last row.
-        let row = &mut self.rows[last];
-        row.erase_cells_at(left_col, right_col - left_col + 1, &tag);
+        // The last row loses its margin columns; the rows above it that have
+        // no row `n` below them take that blank row.
+        self.rows[last].erase_cells_at(left_col, right_col - left_col + 1, &tag);
         self.rows.cache_mut()[last] = None;
+        for row_idx in last.saturating_sub(n - 1).max(first)..last {
+            self.copy_margin_columns(row_idx, last, (left_col, right_col));
+        }
+        self.apply_block_marks(first, &marks);
     }
 
     /// Column-selective scroll-down: shifts cells within `[left_col, right_col]`
-    /// on rows `[first, last]` down by one, without touching cells outside that
-    /// horizontal range.  Used by `insert_lines` / `delete_lines` when DECLRMM
-    /// is active.
+    /// on rows `[first, last]` down by `n` lines, without touching cells
+    /// outside that horizontal range. Mirror of [`Buffer::scroll_slice_up_columns`].
     pub(in crate::buffer) fn scroll_slice_down_columns(
         &mut self,
-        first: usize,
-        last: usize,
-        left_col: usize,
-        right_col: usize,
+        (first, last): (usize, usize),
+        (left_col, right_col): (usize, usize),
+        n: usize,
     ) {
-        if first >= last || last >= self.rows.len() || left_col > right_col {
+        if n == 0 || first >= last || last >= self.rows.len() || left_col > right_col {
             return;
         }
-        // Delete the sixel and iTerm2 placements that cover a cell of the
-        // columns [left_col, right_col] on any of the rows [first, last]:
-        // the shift overwrites those cells, and a placement cannot be torn.
+        // Past the height of the region every row is blank; the clamp keeps
+        // the arithmetic below from overflowing on a huge count.
+        let n = n.min(last - first + 1);
         self.delete_overwritten_placements(&TouchedCells::band(
             first..last + 1,
             left_col..right_col + 1,
         ));
         let tag = self.erase_tag();
-        for row_idx in (first + 1..=last).rev() {
-            // Copy cells [left_col, right_col] from row_idx-1 into row_idx.
-            // Use resolve_cell to handle sparse rows correctly — columns
-            // beyond the stored cell count are treated as implicit blanks.
-            let src_cells: Vec<_> = (left_col..=right_col)
-                .map(|col| self.rows[row_idx - 1].resolve_cell(col))
-                .collect();
-            let row = &mut self.rows[row_idx];
-            if row.cells_mut().len() < right_col + 1 {
-                let width = row.width();
-                while row.cells_mut().len() < (right_col + 1).min(width) {
-                    row.cells_mut_push(Cell::blank_with_tag(FormatTag::default()));
-                }
-            }
-            for (offset, cell) in src_cells.into_iter().enumerate() {
-                let dst = left_col + offset;
-                if dst <= right_col && dst < row.cells().len() {
-                    row.cells_mut()[dst] = cell;
-                }
-            }
-            row.mark_dirty();
-            self.rows.cache_mut()[row_idx] = None;
+        let marks = self.raised_block_marks(
+            (first, last),
+            (left_col, right_col),
+            n,
+            IndexDirection::Down,
+        );
+        for row_idx in ((first + n).min(last + 1)..=last).rev() {
+            self.copy_margin_columns(row_idx, row_idx - n, (left_col, right_col));
         }
-        // Blank [left_col, right_col] on the first row.
-        let row = &mut self.rows[first];
-        row.erase_cells_at(left_col, right_col - left_col + 1, &tag);
+        self.rows[first].erase_cells_at(left_col, right_col - left_col + 1, &tag);
         self.rows.cache_mut()[first] = None;
+        for row_idx in (first + 1..(first + n).min(last + 1)).rev() {
+            self.copy_margin_columns(row_idx, first, (left_col, right_col));
+        }
+        self.apply_block_marks(first, &marks);
+    }
+
+    /// Copy the cells of columns `[left_col, right_col]` of row `src` into row
+    /// `dst`, as one step of a column-confined scroll: columns past the cells
+    /// a row stores are implicit blanks, the destination row is grown to hold
+    /// the margin columns, and the row is marked dirty.
+    fn copy_margin_columns(
+        &mut self,
+        dst: usize,
+        src: usize,
+        (left_col, right_col): (usize, usize),
+    ) {
+        let src_cells: Vec<_> = (left_col..=right_col)
+            .map(|col| self.rows[src].resolve_cell(col))
+            .collect();
+        let row = &mut self.rows[dst];
+        if row.cells().len() < right_col + 1 {
+            let width = row.width();
+            while row.cells().len() < (right_col + 1).min(width) {
+                row.cells_mut_push(Cell::blank_with_tag(FormatTag::default()));
+            }
+        }
+        for (offset, cell) in src_cells.into_iter().enumerate() {
+            let col = left_col + offset;
+            if col <= right_col {
+                row.put_cell(col, cell);
+            }
+        }
+        row.mark_dirty();
+        self.rows.cache_mut()[dst] = None;
+    }
+
+    /// The block mark each row of `rows` ends up with after a column-confined
+    /// scroll of `n` lines, indexed from `rows.0`.
+    ///
+    /// A one-line shift raises the mark of every row it writes to what the
+    /// copied cells need, and a mark is never lowered. Repeated `n` times, a
+    /// row has been written with the margin columns of each of the `n` rows
+    /// behind it (in the direction the cells travel from), so its mark is the
+    /// highest of theirs. Moving the cells once must reach the same marks, or a
+    /// row could carry a block cell its mark says it has not.
+    fn raised_block_marks(
+        &self,
+        (first, last): (usize, usize),
+        (left_col, right_col): (usize, usize),
+        n: usize,
+        direction: IndexDirection,
+    ) -> Vec<RowBlocks> {
+        let needs: Vec<RowBlocks> = (first..=last)
+            .map(|row_idx| {
+                let row = &self.rows[row_idx];
+                if row.blocks() == RowBlocks::Absent {
+                    return RowBlocks::Absent;
+                }
+                let cells = row.cells();
+                let end = (right_col + 1).min(cells.len());
+                cells
+                    .get(left_col..end)
+                    .map_or(RowBlocks::Absent, RowBlocks::of_cells)
+            })
+            .collect();
+        let count = needs.len();
+        (0..count)
+            .map(|offset| {
+                let row_mark = self.rows[first + offset].blocks();
+                let sources = match direction {
+                    IndexDirection::Up => offset + 1..(offset + n + 1).min(count),
+                    IndexDirection::Down => offset.saturating_sub(n)..offset,
+                };
+                sources.fold(row_mark, |mark, source| mark.max(needs[source]))
+            })
+            .collect()
+    }
+
+    /// Raise the marks of the rows from `first` on to `marks`, which
+    /// [`Buffer::raised_block_marks`] computed before the cells moved.
+    fn apply_block_marks(&mut self, first: usize, marks: &[RowBlocks]) {
+        for (offset, mark) in marks.iter().enumerate() {
+            self.rows[first + offset].raise_blocks(*mark);
+        }
     }
 
     // ----------------------------------------------------------
@@ -738,6 +827,311 @@ impl Buffer {
             // scroll_offset is owned by the caller (ViewState); erase_scrollback
             // removes all rows before the visible window so the caller should
             // reset their scroll_offset to 0 after calling this method.
+        }
+    }
+}
+
+#[cfg(test)]
+mod column_scroll_equivalence_tests {
+    //! The `n`-line column shift leaves the grid exactly as `n` repeated
+    //! one-line shifts do: the same cells and tags, the same row flags and
+    //! block marks, the same cleared row caches. The reference below is the
+    //! one-line shift as it was before cells moved once.
+
+    use freminal_common::buffer_states::{
+        cell_width::WidthSource,
+        cursor::StateColors,
+        format_tag::FormatTag,
+        modes::{declrmm::Declrmm, irm::Irm},
+        tchar::TChar,
+        text_sizing::{TextScale, TextSizing},
+    };
+    use freminal_common::colors::TerminalColor;
+
+    use crate::{
+        buffer::{Buffer, MulticellBlock, images::TouchedCells},
+        cell::Cell,
+    };
+
+    /// A small deterministic generator (xorshift64*).
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+
+        fn below(&mut self, bound: usize) -> usize {
+            usize::try_from(self.next() % u64::try_from(bound).unwrap_or(1)).unwrap_or(0)
+        }
+    }
+
+    impl Buffer {
+        fn reference_one_line_up(
+            &mut self,
+            first: usize,
+            last: usize,
+            left_col: usize,
+            right_col: usize,
+        ) {
+            if first >= last || last >= self.rows.len() || left_col > right_col {
+                return;
+            }
+            // Delete the sixel and iTerm2 placements that cover a cell of the
+            // columns [left_col, right_col] on any of the rows [first, last]:
+            // the shift overwrites those cells, and a placement cannot be torn.
+            self.delete_overwritten_placements(&TouchedCells::band(
+                first..last + 1,
+                left_col..right_col + 1,
+            ));
+            let tag = self.erase_tag();
+            for row_idx in first..last {
+                // Copy cells [left_col, right_col] from row_idx+1 into row_idx.
+                // Use resolve_cell to handle sparse rows correctly — columns
+                // beyond the stored cell count are treated as implicit blanks.
+                let src_cells: Vec<_> = (left_col..=right_col)
+                    .map(|col| self.rows[row_idx + 1].resolve_cell(col))
+                    .collect();
+                let row = &mut self.rows[row_idx];
+                // Ensure storage.
+                if row.cells().len() < right_col + 1 {
+                    let width = row.width();
+                    while row.cells().len() < (right_col + 1).min(width) {
+                        row.cells_mut_push(Cell::blank_with_tag(FormatTag::default()));
+                    }
+                }
+                for (offset, cell) in src_cells.into_iter().enumerate() {
+                    let dst = left_col + offset;
+                    if dst <= right_col {
+                        row.put_cell(dst, cell);
+                    }
+                }
+                row.mark_dirty();
+                self.rows.cache_mut()[row_idx] = None;
+            }
+            // Blank [left_col, right_col] on the last row.
+            let row = &mut self.rows[last];
+            row.erase_cells_at(left_col, right_col - left_col + 1, &tag);
+            self.rows.cache_mut()[last] = None;
+        }
+
+        /// Column-selective scroll-down: shifts cells within `[left_col, right_col]`
+        /// on rows `[first, last]` down by one, without touching cells outside that
+        /// horizontal range.  Used by `insert_lines` / `delete_lines` when DECLRMM
+        /// is active.
+        fn reference_one_line_down(
+            &mut self,
+            first: usize,
+            last: usize,
+            left_col: usize,
+            right_col: usize,
+        ) {
+            if first >= last || last >= self.rows.len() || left_col > right_col {
+                return;
+            }
+            // Delete the sixel and iTerm2 placements that cover a cell of the
+            // columns [left_col, right_col] on any of the rows [first, last]:
+            // the shift overwrites those cells, and a placement cannot be torn.
+            self.delete_overwritten_placements(&TouchedCells::band(
+                first..last + 1,
+                left_col..right_col + 1,
+            ));
+            let tag = self.erase_tag();
+            for row_idx in (first + 1..=last).rev() {
+                // Copy cells [left_col, right_col] from row_idx-1 into row_idx.
+                // Use resolve_cell to handle sparse rows correctly — columns
+                // beyond the stored cell count are treated as implicit blanks.
+                let src_cells: Vec<_> = (left_col..=right_col)
+                    .map(|col| self.rows[row_idx - 1].resolve_cell(col))
+                    .collect();
+                let row = &mut self.rows[row_idx];
+                if row.cells().len() < right_col + 1 {
+                    let width = row.width();
+                    while row.cells().len() < (right_col + 1).min(width) {
+                        row.cells_mut_push(Cell::blank_with_tag(FormatTag::default()));
+                    }
+                }
+                for (offset, cell) in src_cells.into_iter().enumerate() {
+                    let dst = left_col + offset;
+                    if dst <= right_col {
+                        row.put_cell(dst, cell);
+                    }
+                }
+                row.mark_dirty();
+                self.rows.cache_mut()[row_idx] = None;
+            }
+            // Blank [left_col, right_col] on the first row.
+            let row = &mut self.rows[first];
+            row.erase_cells_at(left_col, right_col - left_col + 1, &tag);
+            self.rows.cache_mut()[first] = None;
+        }
+    }
+
+    /// A grid built from `seed`: text, wide glyphs, background colours and
+    /// blocks of several sizes, with DECLRMM margins. The same seed always
+    /// builds the same grid.
+    fn grid(seed: u64) -> (Buffer, Rng) {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let width = 6 + rng.below(10);
+        let height = 4 + rng.below(8);
+        let mut buf = Buffer::new(width, height);
+        for row in 0..height {
+            buf.cursor.pos.y = row;
+            buf.cursor.pos.x = 0;
+            if rng.below(3) == 0 {
+                buf.current_tag = FormatTag {
+                    colors: StateColors::default().with_background_color(TerminalColor::Blue),
+                    ..FormatTag::default()
+                };
+            } else {
+                buf.current_tag = FormatTag::default();
+            }
+            let length = rng.below(width + 1);
+            let text: Vec<TChar> = (0..length)
+                .map(|_| match rng.below(6) {
+                    0 => TChar::from('中'),
+                    _ => TChar::Ascii(b'a' + u8::try_from(rng.below(26)).unwrap_or(0)),
+                })
+                .collect();
+            buf.insert_text(&text);
+        }
+        buf.current_tag = FormatTag::default();
+        for _ in 0..rng.below(4) {
+            let scale = u8::try_from(1 + rng.below(3)).unwrap_or(1);
+            let sizing = TextSizing {
+                scale: TextScale::new(scale).expect("a valid scale"),
+                ..TextSizing::default()
+            };
+            let block = MulticellBlock {
+                text: TChar::Ascii(b'm'),
+                width: 1,
+                source: WidthSource::Natural,
+            };
+            buf.cursor.pos.y = rng.below(height);
+            buf.cursor.pos.x = rng.below(width);
+            buf.insert_multicells(sizing, &[block], Irm::Replace);
+        }
+        buf.set_declrmm(Declrmm::Enabled);
+        let left = 1 + rng.below(width);
+        let right = left + rng.below(width - left + 1);
+        buf.set_left_right_margins(left, right);
+        // Erase colour for the blanks the shift makes.
+        if rng.below(2) == 0 {
+            buf.current_tag = FormatTag {
+                colors: StateColors::default().with_background_color(TerminalColor::Red),
+                ..FormatTag::default()
+            };
+        }
+        (buf, rng)
+    }
+
+    /// Everything a column shift can touch, row by row.
+    fn state(buf: &Buffer) -> Vec<(Vec<Cell>, bool, String, bool)> {
+        buf.rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                (
+                    row.cells().to_vec(),
+                    row.dirty,
+                    format!("{:?}", row.blocks()),
+                    buf.rows.cache()[index].is_none(),
+                )
+            })
+            .collect()
+    }
+
+    #[derive(Clone, Copy)]
+    enum Way {
+        Up,
+        Down,
+    }
+
+    fn check(seed: u64, way: Way) {
+        let (mut fast, mut rng) = grid(seed);
+        let (mut slow, _) = grid(seed);
+        let rows = fast.rows.len();
+        let first = rng.below(rows);
+        let last = first + rng.below(rows - first);
+        let (left, right) = (fast.scroll_region_left, fast.scroll_region_right);
+        let n = rng.below(rows + 3);
+        // The shift reads each row's cache flag after clearing, so start both
+        // from the same rows with every cache slot filled or both empty.
+        match way {
+            Way::Up => {
+                fast.scroll_slice_up_columns((first, last), (left, right), n);
+                for _ in 0..n {
+                    slow.reference_one_line_up(first, last, left, right);
+                }
+            }
+            Way::Down => {
+                fast.scroll_slice_down_columns((first, last), (left, right), n);
+                for _ in 0..n {
+                    slow.reference_one_line_down(first, last, left, right);
+                }
+            }
+        }
+        assert_eq!(
+            state(&fast),
+            state(&slow),
+            "seed {seed}, rows {first}..={last}, margins {left}..={right}, n {n}"
+        );
+    }
+
+    #[test]
+    fn the_n_line_up_shift_equals_n_one_line_shifts_on_random_grids() {
+        for seed in 0..600 {
+            check(seed, Way::Up);
+        }
+    }
+
+    #[test]
+    fn the_n_line_down_shift_equals_n_one_line_shifts_on_random_grids() {
+        for seed in 0..600 {
+            check(seed, Way::Down);
+        }
+    }
+
+    #[test]
+    fn a_shift_by_the_largest_count_equals_a_shift_by_the_region_height() {
+        for way in [Way::Up, Way::Down] {
+            let (mut fast, mut rng) = grid(11);
+            let (mut slow, _) = grid(11);
+            let rows = fast.rows.len();
+            let first = rng.below(rows - 1);
+            let last = first + 1 + rng.below(rows - first - 1);
+            let (left, right) = (fast.scroll_region_left, fast.scroll_region_right);
+            match way {
+                Way::Up => {
+                    fast.scroll_slice_up_columns((first, last), (left, right), usize::MAX);
+                    for _ in 0..=(last - first) {
+                        slow.reference_one_line_up(first, last, left, right);
+                    }
+                }
+                Way::Down => {
+                    fast.scroll_slice_down_columns((first, last), (left, right), usize::MAX);
+                    for _ in 0..=(last - first) {
+                        slow.reference_one_line_down(first, last, left, right);
+                    }
+                }
+            }
+            assert_eq!(state(&fast), state(&slow));
+        }
+    }
+
+    #[test]
+    fn a_shift_by_more_than_the_region_blanks_it() {
+        let (mut buf, _) = grid(7);
+        let rows = buf.rows.len();
+        let (left, right) = (buf.scroll_region_left, buf.scroll_region_right);
+        buf.scroll_slice_up_columns((0, rows - 1), (left, right), rows + 5);
+        for row in &buf.rows {
+            for col in left..=right.min(row.cells().len().saturating_sub(1)) {
+                assert_eq!(row.cells()[col].tchar(), &TChar::Space);
+            }
         }
     }
 }

@@ -18,28 +18,33 @@ ignored = ["arc-swap"]
 harness = false
 name = "buffer_benches"
 
+[[bench]]
+harness = false
+name = "file_transfer_benches"
+
 [dependencies]
 arc-swap.workspace = true
 conv2.workspace = true
 crossbeam-channel.workspace = true
 flate2.workspace = true
 freminal-buffer = { path = "../freminal-buffer" }
+freminal-common = { path = "../freminal-common" }
 getrandom.workspace = true
+image.workspace = true
+portable-pty = { path = "../portable-pty" }
 rmp-serde.workspace = true
 serde.workspace = true
 sha2.workspace = true
 subtle.workspace = true
-freminal-common = { path = "../freminal-common" }
-image.workspace = true
-portable-pty = { path = "../portable-pty" }
 sys-locale.workspace = true
 tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+twox-hash.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-nix = { workspace = true, features = ["fs", "hostname", "mman", "signal", "term", "user"] }
+nix = { workspace = true, features = ["fs", "hostname", "mman", "process", "signal", "term", "user"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

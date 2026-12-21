@@ -462,10 +462,12 @@ dependencies = [
 name = "freminal-fuzz"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "freminal-buffer",
  "freminal-common",
  "freminal-terminal-emulator",
  "libfuzzer-sys",
+ "sha2",
 ]
 
 [[package]]
@@ -491,6 +493,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "twox-hash",
  "vergen",
  "windows-sys 0.101.0",
 ]

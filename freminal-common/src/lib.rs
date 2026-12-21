@@ -41,6 +41,8 @@ pub mod buffer_states;
 pub mod colors;
 /// Application configuration loaded from TOML and CLI arguments.
 pub mod config;
+/// Writing the config file with an owner-only mode where it may hold a secret.
+pub(crate) mod config_write;
 /// Cursor position and visual style types.
 pub mod cursor;
 pub mod geometry;

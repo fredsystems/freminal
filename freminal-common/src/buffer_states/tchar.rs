@@ -172,6 +172,31 @@ impl TChar {
         }
     }
 
+    /// Build a `TChar` for the text of a text sizing block.
+    ///
+    /// Text that fits inline is stored exactly as [`Self::from_cluster`] stores
+    /// it (an empty string is `Space`). Longer text is interned in `table`
+    /// under the multicell caps ([`ClusterTable::intern_multicell`]).
+    ///
+    /// `None` when `table` refuses the text. There is no U+FFFD substitute: a
+    /// block whose text cannot be kept is not drawn at all, and the caller
+    /// discards the sequence.
+    #[must_use]
+    pub fn from_multicell_text(s: &str, table: &mut ClusterTable) -> Option<Self> {
+        let bytes = s.as_bytes();
+        match bytes.len() {
+            0 => Some(Self::Space),
+            1 => Some(Self::new_from_single_char(bytes[0])),
+            len if len <= TCHAR_MAX_UTF8_LEN => {
+                let mut buf = [0u8; TCHAR_MAX_UTF8_LEN];
+                buf[..len].copy_from_slice(bytes);
+                // `len` is at most `TCHAR_MAX_UTF8_LEN` (14), so `u8::try_from` always succeeds.
+                Some(Self::Utf8(buf, u8::try_from(len).unwrap_or(0)))
+            }
+            _ => table.intern_multicell(s).map(Self::Cluster),
+        }
+    }
+
     /// The UTF-8 bytes of this character, resolving a `Cluster` through
     /// `table`, or a single-byte slice for the other variants.
     ///
@@ -975,6 +1000,76 @@ mod tests {
             TChar::Cluster(_)
         ));
         assert_eq!(table.len(), 1);
+    }
+
+    #[test]
+    fn multicell_text_that_fits_inline_is_stored_as_ordinary_text_is() {
+        let mut table = ClusterTable::new();
+        let at_inline_limit = cluster_of_len(TCHAR_MAX_UTF8_LEN);
+        for text in ["", "a", " ", "\u{e9}", at_inline_limit.as_str()] {
+            let ordinary = TChar::from_cluster(text, &mut ClusterTable::new());
+            assert_eq!(
+                TChar::from_multicell_text(text, &mut table),
+                Some(ordinary),
+                "{text:?}"
+            );
+        }
+        assert!(table.is_empty(), "inline text never reaches the table");
+    }
+
+    #[test]
+    fn multicell_text_over_the_inline_size_is_interned_under_the_multicell_cap() {
+        use crate::buffer_states::cluster_table::MAX_MULTICELL_TEXT_BYTES;
+        let mut table = ClusterTable::new();
+
+        let over_inline = cluster_of_len(TCHAR_MAX_UTF8_LEN + 1);
+        let short = TChar::from_multicell_text(&over_inline, &mut table).unwrap();
+        assert!(matches!(short, TChar::Cluster(_)));
+        assert_eq!(short.as_bytes_with(&table), over_inline.as_bytes());
+
+        let at_cap = "x".repeat(MAX_MULTICELL_TEXT_BYTES);
+        let long = TChar::from_multicell_text(&at_cap, &mut table).unwrap();
+        assert_eq!(long.as_bytes_with(&table), at_cap.as_bytes());
+        assert_eq!(table.multicell_byte_len(), over_inline.len() + at_cap.len());
+        assert_eq!(table.byte_len(), 0);
+    }
+
+    #[test]
+    fn multicell_text_over_the_cap_is_refused_not_replaced() {
+        use crate::buffer_states::cluster_table::MAX_MULTICELL_TEXT_BYTES;
+        let mut table = ClusterTable::new();
+        let past_cap = "x".repeat(MAX_MULTICELL_TEXT_BYTES + 1);
+        assert_eq!(TChar::from_multicell_text(&past_cap, &mut table), None);
+        assert!(table.is_empty());
+    }
+
+    #[test]
+    fn multicell_text_is_refused_when_the_multicell_budget_is_full() {
+        use crate::buffer_states::cluster_table::{
+            MAX_MULTICELL_TABLE_BYTES, MAX_MULTICELL_TEXT_BYTES,
+        };
+        let mut table = ClusterTable::new();
+        for n in 0..MAX_MULTICELL_TABLE_BYTES / MAX_MULTICELL_TEXT_BYTES {
+            let mut text = format!("{n:08}");
+            text.push_str(&"y".repeat(MAX_MULTICELL_TEXT_BYTES - text.len()));
+            assert!(TChar::from_multicell_text(&text, &mut table).is_some());
+        }
+        assert_eq!(
+            TChar::from_multicell_text(&"z".repeat(64), &mut table),
+            None
+        );
+        // Text that fits inline needs no table room.
+        assert_eq!(
+            TChar::from_multicell_text("ok", &mut table),
+            Some(TChar::Utf8(
+                {
+                    let mut buf = [0u8; TCHAR_MAX_UTF8_LEN];
+                    buf[..2].copy_from_slice(b"ok");
+                    buf
+                },
+                2
+            ))
+        );
     }
 
     #[test]

@@ -134,8 +134,8 @@ signal-hook = "0.4.6"
 # Exact version winit 0.30 resolves (see the Wayland comment further down).
 smithay-client-toolkit = { version = "=0.19.2", default-features = false }
 smol = "2.0.2"
-# Constant-time comparison of the kitty clipboard session allow-list's password
-# digests.
+# Constant-time comparison of passwords: the kitty clipboard session allow-list's
+# digests and the file-transfer bypass password.
 subtle = "2.6.1"
 swash = "0.2.10"
 sys-locale = "0.3.2"
@@ -154,6 +154,7 @@ tracing = "0.1.44"
 tracing-appender = "0.2.5"
 tracing-log = "0.2.0"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "parking_lot"] }
+twox-hash = { version = "2.1.5", default-features = false, features = ["alloc", "xxhash3_128", "xxhash3_64"] }
 # Held on the 1.13 line: its Unicode version must equal the width tables'
 # (`freminal-common/src/buffer_states/unicode_cells/tables.rs`), which follow
 # the version kitty's text-sizing spec names (Unicode 17). 1.14 moves to

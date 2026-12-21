@@ -5,17 +5,31 @@ syntax = "CSI Ps X"
 status = "done"
 summary = "Erases Ps cells starting at the cursor, without shifting the rest of the line."
 description = '''
-Erased cells take only the current background colour (BCE).
+Erased cells take only the current background colour (BCE). The left and right
+margins do not matter: with DECLRMM on, the erase still runs from the cursor
+towards the screen edge, wherever the cursor is. The count is clamped at the
+screen edge.
 '''
 example = 'printf "\e[2X"'
 internal_notes = '''
 COVERAGE: "Erases n cells on line; erased cells take only the current
 background colour (BCE, Task 48; background-only since Task 140.2)".
+
+`Buffer::erase_chars` has no DECLRMM branch (VT510 ECH.html: "ECH works inside
+or outside the scrolling margins"; xterm `CASE_ECH` calls `do_erase_char`,
+which calls `ClearRight`, and `ClearRight` has no margin check). A wide glyph
+the end of the erase cuts is blanked whole; a glyph the start cuts (the cursor
+on a continuation) is not repaired yet, unlike xterm's `DamagedCurCells`
+repair.
 '''
 
 [[reference]]
 source = "ecma-48"
 section = "8.3.38"
+
+[[reference]]
+source = "vt510"
+page = "ECH.html"
 
 [[reference]]
 source = "xterm-ctlseqs"

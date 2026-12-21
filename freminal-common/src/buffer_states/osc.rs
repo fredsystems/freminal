@@ -8,12 +8,14 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use crate::buffer_states::{
+    file_transfer::FtCommand,
     ftcs::FtcsMarker,
     kitty_clipboard::KittyClipboardParse,
     osc_color::{DynamicColorOp, PaletteColorOp, PaletteReset},
     pointer_shape::PointerShapeOp,
     program_status::ProgramStatusCommand,
     progress::ProgressUpdate,
+    text_sizing::{TextSizing, TextSizingText},
     url::Url,
     window_manipulation::{Osc52Payload, Osc52Selection},
 };
@@ -119,9 +121,8 @@ pub enum OscTarget {
     /// OSC 22 — kitty pointer shapes: set, push, pop and query the pointer
     /// (mouse cursor) shape.  Only a query is answered.
     PointerShape,
-    /// OSC 66 — Konsole/zsh color-scheme notification (one-way; no response).
-    /// Silently consumed.
-    ColorSchemeNotification,
+    /// OSC 66 — kitty text sizing: `OSC 66 ; metadata ; text ST`.
+    TextSizing,
     /// OSC 9 — iTerm2/WezTerm desktop notification.  The entire payload after
     /// `9;` is the notification body; there is no separate title.  One-way,
     /// fire-and-forget.
@@ -199,7 +200,7 @@ impl From<&AnsiOscToken> for OscTarget {
             AnsiOscToken::OscValue(code @ 10..=19) => Self::DynamicColors(*code),
             AnsiOscToken::OscValue(22) => Self::PointerShape,
             AnsiOscToken::OscValue(52) => Self::Clipboard,
-            AnsiOscToken::OscValue(66) => Self::ColorSchemeNotification,
+            AnsiOscToken::OscValue(66) => Self::TextSizing,
             AnsiOscToken::OscValue(104) => Self::ResetPaletteColor,
             AnsiOscToken::OscValue(code @ 110..=119) => Self::ResetDynamicColor(*code),
             AnsiOscToken::OscValue(133) => Self::Ftcs,
@@ -270,53 +271,6 @@ impl UrlResponse {
             .map(str::to_owned);
 
         Some(Self::Url(Url { id, url }))
-    }
-}
-
-/// The body of an OSC sequence that is carried unparsed.
-///
-/// The body is terminal output and may hold paths, file contents or clipboard
-/// data, so neither `Debug` nor `Display` shows it: both give its length only.
-/// Any log or trace that formats a value holding one stays payload-free.
-#[derive(Eq, PartialEq, Clone)]
-pub struct OscRawBody(Vec<u8>);
-
-impl OscRawBody {
-    /// Wrap `body`, the OSC body exactly as received (number included,
-    /// terminator removed).
-    #[must_use]
-    pub fn new(body: &[u8]) -> Self {
-        Self(body.to_vec())
-    }
-
-    /// The body bytes.
-    #[must_use]
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.0
-    }
-
-    /// The body length, in bytes.
-    #[must_use]
-    pub const fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Whether the body is empty.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-impl std::fmt::Debug for OscRawBody {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "OscRawBody({} bytes)", self.0.len())
-    }
-}
-
-impl std::fmt::Display for OscRawBody {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} bytes", self.0.len())
     }
 }
 
@@ -419,9 +373,15 @@ pub enum AnsiOscType {
     /// records consume it, and the one thing it can do there is remove
     /// `working` and `blocked` records, so it needs no trust.
     PromptStartSeen,
-    /// OSC 5113 — a kitty file-transfer packet, carried unparsed and ignored
-    /// by the handler until the protocol is implemented.
-    KittyFileTransferRaw(OscRawBody),
+    /// OSC 66 — a validated kitty text sizing sequence: its metadata and its
+    /// text. A sequence the parser rejects produces nothing. The text is
+    /// stream content, and [`TextSizingText`]'s `Debug` prints only its length.
+    TextSizing(TextSizing, TextSizingText),
+    /// OSC 5113 — a kitty file-transfer command, parsed and validated.
+    KittyFileTransfer(Box<FtCommand>),
+    /// An OSC 5113 packet within its cap that is not a command: no recognised
+    /// action, more keys than allowed, or no keys at all. Carries nothing.
+    KittyFileTransferMalformed,
     /// OSC 5522 — one kitty clipboard packet, parsed.
     KittyClipboard(KittyClipboardParse),
     /// An OSC 5113 packet went over its cap and was dropped. Carries nothing:
@@ -510,7 +470,11 @@ impl std::fmt::Display for AnsiOscType {
             Self::ConEmuWorkingDirectory(path) => write!(f, "ConEmuWorkingDirectory({path:?})"),
             Self::ProgramStatus(command) => write!(f, "ProgramStatus({command})"),
             Self::PromptStartSeen => write!(f, "PromptStartSeen"),
-            Self::KittyFileTransferRaw(body) => write!(f, "KittyFileTransferRaw({body})"),
+            Self::TextSizing(sizing, text) => write!(f, "TextSizing({sizing:?}, {}B)", text.len()),
+            Self::KittyFileTransfer(command) => {
+                write!(f, "KittyFileTransfer({:?})", command.action)
+            }
+            Self::KittyFileTransferMalformed => write!(f, "KittyFileTransferMalformed"),
             // The parse result's `Debug` shows lengths only.
             Self::KittyClipboard(parse) => write!(f, "KittyClipboard({parse:?})"),
             Self::KittyFileTransferOversize => write!(f, "KittyFileTransferOversize"),
@@ -1130,10 +1094,10 @@ mod tests {
     }
 
     #[test]
-    fn osc_target_from_token_color_scheme_notification() {
+    fn osc_target_from_token_text_sizing() {
         assert_eq!(
             OscTarget::from(&AnsiOscToken::OscValue(66)),
-            OscTarget::ColorSchemeNotification
+            OscTarget::TextSizing
         );
     }
 
@@ -1323,23 +1287,37 @@ mod tests {
     }
 
     #[test]
-    fn raw_kitty_file_transfer_body_shows_its_length_and_never_its_bytes() {
-        let body = OscRawBody::new(b"5113;SECRETMARK");
-        let file = AnsiOscType::KittyFileTransferRaw(body.clone());
-        assert_eq!(file.to_string(), "KittyFileTransferRaw(15 bytes)");
-        for shown in [
-            format!("{file:?}"),
-            format!("{body:?}"),
-            format!("{body}"),
-            format!("{file:#?}"),
-        ] {
-            assert!(!shown.contains("SECRET"), "got: {shown}");
-            assert!(!shown.contains("5113"), "got: {shown}");
-            assert!(shown.contains("15 bytes"), "got: {shown}");
+    fn file_transfer_variants_display_and_debug_carry_no_payload() {
+        use crate::buffer_states::file_transfer::{FtAction, FtData, FtName, FtSecret, SafeString};
+        let mut command = FtCommand::new(FtAction::Send);
+        command.id = SafeString::new("idmark");
+        command.bypass = FtSecret::new("PASSWORDMARK".to_owned());
+        command.name = FtName::Valid("PATHMARK".to_owned());
+        command.data = FtData::Bytes(b"DATAMARK".to_vec());
+        let file = AnsiOscType::KittyFileTransfer(Box::new(command));
+        assert_eq!(file.to_string(), "KittyFileTransfer(Send)");
+        for shown in [format!("{file:?}"), format!("{file:#?}"), file.to_string()] {
+            for secret in ["PASSWORDMARK", "PATHMARK", "DATAMARK", "idmark"] {
+                assert!(!shown.contains(secret), "{shown}");
+            }
         }
-        assert_eq!(body.as_bytes(), b"5113;SECRETMARK");
-        assert_eq!(body.len(), 15);
-        assert!(!body.is_empty());
+        for (variant, text) in [
+            (
+                AnsiOscType::KittyFileTransferMalformed,
+                "KittyFileTransferMalformed",
+            ),
+            (
+                AnsiOscType::KittyFileTransferCancelled,
+                "KittyFileTransferCancelled",
+            ),
+            (
+                AnsiOscType::KittyClipboardCancelled,
+                "KittyClipboardCancelled",
+            ),
+        ] {
+            assert_eq!(variant.to_string(), text);
+            assert_eq!(format!("{variant:?}"), text);
+        }
     }
 
     #[test]
@@ -1404,6 +1382,16 @@ mod tests {
     #[test]
     fn display_ansi_osc_prompt_start_seen() {
         assert_eq!(AnsiOscType::PromptStartSeen.to_string(), "PromptStartSeen");
+    }
+
+    #[test]
+    fn display_and_debug_ansi_osc_text_sizing_omit_the_text() {
+        let text = TextSizingText::from_bytes(b"SECRETPAYLOAD").unwrap();
+        let osc = AnsiOscType::TextSizing(TextSizing::default(), text);
+        for shown in [osc.to_string(), format!("{osc:?}")] {
+            assert!(!shown.contains("SECRET"), "got: {shown}");
+            assert!(shown.contains("13"), "got: {shown}");
+        }
     }
 
     #[test]

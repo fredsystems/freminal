@@ -48,8 +48,11 @@ impl Buffer {
     /// erased range are **not** shifted.
     /// The cursor does not move.
     ///
-    /// When DECLRMM is active, `n` is clamped so the erase never crosses the
-    /// right margin.
+    /// The left and right margins do not matter, even with DECLRMM active: `n`
+    /// cells are erased from the cursor towards the screen edge (the row's
+    /// width clamps the count), wherever the cursor is. VT510 ECH works inside
+    /// or outside the scrolling margins, and xterm's `ClearRight` has no margin
+    /// check.
     ///
     /// Wide-glyph cleanup is delegated to [`Row::erase_cells_at`](crate::row::Row::erase_cells_at).
     pub fn erase_chars(&mut self, n: usize) {
@@ -61,20 +64,15 @@ impl Buffer {
             return;
         }
 
-        // Clamp erase count to right margin when DECLRMM is active.
-        let effective_n = if self.declrmm_enabled == Declrmm::Enabled {
-            let max_erase = self.scroll_region_right.saturating_sub(col) + 1;
-            n.min(max_erase)
-        } else {
-            n
-        };
-
         // Delete the sixel and iTerm2 placements over the cells about to be
         // erased.
-        self.clear_images_overwritten_by_text(row, col, effective_n);
+        self.clear_images_overwritten_by_text(row, col, n);
 
         let tag = self.erase_tag();
-        self.rows[row].erase_cells_at(col, effective_n, &tag);
+        // A block that meets the erased cells is erased whole, on every row it
+        // covers.
+        self.erase_blocks_in_range(row, col..col.saturating_add(n), &tag);
+        self.rows[row].erase_cells_at(col, n, &tag);
 
         self.debug_assert_invariants();
     }
@@ -183,6 +181,11 @@ impl Buffer {
 
         let tag = self.erase_tag();
 
+        // A block that meets the erased cells is erased whole, on the screen
+        // rows it covers; its rows in the scrollback stay.
+        self.erase_blocks_in_range(cursor_y, cursor_x..self.width, &tag);
+        self.erase_blocks_in_screen_rows(cursor_y + 1..visible_end);
+
         // Clear from cursor to end of current row
         if cursor_y < self.rows.len() {
             self.rows[cursor_y].clear_from(cursor_x, &tag);
@@ -210,6 +213,11 @@ impl Buffer {
         self.delete_overwritten_placements(&TouchedCells::whole_rows(visible_start..cursor_y + 1));
 
         let tag = self.erase_tag();
+
+        // A block that meets the erased cells is erased whole, on the screen
+        // rows it covers; its rows in the scrollback stay.
+        self.erase_blocks_in_range(cursor_y, 0..cursor_x + 1, &tag);
+        self.erase_blocks_in_screen_rows(visible_start..cursor_y);
 
         // Clear all rows above cursor in the visible window
         for i in visible_start..cursor_y.min(self.rows.len()) {
@@ -240,6 +248,10 @@ impl Buffer {
         // leave it with no position to judge.
         self.drop_placements_from(self.rows.number_of(visible_start));
         self.free_images_without_placements();
+
+        // A block meeting the screen is erased whole on its screen rows; its
+        // rows in the scrollback stay.
+        self.erase_blocks_in_screen_rows(visible_start..visible_end);
 
         let tag = self.erase_tag();
         for i in visible_start..visible_end.min(self.rows.len()) {
@@ -324,6 +336,7 @@ impl Buffer {
             ));
 
             let tag = self.erase_tag();
+            self.erase_blocks_in_range(cursor_y, cursor_x..self.width, &tag);
             self.rows[cursor_y].clear_from(cursor_x, &tag);
         }
 
@@ -339,6 +352,7 @@ impl Buffer {
             self.delete_overwritten_placements(&TouchedCells::whole_rows(cursor_y..cursor_y + 1));
 
             let tag = self.erase_tag();
+            self.erase_blocks_in_range(cursor_y, 0..cursor_x + 1, &tag);
             self.rows[cursor_y].clear_to(cursor_x + 1, &tag);
         }
 
@@ -353,9 +367,141 @@ impl Buffer {
             self.delete_overwritten_placements(&TouchedCells::whole_rows(cursor_y..cursor_y + 1));
 
             let tag = self.erase_tag();
+            self.erase_blocks_in_range(cursor_y, 0..self.width, &tag);
             self.rows[cursor_y].clear_with_tag(&tag);
         }
 
         self.debug_assert_invariants();
+    }
+}
+
+#[cfg(test)]
+mod ech_margin_tests {
+    //! ECH ignores the left and right margins: it erases `n` cells from the
+    //! cursor towards the screen edge, wherever the cursor is.
+
+    use freminal_common::buffer_states::{
+        cell_width::WidthSource,
+        modes::{declrmm::Declrmm, irm::Irm},
+        tchar::TChar,
+        text_sizing::{TextScale, TextSizing},
+    };
+
+    use crate::{
+        buffer::{Buffer, MulticellBlock},
+        cell::CellRole,
+    };
+
+    fn put(buf: &mut Buffer, row: usize, text: &str) {
+        buf.cursor.pos.y = row;
+        buf.cursor.pos.x = 0;
+        let cells: Vec<TChar> = text.chars().map(TChar::from).collect();
+        buf.insert_text(&cells);
+    }
+
+    /// A 10x4 buffer whose rows hold `abcdefghij`, with margins on columns 2
+    /// to 5 (`cdef`).
+    fn margined_buffer() -> Buffer {
+        let mut buf = Buffer::new(10, 4);
+        for row in 0..4 {
+            put(&mut buf, row, "abcdefghij");
+        }
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6);
+        buf
+    }
+
+    /// Row 0 as text, `.` for a blank.
+    fn row_text(buf: &Buffer) -> String {
+        (0..buf.width)
+            .map(|col| match buf.rows()[0].resolve_cell(col).tchar() {
+                TChar::Ascii(byte) => char::from(*byte),
+                _ => '.',
+            })
+            .collect()
+    }
+
+    fn erase_at(buf: &mut Buffer, col: usize, n: usize) {
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = col;
+        buf.erase_chars(n);
+    }
+
+    #[test]
+    fn inside_the_margins_the_erase_continues_past_the_right_margin() {
+        let mut buf = margined_buffer();
+        erase_at(&mut buf, 3, 5);
+        assert_eq!(row_text(&buf), "abc.....ij");
+    }
+
+    #[test]
+    fn left_of_the_left_margin_the_erase_runs_across_the_margins() {
+        let mut buf = margined_buffer();
+        erase_at(&mut buf, 0, 8);
+        assert_eq!(row_text(&buf), "........ij");
+    }
+
+    #[test]
+    fn right_of_the_right_margin_all_n_cells_are_erased() {
+        let mut buf = margined_buffer();
+        erase_at(&mut buf, 7, 3);
+        assert_eq!(row_text(&buf), "abcdefg...");
+    }
+
+    #[test]
+    fn the_erase_is_clamped_at_the_screen_edge() {
+        let mut buf = margined_buffer();
+        erase_at(&mut buf, 8, 100);
+        assert_eq!(row_text(&buf), "abcdefgh..");
+        let mut buf = margined_buffer();
+        erase_at(&mut buf, 4, usize::MAX);
+        assert_eq!(row_text(&buf), "abcd......");
+    }
+
+    #[test]
+    fn a_wide_glyph_cut_by_the_end_of_the_erase_past_the_margin_is_blanked_whole() {
+        let mut buf = Buffer::new(10, 4);
+        put(&mut buf, 0, "abcdef中xy");
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6);
+        // The erase ends on the glyph's continuation (column 7).
+        erase_at(&mut buf, 2, 5);
+        assert_eq!(row_text(&buf), "ab......xy");
+        assert!(
+            buf.rows()[0]
+                .cells()
+                .iter()
+                .all(|cell| cell.role() == CellRole::Narrow)
+        );
+    }
+
+    #[test]
+    fn a_block_past_the_right_margin_that_the_erase_reaches_is_erased_whole() {
+        let mut buf = Buffer::new(10, 4);
+        let sizing = TextSizing {
+            scale: TextScale::new(2).expect("a valid scale"),
+            ..TextSizing::default()
+        };
+        let block = MulticellBlock {
+            text: TChar::Ascii(b'm'),
+            width: 1,
+            source: WidthSource::Natural,
+        };
+        buf.cursor.pos.x = 7;
+        buf.insert_multicells(sizing, &[block], Irm::Replace);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6);
+        // The block fills columns 7 and 8 of rows 0 and 1.
+        assert!(buf.rows()[1].resolve_cell(7).multicell().is_some());
+        erase_at(&mut buf, 3, 5);
+        for row in 0..2 {
+            for col in 7..9 {
+                assert_eq!(
+                    buf.rows()[row].resolve_cell(col).multicell(),
+                    None,
+                    "row {row} col {col}"
+                );
+            }
+        }
     }
 }

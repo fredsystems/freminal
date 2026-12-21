@@ -10,9 +10,11 @@
 //! know by itself, and re-sends them to every pane when
 //! they change. Later facets are added here.
 
-use freminal_common::config::{Config, NotificationRouting, NotificationsConfig};
+use freminal_common::config::{
+    Config, FileTransferPassword, KittyFileTransferPolicy, NotificationRouting, NotificationsConfig,
+};
 use freminal_common::host_capabilities::{
-    ClipboardMimeSupport, ClipboardRead, CommandEndModeReset, HostCapabilities,
+    ClipboardMimeSupport, ClipboardRead, CommandEndModeReset, FileTransferPolicy, HostCapabilities,
     KittyClipboardSupport, KittyFileTransmission, Osc99ActivationReport, Osc99AutoExpiry,
     Osc99BodySupport, Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport,
     Osc99IconSupport, Osc99SoundNames, Osc99Support, Osc99UrgencySupport, PrimarySelection,
@@ -93,7 +95,18 @@ pub(super) fn host_capabilities(
         kitty_file_transmission: kitty_file_transmission(config),
         clipboard_read: clipboard_read(config),
         command_end_mode_reset: command_end_mode_reset(config),
+        file_transfer: file_transfer(config),
         kitty_clipboard: kitty_clipboard(config, clipboard),
+    }
+}
+
+/// The file-transfer facet of [`host_capabilities`]: follows `[security]
+/// kitty_file_transfer`, and is independent of `allow_kitty_file_transfer`,
+/// which only governs the graphics protocol's file media.
+const fn file_transfer(config: &Config) -> FileTransferPolicy {
+    match config.security.kitty_file_transfer {
+        KittyFileTransferPolicy::Off => FileTransferPolicy::Refused,
+        KittyFileTransferPolicy::Ask => FileTransferPolicy::Ask,
     }
 }
 
@@ -318,6 +331,87 @@ pub(super) fn clipboard_backend_change(
     (before != after).then_some(after)
 }
 
+/// What a config change does to the file-transfer bypass password.
+///
+/// `Debug` is safe to print: the password's own `Debug` is redacted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum FileTransferPasswordChange {
+    /// The configured password is the same before and after.
+    Unchanged,
+    /// A password is configured after the change, and it differs from before.
+    Set(FileTransferPassword),
+    /// A password was configured before and none is after.
+    Cleared,
+}
+
+/// The file-transfer bypass password change a config change from `old` to
+/// `new` makes.
+#[must_use]
+pub(super) fn file_transfer_password_change(
+    old: &Config,
+    new: &Config,
+) -> FileTransferPasswordChange {
+    let before = &old.security.kitty_file_transfer_password;
+    let after = &new.security.kitty_file_transfer_password;
+    if before == after {
+        return FileTransferPasswordChange::Unchanged;
+    }
+    after
+        .clone()
+        .map_or(FileTransferPasswordChange::Cleared, |password| {
+            FileTransferPasswordChange::Set(password)
+        })
+}
+
+/// Send `password` to every pane of every tab in `windows` and in `in_flight`
+/// (`InputEvent::FileTransferBypassChange`). The value is never logged.
+fn send_file_transfer_password<'a>(
+    windows: impl IntoIterator<Item = &'a TabManager>,
+    in_flight: Option<&'a TabManager>,
+    password: Option<&FileTransferPassword>,
+) {
+    for tabs in windows.into_iter().chain(in_flight) {
+        for tab in tabs {
+            match tab.pane_tree.iter_panes() {
+                Ok(panes) => {
+                    for pane in panes {
+                        send_or_log!(
+                            pane.input_tx,
+                            InputEvent::FileTransferBypassChange(password.cloned()),
+                            "Failed to send FileTransferBypassChange to PTY thread"
+                        );
+                    }
+                }
+                Err(e) => {
+                    error!(
+                        "iter_panes() failed on tab during file-transfer bypass \
+                         broadcast: {e}; skipping this tab"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Broadcast a file-transfer bypass password change, if any, from `old` to
+/// `new` to every pane of every tab in `windows` and in `in_flight`.
+fn broadcast_config_file_transfer_password<'a>(
+    windows: impl IntoIterator<Item = &'a TabManager>,
+    in_flight: Option<&'a TabManager>,
+    old: &Config,
+    new: &Config,
+) {
+    match file_transfer_password_change(old, new) {
+        FileTransferPasswordChange::Unchanged => {}
+        FileTransferPasswordChange::Set(password) => {
+            send_file_transfer_password(windows, in_flight, Some(&password));
+        }
+        FileTransferPasswordChange::Cleared => {
+            send_file_transfer_password(windows, in_flight, None);
+        }
+    }
+}
+
 /// Broadcast the capability change, if any, a config change from `old` to
 /// `new` produces to every pane of every tab in `windows` and in `in_flight`.
 /// Does nothing when the capabilities are unchanged.
@@ -332,6 +426,31 @@ fn broadcast_config_change<'a>(
     if let Some(capabilities) = config_change(old, new, daemon, clipboard) {
         send_host_capabilities(windows, in_flight, capabilities);
     }
+}
+
+/// Broadcast everything a config change from `old` to `new` tells the panes:
+/// the bypass password, then the capabilities.
+///
+/// The two are separate events, and a pane's PTY thread can read the program's
+/// output between them. With the password first, that read sees the new
+/// password under the old policy: a policy that is still `off` refuses
+/// whatever the password, and one that is already `ask` prompts or accepts the
+/// new password, which is what the user now has set. Sent the other way round,
+/// a policy just turned to `ask` would be paired with the password the user
+/// had just removed or replaced, and a program that knew it would skip the
+/// prompt.
+fn broadcast_config_changes<'a, W>(
+    windows: W,
+    in_flight: Option<&'a TabManager>,
+    old: &Config,
+    new: &Config,
+    daemon: LinuxDaemon,
+    clipboard: ClipboardBackend,
+) where
+    W: IntoIterator<Item = &'a TabManager> + Clone,
+{
+    broadcast_config_file_transfer_password(windows.clone(), in_flight, old, new);
+    broadcast_config_change(windows, in_flight, old, new, daemon, clipboard);
 }
 
 /// Send `capabilities` to every pane of every tab in `windows` and in
@@ -395,7 +514,8 @@ impl FreminalGui {
     }
 
     /// Broadcast the capability change, if any, that replacing `old` with
-    /// `new` produces. See [`Self::broadcast_host_capabilities`] for `current`.
+    /// `new` produces, and the file-transfer bypass password when it changed.
+    /// See [`Self::broadcast_host_capabilities`] for `current`.
     pub(super) fn broadcast_config_host_capabilities(
         &self,
         old: &Config,
@@ -403,7 +523,7 @@ impl FreminalGui {
         daemon: LinuxDaemon,
         current: Option<&PerWindowState>,
     ) {
-        broadcast_config_change(
+        broadcast_config_changes(
             self.windows.values().map(|win| &win.tabs),
             current.map(|win| &win.tabs),
             old,
@@ -2334,6 +2454,201 @@ mod tests {
 
         for rx in rxs_map.iter().chain(&rxs_flight) {
             assert_eq!(received(rx), Vec::<HostCapabilities>::new());
+        }
+    }
+
+    // ── File-transfer policy and bypass password ─────────────────────────
+
+    #[test]
+    fn file_transfer_policy_is_refused_by_default() {
+        assert_eq!(
+            host_capabilities(&Config::default(), LinuxDaemon::assumed()).file_transfer,
+            FileTransferPolicy::Refused
+        );
+    }
+
+    #[test]
+    fn file_transfer_policy_follows_the_security_key_both_ways() {
+        for daemon in all_daemons() {
+            let mut config = Config::default();
+            config.security.kitty_file_transfer = KittyFileTransferPolicy::Ask;
+            assert_eq!(
+                host_capabilities(&config, daemon).file_transfer,
+                FileTransferPolicy::Ask,
+                "{daemon:?}"
+            );
+            config.security.kitty_file_transfer = KittyFileTransferPolicy::Off;
+            assert_eq!(
+                host_capabilities(&config, daemon).file_transfer,
+                FileTransferPolicy::Refused,
+                "{daemon:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn file_transfer_policy_and_graphics_file_media_are_independent() {
+        let daemon = LinuxDaemon::assumed();
+        let mut ask_only = Config::default();
+        ask_only.security.kitty_file_transfer = KittyFileTransferPolicy::Ask;
+        let caps = host_capabilities(&ask_only, daemon);
+        assert_eq!(caps.file_transfer, FileTransferPolicy::Ask);
+        assert_eq!(caps.kitty_file_transmission, KittyFileTransmission::Refused);
+
+        let mut media_only = Config::default();
+        media_only.security.allow_kitty_file_transfer = true;
+        let caps = host_capabilities(&media_only, daemon);
+        assert_eq!(caps.file_transfer, FileTransferPolicy::Refused);
+        assert_eq!(caps.kitty_file_transmission, KittyFileTransmission::Allowed);
+    }
+
+    #[test]
+    fn toggling_the_file_transfer_policy_is_a_host_capabilities_change() {
+        let daemon = LinuxDaemon::assumed();
+        let mut ask = Config::default();
+        ask.security.kitty_file_transfer = KittyFileTransferPolicy::Ask;
+        assert_eq!(
+            config_change(&Config::default(), &ask, daemon),
+            Some(host_capabilities(&ask, daemon))
+        );
+        assert_eq!(
+            config_change(&ask, &Config::default(), daemon),
+            Some(host_capabilities(&Config::default(), daemon))
+        );
+    }
+
+    fn config_with_password(password: Option<&str>) -> Config {
+        let mut config = Config::default();
+        config.security.kitty_file_transfer_password =
+            password.and_then(|text| FileTransferPassword::new(text.to_owned()));
+        config
+    }
+
+    #[test]
+    fn password_change_is_reported_only_when_the_password_differs() {
+        let none = config_with_password(None);
+        let first = config_with_password(Some("one"));
+        let second = config_with_password(Some("two"));
+
+        let set = |config: &Config| {
+            config
+                .security
+                .kitty_file_transfer_password
+                .clone()
+                .map(FileTransferPasswordChange::Set)
+                .expect("test config has a password")
+        };
+
+        assert_eq!(
+            file_transfer_password_change(&none, &none.clone()),
+            FileTransferPasswordChange::Unchanged
+        );
+        assert_eq!(
+            file_transfer_password_change(&first, &first.clone()),
+            FileTransferPasswordChange::Unchanged
+        );
+        assert_eq!(file_transfer_password_change(&none, &first), set(&first));
+        assert_eq!(file_transfer_password_change(&first, &second), set(&second));
+        assert_eq!(
+            file_transfer_password_change(&first, &none),
+            FileTransferPasswordChange::Cleared
+        );
+    }
+
+    /// The bypass-password events waiting on `rx`, as the password text.
+    fn received_passwords(rx: &Receiver<InputEvent>) -> Vec<Option<String>> {
+        let mut out = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                InputEvent::FileTransferBypassChange(password) => {
+                    out.push(password.map(|p| p.expose().to_owned()));
+                }
+                other => panic!("unexpected event {other:?}"),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_password_change_reaches_every_pane_including_the_in_flight_window() {
+        let mut ids = crate::gui::panes::PaneIdGenerator::new(0);
+        let (in_map, rxs_map) = window_of(&mut ids, 2);
+        let (in_flight, rxs_flight) = window_of(&mut ids, 2);
+        let old = config_with_password(None);
+        let new = config_with_password(Some("fresh"));
+
+        broadcast_config_file_transfer_password([&in_map], Some(&in_flight), &old, &new);
+
+        for rx in rxs_map.iter().chain(&rxs_flight) {
+            assert_eq!(received_passwords(rx), vec![Some("fresh".to_owned())]);
+        }
+    }
+
+    #[test]
+    fn an_unchanged_password_sends_nothing() {
+        let mut ids = crate::gui::panes::PaneIdGenerator::new(0);
+        let (in_map, rxs) = window_of(&mut ids, 2);
+        let old = config_with_password(Some("same"));
+        let mut new = old.clone();
+        new.font.size += 2.0;
+
+        broadcast_config_file_transfer_password([&in_map], None, &old, &new);
+
+        for rx in &rxs {
+            assert_eq!(received_passwords(rx), Vec::<Option<String>>::new());
+        }
+    }
+
+    #[test]
+    fn a_cleared_password_is_sent_as_none() {
+        let mut ids = crate::gui::panes::PaneIdGenerator::new(0);
+        let (in_map, rxs) = window_of(&mut ids, 1);
+
+        broadcast_config_file_transfer_password(
+            [&in_map],
+            None,
+            &config_with_password(Some("old")),
+            &config_with_password(None),
+        );
+
+        for rx in &rxs {
+            assert_eq!(received_passwords(rx), vec![None]);
+        }
+    }
+
+    #[test]
+    fn a_combined_policy_and_password_change_sends_the_password_first() {
+        use freminal_common::config::KittyFileTransferPolicy;
+
+        let mut ids = crate::gui::panes::PaneIdGenerator::new(0);
+        let (in_map, rxs_map) = window_of(&mut ids, 1);
+        let (in_flight, rxs_flight) = window_of(&mut ids, 1);
+        let mut old = config_with_password(Some("old"));
+        old.security.kitty_file_transfer = KittyFileTransferPolicy::Off;
+        let mut new = config_with_password(None);
+        new.security.kitty_file_transfer = KittyFileTransferPolicy::Ask;
+
+        broadcast_config_changes(
+            [&in_map],
+            Some(&in_flight),
+            &old,
+            &new,
+            LinuxDaemon::assumed(),
+            ClipboardBackend::default(),
+        );
+
+        for rx in rxs_map.iter().chain(&rxs_flight) {
+            let events: Vec<InputEvent> = rx.try_iter().collect();
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [
+                        InputEvent::FileTransferBypassChange(None),
+                        InputEvent::HostCapabilitiesChange(_)
+                    ]
+                ),
+                "the password goes first, then the policy: {events:?}"
+            );
         }
     }
 

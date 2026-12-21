@@ -1,0 +1,8 @@
+kind = "security"
+area = "config"
+summary = "Saving settings creates the config file readable by you alone, and makes an existing one so when it holds a file-transfer password."
+details = """
+A config file that is a symbolic link, such as one managed by a Nix home-manager module, is left
+as it is, and a mode that cannot be changed never stops the settings from being saved.
+"""
+platforms = ["linux", "macos"]

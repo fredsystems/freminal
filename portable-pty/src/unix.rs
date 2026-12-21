@@ -458,29 +458,15 @@ impl MasterPty for UnixMasterPty {
     }
 }
 
-/// Represents the master end of a pty.
-/// EOT will be sent, and then the file descriptor will be closed when
-/// the Pty is dropped.
+/// The writable end of the master side of a pty.
+///
+/// Dropping it closes its copy of the file descriptor and writes nothing:
+/// a newline written then would complete whatever line the program on the
+/// slave side was still reading, as if Enter had been pressed. A program
+/// that reads until end of file must be sent the EOF character on an empty
+/// line before the writer is dropped.
 struct UnixMasterWriter {
     fd: PtyFd,
-}
-
-impl Drop for UnixMasterWriter {
-    fn drop(&mut self) {
-        // Use MaybeUninit::uninit() rather than MaybeUninit::zeroed().assume_init()
-        // to avoid creating an invalid libc::termios value before tcgetattr succeeds.
-        let mut t = std::mem::MaybeUninit::<libc::termios>::uninit();
-        if unsafe { libc::tcgetattr(self.fd.0.as_raw_fd(), t.as_mut_ptr()) } == 0 {
-            // SAFETY: tcgetattr succeeded, so t is now fully initialised.
-            let t = unsafe { t.assume_init() };
-            // EOF is only interpreted after a newline, so if it is set,
-            // we send a newline followed by EOF.
-            let eot = t.c_cc[libc::VEOF];
-            if eot != 0 {
-                let _ = self.fd.0.write_all(&[b'\n', eot]);
-            }
-        }
-    }
 }
 
 impl Write for UnixMasterWriter {
@@ -600,5 +586,61 @@ mod spawn_failure_tests {
             .downcast_ref::<std::io::Error>()
             .unwrap_or_else(|| panic!("error is not an io::Error: {err:?}"));
         assert_eq!(io_err.kind(), ErrorKind::NotFound, "{io_err:?}");
+    }
+}
+
+#[cfg(test)]
+mod writer_drop_tests {
+    use crate::{MasterPty, PtySize};
+    use nix::sys::termios::{LocalFlags, SetArg, SpecialCharacterIndices, tcgetattr, tcsetattr};
+    use std::io::{Read, Write};
+    use std::os::fd::AsFd;
+
+    // Dropping the writer must add nothing to the terminal's input. A
+    // terminal emulator drops it when a pane closes; a newline written then
+    // completes the line the user was still typing, and the shell runs it.
+    //
+    // The slave is put in non-canonical mode so every byte that reaches it can
+    // be read at once, whether or not it ends a line. After the writer is
+    // dropped a sentinel goes in through the master's own descriptor, so
+    // everything read up to the sentinel is exactly what the slave received.
+    #[test]
+    fn dropping_the_writer_adds_nothing_to_the_slave_input() {
+        let (master, slave) = super::openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("openpty");
+
+        let mut t = tcgetattr(slave.fd.0.as_fd()).expect("tcgetattr");
+        t.local_flags.remove(LocalFlags::ICANON | LocalFlags::ECHO);
+        // A read returns what is there, or nothing after one second, so a
+        // missing sentinel fails the test instead of hanging it.
+        t.control_chars[SpecialCharacterIndices::VMIN as usize] = 0;
+        t.control_chars[SpecialCharacterIndices::VTIME as usize] = 10;
+        tcsetattr(slave.fd.0.as_fd(), SetArg::TCSANOW, &t).expect("tcsetattr");
+
+        let mut writer = master.take_writer().expect("take_writer");
+        writer.write_all(b"typed").expect("write typed bytes");
+        drop(writer);
+
+        let mut sentinel = master.fd.try_clone().expect("clone master fd");
+        sentinel.write_all(b"|end").expect("write sentinel");
+
+        let mut slave_fd = slave.fd;
+        let mut received = Vec::new();
+        let mut buf = [0u8; 64];
+        while !received.ends_with(b"|end") {
+            let n = slave_fd.read(&mut buf).expect("read slave");
+            assert!(n > 0, "the sentinel did not arrive; received {received:?}");
+            received.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(
+            String::from_utf8_lossy(&received),
+            "typed|end",
+            "the slave must receive only what was written, nothing on drop"
+        );
     }
 }

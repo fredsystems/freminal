@@ -9,7 +9,7 @@ documented way to walk every code path of a spec and compare freminal's
 behavior against the reference.
 
 Nothing here is Rust or gets built by `cargo`/`xtask`. Each script is a
-standalone, dependency-free Python 3 file.
+standalone, dependency-free Python 3 or Bash file.
 
 ## osc99_notifications.py
 
@@ -80,3 +80,23 @@ Most steps are self-contained and only require watching the terminal for
 an image to appear, move, animate, or vanish; a few (the relative
 placement error cases, the animation run/stop pair) ask you to pause and
 observe before continuing.
+
+## text_sizing.sh
+
+Draws every behaviour of the kitty text sizing protocol (OSC 66): the spec's
+examples, each scale, each fractional alignment, explicit widths (including
+text that has to shrink to fit), the four overwrite rules, wrapping, every
+editing control over a block, the cursor-position probe, the large cursor,
+and a block to copy and search.
+
+Run it once in freminal and once in kitty 0.51.1, in windows of at least 80
+columns by 30 rows, and compare the screens section by section:
+
+```sh
+test-scripts/text_sizing.sh            # every section, pausing between them
+test-scripts/text_sizing.sh 7 9        # only sections 7 and 9
+```
+
+Each section clears the screen and prints what to expect, including where
+freminal deliberately differs from kitty. `--no-pause` and `--no-clear` turn
+off the pause and the clearing.
