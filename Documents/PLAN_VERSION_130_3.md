@@ -8799,6 +8799,60 @@ a `195.CN` entry.
   quad dropped on either path, no full present owed after a failed swap, row damage cut to the
   top changed row) fail the same tests before and after.
 
+#### 195.C13 — Release fuzzing gate: paths with no reaching target or recorded decision
+
+- **Surface:** the v0.13.3 release fuzzing gate (`freminal-release`, "Fuzzing gate"),
+  `cargo xtask fuzz-audit v0.13.2` on `release/v0.13.3` (116 changed files), 2026-12-21.
+  Six changed paths had neither a target that reaches them nor a recorded no-fuzz decision.
+- **Impact:** without seeds or dictionary tokens, the stateful paths are reached only by blind
+  mutation of CSI and OSC bytes. Without a recorded decision, the gate cannot say why a path is
+  safe to leave unfuzzed.
+- **Scope of fix:** fuzz data only (`fuzz/seeds/terminal_state/`, `fuzz/dict/ansi.dict`) for the
+  three stateful or output-driven paths, and a recorded decision for the other three. No
+  product code.
+- **Verification:** a `cargo fuzz coverage terminal_state` run over only the new seeds shows each
+  handler reached; `fuzz-replay` passes.
+- **Scheduling:** the v0.13.3 release pull request (maintainer ruling, 2026-12-21).
+- **Closed with seeds (release PR, `eb18af87`):**
+  - **Multiple cursors** (Task 103; `csi_commands/multi_cursor.rs`,
+    `terminal_handler/multi_cursor.rs`): seeds `multi_cursor_shapes_colors_queries_clear_ris`
+    (point, rectangle and per-cell shapes, both colors, the three queries, `CSI 2 J`, the
+    harness's mid-stream resize, RIS) and `multi_cursor_small_grid_out_of_range_refit` (a 3x1
+    grid resized to 132x3, out-of-range and overflowing coordinates, unknown group types, `ED 3`,
+    the alternate screen); dictionary tokens for every `WHICH` form. Coverage over the new seeds:
+    the parser and `handle_multi_cursor` 43 calls each, `cursors_reply_body` 12,
+    `refit_multi_cursor` 14; every reply passes `check_reply_bytes`.
+  - **XTSAVE / XTRESTORE** (Task 141; `csi_commands/xtsave.rs`,
+    `terminal_handler/saved_modes.rs`): seed `xtsave_xtrestore_modes` (the side-effect-free set
+    and listed modes, unknown and duplicate numbers, restore with nothing saved, DECSTR and RIS
+    between save and restore, DECRQM replies); dictionary tokens for both forms. Coverage:
+    XTSAVE 6 calls, XTRESTORE 14, `store_saved_mode` 42, `mode_to_restore` 128.
+  - **OSC 9;9 working directory** (Task 188; `parse_conemu_cwd` in
+    `terminal_handler/shell_integration.rs`): seed `osc9_9_conemu_working_directory` (absolute,
+    quoted, relative, empty, unterminated quote, Windows-style, control characters, BEL and ST,
+    inside OSC 133 marks); tokens `\x1b]9;9;` and two complete forms. Coverage:
+    `parse_conemu_cwd` 22 calls.
+- **Recorded decisions (no fuzzing needed):**
+  - **OSC 52 read, `ClipboardRead::Allowed` arm** (Task 146.3; `handle_osc_clipboard_query` in
+    `terminal_handler/osc.rs`): the arm only hands the query to the GUI as a window command,
+    with no reply and no state in the emulator. `terminal_state` keeps reads `Denied`, the
+    production default, so the emulator's own reply and the sanitizing of the selection name
+    stay under its reply check; the reasoning is in the doc comment of
+    `fuzz/fuzz_targets/terminal_state.rs`. Setting `Allowed` there would reach less.
+  - **Pane teardown and spawn** (Task 197: `io/pane_teardown.rs` and the reader and teardown
+    changes in `io/pty.rs` and `io/mod.rs`; Task 198: the Windows `PATH` and `PATHEXT` launch
+    search in `io/pty.rs`; and the home-directory fallback there, from the unnumbered fix
+    `c22978d7`): pane close, startup and the
+    platform environment drive them. No byte a program writes to the terminal reaches them,
+    and no target spawns a PTY. Task 206 records the same decision for the spawn error path.
+  - **Kitty clipboard capability refusals** (Task 146; the PRIMARY-unavailable and text-only
+    refusals in `terminal_handler/kitty_clipboard.rs` and `kitty_clipboard_read.rs`): every
+    target that drives OSC 5522 (`terminal_state`, `kitty_clipboard_session`, `gui_reply`)
+    reports PRIMARY available and any MIME type. These arms depend on what the platform
+    clipboard can do, not on program input, and each answers with a fixed refusal status that
+    the integration tests in `freminal-terminal-emulator/tests/kitty_clipboard.rs` cover. A later harness operation could toggle the capability if those arms grow
+    state.
+
 ## Task 198 — Abandoned Dependencies and Vendored-Crate Hygiene (v0.13.3; complete 2026-12-21)
 
 **Goal.** Act on the 2026-12-20 audit of the 20 crates Renovate flagged as abandoned: move
