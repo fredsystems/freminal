@@ -363,6 +363,12 @@ impl Row {
         self.blocks
     }
 
+    /// Raise this row's block mark to at least `needed`. A mark is never
+    /// lowered: one that is too low would let a block be torn.
+    pub fn raise_blocks(&mut self, needed: RowBlocks) {
+        self.blocks = self.blocks.max(needed);
+    }
+
     /// Ensure this row's cell storage is materialized as `Live`, decompacting
     /// a `Compact` row in place if necessary. A no-op when already `Live`.
     ///

@@ -9934,7 +9934,7 @@ mod coverage_gap_tests {
         let mut buf = alt_buf(10, 5);
         buf.insert_text(&[TChar::Ascii(b'A')]);
         let rows_before = buf.rows.len();
-        buf.scroll_slice_up_columns(3, 3, 1, 7); // first == last
+        buf.scroll_slice_up_columns((3, 3), (1, 7), 1); // first == last
         assert_eq!(buf.rows.len(), rows_before);
     }
 }

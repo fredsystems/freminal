@@ -679,9 +679,7 @@ impl Buffer {
                     IndexDirection::Up,
                     count,
                 );
-                for _ in 0..count {
-                    self.scroll_slice_up_confined(y, self.scroll_region_bottom);
-                }
+                self.scroll_slice_up_confined_n(y, self.scroll_region_bottom, count);
                 self.shift_placements_for_lines(
                     (y, self.scroll_region_bottom),
                     IndexDirection::Up,
@@ -704,9 +702,7 @@ impl Buffer {
 
                 let count = n.min(b - row + 1);
                 self.erase_blocks_torn_by_lines(row, b, IndexDirection::Up, count);
-                for _ in 0..count {
-                    self.scroll_slice_up_confined(row, b);
-                }
+                self.scroll_slice_up_confined_n(row, b, count);
                 self.shift_placements_for_lines((row, b), IndexDirection::Up, count);
 
                 self.move_cursor_to_left_margin();

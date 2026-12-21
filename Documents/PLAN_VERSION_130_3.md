@@ -8514,6 +8514,18 @@ a `195.CN` entry.
   rows; the new DECLRMM rows improve.
 - **Scheduling:** this task, after 195.C8. Changelog fragment: yes (performance with margins
   set) if the summary rules allow; otherwise none.
+- **Fixed (2026-12-20).** `scroll_slice_{up,down}_columns` take a count and move each cell once
+  (row `r` takes the margin columns of row `r ± n`; rows with no source copy the erased edge
+  row, as the chain leaves them); block marks are raised to what `n` steps would leave
+  (`raised_block_marks`, `Row::raise_blocks`); every row in the band is marked dirty and its
+  cache cleared as before. SU, SD, IL and DL call the counted form once; the non-DECLRMM path is
+  unchanged. A 600-grid equivalence test against a copy of the old one-line shift (cells, dirty
+  flags, marks, cache slots), checked by three mutations. New benchmark
+  `bench_region_scroll_declrmm` (300×120): `su_n120` 57.8 ms → 393 µs, `sd_n120` 57.8 ms →
+  474 µs, `n10` −90%, `n1` −2%; `bench_region_scroll` unchanged (no change detected). Two
+  regressions; fragment `margins-scroll-cost`. Final `multicell_ops` 300 s run on the fixed code:
+  97,942 execs, 321 exec/s at the end, cov 10,188 → 10,210, ft 46,979 → 48,092, corpus 4,072,
+  no finding.
 
 #### 195.C9 — ICH and DCH do nothing while a wrap is pending
 
