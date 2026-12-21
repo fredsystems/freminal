@@ -9,6 +9,33 @@ pub mod host_media;
 pub mod kitty_clipboard_session;
 pub mod multicell_ops;
 
+/// Reading the seed and regression directories in tests: an unreadable
+/// directory, entry or file fails the test with its path, rather than
+/// becoming an empty input that counts as seen.
+#[cfg(test)]
+pub(crate) mod corpus_files {
+    use std::fs::DirEntry;
+    use std::path::Path;
+
+    /// Every entry of `dir`.
+    pub fn entries(dir: &Path) -> Vec<DirEntry> {
+        std::fs::read_dir(dir)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", dir.display()))
+            .map(|entry| {
+                entry.unwrap_or_else(|error| {
+                    panic!("cannot read an entry of {}: {error}", dir.display())
+                })
+            })
+            .collect()
+    }
+
+    /// The bytes of the file at `path`.
+    pub fn read(path: &Path) -> Vec<u8> {
+        std::fs::read(path)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+    }
+}
+
 /// The terminal widths, in columns, a header byte selects.
 ///
 /// Edge sizes sit next to the usual ones: the narrowest grids (1 to 5), the

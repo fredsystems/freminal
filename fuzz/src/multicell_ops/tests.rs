@@ -84,10 +84,8 @@ fn run_bytes(bytes: &[u8]) -> Result<(), String> {
 #[test]
 fn every_seed_is_listed_decodes_to_its_family_and_passes_every_oracle() {
     let dir = corpus_dir("seeds");
-    let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
+    let mut on_disk: Vec<String> = crate::corpus_files::entries(&dir)
         .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     on_disk.sort();
@@ -97,7 +95,7 @@ fn every_seed_is_listed_decodes_to_its_family_and_passes_every_oracle() {
         .collect();
     assert_eq!(on_disk, listed, "the seed directory and the table agree");
     for (name, wanted) in SEED_FAMILIES {
-        let bytes = std::fs::read(dir.join(name)).unwrap_or_default();
+        let bytes = crate::corpus_files::read(&dir.join(name));
         let input = decode_input(&bytes);
         assert!(
             input.ops.iter().any(|op| family(op) == *wanted),
@@ -112,7 +110,7 @@ fn every_seed_is_listed_decodes_to_its_family_and_passes_every_oracle() {
 fn the_seeds_reach_every_operation_family() {
     let mut seen = std::collections::BTreeSet::new();
     for (name, _) in SEED_FAMILIES {
-        let bytes = std::fs::read(corpus_dir("seeds").join(name)).unwrap_or_default();
+        let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
         seen.extend(decode_input(&bytes).ops.iter().map(family));
     }
     // 29 families: `Block` is one of them whichever of its three tags makes it.
@@ -122,16 +120,12 @@ fn the_seeds_reach_every_operation_family() {
 #[test]
 fn every_regression_input_passes_every_oracle() {
     let mut seen = 0;
-    for entry in std::fs::read_dir(corpus_dir("regressions"))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
+    for entry in crate::corpus_files::entries(&corpus_dir("regressions")) {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
         }
-        let bytes = std::fs::read(entry.path()).unwrap_or_default();
+        let bytes = crate::corpus_files::read(&entry.path());
         assert_eq!(run_bytes(&bytes), Ok(()), "regression {name}");
         seen += 1;
     }
@@ -140,8 +134,7 @@ fn every_regression_input_passes_every_oracle() {
 
 #[test]
 fn the_reflow_reproducer_is_two_blocks_whose_rows_the_reflow_joins() {
-    let bytes =
-        std::fs::read(corpus_dir("regressions").join("reflow_torn_block")).unwrap_or_default();
+    let bytes = crate::corpus_files::read(&corpus_dir("regressions").join("reflow_torn_block"));
     let input = decode_input(&bytes);
     let families: Vec<String> = input.ops.iter().map(family).collect();
     assert_eq!(families, ["CursorPosition", "Block", "Resize"]);
@@ -158,8 +151,8 @@ fn deterministic_noise_passes_every_oracle() {
 
 #[test]
 fn the_wide_glyph_rule_holds_after_dch_with_margins_on_a_wide_glyph() {
-    let bytes = std::fs::read(corpus_dir("regressions").join("dch_declrmm_orphan_filler"))
-        .unwrap_or_default();
+    let bytes =
+        crate::corpus_files::read(&corpus_dir("regressions").join("dch_declrmm_orphan_filler"));
     let input = decode_input(&bytes);
     let families: Vec<String> = input.ops.iter().map(family).collect();
     assert_eq!(

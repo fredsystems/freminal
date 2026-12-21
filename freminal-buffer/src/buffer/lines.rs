@@ -767,7 +767,7 @@ impl Buffer {
                 col,
                 n,
                 &tag,
-                self.scroll_region_right + 1,
+                (self.scroll_region_left, self.scroll_region_right + 1),
             );
         } else {
             self.rows[row].insert_spaces_at(col, n, &tag);
@@ -808,20 +808,31 @@ impl Buffer {
         let touched = self.glyph_aligned_span(row, col..end_col);
         self.delete_overwritten_placements(&TouchedCells::in_rows(row..row + 1, touched));
 
-        let tag = self.erase_tag();
-        // Blocks the shift would tear are erased whole first, on every row
-        // they cover.
         let right = if self.declrmm_enabled == Declrmm::Enabled {
             self.scroll_region_right + 1
         } else {
             self.width
         };
+        // A glyph that straddles the right margin is blanked whole, the half
+        // outside the margin too, so the placements over it go as well.
+        if self.declrmm_enabled == Declrmm::Enabled
+            && self.rows[row]
+                .char_at(right)
+                .is_some_and(Cell::is_continuation)
+        {
+            let straddler = self.glyph_aligned_span(row, right..right);
+            self.delete_overwritten_placements(&TouchedCells::in_rows(row..row + 1, straddler));
+        }
+
+        let tag = self.erase_tag();
+        // Blocks the shift would tear are erased whole first, on every row
+        // they cover.
         self.erase_blocks_for_shift(row, col, n, right, CellShift::Left, &tag);
         if self.declrmm_enabled == Declrmm::Enabled {
             self.rows[row].delete_cells_at_with_right_limit(
                 col,
                 n,
-                self.scroll_region_right + 1,
+                (self.scroll_region_left, self.scroll_region_right + 1),
                 &tag,
             );
         } else {
@@ -1128,5 +1139,63 @@ mod margin_column_tests {
         assert_eq!(buf.cursor.pos.x, 2);
         let blank_row = &buf.rows()[1];
         assert_eq!(blank_row.cells()[2].tchar(), &TChar::Space);
+    }
+}
+
+#[cfg(test)]
+mod left_margin_wide_glyph_tests {
+    //! ICH and DCH with the cursor on the continuation of a wide glyph whose
+    //! head is left of the left margin blank the glyph whole and then act from
+    //! the cursor column as for a blank cell there.
+
+    use freminal_common::buffer_states::{modes::declrmm::Declrmm, tchar::TChar};
+
+    use crate::buffer::Buffer;
+
+    /// `ab中cdefgh` on a 10 column row with margins on columns 4 to 9
+    /// (1-based), so the glyph's head is column 2 and its filler column 3, the
+    /// left margin. The cursor is on the filler.
+    fn buffer_with_glyph_across_the_left_margin() -> Buffer {
+        let mut buf = Buffer::new(10, 3);
+        let text: Vec<TChar> = "ab中cdefgh".chars().map(TChar::from).collect();
+        buf.insert_text(&text);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(4, 9);
+        buf.set_cursor_pos(Some(3), Some(0));
+        buf
+    }
+
+    fn shape(buf: &Buffer) -> String {
+        (0..buf.terminal_width())
+            .map(|col| {
+                let cell = buf.rows()[0].resolve_cell(col);
+                if cell.is_head() {
+                    'W'
+                } else if cell.is_continuation() {
+                    '~'
+                } else if let TChar::Ascii(byte) = cell.tchar() {
+                    char::from(*byte)
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dch_on_a_filler_at_the_left_margin_blanks_the_head_and_shifts_the_margin() {
+        let mut buf = buffer_with_glyph_across_the_left_margin();
+        buf.delete_chars(1);
+        // Columns 0 and 1 are untouched, the head's column is blank, the
+        // margin shifts from the cursor column, and column 9 (outside the
+        // right margin) keeps its cell.
+        assert_eq!(shape(&buf), "ab_cdefg_h");
+    }
+
+    #[test]
+    fn ich_on_a_filler_at_the_left_margin_blanks_the_head_and_shifts_the_margin() {
+        let mut buf = buffer_with_glyph_across_the_left_margin();
+        buf.insert_spaces(1);
+        assert_eq!(shape(&buf), "ab___cdefh");
     }
 }

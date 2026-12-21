@@ -832,10 +832,8 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("seeds")
             .join("kitty_clipboard_session");
-        let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
+        let mut on_disk: Vec<String> = crate::corpus_files::entries(&dir)
             .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .collect();
         on_disk.sort();
@@ -845,7 +843,7 @@ mod tests {
             .collect();
         assert_eq!(on_disk, listed, "the seed directory and the table agree");
         for (name, wanted) in SEED_FAMILIES {
-            let bytes = std::fs::read(dir.join(name)).unwrap_or_default();
+            let bytes = crate::corpus_files::read(&dir.join(name));
             let (logs, ops) = decode_input(&bytes);
             assert_eq!(logs, LogCapture::Captured, "{name} checks the logs");
             assert!(!ops.is_empty(), "{name} decodes to no operation");
@@ -872,8 +870,8 @@ mod tests {
             .join("regressions")
             .join("kitty_clipboard_session");
         let mut seen = 0;
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let bytes = std::fs::read(entry.path()).unwrap_or_default();
+        for entry in crate::corpus_files::entries(&dir) {
+            let bytes = crate::corpus_files::read(&entry.path());
             if bytes.is_empty() {
                 continue;
             }

@@ -5431,6 +5431,36 @@ mod image_tests {
     }
 
     #[test]
+    fn dch_deletes_a_placement_over_a_glyph_straddling_the_right_margin() {
+        let mut buf = Buffer::new(20, 4);
+        buf.insert_text(&[TChar::Ascii(b' '); 8]);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 6;
+        // Placed first: a placement overwrites the cells under it.
+        let id = place_sixel(&mut buf, 1, 1);
+        assert!(is_placed(&buf, id));
+        // Margins on columns 2 to 5; the glyph's head is the last margin
+        // column and its filler, the cell under the placement, is outside.
+        let head = Cell::new(
+            TChar::from('中'),
+            FormatTag::default(),
+            CellWidth::Double,
+            WidthSource::Natural,
+        );
+        assert!(buf.rows[0].put_cell(5, head));
+        assert!(buf.rows[0].put_cell(6, Cell::wide_continuation()));
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 2;
+        buf.delete_chars(1);
+        assert!(
+            !is_placed(&buf, id),
+            "the blanked filler loses its placement"
+        );
+    }
+
+    #[test]
     fn dch_on_a_filler_deletes_a_placement_over_its_head() {
         let (mut buf, id) = glyph_under_a_placement();
         buf.cursor.pos.x = 1;

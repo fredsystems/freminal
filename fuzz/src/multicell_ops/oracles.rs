@@ -11,7 +11,7 @@
 //! does and read what it produced: the extracted spans, the row epochs, and
 //! that the incremental flatten agrees with a full merge.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use freminal_buffer::{
@@ -20,6 +20,7 @@ use freminal_buffer::{
     row::{LineWidth, Row, RowBlocks},
 };
 use freminal_common::buffer_states::{
+    buffer_type::BufferType,
     cluster_table::ClusterTable,
     format_tag::FormatTag,
     multicell_span::MulticellSpan,
@@ -136,7 +137,9 @@ enum Standing {
 /// Rows have no identity the oracle can read, so a remnant is followed by what
 /// it is. Scrolling moves rows vertically and never changes a column, so the
 /// column tells a remnant from a fresh block of the same size and text
-/// somewhere else. Two blocks that agree in all four stay indistinguishable.
+/// somewhere else. An exemption ends when no remnant with its signature is
+/// left; two blocks that agree in all four while a remnant exists stay
+/// indistinguishable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct BlockSignature {
     geometry_bits: u32,
@@ -250,7 +253,15 @@ pub struct Oracles {
     wide_glyphs: WideGlyphRule,
     /// Every tall block seen in a state the buffer is documented to leave partial
     /// ([`Exemption`]), by what it is.
-    partial: HashSet<BlockSignature>,
+    /// Each screen keeps its own, since the rows of the one not showing are
+    /// not scanned and their remnants are still there.
+    partial: HashMap<BufferType, HashSet<BlockSignature>>,
+    /// The screen the check in progress is over.
+    screen: BufferType,
+    /// The partial blocks the check in progress has met; they replace
+    /// `partial` when it ends, so an exemption lasts only as long as a
+    /// remnant it excuses is still there.
+    observed: HashSet<BlockSignature>,
     /// The window at the last snapshot, for the epoch rule.
     previous: Option<WindowRender>,
 }
@@ -327,6 +338,7 @@ impl Oracles {
     /// are erased or gone, and one that is left must be whole.
     pub fn forget_rows(&mut self) {
         self.partial.clear();
+        self.observed.clear();
     }
 
     /// The structure oracles, after one operation.
@@ -347,6 +359,7 @@ impl Oracles {
             return Err(OracleFailure::CursorPastWidth { x: cursor.x, width });
         }
         let screen_start = rows.len().saturating_sub(buffer.terminal_height());
+        self.screen = buffer.kind();
         self.check_rows(rows, screen_start, buffer.clusters())
     }
 
@@ -361,6 +374,7 @@ impl Oracles {
         screen_start: usize,
         clusters: &ClusterTable,
     ) -> Result<(), OracleFailure> {
+        self.observed.clear();
         for (index, row) in rows.iter().enumerate() {
             if row.is_evicted() {
                 continue;
@@ -383,6 +397,11 @@ impl Oracles {
                 }
             }
         }
+        // Every check scans every row a remnant can be on, so a signature not
+        // met above has no remnant left, and a fresh block like it is held to
+        // being whole again.
+        self.partial
+            .insert(self.screen, std::mem::take(&mut self.observed));
         Ok(())
     }
 
@@ -403,13 +422,20 @@ impl Oracles {
             {
                 Some(Exemption::StraddlesHistory)
             }
-            Some(_) if self.partial.contains(&signature) => Some(Exemption::AlreadyPartial),
+            Some(_)
+                if self
+                    .partial
+                    .get(&self.screen)
+                    .is_some_and(|set| set.contains(&signature)) =>
+            {
+                Some(Exemption::AlreadyPartial)
+            }
             Some(_) => None,
         };
         match exemption {
             Some(reason) => {
                 if block_rows > 1 {
-                    self.partial.insert(signature);
+                    self.observed.insert(signature);
                 }
                 Standing::Exempt(reason)
             }
@@ -1067,6 +1093,51 @@ mod tests {
         assert_eq!(
             oracles.check_rows(&torn, 0, &clusters),
             Err(OracleFailure::BlockCellMissing { row: 1, col: 8 })
+        );
+    }
+
+    #[test]
+    fn a_remnant_on_the_primary_screen_stays_excused_across_the_alternate_screen() {
+        let mut oracles = Oracles::new();
+        let clusters = ClusterTable::new();
+        let mut rows = whole_block_rows();
+        rows.drain(..2);
+        assert_eq!(oracles.check_rows(&rows, 0, &clusters), Ok(()));
+        // The alternate screen is up: the primary rows are not scanned.
+        oracles.screen = BufferType::Alternate;
+        assert_eq!(
+            oracles.check_rows(&[row_of(Vec::new())], 0, &clusters),
+            Ok(())
+        );
+        // Back on the primary screen the remnant has scrolled down a row, so
+        // only the memory of it excuses it: its top row is no longer gone.
+        oracles.screen = BufferType::Primary;
+        let mut scrolled = vec![row_of(Vec::new())];
+        scrolled.extend(rows);
+        assert_eq!(oracles.check_rows(&scrolled, 0, &clusters), Ok(()));
+    }
+
+    #[test]
+    fn an_exemption_ends_once_its_remnant_is_gone() {
+        let mut oracles = Oracles::new();
+        let clusters = ClusterTable::new();
+        let mut rows = whole_block_rows();
+        rows.drain(..2);
+        assert_eq!(oracles.check_rows(&rows, 0, &clusters), Ok(()));
+        // The remnant still exists on a later check and is still excused.
+        assert_eq!(oracles.check_rows(&rows, 0, &clusters), Ok(()));
+        // The remnant is gone.
+        assert_eq!(
+            oracles.check_rows(&[row_of(Vec::new())], 0, &clusters),
+            Ok(())
+        );
+        // A fresh block with the same signature, its lower row missing.
+        let block = sizing(2, 0);
+        let text = TChar::Ascii(b'a');
+        let torn = vec![row_of(block_row(block, 1, 0, text, 3)), row_of(Vec::new())];
+        assert_eq!(
+            oracles.check_rows(&torn, 0, &clusters),
+            Err(OracleFailure::BlockCellMissing { row: 1, col: 3 })
         );
     }
 

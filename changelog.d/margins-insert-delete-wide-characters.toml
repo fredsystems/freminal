@@ -4,6 +4,6 @@ summary = "Inserting or deleting characters with left and right margins set no l
 details = """
 With `?69` set, ICH and DCH could leave half of a wide character behind, so the rest of the
 line was drawn one column away from where it was stored and selection, copy and search
-disagreed with the screen. A wide character is now deleted or moved whole, and one that the
-right margin would cut in two is blanked.
+disagreed with the screen. A wide character is now deleted or moved whole, and one that either
+margin would cut in two is blanked, the half outside the margin included.
 """

@@ -1091,10 +1091,8 @@ mod tests {
 
     #[test]
     fn every_seed_is_listed_decodes_to_its_family_and_passes_every_oracle() {
-        let mut on_disk: Vec<String> = std::fs::read_dir(seeds_dir())
+        let mut on_disk: Vec<String> = crate::corpus_files::entries(&seeds_dir())
             .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .collect();
         on_disk.sort();
@@ -1104,7 +1102,7 @@ mod tests {
             .collect();
         assert_eq!(on_disk, listed, "the seed directory and the table agree");
         for (name, wanted) in SEED_FAMILIES {
-            let bytes = std::fs::read(seeds_dir().join(name)).unwrap_or_default();
+            let bytes = crate::corpus_files::read(&seeds_dir().join(name));
             let (logs, password, scale, ops) = decode_input(&bytes);
             assert_eq!(logs, LogCapture::Captured, "{name} checks the logs");
             assert!(
@@ -1123,7 +1121,7 @@ mod tests {
         let mut seen: HashSet<String> = HashSet::new();
         let mut work = 0;
         for (name, _) in SEED_FAMILIES {
-            let bytes = std::fs::read(seeds_dir().join(name)).unwrap_or_default();
+            let bytes = crate::corpus_files::read(&seeds_dir().join(name));
             let (logs, password, scale, ops) = decode_input(&bytes);
             seen.extend(ops.iter().map(family));
             let mut session = Session::new(password, scale).expect("a session");
@@ -1142,8 +1140,8 @@ mod tests {
             .join("regressions")
             .join("file_transfer_session");
         let mut seen = 0;
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let bytes = std::fs::read(entry.path()).unwrap_or_default();
+        for entry in crate::corpus_files::entries(&dir) {
+            let bytes = crate::corpus_files::read(&entry.path());
             if bytes.is_empty() {
                 continue;
             }
@@ -1169,7 +1167,7 @@ mod tests {
             "large_receive_signature_of_the_huge_file",
             "large_receive_listing_of_many_entries",
         ] {
-            let bytes = std::fs::read(seeds_dir().join(name)).unwrap_or_default();
+            let bytes = crate::corpus_files::read(&seeds_dir().join(name));
             let (logs, password, scale, ops) = decode_input(&bytes);
             assert_eq!(scale, FixtureScale::Large, "{name}");
             let mut session = Session::new(password, scale).expect("a session");
@@ -1202,8 +1200,8 @@ mod tests {
                 .join("regressions")
                 .join("file_transfer_session"),
         ] {
-            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                let bytes = std::fs::read(entry.path()).unwrap_or_default();
+            for entry in crate::corpus_files::entries(&dir) {
+                let bytes = crate::corpus_files::read(&entry.path());
                 if bytes.is_empty() {
                     continue;
                 }

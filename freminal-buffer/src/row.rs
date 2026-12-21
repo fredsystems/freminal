@@ -257,6 +257,29 @@ fn blank_glyph_split_at(cells: &mut [Cell], col: usize, tag: &FormatTag) {
     }
 }
 
+/// Where an insert or delete at `col` starts, inside the margins that begin at
+/// `left_limit`: the head of the wide glyph `col` is on, or `col` itself.
+///
+/// A glyph whose head is left of the margin cannot be moved or deleted from
+/// the margin's side without a cell crossing it, so it is blanked whole with
+/// `tag` (the head outside the margin too) and the operation starts at `col`,
+/// now a blank.
+fn glyph_start_within_margin(
+    cells: &mut [Cell],
+    col: usize,
+    left_limit: usize,
+    tag: &FormatTag,
+) -> usize {
+    match head_of_continuation(cells, col) {
+        Some(head) if head < left_limit => {
+            blank_glyph_split_at(cells, col, tag);
+            col
+        }
+        Some(head) => head,
+        None => col,
+    }
+}
+
 /// Pop trailing blank cells to maintain the sparse-row invariant.
 ///
 /// A cell is a trimmable blank when it is a space that belongs to no text sizing
@@ -1730,11 +1753,16 @@ impl Row {
     /// Like `insert_spaces_at`, but shifts only within `[col, right_limit)`.
     /// Cells at or beyond `right_limit` are not affected; cells shifted beyond
     /// the limit are discarded.  `right_limit` must be ≤ `self.width`.
+    /// `margins` is `(left_limit, right_limit)`: the left margin column and the
+    /// column one past the right margin.
     ///
     /// Wide glyphs are kept whole:
     ///
     /// - A cursor on a glyph's continuation backs up to its head, so the blanks
-    ///   go in before the glyph, which moves right intact.
+    ///   go in before the glyph, which moves right intact. When that head is
+    ///   left of `left_limit`, the glyph straddles the left margin: it is
+    ///   blanked whole with `tag`, the head outside the margin too, and the
+    ///   blanks go in at the cursor column as for a blank cell there.
     /// - A glyph that straddles the right limit before the shift, and one the
     ///   shift leaves with its head in the last column and its continuation
     ///   discarded, is blanked whole with `tag`. The first reaches one cell
@@ -1744,7 +1772,7 @@ impl Row {
         col: usize,
         n: usize,
         tag: &FormatTag,
-        right_limit: usize,
+        (left_limit, right_limit): (usize, usize),
     ) {
         self.ensure_live();
         let blocks = self.blocks;
@@ -1769,8 +1797,10 @@ impl Row {
         // moves, so neither half survives alone.
         blank_glyph_split_at(cells, limit, tag);
 
-        // The blanks go in at the head of the glyph the cursor is on.
-        let at = head_of_continuation(cells, col).unwrap_or(col);
+        // The blanks go in at the head of the glyph the cursor is on, unless
+        // that head is outside the left margin: then the glyph is blanked
+        // whole and the blanks go in at the cursor.
+        let at = glyph_start_within_margin(cells, col, left_limit, tag);
         let insert_len = n.min(limit.saturating_sub(at));
 
         // Shift cells [at..limit-insert_len) right by insert_len within [at, limit).
@@ -1810,12 +1840,16 @@ impl Row {
     /// cursor on a head deletes its continuation with it, and a glyph the
     /// deleted range ends inside is blanked with `tag`. A glyph that straddles
     /// the right limit is blanked whole too, reaching one cell past the limit,
-    /// because the shift would otherwise leave its halves apart.
+    /// because the shift would otherwise leave its halves apart. A cursor on a
+    /// continuation whose head is left of `left_limit` (the first element of
+    /// `margins`, which is `(left_limit, right_limit)`) blanks that glyph whole,
+    /// the head outside the margin too, and deletes from the cursor column as
+    /// for a blank cell there.
     pub fn delete_cells_at_with_right_limit(
         &mut self,
         col: usize,
         n: usize,
-        right_limit: usize,
+        (left_limit, right_limit): (usize, usize),
         tag: &FormatTag,
     ) {
         self.ensure_live();
@@ -1843,7 +1877,7 @@ impl Row {
 
         // The deletion starts at the head of the glyph the cursor is on, and a
         // head takes its continuation with it.
-        let start = head_of_continuation(cells, col).unwrap_or(col);
+        let start = glyph_start_within_margin(cells, col, left_limit, tag);
         let mut logical_end = start.saturating_add(n);
         if cells[start].is_head() {
             logical_end = logical_end.max(start + cells[start].columns());
@@ -2784,7 +2818,7 @@ mod tests {
         // Insert 2 spaces at col 1 with right_limit=4
         // Only cells in [1, 4) are affected: 'B', 'C', 'D' shift right within [1,4)
         // Result: 'A', ' ', ' ', 'B', 'D', 'E'  (C shifted out past limit=4)
-        row.insert_spaces_at_with_right_limit(1, 2, &tag, 4);
+        row.insert_spaces_at_with_right_limit(1, 2, &tag, (0, 4));
 
         assert_eq!(row.resolve_cell(0).tchar(), &TChar::Ascii(b'A'));
         assert_eq!(row.resolve_cell(1).tchar(), &TChar::Space);
@@ -2803,7 +2837,7 @@ mod tests {
         row.insert_text(0, &text, &tag);
         let cells_before: Vec<_> = row.cells().to_vec();
 
-        row.insert_spaces_at_with_right_limit(1, 0, &tag, 5);
+        row.insert_spaces_at_with_right_limit(1, 0, &tag, (0, 5));
         assert_eq!(row.cells(), cells_before.as_slice());
     }
 
@@ -2815,7 +2849,7 @@ mod tests {
         row.insert_text(0, &text, &tag);
         let cells_before: Vec<_> = row.cells().to_vec();
 
-        row.insert_spaces_at_with_right_limit(5, 2, &tag, 5);
+        row.insert_spaces_at_with_right_limit(5, 2, &tag, (0, 5));
         assert_eq!(row.cells(), cells_before.as_slice());
     }
 
@@ -2833,7 +2867,7 @@ mod tests {
 
         // Insert 3 spaces at col 0 with right_limit=5 → shifts everything right,
         // cells that go past limit=5 are discarded
-        row.insert_spaces_at_with_right_limit(0, 3, &colored_tag, 5);
+        row.insert_spaces_at_with_right_limit(0, 3, &colored_tag, (0, 5));
 
         assert_eq!(row.resolve_cell(0).tchar(), &TChar::Space);
         assert_eq!(row.resolve_cell(1).tchar(), &TChar::Space);
@@ -2857,7 +2891,7 @@ mod tests {
         // Delete 1 cell at col 1 with right_limit=4
         // Cells in [1, 4): 'B', 'C', 'D' → delete B, C shifts to 1, D to 2,
         // blank fills at 3 (limit-1)
-        row.delete_cells_at_with_right_limit(1, 1, 4, &tag);
+        row.delete_cells_at_with_right_limit(1, 1, (0, 4), &tag);
 
         assert_eq!(row.resolve_cell(0).tchar(), &TChar::Ascii(b'A'));
         assert_eq!(row.resolve_cell(1).tchar(), &TChar::Ascii(b'C'));
@@ -2876,7 +2910,7 @@ mod tests {
         row.insert_text(0, &text, &tag);
         let cells_before: Vec<_> = row.cells().to_vec();
 
-        row.delete_cells_at_with_right_limit(1, 0, 5, &tag);
+        row.delete_cells_at_with_right_limit(1, 0, (0, 5), &tag);
         assert_eq!(row.cells(), cells_before.as_slice());
     }
 
@@ -2888,7 +2922,7 @@ mod tests {
         row.insert_text(0, &text, &tag);
         let cells_before: Vec<_> = row.cells().to_vec();
 
-        row.delete_cells_at_with_right_limit(5, 2, 5, &tag);
+        row.delete_cells_at_with_right_limit(5, 2, (0, 5), &tag);
         assert_eq!(row.cells(), cells_before.as_slice());
     }
 
@@ -2901,7 +2935,7 @@ mod tests {
         let cells_before: Vec<_> = row.cells().to_vec();
 
         // col=5 is beyond stored cells (only 2), so noop
-        row.delete_cells_at_with_right_limit(5, 2, 8, &tag);
+        row.delete_cells_at_with_right_limit(5, 2, (0, 8), &tag);
         assert_eq!(row.cells(), cells_before.as_slice());
     }
 
@@ -2915,7 +2949,7 @@ mod tests {
         assert_eq!(row.cells().len(), 3);
 
         // Delete 1 cell at col 1, limit = 8 → extends storage to 8, then shifts
-        row.delete_cells_at_with_right_limit(1, 1, 8, &tag);
+        row.delete_cells_at_with_right_limit(1, 1, (0, 8), &tag);
 
         assert_eq!(row.resolve_cell(0).tchar(), &TChar::Ascii(b'A'));
         assert_eq!(row.resolve_cell(1).tchar(), &TChar::Ascii(b'C'));
@@ -3253,7 +3287,7 @@ mod tests {
         ]);
         let tag = FormatTag::default();
         // Insert 2 spaces at col 1 within limit 8
-        row.insert_spaces_at_with_right_limit(1, 2, &tag, 8);
+        row.insert_spaces_at_with_right_limit(1, 2, &tag, (0, 8));
         // 'A' at 0, then 2 blank spaces at 1-2, then 'B' shifted to 3
         assert_eq!(row.cells()[0].tchar(), &TChar::Ascii(b'A'));
         assert_eq!(row.cells()[1].tchar(), &TChar::Space);
@@ -3282,7 +3316,7 @@ mod tests {
             7
         ]);
         let tag = FormatTag::default();
-        row.insert_spaces_at_with_right_limit(0, 1, &tag, 5);
+        row.insert_spaces_at_with_right_limit(0, 1, &tag, (0, 5));
         // After operation, cells.len should be truncated to <= width
         assert!(row.cells().len() <= 5);
     }
@@ -3303,7 +3337,7 @@ mod tests {
             7
         ]);
         let tag = FormatTag::default();
-        row.delete_cells_at_with_right_limit(0, 1, 5, &tag);
+        row.delete_cells_at_with_right_limit(0, 1, (0, 5), &tag);
         // After operation, cells.len should be truncated to <= width
         assert!(row.cells().len() <= 5);
     }
@@ -3393,7 +3427,7 @@ mod tests {
         // Test the guard paths instead.
         let mut row = Row::new(5);
         let tag = FormatTag::default();
-        row.insert_spaces_at_with_right_limit(0, 1, &tag, 0); // limit=0 → col>=limit
+        row.insert_spaces_at_with_right_limit(0, 1, &tag, (0, 0)); // limit=0 → col>=limit
         assert_eq!(row.cells(), []);
     }
 
@@ -3463,7 +3497,7 @@ mod tests {
         ]);
         let tag = FormatTag::default();
         // Delete 1 cell at col 0, limit 5: shift left, fill right with blank
-        row.delete_cells_at_with_right_limit(0, 1, 5, &tag);
+        row.delete_cells_at_with_right_limit(0, 1, (0, 5), &tag);
         // After delete: [B, blank, blank, blank, blank] → all trailing blanks trimmed
         // Final should be just [B]
         assert_eq!(row.cells().len(), 1);
@@ -4149,11 +4183,11 @@ mod right_limit_wide_glyph_tests {
     }
 
     fn delete(row: &mut Row, col: usize, n: usize, limit: usize) {
-        row.delete_cells_at_with_right_limit(col, n, limit, &FormatTag::default());
+        row.delete_cells_at_with_right_limit(col, n, (0, limit), &FormatTag::default());
     }
 
     fn insert(row: &mut Row, col: usize, n: usize, limit: usize) {
-        row.insert_spaces_at_with_right_limit(col, n, &FormatTag::default(), limit);
+        row.insert_spaces_at_with_right_limit(col, n, &FormatTag::default(), (0, limit));
     }
 
     #[test]
@@ -4237,5 +4271,32 @@ mod right_limit_wide_glyph_tests {
         // head is the last stored cell.
         assert_eq!(shape(&row, 5), "__AW_");
         assert!(row.cells()[3].is_head());
+    }
+
+    #[test]
+    fn dch_on_a_filler_at_the_left_margin_blanks_the_head_outside_it() {
+        // The glyph 中 is on columns 2 and 3; the left margin is column 3.
+        let mut row = row_of("ab中cdefgh");
+        row.delete_cells_at_with_right_limit(3, 1, (3, 10), &FormatTag::default());
+        // The head outside the margin is blanked with its filler, the cells
+        // left of it are untouched, and the margin shifts from the cursor.
+        assert_eq!(shape(&row, 10), "ab_cdefgh_");
+    }
+
+    #[test]
+    fn ich_on_a_filler_at_the_left_margin_blanks_the_head_outside_it() {
+        let mut row = row_of("ab中cdefgh");
+        row.insert_spaces_at_with_right_limit(3, 1, &FormatTag::default(), (3, 10));
+        assert_eq!(shape(&row, 10), "ab___cdefg");
+    }
+
+    #[test]
+    fn a_head_inside_the_margin_is_still_backed_up_to() {
+        let mut row = row_of("ab中cdefgh");
+        row.delete_cells_at_with_right_limit(3, 1, (2, 10), &FormatTag::default());
+        assert_eq!(shape(&row, 10), "abcdefgh__");
+        let mut row = row_of("ab中cdefgh");
+        row.insert_spaces_at_with_right_limit(3, 1, &FormatTag::default(), (2, 10));
+        assert_eq!(shape(&row, 10), "ab_W~cdefg");
     }
 }
