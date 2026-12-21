@@ -22,13 +22,13 @@ milestones that ship as point releases. This document is the overview: goal, tas
 reference specs, the compliance audit, the common-work analysis and the design decisions that
 span milestones. Each milestone's tasks live in their own document:
 
-| Milestone | Codename                                   | Tasks                                                    | Plan document                                         | Status      |
-| --------- | ------------------------------------------ | -------------------------------------------------------- | ----------------------------------------------------- | ----------- |
-| v0.13.0   | Foundations, Safety & Small Conformance    | 126–132, 138–140, 147–151                                | `PLAN_VERSION_130_0.md` and `PLAN_VERSION_130_0_b.md` | Complete    |
-| v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159                                         | `PLAN_VERSION_130_1.md`                               | Complete    |
-| v0.13.2   | Clipboard, Changelog & Website             | 19, 97, 160–179, 182–184                                 | `PLAN_VERSION_130_2.md`                               | Complete    |
-| v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204, 205 | `PLAN_VERSION_130_3.md`                               | In progress |
-| v0.13.4   | Drag & Drop                                | 105, 142–145, 180, 181, 189–194, 196, 199–203, 207       | `PLAN_VERSION_130_4.md`                               | Planned     |
+| Milestone | Codename                                   | Tasks                                                   | Plan document                                         | Status      |
+| --------- | ------------------------------------------ | ------------------------------------------------------- | ----------------------------------------------------- | ----------- |
+| v0.13.0   | Foundations, Safety & Small Conformance    | 126–132, 138–140, 147–151                               | `PLAN_VERSION_130_0.md` and `PLAN_VERSION_130_0_b.md` | Complete    |
+| v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159                                        | `PLAN_VERSION_130_1.md`                               | Complete    |
+| v0.13.2   | Clipboard, Changelog & Website             | 19, 97, 160–179, 182–184                                | `PLAN_VERSION_130_2.md`                               | Complete    |
+| v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206 | `PLAN_VERSION_130_3.md`                               | In progress |
+| v0.13.4   | Drag & Drop                                | 105, 142–145, 180, 181, 189–194, 196, 199–203, 207      | `PLAN_VERSION_130_4.md`                               | Planned     |
 
 **Tiered decomposition.** Per `plan-decomposition`, a task carries a full subtask breakdown
 only once its milestone is activated. Every v0.13.0 task was decomposed and is complete.
@@ -99,7 +99,8 @@ re-decomposed at activation.
 | 195 | v0.13.3 Fuzz Coverage                       | v0.13.3   | L     | Complete    | 102, 104, 146                      |
 | 197 | Pane Close Submits Typed Input              | v0.13.3   | S     | Complete    | None                               |
 | 198 | Abandoned Deps & Vendored-Crate Hygiene     | v0.13.3   | M     | Complete    | None                               |
-| 205 | Text Sizing Review Follow-Ups               | v0.13.3   | S     | In progress | 104                                |
+| 205 | Text Sizing Review Follow-Ups               | v0.13.3   | S     | Complete    | 104                                |
+| 206 | Spawn Error Details                         | v0.13.3   | S     | In progress | 198                                |
 | 199 | Wakeable PTY Reader                         | v0.13.4   | M     | Stub        | 197                                |
 | 200 | SGR Decoration Completion                   | v0.13.4   | L     | Stub        | 104, 140                           |
 | 201 | Program-Status Attention                    | v0.13.4   | M     | Stub        | 76, 186                            |

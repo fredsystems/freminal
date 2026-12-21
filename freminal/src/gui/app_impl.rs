@@ -1325,10 +1325,10 @@ impl freminal_windowing::App for FreminalGui {
                     self.emit_window_create_recording(window_id, inner_size);
                 }
                 Err(e) => {
-                    error!("Failed to spawn PTY for new window: {e}");
+                    error!("Failed to spawn PTY for new window: {e:#}");
                     self.push_error_toast(
                         "Failed to open new window",
-                        Some(format!("The shell could not be started: {e}")),
+                        Some(super::spawn_error::describe_spawn_error(&e).detail),
                     );
                     // No frame follows this callback by itself.
                     self.wake_toast_displays(handle);
@@ -5497,17 +5497,15 @@ impl FreminalGui {
         ) {
             Ok(channels) => channels,
             Err(e) => {
-                error!("Failed to spawn initial PTY: {e}");
+                error!("Failed to spawn initial PTY: {e:#}");
                 // This is the first/only window and it has no other live
                 // panes — a failed spawn here is fatal.  Record it so the
                 // window renders the fatal-error panel (with an Exit button)
                 // instead of a blank surface.  We deliberately do NOT close
                 // the window: closing the only window would quit the app
                 // before the user can read why.
-                self.set_fatal_error(
-                    "Failed to start shell",
-                    format!("The shell could not be started:\n\n{e}"),
-                );
+                let text = super::spawn_error::describe_spawn_error(&e);
+                self.set_fatal_error(text.fatal_title, text.detail);
                 return;
             }
         };
@@ -5726,6 +5724,9 @@ impl FreminalGui {
         self.observe_clipboard_backend(handle, None);
 
         // Build this first window by popping the first queued entry.
+        if let Ok(mut last) = self.last_layout_spawn_error.try_borrow_mut() {
+            *last = None;
+        }
         let cmds_opt = self.build_window_from_pending_layout(
             window_id,
             ctx,
@@ -5761,15 +5762,22 @@ impl FreminalGui {
             // specific per-pane spawn error has already been surfaced as a
             // toast by `spawn_pane_from_leaf`; this is the catch-all that
             // guarantees a visible, actionable failure state.
-            self.set_fatal_error(
-                "Failed to start session",
-                "No shell could be started for the restored session or \
-                 layout.\n\nThis usually means the shell program could not \
-                 be launched. Check your shell configuration, or try \
-                 launching with shell integration disabled \
-                 ([shell_integration] set_term_program = false).",
-            );
+            self.report_startup_session_failure();
         }
+    }
+
+    /// Record the fatal "Failed to start session" panel, naming the last
+    /// layout pane that failed to start when one did.
+    pub(super) fn report_startup_session_failure(&mut self) {
+        let last = self
+            .last_layout_spawn_error
+            .try_borrow_mut()
+            .ok()
+            .and_then(|mut last| last.take());
+        self.set_fatal_error(
+            "Failed to start session",
+            super::spawn_error::session_failure_detail(last),
+        );
     }
 
     /// Resolve the startup layout or session-restore source to a
