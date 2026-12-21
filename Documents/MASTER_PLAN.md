@@ -311,7 +311,8 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 203 | Triple-Click Line Selection on Wide Words   | `PLAN_VERSION_130_4.md` (Task 203)            | Stub        | Task 104                      |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | `PLAN_VERSION_130_4.md` (Task 207)            | Stub        | Tasks 104, 195                |
 | 146 | Kitty Clipboard (OSC 5522)                  | `PLAN_VERSION_130_3.md` (Task 146)            | Complete    | Tasks 102.1-102.4, 133        |
-| 204 | Chunked Graphics Frame Hold                 | `PLAN_VERSION_130_3.md` (Task 204)            | In progress | Tasks 136, 187                |
+| 204 | Chunked Graphics Frame Hold                 | `PLAN_VERSION_130_3.md` (Task 204)            | Complete    | Tasks 136, 187                |
+| 205 | Text Sizing Review Follow-Ups               | `PLAN_VERSION_130_3.md` (Task 205)            | In progress | Task 104                      |
 | 147 | v0.13.0 Correctness Cleanup                 | `PLAN_VERSION_130_0_b.md` (Task 147)          | Complete    | Tasks 130, 131                |
 | 148 | Security & Fuzz Findings Remediation        | `PLAN_VERSION_130_0_b.md` (Task 148)          | Complete    | None                          |
 | 149 | zbus 6 Migration & Notification Backends    | `PLAN_VERSION_130_0_b.md` (Task 149)          | Complete    | Task 138                      |
@@ -985,7 +986,8 @@ Update this section as tasks complete:
 | 197  | 2026-12-20 | 2026-12-20 | 197.1-197.8, C1-C5; merged via PR #672 (`aefa0094`)                                                |
 | 195  | 2026-12-20 | 2026-12-21 | 195.1-195.17, C1-C12 (C6 to 207, C9 to 194); merged via PR #675 (`1dc3d719`)                       |
 | 198  | 2026-12-20 | 2026-12-21 | 198.1-198.18, C1-C11 (C3 to 206); merged via PR #676 (`29711d78`)                                  |
-| 204  | 2026-12-20 |            | Ruled 2026-12-20 (R204.1); decomposed and started 2026-12-20; own PR against main                  |
+| 204  | 2026-12-20 | 2026-12-21 | 204.1-204.10, C1-C4 (R204.2: C4 ruled no change); merged via PR #679 (`6bc87058`)                  |
+| 205  | 2026-12-20 |            | Five CodeRabbit findings left from PR #670; C1 accepted (maintainer, 2026-12-20)                   |
 
 ---
 

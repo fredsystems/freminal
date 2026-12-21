@@ -9557,12 +9557,12 @@ is fixed or becomes a `198.CN` entry.
   - The Linux tests failed against the `e15501b0` function bodies; the Windows-only tests run
     on the Windows CI job. Gates green.
 
-## Task 204 — Hold Frames During Chunked Graphics Transfers (v0.13.3)
+## Task 204 — Hold Frames During Chunked Graphics Transfers (v0.13.3; complete 2026-12-21)
 
 **Goal.** A program that retransmits an image as a chunked kitty graphics transfer must never
 have a frame drawn between the transfer's first and last chunk. Added to v0.13.3 by the
 maintainer's ruling of 2026-12-20. Branch `task-204/hold-frames-chunked-graphics`, one PR
-against `main`.
+against `main`; merged via PR #679 (`6bc87058`) on 2026-12-21.
 
 **Diagnosis (2026-12-20).** A Rust terminal game flickers. Its recording (17 s, 7,505 events,
 decoded with `sequence_decoder.py`) shows:
@@ -9941,3 +9941,193 @@ flicker this task fixes.
   completion.
 - *Scheduling:* accepted as is (maintainer, 2026-12-20): no follow-up task. The cadence is
   stated in the reference's "Frames during a chunked transfer".
+
+## Task 205 — Text Sizing Review Follow-Ups (v0.13.3)
+
+**Goal.** Fix the five CodeRabbit findings left open by the final review of PR #670 (Task 104).
+Branch `task-205/text-sizing-followups` from `main` `61648282`.
+
+**Ruling (maintainer, 2026-12-20).** A small PR that lands after Task 204's PR and before the
+dependency PR. Scope is exactly these five findings; anything else found becomes a `205.CN`
+entry.
+
+**Recon (2026-12-20).** All five findings were checked against `main` `61648282` and hold:
+
+- the `present` record reads `frame_counter` before `run_frame` increments it, the
+  `FrameTimes` record after (`egui_integration.rs`);
+- `merge_pass_damage` treats an empty `Partial` (documented as the full-present fallback in
+  `decide_partial_present`) as an ordinary contribution (`frame_paint.rs`);
+- `AtlasShortfall::after_build` returns `None` on settle and the left-out rows are dropped,
+  so a later bounded build that draws them does not damage them (`widget.rs`,
+  `atlas_shortfall.rs`);
+- the GPU model picks `Paint` from `last_frame_cursor_damage`, production from
+  `is_cursor_only`, and `merge_region_damage` widens `CursorOnly(Some)` to `Region`
+  (`atlas_gpu_texture_tests.rs`, `widget.rs`);
+- `turning_the_gutter_off_is_a_region_not_a_full_repaint` accepts `Unchanged` and
+  `CursorOnly(None)` through `damage_rects` (`overlay_paint_damage_tests.rs`).
+
+### 205.1 — One frame id for the present and frame-times records (CodeRabbit 4994376363)
+
+- **Scope:** `freminal-windowing/src/egui_integration.rs`.
+- **What:** the `freminal_windowing::present` debug record and the `FrameTimes` record of one
+  `run_frame` carry the same `frame` value. The counter still increments once per frame.
+- **Deliverable:** both records name the frame through one helper or binding; a unit test pins
+  that the id the present record uses equals the counter after the increment.
+- **Prohibitions:** no change to what the counter counts or to the flush cadence.
+- **Stop:** `frame-profiling` clippy and tests green.
+- **Done (2026-12-20, `2eed13d2`).** `FrameProfile::frame_id_in_progress` names the frame in the
+  `present` record; `count_frame` increments and returns the same id for `FrameTimes`.
+
+### 205.2 — An empty `Partial` pass merges as `Full` (CodeRabbit 4994376368)
+
+- **Scope:** `freminal-windowing/src/frame_paint.rs` (`merge_pass_damage` and its tests).
+- **What:** when the passes of one frame are merged, an empty `FrameDamage::Partial` from
+  either pass, in either order, makes the merged damage `Full`. Non-empty partial merging and
+  `None` handling are unchanged.
+- **Deliverable:** the fix and tests for both pass orders (empty-then-rects, rects-then-empty,
+  empty-then-empty, empty-then-`None`), failing before the fix.
+- **Prohibitions:** no change to `decide_partial_present` or `DamageHistory`.
+- **Stop:** `freminal-windowing` tests green.
+- **Done (2026-12-20, `2eed13d2`).** An empty `Partial` on either side merges as `Full`; the
+  five-order test failed before the fix (`empty then rects` came out `Partial`).
+
+### 205.3 — Rows a settled atlas shortfall left out are presented when drawn (CodeRabbit 4994376389)
+
+- **Scope:** `freminal/src/gui/terminal/widget.rs` (the shortfall block of the rebuild and the
+  bounded-damage spans), `widget/atlas_shortfall.rs`, `widget/atlas_shortfall_rebuild_tests.rs`,
+  a `changelog.d/` fragment.
+- **What:** when a build settles with rows left out, those rows are remembered by a stable
+  identity (logical row, not screen row), so folds and the scroll offset cannot misplace them.
+  A later build that draws one of them adds its screen rows to that build's bounded damage. No
+  `Full` fallback. A settled shortfall requests no frame: an idle screen does not rebuild.
+- **Deliverable:** the fix; tests that fail before it: after a settle, freeing atlas capacity
+  and changing an unrelated row damages the previously left-out rows, unshifted, under a fold
+  and under a scroll offset; an idle settled pane requests no repaint.
+- **Prohibitions:** no `Full` damage for this case; no change to the retry rule itself.
+- **Stop:** `cargo xtask test` green.
+- **Done (2026-12-20, `a799691e`, review fixes `788e3b09`).** `AtlasShortfall::Settled` keeps the
+  left-out rows as `LeftOutRow::{Row(RowNumber), Fold(CommandBlockId)}`, translated through the
+  reflow log; a later build damages the remembered rows it draws through a `revived_rows` span.
+  Tests (unshifted, fold, fold placeholder, fold with history, scroll offset, fold with scroll
+  offset, partial room) failed before the fix; an idle settled pane requests no frame. The
+  reflow-log gap residual is 205.C1.
+
+### 205.4 — The GPU model paints the way production does (CodeRabbit 4994376395)
+
+- **Scope:** `freminal/src/gui/test_support.rs` (`ShowHarness`), `widget.rs` (exposing the
+  rebuild branch to the harness only), `widget/atlas_gpu_texture_tests.rs`.
+- **What:** `ShowHarness` exposes whether the last frame took the cursor-only rebuild branch;
+  the GPU model picks `Paint` from it, keeping the final damage only for the present decision.
+  A new workload has a cursor-only rebuild coincide with overlay damage (a gutter or duration
+  label change).
+- **Deliverable:** the harness field, the model change, the new workload.
+- **Prohibitions:** if the workload exposes a stale foreground on the cursor-only path, stop and
+  report before fixing.
+- **Stop:** tests green, or a reported defect.
+- **Done (2026-12-20, `f40a6790`, review fix `788e3b09`).** `#[cfg(test)]`
+  `PaneRenderCache::last_frame_rebuild_branch` (`RebuildBranch`), read by
+  `ShowHarness::rebuild_branch`; the model paints by it. The new workload (a block finishing
+  while only the cursor moves) takes the cursor-only branch with `Region` damage and passes: no
+  production defect. It fails against the old damage-based paint selection.
+
+### 205.5 — The gutter-off test asserts its region (CodeRabbit 4994376397)
+
+- **Scope:** `freminal/src/gui/terminal/widget/overlay_paint_damage_tests.rs`.
+- **What:** `turning_the_gutter_off_is_a_region_not_a_full_repaint` asserts
+  `PaneFrameDamage::Region` and that its rects cover every gutter strip painted before the
+  change.
+- **Deliverable:** the strengthened test, shown to fail against a deliberately broken gutter
+  damage (the style-change merge skipped).
+- **Prohibitions:** no production change.
+- **Stop:** test green.
+- **Done (2026-12-20, `f40a6790`).** Asserts `Region` and strip coverage; fails with the
+  style-change merge skipped (`got Unchanged`), where the old assertion passed.
+
+### 205.6 — Review
+
+A `reviewer` pass over the task diff. Every finding is fixed or becomes a `205.CN` entry.
+
+- **Done (2026-12-20, fixes in `788e3b09`).** No blocking findings.
+  - R1 (fragment described only this task's piece): rewritten to the change since v0.13.2.
+  - R2 (revived rows rode in `text_override_rows`): own `revived_rows` span and unit test.
+  - R3 (remembered rows forgotten on any reflow; doc claimed a reflow repaints the pane):
+    rows now translated through the reflow log; a log gap still forgets them (205.C1,
+    accepted).
+  - R4 (test branch record not reset on skipped frames): reset beside `is_cursor_only`.
+  - R5 (workload could not fail against the old model): `frame()` returns its `Paint`; the
+    widened frame is asserted cursor-only.
+  - R6 (no fold-placeholder or partial-room coverage): both added.
+  - R7 (plan bookkeeping, Task 104 still "In progress"): done notes added; Task 104 marked
+    Complete in `MASTER_PLAN.md`. The v0.13.3 roadmap row is Task 197's to edit.
+  - R8 (205.1 test checks the helpers, not the call sites): no change; the reviewer confirmed
+    nothing returns between the two records.
+
+### 205.7 — Fuzz coverage (2026-12-21)
+
+- **Decision: no fuzzing needed.** Every change is GUI-side (`freminal` widget and test
+  harness, `freminal-windowing` frame profiling and pass merging). No fuzz target links
+  `freminal` or `freminal-windowing`; `cargo xtask fuzz-audit 61648282` finds no changed file
+  under the emulator, buffer or `buffer_states`. The inputs 205.3 reads (snapshot row numbers,
+  `reflow_since`) come from the emulator, which `terminal_state` exercises.
+- **Run:** `terminal_state` for 300 s on cores 14 and 15 after merging `main` `6bc87058`:
+  65,190 runs, about 216 exec/s, `cov` 27,016, `ft` 120,056, no findings.
+
+### 205.8 — PR #680 review: pixel coverage for revived rows (CodeRabbit 5005388575)
+
+- **Finding:** the `revived_rows` damage span had no pixel-harness test; the
+  `freminal-damage-model` checklist asks for one on any change to what is presented. Valid.
+- **Done (2026-12-21).** `atlas_shortfall_pixel_harness_tests.rs`: a grid with one glyph per
+  row is drawn with a 32 px atlas (rows 6-11 left out), the atlas is swapped for a
+  production-size one, one unrelated row changes, and the frame is presented through the real
+  `build_bounded_damage`, one scissor per rect, on top of the first frame. The presented pixels
+  equal a fresh render; a negative control without the revived rows differs. With the
+  revived-row union removed from `build_bounded_damage` the positive test fails (8,736 pixels
+  differ). Test support: `HeadlessRenderer::set_atlas` and `left_out_rows`,
+  `GlyphPattern::OnePerRow`, and `capture_atlas_swap_damage_step`.
+
+### 205.9 — PR #680 review: `codecov/patch` (13 lines)
+
+- **Findings (2026-12-21).**
+  - `freminal-windowing` (12 lines): `cargo xtask coverage` runs `cargo llvm-cov nextest
+    --all-features` without `--workspace`, so it covers only the default members, and
+    `freminal-windowing` is not one. Its own unit tests never run under coverage (Codecov shows
+    the whole crate near 0%, `modifier_tracker` 1.9%). Nine of the lines are exercised by plain
+    unit tests that `cargo xtask test` (`--workspace`) runs: the two `merge_pass_damage` lines and
+    the two frame-profiling helpers in `egui_integration.rs`. A local `llvm-cov` with
+    `-p freminal-windowing` covers them. The other three (the call sites in `run_frame`) need a
+    winit window and GL surface; no harness creates one (`gl-offscreen` drives `paint_frame`, not
+    `run_frame`).
+  - `atlas_shortfall.rs` (1 line): the body of a "must never be called" closure in
+    `the_rows_are_named_only_when_the_state_settles`.
+- **Done (2026-12-21).** The test now counts calls to one closure: zero on every transition
+  that does not settle, exactly one on the settle, and the settled state carries the rows. The
+  line is covered (local `llvm-cov`). The coverage scope is 205.C2.
+
+### Task 205 cleanup entries
+
+- **205.C1 — Remembered left-out rows are lost across a reflow-log gap.** Surface: 205.6
+  review (R3), against `788e3b09`. Impact: if the reflow log no longer reaches back to the
+  build that settled (a reset invalidated it, or a frame followed reflows on a snapshot that
+  was not rendered and the log was pruned) and the dimensions are unchanged, a row the
+  settled build left out and a later build draws is presented only when its row next
+  changes. That was the behaviour for every settled row before this task, so nothing
+  regresses. Scope of fix: the gap arm of `AtlasShortfall::left_out`. Approach: either accept
+  it, or damage the pane's own rect on the one build after a gap that has remembered rows (a
+  pane-wide region, which the task's stop rule reserves for the maintainer). Verification: a
+  harness test that prunes the log past the settled build. Scheduling: decided at the
+  orchestrator's review of this task's PR, before merge; a fix lands as a follow-up commit on
+  this branch.
+- **Accepted (maintainer, 2026-12-20).** Kept as is: after a reflow-log gap the remembered rows
+  are forgotten, as before this task, with no whole-pane fallback. No code change.
+- **205.C2 — Coverage leaves out the non-default workspace members.** Surface: 205.9, from
+  `codecov/patch` on PR #680. Impact: `freminal-windowing`, `portable-pty` and `filedescriptor`
+  tests never contribute coverage, so every change to them reports as uncovered, and patch
+  coverage fails on lines their unit tests do exercise. Scope of fix: `coverage()` in
+  `xtask/src/main.rs` (add `--workspace --exclude xtask`, or `LINT_PACKAGE_SCOPE`, as
+  `test_libs` uses), and the coverage job's duration. GL tests skip without a display, so the
+  job needs no new environment. Covering `gl-offscreen` too would mean running the job in the
+  `gl-pixel` Nix shell under `xvfb-run`, while today it uses a rustup nightly. `run_frame`
+  stays uncovered either way, because nothing creates a real window. Verification: a coverage
+  run whose report lists `freminal-windowing/src/modifier_tracker.rs` above 90%. Scheduling:
+  the orchestrator, at this PR's review; the maintainer ruled that CI does not change in this
+  PR.

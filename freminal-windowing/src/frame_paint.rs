@@ -1221,9 +1221,19 @@ fn earliest_delay(
 }
 
 /// The damage of two passes of one frame: everything either of them reported.
+///
+/// An empty `Partial` is the full-present fallback (`decide_partial_present`
+/// treats it as "no rectangles to present, present everything"), so it must
+/// stay a full present when merged: unioning it with another pass's rects
+/// would shrink the frame to just those rects. Against `None` or another
+/// empty `Partial` it is made `Full` too, so the merged damage states the
+/// fallback outright rather than through the empty list.
 fn merge_pass_damage(earlier: FrameDamage, later: FrameDamage) -> FrameDamage {
     match (earlier, later) {
         (FrameDamage::Full, _) | (_, FrameDamage::Full) => FrameDamage::Full,
+        (FrameDamage::Partial(rects), _) | (_, FrameDamage::Partial(rects)) if rects.is_empty() => {
+            FrameDamage::Full
+        }
         (FrameDamage::None, other) | (other, FrameDamage::None) => other,
         (FrameDamage::Partial(mut rects), FrameDamage::Partial(more)) => {
             rects.extend(more);
@@ -2732,6 +2742,28 @@ mod tests {
         });
         output.drop_without_applying_deltas();
         assert_eq!(shape(&signals.frame_damage), Shape::None);
+    }
+
+    /// An empty `Partial` is the full-present fallback, so a frame that either
+    /// pass reported one for must be full, in either order and against any
+    /// other pass result.
+    #[test]
+    fn an_empty_partial_in_any_pass_makes_the_frame_full() {
+        let empty = || FrameDamage::Partial(Vec::new());
+        let rects = || FrameDamage::Partial(vec![rect_at(20)]);
+        for (name, earlier, later) in [
+            ("empty then rects", empty(), rects()),
+            ("rects then empty", rects(), empty()),
+            ("empty then empty", empty(), empty()),
+            ("empty then none", empty(), FrameDamage::None),
+            ("none then empty", FrameDamage::None, empty()),
+        ] {
+            assert_eq!(
+                shape(&merge_pass_damage(earlier, later)),
+                Shape::Full,
+                "{name}"
+            );
+        }
     }
 
     /// End to end through `resolve`: the `Partial` presentation carries the

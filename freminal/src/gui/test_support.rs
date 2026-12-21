@@ -470,6 +470,12 @@ impl ShowHarness {
         }
     }
 
+    /// Which rebuild branch the last frame took: what the paint callback
+    /// uploads, whatever the damage was widened to afterwards.
+    pub(super) fn rebuild_branch(&self) -> super::terminal::widget::RebuildBranch {
+        self.cache.last_frame_rebuild_branch
+    }
+
     /// Ask the emulator to show the view `offset` rows back from the live
     /// bottom, as the GUI does, and snapshot the result.
     pub(super) fn scroll_to(&mut self, offset: usize) -> TerminalSnapshot {

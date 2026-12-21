@@ -111,6 +111,9 @@ fn shape_synthetic_grid(
         frame.reversed_cell,
         frame.explicit_background_cell,
     );
+    if frame.glyph_pattern == GlyphPattern::OnePerRow {
+        apply_one_glyph_per_row(&mut chars, frame.cols);
+    }
     let spans = frame
         .double_block
         .map(|(at, text)| place_double_block(&mut chars, &mut widths, &mut tags, frame, at, text))
@@ -131,6 +134,17 @@ fn shape_synthetic_grid(
         cell_width,
         LigatureShaping::Disabled,
     )
+}
+
+/// Fill every row of the grid with one letter, a different one per row (the
+/// alphabet cycling every 26 rows), so a row's glyph is shared by no other row.
+fn apply_one_glyph_per_row(chars: &mut [TChar], cols: usize) {
+    for (row, line) in chars.chunks_mut(cols + 1).enumerate() {
+        let letter = b'a' + u8::try_from(row % 26).unwrap_or(0);
+        for ch in line.iter_mut().filter(|ch| matches!(ch, TChar::Ascii(_))) {
+            *ch = TChar::Ascii(letter);
+        }
+    }
 }
 
 /// Turn the two-by-two cells at `(col, row)` into one double-size block of
@@ -397,6 +411,18 @@ pub enum DoubleBlockText {
     Blank,
 }
 
+/// Which letters a synthetic frame's grid is made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlyphPattern {
+    /// The alphabet shifted by one letter per row: every row holds nearly the
+    /// same glyphs.
+    Shifted,
+    /// One letter per row, a different one on every row: a row's glyph is
+    /// shared by no other row, so an atlas without room for all of them
+    /// leaves out whole rows, not parts of every row.
+    OnePerRow,
+}
+
 /// Whether the synthetic frame includes a visible cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorPresence {
@@ -551,9 +577,21 @@ pub struct SyntheticFrame {
     /// The extra cursors' shared colour pair, `(text, cursor)` (the protocol's
     /// `30` and `40`). Defaults to both unset: the main cursor's colours.
     pub extra_colors: (ResolvedExtraCursorColor, ResolvedExtraCursorColor),
+    /// Which letters the grid is made of. Defaults to
+    /// [`GlyphPattern::Shifted`].
+    pub glyph_pattern: GlyphPattern,
 }
 
 impl SyntheticFrame {
+    /// Make the grid of the given letter pattern.
+    #[must_use]
+    pub const fn with_glyph_pattern(self, glyph_pattern: GlyphPattern) -> Self {
+        Self {
+            glyph_pattern,
+            ..self
+        }
+    }
+
     /// Construct a frame of the given size with a visible cursor and no
     /// toast.
     #[must_use]
@@ -577,6 +615,7 @@ impl SyntheticFrame {
                 ResolvedExtraCursorColor::Unset,
                 ResolvedExtraCursorColor::Unset,
             ),
+            glyph_pattern: GlyphPattern::Shifted,
         }
     }
 
@@ -864,9 +903,28 @@ pub struct HeadlessRenderer {
     /// The last frame's images: their vertex buffer and the draw order and
     /// layer ranges over it; see `last_bg_floats`.
     last_images: ImageScene,
+    /// The screen rows the last [`Self::draw_frame`] left without a glyph
+    /// because the atlas had no room. Only the Linux pixel tests read it.
+    #[cfg(all(test, target_os = "linux", feature = "gl-pixel"))]
+    last_left_out: Vec<usize>,
 }
 
 impl HeadlessRenderer {
+    /// Replace the glyph atlas, so a test can draw with one too small for the
+    /// frame and then with one that fits. The new atlas is uploaded in full on
+    /// the next draw.
+    #[cfg(all(test, target_os = "linux", feature = "gl-pixel"))]
+    pub(in crate::gui) fn set_atlas(&mut self, atlas: GlyphAtlas) {
+        self.atlas = atlas;
+    }
+
+    /// The screen rows the last [`Self::draw_frame`] left without a glyph
+    /// because the atlas had no room, in the order the build reported them.
+    #[cfg(all(test, target_os = "linux", feature = "gl-pixel"))]
+    pub(in crate::gui) fn left_out_rows(&self) -> &[usize] {
+        &self.last_left_out
+    }
+
     /// Construct a new headless renderer.
     ///
     /// Touches no GL — only CPU-side state is created here. Call
@@ -926,6 +984,8 @@ impl HeadlessRenderer {
             last_bg_floats: 0,
             last_fg_floats: 0,
             last_images: ImageScene::default(),
+            #[cfg(all(test, target_os = "linux", feature = "gl-pixel"))]
+            last_left_out: Vec::new(),
         }
     }
 
@@ -1041,7 +1101,7 @@ impl HeadlessRenderer {
 
         let mut fg = Vec::new();
         let extra_text = synthetic_extra_text(frame);
-        build_foreground_instances(
+        let left_out = build_foreground_instances(
             &lines,
             atlas,
             font_manager,
@@ -1090,6 +1150,12 @@ impl HeadlessRenderer {
         self.last_bg_floats = bg.len();
         self.last_fg_floats = fg.len();
         self.last_images = scene;
+        #[cfg(all(test, target_os = "linux", feature = "gl-pixel"))]
+        {
+            self.last_left_out = left_out;
+        }
+        #[cfg(not(all(test, target_os = "linux", feature = "gl-pixel")))]
+        drop(left_out);
 
         if frame.toast == ToastPresence::Present {
             self.draw_toast(gl, vp_w, vp_h);

@@ -89,7 +89,7 @@ re-decomposed at activation.
 | 186 | Kitty Program Status (OSC 7501)             | v0.13.3   | M     | Complete    | 129, 130, 131, 72                  |
 | 187 | Graphics `t=s` Non-Blocking Open            | v0.13.3   | S     | Complete    | 135, 148                           |
 | 188 | Kitty 0.51 Terminal Controls                | v0.13.3   | S     | Complete    | 76, 21                             |
-| 204 | Chunked Graphics Frame Hold                 | v0.13.3   | M     | In progress | 136, 187                           |
+| 204 | Chunked Graphics Frame Hold                 | v0.13.3   | M     | Complete    | 136, 187                           |
 | 189 | Kitty Keyboard: Lock-State Bits             | v0.13.4   | S     | Stub        | 137; winit lock state              |
 | 190 | Kitty 1.0 Input Protocols                   | v0.13.4   | L     | Tentative   | kitty 1.0; 128–130, 141            |
 | 191 | Kitty 1.0 Text and Rendering                | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
@@ -99,6 +99,7 @@ re-decomposed at activation.
 | 195 | v0.13.3 Fuzz Coverage                       | v0.13.3   | L     | Complete    | 102, 104, 146                      |
 | 197 | Pane Close Submits Typed Input              | v0.13.3   | S     | Complete    | None                               |
 | 198 | Abandoned Deps & Vendored-Crate Hygiene     | v0.13.3   | M     | Complete    | None                               |
+| 205 | Text Sizing Review Follow-Ups               | v0.13.3   | S     | In progress | 104                                |
 | 199 | Wakeable PTY Reader                         | v0.13.4   | M     | Stub        | 197                                |
 | 200 | SGR Decoration Completion                   | v0.13.4   | L     | Stub        | 104, 140                           |
 | 201 | Program-Status Attention                    | v0.13.4   | M     | Stub        | 76, 186                            |

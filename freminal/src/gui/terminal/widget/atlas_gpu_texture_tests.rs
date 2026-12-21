@@ -22,6 +22,7 @@ use super::*;
 use crate::gui::atlas::GlyphAtlas;
 use crate::gui::frame_damage::{PaneDamageInput, decide_frame_damage};
 use crate::gui::renderer::PaneFrameDamage;
+use crate::gui::terminal::widget::RebuildBranch;
 use crate::gui::test_support::ShowHarness;
 use freminal_windowing::FrameDamage;
 use std::collections::hash_map::DefaultHasher;
@@ -157,17 +158,21 @@ impl GpuModel {
     }
 }
 
-/// Show `snap` and paint the frame the way the window would.
+/// Show `snap` and paint the frame the way the window would. Answers how it
+/// was painted, or `None` when nothing was presented.
 fn frame(
     harness: &mut ShowHarness,
     gpu: &mut GpuModel,
     snap: &TerminalSnapshot,
-) -> Result<(), String> {
+) -> Result<Option<Paint>, String> {
     harness.show_frame(snap, Vec::new());
+    // What the paint callback uploads follows the branch the rebuild took; the
+    // final damage, which overlay merges may have widened, only decides
+    // whether anything is presented.
     let damage = harness.cache.last_frame_cursor_damage.clone();
-    let how = match damage {
-        PaneFrameDamage::CursorOnly(_) => Paint::CursorOnly,
-        _ => Paint::Full,
+    let how = match harness.rebuild_branch() {
+        RebuildBranch::CursorOnly => Paint::CursorOnly,
+        RebuildBranch::Other => Paint::Full,
     };
     let frame_damage = decide_frame_damage(
         false,
@@ -179,13 +184,14 @@ fn frame(
         }],
     );
     if matches!(frame_damage, FrameDamage::None) {
-        return Ok(());
+        return Ok(None);
     }
     let mut rs = harness
         .render_state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    gpu.paint(&mut rs, how)
+    gpu.paint(&mut rs, how)?;
+    Ok(Some(how))
 }
 
 /// Each instance's geometry, colour and the pixels its atlas rectangle holds
@@ -305,6 +311,81 @@ fn run(seed: u64, first: u32, largest: u32) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A cursor-only rebuild that overlay damage widens to a region in the same
+/// frame: a block finishing recolours its gutter strip and adds a duration
+/// label while only the cursor moves, so the final damage is `Region` but the
+/// paint callback still takes the cursor-only upload.
+fn cursor_only_frame_with_overlay_damage(first: u32, largest: u32) -> Result<(), String> {
+    let mut harness = ShowHarness::new();
+    harness.render_state.lock().unwrap().atlas = GlyphAtlas::new(first, largest);
+    harness.gutter_inset = 12.0;
+    harness.command_blocks.show_duration = true;
+    harness.command_blocks.duration_threshold_secs = 0.0;
+    let mut gpu = GpuModel::new();
+    let mark = "freminal=1;fid=t1";
+    let mut snap = harness.feed(b"");
+    frame(&mut harness, &mut gpu, &snap)?;
+    snap = harness.feed(&first_page());
+    frame(&mut harness, &mut gpu, &snap)?;
+    let start = format!(
+        "\x1b[H\x1b]133;A;{mark}\x07$ ls\x1b]133;B;{mark}\x07\r\n\x1b]133;C;{mark}\x07out\r\n"
+    );
+    snap = harness.feed(start.as_bytes());
+    frame(&mut harness, &mut gpu, &snap)?;
+    // Settle: nothing new, so the next frame's only changes are the ones fed.
+    snap = harness.feed(b"");
+    frame(&mut harness, &mut gpu, &snap)?;
+    snap = harness.feed(b"");
+    frame(&mut harness, &mut gpu, &snap)?;
+
+    // The block finishes and the cursor moves, with no cell written.
+    let finish = format!("\x1b]133;D;0;{mark}\x07\x1b[3;7H");
+    snap = harness.feed(finish.as_bytes());
+    let painted = frame(&mut harness, &mut gpu, &snap)?;
+    if painted != Some(Paint::CursorOnly) {
+        return Err(format!(
+            "premise: the widened frame was painted {painted:?}, not cursor-only"
+        ));
+    }
+    if harness.rebuild_branch() != RebuildBranch::CursorOnly {
+        return Err(format!(
+            "premise: the frame took {:?}, not the cursor-only branch",
+            harness.rebuild_branch()
+        ));
+    }
+    if !matches!(
+        harness.cache.last_frame_cursor_damage,
+        PaneFrameDamage::Region(_)
+    ) {
+        return Err(format!(
+            "premise: the final damage is {:?}, not a region",
+            harness.cache.last_frame_cursor_damage
+        ));
+    }
+    incremental_matches_fresh(&mut harness, &snap)?;
+    // And the frames after it, as the glide does.
+    for _ in 0..2 {
+        frame(&mut harness, &mut gpu, &snap)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cursor_only_rebuild_widened_by_overlay_damage_paints_cursor_only_at_production_sizes() {
+    if let Err(message) = cursor_only_frame_with_overlay_damage(1024, 4096) {
+        panic!("{message}");
+    }
+}
+
+#[test]
+fn a_cursor_only_rebuild_widened_by_overlay_damage_paints_cursor_only_in_a_small_atlas() {
+    for (first, largest) in [(64, 256), (128, 512), (256, 1024)] {
+        if let Err(message) = cursor_only_frame_with_overlay_damage(first, largest) {
+            panic!("{message}");
+        }
+    }
 }
 
 #[test]
