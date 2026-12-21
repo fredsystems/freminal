@@ -390,9 +390,9 @@ fn open_regular_kitty_file_for_delete(
     canonical: &std::path::Path,
 ) -> Result<KittyDeleteOpen, KittyFileError> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use winapi::um::winbase::FILE_FLAG_OPEN_REPARSE_POINT;
-    use winapi::um::winnt::{
-        DELETE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GENERIC_READ,
+    use windows_sys::Win32::Foundation::GENERIC_READ;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
     let file = match std::fs::OpenOptions::new()
@@ -507,23 +507,20 @@ fn final_path_step(returned: u32, buffer_len: usize) -> FinalPathStep {
 fn final_path_of_handle(file: &std::fs::File) -> std::io::Result<std::ffi::OsString> {
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::io::AsRawHandle;
-    use winapi::shared::minwindef::DWORD;
-    use winapi::um::fileapi::GetFinalPathNameByHandleW;
-    use winapi::um::winbase::VOLUME_NAME_DOS;
-
-    /// `FILE_NAME_NORMALIZED`, which is zero and so is the default.
-    const FILE_NAME_NORMALIZED: DWORD = 0x0;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
+    };
 
     let mut buffer = vec![0u16; INITIAL_FINAL_PATH_UNITS];
     for _ in 0..MAX_FINAL_PATH_ATTEMPTS {
-        let units = DWORD::value_from(buffer.len())
+        let units = u32::value_from(buffer.len())
             .map_err(|_| std::io::Error::other("final path buffer too large"))?;
         // SAFETY: FFI call; `file` owns a valid handle for the duration of the
         // call, and `buffer` is a writable allocation of exactly `units`
         // UTF-16 units that outlives it.
         let returned = unsafe {
             GetFinalPathNameByHandleW(
-                file.as_raw_handle().cast(),
+                file.as_raw_handle(),
                 buffer.as_mut_ptr(),
                 units,
                 VOLUME_NAME_DOS | FILE_NAME_NORMALIZED,
@@ -553,22 +550,24 @@ fn final_path_of_handle(file: &std::fs::File) -> std::io::Result<std::ffi::OsStr
 #[cfg(windows)]
 fn mark_handle_for_deletion(file: &std::fs::File) -> std::io::Result<()> {
     use std::os::windows::io::AsRawHandle;
-    use winapi::shared::minwindef::DWORD;
-    use winapi::shared::ntdef::TRUE;
-    use winapi::um::fileapi::{FILE_DISPOSITION_INFO, SetFileInformationByHandle};
-    use winapi::um::minwinbase::FileDispositionInfo;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
+    };
 
-    let mut info = FILE_DISPOSITION_INFO { DeleteFile: TRUE };
-    let size = DWORD::value_from(std::mem::size_of::<FILE_DISPOSITION_INFO>())
+    // `DeleteFile` is a Win32 `BOOLEAN` (a byte); `TRUE` is 1.
+    let info = FILE_DISPOSITION_INFO {
+        DeleteFile: u8::from(true),
+    };
+    let size = u32::value_from(std::mem::size_of::<FILE_DISPOSITION_INFO>())
         .map_err(|_| std::io::Error::other("disposition info too large"))?;
     // SAFETY: FFI call; `file` owns a valid handle for the duration of the
-    // call, and `info` is a live, writable `FILE_DISPOSITION_INFO` of exactly
-    // `size` bytes, which is the structure `FileDispositionInfo` names.
+    // call, and `info` is a live `FILE_DISPOSITION_INFO` of exactly `size`
+    // bytes, which is the structure `FileDispositionInfo` names.
     let succeeded = unsafe {
         SetFileInformationByHandle(
-            file.as_raw_handle().cast(),
+            file.as_raw_handle(),
             FileDispositionInfo,
-            std::ptr::from_mut(&mut info).cast(),
+            std::ptr::from_ref(&info).cast(),
             size,
         )
     };
@@ -2777,8 +2776,8 @@ impl TerminalHandler {
         quiet: u8,
         window: FileWindow,
     ) -> Option<Vec<u8>> {
-        use winapi::um::handleapi::CloseHandle;
-        use winapi::um::memoryapi::{
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Memory::{
             FILE_MAP_READ, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
         };
 
@@ -2869,7 +2868,8 @@ impl TerminalHandler {
 
         // SAFETY: FFI call; `handle` is the valid, just-opened mapping
         // handle from `OpenFileMappingW` above and has not been closed.
-        let base = unsafe { MapViewOfFile(handle, FILE_MAP_READ, 0, 0, map_len) };
+        let view = unsafe { MapViewOfFile(handle, FILE_MAP_READ, 0, 0, map_len) };
+        let base = view.Value;
         if base.is_null() {
             tracing::warn!("Kitty graphics: failed to map shared memory object");
             log_shm_object_len("failed to map shared memory object", name);
@@ -2891,9 +2891,9 @@ impl TerminalHandler {
         };
         let copied = bytes.to_vec();
 
-        // SAFETY: `base` is exactly the pointer returned by the matching
+        // SAFETY: `view` is exactly the address returned by the matching
         // `MapViewOfFile` call above and has not been unmapped yet.
-        unsafe { UnmapViewOfFile(base) };
+        unsafe { UnmapViewOfFile(view) };
         // SAFETY: `handle` is exactly the handle returned by the matching
         // `OpenFileMappingW` call above and has not been closed yet.
         unsafe { CloseHandle(handle) };
@@ -10277,10 +10277,10 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
-    fn kitty_windows_reparse_attribute_constant_matches_winapi() {
+    fn kitty_windows_reparse_attribute_constant_matches_windows_sys() {
         assert_eq!(
             WIN32_FILE_ATTRIBUTE_REPARSE_POINT,
-            winapi::um::winnt::FILE_ATTRIBUTE_REPARSE_POINT
+            windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
         );
     }
 
@@ -10288,7 +10288,7 @@ mod tests {
     #[cfg(windows)]
     fn kitty_load_consume_falls_back_when_another_handle_forbids_delete() {
         use std::os::windows::fs::OpenOptionsExt;
-        use winapi::um::winnt::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
         let path = write_unique_png("tty-graphics-protocol-nodelete-");
         let other = std::fs::OpenOptions::new()
@@ -10873,12 +10873,13 @@ mod tests {
     /// is closed, and this test is the only thing creating (and thus
     /// keeping alive) the object.
     #[cfg(windows)]
-    fn create_test_shm_object_windows(data: &[u8]) -> (String, winapi::um::winnt::HANDLE) {
-        use winapi::um::handleapi::INVALID_HANDLE_VALUE;
-        use winapi::um::memoryapi::{
-            CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, UnmapViewOfFile,
+    fn create_test_shm_object_windows(
+        data: &[u8],
+    ) -> (String, windows_sys::Win32::Foundation::HANDLE) {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Memory::{
+            CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE, UnmapViewOfFile,
         };
-        use winapi::um::winnt::PAGE_READWRITE;
 
         let name = unique_shm_name();
         let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
@@ -10891,7 +10892,7 @@ mod tests {
         let handle = unsafe {
             CreateFileMappingW(
                 INVALID_HANDLE_VALUE,
-                std::ptr::null_mut(),
+                std::ptr::null(),
                 PAGE_READWRITE,
                 0,
                 size,
@@ -10906,7 +10907,8 @@ mod tests {
         if !data.is_empty() {
             // SAFETY: FFI call; `handle` was just created above with
             // capacity `size` (== `data.len()`).
-            let base = unsafe { MapViewOfFile(handle, FILE_MAP_WRITE, 0, 0, data.len()) };
+            let view = unsafe { MapViewOfFile(handle, FILE_MAP_WRITE, 0, 0, data.len()) };
+            let base = view.Value;
             assert!(
                 !base.is_null(),
                 "MapViewOfFile (write) should succeed in test"
@@ -10916,10 +10918,10 @@ mod tests {
             unsafe {
                 std::ptr::copy_nonoverlapping(data.as_ptr(), base.cast::<u8>(), data.len());
             }
-            // SAFETY: `base` is exactly the pointer returned by the
+            // SAFETY: `view` is exactly the address returned by the
             // matching `MapViewOfFile` call above and has not been
             // unmapped yet.
-            unsafe { UnmapViewOfFile(base) };
+            unsafe { UnmapViewOfFile(view) };
         }
 
         (name, handle)
@@ -10931,7 +10933,7 @@ mod tests {
         use freminal_common::buffer_states::kitty_graphics::{
             KittyAction, KittyControlData, KittyFormat, KittyTransmission,
         };
-        use winapi::um::handleapi::CloseHandle;
+        use windows_sys::Win32::Foundation::CloseHandle;
 
         // 2x1 RGBA image: red pixel, green pixel.
         let pixels: Vec<u8> = vec![255, 0, 0, 255, 0, 255, 0, 255];

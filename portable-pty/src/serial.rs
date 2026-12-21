@@ -284,7 +284,18 @@ impl Read for Reader {
                     events: POLLIN,
                     revents: 0,
                 }];
-                let _ = poll(&mut poll_array, None);
+                // A failed poll is an error the caller must see: ignoring it
+                // would turn a broken descriptor into a busy loop. A signal
+                // interrupting the wait is not a failure, so poll again.
+                match poll(&mut poll_array, None) {
+                    Ok(_) => {}
+                    Err(filedescriptor::Error::Poll(e))
+                        if e.kind() == std::io::ErrorKind::Interrupted =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(std::io::Error::other(e)),
+                }
             }
 
             match self.fd.read(buf) {

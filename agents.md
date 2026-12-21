@@ -53,6 +53,8 @@ freminal (binary -- GUI application)
   ├── freminal-terminal-emulator (terminal emulation logic)
   │   ├── freminal-buffer (cell-based terminal buffer model)
   │   │   └── freminal-common (shared types and utilities)
+  │   ├── portable-pty (vendored: PTY spawning, ConPTY on Windows)
+  │   │   └── filedescriptor (vendored: fd/handle ownership and I/O)
   │   └── freminal-common
   ├── freminal-notify (OS desktop-notification backends)
   │   └── freminal-common
@@ -145,6 +147,7 @@ The `freminal-numeric-conversions` skill expands the `as`-casts /
 | `freminal-trust-boundary`          | Code acting on terminal output: caps on stream sizes/counts, off-by-default `[security]` policies, uniform failure replies, path/URL rules, reproducer committed with each fuzz fix.                                                                                                                                                                                  |
 | `freminal-unicode-tables`          | Changing the Unicode version freminal follows: vendored UCD data, `cargo xtask unicode-tables`, a `unicode-segmentation` bump, or a unicode-version-watch issue. Pinned to kitty's spec, never "latest"; tables and segmentation must agree.                                                                                                                          |
 | `freminal-user-docs`               | Writing a page under `docs/`, or changing something a page describes (install, config location, layouts, shell integration, recording, terminfo, kitty support). Users' voice, facts from the code, link to generated references, no internal references.                                                                                                             |
+| `freminal-vendored-crates`         | Vendoring a crate, changing or porting upstream fixes into `portable-pty` / `filedescriptor`, or refreshing their dependencies. Every dependency at latest, workspace lints with no `#[allow]`, a version bump and a `vendored.md` entry with every logic change, register new members everywhere (flake fileset, `ATTRIBUTIONS.md`).                                 |
 | `freminal-windows-crosscheck`      | Before any PR, esp. `#[cfg(windows)]` / `portable-pty` / path / thread changes. Run `cargo xtask check-windows` (clippy for windows-gnu) locally.                                                                                                                                                                                                                     |
 | `agent-orchestration-protocol`     | About to spawn sub-agents. Action classes, scope, prohibitions, stop conditions. Mandatory.                                                                                                                                                                                                                                                                           |
 | `autonomy-boundaries`              | Executing a multi-step plan. Scope is the boundary, not a step count; irreversible operations need approval.                                                                                                                                                                                                                                                          |

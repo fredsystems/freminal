@@ -18,7 +18,9 @@ per-subtask breakdown, a requirement map against kitty 0.51.1 and a numbered lis
 Phase 0, which both 102 and 146 build on; 104 runs in parallel. Task 195 (fuzz coverage for
 the three new protocols, the `freminal-fuzz-coverage` skill and a release-time fuzzing gate)
 was added and activated on 2026-12-20 at the maintainer's request; its 104 and 102 targets
-were waiting for those merges, which landed on 2026-12-20.
+were waiting for those merges, which landed on 2026-12-20. Task 198 (abandoned dependencies
+and vendored-crate hygiene) was added and started on 2026-12-20, on its own branch and pull
+request.
 
 The shared consent prompt and the three large new protocols that need it or the width work:
 text sizing (OSC 66), file transfer (OSC 5113) and the kitty clipboard (OSC 5522). Tasks 141
@@ -40,8 +42,9 @@ when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`
 | 186 | Kitty Program Status (OSC 7501)  | v0.13.3   | M     | Complete    | 129, 130, 131, 72       |
 | 187 | Graphics `t=s` Non-Blocking Open | v0.13.3   | S     | Complete    | 135, 148                |
 | 188 | Kitty 0.51 Terminal Controls     | v0.13.3   | S     | Complete    | 76, 21                  |
-| 195 | v0.13.3 Fuzz Coverage            | v0.13.3   | L     | In progress | 102, 104, 146           |
+| 195 | v0.13.3 Fuzz Coverage            | v0.13.3   | L     | Complete    | 102, 104, 146           |
 | 197 | Pane Close Submits Typed Input   | v0.13.3   | S     | Complete    | None                    |
+| 198 | Abandoned Deps & Vendored Crates | v0.13.3   | M     | In progress | None                    |
 
 ---
 
@@ -7768,7 +7771,7 @@ Every finding is fixed or becomes a `197.CN` entry.
 - **Test fix.** The foreground-group test reads the master for its whole run, as freminal's
   reader does, instead of stopping at `ready`. The failure-only diagnostics stay.
 
-## Task 195 — v0.13.3 Fuzz Coverage (v0.13.3; activated 2026-12-20)
+## Task 195 — v0.13.3 Fuzz Coverage (v0.13.3; complete 2026-12-21)
 
 **Goal.** Make fuzzing actually reach the three v0.13.3 protocols, with oracles beyond "does
 not panic", and make "does fuzzing reach this change?" a question every change and every
@@ -8787,3 +8790,767 @@ a `195.CN` entry.
   48,000 steps instead of 24,000. Mutations (age ignored in `redraw_region`, the cursor's previous
   quad dropped on either path, no full present owed after a failed swap, row damage cut to the
   top changed row) fail the same tests before and after.
+
+## Task 198 — Abandoned Dependencies and Vendored-Crate Hygiene (v0.13.3)
+
+**Goal.** Act on the 2026-12-20 audit of the 20 crates Renovate flagged as abandoned: move
+off the two that are genuinely unmaintained in our graph (`directories`, `winapi`), vendor
+`filedescriptor`, bring `portable-pty` onto `windows-sys` with four upstream fixes that are
+still open as pull requests upstream, and write down the vendoring rule so every vendored
+crate is held to it. Added and activated on 2026-12-20 (maintainer). Branch
+`task-198/abandoned-deps` from `main` `c4a1a6e3`, one PR against `main`, ahead of the
+dependency-refresh PR.
+
+**Audit summary (2026-12-20).** All 20 crates are on their latest crates.io release and have
+no RUSTSEC advisory. Sixteen need nothing (build-tool only, active upstream, or finished).
+`directories` is archived upstream. `winapi` has had no commit since 2021 and reaches us
+four ways: `graphics_kitty.rs`, `portable-pty`, `filedescriptor` (crates.io 0.8.3; upstream
+`main` moved to `windows-sys` in `1300cfb9b`) and `ntapi` via `sysinfo`'s `system` feature,
+which is outside our control. `conv2` is finished but has one maintainer.
+
+**Recon facts (2026-12-20), checked against the code.**
+
+- `freminal-common` uses only `directories::BaseDirs` (`config_dir`, `data_dir`,
+  `data_local_dir`, `home_dir`, `state_dir`) in `config.rs`, `window_state.rs` and
+  `app_state.rs`; no `ProjectDirs`, so no qualifier or organisation is passed. `directories`
+  6.0.0 and `dirs` 7.0.0 both build on `dirs-sys` 0.5.0 and compute each of those directories
+  with the same expression. The one difference is when the answer is `None`: `BaseDirs::new()`
+  is `None` without a home directory (Linux, BSD, macOS) or without any of the profile,
+  roaming and local known folders (Windows), and then every path is `None`; `dirs` answers
+  each directory on its own (for example `config_dir()` is `Some($XDG_CONFIG_HOME)` with no
+  home). The port keeps the `BaseDirs` gate.
+- `xtask`'s `LINT_PACKAGE_SCOPE` is `--workspace --exclude portable-pty`, so no gate
+  (`cargo xtask test`, `check`, clippy, `check-windows`, `check-macos`) builds, lints or tests
+  `portable-pty`, although it opted into `[lints] workspace = true` on 2026-11-21. It is
+  clean today on Linux, Windows and macOS clippy and its tests and doctests pass on Linux. A
+  new top-level member (`filedescriptor/`) falls inside the scope automatically.
+- `portable-pty` is 0.9.3 on `main` (Task 197 moves it to 0.9.4). Its `nix` dependency is used
+  only by unix code but is declared for every target (an unused dependency on Windows).
+- Latest crates.io versions (2026-12-20): `windows-sys` 0.101.0 (already in `Cargo.lock`
+  through `polling`, `dirs-sys` and others), `libc` 0.2.192 (workspace pins 0.2.191),
+  `serial2` 0.2.41 (workspace pins 0.2.40), `thiserror` 2.0.21, `dirs` 7.0.0; every other
+  `portable-pty` and `filedescriptor` dependency is already at latest.
+- Upstream `filedescriptor/` at wezterm `main` `e832d45d` was last changed by `55770be5a`
+  (2026-11-29), after `1300cfb9b`. Its manifest says 0.8.3, edition 2018, and takes
+  `windows-sys` from wezterm's workspace (0.61.2).
+- No benchmark in `freminal-bench-table` reaches `portable-pty` or `filedescriptor`: every
+  PTY-path bench feeds bytes straight into the emulator. The PTY read and write path in
+  production is `filedescriptor`'s `Read`/`Write` on the master descriptor.
+
+**Rulings (maintainer, 2026-12-20).**
+
+- **R198.1:** migrate `directories` to `dirs` 7.0.0.
+- **R198.2:** port `freminal-terminal-emulator/src/terminal_handler/graphics_kitty.rs` from
+  `winapi` to `windows-sys` and drop the direct `winapi` dependency.
+- **R198.3:** vendor `filedescriptor` at WezTerm master HEAD (after `1300cfb9b`, the
+  `windows-sys` port), as a top-level workspace member `filedescriptor/`, with a
+  `filedescriptor/vendored.md` (source, commit, date, why, numbered changes).
+- **R198.4:** port `portable-pty`'s own Windows code from `winapi` to `windows-sys`,
+  following upstream `568f4ffad` as reference, and bring in upstream `55770be5a` (dropping
+  the `authors` field).
+- **R198.5:** also port these `portable-pty` fixes from open upstream PRs. Write our own code
+  and tests; use `gh pr view/diff <n> --repo wezterm/wezterm` as reference and credit each in
+  `vendored.md`:
+  - **#8493/#7743:** `close_random_fds` (`portable-pty/src/unix.rs` around line 162) sets
+    FD_CLOEXEC instead of closing, so a failed exec (for example a missing interpreter) makes
+    `spawn_command` return `Err`. Add a test that fails before the fix. Then check how
+    freminal reports a spawn error: does the pane show it, does `--hold` show it? Report what
+    a user now sees.
+  - **#8499/#8284 (Windows `search_path`):** split `PATHEXT` on `;` and skip empty entries
+    (there's a panic today at `cmdbuilder.rs` around line 665, `&ext[1..]`); try `PATHEXT`
+    extensions before the bare name; append the extension instead of replacing one; accept
+    only regular files.
+  - **#8200:** on Windows, start from the launching process's `PATH`, then append the
+    machine and user registry entries that aren't already present (case-insensitive). Fall
+    back to the registry when there's no `PATH`.
+- **R198.6:** one `windows-sys` version, **0.101.0** (the latest), everywhere we control: the
+  workspace dependency, `filedescriptor`, `portable-pty`, `graphics_kitty.rs`.
+- **R198.7, the vendoring rule (applies to every vendored crate):** (a) bump all of the
+  vendored crate's dependencies to their latest versions; (b) `[lints] workspace = true`,
+  with every finding fixed. **No `#[allow]`s.** Casts go through `conv2`, every `unsafe`
+  block gets a real `// SAFETY:` comment, and `unwrap`/`expect` become errors. This applies
+  to `filedescriptor` (new) and is re-checked for `portable-pty`: confirm all of its
+  dependencies are at latest.
+- **R198.8:** `portable-pty` goes to **0.10.0**. `filedescriptor` gets its own version: bump
+  from upstream's 0.8.3 to 0.9.0, since the lint fixes and error changes alter its API.
+  Record that in its `vendored.md`.
+- **R198.9:** write a new skill `.opencode/skills/freminal-vendored-crates/SKILL.md`, and add
+  its row to the `agents.md` skills table. Match the frontmatter and style of the existing
+  freminal skills. It covers: when a crate is vendored (R198.7, plus a `vendored.md` with
+  source, commit, date and why); when a vendored crate changes (a logic change bumps its
+  version in the same commit, 0.x: patch for fixes and internal changes, minor for a public
+  API change or behaviour a caller can see; comment-, test- and format-only changes are
+  exempt; update `Cargo.lock`; add a numbered `vendored.md` entry that credits any upstream
+  source); ongoing (dependency refreshes include vendored crates); reviewer checks (flag a
+  vendored-crate logic change without a version bump, and any `#[allow]` added inside a
+  vendored crate); porting from upstream (write our own code and credit the upstream PR or
+  commit).
+- **R198.10:** leave `conv2` alone. Add a `Documents/FUTURE_PLANS.md` entry recording the
+  vendoring contingency: if `conv2` is ever abandoned, vendoring is cheap (about 1,600 lines,
+  little lint debt), and the trigger is an `unmaintained` advisory or an archived repository.
+
+**Execution model.** Strictly sequential on the one branch, one commit per subtask (198.11 and
+198.12 are two commits by design; 198.15 and 198.16 may share one `docs:` commit). Each commit
+leaves `cargo xtask test` and clippy green; every commit that touches Windows code also passes
+`cargo xtask check-windows` and `check-macos`. Task 197 (`freminal-197`) changes
+`portable-pty/src/unix.rs` (`UnixMasterWriter` drop), bumps `portable-pty` to 0.9.4 and adds a
+`vendored.md` entry; this task does not touch those lines and keeps its bump at 0.10.0. The
+orchestrator merges `main` into this branch once 197 lands and resolves that conflict.
+
+**Version bumps on this branch.** `portable-pty` moves to 0.10.0 and `filedescriptor` to
+0.9.0 in the first commit that changes each one's logic; later commits on this unmerged
+branch ride on that bump (R198.8 fixes the target versions for the task as a whole).
+
+### 198.1 — Plan
+
+- **Scope:** this section; `Documents/MASTER_PLAN.md` (Task Summary and Completion Tracking
+  rows, v0.13.3 row); `Documents/PLAN_VERSION_130.md` (milestone and task tables).
+- **Done (2026-12-20).**
+
+### 198.2 — Bring `portable-pty` into the gates
+
+- **Scope:** `xtask/src/main.rs` (`LINT_PACKAGE_SCOPE` and the doc comments that describe it).
+- **What:** `LINT_PACKAGE_SCOPE` becomes `["--workspace"]`, so `check`, clippy,
+  `check-windows`, `check-macos`, `test` and the default-features run cover `portable-pty`
+  (and, from 198.5, `filedescriptor`). Doc comments stop calling it excluded. Justification:
+  R198.7(b) holds vendored crates to the workspace lints, and the Windows changes in 198.6 and
+  198.9–198.10 and the regression tests in 198.8–198.10 are only checked if a gate builds them.
+- **Verification:** `cargo xtask test`, `cargo xtask check`, `check-windows`, `check-macos`.
+- **Prohibitions:** no change to any other xtask behaviour. **Stop:** if `portable-pty` fails
+  any gate.
+- **Done (2026-12-20).** `portable-pty` passed every gate unchanged: `cargo xtask test`
+  now runs its 9 tests (16,235 in all), and `check`, `check-windows` and `check-macos` are
+  clean.
+
+### 198.3 — Workspace dependency versions
+
+- **Scope:** root `Cargo.toml` `[workspace.dependencies]`, `Cargo.lock`.
+- **What:** add `windows-sys = { version = "0.101.0", default-features = false }` (R198.6);
+  `libc` 0.2.191 → 0.2.192 and `serial2` 0.2.40 → 0.2.41 (R198.7(a): dependencies of the
+  vendored crates); update the duplicate-versions comment.
+- **Verification:** the suite, `cargo deny check`, `check-windows`, `check-macos`.
+- **Done (2026-12-20).** `windows-sys` 0.101.0 added (no user yet); `libc` 0.2.192 and
+  `serial2` 0.2.41 in `Cargo.lock` and `fuzz/Cargo.lock`. The duplicate-versions comment is
+  unchanged: 0.101 was already in the graph. Suite, clippy, `cargo deny check`,
+  `check-windows` and `check-macos` green.
+
+### 198.4 — Vendor `filedescriptor`: plain import
+
+- **Scope:** new `filedescriptor/` (upstream `Cargo.toml`, `LICENSE.md`, `README.md`,
+  `src/lib.rs`, `src/unix.rs`, `src/windows.rs` at wezterm `e832d45d`, byte for byte), new
+  `filedescriptor/vendored.md`, root `Cargo.toml` (`exclude` entry only).
+- **What:** the provenance commit. The crate is not yet a member or a dependency, so the
+  build is unchanged; `vendored.md` records source, commit, date, why (R198.3) and starts an
+  empty numbered change list.
+- **Verification:** the suite (unchanged), pre-commit, `cargo xtask lint-markdown`.
+- **Prohibitions:** no edit to the upstream files in this commit. **Stop:** if a hook rejects
+  an upstream file (that needs a decision, not an edit here).
+- **Done (2026-12-20).** `src/*.rs` and `Cargo.toml` verbatim except the manifest's
+  `readme` line; `LICENSE.md` kept byte for byte as `LICENSE` and the generated `README.md`
+  left out, because markdownlint and tombi reject them. Both recorded in `vendored.md`.
+
+### 198.5 — `filedescriptor`: workspace lints, dependencies, version 0.9.0
+
+- **Scope:** `filedescriptor/**`, root `Cargo.toml` (member, `filedescriptor` workspace dep as
+  a path dependency, `exclude` entry removed), `portable-pty/Cargo.toml` and the
+  `portable-pty` call sites only as far as the new `filedescriptor` API requires,
+  `portable-pty/vendored.md`, `Cargo.lock`, `fuzz/Cargo.lock`, `deny.toml` only if a licence
+  clarification is needed (stop first; see below).
+- **What:** edition 2024, `[lints] workspace = true`, version 0.9.0, `windows-sys` 0.101.0
+  through the workspace, every other dependency at latest (R198.7(a)). Fix every clippy finding
+  on Linux, Windows and macOS with no `#[allow]` (R198.7(b)): `conv2` for casts (a checked
+  conversion that changes a boundary's behaviour is called out in `vendored.md`), a real
+  `// SAFETY:` on every `unsafe` block (the invariant the call relies on and why it holds,
+  never a restatement), `unwrap`/`expect` replaced by the crate's error type. Add unit tests
+  for every behaviour change, and a pipe-throughput bench (`filedescriptor/benches/`) whose
+  identical source is first measured against crates.io 0.8.3 (198.17). `portable-pty` moves
+  to 0.10.0 here if its code changes (it does: the dependency source changes), with a
+  `vendored.md` entry.
+- **Verification:** the suite, clippy, `check-windows`, `check-macos`, `check-docs`,
+  `cargo deny check`, `cargo machete`.
+- **Stop:** a finding that cannot be fixed without `#[allow]` (report the exact case); a
+  `windows-sys` 0.101 API gap; `cargo deny` needing an exception.
+- **Done (2026-12-20).** Every finding fixed with no `allow` on Linux, Windows and macOS.
+  Behaviour changes, each recorded in `filedescriptor/vendored.md` (11 entries):
+  - poll timeouts saturate;
+  - Windows I/O lengths clamp instead of truncating;
+  - a `WSAStartup` failure is an error rather than a panic;
+  - the macOS `select` path's `unwrap` became an error.
+  No public signature changed, so `portable-pty` needed no call-site edit. It is now 0.10.0.
+  Its `winapi` dependency gained the `processenv` and `winerror` features, which it had only
+  had through the crates.io `filedescriptor`'s feature unification (removed with `winapi` in
+  198.6). 13 unit tests and 6 doctests; break-check done on the timeout saturation. Suite
+  (16,248), clippy, `check-windows`, `check-macos`, `check-docs`, machete and deny green.
+
+### 198.6 — `portable-pty`: `windows-sys`, upstream `55770be5a`, dependency re-check
+
+- **Scope:** `portable-pty/Cargo.toml`, `portable-pty/src/lib.rs`, `src/cmdbuilder.rs`
+  (the `ExpandEnvironmentStringsW` import only), `src/win/*.rs`, `portable-pty/vendored.md`,
+  `Cargo.lock`, `fuzz/Cargo.lock`.
+- **What:** replace every `winapi` use with `windows-sys` 0.101 (upstream `568f4ffad` as
+  reference, our own code); drop the `winapi` dependency; the manifest's stale "no
+  `[lints]`" comment and the `authors` remark follow upstream `55770be5a`; `nix` moves under
+  `cfg(unix)`; every dependency confirmed at latest (R198.7(a)). `vendored.md`: correct the
+  "Version" line and add the entries for changes already made since vendoring that it lacks
+  (echo-off `5ff39868`, `--hold` `69cac8f9`, home directory `c22978d7`, temp-file test retry
+  `cda4ee88`), plus this subtask's entries.
+- **Verification:** the suite, clippy, `check-windows`, `check-macos`.
+- **Done (2026-12-20).** No `winapi` left in `portable-pty`. `STILL_ACTIVE` is a signed
+  `NTSTATUS` in `windows-sys`, so it is compared through a `cast_unsigned` constant with the
+  same value; every other constant keeps its `u32` type. Every dependency is at its latest
+  release. `vendored.md` entries 15–19 added and the "Version" line corrected. Gates green.
+
+### 198.7 — `graphics_kitty.rs`: `windows-sys`, drop `winapi`
+
+- **Scope:** `freminal-terminal-emulator/src/terminal_handler/graphics_kitty.rs` (the
+  `cfg(windows)` production functions and Windows test helpers),
+  `freminal-terminal-emulator/Cargo.toml`, root `Cargo.toml` (`winapi` workspace entry
+  removed once unused), `Cargo.lock`, `fuzz/Cargo.lock`.
+- **What:** each `winapi` item replaced by its `windows-sys` 0.101 equivalent with the same
+  value and type width; the test that pins `FILE_ATTRIBUTE_REPARSE_POINT` pins it against
+  `windows-sys`. No behaviour change.
+- **Verification:** the suite, clippy, `check-windows`, `check-macos`;
+  `cargo tree -i winapi --target all -e normal` shows only `ntapi` via `sysinfo` (and
+  dev-only paths).
+- **Done (2026-12-20).** The `winapi` dependency and its workspace entry are gone.
+  - `FILE_DISPOSITION_INFO.DeleteFile` is a byte set to 1, as before.
+  - `MapViewOfFile` now returns an address struct; its `Value` is null-checked and the struct
+    is passed back to `UnmapViewOfFile`.
+  - The local `FILE_NAME_NORMALIZED` constant is replaced by the `windows-sys` one (also 0).
+
+  Two leftover references were fixed in the same commit: the Renovate group in `renovate.json`
+  now names `windows-sys`, and a comment in `freminal/src/gui/platform.rs` no longer names
+  `winapi`. Windows clippy with `--all-targets` (which compiles the Windows tests) is clean,
+  and `cargo tree -i winapi` shows only `ntapi` via `sysinfo`.
+
+### 198.8 — `close_random_fds`: close-on-exec instead of close (#8493/#7743)
+
+- **Scope:** `portable-pty/src/unix.rs` (`close_random_fds` and a test module; not the
+  `UnixMasterWriter` lines Task 197 changes), `portable-pty/vendored.md`, a `changelog.d/`
+  fragment.
+- **What:** set `FD_CLOEXEC` on every descriptor above 2 instead of closing it, so std's
+  exec-error pipe survives and `spawn_command` returns the exec error.
+- **Tests:** spawning an executable script whose interpreter does not exist returns `Err`
+  with `ErrorKind::NotFound`; fails before the fix.
+- **Also:** trace what freminal does with that error (`PtyInitError::Spawn` from
+  `run_terminal`) for a first tab, a new tab or split, and with `--hold`, and record what the
+  user sees here. A defect found is a cleanup entry, not a fix in this subtask.
+- **Done (2026-12-20).** The test (`spawn_reports_error_when_script_interpreter_is_missing`)
+  failed before the fix: the spawn returned `Ok`. It now gets an `io::Error` with
+  `NotFound`. `vendored.md` entry 20; fragment `changelog.d/spawn-failure-reported.toml`.
+  What the user sees now:
+  - first window, including `-e` and positional commands: the fatal panel "Failed to start
+    shell";
+  - new tab, split or new window: an error toast;
+  - layout pane: a toast naming the pane id, and "Failed to start session" if no window
+    started.
+  `--hold` does not apply, because there is no pane to hold. The message text is only "The
+  shell could not be started: failed to initialize PTY", with no program and no OS error.
+  That is 198.C3.
+
+### 198.9 — Windows `search_path`: `PATHEXT` (#8499/#8284)
+
+- **Scope:** `portable-pty/src/cmdbuilder.rs`, `portable-pty/vendored.md`, a `changelog.d/`
+  fragment.
+- **What:** a pure helper that splits `PATHEXT` on `;` and drops empty entries, compiled on
+  every platform and called by the Windows `search_path`; in each `PATH` directory try
+  `<exe><ext>` for each extension first (appended, not substituted), then the bare name;
+  accept only regular files (`is_file`).
+- **Tests:** the helper on every platform (empty entries, trailing `;`, lone `.`, spaces);
+  a Windows-only `search_path` test with a temp directory (extensionless script beside a
+  `.cmd`, `pip3.12.exe`, a directory named like a candidate, an empty `PATHEXT` entry).
+- **Done (2026-12-20).** `pathext_extensions` (`cfg(any(windows, test))`), extensions tried
+  first and appended, `is_file` only. 3 helper tests run everywhere; 5 Windows-only
+  `search_path` tests compile clean under Windows clippy and run only on Windows CI.
+  `vendored.md` entry 21; fragment `changelog.d/windows-pathext-search.toml`.
+
+### 198.10 — Windows `PATH`: keep the launching process's (#8200)
+
+- **Scope:** `portable-pty/src/cmdbuilder.rs` (`add_windows_registry_env` and a pure merge
+  helper), `portable-pty/vendored.md`, a `changelog.d/` fragment.
+- **What:** collect the machine and user registry `Path`; the result is the launching
+  process's `PATH` followed by the registry entries not already present, compared
+  case-insensitively, empty entries dropped; with no inherited `PATH`, the registry value.
+  The merge helper works on UTF-16 units so it compiles and is tested on every platform.
+- **Tests:** precedence kept, duplicates dropped case-insensitively, no-`PATH` fallback,
+  empty registry value, malformed UTF-16 entries kept distinct.
+- **Done (2026-12-20).** `merge_path_units` (`cfg(any(windows, test))`) with 8 tests that run
+  on every platform. The registry glue is Windows-only and runs only on the Windows CI job.
+  `vendored.md` entry 22; fragment `changelog.d/windows-launch-path-kept.toml`.
+
+### 198.11 — Pin the platform directories (before the `dirs` switch)
+
+- **Scope:** tests in `freminal-common/src/config.rs`, `window_state.rs`, `app_state.rs`.
+- **What:** for every function that resolves a path from `BaseDirs` (user config, log,
+  recordings, layouts, shell-integration fallback, window state, app state), a test of the
+  exact path under a controlled environment: Linux and BSD with `HOME` and each `XDG_*_HOME`
+  set to an absolute temp path, unset, and relative (ignored); macOS with `HOME`; Windows
+  against `%APPDATA%` / `%LOCALAPPDATA%`. Passes against `directories` 6.0.0.
+- **Done (2026-12-20).** All seven functions are pinned.
+  - Linux/BSD: an absolute `XDG_*_HOME`, the variable unset, and a relative one (ignored).
+  - macOS and Windows: tests that only compile here and run on those CI jobs.
+  - One crate-wide `test_env::ENV_LOCK` and `EnvVarGuard` (`set`/`remove`), plus `with_home`
+    and `with_xdg_base`. The shell-integration lock is now this lock.
+  - The existing `shell_integration_dir_is_some_on_supported_platforms` no longer creates
+    directories in the real home on Unix.
+  - Break-check done. Passes against `directories` 6.0.0 under nextest and threaded
+    `cargo test`.
+
+### 198.12 — `directories` → `dirs` 7.0.0 (R198.1)
+
+- **Scope:** new `freminal-common/src/base_dirs.rs` (`pub(crate)`), the three call-site files,
+  `freminal-common/Cargo.toml`, root `Cargo.toml`, `Cargo.lock`, `fuzz/Cargo.lock`.
+- **What:** a `BaseDirs` replacement built from `dirs` functions with the same `None` gate as
+  `directories` (see recon). The 198.11 tests pass unchanged.
+- **Stop:** any path differs.
+- **Done (2026-12-20).** `base_dirs.rs` builds each accessor from the `dirs` function that
+  computes the same expression on the same `dirs-sys` 0.5.0, and keeps the old `None` gate:
+  - Linux, BSD and macOS: no home directory;
+  - Windows: any of profile, roaming or local AppData missing.
+  Only accessors freminal reads exist, each gated to the platforms that read them. The 198.11
+  pin tests pass unchanged. `directories` is gone from both lockfiles. Gates green.
+  The `None` gate has no test, and this is accepted. On Linux an unset `HOME` falls back to
+  the passwd entry, and a Windows known folder cannot be removed from a test. Equivalence
+  rests on reading both crates' sources, which call the same `dirs-sys` 0.5.0 functions.
+
+### 198.13 — The `freminal-vendored-crates` skill (R198.9)
+
+- **Scope:** new `.opencode/skills/freminal-vendored-crates/SKILL.md`, `agents.md` table row.
+- **Done (2026-12-20).** The skill covers what R198.9 lists, plus the registration points
+  the import missed (`flake.nix` `packageSrc`, `ATTRIBUTIONS.md`, `codecov.yml`, Renovate;
+  198.C2), the verbatim-import-first rule, and the bump-once-per-branch rule. `agents.md` row
+  added.
+
+### 198.14 — `conv2` contingency (R198.10)
+
+- **Scope:** `Documents/FUTURE_PLANS.md` (new B entry).
+- **Done (2026-12-20).** B.24, "Vendor `conv2` If It Is Abandoned".
+
+### 198.15 — Benchmark catalogue
+
+- **Scope:** `.opencode/skills/freminal-bench-table/SKILL.md` (a row for the new
+  `filedescriptor` bench).
+- **Done (2026-12-20).** A `filedescriptor/benches/pipe_io.rs` section with the `pipe_io` /
+  `write_read_4x4k` row.
+
+### 198.16 — Gates and `winapi` tree
+
+- **What:** the full gate list on the final commit, `cargo tree -i winapi --target all -e
+  normal` recorded here.
+- **Done (2026-12-20, on `26f4fcb3`).**
+  - All gates green:
+    - `cargo xtask test` (16,268 passed);
+    - clippy `-D warnings`;
+    - `check-windows`, `check-macos`, `check-docs`;
+    - `machete`, `deny`, `fmt`, `lint-markdown`, `changelog check`;
+    - `nix build .#freminal`.
+  - `cargo tree -i winapi --target all -e normal`: only `winapi` ← `ntapi` ← `sysinfo` ←
+    `freminal`. Before this task it was also reached through `filedescriptor` 0.8.3,
+    `portable-pty` and `freminal-terminal-emulator`.
+  - Including dev and build edges, `criterion`'s `page_size` and `vergen`'s `sysinfo` remain.
+
+### 198.17 — Benchmarks
+
+- **What:** PTY I/O before (crates.io `filedescriptor` 0.8.3, the same bench source outside
+  the repository) and after (vendored 0.9.0), pinned with `taskset -c 12,13`, `setarch -R`,
+  PSI `some avg10` under 2; callgrind instruction counts for the deterministic read/write
+  loop. Gate 5% (`freminal-bench-table`). Results recorded here.
+- **Done (2026-12-20).** The bench and callgrind driver were run identically in two scratch
+  crates (crates.io 0.8.3 and the vendored 0.9.0), after 198.C4 made them interleave one
+  chunk at a time.
+  - Callgrind, 20,000 × 4 round trips (deterministic across repeats): 10,961,052 instructions
+    before, 10,960,869 after (−0.002%).
+  - Criterion `pipe_io/write_read_4x4k`, pinned to cores 12–13 with `setarch -R` and PSI
+    `some avg10` between 0.05 and 0.46, three alternating rounds:
+
+    | Round | Before (median) | After (median) |
+    | ----- | --------------- | -------------- |
+    | 1     | 687.19 ns       | 678.34 ns      |
+    | 2     | 683.21 ns       | 684.19 ns      |
+    | 3     | 682.01 ns       | 686.08 ns      |
+
+    The means are 684.1 ns and 682.9 ns (−0.2%), within noise and inside the 5% gate.
+
+### 198.18 — Review
+
+A `reviewer` pass over the whole branch diff against this section, with attention to
+`SAFETY:` comments that restate the code, cast replacements that change boundary behaviour,
+and error paths that used to panic and now return something a caller ignores. Every finding
+is fixed or becomes a `198.CN` entry.
+
+**Done (2026-12-20).** Three passes:
+
+- first pass: R1–R24, fixed in 198.C4, 198.C5 and 198.C6;
+- second pass: S1–S4 and N1–N7, fixed in 198.C8;
+- third pass: one nit, fixed in 198.C9.
+
+198.C7 waited for the merge of Task 197 and is done (no code change; see its entry).
+
+### Task 198 cleanup entries
+
+#### 198.C1 — Windows `redirect_stdio` closes the process's standard handle on failure
+
+- **Surface:** `filedescriptor/src/windows.rs`, `FileDescriptor::redirect_stdio_impl`
+  (inherited from upstream, found during 198.5).
+- **Impact:** the process's original standard handle is wrapped in an owning
+  `FileDescriptor` before the steps that can fail. If `OwnedHandle::dup` fails, or
+  `SetStdHandle` fails, that value is dropped and the handle the process still uses as
+  stdin/stdout/stderr is closed. On the `SetStdHandle` failure path the duplicate already
+  released with `into_raw_handle` is also leaked. Nothing in freminal calls
+  `redirect_stdio` today, so this is a latent defect in a public API of the vendored crate.
+- **Fix scope:** that function only. Duplicate `f` before taking ownership of the original
+  handle. If `SetStdHandle` fails, take the duplicate back into an owning value so it is
+  closed, and never drop the original on an error path. Record it in `vendored.md`. The Unix
+  version already saves a duplicate, so it is not affected.
+- **Verification:** Windows clippy (`check-windows` and per-package `--all-targets`), plus a
+  Windows-only test that redirects stdout to a pipe and restores it. That test runs only on
+  the Windows CI job, and the final report lists it.
+- **Scheduling:** this task, after 198.15 and before the review (198.18).
+- **Done (2026-12-20).** The function now duplicates first and calls `SetStdHandle` with the
+  still-owned duplicate. Only after success does it release the duplicate to the slot and wrap
+  the original. Two Windows-only tests: a round trip through a pipe, and a failed redirect
+  (an unduplicable handle value) that leaves stdout unchanged. Both compile clean and run only
+  on Windows CI. `filedescriptor/vendored.md` entry 12.
+
+#### 198.C2 — `filedescriptor` missing from the Nix package source and from `ATTRIBUTIONS.md`
+
+- **Surface:** `flake.nix` (`packageSrc` fileset) and `ATTRIBUTIONS.md` (found while drafting
+  198.13). Both were missed when 198.4 imported the crate and 198.5 made it a workspace
+  member.
+- **Impact:** the fileset lists every workspace member except `./filedescriptor`, so
+  `nix build .#freminal` cannot load the workspace (the member's manifest is missing from
+  the source). `ATTRIBUTIONS.md`, the single source of truth for third-party attribution,
+  lists `portable-pty` but not `filedescriptor` (MIT, Wez Furlong), whose licence requires
+  attribution.
+- **Fix scope:** add `./filedescriptor` to `packageSrc`; add a `filedescriptor` entry under
+  "Vendored source code" in `ATTRIBUTIONS.md`, worded like the `portable-pty` entry.
+- **Verification:** `nix build .#freminal` succeeds; `cargo xtask lint-markdown`.
+- **Scheduling:** this task, right after 198.8 is committed (its own `fix:` commit).
+- **Done (2026-12-20).** Both added; `nix build .#freminal` succeeds (the package sets
+  `doCheck = false`, so that build compiles but runs no tests).
+
+#### 198.C3 — Spawn errors reach the user as "failed to initialize PTY"
+
+- **Surface:** found while tracing 198.8.
+  - `freminal-terminal-emulator/src/error.rs:59-61`: `InterfaceError::PtyInit` displays
+    `"failed to initialize PTY"` without its source.
+  - The GUI callers format the `anyhow` error with `{e}`, which prints only the outermost
+    message:
+    - `freminal/src/gui/app_impl.rs:5480` (first window);
+    - `app_impl.rs:1322` (new window);
+    - `freminal/src/gui/tab_spawning.rs:146`, `:257` and `:423` (tab, split, layout pane).
+  - `PtyInitError::Spawn(e.to_string())` (`io/pty.rs:1013-1016`) does not name the program,
+    and std's `NotFound` text does not either.
+- **Impact:** once 198.8 lands, a program that cannot be executed produces the fatal panel
+  or a toast, as intended. But the text says "The shell could not be started: failed to
+  initialize PTY", with no program and no OS error, in both the UI and the log. Separately:
+  - the panel says "shell" when the program came from `-e` or a positional command;
+  - the layout "Failed to start session" panel (`app_impl.rs:5744-5751`) carries no error
+    detail at all.
+- **Fix scope:**
+  - include the source in `InterfaceError::PtyInit`'s Display, or format with `{e:#}` at
+    the callers;
+  - name the program in `PtyInitError::Spawn`;
+  - word the panel and toasts for a command as well as a shell;
+  - give the layout fatal panel the last spawn error.
+- **Verification:** unit tests on the formatted messages (program name and OS error
+  present); a test that a missing-interpreter `-e` program produces that text.
+- **Scheduling:** a new v0.13.4 task, numbered by the orchestrator. It is GUI and emulator
+  error-reporting work in files this dependency-hygiene task does not own (a stop condition
+  for this task); the final report flags it so the orchestrator can choose to pull it in.
+- **Moved to Task 206 (2026-12-21, orchestrator).**
+
+#### 198.C4 — Review findings in `filedescriptor` and the changelog gate (198.18 R2–R10, R12, R16, R19, R22)
+
+- **Surface:** the 198.18 review.
+  - `filedescriptor` uses std `try_from` where the vendoring rule and
+    `freminal-numeric-conversions` require `conv2` (R3).
+  - `benches/pipe_io.rs` writes 16 KiB before reading, which deadlocks on the Windows
+    default ~4 KiB pipe buffer (R5).
+  - Unix `redirect_stdio` drops the saved original when `no_cloexec` fails after `dup2`
+    (R6).
+  - `dup_of_a_closed_descriptor_names_it_in_the_error` races descriptor reuse under
+    threaded `cargo test`, which the nightly job runs (R7).
+  - Two Windows `redirect_stdio` tests are fragile: harness output can reach the pipe
+    (R8), and with no stdout the failed-redirect test passes vacuously (R9).
+  - Some `SAFETY:` comments restate the call or sit on safe functions (R10).
+  - `filedescriptor/src/` is not a changelog product path (R2).
+  - The crate lacks `rust-version.workspace = true` (R19, together with `portable-pty`).
+  - `vendored.md` wording on API impact, the cached `WSAStartup` failure and
+    sub-millisecond poll timeouts (R12, R16, R22).
+- **Impact:** contract mismatch (R3); a bench that cannot run on Windows (R5); a lost
+  standard stream on a rare error (R6); flaky tests under threaded runs (R7, R8); a test that
+  can pass without exercising the fix (R9); weak safety documentation (R10); a user-visible
+  change to `filedescriptor` that could merge without a fragment (R2).
+- **Fix scope:** `filedescriptor/` (src, bench, `Cargo.toml`, `vendored.md`),
+  `portable-pty/Cargo.toml` (`rust-version` only), and `xtask/src/changelog/require.rs` plus
+  the `freminal-changelog` skill description.
+- **Verification:** suite, threaded `cargo test -p filedescriptor`, clippy on all three
+  targets, `check-docs`; the 198.17 baseline is captured with the fixed bench (the "before"
+  copy updated identically).
+- **Scheduling:** this task, before 198.17.
+- **Done (2026-12-20).** Every item fixed.
+  - `conv2` replaces `try_from` throughout.
+  - The bench writes and reads one chunk at a time.
+  - Unix `redirect_stdio` restores the original stream. It has no test, because `fcntl`
+    cannot be made to fail after a successful `dup2`.
+  - Test fixes: `c_int::MAX` in place of a reused descriptor, a pipe drain, and a
+    known-handle precondition.
+  - `dup2` helpers are now `unsafe fn`.
+  - Poll timeouts round sub-millisecond waits up.
+  - `rust-version` added to both crates; `filedescriptor/src/` is a changelog product path.
+  - Follow-up: `impl AsSocket for FileDescriptor` removed. It could panic (`borrow_raw` on
+    `INVALID_SOCKET`) and nothing used it. That public API removal rides on the unmerged
+    0.9.0 bump.
+  - `vendored.md` items 13–16.
+
+#### 198.C5 — `portable-pty` brought to the vendoring rule (198.18 R1, R4, R10, R11, R13–R15, R17, R23)
+
+- **Surface:** the 198.18 review.
+  - `win/mod.rs` `poll` hands the waiter thread a raw handle from a clone that is dropped
+    as soon as the thread is spawned, so `WaitForSingleObject` waits on a closed or reused
+    handle. The `SAFETY:` comment claims otherwise (R1).
+  - Four pre-existing `#[allow]`s, some `unsafe` blocks without `SAFETY:` comments, and
+    std `try_from` where `conv2` is required (R4).
+  - Thin `SAFETY:` comments in `win/mod.rs` (R10).
+  - `vendored.md` notes still needed:
+    - `PATHEXT` is now tried before a name that already has an extension or is a path
+      (R14);
+    - `PATH` dedupe folds with lowercase rather than Windows upcase (R15);
+  - The spawn-failure fragment needs `platforms` (R13).
+  - The missing-interpreter test's `ETXTBSY` exposure under threaded runs (R17).
+  - `serial.rs` discards `poll`'s result (R23).
+  - Windows pin tests create `%APPDATA%\Freminal\shell-integration` in the real profile
+    (R11).
+- **Impact:**
+  - an async `wait` on a Windows child can return early, then never be woken again (R1);
+  - the crate breaks the rule the new skill states (R4).
+- **Fix scope:**
+  - `portable-pty/src/**`, `portable-pty/vendored.md`;
+  - `changelog.d/spawn-failure-reported.toml`;
+  - the Windows pin-test comments in `freminal-common/src/config.rs`.
+  Any `allow` that cannot be removed is a stop with the exact case.
+- **Verification:** suite, clippy on all three targets (Windows with `--all-targets`).
+- **Scheduling:** this task, after 198.C4.
+- **Done (2026-12-20).**
+  - **R1:** the waiter thread owns its own duplicate handle. A failed wait clears
+    `waiter_spawned` (now `Arc<AtomicBool>`) before waking, so the next poll starts a new
+    waiter.
+  - **R4:** all four `allow`s removed:
+    - `openpty` takes a `&raw mut` window size, which coerces on every libc;
+    - a `conv2` `ioctl_request` helper;
+    - `passwd_home_dir` is a free function, so no `CommandBuilder` method holds `unsafe`;
+    - `HPCON` comes from `windows-sys`, as `isize`, passed through `with_exposed_provenance`.
+  - Every `unsafe` block has a real `SAFETY:` comment, except the one in
+    `UnixMasterWriter::drop`, which is the Task 197 lane's code (198.C7).
+  - `conv2` replaces `try_from` and `as`.
+  - **R13:** `platforms = ["linux", "macos"]`.
+  - **R14, R15:** `vendored.md` notes.
+  - **R17:** the script is written by a child `sh`, so the test holds no write descriptor
+    that a forked child could inherit.
+  - **R23:** `serial.rs` retries `EINTR` and propagates other `poll` errors.
+  - **R11:** comments.
+  - `vendored.md` entries 23–25. Windows clippy is clean with default, no-default and
+    `serde` features.
+
+#### 198.C7 — `UnixMasterWriter::drop` lacks a `SAFETY:` comment
+
+- **Surface:** `portable-pty/src/unix.rs`, the `unsafe { libc::tcgetattr(..) }` in
+  `UnixMasterWriter::drop` (found by 198.C5).
+- **Impact:** the only `unsafe` block in `portable-pty` without a `SAFETY:` comment, against
+  the vendoring rule.
+- **Fix scope:** that comment only. The lines belong to Task 197's change to the same `Drop`,
+  so this branch must not edit them before Task 197 lands.
+- **Verification:** `rg -n "unsafe" portable-pty/src` shows a `SAFETY:` comment on every
+  block; clippy.
+- **Scheduling:** this task, in the first commit after the orchestrator merges `main` (with
+  Task 197) into this branch. The final report flags it so the merge brings it back here.
+- **Done (2026-12-21), no code change.** Task 197 deleted the `Drop` impl of
+  `UnixMasterWriter` (dropping the writer now only closes its descriptor), so the
+  `tcgetattr` block this entry names no longer exists. On the merged tree every `unsafe`
+  block in `portable-pty/src`, Unix and Windows, carries a `SAFETY:` comment; clippy is clean.
+
+#### 198.C6 — Documentation findings (198.18 R18, R20, R21, R24 and skill gaps)
+
+- **Surface:** the 198.18 review.
+  - The untestable `BaseDirs` `None` gate is undocumented as accepted (R18).
+  - The `agents.md` workspace tree lacks the vendored crates (R20).
+  - `ATTRIBUTIONS.md` versions do not mention freminal's copies (R21).
+  - The bench-table row miscounts calls (R24).
+  - The new skill lacks the changelog prefix, `rust-version` and workspace-tree
+    registration points (R2, R19, R20).
+- **Impact:** stale or inaccurate reference documentation.
+- **Fix scope:** `Documents/PLAN_VERSION_130_3.md` (198.12 note), `agents.md`,
+  `ATTRIBUTIONS.md`, the `freminal-bench-table` and `freminal-vendored-crates` skills.
+- **Verification:** `cargo xtask lint-markdown`.
+- **Scheduling:** this task, with 198.C4 and 198.C5.
+- **Done (2026-12-20).** All five fixed. The skill's import checklist now includes
+  `rust-version`, the changelog product prefixes and the `agents.md` tree, and says `conv2`
+  rather than `try_from`.
+
+#### 198.C8 — Second review pass findings (198.18 S1–S4, N1–N7)
+
+- **Surface:** the second 198.18 review pass over 198.C4–C6.
+  - S1: the macOS `select` `poll_impl` returns `Error::Io`, so the new `EINTR` retry in
+    `serial.rs` never matches there.
+  - S2: the `getpwuid` and `strsignal` `SAFETY:` comments claim per-thread validity; POSIX
+    gives neither, so concurrent spawns can race on the shared record.
+  - S3: the `pre_exec` `SAFETY:` comment does not name the reliance on libc resetting malloc
+    locks at fork.
+  - S4: in the Windows waiter, a persistent wait failure respawns without bound, and the
+    thread keeps the first poll's waker, so a later poll with another waker is never woken.
+  - Nits:
+    - N1: wrong claim about how cmd.exe searches, in `vendored.md` entry 21;
+    - N2: a stale test name;
+    - N3: the redirect test's reliance on process isolation is undocumented;
+    - N4: a doc line too long;
+    - N5: the R17 test needs `sh` (check the Nix `doCheck`);
+    - N6: a `SAFETY:` comment placed inside its block;
+    - N7: `ioctl_request` errors carry no message.
+- **Impact:**
+  - a macOS serial wait returns `EINTR` as an error (S1);
+  - a data race on the passwd record when two panes spawn at once (S2);
+  - inaccurate safety documentation (S2, S3);
+  - a Windows async wait that can busy-loop, or miss its wake-up after a task migrates (S4).
+- **Fix scope:** `filedescriptor/src/unix.rs` and `vendored.md`; `portable-pty/src/**`,
+  `portable-pty/Cargo.toml` (a `nix` feature if needed) and `vendored.md`.
+- **Verification:** threaded and nextest runs of both crates, clippy on all three targets,
+  the suite, and `nix build .#freminal` (N5).
+- **Scheduling:** this task, before 198.17.
+- **Done (2026-12-20).** All eleven items:
+  - S1: macOS `select` errors are `Error::Poll`.
+  - S2: `get_shell` and `passwd_home_dir` use `nix::unistd::User::from_uid`, re-entrant,
+    and lose their `unsafe`. `strsignal` is kept, because it gives the user-visible
+    description, and its comment now states the residual risk.
+  - S3: the `pre_exec` comment names the libc fork-handler reliance.
+  - S4: a shared `ProcessWaiter`. Every poll registers its waker before the exit check, and
+    a failed wait is recorded and reported instead of respawning. It runs only on Windows;
+    it is tested by 198.C10 R1 on the Windows CI job.
+  - N1–N4, N6, N7 fixed. N5: the Nix package sets `doCheck = false`, so no `sh` is needed
+    there.
+
+#### 198.C9 — Windows async wait pends forever after an exit `is_complete` cannot see
+
+- **Surface:** `portable-pty/src/win/mod.rs`, `is_complete` together with the 198.C8 waiter
+  (third review pass).
+- **Impact:** a process that exits with code 259 (`STILL_ACTIVE`), or a failed
+  `GetExitCodeProcess`, makes `is_complete` report "running". Before 198.C8 that was a
+  possible hang; with no respawn it is a certain one: the waiter has finished, no failure
+  is recorded, and nothing wakes the task again.
+- **Fix scope:** that file. The waiter records that the wait observed the exit; `poll` then
+  returns `Ready` with exit code 259 when `GetExitCodeProcess` reports 259, and `Ready(Err)`
+  when it fails. `vendored.md` note.
+- **Verification:** Windows clippy (`--all-targets`), `check-windows`, the suite. Runs only on
+  Windows CI.
+- **Scheduling:** this task, before 198.17.
+- **Done (2026-12-20).** The waiter records a `WaitOutcome` (`Pending` / `Exited` / `Failed`).
+  On `Exited`, `poll` reads the exit code directly, so code 259 completes; a failed read is
+  `Ready(Err)`. `query_exit_code` is shared with `is_complete`, whose behaviour is unchanged.
+  Windows clippy is clean on every feature set.
+
+#### 198.C10 — PR #676 review findings (R1–R6) and the vendored bool parameters (R7)
+
+- **Surface:** the CodeRabbit review of PR #676 at `8fe4b38a`, six threads, and one finding
+  of the same class found while checking them.
+  - **R1** (plan, 198.C8 note): the 198.C8/C9 Windows `ProcessWaiter` has no test: a newer
+    waker replacing the stored one, a recorded failure reported without a new waiter, and
+    exit code 259 completing.
+  - **R2** (`filedescriptor/src/lib.rs`): `set_non_blocking(bool)` is a bool parameter on a
+    public signature, against `freminal-state-representation`. The vendored-crates rule holds
+    vendored code to first-party rules.
+  - **R3** (`filedescriptor/src/unix.rs`): no test reaches the `redirect_stdio` rollback taken
+    when clearing close-on-exec fails after `dup2`. That failure cannot be provoked on a
+    descriptor `dup2` has just installed, so the clear step needs a seam.
+  - **R4** (`freminal-common` Windows path tests): the expected bases come from `APPDATA` and
+    `LOCALAPPDATA`. `dirs` resolves Known Folders, so a redirected variable fails a correct
+    path, and a missing one panics before the check.
+  - **R5** (`portable-pty/src/cmdbuilder.rs`, `merge_path_units`): `PATH` is split on every
+    `;`, but `std::env::split_paths`, which `search_path` uses, keeps a `;` inside a quoted
+    entry. Merging `"C:\A;X";"C:\B;X"` drops the second directory as a duplicate fragment.
+    Upstream #8200 has the same split.
+  - **R6** (`cmdbuilder.rs`, `search_path`): `PATHEXT` extensions are tried before the bare
+    name even when the name already ends in one, so `tool.exe` runs `tool.exe.exe` if both
+    exist. `CreateProcessW` appends `.exe` only "if the file name does not contain an
+    extension", and `SearchPathW` adds its extension "only if the specified file name does not
+    end with an extension". Upstream #8284 has the same order. R198.5's reason for
+    extensions-first is extensionless scripts beside `name.cmd`, which this case is not.
+  - **R7** (`cmdbuilder.rs`): `set_controlling_tty(bool)` / `get_controlling_tty() -> bool`
+    and the `EnvEntry::is_from_base_env` field are bools of the same class as R2.
+- **Impact:** R5 and R6 can start the wrong program, or fail to find one, on Windows. R1 and
+  R3 leave new behaviour without a test that fails if it regresses. R2, R4 and R7 are rule
+  and robustness findings.
+- **Fix scope:**
+  - R1: `#[cfg(test)]` tests in `portable-pty/src/win/mod.rs`.
+  - R2: a `BlockingMode` enum in `filedescriptor`, through both platforms.
+  - R3: a private seam taking the close-on-exec step, plus Unix tests.
+  - R4: the Windows tests in `app_state.rs`, `window_state.rs` and `config.rs` take their
+    bases from `dirs`, with production unchanged.
+  - R5: a quote-aware split in `merge_path_units`.
+  - R6: the exact name first when its extension is a `PATHEXT` entry.
+  - R7: named enums in `CommandBuilder`.
+  - `vendored.md` entries for R2, R5, R6 and R7. Both crates ride their branch bumps
+    (`filedescriptor` 0.9.0, `portable-pty` 0.10.0).
+- **Verification:** a regression test for each of R1, R3, R5 and R6. R1, R4 and the Windows
+  half of R6 run only on the Windows CI job; locally they are compiled and linted by
+  `check-windows`. Then the full gates.
+- **Scheduling:** this task, before the PR merges.
+- **Done (2026-12-21).**
+  - R1: five Windows-only tests in `win/mod.rs`: waker replacement, the same waker once, a
+    failure keeping its kind and message, a recorded failure ending the future without a new
+    waiter, and exit code 259 completing (it times out without 198.C9).
+  - R2: `filedescriptor::BlockingMode` (`vendored.md` 18).
+  - R3: `redirect_stdio_with` takes the close-on-exec step. Two stdin-only tests; removing the
+    rollback fails the first.
+  - R4: expected bases from `dirs::data_dir()` and `dirs::data_local_dir()`.
+  - R5: quote-aware `split_path_units`; entries compared without quotes (`vendored.md` 27).
+  - R6: `has_pathext_extension` puts the exact name first (`vendored.md` 28). The Windows
+    test has a competing `grunt.cmd.exe`.
+  - R7: `portable_pty::ControllingTty` and the private `EnvSource` (`vendored.md` 29).
+  - Gates green, including `check-windows`, `check-macos` and `fuzz-replay`. R1, R4 and the
+    Windows half of R5 and R6 run on the Windows CI job only.
+
+#### 198.C11 — Second PR #676 review (R8–R10)
+
+- **Surface:** the CodeRabbit review of PR #676 at `e15501b0`, three threads on 198.C10's
+  changes.
+  - **R8** (`cmdbuilder.rs`, `merge_path_units`): an entry is emitted verbatim, so an
+    inherited `"C:\Tools`, whose quote never closes, absorbs the `;` before the next merged
+    entry. Windows `split_paths` then yields one directory, `C:\Tools;D:\Apps`.
+  - **R9** (`cmdbuilder.rs`, `search_path`): when the name ends in a `PATHEXT` extension, a
+    miss on the exact name still falls through to the appended extensions, so `C:\A\tool.exe.exe`
+    wins over `C:\B\tool.exe`. `CreateProcessW` and `SearchPathW` never extend such a name.
+  - **R10** (`portable-pty/vendored.md` item 21): it still describes extensions-first for every
+    name.
+- **Impact:** R8 and R9 can start the wrong program, or fail to find one, on Windows. R10 is
+  a stale record.
+- **Fix scope:**
+  - R8: emit each entry in the form `std::env::join_paths` produces on Windows. That is the
+    directory `split_paths` reads from the entry (quotes removed: a path cannot contain `"`),
+    quoted only when it contains `;`. Each input is still split on its own, so an unterminated
+    quote ends with its own input string, exactly as `split_paths` reads that string.
+  - R9: the names tried in one directory become a pure helper: only the exact name when it
+    ends in a `PATHEXT` extension, otherwise the appended extensions and then the name.
+    `search_path` walks the directories with it.
+  - R10: item 21 points to item 28.
+  - `vendored.md` items 27 and 28 are amended to match. The branch bump covers this.
+- **Verification:**
+  - A round-trip test: the directories read back from the merged value equal the
+    de-duplicated directories of the inputs, including an unterminated quote. It runs through
+    `split_paths` on Windows and through the crate's splitter everywhere.
+  - Helper tests for the per-directory names.
+  - A two-directory Windows `search_path` test.
+  - Each new test fails on `e15501b0`. Then the full gates.
+- **Scheduling:** this task, before the PR merges.
+- **Done (2026-12-21).**
+  - R8: `merge_path_units` emits the `join_paths` form. Tests:
+    `merged_path_reads_back_as_the_deduplicated_input_directories` (six cases),
+    `an_unterminated_quote_does_not_swallow_the_next_input`,
+    `only_a_directory_with_a_semicolon_is_quoted`, and on Windows
+    `an_unterminated_quote_stays_two_directories_for_split_paths`.
+  - R9: `names_to_try` gives the names tried per directory. Tests:
+    `a_name_ending_in_a_pathext_entry_is_tried_only_as_written`, and on Windows
+    `search_path_never_extends_a_name_that_ends_in_a_pathext_entry` (two directories).
+  - R10: `vendored.md` items 21, 27 and 28 rewritten. The over-long lines in both
+    `vendored.md` files were rewrapped at the same time.
+  - The Linux tests failed against the `e15501b0` function bodies; the Windows-only tests run
+    on the Windows CI job. Gates green.

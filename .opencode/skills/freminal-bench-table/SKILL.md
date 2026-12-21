@@ -333,6 +333,22 @@ no wire form for a Windows path):
 | `rsync_delta_generate/4MiB` | A receive session fed the client's signature producing the delta of the local file              |
 | `chunk_parse/4096`          | One 4096-byte data packet parsed and written to a live session (per-iteration setup is untimed) |
 
+## filedescriptor/benches/pipe_io.rs
+
+The PTY thread's reads and writes go through the vendored `filedescriptor`
+crate's `Read` / `Write` implementations (`portable-pty` hands the master side
+out as a `FileDescriptor`). The group times that layer alone over an anonymous
+pipe, so a change to the crate's I/O path (the length conversions, the error
+handling, a `libc` or `windows-sys` upgrade) is measured without a PTY or a
+child process. One chunk is written and drained at a time so the loop fits
+every platform's default pipe buffer (about 4 KiB on Windows). No other
+benchmark reaches this crate. Run it with
+`cargo bench -p filedescriptor pipe_io`.
+
+| Group ID  | ID                | What it isolates                                                               |
+| --------- | ----------------- | ------------------------------------------------------------------------------ |
+| `pipe_io` | `write_read_4x4k` | One 4 KiB `write_all` then the `read_exact` that drains it, four times per run |
+
 ## Gate rules in this repo
 
 The generic regression threshold lives in `performance-benchmarks`; the gate actually run in

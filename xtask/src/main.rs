@@ -655,14 +655,13 @@ fn check_msrv() -> Result<()> {
 
 /// The package selection of every lint and test gate ([`check`],
 /// [`lint_clippy`], [`fix_clippy`], [`check_windows`], [`test_libs`],
-/// [`test_docs`] and [`test_default_features`]): the whole workspace except
-/// the vendored `portable-pty`.
+/// [`test_docs`] and [`test_default_features`]): the whole workspace.
 ///
-/// The workspace's `default-members` leave out `freminal-windowing` and
-/// `xtask`, so a bare `cargo clippy` / `cargo test` never covered them.
-/// `portable-pty` is a vendored third-party crate with its own lint and test
-/// baseline and stays excluded.
-const LINT_PACKAGE_SCOPE: [&str; 3] = ["--workspace", "--exclude", "portable-pty"];
+/// The workspace's `default-members` leave out `freminal-windowing`, `xtask`
+/// and the vendored `portable-pty`, so a bare `cargo clippy` / `cargo test`
+/// never covered them. Vendored crates are held to the workspace lints like
+/// every other member, so they are linted and tested here too.
+const LINT_PACKAGE_SCOPE: [&str; 1] = ["--workspace"];
 
 /// Run clippy for the `x86_64-pc-windows-gnu` target with warnings denied.
 ///
@@ -817,8 +816,8 @@ fn lint() -> Result<()> {
     lint_markdown()
 }
 
-/// Run clippy on the project: every workspace package except the vendored
-/// `portable-pty` ([`LINT_PACKAGE_SCOPE`]), warnings denied.
+/// Run clippy on the project: every workspace package
+/// ([`LINT_PACKAGE_SCOPE`]), warnings denied.
 fn lint_clippy() -> Result<()> {
     let mut args = vec!["clippy"];
     args.extend(LINT_PACKAGE_SCOPE);
@@ -926,8 +925,7 @@ fn test() -> Result<()> {
     Ok(())
 }
 
-/// Run doc tests for [`LINT_PACKAGE_SCOPE`] (every workspace package except
-/// the vendored `portable-pty`)
+/// Run doc tests for [`LINT_PACKAGE_SCOPE`] (every workspace package)
 fn test_docs() -> Result<()> {
     let mut args = vec!["test"];
     args.extend(LINT_PACKAGE_SCOPE);
@@ -935,8 +933,7 @@ fn test_docs() -> Result<()> {
     run_cargo(args)
 }
 
-/// Run lib tests for [`LINT_PACKAGE_SCOPE`] (every workspace package except
-/// the vendored `portable-pty`)
+/// Run lib tests for [`LINT_PACKAGE_SCOPE`] (every workspace package)
 ///
 /// The scope is not the workspace's `default-members`: those leave out
 /// `freminal-windowing` and `xtask`, whose tests would then never run in any

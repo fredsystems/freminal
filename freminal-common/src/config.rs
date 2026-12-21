@@ -12,12 +12,12 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::base_dirs::BaseDirs;
 use crate::buffer_states::modes::theme::ColorScheme;
 use crate::config_write::{ConfigContents, write_config_file};
 use crate::keybindings::{BindingMap, KeyAction, KeyCombo};
 use crate::term_name::{TermPlatform, validate_term_name};
 use crate::themes;
-use directories::BaseDirs;
 
 // ---------------------------------------------------------------------------------------------
 //  Top-level Config Structure
@@ -2890,6 +2890,129 @@ pub fn log_dir() -> Option<PathBuf> {
     }
 
     None
+}
+
+/// Process-environment helpers shared by every test module that mutates
+/// `HOME`, `XDG_*` or the shell-integration variables.
+#[cfg(test)]
+pub(crate) mod test_env {
+    use std::ffi::OsString;
+    use std::sync::Mutex;
+
+    /// Serializes every test that mutates process-wide environment variables
+    /// consulted by the directory functions (`HOME`, `XDG_*_HOME`,
+    /// `FREMINAL_RESOURCES_DIR`, `XDG_DATA_DIRS`).  It is the only such lock,
+    /// so lock order cannot deadlock.  `PoisonError` is ignored: a panicking
+    /// test poisons the lock but its guards still restore the variables on
+    /// unwind.
+    pub static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Takes [`ENV_LOCK`], ignoring poisoning.
+    #[cfg(unix)]
+    pub fn lock_env() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// RAII guard that sets (or removes) an env var on creation and restores
+    /// the previous value on drop, even if the test panics.  Hold
+    /// [`ENV_LOCK`] while it is alive.
+    pub struct EnvVarGuard {
+        key: &'static str,
+        prev: Option<OsString>,
+    }
+
+    impl EnvVarGuard {
+        pub fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+            let prev = std::env::var_os(key);
+            // SAFETY: test code; concurrent mutation is serialized via `ENV_LOCK`.
+            unsafe {
+                std::env::set_var(key, value);
+            }
+            Self { key, prev }
+        }
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        pub fn remove(key: &'static str) -> Self {
+            let prev = std::env::var_os(key);
+            // SAFETY: test code; concurrent mutation is serialized via `ENV_LOCK`.
+            unsafe {
+                std::env::remove_var(key);
+            }
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            // SAFETY: test code; concurrent mutation is serialized via `ENV_LOCK`.
+            unsafe {
+                if let Some(ref v) = self.prev {
+                    std::env::set_var(self.key, v);
+                } else {
+                    std::env::remove_var(self.key);
+                }
+            }
+        }
+    }
+
+    /// Runs `f` with `HOME` pointing at a fresh absolute temp directory and
+    /// clearing the `XDG_*_HOME` variables on Linux/BSD so nothing resolves outside it,
+    /// and holding [`ENV_LOCK`] for the duration.  Other variables are left as they are.
+    #[cfg(unix)]
+    pub fn with_home<R>(f: impl FnOnce(&std::path::Path) -> R) -> R {
+        let _lock = lock_env();
+        let dir = crate::test_temp::tempdir().expect("failed to create temp home");
+        let home = dir.path().to_path_buf();
+        let _g_home = EnvVarGuard::set("HOME", &home);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let _g_xdg =
+            ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"].map(EnvVarGuard::remove);
+        f(&home)
+    }
+
+    /// How an `XDG_*_HOME` variable is presented to the code under test.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[derive(Debug, Clone, Copy)]
+    pub enum XdgCase {
+        /// Set to an absolute path outside `HOME`.
+        Absolute,
+        /// Not set at all.
+        Unset,
+        /// Set to a relative path, which the XDG spec says to ignore.
+        Relative,
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    impl XdgCase {
+        pub const ALL: [Self; 3] = [Self::Absolute, Self::Unset, Self::Relative];
+    }
+
+    /// Runs `f(home, base)` where `base` is the base directory the code under
+    /// test must resolve for `var` in the given case: the variable's own
+    /// value when absolute, otherwise `home.join(default_under_home)`.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub fn with_xdg_base<R>(
+        var: &'static str,
+        default_under_home: &str,
+        case: XdgCase,
+        f: impl FnOnce(&std::path::Path, &std::path::Path) -> R,
+    ) -> R {
+        with_home(|home| {
+            let xdg_dir = crate::test_temp::tempdir().expect("failed to create temp xdg dir");
+            let default_base: std::path::PathBuf = home.join(default_under_home);
+            let (_guard, base) = match case {
+                XdgCase::Absolute => (
+                    EnvVarGuard::set(var, xdg_dir.path()),
+                    xdg_dir.path().to_path_buf(),
+                ),
+                XdgCase::Unset => (EnvVarGuard::remove(var), default_base),
+                XdgCase::Relative => (EnvVarGuard::set(var, "relative/xdg"), default_base),
+            };
+            f(home, &base)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -6223,46 +6346,7 @@ path = "/tmp/my.frag"
         );
     }
 
-    /// RAII guard that sets an env var on creation and restores the previous
-    /// value (or removes it) on drop — even if the test panics.
-    struct EnvVarGuard {
-        key: &'static str,
-        prev: Option<std::ffi::OsString>,
-    }
-
-    impl EnvVarGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let prev = std::env::var_os(key);
-            // SAFETY: test code — concurrent mutation of this env var
-            // across tests is serialized via `ENV_LOCK`.
-            unsafe {
-                std::env::set_var(key, value);
-            }
-            Self { key, prev }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            unsafe {
-                if let Some(ref v) = self.prev {
-                    std::env::set_var(self.key, v);
-                } else {
-                    std::env::remove_var(self.key);
-                }
-            }
-        }
-    }
-
-    /// Serializes tests that mutate process-wide env vars consulted by
-    /// [`shell_integration_dir`] (`FREMINAL_RESOURCES_DIR`,
-    /// `XDG_DATA_DIRS`).  Without this lock, two such tests running on
-    /// concurrent harness threads would observe each other's mutations
-    /// and flake non-deterministically.  `PoisonError` is intentionally
-    /// ignored: a panicking test poisons the lock but the underlying
-    /// guards still restore the env vars on unwind, so subsequent tests
-    /// can safely proceed.
-    static SHELL_INTEGRATION_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use super::test_env::{ENV_LOCK as SHELL_INTEGRATION_ENV_LOCK, EnvVarGuard};
 
     /// Candidates whose system and user files are `system` and `user`, and
     /// whose `FREMINAL_CONFIG` names `freminal_config`.
@@ -6355,11 +6439,28 @@ path = "/tmp/my.frag"
     #[test]
     fn shell_integration_dir_is_some_on_supported_platforms() {
         // Serialize against the other env-var-touching tests below so
-        // none of us observes a sibling test's transient mutations.
-        let _lock = SHELL_INTEGRATION_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // none of us observes a sibling test's transient mutations.  On
+        // Unix the fallback is resolved inside a throwaway `HOME` so the
+        // developer's real home directory is never touched.
+        #[cfg(unix)]
+        super::test_env::with_home(|_home| assert_shell_integration_fallback_is_user_writable());
+        // On Windows the per-user directory comes from the known-folder API,
+        // which ignores environment variables, so there is no way to redirect
+        // it to a throwaway directory: the resolver creates
+        // `%APPDATA%\Freminal\shell-integration` in the real profile. That is
+        // accepted because the Windows CI runners are ephemeral.
+        #[cfg(not(unix))]
+        {
+            let _lock = SHELL_INTEGRATION_ENV_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert_shell_integration_fallback_is_user_writable();
+        }
+    }
 
+    /// Resolves the per-user fallback with both packaging overrides cleared and
+    /// checks its last two path components.  The caller holds the env lock.
+    fn assert_shell_integration_fallback_is_user_writable() {
         // Clear both packaging-related overrides so the resolver is
         // guaranteed to fall through to the per-user data dir (variant 3).
         // The empty-string guards still restore whatever the CI host had
@@ -6633,5 +6734,136 @@ mod schema_tests {
         assert!(problems.is_empty(), "{problems:#?}");
         assert!(enums >= 13, "the walk found only {enums} enums");
         assert!(values >= 40, "the walk found only {values} enum values");
+    }
+}
+
+/// The exact paths the per-user directory functions resolve on each platform.
+#[cfg(test)]
+mod platform_directory_tests {
+    use super::test_env::EnvVarGuard;
+    use super::*;
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    mod xdg {
+        use super::super::test_env::{XdgCase, with_xdg_base};
+        use super::*;
+
+        #[test]
+        fn user_config_path_follows_an_absolute_xdg_config_home_else_the_home_default() {
+            for case in XdgCase::ALL {
+                with_xdg_base("XDG_CONFIG_HOME", ".config", case, |_home, base| {
+                    assert_eq!(
+                        user_config_path(),
+                        Some(base.join("freminal").join("config.toml")),
+                        "{case:?}"
+                    );
+                });
+            }
+        }
+
+        #[test]
+        fn recording_library_dir_follows_an_absolute_xdg_config_home_else_the_home_default() {
+            for case in XdgCase::ALL {
+                with_xdg_base("XDG_CONFIG_HOME", ".config", case, |_home, base| {
+                    assert_eq!(
+                        recording_library_dir(),
+                        Some(base.join("freminal").join("recordings")),
+                        "{case:?}"
+                    );
+                });
+            }
+        }
+
+        #[test]
+        fn layout_library_dir_follows_an_absolute_xdg_config_home_else_the_home_default() {
+            for case in XdgCase::ALL {
+                with_xdg_base("XDG_CONFIG_HOME", ".config", case, |_home, base| {
+                    assert_eq!(
+                        layout_library_dir(),
+                        Some(base.join("freminal").join("layouts")),
+                        "{case:?}"
+                    );
+                });
+            }
+        }
+
+        #[test]
+        fn shell_integration_dir_fallback_follows_xdg_config_home_else_the_home_default() {
+            for case in XdgCase::ALL {
+                with_xdg_base("XDG_CONFIG_HOME", ".config", case, |_home, base| {
+                    let _g_res = EnvVarGuard::set("FREMINAL_RESOURCES_DIR", "");
+                    let _g_xdg = EnvVarGuard::set("XDG_DATA_DIRS", "");
+                    assert_eq!(
+                        shell_integration_dir(),
+                        Some(ShellIntegrationDir::UserWritable(
+                            base.join("freminal").join("shell-integration")
+                        )),
+                        "{case:?}"
+                    );
+                });
+            }
+        }
+
+        #[test]
+        fn log_dir_follows_an_absolute_xdg_state_home_else_the_home_default() {
+            for case in XdgCase::ALL {
+                with_xdg_base("XDG_STATE_HOME", ".local/state", case, |_home, base| {
+                    assert_eq!(log_dir(), Some(base.join("freminal")), "{case:?}");
+                });
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn directories_resolve_under_library_in_home() {
+        super::test_env::with_home(|home| {
+            let support = home.join("Library/Application Support/Freminal");
+            assert_eq!(user_config_path(), Some(support.join("config.toml")));
+            assert_eq!(recording_library_dir(), Some(support.join("recordings")));
+            assert_eq!(layout_library_dir(), Some(support.join("layouts")));
+            assert_eq!(log_dir(), Some(home.join("Library/Logs/Freminal")));
+
+            let _g_res = EnvVarGuard::set("FREMINAL_RESOURCES_DIR", "");
+            let _g_xdg = EnvVarGuard::set("XDG_DATA_DIRS", "");
+            assert_eq!(
+                shell_integration_dir(),
+                Some(ShellIntegrationDir::UserWritable(
+                    support.join("shell-integration")
+                ))
+            );
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn directories_resolve_under_the_known_folders() {
+        // Known folders ignore environment variables, so this test cannot be
+        // redirected to a throwaway profile; resolving the shell-integration
+        // directory below creates `%APPDATA%\Freminal\shell-integration` in
+        // the real profile. That is accepted because the Windows CI runners
+        // are ephemeral.
+        let _lock = super::test_env::ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The expected bases come from `dirs`, which asks the Known Folder
+        // API as the production paths do; `%APPDATA%` and `%LOCALAPPDATA%`
+        // can be redirected independently of the folders.
+        let roaming = dirs::data_dir().expect("the roaming known folder resolves");
+        let local = dirs::data_local_dir().expect("the local known folder resolves");
+        let freminal = roaming.join("Freminal");
+
+        assert_eq!(user_config_path(), Some(freminal.join("config.toml")));
+        assert_eq!(recording_library_dir(), Some(freminal.join("recordings")));
+        assert_eq!(layout_library_dir(), Some(freminal.join("layouts")));
+        assert_eq!(log_dir(), Some(local.join("Freminal").join("logs")));
+
+        let _g_res = EnvVarGuard::set("FREMINAL_RESOURCES_DIR", "");
+        assert_eq!(
+            shell_integration_dir(),
+            Some(ShellIntegrationDir::UserWritable(
+                freminal.join("shell-integration")
+            ))
+        );
     }
 }

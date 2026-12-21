@@ -27,7 +27,7 @@ and plan document maintenance rules.
 | v0.13.0 | Kitty: Foundations & Safety              | `PLAN_VERSION_130_0.md`, `PLAN_VERSION_130_0_b.md`                    | 126–132, 138–140, 147–151                           | Complete    |
 | v0.13.1 | Kitty: Shipped-Protocol Conformance      | `PLAN_VERSION_130_1.md`                                               | 134–137, 152–159                                    | Complete    |
 | v0.13.2 | Clipboard, Changelog & Website           | `PLAN_VERSION_130_2.md`                                               | 19, 97, 160–179, 182–184                            | Complete    |
-| v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | `PLAN_VERSION_130_3.md`                                               | 102–104, 133, 141, 146, 185–188, 195, 197, 205      | In progress |
+| v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | `PLAN_VERSION_130_3.md`                                               | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 205 | In progress |
 | v0.13.4 | Kitty: Drag & Drop                       | `PLAN_VERSION_130_4.md`                                               | 105, 142–145, 180, 181, 189–194, 196, 199–203, 207  | Planned     |
 | v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96                                           | Stub        |
 | v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86                                                  | Stub        |
@@ -300,9 +300,10 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 192 | Kitty 1.0 Small Additions (TENTATIVE)       | `PLAN_VERSION_130_4.md` (Task 192)            | Tentative   | kitty 1.0; Tasks 105, 135     |
 | 193 | Cluster and Block-Text Table Reclamation    | `PLAN_VERSION_130_4.md` (Task 193)            | Stub        | Task 104                      |
 | 194 | Pending-Wrap Cursor State                   | `PLAN_VERSION_130_4.md` (Task 194)            | Stub        | Task 104                      |
-| 195 | v0.13.3 Fuzz Coverage                       | `PLAN_VERSION_130_3.md` (Task 195)            | In progress | Tasks 102, 104, 146           |
+| 195 | v0.13.3 Fuzz Coverage                       | `PLAN_VERSION_130_3.md` (Task 195)            | Complete    | Tasks 102, 104, 146           |
 | 196 | OSC Parser Bulk Terminator Scan             | `PLAN_VERSION_130_4.md` (Task 196)            | Stub        | Task 102                      |
 | 197 | Pane Close Submits Typed Input              | `PLAN_VERSION_130_3.md` (Task 197)            | Complete    | None                          |
+| 198 | Abandoned Deps & Vendored-Crate Hygiene     | `PLAN_VERSION_130_3.md` (Task 198)            | In progress | None                          |
 | 199 | Wakeable PTY Reader                         | `PLAN_VERSION_130_4.md` (Task 199)            | Stub        | Task 197                      |
 | 200 | SGR Decoration Completion                   | `PLAN_VERSION_130_4.md` (Task 200)            | Stub        | Tasks 104, 140                |
 | 201 | Program-Status Attention                    | `PLAN_VERSION_130_4.md` (Task 201)            | Stub        | Tasks 76, 186                 |
@@ -981,7 +982,8 @@ Update this section as tasks complete:
 | 102  | 2026-12-19 | 2026-12-20 | 102.1-102.22, C1-C68 (C35 to 196, C42 to 199, C65 declined); merged via PR #673 (`8c39d9de`)       |
 | 146  | 2026-12-19 | 2026-12-20 | 146.1-146.21, C1-C13; merged via PR #667 (`c4a1a6e3`)                                              |
 | 197  | 2026-12-20 | 2026-12-20 | 197.1-197.8, C1-C5; merged via PR #672 (`aefa0094`)                                                |
-| 195  | 2026-12-20 |            | Activated 2026-12-20 (maintainer request); 104 and 102 merged, so all targets proceed              |
+| 195  | 2026-12-20 | 2026-12-21 | 195.1-195.17, C1-C12 (C6 to 207, C9 to 194); merged via PR #675 (`1dc3d719`)                       |
+| 198  | 2026-12-20 |            | Activated 2026-12-20 from the abandoned-dependency audit; own PR against main                      |
 
 ---
 
@@ -998,7 +1000,7 @@ Update this section as tasks complete:
 - `Documents/PLAN_VERSION_130_0_b.md` — v0.13.0 tasks 138–140, 147–151 (complete)
 - `Documents/PLAN_VERSION_130_1.md` — v0.13.1 tasks (134–137, 152–159)
 - `Documents/PLAN_VERSION_130_2.md` — v0.13.2 "Clipboard, Changelog & Website" (97, 160–179, 182–184; Task 19 phases A and C)
-- `Documents/PLAN_VERSION_130_3.md` — v0.13.3 (141, 103, 133, 185 activated 2026-12-17; 186–188 on 2026-12-18; 102, 104, 146 decomposed 2026-12-18; 197 added 2026-12-20; 195 and 205 added 2026-12-20)
+- `Documents/PLAN_VERSION_130_3.md` — v0.13.3 (141, 103, 133, 185 activated 2026-12-17; 186–188 on 2026-12-18; 102, 104, 146 decomposed 2026-12-18; 197 added 2026-12-20; 195 and 205 added 2026-12-20; 198 added 2026-12-20)
 - `Documents/PLAN_VERSION_130_4.md` — v0.13.4 stubs (105, 142–145, 180, 181, 189, 193, 194, 196, 199–203, 207; kitty 1.0 watch 190–192)
 - `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (stubs, Tasks 78–83, 96)
 - `Documents/PLAN_VERSION_150.md` — v0.15.0 "Remote" (stub, Task 86)

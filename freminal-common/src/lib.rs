@@ -35,6 +35,7 @@ pub mod app_state;
 /// CLI argument types.
 pub mod args;
 pub mod base64;
+mod base_dirs;
 /// Terminal cell state types: format, cursor, colors, SGR, modes, and output.
 pub mod buffer_states;
 pub mod colors;
