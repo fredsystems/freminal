@@ -24,6 +24,7 @@ pub mod consent;
 pub mod cursor;
 /// Error types for terminal cell and character operations.
 pub mod error;
+pub mod file_transfer;
 /// Font weight, decoration, and blink-state types.
 pub mod fonts;
 /// `FormatTag` — a half-open `[start, end)` range with its associated format.
@@ -41,6 +42,8 @@ pub mod mode;
 pub mod modes;
 /// Typed commands of the kitty multiple-cursors protocol.
 pub mod multi_cursor;
+/// `MulticellSpan` — one row's slice of a text sizing block, as a snapshot carries it.
+pub mod multicell_span;
 /// OSC parameter types and inline-image data.
 pub mod osc;
 pub mod osc99_notification;
@@ -59,6 +62,8 @@ pub mod tchar;
 pub mod terminal_output;
 /// `TerminalSections` — a scrollback/visible pair of slices.
 pub mod terminal_sections;
+/// Typed values of the kitty text sizing protocol (OSC 66).
+pub mod text_sizing;
 /// Unicode width tables and the cell-level Unicode decisions built on them.
 pub mod unicode_cells;
 /// Unicode virtual placement helpers for the Kitty graphics protocol.

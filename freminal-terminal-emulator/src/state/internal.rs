@@ -52,8 +52,10 @@ use crate::{
 
 use conv2::ValueFrom;
 
+use super::deferred_outputs::{DeferredOutputs, Pending, ResumedOutput};
 use crate::terminal_handler::{
-    CommandBlockClosure, InputReportingReset, TerminalHandler as NewHandler,
+    BatchAttention, CommandBlockClosure, InputHold, InputReportingReset, PacedProgress,
+    PumpTrigger, TerminalHandler as NewHandler,
 };
 
 /// Deepest tmux DCS passthrough nesting `TerminalState` will process.
@@ -91,6 +93,10 @@ pub struct TerminalState {
     /// LNM as it was when VT52 mode was entered; `None` in ANSI mode. RIS
     /// drops it.
     vt52_saved_input_modes: Option<Vt52SavedInputModes>,
+
+    /// Output read while a file-transfer packet is partly applied, to be acted
+    /// on once it is done.
+    deferred: DeferredOutputs,
 
     /// The `freminal-buffer` implementation — the sole source of truth for
     /// terminal content, cursor position, and format state.
@@ -204,6 +210,7 @@ impl TerminalState {
             leftover_data: None,
             window_commands: Vec::new(),
             vt52_saved_input_modes: None,
+            deferred: DeferredOutputs::default(),
             handler,
         }
     }
@@ -678,6 +685,40 @@ impl TerminalState {
         }
     }
 
+    /// Parse `bytes` and act on what they hold, in pieces each ending at a
+    /// `DCS tmux;` wrapper, so a mode change inside a wrapper's payload governs
+    /// the bytes after it, as it does when the read ends at the wrapper.
+    ///
+    /// While a file-transfer packet is partly applied, or output is waiting
+    /// behind one, the bytes are kept unparsed: what they mean can depend on
+    /// the modes that the waiting output has yet to set, so they are parsed
+    /// only when it has been acted on (see [`Self::resume_deferred_outputs`]).
+    fn parse_and_process(&mut self, bytes: &[u8]) {
+        let mut rest = bytes;
+        loop {
+            if !self.deferred.is_empty() || self.handler.file_transfer_hold() == InputHold::Held {
+                self.deferred.push_raw(rest);
+                return;
+            }
+            let entry_modes = ReplayModes {
+                vt52_mode: self.parser.vt52_mode,
+                s8c1t_mode: self.parser.s8c1t_mode,
+            };
+            let (parsed, consumed) = self.parser.push_through_tmux_passthrough(rest);
+
+            // Outputs can carry whole DCS/APC/OSC payloads (clipboard text,
+            // titles, notification bodies), so only their count is logged.
+            trace!(outputs = parsed.len(), "parsed terminal outputs");
+
+            self.process_parsed_outputs(&parsed, entry_modes);
+
+            let Some(remaining) = rest.get(consumed..).filter(|r| !r.is_empty()) else {
+                return;
+            };
+            rest = remaining;
+        }
+    }
+
     /// Apply one parsed batch in event order.
     ///
     /// Each output is applied to the handler, then to the `TerminalState`-owned
@@ -699,11 +740,109 @@ impl TerminalState {
     /// is written back to the parser so a mode change that arrived inside a
     /// tmux passthrough payload (which the outer parser never emitted) also
     /// governs the following reads.
+    ///
+    /// A packet that an output in this batch leaves partly applied keeps back
+    /// the outputs after it, in order, until it is done (see
+    /// [`Self::resume_deferred_outputs`]); the modes are then not written back
+    /// yet.
     fn process_parsed_outputs(&mut self, parsed: &[TerminalOutput], entry_modes: ReplayModes) {
         let mut wire_modes = entry_modes;
-        self.process_outputs_at_depth(parsed, 0, &mut wire_modes);
+        let mut suspended = Vec::new();
+        let _ = self.process_outputs_at_depth(parsed, 0, &mut wire_modes, &mut suspended);
+        if !suspended.is_empty() {
+            // The parser keeps the modes of the bytes it has read; the modes
+            // in force here are written back once the rest has been applied.
+            self.deferred.restore(suspended, wire_modes);
+            return;
+        }
         self.parser.vt52_mode = wire_modes.vt52_mode;
         self.parser.s8c1t_mode = wire_modes.s8c1t_mode;
+    }
+
+    /// Write as many paced chunks as the reply queue has room for, give a
+    /// partly applied file-transfer packet its next step, and act on the
+    /// output that waited behind it once it is done.
+    pub fn pump_paced_replies(&mut self, trigger: PumpTrigger) -> PacedProgress {
+        let progress = self.handler.pump_paced_replies(trigger);
+        self.resume_deferred_outputs();
+        progress
+    }
+
+    /// Whether output is waiting for a file-transfer packet to be applied.
+    #[must_use]
+    pub(crate) const fn has_deferred_outputs(&self) -> bool {
+        !self.deferred.is_empty()
+    }
+
+    /// Act, in order, on the output that waited for a file-transfer packet, if
+    /// the packet is done. Stops again, with the rest still waiting, if one of
+    /// them leaves another packet partly applied. Notes that output was acted
+    /// on, for [`Self::take_resumed_output`].
+    ///
+    /// The bytes that were read while waiting are parsed only after the
+    /// outputs before them are applied, so they are read under the modes those
+    /// outputs left the parser in.
+    pub(crate) fn resume_deferred_outputs(&mut self) {
+        if self.deferred.is_empty() || self.handler.file_transfer_hold() == InputHold::Held {
+            return;
+        }
+        let (items, mut wire_modes) = self.deferred.take();
+        if !items.is_empty() {
+            let mut suspended = Vec::new();
+            let mut items = items.into_iter();
+            for item in items.by_ref() {
+                let hold = match item {
+                    Pending::Outputs { outputs, depth } => self.process_outputs_at_depth(
+                        &outputs,
+                        depth,
+                        &mut wire_modes,
+                        &mut suspended,
+                    ),
+                    Pending::Payload { bytes, depth } => {
+                        self.process_payload_bytes(&bytes, depth, &mut wire_modes, &mut suspended)
+                    }
+                };
+                if hold == InputHold::Held {
+                    break;
+                }
+            }
+            suspended.extend(items);
+            if suspended.is_empty() {
+                self.parser.vt52_mode = wire_modes.vt52_mode;
+                self.parser.s8c1t_mode = wire_modes.s8c1t_mode;
+            } else {
+                self.deferred.restore(suspended, wire_modes);
+            }
+        }
+        if !self.deferred.has_outputs() {
+            let raw = self.deferred.take_raw();
+            self.parse_and_process(&raw);
+        }
+        self.window_commands
+            .extend(self.handler.take_window_commands());
+        self.deferred.note_resumed();
+    }
+
+    /// End file transfer for a program that has ended, and act on all the
+    /// output that waited behind a partly applied packet, now.
+    ///
+    /// The held file fails and every session ends (staged files are deleted,
+    /// prompts withdrawn; no new replies are sent, and replies already queued
+    /// drain to the closed PTY), and OSC 5113 is ignored from here on. With
+    /// nothing able to hold, one pass acts on the waiting outputs in order and
+    /// then parses the bytes that waited, so what the program printed last
+    /// reaches the screen and the waiting work is emptied. Safe to call again:
+    /// later calls find nothing to do.
+    pub(crate) fn finish_deferred_work(&mut self) {
+        self.handler.end_file_transfers_exited();
+        self.resume_deferred_outputs();
+        self.window_commands
+            .extend(self.handler.take_window_commands());
+    }
+
+    /// Whether output that had waited was acted on since this was last asked.
+    pub(crate) const fn take_resumed_output(&mut self) -> ResumedOutput {
+        self.deferred.take_resumed()
     }
 
     /// Apply `outputs` in event order at tmux nesting `depth`.
@@ -723,13 +862,20 @@ impl TerminalState {
     /// parser's end-of-read mode): a payload is a complete sequence, so it
     /// must neither splice into nor leave residue in whatever sequence the
     /// outer parser is part-way through.
+    ///
+    /// Returns [`InputHold::Held`] when a file-transfer command, here or in a
+    /// tmux payload one of the outputs carried, left a packet partly applied.
+    /// The work after it is not done: it is added to `suspended`, innermost
+    /// first, for the caller to keep and for [`Self::resume_deferred_outputs`]
+    /// to run, with the wire modes as they stand at that point.
     fn process_outputs_at_depth(
         &mut self,
         outputs: &[TerminalOutput],
         depth: usize,
         wire_modes: &mut ReplayModes,
-    ) {
-        for output in outputs {
+        suspended: &mut Vec<Pending>,
+    ) -> InputHold {
+        for (index, output) in outputs.iter().enumerate() {
             self.handler.process_output_in_batch(output);
             self.sync_mode_flags(output);
             if matches!(output, TerminalOutput::ResetDevice) {
@@ -742,17 +888,64 @@ impl TerminalState {
                 &mut wire_modes.vt52_mode,
                 &mut wire_modes.s8c1t_mode,
             );
-            self.process_tmux_passthrough_queue(depth, wire_modes);
+            // Plain output reads this one field and goes on.
+            if self.handler.batch_attention() == BatchAttention::Needed
+                && self.attend_to_batch(depth, wire_modes, suspended) == InputHold::Held
+            {
+                if let Some(rest) = outputs.get(index + 1..).filter(|rest| !rest.is_empty()) {
+                    suspended.push(Pending::Outputs {
+                        outputs: rest.to_vec(),
+                        depth,
+                    });
+                }
+                return InputHold::Held;
+            }
         }
+        InputHold::Flowing
+    }
+
+    /// The work that follows an output the handler flagged: run the tmux
+    /// payloads it queued, then ask whether a file-transfer packet is still
+    /// partly applied. Kept out of line so that plain output never pays for it.
+    ///
+    /// The flag is cleared before the payloads run, so work a payload flags
+    /// for itself is not lost, and set again while a hold is outstanding.
+    #[inline(never)]
+    fn attend_to_batch(
+        &mut self,
+        depth: usize,
+        wire_modes: &mut ReplayModes,
+        suspended: &mut Vec<Pending>,
+    ) -> InputHold {
+        self.handler.clear_batch_attention();
+        let hold = if self.process_tmux_passthrough_queue(depth, wire_modes, suspended)
+            == InputHold::Held
+        {
+            InputHold::Held
+        } else {
+            self.handler.file_transfer_hold()
+        };
+        if hold == InputHold::Held {
+            self.handler.require_batch_attention();
+        }
+        hold
     }
 
     /// Drain the handler's tmux passthrough queue and process each payload
     /// through a fresh parser, one nesting level below `depth`.
     ///
-    /// See [`Self::process_outputs_at_depth`] for the depth semantics.
-    fn process_tmux_passthrough_queue(&mut self, depth: usize, wire_modes: &mut ReplayModes) {
+    /// See [`Self::process_outputs_at_depth`] for the depth semantics and for
+    /// what a hold inside a payload leaves in `suspended`: the rest of that
+    /// payload, then the payloads queued after it.
+    fn process_tmux_passthrough_queue(
+        &mut self,
+        depth: usize,
+        wire_modes: &mut ReplayModes,
+        suspended: &mut Vec<Pending>,
+    ) -> InputHold {
         let queued = self.handler.take_tmux_passthrough_queue();
-        for payload in queued {
+        let mut payloads = queued.into_iter();
+        while let Some(payload) = payloads.next() {
             let payload_depth = depth + 1;
             if payload_depth > MAX_TMUX_PASSTHROUGH_DEPTH {
                 debug!(
@@ -768,19 +961,51 @@ impl TerminalState {
                 }
                 continue;
             }
-            let mut parser = FreminalAnsiParser::new();
-            let mut rest = payload.as_slice();
-            loop {
-                parser.vt52_mode = wire_modes.vt52_mode;
-                parser.s8c1t_mode = wire_modes.s8c1t_mode;
-                let (inner, consumed) = parser.push_through_tmux_passthrough(rest);
-                trace!(outputs = inner.len(), "parsed tmux passthrough outputs");
-                self.process_outputs_at_depth(&inner, payload_depth, wire_modes);
-                let Some(remaining) = rest.get(consumed..).filter(|r| !r.is_empty()) else {
-                    break;
-                };
-                rest = remaining;
+            if self.process_payload_bytes(&payload, payload_depth, wire_modes, suspended)
+                == InputHold::Held
+            {
+                suspended.extend(payloads.map(|bytes| Pending::Payload {
+                    bytes,
+                    depth: payload_depth,
+                }));
+                return InputHold::Held;
             }
+        }
+        InputHold::Flowing
+    }
+
+    /// Parse one tmux payload with a fresh parser seeded with `wire_modes`, and
+    /// process it at nesting `depth`, a piece at a time (each ends at a nested
+    /// wrapper). A hold leaves what is after it in `suspended`.
+    fn process_payload_bytes(
+        &mut self,
+        payload: &[u8],
+        depth: usize,
+        wire_modes: &mut ReplayModes,
+        suspended: &mut Vec<Pending>,
+    ) -> InputHold {
+        let mut parser = FreminalAnsiParser::new();
+        let mut rest = payload;
+        loop {
+            parser.vt52_mode = wire_modes.vt52_mode;
+            parser.s8c1t_mode = wire_modes.s8c1t_mode;
+            let (inner, consumed) = parser.push_through_tmux_passthrough(rest);
+            trace!(outputs = inner.len(), "parsed tmux passthrough outputs");
+            let hold = self.process_outputs_at_depth(&inner, depth, wire_modes, suspended);
+            let remaining = rest.get(consumed..).filter(|r| !r.is_empty());
+            if hold == InputHold::Held {
+                if let Some(remaining) = remaining {
+                    suspended.push(Pending::Payload {
+                        bytes: remaining.to_vec(),
+                        depth,
+                    });
+                }
+                return InputHold::Held;
+            }
+            let Some(remaining) = remaining else {
+                return InputHold::Flowing;
+            };
+            rest = remaining;
         }
     }
 
@@ -950,25 +1175,7 @@ impl TerminalState {
         // The read is parsed in pieces, each ending at a `DCS tmux;` wrapper,
         // so a mode change inside a wrapper's payload governs the bytes after
         // it, as it does when the read ends at the wrapper.
-        let mut rest = incoming.as_slice();
-        loop {
-            let entry_modes = ReplayModes {
-                vt52_mode: self.parser.vt52_mode,
-                s8c1t_mode: self.parser.s8c1t_mode,
-            };
-            let (parsed, consumed) = self.parser.push_through_tmux_passthrough(rest);
-
-            // Outputs can carry whole DCS/APC/OSC payloads (clipboard text,
-            // titles, notification bodies), so only their count is logged.
-            trace!(outputs = parsed.len(), "parsed terminal outputs");
-
-            self.process_parsed_outputs(&parsed, entry_modes);
-
-            let Some(remaining) = rest.get(consumed..).filter(|r| !r.is_empty()) else {
-                break;
-            };
-            rest = remaining;
-        }
+        self.parse_and_process(&incoming);
 
         // Drain window commands queued by the new handler into the shared vec
         // so that the GUI's existing drain loop in handle_window_manipulation
@@ -1989,10 +2196,10 @@ mod payload_free_logs {
     use crate::log_capture::capture;
     use freminal_common::base64;
     use freminal_common::host_capabilities::{
-        ClipboardRead, CommandEndModeReset, HostCapabilities, KittyClipboardSupport,
-        KittyFileTransmission, Osc99ActivationReport, Osc99AutoExpiry, Osc99BodySupport,
-        Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport, Osc99IconSupport,
-        Osc99SoundNames, Osc99Support, Osc99UrgencySupport,
+        ClipboardRead, CommandEndModeReset, FileTransferPolicy, HostCapabilities,
+        KittyClipboardSupport, KittyFileTransmission, Osc99ActivationReport, Osc99AutoExpiry,
+        Osc99BodySupport, Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport,
+        Osc99IconSupport, Osc99SoundNames, Osc99Support, Osc99UrgencySupport,
     };
     use freminal_common::pty_write::PtyWrite;
 
@@ -2047,6 +2254,7 @@ mod payload_free_logs {
                 kitty_file_transmission: KittyFileTransmission::Refused,
                 clipboard_read: ClipboardRead::Denied,
                 command_end_mode_reset: CommandEndModeReset::Disabled,
+                file_transfer: FileTransferPolicy::Refused,
                 kitty_clipboard: KittyClipboardSupport::CONSERVATIVE,
             },
         };

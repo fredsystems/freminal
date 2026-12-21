@@ -8,15 +8,17 @@
 //! What a program in a pane asks permission for, how the request is bounded,
 //! and how the user answered.
 
-use std::fmt;
+use std::fmt::{self, Write};
 use std::ops::RangeInclusive;
+
+use super::file_transfer::MAX_FT_PATH_BYTES;
 
 /// Most requested paths a file-transfer consent request carries; the rest are
 /// counted in [`RequestedPaths::overflow`], not carried.
-pub const MAX_CONSENT_PATHS: usize = 16;
-
-/// Most bytes of one requested path a consent request carries.
-pub const MAX_CONSENT_PATH_BYTES: usize = 256;
+///
+/// A receive session may announce at most this many paths, so in practice
+/// every one is carried and the prompt shows the whole request.
+pub const MAX_CONSENT_PATHS: usize = 1024;
 
 /// Most bytes of the program-supplied name a clipboard consent request carries.
 pub const MAX_CONSENT_NAME_BYTES: usize = 128;
@@ -39,6 +41,46 @@ const FORMAT_CONTROLS: &[RangeInclusive<char>] = &[
 /// Whether `c` is removed from claimed text: a control or format character.
 fn is_unshown(c: char) -> bool {
     c.is_control() || FORMAT_CONTROLS.iter().any(|range| range.contains(&c))
+}
+
+/// Every code point of general category `Cf` (format), `Zl` (line separator)
+/// or `Zp` (paragraph separator) in the vendored Unicode data.
+///
+/// `Cc` is `char::is_control`. A test checks this table against
+/// `DerivedGeneralCategory.txt`, so it cannot drift from the data the width
+/// tables are generated from.
+const INVISIBLE_FORMAT_AND_SEPARATORS: &[RangeInclusive<char>] = &[
+    '\u{00AD}'..='\u{00AD}',
+    '\u{0600}'..='\u{0605}',
+    '\u{061C}'..='\u{061C}',
+    '\u{06DD}'..='\u{06DD}',
+    '\u{070F}'..='\u{070F}',
+    '\u{0890}'..='\u{0891}',
+    '\u{08E2}'..='\u{08E2}',
+    '\u{180E}'..='\u{180E}',
+    '\u{200B}'..='\u{200F}',
+    '\u{2028}'..='\u{2029}',
+    '\u{202A}'..='\u{202E}',
+    '\u{2060}'..='\u{2064}',
+    '\u{2066}'..='\u{206F}',
+    '\u{FEFF}'..='\u{FEFF}',
+    '\u{FFF9}'..='\u{FFFB}',
+    '\u{110BD}'..='\u{110BD}',
+    '\u{110CD}'..='\u{110CD}',
+    '\u{13430}'..='\u{1343F}',
+    '\u{1BCA0}'..='\u{1BCA3}',
+    '\u{1D173}'..='\u{1D17A}',
+    '\u{E0001}'..='\u{E0001}',
+    '\u{E0020}'..='\u{E007F}',
+];
+
+/// Whether a path shows `c` as an escape: a control (`Cc`), format (`Cf`) or
+/// line or paragraph separator (`Zl`, `Zp`) character.
+fn is_escaped_in_path(c: char) -> bool {
+    c.is_control()
+        || INVISIBLE_FORMAT_AND_SEPARATORS
+            .iter()
+            .any(|range| range.contains(&c))
 }
 
 /// Identity of one consent request, allocated by the emulator that asks.
@@ -88,12 +130,6 @@ impl fmt::Debug for ClaimedText {
 }
 
 impl ClaimedText {
-    /// A requested path: sanitised and capped at [`MAX_CONSENT_PATH_BYTES`].
-    #[must_use]
-    pub fn path(raw: &str) -> Self {
-        Self::capped(raw, MAX_CONSENT_PATH_BYTES)
-    }
-
     /// A program-supplied name: sanitised and capped at
     /// [`MAX_CONSENT_NAME_BYTES`].
     #[must_use]
@@ -119,28 +155,200 @@ impl ClaimedText {
     }
 }
 
-/// The paths a receive-direction file-transfer request names, capped in count
-/// and in bytes per path.
+/// Whether a [`ShownPath`] holds the whole path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathFit {
+    /// The escaped path fits in [`MAX_FT_PATH_BYTES`] and is shown whole.
+    Whole,
+    /// It does not fit: the text is its escaped form cut at a character
+    /// boundary and followed by an ellipsis.
+    Cut,
+}
+
+/// A path shown to the user with every control and format character written
+/// out as a visible escape (`\u{202E}`).
+///
+/// A path must not read as a different one that exists. Removing such
+/// characters (as [`ClaimedText`] does for names) would make `a<RLO>b` display
+/// as `ab`, a path that may be a real, different file.
+///
+/// A literal backslash is escaped as `\\`, so a file name that contains the
+/// text `\u{202E}` shows as `\\u{202E}` and can never read the same as a real
+/// U+202E, which shows as `\u{202E}`.
+///
+/// The escaped text is at most [`MAX_FT_PATH_BYTES`] bytes, so a request of
+/// many paths holds a bounded amount. A path whose escaped form is longer is
+/// [`PathFit::Cut`]: the text is the escaped form up to the cap (never inside
+/// a character or an escape) followed by `…`, and the caller must not treat
+/// the path as shown in full.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownPath {
+    text: String,
+    fit: PathFit,
+}
+
+impl ShownPath {
+    /// `raw` with every unshown character escaped as `\u{XXXX}` (uppercase
+    /// hexadecimal, at least four digits) and every backslash as `\\`.
+    #[must_use]
+    pub fn new(raw: &str) -> Self {
+        let mut text = String::new();
+        let mut piece = String::new();
+        for c in raw.chars() {
+            piece.clear();
+            if c == '\\' {
+                piece.push_str("\\\\");
+            } else if is_escaped_in_path(c) {
+                // Writing to a `String` cannot fail.
+                let _ = write!(piece, "\\u{{{:04X}}}", u32::from(c));
+            } else {
+                piece.push(c);
+            }
+            if text.len().saturating_add(piece.len()) > MAX_FT_PATH_BYTES {
+                text.push('…');
+                return Self {
+                    text,
+                    fit: PathFit::Cut,
+                };
+            }
+            text.push_str(&piece);
+        }
+        Self {
+            text,
+            fit: PathFit::Whole,
+        }
+    }
+
+    /// The text, with escapes in place of unshown characters.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// Whether the text is the whole path.
+    #[must_use]
+    pub const fn fit(&self) -> PathFit {
+        self.fit
+    }
+}
+
+/// What a requested path is, as the terminal found it when it was asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestedKind {
+    /// A directory: it and everything inside it is read.
+    Directory,
+    /// A regular file.
+    File,
+    /// A symbolic link: it is sent as a link and not followed.
+    Symlink,
+    /// Something that is not a regular file, directory or link (a FIFO, a
+    /// socket, a device). It is skipped.
+    Other,
+    /// Not found, not allowed or not a usable name. It is skipped.
+    Skipped,
+    /// Its escaped form is too long to show in full ([`PathFit::Cut`]). It is
+    /// skipped: nothing is read that the user was not shown.
+    TooLongToShow,
+}
+
+/// One path a receive request names: what will be read, and what it is.
+///
+/// A path whose directory part passes through a symbolic link also carries the
+/// path that is really read, so the user is not shown only the lexical one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestedPath {
+    path: ShownPath,
+    kind: RequestedKind,
+    /// Where the path really is, when a directory above it is a symbolic link.
+    through_link: Option<ShownPath>,
+}
+
+impl RequestedPath {
+    /// `raw` (escaped for display) as a thing of `kind`; a path too long to
+    /// show in full is [`RequestedKind::TooLongToShow`] whatever `kind` says.
+    #[must_use]
+    pub fn new(raw: &str, kind: RequestedKind) -> Self {
+        let path = ShownPath::new(raw);
+        let kind = match path.fit() {
+            PathFit::Whole => kind,
+            PathFit::Cut => RequestedKind::TooLongToShow,
+        };
+        Self {
+            path,
+            kind,
+            through_link: None,
+        }
+    }
+
+    /// This path, reached through a symbolic link to `canonical` (its full
+    /// resolved path). `canonical` is escaped and capped like the path; if it
+    /// does not fit, the path is [`RequestedKind::TooLongToShow`].
+    #[must_use]
+    pub fn reached_through_link(mut self, canonical: &str) -> Self {
+        let shown = ShownPath::new(canonical);
+        if shown.fit() == PathFit::Cut {
+            self.kind = RequestedKind::TooLongToShow;
+        }
+        self.through_link = Some(shown);
+        self
+    }
+
+    /// The resolved path when the requested one is reached through a symbolic
+    /// link, `None` for a path that is not.
+    #[must_use]
+    pub const fn through_link(&self) -> Option<&ShownPath> {
+        self.through_link.as_ref()
+    }
+
+    /// The path as shown.
+    #[must_use]
+    pub const fn path(&self) -> &ShownPath {
+        &self.path
+    }
+
+    /// What the path is.
+    #[must_use]
+    pub const fn kind(&self) -> RequestedKind {
+        self.kind
+    }
+}
+
+/// The paths a receive-direction file-transfer request names, capped in count.
+/// Each is carried in full, with what it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestedPaths {
-    paths: Vec<ClaimedText>,
+    paths: Vec<RequestedPath>,
     overflow: usize,
 }
 
 impl RequestedPaths {
-    /// The first [`MAX_CONSENT_PATHS`] of `paths`, each capped; the rest are
-    /// counted, not carried.
+    /// The first [`MAX_CONSENT_PATHS`] of `paths`; the rest are counted, not
+    /// carried.
     #[must_use]
     pub fn new<I, S>(paths: I) -> Self
     where
-        I: IntoIterator<Item = S>,
+        I: IntoIterator<Item = (S, RequestedKind)>,
         S: AsRef<str>,
+    {
+        Self::from_requested(
+            paths
+                .into_iter()
+                .map(|(path, kind)| RequestedPath::new(path.as_ref(), kind)),
+        )
+    }
+
+    /// The first [`MAX_CONSENT_PATHS`] of `paths`; the rest are counted, not
+    /// carried.
+    #[must_use]
+    pub fn from_requested<I>(paths: I) -> Self
+    where
+        I: IntoIterator<Item = RequestedPath>,
     {
         let mut kept = Vec::new();
         let mut overflow = 0_usize;
         for path in paths {
             if kept.len() < MAX_CONSENT_PATHS {
-                kept.push(ClaimedText::path(path.as_ref()));
+                kept.push(path);
             } else {
                 overflow = overflow.saturating_add(1);
             }
@@ -153,7 +361,7 @@ impl RequestedPaths {
 
     /// The carried paths.
     #[must_use]
-    pub fn paths(&self) -> &[ClaimedText] {
+    pub fn paths(&self) -> &[RequestedPath] {
         &self.paths
     }
 
@@ -220,16 +428,39 @@ impl ConsentProtocol {
         }
     }
 
-    /// A receive-direction file-transfer request for `paths`.
+    /// A receive-direction file-transfer request for `paths`, each with what
+    /// it is.
+    #[must_use]
+    pub fn file_receive_kinds<I, S>(paths: I) -> Self
+    where
+        I: IntoIterator<Item = (S, RequestedKind)>,
+        S: AsRef<str>,
+    {
+        Self::FileTransfer {
+            direction: TransferDirection::Receive(RequestedPaths::new(paths)),
+        }
+    }
+
+    /// A receive-direction file-transfer request for `paths` as built.
+    #[must_use]
+    pub fn file_receive_requested<I>(paths: I) -> Self
+    where
+        I: IntoIterator<Item = RequestedPath>,
+    {
+        Self::FileTransfer {
+            direction: TransferDirection::Receive(RequestedPaths::from_requested(paths)),
+        }
+    }
+
+    /// A receive-direction file-transfer request for `paths`, every one a
+    /// regular file.
     #[must_use]
     pub fn file_receive<I, S>(paths: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        Self::FileTransfer {
-            direction: TransferDirection::Receive(RequestedPaths::new(paths)),
-        }
+        Self::file_receive_kinds(paths.into_iter().map(|path| (path, RequestedKind::File)))
     }
 
     /// A clipboard request; `name` is sanitised and capped.
@@ -246,7 +477,14 @@ impl ConsentProtocol {
         }
     }
 
-    /// Heap bytes the request holds while queued: its path and name text.
+    /// Heap bytes the request holds while queued: its path and name text,
+    /// including the resolved path of each path reached through a symbolic
+    /// link.
+    ///
+    /// A receive request holds at most
+    /// [`MAX_CONSENT_PATHS`] × 2 × ([`MAX_FT_PATH_BYTES`] + 3) bytes: up to
+    /// 1,024 paths, each with a resolved form, each text at most
+    /// [`MAX_FT_PATH_BYTES`] bytes plus the three-byte ellipsis.
     #[must_use]
     pub fn payload_bytes(&self) -> usize {
         match self {
@@ -255,10 +493,13 @@ impl ConsentProtocol {
             } => 0,
             Self::FileTransfer {
                 direction: TransferDirection::Receive(paths),
-            } => paths
-                .paths()
-                .iter()
-                .fold(0_usize, |sum, path| sum.saturating_add(path.as_str().len())),
+            } => paths.paths().iter().fold(0_usize, |sum, requested| {
+                let through = requested
+                    .through_link()
+                    .map_or(0, |shown| shown.as_str().len());
+                sum.saturating_add(requested.path().as_str().len())
+                    .saturating_add(through)
+            }),
             Self::Clipboard { name, .. } => name.as_ref().map_or(0, |name| name.as_str().len()),
         }
     }
@@ -315,28 +556,253 @@ mod tests {
             ClipboardLocation::Clipboard,
             Some(marker),
         );
-        let files = ConsentProtocol::file_receive([marker, "/tmp/other"]);
-        for protocol in [&clipboard, &files] {
-            let text = format!("{protocol:?}");
-            assert!(!text.contains("MARKER"), "{text}");
-            assert!(!text.contains("xyz"), "{text}");
-        }
-        let paths = RequestedPaths::new([marker]);
-        assert!(!format!("{paths:?}").contains("MARKER"));
+        let text = format!("{clipboard:?}");
+        assert!(!text.contains("MARKER"), "{text}");
+        assert!(!text.contains("xyz"), "{text}");
     }
 
     #[test]
     fn a_path_exactly_at_the_cap_is_kept_whole() {
-        let raw = "p".repeat(MAX_CONSENT_PATH_BYTES);
-        assert_eq!(ClaimedText::path(&raw).as_str(), raw);
+        let raw = "p".repeat(MAX_FT_PATH_BYTES);
+        assert_eq!(ShownPath::new(&raw).as_str(), raw);
     }
 
     #[test]
-    fn a_path_one_byte_over_the_cap_is_cut() {
-        let raw = "p".repeat(MAX_CONSENT_PATH_BYTES + 1);
+    fn a_path_one_byte_over_the_cap_is_cut_and_marked() {
+        let raw = "p".repeat(MAX_FT_PATH_BYTES + 1);
+        let shown = ShownPath::new(&raw);
+        assert_eq!(shown.fit(), PathFit::Cut);
         assert_eq!(
-            ClaimedText::path(&raw).as_str().len(),
-            MAX_CONSENT_PATH_BYTES
+            shown.as_str(),
+            format!("{}…", "p".repeat(MAX_FT_PATH_BYTES))
+        );
+        assert_eq!(
+            ShownPath::new(&"p".repeat(MAX_FT_PATH_BYTES)).fit(),
+            PathFit::Whole
+        );
+    }
+
+    #[test]
+    fn a_backslash_is_escaped_so_literal_text_never_reads_as_an_escape() {
+        let literal = ShownPath::new("/a\\u{202E}b");
+        let real = ShownPath::new("/a\u{202E}b");
+        assert_eq!(literal.as_str(), "/a\\\\u{202E}b");
+        assert_eq!(real.as_str(), "/a\\u{202E}b");
+        assert_ne!(literal, real);
+        assert_eq!(ShownPath::new("a\\b").as_str(), "a\\\\b");
+    }
+
+    #[test]
+    fn a_path_of_control_characters_too_long_to_show_is_too_long_to_show() {
+        let raw = "\x1b".repeat(4000);
+        let requested = RequestedPath::new(&raw, RequestedKind::File);
+        assert_eq!(requested.kind(), RequestedKind::TooLongToShow);
+        assert_eq!(requested.path().fit(), PathFit::Cut);
+        let text = requested.path().as_str();
+        assert!(text.len() <= MAX_FT_PATH_BYTES + '…'.len_utf8());
+        assert!(text.ends_with('…'));
+        // Whole escapes only: the cut never leaves half of one.
+        assert!(text.trim_end_matches('…').ends_with("\\u{001B}"));
+    }
+
+    #[test]
+    fn a_request_of_too_long_paths_holds_a_bounded_amount() {
+        let raw = "\x1b".repeat(4000);
+        let request = ConsentProtocol::file_receive_kinds(
+            (0..MAX_CONSENT_PATHS).map(|_| (&raw, RequestedKind::File)),
+        );
+        assert!(
+            request.payload_bytes() <= MAX_CONSENT_PATHS * (MAX_FT_PATH_BYTES + '…'.len_utf8())
+        );
+    }
+
+    #[test]
+    fn a_path_reached_through_a_link_carries_its_resolved_form_and_counts_it() {
+        let plain = RequestedPath::new("/a/b", RequestedKind::File);
+        let linked =
+            RequestedPath::new("/a/b", RequestedKind::File).reached_through_link("/real\u{202E}/b");
+
+        assert_eq!(plain.through_link(), None);
+        assert_eq!(linked.kind(), RequestedKind::File);
+        assert_eq!(
+            linked.through_link().map(ShownPath::as_str),
+            Some("/real\\u{202E}/b")
+        );
+        let request = ConsentProtocol::file_receive_requested([linked]);
+        assert_eq!(
+            request.payload_bytes(),
+            "/a/b".len() + "/real\\u{202E}/b".len()
+        );
+    }
+
+    #[test]
+    fn a_resolved_form_too_long_to_show_makes_the_path_too_long_to_show() {
+        let long = "/".to_owned() + &"a".repeat(MAX_FT_PATH_BYTES);
+        let requested = RequestedPath::new("/a/b", RequestedKind::File).reached_through_link(&long);
+
+        assert_eq!(requested.kind(), RequestedKind::TooLongToShow);
+        assert_eq!(
+            requested.through_link().map(ShownPath::fit),
+            Some(PathFit::Cut)
+        );
+    }
+
+    #[test]
+    fn a_request_of_linked_too_long_paths_holds_the_documented_bound() {
+        let raw = "\x1b".repeat(4000);
+        let request = ConsentProtocol::file_receive_requested(
+            (0..MAX_CONSENT_PATHS)
+                .map(|_| RequestedPath::new(&raw, RequestedKind::File).reached_through_link(&raw)),
+        );
+        assert!(
+            request.payload_bytes() <= MAX_CONSENT_PATHS * 2 * (MAX_FT_PATH_BYTES + '…'.len_utf8())
+        );
+    }
+
+    #[test]
+    fn a_path_shows_a_bidi_override_as_an_escape_not_as_nothing() {
+        assert_eq!(
+            ShownPath::new("/tmp/a\u{202E}b").as_str(),
+            "/tmp/a\\u{202E}b"
+        );
+    }
+
+    #[test]
+    fn a_path_shows_a_zero_width_space_and_a_byte_order_mark_as_escapes() {
+        assert_eq!(
+            ShownPath::new("/a\u{200B}b\u{FEFF}c").as_str(),
+            "/a\\u{200B}b\\u{FEFF}c"
+        );
+    }
+
+    #[test]
+    fn a_path_shows_c0_and_c1_controls_as_escapes_of_at_least_four_digits() {
+        assert_eq!(
+            ShownPath::new("/a\x1bb\u{9b}c\nd").as_str(),
+            "/a\\u{001B}b\\u{009B}c\\u{000A}d"
+        );
+    }
+
+    #[test]
+    fn a_path_escape_is_uppercase_hex() {
+        assert_eq!(ShownPath::new("\u{200f}").as_str(), "\\u{200F}");
+    }
+
+    #[test]
+    fn a_path_keeps_ordinary_text_including_non_ascii() {
+        assert_eq!(ShownPath::new("/home/é/日本").as_str(), "/home/é/日本");
+    }
+
+    #[test]
+    fn a_name_still_removes_what_a_path_escapes() {
+        let raw = "a\u{202E}b\u{200B}c\x1bd\u{9b}e\u{FEFF}f";
+        assert_eq!(ClaimedText::name(raw).as_str(), "abcdef");
+    }
+
+    #[test]
+    fn a_path_escapes_format_and_separator_characters_a_name_keeps() {
+        for c in [
+            '\u{00AD}',
+            '\u{180E}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{206A}',
+            '\u{FFF9}',
+            '\u{E0041}',
+        ] {
+            let shown = ShownPath::new(&format!("a{c}b"));
+            assert_eq!(
+                shown.as_str(),
+                format!("a\\u{{{:04X}}}b", u32::from(c)),
+                "{c:?}"
+            );
+        }
+        assert_eq!(ClaimedText::name("a\u{00AD}b").as_str(), "a\u{00AD}b");
+    }
+
+    #[test]
+    fn the_escaped_format_table_matches_the_vendored_general_categories() {
+        let data = include_str!("../../data/unicode-17/DerivedGeneralCategory.txt");
+        let mut from_data = Vec::new();
+        for line in data.lines() {
+            let Some((range, rest)) = line.split_once(';') else {
+                continue;
+            };
+            let category = rest.split('#').next().unwrap_or("").trim();
+            if !matches!(category, "Cf" | "Zl" | "Zp") {
+                continue;
+            }
+            let range = range.trim();
+            let (first, last) = range.split_once("..").unwrap_or((range, range));
+            let first = u32::from_str_radix(first, 16).unwrap();
+            let last = u32::from_str_radix(last, 16).unwrap();
+            from_data.extend(first..=last);
+        }
+        from_data.sort_unstable();
+        let mut from_table: Vec<u32> = INVISIBLE_FORMAT_AND_SEPARATORS
+            .iter()
+            .flat_map(|range| u32::from(*range.start())..=u32::from(*range.end()))
+            .collect();
+        from_table.sort_unstable();
+        assert!(from_data.len() > 100, "the data was read");
+        assert_eq!(from_table, from_data);
+    }
+
+    #[test]
+    fn a_path_cut_never_splits_a_character() {
+        let raw = "é".repeat(MAX_FT_PATH_BYTES);
+        let shown = ShownPath::new(&raw);
+        assert_eq!(shown.fit(), PathFit::Cut);
+        let text = shown.as_str().trim_end_matches('…');
+        assert!(text.len() <= MAX_FT_PATH_BYTES);
+        assert!(text.chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn a_full_request_of_maximum_length_paths_is_carried_in_full() {
+        let long = "/".to_owned() + &"a".repeat(MAX_FT_PATH_BYTES - 1);
+        let requested =
+            RequestedPaths::new((0..MAX_CONSENT_PATHS).map(|_| (&long, RequestedKind::File)));
+        assert_eq!(requested.paths().len(), MAX_CONSENT_PATHS);
+        assert_eq!(requested.overflow(), 0);
+        assert!(
+            requested
+                .paths()
+                .iter()
+                .all(|p| p.path().as_str() == long && p.kind() == RequestedKind::File)
+        );
+        let request = ConsentProtocol::file_receive_kinds(
+            (0..MAX_CONSENT_PATHS).map(|_| (&long, RequestedKind::File)),
+        );
+        assert_eq!(
+            request.payload_bytes(),
+            MAX_CONSENT_PATHS * MAX_FT_PATH_BYTES
+        );
+    }
+
+    #[test]
+    fn payload_bytes_counts_the_escaped_text() {
+        let request = ConsentProtocol::file_receive_kinds([("\u{202E}", RequestedKind::Skipped)]);
+        assert_eq!(request.payload_bytes(), "\\u{202E}".len());
+    }
+
+    #[test]
+    fn each_path_keeps_the_kind_it_was_given() {
+        let requested = RequestedPaths::new([
+            ("/d", RequestedKind::Directory),
+            ("/l", RequestedKind::Symlink),
+            ("/o", RequestedKind::Other),
+            ("/s", RequestedKind::Skipped),
+        ]);
+        let kinds: Vec<RequestedKind> = requested.paths().iter().map(RequestedPath::kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                RequestedKind::Directory,
+                RequestedKind::Symlink,
+                RequestedKind::Other,
+                RequestedKind::Skipped
+            ]
         );
     }
 
@@ -384,21 +850,23 @@ mod tests {
 
     #[test]
     fn paths_exactly_at_the_count_cap_have_no_overflow() {
-        let paths: Vec<String> = (0..MAX_CONSENT_PATHS).map(|n| format!("/f{n}")).collect();
-        let requested = RequestedPaths::new(&paths);
+        let paths: Vec<(String, RequestedKind)> = (0..MAX_CONSENT_PATHS)
+            .map(|n| (format!("/f{n}"), RequestedKind::File))
+            .collect();
+        let requested = RequestedPaths::new(paths);
         assert_eq!(requested.paths().len(), MAX_CONSENT_PATHS);
         assert_eq!(requested.overflow(), 0);
     }
 
     #[test]
     fn paths_over_the_count_cap_are_counted_not_carried() {
-        let paths: Vec<String> = (0..MAX_CONSENT_PATHS + 3)
-            .map(|n| format!("/f{n}"))
+        let paths: Vec<(String, RequestedKind)> = (0..MAX_CONSENT_PATHS + 3)
+            .map(|n| (format!("/f{n}"), RequestedKind::File))
             .collect();
-        let requested = RequestedPaths::new(&paths);
+        let requested = RequestedPaths::new(paths);
         assert_eq!(requested.paths().len(), MAX_CONSENT_PATHS);
         assert_eq!(requested.overflow(), 3);
-        assert_eq!(requested.paths()[0].as_str(), "/f0");
+        assert_eq!(requested.paths()[0].path().as_str(), "/f0");
     }
 
     #[test]

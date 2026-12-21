@@ -10,6 +10,8 @@ cargo-fuzz = true
 [dependencies]
 freminal-buffer = { path = "../freminal-buffer" }
 freminal-common = { path = "../freminal-common" }
+# `test-utils` exposes the pure rsync core to `rsync_delta` and `log_capture`
+# to `kitty_clipboard_session`.
 freminal-terminal-emulator = { path = "../freminal-terminal-emulator", features = ["test-utils"] }
 libfuzzer-sys = "0.4.13"
 
@@ -77,6 +79,20 @@ bench = false
 [[bin]]
 name = "osc99_parse"
 path = "fuzz_targets/osc99_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "file_transfer_wire"
+path = "fuzz_targets/file_transfer_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rsync_delta"
+path = "fuzz_targets/rsync_delta.rs"
 test = false
 doc = false
 bench = false

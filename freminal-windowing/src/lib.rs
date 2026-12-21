@@ -93,6 +93,10 @@ pub mod clipboard_bench {
 pub use clipboard::SelectionAvailability;
 pub use error::Error;
 pub use event_loop::run;
+// The partial-present history, for the GUI crate's damage tests to drive the
+// real bookkeeping rather than a copy of it. Not part of the production API.
+#[cfg(feature = "test-utils")]
+pub use frame_paint::{DamageHistory, SwapReport};
 pub use freminal_clipboard::{
     BackendFailure, ClipboardContent, ClipboardError, InvalidMimeType, MAX_MIME_TYPE_BYTES,
     MAX_WRITE_TYPES, MimeSupport, MimeType, ReadOutcome, ReadToken, SelectionKind,

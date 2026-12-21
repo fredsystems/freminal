@@ -334,6 +334,26 @@ limit = 10000
 # (t=d) is unaffected. On OpenBSD, t=s is always refused.
 # allow_kitty_file_transfer = false
 
+# Whether programs may copy files to or from this machine with the kitty
+# file-transfer protocol (OSC 5113). This is separate from
+# allow_kitty_file_transfer above, which only governs the graphics protocol's
+# file and shared-memory image transmission.
+#   "off" -- refuse every transfer without asking (default)
+#   "ask" -- ask before each transfer and perform it only if you agree
+# A transfer reads or writes files chosen by whatever is writing to the
+# terminal, including a remote host over ssh, which is why the default refuses.
+# Default: "off".
+# kitty_file_transfer = "off"
+
+# A password that lets a file transfer skip the confirmation prompt when the
+# program supplies the same password. It has an effect only when
+# kitty_file_transfer = "ask"; with "off" every transfer is refused regardless.
+# WARNING: the password is stored in plain text in this file, so keep the file
+# private and do not reuse a password that matters elsewhere. An empty string
+# means no password.
+# Default: unset (no transfer skips the prompt).
+# kitty_file_transfer_password = ""
+
 # Allow applications to change the window through XTWINOPS escape sequences
 # (CSI Ps ; Ps ; Ps t): minimize and de-iconify (1, 2), move (3), resize in
 # pixels (4) or characters (8), maximize/restore (9) and full-screen (10).

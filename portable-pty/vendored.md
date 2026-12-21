@@ -39,3 +39,13 @@
     - Public `CommandBuilder` / `ExitStatus` accessors gained `#[must_use]` and
       `const`; the internal unix and Windows `spawn_command` helpers take
       `&CommandBuilder`.
+14. `unix.rs` — the `Drop` impl of the writer returned by `take_writer` no longer
+    writes a newline and the `VEOF` character into the pty (0.9.4, 2026-12-20).
+    A terminal drops the writer when a pane closes, and the newline completed
+    the line the user was still typing, so the shell ran it. Dropping the writer
+    now only closes its descriptor; the `take_writer` docs say so. A caller that
+    needs the program to see end of file must send `VEOF` itself on an empty
+    line, and a caller whose reader still holds the pty open must end the child
+    itself (freminal sends `SIGHUP` to it and the terminal's foreground process
+    group). Same approach as WezTerm PR #8490
+    (<https://github.com/wezterm/wezterm/pull/8490>); written independently.

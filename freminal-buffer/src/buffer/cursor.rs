@@ -330,6 +330,12 @@ impl Buffer {
         {
             row.line_width = lw;
             row.dirty = true;
+            // A double-size row cannot hold a block scaled above one, so the
+            // ones that touch it are erased, on every row they cover. Going
+            // back to a normal row changes nothing.
+            if lw != crate::row::LineWidth::Normal {
+                self.erase_scaled_blocks_on_row(row_idx);
+            }
         }
     }
 

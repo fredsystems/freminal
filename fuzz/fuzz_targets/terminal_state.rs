@@ -91,7 +91,7 @@
 
 use freminal_common::config::KittyClipboardReadPolicy;
 use freminal_common::host_capabilities::{
-    ClipboardMimeSupport, ClipboardRead, CommandEndModeReset, HostCapabilities,
+    ClipboardMimeSupport, ClipboardRead, CommandEndModeReset, FileTransferPolicy, HostCapabilities,
     KittyClipboardSupport, KittyFileTransmission, Osc99ActivationReport, Osc99AutoExpiry,
     Osc99BodySupport, Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport,
     Osc99IconSupport, Osc99SoundNames, Osc99Support, Osc99UrgencySupport, PrimarySelection,
@@ -134,8 +134,8 @@ const EXTRA_ROWS_RANGE: usize = 6;
 const LEGACY_MARKER: u8 = 0xFF;
 
 /// The host capabilities every run uses: OSC 99 with every optional feature,
-/// kitty graphics file transmission refused, OSC 52 reads denied, kitty
-/// clipboard reads asked, PRIMARY available and any MIME type carried, and the
+/// kitty graphics file transmission and OSC 5113 file transfer refused (both
+/// would touch host files), OSC 52 reads denied, kitty clipboard reads asked, PRIMARY available and any MIME type carried, and the
 /// command-end input-reporting reset on, as the default config has it.
 const HOST_CAPABILITIES: HostCapabilities = HostCapabilities {
     osc99: Osc99Support::Supported(Osc99Features {
@@ -152,6 +152,7 @@ const HOST_CAPABILITIES: HostCapabilities = HostCapabilities {
     kitty_file_transmission: KittyFileTransmission::Refused,
     clipboard_read: ClipboardRead::Denied,
     command_end_mode_reset: CommandEndModeReset::Enabled,
+    file_transfer: FileTransferPolicy::Refused,
     kitty_clipboard: KittyClipboardSupport {
         read_policy: KittyClipboardReadPolicy::Ask,
         primary: PrimarySelection::Available,

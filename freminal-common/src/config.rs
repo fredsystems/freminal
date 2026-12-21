@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::buffer_states::modes::theme::ColorScheme;
+use crate::config_write::{ConfigContents, write_config_file};
 use crate::keybindings::{BindingMap, KeyAction, KeyCombo};
 use crate::term_name::{TermPlatform, validate_term_name};
 use crate::themes;
@@ -709,6 +710,75 @@ pub enum ClipboardWritePolicy {
     Off,
 }
 
+/// Whether programs may use the kitty file-transfer protocol (OSC 5113) to
+/// copy files to or from this machine.
+///
+/// A transfer reads or writes files chosen by whatever is writing to the
+/// terminal, including a remote host over `ssh` or untrusted `cat` output, so
+/// the default refuses every transfer.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum KittyFileTransferPolicy {
+    /// Refuse every file transfer, without asking.  Default.
+    #[default]
+    Off,
+    /// Ask before each file transfer, and perform it only if the user agrees.
+    Ask,
+}
+
+/// The password that lets a file transfer skip the confirmation prompt.
+///
+/// The value is stored as plain text in the configuration file. Its `Debug`
+/// output is redacted so it cannot reach a log line, and it has no `Display`
+/// implementation.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(transparent))]
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct FileTransferPassword(String);
+
+impl FileTransferPassword {
+    /// Wrap `password`, or return `None` when it is empty (an empty password
+    /// means "no password").
+    #[must_use]
+    pub fn new(password: String) -> Option<Self> {
+        if password.is_empty() {
+            None
+        } else {
+            Some(Self(password))
+        }
+    }
+
+    /// The password text. For the bypass check only: never log it, print it
+    /// or put it in an error.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for FileTransferPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FileTransferPassword(<redacted>)")
+    }
+}
+
+/// Read an optional password from TOML, treating an empty string as absent.
+fn deserialize_file_transfer_password<'de, D>(
+    deserializer: D,
+) -> Result<Option<FileTransferPassword>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // The serde message for a value of the wrong type quotes the value, and
+    // this one may be a password, so the failure says only what was expected.
+    let raw = Option::<String>::deserialize(deserializer).map_err(|_| {
+        <D::Error as serde::de::Error>::custom("the file-transfer password must be a string")
+    })?;
+    Ok(raw.and_then(FileTransferPassword::new))
+}
+
 /// Whether an application may ask to read the system clipboard through the
 /// kitty clipboard protocol (OSC 5522).
 ///
@@ -783,6 +853,34 @@ pub struct SecurityConfig {
     /// refused.
     pub allow_kitty_file_transfer: bool,
 
+    /// Whether programs may copy files to or from this machine with the kitty
+    /// file-transfer protocol (OSC 5113).  This is separate from
+    /// `allow_kitty_file_transfer`, which only governs the graphics protocol's
+    /// file and shared-memory image transmission.
+    ///
+    /// - `"off"` -- refuse every transfer without asking (default)
+    /// - `"ask"` -- ask before each transfer and perform it only if you agree
+    ///
+    /// A transfer reads or writes files chosen by whatever is writing to the
+    /// terminal, including a remote host over `ssh`, which is why the default
+    /// refuses.
+    pub kitty_file_transfer: KittyFileTransferPolicy,
+
+    /// A password that lets a file transfer skip the confirmation prompt when
+    /// the program supplies the same password.
+    ///
+    /// Default: unset (no transfer skips the prompt); an empty string also
+    /// means unset.  It has an effect only when `kitty_file_transfer` is
+    /// `"ask"`; with `"off"` every transfer is refused regardless.  The
+    /// password is stored in plain text in this file, so keep the file private
+    /// and do not reuse a password that matters elsewhere.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_file_transfer_password",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub kitty_file_transfer_password: Option<FileTransferPassword>,
+
     /// Allow applications to change the window through XTWINOPS escape
     /// sequences (`CSI Ps ; Ps ; Ps t`): de-iconify (1), minimize (2), move
     /// (3), resize in pixels (4) or characters (8), maximize/restore (9) and
@@ -811,6 +909,8 @@ impl Default for SecurityConfig {
             allow_clipboard_write: ClipboardWritePolicy::default(),
             kitty_clipboard_read: KittyClipboardReadPolicy::default(),
             allow_kitty_file_transfer: false,
+            kitty_file_transfer: KittyFileTransferPolicy::default(),
+            kitty_file_transfer_password: None,
             allow_window_ops: false,
             password_indicator: true,
         }
@@ -2022,7 +2122,9 @@ impl Config {
     /// the config schema, or [`ConfigError::Validation`] if the resulting
     /// configuration is out of range.
     pub fn from_toml_str(contents: &str) -> Result<Self, ConfigError> {
-        let partial = parse_partial(contents).map_err(|source| ConfigError::ParseStr { source })?;
+        let partial = parse_partial(contents).map_err(|error| ConfigError::ParseStr {
+            detail: ParseDetail::new(&error, contents),
+        })?;
         let mut cfg = Self::default();
         cfg.apply_partial(partial);
         cfg.shell.sanitize_term(&mut Vec::new());
@@ -2261,6 +2363,48 @@ impl Config {
 // ---------------------------------------------------------------------------------------------
 //  Errors
 // ---------------------------------------------------------------------------------------------
+/// Where in a config text a parse failed, and why, without any of its text.
+///
+/// `toml::de::Error` displays a snippet of the offending line, and a line of a
+/// config can hold the file-transfer password. This keeps the parser's message
+/// and the position and drops the snippet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseDetail {
+    message: String,
+    /// 1-based line and column of the start of the error, when it has a span.
+    position: Option<(usize, usize)>,
+}
+
+impl ParseDetail {
+    pub(crate) fn new(error: &toml::de::Error, source: &str) -> Self {
+        let position = error.span().map(|span| {
+            let mut start = span.start.min(source.len());
+            while !source.is_char_boundary(start) {
+                start -= 1;
+            }
+            let before = &source[..start];
+            let line = before.matches('\n').count() + 1;
+            let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+            (line, before[line_start..].chars().count() + 1)
+        });
+        Self {
+            message: error.message().to_owned(),
+            position,
+        }
+    }
+}
+
+impl std::fmt::Display for ParseDetail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.position {
+            Some((line, column)) => {
+                write!(f, "line {line}, column {column}: {}", self.message)
+            }
+            None => f.write_str(&self.message),
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("I/O error reading {path}: {source}")]
@@ -2270,18 +2414,11 @@ pub enum ConfigError {
         source: std::io::Error,
     },
 
-    #[error("TOML parse error in {path}: {source}")]
-    Parse {
-        path: PathBuf,
-        #[source]
-        source: toml::de::Error,
-    },
+    #[error("TOML parse error in {path}: {detail}")]
+    Parse { path: PathBuf, detail: ParseDetail },
 
-    #[error("TOML parse error: {source}")]
-    ParseStr {
-        #[source]
-        source: toml::de::Error,
-    },
+    #[error("TOML parse error: {detail}")]
+    ParseStr { detail: ParseDetail },
 
     #[error("Invalid configuration: {0}")]
     Validation(String),
@@ -2471,6 +2608,10 @@ pub fn config_layer_paths_with(
 /// The config is validated before writing so that invalid values are
 /// never persisted to disk.
 ///
+/// On Unix a new file is created readable by its owner alone, and an existing
+/// file is made so when `config` holds a file-transfer password; see
+/// `write_config_file`. A mode that cannot be set never fails the save.
+///
 /// # Errors
 ///
 /// Returns `ConfigError` if validation fails, serialization fails,
@@ -2496,7 +2637,12 @@ pub fn save_config(config: &Config, path: Option<&Path>) -> Result<(), ConfigErr
     let toml_str =
         toml::to_string_pretty(config).map_err(|e| ConfigError::Serialize(e.to_string()))?;
 
-    fs::write(&target, toml_str).map_err(|source| ConfigError::Write {
+    let contents = if config.security.kitty_file_transfer_password.is_some() {
+        ConfigContents::HoldsPassword
+    } else {
+        ConfigContents::NoPassword
+    };
+    write_config_file(&target, &toml_str, contents).map_err(|source| ConfigError::Write {
         path: target,
         source,
     })
@@ -2571,9 +2717,9 @@ fn load_partial(path: &Path, warnings: &mut Vec<String>) -> Result<ConfigPartial
 
     collect_deprecated_key_warnings(path, &contents, warnings);
 
-    parse_partial(&contents).map_err(|source| ConfigError::Parse {
+    parse_partial(&contents).map_err(|error| ConfigError::Parse {
         path: path.to_path_buf(),
-        source,
+        detail: ParseDetail::new(&error, &contents),
     })
 }
 
@@ -4102,6 +4248,9 @@ mode = "none"
         original.security.kitty_clipboard_read = KittyClipboardReadPolicy::Off;
         original.security.allow_kitty_file_transfer =
             !Config::default().security.allow_kitty_file_transfer;
+        original.security.kitty_file_transfer = KittyFileTransferPolicy::Ask;
+        original.security.kitty_file_transfer_password =
+            FileTransferPassword::new("guard-secret".to_owned());
         original.security.allow_window_ops = !Config::default().security.allow_window_ops;
         original.paste_guard.patterns = !Config::default().paste_guard.patterns;
         original.close_guard.unknown_blocks = !Config::default().close_guard.unknown_blocks;
@@ -4198,6 +4347,20 @@ mode = "none"
         assert_eq!(
             loaded.security.allow_kitty_file_transfer, original.security.allow_kitty_file_transfer,
             "security.allow_kitty_file_transfer dropped"
+        );
+        assert_eq!(
+            loaded.security.kitty_file_transfer,
+            KittyFileTransferPolicy::Ask,
+            "security.kitty_file_transfer dropped"
+        );
+        assert_eq!(
+            loaded
+                .security
+                .kitty_file_transfer_password
+                .as_ref()
+                .map(FileTransferPassword::expose),
+            Some("guard-secret"),
+            "security.kitty_file_transfer_password dropped"
         );
         assert_eq!(
             loaded.security.allow_window_ops, original.security.allow_window_ops,
@@ -4670,6 +4833,41 @@ mode = "both"
     }
 
     #[test]
+    fn a_parse_error_shows_a_line_and_column_and_never_the_password() {
+        let inline = "version = 1\n\nsecurity = { allow_window_ops = \"bogus\", kitty_file_transfer_password = \"SECRET-PW\" }\n";
+        let err = Config::from_toml_str(inline).expect_err("bogus policy");
+        let shown = err.to_string();
+        assert!(matches!(err, ConfigError::ParseStr { .. }), "{shown}");
+        assert!(shown.contains("line 3, column "), "{shown}");
+        assert!(!shown.contains("SECRET-PW"), "{shown}");
+        assert!(!format!("{err:?}").contains("SECRET-PW"));
+
+        // A password of the wrong type: its value must not be quoted either.
+        let wrong = "[security]\nkitty_file_transfer_password = [\"SECRET-PW\"]\n";
+        let shown = Config::from_toml_str(wrong)
+            .expect_err("an array is not a password")
+            .to_string();
+        assert!(shown.contains("line 2, column "), "{shown}");
+        assert!(!shown.contains("SECRET-PW"), "{shown}");
+
+        let number = "[security]\nkitty_file_transfer_password = 987654\n";
+        let shown = Config::from_toml_str(number)
+            .expect_err("a number is not a password")
+            .to_string();
+        assert!(!shown.contains("987654"), "{shown}");
+    }
+
+    #[test]
+    fn the_column_of_a_parse_error_counts_characters_not_bytes() {
+        // Two-byte characters before the error on its line: the `;` is the
+        // 15th character and the 17th byte.
+        let text = "[font]\nfamily = \"éé\" ; size = x\n";
+        let err = Config::from_toml_str(text).expect_err("not toml");
+        let shown = err.to_string();
+        assert!(shown.contains("line 2, column 15"), "{shown}");
+    }
+
+    #[test]
     fn keyboard_config_roundtrip() {
         let mut cfg = Config::default();
         cfg.keyboard.macos_option_as_alt = MacosOptionAsAlt::Left;
@@ -4806,6 +5004,88 @@ allow_clipboard_read = true
         let deserialized: Config =
             toml::from_str(&toml_str).expect("serialized TOML should round-trip");
         assert!(deserialized.security.allow_kitty_file_transfer);
+    }
+
+    #[test]
+    fn kitty_file_transfer_defaults_to_off_with_no_password() {
+        let security = Config::default().security;
+        assert_eq!(security.kitty_file_transfer, KittyFileTransferPolicy::Off);
+        assert!(security.kitty_file_transfer_password.is_none());
+    }
+
+    #[test]
+    fn kitty_file_transfer_policy_roundtrip_and_apply_partial() {
+        for (policy, text) in [
+            (
+                KittyFileTransferPolicy::Off,
+                "kitty_file_transfer = \"off\"",
+            ),
+            (
+                KittyFileTransferPolicy::Ask,
+                "kitty_file_transfer = \"ask\"",
+            ),
+        ] {
+            let mut cfg = Config::default();
+            cfg.security.kitty_file_transfer = policy;
+            let toml_str = toml::to_string_pretty(&cfg).expect("Config should serialize");
+            assert!(toml_str.contains(text), "missing {text} in:\n{toml_str}");
+
+            let partial: ConfigPartial = toml::from_str(&toml_str).expect("valid TOML");
+            let mut loaded = Config::default();
+            loaded.apply_partial(partial);
+            assert_eq!(loaded.security.kitty_file_transfer, policy);
+        }
+    }
+
+    #[test]
+    fn kitty_file_transfer_password_roundtrip_and_apply_partial() {
+        let mut cfg = Config::default();
+        cfg.security.kitty_file_transfer_password = FileTransferPassword::new("s3cret".to_owned());
+        let toml_str = toml::to_string_pretty(&cfg).expect("Config should serialize");
+        assert!(toml_str.contains("kitty_file_transfer_password = \"s3cret\""));
+
+        let partial: ConfigPartial = toml::from_str(&toml_str).expect("valid TOML");
+        let mut loaded = Config::default();
+        loaded.apply_partial(partial);
+        assert_eq!(
+            loaded
+                .security
+                .kitty_file_transfer_password
+                .as_ref()
+                .map(FileTransferPassword::expose),
+            Some("s3cret")
+        );
+    }
+
+    #[test]
+    fn kitty_file_transfer_password_is_omitted_when_unset() {
+        let toml_str = toml::to_string_pretty(&Config::default()).expect("Config should serialize");
+        assert!(!toml_str.contains("kitty_file_transfer_password"));
+    }
+
+    #[test]
+    fn kitty_file_transfer_empty_password_means_none() {
+        let cfg: Config = toml::from_str(
+            r#"
+[security]
+kitty_file_transfer_password = ""
+"#,
+        )
+        .expect("valid TOML");
+        assert!(cfg.security.kitty_file_transfer_password.is_none());
+        assert!(FileTransferPassword::new(String::new()).is_none());
+    }
+
+    #[test]
+    fn kitty_file_transfer_password_never_appears_in_debug_output() {
+        let mut cfg = Config::default();
+        cfg.security.kitty_file_transfer_password =
+            FileTransferPassword::new("hunter2-marker".to_owned());
+        let rendered = format!("{cfg:?}");
+        assert!(!rendered.contains("hunter2-marker"), "leaked in Config");
+        assert!(rendered.contains("<redacted>"));
+        let alone = format!("{:?}", cfg.security.kitty_file_transfer_password);
+        assert!(!alone.contains("hunter2-marker"), "leaked in Option");
     }
 
     #[test]
@@ -5667,6 +5947,34 @@ path = "/tmp/my.frag"
         let mut cfg = Config::default();
         cfg.logging.level = Some("debug".to_string());
         assert_eq!(cfg.file_log_level(), "debug");
+    }
+
+    // --- the mode save_config leaves the file with ---
+
+    #[cfg(unix)]
+    #[test]
+    fn save_config_makes_the_file_private_only_when_it_holds_a_password() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode =
+            |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o7777;
+        let dir = crate::test_temp::tempdir().expect("failed to create temp dir");
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "").expect("write");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod");
+
+        save_config(&Config::default(), Some(&path)).expect("save");
+        assert_eq!(mode(&path), 0o644, "no password: the mode is kept");
+
+        let mut with_password = Config::default();
+        with_password.security.kitty_file_transfer_password =
+            FileTransferPassword::new("s3cret".to_owned());
+        save_config(&with_password, Some(&path)).expect("save");
+        assert_eq!(mode(&path), 0o600, "a password: owner only");
+
+        let fresh = dir.path().join("fresh.toml");
+        save_config(&Config::default(), Some(&fresh)).expect("save");
+        assert_eq!(mode(&fresh), 0o600, "a new file is owner only");
     }
 
     // --- save_config / load_config with explicit path ---

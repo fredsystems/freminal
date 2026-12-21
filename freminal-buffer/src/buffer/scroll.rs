@@ -24,7 +24,10 @@ use crate::{
     row::{Row, RowJoin, RowOrigin},
 };
 
-use crate::buffer::{Buffer, images::TouchedCells};
+use crate::buffer::{
+    Buffer,
+    images::{IndexDirection, TouchedCells},
+};
 
 impl Buffer {
     /// Return the [`LineWidth`](crate::row::LineWidth) for each row in the visible window.
@@ -264,6 +267,7 @@ impl Buffer {
     pub(in crate::buffer) fn scroll_region_up_primary(&mut self) {
         let (t, b) = self.scroll_region_rows();
         if t < b {
+            self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Up, 1);
             self.scroll_slice_up_confined(t, b);
             self.scroll_placements_up(1);
         }
@@ -273,6 +277,7 @@ impl Buffer {
     pub(in crate::buffer) fn scroll_region_down_primary(&mut self) {
         let (t, b) = self.scroll_region_rows();
         if t < b {
+            self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Down, 1);
             self.scroll_slice_down_confined(t, b);
             self.scroll_placements_down(1);
         }
@@ -331,6 +336,12 @@ impl Buffer {
                     // `scrollInMargins` confines the scroll to the DECSLRM
                     // margins. This applies to both screens (WrapLine ->
                     // xtermIndex -> xtermScroll), matching the primary path.
+                    self.erase_blocks_torn_by_scroll(
+                        self.scroll_region_top,
+                        self.scroll_region_bottom,
+                        IndexDirection::Up,
+                        1,
+                    );
                     if self.declrmm_margins_are_partial() {
                         self.scroll_slice_up_confined(
                             self.scroll_region_top,
@@ -356,6 +367,9 @@ impl Buffer {
         // Region indices are inclusive, so region has (b - t + 1) rows.
         let region_size = b - t + 1;
         let clamped = n.min(region_size);
+        if clamped > 0 {
+            self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Up, clamped);
+        }
         for _ in 0..clamped {
             self.scroll_slice_up_confined(t, b);
         }
@@ -373,6 +387,9 @@ impl Buffer {
         // Region indices are inclusive, so region has (b - t + 1) rows.
         let region_size = b - t + 1;
         let clamped = n.min(region_size);
+        if clamped > 0 {
+            self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Down, clamped);
+        }
         self.scroll_slice_down_confined_n(t, b, clamped);
         self.scroll_placements_down(clamped);
     }
@@ -420,19 +437,19 @@ impl Buffer {
 
         let top_slot_join = self.rows[first].join;
 
+        // Each row moves up by swapping with the one below it, so no row is
+        // cloned (a clone copies every cell and allocates): the row that was in
+        // slot `first` is carried down to `last` and replaced below.
         for row_idx in first..last {
-            let next = self.rows[row_idx + 1].clone();
-            self.rows[row_idx] = next;
+            self.rows.swap(row_idx, row_idx + 1);
             // Rotate the cache entry in lockstep: a moved row keeps its cached
             // flat representation (it hasn't changed content, only position).
             let cache = self.rows.cache_mut();
             cache[row_idx] = cache[row_idx + 1].take();
         }
 
-        // The original rows[last] was not shifted (the loop only copies
-        // rows[row_idx+1] into rows[row_idx] for row_idx in first..last), so
-        // its content now exists twice: once moved into rows[last - 1] and
-        // once still here. Blanking it removes the duplicate.
+        // The swaps carried the row that was in slot `first` (the one
+        // scrolled out of the slice) down to `last`. Replace it with a blank.
         let new_row = Row::new(self.width);
         // Scroll-created blank rows use default background (no BCE).
         // See `push_row` comment for rationale.
@@ -471,18 +488,18 @@ impl Buffer {
 
         let top_slot_join = self.rows[first].join;
 
+        // As in `scroll_slice_up`, rows move by swapping, not by cloning: the
+        // row that was in slot `last` is carried up to `first` and replaced
+        // below.
         for row_idx in (first + 1..=last).rev() {
-            let prev = self.rows[row_idx - 1].clone();
-            self.rows[row_idx] = prev;
+            self.rows.swap(row_idx - 1, row_idx);
             // Rotate the cache entry in lockstep.
             let cache = self.rows.cache_mut();
             cache[row_idx] = cache[row_idx - 1].take();
         }
 
-        // The original rows[first] was not shifted (the loop only copies
-        // rows[row_idx-1] into rows[row_idx] for row_idx in first+1..=last),
-        // so its content now exists twice: once moved into rows[first + 1] and
-        // once still here. Blanking it removes the duplicate.
+        // The swaps carried the row that was in slot `last` (the one scrolled
+        // out of the slice) up to `first`. Replace it with a blank.
         let new_row = Row::new(self.width);
         // Scroll-created blank rows use default background (no BCE).
         // See `push_row` comment for rationale.
@@ -542,16 +559,16 @@ impl Buffer {
                 .collect();
             let row = &mut self.rows[row_idx];
             // Ensure storage.
-            if row.cells_mut().len() < right_col + 1 {
+            if row.cells().len() < right_col + 1 {
                 let width = row.width();
-                while row.cells_mut().len() < (right_col + 1).min(width) {
+                while row.cells().len() < (right_col + 1).min(width) {
                     row.cells_mut_push(Cell::blank_with_tag(FormatTag::default()));
                 }
             }
             for (offset, cell) in src_cells.into_iter().enumerate() {
                 let dst = left_col + offset;
-                if dst <= right_col && dst < row.cells().len() {
-                    row.cells_mut()[dst] = cell;
+                if dst <= right_col {
+                    row.put_cell(dst, cell);
                 }
             }
             row.mark_dirty();
@@ -593,16 +610,16 @@ impl Buffer {
                 .map(|col| self.rows[row_idx - 1].resolve_cell(col))
                 .collect();
             let row = &mut self.rows[row_idx];
-            if row.cells_mut().len() < right_col + 1 {
+            if row.cells().len() < right_col + 1 {
                 let width = row.width();
-                while row.cells_mut().len() < (right_col + 1).min(width) {
+                while row.cells().len() < (right_col + 1).min(width) {
                     row.cells_mut_push(Cell::blank_with_tag(FormatTag::default()));
                 }
             }
             for (offset, cell) in src_cells.into_iter().enumerate() {
                 let dst = left_col + offset;
-                if dst <= right_col && dst < row.cells().len() {
-                    row.cells_mut()[dst] = cell;
+                if dst <= right_col {
+                    row.put_cell(dst, cell);
                 }
             }
             row.mark_dirty();

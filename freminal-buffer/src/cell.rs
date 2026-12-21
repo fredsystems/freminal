@@ -8,13 +8,18 @@ use freminal_common::buffer_states::{
     cluster_table::ClusterLookup,
     format_tag::FormatTag,
     tchar::TChar,
+    text_sizing::MulticellGeometry,
     unicode_cells::Cluster,
 };
 
 /// The part a cell plays in the column layout of a row.
 ///
 /// A narrow glyph occupies one cell. A wide glyph occupies a head cell followed
-/// by a continuation filler cell for each extra column.
+/// by a continuation filler cell for each extra column. A cell of a text sizing
+/// block carries the block's geometry.
+///
+/// The size is four bytes, the size of [`MulticellGeometry`]: that type's scale
+/// byte takes only seven values, and the unit variants live in the others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CellRole {
     /// A cell that occupies exactly one column on its own.
@@ -23,17 +28,22 @@ pub enum CellRole {
     WideHead,
     /// A filler for a column beyond the head of a wide glyph.
     WideContinuation,
+    /// One cell of a text sizing block, whatever the block's size: the cell
+    /// holds one column of one row of it. Every cell the block covers carries
+    /// the block's geometry and its own offset in the block.
+    Multicell(MulticellGeometry),
 }
 
 impl CellRole {
     /// The number of columns a cell with this role contributes to a row.
     ///
     /// A continuation cell contributes none: its column is already counted by
-    /// the head that precedes it.
+    /// the head that precedes it. A multicell cell contributes one; the size
+    /// of its block is in its geometry.
     #[must_use]
     pub const fn columns(self) -> usize {
         match self {
-            Self::Narrow => 1,
+            Self::Narrow | Self::Multicell(_) => 1,
             Self::WideHead => 2,
             Self::WideContinuation => 0,
         }
@@ -95,6 +105,27 @@ impl Cell {
         }
     }
 
+    /// Create a cell of a text sizing block.
+    ///
+    /// `value` is the block's text for the cell at the block's left edge of
+    /// each row (`geometry.dx() == 0`), and `TChar::Space` for every other
+    /// cell the block covers. `source` is `Explicit` when the sequence named a
+    /// width and `Natural` when the width came from the text.
+    #[must_use]
+    pub const fn new_multicell(
+        value: TChar,
+        format: FormatTag,
+        geometry: MulticellGeometry,
+        source: WidthSource,
+    ) -> Self {
+        Self {
+            value,
+            format,
+            role: CellRole::Multicell(geometry),
+            width_source: source,
+        }
+    }
+
     /// Create a blank cell (space character) carrying the given format tag.
     #[must_use]
     pub const fn blank_with_tag(format: FormatTag) -> Self {
@@ -146,6 +177,16 @@ impl Cell {
     #[must_use]
     pub const fn role(&self) -> CellRole {
         self.role
+    }
+
+    /// The geometry of the text sizing block this cell belongs to, or `None`
+    /// for a cell of ordinary text.
+    #[must_use]
+    pub const fn multicell(&self) -> Option<MulticellGeometry> {
+        match self.role {
+            CellRole::Multicell(geometry) => Some(geometry),
+            CellRole::Narrow | CellRole::WideHead | CellRole::WideContinuation => None,
+        }
     }
 
     /// Returns where this cell's width came from.
@@ -316,6 +357,65 @@ mod cell_tests {
         );
         assert_eq!(Cell::wide_continuation().columns(), 0);
         assert_eq!(Cell::blank_with_tag(FormatTag::default()).columns(), 1);
+    }
+
+    fn block_geometry(dx: u8, dy: u8) -> MulticellGeometry {
+        use freminal_common::buffer_states::text_sizing::{
+            HorizontalAlign, TextScale, VerticalAlign,
+        };
+        MulticellGeometry::new(
+            TextScale::new(2).unwrap(),
+            2,
+            None,
+            VerticalAlign::Top,
+            HorizontalAlign::Left,
+            dx,
+            dy,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn test_multicell_cell_carries_its_geometry_and_is_one_column() {
+        let geometry = block_geometry(3, 1);
+        let cell = Cell::new_multicell(
+            TChar::Space,
+            FormatTag::default(),
+            geometry,
+            WidthSource::Explicit,
+        );
+        assert_eq!(cell.role(), CellRole::Multicell(geometry));
+        assert_eq!(cell.multicell(), Some(geometry));
+        assert_eq!(cell.width_source(), WidthSource::Explicit);
+        assert_eq!(cell.columns(), 1);
+        assert_eq!(CellRole::Multicell(geometry).columns(), 1);
+        assert!(!cell.is_head());
+        assert!(!cell.is_continuation());
+    }
+
+    #[test]
+    fn test_ordinary_cells_have_no_multicell_geometry() {
+        assert_eq!(Cell::wide_continuation().multicell(), None);
+        assert_eq!(Cell::blank_with_tag(FormatTag::default()).multicell(), None);
+        let head = Cell::new(
+            TChar::from('あ'),
+            FormatTag::default(),
+            CellWidth::Double,
+            WidthSource::Natural,
+        );
+        assert_eq!(head.multicell(), None);
+    }
+
+    /// `CellRole` takes its niche from the geometry's scale byte, so adding the
+    /// multicell variant costs no space: a `Cell` stays 64 bytes. A larger
+    /// payload (a `NonZeroU32` has one niche, not the three the unit variants
+    /// need) would make the role 8 bytes and the cell 72, a 12 % cost on every
+    /// cell of every row.
+    #[test]
+    fn test_multicell_role_does_not_grow_the_cell() {
+        assert_eq!(core::mem::size_of::<MulticellGeometry>(), 4);
+        assert_eq!(core::mem::size_of::<CellRole>(), 4);
+        assert_eq!(core::mem::size_of::<Cell>(), 64);
     }
 
     #[test]

@@ -35,6 +35,8 @@ use compression::BlockSlot;
 pub(in crate::buffer) use flatten::MergeCache;
 pub use flatten::{ArcFlattenResult, AutoUrlRange, RowCacheEntry};
 pub use images::{ImagePlacementMode, PlaceImageRequest, PlaceImageResult, PlacementCursor};
+pub use multicell::MulticellBlock;
+use multicell::WrapRule;
 pub use reflow_remap::{MappedCell, ReflowRemap};
 use row_store::RowStore;
 
@@ -54,6 +56,8 @@ use freminal_common::buffer_states::{
 #[cfg(test)]
 mod alt_wrap_below_margin_tests;
 mod attach;
+#[cfg(test)]
+mod block_url_tests;
 #[cfg(test)]
 mod cluster_table_tests;
 mod command_block_log;
@@ -83,6 +87,7 @@ mod image_tall_placement_tests;
 mod images;
 mod lifecycle;
 mod lines;
+mod multicell;
 #[cfg(test)]
 mod placeholder_runs_tests;
 mod placement_rescale;
@@ -743,6 +748,50 @@ fn text_col_span(text: &[Cluster], col: usize, wrap_col: usize) -> usize {
     span
 }
 
+/// Stop the wrap that text moved past a block with no room left must take
+/// from counting as a stall.
+///
+/// Moving past a block wraps nothing, so the wrap that follows lands on the
+/// same `start` as the one that brought the text to the block, and
+/// `wrap_unless_stalled` would drop the glyph. That wrap does make progress:
+/// it moves to another row, which the text can use. Each such pass spends one
+/// of `forgiven_wraps`, a budget of one per screen row for the whole
+/// `insert_clusters` call. A wrap that lands on a row it cannot use (a row
+/// kept by a region that does not scroll, with the block still in the way) is
+/// therefore forgiven only that many times before the guard drops the glyph,
+/// and the call wraps at most `text.len() + forgiven_wraps + 1` times.
+fn forgive_forced_wrap(
+    rule: WrapRule,
+    last_wrap_start: &mut Option<usize>,
+    forgiven_wraps: &mut usize,
+) {
+    if rule == WrapRule::Forced && *forgiven_wraps > 0 {
+        *forgiven_wraps = forgiven_wraps.saturating_sub(1);
+        *last_wrap_start = None;
+    }
+}
+
+/// The clusters of `remaining` that drawing over the last columns of a row
+/// (DECAWM off) leaves a trace of, among those no wider than `span`: the last
+/// one, preceded when it is narrow by the last wide one. `None` when nothing is
+/// placeable. See [`Buffer::overwrite_last_columns`].
+fn drawn_over_last_columns(
+    remaining: &[Cluster],
+    span: usize,
+) -> Option<(Option<Cluster>, Cluster)> {
+    let mut placeable = remaining
+        .iter()
+        .copied()
+        .filter(|cluster| cluster.width.columns() <= span);
+    let last = placeable.next_back()?;
+    let wide_before = if last.width == CellWidth::Single {
+        placeable.rfind(|cluster| cluster.width == CellWidth::Double)
+    } else {
+        None
+    };
+    Some((wide_before, last))
+}
+
 impl Buffer {
     /// Return a new buffer with the given scrollback limit instead of the
     /// default (10000).  This is a builder-style method intended for
@@ -1024,23 +1073,23 @@ impl Buffer {
         // `wrap_unless_stalled`.
         let mut last_wrap_start: Option<usize> = None;
 
-        // When DECLRMM is active the effective right wrap column is
-        // scroll_region_right + 1; wrapping starts a new row at
-        // scroll_region_left rather than column 0. This base span is fixed for
-        // the whole call; the per-row double-width halving below is applied on
-        // top of it each iteration.
-        let (base_wrap_col, base_wrap_start_col) = if self.declrmm_enabled == Declrmm::Enabled {
-            (self.scroll_region_right + 1, self.scroll_region_left)
-        } else {
-            (self.width, 0)
-        };
+        // How many wraps that follow moving past a block are not counted as
+        // stalls; see `forgive_forced_wrap`.
+        let mut forgiven_wraps = self.height.saturating_add(1);
 
-        // First write into row 0 turns it into a real logical line
-        if row_idx == 0 && self.rows[0].origin == RowOrigin::ScrollFill {
-            let row = &mut self.rows[0];
-            row.origin = RowOrigin::HardBreak;
-            row.join = RowJoin::NewLogicalLine;
-        }
+        // `Forced` only right after text moved past a block with no room left.
+        let mut wrap_rule = WrapRule::Decawm;
+
+        // The line the text starts on: the margin span under DECLRMM, or the
+        // whole width when the cursor is right of the right margin (see
+        // `wrap_bounds_at`). A wrap lands on the left margin, inside the
+        // margins, so every later line is the margin span. The base is fixed
+        // between wraps; the per-row double-width halving below is applied on
+        // top of it each iteration.
+        let margin_base = self.base_wrap_bounds();
+        let (mut base_wrap_col, mut base_wrap_start_col) = self.wrap_bounds_at(col);
+
+        self.open_first_row();
 
         loop {
             // On a double-width or double-height row (DECDWL/DECDHL) each cell
@@ -1083,14 +1132,16 @@ impl Buffer {
             // │ move to the next row as a soft-wrap row.    │
             // └─────────────────────────────────────────────┘
             if col >= wrap_col {
-                if self.wrap_enabled == Decawm::NoAutoWrap {
-                    // DECAWM NoAutoWrap: every remaining cluster is drawn over
-                    // the last column(s) instead of wrapping.
-                    self.overwrite_last_columns(
+                let rule = std::mem::replace(&mut wrap_rule, WrapRule::Decawm);
+                // DECAWM NoAutoWrap: every remaining cluster is drawn over the
+                // last column(s) instead of wrapping.
+                if rule == WrapRule::Decawm
+                    && self.draw_over_last_columns_if_off(
                         &text[start..],
                         row_idx,
                         (wrap_col, wrap_start_col),
-                    );
+                    )
+                {
                     return;
                 }
 
@@ -1101,13 +1152,14 @@ impl Buffer {
                     text,
                     (&mut start, &mut last_wrap_start),
                     (row_idx, wrap_start_col),
-                    (base_wrap_col, base_wrap_start_col),
+                    margin_base,
                     col,
                 ) else {
                     return;
                 };
                 row_idx = next_row;
                 col = next_col;
+                (base_wrap_col, base_wrap_start_col) = margin_base;
                 continue;
             }
 
@@ -1116,6 +1168,10 @@ impl Buffer {
 
             // clone tag here to avoid long-lived borrows of &self
             let tag = self.current_tag.clone();
+
+            // Text stops before a lower-row block cell (`skip`) and resumes past it.
+            let skip = self.tall_row_skip(row_idx, col, wrap_col, &text[start..]);
+            let chunk = skip.map_or(&text[start..], |skip| &text[start..start + skip.prefix_len]);
 
             // ┌─────────────────────────────────────────────┐
             // │ Before writing, check if any cells in the   │
@@ -1130,15 +1186,24 @@ impl Buffer {
             // │ Clamp to wrap_col so we don't scan past the  │
             // │ columns insert_clusters_with_limit will write.│
             // └─────────────────────────────────────────────┘
-            let col_span = text_col_span(&text[start..], col, wrap_col);
+            let col_span = text_col_span(chunk, col, wrap_col);
             self.clear_images_overwritten_by_text(row_idx, col, col_span);
 
             // ┌─────────────────────────────────────────────┐
             // │ Try to insert into this row (up to wrap_col)│
             // └─────────────────────────────────────────────┘
-            match self.rows[row_idx].insert_clusters_with_limit(col, &text[start..], &tag, wrap_col)
-            {
+            match self.rows[row_idx].insert_clusters_with_limit(col, chunk, &tag, wrap_col) {
                 InsertResponse::Consumed(final_col) => {
+                    if let Some(skip) = skip {
+                        // The text before a block in the way is written; carry
+                        // on past the block.
+                        start += skip.prefix_len;
+                        (col, wrap_rule) =
+                            self.resume_past_block(skip, row_idx, text.get(start), wrap_col);
+                        forgive_forced_wrap(wrap_rule, &mut last_wrap_start, &mut forgiven_wraps);
+                        continue;
+                    }
+
                     // All text fit on this row.
                     self.cursor.pos.x = final_col;
                     self.cursor.pos.y = row_idx;
@@ -1156,21 +1221,19 @@ impl Buffer {
                     self.cursor.pos.x = final_col;
                     self.cursor.pos.y = row_idx;
 
-                    if self.wrap_enabled == Decawm::NoAutoWrap {
-                        // DECAWM NoAutoWrap: the overflow is drawn over the
-                        // last column(s) — do not continue onto the next row.
-                        // `leftover_start` is relative to `&text[start..]`.
-                        self.overwrite_last_columns(
-                            &text[start + leftover_start..],
-                            row_idx,
-                            (wrap_col, wrap_start_col),
-                        );
-                        return;
-                    }
-
                     // Advance the cursor into the original text slice.
                     // `leftover_start` is relative to `&text[start..]`.
                     start += leftover_start;
+
+                    // DECAWM NoAutoWrap: the overflow is drawn over the last
+                    // column(s) — do not continue onto the next row.
+                    if self.draw_over_last_columns_if_off(
+                        &text[start..],
+                        row_idx,
+                        (wrap_col, wrap_start_col),
+                    ) {
+                        return;
+                    }
 
                     // Scroll-region-aware wrap: same logic as PRE-WRAP, unless
                     // nothing remaining is placeable on the landing row.
@@ -1179,16 +1242,38 @@ impl Buffer {
                         text,
                         (&mut start, &mut last_wrap_start),
                         (row_idx, wrap_start_col),
-                        (base_wrap_col, base_wrap_start_col),
+                        margin_base,
                         final_col,
                     ) else {
                         return;
                     };
                     row_idx = next_row;
                     col = next_col;
+                    (base_wrap_col, base_wrap_start_col) = margin_base;
                 }
             }
         }
+    }
+
+    /// Draw `remaining`, which does not fit before the wrap column of
+    /// `row_idx`, over the last column(s) when DECAWM is off (see
+    /// [`Self::overwrite_last_columns`]), and say whether it did. Text that
+    /// would land on a lower row of a block is left to wrap instead, whatever
+    /// DECAWM says: it moves past the block, as text does when it is moved past
+    /// a block with no room left.
+    fn draw_over_last_columns_if_off(
+        &mut self,
+        remaining: &[Cluster],
+        row_idx: usize,
+        wrap: (usize, usize),
+    ) -> bool {
+        if self.wrap_enabled != Decawm::NoAutoWrap
+            || self.overwrite_meets_lower_row_block(row_idx, remaining, wrap)
+        {
+            return false;
+        }
+        self.overwrite_last_columns(remaining, row_idx, wrap);
+        true
     }
 
     /// Draw clusters that do not fit before the wrap column over the last
@@ -1214,18 +1299,9 @@ impl Buffer {
     ) {
         let limit = wrap_col.min(self.width);
         let span = self.fresh_span_of(wrap_col, wrap_start_col);
-        let mut placeable = remaining
-            .iter()
-            .copied()
-            .filter(|cluster| cluster.width.columns() <= span);
-        let Some(last) = placeable.next_back() else {
+        let Some((wide_before, last)) = drawn_over_last_columns(remaining, span) else {
             let _ = self.enforce_scrollback_limit(0);
             return;
-        };
-        let wide_before = if last.width == CellWidth::Single {
-            placeable.rfind(|cluster| cluster.width == CellWidth::Double)
-        } else {
-            None
         };
 
         for cluster in wide_before.into_iter().chain(Some(last)) {
@@ -1234,6 +1310,7 @@ impl Buffer {
             self.push_missing_insert_row(row_idx, col, wrap_start_col);
             let tag = self.current_tag.clone();
             self.clear_images_overwritten_by_text(row_idx, col, w);
+            self.tear_tall_blocks(row_idx, col..col + w);
             let _ = self.rows[row_idx].insert_clusters_with_limit(
                 col,
                 std::slice::from_ref(&cluster),
@@ -9047,11 +9124,14 @@ mod resize_and_insert_tests {
         // Insert enough text to have cells at indices 0-4.
         buf.insert_text(&t("ABXYZ"));
         // Manually overwrite cell 2 with NewLine.
-        buf.rows[0].cells_mut()[2] = Cell::new(
-            TChar::NewLine,
-            FormatTag::default(),
-            CellWidth::Single,
-            WidthSource::Natural,
+        buf.rows[0].put_cell(
+            2,
+            Cell::new(
+                TChar::NewLine,
+                FormatTag::default(),
+                CellWidth::Single,
+                WidthSource::Natural,
+            ),
         );
 
         let text = buf.extract_text(RowNumber::new(0), 0, RowNumber::new(0), 9);

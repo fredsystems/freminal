@@ -1,6 +1,14 @@
 # Kitty Protocol Reference (freminal implementation notes)
 
-Last updated: 2026-12-18 — Task 186 — new "Program status (OSC 7501)" section, checked
+Last updated: 2026-12-19 — Task 104 — new "Text sizing (OSC 66)" section, moved out of
+the future-version stubs and checked against kitty 0.51.1: the keys and limits, placement
+and the wrap rules, the four overwrite rules, the editing controls, scrolling, resize,
+copy and search, the large cursor, rendering (per-row slices, shrink-to-fit, fractional
+alignment), and the deliberate differences from kitty and from the spec text. The roadmap
+row reads "Filled in; visual check against kitty pending", and the note in "Splitting text
+into cells" about explicit width now points at the section. No other section changed.
+
+Earlier: 2026-12-18 — Task 186 — new "Program status (OSC 7501)" section, checked
 against the Program Status Protocol revision 0.4 and kitty 0.51.1: the envelope, the
 limits (the specification's 128-byte `id`, not kitty's 263), the lifetime rules, the
 choices where the specification leaves room, the tab badge and tooltip, and the five
@@ -163,7 +171,8 @@ prose, rationale, or examples.
   - <https://sw.kovidgoyal.net/kitty/graphics-protocol/>
   - <https://sw.kovidgoyal.net/kitty/keyboard-protocol/>
   - <https://sw.kovidgoyal.net/kitty/text-sizing-protocol/> (the cell-splitting
-    algorithm only; see "Splitting text into cells")
+    algorithm, see "Splitting text into cells", and OSC 66 itself, see
+    "Text sizing (OSC 66)")
   - <https://sw.kovidgoyal.net/kitty/multiple-cursors-protocol/>
 - Distilled from upstream as of **2026-07-05** (keyboard key tables reconfirmed
   during Task 101 and Task 114 — the functional-key codepoint table was
@@ -203,8 +212,8 @@ achievable and verifiable.
 | DECCARA / DECSACE                       | v0.13.2   | 143                                                   | Not covered                                           |
 | Color control (OSC 21) and colour stack | v0.13.2   | 144                                                   | Not covered                                           |
 | Shell integration compatibility         | v0.13.2   | 145                                                   | Not covered                                           |
-| File transfer over TTY (OSC 5113)       | v0.13.3   | 102                                                   | Stub                                                  |
-| Text sizing (OSC 66)                    | v0.13.3   | 104                                                   | Stub                                                  |
+| File transfer over TTY (OSC 5113)       | v0.13.3   | 102                                                   | Filled in; conformant, with the differences listed    |
+| Text sizing (OSC 66)                    | v0.13.3   | 104                                                   | Filled in; visual check against kitty pending         |
 | Clipboard (OSC 5522)                    | v0.13.3   | 146                                                   | Filled in; conformant (differences listed below)      |
 | Drag and drop (OSC 72)                  | v0.13.4   | 105                                                   | Stub (stable upstream; blocked locally by winit 0.30) |
 
@@ -2690,8 +2699,8 @@ listed under "Documented differences from kitty (text cells)" below.
   pending-wrap.
 - **Explicit width.** The cell records whether its width is natural or explicit
   (`WidthSource`), and the VS15 / VS16 / SARA AM rules above already leave an
-  explicit width alone. OSC 66 `w=` is the only thing that would set one, and
-  nothing does yet: freminal has no OSC 66 producer (Task 104).
+  explicit width alone. OSC 66 `w=` (non-zero) is the only thing that sets one;
+  see "Text sizing (OSC 66)".
 
 ### Documented differences from kitty (text cells)
 
@@ -3034,6 +3043,476 @@ its animation and reverse-video footnotes (they describe kitty features).
 
 ---
 
+## File transfer over TTY (OSC 5113)
+
+Reference for Task 102. A program sends files to the terminal's machine (the _send_
+direction: the terminal writes local files) or asks for files from it (the _receive_
+direction: the terminal reads local files), in sessions identified by an `id`. Every
+session is confirmed by the user unless a pre-shared password is given.
+
+**Baseline: kitty 0.51.1** (`docs/file-transfer-protocol.rst`; master is identical;
+checked 2026-12-18 and 2026-12-19). Spec:
+<https://sw.kovidgoyal.net/kitty/file-transfer-protocol/>. freminal follows the spec.
+Where it is silent, kitty's and the kitten's observable behaviour was used as the
+tie-breaker, read for behaviour only (kitty is GPLv3, freminal is MIT; nothing was
+copied). Every place freminal differs is listed below.
+
+### Implemented
+
+- Both directions; regular files, directories, symbolic links and hard links;
+  `zip=zlib` per file; rsync deltas in both directions (`tt=rsync`, XXH3 hashes);
+  quiet levels `q=1` and `q=2`; `cancel`; the `sha256:` bypass; idle expiry (10
+  minutes) and at most 10 sessions per direction.
+- The wire is `OSC 5113 ; key=value ; key=value ... ST`, parsed in
+  `ansi_components/osc_file_transfer.rs` into `FtCommand`
+  (`freminal-common/src/buffer_states/file_transfer.rs`). Unknown keys are ignored.
+- Policy: `[security] kitty_file_transfer = "off" | "ask"` (default `"off"`, separate
+  from the graphics `allow_kitty_file_transfer`) and
+  `kitty_file_transfer_password` (plain text, empty means unset). `"off"` replies
+  `EPERM:File transfer is disabled` to every session and ends running ones.
+- Consent uses the shared prompt. A send session asks once; a receive session asks
+  after its `size` file commands have arrived, showing every requested path.
+- Replies leave through the handler's framed writers. Streamed data (listings, file
+  data, signatures, deltas) is paced so it is never dropped; the pump runs after each
+  batch of events and reads.
+- Capability and feature queries: the protocol has none, so freminal answers none.
+  The policy decides at session start whether a session is refused.
+- No payload reaches a log: logs carry action names, counts, error codes and
+  `io::ErrorKind`, never a path, status text, data or password.
+- Fuzz targets `file_transfer_wire` and `rsync_delta` (both in-memory) and refused
+  sequences in `terminal_state`.
+
+### Differences from kitty
+
+Each is deliberate (differs from kitty), with its reason.
+
+Security and trust boundary:
+
+- **Writes are confined to the home directory** and never go under `/proc`, `/sys` or
+  `/dev` (kitty writes anywhere the user can). The program on the other end may be on
+  another machine and chooses the destination; the prompt cannot show it.
+- **A pre-existing symlinked directory inside HOME** is followed only when its
+  canonical target stays inside HOME (kitty follows any).
+- **Setuid and setgid are never set.** Of a received mode only the read, write and
+  execute bits and sticky (`0o1777`) are applied, to files and directories, also when
+  an omitted mode copies the mode of the replaced file. kitty applies the low twelve
+  bits. A setuid file from a remote host would run as the local user.
+- **No `kitty-1` public-key bypass.** Only the spec's `sha256:` scheme exists. kitty's
+  own kitten sends only `kitty-1` and needs `KITTY_PUBLIC_KEY`, which freminal does not
+  set, so `kitten transfer -p` stops with an error before it sends anything. A `sha256:` value
+  that does not match is refused without a prompt, as in kitty; any other scheme, or a
+  `pw` when no password is configured, shows the prompt (kitty refuses without asking
+  in the latter case; asking is the safer of the two).
+- **Directory mode and modification time apply only to directories the session created**
+  (kitty applies them to every `ft=directory` entry, so an existing `~/.ssh` could be loosened
+  to 0777). An existing directory named by an entry is left exactly as it is. A directory
+  counts as created when the session's own `mkdir` succeeded, whether for the entry itself or
+  on the way to a deeper entry or a file, decided at that moment; one another process made
+  first counts as existing. Intermediate directories that no entry names get no metadata, as before.
+- **Bypass attempts are limited and a session id bypasses once** (kitty has neither limit).
+  After three wrong `sha256:` values in one pane, every later `pw`, even a correct one, is
+  ignored and the prompt is shown until the pane closes. A session id that has bypassed once
+  cannot bypass again, so a captured `pw` cannot be replayed; at most 1,024 such ids are
+  remembered and when that list is full no further bypass is granted. A wrong value with a
+  reused id still counts. RIS and DECSTR reset neither.
+- **The receive prompt resolves and marks every path** (`~` and HOME-relative names
+  expanded, `..` normalised, the Windows mapping applied) and shows the whole list,
+  up to 1,024 paths: a folder as read "and everything inside it", a symbolic link as
+  sent as a link and not followed, anything missing or refused as skipped. Control and
+  format characters are shown as visible escapes. A spec whose kind differs from what
+  the prompt showed is refused at listing time with `ENOENT:Does not exist`. A data
+  request is served only for an entry of this session's listing, opened without
+  following its final component, with the listed (device, inode).
+- **Error texts are fixed**, with no local path and no operating-system message
+  (`freminal-trust-boundary`). The refusal is exactly `EPERM:User refused the transfer`;
+  policy `off` is `EPERM:File transfer is disabled`; a consent request the budget
+  refused is `EBUSY:Too many pending requests`.
+- **A `send` reply to `file` omits `n` and `sz`** (kitty adds the local absolute path and
+  the existing size) so no local path leaks.
+- **Every listing failure is `ENOENT:Does not exist`**; kitty varies the code.
+- **A requested directory that cannot be read fails its request** (`ENOENT:Does not exist`),
+  as kitty refuses an unreadable root. A directory inside a requested one that cannot be read is
+  listed as an entry with nothing below it and no error, which is what kitty does.
+- **rsync is offered only for an existing file of at least 64 KiB** (kitty offers it for any
+  existing file). A smaller file gets a plain `STARTED` without `tt=rsync` and the client sends
+  the new content whole, which the specification allows. A small file's signature has tiny
+  blocks whose hashes could be brute-forced offline to recover its content, and a cancelled
+  transfer leaves no trace. The size is read from the opened file, not a separate stat.
+- **Checks are made against path names, at the time of the check.** Confinement to home, the
+  parent directory shown in a prompt, and a file's identity are each checked on a path and the
+  path is used afterwards. A process running as the user could swap a path component between
+  the check and the use. That is outside what the protocol guards against: the remote side
+  cannot do it, and such a process already has your access. Where an identity is recorded, it
+  is compared (a directory this session made is skipped for metadata if it has been replaced).
+  Off Unix there is no file identity to compare.
+
+Caps and resources:
+
+- **Data chunks over 4096 bytes fail that file** with `EINVAL` (kitty does not check; the
+  kitten never exceeds it).
+- **At most 16 staged files are open at once per session**, and a temporary file is created
+  on a file's first data packet, not at `STARTED`, so a 10,000-file transfer cannot
+  exhaust the process's descriptors. A packet that would open a 17th fails that file with
+  `EINVAL:Too many files`. kitty has no such cap; the kitten sends one file's data at a time.
+- **rsync copy cap.** The signatures held in memory are capped at 64 MiB of signature
+  stream for the whole pane, not per session: every receive session of a pane draws on one
+  budget, takes what it holds from it when a signature's first packet arrives, and gives it
+  back when that file's delta has been sent or failed, or when the session ends in any way.
+  A packet that does not fit in what is left fails that file with `EINVAL:Signature too
+  large`. The budget counts memory, not stream: each 20-byte entry of the stream is charged
+  32 bytes, twice the 16-byte table entry it becomes (the entry vector's spare capacity can
+  double what it uses while a signature is still arriving), and a part of an entry is charged
+  at the same rate. The pane's worst case is therefore 64 MiB of budget, which is at most
+  about 40 MiB of stream and at most 64 MiB of table. For a moment the table can be larger
+  than that: while the entry vector grows, and when it is shrunk to fit at the end of the
+  signature, the old and the new allocation exist together, about 48 bytes per entry (a
+  16-byte and a 32-byte allocation). The budget does not count that peak, which lasts for
+  one reallocation. A delta has no total byte cap, but the bytes it copies from the old file
+  may not exceed 16 times the old file's size plus 64 MiB plus the literal bytes received;
+  past that the file fails with `EINVAL`, the session's other files are unaffected, and
+  sending that file again without deltas works. kitty bounds nothing. The kitten never declares a size on a send-direction
+  `file` command, so there is no declared size to cap at, and its generator repeats a
+  matched block as a separate op, so the allowance is needed for legitimate repetitive
+  content.
+- **Listing caps:** 10,000 files per send session, 1,024 requested paths and 100,000
+  listing entries per receive session. The bytes the listings are charged are capped at 64 MiB
+  for the whole pane, shared by its receive sessions: each admitted entry is charged its path
+  bytes plus a fixed cost for its record and its slot in the path index (the size of the
+  entry record plus 8 bytes, 136 bytes on 64-bit Linux), so many tiny names are
+  cut by that cost and long paths by their text. The names of a directory the walk has read
+  and not yet visited are charged too (their text plus the size of a slot in the name list, 24
+  bytes on 64-bit Linux); the text goes back as each name is visited, the slots when the
+  directory is done, and a name that does not fit cuts the directory as the entry cap does. A
+  listing that is walked while others hold memory gets only the room that is left, and gives
+  its share back when its session ends. A capped listing ends with `EINVAL:Too many files`
+  instead of `OK`; kitty has no cap. The budget bounds the bytes charged (path text and the
+  fixed per-entry and per-name costs), however many sessions hold one. The allocator's own
+  overhead and the spare capacity of the lists come on top of it.
+- **Queued replies are capped per session at 1,024 replies and 1 MiB** (the bytes counted
+  are what the replies write, `5113;ac=...` without the OSC framing). This is the replies queued
+  in answer to the client's commands, such as errors for a duplicate `fid` or a refused data
+  request, while the program is not reading; listing entries, file data and signature and
+  delta packets are written as they are produced and are not counted. Consecutive `PROGRESS`
+  replies for one file are merged into the latest, since the size they carry is cumulative; a
+  `PROGRESS` for another file, or any other reply between them, keeps them apart. A reply that
+  would go over either cap is not queued and **ends the session with no reply**, as an idle
+  one is ended: its prompt is withdrawn and its staged files are removed; the replies already
+  queued are still written. Replies to a `send` or `receive` that starts no session have their
+  own cap of 1,024 for the pane. kitty has no such cap.
+- A large delta copy holds the pane's output (and pauses reads from the child) instead of
+  blocking the thread; kitty applies each packet synchronously.
+- **Reads never go under `/net` or `/misc`**, besides the prefixes writes refuse (`/proc`,
+  `/sys`, `/dev`). These are the autofs defaults, where looking at a path can make the machine
+  mount and contact another host. Such a path is matched on its text and on its resolved parent,
+  and is shown as skipped. A destination is not refused there. kitty has no such rule.
+- **A receive looks at its requested paths in batches before the user is asked.** Once every
+  announced path has arrived, 32 paths are looked at per pump, with the pane yielding between
+  batches, instead of all (up to 1,024) at once. The client hears nothing meanwhile, a command
+  other than `cancel` is a protocol violation as while waiting for the answer, `cancel` ends the
+  session, and each batch counts as activity so the session does not expire. The prompt (or, for
+  a matching password, the `OK`) follows the last batch. kitty looks at nothing before asking.
+- **When the program ends, file transfer ends with it.** On child exit, or when the read
+  channel closes, the held file fails and its staged file is deleted (the destination is never
+  touched), every file-transfer session of the pane ends through the one session-end path
+  (prompts withdrawn, staged files, signatures and listings dropped), and OSC 5113 is ignored
+  from then on (parsed, dropped, no reply). No new reply is sent for the ended sessions: the
+  child is gone. Replies that were already queued drain to the closed PTY. The output that
+  was waiting behind the held packet, and the bytes read after it, are then applied once, in
+  order, so the program's last words still appear; nothing can hold again, so output read
+  during the exit drain is applied as it arrives. A held delta is never finished on exit,
+  which bounds the work (kitty finishes every packet it received).
+
+Wire and parsing:
+
+- **Replies are unpadded base64**, with only the keys the kitten knows (`ac`, `id`, `fid`,
+  `st`, `sz`, `tt`, `n`, `d`). The kitten decodes with `RawStdEncoding` and aborts on
+  padding or an unknown key, although the spec's example is padded and says unknown keys
+  are ignored. Input is accepted padded or unpadded.
+- **A strict `safe_string`:** an invalid value is treated as absent (kitty strips the bad
+  characters).
+- A path with a NUL, or beyond 255 bytes per component or 4096 in total, is `EINVAL` (kitty
+  lets the OS fail).
+- A duplicate `fid` in a send session is `EINVAL` for that `fid`; the first is kept.
+- **A packet the parser rejects (an unknown enum value such as `zip=gzip`) fails every file
+  being received in the pane**, as a packet cut by CAN or SUB or over its cap does, with
+  `EINVAL:Packet lost` (kitty logs the packet and goes on, so the file would complete from the
+  packets that remain, missing the dropped one). Nothing is written over the destination.
+- **`cancel` before `OK` replies `CANCELED`** (subject to `q`) and withdraws the prompt; kitty
+  drops the session silently.
+- **`finish` drops unfinished files**: their temporary files are deleted; kitty leaves partial
+  files in place.
+- **`q`:** the directory `OK` follows the spec (suppressed at `q>=1`); a receive listing's
+  entries and closing `OK` are data and are never suppressed, as in kitty.
+- **A hard link to an untransmitted `fid`**, or any link target that cannot be represented
+  locally, is `EINVAL:Unknown link target` and nothing is created. A hard link names the file
+  that landed at its target's path, so when a later file of the same transfer replaced it
+  there, the link is to the later file, as in kitty.
+- A reset (RIS, DECSTR) does not touch sessions, as in kitty; closing the pane or turning the
+  policy off does.
+- **Replacing a destination** (kitty also overwrites): the new content is staged in a temporary
+  file beside the destination and renamed over it, so an existing symlink or multi-link file is
+  replaced and never written through. When `prm` is omitted the replaced file's permission bits
+  (masked as above) are kept, and a new file is `0600`.
+
+Receive direction:
+
+- **An absolute symlink's target is sent**, as kitty does (the spec says the client must not
+  request one, but also that the terminal sends a symbolic link's target; kitty's kitten
+  requests absolute ones and hangs if refused). Only the link's own text is read.
+- A listed symlink's `d` is matched by its lexical target (kitty uses `realpath`); a chain of
+  links, or `..` through a symlinked directory, gets no `d`, and the client creates the link
+  from its text.
+- One inode reached through two requested paths is listed twice as `regular`, not once plus a
+  `link`.
+- With HOME unknown the closing `OK` carries an empty `n`.
+- An absolute name spelled with HOME's canonical form is treated as inside HOME.
+
+Platforms:
+
+- **Windows:** `/C:/` paths map to drive paths (UNC, device and drive-relative paths are
+  refused); rsync is never offered (stable `std` has no link count there); permissions map to
+  the read-only attribute (a file is read-only when the owner write bit is clear; on reading,
+  `0o444`, plus `0o222` unless read-only, plus `0o111` for `exe`, `com`, `bat`, `cmd` and
+  directories); a symlink target is sent with `/`; replacing a read-only file fails.
+- Under S8C1T (8-bit C1 controls) replies are framed with 8-bit introducers, like every other
+  reply of the handler.
+
+### Session lifecycle notes
+
+- A session is dropped silently (no reply) when it exceeds 10 sessions per direction or sits
+  idle for 10 minutes; a reply that the terminal streams counts as activity, so a long download
+  does not expire.
+- Ordinary replies (DA1, CPR) may overtake queued paced chunks, which the protocol allows.
+- Paced chunks are never dropped, and are never counted in `dropped_replies`.
+
+### Reference data
+
+`docs/vt/sequences/osc/osc-5113.toml`. The user guide is `docs/kitty-protocols.md`.
+
+---
+
+## Text sizing (OSC 66)
+
+Reference for Task 104. The protocol draws text in a block of cells at a larger,
+smaller or fractional size, or in an explicit number of cells: `OSC 66 ; metadata ;
+text ST`. The earlier claim that OSC 66 collides with Contour's ColorScheme
+notification was wrong: Contour does not use OSC 66 (its notification is
+`CSI ? 996 n` / `?2031`). The spec's algorithm for splitting ordinary text into
+cells is covered separately under "Splitting text into cells".
+
+**Baseline: kitty 0.51.1** (`docs/text-sizing-protocol.rst` at that tag, read in
+full on 2026-12-18; kitty master differs from it only by unreleased 1.0 material,
+which is not implemented). freminal follows the spec text, and uses kitty's observable
+behaviour only to decide what the spec leaves open (kitty is GPLv3 and freminal is
+MIT, so its behaviour was read for what it does and nothing was copied). Where
+freminal deliberately differs, the difference is listed under "Documented
+differences from kitty and the spec (text sizing)" below.
+
+### Wire format (text sizing)
+
+```text
+ESC ] 66 ; key=value : key=value ... ; text ST
+```
+
+- The metadata is `:`-separated `key=value` pairs; they follow the first `;` after `66`,
+  and the text follows the next `;`, after the metadata, and may itself contain `;`.
+  `ST` is BEL or `ESC \`.
+- Keys: `s` scale 1 to 7 (default 1); `w` width in cells 0 to 7 (0: the terminal splits
+  the text as ordinary text); `n` and `d` fractional scale, each 0 to 15, with `d > n`
+  when non-zero; `v` and `h` alignment 0 to 2 (`v`: top, bottom, centre; `h`: left,
+  right, centre).
+- The text is escape-safe UTF-8, at most 4096 bytes. Metadata is capped at 256 bytes
+  and 16 pairs, and the whole body at 4370 bytes (the metadata and text caps, plus the
+  two `;` and an OSC number padded up to 16 bytes), so an
+  over-long body is never buffered.
+- Invalid input: an unknown key, a pair with no `=`, an empty or non-numeric value or
+  a number that does not fit a `u32` drops the whole sequence. For a duplicate key the
+  last one wins. A parseable out-of-range value is clamped (`s` to 1 to 7, `w`, `n` and
+  `d` to their maxima, `v` and `h` to 2). An inconsistent fraction (`d <= n` with
+  `d != 0`, or exactly one of `n` and `d` zero) is treated as no fraction. Empty text,
+  or metadata with no text field (`66;s=2`, and the legacy `66;dark`), draws nothing and
+  does not move the cursor. C1 controls and ill-formed UTF-8 in the text drop the
+  sequence; the OSC layer has already removed C0 and DEL.
+- No reply is sent. Support is detected with CPR: print `w=2` and `s=2` test strings
+  and compare the three cursor positions.
+- OSC 66 never updates the character REP repeats.
+
+### Placement
+
+- The text occupies a block `s*w` cells wide and `s` rows tall. With `w=0` the text is
+  segmented as ordinary text, with no previous cell (a leading zero-width code point is
+  dropped), and each cluster becomes its own block of its natural width times `s`, by
+  `s` rows; zero-width clusters are skipped. With `w != 0` the whole text is one block.
+  `s=1`, `w=0` with no fraction is ordinary text.
+- The block is discarded if it is wider than the line (the left and right margins when
+  DECLRMM is set) or taller than the screen or the scroll region the cursor is in.
+- DECAWM set and the block does not fit on the line: it is drawn at the start of the next
+  line. DECAWM reset: the cursor backs up to fit it. If the block does not fit below the
+  cursor, the cursor's scroll region scrolls up by the missing rows first, and the block
+  is drawn with its top row on the cursor's moved-up row.
+- The cursor ends on the block's top row, `s*w` columns to the right. The current SGR
+  attributes go to every cell of the block; backgrounds stay per cell.
+- IRM inserts `s*w` blank cells on each row the block covers, with ICH's erase rule,
+  and then draws.
+- A scaled block (`s > 1`) on a row that is not single width (DECDWL, DECDHL) is
+  ignored, and setting DECDWL or DECDHL on a row erases the scaled blocks on it.
+
+### Overwriting
+
+Text drawn over a block, ordinary or from OSC 66, follows the spec's four rules in
+decreasing precedence:
+
+1. A combining character joins the block's text (the block's previous cell is its
+   rightmost top-row cell). VS15 after a natural-width two-column block halves it.
+   VS16 and SARA AM / LAO AM widen only an `s=1` block with no explicit width; a block
+   with `s > 1` or an explicit `w` never changes size. Only `s` counts as scaling, so a
+   fraction does not stop an `s=1` block from widening, and the rule is the same
+   whether the selector arrives in the same write or a later one.
+2. Overwriting the top-left cell erases the whole block.
+3. Overwriting any other cell of the top row turns the whole block into spaces.
+4. Text that lands on a lower row of a block moves past the block's cells on that row
+   first, whatever DECAWM says. With no room it wraps.
+
+### Editing controls, scrolling and the screen
+
+- ICH and DCH erase every tall block that meets the row at the cursor or to its right,
+  and every single-row block split by the shifted cells. Under DECLRMM they also erase a
+  block straddling the right margin.
+- ECH and EL erase every block meeting the erased cells.
+- ED 0, 1 and 2 erase every block meeting the region. ED 22 moves the old screen into
+  scrollback with its blocks intact.
+- IL and DL erase every block split by the line, and every block the shift pushes partly
+  off the bottom of the screen.
+- SU, SD, LF, IND, RI and the wrap scroll in a partial scroll region erase the blocks
+  crossing the region's edges. A full-screen line feed (LF, IND, wrap) moves blocks intact,
+  partly into scrollback. A full-screen SU discards its top rows, as it does for ordinary text,
+  so a block it crosses keeps only its rows left on screen. A block pushed partly off the
+  bottom by a scroll down is erased at once.
+- Erasing a block clears its cells on every row it covers on screen; scrollback rows are
+  never edited.
+- Cursor movement stays in single cells and may place the cursor on any cell of a block.
+
+### Resize and reflow
+
+- On any resize, a block larger than the new screen in either dimension is erased.
+- A width-changing reflow keeps a block only if every one of its cells keeps its column,
+  its rows land on consecutive new rows in order, and it fits. Otherwise it is erased on
+  every row, to default blanks.
+- On the alternate screen, a width shrink erases blocks crossing or beyond the new edge
+  and a height shrink erases a block split by the dropped rows. A primary-screen height
+  change is a scroll and keeps blocks.
+
+### Copy, search and links
+
+A selection, linear or rectangular, that covers any cell of a block includes the whole
+block: the highlight covers every row and column of it, and its text is copied once, where
+the selection first reaches the block in reading order (its top-left cell, when that is
+selected). A block whose top row has been evicted copies nothing.
+Search and URL detection see a block's text once, at its top-left cell; a match covers
+the block's top row, and a URL inside a block is one link. The multiple-cursors extras
+stay per cell.
+
+### Rendering
+
+- A block's text is shaped as one run per font face (a cell's face comes from its first
+  code point, as in ordinary rows), all sharing one block frame that carries the sizing.
+  Each glyph is rasterised at the size it is drawn, `max(1, round(ppem x s x n/d x
+  shrink))`. Glyphs narrower than one pixel are dropped, and each base keeps at most 8
+  marks, so drawing a block costs no more than its width in pixels allows. Sizes follow
+  the configured font size, so a font change resizes blocks.
+- Each row of a block draws its own slice of the glyphs, shifted up by the row's offset
+  within the block and clipped to that row's cells, so a bounded rebuild of one row
+  redraws only its slice and the slices tile.
+- With a fraction (`n < d`), `h` places the text's rendered width and `v` the scaled line
+  box inside the block. Without a fraction, `v` and `h` are ignored. Text that fits sits
+  at the block's top left; shrunk text sits at its left, centred vertically.
+- Text whose natural width at the fractional scale exceeds the block's width is
+  shrunk uniformly on both axes. Colour emoji are fitted to the block and never
+  enlarged; box-drawing and block-element glyphs stretch over it; backgrounds and
+  decorations stay per cell.
+- A block's glyphs are clipped to the block, slice by slice. Unscaled cells still clip at
+  the cell, so overflow into the row above is never drawn; a program that needs tall
+  stacked marks can use `s=2`.
+- A block's damage is the union of its rows, through row epochs; it adds no
+  full-repaint trigger.
+
+### The large cursor
+
+When the main cursor is on any cell of a block it covers the block: a block cursor every
+cell, a bar the first column of every row, an underline under the last row at full
+width, and the unfocused hollow cursor outlines the whole block. Steady, blinking and
+hidden cursors follow the usual rules, and cursor damage is the block's rectangle.
+
+### Documented differences from kitty and the spec (text sizing)
+
+Freminal follows the text of kitty v0.51.1's spec, and uses kitty's behaviour only to decide
+what the spec leaves open. These are the deliberate departures.
+
+Where freminal differs from kitty:
+
+- **Alignment values above 2.** `v` or `h` above 2 is clamped to 2 (centred). Kitty treats `v=3`
+  as top and `h=3` as right.
+- **Malformed text.** C1 controls or ill-formed UTF-8 in the text drop the whole sequence, and
+  kitty draws what is left. C0 and DEL never reach the parser in either terminal, so
+  `66;;a\x01b` draws "ab" in both.
+- **Long text.** Text over 4096 bytes drops the whole sequence. Kitty has no 4096-byte limit,
+  but with `w` set it keeps only the first 24 code points.
+- **Text wider than `w`.** It is shrunk uniformly until it fits, and centred vertically in
+  the block. Kitty draws it at full size and clips it. The spec allows either.
+- **A block pushed off the bottom.** When SD, RI or IL pushes part of a block off the bottom of
+  the screen, freminal erases it at once. Kitty leaves it drawn, clipped, until the next line
+  scrolls in.
+- **Reflow.** A width-changing reflow erases a block unless every row keeps it in the same
+  columns. Kitty moves whole blocks.
+- **The large cursor.** It is drawn on any cell of a block, as the spec says. Kitty draws it only
+  on the top-left cell. When the window is unfocused, freminal outlines the whole block and
+  kitty outlines one cell.
+- **Double-width lines.** Kitty has no DECDWL or DECDHL. Freminal ignores a scaled block written
+  on a double-width line, and a double-width line erases blocks that touch it.
+- **A session limit on block text.** Block text longer than an inline cluster is stored in the
+  pane's cluster table, which has a 256 KiB budget for block text and never frees entries. Each
+  distinct text a session draws counts against the budget for good. A program that keeps
+  redrawing a block with changing text, such as a clock with an explicit width updating every
+  second, can use it up after a few hours. From then on, new long block texts are dropped,
+  while blocks already on screen keep drawing. Kitty has no such limit. Reclaiming unused
+  entries, for block text and ordinary clusters alike, is Task 193.
+
+Where freminal follows kitty rather than the spec text:
+
+- **A combining mark at the start of OSC 66 text** is dropped. The spec's overwrite rule 1 would
+  add it to a block just before the cursor.
+- **A combining mark after a block's lower row** is dropped. Rule 1 would add it to the block.
+
+One undefined term, settled for freminal: only `s > 1` makes a cell "scaled" for the VS16 and
+SARA AM / LAO AM widening rules. A fraction does not count, so an `s=1` block with no explicit
+width widens.
+
+Not implemented: kitty master's unreleased 1.0 additions (the partial-draw keys `x`, `y`, `c`
+and `r`, a rewritten IL rule, spacing-mark widening beyond two columns and bidi).
+
+### Where it lives (text sizing)
+
+- **Types:** `freminal-common/src/buffer_states/text_sizing.rs` (`TextSizing`,
+  `MulticellGeometry`, the limit constants) and `multicell_span.rs` (`MulticellSpan`).
+- **Parser:** `freminal-terminal-emulator/src/ansi_components/osc_text_sizing.rs`, with the
+  body cap in the OSC layer (`OscLimit::TextSizing`).
+- **Handler:** `freminal-terminal-emulator/src/terminal_handler/text_sizing.rs`.
+- **Buffer:** `freminal-buffer/src/buffer/multicell/` (placement, the editing and scroll
+  erasures, `resize.rs`), the overwrite rules in `Row::cleanup_wide_overwrite` and
+  `buffer/attach.rs`. Each covered cell is `CellRole::Multicell(MulticellGeometry)`, and
+  the cell with `dx == 0` holds the text. Multicell text has its own 256 KiB budget in
+  the cluster table.
+- **Snapshot:** `TerminalSnapshot::multicells` is an optional `Arc<[MulticellSpan]>`,
+  cached on the row epochs, which compare each row's spans.
+- **GUI:** `freminal/src/gui/shaping/block_runs.rs` (runs and pixel sizes),
+  `renderer/vertex/block_glyphs.rs` (the row slices) and `renderer/vertex/cursor_block.rs`
+  (the large cursor).
+- **Exerciser:** `test-scripts/text_sizing.sh`.
+- **Reference data:** `docs/vt/sequences/osc/osc-66.toml`. No terminfo capability
+  describes OSC 66.
+
+---
+
 ## Clipboard (OSC 5522 and OSC 52)
 
 Reference for Task 146. OSC 5522 reads and writes the clipboard in any data type; mode `?5522`
@@ -3268,25 +3747,12 @@ answers from that.
 
 The macOS and Windows rows are unverified on real machines until the maintainer's manual check.
 
+---
+
 ## Future-version protocols (stubs)
 
 These are decomposed at their own version's activation, against the code as it
 then exists. Durable pointers only.
-
-### File transfer over TTY — OSC 5113 (v0.13.3, Task 102)
-
-Stateful bidirectional transfer with a mandatory user-consent prompt; reuses the
-reverse-write path. Spec: <https://sw.kovidgoyal.net/kitty/file-transfer-protocol/>.
-
-### Text sizing — OSC 66 (v0.13.3, Task 104)
-
-Highest-risk rendering item (multicell blocks, fractional scaling). The earlier
-claim that OSC 66 collides with Contour's ColorScheme notification was wrong:
-Contour does not use OSC 66 (its notification is `CSI ? 996 n` / `?2031`), and
-freminal's current OSC 66 handler is a vestigial no-op. Spec:
-<https://sw.kovidgoyal.net/kitty/text-sizing-protocol/>. The spec's algorithm for
-splitting ordinary text into cells is implemented (Task 134); see "Splitting text
-into cells". OSC 66 itself, including explicit width (`w=`), is not.
 
 ### Drag and drop — OSC 72 (v0.13.4, Task 105)
 

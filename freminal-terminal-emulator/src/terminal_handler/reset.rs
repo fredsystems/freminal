@@ -31,6 +31,7 @@ use freminal_common::buffer_states::{
         s8c1t::S8c1t, xt_rev_wrap2::XtRevWrap2,
     },
     progress::ProgressReport,
+    sixel::MAX_PALETTE,
 };
 
 use super::{
@@ -61,6 +62,21 @@ fn reset_parser_modes(
     *vt52_saved_charset = None;
     *vt52_saved_modes = None;
     *s8c1t_mode = S8c1t::SevenBit;
+}
+
+/// The persistent Sixel palette of shared-register mode.
+type SharedSixelPalette = Option<Box<[(u8, u8, u8); MAX_PALETTE]>>;
+
+/// RIS returns Sixel display to scrolling mode, gives each image its own colour
+/// registers again and discards the persistent shared palette.
+fn reset_sixel(
+    sixel_display_mode: &mut Decsdm,
+    private_color_registers: &mut PrivateColorRegisters,
+    sixel_shared_palette: &mut SharedSixelPalette,
+) {
+    *sixel_display_mode = Decsdm::ScrollingMode;
+    *private_color_registers = PrivateColorRegisters::Private;
+    *sixel_shared_palette = None;
 }
 
 /// RIS discards the transfers and accumulators the OSC and APC protocols were
@@ -164,6 +180,13 @@ fn soft_reset_buffer(buffer: &mut Buffer, saved_decsc: &mut ScreenScoped<Option<
     buffer.set_format(FormatTag::default());
 }
 
+/// Forget the DECSC state saved on both screens (RIS).
+fn clear_saved_cursors(saved_decsc: &mut ScreenScoped<Option<SavedDecscState>>) {
+    for slot in saved_decsc.both_mut() {
+        *slot = None;
+    }
+}
+
 /// Turn paste events off, and forget the one-time passwords an outstanding
 /// paste event issued: they go with the mode that sent them.
 fn reset_paste_events(paste_events: &mut PasteEvents, reads: &mut KittyClipboardReads) {
@@ -210,6 +233,7 @@ impl TerminalHandler {
             pre_deccolm_width,
             reflow_log: _, // consumers' anchor history: `full_reset` invalidates it, soft keeps it
             host_capabilities: _, // host facts (config + platform), not terminal state: survives both
+            file_transfer_password: _, // configuration, not terminal state: survives both
             term_name: _,         // the spawned child's TERM, not terminal state: survives both
             pointer_shape_stack,
             progress,
@@ -220,18 +244,19 @@ impl TerminalHandler {
             cell_pixel_height: _, // font metrics, not terminal state: survives both
             cell_size_knowledge: _, // describes the font metrics above: survives both
             tmux_passthrough_queue: _, // payloads awaiting the parser: survives both
+            batch_attention: _,  // says a payload or a hold is waiting: survives both
             modify_other_keys_level,
             application_escape_key,
             in_band_resize_enabled,
             paste_events,
-            sixel_display_mode,
-            private_color_registers,
+            sixel_display_mode: sixel_mode,
+            private_color_registers: color_registers,
             nrc_mode,
             reverse_wrap,
             xt_rev_wrap2,
             vt52_mode,
             insert_mode,
-            sixel_shared_palette,
+            sixel_shared_palette: shared_palette,
             s8c1t_mode,
             kitty_keyboard_stack,
             pending_osc99,
@@ -239,6 +264,7 @@ impl TerminalHandler {
             multi_cursor,
             consent_requests: _, // not screen state; a reset must not orphan a shown prompt: survives both
             paced_replies: _, // a transfer is not screen state; a reset must not truncate one: survives both
+            file_transfers: _, // a transfer is not screen state; a reset must not abort one: survives both
             kitty_clipboard_write,
             kitty_clipboard_reads, // a read in flight and its allow-list survive both; paste passwords do not
         } = self;
@@ -258,17 +284,14 @@ impl TerminalHandler {
         reset_reverse_wrap(reverse_wrap, xt_rev_wrap2);
         reset_paste_events(paste_events, kitty_clipboard_reads);
         saved_modes.clear_side_effect_free(); // other saved modes survive: see `saved_modes.rs`
-        // The extra cursors and their colour pair: the spec removes the
-        // cursors on reset, and the colours return to unset with them.
+        // The spec removes the extra cursors on reset; their colours go with them.
         multi_cursor.reset();
 
         // ── Reset per kind ───────────────────────────────────────────────
         match kind {
             ResetKind::Hard => {
                 buffer.full_reset();
-                for slot in saved_decsc.both_mut() {
-                    *slot = None;
-                }
+                clear_saved_cursors(saved_decsc);
                 *last_graphic_char = None;
                 reset_shell_integration_state(ftcs_state, last_exit_code, running_command_fid);
                 reset_column_mode(allow_column_mode_switch, pre_deccolm_width);
@@ -282,13 +305,10 @@ impl TerminalHandler {
                 *kitty_clipboard_write = KittyClipboardWrite::Idle;
                 // Program Status Protocol, "Records and ids": RIS removes every record.
                 program_status.clear_all();
-                // Both screens' placement stores (relative and virtual
-                // placements included) are emptied by `buffer.full_reset()`.
+                // Placement stores of both screens are emptied by `buffer.full_reset()`.
                 *application_escape_key = ApplicationEscapeKey::Reset;
                 *in_band_resize_enabled = InBandResizeMode::Reset;
-                *sixel_display_mode = Decsdm::ScrollingMode;
-                *private_color_registers = PrivateColorRegisters::Private;
-                *sixel_shared_palette = None;
+                reset_sixel(sixel_mode, color_registers, shared_palette);
                 reset_parser_modes(vt52_mode, vt52_saved_charset, vt52_saved_modes, s8c1t_mode);
             }
             // Soft keeps (today's behaviour, no table row): the REP

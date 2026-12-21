@@ -3960,6 +3960,15 @@ mod primary_on_release_tests {
         view_state: &mut ViewState,
         events: Vec<Event>,
     ) -> Vec<InputEvent> {
+        drive_on(&snapshot(), policy, view_state, events)
+    }
+
+    fn drive_on(
+        snap: &TerminalSnapshot,
+        policy: PrimarySelectionPolicy,
+        view_state: &mut ViewState,
+        events: Vec<Event>,
+    ) -> Vec<InputEvent> {
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let mut input_state = InputState::default();
         input_state.raw.events.extend(events);
@@ -3967,7 +3976,7 @@ mod primary_on_release_tests {
         let _ = write_input_to_terminal(WriteInputParams {
             pane_life: &mut PaneLife::Running,
             input: &input_state,
-            snap: &snapshot(),
+            snap,
             input_tx: &input_tx,
             view_state,
             character_size_x: 8.0,
@@ -4070,6 +4079,204 @@ mod primary_on_release_tests {
         assert_eq!(extractions(&sent), 0, "{sent:?}");
         assert!(!vs.selection.has_selection());
         assert!(!vs.copy_request.is_in_flight());
+    }
+
+    /// A snapshot whose rows 4 and 5 hold a two-row text sizing block over
+    /// columns 2 to 15, between spaces.
+    fn block_snapshot() -> TerminalSnapshot {
+        use freminal_common::buffer_states::multicell_span::MulticellSpan;
+        use freminal_common::buffer_states::row_number::RowNumber;
+        use freminal_common::buffer_states::tchar::TChar;
+        use freminal_common::buffer_states::text_sizing::{TextScale, TextSizing};
+
+        let mut snap = snapshot();
+        let mut chars = vec![TChar::NewLine; 4];
+        let mut widths = vec![1_u8; 4];
+        for _ in 0..2 {
+            chars.extend([TChar::Ascii(b' '), TChar::Ascii(b' '), TChar::Ascii(b'X')]);
+            chars.extend([TChar::Ascii(b' '), TChar::NewLine]);
+            widths.extend([1, 1, 14, 1, 1]);
+        }
+        snap.visible_chars = std::sync::Arc::new(chars);
+        snap.visible_widths = std::sync::Arc::new(widths);
+        let span = |row: u64, dy: u8| MulticellSpan {
+            row: RowNumber::new(row),
+            col: 2,
+            columns: 14,
+            dy,
+            sizing: TextSizing {
+                scale: TextScale::clamped(2),
+                ..TextSizing::default()
+            },
+            text: TChar::Ascii(b'X'),
+        };
+        snap.multicells = Some(std::sync::Arc::from(vec![span(4, 0), span(5, 1)]));
+        snap
+    }
+
+    /// The block rows a selection paints as selected on `snap`, as
+    /// `(row, first column, last column)`.
+    fn painted_block(snap: &TerminalSnapshot, vs: &ViewState) -> Vec<(usize, usize, usize)> {
+        use freminal_common::buffer_states::row_number::RowNumber;
+
+        let selection = vs.selection.normalised().and_then(|(start, end)| {
+            Some((
+                start.col,
+                start.row.rows_after(RowNumber::ZERO)?,
+                end.col,
+                end.row.rows_after(RowNumber::ZERO)?,
+            ))
+        });
+        crate::gui::renderer::selected_block_rows(
+            snap.multicells(),
+            RowNumber::ZERO,
+            selection,
+            vs.selection.shape,
+            Some,
+        )
+        .iter()
+        .map(|slice| (slice.row, slice.col_begin, slice.col_end))
+        .collect()
+    }
+
+    const WHOLE_BLOCK: [(usize, usize, usize); 2] = [(4, 2, 15), (5, 2, 15)];
+
+    #[test]
+    fn a_press_inside_a_block_paints_no_more_than_its_cell() {
+        let snap = block_snapshot();
+        let mut vs = ViewState::new();
+        let _ = drive_on(
+            &snap,
+            ENABLED,
+            &mut vs,
+            vec![button(true, cell_centre(5, 4))],
+        );
+
+        assert!(vs.selection.is_selecting, "fixture: the button is held");
+        assert_eq!(vs.selection.anchor, vs.selection.end);
+        assert_eq!(painted_block(&snap, &vs), []);
+    }
+
+    #[test]
+    fn a_drag_across_a_cell_boundary_inside_a_block_keeps_the_whole_block() {
+        let snap = block_snapshot();
+        let mut vs = ViewState::new();
+        let sent = drive_on(
+            &snap,
+            ENABLED,
+            &mut vs,
+            vec![
+                button(true, cell_centre(5, 4)),
+                Event::PointerMoved(cell_centre(6, 4)),
+                button(false, cell_centre(6, 4)),
+            ],
+        );
+
+        assert!(vs.selection.has_selection(), "the selection is kept");
+        assert_eq!(painted_block(&snap, &vs), WHOLE_BLOCK);
+        assert_eq!(extractions(&sent), 1, "{sent:?}");
+        assert!(vs.copy_request.is_in_flight());
+    }
+
+    #[test]
+    fn a_click_inside_a_block_clears_and_copies_nothing() {
+        let snap = block_snapshot();
+        let mut vs = ViewState::new();
+        let sent = drive_on(
+            &snap,
+            ENABLED,
+            &mut vs,
+            vec![
+                button(true, cell_centre(5, 4)),
+                button(false, cell_centre(5, 4)),
+            ],
+        );
+
+        assert!(!vs.selection.has_selection());
+        assert_eq!(vs.selection.anchor, None);
+        assert_eq!(extractions(&sent), 0, "{sent:?}");
+    }
+
+    #[test]
+    fn a_wobble_within_one_cell_of_a_block_is_a_click() {
+        let snap = block_snapshot();
+        let mut vs = ViewState::new();
+        let inside = cell_centre(5, 4);
+        let sent = drive_on(
+            &snap,
+            ENABLED,
+            &mut vs,
+            vec![
+                button(true, inside),
+                Event::PointerMoved(inside + egui::vec2(2.0, 1.0)),
+                button(false, inside + egui::vec2(2.0, 1.0)),
+            ],
+        );
+
+        assert_eq!(vs.selection.anchor, None, "cleared, as for ordinary text");
+        assert_eq!(extractions(&sent), 0, "{sent:?}");
+    }
+
+    #[test]
+    fn a_double_click_on_a_block_selects_all_of_it_and_copies() {
+        let snap = block_snapshot();
+        let mut vs = ViewState::new();
+        let at = cell_centre(5, 4);
+        let sent = drive_on(
+            &snap,
+            ENABLED,
+            &mut vs,
+            vec![
+                button(true, at),
+                button(false, at),
+                button(true, at),
+                button(false, at),
+            ],
+        );
+
+        let (start, end) = vs.selection.normalised().expect("a word is selected");
+        assert_eq!((start.col, end.col), (2, 15), "the block's columns");
+        assert_eq!(painted_block(&snap, &vs), WHOLE_BLOCK);
+        assert_eq!(extractions(&sent), 1, "{sent:?}");
+    }
+
+    #[test]
+    fn a_third_click_on_a_block_dismisses_the_word_like_it_does_for_text() {
+        let snap = block_snapshot();
+        let mut vs = ViewState::new();
+        let at = cell_centre(5, 4);
+        let press = || [button(true, at), button(false, at)];
+        let events: Vec<Event> = press().into_iter().chain(press()).chain(press()).collect();
+        let sent = drive_on(&snap, ENABLED, &mut vs, events);
+
+        // The word the second click selected is still selected when the third
+        // press lands, so that press only dismisses it: a line selection is
+        // never reached from a multi-column word.
+        assert_eq!(vs.selection.anchor, None);
+        assert_eq!(extractions(&sent), 1, "{sent:?}");
+    }
+
+    #[test]
+    fn a_line_selection_through_a_block_row_paints_the_whole_block() {
+        use freminal_common::buffer_states::row_number::RowNumber;
+
+        // A triple click selects the row from column 0 to its last column
+        // (`line_boundaries`); the block's lower row is not selected itself.
+        let snap = block_snapshot();
+        let (start_col, end_col) =
+            crate::gui::view_state::line_boundaries(&snap.visible_chars, &snap.visible_widths, 4);
+        let mut vs = ViewState::new();
+        vs.selection.anchor = Some(crate::gui::view_state::LogicalCell {
+            col: start_col,
+            row: RowNumber::new(4),
+        });
+        vs.selection.end = Some(crate::gui::view_state::LogicalCell {
+            col: end_col,
+            row: RowNumber::new(4),
+        });
+
+        assert_eq!((start_col, end_col), (0, 16));
+        assert_eq!(painted_block(&snap, &vs), WHOLE_BLOCK);
     }
 
     #[test]

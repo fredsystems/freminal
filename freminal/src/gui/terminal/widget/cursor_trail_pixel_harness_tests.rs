@@ -277,8 +277,14 @@ fn run_glide(model: CursorDamageModel, what: &str) -> TestResult<Option<GlideRun
         },
         fb_height_px: vp_h,
     };
-    let quad_of =
-        |frame: &SyntheticFrame| CursorQuadRect::of(&synthetic_cursor(frame), cell_w, cell_h);
+    let quad_of = |frame: &SyntheticFrame| {
+        CursorQuadRect::of(
+            &synthetic_cursor(frame),
+            cell_w,
+            cell_h,
+            (f32::MAX, f32::MAX),
+        )
+    };
 
     // The real cursor cell is the integer part of a position in hundredths of
     // a cell. Before the glide it is the start cell; from the first step on
