@@ -9839,6 +9839,28 @@ without the payload. Protocol-visible state and every reply stay unchanged.
   with unit tests for the mixed `?2026` sequences; each new cooldown test fails with its
   production change reverted, except the two that pin unchanged no-cooldown behaviour.
 
+### 204.10 — PR #679 review fixes
+
+- **Done (2026-12-21).** Four CodeRabbit threads:
+  - `draw_hold.rs:171`: a transfer is judged by the snapshot that first finds it in progress,
+    not by when it was parsed. That is intended (every snapshot built inside the cooldown is
+    drawn, which is the cooldown's purpose); the docs claimed "starts during the cooldown".
+    Doc fixed in `draw_hold.rs` and the reference; unit test
+    `a_transfer_first_seen_after_the_cooldown_is_held`.
+  - `draw_hold.rs:199`: "at most 200 ms in every 250 ms" was wrong: the cooldown follows only
+    runs that reached the limit. Docs now state the real guarantee (every run ends in a drawn
+    snapshot within 200 ms, 400 ms with `?2026`; back-to-back runs that each end inside the
+    limit get no cooldown). Unit test `a_run_that_ends_inside_the_limit_gets_no_cooldown`.
+    Whether to change the policy is `204.C4`.
+  - `graphics_transfer_hold.rs:426` and `pty.rs:7063`: the cadence test retried when real
+    time ran long, and the still-held assertion depended on real time staying under 200 ms.
+    Both now run on a test-controlled frame-hold clock (`set_frame_hold_clock`,
+    `advance_frame_hold_clock`, compiled only for tests and `test-utils`; release builds
+    call `Instant::now` as before). No test in either file reads real elapsed time against
+    the 200 ms or 50 ms windows except the real-PTY timer test, which asserts only "drawn
+    within 2 s of the marker". With the cooldown disabled or the hold removed, the rewritten
+    tests fail.
+
 ### Task 204 cleanup entries
 
 **204.C1 — Four of the recording's transfers fail, leaving 72 drawn gap snapshots.**
@@ -9870,6 +9892,23 @@ without the payload. Protocol-visible state and every reply stay unchanged.
   artefacts beyond what `?2026` programs already show.
 - *Scheduling:* the maintainer runs the check before merge (ruling 2026-12-20) on a release
   binary of the final branch; it opens a window on the desktop, so an agent does not run it.
+
+**204.C4 — Back-to-back runs that each end inside the limit get no cooldown.**
+
+- *Surface:* PR #679 review (CodeRabbit, `draw_hold.rs:199`).
+- *Impact:* a program that sends replacing transfers back to back, each completing inside
+  200 ms with only a moment between them, gets one drawn snapshot between runs that the
+  GUI may not load before the next held snapshot replaces it, so the screen can stay on an
+  old frame for as long as the program keeps it up. A program can already do the same with
+  back-to-back `?2026` blocks. The recorded game (24 ms between transfers) is drawn after
+  every transfer.
+- *Scope of fix:* a policy change beyond R204.1. A cooldown after every held run would
+  stop holding the game's next transfer and bring back the flicker this task removes; a
+  workable rule would need a bound measured across runs (for example, held time in a
+  sliding window).
+- *Verification:* a unit test pinning the chosen rule against a stream of sub-limit runs.
+- *Scheduling:* the orchestrator's ruling on PR #679: keep as documented, or open a
+  follow-up task in v0.13.4.
 
 **204.C3 — A benign back-to-back stream of replacing transfers is throttled.**
 

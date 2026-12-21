@@ -226,6 +226,17 @@ pub fn split_format_data_for_scrollback(
     }
 }
 
+/// Where the frame hold reads the time in test builds.
+#[cfg(any(test, feature = "test-utils"))]
+#[derive(Debug, Clone, Copy, Default)]
+enum FrameHoldClock {
+    /// The system clock.
+    #[default]
+    System,
+    /// A time the test sets and advances.
+    Manual(Instant),
+}
+
 /// Capacity, in messages, of the bounded queue that carries terminal-generated
 /// replies to the PTY writer thread.
 ///
@@ -434,6 +445,10 @@ pub struct TerminalEmulator {
     /// Holds snapshots back from being drawn while a chunked graphics transfer
     /// is in progress, combined with the `?2026` suppression above.
     draw_hold: DrawHold,
+    /// Where the frame hold reads the time: the system clock, or a time a test
+    /// sets and advances itself.
+    #[cfg(any(test, feature = "test-utils"))]
+    frame_hold_clock: FrameHoldClock,
     /// Change signals owed to the GUI from snapshots it was told to skip.
     ///
     /// See [`DeferredChangeFlags`] for why edge-triggered change detection is
@@ -472,6 +487,8 @@ impl TerminalEmulator {
             previous_term_size: (0, 0),
             dont_draw_entered_at: None,
             draw_hold: DrawHold::default(),
+            #[cfg(any(test, feature = "test-utils"))]
+            frame_hold_clock: FrameHoldClock::default(),
             deferred_changes: DeferredChangeFlags::default(),
         }
     }
@@ -514,6 +531,8 @@ impl TerminalEmulator {
             previous_term_size: (0, 0),
             dont_draw_entered_at: None,
             draw_hold: DrawHold::default(),
+            #[cfg(any(test, feature = "test-utils"))]
+            frame_hold_clock: FrameHoldClock::default(),
             deferred_changes: DeferredChangeFlags::default(),
         };
         (emulator, write_rx)
@@ -634,6 +653,8 @@ impl TerminalEmulator {
             previous_term_size: (0, 0),
             dont_draw_entered_at: None,
             draw_hold: DrawHold::default(),
+            #[cfg(any(test, feature = "test-utils"))]
+            frame_hold_clock: FrameHoldClock::default(),
             deferred_changes: DeferredChangeFlags::default(),
         };
         Ok((ret, pty_rx))
@@ -1257,8 +1278,12 @@ impl TerminalEmulator {
         } else {
             SyncHold::Drawing
         };
+        #[cfg(any(test, feature = "test-utils"))]
+        let clock = self.frame_hold_now_source();
+        #[cfg(not(any(test, feature = "test-utils")))]
+        let clock = Instant::now;
         let skip_draw = self.draw_hold.decide(
-            Instant::now,
+            clock,
             sync_hold,
             self.internal.handler.kitty_transfer_awaiting_display(),
         ) == FrameHold::Hold;
@@ -1698,7 +1723,11 @@ impl TerminalEmulator {
     /// snapshot that applies it has not been built.
     #[must_use]
     pub fn time_until_graphics_hold_expires(&self) -> Option<Duration> {
-        self.draw_hold.time_until_graphics_limit(Instant::now())
+        #[cfg(any(test, feature = "test-utils"))]
+        let now = self.frame_hold_now_source()();
+        #[cfg(not(any(test, feature = "test-utils")))]
+        let now = Instant::now();
+        self.draw_hold.time_until_graphics_limit(now)
     }
 
     /// How many graphics transfer holds the limit has released so far.
@@ -1729,6 +1758,46 @@ impl TerminalEmulator {
             .and_then(|entered_at| entered_at.checked_sub(by));
         self.internal.handler.backdate_progress_clock(by);
         self.draw_hold.backdate(by);
+    }
+
+    /// Test support: switch the frame hold to manual time, starting at `at`.
+    ///
+    /// From now on the graphics transfer hold (its run, its limit and its
+    /// cooldown) reads this time instead of the system clock, until
+    /// [`Self::advance_frame_hold_clock`] moves it. The `?2026` timeout and the
+    /// progress clock are unaffected. Compiled only for this crate's tests and
+    /// the `test-utils` feature.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub const fn set_frame_hold_clock(&mut self, at: Instant) {
+        self.frame_hold_clock = FrameHoldClock::Manual(at);
+    }
+
+    /// Test support: move the frame hold's manual time forward by `by`.
+    ///
+    /// If the frame hold is still on the system clock, it switches to manual
+    /// time at the current instant plus `by`. A time the platform cannot
+    /// represent leaves the clock unchanged. Compiled only for this crate's
+    /// tests and the `test-utils` feature.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn advance_frame_hold_clock(&mut self, by: Duration) {
+        let from = match self.frame_hold_clock {
+            FrameHoldClock::System => Instant::now(),
+            FrameHoldClock::Manual(at) => at,
+        };
+        if let Some(to) = from.checked_add(by) {
+            self.frame_hold_clock = FrameHoldClock::Manual(to);
+        }
+    }
+
+    /// The frame hold's time source as it is right now: a closure that reads
+    /// the system clock, or returns the manual time.
+    #[cfg(any(test, feature = "test-utils"))]
+    fn frame_hold_now_source(&self) -> impl FnOnce() -> Instant + use<> {
+        let clock = self.frame_hold_clock;
+        move || match clock {
+            FrameHoldClock::System => Instant::now(),
+            FrameHoldClock::Manual(at) => at,
+        }
     }
 
     /// Enforce the 200 ms auto-resume timeout for `SynchronizedUpdates::DontDraw`.

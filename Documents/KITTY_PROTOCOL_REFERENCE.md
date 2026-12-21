@@ -2042,17 +2042,27 @@ and only the redraw waits.
   first-time transmit, a transmit by image number (`I=`, which creates a new
   image), `a=f`, `a=p`, a chunked `a=q`, the swallowed tail of an abandoned
   transfer, and a single unchunked command (handled in one step) do not hold.
-- The hold is bounded at 200 ms, measured from the first held frame of a run and
-  ended only by a drawn frame, the same figure as synchronized output's timeout.
-  The 50 ms cooldown starts when a run that held for a transfer and lasted the full
-  limit ends in a drawn frame (whether the limit released the transfer or a
-  synchronized update carried the run past it). A transfer that starts
-  during the cooldown is not held at all, so a stream of back-to-back transfers
-  still draws: a hostile stream can hold at most 200 ms in every 250 ms. The same
-  cadence applies to a program that re-sends one image back to back faster than
-  freminal drains its output (every frame is built mid-transfer): it alternates
-  200 ms held and 50 ms drawn. This is accepted; the alternative would be to delay
-  the old image's deletion to the final chunk.
+- The hold is bounded: every run of held snapshots ends in a drawn snapshot
+  within 200 ms (400 ms when a synchronized update is involved). The 200 ms is
+  measured from the first held frame of a run and ended only by a drawn frame,
+  the same figure as synchronized output's timeout.
+- A run that reaches the limit is followed by a 50 ms cooldown, started when the
+  run ends in a drawn frame (whether the limit released the transfer or a
+  synchronized update carried the run past it). During the cooldown no snapshot
+  is held for a transfer. Eligibility is decided when a snapshot is built: a
+  transfer that the first snapshot built during the cooldown finds in progress is
+  never held, while one parsed during the cooldown whose first snapshot is built
+  after it ended counts as new and may be held. Every snapshot built inside the
+  cooldown is drawn.
+- A run that ends inside the limit (the transfer completes) gets no cooldown. A
+  program that sends replacing transfers back to back with only a moment between
+  them can therefore keep the screen from showing a new frame, with one drawn
+  snapshot between runs that the GUI may not load before the next held one
+  replaces it. A program can already do the same with back-to-back `?2026`
+  blocks. The same applies to a program that re-sends one image faster than
+  freminal drains its output, where every frame is built mid-transfer and the
+  screen alternates 200 ms held and 50 ms drawn. This is accepted; the
+  alternative would be to delay the old image's deletion to the final chunk.
 - A transfer still receiving at the limit is presented as it stands (the image
   absent) and is not held again. The release is logged at `debug` level, without
   payload.

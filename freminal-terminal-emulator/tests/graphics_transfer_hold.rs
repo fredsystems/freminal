@@ -10,9 +10,10 @@
 //!
 //! Every case drives the emulator through the bytes a program would send and
 //! reads the published snapshots. Time is moved with
-//! `backdate_time_driven_clocks`, never by sleeping.
+//! `backdate_time_driven_clocks` and the frame hold's manual clock, never by
+//! sleeping.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::Receiver;
 use freminal_common::pty_write::PtyWrite;
@@ -32,6 +33,9 @@ const PIECE: &str = "AAAAAAAAAAAAAAAA";
 fn emulator() -> (TerminalEmulator, Receiver<PtyWrite>) {
     let (mut emu, rx) = TerminalEmulator::new_headless(None);
     let _ = emu.set_win_size(20, 5, 8, 16);
+    // The frame hold reads a clock the test controls, so no assertion depends
+    // on how much real time passes between two builds.
+    emu.set_frame_hold_clock(Instant::now());
     (emu, rx)
 }
 
@@ -392,55 +396,52 @@ fn a_chunked_put_does_not_hold() {
 
 // ── the cadence under a stream of transfers ─────────────────────────────
 
-/// How soon after a release the cooldown assertions must run to be valid; a
-/// slower run (a stalled machine) retries rather than failing.
-const COOLDOWN_SAFE_WINDOW: Duration = Duration::from_millis(25);
+/// Moves the frame hold's clock forward by `ms` milliseconds.
+fn advance_ms(emu: &mut TerminalEmulator, ms: u64) {
+    emu.advance_frame_hold_clock(Duration::from_millis(ms));
+}
 
 #[test]
 fn back_to_back_transfers_draw_through_the_cooldown_and_then_hold_again() {
-    for _attempt in 0..5 {
-        let (mut emu, _rx) = with_image_drawn();
-        let chunks = chunks();
+    let (mut emu, _rx) = with_image_drawn();
+    let chunks = chunks();
 
-        // Transfer A is held until its limit passes.
-        emu.handle_incoming_data(&chunks[0]);
-        assert!(emu.build_snapshot().skip_draw);
-        emu.backdate_time_driven_clocks(PAST_THE_LIMIT);
-        assert!(!emu.build_snapshot().skip_draw, "the limit presents");
-        let released = std::time::Instant::now();
+    // Transfer A is held from t0 until its limit passes at t0 + 200.
+    emu.handle_incoming_data(&chunks[0]);
+    assert!(emu.build_snapshot().skip_draw);
+    advance_ms(&mut emu, 200);
+    assert!(!emu.build_snapshot().skip_draw, "the limit presents");
 
-        // A finishes and transfer B starts at once, as a game would. For the
-        // length of the cooldown every snapshot is drawn.
-        let mut read = Vec::new();
-        for chunk in &chunks[1..] {
-            read.extend_from_slice(chunk);
-        }
-        read.extend_from_slice(&chunks[0]);
-        emu.handle_incoming_data(&read);
-        let first = emu.build_snapshot();
-        let second = {
-            emu.handle_incoming_data(&chunks[1]);
-            emu.build_snapshot()
-        };
-        if released.elapsed() > COOLDOWN_SAFE_WINDOW {
-            continue;
-        }
-        assert!(!first.skip_draw, "a transfer started in the cooldown draws");
-        assert!(!second.skip_draw, "and keeps drawing through it");
-
-        // Once the cooldown has passed, a new transfer is held again.
-        emu.backdate_time_driven_clocks(Duration::from_millis(60));
-        for chunk in &chunks[2..] {
-            emu.handle_incoming_data(chunk);
-        }
-        emu.handle_incoming_data(&chunks[0]);
-        assert!(
-            emu.build_snapshot().skip_draw,
-            "holding resumes after the cooldown"
-        );
-        return;
+    // A finishes and transfer B starts at once, as a game would. For the 50 ms
+    // of the cooldown every snapshot is drawn.
+    let mut read = Vec::new();
+    for chunk in &chunks[1..] {
+        read.extend_from_slice(chunk);
     }
-    panic!("the machine stalled in every attempt");
+    read.extend_from_slice(&chunks[0]);
+    emu.handle_incoming_data(&read);
+    advance_ms(&mut emu, 1);
+    assert!(
+        !emu.build_snapshot().skip_draw,
+        "a transfer started in the cooldown draws (t0 + 201)"
+    );
+    emu.handle_incoming_data(&chunks[1]);
+    advance_ms(&mut emu, 48);
+    assert!(
+        !emu.build_snapshot().skip_draw,
+        "and keeps drawing through it (t0 + 249)"
+    );
+
+    // At t0 + 250 the cooldown is over: a new transfer is held again.
+    for chunk in &chunks[2..] {
+        emu.handle_incoming_data(chunk);
+    }
+    emu.handle_incoming_data(&chunks[0]);
+    advance_ms(&mut emu, 1);
+    assert!(
+        emu.build_snapshot().skip_draw,
+        "holding resumes once the cooldown has passed (t0 + 250)"
+    );
 }
 
 // ── replies are unchanged by the hold ───────────────────────────────────

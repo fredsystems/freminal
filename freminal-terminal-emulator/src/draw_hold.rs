@@ -14,9 +14,13 @@
 //! first chunk arrives and replaced only when its last one does. A frame drawn
 //! between the two shows the image missing. The hold is bounded by
 //! [`GRAPHICS_TRANSFER_HOLD_LIMIT`], so a program that never sends the final
-//! chunk cannot freeze the display, and a release is followed by
-//! [`GRAPHICS_TRANSFER_HOLD_COOLDOWN`], so a stream of transfers cannot keep
-//! it frozen.
+//! chunk cannot freeze the display: every run of held snapshots ends in a drawn
+//! snapshot within the limit (twice that when a synchronized update is
+//! involved). A run that reached the limit is followed by
+//! [`GRAPHICS_TRANSFER_HOLD_COOLDOWN`]; a run that ends inside the limit is
+//! not, so a program sending replacing transfers back to back with only a
+//! moment between them can keep the screen from showing a new frame, as it
+//! already can with back-to-back `?2026` blocks.
 //!
 //! The state machine here is pure: the caller passes the current time and the
 //! transfer in progress, so every transition is testable without sleeping.
@@ -46,15 +50,25 @@ pub const SYNC_UPDATES_TIMEOUT_MS: u64 = 200;
 /// nothing a program can observe.
 pub const GRAPHICS_TRANSFER_HOLD_LIMIT: Duration = Duration::from_millis(SYNC_UPDATES_TIMEOUT_MS);
 
-/// How long after a release by the limit no transfer is held.
+/// How long after a run that reached the limit no transfer is held.
 ///
 /// Without a pause, a stream of back-to-back transfers would be held again the
-/// instant the limit released one, and the single drawn snapshot could be
+/// instant a run reached the limit, and the single drawn snapshot could be
 /// replaced before the GUI loaded it, leaving the screen frozen. During the
 /// cooldown drawn snapshots keep being published for longer than the GUI's
 /// frame interval (more than three frames at 60 Hz and one at 20 Hz, and far
-/// beyond the 4 ms PTY coalescing window), so the screen updates. A hostile
-/// stream can therefore hold at most 200 ms in every 250 ms.
+/// beyond the 4 ms PTY coalescing window), so the screen updates.
+///
+/// The cooldown follows only runs that reached the limit. A run that ends
+/// inside the limit (its transfer completes and a drawn snapshot is built)
+/// gets none, so replacing transfers sent back to back with only a moment
+/// between them are held for nearly all of their duration.
+///
+/// Eligibility is decided when a snapshot is built. A transfer already in
+/// progress at the first snapshot built during the cooldown is never held. A
+/// transfer parsed during the cooldown whose first snapshot is built after the
+/// cooldown has ended counts as new and may be held; every snapshot built
+/// inside the cooldown is drawn, which is what the cooldown is for.
 pub const GRAPHICS_TRANSFER_HOLD_COOLDOWN: Duration = Duration::from_millis(50);
 
 /// Whether `?2026` is suppressing drawing for the snapshot being built.
@@ -125,8 +139,10 @@ pub struct DrawHold {
     /// Only a drawn snapshot ends a run, so back-to-back transfers cannot
     /// extend one past the limit.
     run_started_at: Option<Instant>,
-    /// Until when transfers are not held, after a run that the limit released
-    /// ended in a drawn snapshot.
+    /// Until when no snapshot is held for a transfer, after a run that reached
+    /// the limit ended in a drawn snapshot. A transfer is judged by the
+    /// snapshot that first finds it in progress, so one first seen after this
+    /// instant is held even if it was parsed earlier.
     cooldown_until: Option<Instant>,
     /// Whether the limit has fired in the current run and not yet been shown.
     limit_release: LimitRelease,
@@ -668,6 +684,38 @@ mod tests {
             hold.decide(|| t0 + ms(251), SyncHold::Drawing, Some(serial(1))),
             FrameHold::Hold,
             "no transfer was part of that run"
+        );
+    }
+
+    #[test]
+    fn a_transfer_first_seen_after_the_cooldown_is_held() {
+        let mut hold = DrawHold::default();
+        let (_, due) = released_transfer_one(&mut hold);
+        // The cooldown ends at `due + COOLDOWN`. Whatever was parsed in
+        // between, the first snapshot that finds serial 2 in progress is built
+        // after it.
+        let first_seen = due + GRAPHICS_TRANSFER_HOLD_COOLDOWN + Duration::from_millis(1);
+        assert_eq!(
+            hold.decide(|| first_seen, SyncHold::Drawing, Some(serial(2))),
+            FrameHold::Hold
+        );
+    }
+
+    #[test]
+    fn a_run_that_ends_inside_the_limit_gets_no_cooldown() {
+        let ms = Duration::from_millis;
+        let mut hold = DrawHold::default();
+        let t0 = base();
+        hold.decide(|| t0, SyncHold::Drawing, Some(serial(1)));
+        assert_eq!(
+            hold.decide(|| t0 + ms(199), SyncHold::Drawing, None),
+            FrameHold::Draw
+        );
+        assert_eq!(hold.expiries(), 0);
+        assert_eq!(
+            hold.decide(|| t0 + ms(200), SyncHold::Drawing, Some(serial(2))),
+            FrameHold::Hold,
+            "back-to-back transfers that each end inside the limit stay held"
         );
     }
 }

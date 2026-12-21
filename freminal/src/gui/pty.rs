@@ -7005,6 +7005,9 @@ mod tests {
     ) {
         let (mut emu, rx) = TerminalEmulator::new_headless(None);
         let _ = emu.set_win_size(20, 5, 8, 16);
+        // The frame hold reads time the test controls, so nothing below
+        // depends on how long the test takes to run.
+        emu.set_frame_hold_clock(std::time::Instant::now());
         emu.handle_incoming_data(&graphics_apc(IMAGE_KEYS, &IMAGE_PIECE.repeat(4)));
         assert!(!emu.build_snapshot().skip_draw);
         emu.handle_incoming_data(&graphics_apc(&format!("{IMAGE_KEYS},m=1"), IMAGE_PIECE));
@@ -7041,7 +7044,7 @@ mod tests {
             "a silent program mid-transfer must leave the idle arm armed"
         );
 
-        emu.backdate_time_driven_clocks(MS_200 + MS_50);
+        emu.advance_frame_hold_clock(MS_200 + MS_50);
         assert_eq!(
             emu.time_until_graphics_hold_expires(),
             Some(std::time::Duration::ZERO)
@@ -7058,11 +7061,12 @@ mod tests {
         let (mut emu, _rx) = mid_transfer_emulator();
         let arc_swap = ArcSwap::from_pointee(emu.build_snapshot());
 
+        emu.advance_frame_hold_clock(MS_200 / 2);
         let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
         assert_eq!(request, RepaintRequest::NotRequested);
         assert!(arc_swap.load().skip_draw, "still held inside the limit");
 
-        emu.backdate_time_driven_clocks(MS_200 + MS_50);
+        emu.advance_frame_hold_clock(MS_200);
 
         let request = publish_snapshot(&mut emu, &arc_swap, RepaintRequest::NotRequested);
         assert_eq!(
