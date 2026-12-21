@@ -254,12 +254,25 @@ mod tests {
 
     #[test]
     fn the_rows_are_named_only_when_the_state_settles() {
-        let never = || -> LeftOutRows { panic!("named rows that were not settling") };
+        let named = std::cell::Cell::new(0_u32);
+        let name_rows = || {
+            named.set(named.get() + 1);
+            settled()
+        };
         let none = AtlasShortfall::None;
-        none.after_build(3, RebuildCause::Other, &epochs(&[1]), never);
-        none.after_build(0, RebuildCause::Other, &epochs(&[1]), never);
-        retrying(3).after_build(2, RebuildCause::Retry, &epochs(&[1]), never);
-        retrying(3).after_build(3, RebuildCause::Other, &epochs(&[1]), never);
+        none.after_build(3, RebuildCause::Other, &epochs(&[1]), name_rows);
+        none.after_build(0, RebuildCause::Other, &epochs(&[1]), name_rows);
+        retrying(3).after_build(2, RebuildCause::Retry, &epochs(&[1]), name_rows);
+        retrying(3).after_build(3, RebuildCause::Other, &epochs(&[1]), name_rows);
+        assert_eq!(
+            named.get(),
+            0,
+            "rows were named on a build that did not settle"
+        );
+
+        let (state, _) = retrying(3).after_build(3, RebuildCause::Retry, &epochs(&[1]), name_rows);
+        assert_eq!(named.get(), 1, "a settle names its rows exactly once");
+        assert_eq!(state, AtlasShortfall::Settled(settled()));
     }
 
     #[test]

@@ -10085,6 +10085,24 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `205.C
   differ). Test support: `HeadlessRenderer::set_atlas` and `left_out_rows`,
   `GlyphPattern::OnePerRow`, and `capture_atlas_swap_damage_step`.
 
+### 205.9 — PR #680 review: `codecov/patch` (13 lines)
+
+- **Findings (2026-12-21).**
+  - `freminal-windowing` (12 lines): `cargo xtask coverage` runs `cargo llvm-cov nextest
+    --all-features` without `--workspace`, so it covers only the default members, and
+    `freminal-windowing` is not one. Its own unit tests never run under coverage (Codecov shows
+    the whole crate near 0%, `modifier_tracker` 1.9%). Nine of the lines are exercised by plain
+    unit tests that `cargo xtask test` (`--workspace`) runs: the two `merge_pass_damage` lines and
+    the two frame-profiling helpers in `egui_integration.rs`. A local `llvm-cov` with
+    `-p freminal-windowing` covers them. The other three (the call sites in `run_frame`) need a
+    winit window and GL surface; no harness creates one (`gl-offscreen` drives `paint_frame`, not
+    `run_frame`).
+  - `atlas_shortfall.rs` (1 line): the body of a "must never be called" closure in
+    `the_rows_are_named_only_when_the_state_settles`.
+- **Done (2026-12-21).** The test now counts calls to one closure: zero on every transition
+  that does not settle, exactly one on the settle, and the settled state carries the rows. The
+  line is covered (local `llvm-cov`). The coverage scope is 205.C2.
+
 ### Task 205 cleanup entries
 
 - **205.C1 — Remembered left-out rows are lost across a reflow-log gap.** Surface: 205.6
@@ -10101,3 +10119,15 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `205.C
   this branch.
 - **Accepted (maintainer, 2026-12-20).** Kept as is: after a reflow-log gap the remembered rows
   are forgotten, as before this task, with no whole-pane fallback. No code change.
+- **205.C2 — Coverage leaves out the non-default workspace members.** Surface: 205.9, from
+  `codecov/patch` on PR #680. Impact: `freminal-windowing`, `portable-pty` and `filedescriptor`
+  tests never contribute coverage, so every change to them reports as uncovered, and patch
+  coverage fails on lines their unit tests do exercise. Scope of fix: `coverage()` in
+  `xtask/src/main.rs` (add `--workspace --exclude xtask`, or `LINT_PACKAGE_SCOPE`, as
+  `test_libs` uses), and the coverage job's duration. GL tests skip without a display, so the
+  job needs no new environment. Covering `gl-offscreen` too would mean running the job in the
+  `gl-pixel` Nix shell under `xvfb-run`, while today it uses a rustup nightly. `run_frame`
+  stays uncovered either way, because nothing creates a real window. Verification: a coverage
+  run whose report lists `freminal-windowing/src/modifier_tracker.rs` above 90%. Scheduling:
+  the orchestrator, at this PR's review; the maintainer ruled that CI does not change in this
+  PR.
