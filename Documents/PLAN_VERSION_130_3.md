@@ -8024,21 +8024,56 @@ dictionary, so the 5113 tokens land here rather than in 195.14.
 - **What:** record the public `Buffer` calls a structured driver needs for each operation in
   195.11, how block geometry is stored, and which invariants are checkable through public
   accessors. If an invariant needs a non-public accessor, stop and ask.
+- **Done (2026-12-20).** Every driver call is public: `Buffer::new` plus
+  `with_scrollback_limit`; `insert_multicells(TextSizing, &[MulticellBlock], Irm)`;
+  `insert_text`/`insert_clusters`, and for marks, VS15 and VS16 the handler's sequence
+  (`previous_cell_for_attach`, `Segmenter::segment`, `apply_attach`, then the clusters);
+  `insert_spaces`, `delete_chars`, `erase_chars`, `erase_line*`, `erase_*display*`,
+  `erase_scrollback`, `insert_lines`, `delete_lines`, `scroll_region_up_n`/`down_n`,
+  `handle_lf`, `handle_ri`, `handle_cr`; `set_scroll_region`, `set_declrmm`,
+  `set_left_right_margins`, `set_wrap`, `set_cursor_line_width`, `set_cursor_pos`,
+  `set_size`, `switch_to_alternate[_cleared]`, `switch_to_primary`, `full_reset`,
+  `compact_idle_scrollback`. Geometry is per cell (`Cell::multicell() ->
+  Option<MulticellGeometry>` with `dx`, `dy`, `columns`, `rows` and the block fields); the
+  text sits on the `dx == 0` cell; there is no block id. Observation is public (`rows()`,
+  `Row::cells()`/`resolve_cell`/`blocks()`, `clusters()`, `cursor()`,
+  `visible_row_epochs`, `visible_multicell_spans`, the incremental and full-merge flattens).
+  **No existing check covers multicell cells**: `debug_assert_invariants` (cursor, row
+  counts, region, cache lengths) is crate-private and fires on its own under the fuzz build's
+  debug assertions, as do `debug_verify_epochs` and the incremental-versus-full merge check
+  inside the flatten; the block oracle is new harness code. Soft gap: `RowNumber` per row is
+  not public, so spans are compared in visible-row order. No production change needed.
 
 ### 195.11 — `multicell_ops`: driver and oracles (after 195.10)
 
-- **Scope:** new `fuzz/src/multicell_ops.rs`, new `fuzz/fuzz_targets/multicell_ops.rs`,
-  `fuzz/Cargo.toml`, `fuzz/seeds/multicell_ops/`, `fuzz/regressions/multicell_ops/.gitkeep`,
-  `fuzz/dict/ansi.dict` (OSC 66 keys if missing), `fuzz/README.md`.
-- **What:** structured ops applied directly to `Buffer`: place a block with any
-  `s/w/n/d/v/h`; write text including combining marks, VS15 and VS16; ICH, DCH, ECH, EL, ED, IL,
-  DL, SU, SD, LF, RI; scroll regions; DECLRMM margins; DECAWM and IRM; DECDWL; resize and
-  reflow; the alternate screen; scrollback eviction. After every op: no orphaned multicell
-  cells, every block complete and consistent with its stored text, cursor in bounds, row
-  epochs and span extraction agree with the cells, and the existing debug consistency check
-  passes.
+- **Scope:** new `fuzz/src/multicell_ops/` (`ops.rs`, `oracles.rs`, `mod.rs`), new
+  `fuzz/fuzz_targets/multicell_ops.rs`, `fuzz/Cargo.toml` (the `[[bin]]`, and
+  `freminal-common` `test-utils` if a constructor needs it), `fuzz/seeds/multicell_ops/`,
+  `fuzz/regressions/multicell_ops/.gitkeep`, `fuzz/README.md` (the row).
+- **What:** structured ops decoded from the input, applied directly to a small `Buffer`
+  (widths and heights from `freminal_fuzz::grid_size`, small scrollback limits so eviction
+  happens): place a block with any `s/w/n/d/v/h` and either width source; write text
+  including combining marks, VS15 and VS16 (through the attach sequence above); ICH, DCH,
+  ECH, EL 0/1/2, ED 0/1/2/3/22, IL, DL, SU, SD, LF, RI, CR, CUP; DECSTBM; DECLRMM and margins;
+  DECAWM; IRM on block and text inserts; DECDWL/DECDHL; resize and reflow; alternate screen
+  enter (both forms) and leave; idle compaction; full reset. The driver shadows the state it
+  set (margins, modes) because the buffer exposes no getters for them.
+- **Oracles after every op** (taken from the 104 rulings, TS11–TS28, R104.7, R104.12–R104.15):
+  - every multicell cell belongs to a block whose cells all exist with the same block fields
+    and the matching `dx`/`dy`, inside the row width; exempt only the rows of a block that
+    crosses out of the retained rows (scrollback eviction, the alternate screen dropping a top
+    row, the history rule that edits only on-screen rows);
+  - the text on every `dx == 0` cell of a block is the same per row, and a cluster id
+    resolves in `clusters()`;
+  - `Row::blocks()` covers the row's cells (`RowBlocks::of_cells`);
+  - cursor `y < rows().len()` and `x <= width`;
+  - after the flatten, `visible_multicell_spans` equals the spans rebuilt from the visible
+    rows' cells, in order; `visible_row_epochs` has one entry per visible row, and a row whose
+    cells did not change keeps its epoch while a row whose cells changed gets a new one; the
+    incremental flatten equals the full merge;
+  - the crate's own debug checks pass (they panic under the fuzz build's debug assertions).
 - **Verification:** contract defaults; exec/s against `terminal_state` (target: orders of
-  magnitude above).
+  magnitude above). An oracle failure that the rulings do not explain is a finding.
 
 ### 195.12 — `multicell_ops`: run and nightly minutes (after 195.11)
 
@@ -8053,18 +8088,66 @@ dictionary, so the 5113 tokens land here rather than in 195.14.
   can be confined to a per-iteration directory without a production change, and whether a
   work counter (bytes hashed, read, written per pump) is observable. If either needs a
   production API change, stop and ask.
+- **Done (2026-12-20).**
+  - **Writes are confinable without a production change.** `set_file_transfer_home(&Path)`
+    (behind `test-utils`) roots every send destination, directory walk, staged file, link and
+    metadata change; it needs an existing absolute directory, and silently falls back to the
+    real home directory otherwise, so the harness checks that precondition itself first.
+  - **Reads are not confined** (R102.4, 102.C17): a receive session reads any path outside
+    `/proc`, `/sys`, `/dev` (except `/dev/shm`), `/net` and `/misc` once consent is given, and
+    resolves (`canonicalize`, `stat`) the requested paths before the prompt. The prompt carries
+    the resolved paths (`RequestedPaths`, `through_link`, `overflow`).
+  - **Work per pump is not observable.** The rsync generator's `work_done()` is public only on
+    a generator driven directly; inside the emulator it is in a private streaming job. No
+    accessor sums work per pump. A deterministic work-bound oracle needs a new accessor (for
+    example a `test-utils` `TerminalHandler::file_transfer_work_done() -> u64`): a production
+    crate change, escalated to the orchestrator as 195.Q1.
+  - Also observable: `file_transfer_session_count()` (`test-utils`), `pump_paced_replies_at`
+    (injected clock, `test-utils`), `finish_deferred_output()` (child exit: sessions end and
+    staged files are deleted), `has_deferred_output()`. No threads, no randomness that changes
+    control flow (`tempfile` names only), mode bits masked to `0o1777`.
 
 ### 195.14 — `file_transfer_session`: driver, confinement and oracles (after 195.13)
 
-- **Scope:** new `fuzz/src/file_transfer_session.rs`, new
-  `fuzz/fuzz_targets/file_transfer_session.rs`, `fuzz/Cargo.toml`,
-  `fuzz/seeds/file_transfer_session/`, `fuzz/regressions/file_transfer_session/.gitkeep`,
-  `fuzz/dict/ansi.dict` (OSC 5113 tokens), `fuzz/README.md`, and
-  `xtask/src/fuzz/sandbox.rs` only if 195.13 found the target cannot be hermetic.
-- **What:** file transfer allowed, consent answered by fuzzer choice, HOME and every
-  destination inside a throwaway per-iteration root. Oracles: nothing outside the root is
-  created or changed (snapshot before and after), no setuid or setgid bit, per-pane budgets
-  hold, every session ends, and work per pump is bounded, measured as a counter.
+- **Scope:** new `fuzz/src/file_transfer_session/` (`ops.rs`, `fixture.rs`, `oracles.rs`,
+  `session.rs`, `mod.rs`), new `fuzz/fuzz_targets/file_transfer_session.rs`,
+  `fuzz/Cargo.toml`, `fuzz/seeds/file_transfer_session/`,
+  `fuzz/regressions/file_transfer_session/.gitkeep`, `fuzz/README.md` (the row). Not
+  `xtask/src/fuzz/sandbox.rs`: the design below is hermetic.
+- **Fixture (hermetic by construction):** per execution, a fresh directory under the process
+  temp dir (as `terminal_state_host_media` does) holding `root/` (the file-transfer home,
+  pre-populated with a few files, a nested directory, a symlink to a file inside `root/` and
+  one to `outside/`) and `outside/` (sentinel files and a directory). `root/` is canonicalised
+  and checked to be an existing absolute directory before `set_file_transfer_home`; if not,
+  the input is skipped. The whole directory is removed at the end.
+- **Driver:** a headless emulator with `FileTransferPolicy::Ask`, structured ops building
+  each OSC 5113 sequence (the 102 integration tests are the model): send sessions (files,
+  directories, symlinks with `path:` targets limited to names inside the fixture, `fid:` and
+  `fid_abs:` links, hard links, data chunks with and without compression, metadata including
+  `prm` with setuid, setgid and sticky bits and `mod` times, rsync against existing files,
+  `..`, `~` and absolute names inside or outside `root/`), receive sessions over fixture
+  paths, `cancel`, quiet levels, the bypass password (set and wrong), consent answers in
+  fuzzer order, pumps with an injected clock (including idle expiry), RIS and DECSTR, a
+  stalled writer, `finish_deferred_output`, and raw bytes with every `5113` broken (so the
+  harness controls every path a session names).
+- **Fake GUI rule:** a receive consent is denied unless every carried path is inside the
+  fixture, `overflow()` is zero and no path has `through_link`; otherwise the fuzzer's choice
+  applies. This keeps content reads inside the fixture.
+- **Oracles:**
+  - `outside/` (and the fixture directory outside `root/`) is byte-for-byte unchanged:
+    names, types, sizes, modes, contents, symlink targets, snapshot before and after;
+  - nothing anywhere in the fixture has a setuid or setgid bit;
+  - no `.freminal-ft-*` staged file remains after `finish_deferred_output`, and
+    `file_transfer_session_count()` is then zero;
+  - every started session ends with exactly one terminal status or a documented exception
+    (R102.27 silent drops past the session cap, idle expiry, RIS and DECSTR leave sessions
+    alone per R102.28);
+  - at most `MAX_FT_SESSIONS_PER_DIRECTION` sessions per direction;
+  - every written packet is a well-framed reply; payload-free logs (ids, names, paths, data,
+    passwords) as in `kitty_clipboard_session`;
+  - the pump count to quiescence and the bytes written per pump are bounded
+    (`MAX_PACED_BYTES_PER_PUMP` plus one packet);
+  - **work per pump as a counter: pending 195.Q1.** Until ruled, the target documents the gap.
 - **Verification:** contract defaults.
 
 ### 195.15 — `file_transfer_session`: run and nightly minutes (after 195.14)
@@ -8083,6 +8166,16 @@ dictionary, so the 5113 tokens land here rather than in 195.14.
 
 A `reviewer` pass over the branch diff against this section. Every finding is fixed or becomes
 a `195.CN` entry.
+
+### Task 195 questions for the orchestrator
+
+- **195.Q1 — Work counter for file transfer.** The bounded-work oracle the task asks for needs
+  a per-pump work count from the OSC 5113 handler, which no API exposes. *Recommendation:* add
+  `#[cfg(any(test, feature = "test-utils"))] pub fn file_transfer_work_done(&self) -> u64` on
+  `TerminalHandler`, a running sum of the source bytes examined and strong-hashed by every
+  delta generator, signature bytes read and data bytes written, so the target can assert
+  `delta per pump <= DELTA_WORK_PER_YIELD + one block step` across many pumps. It is
+  test-only, but it is a change to production crates.
 
 ### Task 195 cleanup entries
 
