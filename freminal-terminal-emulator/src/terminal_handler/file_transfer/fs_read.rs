@@ -648,13 +648,19 @@ fn windows_permissions(kind: FtFileType, writability: Writability, path: &Path) 
     0o444 | write | execute
 }
 
-/// The permission bits of `metadata`: the low twelve bits of the mode,
-/// setuid, setgid and sticky included.
+/// The permission bits of a Unix `mode`: its low twelve bits, setuid, setgid
+/// and sticky included, the file-type bits dropped.
+#[cfg(any(unix, test))]
+const fn unix_permissions(mode: u32) -> u32 {
+    mode & 0o7777
+}
+
+/// The permission bits of `metadata`, from its mode.
 #[cfg(unix)]
 fn permission_bits(metadata: &Metadata, _kind: FtFileType, _path: &Path) -> u32 {
     use std::os::unix::fs::MetadataExt;
 
-    metadata.mode() & 0o7777
+    unix_permissions(metadata.mode())
 }
 
 /// The permission bits of `metadata`, from the read-only attribute.
@@ -1679,6 +1685,22 @@ mod tests {
         assert_eq!(windows_permissions(Directory, ReadOnly, plain), 0o555);
     }
 
+    // Setuid, setgid and sticky are read from the mode rather than from a file
+    // given them: a build sandbox (Nix's on Linux and on macOS) refuses or
+    // drops setuid and setgid on files it creates.
+    #[test]
+    fn unix_permissions_keep_setuid_setgid_and_sticky_and_drop_the_file_type() {
+        assert_eq!(unix_permissions(0o4751), 0o4751, "setuid");
+        assert_eq!(unix_permissions(0o2751), 0o2751, "setgid");
+        assert_eq!(unix_permissions(0o1777), 0o1777, "sticky");
+        assert_eq!(unix_permissions(0o7777), 0o7777, "all three");
+        assert_eq!(unix_permissions(0o751), 0o751, "none of them");
+        assert_eq!(unix_permissions(0o10_4751), 0o4751, "a regular file");
+        assert_eq!(unix_permissions(0o04_1777), 0o1777, "a directory");
+        assert_eq!(unix_permissions(0o12_0777), 0o777, "a symlink");
+        assert_eq!(unix_permissions(0o17_0000), 0, "only file-type bits");
+    }
+
     #[test]
     fn only_exe_com_bat_and_cmd_are_directly_executable() {
         for yes in ["a.exe", "a.COM", "a.bAt", "dir/a.cmd"] {
@@ -2270,7 +2292,10 @@ mod tests {
         let home = tempdir().expect("home");
         let file = home.path().join("f");
         fs::write(&file, b"x").expect("file");
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o4751)).expect("mode");
+        // No setuid, setgid or sticky bit: a build sandbox refuses or drops
+        // them on a file, and how they are read from a mode is tested on the
+        // mode itself.
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o751)).expect("mode");
         let handle = fs::File::options().write(true).open(&file).expect("open");
         handle
             .set_modified(UNIX_EPOCH + Duration::new(1_700_000_000, 123))
@@ -2278,7 +2303,7 @@ mod tests {
 
         let listing = walk(&[&file]);
 
-        assert_eq!(listing.entries[0].permissions, 0o4751, "setuid is read");
+        assert_eq!(listing.entries[0].permissions, 0o751);
         assert_eq!(listing.entries[0].mtime, 1_700_000_000_000_000_123);
     }
 
