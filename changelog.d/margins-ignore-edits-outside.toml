@@ -5,5 +5,6 @@ details = """
 With left and right margins set (`?69`), ICH, DCH, IL and DL previously changed the line even when
 the cursor was left of the left margin. They now have no effect there, as the VT510 manual and
 xterm specify. IL and DL, when they act, now also move the cursor to the left margin (the first
-column when no margins are set), as xterm does.
+column when no margins are set), as xterm does. Text and text-sizing blocks written in insert mode
+outside the margins overwrite instead of shifting, as in xterm.
 """

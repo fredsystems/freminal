@@ -1001,3 +1001,84 @@ fn dch_vttest_ab_test_full_from_tst_insdel() {
         s_final[0]
     );
 }
+
+// ─── IRM with DECLRMM margins ───────────────────────────────────────────────
+//
+// With left/right margin mode on, an insert-mode write shifts only inside the
+// margins. With the cursor outside them nothing shifts and the new text
+// overwrites, as in xterm, whose `WriteText` calls `InsertChar`, and
+// `InsertChar` returns at once unless `ScrnIsColInMargins`.
+
+/// A 12 by 4 terminal whose first two rows read `ABCDEFGHIJKL` and
+/// `abcdefghijkl`, with DECLRMM on, margins on columns 7 to 10 (one-based) and
+/// IRM set. The cursor is at the top left.
+fn irm_with_margins() -> VtTestHelper {
+    let mut h = VtTestHelper::new(12, 4);
+    h.feed_str("ABCDEFGHIJKLabcdefghijkl");
+    h.feed(b"\x1b[?69h\x1b[7;10s\x1b[4h");
+    h
+}
+
+#[test]
+fn irm_left_of_the_left_margin_overwrites_without_shifting() {
+    let mut h = irm_with_margins();
+    h.feed(b"\x1b[1;2H"); // column 1, left of the margin
+    h.feed_str("X");
+    h.assert_row(0, "AXCDEFGHIJKL");
+    h.assert_cursor_pos(2, 0);
+}
+
+#[test]
+fn irm_wide_character_left_of_the_left_margin_overwrites_without_shifting() {
+    let mut h = irm_with_margins();
+    h.feed(b"\x1b[1;2H");
+    h.feed_str("中");
+    h.assert_row(0, "A中DEFGHIJKL");
+    h.assert_cursor_pos(3, 0);
+}
+
+#[test]
+fn irm_right_of_the_right_margin_overwrites_without_shifting() {
+    let mut h = irm_with_margins();
+    // Column 11 is two columns right of the margin; the column just after the
+    // margin is where a pending wrap waits, which is a different case.
+    h.feed(b"\x1b[1;12H");
+    h.feed_str("X");
+    h.assert_row(0, "ABCDEFGHIJKX");
+    // The write filled the last column, so the cursor waits to wrap.
+    h.assert_cursor_pos(12, 0);
+}
+
+#[test]
+fn irm_inside_the_margins_shifts_only_up_to_the_right_margin() {
+    let mut h = irm_with_margins();
+    h.feed(b"\x1b[1;8H"); // column 7, inside the margins
+    h.feed_str("X");
+    // `J` is pushed past the right margin and lost; `K` and `L` do not move.
+    h.assert_row(0, "ABCDEFGXHIKL");
+    h.assert_cursor_pos(8, 0);
+}
+
+#[test]
+fn irm_text_sizing_block_left_of_the_left_margin_overwrites_on_every_row() {
+    let mut h = irm_with_margins();
+    h.feed(b"\x1b[1;2H");
+    h.feed(b"\x1b]66;s=2;XY\x07");
+    let screen = h.screen_text();
+    // Both rows the block covers keep every cell right of it where it was.
+    assert_eq!(screen[0], "AX Y FGHIJKL");
+    assert_eq!(screen[1], "aX Y fghijkl");
+}
+
+#[test]
+fn irm_text_sizing_block_inside_the_margins_shifts_only_up_to_the_right_margin() {
+    let mut h = irm_with_margins();
+    h.feed(b"\x1b[1;7H"); // column 6, the left margin
+    h.feed(b"\x1b]66;s=2;X\x07");
+    let screen = h.screen_text();
+    // The two columns of the block push `G` and `H` right; `I` and `J` fall
+    // off the right margin, and `K` and `L` stay.
+    assert!(screen[0].starts_with("ABCDEF"), "{:?}", screen[0]);
+    assert!(screen[0].ends_with("GHKL"), "{:?}", screen[0]);
+    assert!(screen[1].ends_with("ghkl"), "{:?}", screen[1]);
+}

@@ -8333,6 +8333,13 @@ a `195.CN` entry.
     leak); cleanup answers are charged as supplied data (a 256-byte tag and 64 types wrote
     21,890 bytes against 14,736); a mode reply is framing-checked before it is recorded;
     `check_layout` takes the payload. `87f8ff4b`.
+  - Second round, IRM with DECLRMM (CodeRabbit asked whether 195.C5's gate regressed insert-mode
+    printing and OSC 66 blocks, which open columns through `insert_spaces`): not a regression.
+    xterm (`util.c` 1.1046 and 414: `WriteText` calls `InsertChar` in insert mode, which returns
+    unless `ScrnIsColInMargins`) shifts nothing outside the margins and the text overwrites;
+    VT510 IRM is silent on margins. freminal already does this. Six handler tests pin it (left
+    of the margin narrow, wide and block fail with the gate removed; right of the margin and the
+    two inside controls hold either way); IRM `docs/vt` entry and the fragment describe it.
   - Declined: Task 205 in the v0.13.3 row is planned on `task-205/text-sizing-followups` and
     was in the row on `main` before this branch; its definition lands with that branch.
   - 120 s runs after the fixes: `multicell_ops` 287 exec/s, cov 10,299; `file_transfer_session`
