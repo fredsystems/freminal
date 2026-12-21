@@ -22,7 +22,64 @@ Task 196 (OSC parser bulk terminator scan) was added on 2026-12-20 from Task 102
 benchmark (cleanup entry 102.C35).
 Task 207 (wide-glyph integrity across buffer operations) was added on 2026-12-20 by the
 maintainer from Task 195's `multicell_ops` findings (cleanup entry 195.C6, question 195.Q3).
+On 2026-12-21 the maintainer ruled the version's scope and lanes, ruled Task 145's open
+questions (R145.1, R145.2), confirmed Tasks 105 and 189 as blocked, and added Tasks 208 (Nix
+binary cache, issue #677), 209 (website configuration reference, issue #671), 210 (FREC
+compression, issue #674) and 211 (click-to-move-cursor-at-prompt, split out of Task 145).
 Every task is an enriched stub, decomposed at activation.
+
+## Scope (maintainer, 2026-12-21)
+
+- v0.13.4 is every task in this document **except the kitty 1.0 watch (Tasks 190–192)**. The
+  maintainer decides those after the rest of v0.13.4 is done.
+- Kitty work not finished in v0.13.4 is pulled out afterwards and scheduled then. Today that
+  means Tasks 105 and 189, which are blocked on the windowing stack.
+- Unicode 18 (issue #626) and `unicode-segmentation` 1.14 stay out; see "Unicode 18 (out of
+  scope)" below.
+
+## Execution model (lanes)
+
+Lanes run in parallel worktrees (`parallel-work-isolation`). Tasks within a lane run in the
+order given, one after another. Each task is decomposed when its lane reaches it, against the
+code as it then exists.
+
+| Lane | Area               | Order                       | Note                                               |
+| ---- | ------------------ | --------------------------- | -------------------------------------------------- |
+| A    | Buffer correctness | 207 → 194 → 142 → 143 → 193 | Strictly sequential                                |
+| B    | PTY                | 199                         | Also closes 197.C3 and 102.C42                     |
+| C    | Parser and render  | 196 → 144 → 200             | 200 waits for Lane A's 194                         |
+| D    | GUI and policy     | 203 → 202 → 201 → 180       | 180 last: it rewrites the strip                    |
+| E    | Shell integration  | 145 → 181 → 211             | One editor for the shell scripts                   |
+| F    | Infrastructure     | 208, 209, 210               | 209 before Lane D reaches 202; 208 with maintainer |
+| —    | Blocked            | 105, 189                    | Windowing stack; see the stubs                     |
+
+Why each lane is ordered as it is:
+
+- **Lane A.** Task 207 turns on the `multicell_ops` fuzz target's wide-glyph check, so every
+  later buffer change is tested against it. Task 194's ICH and DCH work (195.C9) overlaps
+  207's ICH and DCH fixes. Tasks 142 and 143 add new buffer operations, so they should obey
+  207's and 194's invariants from the start rather than be retrofitted. Task 193 sweeps every
+  place a cluster id can live, including anything the earlier tasks add, so it goes last.
+- **Lane B.** Task 199 is self-contained in the PTY reader and teardown. It also closes
+  197.C3 (macOS reap without `WNOWAIT`) and 102.C42 (the child-exit Close branch).
+- **Lane C.** Task 196 changes the OSC string path before Task 144 adds OSC 21 traffic to it.
+  Task 200 may widen `FontDecorationFlags`, and any `Cell` or `Row` growth is a maintainer
+  stop, so its size check runs only once `Cell` is settled. Tasks 207 and 194 are the Lane A
+  tasks that change `Cell`; 142, 143 and 193 do not. So 200 waits for Lane A's 194, not for
+  the whole of Lane A.
+- **Lane D.** Task 201 changes the tab strip's badge layout (`tab_strip_layout.rs`), and Task
+  180 rewrites the tab strip, so 180 comes after 201. Tasks 203 and 202 are smaller and
+  independent of the strip. Task 202 waits for Task 209 (Lane F), so its new config keys carry
+  the Settings-location and "since" data from the start; 201 follows 202, so it does too.
+- **Lane E.** Task 181's mechanism may be a shell-integration hook. Running it after Task 145
+  keeps the shell scripts with one editor. Task 211 builds on the command-block model Task 145
+  changes.
+- **Lane F.** The three tasks share no code and may run in any order, except that Task 209
+  lands before Lane D reaches Task 202. Task 208 runs in a dedicated session with the
+  maintainer, who owns the cache and its secret.
+- **Across lanes.** Tasks 203 (Lane D) and 211 (Lane E) both edit
+  `freminal/src/gui/terminal/input.rs`: expect a merge conflict in the file, not in the logic.
+- **Blocked.** Tasks 105 and 189 wait on winit; neither has an approved FFI route.
 
 ## Tasks
 
@@ -31,7 +88,7 @@ Every task is an enriched stub, decomposed at activation.
 | 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | Planned   | 128                                |
 | 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Planned   | 128, 140                           |
 | 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Planned   | 128, 129, 130, 132                 |
-| 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Planned   | 129; maintainer decision           |
+| 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Planned   | 129; R145.1, R145.2 ruled          |
 | 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Stub      | 97                                 |
 | 181 | Shell Prompt After Reset Terminal         | v0.13.4   | S     | Stub      | 170                                |
 | 105 | Kitty Drag & Drop (OSC 72)                | v0.13.4   | XL    | Planned   | 102, 133; windowing DnD capability |
@@ -48,6 +105,10 @@ Every task is an enriched stub, decomposed at activation.
 | 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | Stub      | 104                                |
 | 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Stub      | 104                                |
 | 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Stub      | 102                                |
+| 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub      | None                               |
+| 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Stub      | 19                                 |
+| 210 | FREC Compression                          | v0.13.4   | M     | Stub      | 59                                 |
+| 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub      | 145                                |
 
 ---
 
@@ -72,6 +133,10 @@ data. Activation requires one of:
   explicit approval.
 
 That is an architecture decision, made at activation.
+
+**Ruling (maintainer, 2026-12-21).** Task 105 stays in v0.13.4, blocked. No FFI route is
+approved. If it is still blocked when the rest of v0.13.4 is done, it is pulled out of the
+version and rescheduled then.
 
 **Durable constraints (carried over).**
 
@@ -185,7 +250,7 @@ Re-check the R18 note above against 136.16's per-cell fill before deciding on `b
 - kitty master reworked OSC 10–19, 21 and 110–119 for correctness; re-read the spec at
   activation.
 
-## Task 145 — Kitty Shell-Integration Compatibility (stub, v0.13.4; decision-gated)
+## Task 145 — Kitty Shell-Integration Compatibility (stub, v0.13.4; ruled 2026-12-21)
 
 **Goal.** Accept the shell-integration escape codes that kitty's own scripts, fish 3.8+ and
 nushell emit.
@@ -198,12 +263,59 @@ nushell emit.
 - **Untagged OSC 133 A/C/D is dropped by design.** The same goes for `k=s` secondary
   prompts, `cmdline=`/`cmdline_url=`, `redraw=`, `special_key=` and `click_events=`. The
   `freminal=1; fid=` gate is recorded in `DESIGN_DECISIONS.md:837-848`.
-- **Click-to-move-cursor-at-prompt is missing.**
+- **Click-to-move-cursor-at-prompt is missing.** Moved out to Task 211 (below).
 
-**Gate.** Accepting untagged OSC 133 reverses a recorded design decision and rewrites tests
-that pin the drop, so it needs maintainer approval before decomposition. The OSC 7 scheme fix
-and the silent consumption of `133;k;…` are independent and decision-free; they may be pulled
-forward into v0.13.0 as cleanup.
+**Rulings (maintainer, 2026-12-21).** These replace the former gate: accepting untagged OSC 133
+reverses a recorded design decision, so it waited on the maintainer.
+
+- **R145.1: foreign and untagged OSC 133 markers drive command blocks** in panes where
+  freminal's own shell integration is not active. This reverses the `DESIGN_DECISIONS.md`
+  section "The `freminal=1; fid=<id>` marker convention".
+  - freminal's scripts move to canonical OSC 133 carrying the semantic-prompts spec's `aid=`
+    parameter. `aid`'s semantics are recalled, not yet re-read: verify them against the
+    semantic-prompts spec at activation before relying on them.
+  - The old `freminal=1;fid=` form is still accepted for one version, and the
+    shell-integration version marker is bumped (`freminal-shell-integration`).
+  - Once freminal's own markers have appeared in a pane, untagged markers are ignored in that
+    pane, so a foreign emitter inside freminal's integration cannot split or close its blocks.
+  - The command-block state machine treats a repeated A, C or D as a no-op, since foreign
+    emitters (and two integrations at once) repeat them.
+- **R145.2: Task 170's `InputReportingReset` fires on any D that closes a block**, tagged or
+  not.
+
+**Still in this task (decision-free).**
+
+- Accept `kitty-shell-cwd://` in OSC 7 alongside `file://`, through the OSC 7 sink Task 188
+  already shares with OSC 9;9.
+- Consume `OSC 133;k;…` silently.
+
+**Activation checklist (what changes when this lands).**
+
+- Rewrite the `DESIGN_DECISIONS.md` section "The `freminal=1; fid=<id>` marker convention" to
+  the R145.1 rule. It is deliberately left unchanged until then.
+- The `freminal-shell-integration` skill: the `freminal=1;fid=` gate, the marker format, and
+  the one-version acceptance of the old form.
+- The `docs/vt` OSC 133 entries (`docs/vt/sequences/osc/osc-133-*.toml`) and the
+  `docs/vt/concepts/osc-133-freminal.md` concept page (`freminal-escape-sequence-docs`).
+- The tests that pin the drop, which are reversed rather than deleted. Found on 2026-12-21
+  (re-check at activation):
+  - `foreign_osc_133_markers_produce_no_command_blocks` and
+    `plain_osc_133_markers_without_freminal_tag_produce_no_blocks`
+    (`freminal-terminal-emulator/src/interface.rs`);
+  - `foreign_marker_rejection_is_handled_at_parse_layer`
+    (`terminal_handler/shell_integration.rs`);
+  - the `parse_*_without_freminal_tag_returns_none` tests
+    (`freminal-common/src/buffer_states/ftcs.rs`);
+  - `osc133_ftcs_foreign_marker_silently_consumed` and
+    `osc133_known_foreign_marker_consumed_without_output` (`ansi_components/osc.rs`);
+  - for R145.2, `an_untagged_d_resets_nothing` and
+    `a_d_through_tmux_passthrough_that_is_untagged_resets_nothing`
+    (`freminal-terminal-emulator/tests/command_end_mode_reset.rs`).
+- Task 186's program-status tests that describe what an untagged prompt start does
+  (`freminal-terminal-emulator/tests/program_status.rs`, for example
+  `an_untagged_prompt_start_changes_nothing_else_about_osc_133`) are re-read against R145.1:
+  a tagged-only assumption there changes too.
+- The shell scripts under `shell-integration/` (all three shells), with their tests.
 
 **Re-audit additions (2026-12-18).** OSC 9;9 is a second working-directory path (Task 188
 routes it through the OSC 7 sink); reuse that sink here rather than adding another.
@@ -271,6 +383,9 @@ plain RIS, so the screen is cleared with the cursor at the top left and the shel
 know; the prompt only reappears after the next command finishes. WezTerm's
 `ResetTerminal` behaves the same way.
 
+**Sequencing (2026-12-21).** Lane E, after Task 145: its mechanism may be a shell-integration
+hook, and running it after 145 keeps the shell scripts with one editor.
+
 **Scope (decide details at activation).**
 
 - Research how kitty and Ghostty bring the prompt back after their reset actions (for
@@ -295,6 +410,10 @@ and MEDIA_REVERSE remain undeliverable and stay documented as such.
 **Blocked on** winit's lock-state support (upstream PR #4244). Track it; activate when it
 ships in a winit release freminal can take (`freminal-egui-upgrade` governs the windowing
 stack's pins).
+
+**Ruling (maintainer, 2026-12-21).** Task 189 stays in v0.13.4, blocked. No FFI route is
+approved. If it is still blocked when the rest of v0.13.4 is done, it is pulled out of the
+version and rescheduled then.
 
 **Open questions (decide at activation).**
 
@@ -489,6 +608,10 @@ stress marking; 73/74/75 superscript, subscript, neither (mintty). Added on 2026
 (maintainer). Depends on Task 104 (fractional-scale rendering) and Task 140 (underline and SGR
 parity).
 
+**Sequencing (2026-12-21).** Lane C; starts only after Lane A's Task 194 lands. Tasks 207 and
+194 are the ones that change `Cell`, so the `Cell`/`Row` size check below runs against the
+settled layout. Lane A's later tasks (142, 143, 193) do not change `Cell` and are not waited for.
+
 **Spec status.**
 
 - ECMA-48 8.3.117 defines 50–65. The semantics are settled; only the drawing geometry is a
@@ -529,6 +652,9 @@ parity).
 **Goal.** A program that reports itself `blocked` over OSC 7501 (waiting on the user) can reach
 a user who is in another tab, window or workspace. Added on 2026-12-20 (maintainer). Depends on
 Task 186 (program status, complete) and Task 76's notification routing.
+
+**Sequencing (2026-12-21).** Lane D, after Task 202, and therefore after Task 209 (Lane F) has
+landed: the new config keys carry their Settings location and "since" version from the start.
 
 **The problem.** Task 186's ruling R186.1 limited OSC 7501 presentation to a tab badge and
 tooltip, with no desktop notifications, so a `blocked` program cannot get the attention of a
@@ -581,6 +707,10 @@ is the tab badge.
 user's consent instead of failing silently, and a refusal is visible to the user. Added on
 2026-12-20 (maintainer). Depends on Tasks 133 (shared consent prompt), 146 (the first `ask`
 policy), 148 (the security default) and 187 (`t=s` non-blocking open).
+
+**Sequencing (2026-12-21).** Lane D; starts only after Task 209 (Lane F) has landed, so the
+reshaped `allow_kitty_file_transfer` option and the new toast key carry their Settings location
+and "since" version from the start.
 
 **The problem (found 2026-12-20 from a maintainer recording).**
 
@@ -655,6 +785,9 @@ lands, and the press handler clears an existing selection before it counts click
 - Change the pinning test to assert the fixed behaviour, and add tests for ordinary wide words,
   CJK, and a multicell block.
 
+**Expected merge conflict.** Task 211 (Lane E) also edits `freminal/src/gui/terminal/input.rs`.
+The conflict is in the file, not in the logic; whichever lands second resolves it.
+
 ---
 
 ## Task 207 — Wide-Glyph Integrity Across Buffer Operations (stub, v0.13.4)
@@ -724,6 +857,170 @@ needs work is measured after the parser change, not assumed.
   and `bench_parse_kitty_apc_chunks` as a control (kitty graphics is APC, so check at
   activation whether it shares the path). Plain-text and flood benches must not regress past
   the gate.
+
+---
+
+## Task 208 — Nix Binary Cache (stub, v0.13.4)
+
+**Goal.** Users who install freminal from the flake download prebuilt binaries instead of
+building it. Added on 2026-12-21 (maintainer) from issue #677.
+
+**Ruled (maintainer, 2026-12-21).**
+
+- A dedicated `freminal` Cachix cache, separate from the `fredsystems` cache the repositories
+  use today (`ci-workflow-setup`).
+- The task runs in a dedicated session with the maintainer, who creates the cache and adds
+  the `CACHIX_AUTH_TOKEN` repository secret. An agent does neither.
+
+**Facts to design against (Cachix retention).**
+
+- Garbage collection works against the **account's** storage limit, not a per-cache one, and
+  removes the least recently used paths first.
+- Pinned paths are exempt. A pin keeps its root and the root's runtime closure, and pins are
+  kept by age or by revision count.
+- A dedicated cache under the same account shares that storage limit with `fredsystems`, so
+  freminal's pushes can push `fredsystems` paths out and the reverse.
+
+**Recommendation.** Pin release builds; leave nightly builds unpinned, so least-recently-used
+collection takes old nightlies first.
+
+**Seams known now.**
+
+- The flake's package output, and the release and nightly workflows that would push to the
+  cache (`ci-workflow-setup`: SHA-pinned actions, builds through the flake).
+- The user docs that describe installing from the flake (`freminal-user-docs`), and the
+  substituter and trusted public key users add.
+
+**Open questions (decide in the session).**
+
+- Whether aarch64-linux is built and pushed, and on which runner.
+- Retention numbers: how many release pins, and for how long.
+- The secret's name and scope (the maintainer adds it).
+
+Decomposed at activation, in the session with the maintainer.
+
+---
+
+## Task 209 — Website Configuration Reference, freminal Side (stub, v0.13.4)
+
+**Goal.** The website's configuration reference tells a user, for every option, where to set
+it in the Settings window, what the Home Manager and NixOS modules call it, and in which version
+it appeared. Added on 2026-12-21 (maintainer) from issue #671. Depends on Task 19 (the
+`site-data` bundle).
+
+**Sequencing (2026-12-21).** Lane F; lands before Lane D reaches Task 202, so the config keys
+Tasks 202 and 201 add carry the new data from the start.
+
+**What exists.** `cargo xtask site-data` already exports `config.json` from the config schema
+(`xtask/src/site_data/config.rs`): each option's key, type, default, description and allowed
+values (`freminal-site-data`).
+
+**Missing (this task).**
+
+- The Settings window location of each option (tab and group), or that it has none.
+- The Home Manager and NixOS module equivalents of each option (`nix/home-manager-module.nix`,
+  `nix/nixos-module.nix`).
+- A "since" version: the first nightly that carried a pre-release option, and the release for
+  one that has shipped.
+- The `freminal-config-options` and `freminal-site-data` skills updated so a new option carries
+  the new data from the start.
+
+**Durable decisions.**
+
+- Rendering the reference is website-repository work, outside this repository's scope.
+- Exported types stay separate from internal ones, and internal fields are never exported
+  (`freminal-site-data`); new fields bump the bundle's schema version.
+
+**Open questions (decide at activation).**
+
+- Whether to generate the Home Manager module from the same data instead of keeping it by
+  hand, which would also keep the two from drifting.
+- Where the Settings location is declared: next to the option in `config.rs`, or derived from
+  the Settings UI code.
+- How the "since" version is derived (changelog fragments, git history, or a declared field).
+
+Decomposed at activation.
+
+---
+
+## Task 210 — FREC Compression (stub, v0.13.4)
+
+**Goal.** Recordings made with `--recording-path` are compressed, so they stay small enough to
+keep and to attach to a bug report. Added on 2026-12-21 (maintainer) from issue #674.
+
+**Motivation.** A short nvim session records about 3 MB. Image data sent through the PTY grows a
+recording fast. Recordings are expected to become bug-report attachments.
+
+**Ruled (maintainer, 2026-12-21): option 3 from the issue.**
+
+- Compress the event stream in blocks of about one second of recording time, aligned with the
+  seek index's entries (`FREC_FORMAT.md`, "every ~1 second of recording time"), so a reader can
+  still seek without decompressing the whole file.
+- Deflate through `flate2`, already a workspace dependency. Python's standard library reads
+  deflate (`zlib`), so `sequence_decoder.py` needs no new dependency.
+- Signal compression in the header's reserved `Flags` field, and bump the format version.
+- Flush the block in progress on a normal exit and from the panic hook, so a crash recording
+  keeps its last second.
+
+**Durable documents to update.** `Documents/FREC_FORMAT.md`, the `freminal-frec-decoder` skill
+and `sequence_decoder.py`.
+
+**Seams known now.**
+
+- The recorder in the emulator crate and its writer thread; the seek index and footer written
+  at finalisation.
+- The `frec_parse` fuzz target (`fuzz/fuzz_targets/frec_parse.rs`): compressed input is new
+  parser surface, with a decompressed-size bound (`freminal-fuzz-coverage`,
+  `freminal-trust-boundary`).
+
+**Open questions (decide at activation).**
+
+- Whether older, uncompressed recordings stay readable by `sequence_decoder.py`.
+- The compression level, measured against the recorder's cost on the PTY thread.
+
+Decomposed at activation.
+
+---
+
+## Task 211 — Click to Move the Cursor at a Prompt (stub, v0.13.4)
+
+**Goal.** Clicking within the shell's prompt line moves the shell's cursor to the clicked
+position. Added on 2026-12-21 (maintainer), split out of Task 145's audit. Depends on Task 145,
+whose command-block model it uses to know where the prompt and its input are.
+
+**Seams known now.**
+
+- GUI pointer input (`freminal/src/gui/terminal/input.rs`) and the command-block marks that
+  locate the prompt's input region.
+- Moving the cursor means generating input for the shell: it goes through the input channel
+  and `freminal-reply-path`'s rules for generated key sequences.
+- Gated by shell integration being active in the pane; a click elsewhere keeps today's
+  selection behaviour.
+- **Expected merge conflict.** Task 203 (Lane D) also edits `freminal/src/gui/terminal/input.rs`.
+  The conflict is in the file, not in the logic; whichever lands second resolves it.
+
+**Open questions (decide at activation).**
+
+- How kitty describes the feature (the `click_events=` option in its OSC 133 markers): read its
+  documentation for the behaviour only, under the clean-room rule
+  (`freminal-kitty-protocol-work`).
+- Which key sequences move the cursor, and how multi-line and wide-character input is handled.
+
+Decomposed at activation.
+
+---
+
+## Unicode 18 (out of scope)
+
+Issue #626 (Unicode 18) and `unicode-segmentation` 1.14, which moves to Unicode 18, stay out of
+v0.13.4. The gate in `freminal-unicode-tables` is the **published** text-sizing spec page at
+sw.kovidgoyal.net, which tracks kitty releases. On 2026-12-21 it still says the algorithm is
+"based on Unicode version 17", so the gate is unmet. Only kitty's master source names Unicode
+18 (with its spacing-marks change), and kitty's latest release, v0.51.1, predates both. The
+plan: when the published page names Unicode 18, run the skill's upgrade procedure, treating the spacing-marks change as a
+rule change (a design change, not a data refresh), and raise the tables and
+`unicode-segmentation` together. Until then the `renovate.json` hold on `unicode-segmentation`
+stays.
 
 ---
 
