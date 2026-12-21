@@ -8286,10 +8286,10 @@ a `195.CN` entry.
     source: a fresh block matching all three is still excused, since rows have no identity the
     oracle can read. `e46987b7`.
   - **R2** (should-fix): the work and listing oracles of `file_transfer_session` could not fire
-    on a 70 KB fixture. A large-fixture mode (high nibble of byte 0 = `0xF`): a 32 MiB sparse
-    `huge.bin` and a `many/` directory of 1,200 entries; per-window bounds (pump 6 MiB + 8 KiB
-    and 512 listing steps per live session, command 8 MiB + 8 KiB and 1,024); a test that a
-    missing yield is reported; three large seeds using 18–100% of the bounds; the huge file is
+    on a 70 KB fixture. A large-fixture mode (high nibble of byte 0 = `0xF`): a sparse
+    `huge.bin` (12 MiB since the PR review, above the 8 MiB command bound) and a `many/`
+    directory of 1,200 entries; per-window bounds (pump 6 MiB + 8 KiB and 512 listing steps
+    per live session, command 8 MiB + 8 KiB and 1,024); a test that a missing yield is reported; three large seeds using 18–100% of the bounds; the huge file is
     used at most twice per execution so no input passes libFuzzer's timeout.
   - **R3** (should-fix): the send vocabulary named `/etc/freminal-fuzz-x` and
     `/freminal-fuzz-x`, and `path:` targets came from it. Both replaced by absolute names under
@@ -8308,6 +8308,34 @@ a `195.CN` entry.
     row of `PLAN_VERSION_130.md`. `24710d25`.
   - Final `file_transfer_session` 300 s run after R2/R3: 11,985 execs, 39 exec/s (small inputs
     164–175 exec/s, large 0.4–34), cov 11,486 → 11,682, ft 47,516 → 48,577, no finding; host
+    check clean.
+- **PR #675 review (CodeRabbit, 2026-12-20).** 15 items (14 inline, 1 outside the diff), each
+  checked against the code; 13 fixed, 2 declined:
+  - DCH deleted no placement over the glyph straddling the right margin (blanked under R195.4):
+    fixed, test. ICH/DCH on a continuation at the left margin backed up to a head outside it
+    (introduced by 195.C4; DCH moved an inside cell outside the margin): the straddling glyph
+    is now blanked whole and the operation runs from the cursor, per the xterm reading in
+    195.C4 and R195.4; row and buffer tests, `docs/vt` ICH/DCH and the fragment cover either
+    margin. Callgrind against `8c39d9de`: ICH/DCH with and without margins −1.2% to +1.5%,
+    text unchanged. `8a403d39`.
+  - `multicell_ops`: remnant exemptions now expire when the remnant is gone, kept per screen
+    (found by the noise set: a primary remnant during the alternate screen); corpus and
+    regression reads fail with the path instead of reading as empty. `8a403d39`.
+  - File transfer: the test-utils read counter counts each read (bytes before a failing read
+    were missed); the Debug test uses an rsync-eligible basis and asserts the delta (no new
+    leak); the harness checks reply ids exactly (missing or never-started ids are faults;
+    every `FtReply` carries an id) and the cap per direction (two test-utils accessors);
+    harness bools became enums; an empty payload is one empty piece. The first 120 s run left
+    a near-timeout input (the huge signature sent one byte per packet): `HUGE_LEN` 32 → 12 MiB
+    and payloads over 64 KiB are never cut below a full packet. `87f8ff4b`.
+  - Kitty clipboard: `break_spellings` loops to a fixpoint (nine markers left one, a false
+    leak); cleanup answers are charged as supplied data (a 256-byte tag and 64 types wrote
+    21,890 bytes against 14,736); a mode reply is framing-checked before it is recorded;
+    `check_layout` takes the payload. `87f8ff4b`.
+  - Declined: Task 205 in the v0.13.3 row is planned on `task-205/text-sizing-followups` and
+    was in the row on `main` before this branch; its definition lands with that branch.
+  - 120 s runs after the fixes: `multicell_ops` 287 exec/s, cov 10,299; `file_transfer_session`
+    40 exec/s, cov 11,717; `kitty_clipboard_session` 102 exec/s, cov 7,437; no finding; host
     check clean.
 
 ### Task 195 questions for the orchestrator
