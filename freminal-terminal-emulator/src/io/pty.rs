@@ -3238,4 +3238,50 @@ mod start_program_failure_tests {
         assert_eq!(failure.program(), program);
         assert!(matches!(failure.reason(), SpawnFailureReason::NoSuchFile));
     }
+
+    /// A script whose `#!` interpreter does not exist passes every check made
+    /// before the fork (it exists and is executable), so only the exec fails.
+    /// The error names the script and keeps the operating system's reason.
+    #[test]
+    fn run_terminal_reports_an_exec_failure_with_the_os_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+        let script = dir.path().join("missing-interpreter.sh");
+        // Written by a separate `sh` process, never by this one: a descriptor
+        // this process held open for writing could be inherited by a child a
+        // concurrent test forks, and the exec below would then fail with
+        // `ETXTBSY` instead of the error under test.
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(r#"printf '%s\n' "$1" > "$2""#)
+            .arg("sh")
+            .arg("#!/nonexistent/interpreter-for-freminal-test")
+            .arg(&script)
+            .status()
+            .expect("run sh to write the script");
+        assert!(status.success(), "writing the script failed: {status:?}");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("make the script executable");
+        let program = script.to_str().expect("a UTF-8 temporary path");
+
+        let error = run_failing_command(program);
+
+        let PtyInitError::StartProgram(failure) = &error else {
+            panic!("expected StartProgram, got {error:?}");
+        };
+        assert_eq!(failure.kind(), SpawnedProgramKind::Command);
+        assert_eq!(failure.program(), program);
+        let SpawnFailureReason::Os(os_error) = failure.reason() else {
+            panic!("expected the OS error, got {:?}", failure.reason());
+        };
+        assert_eq!(
+            os_error.kind(),
+            std::io::ErrorKind::NotFound,
+            "{os_error:?}"
+        );
+        let text = error.to_string();
+        assert!(text.contains(program), "{text}");
+        assert!(text.contains("os error"), "{text}");
+    }
 }

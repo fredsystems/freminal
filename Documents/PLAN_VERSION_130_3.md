@@ -10273,6 +10273,16 @@ PR. Task 198's PR lands before this one; no Task 198 code is vendored or copied 
 - **Scheduling:** added once `main` with Task 198 is merged into this branch (or, if this
   PR merges first, as a follow-up commit on `main` right after Task 198). The orchestrator
   owns that merge.
+- **Done (2026-12-21, after merging `main` `75a8f9a8`).** The premise holds: the vendored
+  `portable-pty` returns the exec failure as an `io::Error` (`NotFound`), and 206.1's chain
+  lookup makes it the `Os` reason. No vendored change. The test is
+  `run_terminal_reports_an_exec_failure_with_the_os_error`. It asserts kind `Command`, the
+  script path as the program, `Os` with `NotFound` and "os error" in the text. It fails with
+  the `io::Error` lookup disabled (the reason becomes `Other`), and before Task 198 the spawn
+  returned `Ok`.
+- **Fuzzing (`freminal-fuzz-coverage`):** none needed for this task. The program, shell and
+  layout come from the command line, the config or a layout file, never from terminal output,
+  and no input stream can steer the spawn path or its error text.
 
 ### Task 206 cleanup entries
 
