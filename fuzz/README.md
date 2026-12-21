@@ -168,17 +168,18 @@ cargo xtask fuzz-corpus pull                # fetch the persistent corpus
 cargo xtask fuzz-corpus push                # minimise, commit and publish it
 ```
 
-Short aliases exist: `fz`, `fs`, `fr`, `fcm`, `fl`.
+Short aliases exist: `fz`, `fs`, `fr`, `fcm`, `fl`, `fau`.
 
-| Subcommand               | What it does                                                                                                                                               |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fuzz <t> [--time SECS]` | Builds the target and fuzzes it for `--time` seconds (default 300). `--on-crash stop` (default) ends at the first finding.                                 |
-| `--on-crash keep-going`  | Fork mode (`-fork=<jobs>`, ignoring crashes, OOMs and timeouts): collects every finding as an artifact. `--jobs N` sets the workers; stop mode ignores it. |
-| `fuzz-smoke`             | Builds and fuzzes every target briefly in stop mode, prints a summary table, exits non-zero if any target failed.                                          |
-| `fuzz-replay`            | Lints and tests this crate, then runs every file in `seeds/<t>` and `regressions/<t>` once through its target, naming any file that fails. The CI gate.    |
-| `fuzz-cmin <t>`          | libFuzzer merge: rewrites `<corpus-root>/<t>` as a minimal corpus with the same coverage.                                                                  |
-| `fuzz-cmin --all`        | The same for every target; targets with no working corpus are skipped.                                                                                     |
-| `fuzz-corpus pull\|push` | Syncs the working corpus with the private corpus repository; see [Persistent corpus](#persistent-corpus).                                                  |
+| Subcommand               | What it does                                                                                                                                                                                                                                                                                           |
+|--------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `fuzz <t> [--time SECS]` | Builds the target and fuzzes it for `--time` seconds (default 300). `--on-crash stop` (default) ends at the first finding.                                                                                                                                                                             |
+| `--on-crash keep-going`  | Fork mode (`-fork=<jobs>`, ignoring crashes, OOMs and timeouts): collects every finding as an artifact. `--jobs N` sets the workers; stop mode ignores it.                                                                                                                                             |
+| `fuzz-smoke`             | Builds and fuzzes every target briefly in stop mode, prints a summary table, exits non-zero if any target failed.                                                                                                                                                                                      |
+| `fuzz-replay`            | Lints and tests this crate, then runs every file in `seeds/<t>` and `regressions/<t>` once through its target, naming any file that fails. The CI gate.                                                                                                                                                |
+| `fuzz-cmin <t>`          | libFuzzer merge: rewrites `<corpus-root>/<t>` as a minimal corpus with the same coverage.                                                                                                                                                                                                              |
+| `fuzz-cmin --all`        | The same for every target; targets with no working corpus are skipped.                                                                                                                                                                                                                                 |
+| `fuzz-corpus pull\|push` | Syncs the working corpus with the private corpus repository; see [Persistent corpus](#persistent-corpus).                                                                                                                                                                                              |
+| `fuzz-audit <base>`      | Advisory release gate: for each `.rs` file changed since `<base>` under the parser, handler, buffer and protocol paths, lists the targets that reach its crate and every `HostCapabilities` value a target sets closed. Exits 0; works without the fuzz shell. See the `freminal-fuzz-coverage` skill. |
 
 `fuzz-cmin` replaces the corpus by renaming, so an interrupted run is
 recoverable. It merges `<corpus-root>/<t>` into `<t>.cmin`, parks the original

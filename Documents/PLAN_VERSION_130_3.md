@@ -8014,6 +8014,15 @@ dictionary, so the 5113 tokens land here rather than in 195.14.
   Exit 0 always (advisory). Pure functions over strings are unit-tested; the git call is a thin
   wrapper.
 - **Verification:** contract defaults plus `cargo nextest run -p xtask`.
+- **Done (2026-12-20). Advisory, not a hard gate**: "reaches the crate" is not "reaches the
+  path" (every target that links the emulator reaches every buffer file), so a hard failure
+  would be noise; the judgement stays with the reviewer and the release gate. Targets come
+  from `fuzz/Cargo.toml`; a target's sources are its file plus every `freminal_fuzz::` module
+  it names; closed gates are filtered to the capability types read at run time from
+  `host_capabilities.rs` (falling back, with a note, to every match). Works on stable; alias
+  `fau`; 11 unit tests (572 in `xtask`). Against `c4a1a6e3` it lists the changed buffer,
+  common and emulator files and five closed gates (`terminal_state`'s three, `string_caps`'s
+  file transmission, and the session target's own `Off` policy choice).
 
 ### 195.9 — Release gate
 
@@ -8116,6 +8125,23 @@ dictionary, so the 5113 tokens land here rather than in 195.14.
     staged files are deleted), `has_deferred_output()`. No threads, no randomness that changes
     control flow (`tempfile` names only), mode bits masked to `0o1777`.
 
+### 195.14a — File-transfer work counter (R195.1)
+
+- **Scope:** `freminal-terminal-emulator/src/terminal_handler/file_transfer/` (the streaming
+  jobs that hash, read or write: rsync delta generation and apply, signature intake, data
+  intake, listing) and `terminal_handler/file_transfer/mod.rs` (the accessor), plus a unit
+  test there.
+- **What:** each job adds the work it already measures (the generator's `work_done`, bytes
+  read and written) to a per-handler counter that exists only under
+  `#[cfg(any(test, feature = "test-utils"))]`, read by
+  `TerminalHandler::file_transfer_work_done() -> u64`. Without the feature the code is
+  identical to before: no field, no arithmetic.
+- **Deliverable:** the accessor and a unit test that drives a delta over several pumps and
+  checks the counter grows by at most the per-yield bound each pump.
+- **Verification:** contract defaults; `cargo build --release -p freminal-terminal-emulator`
+  produces the same code with the feature off (shown by `cargo asm` or by the absence of the
+  field under `cfg`, reviewed); `check-windows`, `check-macos`.
+
 ### 195.14 — `file_transfer_session`: driver, confinement and oracles (after 195.13)
 
 - **Scope:** new `fuzz/src/file_transfer_session/` (`ops.rs`, `fixture.rs`, `oracles.rs`,
@@ -8185,6 +8211,13 @@ a `195.CN` entry.
   delta generator, signature bytes read and data bytes written, so the target can assert
   `delta per pump <= DELTA_WORK_PER_YIELD + one block step` across many pumps. It is
   test-only, but it is a change to production crates.
+- **R195.1 (orchestrator, 2026-12-20): approved.** A `#[cfg(feature = "test-utils")]`
+  accessor in `freminal-terminal-emulator` (for example
+  `TerminalHandler::file_transfer_work_done() -> u64`) summing the streaming jobs' work
+  counters, following `file_transfer_session_count()` and `set_file_transfer_home`. No change
+  to production behaviour or the default build, no new non-gated public API, zero cost with
+  the feature off, a unit test of the accessor; no callgrind if the default build's code is
+  confirmed unchanged. It feeds the work-per-pump oracle in 195.14. Implemented as 195.14a.
 
 ### Task 195 cleanup entries
 
