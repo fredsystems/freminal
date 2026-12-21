@@ -9161,7 +9161,7 @@ is fixed or becomes a `198.CN` entry.
 - second pass: S1–S4 and N1–N7, fixed in 198.C8;
 - third pass: one nit, fixed in 198.C9.
 
-198.C7 waits for the merge of Task 197.
+198.C7 waited for the merge of Task 197 and is done (no code change; see its entry).
 
 ### Task 198 cleanup entries
 
@@ -9342,6 +9342,10 @@ is fixed or becomes a `198.CN` entry.
   block; clippy.
 - **Scheduling:** this task, in the first commit after the orchestrator merges `main` (with
   Task 197) into this branch. The final report flags it so the merge brings it back here.
+- **Done (2026-12-21), no code change.** Task 197 deleted the `Drop` impl of
+  `UnixMasterWriter` (dropping the writer now only closes its descriptor), so the
+  `tcgetattr` block this entry names no longer exists. On the merged tree every `unsafe`
+  block in `portable-pty/src`, Unix and Windows, carries a `SAFETY:` comment; clippy is clean.
 
 #### 198.C6 — Documentation findings (198.18 R18, R20, R21, R24 and skill gaps)
 
