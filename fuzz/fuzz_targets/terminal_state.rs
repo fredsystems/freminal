@@ -21,6 +21,14 @@
 //! this target drops, so it would reach less. Switching it means setting
 //! `ClipboardRead::Allowed` in `HOST_CAPABILITIES`.
 //!
+//! The kitty clipboard (OSC 5522) is set to ask for reads, with PRIMARY
+//! available and any MIME type carried, so the consent request, the `EBUSY`
+//! answer to a second read while one waits, the PRIMARY paths and any-MIME
+//! writes all run. This target drops window commands, so a read is never
+//! answered and waits for consent for the rest of the input. The consent
+//! answers, the read data and the write completions the GUI would send are the
+//! `kitty_clipboard_session` target's job.
+//!
 //! Input layout: byte 0 is the column count seed, byte 1 the row count seed,
 //! byte 2 seeds the chunk lengths; the remainder is the terminal byte stream.
 //! The size bytes index the `COLUMN_SIZES` and `ROW_SIZES` tables of the
@@ -82,11 +90,12 @@
 
 #![no_main]
 
+use freminal_common::config::KittyClipboardReadPolicy;
 use freminal_common::host_capabilities::{
-    ClipboardRead, CommandEndModeReset, HostCapabilities, KittyClipboardSupport,
-    KittyFileTransmission, Osc99ActivationReport, Osc99AutoExpiry, Osc99BodySupport,
-    Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport, Osc99IconSupport,
-    Osc99SoundNames, Osc99Support, Osc99UrgencySupport,
+    ClipboardMimeSupport, ClipboardRead, CommandEndModeReset, FileTransferPolicy, HostCapabilities,
+    KittyClipboardSupport, KittyFileTransmission, Osc99ActivationReport, Osc99AutoExpiry,
+    Osc99BodySupport, Osc99ButtonSupport, Osc99CloseEvents, Osc99Features, Osc99FocusSupport,
+    Osc99IconSupport, Osc99SoundNames, Osc99Support, Osc99UrgencySupport, PrimarySelection,
 };
 use freminal_common::pty_write::PtyWrite;
 use freminal_fuzz::{
@@ -126,8 +135,10 @@ const EXTRA_ROWS_RANGE: usize = 6;
 const LEGACY_MARKER: u8 = 0xFF;
 
 /// The host capabilities every run uses: OSC 99 with every optional feature,
-/// kitty graphics file transmission refused, OSC 52 reads denied, and the
-/// command-end input-reporting reset on, as the default config has it.
+/// kitty graphics file transmission and OSC 5113 file transfer refused (both
+/// would touch host files), OSC 52 reads denied, kitty clipboard reads asked,
+/// PRIMARY available and any MIME type carried, and the command-end
+/// input-reporting reset on, as the default config has it.
 const HOST_CAPABILITIES: HostCapabilities = HostCapabilities {
     osc99: Osc99Support::Supported(Osc99Features {
         activation_report: Osc99ActivationReport::Reported,
@@ -143,7 +154,12 @@ const HOST_CAPABILITIES: HostCapabilities = HostCapabilities {
     kitty_file_transmission: KittyFileTransmission::Refused,
     clipboard_read: ClipboardRead::Denied,
     command_end_mode_reset: CommandEndModeReset::Enabled,
-    kitty_clipboard: KittyClipboardSupport::CONSERVATIVE,
+    file_transfer: FileTransferPolicy::Refused,
+    kitty_clipboard: KittyClipboardSupport {
+        read_policy: KittyClipboardReadPolicy::Ask,
+        primary: PrimarySelection::Available,
+        mime: ClipboardMimeSupport::AnyMime,
+    },
 };
 
 /// Assert the reply invariant on every reply written since the last call.

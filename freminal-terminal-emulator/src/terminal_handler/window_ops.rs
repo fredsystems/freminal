@@ -19,6 +19,13 @@ impl TerminalHandler {
         std::mem::take(&mut self.window_commands)
     }
 
+    /// Whether any window command is queued, so a caller on a hot path can
+    /// skip [`Self::take_window_commands`] when there is nothing to move.
+    #[must_use]
+    pub const fn has_window_commands(&self) -> bool {
+        !self.window_commands.is_empty()
+    }
+
     /// Handle a `WindowManipulation` command.
     ///
     /// Report variants that can be answered from terminal state are handled

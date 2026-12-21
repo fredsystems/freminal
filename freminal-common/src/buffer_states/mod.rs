@@ -24,6 +24,7 @@ pub mod consent;
 pub mod cursor;
 /// Error types for terminal cell and character operations.
 pub mod error;
+pub mod file_transfer;
 /// Font weight, decoration, and blink-state types.
 pub mod fonts;
 /// `FormatTag` — a half-open `[start, end)` range with its associated format.

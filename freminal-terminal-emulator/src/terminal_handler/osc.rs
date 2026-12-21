@@ -12,6 +12,7 @@
 use std::sync::Arc;
 
 use freminal_common::buffer_states::{
+    file_transfer::FtError,
     ftcs::{FtcsMarker, FtcsState},
     kitty_graphics::{KittyParseError, parse_kitty_graphics},
     osc::{AnsiOscType, UrlResponse},
@@ -253,13 +254,33 @@ impl TerminalHandler {
             // OSC 7501 — Program Status: apply a validated report, or answer
             // the query with the bare `?`.
             AnsiOscType::ProgramStatus(command) => self.handle_program_status(command),
+            // OSC 5113 — a kitty file-transfer command: see `file_transfer`.
+            AnsiOscType::KittyFileTransfer(command) => self.handle_file_transfer(command),
+            // A command the parser refused. Which file it was for is unknown
+            // and the packets after it would complete the file short, so every
+            // open file fails, as for a cancelled packet (kitty goes on).
+            AnsiOscType::KittyFileTransferMalformed => {
+                tracing::debug!("OSC 5113 (kitty file transfer): malformed command");
+                self.fail_open_file_transfers(FtError::PacketLost);
+            }
+            // A kitty file-transfer packet that went over its cap or was cut by
+            // CAN or SUB. Every open session fails so nothing is completed
+            // from the packets that remain.
+            AnsiOscType::KittyFileTransferCancelled => {
+                tracing::debug!("OSC 5113 (kitty file transfer): packet cancelled");
+                self.fail_open_file_transfers(FtError::PacketLost);
+            }
+            AnsiOscType::KittyFileTransferOversize => {
+                tracing::debug!("OSC 5113 (kitty file transfer): packet over the cap");
+                self.fail_open_file_transfers(FtError::PacketTooLarge);
+            }
             // OSC 5522 — kitty clipboard. A parsed packet drives the write
             // state machine, or is a read (a listing, or types) answered
-            // through the GUI. A packet over its cap
-            // or cut by CAN or SUB cannot complete a write in flight, so it
-            // aborts one; with none in flight it is ignored. Nothing of a
-            // packet is logged: the payload, `mime`, `name` and `pw` may be
-            // clipboard content, a file name or a password.
+            // through the GUI. A packet over its cap or cut by CAN or SUB
+            // cannot complete a write in flight, so it aborts one; with none
+            // in flight it is ignored. Nothing of a packet is logged: the
+            // payload, `mime`, `name` and `pw` may be clipboard content, a
+            // file name or a password.
             AnsiOscType::KittyClipboard(parse) => self.handle_kitty_clipboard(parse),
             AnsiOscType::KittyClipboardOversize => {
                 tracing::debug!("OSC 5522 (kitty clipboard): packet over the cap");
@@ -268,21 +289,6 @@ impl TerminalHandler {
             AnsiOscType::KittyClipboardCancelled => {
                 tracing::debug!("OSC 5522 (kitty clipboard): packet cancelled");
                 self.abort_kitty_clipboard_write_on_lost_packet();
-            }
-            // OSC 5113 — recognised and size-capped, not yet implemented.
-            // Ignored, with the body's length and nothing of its content (a
-            // path or file data may be in it).
-            AnsiOscType::KittyFileTransferRaw(body) => {
-                tracing::debug!(
-                    "OSC 5113 (kitty file transfer) ignored: body length {}",
-                    body.len()
-                );
-            }
-            AnsiOscType::KittyFileTransferOversize => {
-                tracing::debug!("OSC 5113 (kitty file transfer): packet over the cap");
-            }
-            AnsiOscType::KittyFileTransferCancelled => {
-                tracing::debug!("OSC 5113 (kitty file transfer): packet cancelled");
             }
             // An OSC 133 A from any emitter. It carries nothing and can only
             // remove in-flight program-status records; this is its one
@@ -1816,31 +1822,42 @@ mod tests {
 
     #[test]
     fn kitty_file_transfer_and_clipboard_are_ignored_without_logging_the_body() {
-        // A 5522 packet without a `type` is dropped by the clipboard state
-        // machine without a log line of its own.
-        for (number, ignore_line) in [
+        // Each case: the sequence, and what the handler's own line says, when
+        // it logs one. The line names the protocol and a kind or length, never
+        // the body. A 5522 packet without a `type` is dropped by the clipboard
+        // state machine without a log line of its own.
+        for (seq, expected) in [
             (
-                "5113",
-                Some("OSC 5113 (kitty file transfer) ignored: body length "),
+                "\x1b]5113;ac=send;id=SECRETMARK;n=U0VDUkVUTUFSSw\x07",
+                Some("OSC 5113 command: action send, id 10 bytes"),
             ),
-            ("5522", None),
+            (
+                "\x1b]5113;SECRETMARK\x07",
+                Some("OSC 5113 (kitty file transfer): malformed command"),
+            ),
+            (
+                "\x1b]5113;ac=send;id=SECRETMARK\x18",
+                Some("OSC 5113 (kitty file transfer): packet cancelled"),
+            ),
+            ("\x1b]5522;id=SECRETMARK;SECRETMARK\x07", None),
+            (
+                "\x1b]5522;id=SECRETMARK\x1a",
+                Some("OSC 5522 (kitty clipboard): packet cancelled"),
+            ),
         ] {
-            let seq = format!("\x1b]{number};id=SECRETMARK;SECRETMARK\x07");
             let events = feed_and_capture(seq.as_bytes());
             assert!(
                 events.iter().all(|(_, text)| !text.contains("SECRETMARK")),
-                "a log line leaked the body for {number}: {events:?}"
+                "a log line leaked the body for {seq:?}: {events:?}"
             );
             assert!(
                 warnings(&events).is_empty(),
-                "OSC {number} must not warn: {events:?}"
+                "{seq:?} must not warn: {events:?}"
             );
-            // The handler's own line names the protocol (and the length, for
-            // the unparsed 5113 body) and nothing else.
-            if let Some(ignore_line) = ignore_line {
+            if let Some(expected) = expected {
                 assert!(
-                    events.iter().any(|(_, text)| text.contains(ignore_line)),
-                    "no ignore line for {number}: {events:?}"
+                    events.iter().any(|(_, text)| text.contains(expected)),
+                    "no ignore line {expected:?}: {events:?}"
                 );
             }
         }

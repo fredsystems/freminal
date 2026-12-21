@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use crate::buffer_states::{
+    file_transfer::FtCommand,
     ftcs::FtcsMarker,
     kitty_clipboard::KittyClipboardParse,
     osc_color::{DynamicColorOp, PaletteColorOp, PaletteReset},
@@ -273,53 +274,6 @@ impl UrlResponse {
     }
 }
 
-/// The body of an OSC sequence that is carried unparsed.
-///
-/// The body is terminal output and may hold paths, file contents or clipboard
-/// data, so neither `Debug` nor `Display` shows it: both give its length only.
-/// Any log or trace that formats a value holding one stays payload-free.
-#[derive(Eq, PartialEq, Clone)]
-pub struct OscRawBody(Vec<u8>);
-
-impl OscRawBody {
-    /// Wrap `body`, the OSC body exactly as received (number included,
-    /// terminator removed).
-    #[must_use]
-    pub fn new(body: &[u8]) -> Self {
-        Self(body.to_vec())
-    }
-
-    /// The body bytes.
-    #[must_use]
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.0
-    }
-
-    /// The body length, in bytes.
-    #[must_use]
-    pub const fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Whether the body is empty.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-impl std::fmt::Debug for OscRawBody {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "OscRawBody({} bytes)", self.0.len())
-    }
-}
-
-impl std::fmt::Display for OscRawBody {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} bytes", self.0.len())
-    }
-}
-
 #[derive(Eq, PartialEq, Debug, Default, Clone)]
 pub enum AnsiOscType {
     #[default]
@@ -423,9 +377,11 @@ pub enum AnsiOscType {
     /// text. A sequence the parser rejects produces nothing. The text is
     /// stream content, and [`TextSizingText`]'s `Debug` prints only its length.
     TextSizing(TextSizing, TextSizingText),
-    /// OSC 5113 — a kitty file-transfer packet, carried unparsed and ignored
-    /// by the handler until the protocol is implemented.
-    KittyFileTransferRaw(OscRawBody),
+    /// OSC 5113 — a kitty file-transfer command, parsed and validated.
+    KittyFileTransfer(Box<FtCommand>),
+    /// An OSC 5113 packet within its cap that is not a command: no recognised
+    /// action, more keys than allowed, or no keys at all. Carries nothing.
+    KittyFileTransferMalformed,
     /// OSC 5522 — one kitty clipboard packet, parsed.
     KittyClipboard(KittyClipboardParse),
     /// An OSC 5113 packet went over its cap and was dropped. Carries nothing:
@@ -515,7 +471,10 @@ impl std::fmt::Display for AnsiOscType {
             Self::ProgramStatus(command) => write!(f, "ProgramStatus({command})"),
             Self::PromptStartSeen => write!(f, "PromptStartSeen"),
             Self::TextSizing(sizing, text) => write!(f, "TextSizing({sizing:?}, {}B)", text.len()),
-            Self::KittyFileTransferRaw(body) => write!(f, "KittyFileTransferRaw({body})"),
+            Self::KittyFileTransfer(command) => {
+                write!(f, "KittyFileTransfer({:?})", command.action)
+            }
+            Self::KittyFileTransferMalformed => write!(f, "KittyFileTransferMalformed"),
             // The parse result's `Debug` shows lengths only.
             Self::KittyClipboard(parse) => write!(f, "KittyClipboard({parse:?})"),
             Self::KittyFileTransferOversize => write!(f, "KittyFileTransferOversize"),
@@ -1328,23 +1287,37 @@ mod tests {
     }
 
     #[test]
-    fn raw_kitty_file_transfer_body_shows_its_length_and_never_its_bytes() {
-        let body = OscRawBody::new(b"5113;SECRETMARK");
-        let file = AnsiOscType::KittyFileTransferRaw(body.clone());
-        assert_eq!(file.to_string(), "KittyFileTransferRaw(15 bytes)");
-        for shown in [
-            format!("{file:?}"),
-            format!("{body:?}"),
-            format!("{body}"),
-            format!("{file:#?}"),
-        ] {
-            assert!(!shown.contains("SECRET"), "got: {shown}");
-            assert!(!shown.contains("5113"), "got: {shown}");
-            assert!(shown.contains("15 bytes"), "got: {shown}");
+    fn file_transfer_variants_display_and_debug_carry_no_payload() {
+        use crate::buffer_states::file_transfer::{FtAction, FtData, FtName, FtSecret, SafeString};
+        let mut command = FtCommand::new(FtAction::Send);
+        command.id = SafeString::new("idmark");
+        command.bypass = FtSecret::new("PASSWORDMARK".to_owned());
+        command.name = FtName::Valid("PATHMARK".to_owned());
+        command.data = FtData::Bytes(b"DATAMARK".to_vec());
+        let file = AnsiOscType::KittyFileTransfer(Box::new(command));
+        assert_eq!(file.to_string(), "KittyFileTransfer(Send)");
+        for shown in [format!("{file:?}"), format!("{file:#?}"), file.to_string()] {
+            for secret in ["PASSWORDMARK", "PATHMARK", "DATAMARK", "idmark"] {
+                assert!(!shown.contains(secret), "{shown}");
+            }
         }
-        assert_eq!(body.as_bytes(), b"5113;SECRETMARK");
-        assert_eq!(body.len(), 15);
-        assert!(!body.is_empty());
+        for (variant, text) in [
+            (
+                AnsiOscType::KittyFileTransferMalformed,
+                "KittyFileTransferMalformed",
+            ),
+            (
+                AnsiOscType::KittyFileTransferCancelled,
+                "KittyFileTransferCancelled",
+            ),
+            (
+                AnsiOscType::KittyClipboardCancelled,
+                "KittyClipboardCancelled",
+            ),
+        ] {
+            assert_eq!(variant.to_string(), text);
+            assert_eq!(format!("{variant:?}"), text);
+        }
     }
 
     #[test]

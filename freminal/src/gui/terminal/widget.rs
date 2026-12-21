@@ -353,6 +353,26 @@ impl FoldLayout {
         rendered_row.checked_sub(self.render_skip)
     }
 
+    /// What the row drawn at `screen_row` is, by an identity the fold layout
+    /// and the scroll offset do not change: the buffer row's logical number,
+    /// or the folded block a placeholder line stands for. `None` past the
+    /// last rendered row.
+    pub(super) fn left_out_row(
+        &self,
+        snap: &TerminalSnapshot,
+        screen_row: usize,
+    ) -> Option<LeftOutRow> {
+        match self
+            .row_map
+            .rendered_to_snapshot(self.screen_to_rendered(screen_row))?
+        {
+            RenderedRow::Snapshot(row) => Some(LeftOutRow::Row(
+                snap.row_number_at(self.flat_window_start.saturating_add(row)),
+            )),
+            RenderedRow::Placeholder(range) => Some(LeftOutRow::Fold(range.command_block_id)),
+        }
+    }
+
     /// Map an on-screen row to its rendered row.
     const fn screen_to_rendered(&self, screen_row: usize) -> usize {
         screen_row.saturating_add(self.render_skip)
@@ -1684,6 +1704,17 @@ fn maybe_log_live_render_profile_flush(
     );
 }
 
+/// Which rebuild branch a frame took, as the paint callback sees it: the
+/// cursor-only upload, or anything else.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RebuildBranch {
+    /// Only the cursor quad was rebuilt; the foreground is the last upload's.
+    CursorOnly,
+    /// The foreground was rebuilt or reused through the ordinary path.
+    Other,
+}
+
 /// Per-pane dirty-tracking cache for the terminal render pipeline.
 ///
 /// Each pane needs its own set of "previous frame" state to support
@@ -2011,6 +2042,12 @@ pub struct PaneRenderCache {
     /// [`PaneFrameDamage`]: crate::gui::renderer::PaneFrameDamage
     /// [`PaneFrameDamage::Unchanged`]: crate::gui::renderer::PaneFrameDamage::Unchanged
     pub(crate) last_frame_cursor_damage: crate::gui::renderer::PaneFrameDamage,
+    /// Which rebuild branch the last frame took. Unlike
+    /// [`Self::last_frame_cursor_damage`], later merges never change it, so
+    /// it says what the paint callback uploads when the damage was widened
+    /// after the cursor-only decision. Recorded for tests only.
+    #[cfg(test)]
+    pub(crate) last_frame_rebuild_branch: RebuildBranch,
     /// Repaint delay this pane's `show()` needs, folded to the shortest across
     /// every in-frame requester. Drained by `central_body` after `show()`
     /// returns and folded into `shortest_repaint_delay`, so the need is visible
@@ -2163,6 +2200,8 @@ impl PaneRenderCache {
             last_rendered_image_pixel_ptrs: std::collections::HashMap::new(),
             last_rebuild_cursor_colors: None,
             last_frame_cursor_damage: crate::gui::renderer::PaneFrameDamage::Unchanged,
+            #[cfg(test)]
+            last_frame_rebuild_branch: RebuildBranch::Other,
             pending_repaint_delay: None,
             pointer_report_inputs: PanePointerReportInputs::default(),
             hover_targets: PaneHoverTargets::default(),
@@ -2906,6 +2945,10 @@ struct BoundedDamageSpans<'a> {
     /// and deduplicated (`ExtraCursorBaseline::text_damage_rows`). Empty when
     /// the recoloured text is unchanged.
     text_override_rows: &'a [usize],
+    /// The screen rows this build drew that a settled atlas shortfall had left
+    /// out: nothing else says their pixels changed. Empty unless an earlier
+    /// build settled short.
+    revived_rows: &'a [usize],
     /// This frame's selection highlight (derived from
     /// `screen_selection_rendered` at the call site).
     current_selection: Option<(usize, usize)>,
@@ -2994,8 +3037,9 @@ const fn empty_bounded_fallback(
 /// bounded damage source a [`VertexRebuild::Bounded`] outcome may carry,
 /// falling back to `empty_fallback` when no bound can be established.
 ///
-/// Seven row sources (and the rows of extra-cursor text recolouring,
-/// `spans.text_override_rows`, already screen rows) are unioned into one row
+/// Seven row sources (and two lists of screen rows: the extra-cursor text
+/// recolouring, `spans.text_override_rows`, and the rows this build drew that
+/// a settled atlas shortfall had left out, `spans.revived_rows`) are unioned into one row
 /// set before any row rect is built; the cursor's two quads then join the
 /// result as rects of their own:
 ///
@@ -3099,6 +3143,7 @@ fn build_bounded_damage(
     screen_rows.extend_from_slice(spans.current_search_rows);
     screen_rows.extend_from_slice(spans.previous_search_rows);
     screen_rows.extend_from_slice(spans.text_override_rows);
+    screen_rows.extend_from_slice(spans.revived_rows);
 
     // One rect per drawn cursor quad (previous and current stay separate, so
     // a long glide is not widened to the box spanning both). A quad that
@@ -4103,6 +4148,12 @@ impl FreminalTerminalWidget {
         // read fresh by the closure — it is not captured here, so it always
         // reflects whatever was last written to it.
         let mut is_cursor_only = false;
+        // A frame that draws nothing (skipped, or reusing the last upload)
+        // leaves no branch from an earlier frame behind.
+        #[cfg(test)]
+        {
+            cache.last_frame_rebuild_branch = RebuildBranch::Other;
+        }
 
         // How the cursor is drawn. Hidden when the terminal has hidden it
         // (DECTCEM ?25l); otherwise solid when focused, and styled by
@@ -4400,6 +4451,10 @@ impl FreminalTerminalWidget {
                 // Fast path: build just the cursor quad and stash it.
                 let cursor_verts = build_cursor_verts_only(cell_w, cell_h, &cursor_draw);
                 is_cursor_only = true;
+                #[cfg(test)]
+                {
+                    cache.last_frame_rebuild_branch = RebuildBranch::CursorOnly;
+                }
 
                 // The frame-damage rect: the region that actually changed
                 // this frame, so the windowing layer can skip the full clear
@@ -4825,10 +4880,37 @@ impl FreminalTerminalWidget {
                     cache.last_rendered_reflow = snap.reflow_latest;
                     let rebuild_cause = RebuildCause::of(&cache.atlas_shortfall, &snap.row_epochs);
                     cache.last_rendered_row_epochs = Some(Arc::clone(&snap.row_epochs));
+                    // Rows an earlier build settled without room for that this
+                    // one drew: nothing else says their pixels changed, so
+                    // the bounded damage below names them. Empty (no
+                    // allocation, no per-row work) unless a build settled
+                    // short.
+                    let revived_rows: Vec<usize> = {
+                        let remembered = cache.atlas_shortfall.left_out(snap);
+                        if remembered.is_empty() {
+                            Vec::new()
+                        } else {
+                            (0..snap.term_height)
+                                .filter(|screen| !rows_left_out.contains(screen))
+                                .filter(|&screen| {
+                                    layout
+                                        .left_out_row(snap, screen)
+                                        .is_some_and(|row| remembered.contains(&row))
+                                })
+                                .collect()
+                        }
+                    };
                     let (shortfall, response) = cache.atlas_shortfall.after_build(
                         rows_left_out.len(),
                         rebuild_cause,
                         &snap.row_epochs,
+                        || LeftOutRows {
+                            rows: rows_left_out
+                                .iter()
+                                .filter_map(|&screen| layout.left_out_row(snap, screen))
+                                .collect(),
+                            reflow: snap.reflow_latest,
+                        },
                     );
                     cache.atlas_shortfall = shortfall;
                     if response == ShortfallResponse::Retry {
@@ -4939,6 +5021,7 @@ impl FreminalTerminalWidget {
                                 &dirty.changed_rows,
                                 BoundedDamageSpans {
                                     text_override_rows: &extra_text_rows,
+                                    revived_rows: &revived_rows,
                                     current_selection: current_selection_screen_rows,
                                     previous_selection: previous_selection_screen_rows,
                                     current_hover: command_block_hover_rows_early,
@@ -8103,6 +8186,7 @@ mod build_bounded_damage_tests {
     const fn no_spans() -> BoundedDamageSpans<'static> {
         BoundedDamageSpans {
             text_override_rows: &[],
+            revived_rows: &[],
             current_selection: None,
             previous_selection: None,
             current_hover: None,
@@ -8228,6 +8312,43 @@ mod build_bounded_damage_tests {
             PaneFrameDamage::Region(vec![expected_run(2, 2), expected_run(7, 7)]),
             "bounded to the two named rows, as separate rects"
         );
+    }
+
+    /// Rows an earlier build left out for want of atlas room, drawn by this
+    /// one, are damaged on their own: no row changed, so nothing else names
+    /// them. Rows beside a changed row merge into its run.
+    #[test]
+    fn revived_rows_are_damaged_without_a_changed_row() {
+        let layout = identity_layout(20);
+
+        let alone = build_bounded_damage(
+            &ChangedRows::None,
+            BoundedDamageSpans {
+                revived_rows: &[4, 9],
+                ..no_spans()
+            },
+            &layout.row_map,
+            &layout,
+            geometry(),
+            EmptyBoundedDamage::Full,
+        );
+        assert_eq!(
+            alone,
+            PaneFrameDamage::Region(vec![expected_run(4, 4), expected_run(9, 9)])
+        );
+
+        let beside = build_bounded_damage(
+            &ChangedRows::Rows(vec![3]),
+            BoundedDamageSpans {
+                revived_rows: &[4],
+                ..no_spans()
+            },
+            &layout.row_map,
+            &layout,
+            geometry(),
+            EmptyBoundedDamage::Full,
+        );
+        assert_eq!(beside, PaneFrameDamage::Region(vec![expected_run(3, 4)]));
     }
 
     /// A selection that stays attached to its text while the
@@ -8802,6 +8923,9 @@ mod build_bounded_damage_tests {
 
 #[cfg(all(test, target_os = "linux", feature = "gl-pixel"))]
 mod cursor_trail_pixel_harness_tests;
+
+#[cfg(all(test, target_os = "linux", feature = "gl-pixel"))]
+mod atlas_shortfall_pixel_harness_tests;
 
 #[cfg(test)]
 mod overlay_paint_damage_tests;
@@ -12642,7 +12766,8 @@ mod atlas_shortfall;
 #[cfg(feature = "frame-profiling")]
 mod pane_diagnostics;
 use atlas_shortfall::{
-    AtlasShortfall, RENDERED_NOTHING_EPOCH, RebuildCause, RetryMarks, ShortfallResponse,
+    AtlasShortfall, LeftOutRow, LeftOutRows, RENDERED_NOTHING_EPOCH, RebuildCause, RetryMarks,
+    ShortfallResponse,
 };
 
 #[cfg(test)]

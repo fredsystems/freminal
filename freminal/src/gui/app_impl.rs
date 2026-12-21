@@ -1249,6 +1249,11 @@ impl freminal_windowing::App for FreminalGui {
                         self.osc99_daemon.get(),
                         self.clipboard_backend.get(),
                     ),
+                    file_transfer_password: self
+                        .config
+                        .security
+                        .kitty_file_transfer_password
+                        .clone(),
                     color_scheme: self.config.theme.mode.color_scheme(if os_dark_mode {
                         ColorScheme::Dark
                     } else {
@@ -5467,6 +5472,7 @@ impl FreminalGui {
                     self.osc99_daemon.get(),
                     self.clipboard_backend.get(),
                 ),
+                file_transfer_password: self.config.security.kitty_file_transfer_password.clone(),
                 color_scheme: self.config.theme.mode.color_scheme(if os_dark_mode {
                     ColorScheme::Dark
                 } else {

@@ -11,7 +11,9 @@ task and version status in `MASTER_PLAN.md` is
 `freminal-plan-status-lifecycle`. Deleting a plan document once its
 release is tagged is `freminal-retire-plan`. The pre-PR Windows
 cross-check is `freminal-windows-crosscheck`. Commit and PR mechanics
-are the shared `commit-discipline` skill; tagging and pushing a tag are
+are the shared `commit-discipline` skill. Whether a change is fuzzed is
+`freminal-fuzz-coverage`; this skill only checks the answer at release
+time ("Fuzzing gate" below). Tagging and pushing a tag are
 irreversible, outward-facing operations under the shared
 `autonomy-boundaries` skill, so they need the maintainer's go-ahead in
 that session even when everything else is ready.
@@ -29,6 +31,38 @@ that session even when everything else is ready.
   changelog's `Unreleased` section (`cargo xtask changelog notes
   unreleased`), with a fallback line when there are no fragments.
 
+## Fuzzing gate
+
+Run for every beta bump and every stable release, against the previous
+release tag (`git describe --tags --abbrev=0 --match 'v*' main`, or the
+tag the maintainer names). Nothing here is skipped because "fuzzing runs
+nightly anyway": the nightly fuzzes the targets that exist, not the
+code that no target reaches.
+
+1. `cargo xtask fuzz-audit <previous-tag>`. It lists the changed source
+   files under the parser, handler, buffer and protocol paths, the fuzz
+   targets that import each crate, and every policy gate each target
+   leaves closed. It is advisory: a listed file is a question, not a
+   failure.
+2. For each new or changed trust-boundary or stateful path in that list,
+   confirm that a target reaches it (not merely links the crate: the
+   path is not behind a gate the target closes, and the target answers
+   whatever the path waits for), or that the task's plan subtask or PR
+   records why no fuzzing is needed (`freminal-fuzz-coverage`, "Record
+   the decision"). A path with neither is a stop: tell the maintainer.
+3. `nix develop .#fuzz --command cargo xtask fuzz-replay` passes.
+4. The nightly fuzz run (`fuzz-nightly.yml`) has completed on a commit
+   that contains every fuzz target of the release commit
+   (`cargo xtask fuzz-list` there), and the tracking issue "Fuzzing:
+   findings from nightly run" has no open finding. A finding is fixed
+   first, with its reproducer (`freminal-trust-boundary`).
+5. The seeds of every target added since the previous tag are in the
+   persistent corpus: the nightly's `fuzz-corpus push` after that run
+   did this, or run `cargo xtask fuzz-corpus pull` and `push` yourself.
+
+Record the outcome (the audit's file count, the targets reviewed, the
+nightly run used) in the PR description.
+
 ## 1. Beta bump
 
 1. Branch from `main` (or from the integration branch the maintainer
@@ -43,8 +77,9 @@ that session even when everything else is ready.
    `flake.nix`, `freminal/Cargo.toml`, `Cargo.lock`, `fuzz/Cargo.lock`.
    Anything else changing is a sign the bump landed on the wrong branch
    state.
-5. Commit: `chore: bump version to X.Y.Z-beta.N`.
-6. Open the PR.
+5. Run the "Fuzzing gate" above against the previous release tag.
+6. Commit: `chore: bump version to X.Y.Z-beta.N`.
+7. Open the PR.
 
 A beta bump does not touch `changelog/` or `changelog.d/`: nothing is
 released yet, so there is nothing to fold.
@@ -80,7 +115,8 @@ integration-branch version, its own plan documents).
    `cargo xtask test`, `cargo clippy --all-targets --all-features -- -D
    warnings`, `cargo machete`, `cargo xtask changelog check`, and
    `cargo deny check`. Before opening the PR, also run
-   `cargo xtask check-windows` per `freminal-windows-crosscheck`.
+   `cargo xtask check-windows` per `freminal-windows-crosscheck`, and
+   the "Fuzzing gate" above against the previous release tag.
 6. **Open the PR** on `release/vX.Y.Z`. It carries the changelog fold,
    the highlights, any dependency refresh, and the version bump. **It
    merges last** -- after every task PR the release depends on is
@@ -183,6 +219,9 @@ integration-branch version, its own plan documents).
   `highlights` (a bad date, an internal reference, a validation error).
   That is a real defect in the fold or a fragment; fix the content, not
   the check.
+- The fuzzing gate finds a changed trust-boundary or stateful path that
+  no target reaches and no plan or PR explains, or the nightly has an
+  open finding.
 - The expected release date is unknown or disputed. Don't guess; ask
   before running `changelog release`, since the date is also what step
   7 corrects later if it slips.

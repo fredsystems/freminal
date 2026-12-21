@@ -1,0 +1,55 @@
+# libFuzzer dictionary for `kitty_clipboard_parse`.
+#
+# The target hands the text after `5522;` to `parse_kitty_clipboard`:
+# `metadata [ ; payload ]`, the metadata `:`-separated `key=value` pairs
+# (https://sw.kovidgoyal.net/kitty/clipboard/). `mime`, `name` and `pw` are
+# strict padded base64; `id` keeps `[a-zA-Z0-9-_+.]`; any `loc` but `primary` is
+# the clipboard. Tokens are bare keys and values, with no introducer.
+#
+# Format: one `"token"` per line (optionally `name="token"`), `\xNN` escapes,
+# `\\` and `\"` for backslash and quote, `#` starts a comment.
+
+# --- Packet types ---------------------------------------------------------
+type_read="type=read"
+type_write="type=write"
+type_wdata="type=wdata"
+type_walias="type=walias"
+type_unknown="type=x"
+type_empty="type="
+
+# --- Location, id, keys ---------------------------------------------------
+loc_primary="loc=primary"
+loc_clipboard="loc=clipboard"
+loc_other="loc=x"
+key_id="id="
+id_simple="id=a1"
+id_symbols="id=a-b_c+d.e"
+id_disallowed="id=a b!"
+key_mime="mime="
+key_name="name="
+key_pw="pw="
+
+# --- Base64 values: valid, empty, bad padding, bad alphabet ----------------
+b64_text_plain="dGV4dC9wbGFpbg=="
+b64_image_png="aW1hZ2UvcG5n"
+b64_dot="Lg=="
+b64_one="YQ=="
+b64_two="YWI="
+b64_three="YWJj"
+b64_secret="c2VjcmV0"
+b64_no_padding="YQ"
+b64_extra_padding="YQ==="
+b64_bad_alphabet="Y*=="
+b64_whitespace="Y Q=="
+
+# --- Separators and shapes ------------------------------------------------
+sep_pair=":"
+sep_payload=";"
+sep_double="::"
+bare_item="bare"
+eq_only="="
+write_open="type=write:id=1"
+read_primary="type=read:loc=primary:mime=dGV4dC9wbGFpbg=="
+walias_pair="type=walias:mime=dGV4dC9wbGFpbg==:name=aW1hZ2UvcG5n"
+wdata_payload_b64=";aGVsbG8="
+password_read="type=read:pw=c2VjcmV0:name=bWU="

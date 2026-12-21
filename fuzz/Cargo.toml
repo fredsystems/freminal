@@ -8,10 +8,15 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+flate2 = "1.1.11"
 freminal-buffer = { path = "../freminal-buffer" }
 freminal-common = { path = "../freminal-common" }
-freminal-terminal-emulator = { path = "../freminal-terminal-emulator" }
+# `test-utils` exposes the pure rsync core to `rsync_delta` and `log_capture`
+# to `kitty_clipboard_session`.
+freminal-terminal-emulator = { path = "../freminal-terminal-emulator", features = ["test-utils"] }
 libfuzzer-sys = "0.4.13"
+# The bypass password's hash, which `file_transfer_session` builds as a client does.
+sha2 = "0.11.3"
 
 # Keep this crate out of the root workspace: it needs a nightly toolchain and
 # sanitizer flags that must never leak into the normal build. The root
@@ -47,6 +52,27 @@ doc = false
 bench = false
 
 [[bin]]
+name = "file_transfer_session"
+path = "fuzz_targets/file_transfer_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kitty_clipboard_session"
+path = "fuzz_targets/kitty_clipboard_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "multicell_ops"
+path = "fuzz_targets/multicell_ops.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "frec_parse"
 path = "fuzz_targets/frec_parse.rs"
 test = false
@@ -70,6 +96,20 @@ bench = false
 [[bin]]
 name = "osc99_parse"
 path = "fuzz_targets/osc99_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "file_transfer_wire"
+path = "fuzz_targets/file_transfer_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rsync_delta"
+path = "fuzz_targets/rsync_delta.rs"
 test = false
 doc = false
 bench = false

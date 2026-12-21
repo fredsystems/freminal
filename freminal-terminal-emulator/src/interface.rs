@@ -132,13 +132,14 @@ pub use crate::input::{KeyModifiers, TerminalInputPayload};
 
 use conv2::ValueFrom;
 
+use crate::draw_hold::{DrawHold, FrameHold, SYNC_UPDATES_TIMEOUT_MS, SyncHold};
 use crate::error::InterfaceError;
 use crate::io::pane_spawn_env::ResolvedProgram;
 use crate::io::{FreminalPtyInputOutput, GuiReply, PaneSpawnEnv, PtySpawnConfig, ReplyQueue};
 use crate::io::{FreminalTerminalSize, PtyRead, PtyWrite, SelectionShape};
 use crate::reflow_log::{ReflowGeneration, ReflowSince};
 use crate::snapshot::{ProgramStatusEntry, TerminalSnapshot};
-use crate::state::{TerminalSections, internal::TerminalState};
+use crate::state::{ResumedOutput, TerminalSections, internal::TerminalState};
 use crate::terminal_handler::{ConsentReceipt, PacedProgress, PtyResizeSend, PumpTrigger};
 use crossbeam_channel::{Receiver, unbounded};
 use freminal_buffer::buffer::{CommandBlocksGeneration, MappedCell};
@@ -225,15 +226,16 @@ pub fn split_format_data_for_scrollback(
     }
 }
 
-/// Auto-resume timeout for `SynchronizedUpdates::DontDraw` (?2026).
-///
-/// If a program sets `DontDraw` but crashes or never resets it, rendering would
-/// freeze indefinitely.  After this many milliseconds of continuous `DontDraw`,
-/// `build_snapshot` automatically resets the mode to `Draw`.
-///
-/// NOTE: Timeout implementation lives in `TerminalEmulator::apply_sync_updates_timeout`.
-/// See `freminal-common/src/buffer_states/modes/sync_updates.rs` for spec references.
-const SYNC_UPDATES_TIMEOUT_MS: u64 = 200;
+/// Where the frame hold reads the time in test builds.
+#[cfg(any(test, feature = "test-utils"))]
+#[derive(Debug, Clone, Copy, Default)]
+enum FrameHoldClock {
+    /// The system clock.
+    #[default]
+    System,
+    /// A time the test sets and advances.
+    Manual(Instant),
+}
 
 /// Capacity, in messages, of the bounded queue that carries terminal-generated
 /// replies to the PTY writer thread.
@@ -440,6 +442,13 @@ pub struct TerminalEmulator {
     /// See `freminal-common/src/buffer_states/modes/sync_updates.rs` for the spec
     /// references.
     dont_draw_entered_at: Option<Instant>,
+    /// Holds snapshots back from being drawn while a chunked graphics transfer
+    /// is in progress, combined with the `?2026` suppression above.
+    draw_hold: DrawHold,
+    /// Where the frame hold reads the time: the system clock, or a time a test
+    /// sets and advances itself.
+    #[cfg(any(test, feature = "test-utils"))]
+    frame_hold_clock: FrameHoldClock,
     /// Change signals owed to the GUI from snapshots it was told to skip.
     ///
     /// See [`DeferredChangeFlags`] for why edge-triggered change detection is
@@ -477,6 +486,9 @@ impl TerminalEmulator {
             previous_effective_extra_rows: 0,
             previous_term_size: (0, 0),
             dont_draw_entered_at: None,
+            draw_hold: DrawHold::default(),
+            #[cfg(any(test, feature = "test-utils"))]
+            frame_hold_clock: FrameHoldClock::default(),
             deferred_changes: DeferredChangeFlags::default(),
         }
     }
@@ -518,6 +530,9 @@ impl TerminalEmulator {
             previous_effective_extra_rows: 0,
             previous_term_size: (0, 0),
             dont_draw_entered_at: None,
+            draw_hold: DrawHold::default(),
+            #[cfg(any(test, feature = "test-utils"))]
+            frame_hold_clock: FrameHoldClock::default(),
             deferred_changes: DeferredChangeFlags::default(),
         };
         (emulator, write_rx)
@@ -637,6 +652,9 @@ impl TerminalEmulator {
             previous_effective_extra_rows: 0,
             previous_term_size: (0, 0),
             dont_draw_entered_at: None,
+            draw_hold: DrawHold::default(),
+            #[cfg(any(test, feature = "test-utils"))]
+            frame_hold_clock: FrameHoldClock::default(),
             deferred_changes: DeferredChangeFlags::default(),
         };
         Ok((ret, pty_rx))
@@ -661,6 +679,9 @@ impl TerminalEmulator {
     /// program (`working`, `blocked`); `idle`, `done` and `error` stay. Called
     /// by the PTY consumer on the thread that owns the emulator, once it
     /// learns the child ended.
+    ///
+    /// Every file-transfer session ends with the child: no new replies are
+    /// sent, and replies already queued drain to the closed PTY.
     pub fn note_child_exited(&mut self) {
         self.internal.handler.note_child_exited();
     }
@@ -960,8 +981,88 @@ impl TerminalEmulator {
     /// [`Self::time_until_paced_retry`] elapses ([`PumpTrigger::Timer`]); only
     /// the latter backs the retry delay off. Costs nothing when no stream is
     /// running.
+    ///
+    /// A pump can also end a file-transfer session whose client went quiet,
+    /// which takes its consent prompt back. That window command is moved to
+    /// `internal.window_commands` here so the consumer forwards it to the GUI
+    /// with the rest, rather than leaving it until the next PTY read.
+    #[inline]
     pub fn pump_paced_replies(&mut self, trigger: PumpTrigger) -> PacedProgress {
-        self.internal.handler.pump_paced_replies(trigger)
+        // The idle pump runs after every event: with no stream running and no
+        // window command waiting it is two length checks.
+        if !self.internal.handler.has_paced_replies()
+            && !self.internal.handler.has_window_commands()
+            && !self.internal.has_deferred_outputs()
+        {
+            return PacedProgress::Idle;
+        }
+        self.pump_paced_replies_busy(trigger)
+    }
+
+    /// [`Self::pump_paced_replies`] once a stream is running, a window
+    /// command is waiting, or output is waiting for a file-transfer packet to
+    /// be applied. Out of line so the idle check stays small.
+    #[inline(never)]
+    fn pump_paced_replies_busy(&mut self, trigger: PumpTrigger) -> PacedProgress {
+        // The pump gives a partly applied packet its next step; if that
+        // finished it, the output that waited behind it is acted on now.
+        let progress = self.internal.pump_paced_replies(trigger);
+        if self.internal.handler.has_window_commands() {
+            self.move_handler_window_commands();
+        }
+        progress
+    }
+
+    /// Whether output is waiting for a file-transfer packet to be applied.
+    #[must_use]
+    pub const fn has_deferred_output(&self) -> bool {
+        self.internal.has_deferred_outputs()
+    }
+
+    /// End file transfer and act on all the output that waited behind a
+    /// partly applied packet, now.
+    ///
+    /// For a consumer whose program has ended: the held file fails (its
+    /// staged file is deleted), every file-transfer session ends, OSC 5113 is
+    /// ignored from here on, and the program's last output reaches the screen
+    /// before the pane is closed or held.
+    pub fn finish_deferred_output(&mut self) {
+        self.internal.finish_deferred_work();
+        if self.internal.handler.has_window_commands() {
+            self.move_handler_window_commands();
+        }
+    }
+
+    /// Whether output that had waited for a file-transfer packet was acted on
+    /// since this was last called. The consumer publishes a new snapshot when
+    /// it was: the screen changed without any input having been handed in.
+    pub const fn take_resumed_output(&mut self) -> ResumedOutput {
+        self.internal.take_resumed_output()
+    }
+
+    /// [`Self::pump_paced_replies`] as of `now`, so a test can age a
+    /// file-transfer session without waiting. Compiled only for this crate's
+    /// tests and the `test-utils` feature.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn pump_paced_replies_at(&mut self, trigger: PumpTrigger, now: Instant) -> PacedProgress {
+        let progress = self
+            .internal
+            .handler
+            .pump_paced_replies_with_clock(trigger, || now);
+        self.internal.resume_deferred_outputs();
+        if self.internal.handler.has_window_commands() {
+            self.move_handler_window_commands();
+        }
+        progress
+    }
+
+    /// Move the handler's queued window commands to `internal.window_commands`,
+    /// where the consumer forwards them. Out of line: the pump rarely has any.
+    #[inline(never)]
+    fn move_handler_window_commands(&mut self) {
+        self.internal
+            .window_commands
+            .extend(self.internal.handler.take_window_commands());
     }
 
     /// Time until [`Self::pump_paced_replies`] should run again without any
@@ -973,7 +1074,7 @@ impl TerminalEmulator {
     /// otherwise: an emulator with no streams, or whose streams all wait for
     /// input, asks for no wake.
     #[must_use]
-    pub const fn time_until_paced_retry(&self) -> Option<Duration> {
+    pub fn time_until_paced_retry(&self) -> Option<Duration> {
         self.internal.handler.time_until_paced_retry()
     }
 
@@ -1169,11 +1270,26 @@ impl TerminalEmulator {
         // ── Carry the scroll change signal across frames the GUI will not render ──
         //
         // Must run after `apply_sync_updates_timeout` and `collect_mode_fields`,
-        // because the timeout can flip `skip_draw` back to `false` and this
-        // decision depends on the *final* value the snapshot will carry.
+        // because the timeout can flip the `?2026` suppression back off and this
+        // decision depends on the *final* value the snapshot will carry, which
+        // also folds in the graphics transfer hold.
+        let sync_hold = if mode_fields.skip_draw {
+            SyncHold::Holding
+        } else {
+            SyncHold::Drawing
+        };
+        #[cfg(any(test, feature = "test-utils"))]
+        let clock = self.frame_hold_now_source();
+        #[cfg(not(any(test, feature = "test-utils")))]
+        let clock = Instant::now;
+        let skip_draw = self.draw_hold.decide(
+            clock,
+            sync_hold,
+            self.internal.handler.kitty_transfer_awaiting_display(),
+        ) == FrameHold::Hold;
         let scroll_changed = self
             .deferred_changes
-            .resolve_for_frame(mode_fields.skip_draw, scroll_changed);
+            .resolve_for_frame(skip_draw, scroll_changed);
         let cursor_pos = self.internal.cursor_pos();
         // Hide the cursor when the user is scrolled back into history —
         // the live cursor line is not visible on screen.
@@ -1324,7 +1440,7 @@ impl TerminalEmulator {
             cursor_key_app_mode: mode_fields.cursor_key_app_mode,
             keypad_app_mode: mode_fields.keypad_app_mode,
             vt52_mode: mode_fields.vt52_mode,
-            skip_draw: mode_fields.skip_draw,
+            skip_draw,
             modify_other_keys: mode_fields.modify_other_keys,
             application_escape_key: mode_fields.application_escape_key,
             backarrow_sends_bs: mode_fields.backarrow_sends_bs,
@@ -1595,13 +1711,43 @@ impl TerminalEmulator {
         Some(Duration::from_millis(SYNC_UPDATES_TIMEOUT_MS).saturating_sub(entered_at.elapsed()))
     }
 
-    /// Test support: age both time-driven clocks by `by`, so the `?2026`
-    /// auto-resume and OSC 9;4 progress-staleness paths can be driven without
-    /// sleeping.
+    /// Time remaining until the graphics transfer hold's limit releases the
+    /// transfer being held, so the PTY consumer thread can arm its idle
+    /// deadline for exactly that instant.
+    ///
+    /// The limit is applied only inside [`Self::build_snapshot`]; this accessor
+    /// is read-only and never starts, advances or clears the clock.
+    ///
+    /// Returns `None` when no chunked graphics transfer is being held back.
+    /// Returns `Some(Duration::ZERO)` once the limit has elapsed but the
+    /// snapshot that applies it has not been built.
+    #[must_use]
+    pub fn time_until_graphics_hold_expires(&self) -> Option<Duration> {
+        #[cfg(any(test, feature = "test-utils"))]
+        let now = self.frame_hold_now_source()();
+        #[cfg(not(any(test, feature = "test-utils")))]
+        let now = Instant::now();
+        self.draw_hold.time_until_graphics_limit(now)
+    }
+
+    /// How many graphics transfer holds the limit has released so far.
+    ///
+    /// Monotonic. A caller compares it before and after a
+    /// [`Self::build_snapshot`] to learn that the build released a hold on its
+    /// limit, as opposed to the transfer completing normally.
+    #[must_use]
+    pub const fn graphics_hold_expiries(&self) -> u64 {
+        self.draw_hold.expiries()
+    }
+
+    /// Test support: age the time-driven clocks by `by`, so the `?2026`
+    /// auto-resume, OSC 9;4 progress-staleness and graphics transfer hold paths
+    /// can be driven without sleeping.
     ///
     /// Each clock moves only if it has started: the sync-update clock starts in
-    /// the first snapshot built while `DontDraw` is active, and the progress
-    /// clock when an OSC 9;4 report is received. A clock that has not started,
+    /// the first snapshot built while `DontDraw` is active, the progress
+    /// clock when an OSC 9;4 report is received, and the graphics hold's run
+    /// clock in the first snapshot held back. A clock that has not started,
     /// or that the platform cannot represent `by` earlier, is left untouched.
     /// Compiled only for this crate's tests and the `test-utils` feature, which
     /// production builds never enable.
@@ -1611,6 +1757,47 @@ impl TerminalEmulator {
             .dont_draw_entered_at
             .and_then(|entered_at| entered_at.checked_sub(by));
         self.internal.handler.backdate_progress_clock(by);
+        self.draw_hold.backdate(by);
+    }
+
+    /// Test support: switch the frame hold to manual time, starting at `at`.
+    ///
+    /// From now on the graphics transfer hold (its run, its limit and its
+    /// cooldown) reads this time instead of the system clock, until
+    /// [`Self::advance_frame_hold_clock`] moves it. The `?2026` timeout and the
+    /// progress clock are unaffected. Compiled only for this crate's tests and
+    /// the `test-utils` feature.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub const fn set_frame_hold_clock(&mut self, at: Instant) {
+        self.frame_hold_clock = FrameHoldClock::Manual(at);
+    }
+
+    /// Test support: move the frame hold's manual time forward by `by`.
+    ///
+    /// If the frame hold is still on the system clock, it switches to manual
+    /// time at the current instant plus `by`. A time the platform cannot
+    /// represent leaves the clock unchanged. Compiled only for this crate's
+    /// tests and the `test-utils` feature.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn advance_frame_hold_clock(&mut self, by: Duration) {
+        let from = match self.frame_hold_clock {
+            FrameHoldClock::System => Instant::now(),
+            FrameHoldClock::Manual(at) => at,
+        };
+        if let Some(to) = from.checked_add(by) {
+            self.frame_hold_clock = FrameHoldClock::Manual(to);
+        }
+    }
+
+    /// The frame hold's time source as it is right now: a closure that reads
+    /// the system clock, or returns the manual time.
+    #[cfg(any(test, feature = "test-utils"))]
+    fn frame_hold_now_source(&self) -> impl FnOnce() -> Instant + use<> {
+        let clock = self.frame_hold_clock;
+        move || match clock {
+            FrameHoldClock::System => Instant::now(),
+            FrameHoldClock::Manual(at) => at,
+        }
     }
 
     /// Enforce the 200 ms auto-resume timeout for `SynchronizedUpdates::DontDraw`.
@@ -1731,6 +1918,44 @@ mod tests {
             .take_while(|c| !matches!(c, freminal_common::buffer_states::tchar::TChar::NewLine))
             .copied()
             .collect()
+    }
+
+    // ── paced pump ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn a_pump_that_expires_a_session_awaiting_consent_leaves_the_withdrawal_for_the_gui() {
+        use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+        use freminal_common::host_capabilities::{FileTransferPolicy, HostCapabilities};
+
+        let mut emu = make_headless();
+        emu.internal
+            .handler
+            .set_host_capabilities(HostCapabilities {
+                file_transfer: FileTransferPolicy::Ask,
+                ..HostCapabilities::default()
+            });
+        emu.handle_incoming_data(b"\x1b]5113;ac=send;id=s1\x1b\\");
+        let requested = std::mem::take(&mut emu.internal.window_commands);
+        assert!(
+            matches!(
+                requested.as_slice(),
+                [WindowManipulation::RequestConsent { .. }]
+            ),
+            "the session asked the user: {requested:?}"
+        );
+
+        let idle = Instant::now() + Duration::from_secs(601);
+        let _ = emu.pump_paced_replies_at(PumpTrigger::Timer, idle);
+
+        assert!(
+            matches!(
+                emu.internal.window_commands.as_slice(),
+                [WindowManipulation::WithdrawConsent(_)]
+            ),
+            "the withdrawal is queued for the consumer, not stranded on the handler: {:?}",
+            emu.internal.window_commands
+        );
+        assert_eq!(emu.internal.handler.take_window_commands(), vec![]);
     }
 
     // ── extract_selection_text ─────────────────────────────────────────────────

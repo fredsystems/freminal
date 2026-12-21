@@ -316,6 +316,22 @@ impl FrameProfile {
     /// two crates' log lines are easy to correlate by eye.
     const FLUSH_EVERY: u64 = 120;
 
+    /// The one-based number of the frame `run_frame` is drawing now: the
+    /// value `frame_counter` holds once this frame is counted. Both the
+    /// `present` record, emitted mid-frame, and the `FrameTimes` record,
+    /// emitted after the count, name the frame with it so one frame carries
+    /// one id in both.
+    const fn frame_id_in_progress(&self) -> u64 {
+        self.frame_counter.saturating_add(1)
+    }
+
+    /// Count the frame in progress as drawn and return its id, the same
+    /// value [`Self::frame_id_in_progress`] reported before the count.
+    const fn count_frame(&mut self) -> u64 {
+        self.frame_counter = self.frame_id_in_progress();
+        self.frame_counter
+    }
+
     /// Percentage of `(a + b)` that `b` represents -- e.g. what fraction of
     /// `CursorMoved` events were suppressed
     /// (`pointer_frames_scheduled`/`pointer_frames_suppressed`). Pure so
@@ -853,7 +869,7 @@ impl EguiState {
             tracing::debug!(
                 target: "freminal_windowing::present",
                 window_id = ?crate::WindowId(window.id()),
-                frame = self.frame_profile.frame_counter,
+                frame = self.frame_profile.frame_id_in_progress(),
                 decision = ?paint_output.decision,
                 buffer_age = ?age,
                 redraw_region = ?region,
@@ -992,13 +1008,13 @@ impl EguiState {
                 .phase_total_max
                 .max(phase_total_this_frame);
 
-            self.frame_profile.frame_counter = self.frame_profile.frame_counter.saturating_add(1);
+            let frame_id = self.frame_profile.count_frame();
 
             // One line per frame, after `phase_total` is sampled so its own
             // cost is outside the total it reports. The application-side
             // phases were recorded during `run_ui` and the paint callback.
             crate::frame_times::FrameTimes {
-                frame: self.frame_profile.frame_counter,
+                frame: frame_id,
                 present: present_kind,
                 total: phase_total_this_frame,
                 egui_pass: paint_output.profiling.run_ui,
@@ -1339,6 +1355,20 @@ mod frame_profiling_tests {
     fn duty_cycle_is_25_for_3_a_1_b() {
         let pct = FrameProfile::duty_cycle_pct(90, 30);
         assert!((pct - 25.0).abs() < 0.001, "pct was {pct}");
+    }
+
+    #[test]
+    fn the_present_record_and_the_frame_times_record_name_the_same_frame() {
+        let mut profile = FrameProfile::default();
+        for expected in 1..=3_u64 {
+            // What the `present` record reads mid-frame, before the count.
+            let present_id = profile.frame_id_in_progress();
+            // What the `FrameTimes` record reads, after the count.
+            let frame_times_id = profile.count_frame();
+            assert_eq!(present_id, frame_times_id);
+            assert_eq!(frame_times_id, expected);
+            assert_eq!(profile.frame_counter, expected);
+        }
     }
 
     #[test]

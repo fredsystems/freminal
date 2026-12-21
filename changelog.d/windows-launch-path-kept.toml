@@ -1,0 +1,8 @@
+kind = "fixed"
+area = "terminal"
+summary = "On Windows, panes now keep the `PATH` freminal was started with instead of having it replaced."
+details = """
+The system and user `PATH` entries from the registry are added after it, without duplicates, so a
+`PATH` set by a dev shell, a script or a parent terminal is no longer lost in new panes.
+"""
+platforms = ["windows"]

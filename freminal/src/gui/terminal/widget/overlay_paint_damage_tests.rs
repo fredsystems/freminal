@@ -14,6 +14,7 @@ use std::fmt::Write as _;
 
 use super::password_lock_damage_tests::damage_rects;
 use super::*;
+use crate::gui::renderer::PaneFrameDamage;
 use crate::gui::test_support::ShowHarness;
 
 type Paint = (egui::Rect, egui::Color32);
@@ -165,12 +166,25 @@ fn turning_the_gutter_off_is_a_region_not_a_full_repaint() {
     let script =
         format!("\x1b]133;A;{mark}\x07$ ls\x1b]133;B;{mark}\x07\r\n\x1b]133;C;{mark}\x07out\r\n");
     shown(&mut harness, script.as_bytes());
-    assert!(!harness.rect_paints.is_empty(), "premise: strips showing");
+    let strips: Vec<egui::Rect> = harness.rect_paints.iter().map(|(rect, _)| *rect).collect();
+    assert!(!strips.is_empty(), "premise: strips showing");
     harness.gutter_inset = 0.0;
     shown(&mut harness, b"");
     assert!(
-        damage_rects(&harness).is_some(),
-        "the gutter going away repainted the whole surface: {:?}",
+        matches!(
+            harness.cache.last_frame_cursor_damage,
+            PaneFrameDamage::Region(_)
+        ),
+        "the gutter going away must be a Region, got {:?}",
         harness.cache.last_frame_cursor_damage
     );
+    let Some(damage) = damage_rects(&harness) else {
+        panic!("a Region converts to rects");
+    };
+    for strip in &strips {
+        assert!(
+            damage.iter().any(|d| d.expand(0.5).contains_rect(*strip)),
+            "the strip {strip:?} painted before the change is outside the damage {damage:?}"
+        );
+    }
 }

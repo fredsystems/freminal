@@ -30,6 +30,7 @@ use super::FRAGMENTS_DIR;
 
 /// The directories under which a change is visible to a user.
 const PRODUCT_PREFIXES: &[&str] = &[
+    "filedescriptor/src/",
     "freminal/src/",
     "freminal-buffer/src/",
     "freminal-clipboard/src/",

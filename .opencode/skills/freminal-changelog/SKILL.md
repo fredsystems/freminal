@@ -1,6 +1,6 @@
 ---
 name: freminal-changelog
-description: Use ONLY when working in the freminal repository AND a change touches a product path (`freminal/src/`, `freminal-buffer/src/`, `freminal-clipboard/src/`, `freminal-common/src/`, `freminal-notify/src/`, `freminal-terminal-emulator/src/`, `freminal-windowing/src/`, `portable-pty/src/`, `res/`, `shell-integration/`, `config_example.toml`, `nix/home-manager-module.nix`, `nix/nixos-module.nix`), when writing or reviewing a `changelog.d/*.toml` fragment, when the PR's "Changelog fragment" check fails, or when deciding whether a change needs a changelog entry at all. Codifies the fragment schema, the user-visible filter, how to write a summary, and the no-internal-references rule.
+description: Use ONLY when working in the freminal repository AND a change touches a product path (`filedescriptor/src/`, `freminal/src/`, `freminal-buffer/src/`, `freminal-clipboard/src/`, `freminal-common/src/`, `freminal-notify/src/`, `freminal-terminal-emulator/src/`, `freminal-windowing/src/`, `portable-pty/src/`, `res/`, `shell-integration/`, `config_example.toml`, `nix/home-manager-module.nix`, `nix/nixos-module.nix`), when writing or reviewing a `changelog.d/*.toml` fragment, when the PR's "Changelog fragment" check fails, or when deciding whether a change needs a changelog entry at all. Codifies the fragment schema, the user-visible filter, how to write a summary, and the no-internal-references rule.
 ---
 
 # Freminal: writing a changelog entry

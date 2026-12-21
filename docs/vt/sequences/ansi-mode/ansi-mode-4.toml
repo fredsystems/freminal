@@ -5,11 +5,28 @@ name = "Insertion Replacement Mode"
 syntax = "CSI 4 h"
 status = "done"
 summary = "Shifts existing text right instead of overwriting it as new characters are written."
-internal_notes = """
+description = '''
+With DECLRMM on, the shift is confined to the right margin. While the cursor is
+outside the left and right margins nothing shifts and new text overwrites, as
+in xterm.
+'''
+internal_notes = '''
 Insert-mode text shifting via the `Irm` enum; `insert_text_irm_aware()` shifts cells right; saved and
 cleared on VT52 entry, restored by `ESC <`.
-"""
+
+Text and text-sizing blocks written in insert mode open their columns with
+`Buffer::insert_spaces`, so they follow ICH: with DECLRMM on and the cursor
+outside the margins that returns before shifting, and the write overwrites.
+This is what xterm does: `WriteText` calls `InsertChar` when the insert flag is
+set, and `InsertChar` returns at once unless `ScrnIsColInMargins`. The VT510
+IRM page does not mention margins ("Characters moved past the page's right
+border are lost").
+'''
 
 [[reference]]
 source = "ecma-48"
 section = "7.2.10"
+
+[[reference]]
+source = "vt510"
+page = "IRM.html"

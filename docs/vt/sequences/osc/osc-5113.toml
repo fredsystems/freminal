@@ -1,20 +1,59 @@
 family = "osc"
 name = "Kitty File Transfer"
-syntax = "OSC 5113 ; metadata ; payload ST"
-status = "missing"
-summary = "Not implemented: transferring files between the terminal and the host it runs on has no effect."
+syntax = "OSC 5113 ; key=value ; key=value ... ST"
+status = "done"
+summary = "Copies files and folders between the terminal's host and the program in the terminal, in both directions, after you confirm."
 concepts = ["osc-parsing"]
 description = '''
-Kitty's protocol for sending and receiving files (including binary-delta
-transfers) over the TTY. Freminal recognises the sequence and caps each
-packet at 16 KiB, but ignores it: nothing is transferred and no reply is
-sent.
+Follows kitty's file-transfer protocol: sending files to this machine and
+reading files from it, with directories, symbolic links and hard links,
+`zip=zlib` compression, rsync-style binary deltas, quiet levels and `cancel`.
+`kitten transfer` is the usual client.
+
+Transfers are off by default. With `[security] kitty_file_transfer = "ask"` a
+confirmation prompt appears for every session, and nothing moves until you
+approve it. While the setting is `"off"` every session is refused with
+`EPERM:File transfer is disabled`, with no prompt. A program can skip the
+prompt only by presenting the password in
+`[security] kitty_file_transfer_password`, as the `sha256:` bypass scheme of the
+specification describes. kitty's own public-key scheme is not implemented, so
+`kitten transfer -p` stops with an error; without `-p` it gets the prompt.
+
+Files sent to this machine are written only inside the home directory (never
+under `/proc`, `/sys` or `/dev`). Each file goes to a temporary file beside its
+destination and is moved into place when the transfer finishes, replacing an
+existing file, symbolic link or hard link at that name instead of writing
+through it. Only the read, write and execute bits and the sticky bit are kept
+from the permissions a program asks for; setuid and setgid are never set. A
+delta that would copy far more from the old file than the old file holds fails
+that one file; send it again without deltas. At most 10 sessions per direction
+run at once, and one that sits idle for 10 minutes is dropped.
+
+Reading files from this machine is not limited to the home directory, so the
+prompt lists every requested path in full and says what each one is: a folder
+is read "and everything inside it", a symbolic link is sent as a link and never
+followed.
+
+Replies are plain status codes (`EPERM`, `ENOENT`, `EINVAL`, `EIO`, `EBUSY`, `EISDIR`)
+with fixed texts that never contain a path or an operating-system message.
+Windows never offers rsync and maps permissions as the specification says.
+'''
+internal_notes = '''
+Code: `terminal_handler/file_transfer/` (`mod.rs` session table and policy,
+`send.rs` / `commit.rs` / `fs_write.rs` / `fs_links.rs` / `fs_metadata.rs` for the
+send direction, `receive.rs` / `fs_read.rs` for the receive direction,
+`rsync.rs` / `send_rsync.rs`, `bypass.rs`). Wire types and caps:
+`freminal-common/src/buffer_states/file_transfer.rs`; parser:
+`ansi_components/osc_file_transfer.rs`; fuzz targets `file_transfer_wire` and
+`rsync_delta`. A reset (RIS, DECSTR) does not touch sessions, as in kitty.
+There is no capability query in this protocol, so nothing is advertised.
+Deviations from kitty are listed in `KITTY_PROTOCOL_REFERENCE.md`, "File transfer (OSC 5113)".
 '''
 
 [[reference]]
 source = "kitty-file-transfer"
 anchor = "file-transfer-over-the-tty"
 
-[gap]
-importance = "low"
-planned = "v0.13.3"
+[[reference]]
+source = "freminal-kitty-reference"
+section = "File transfer (OSC 5113)"

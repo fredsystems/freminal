@@ -26,6 +26,7 @@ use freminal_common::buffer_states::{
     cursor::StateColors,
     fonts::{FontDecorationFlags, FontWeight},
     format_tag::FormatTag,
+    modes::declrmm::Declrmm,
     tchar::TChar,
 };
 use freminal_common::colors::TerminalColor;
@@ -2213,6 +2214,54 @@ fn bench_region_scroll(c: &mut Criterion) {
     group.finish();
 }
 
+/// A 300x120 buffer with every row full of text and left/right margins on
+/// columns 11 to 290 (1-based), as a terminal on a tall window with `?69` set.
+fn declrmm_scroll_buffer() -> Buffer {
+    let mut buf = Buffer::new(300, 120);
+    let line = gen_ascii_tchars(299);
+    for _ in 0..120 {
+        buf.insert_text(&line);
+        buf.handle_cr();
+        buf.handle_lf();
+    }
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(11, 290);
+    buf
+}
+
+fn bench_region_scroll_declrmm(c: &mut Criterion) {
+    // SU and SD with DECLRMM on shift cells inside the margin columns, not
+    // whole rows, so their cost grows with the line count. One operation per
+    // iteration: the largest count moves every row of a 120-row region.
+    let mut group = c.benchmark_group("bench_region_scroll_declrmm");
+    group.throughput(Throughput::Elements(1));
+
+    for lines in [1_usize, 10, 120] {
+        group.bench_function(format!("su_n{lines}"), |b| {
+            b.iter_batched(
+                declrmm_scroll_buffer,
+                |mut buf| {
+                    buf.scroll_region_up_n(lines);
+                    buf
+                },
+                BatchSize::LargeInput,
+            );
+        });
+        group.bench_function(format!("sd_n{lines}"), |b| {
+            b.iter_batched(
+                declrmm_scroll_buffer,
+                |mut buf| {
+                    buf.scroll_region_down_n(lines);
+                    buf
+                },
+                BatchSize::LargeInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
 // ---------------------------------------------------------------
 // Criterion bootstrap
 // ---------------------------------------------------------------
@@ -2233,6 +2282,7 @@ criterion_group!(
         bench_move_cursor_relative,
         bench_lf_heavy,
         bench_region_scroll,
+        bench_region_scroll_declrmm,
         bench_lf_flatten_at_capacity,
         bench_lf_batch_then_flatten_at_capacity,
         bench_erase_display,
