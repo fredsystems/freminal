@@ -9624,14 +9624,18 @@ without the payload. Protocol-visible state and every reply stay unchanged.
   ends only when a drawn snapshot is built. Back-to-back transfers therefore cannot extend a
   run past the limit. Each transfer carries a serial number; once the limit fires for a
   transfer, that transfer is not held again, so a transfer that never completes costs one
-  200 ms pause and then presents normally. After a release, `GRAPHICS_TRANSFER_HOLD_COOLDOWN`
-  (50 ms) follows, during which no transfer is held, so drawn snapshots keep being published
-  for longer than the GUI's frame interval and actually reach the screen (204.8 R1: with a
-  single drawn snapshot, the next transfer's first chunk replaced it in the `ArcSwap` before
-  the GUI loaded it). Worst case under hostile input: held at most 200 ms in every 250 ms
-  from graphics alone; a synchronized update keeps its own independent 200 ms timeout as
-  today, so a run that mixes both is at most 400 ms. The graphics deadline is not armed
-  while a synchronized update holds; the sync timeout's wake applies both.
+  200 ms pause and then presents normally. A run that reached the limit (released by it, or
+  carried past it by a synchronized update) is followed by `GRAPHICS_TRANSFER_HOLD_COOLDOWN`
+  (50 ms): a transfer that the first snapshot built in the cooldown finds in progress is not
+  held, so drawn snapshots keep being published for longer than the GUI's frame interval
+  and actually reach the screen (204.8 R1: with a single drawn snapshot, the next transfer's
+  first chunk replaced it in the `ArcSwap` before the GUI loaded it). The guarantee is per
+  run: every run of held snapshots ends in a drawn snapshot within 200 ms; a synchronized
+  update keeps its own independent 200 ms timeout as today, so a run that mixes both is at
+  most 400 ms. A run that ends inside the limit gets no cooldown, so back-to-back replacing
+  transfers can keep their own pane on an old frame (accepted, R204.2). The graphics
+  deadline is not armed while a synchronized update holds; the sync timeout's wake applies
+  both.
 - **Waking when the limit fires on a silent program.** The PTY consumer's idle arm already
   wakes for the synchronized-update deadline; it gains the hold deadline too, and a build
   that releases a hold on its limit upgrades its wake the way the sync timeout does
@@ -9806,7 +9810,8 @@ without the payload. Protocol-visible state and every reply stay unchanged.
     limit fired (`LimitRelease`), and also after any run that held for a transfer and
     lasted the full limit (`GraphicsInRun`), including a transfer that completed under sync.
   - F2: the reference did not say the replacement is named by `i=`. Fixed.
-  - F3: a transfer that starts in the cooldown is never held; now stated.
+  - F3: a transfer that starts in the cooldown is never held; now stated (made precise in
+    204.10: judged by the first snapshot that finds it in progress).
   - F4: a limit release under `?2026` counted an expiry and woke the GUI for a held frame.
     Fixed: the expiry is counted at the drawn build.
   - F5: the real-pty test's child cleanup was unchecked. Checked: no `sleep 30` remains
