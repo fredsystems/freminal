@@ -796,9 +796,9 @@ fn check_readme() -> Result<()> {
 /// Runs the tests under `cargo-nextest` (`llvm-cov nextest`), the same runner
 /// as [`test_libs`], over the same packages ([`LINT_PACKAGE_SCOPE`], every
 /// workspace package). The workspace's `default-members` would leave out
-/// `freminal-windowing`, `portable-pty` and `filedescriptor`, so their tests
-/// would never contribute coverage. Doctests are not included, as they were not
-/// under plain `cargo llvm-cov` either.
+/// `freminal-windowing`, `portable-pty`, `filedescriptor` and `xtask`, so
+/// their tests would never contribute coverage. Doctests are not included, as
+/// they were not under plain `cargo llvm-cov` either.
 fn coverage() -> Result<()> {
     let mut args = vec!["llvm-cov", "nextest"];
     args.extend(LINT_PACKAGE_SCOPE);

@@ -10136,4 +10136,5 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `205.C
   lists `freminal-windowing/src/modifier_tracker.rs` at 97.9% (730 of 746 lines), plus
   `portable-pty/src/cmdbuilder.rs` at 80.8% and `filedescriptor/src/lib.rs` at 82.0%. The
   coverage job itself is unchanged; it runs `cargo xtask coverage`, so it picks up the new scope
-  without a workflow edit.
+  without a workflow edit. The job's duration was not measured: it runs more packages now, so it
+  takes longer by roughly the time of those packages' tests.

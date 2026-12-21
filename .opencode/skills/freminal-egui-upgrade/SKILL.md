@@ -89,6 +89,6 @@ verified act rather than an automated one.
   Don't. Surface the need instead.
 
 See `Documents/EGUI_UPGRADE_ASSUMPTIONS.md` for the full assumption table
-(A1–A12): what we rely on, where our code depends on it, the upstream source
+(A1–A17, A12 retired): what we rely on, where our code depends on it, the upstream source
 that proves it in the pinned version, and the visible symptom if a bump
 breaks it.

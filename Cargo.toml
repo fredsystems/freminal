@@ -59,7 +59,7 @@ egui_glow = { version = "=0.38.1", default-features = false }
 # RUSTSEC-2026-0192); the list below is its default set minus `winit/default`
 # and minus `clipboard`. Without `clipboard` egui-winit's clipboard is an
 # in-memory stub, and `freminal-clipboard` owns copy, paste and PRIMARY on every
-# platform. The version pin is unchanged and the
+# platform. Disabling default features does not change the version pin; the
 # `EGUI_UPGRADE_ASSUMPTIONS.md` checklist still governs any bump.
 egui-winit = { version = "=0.38.1", default-features = false, features = ["links", "wayland", "x11"] }
 filedescriptor = { path = "filedescriptor", version = "0.9.0" }
@@ -241,21 +241,26 @@ cast_possible_wrap = "deny"
 #   - the exact-pinned egui 0.38 / winit 0.30 windowing stack: objc2 0.5/0.6
 #     and its siblings (block2, objc2-app-kit, objc2-foundation, objc2-ui-kit),
 #     rustix 0.38/1 with linux-raw-sys,
-#     windows-sys 0.52/0.59/0.61, bitflags 1 (core-graphics), redox_syscall
-#     0.4/0.5/0.9, jni-sys 0.3/0.4 (ndk), downcast-rs 1 (wayland-backend),
+#     windows-sys 0.52 (winit, glutin) and 0.59 (rustix 0.38), bitflags 1
+#     (core-graphics), redox_syscall 0.4/0.5/0.9, jni-sys 0.3/0.4 (ndk), downcast-rs 1 (wayland-backend),
 #     windows-link 0.100 (jni 0.22.5, Android-only, via winit's android-activity
 #     and webbrowser);
 #   - thiserror 1 via conv2 and calloop;
-#   - windows-sys and windows-link 0.101 on Windows via polling (async-io),
-#     async-signal, dirs-sys (dirs), os_pipe (duct) and clap's
-#     anstyle-query / anstyle-wincon;
+#   - windows-sys 0.101 (with windows-link 0.101 beneath it) on Windows via
+#     async-io, polling, zbus, dirs-sys (dirs), os_pipe (duct), clap's
+#     anstyle-query / anstyle-wincon, and freminal's own filedescriptor,
+#     portable-pty and terminal-emulator, beside windows-sys 0.61 (with
+#     windows-link 0.2) via arboard, egui-winit, rustix 1, tempfile, serial2,
+#     winreg and zbus's zocket / zruntime;
 #   - miniz_oxide 0.8 via png vs 0.9 via flate2 and backtrace;
-#   - syn 2 via older proc-macros (tracing-attributes, thiserror-impl 1,
-#     zerocopy-derive, num_enum_derive, test-log, enumn, the jni macros,
-#     windows-implement / windows-interface) beside syn 3;
-#   - skrifa 0.50 / 0.49 and read-fonts 0.47 / 0.46 via swash 0.2.11, which uses
-#     skrifa 0.50, while epaint (egui 0.38) and harfrust 0.15 share the
-#     0.49 / 0.46 pair.
+#   - syn 2 via older proc-macros (thiserror-impl 1, zerocopy-derive,
+#     num_enum_derive, enumn, jni-sys-macros, windows-implement /
+#     windows-interface) beside syn 3, which the rest (tracing-attributes,
+#     jni-macros and so on) use;
+#   - skrifa 0.50 / 0.49 and read-fonts 0.47 / 0.46: swash 0.2.11 accepts skrifa
+#     up to 0.50 and cargo picks the newest, so swash takes 0.50 / 0.47 while
+#     epaint (egui 0.38) and harfrust 0.15 share the 0.49 / 0.46 pair. The
+#     duplicate is cargo's highest-version choice, not a cap.
 # Duplicate tracking lives in `deny.toml` (`[bans] multiple-versions = "warn"`);
 # `cargo deny check` lists them. Revisit when the windowing stack moves.
 multiple_crate_versions = "allow"
