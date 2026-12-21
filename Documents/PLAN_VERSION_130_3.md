@@ -10072,6 +10072,19 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `205.C
 - **Run:** `terminal_state` for 300 s on cores 14 and 15 after merging `main` `6bc87058`:
   65,190 runs, about 216 exec/s, `cov` 27,016, `ft` 120,056, no findings.
 
+### 205.8 — PR #680 review: pixel coverage for revived rows (CodeRabbit 5005388575)
+
+- **Finding:** the `revived_rows` damage span had no pixel-harness test; the
+  `freminal-damage-model` checklist asks for one on any change to what is presented. Valid.
+- **Done (2026-12-21).** `atlas_shortfall_pixel_harness_tests.rs`: a grid with one glyph per
+  row is drawn with a 32 px atlas (rows 6-11 left out), the atlas is swapped for a
+  production-size one, one unrelated row changes, and the frame is presented through the real
+  `build_bounded_damage`, one scissor per rect, on top of the first frame. The presented pixels
+  equal a fresh render; a negative control without the revived rows differs. With the
+  revived-row union removed from `build_bounded_damage` the positive test fails (8,736 pixels
+  differ). Test support: `HeadlessRenderer::set_atlas` and `left_out_rows`,
+  `GlyphPattern::OnePerRow`, and `capture_atlas_swap_damage_step`.
+
 ### Task 205 cleanup entries
 
 - **205.C1 — Remembered left-out rows are lost across a reflow-log gap.** Surface: 205.6

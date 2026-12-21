@@ -8924,6 +8924,9 @@ mod build_bounded_damage_tests {
 #[cfg(all(test, target_os = "linux", feature = "gl-pixel"))]
 mod cursor_trail_pixel_harness_tests;
 
+#[cfg(all(test, target_os = "linux", feature = "gl-pixel"))]
+mod atlas_shortfall_pixel_harness_tests;
+
 #[cfg(test)]
 mod overlay_paint_damage_tests;
 

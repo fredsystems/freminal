@@ -42,6 +42,8 @@ use glow::HasContext;
 
 use super::gl_facade::Gl;
 use super::headless::{HeadlessDriverError, HeadlessRenderer, SyntheticFrame};
+#[cfg(test)]
+use crate::gui::atlas::GlyphAtlas;
 
 /// Failures from capturing a frame.
 #[derive(Debug, thiserror::Error)]
@@ -388,6 +390,74 @@ pub fn capture_damage_scissored_sequence(
     }
 
     Ok(read_back(off.gl(), width, height))
+}
+
+/// What [`capture_atlas_swap_damage_step`] saw and presented.
+#[cfg(test)]
+pub(crate) struct AtlasSwapCapture {
+    /// The framebuffer after the initial frame and the damaged step.
+    pub presented: PixelFrame,
+    /// The screen rows the initial frame left without a glyph.
+    pub left_out_before: Vec<usize>,
+    /// The screen rows the step's frame left without a glyph.
+    pub left_out_after: Vec<usize>,
+}
+
+/// Draw `initial` in full with `initial_atlas`, then replace the atlas with
+/// `step_atlas` and present `step` on the same framebuffer through the
+/// scissors `scissors_for` chooses.
+///
+/// `scissors_for` is given the rows the initial frame left out and the rows
+/// the step's frame leaves out, which are known only by building the step's
+/// frame. That build is run first as a probe under an empty scissor, which
+/// draws nothing, so the damage can depend on it as production's does. Each
+/// scissor is then cleared and drawn separately, as
+/// [`capture_damage_scissored_sequence`] does.
+///
+/// # Errors
+///
+/// As [`capture`].
+#[cfg(test)]
+pub(crate) fn capture_atlas_swap_damage_step(
+    (initial, initial_atlas): (&SyntheticFrame, GlyphAtlas),
+    (step, step_atlas): (&SyntheticFrame, GlyphAtlas),
+    scissors_for: impl FnOnce(&[usize], &[usize]) -> Vec<(i32, i32, i32, i32)>,
+) -> Result<AtlasSwapCapture, PixelHarnessError> {
+    let (mut driver, off, width, height) = setup_capture(initial)?;
+    let gl = Gl::real(off.gl());
+
+    driver.set_atlas(initial_atlas);
+    driver.draw_frame(&gl, initial);
+    let left_out_before = driver.left_out_rows().to_vec();
+
+    driver.set_atlas(step_atlas);
+    set_blend_for(&off, step);
+    unsafe {
+        off.gl().enable(glow::SCISSOR_TEST);
+        off.gl().scissor(0, 0, 0, 0);
+    }
+    driver.draw_frame(&gl, step);
+    let left_out_after = driver.left_out_rows().to_vec();
+
+    unsafe {
+        off.gl().clear_color(0.0, 0.0, 0.0, 0.0);
+    }
+    for (x, y, w, h) in scissors_for(&left_out_before, &left_out_after) {
+        unsafe {
+            off.gl().scissor(x, y, w, h);
+            off.gl().clear(glow::COLOR_BUFFER_BIT);
+        }
+        driver.draw_frame(&gl, step);
+    }
+    unsafe {
+        off.gl().disable(glow::SCISSOR_TEST);
+    }
+
+    Ok(AtlasSwapCapture {
+        presented: read_back(off.gl(), width, height),
+        left_out_before,
+        left_out_after,
+    })
 }
 
 /// Draw `frame` once with `SCISSOR_TEST` enabled and set to exactly the
