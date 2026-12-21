@@ -8532,3 +8532,12 @@ a `195.CN` entry.
   margin if freminal does not already. Tests per case; `docs/vt` entries for ICH, DCH, IL, DL
   and DECSLRM updated with the VT510 citations (`freminal-escape-sequence-docs`); a changelog
   fragment.
+- **Fixed (2026-12-20, `39e7f205`).** `Buffer::cursor_margin_column` (a pending-wrap cursor
+  counts as the last column written) guards `insert_spaces`, `delete_chars`, `insert_lines` and
+  `delete_lines` before any placement or block work; IL and DL move the cursor to the left
+  margin (column 0 without DECLRMM) on both screens. Thirteen tests (eleven fail before; the two
+  right-of-margin ICH/DCH guards already held); eight existing tests that encoded the old
+  behaviour moved the cursor inside the margins, and `dl_cursor_column_unchanged_after_delete`
+  became `dl_moves_cursor_to_the_left_edge`. The 195.C4 tests and reproducer now sit inside the
+  margins. `docs/vt` ICH, DCH, IL, DL (VT510 references, xterm notes, R195.4 for ICH/DCH) and
+  DECSLRM; coverage re-rendered; fragment `margins-ignore-edits-outside`. Found: 195.C9.
