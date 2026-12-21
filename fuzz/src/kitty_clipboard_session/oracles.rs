@@ -449,7 +449,10 @@ fn spellings(marker: &[u8]) -> Vec<String> {
 /// from a request the harness built.
 pub(super) fn break_spellings(mut bytes: Vec<u8>, ledger: &Ledger) -> Vec<u8> {
     let texts: Vec<String> = needles(ledger).into_iter().map(|n| n.text).collect();
-    for _ in 0..8 {
+    // Each pass breaks the first spelling of every text, so a run of the same
+    // marker takes one pass per copy; every pass that changes something changes
+    // one byte, so as many passes as there are bytes are enough.
+    for _ in 0..=bytes.len() {
         let mut changed = false;
         for text in &texts {
             let wanted = text.as_bytes();
@@ -946,6 +949,26 @@ mod tests {
             check_bounded(&commands),
             Err(OracleFailure::CommandsPerOp { op: 0, .. })
         ));
+    }
+
+    #[test]
+    fn a_run_of_one_marker_is_broken_to_its_last_copy_and_clean_input_is_untouched() {
+        let ledger = settled();
+        let mut title = b"\x1b]2;".to_vec();
+        for _ in 0..9 {
+            title.extend_from_slice(DATA_MARKER);
+        }
+        title.push(0x07);
+        let broken = break_spellings(title.clone(), &ledger);
+        assert_eq!(broken.len(), title.len());
+        assert!(
+            !broken
+                .windows(DATA_MARKER.len())
+                .any(|window| window == DATA_MARKER),
+            "a copy survives"
+        );
+        let clean = b"\x1b]2;a title\x07".to_vec();
+        assert_eq!(break_spellings(clean.clone(), &ledger), clean);
     }
 
     #[test]

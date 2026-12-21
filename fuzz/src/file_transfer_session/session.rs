@@ -8,7 +8,7 @@
 use super::fixture::{Fixture, FixtureScale, HUGE_LEN, Snapshot};
 use super::ops::{
     Answer, Bypass, DATA_MARKER, Ending, FileSpec, HostPassword, ID_PREFIX, Kind, LINK_MARKER,
-    LinkForm, LogCapture, Method, Op, PASSWORD, Payload, Squeeze, Tick, WRONG_PASSWORD,
+    LinkForm, LogCapture, Method, Op, PASSWORD, PROBE_ID, Payload, Squeeze, Tick, WRONG_PASSWORD,
     WriterDrain, receive_name, send_name,
 };
 use super::oracles::{
@@ -20,6 +20,7 @@ use freminal_common::base64;
 use freminal_common::buffer_states::consent::{
     ConsentAnswer, ConsentDecision, ConsentId, ConsentNotAsked, ConsentProtocol, TransferDirection,
 };
+use freminal_common::buffer_states::file_transfer::MAX_FT_DATA_BYTES;
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
 use freminal_common::config::FileTransferPassword;
 use freminal_common::host_capabilities::{FileTransferPolicy, HostCapabilities};
@@ -41,6 +42,10 @@ use std::time::{Duration, Instant};
 /// Pumps the settle loop runs before it gives up.
 const LOOP_LIMIT: usize = 20_000;
 
+/// Payloads longer than this are never cut into packets smaller than the
+/// protocol's largest.
+const LARGE_PAYLOAD_BYTES: usize = 64 * 1024;
+
 /// How many times one execution may use the huge file: one `file` command that
 /// names it, or one delta or signature of it, each costs up to a few seconds
 /// under the sanitizer, and an input of forty such operations would pass the
@@ -59,13 +64,42 @@ const RAW_EPILOGUE: &[u8] = b"\x18\x1b<\x1b F";
 
 type Drain = Box<dyn FnMut() -> Vec<PtyWrite>>;
 
+/// Where the paths of a consent request lead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// The request is not a receive, so it carries no paths.
+    NoPaths,
+    /// Every path is inside the fixture, with no link on the way.
+    InsideFixture,
+    /// A path leaves the fixture, goes through a link, or the list overflowed.
+    LeavesFixture,
+}
+
+/// Whether the injected clock has moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Clock {
+    /// It reads real time.
+    Unmoved,
+    /// An operation moved it.
+    Advanced,
+}
+
+/// Whether a zlib stream is whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stream {
+    /// As the encoder wrote it.
+    Intact,
+    /// With a byte of the header changed.
+    Corrupted,
+}
+
 /// What the fake GUI has been asked and has not answered.
 struct Pending {
     id: ConsentId,
     /// The session record the consent belongs to, when the harness knows.
     owner: Option<usize>,
-    /// For a receive: whether every path it carries is inside the fixture.
-    receive_inside: Option<bool>,
+    /// For a receive: where the paths it carries lead.
+    reach: Reach,
 }
 
 /// A headless emulator with a fake GUI and a private fixture around it.
@@ -83,7 +117,7 @@ pub struct Session {
     huge_uses: usize,
     fids: HashSet<(usize, u8)>,
     skew: Duration,
-    advanced: bool,
+    clock: Clock,
     op: usize,
 }
 
@@ -121,7 +155,7 @@ impl Session {
             huge_uses: 0,
             fids: HashSet::new(),
             skew: Duration::ZERO,
-            advanced: false,
+            clock: Clock::Unmoved,
             op: 0,
         };
         session.home_is_the_fixture().then_some(session)
@@ -134,7 +168,7 @@ impl Session {
     /// `~` is shown the path it resolved to, before anyone is asked to approve
     /// it. Nothing is read beyond that path's metadata, and nothing is written.
     fn home_is_the_fixture(&mut self) -> bool {
-        let id = format!("{ID_PREFIX}probe");
+        let id = PROBE_ID.to_owned();
         let name = base64::encode_unpadded(b"~");
         self.emulator.handle_incoming_data(
             format!("\x1b]5113;ac=receive;id={id};sz=1;q=2\x1b\\").as_bytes(),
@@ -241,6 +275,13 @@ impl Session {
         self.handler().file_transfer_session_count()
     }
 
+    /// Note how many sessions are live in each direction.
+    fn note_live(&mut self) {
+        let sends = self.handler().file_transfer_send_session_count();
+        let receives = self.handler().file_transfer_receive_session_count();
+        self.ledger.note_live(sends, receives);
+    }
+
     fn counters(&self) -> (u64, u64, usize) {
         (
             self.handler().file_transfer_work_done(),
@@ -275,28 +316,25 @@ impl Session {
             self.ledger.commands.push(format!("{command:?}"));
             match command {
                 WindowManipulation::RequestConsent { id, protocol, .. } => {
-                    let receive_inside = match &protocol {
+                    let reach = match &protocol {
                         ConsentProtocol::FileTransfer {
                             direction: TransferDirection::Receive(paths),
-                        } => Some(
-                            paths.overflow() == 0
+                        } => {
+                            let inside = paths.overflow() == 0
                                 && paths.paths().iter().all(|path| {
                                     path.through_link().is_none()
                                         && self.fixture.contains(path.path().as_str())
-                                }),
-                        ),
-                        _ => None,
+                                });
+                            if inside {
+                                Reach::InsideFixture
+                            } else {
+                                Reach::LeavesFixture
+                            }
+                        }
+                        _ => Reach::NoPaths,
                     };
-                    let owner = if receive_inside.is_some() {
-                        None
-                    } else {
-                        owner
-                    };
-                    self.pending.push(Pending {
-                        id,
-                        owner,
-                        receive_inside,
-                    });
+                    let owner = if reach == Reach::NoPaths { owner } else { None };
+                    self.pending.push(Pending { id, owner, reach });
                 }
                 WindowManipulation::WithdrawConsent(id) => {
                     self.pending.retain(|pending| pending.id != id);
@@ -325,7 +363,7 @@ impl Session {
             live.max(live_after),
             WindowKind::Pump,
         );
-        self.ledger.note_live(live_after);
+        self.note_live();
         if counted {
             let written = self.drain_writes();
             self.ledger.note_pump_bytes(written);
@@ -358,7 +396,7 @@ impl Session {
             live.max(live_after),
             WindowKind::Command,
         );
-        self.ledger.note_live(live_after);
+        self.note_live();
         self.harvest(owner);
         if self.writer == WriterDrain::Draining {
             self.drain_writes();
@@ -470,7 +508,7 @@ impl Session {
                 self.harvest(None);
             }
             Op::Advance(tick) => {
-                self.advanced = true;
+                self.clock = Clock::Advanced;
                 self.skew += match tick {
                     Tick::Second => Duration::from_secs(1),
                     Tick::JustUnder => Duration::from_secs(599),
@@ -595,14 +633,11 @@ impl Session {
         let mut bytes = self.payload_bytes(payload);
         match squeeze {
             Squeeze::Plain => {}
-            Squeeze::Zlib => bytes = deflate(&bytes, false),
-            Squeeze::ZlibLie => bytes = deflate(&bytes, true),
+            Squeeze::Zlib => bytes = deflate(&bytes, Stream::Intact),
+            Squeeze::ZlibLie => bytes = deflate(&bytes, Stream::Corrupted),
         }
-        let pieces: Vec<&[u8]> = if packet == 0 {
-            vec![bytes.as_slice()]
-        } else {
-            bytes.chunks(packet).collect()
-        };
+        let packet = packet_size(bytes.len(), packet);
+        let pieces = pieces_of(&bytes, packet);
         let fid = fid % 6;
         let last = pieces.len().saturating_sub(1);
         for (number, piece) in pieces.iter().enumerate() {
@@ -677,7 +712,7 @@ impl Session {
         let ended_one = self.live() + 1 == before;
         if let Some(index) = record
             && ended_one
-            && !self.advanced
+            && self.clock == Clock::Unmoved
             && let Some(record) = self.ledger.sessions.get_mut(index)
             && record.owed == Owed::Nothing
         {
@@ -705,7 +740,7 @@ impl Session {
     /// carries is inside the fixture: this is what keeps every read the user
     /// approves inside it.
     fn answer(&mut self, pending: &Pending, answer: Answer) {
-        let unsafe_receive = pending.receive_inside == Some(false);
+        let unsafe_receive = pending.reach == Reach::LeavesFixture;
         let decided = match answer {
             Answer::Allowed | Answer::AllowedForSession | Answer::Stale if unsafe_receive => {
                 Some(ConsentDecision::Denied)
@@ -779,11 +814,37 @@ impl Session {
     }
 }
 
-fn deflate(bytes: &[u8], corrupt: bool) -> Vec<u8> {
+/// The packet size for a payload of `len` bytes that `packet` asks to cut
+/// (0 asks for one packet). A payload past the size of an ordinary one is cut
+/// no finer than a full packet: the huge signature is over a hundred
+/// kilobytes, and sent a byte at a time it would be a hundred thousand
+/// commands.
+fn packet_size(len: usize, packet: usize) -> usize {
+    if len > LARGE_PAYLOAD_BYTES && packet != 0 {
+        packet.max(MAX_FT_DATA_BYTES)
+    } else {
+        packet
+    }
+}
+
+/// `bytes` cut into packets of at most `packet` bytes, or whole when `packet`
+/// is 0. No bytes are still one (empty) packet, so a file with no data has
+/// something to end.
+fn pieces_of(bytes: &[u8], packet: usize) -> Vec<&[u8]> {
+    if packet == 0 || bytes.is_empty() {
+        vec![bytes]
+    } else {
+        bytes.chunks(packet).collect()
+    }
+}
+
+fn deflate(bytes: &[u8], stream: Stream) -> Vec<u8> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
     let _ = encoder.write_all(bytes);
     let mut out = encoder.finish().unwrap_or_default();
-    if corrupt && let Some(byte) = out.get_mut(3) {
+    if stream == Stream::Corrupted
+        && let Some(byte) = out.get_mut(3)
+    {
         *byte ^= 0xff;
     }
     out
@@ -1082,8 +1143,11 @@ mod tests {
 
     #[test]
     fn deflate_and_the_delta_builders_produce_something() {
-        assert!(deflate(b"abcabcabc", false).len() > 4);
-        assert_ne!(deflate(b"abcabcabc", true), deflate(b"abcabcabc", false));
+        assert!(deflate(b"abcabcabc", Stream::Intact).len() > 4);
+        assert_ne!(
+            deflate(b"abcabcabc", Stream::Corrupted),
+            deflate(b"abcabcabc", Stream::Intact)
+        );
         let fixture = Fixture::create(FixtureScale::Small).expect("a fixture");
         assert!(signature_of(fixture.big(), 0).is_some());
         assert!(delta_against(fixture.big(), 10, 5, 4).is_some());
@@ -1292,5 +1356,27 @@ mod tests {
         // One delta of the huge file counts about twice its size (read, then
         // written); five would be ten times.
         assert!(work <= 3 * HUGE_LEN, "{work} bytes of work");
+    }
+
+    #[test]
+    fn no_bytes_are_one_empty_piece_whatever_the_packet_size() {
+        for packet in [0, 1, 7, 4096] {
+            assert_eq!(pieces_of(&[], packet), [&[][..]], "packet {packet}");
+        }
+        assert_eq!(pieces_of(b"abcde", 2), [&b"ab"[..], b"cd", b"e"]);
+        assert_eq!(pieces_of(b"abcde", 0), [&b"abcde"[..]]);
+    }
+
+    #[test]
+    fn a_large_payload_is_never_cut_finer_than_a_full_packet() {
+        assert_eq!(packet_size(100, 1), 1, "small payloads keep their cut");
+        assert_eq!(packet_size(LARGE_PAYLOAD_BYTES, 1), 1);
+        assert_eq!(packet_size(LARGE_PAYLOAD_BYTES + 1, 1), MAX_FT_DATA_BYTES);
+        assert_eq!(packet_size(LARGE_PAYLOAD_BYTES + 1, 9000), 9000);
+        assert_eq!(
+            packet_size(LARGE_PAYLOAD_BYTES + 1, 0),
+            0,
+            "whole stays whole"
+        );
     }
 }

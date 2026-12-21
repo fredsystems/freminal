@@ -1015,6 +1015,24 @@ impl TerminalHandler {
         self.file_transfers.sessions.len()
     }
 
+    /// How many live file-transfer sessions are send sessions (the program
+    /// sends files to this computer). For tests that check the per-direction
+    /// cap.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn file_transfer_send_session_count(&self) -> usize {
+        self.file_transfers.count(FtDirection::Send)
+    }
+
+    /// How many live file-transfer sessions are receive sessions (the program
+    /// reads files from this computer). For tests that check the per-direction
+    /// cap.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn file_transfer_receive_session_count(&self) -> usize {
+        self.file_transfers.count(FtDirection::Receive)
+    }
+
     /// How much work the terminal's file-transfer jobs have done since it was
     /// created, in bytes, for tests that check the pacing of a pump. The total
     /// only grows, and keeps what a session did after the session has ended.

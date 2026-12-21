@@ -474,7 +474,15 @@ impl<R: Read> ChunkReader<R> {
         while let Some(room) = chunk.get_mut(filled..).filter(|room| !room.is_empty()) {
             match self.source.read(room) {
                 Ok(0) => break,
-                Ok(read) => filled += read,
+                Ok(read) => {
+                    filled += read;
+                    #[cfg(any(test, feature = "test-utils"))]
+                    {
+                        self.read = self
+                            .read
+                            .saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+                    }
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(error) => {
                     tracing::debug!("OSC 5113 receive: read failed: {:?}", error.kind());
@@ -483,12 +491,6 @@ impl<R: Read> ChunkReader<R> {
             }
         }
         chunk.truncate(filled);
-        #[cfg(any(test, feature = "test-utils"))]
-        {
-            self.read = self
-                .read
-                .saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
-        }
         Ok(chunk)
     }
 }
@@ -1350,6 +1352,20 @@ mod tests {
         let chunk = reader.chunk().expect("a full chunk");
 
         assert_eq!(chunk.len(), MAX_FT_DATA_BYTES, "short reads are joined");
+    }
+
+    #[test]
+    fn the_bytes_read_are_counted_whether_the_chunk_succeeds_or_a_later_read_fails() {
+        let mut ok = ChunkReader::new(Finite(std::io::Cursor::new(vec![1; 3000])));
+        assert_eq!(ok.chunk().expect("a chunk").len(), 3000);
+        assert_eq!(ok.read, 3000, "a successful chunk is counted");
+        assert_eq!(ok.chunk().expect("the end").len(), 0);
+        assert_eq!(ok.read, 3000, "end of file counts nothing");
+
+        // 1500 bytes arrive, then the read fails: the 1500 were read.
+        let mut failing = ChunkReader::new(flaky(1500, 500));
+        assert_eq!(failing.chunk().err(), Some(FtError::ReadFailed));
+        assert_eq!(failing.read, 1500, "progress before a failure is counted");
     }
 
     #[test]

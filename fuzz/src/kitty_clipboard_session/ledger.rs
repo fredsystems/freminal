@@ -181,10 +181,10 @@ impl Ledger {
                 }
                 Err(fault) => self.faults.push((index, fault)),
             }
-        } else if let Some(ps) = parse_mode_reply(bytes) {
-            self.mode_replies.push(ps);
         } else if let Err(violation) = check_reply_bytes(bytes) {
             self.faults.push((index, FramingFault::Reply(violation)));
+        } else if let Some(ps) = parse_mode_reply(bytes) {
+            self.mode_replies.push(ps);
         }
     }
 
@@ -264,3 +264,24 @@ impl Ledger {
 }
 
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::settled;
+    use super::*;
+
+    #[test]
+    fn a_mode_reply_is_recorded_only_when_it_is_well_framed() {
+        let mut ledger = settled();
+        ledger.record_write(b"\x1b[?5522;2$y");
+        assert_eq!(ledger.mode_replies, [2]);
+        assert_eq!(ledger.faults.len(), 0);
+
+        // A `+` is an intermediate byte, and a digit may not follow one: the
+        // reply is malformed, so it is a fault and no mode answer.
+        ledger.record_write(b"\x1b[?5522;+2$y");
+        assert_eq!(ledger.mode_replies, [2], "the malformed reply records none");
+        assert_eq!(ledger.faults.len(), 1);
+        assert!(matches!(ledger.faults[0].1, FramingFault::Reply(_)));
+    }
+}

@@ -6,7 +6,9 @@
 //! The ledger of what happened, and the oracles that judge it.
 
 use super::fixture::{FIXTURE_PREFIX, Snapshot, differences};
-use super::ops::{DATA_MARKER, ID_PREFIX, LINK_MARKER, NAME_MARKER, PASSWORD, WRONG_PASSWORD};
+use super::ops::{
+    DATA_MARKER, ID_PREFIX, LINK_MARKER, NAME_MARKER, PASSWORD, PROBE_ID, WRONG_PASSWORD,
+};
 use freminal_common::base64;
 use freminal_common::buffer_states::file_transfer::MAX_FT_DATA_BYTES;
 use freminal_terminal_emulator::terminal_handler::{
@@ -106,8 +108,12 @@ pub enum FramingFault {
     Padding,
     /// `ac` is missing, not first, or not a reply action.
     Action,
-    /// An `id` that is not one the harness started.
+    /// An `id` that does not start the way the harness's ids do.
     ForeignId,
+    /// No `id`: every reply names its session.
+    MissingId,
+    /// An `id` of the harness's form that names no session it started.
+    UnknownId,
     /// A `st` that is not base64 of a status.
     Status,
     /// A status text that holds a path.
@@ -141,9 +147,11 @@ pub enum OracleFailure {
     },
     /// The settle loop gave up.
     NotQuiescent,
-    /// More sessions were live than two directions may hold.
+    /// More sessions were live in one direction than it may hold.
     SessionCap {
-        /// How many were live.
+        /// The direction.
+        direction: Direction,
+        /// How many were live in it.
         live: usize,
     },
     /// A session got two terminal statuses.
@@ -471,9 +479,23 @@ impl Ledger {
         }
         let index = self.packets.len() + self.faults.len();
         match parse_packet(bytes) {
-            Ok(packet) => self.packets.push(packet),
+            Ok(packet) => match self.id_fault(&packet) {
+                None => self.packets.push(packet),
+                Some(fault) => self.faults.push((index, fault)),
+            },
             Err(fault) => self.faults.push((index, fault)),
         }
+    }
+
+    /// What is wrong with the session a reply names: every reply the handler
+    /// writes (a status, a listing entry, data) carries the `id` of a session
+    /// the harness started, or of its probe.
+    fn id_fault(&self, packet: &Packet) -> Option<FramingFault> {
+        let Some(id) = packet.id.as_deref() else {
+            return Some(FramingFault::MissingId);
+        };
+        let known = id == PROBE_ID || self.sessions.iter().any(|record| record.id == id);
+        (!known).then_some(FramingFault::UnknownId)
     }
 
     /// Note the bytes one pump wrote.
@@ -528,10 +550,13 @@ impl Ledger {
         }
     }
 
-    /// Note how many sessions are live.
-    pub fn note_live(&mut self, live: usize) {
-        if live > 2 * MAX_FT_SESSIONS_PER_DIRECTION {
-            self.noted.push(OracleFailure::SessionCap { live });
+    /// Note how many sessions are live in each direction.
+    pub fn note_live(&mut self, sends: usize, receives: usize) {
+        for (direction, live) in [(Direction::Send, sends), (Direction::Receive, receives)] {
+            if live > MAX_FT_SESSIONS_PER_DIRECTION {
+                self.noted
+                    .push(OracleFailure::SessionCap { direction, live });
+            }
         }
     }
 
@@ -689,6 +714,44 @@ mod tests {
             "ac=status;id={id};st={}",
             base64::encode_unpadded(text.as_bytes())
         ))
+    }
+
+    fn record(id: &str) -> SessionRecord {
+        SessionRecord {
+            id: id.to_owned(),
+            direction: Direction::Send,
+            quiet: 0,
+            op: 1,
+            owed: Owed::Nothing,
+            ambiguous: false,
+        }
+    }
+
+    #[test]
+    fn a_reply_must_name_a_session_the_harness_started_or_its_probe() {
+        let mut ledger = Ledger::new();
+        ledger.sessions.push(record("Zq7-s1"));
+        ledger.record_write(&status("Zq7-s1", "OK"));
+        ledger.record_write(&status(PROBE_ID, "CANCELED"));
+        assert!(ledger.faults.is_empty(), "{:?}", ledger.faults);
+        assert_eq!(ledger.packets.len(), 2);
+
+        // The right prefix and a number no session has.
+        ledger.record_write(&status("Zq7-s999", "OK"));
+        // No id at all.
+        ledger.record_write(&frame(&format!(
+            "ac=status;st={}",
+            base64::encode_unpadded(b"OK")
+        )));
+        let faults: Vec<_> = ledger.faults.iter().map(|(_, fault)| *fault).collect();
+        assert_eq!(faults, [FramingFault::UnknownId, FramingFault::MissingId]);
+        assert_eq!(
+            ledger.verify().err(),
+            Some(OracleFailure::Framing {
+                write: 2,
+                fault: FramingFault::UnknownId
+            })
+        );
     }
 
     #[test]
@@ -883,9 +946,9 @@ mod tests {
                 "{kind:?}: a call for every entry in one window"
             );
         }
-        // Even three live sessions together could not do the whole file in one
-        // window, so the bound does not hide it behind the session count.
-        const { assert!(HUGE_LEN > 3 * WORK_PER_COMMAND) };
+        // One session that never yielded would do more than a whole command
+        // window may, so the bound does not hide it.
+        const { assert!(HUGE_LEN > WORK_PER_COMMAND) };
         assert!(entries > LISTING_STEPS_PER_COMMAND);
     }
 
@@ -901,7 +964,7 @@ mod tests {
         );
         ledger.note_window(2, 2 * WORK_PER_PUMP, 0, 2, WindowKind::Pump);
         ledger.note_pump_bytes(MAX_PACED_BYTES_PER_PUMP + PACKET_ROOM);
-        ledger.note_live(2 * MAX_FT_SESSIONS_PER_DIRECTION);
+        ledger.note_live(MAX_FT_SESSIONS_PER_DIRECTION, MAX_FT_SESSIONS_PER_DIRECTION);
         ledger.quiescent = true;
         assert_eq!(ledger.verify(), Ok(()));
         assert_eq!(ledger.worst_work_permille, 1000);
@@ -944,15 +1007,28 @@ mod tests {
             Err(OracleFailure::PumpBytes { .. })
         ));
 
-        let mut ledger = Ledger::new();
-        ledger.quiescent = true;
-        ledger.note_live(2 * MAX_FT_SESSIONS_PER_DIRECTION + 1);
-        assert_eq!(
-            ledger.verify(),
-            Err(OracleFailure::SessionCap {
-                live: 2 * MAX_FT_SESSIONS_PER_DIRECTION + 1
-            })
-        );
+        for (sends, receives, direction, live) in [
+            (
+                MAX_FT_SESSIONS_PER_DIRECTION + 1,
+                0,
+                Direction::Send,
+                MAX_FT_SESSIONS_PER_DIRECTION + 1,
+            ),
+            (
+                0,
+                MAX_FT_SESSIONS_PER_DIRECTION + 1,
+                Direction::Receive,
+                MAX_FT_SESSIONS_PER_DIRECTION + 1,
+            ),
+        ] {
+            let mut ledger = Ledger::new();
+            ledger.quiescent = true;
+            ledger.note_live(sends, receives);
+            assert_eq!(
+                ledger.verify(),
+                Err(OracleFailure::SessionCap { direction, live })
+            );
+        }
     }
 
     #[test]

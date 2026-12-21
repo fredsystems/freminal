@@ -1049,8 +1049,9 @@ fn no_log_line_carries_an_id_a_name_or_data() {
 #[cfg(unix)]
 fn the_debug_form_of_a_handler_holds_no_name_path_link_target_or_data() {
     let mut rig = Rig::accepted("SENDIDMARK", 0);
-    // An existing file for the delta basis, and one the receive will list.
-    std::fs::write(rig.home().join("BASISNAMEMARK"), vec![7_u8; 4096]).expect("basis");
+    // An existing file for the delta basis, at least the size from which the
+    // terminal offers a delta, and one the receive will list.
+    std::fs::write(rig.home().join("BASISNAMEMARK"), vec![7_u8; 65_536]).expect("basis");
     std::fs::write(rig.home().join("RECVNAMEMARK"), b"RECVDATAMARK").expect("listed file");
 
     // A file part way through its data: staged, with its temporary file.
@@ -1063,6 +1064,13 @@ fn the_debug_form_of_a_handler_holds_no_name_path_link_target_or_data() {
         "BASISNAMEMARK",
         "tt=rsync",
     ));
+    let announced = rig.replies();
+    assert!(
+        announced
+            .iter()
+            .any(|reply| String::from_utf8_lossy(reply).contains("tt=rsync")),
+        "the file is offered as a delta, so the delta state is built: {announced:?}"
+    );
     // A directory made on the way to a file, and a file waiting below it.
     rig.feed(&file_with(
         "SENDIDMARK",

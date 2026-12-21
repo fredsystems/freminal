@@ -58,7 +58,8 @@
 //!   statuses cannot be attributed. Silent outcomes owe nothing: a quiet level,
 //!   a session past the per-direction cap or idle past the ten-minute expiry,
 //!   and RIS, DECSTR and the program ending, none of which reply.
-//! - At most `MAX_FT_SESSIONS_PER_DIRECTION` sessions per direction.
+//! - At most `MAX_FT_SESSIONS_PER_DIRECTION` sessions per direction, each direction
+//!   checked on its own.
 //! - Every written packet that holds `5113` is well framed: printable ASCII,
 //!   only keys the kitten knows (it aborts on any other), no padding, an `id`
 //!   the harness started, a status with no path in its text (error texts are

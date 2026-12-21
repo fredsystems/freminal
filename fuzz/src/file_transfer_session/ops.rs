@@ -36,6 +36,10 @@ pub const WRONG_PASSWORD: &str = "wrongpw";
 /// Start of every session id the harness generates.
 pub const ID_PREFIX: &str = "Zq7-s";
 
+/// The id of the session the harness starts to ask where home is. It is not a
+/// session of the run, but a reply may still name it.
+pub const PROBE_ID: &str = "Zq7-sprobe";
+
 /// Whether an execution captures every log line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogCapture {

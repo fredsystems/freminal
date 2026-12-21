@@ -395,7 +395,7 @@ pub(super) fn parse_packet(reply: &[u8]) -> Result<WirePacket, FramingFault> {
         Some(_) => return Err(FramingFault::KeyNotAllowed),
         None => ClipboardLocation::Clipboard,
     };
-    check_layout(kind, status, &items, !payload.is_empty())?;
+    check_layout(kind, status, &items, payload)?;
     let id = match get("id") {
         Some(id) if id.len() > MAX_REQUEST_TAG_BYTES || !id.bytes().all(is_tag_char) => {
             return Err(FramingFault::Id);
@@ -435,7 +435,7 @@ fn check_layout(
     kind: RequestKind,
     status: WireStatus,
     items: &[(&str, &str)],
-    has_payload: bool,
+    payload: &str,
 ) -> Result<(), FramingFault> {
     let has = |wanted: &str| items.iter().any(|(key, _)| *key == wanted);
     let write_with_stream_status =
@@ -443,7 +443,7 @@ fn check_layout(
     let stray_loc = has("loc") && (kind == RequestKind::Write || status != WireStatus::Ok);
     let stray_mime = has("mime") && status != WireStatus::Data;
     let stray_pw = has("pw") && kind == RequestKind::Write;
-    let stray_payload = has_payload && status != WireStatus::Data;
+    let stray_payload = !payload.is_empty() && status != WireStatus::Data;
     if write_with_stream_status || stray_loc || stray_mime || stray_pw || stray_payload {
         return Err(FramingFault::KeyNotAllowed);
     }

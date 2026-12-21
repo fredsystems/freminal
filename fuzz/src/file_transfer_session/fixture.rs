@@ -44,7 +44,7 @@ pub const BIG_LEN: usize = 70_000;
 /// Size of the sparse file of the large fixture: well past the work one live
 /// session may do in one measured window, so a job that does not yield is seen.
 /// It is a hole, so it takes no space and reads as zeros.
-pub const HUGE_LEN: u64 = 32 * 1024 * 1024;
+pub const HUGE_LEN: u64 = 12 * 1024 * 1024;
 
 /// Entries in the directory of the large fixture: well past the filesystem
 /// calls one live session's listing may make in one measured window.

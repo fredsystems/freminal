@@ -638,19 +638,24 @@ impl Session {
         if let Some((tag, request)) = self.gui.reads.pop_front() {
             let outcome = match request {
                 KittyClipboardReadRequest::List => {
-                    KittyClipboardReadOutcome::List(vec!["text/plain".to_owned()])
+                    let names = vec!["text/plain".to_owned()];
+                    self.supply_names(&names);
+                    KittyClipboardReadOutcome::List(names)
                 }
-                KittyClipboardReadRequest::Types(names) => KittyClipboardReadOutcome::Types(
-                    names
-                        .iter()
-                        .map(|n| {
-                            (
-                                String::from_utf8_lossy(n.as_slice()).into_owned(),
-                                Arc::from(&b"ok"[..]),
-                            )
-                        })
-                        .collect(),
-                ),
+                KittyClipboardReadRequest::Types(names) => {
+                    let mut types = Vec::new();
+                    for name in &names {
+                        let name = String::from_utf8_lossy(name.as_slice()).into_owned();
+                        let data: Arc<[u8]> = Arc::from(&b"ok"[..]);
+                        self.ledger.note_supplied(
+                            data.len()
+                                .saturating_add(name.len())
+                                .saturating_add(SUPPLIED_ITEM_OVERHEAD),
+                        );
+                        types.push((name, data));
+                    }
+                    KittyClipboardReadOutcome::Types(types)
+                }
             };
             self.emulator
                 .write_gui_reply(&GuiReply::KittyClipboardData { tag, outcome });
@@ -671,6 +676,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::super::ops::{CancelByte, decode_input, decode_ops};
+    use super::super::ops::{MimeShape, MimeSpec, TagShape, TagSpec};
     use super::super::packets::WireStatus;
     use super::super::test_support::{noise, plain, plain_text, read_spec, write_spec};
     use super::*;
@@ -882,5 +888,29 @@ mod tests {
             seen += 1;
         }
         assert!(seen >= 2, "{seen} regression inputs");
+    }
+
+    /// A read with a long tag and many types, answered by the cleanup at the end
+    /// of the run: the reply streams every type back, each under the tag, so
+    /// the bound on what is written must count what the cleanup supplied.
+    #[test]
+    fn a_read_answered_during_cleanup_stays_within_the_written_bound() {
+        let types: Vec<MimeSpec> = (0..64)
+            .map(|tail| MimeSpec {
+                shape: MimeShape::Marked,
+                tail,
+            })
+            .collect();
+        let mut spec = read_spec(types);
+        spec.tag = TagSpec {
+            shape: TagShape::Long,
+            pad: 0,
+        };
+        let session = run(&[Op::Read(spec)]);
+        assert_eq!(session.verify(), Ok(()));
+        assert!(
+            session.ledger().supplied_bytes > 0,
+            "the cleanup answers supplied data, and says so"
+        );
     }
 }

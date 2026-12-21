@@ -348,7 +348,7 @@ and only the corpus and artifact directories bound read-write. Consequences:
   the harness can send (a file name, a link target, a receive path) leads
   inside it too, except one receive path that does not exist and is only ever
   read; a receive is approved only when every path it carries is inside it.
-  One execution in sixteen also builds a large fixture (a sparse 32 MiB file
+  One execution in sixteen also builds a large fixture (a sparse 12 MiB file
   and a directory of 1,200 entries), so the work and listing bounds can be
   exceeded. The sandbox is the second line:
   the target exists to find a confinement bug, and a confinement bug is a
