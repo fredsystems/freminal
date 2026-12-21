@@ -100,7 +100,7 @@ re-decomposed at activation.
 | 197 | Pane Close Submits Typed Input              | v0.13.3   | S     | Complete    | None                               |
 | 198 | Abandoned Deps & Vendored-Crate Hygiene     | v0.13.3   | M     | Complete    | None                               |
 | 205 | Text Sizing Review Follow-Ups               | v0.13.3   | S     | Complete    | 104                                |
-| 206 | Spawn Error Details                         | v0.13.3   | S     | In progress | 198                                |
+| 206 | Spawn Error Details                         | v0.13.3   | S     | Complete    | 198                                |
 | 199 | Wakeable PTY Reader                         | v0.13.4   | M     | Stub        | 197                                |
 | 200 | SGR Decoration Completion                   | v0.13.4   | L     | Stub        | 104, 140                           |
 | 201 | Program-Status Attention                    | v0.13.4   | M     | Stub        | 76, 186                            |

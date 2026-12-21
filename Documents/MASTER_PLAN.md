@@ -310,7 +310,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 202 | Kitty File Transmission Consent             | `PLAN_VERSION_130_4.md` (Task 202)            | Stub        | Tasks 133, 146, 148, 187      |
 | 203 | Triple-Click Line Selection on Wide Words   | `PLAN_VERSION_130_4.md` (Task 203)            | Stub        | Task 104                      |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | `PLAN_VERSION_130_4.md` (Task 207)            | Stub        | Tasks 104, 195                |
-| 206 | Spawn Error Details                         | `PLAN_VERSION_130_3.md` (Task 206)            | In progress | Task 198                      |
+| 206 | Spawn Error Details                         | `PLAN_VERSION_130_3.md` (Task 206)            | Complete    | Task 198                      |
 | 146 | Kitty Clipboard (OSC 5522)                  | `PLAN_VERSION_130_3.md` (Task 146)            | Complete    | Tasks 102.1-102.4, 133        |
 | 204 | Chunked Graphics Frame Hold                 | `PLAN_VERSION_130_3.md` (Task 204)            | Complete    | Tasks 136, 187                |
 | 205 | Text Sizing Review Follow-Ups               | `PLAN_VERSION_130_3.md` (Task 205)            | Complete    | Task 104                      |
@@ -989,7 +989,7 @@ Update this section as tasks complete:
 | 198  | 2026-12-20 | 2026-12-21 | 198.1-198.18, C1-C11 (C3 to 206); merged via PR #676 (`29711d78`)                                         |
 | 204  | 2026-12-20 | 2026-12-21 | 204.1-204.10, C1-C4 (R204.2: C4 ruled no change); merged via PR #679 (`6bc87058`)                         |
 | 205  | 2026-12-20 | 2026-12-21 | 205.1-205.9, C1-C2 (C2 ruled: --workspace coverage in the dependency PR); merged via PR #680 (`75a8f9a8`) |
-| 206  | 2026-12-20 |            | From 198.C3; own PR against main after Tasks 198 and 205                                                  |
+| 206  | 2026-12-20 | 2026-12-21 | 206.1-206.4, from 198.C3; merged via PR #681 (`da2bfb8f`)                                                 |
 
 ---
 

@@ -24,7 +24,7 @@ request, and merged on 2026-12-21 (PR #676). Task 204 (no frame drawn mid-way th
 chunked graphics transfer) was added and started on 2026-12-20 by maintainer ruling R204.1
 and merged on 2026-12-21 (PR #679). Task 205 (text-sizing review follow-ups) merged on
 2026-12-21 (PR #680). Task 206 (spawn error details, from 198.C3) was added on 2026-12-20 and
-lands after 205.
+merged on 2026-12-21 (PR #681).
 
 The shared consent prompt and the three large new protocols that need it or the width work:
 text sizing (OSC 66), file transfer (OSC 5113) and the kitty clipboard (OSC 5522). Tasks 141
@@ -51,7 +51,7 @@ when v0.13.2 was re-scoped: Task 104 depends on 103, and 103 on 141's `CSI 22 J`
 | 198 | Abandoned Deps & Vendored Crates | v0.13.3   | M     | Complete    | None                    |
 | 204 | Chunked Graphics Frame Hold      | v0.13.3   | M     | Complete    | 136, 187                |
 | 205 | Text Sizing Review Follow-Ups    | v0.13.3   | S     | Complete    | 104                     |
-| 206 | Spawn Error Details              | v0.13.3   | S     | In progress | 198                     |
+| 206 | Spawn Error Details              | v0.13.3   | S     | Complete    | 198                     |
 
 ---
 
@@ -10136,8 +10136,15 @@ A `reviewer` pass over the task diff. Every finding is fixed or becomes a `205.C
   run whose report lists `freminal-windowing/src/modifier_tracker.rs` above 90%. Scheduling:
   the orchestrator, at this PR's review; the maintainer ruled that CI does not change in this
   PR.
+- **Done (dependency refresh before the 0.13.3 release).** `cargo xtask coverage` now runs over
+  `LINT_PACKAGE_SCOPE` (`--workspace`), like `test_libs`, so `xtask` is covered too. A local run
+  lists `freminal-windowing/src/modifier_tracker.rs` at 97.9% (730 of 746 lines), plus
+  `portable-pty/src/cmdbuilder.rs` at 80.8% and `filedescriptor/src/lib.rs` at 82.0%. The
+  coverage job itself is unchanged; it runs `cargo xtask coverage`, so it picks up the new scope
+  without a workflow edit. The job's duration was not measured: it runs more packages now, so it
+  takes longer by roughly the time of those packages' tests.
 
-## Task 206 — Spawn Error Details (v0.13.3)
+## Task 206 — Spawn Error Details (v0.13.3; complete 2026-12-21)
 
 **Goal.** When freminal cannot start a shell or a command, the fatal panel, the toasts and the
 log say which program and why. Branch `task-206/spawn-error-details`, one PR against `main`.

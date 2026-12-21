@@ -10,7 +10,7 @@ re-recording / re-tessellating / re-painting chrome on frames where the
 chrome did not change. To do this it depends on a set of **undocumented,
 internal behaviours** of the egui stack (`egui`, `epaint`, `egui_glow`,
 `egui-winit`) at the exact version pinned in the workspace `Cargo.toml`
-(currently **0.38.0**) — things that are not part of any
+(currently **0.38.1**) — things that are not part of any
 crate's public API contract and can change silently across versions.
 
 The failure mode is the dangerous kind: **no compile error, no ordinary
@@ -89,6 +89,6 @@ verified act rather than an automated one.
   Don't. Surface the need instead.
 
 See `Documents/EGUI_UPGRADE_ASSUMPTIONS.md` for the full assumption table
-(A1–A12): what we rely on, where our code depends on it, the upstream source
+(A1–A17, A12 retired): what we rely on, where our code depends on it, the upstream source
 that proves it in the pinned version, and the visible symptom if a bump
 breaks it.
