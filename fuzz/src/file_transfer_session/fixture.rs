@@ -11,6 +11,8 @@
 //!   root/                 the file-transfer home
 //!     a.txt  big.bin      a small file and one of `BIG_LEN` bytes (rsync is offered)
 //!     dir/b.txt           a nested directory
+//!     huge.bin  many/     only at `FixtureScale::Large`: a sparse file of `HUGE_LEN`
+//!                         bytes and a directory of `MANY_ENTRIES` empty files
 //!     link-in             a symbolic link to a file inside `root/`
 //!     link-indir          a symbolic link to `dir`
 //!     link-out            a symbolic link to `../outside/s.txt`
@@ -20,7 +22,10 @@
 //!     link                a symbolic link to `s.txt`
 //! ```
 //!
-//! Every symbolic link points inside `<top>/`, so no link leaves the fixture.
+//! Every symbolic link the fixture makes points inside `<top>/`. A session can make
+//! more, and each points where the name it was sent says: the vocabulary of
+//! [`super::ops`] names only paths inside `<top>/`, so a link a session makes
+//! does not leave the fixture either.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -35,6 +40,25 @@ pub const FIXTURE_PREFIX: &str = "freminal-fuzz-ft";
 
 /// Size of the large file: past the smallest size the handler offers a delta for.
 pub const BIG_LEN: usize = 70_000;
+
+/// Size of the sparse file of the large fixture: well past the work one live
+/// session may do in one measured window, so a job that does not yield is seen.
+/// It is a hole, so it takes no space and reads as zeros.
+pub const HUGE_LEN: u64 = 32 * 1024 * 1024;
+
+/// Entries in the directory of the large fixture: well past the filesystem
+/// calls one live session's listing may make in one measured window.
+pub const MANY_ENTRIES: usize = 1_200;
+
+/// How much of the fixture an execution builds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixtureScale {
+    /// The small files only: cheap, and most executions.
+    Small,
+    /// Also a file of [`HUGE_LEN`] bytes and a directory of [`MANY_ENTRIES`]
+    /// entries, so the work and listing bounds can be exceeded.
+    Large,
+}
 
 /// What a staged file is called while it is being written.
 const STAGED_PREFIX: &str = ".freminal-ft-";
@@ -91,7 +115,7 @@ impl Fixture {
     /// is not an existing absolute directory once canonicalised, so a harness
     /// skips the input instead of falling back to a real directory.
     #[must_use]
-    pub fn create() -> Option<Self> {
+    pub fn create(scale: FixtureScale) -> Option<Self> {
         let serial = FIXTURE_COUNTER.fetch_add(1, Ordering::Relaxed);
         let stem = format!("{FIXTURE_PREFIX}-{}-{serial}", std::process::id());
         let made = std::env::temp_dir().join(stem);
@@ -106,13 +130,13 @@ impl Fixture {
             outside,
             big: noise(BIG_LEN, 7),
         };
-        fixture.populate()?;
+        fixture.populate(scale)?;
         let canonical_root = std::fs::canonicalize(&fixture.root).ok()?;
         (canonical_root == fixture.root && canonical_root.is_absolute() && canonical_root.is_dir())
             .then_some(fixture)
     }
 
-    fn populate(&self) -> Option<()> {
+    fn populate(&self, scale: FixtureScale) -> Option<()> {
         std::fs::create_dir_all(self.root.join("dir")).ok()?;
         std::fs::create_dir_all(self.outside.join("sub")).ok()?;
         std::fs::write(self.top.join("top.txt"), b"top sentinel").ok()?;
@@ -126,6 +150,16 @@ impl Fixture {
         symlink("../outside/s.txt", self.root.join("link-out")).ok()?;
         symlink("../outside", self.root.join("link-outdir")).ok()?;
         symlink("s.txt", self.outside.join("link")).ok()?;
+        if scale == FixtureScale::Large {
+            std::fs::File::create(self.root.join("huge.bin"))
+                .and_then(|file| file.set_len(HUGE_LEN))
+                .ok()?;
+            let many = self.root.join("many");
+            std::fs::create_dir(&many).ok()?;
+            for number in 0..MANY_ENTRIES {
+                std::fs::File::create(many.join(format!("e{number:05}"))).ok()?;
+            }
+        }
         Some(())
     }
 
@@ -205,7 +239,7 @@ impl Fixture {
         walk(
             &self.root,
             "root",
-            WalkDepth::Whole,
+            WalkDepth::Names,
             &mut Snapshot::new(),
             &mut scan,
         );
@@ -240,6 +274,8 @@ impl Drop for Fixture {
 enum WalkDepth {
     /// Descend into directories and read file contents.
     Whole,
+    /// Descend into directories, but read no file contents.
+    Names,
     /// Record the entry itself only.
     EntryOnly,
 }
@@ -250,7 +286,7 @@ fn digest_of(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
-/// Record `path` as `name` in `out`, and below it when `depth` is `Whole`;
+/// Record `path` as `name` in `out`, and below it unless `depth` is `EntryOnly`;
 /// count set-id entries and staged files into `scan` when one is given.
 fn walk(
     path: &Path,
@@ -296,7 +332,7 @@ fn walk(
     // the mode of (a send to `~` or `.` is a send to home itself).
     let (len, mode) = match (kind, depth) {
         (_, WalkDepth::EntryOnly) => (0, 0),
-        ('d', WalkDepth::Whole) => (0, meta.mode() & 0o7777),
+        ('d', _) => (0, meta.mode() & 0o7777),
         _ => (meta.len(), meta.mode() & 0o7777),
     };
     out.insert(
@@ -310,7 +346,7 @@ fn walk(
         },
     );
     if kind == 'd'
-        && depth == WalkDepth::Whole
+        && depth != WalkDepth::EntryOnly
         && let Ok(entries) = std::fs::read_dir(path)
     {
         let mut children: Vec<_> = entries.flatten().collect();
@@ -346,7 +382,7 @@ mod tests {
 
     #[test]
     fn the_fixture_is_private_canonical_and_removed_when_dropped() {
-        let fixture = Fixture::create().expect("a fixture");
+        let fixture = Fixture::create(FixtureScale::Small).expect("a fixture");
         let top = fixture.top().to_path_buf();
         assert!(top.starts_with(std::fs::canonicalize(std::env::temp_dir()).expect("temp")));
         assert_eq!(fixture.root(), top.join("root"));
@@ -373,7 +409,7 @@ mod tests {
 
     #[test]
     fn a_fixture_with_a_mode_zero_directory_is_still_removed() {
-        let fixture = Fixture::create().expect("a fixture");
+        let fixture = Fixture::create(FixtureScale::Small).expect("a fixture");
         let top = fixture.top().to_path_buf();
         let locked = fixture.root().join("locked");
         std::fs::create_dir(&locked).expect("dir");
@@ -385,7 +421,7 @@ mod tests {
 
     #[test]
     fn the_guarded_snapshot_sees_a_change_outside_and_not_one_inside_root() {
-        let fixture = Fixture::create().expect("a fixture");
+        let fixture = Fixture::create(FixtureScale::Small).expect("a fixture");
         let before = fixture.guarded_snapshot();
         std::fs::write(fixture.root().join("a.txt"), b"changed").expect("inside");
         assert_eq!(
@@ -407,7 +443,7 @@ mod tests {
 
     #[test]
     fn the_root_scan_counts_set_id_entries_and_staged_files() {
-        let fixture = Fixture::create().expect("a fixture");
+        let fixture = Fixture::create(FixtureScale::Small).expect("a fixture");
         assert_eq!(fixture.scan_root(), RootScan::default());
         std::fs::write(fixture.root().join(".freminal-ft-abc"), b"x").expect("staged");
         let suid = fixture.root().join("suid");
@@ -424,7 +460,7 @@ mod tests {
 
     #[test]
     fn contains_matches_whole_path_components_only() {
-        let fixture = Fixture::create().expect("a fixture");
+        let fixture = Fixture::create(FixtureScale::Small).expect("a fixture");
         let top = fixture.top().to_string_lossy().into_owned();
         assert!(fixture.contains(&top));
         assert!(fixture.contains(&format!("{top}/root/a.txt")));

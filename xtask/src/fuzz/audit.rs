@@ -253,18 +253,112 @@ const CLOSED_VARIANTS: [&str; 6] = [
     "CONSERVATIVE",
 ];
 
+/// Where the code of `line` ends and the net braces it opens, both read the way
+/// a compiler reads a line: a `//` inside a string literal (a URL, say) starts
+/// no comment, a `\"` does not end a string, and a brace inside a string or a
+/// character literal opens nothing. Block comments and raw strings are not
+/// understood.
+fn read_line(line: &str) -> (usize, i32) {
+    let bytes = line.as_bytes();
+    let mut index = 0;
+    let mut depth = 0_i32;
+    let mut in_string = false;
+    while let Some(&byte) = bytes.get(index) {
+        if in_string {
+            match byte {
+                b'\\' => index += 1,
+                b'"' => in_string = false,
+                _ => {}
+            }
+        } else {
+            match byte {
+                b'"' => in_string = true,
+                b'/' if bytes.get(index + 1) == Some(&b'/') => return (index, depth),
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                // A character literal (`'"'`, `'{'`, `'\\''`), not a lifetime.
+                b'\'' => match (bytes.get(index + 1), bytes.get(index + 2)) {
+                    (Some(b'\\'), _) => index += 3,
+                    (Some(_), Some(b'\'')) => index += 2,
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        index += 1;
+    }
+    (line.len(), depth)
+}
+
+/// The module a `#[cfg(test)]` line applies to, when the next code line opens
+/// one: `Some(true)` for `mod name {` (skip to its closing brace) and
+/// `Some(false)` for `mod name;` (skip that line only).
+fn test_module(line: &str) -> Option<bool> {
+    let rest = line.trim();
+    let rest = rest
+        .strip_prefix("pub")
+        .map_or(rest, |after| {
+            after.trim_start().strip_prefix('(').map_or(after, |inner| {
+                inner.split_once(')').map_or(after, |(_, tail)| tail)
+            })
+        })
+        .trim_start();
+    let rest = rest.strip_prefix("mod ")?;
+    let name: String = rest
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    let after = rest.trim_start().get(name.len()..)?.trim_start();
+    if name.is_empty() {
+        None
+    } else if after.starts_with('{') {
+        Some(true)
+    } else {
+        after.starts_with(';').then_some(false)
+    }
+}
+
 /// Every `<Ident>::<closed variant>` in `source`, with the 1-based line.
 ///
-/// Comment lines and trailing `//` comments are not read, and scanning stops
-/// at the first `#[cfg(test)]` line (test modules sit at the end of a file).
+/// Comment lines and trailing `//` comments are not read. A `#[cfg(test)]`
+/// that is followed by `mod name { ... }` (or `mod name;`) skips that module
+/// and no more: any other item it marks is read, so a test-only method early
+/// in a file hides nothing after it.
 fn closed_gates(file: &str, source: &str, filter: &GateFilter) -> Vec<Gate> {
     let mut gates = Vec::new();
+    let mut after_cfg_test = false;
+    // Braces still open in a test module being skipped.
+    let mut skipping: Option<i32> = None;
     for (index, line) in source.lines().enumerate() {
         let trimmed = line.trim();
-        if trimmed == "#[cfg(test)]" {
-            break;
+        let (end, delta) = read_line(line);
+        if let Some(open) = skipping {
+            let open = open + delta;
+            skipping = (open > 0).then_some(open);
+            continue;
         }
-        let code = line.split("//").next().unwrap_or_default();
+        if trimmed == "#[cfg(test)]" {
+            after_cfg_test = true;
+            continue;
+        }
+        if after_cfg_test
+            && (trimmed.is_empty() || trimmed.starts_with("#[") || trimmed.starts_with("//"))
+        {
+            continue;
+        }
+        if after_cfg_test {
+            after_cfg_test = false;
+            match test_module(trimmed) {
+                Some(true) => {
+                    skipping = (delta > 0).then_some(delta);
+                    continue;
+                }
+                Some(false) => continue,
+                None => {}
+            }
+        }
+        let code = &line[..end];
         if trimmed.starts_with("//") {
             continue;
         }
@@ -596,6 +690,65 @@ mod tests {
         assert_eq!(modules.len(), 2);
         assert_eq!(modules.get("b"), Some(&ModuleKind::Directory));
         assert!(lib);
+    }
+
+    #[test]
+    fn a_test_only_method_early_in_a_file_hides_no_later_gate() {
+        let source = "\
+impl Session {
+    #[cfg(test)]
+    fn ledger(&self) -> &Ledger { &self.ledger }
+
+    fn later() -> Policy { Policy::Refused }
+}
+#[cfg(test)]
+mod tests {
+    fn t() {
+        let _ = Policy::Off;
+    }
+}
+fn after() -> Policy { Policy::Denied }
+";
+        let gates = closed_gates("t.rs", source, &GateFilter::AllMatches);
+        let tokens: Vec<_> = gates
+            .iter()
+            .map(|gate| (gate.token.as_str(), gate.location.as_str()))
+            .collect();
+        assert_eq!(
+            tokens,
+            [("Policy::Refused", "t.rs:5"), ("Policy::Denied", "t.rs:13")]
+        );
+    }
+
+    #[test]
+    fn a_gate_inside_a_test_module_is_not_reported_however_the_module_is_spelled() {
+        let source = "\
+#[cfg(test)]
+pub(super) mod one {
+    fn t() { let _ = A::Refused; }
+}
+#[cfg(test)]
+#[allow(unused)]
+mod two { fn t() { let _ = B::Off; } }
+#[cfg(test)]
+mod three;
+fn real() -> C { C::Refused }
+";
+        let gates = closed_gates("t.rs", source, &GateFilter::AllMatches);
+        assert_eq!(gates.len(), 1, "{gates:?}");
+        assert_eq!(gates[0].token, "C::Refused");
+    }
+
+    #[test]
+    fn a_double_slash_inside_a_string_is_not_a_comment() {
+        assert_eq!(read_line("let u = \"https://x\"; // note"), (21, 0));
+        assert_eq!(read_line("a // b"), (2, 0));
+        assert_eq!(read_line(r#"let q = "a \" // not a comment"; x"#).0, 34);
+        assert_eq!(read_line("let c = '\"'; // tail"), (13, 0));
+        assert_eq!(read_line("fn f() { let s = \"}\"; {"), (23, 2));
+        let source = "let url = \"https://x\"; let _ = Gate::Refused;\n";
+        let gates = closed_gates("t.rs", source, &GateFilter::AllMatches);
+        assert_eq!(gates.len(), 1, "{gates:?}");
     }
 
     #[test]

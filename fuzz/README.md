@@ -344,8 +344,13 @@ and only the corpus and artifact directories bound read-write. Consequences:
   private per-execution directory, its `root/` is the file-transfer home and is
   checked to be so before anything runs (`set_file_transfer_home` falls back to
   the real home for a path it cannot use, so the check is the guard), every
-  symbolic link points inside the directory, and a receive is approved only
-  when every path it carries is inside it. The sandbox is the second line:
+  symbolic link the fixture makes points inside the directory, and every name
+  the harness can send (a file name, a link target, a receive path) leads
+  inside it too, except one receive path that does not exist and is only ever
+  read; a receive is approved only when every path it carries is inside it.
+  One execution in sixteen also builds a large fixture (a sparse 32 MiB file
+  and a directory of 1,200 entries), so the work and listing bounds can be
+  exceeded. The sandbox is the second line:
   the target exists to find a confinement bug, and a confinement bug is a
   write outside the fixture. Fuzzing it must use the default sandbox: pass
   `--sandbox none` only in a disposable environment. The required CI replay

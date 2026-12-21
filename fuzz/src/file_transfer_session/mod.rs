@@ -67,7 +67,8 @@
 //!   a link target, a password, a session id or the fixture's path.
 //! - A pump writes at most `MAX_PACED_BYTES_PER_PUMP` plus one packet.
 //! - The work a pump or a command does is within the handler's documented
-//!   bound for the live sessions (`oracles::WORK_PER_SESSION`): measured
+//!   bound for the live sessions (`oracles::WORK_PER_PUMP` and
+//!   `WORK_PER_COMMAND`): measured
 //!   around every feed as well as every pump, since a command that carries a
 //!   packet also runs the entry pump.
 //!
@@ -79,7 +80,7 @@ mod ops;
 mod oracles;
 mod session;
 
-pub use fixture::Fixture;
+pub use fixture::{Fixture, FixtureScale};
 pub use ops::{HostPassword, LogCapture, Op, decode_input};
 pub use oracles::OracleFailure;
 pub use session::Session;

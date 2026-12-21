@@ -5,13 +5,15 @@
 
 //! The session: a headless emulator, a fake GUI and a fixture around it.
 
-use super::fixture::{Fixture, Snapshot};
+use super::fixture::{Fixture, FixtureScale, HUGE_LEN, Snapshot};
 use super::ops::{
     Answer, Bypass, DATA_MARKER, Ending, FileSpec, HostPassword, ID_PREFIX, Kind, LINK_MARKER,
     LinkForm, LogCapture, Method, Op, PASSWORD, Payload, Squeeze, Tick, WRONG_PASSWORD,
     WriterDrain, receive_name, send_name,
 };
-use super::oracles::{Direction, Ledger, OracleFailure, Owed, SessionRecord, break_spellings};
+use super::oracles::{
+    Direction, Ledger, OracleFailure, Owed, SessionRecord, WindowKind, break_spellings,
+};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use freminal_common::base64;
@@ -32,12 +34,19 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::{Cursor, Write as _};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Pumps the settle loop runs before it gives up.
 const LOOP_LIMIT: usize = 20_000;
+
+/// How many times one execution may use the huge file: one `file` command that
+/// names it, or one delta or signature of it, each costs up to a few seconds
+/// under the sanitizer, and an input of forty such operations would pass the
+/// fuzzer's per-input timeout and be reported as a hang that is not one. A use
+/// past the budget is made of `big.bin` instead.
+const HUGE_USES_PER_RUN: usize = 2;
 
 /// Pumps one operation runs at most; the rest are left for later operations
 /// and the settle loop, which keeps an execution cheap.
@@ -70,6 +79,8 @@ pub struct Session {
     pending: Vec<Pending>,
     writer: WriterDrain,
     password: HostPassword,
+    scale: FixtureScale,
+    huge_uses: usize,
     fids: HashSet<(usize, u8)>,
     skew: Duration,
     advanced: bool,
@@ -81,8 +92,8 @@ impl Session {
     /// cannot be made or the handler's home is not that fixture, in which case
     /// the input is skipped.
     #[must_use]
-    pub fn new(password: HostPassword) -> Option<Self> {
-        let fixture = Fixture::create()?;
+    pub fn new(password: HostPassword, scale: FixtureScale) -> Option<Self> {
+        let fixture = Fixture::create(scale)?;
         let (mut emulator, write_rx) = TerminalEmulator::new_headless(None);
         let queued = Arc::new(AtomicUsize::new(0));
         let handler = &mut emulator.internal.handler;
@@ -106,6 +117,8 @@ impl Session {
             pending: Vec::new(),
             writer: WriterDrain::Draining,
             password,
+            scale,
+            huge_uses: 0,
             fids: HashSet::new(),
             skew: Duration::ZERO,
             advanced: false,
@@ -208,12 +221,13 @@ impl Session {
         self.ledger.verify()
     }
 
-    /// The largest work to bound ratio and pump bytes to bound ratio seen, in
-    /// parts per thousand, and the total bytes of work done.
+    /// The largest work, listing and pump-bytes ratios to their bounds seen,
+    /// in parts per thousand, and the total bytes of work done.
     #[must_use]
-    pub const fn headroom(&self) -> (u64, u64, u64) {
+    pub const fn headroom(&self) -> (u64, u64, u64, u64) {
         (
             self.ledger.worst_work_permille,
+            self.ledger.worst_listing_permille,
             self.ledger.worst_pump_permille,
             self.ledger.work_total,
         )
@@ -309,6 +323,7 @@ impl Session {
             work_after - work,
             steps_after - steps,
             live.max(live_after),
+            WindowKind::Pump,
         );
         self.ledger.note_live(live_after);
         if counted {
@@ -341,6 +356,7 @@ impl Session {
             work_after - work,
             steps_after - steps,
             live.max(live_after),
+            WindowKind::Command,
         );
         self.ledger.note_live(live_after);
         self.harvest(owner);
@@ -530,10 +546,13 @@ impl Session {
         {
             self.mark_ambiguous(index);
         }
-        let text = match direction {
+        let mut text = match direction {
             Direction::Send => send_name(&self.fixture, name),
             Direction::Receive => receive_name(&self.fixture, name),
         };
+        if text.ends_with("huge.bin") && !self.spend_huge() {
+            text = text.replace("huge.bin", "big.bin");
+        }
         let mut body = format!(
             "ac=file;id={id};fid=f{};n={}",
             fid % 6,
@@ -601,7 +620,16 @@ impl Session {
         }
     }
 
-    fn payload_bytes(&self, payload: &Payload) -> Vec<u8> {
+    /// Use the huge file once, if the budget allows.
+    const fn spend_huge(&mut self) -> bool {
+        let allowed = self.huge_uses < HUGE_USES_PER_RUN;
+        if allowed {
+            self.huge_uses += 1;
+        }
+        allowed
+    }
+
+    fn payload_bytes(&mut self, payload: &Payload) -> Vec<u8> {
         match payload {
             Payload::Text(len) => {
                 let mut bytes = DATA_MARKER.as_bytes().to_vec();
@@ -613,10 +641,20 @@ impl Session {
                 edit_at,
                 edit_len,
                 repeat,
-            } => delta_against(self.fixture.big(), *edit_at, *edit_len, *repeat)
-                .unwrap_or_else(|| DATA_MARKER.as_bytes().to_vec()),
-            Payload::Signature(block) => signature_of(self.fixture.big(), *block)
-                .unwrap_or_else(|| DATA_MARKER.as_bytes().to_vec()),
+            } => if self.scale == FixtureScale::Large && *repeat >= 128 && self.spend_huge() {
+                huge_delta().map(<[u8]>::to_vec)
+            } else {
+                delta_against(self.fixture.big(), *edit_at, *edit_len, *repeat)
+            }
+            .unwrap_or_else(|| DATA_MARKER.as_bytes().to_vec()),
+            Payload::Signature(block) => {
+                if self.scale == FixtureScale::Large && *block >= 128 && self.spend_huge() {
+                    huge_signature().map(<[u8]>::to_vec)
+                } else {
+                    signature_of(self.fixture.big(), *block)
+                }
+                .unwrap_or_else(|| DATA_MARKER.as_bytes().to_vec())
+            }
             Payload::Garbage(bytes) => bytes.clone(),
         }
     }
@@ -751,6 +789,28 @@ fn deflate(bytes: &[u8], corrupt: bool) -> Vec<u8> {
     out
 }
 
+/// The contents of `huge.bin`: zeros.
+fn huge_content() -> Vec<u8> {
+    vec![0; usize::try_from(HUGE_LEN).unwrap_or(0)]
+}
+
+/// The signature of `huge.bin`, built once per process: it costs more than a
+/// whole ordinary execution.
+fn huge_signature() -> Option<&'static [u8]> {
+    static CACHE: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| signature_of(&huge_content(), 0))
+        .as_deref()
+}
+
+/// The delta that copies the whole of `huge.bin`, built once per process.
+fn huge_delta() -> Option<&'static [u8]> {
+    static CACHE: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| delta_against(&huge_content(), 0, 0, 0))
+        .as_deref()
+}
+
 fn signature_of(old: &[u8], block: u8) -> Option<Vec<u8>> {
     let size = u64::try_from(old.len()).ok()?;
     let block_size = match block % 4 {
@@ -804,7 +864,7 @@ mod tests {
     use super::*;
 
     /// Every seed file, with the operation family it exists for.
-    const SEED_FAMILIES: [(&str, &str); 29] = [
+    const SEED_FAMILIES: [(&str, &str); 32] = [
         ("bypass_correct_and_wrong_password", "StartSend"),
         ("bypass_receive", "StartReceive"),
         ("cancel_before_consent", "Cancel"),
@@ -813,6 +873,9 @@ mod tests {
         ("child_exit_mid_transfer", "ChildExit"),
         ("duplicate_session_and_file_ids", "StartDuplicate"),
         ("idle_expiry_by_the_injected_clock", "Advance"),
+        ("large_receive_listing_of_many_entries", "StartReceive"),
+        ("large_receive_signature_of_the_huge_file", "Data"),
+        ("large_send_delta_against_the_huge_file", "Data"),
         ("many_sessions_past_the_cap", "StartSend"),
         ("not_asked_and_stale_answers", "AnswerConsent"),
         ("quiet_levels", "StartSend"),
@@ -874,14 +937,15 @@ mod tests {
     }
 
     fn run(ops: &[Op]) -> Session {
-        let mut session = Session::new(HostPassword::Set).expect("a session");
+        let mut session = Session::new(HostPassword::Set, FixtureScale::Small).expect("a session");
         session.run(ops, LogCapture::Captured);
         session
     }
 
     #[test]
     fn the_handlers_home_is_the_fixture_before_anything_runs() {
-        let session = Session::new(HostPassword::Unset).expect("the home is the fixture");
+        let session = Session::new(HostPassword::Unset, FixtureScale::Small)
+            .expect("the home is the fixture");
         assert!(session.fixture().root().is_dir());
         assert_eq!(session.ledger().sessions.len(), 0);
     }
@@ -932,7 +996,8 @@ mod tests {
     #[test]
     fn a_write_through_a_link_that_leaves_root_is_found_if_it_happens() {
         // The oracle half: a file written by hand into `outside/` is reported.
-        let mut session = Session::new(HostPassword::Unset).expect("a session");
+        let mut session =
+            Session::new(HostPassword::Unset, FixtureScale::Small).expect("a session");
         session.run(&[], LogCapture::Skipped);
         assert_eq!(session.verify(), Ok(()));
         std::fs::write(session.fixture().outside().join("planted"), b"x").expect("write");
@@ -964,7 +1029,7 @@ mod tests {
 
     #[test]
     fn the_work_counter_moves_for_a_delta_and_stays_within_its_bound() {
-        let (work, _, _) = {
+        let (work, _, _, _) = {
             let ops = [
                 Op::StartSend {
                     quiet: 0,
@@ -1019,7 +1084,7 @@ mod tests {
     fn deflate_and_the_delta_builders_produce_something() {
         assert!(deflate(b"abcabcabc", false).len() > 4);
         assert_ne!(deflate(b"abcabcabc", true), deflate(b"abcabcabc", false));
-        let fixture = Fixture::create().expect("a fixture");
+        let fixture = Fixture::create(FixtureScale::Small).expect("a fixture");
         assert!(signature_of(fixture.big(), 0).is_some());
         assert!(delta_against(fixture.big(), 10, 5, 4).is_some());
     }
@@ -1040,14 +1105,14 @@ mod tests {
         assert_eq!(on_disk, listed, "the seed directory and the table agree");
         for (name, wanted) in SEED_FAMILIES {
             let bytes = std::fs::read(seeds_dir().join(name)).unwrap_or_default();
-            let (logs, password, ops) = decode_input(&bytes);
+            let (logs, password, scale, ops) = decode_input(&bytes);
             assert_eq!(logs, LogCapture::Captured, "{name} checks the logs");
             assert!(
                 ops.iter().any(|op| family(op) == wanted),
                 "{name} has no {wanted} operation: {:?}",
                 ops.iter().map(family).collect::<Vec<_>>()
             );
-            let mut session = Session::new(password).expect("a session");
+            let mut session = Session::new(password, scale).expect("a session");
             session.run(&ops, logs);
             assert_eq!(session.verify(), Ok(()), "seed {name}");
         }
@@ -1059,11 +1124,11 @@ mod tests {
         let mut work = 0;
         for (name, _) in SEED_FAMILIES {
             let bytes = std::fs::read(seeds_dir().join(name)).unwrap_or_default();
-            let (logs, password, ops) = decode_input(&bytes);
+            let (logs, password, scale, ops) = decode_input(&bytes);
             seen.extend(ops.iter().map(family));
-            let mut session = Session::new(password).expect("a session");
+            let mut session = Session::new(password, scale).expect("a session");
             session.run(&ops, logs);
-            work += session.headroom().2;
+            work += session.headroom().3;
         }
         for wanted in FAMILIES {
             assert!(seen.contains(wanted), "no seed has a {wanted} operation");
@@ -1082,12 +1147,152 @@ mod tests {
             if bytes.is_empty() {
                 continue;
             }
-            let (logs, password, ops) = decode_input(&bytes);
-            let mut session = Session::new(password).expect("a session");
+            let (logs, password, scale, ops) = decode_input(&bytes);
+            let mut session = Session::new(password, scale).expect("a session");
             session.run(&ops, logs);
             assert_eq!(session.verify(), Ok(()), "{:?}", entry.file_name());
             seen += 1;
         }
         assert!(seen >= 1, "{seen} regression inputs");
+    }
+
+    /// The large seeds make the handler do what the small fixture cannot: tens
+    /// of megabytes of work in all, and a listing past one window's budget,
+    /// each within the bound only because the handler yields.
+    #[test]
+    fn the_large_seeds_do_work_a_small_fixture_cannot_and_stay_within_the_bound() {
+        let mut worst_work = 0;
+        let mut worst_listing = 0;
+        let mut total = 0;
+        for name in [
+            "large_send_delta_against_the_huge_file",
+            "large_receive_signature_of_the_huge_file",
+            "large_receive_listing_of_many_entries",
+        ] {
+            let bytes = std::fs::read(seeds_dir().join(name)).unwrap_or_default();
+            let (logs, password, scale, ops) = decode_input(&bytes);
+            assert_eq!(scale, FixtureScale::Large, "{name}");
+            let mut session = Session::new(password, scale).expect("a session");
+            session.run(&ops, logs);
+            assert_eq!(session.verify(), Ok(()), "seed {name}");
+            let (work, listing, _, done) = session.headroom();
+            assert!(work <= 1000 && listing <= 1000, "{name}: {work} {listing}");
+            worst_work = worst_work.max(work);
+            worst_listing = worst_listing.max(listing);
+            total = total.max(done);
+        }
+        assert!(
+            total >= HUGE_LEN / 2,
+            "work {total} of a {HUGE_LEN} byte file"
+        );
+        assert!(worst_work >= 100, "a window did a tenth of its bound");
+        assert!(worst_listing >= 100, "a listing used a tenth of its budget");
+    }
+
+    /// Every name a seed or regression picks leads inside the fixture, so the
+    /// required replay, which has no sandbox, can touch nothing outside it.
+    #[test]
+    fn every_name_a_seed_or_regression_picks_leads_inside_the_fixture() {
+        use super::super::ops::{leads_inside, receive_name, send_name};
+        let fixture = Fixture::create(FixtureScale::Large).expect("a fixture");
+        let mut inputs = 0;
+        for dir in [
+            seeds_dir(),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("regressions")
+                .join("file_transfer_session"),
+        ] {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let bytes = std::fs::read(entry.path()).unwrap_or_default();
+                if bytes.is_empty() {
+                    continue;
+                }
+                inputs += 1;
+                let (_, _, _, ops) = decode_input(&bytes);
+                for op in &ops {
+                    let mut sends: Vec<u8> = Vec::new();
+                    let mut receives: Vec<u8> = Vec::new();
+                    match op {
+                        Op::File { name, .. } => {
+                            sends.push(*name);
+                            receives.push(*name);
+                        }
+                        Op::StartReceive { paths, .. } => receives.extend(paths),
+                        Op::Data {
+                            payload: Payload::Link(LinkForm::Path(name)),
+                            ..
+                        } => sends.push(*name),
+                        _ => {}
+                    }
+                    for index in sends {
+                        let name = send_name(&fixture, index);
+                        assert!(leads_inside(&fixture, &name), "{:?}: {name}", entry.path());
+                    }
+                    for index in receives {
+                        let name = receive_name(&fixture, index);
+                        assert!(
+                            leads_inside(&fixture, &name)
+                                || name.starts_with("/nonexistent-freminal-fuzz"),
+                            "{:?}: {name}",
+                            entry.path()
+                        );
+                    }
+                }
+            }
+        }
+        assert!(inputs >= 30, "{inputs} inputs");
+    }
+
+    /// An input that uses the huge file in every operation cannot make an
+    /// execution slow enough to look like a hang to the fuzzer: only the first
+    /// uses are of the huge file.
+    #[test]
+    fn the_huge_file_is_used_at_most_a_few_times_in_one_execution() {
+        let spec = FileSpec {
+            kind: Kind::Regular,
+            method: Method::Rsync,
+            squeeze: Squeeze::Plain,
+            permissions: None,
+            mtime: None,
+        };
+        let mut ops = vec![
+            Op::StartSend {
+                quiet: 0,
+                bypass: Bypass::Absent,
+            },
+            Op::AnswerConsent {
+                which: 0,
+                answer: Answer::Allowed,
+            },
+        ];
+        for fid in 0..5 {
+            ops.push(Op::File {
+                session: 0,
+                fid,
+                name: 28,
+                spec,
+            });
+            ops.push(Op::Data {
+                session: 0,
+                fid,
+                payload: Payload::Delta {
+                    edit_at: 0,
+                    edit_len: 0,
+                    repeat: 128,
+                },
+                squeeze: Squeeze::Plain,
+                packet: 4096,
+                ending: Ending::Closed,
+            });
+        }
+        let mut session =
+            Session::new(HostPassword::Unset, FixtureScale::Large).expect("a session");
+        session.run(&ops, LogCapture::Skipped);
+        assert_eq!(session.verify(), Ok(()));
+        let (_, _, _, work) = session.headroom();
+        assert!(work >= HUGE_LEN, "the huge file was used: {work}");
+        // One delta of the huge file counts about twice its size (read, then
+        // written); five would be ten times.
+        assert!(work <= 3 * HUGE_LEN, "{work} bytes of work");
     }
 }

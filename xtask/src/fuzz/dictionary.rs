@@ -23,9 +23,9 @@ const DICT_DIR: [&str; 2] = ["fuzz", "dict"];
 /// the parser alone. A mapping (rather than a copy named after each target)
 /// keeps a single file to maintain. The parser, config and layout targets each
 /// have a dictionary of their own keys; `terminal_state_host_media` builds its
-/// escape sequences itself, and the structured `kitty_clipboard_session`
-/// target decodes its input into operations, so a dictionary would never reach
-/// either.
+/// escape sequences itself, and the structured `kitty_clipboard_session`,
+/// `multicell_ops` and `file_transfer_session` targets decode their input into
+/// operations, so a dictionary would never reach any of them.
 pub(super) fn dictionary_file_name(target: &str) -> Option<&'static str> {
     match target {
         "ansi_parser" | "terminal_state" => Some("ansi.dict"),
@@ -90,6 +90,8 @@ mod tests {
             "gui_reply",
             "terminal_state_host_media",
             "kitty_clipboard_session",
+            "multicell_ops",
+            "file_transfer_session",
             "no_such_target",
         ] {
             assert_eq!(dictionary_file_name(target), None, "{target}");

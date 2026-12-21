@@ -66,8 +66,9 @@ assert it after every step, not only at the end:
   unit test misses accumulation. If the counter is not observable, ask for it; do not
   substitute a timer.
 
-Oracles live in `fuzz/src/<target>.rs` with unit tests that fail on a hand-made violation, so
-`fuzz-replay` (which tests the fuzz crate) proves the oracle can fire.
+Oracles live in `fuzz/src/<target>.rs` or a `fuzz/src/<target>/` directory with unit tests
+that fail on a hand-made violation, so `fuzz-replay` (which tests the fuzz crate) proves the
+oracle can fire.
 
 ## 4. Which kind of target
 
@@ -101,9 +102,10 @@ problem worth fixing before it gets nightly minutes.
 ## 6. Filesystem targets are hermetic or sandboxed
 
 A target that can create, read or delete files works inside a throwaway per-iteration root (and
-HOME, if the code reads it) under the process temp directory, names only entries it created,
-and never touches a real path. Prefer hermetic by construction, so it is safe under
-`--sandbox none` in the required CI replay; otherwise it must be listed as sandbox-mandatory in
+HOME, if the code reads it) under the process temp directory, and names only paths inside it:
+every name it can send stays inside that root, and the only outside name allowed is a
+non-existent prefix that is read and never created. Prefer hermetic by construction, so it is
+safe under `--sandbox none` in the required CI replay; otherwise it must be listed as sandbox-mandatory in
 `fuzz/README.md` like `terminal_state`. Never forward raw stream bytes to a filesystem path
 argument in an unsandboxed target.
 

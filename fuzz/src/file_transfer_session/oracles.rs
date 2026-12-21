@@ -17,8 +17,17 @@ use std::collections::{HashMap, HashSet};
 /// One mebibyte.
 const MIB: u64 = 1024 * 1024;
 
-/// The work one live session's jobs may do in one measured window: a call to
-/// the pump, or a command the handler acts on.
+/// What one measured window is: a call to the pump, or a command the handler
+/// acts on, which also runs the first step of the entry pump.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowKind {
+    /// One call to the pump: one step per live session.
+    Pump,
+    /// One command: up to two steps per live session.
+    Command,
+}
+
+/// The work one live session's jobs may do in one pump.
 ///
 /// The bound the handler documents at `file_transfer_work_done` is, per live
 /// session and per pump:
@@ -29,20 +38,26 @@ const MIB: u64 = 1024 * 1024;
 ///   bounded by the pump's output (`MAX_PACED_BYTES_PER_PUMP`) plus a chunk;
 /// - receive, signature: 2 MiB;
 /// - send, applying a delta packet: one step copies at most `MAX_COPY_PER_FEED`
-///   (1 MiB) plus one block (1 MiB) and writes the held packet's literals, at
+///   (1 MiB) plus one block (1 MiB), and writes the held packet's literals, at
 ///   most about 4 MiB once inflated (the literals are written once, in
-///   whichever steps).
+///   whichever steps): 6 MiB.
 ///
-/// A window that is a command (not a pump) also runs the first step of the
-/// entry pump, so it can hold two steps: `2 * 3 MiB` for a receive session,
-/// `2 * 2 MiB + 4 MiB` for a send session. The larger, 8 MiB, is the bound
-/// here, plus 4 KiB of slack for the byte the delta bound adds and one chunk.
-pub const WORK_PER_SESSION: u64 = 8 * MIB + 8192;
+/// The send figure is the larger, so it is the bound for any live session (the
+/// handler reports one session count, not one per direction), plus 8 KiB of
+/// slack for the byte the delta bound adds and one chunk.
+pub const WORK_PER_PUMP: u64 = 6 * MIB + 8192;
 
-/// The filesystem calls one live session's listing may make in one measured
-/// window: 512 per time its source is asked for a chunk (`FT_LISTING_STEPS_PER_PUMP`),
-/// twice for a command that also runs the entry pump.
-pub const LISTING_STEPS_PER_SESSION: u64 = 2 * 512;
+/// The work one live session's jobs may do in one command: the command runs the
+/// first step of the entry pump, so a send session can hold two steps,
+/// `2 * 2 MiB + 4 MiB`, and a receive session `2 * 3 MiB`.
+pub const WORK_PER_COMMAND: u64 = 8 * MIB + 8192;
+
+/// The filesystem calls one live session's listing may make in one pump: 512
+/// per time its source is asked for a chunk (`FT_LISTING_STEPS_PER_PUMP`).
+pub const LISTING_STEPS_PER_PUMP: u64 = 512;
+
+/// The same for one command, which also runs the entry pump.
+pub const LISTING_STEPS_PER_COMMAND: u64 = 2 * 512;
 
 /// One packet's room beyond the pump's byte bound: a data packet is at most
 /// 4096 bytes of data, and a listing entry carries a path of up to 4096 bytes
@@ -274,6 +289,8 @@ pub struct Ledger {
     pub noted: Vec<OracleFailure>,
     /// The largest ratio of work to bound seen, in parts per thousand.
     pub worst_work_permille: u64,
+    /// The largest listing steps to bound ratio, in parts per thousand.
+    pub worst_listing_permille: u64,
     /// The largest ratio of a pump's bytes to its bound, in parts per thousand.
     pub worst_pump_permille: u64,
     /// Total bytes of work done.
@@ -473,14 +490,28 @@ impl Ledger {
     }
 
     /// Note the work one window did, with `live` sessions.
-    pub fn note_window(&mut self, op: usize, work: u64, listing: u64, live: usize) {
+    pub fn note_window(
+        &mut self,
+        op: usize,
+        work: u64,
+        listing: u64,
+        live: usize,
+        kind: WindowKind,
+    ) {
         let live = u64::try_from(live).unwrap_or(u64::MAX).max(1);
-        let work_limit = live.saturating_mul(WORK_PER_SESSION);
-        let listing_limit = live.saturating_mul(LISTING_STEPS_PER_SESSION);
+        let (work_each, listing_each) = match kind {
+            WindowKind::Pump => (WORK_PER_PUMP, LISTING_STEPS_PER_PUMP),
+            WindowKind::Command => (WORK_PER_COMMAND, LISTING_STEPS_PER_COMMAND),
+        };
+        let work_limit = live.saturating_mul(work_each);
+        let listing_limit = live.saturating_mul(listing_each);
         self.work_total = self.work_total.saturating_add(work);
         self.worst_work_permille = self
             .worst_work_permille
             .max(work.saturating_mul(1000) / work_limit.max(1));
+        self.worst_listing_permille = self
+            .worst_listing_permille
+            .max(listing.saturating_mul(1000) / listing_limit.max(1));
         if work > work_limit {
             self.noted.push(OracleFailure::Work {
                 op,
@@ -825,29 +856,84 @@ mod tests {
         assert_eq!(clean.verify(), Ok(()));
     }
 
+    /// A job that never yields on the large fixture does the whole file in one
+    /// window, and a listing that never yields makes a call for every entry:
+    /// both are over the bound, in a pump and in a command. This is what the
+    /// large fixture is for; with the small one nothing could reach a bound.
+    #[test]
+    fn a_missing_yield_on_the_large_fixture_is_reported() {
+        use super::super::fixture::{HUGE_LEN, MANY_ENTRIES};
+        let entries = u64::try_from(MANY_ENTRIES).expect("a count");
+        for kind in [WindowKind::Pump, WindowKind::Command] {
+            let mut ledger = Ledger::new();
+            ledger.quiescent = true;
+            ledger.note_window(1, HUGE_LEN, entries, 1, kind);
+            assert!(
+                ledger
+                    .noted
+                    .iter()
+                    .any(|failure| matches!(failure, OracleFailure::Work { .. })),
+                "{kind:?}: the whole huge file in one window"
+            );
+            assert!(
+                ledger
+                    .noted
+                    .iter()
+                    .any(|failure| matches!(failure, OracleFailure::ListingSteps { .. })),
+                "{kind:?}: a call for every entry in one window"
+            );
+        }
+        // Even three live sessions together could not do the whole file in one
+        // window, so the bound does not hide it behind the session count.
+        const { assert!(HUGE_LEN > 3 * WORK_PER_COMMAND) };
+        assert!(entries > LISTING_STEPS_PER_COMMAND);
+    }
+
     #[test]
     fn work_listing_pump_and_cap_bounds_are_enforced() {
         let mut ledger = Ledger::new();
-        ledger.note_window(1, WORK_PER_SESSION, LISTING_STEPS_PER_SESSION, 1);
-        ledger.note_window(2, 2 * WORK_PER_SESSION, 0, 2);
+        ledger.note_window(
+            1,
+            WORK_PER_COMMAND,
+            LISTING_STEPS_PER_COMMAND,
+            1,
+            WindowKind::Command,
+        );
+        ledger.note_window(2, 2 * WORK_PER_PUMP, 0, 2, WindowKind::Pump);
         ledger.note_pump_bytes(MAX_PACED_BYTES_PER_PUMP + PACKET_ROOM);
         ledger.note_live(2 * MAX_FT_SESSIONS_PER_DIRECTION);
         ledger.quiescent = true;
         assert_eq!(ledger.verify(), Ok(()));
         assert_eq!(ledger.worst_work_permille, 1000);
 
-        ledger.note_window(3, WORK_PER_SESSION + 1, 0, 1);
+        ledger.note_window(3, WORK_PER_COMMAND + 1, 0, 1, WindowKind::Command);
         assert!(matches!(
             ledger.verify(),
             Err(OracleFailure::Work { op: 3, .. })
         ));
 
+        // A pump holds one step, so a figure fine for a command is too much.
         let mut ledger = Ledger::new();
         ledger.quiescent = true;
-        ledger.note_window(4, 0, LISTING_STEPS_PER_SESSION + 1, 1);
+        ledger.note_window(5, WORK_PER_PUMP + 1, 0, 1, WindowKind::Pump);
+        assert!(matches!(
+            ledger.verify(),
+            Err(OracleFailure::Work { op: 5, .. })
+        ));
+
+        let mut ledger = Ledger::new();
+        ledger.quiescent = true;
+        ledger.note_window(4, 0, LISTING_STEPS_PER_COMMAND + 1, 1, WindowKind::Command);
         assert!(matches!(
             ledger.verify(),
             Err(OracleFailure::ListingSteps { op: 4, .. })
+        ));
+        let mut ledger = Ledger::new();
+        ledger.quiescent = true;
+        ledger.note_window(6, 0, LISTING_STEPS_PER_PUMP + 1, 1, WindowKind::Pump);
+        assert!(matches!(
+            ledger.verify(),
+            Err(OracleFailure::ListingSteps { op: 6, .. })
         ));
 
         let mut ledger = Ledger::new();

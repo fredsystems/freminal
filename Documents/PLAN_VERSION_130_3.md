@@ -8277,6 +8277,39 @@ dictionary, so the 5113 tokens land here rather than in 195.14.
 A `reviewer` pass over the branch diff against this section. Every finding is fixed or becomes
 a `195.CN` entry.
 
+- **Done (2026-12-20).** `reviewer` over `8c39d9de...HEAD` against this section: no blocking
+  finding; every verification passed in its own run. Findings and dispositions, all fixed in this
+  task:
+  - **R1** (should-fix): `multicell_ops` excused any block with a remnant's size and text. Now
+    keyed by size, text and left column (vertical scrolls keep the column; reflow clears the
+    set); a same-signature block elsewhere is held to whole. Accepted limit, stated in the
+    source: a fresh block matching all three is still excused, since rows have no identity the
+    oracle can read. `e46987b7`.
+  - **R2** (should-fix): the work and listing oracles of `file_transfer_session` could not fire
+    on a 70 KB fixture. A large-fixture mode (high nibble of byte 0 = `0xF`): a 32 MiB sparse
+    `huge.bin` and a `many/` directory of 1,200 entries; per-window bounds (pump 6 MiB + 8 KiB
+    and 512 listing steps per live session, command 8 MiB + 8 KiB and 1,024); a test that a
+    missing yield is reported; three large seeds using 18–100% of the bounds; the huge file is
+    used at most twice per execution so no input passes libFuzzer's timeout.
+  - **R3** (should-fix): the send vocabulary named `/etc/freminal-fuzz-x` and
+    `/freminal-fuzz-x`, and `path:` targets came from it. Both replaced by absolute names under
+    the fixture outside `root/`, which the unchanged-outside oracle guards; tests that every
+    vocabulary name and every name a seed or regression picks stays inside the fixture (the
+    required replay runs unsandboxed); wording corrected.
+  - **R4** (should-fix) and **R13** (nit): `fuzz-audit` stopped at the first `#[cfg(test)]` and
+    treated `//` in a string as a comment. Now it skips only a `#[cfg(test)]` module
+    (brace-tracked) and strips comments outside string literals; three tests. Same five gates.
+  - **R5, R6, R7, R8, R9** (nits): fragment overlap removed; DECSLRM description rewrapped;
+    `terminal_state.rs` doc rewrapped; skill wording on module layout and hermetic names;
+    dictionary doc and test name all three structured targets.
+  - **R10** (nit): the counted column shift clamps its count (overflow test). **R14** (nit): DCH
+    and ICH delete placements over the whole glyph their row operation touches (two tests).
+  - **R11, R12** (nits): this section's questions and entries sorted; 196 added to the v0.13.4
+    row of `PLAN_VERSION_130.md`. `24710d25`.
+  - Final `file_transfer_session` 300 s run after R2/R3: 11,985 execs, 39 exec/s (small inputs
+    164–175 exec/s, large 0.4–34), cov 11,486 → 11,682, ft 47,516 → 48,577, no finding; host
+    check clean.
+
 ### Task 195 questions for the orchestrator
 
 - **195.Q1 — Work counter for file transfer.** The bounded-work oracle the task asks for needs

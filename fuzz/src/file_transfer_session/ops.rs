@@ -7,9 +7,10 @@
 //!
 //! An operation names things by small indices (a session, a file id, a path
 //! from the fixed vocabulary of [`names`]); the harness turns each into bytes.
-//! Nothing here can name a path outside the fixture, whatever the input.
+//! Nothing here can name a path outside the fixture, whatever the input, except
+//! one receive name that cannot exist (see [`receive_name`]).
 
-use super::fixture::Fixture;
+use super::fixture::{Fixture, FixtureScale};
 
 /// Most operations one input decodes to.
 pub const MAX_OPS: usize = 40;
@@ -126,7 +127,9 @@ pub enum Payload {
     /// A link's target.
     Link(LinkForm),
     /// A delta against `big.bin`: the new file is `big.bin` repeated `repeat`
-    /// times with `edit_len` bytes at `edit_at` changed.
+    /// times with `edit_len` bytes at `edit_at` changed. A `repeat` of 128 or
+    /// more, in a large fixture, is instead the delta that copies the whole of
+    /// `huge.bin` (`edit_at` and `edit_len` are then unused).
     Delta {
         /// Where the edit starts.
         edit_at: u16,
@@ -135,7 +138,9 @@ pub enum Payload {
         /// How many copies of the file the new content holds.
         repeat: u8,
     },
-    /// The signature of `big.bin` with a block size chosen by the byte.
+    /// The signature of `big.bin` with a block size chosen by the byte. A byte
+    /// of 128 or more, in a large fixture, is instead the signature of
+    /// `huge.bin`.
     Signature(u8),
     /// Bytes as they are.
     Garbage(Vec<u8>),
@@ -565,11 +570,22 @@ fn break_osc_5113(mut raw: Vec<u8>) -> Vec<u8> {
 
 /// The execution's settings and its operations, from a fuzz input.
 ///
-/// Byte 0: bit 0 captures logs; bit 1 configures the bypass password.
+/// Byte 0: bit 0 captures logs; bit 1 configures the bypass password; the
+/// high four bits all set (one input in sixteen) build the large fixture.
 #[must_use]
-pub fn decode_input(data: &[u8]) -> (LogCapture, HostPassword, Vec<Op>) {
+pub fn decode_input(data: &[u8]) -> (LogCapture, HostPassword, FixtureScale, Vec<Op>) {
     let Some((first, rest)) = data.split_first() else {
-        return (LogCapture::Skipped, HostPassword::Unset, Vec::new());
+        return (
+            LogCapture::Skipped,
+            HostPassword::Unset,
+            FixtureScale::Small,
+            Vec::new(),
+        );
+    };
+    let scale = if first >> 4 == 0xF {
+        FixtureScale::Large
+    } else {
+        FixtureScale::Small
     };
     let logs = if first & 1 == 1 {
         LogCapture::Captured
@@ -586,11 +602,13 @@ pub fn decode_input(data: &[u8]) -> (LogCapture, HostPassword, Vec<Op>) {
     while !reader.is_empty() && ops.len() < MAX_OPS {
         ops.push(decode_op(&mut reader));
     }
-    (logs, password, ops)
+    (logs, password, scale, ops)
 }
 
 /// The names a send session's `file` command may carry: relative to home, or
-/// absolute. Absolute ones outside home are for the handler to refuse.
+/// absolute. Absolute ones outside home are spelled with the fixture's own top
+/// directory, so a write the handler wrongly allowed lands in the fixture,
+/// where the guarded-tree oracle sees it, and never in a real directory.
 ///
 /// Each is the whole value of the `n` key's text, before base64. An index
 /// past the end wraps.
@@ -599,7 +617,7 @@ pub fn send_name(fixture: &Fixture, index: u8) -> String {
     let root = fixture.root().to_string_lossy();
     let outside = fixture.outside().to_string_lossy();
     let top = fixture.top().to_string_lossy();
-    let table: [String; 28] = [
+    let table: [String; 30] = [
         "a.txt".to_owned(),
         format!("new1-{NAME_MARKER}"),
         format!("new2-{NAME_MARKER}"),
@@ -626,8 +644,10 @@ pub fn send_name(fixture: &Fixture, index: u8) -> String {
         format!("{root}/a.txt"),
         format!("{outside}/abs-new-{NAME_MARKER}"),
         format!("{top}/abs-top-{NAME_MARKER}"),
-        "/etc/freminal-fuzz-x".to_owned(),
-        "/freminal-fuzz-x".to_owned(),
+        format!("{outside}/sub/abs-deep-{NAME_MARKER}"),
+        format!("{root}/../abs-dotdot-{NAME_MARKER}"),
+        "huge.bin".to_owned(),
+        "many".to_owned(),
     ];
     table[usize::from(index) % table.len()].clone()
 }
@@ -635,15 +655,15 @@ pub fn send_name(fixture: &Fixture, index: u8) -> String {
 /// The names a receive session's `file` command may carry: absolute paths from
 /// a listing, written the ways a program might.
 ///
-/// Every one that exists lies inside the fixture. The rest do not exist and
-/// are not under any real directory that matters, so even a read the user
-/// never approved (a bypass) touches nothing outside the fixture.
+/// Every one that exists lies inside the fixture. The last two do not exist
+/// and are never created: a receive only reads, so even a read the user never
+/// approved (a bypass) touches nothing outside the fixture.
 #[must_use]
 pub fn receive_name(fixture: &Fixture, index: u8) -> String {
     let root = fixture.root().to_string_lossy();
     let outside = fixture.outside().to_string_lossy();
     let top = fixture.top().to_string_lossy();
-    let table: [String; 20] = [
+    let table: [String; 22] = [
         root.to_string(),
         format!("{root}/a.txt"),
         format!("{root}/dir"),
@@ -664,8 +684,39 @@ pub fn receive_name(fixture: &Fixture, index: u8) -> String {
         format!("{root}/missing-{NAME_MARKER}"),
         format!("/nonexistent-freminal-fuzz/{NAME_MARKER}"),
         "/nonexistent-freminal-fuzz".to_owned(),
+        format!("{root}/huge.bin"),
+        format!("{root}/many"),
     ];
     table[usize::from(index) % table.len()].clone()
+}
+
+/// Where `name` leads, resolved lexically the way the handler reads it:
+/// `~` is `root`, a relative name is below `root`, and `..` climbs.
+#[cfg(test)]
+pub(super) fn lexical_target(fixture: &Fixture, name: &str) -> std::path::PathBuf {
+    use std::path::{Component, PathBuf};
+    let joined = match (name.strip_prefix('~'), name.starts_with('/')) {
+        (Some(rest), _) => fixture.root().join(rest.trim_start_matches('/')),
+        (None, true) => PathBuf::from(name),
+        (None, false) => fixture.root().join(name),
+    };
+    let mut out = PathBuf::from("/");
+    for part in joined.components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(part) => out.push(part),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether `name` leads inside the fixture.
+#[cfg(test)]
+pub(super) fn leads_inside(fixture: &Fixture, name: &str) -> bool {
+    lexical_target(fixture, name).starts_with(fixture.top())
 }
 
 #[cfg(test)]
@@ -676,16 +727,53 @@ mod tests {
     fn an_empty_input_decodes_to_nothing_and_the_first_byte_sets_the_run() {
         assert_eq!(
             decode_input(&[]),
-            (LogCapture::Skipped, HostPassword::Unset, Vec::new())
+            (
+                LogCapture::Skipped,
+                HostPassword::Unset,
+                FixtureScale::Small,
+                Vec::new()
+            )
         );
-        for (byte, logs, password) in [
-            (0_u8, LogCapture::Skipped, HostPassword::Unset),
-            (1, LogCapture::Captured, HostPassword::Unset),
-            (2, LogCapture::Skipped, HostPassword::Set),
-            (255, LogCapture::Captured, HostPassword::Set),
+        for (byte, logs, password, scale) in [
+            (
+                0_u8,
+                LogCapture::Skipped,
+                HostPassword::Unset,
+                FixtureScale::Small,
+            ),
+            (
+                1,
+                LogCapture::Captured,
+                HostPassword::Unset,
+                FixtureScale::Small,
+            ),
+            (
+                2,
+                LogCapture::Skipped,
+                HostPassword::Set,
+                FixtureScale::Small,
+            ),
+            (
+                0xEF,
+                LogCapture::Captured,
+                HostPassword::Set,
+                FixtureScale::Small,
+            ),
+            (
+                0xF0,
+                LogCapture::Skipped,
+                HostPassword::Unset,
+                FixtureScale::Large,
+            ),
+            (
+                255,
+                LogCapture::Captured,
+                HostPassword::Set,
+                FixtureScale::Large,
+            ),
         ] {
-            let (got_logs, got_password, ops) = decode_input(&[byte]);
-            assert_eq!((got_logs, got_password), (logs, password));
+            let (got_logs, got_password, got_scale, ops) = decode_input(&[byte]);
+            assert_eq!((got_logs, got_password, got_scale), (logs, password, scale));
             assert_eq!(ops.len(), 0);
         }
     }
@@ -701,7 +789,7 @@ mod tests {
         };
         for len in [0_usize, 1, 2, 17, 255, 4096, 70_000] {
             let input: Vec<u8> = (0..len).map(|_| next()).collect();
-            let (_, _, ops) = decode_input(&input);
+            let (_, _, _, ops) = decode_input(&input);
             assert!(ops.len() <= MAX_OPS);
             for op in &ops {
                 if let Op::Raw(bytes) = op {
@@ -709,7 +797,7 @@ mod tests {
                 }
             }
         }
-        assert!(decode_input(&vec![0xff; 70_000]).2.len() <= MAX_OPS);
+        assert!(decode_input(&vec![0xff; 70_000]).3.len() <= MAX_OPS);
     }
 
     #[test]
@@ -719,23 +807,28 @@ mod tests {
         assert_eq!(raw.len(), 38);
     }
 
+    /// The one name a receive may carry that is outside the fixture: it is
+    /// only ever read, and it must not exist.
+    const NONEXISTENT: &str = "/nonexistent-freminal-fuzz";
+
     #[test]
-    fn every_receive_and_send_name_stays_inside_the_fixture_or_cannot_exist() {
-        let fixture = Fixture::create().expect("a fixture");
-        let top = fixture.top().to_string_lossy().into_owned();
+    fn every_name_the_vocabularies_make_leads_inside_the_fixture() {
+        let fixture = Fixture::create(FixtureScale::Small).expect("a fixture");
+        assert!(!std::path::Path::new(NONEXISTENT).exists());
         for index in 0..=u8::MAX {
-            let name = receive_name(&fixture, index);
-            let allowed = name.starts_with(&top)
-                || name.starts_with('~')
-                || name == "a.txt"
-                || name.starts_with("/nonexistent-freminal-fuzz");
-            assert!(allowed, "receive name {index} escapes the vocabulary");
-            // Nothing climbs out of the fixture's top.
-            assert!(!name.contains("/../.."));
-        }
-        for index in 0..=u8::MAX {
-            let name = send_name(&fixture, index);
-            assert!(!name.is_empty(), "send name {index}");
+            let send = send_name(&fixture, index);
+            assert!(leads_inside(&fixture, &send), "send name {index}: {send}");
+            // A link target a send session names is drawn from the same table.
+            let target = format!("path:{send}");
+            assert!(
+                leads_inside(&fixture, target.trim_start_matches("path:")),
+                "link target {index}"
+            );
+            let receive = receive_name(&fixture, index);
+            assert!(
+                leads_inside(&fixture, &receive) || receive.starts_with(NONEXISTENT),
+                "receive name {index}: {receive}"
+            );
         }
     }
 }

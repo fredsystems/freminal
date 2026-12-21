@@ -20,6 +20,7 @@
 //! allowed setting only hands the query to the GUI as a window command that
 //! this target drops, so it would reach less. Switching it means setting
 //! `ClipboardRead::Allowed` in `HOST_CAPABILITIES`.
+//!
 //! The kitty clipboard (OSC 5522) is set to ask for reads, with PRIMARY
 //! available and any MIME type carried, so the consent request, the `EBUSY`
 //! answer to a second read while one waits, the PRIMARY paths and any-MIME
@@ -135,8 +136,9 @@ const LEGACY_MARKER: u8 = 0xFF;
 
 /// The host capabilities every run uses: OSC 99 with every optional feature,
 /// kitty graphics file transmission and OSC 5113 file transfer refused (both
-/// would touch host files), OSC 52 reads denied, kitty clipboard reads asked, PRIMARY available and any MIME type carried, and the
-/// command-end input-reporting reset on, as the default config has it.
+/// would touch host files), OSC 52 reads denied, kitty clipboard reads asked,
+/// PRIMARY available and any MIME type carried, and the command-end
+/// input-reporting reset on, as the default config has it.
 const HOST_CAPABILITIES: HostCapabilities = HostCapabilities {
     osc99: Osc99Support::Supported(Osc99Features {
         activation_report: Osc99ActivationReport::Reported,

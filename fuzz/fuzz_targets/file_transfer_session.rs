@@ -44,8 +44,8 @@ use freminal_fuzz::file_transfer_session::{Session, decode_input};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let (logs, password, ops) = decode_input(data);
-    let Some(mut session) = Session::new(password) else {
+    let (logs, password, scale, ops) = decode_input(data);
+    let Some(mut session) = Session::new(password, scale) else {
         return;
     };
     session.run(&ops, logs);
