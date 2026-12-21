@@ -5187,12 +5187,16 @@ is fixed or becomes a scheduled `102.CN` entry.
   - **102.C65 — Parse messages quote the failing key's own value (R5; maintainer).** serde's
     and toml's messages quote the value that failed (``unknown variant `bogus` ``), so a password
     typed into the wrong key would be shown in the error. Only the password key's own message is
-    fixed (C62). *Scheduling:* decided by Q102.13.
+    fixed (C62). *Scheduling:* decided by Q102.13. *Closed (2026-12-20): declined* under the
+    maintainer's ruling on Q102.13.
   - **Q102.13 — Redact every value in config parse messages? (maintainer).** *Recommendation:*
     no. The quoted value is what makes the message useful, the message is shown only to the
     user locally (stderr, the log, a toast), and the password key itself never echoes. If the
     maintainer wants it, replace quoted values in the message with a fixed marker (C65, this
     task).
+    *Ruled (2026-12-20, maintainer):* no change. The quoted value is what makes a typo findable,
+    the message is shown only locally, the password key never echoes its value, and C62 already
+    dropped the source line from every parse error. C65 is closed as declined.
   - **CodeRabbit's third pass (against `d4a753b0`).** Three small items.
   - **102.C66 — The listing-caps paragraph still opens with "capped at 64 MiB".** *Fix:* say the
     budget caps the bytes charged, consistent with the worst-case sentence (C63). *Scheduling:*
