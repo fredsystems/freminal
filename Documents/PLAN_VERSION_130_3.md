@@ -5,7 +5,7 @@ analysis, reference specs and cross-milestone design decisions live in the overv
 `PLAN_VERSION_130.md`. This document holds the v0.13.3 tasks only.
 
 **Status:** Complete. Every task below has merged to `main`, and v0.13.3 is released from
-the `release/v0.13.3` branch (dated 2026-12-22). Activated on 2026-12-17 for Tasks 141, 103, 133 and 185, each its
+the `release/v0.13.3` branch (dated 2026-12-21). Activated on 2026-12-17 for Tasks 141, 103, 133 and 185, each its
 own branch and pull request against `main` (maintainer, 2026-12-17; no integration
 branch). Task 103 follows Task 141, whose `CSI 22 J` it hooks. Tasks 186 (OSC 7501), 187
 (graphics `t=s` fix) and 188 (kitty 0.51 terminal controls) were added and activated on
