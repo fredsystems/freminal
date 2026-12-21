@@ -7981,6 +7981,15 @@ dictionary, so the 5113 tokens land here rather than in 195.14.
   dictionary run still grows, and record why in the file's comments. The README target table
   lists every target.
 - **Verification:** `cargo xtask lint-markdown`; the nightly-plan parser test in `xtask`.
+- **Done (2026-12-20).** `kitty_clipboard_session` 14 minutes (it had no entry, so it would
+  have run the 10-minute default); total back to 90 (it was 99 after Task 102, 109 with that
+  default) by trimming targets that saturate or plateau: `terminal_state` 40→38,
+  `terminal_state_host_media` 12→8, `frec_parse` 8→5, `config_toml` and `layout_toml` 6→3,
+  `gui_reply` 2→1, `file_transfer_wire` 4→1, `rsync_delta` 4→2, `ansi_parser` and
+  `sixel_parse` 2→1. Each change is commented in the file, which now says a new target takes
+  its minutes from a plateaued one. `kitty_clipboard_parse` stays at 1 (no growth with its
+  dictionary). README total corrected (it said 98). There is no `xtask` test of the plan
+  file (the workflow checks names at run time); every name was checked by hand.
 
 ### 195.7 — Skill `freminal-fuzz-coverage`
 
