@@ -1,7 +1,0 @@
-kind = "added"
-area = "shell-integration"
-summary = "Programs can report the working directory with `OSC 9 ; 9 ; path`."
-details = """
-The path is validated the same way as an OSC 7 report: it must be absolute, valid UTF-8 and free
-of control characters.
-"""

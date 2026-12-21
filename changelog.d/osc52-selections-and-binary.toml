@@ -1,3 +1,0 @@
-kind = "fixed"
-area = "clipboard"
-summary = "OSC 52 now honours PRIMARY and the other selections it names, clears on empty data, keeps binary data intact, and no longer drops all-digit payloads."

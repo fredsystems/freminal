@@ -1,6 +1,0 @@
-kind = "fixed"
-area = "rendering"
-summary = "A change on screen is no longer left undrawn when the interface lays out a frame twice."
-details = """
-When the interface laid a frame out twice, only the changes seen in the second layout were redrawn, so a change seen in the first could stay off screen until something else redrew that area or the window lost focus.
-"""

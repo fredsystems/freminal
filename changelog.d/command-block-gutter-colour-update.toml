@@ -1,3 +1,0 @@
-kind = "fixed"
-area = "rendering"
-summary = "The command-block gutter colour and duration label update when a command finishes or scrolls away, instead of staying stale until the pane is redrawn."
