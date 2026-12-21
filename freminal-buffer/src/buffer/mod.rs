@@ -4364,6 +4364,7 @@ mod image_tests {
     use super::*;
     use crate::image_store::{ImageProtocol, InlineImage, next_image_id};
     use crate::placement_store::{PlacementAnchor, PlacementSelector, VirtualPolicy};
+    use freminal_common::buffer_states::cell_width::{CellWidth, WidthSource};
     use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
     use std::sync::Arc;
 
@@ -5407,6 +5408,74 @@ mod image_tests {
         assert!(buf.placements().is_empty());
     }
 
+    /// A 20x4 buffer holding `中x` with a 1x1 sixel over the glyph's head cell.
+    /// The sixel is placed first and the glyph set in afterwards, since a
+    /// placement overwrites the cells under it.
+    fn glyph_under_a_placement() -> (Buffer, u64) {
+        let mut buf = Buffer::new(20, 4);
+        buf.insert_text(&[TChar::Ascii(b' '), TChar::Ascii(b' '), TChar::Ascii(b'x')]);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 0;
+        let id = place_sixel(&mut buf, 1, 1);
+        assert!(is_placed(&buf, id));
+        let head = Cell::new(
+            TChar::from('中'),
+            FormatTag::default(),
+            CellWidth::Double,
+            WidthSource::Natural,
+        );
+        assert!(buf.rows[0].put_cell(0, head));
+        assert!(buf.rows[0].put_cell(1, Cell::wide_continuation()));
+        buf.cursor.pos.y = 0;
+        (buf, id)
+    }
+
+    #[test]
+    fn dch_deletes_a_placement_over_a_glyph_straddling_the_right_margin() {
+        let mut buf = Buffer::new(20, 4);
+        buf.insert_text(&[TChar::Ascii(b' '); 8]);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 6;
+        // Placed first: a placement overwrites the cells under it.
+        let id = place_sixel(&mut buf, 1, 1);
+        assert!(is_placed(&buf, id));
+        // Margins on columns 2 to 5; the glyph's head is the last margin
+        // column and its filler, the cell under the placement, is outside.
+        let head = Cell::new(
+            TChar::from('中'),
+            FormatTag::default(),
+            CellWidth::Double,
+            WidthSource::Natural,
+        );
+        assert!(buf.rows[0].put_cell(5, head));
+        assert!(buf.rows[0].put_cell(6, Cell::wide_continuation()));
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(3, 6);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 2;
+        buf.delete_chars(1);
+        assert!(
+            !is_placed(&buf, id),
+            "the blanked filler loses its placement"
+        );
+    }
+
+    #[test]
+    fn dch_on_a_filler_deletes_a_placement_over_its_head() {
+        let (mut buf, id) = glyph_under_a_placement();
+        buf.cursor.pos.x = 1;
+        buf.delete_chars(1);
+        assert!(!is_placed(&buf, id), "the head goes with the glyph");
+    }
+
+    #[test]
+    fn ich_on_a_filler_deletes_a_placement_over_its_head() {
+        let (mut buf, id) = glyph_under_a_placement();
+        buf.cursor.pos.x = 1;
+        buf.insert_spaces(1);
+        assert!(!is_placed(&buf, id), "the glyph moves right whole");
+    }
+
     #[test]
     fn erase_line_deletes_the_whole_placement() {
         let mut buf = Buffer::new(20, 10);
@@ -6105,28 +6174,28 @@ mod declrmm_tests {
         assert_eq!(buf.cursor_screen_pos().x, 1);
     }
 
-    // --- erase_chars clamps to right margin ---
+    // --- erase_chars ignores the margins ---
 
     #[test]
-    fn erase_chars_clamped_to_right_margin() {
+    fn erase_chars_runs_past_the_right_margin() {
         // Fill row 0 fully with 'X' *before* enabling DECLRMM, so all 10 cols get X.
         let mut buf = buf_with_content_then_margins(0, "XXXXXXXXXX");
         // Set cursor to col=5, row=0, then erase 10 chars.
-        // With DECLRMM margins [2,7], only cols 5..=7 should be erased.
+        // With DECLRMM margins [2,7], the erase still runs to the screen edge.
         buf.set_cursor_pos(Some(5), Some(0));
         buf.erase_chars(10);
 
         let row = buf.rows()[0].cells();
-        // Cols 5, 6, 7 should be blank.
-        for col in 5..=7 {
+        // Cols 5 to 9 should be blank.
+        for col in 5..=9 {
             let cell = row.get(col);
             assert!(
                 cell.is_none_or(|c| c.tchar() == &TChar::Space),
                 "col {col} should be blank"
             );
         }
-        // Cols 8, 9 should still be 'X' (outside right margin).
-        for col in 8..=9 {
+        // Cols 2..=4, left of the cursor, are untouched.
+        for col in 2..=4 {
             assert_eq!(
                 row.get(col).map(Cell::tchar),
                 Some(&ascii('X')),
@@ -7984,8 +8053,9 @@ mod lf_ri_il_dl_tests {
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(3, 6); // 1-based → 0-based: 2..5
         // set_left_right_margins homes cursor to (0,0); move to row 1.
+        // The cursor must be inside the margins, or IL and DL do nothing.
         buf.cursor.pos.y = 1;
-        buf.cursor.pos.x = 0;
+        buf.cursor.pos.x = 2;
 
         buf.insert_lines(1);
 
@@ -8053,8 +8123,9 @@ mod lf_ri_il_dl_tests {
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(3, 7); // 1-based → 0-based: 2..6
         // set_left_right_margins homes cursor to (0,0); move to row 2.
+        // The cursor must be inside the margins, or IL and DL do nothing.
         buf.cursor.pos.y = 2;
-        buf.cursor.pos.x = 0;
+        buf.cursor.pos.x = 2;
 
         buf.insert_lines(1);
 
@@ -8187,8 +8258,9 @@ mod lf_ri_il_dl_tests {
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(3, 6); // 1-based → 0-based: 2..5
         // set_left_right_margins homes cursor to (0,0); move to row 1.
+        // The cursor must be inside the margins, or IL and DL do nothing.
         buf.cursor.pos.y = 1;
-        buf.cursor.pos.x = 0;
+        buf.cursor.pos.x = 2;
 
         buf.delete_lines(1);
 
@@ -8263,8 +8335,9 @@ mod lf_ri_il_dl_tests {
         buf.set_declrmm(Declrmm::Enabled);
         buf.set_left_right_margins(3, 7); // 1-based → 0-based: 2..6
         // set_left_right_margins homes cursor to (0,0); move to row 2.
+        // The cursor must be inside the margins, or IL and DL do nothing.
         buf.cursor.pos.y = 2;
-        buf.cursor.pos.x = 0;
+        buf.cursor.pos.x = 2;
 
         buf.delete_lines(1);
 
@@ -8368,8 +8441,9 @@ mod column_scroll_and_misc_tests {
         buf.scroll_region_left = 2;
         buf.scroll_region_right = 6;
 
-        // Cursor at row 1 (inside default scroll region)
+        // Cursor at row 1 (inside default scroll region), inside the margins.
         buf.cursor.pos.y = 1;
+        buf.cursor.pos.x = 2;
         buf.delete_lines(1);
 
         // Row 1 cols 2..6 should now have content from row 2 (was 'C')
@@ -8401,6 +8475,7 @@ mod column_scroll_and_misc_tests {
         buf.scroll_region_right = 6;
 
         buf.cursor.pos.y = 1;
+        buf.cursor.pos.x = 2;
         buf.insert_lines(1);
 
         // Row 1 cols 2..6 should be blank (new line inserted)
@@ -8560,7 +8635,7 @@ mod column_scroll_and_misc_tests {
     }
 
     #[test]
-    fn erase_chars_with_declrmm() {
+    fn erase_chars_with_declrmm_ignores_the_right_margin() {
         let mut buf = Buffer::new(10, 5);
         buf.insert_text(&t("ABCDEFGHIJ"));
         buf.set_declrmm(Declrmm::Enabled);
@@ -8569,19 +8644,19 @@ mod column_scroll_and_misc_tests {
 
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 3;
-        // Erase 10 chars — should be clamped to right margin
+        // Erase 10 chars: the erase runs on past the right margin.
         buf.erase_chars(10);
 
-        // Col 3..6 should be blank (erased, clamped to margin)
-        for col in 3..=6 {
+        // Col 3..9 should be blank (erased up to the screen edge).
+        for col in 3..=9 {
             assert_eq!(
                 cell_char(&buf, 0, col),
                 TChar::Space,
                 "col {col} should be blank"
             );
         }
-        // Col 7 should be unchanged (outside margin)
-        assert_eq!(cell_char(&buf, 0, 7), ascii('H'));
+        // Col 2, left of the cursor, is unchanged.
+        assert_eq!(cell_char(&buf, 0, 2), ascii('C'));
     }
 
     // ── scroll_region_up_n / scroll_region_down_n ──
@@ -9440,7 +9515,7 @@ mod coverage_gap_tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn ech_with_declrmm_clamps_to_right_margin() {
+    fn ech_with_declrmm_erases_past_the_right_margin() {
         let mut buf = alt_buf(10, 5);
 
         // Write text across the full width WITHOUT DECLRMM first
@@ -9461,14 +9536,14 @@ mod coverage_gap_tests {
 
         buf.cursor.pos.y = 0;
         buf.cursor.pos.x = 2;
-        // Erase 10 chars, but DECLRMM clamps to right margin (col 5)
+        // Erase 10 chars: the right margin (col 5) does not stop the erase.
         buf.erase_chars(10);
 
         // Cell at col 0 and 1 should be untouched
         assert_eq!(buf.rows[0].resolve_cell(0).tchar(), &TChar::Ascii(b'A'));
         assert_eq!(buf.rows[0].resolve_cell(1).tchar(), &TChar::Ascii(b'B'));
-        // Cell beyond right margin should be untouched
-        assert_eq!(buf.rows[0].resolve_cell(6).tchar(), &TChar::Ascii(b'G'));
+        // Cells past the right margin are erased too.
+        assert_eq!(buf.rows[0].resolve_cell(6).tchar(), &TChar::Space);
     }
 
     // -----------------------------------------------------------------------
@@ -9567,6 +9642,7 @@ mod coverage_gap_tests {
 
         // Set scroll region and trigger IL (which uses column scroll)
         buf.cursor.pos.y = 1;
+        buf.cursor.pos.x = 2;
         buf.insert_lines(1);
 
         // Row 1 should have blanks in the margin area
@@ -9927,7 +10003,7 @@ mod coverage_gap_tests {
         let mut buf = alt_buf(10, 5);
         buf.insert_text(&[TChar::Ascii(b'A')]);
         let rows_before = buf.rows.len();
-        buf.scroll_slice_up_columns(3, 3, 1, 7); // first == last
+        buf.scroll_slice_up_columns((3, 3), (1, 7), 1); // first == last
         assert_eq!(buf.rows.len(), rows_before);
     }
 }

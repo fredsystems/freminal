@@ -212,7 +212,7 @@ achievable and verifiable.
 | DECCARA / DECSACE                       | v0.13.2   | 143                                                   | Not covered                                           |
 | Color control (OSC 21) and colour stack | v0.13.2   | 144                                                   | Not covered                                           |
 | Shell integration compatibility         | v0.13.2   | 145                                                   | Not covered                                           |
-| File transfer over TTY (OSC 5113)       | v0.13.3   | 102                                                   | Stub                                                  |
+| File transfer over TTY (OSC 5113)       | v0.13.3   | 102                                                   | Filled in; conformant, with the differences listed    |
 | Text sizing (OSC 66)                    | v0.13.3   | 104                                                   | Filled in; visual check against kitty pending         |
 | Clipboard (OSC 5522)                    | v0.13.3   | 146                                                   | Filled in; conformant (differences listed below)      |
 | Drag and drop (OSC 72)                  | v0.13.4   | 105                                                   | Stub (stable upstream; blocked locally by winit 0.30) |
@@ -2026,6 +2026,51 @@ released by an uppercase delete, a re-transmit, quota eviction, or ED 2 and ED 3
 cannot name (an id from the terminal's own counter) is released as soon as its
 last placement goes (scrolled out, evicted or deleted).
 
+### Frames during a chunked transfer
+
+The spec requires a transmit that re-sends a stored image id to delete the old
+image and all its placements. Deleting at a chunked transfer's first chunk, rather
+than when its last chunk arrives, is freminal's choice, and matches kitty. Between
+the two the image is absent, so freminal does not present a frame while such a
+transfer is still receiving: a program that re-sends an image many times a second
+does not show the gap unless the limit below fires. The hold is the one
+synchronized output (`?2026`) uses: terminal state and every reply are unchanged,
+and only the redraw waits.
+
+- It applies only to a chunked transfer that replaced a stored image: `a=t` or
+  `a=T` naming a stored image by `i=`. Only then is there a gap to hide. A
+  first-time transmit, a transmit by image number (`I=`, which creates a new
+  image), `a=f`, `a=p`, a chunked `a=q`, the swallowed tail of an abandoned
+  transfer, and a single unchunked command (handled in one step) do not hold.
+- The hold is bounded: every run of held snapshots ends in a drawn snapshot
+  within 200 ms (400 ms when a synchronized update is involved). The 200 ms is
+  measured from the first held frame of a run and ended only by a drawn frame,
+  the same figure as synchronized output's timeout.
+- A run that reaches the limit is followed by a 50 ms cooldown, started when the
+  run ends in a drawn frame (whether the limit released the transfer or a
+  synchronized update carried the run past it). During the cooldown no snapshot
+  is held for a transfer. Eligibility is decided when a snapshot is built: a
+  transfer that the first snapshot built during the cooldown finds in progress is
+  never held, while one parsed during the cooldown whose first snapshot is built
+  after it ended counts as new and may be held. The cooldown only stops a
+  transfer from holding: a synchronized update (`?2026`) begun during it still
+  holds snapshots as usual, under its own timeout.
+- A run that ends inside the limit (the transfer completes) gets no cooldown. A
+  program that sends replacing transfers back to back with only a moment between
+  them can therefore keep the screen from showing a new frame, with one drawn
+  snapshot between runs that the GUI may not load before the next held one
+  replaces it. A program can already do the same with back-to-back `?2026`
+  blocks. The same applies to a program that re-sends one image faster than
+  freminal drains its output, where every frame is built mid-transfer and the
+  screen alternates 200 ms held and 50 ms drawn. This is accepted; the
+  alternative would be to delay the old image's deletion to the final chunk.
+- A transfer still receiving at the limit is presented as it stands (the image
+  absent) and is not held again. The release is logged at `debug` level, without
+  payload.
+- A synchronized update keeps its own 200 ms timeout, so a hold that combines both
+  can last up to 400 ms.
+- Replies (`q=`) are written as chunks are processed and are never delayed.
+
 ### Window size reports
 
 The client sizes images from these; they all answer in physical pixels.
@@ -3043,6 +3088,254 @@ its animation and reverse-video footnotes (they describe kitty features).
 
 ---
 
+## File transfer over TTY (OSC 5113)
+
+Reference for Task 102. A program sends files to the terminal's machine (the _send_
+direction: the terminal writes local files) or asks for files from it (the _receive_
+direction: the terminal reads local files), in sessions identified by an `id`. Every
+session is confirmed by the user unless a pre-shared password is given.
+
+**Baseline: kitty 0.51.1** (`docs/file-transfer-protocol.rst`; master is identical;
+checked 2026-12-18 and 2026-12-19). Spec:
+<https://sw.kovidgoyal.net/kitty/file-transfer-protocol/>. freminal follows the spec.
+Where it is silent, kitty's and the kitten's observable behaviour was used as the
+tie-breaker, read for behaviour only (kitty is GPLv3, freminal is MIT; nothing was
+copied). Every place freminal differs is listed below.
+
+### Implemented
+
+- Both directions; regular files, directories, symbolic links and hard links;
+  `zip=zlib` per file; rsync deltas in both directions (`tt=rsync`, XXH3 hashes);
+  quiet levels `q=1` and `q=2`; `cancel`; the `sha256:` bypass; idle expiry (10
+  minutes) and at most 10 sessions per direction.
+- The wire is `OSC 5113 ; key=value ; key=value ... ST`, parsed in
+  `ansi_components/osc_file_transfer.rs` into `FtCommand`
+  (`freminal-common/src/buffer_states/file_transfer.rs`). Unknown keys are ignored.
+- Policy: `[security] kitty_file_transfer = "off" | "ask"` (default `"off"`, separate
+  from the graphics `allow_kitty_file_transfer`) and
+  `kitty_file_transfer_password` (plain text, empty means unset). `"off"` replies
+  `EPERM:File transfer is disabled` to every session and ends running ones.
+- Consent uses the shared prompt. A send session asks once; a receive session asks
+  after its `size` file commands have arrived, showing every requested path.
+- Replies leave through the handler's framed writers. Streamed data (listings, file
+  data, signatures, deltas) is paced so it is never dropped; the pump runs after each
+  batch of events and reads.
+- Capability and feature queries: the protocol has none, so freminal answers none.
+  The policy decides at session start whether a session is refused.
+- No payload reaches a log: logs carry action names, counts, error codes and
+  `io::ErrorKind`, never a path, status text, data or password.
+- Fuzz targets `file_transfer_wire` and `rsync_delta` (both in-memory) and refused
+  sequences in `terminal_state`.
+
+### Differences from kitty
+
+Each is deliberate (differs from kitty), with its reason.
+
+Security and trust boundary:
+
+- **Writes are confined to the home directory** and never go under `/proc`, `/sys` or
+  `/dev` (kitty writes anywhere the user can). The program on the other end may be on
+  another machine and chooses the destination; the prompt cannot show it.
+- **A pre-existing symlinked directory inside HOME** is followed only when its
+  canonical target stays inside HOME (kitty follows any).
+- **Setuid and setgid are never set.** Of a received mode only the read, write and
+  execute bits and sticky (`0o1777`) are applied, to files and directories, also when
+  an omitted mode copies the mode of the replaced file. kitty applies the low twelve
+  bits. A setuid file from a remote host would run as the local user.
+- **No `kitty-1` public-key bypass.** Only the spec's `sha256:` scheme exists. kitty's
+  own kitten sends only `kitty-1` and needs `KITTY_PUBLIC_KEY`, which freminal does not
+  set, so `kitten transfer -p` stops with an error before it sends anything. A `sha256:` value
+  that does not match is refused without a prompt, as in kitty; any other scheme, or a
+  `pw` when no password is configured, shows the prompt (kitty refuses without asking
+  in the latter case; asking is the safer of the two).
+- **Directory mode and modification time apply only to directories the session created**
+  (kitty applies them to every `ft=directory` entry, so an existing `~/.ssh` could be loosened
+  to 0777). An existing directory named by an entry is left exactly as it is. A directory
+  counts as created when the session's own `mkdir` succeeded, whether for the entry itself or
+  on the way to a deeper entry or a file, decided at that moment; one another process made
+  first counts as existing. Intermediate directories that no entry names get no metadata, as before.
+- **Bypass attempts are limited and a session id bypasses once** (kitty has neither limit).
+  After three wrong `sha256:` values in one pane, every later `pw`, even a correct one, is
+  ignored and the prompt is shown until the pane closes. A session id that has bypassed once
+  cannot bypass again, so a captured `pw` cannot be replayed; at most 1,024 such ids are
+  remembered and when that list is full no further bypass is granted. A wrong value with a
+  reused id still counts. RIS and DECSTR reset neither.
+- **The receive prompt resolves and marks every path** (`~` and HOME-relative names
+  expanded, `..` normalised, the Windows mapping applied) and shows the whole list,
+  up to 1,024 paths: a folder as read "and everything inside it", a symbolic link as
+  sent as a link and not followed, anything missing or refused as skipped. Control and
+  format characters are shown as visible escapes. A spec whose kind differs from what
+  the prompt showed is refused at listing time with `ENOENT:Does not exist`. A data
+  request is served only for an entry of this session's listing, opened without
+  following its final component, with the listed (device, inode).
+- **Error texts are fixed**, with no local path and no operating-system message
+  (`freminal-trust-boundary`). The refusal is exactly `EPERM:User refused the transfer`;
+  policy `off` is `EPERM:File transfer is disabled`; a consent request the budget
+  refused is `EBUSY:Too many pending requests`.
+- **A `send` reply to `file` omits `n` and `sz`** (kitty adds the local absolute path and
+  the existing size) so no local path leaks.
+- **Every listing failure is `ENOENT:Does not exist`**; kitty varies the code.
+- **A requested directory that cannot be read fails its request** (`ENOENT:Does not exist`),
+  as kitty refuses an unreadable root. A directory inside a requested one that cannot be read is
+  listed as an entry with nothing below it and no error, which is what kitty does.
+- **rsync is offered only for an existing file of at least 64 KiB** (kitty offers it for any
+  existing file). A smaller file gets a plain `STARTED` without `tt=rsync` and the client sends
+  the new content whole, which the specification allows. A small file's signature has tiny
+  blocks whose hashes could be brute-forced offline to recover its content, and a cancelled
+  transfer leaves no trace. The size is read from the opened file, not a separate stat.
+- **Checks are made against path names, at the time of the check.** Confinement to home, the
+  parent directory shown in a prompt, and a file's identity are each checked on a path and the
+  path is used afterwards. A process running as the user could swap a path component between
+  the check and the use. That is outside what the protocol guards against: the remote side
+  cannot do it, and such a process already has your access. Where an identity is recorded, it
+  is compared (a directory this session made is skipped for metadata if it has been replaced).
+  Off Unix there is no file identity to compare.
+
+Caps and resources:
+
+- **Data chunks over 4096 bytes fail that file** with `EINVAL` (kitty does not check; the
+  kitten never exceeds it).
+- **At most 16 staged files are open at once per session**, and a temporary file is created
+  on a file's first data packet, not at `STARTED`, so a 10,000-file transfer cannot
+  exhaust the process's descriptors. A packet that would open a 17th fails that file with
+  `EINVAL:Too many files`. kitty has no such cap; the kitten sends one file's data at a time.
+- **rsync copy cap.** The signatures held in memory are capped at 64 MiB of signature
+  stream for the whole pane, not per session: every receive session of a pane draws on one
+  budget, takes what it holds from it when a signature's first packet arrives, and gives it
+  back when that file's delta has been sent or failed, or when the session ends in any way.
+  A packet that does not fit in what is left fails that file with `EINVAL:Signature too
+  large`. The budget counts memory, not stream: each 20-byte entry of the stream is charged
+  32 bytes, twice the 16-byte table entry it becomes (the entry vector's spare capacity can
+  double what it uses while a signature is still arriving), and a part of an entry is charged
+  at the same rate. The pane's worst case is therefore 64 MiB of budget, which is at most
+  about 40 MiB of stream and at most 64 MiB of table. For a moment the table can be larger
+  than that: while the entry vector grows, and when it is shrunk to fit at the end of the
+  signature, the old and the new allocation exist together, about 48 bytes per entry (a
+  16-byte and a 32-byte allocation). The budget does not count that peak, which lasts for
+  one reallocation. A delta has no total byte cap, but the bytes it copies from the old file
+  may not exceed 16 times the old file's size plus 64 MiB plus the literal bytes received;
+  past that the file fails with `EINVAL`, the session's other files are unaffected, and
+  sending that file again without deltas works. kitty bounds nothing. The kitten never declares a size on a send-direction
+  `file` command, so there is no declared size to cap at, and its generator repeats a
+  matched block as a separate op, so the allowance is needed for legitimate repetitive
+  content.
+- **Listing caps:** 10,000 files per send session, 1,024 requested paths and 100,000
+  listing entries per receive session. The bytes the listings are charged are capped at 64 MiB
+  for the whole pane, shared by its receive sessions: each admitted entry is charged its path
+  bytes plus a fixed cost for its record and its slot in the path index (the size of the
+  entry record plus 8 bytes, 136 bytes on 64-bit Linux), so many tiny names are
+  cut by that cost and long paths by their text. The names of a directory the walk has read
+  and not yet visited are charged too (their text plus the size of a slot in the name list, 24
+  bytes on 64-bit Linux); the text goes back as each name is visited, the slots when the
+  directory is done, and a name that does not fit cuts the directory as the entry cap does. A
+  listing that is walked while others hold memory gets only the room that is left, and gives
+  its share back when its session ends. A capped listing ends with `EINVAL:Too many files`
+  instead of `OK`; kitty has no cap. The budget bounds the bytes charged (path text and the
+  fixed per-entry and per-name costs), however many sessions hold one. The allocator's own
+  overhead and the spare capacity of the lists come on top of it.
+- **Queued replies are capped per session at 1,024 replies and 1 MiB** (the bytes counted
+  are what the replies write, `5113;ac=...` without the OSC framing). This is the replies queued
+  in answer to the client's commands, such as errors for a duplicate `fid` or a refused data
+  request, while the program is not reading; listing entries, file data and signature and
+  delta packets are written as they are produced and are not counted. Consecutive `PROGRESS`
+  replies for one file are merged into the latest, since the size they carry is cumulative; a
+  `PROGRESS` for another file, or any other reply between them, keeps them apart. A reply that
+  would go over either cap is not queued and **ends the session with no reply**, as an idle
+  one is ended: its prompt is withdrawn and its staged files are removed; the replies already
+  queued are still written. Replies to a `send` or `receive` that starts no session have their
+  own cap of 1,024 for the pane. kitty has no such cap.
+- A large delta copy holds the pane's output (and pauses reads from the child) instead of
+  blocking the thread; kitty applies each packet synchronously.
+- **Reads never go under `/net` or `/misc`**, besides the prefixes writes refuse (`/proc`,
+  `/sys`, `/dev`). These are the autofs defaults, where looking at a path can make the machine
+  mount and contact another host. Such a path is matched on its text and on its resolved parent,
+  and is shown as skipped. A destination is not refused there. kitty has no such rule.
+- **A receive looks at its requested paths in batches before the user is asked.** Once every
+  announced path has arrived, 32 paths are looked at per pump, with the pane yielding between
+  batches, instead of all (up to 1,024) at once. The client hears nothing meanwhile, a command
+  other than `cancel` is a protocol violation as while waiting for the answer, `cancel` ends the
+  session, and each batch counts as activity so the session does not expire. The prompt (or, for
+  a matching password, the `OK`) follows the last batch. kitty looks at nothing before asking.
+- **When the program ends, file transfer ends with it.** On child exit, or when the read
+  channel closes, the held file fails and its staged file is deleted (the destination is never
+  touched), every file-transfer session of the pane ends through the one session-end path
+  (prompts withdrawn, staged files, signatures and listings dropped), and OSC 5113 is ignored
+  from then on (parsed, dropped, no reply). No new reply is sent for the ended sessions: the
+  child is gone. Replies that were already queued drain to the closed PTY. The output that
+  was waiting behind the held packet, and the bytes read after it, are then applied once, in
+  order, so the program's last words still appear; nothing can hold again, so output read
+  during the exit drain is applied as it arrives. A held delta is never finished on exit,
+  which bounds the work (kitty finishes every packet it received).
+
+Wire and parsing:
+
+- **Replies are unpadded base64**, with only the keys the kitten knows (`ac`, `id`, `fid`,
+  `st`, `sz`, `tt`, `n`, `d`). The kitten decodes with `RawStdEncoding` and aborts on
+  padding or an unknown key, although the spec's example is padded and says unknown keys
+  are ignored. Input is accepted padded or unpadded.
+- **A strict `safe_string`:** an invalid value is treated as absent (kitty strips the bad
+  characters).
+- A path with a NUL, or beyond 255 bytes per component or 4096 in total, is `EINVAL` (kitty
+  lets the OS fail).
+- A duplicate `fid` in a send session is `EINVAL` for that `fid`; the first is kept.
+- **A packet the parser rejects (an unknown enum value such as `zip=gzip`) fails every file
+  being received in the pane**, as a packet cut by CAN or SUB or over its cap does, with
+  `EINVAL:Packet lost` (kitty logs the packet and goes on, so the file would complete from the
+  packets that remain, missing the dropped one). Nothing is written over the destination.
+- **`cancel` before `OK` replies `CANCELED`** (subject to `q`) and withdraws the prompt; kitty
+  drops the session silently.
+- **`finish` drops unfinished files**: their temporary files are deleted; kitty leaves partial
+  files in place.
+- **`q`:** the directory `OK` follows the spec (suppressed at `q>=1`); a receive listing's
+  entries and closing `OK` are data and are never suppressed, as in kitty.
+- **A hard link to an untransmitted `fid`**, or any link target that cannot be represented
+  locally, is `EINVAL:Unknown link target` and nothing is created. A hard link names the file
+  that landed at its target's path, so when a later file of the same transfer replaced it
+  there, the link is to the later file, as in kitty.
+- A reset (RIS, DECSTR) does not touch sessions, as in kitty; closing the pane or turning the
+  policy off does.
+- **Replacing a destination** (kitty also overwrites): the new content is staged in a temporary
+  file beside the destination and renamed over it, so an existing symlink or multi-link file is
+  replaced and never written through. When `prm` is omitted the replaced file's permission bits
+  (masked as above) are kept, and a new file is `0600`.
+
+Receive direction:
+
+- **An absolute symlink's target is sent**, as kitty does (the spec says the client must not
+  request one, but also that the terminal sends a symbolic link's target; kitty's kitten
+  requests absolute ones and hangs if refused). Only the link's own text is read.
+- A listed symlink's `d` is matched by its lexical target (kitty uses `realpath`); a chain of
+  links, or `..` through a symlinked directory, gets no `d`, and the client creates the link
+  from its text.
+- One inode reached through two requested paths is listed twice as `regular`, not once plus a
+  `link`.
+- With HOME unknown the closing `OK` carries an empty `n`.
+- An absolute name spelled with HOME's canonical form is treated as inside HOME.
+
+Platforms:
+
+- **Windows:** `/C:/` paths map to drive paths (UNC, device and drive-relative paths are
+  refused); rsync is never offered (stable `std` has no link count there); permissions map to
+  the read-only attribute (a file is read-only when the owner write bit is clear; on reading,
+  `0o444`, plus `0o222` unless read-only, plus `0o111` for `exe`, `com`, `bat`, `cmd` and
+  directories); a symlink target is sent with `/`; replacing a read-only file fails.
+- Under S8C1T (8-bit C1 controls) replies are framed with 8-bit introducers, like every other
+  reply of the handler.
+
+### Session lifecycle notes
+
+- A session is dropped silently (no reply) when it exceeds 10 sessions per direction or sits
+  idle for 10 minutes; a reply that the terminal streams counts as activity, so a long download
+  does not expire.
+- Ordinary replies (DA1, CPR) may overtake queued paced chunks, which the protocol allows.
+- Paced chunks are never dropped, and are never counted in `dropped_replies`.
+
+### Reference data
+
+`docs/vt/sequences/osc/osc-5113.toml`. The user guide is `docs/kitty-protocols.md`.
+
+---
+
 ## Text sizing (OSC 66)
 
 Reference for Task 104. The protocol draws text in a block of cells at a larger,
@@ -3499,15 +3792,12 @@ answers from that.
 
 The macOS and Windows rows are unverified on real machines until the maintainer's manual check.
 
+---
+
 ## Future-version protocols (stubs)
 
 These are decomposed at their own version's activation, against the code as it
 then exists. Durable pointers only.
-
-### File transfer over TTY — OSC 5113 (v0.13.3, Task 102)
-
-Stateful bidirectional transfer with a mandatory user-consent prompt; reuses the
-reverse-write path. Spec: <https://sw.kovidgoyal.net/kitty/file-transfer-protocol/>.
 
 ### Drag and drop — OSC 72 (v0.13.4, Task 105)
 

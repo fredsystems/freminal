@@ -46,7 +46,7 @@ use std::io::Result as IoResult;
 use std::os::windows::prelude::{AsRawHandle, RawHandle};
 
 pub mod cmdbuilder;
-pub use cmdbuilder::CommandBuilder;
+pub use cmdbuilder::{CommandBuilder, ControllingTty};
 
 #[cfg(unix)]
 pub mod unix;
@@ -143,7 +143,8 @@ pub trait MasterPty: Downcast + Send {
     }
     /// Obtain a writable handle; writing to it will send data to the
     /// slave end.
-    /// Dropping the writer will send EOF to the slave end.
+    /// Dropping the writer writes nothing to the slave end; it does not
+    /// send EOF.
     /// It is invalid to take the writer more than once.
     ///
     /// # Errors
@@ -303,10 +304,22 @@ impl From<std::process::ExitStatus> for ExitStatus {
 
             if let Some(signal) = status.signal() {
                 let signal_number = signal;
+                // SAFETY: `strsignal` takes a plain signal number and returns
+                // null or a NUL-terminated string in libc-owned storage. POSIX
+                // does not make it thread-safe: a concurrent `strsignal` or
+                // `setlocale` call in another thread could overwrite that
+                // storage between this call and the copy below. The string is
+                // copied out immediately, so the window is a few instructions,
+                // and the worst outcome is a garbled description (the signal
+                // number is carried separately). The description text
+                // ("Terminated") is user visible, which a thread-safe
+                // alternative such as a signal-name lookup would change.
                 let signame = unsafe { libc::strsignal(signal) };
                 let signal = if signame.is_null() {
                     format!("Signal {signal}")
                 } else {
+                    // SAFETY: `signame` was checked non-null above, and the
+                    // string is copied out before any further libc call.
                     let signame = unsafe { std::ffi::CStr::from_ptr(signame) };
                     signame.to_string_lossy().to_string()
                 };
@@ -397,9 +410,12 @@ struct ProcessSignaller {
 impl ChildKiller for ProcessSignaller {
     fn kill(&mut self) -> IoResult<()> {
         if let Some(handle) = &self.handle {
+            // SAFETY: `handle` is an owned, open process handle for as long as
+            // `self` lives, so it is valid for the duration of the call;
+            // `TerminateProcess` has no other preconditions.
             unsafe {
-                if winapi::um::processthreadsapi::TerminateProcess(
-                    handle.as_raw_handle().cast(),
+                if windows_sys::Win32::System::Threading::TerminateProcess(
+                    handle.as_raw_handle(),
                     127,
                 ) == 0
                 {
@@ -421,8 +437,10 @@ impl ChildKiller for ProcessSignaller {
 impl ChildKiller for ProcessSignaller {
     fn kill(&mut self) -> IoResult<()> {
         if let Some(pid) = self.pid {
-            let pid = libc::pid_t::try_from(pid)
+            let pid = <libc::pid_t as conv2::ValueFrom<u32>>::value_from(pid)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+            // SAFETY: `kill` takes plain integers and touches no memory; a pid
+            // that no longer exists fails with `ESRCH`.
             let result = unsafe { libc::kill(pid, libc::SIGHUP) };
             if result != 0 {
                 return Err(std::io::Error::last_os_error());
@@ -443,8 +461,10 @@ impl ChildKiller for std::process::Child {
             // On unix, we send the SIGHUP signal instead of trying to kill
             // the process. The default behavior of a process receiving this
             // signal is to be killed unless it configured a signal handler.
-            let pid = libc::pid_t::try_from(self.id())
+            let pid = <libc::pid_t as conv2::ValueFrom<u32>>::value_from(self.id())
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+            // SAFETY: `kill` takes plain integers and touches no memory; a pid
+            // that no longer exists fails with `ESRCH`.
             let result = unsafe { libc::kill(pid, libc::SIGHUP) };
             if result != 0 {
                 return Err(std::io::Error::last_os_error());

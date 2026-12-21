@@ -13,7 +13,7 @@
 //! dropped by a height shrink would split, goes the same way. A block larger
 //! than the screen in either dimension goes whatever the resize.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use freminal_common::buffer_states::{format_tag::FormatTag, text_sizing::MulticellGeometry};
 
@@ -43,14 +43,6 @@ struct BlockRun {
     len: usize,
     /// The geometry of the first cell of the stretch.
     first: MulticellGeometry,
-}
-
-impl BlockRun {
-    /// Whether the stretch is the whole of its block's row: it starts at the
-    /// block's left edge and reaches its right edge.
-    fn is_whole(self) -> bool {
-        self.first.dx() == 0 && self.len == self.first.columns()
-    }
 }
 
 /// Append the stretches of block cells on `row`, which is row number
@@ -113,93 +105,106 @@ fn blank_run_and_block(rows: &mut [Row], run: BlockRun, tag: &FormatTag) {
     }
 }
 
-/// The cells of a line, after it was re-wrapped into `new_rows` (row number
-/// `first_row` on), that no longer sit in the column they had: as
-/// `(row, column)` pairs. `old_row_starts` holds where each old row of the line
+/// A cell of a block as a reflow placed it, and where it was before.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::buffer) struct PlacedBlockCell {
+    new_row: usize,
+    new_col: usize,
+    old_row: usize,
+    old_col: usize,
+    geometry: MulticellGeometry,
+}
+
+/// Append to `placed` every block cell of a line that was re-wrapped into
+/// `new_rows` (row number `first_row` on), with the place it held before.
+///
+/// `old_first_row` is the row number the line's first old row had, and
+/// `old_row_starts` holds where each old row of the line after the first
 /// began in the line's cells, in order.
-pub(in crate::buffer) fn moved_block_cells(
+pub(in crate::buffer) fn placed_block_cells(
     new_rows: &[Row],
     first_row: usize,
+    old_first_row: usize,
     old_row_starts: &[usize],
-    moved: &mut Vec<(usize, usize)>,
+    placed: &mut Vec<PlacedBlockCell>,
 ) {
     let mut flat = 0_usize;
     for (offset, row) in new_rows.iter().enumerate() {
         for (col, cell) in row.cells().iter().enumerate() {
-            if cell.multicell().is_some() {
+            if let Some(geometry) = cell.multicell() {
                 let old_row = old_row_starts.partition_point(|&start| start <= flat);
                 let old_start = old_row
                     .checked_sub(1)
                     .and_then(|index| old_row_starts.get(index))
                     .copied()
                     .unwrap_or(0);
-                if flat - old_start != col {
-                    moved.push((first_row + offset, col));
-                }
+                placed.push(PlacedBlockCell {
+                    new_row: first_row + offset,
+                    new_col: col,
+                    old_row: old_first_row + old_row,
+                    old_col: flat - old_start,
+                    geometry,
+                });
             }
             flat += 1;
         }
     }
 }
 
-/// Blank, in rows just re-wrapped for `limit`, every block that is not whole
-/// and in the place it was: the blocks of `moved` cells, those whose rows are
-/// no longer consecutive and in order, and those that do not fit `limit`.
-/// Blanks are default cells.
+/// Whether a block, given every cell of it that the reflow placed, came out
+/// whole: every cell is there, each is in the column it had, its rows are
+/// consecutive and in order, and it fits a screen of `limit`.
+fn block_survived(cells: &[PlacedBlockCell], limit: ScreenLimit) -> bool {
+    let Some(anchor) = cells
+        .iter()
+        .find(|cell| cell.geometry.dx() == 0 && cell.geometry.dy() == 0)
+    else {
+        return false;
+    };
+    let geometry = anchor.geometry;
+    cells.len() == geometry.columns() * geometry.rows()
+        && geometry.columns() <= limit.width
+        && geometry.rows() <= limit.height
+        && anchor.new_col + geometry.columns() <= limit.width
+        && cells.iter().all(|cell| {
+            cell.geometry.with_offset(0, 0) == Some(geometry)
+                && cell.new_col == cell.old_col
+                && cell.new_row == anchor.new_row + usize::from(cell.geometry.dy())
+        })
+}
+
+/// Blank, in rows just re-wrapped for `limit`, every block that did not come
+/// out whole and in the place it was. Blanks are default cells.
+///
+/// A block is judged over all of its cells, found by where they were before
+/// the reflow (a block is the cells that shared one top left corner), and is
+/// kept or erased on every row together. The rows it landed on are no guide:
+/// a reflow can join a block's rows with those of its neighbours, and a
+/// cell's new neighbours may belong to another block.
 pub(in crate::buffer) fn erase_unsound_blocks(
     rows: &mut [Row],
-    moved: &[(usize, usize)],
+    placed: &[PlacedBlockCell],
     limit: ScreenLimit,
 ) {
     let tag = FormatTag::default();
-    let mut scratch = Vec::new();
-    for &(row_idx, col) in moved {
-        scratch.clear();
-        block_runs(row_idx, &rows[row_idx], &mut scratch);
-        if let Some(run) = scratch
-            .iter()
-            .copied()
-            .find(|run| (run.start..run.start + run.len).contains(&col))
-        {
-            blank_run_and_block(rows, run, &tag);
+    let mut blocks: HashMap<(usize, usize), Vec<PlacedBlockCell>> = HashMap::new();
+    for cell in placed {
+        let corner = cell
+            .old_row
+            .checked_sub(usize::from(cell.geometry.dy()))
+            .zip(cell.old_col.checked_sub(usize::from(cell.geometry.dx())));
+        match corner {
+            Some(corner) => blocks.entry(corner).or_default().push(*cell),
+            // The block's corner lies before the first row or column: it is
+            // not whole.
+            None => rows[cell.new_row].blank_cells(cell.new_col..cell.new_col + 1, &tag),
         }
     }
-
-    let mut runs = Vec::new();
-    for (row_idx, row) in rows.iter().enumerate() {
-        if row.blocks() != RowBlocks::Absent {
-            block_runs(row_idx, row, &mut runs);
-        }
-    }
-    let whole_by_place: HashMap<(usize, usize), BlockRun> = runs
-        .iter()
-        .filter(|run| run.is_whole())
-        .map(|run| ((run.row, run.start), *run))
-        .collect();
-    let mut sound: HashSet<(usize, usize)> = HashSet::new();
-    for run in runs
-        .iter()
-        .filter(|run| run.is_whole() && run.first.dy() == 0)
-    {
-        let fits = run.first.columns() <= limit.width
-            && run.first.rows() <= limit.height
-            && run.start + run.len <= limit.width;
-        let stacked = fits
-            && (1..run.first.rows()).all(|offset| {
-                let expected = u8::try_from(offset)
-                    .ok()
-                    .and_then(|dy| run.first.with_offset(0, dy));
-                whole_by_place
-                    .get(&(run.row + offset, run.start))
-                    .is_some_and(|below| Some(below.first) == expected)
-            });
-        if stacked {
-            sound.extend((0..run.first.rows()).map(|offset| (run.row + offset, run.start)));
-        }
-    }
-    for run in runs {
-        if !sound.contains(&(run.row, run.start)) {
-            blank_run_and_block(rows, run, &tag);
+    for cells in blocks.values() {
+        if !block_survived(cells, limit) {
+            for cell in cells {
+                rows[cell.new_row].blank_cells(cell.new_col..cell.new_col + 1, &tag);
+            }
         }
     }
 }
@@ -316,6 +321,38 @@ mod tests {
         buf.set_cursor_pos(Some(col), Some(row));
         buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
         buf
+    }
+
+    /// A 2-column buffer with two tall blocks side by side in the wrapped
+    /// text, so each block's lower row is joined to the rows around it: the
+    /// first at rows 1 and 2, the second at rows 3 and 4.
+    fn two_blocks_whose_rows_are_joined() -> Buffer {
+        let mut buf = Buffer::new(2, 24);
+        buf.set_cursor_pos(Some(0), Some(1));
+        buf.insert_multicells(scaled(2), &[block(b'a', 1), block(b'Z', 1)], Irm::Replace);
+        assert_eq!(block_cells_held(&buf), 8);
+        buf
+    }
+
+    #[test]
+    fn a_reflow_that_joins_the_rows_of_two_blocks_keeps_neither_half() {
+        let mut buf = two_blocks_whose_rows_are_joined();
+        let _ = buf.set_size(132, 24, 0);
+        // Each block's lower row moved to another column, so neither block
+        // is whole. The upper row of one must not stay beside the lower row
+        // of the other, which has the same size.
+        assert_eq!(block_cells_held(&buf), 0);
+        assert_marks_cover_cells(&buf);
+    }
+
+    #[test]
+    fn a_reflow_of_the_parked_primary_keeps_no_half_block() {
+        let mut buf = two_blocks_whose_rows_are_joined();
+        buf.switch_to_alternate();
+        let _ = buf.set_size(132, 24, 0);
+        buf.switch_to_primary();
+        assert_eq!(block_cells_held(&buf), 0);
+        assert_marks_cover_cells(&buf);
     }
 
     #[test]

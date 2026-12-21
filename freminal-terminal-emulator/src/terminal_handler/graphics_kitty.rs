@@ -47,11 +47,14 @@ use freminal_common::host_capabilities::KittyFileTransmission;
 
 use super::TerminalHandler;
 use super::chunk_assembler::{BoundedChunkAssembler, ChunkEncoding, ChunkLimits};
+#[cfg(unix)]
+use super::host_fs::FileIdentity;
+use super::host_fs::{HostFileError, is_refused_kitty_path, open_regular_kitty_file};
 use super::kitty_placement_size::{
     KittyPlacementBasis, kitty_placement_size, kitty_virtual_placement_size,
 };
 use super::placement_evictions::log_placement_evictions;
-use super::{KittyImageState, KittyTransfer};
+use super::{KittyImageState, KittyTransfer, ReplacedImage};
 use crate::ansi_components::apc::MAX_APC_BYTES;
 
 /// Default gap (ms) kitty applies to a newly-created animation frame when
@@ -279,27 +282,11 @@ enum KittyFileError {
     Delete(std::io::Error),
 }
 
-/// The identity of a filesystem object: device and inode.
-///
-/// Two handles refer to the same object exactly when their identities are
-/// equal. Unix only: other platforms have no `(dev, ino)` pair in `std`, and
-/// need none, because the prefixes this module refuses (`/proc`, `/sys`,
-/// `/dev`) only exist on unix.
-#[cfg(unix)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FileIdentity {
-    dev: u64,
-    ino: u64,
-}
-
-#[cfg(unix)]
-impl FileIdentity {
-    /// The identity of the object `metadata` was taken from.
-    fn of(metadata: &std::fs::Metadata) -> Self {
-        use std::os::unix::fs::MetadataExt;
-        Self {
-            dev: metadata.dev(),
-            ino: metadata.ino(),
+impl From<HostFileError> for KittyFileError {
+    fn from(error: HostFileError) -> Self {
+        match error {
+            HostFileError::Open(e) => Self::Open(e),
+            HostFileError::NotRegularFile => Self::NotRegularFile,
         }
     }
 }
@@ -358,55 +345,6 @@ struct LoadedKittyFile {
     identity: FileIdentity,
 }
 
-/// Whether `canonical` lies under a prefix that must never be read.
-///
-/// `/proc`, `/sys` and `/dev` expose live kernel state and device nodes
-/// (`/dev/zero`, `/proc/self/mem`, ...). `/dev/shm` is the one exception:
-/// it is an ordinary tmpfs that kitty clients legitimately use. The test is
-/// component-wise, so `/procfoo` is not matched.
-fn is_refused_kitty_path(canonical: &std::path::Path) -> bool {
-    use std::path::Path;
-
-    if canonical.starts_with("/dev/shm") {
-        return false;
-    }
-    ["/proc", "/sys", "/dev"]
-        .iter()
-        .any(|prefix| canonical.starts_with(Path::new(prefix)))
-}
-
-/// Open `canonical` read-only and confirm the handle is a regular file.
-///
-/// On unix the file is opened `O_NONBLOCK` so that opening a FIFO cannot
-/// block the PTY thread, and `O_NOFOLLOW` so that a final component swapped
-/// for a symlink after canonicalisation fails to open instead of being
-/// followed. The type check is done on the opened handle (`fstat`), not on
-/// the path, so it cannot be raced.
-fn open_regular_kitty_file(canonical: &std::path::Path) -> Result<std::fs::File, KittyFileError> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-
-    #[cfg(unix)]
-    {
-        use nix::fcntl::OFlag;
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags((OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW).bits());
-    }
-
-    let file = options.open(canonical).map_err(KittyFileError::Open)?;
-    require_regular_file(file)
-}
-
-/// Confirm that `file` is a regular file, judging by the handle itself.
-fn require_regular_file(file: std::fs::File) -> Result<std::fs::File, KittyFileError> {
-    let metadata = file.metadata().map_err(KittyFileError::Open)?;
-    if metadata.is_file() {
-        Ok(file)
-    } else {
-        Err(KittyFileError::NotRegularFile)
-    }
-}
-
 /// How a file opened for a deleting `t=t` read was obtained.
 #[cfg(windows)]
 enum KittyDeleteOpen {
@@ -452,9 +390,9 @@ fn open_regular_kitty_file_for_delete(
     canonical: &std::path::Path,
 ) -> Result<KittyDeleteOpen, KittyFileError> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use winapi::um::winbase::FILE_FLAG_OPEN_REPARSE_POINT;
-    use winapi::um::winnt::{
-        DELETE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GENERIC_READ,
+    use windows_sys::Win32::Foundation::GENERIC_READ;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
     let file = match std::fs::OpenOptions::new()
@@ -569,23 +507,20 @@ fn final_path_step(returned: u32, buffer_len: usize) -> FinalPathStep {
 fn final_path_of_handle(file: &std::fs::File) -> std::io::Result<std::ffi::OsString> {
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::io::AsRawHandle;
-    use winapi::shared::minwindef::DWORD;
-    use winapi::um::fileapi::GetFinalPathNameByHandleW;
-    use winapi::um::winbase::VOLUME_NAME_DOS;
-
-    /// `FILE_NAME_NORMALIZED`, which is zero and so is the default.
-    const FILE_NAME_NORMALIZED: DWORD = 0x0;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
+    };
 
     let mut buffer = vec![0u16; INITIAL_FINAL_PATH_UNITS];
     for _ in 0..MAX_FINAL_PATH_ATTEMPTS {
-        let units = DWORD::value_from(buffer.len())
+        let units = u32::value_from(buffer.len())
             .map_err(|_| std::io::Error::other("final path buffer too large"))?;
         // SAFETY: FFI call; `file` owns a valid handle for the duration of the
         // call, and `buffer` is a writable allocation of exactly `units`
         // UTF-16 units that outlives it.
         let returned = unsafe {
             GetFinalPathNameByHandleW(
-                file.as_raw_handle().cast(),
+                file.as_raw_handle(),
                 buffer.as_mut_ptr(),
                 units,
                 VOLUME_NAME_DOS | FILE_NAME_NORMALIZED,
@@ -615,22 +550,24 @@ fn final_path_of_handle(file: &std::fs::File) -> std::io::Result<std::ffi::OsStr
 #[cfg(windows)]
 fn mark_handle_for_deletion(file: &std::fs::File) -> std::io::Result<()> {
     use std::os::windows::io::AsRawHandle;
-    use winapi::shared::minwindef::DWORD;
-    use winapi::shared::ntdef::TRUE;
-    use winapi::um::fileapi::{FILE_DISPOSITION_INFO, SetFileInformationByHandle};
-    use winapi::um::minwinbase::FileDispositionInfo;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
+    };
 
-    let mut info = FILE_DISPOSITION_INFO { DeleteFile: TRUE };
-    let size = DWORD::value_from(std::mem::size_of::<FILE_DISPOSITION_INFO>())
+    // `DeleteFile` is a Win32 `BOOLEAN` (a byte); `TRUE` is 1.
+    let info = FILE_DISPOSITION_INFO {
+        DeleteFile: u8::from(true),
+    };
+    let size = u32::value_from(std::mem::size_of::<FILE_DISPOSITION_INFO>())
         .map_err(|_| std::io::Error::other("disposition info too large"))?;
     // SAFETY: FFI call; `file` owns a valid handle for the duration of the
-    // call, and `info` is a live, writable `FILE_DISPOSITION_INFO` of exactly
-    // `size` bytes, which is the structure `FileDispositionInfo` names.
+    // call, and `info` is a live `FILE_DISPOSITION_INFO` of exactly `size`
+    // bytes, which is the structure `FileDispositionInfo` names.
     let succeeded = unsafe {
         SetFileInformationByHandle(
-            file.as_raw_handle().cast(),
+            file.as_raw_handle(),
             FileDispositionInfo,
-            std::ptr::from_mut(&mut info).cast(),
+            std::ptr::from_ref(&info).cast(),
             size,
         )
     };
@@ -1967,7 +1904,7 @@ impl TerminalHandler {
         // A transmit that replaces a stored image frees it as its data starts
         // to arrive, as for an unchunked one: the id is gone even if the
         // transfer then fails.
-        self.discard_kitty_image_replaced_by(
+        let replaced = self.discard_kitty_image_replaced_by(
             &cmd.control,
             cmd.control.action.unwrap_or(KittyAction::Transmit),
         );
@@ -1992,7 +1929,10 @@ impl TerminalHandler {
             "Kitty graphics: started chunked transfer (id={:?})",
             cmd.control.image_id,
         );
+        self.kitty_transfer_counter = self.kitty_transfer_counter.next();
         self.kitty_transfer = KittyTransfer::Receiving(Box::new(KittyImageState {
+            serial: self.kitty_transfer_counter,
+            replaced,
             control: cmd.control,
             data,
         }));
@@ -2839,8 +2779,8 @@ impl TerminalHandler {
         quiet: u8,
         window: FileWindow,
     ) -> Option<Vec<u8>> {
-        use winapi::um::handleapi::CloseHandle;
-        use winapi::um::memoryapi::{
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Memory::{
             FILE_MAP_READ, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
         };
 
@@ -2931,7 +2871,8 @@ impl TerminalHandler {
 
         // SAFETY: FFI call; `handle` is the valid, just-opened mapping
         // handle from `OpenFileMappingW` above and has not been closed.
-        let base = unsafe { MapViewOfFile(handle, FILE_MAP_READ, 0, 0, map_len) };
+        let view = unsafe { MapViewOfFile(handle, FILE_MAP_READ, 0, 0, map_len) };
+        let base = view.Value;
         if base.is_null() {
             tracing::warn!("Kitty graphics: failed to map shared memory object");
             log_shm_object_len("failed to map shared memory object", name);
@@ -2953,9 +2894,9 @@ impl TerminalHandler {
         };
         let copied = bytes.to_vec();
 
-        // SAFETY: `base` is exactly the pointer returned by the matching
+        // SAFETY: `view` is exactly the address returned by the matching
         // `MapViewOfFile` call above and has not been unmapped yet.
-        unsafe { UnmapViewOfFile(base) };
+        unsafe { UnmapViewOfFile(view) };
         // SAFETY: `handle` is exactly the handle returned by the matching
         // `OpenFileMappingW` call above and has not been closed yet.
         unsafe { CloseHandle(handle) };
@@ -4301,13 +4242,22 @@ impl TerminalHandler {
     /// one. The old image, its placements and its frames go first, before the
     /// new data is read or validated, so a transmit that then fails leaves the
     /// id gone rather than holding stale data.
-    fn discard_kitty_image_replaced_by(&mut self, control: &KittyControlData, action: KittyAction) {
+    ///
+    /// Reports whether a stored image was removed; it changes nothing about
+    /// what is removed or when.
+    fn discard_kitty_image_replaced_by(
+        &mut self,
+        control: &KittyControlData,
+        action: KittyAction,
+    ) -> ReplacedImage {
         if matches!(
             action,
             KittyAction::Transmit | KittyAction::TransmitAndDisplay
         ) && let Some(client_id) = control.sent_image_id()
         {
-            self.discard_kitty_image_for_retransmit(u64::from(client_id));
+            self.discard_kitty_image_for_retransmit(u64::from(client_id))
+        } else {
+            ReplacedImage::NothingStored
         }
     }
 
@@ -4319,10 +4269,10 @@ impl TerminalHandler {
     /// shown only by a relative placement that went with the cascade is left
     /// with no placement, and is freed like any image whose last placement
     /// went that way ([`Self::settle_deleted_images`]). Does nothing when the
-    /// id is not stored.
-    fn discard_kitty_image_for_retransmit(&mut self, id: u64) {
+    /// id is not stored, and says which of the two happened.
+    fn discard_kitty_image_for_retransmit(&mut self, id: u64) -> ReplacedImage {
         if !self.buffer.image_store().contains(id) {
-            return;
+            return ReplacedImage::NothingStored;
         }
         tracing::debug!("Kitty graphics: transmit replaces stored image id={id}");
         let removed = self
@@ -4330,6 +4280,7 @@ impl TerminalHandler {
             .remove_placements_matching(PlacementSelector::Image(id), VirtualPolicy::AlsoRemove);
         self.buffer.image_store_mut().remove(id);
         self.settle_deleted_images(&removed, &[], ImageDataDisposition::Keep);
+        ReplacedImage::Removed
     }
 
     /// Resolve `a=p`/`a=T` `X=`/`Y=` control keys into a [`SubCellOffset`]
@@ -4718,18 +4669,18 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
-    use super::{
-        FileIdentity, KittyFileUse, delete_kitty_temp_file, load_kitty_file,
-        open_regular_kitty_file, verify_opened_kitty_file,
-    };
     use super::{
         FileWindow, FinalPathStep, HandlePathCheck, KittyFileError, MAX_FINAL_PATH_UNITS,
         MAX_KITTY_IMAGE_DIMENSION, MAX_SHM_NAME_BYTES, PayloadLimits, ShmBoundsError,
         WIN32_ERROR_ACCESS_DENIED, WIN32_ERROR_SHARING_VIOLATION, check_handle_path,
         decode_png_limited, delete_open_refusal_allows_plain_read, final_path_step,
-        is_refused_kitty_path, is_reparse_point_attributes, kitty_path_allowed_on_windows,
-        read_capped, shm_name_is_safe, shm_read_bounds,
+        is_reparse_point_attributes, kitty_path_allowed_on_windows, read_capped, shm_name_is_safe,
+        shm_read_bounds,
+    };
+    #[cfg(unix)]
+    use super::{
+        HostFileError, KittyFileUse, delete_kitty_temp_file, load_kitty_file,
+        open_regular_kitty_file, verify_opened_kitty_file,
     };
     #[cfg(all(unix, not(target_os = "macos")))]
     use super::{KITTY_SHM_READ_CHUNK, read_kitty_shm_object};
@@ -10138,7 +10089,7 @@ mod tests {
         let _ = std::fs::remove_file(&target);
 
         assert!(
-            matches!(result, Err(KittyFileError::Open(_))),
+            matches!(result, Err(HostFileError::Open(_))),
             "O_NOFOLLOW must refuse a symlink as the final component"
         );
     }
@@ -10339,10 +10290,10 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
-    fn kitty_windows_reparse_attribute_constant_matches_winapi() {
+    fn kitty_windows_reparse_attribute_constant_matches_windows_sys() {
         assert_eq!(
             WIN32_FILE_ATTRIBUTE_REPARSE_POINT,
-            winapi::um::winnt::FILE_ATTRIBUTE_REPARSE_POINT
+            windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
         );
     }
 
@@ -10350,7 +10301,7 @@ mod tests {
     #[cfg(windows)]
     fn kitty_load_consume_falls_back_when_another_handle_forbids_delete() {
         use std::os::windows::fs::OpenOptionsExt;
-        use winapi::um::winnt::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
         let path = write_unique_png("tty-graphics-protocol-nodelete-");
         let other = std::fs::OpenOptions::new()
@@ -10418,23 +10369,6 @@ mod tests {
             matches!(result, Err(KittyFileError::NotLocalPath)),
             "a UNC path must be refused without resolving it"
         );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn kitty_file_identity_distinguishes_files() {
-        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
-        let a = dir.path().join("a");
-        let b = dir.path().join("b");
-        std::fs::write(&a, b"a").expect("write a");
-        std::fs::write(&b, b"b").expect("write b");
-
-        let id_a1 = FileIdentity::of(&std::fs::File::open(&a).unwrap().metadata().unwrap());
-        let id_a2 = FileIdentity::of(&std::fs::File::open(&a).unwrap().metadata().unwrap());
-        let id_b = FileIdentity::of(&std::fs::File::open(&b).unwrap().metadata().unwrap());
-
-        assert_eq!(id_a1, id_a2, "the same file has one identity");
-        assert_ne!(id_a1, id_b, "different files have different identities");
     }
 
     #[test]
@@ -10809,19 +10743,6 @@ mod tests {
     }
 
     #[test]
-    fn kitty_file_refused_prefix_is_component_wise() {
-        use std::path::Path;
-
-        assert!(is_refused_kitty_path(Path::new("/proc/self/status")));
-        assert!(is_refused_kitty_path(Path::new("/sys/kernel")));
-        assert!(is_refused_kitty_path(Path::new("/dev/zero")));
-        assert!(!is_refused_kitty_path(Path::new("/dev/shm/img")));
-        assert!(!is_refused_kitty_path(Path::new("/procfoo/img")));
-        assert!(!is_refused_kitty_path(Path::new("/devices/img")));
-        assert!(!is_refused_kitty_path(Path::new("/tmp/img")));
-    }
-
-    #[test]
     fn kitty_read_capped_accepts_exactly_cap_and_rejects_more() {
         let exact = read_capped(&[7u8; 8][..], 8).expect("exactly cap is allowed");
         assert_eq!(exact.len(), 8);
@@ -10965,12 +10886,13 @@ mod tests {
     /// is closed, and this test is the only thing creating (and thus
     /// keeping alive) the object.
     #[cfg(windows)]
-    fn create_test_shm_object_windows(data: &[u8]) -> (String, winapi::um::winnt::HANDLE) {
-        use winapi::um::handleapi::INVALID_HANDLE_VALUE;
-        use winapi::um::memoryapi::{
-            CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, UnmapViewOfFile,
+    fn create_test_shm_object_windows(
+        data: &[u8],
+    ) -> (String, windows_sys::Win32::Foundation::HANDLE) {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Memory::{
+            CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE, UnmapViewOfFile,
         };
-        use winapi::um::winnt::PAGE_READWRITE;
 
         let name = unique_shm_name();
         let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
@@ -10983,7 +10905,7 @@ mod tests {
         let handle = unsafe {
             CreateFileMappingW(
                 INVALID_HANDLE_VALUE,
-                std::ptr::null_mut(),
+                std::ptr::null(),
                 PAGE_READWRITE,
                 0,
                 size,
@@ -10998,7 +10920,8 @@ mod tests {
         if !data.is_empty() {
             // SAFETY: FFI call; `handle` was just created above with
             // capacity `size` (== `data.len()`).
-            let base = unsafe { MapViewOfFile(handle, FILE_MAP_WRITE, 0, 0, data.len()) };
+            let view = unsafe { MapViewOfFile(handle, FILE_MAP_WRITE, 0, 0, data.len()) };
+            let base = view.Value;
             assert!(
                 !base.is_null(),
                 "MapViewOfFile (write) should succeed in test"
@@ -11008,10 +10931,10 @@ mod tests {
             unsafe {
                 std::ptr::copy_nonoverlapping(data.as_ptr(), base.cast::<u8>(), data.len());
             }
-            // SAFETY: `base` is exactly the pointer returned by the
+            // SAFETY: `view` is exactly the address returned by the
             // matching `MapViewOfFile` call above and has not been
             // unmapped yet.
-            unsafe { UnmapViewOfFile(base) };
+            unsafe { UnmapViewOfFile(view) };
         }
 
         (name, handle)
@@ -11023,7 +10946,7 @@ mod tests {
         use freminal_common::buffer_states::kitty_graphics::{
             KittyAction, KittyControlData, KittyFormat, KittyTransmission,
         };
-        use winapi::um::handleapi::CloseHandle;
+        use windows_sys::Win32::Foundation::CloseHandle;
 
         // 2x1 RGBA image: red pixel, green pixel.
         let pixels: Vec<u8> = vec![255, 0, 0, 255, 0, 255, 0, 255];

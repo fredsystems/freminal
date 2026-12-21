@@ -7,8 +7,9 @@ summary = "Resets the terminal to its initial state: buffer, cursor, modes, tab 
 description = '''
 Restores the column count only if DECCOLM had changed it. Also resets IRM,
 DECNRCM, the sixel shared palette, every dynamic colour override, both
-kitty keyboard stacks, any in-flight kitty or iTerm2 file transfer, and
-returns the cursor style to the configured style. It also returns to the
+kitty keyboard stacks, any in-flight kitty graphics or iTerm2 image
+transfer, and returns the cursor style to the configured style. Kitty
+file-transfer sessions (OSC 5113) are kept. It also returns to the
 primary screen and discards the contents of the alternate screen. Kept
 across the reset: the working directory reported by OSC 7 or OSC 9;9,
 already-queued window and command events, and a partially received escape

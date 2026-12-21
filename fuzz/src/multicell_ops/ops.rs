@@ -1,0 +1,459 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! Operations: what the fuzzer chooses, and the decoder from bytes to them.
+//!
+//! An input is a four byte header (grid size, scrollback depth, how often the
+//! snapshot oracles run) followed by operations. An operation is one tag byte,
+//! reduced modulo the number of operations, and then its operands, each one
+//! byte (a text is a count and then one byte per fragment). A byte that is
+//! missing reads as zero, so every byte string decodes to something.
+
+use freminal_buffer::row::LineWidth;
+use freminal_common::buffer_states::{
+    modes::{decawm::Decawm, declrmm::Declrmm, irm::Irm},
+    text_sizing::{
+        ExplicitWidth, FractionalScale, HorizontalAlign, TextScale, TextSizing, VerticalAlign,
+    },
+};
+
+use crate::grid_size;
+
+/// Most operations one input decodes to.
+pub const MAX_OPS: usize = 256;
+
+/// The scrollback depths, in rows, a header byte selects. Small, so eviction
+/// happens within a few operations.
+pub const SCROLLBACK_LIMITS: [usize; 7] = [1, 2, 3, 4, 6, 10, 24];
+
+/// How many operations pass between runs of the snapshot oracles, selected by
+/// a header byte.
+///
+/// 1 is the most common: the oracles then see the effect of every single
+/// operation, while the larger spacings let the incremental flatten carry
+/// several operations' changes at once.
+pub const SNAPSHOT_SPACINGS: [usize; 6] = [1, 1, 1, 2, 3, 7];
+
+/// Counts a count operand selects: mostly small, sometimes past any screen.
+const COUNTS: [usize; 12] = [1, 1, 1, 2, 2, 3, 4, 5, 8, 13, 40, 300];
+
+/// The explicit widths a byte selects (`0` is the natural width).
+const WIDTHS: [u32; 10] = [0, 0, 0, 1, 1, 2, 2, 3, 4, 7];
+
+/// Most text fragments one text carries.
+const MAX_FRAGMENTS: usize = 4;
+
+/// The pieces of text an operand byte selects. Each is one grapheme or a
+/// piece of one, so a few of them together make wide characters, combining
+/// marks, selectors and joined sequences in every order.
+const FRAGMENTS: [&str; 24] = [
+    "a",
+    "Z",
+    " ",
+    "~",
+    "\u{4e2d}",
+    "\u{6587}",
+    "\u{1f600}",
+    "\u{1f44d}",
+    "e",
+    "\u{301}",
+    "\u{fe0e}",
+    "\u{fe0f}",
+    "\u{200d}",
+    "\u{2764}",
+    "\u{e33}",
+    "\u{1f468}",
+    "\u{1f469}",
+    "\u{e9}",
+    "\u{ff71}",
+    "x",
+    "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+    "\u{1f1fa}",
+    "\u{1f1f8}",
+    "\u{20}\u{20}",
+];
+
+/// The grid and the pacing an input asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Header {
+    /// Terminal width in columns.
+    pub columns: usize,
+    /// Terminal height in rows.
+    pub rows: usize,
+    /// How many rows of scrollback the buffer keeps.
+    pub scrollback_limit: usize,
+    /// How many operations pass between runs of the snapshot oracles.
+    pub snapshot_spacing: usize,
+}
+
+/// Which part of the line EL erases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EraseLine {
+    /// EL 0: from the cursor to the end of the line.
+    ToEnd,
+    /// EL 1: from the start of the line to the cursor.
+    ToStart,
+    /// EL 2: the whole line.
+    All,
+}
+
+/// Which part of the screen ED erases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EraseDisplay {
+    /// ED 0: from the cursor to the end of the screen.
+    ToEnd,
+    /// ED 1: from the start of the screen to the cursor.
+    ToStart,
+    /// ED 2: the whole screen.
+    All,
+    /// ED 3: the scrollback.
+    Scrollback,
+    /// ED 22: the screen moves into the scrollback.
+    ScreenToScrollback,
+}
+
+/// How the alternate screen is entered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlternateEntry {
+    /// `?47` and `?1047`: switch, leaving the screen as it is.
+    Plain,
+    /// `?1049`: save the cursor, switch, and clear the screen.
+    SavingAndCleared,
+}
+
+/// One thing the fuzzer asks of the buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Op {
+    /// An OSC 66 sequence: the sizing and the text.
+    Block { sizing: TextSizing, text: String },
+    /// Ordinary text, with marks and selectors joining the cell before the
+    /// cursor.
+    Text(String),
+    /// ICH.
+    InsertChars(usize),
+    /// DCH.
+    DeleteChars(usize),
+    /// ECH.
+    EraseChars(usize),
+    /// EL.
+    EraseLine(EraseLine),
+    /// ED.
+    EraseDisplay(EraseDisplay),
+    /// IL.
+    InsertLines(usize),
+    /// DL.
+    DeleteLines(usize),
+    /// SU.
+    ScrollUp(usize),
+    /// SD.
+    ScrollDown(usize),
+    /// LF.
+    LineFeed,
+    /// RI.
+    ReverseIndex,
+    /// CR.
+    CarriageReturn,
+    /// CUP, zero-based and clamped by the buffer.
+    CursorPosition { x: usize, y: usize },
+    /// CUU, CUD, CUF and CUB as one signed move.
+    CursorMove { dx: i32, dy: i32 },
+    /// DECSC.
+    SaveCursor,
+    /// DECRC.
+    RestoreCursor,
+    /// DECSTBM, one-based as on the wire; an invalid pair resets the region.
+    ScrollRegion { top: usize, bottom: usize },
+    /// DECSLRM, one-based as on the wire; an invalid pair resets the margins.
+    LeftRightMargins { left: usize, right: usize },
+    /// DECLRMM.
+    LeftRightMarginMode(Declrmm),
+    /// DECAWM.
+    Autowrap(Decawm),
+    /// IRM.
+    InsertMode(Irm),
+    /// DECDWL, DECDHL and DECSWL for the cursor's row.
+    LineWidth(LineWidth),
+    /// A resize, which reflows when the width changes.
+    Resize { columns: usize, rows: usize },
+    /// `?47`, `?1047` or `?1049` set.
+    EnterAlternate(AlternateEntry),
+    /// The matching reset.
+    LeaveAlternate,
+    /// The idle compaction tick, for at most this many rows.
+    CompactIdle(usize),
+    /// RIS.
+    FullReset,
+}
+
+/// A decoded input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Input {
+    /// The grid and the pacing.
+    pub header: Header,
+    /// The operations, at most [`MAX_OPS`].
+    pub ops: Vec<Op>,
+}
+
+/// The number of operation tags; a tag byte is reduced modulo this.
+const OP_FAMILIES: u8 = 31;
+
+struct Reader<'a> {
+    rest: &'a [u8],
+}
+
+impl Reader<'_> {
+    const fn byte(&mut self) -> u8 {
+        match self.rest.split_first() {
+            Some((first, rest)) => {
+                self.rest = rest;
+                *first
+            }
+            None => 0,
+        }
+    }
+
+    const fn is_empty(&self) -> bool {
+        self.rest.is_empty()
+    }
+
+    fn count(&mut self) -> usize {
+        pick(&COUNTS, self.byte())
+    }
+
+    fn text(&mut self) -> String {
+        let fragments = 1 + usize::from(self.byte()) % MAX_FRAGMENTS;
+        (0..fragments)
+            .map(|_| pick(&FRAGMENTS, self.byte()))
+            .collect()
+    }
+
+    fn sizing(&mut self) -> TextSizing {
+        let scale = self.byte();
+        let width = self.byte();
+        let numerator = self.byte();
+        let denominator = self.byte();
+        let align = self.byte();
+        // Half the sizings carry no fraction, so the fraction-free shapes stay
+        // common.
+        let fractional = if numerator & 0x80 == 0 {
+            None
+        } else {
+            FractionalScale::from_clamped(
+                u32::from(numerator & 0x0f),
+                u32::from(denominator & 0x0f),
+            )
+        };
+        TextSizing {
+            scale: TextScale::clamped(u32::from(scale % 8)),
+            width: ExplicitWidth::clamped(pick(&WIDTHS, width)),
+            fractional,
+            vertical: VerticalAlign::from_clamped(u32::from(align & 3)),
+            horizontal: HorizontalAlign::from_clamped(u32::from((align >> 2) & 3)),
+        }
+    }
+
+    fn signed(&mut self) -> i32 {
+        i32::from(i8::from_ne_bytes([self.byte()]) % 13)
+    }
+}
+
+/// The entry of `table` a byte selects, wrapping.
+fn pick<T: Copy, const N: usize>(table: &[T; N], byte: u8) -> T {
+    const { assert!(N > 0) };
+    table[usize::from(byte) % N]
+}
+
+fn decode_op(reader: &mut Reader<'_>, rows: usize) -> Op {
+    let tag = reader.byte() % OP_FAMILIES;
+    match tag {
+        0 => {
+            let sizing = reader.sizing();
+            Op::Block {
+                sizing,
+                text: reader.text(),
+            }
+        }
+        1 => Op::Text(reader.text()),
+        2 => Op::InsertChars(reader.count()),
+        3 => Op::DeleteChars(reader.count()),
+        4 => Op::EraseChars(reader.count()),
+        5 => Op::EraseLine(match reader.byte() % 3 {
+            0 => EraseLine::ToEnd,
+            1 => EraseLine::ToStart,
+            _ => EraseLine::All,
+        }),
+        6 => Op::EraseDisplay(match reader.byte() % 5 {
+            0 => EraseDisplay::ToEnd,
+            1 => EraseDisplay::ToStart,
+            2 => EraseDisplay::All,
+            3 => EraseDisplay::Scrollback,
+            _ => EraseDisplay::ScreenToScrollback,
+        }),
+        7 => Op::InsertLines(reader.count()),
+        8 => Op::DeleteLines(reader.count()),
+        9 => Op::ScrollUp(reader.count()),
+        10 => Op::ScrollDown(reader.count()),
+        11 => Op::LineFeed,
+        12 => Op::ReverseIndex,
+        13 => Op::CarriageReturn,
+        14 => Op::CursorPosition {
+            x: usize::from(reader.byte()) % 64,
+            y: usize::from(reader.byte()) % (rows + 1),
+        },
+        15 => Op::CursorMove {
+            dx: reader.signed(),
+            dy: reader.signed(),
+        },
+        16 => Op::SaveCursor,
+        17 => Op::RestoreCursor,
+        18 => Op::ScrollRegion {
+            top: usize::from(reader.byte()) % (rows + 2),
+            bottom: usize::from(reader.byte()) % (rows + 2),
+        },
+        19 => Op::LeftRightMargins {
+            left: usize::from(reader.byte()) % 24,
+            right: usize::from(reader.byte()) % 24,
+        },
+        20 => Op::LeftRightMarginMode(if reader.byte() & 1 == 1 {
+            Declrmm::Enabled
+        } else {
+            Declrmm::Disabled
+        }),
+        21 => Op::Autowrap(if reader.byte() & 1 == 1 {
+            Decawm::AutoWrap
+        } else {
+            Decawm::NoAutoWrap
+        }),
+        22 => Op::InsertMode(if reader.byte() & 1 == 1 {
+            Irm::Insert
+        } else {
+            Irm::Replace
+        }),
+        23 => Op::LineWidth(match reader.byte() % 4 {
+            0 => LineWidth::Normal,
+            1 => LineWidth::DoubleWidth,
+            2 => LineWidth::DoubleHeightTop,
+            _ => LineWidth::DoubleHeightBottom,
+        }),
+        24 => {
+            let (columns, rows) = grid_size(reader.byte(), reader.byte());
+            Op::Resize { columns, rows }
+        }
+        25 => Op::EnterAlternate(if reader.byte() & 1 == 1 {
+            AlternateEntry::SavingAndCleared
+        } else {
+            AlternateEntry::Plain
+        }),
+        26 => Op::LeaveAlternate,
+        27 => Op::CompactIdle(reader.count()),
+        28 => Op::FullReset,
+        29 => Op::Block {
+            // A tall block without a fraction: the shape most rules are about.
+            sizing: TextSizing {
+                scale: TextScale::clamped(u32::from(reader.byte() % 6) + 2),
+                ..TextSizing::default()
+            },
+            text: reader.text(),
+        },
+        _ => Op::Block {
+            // An explicit width, one row tall.
+            sizing: TextSizing {
+                width: ExplicitWidth::clamped(u32::from(reader.byte() % 7) + 1),
+                ..TextSizing::default()
+            },
+            text: reader.text(),
+        },
+    }
+}
+
+/// Decode `data` into a header and at most [`MAX_OPS`] operations.
+#[must_use]
+pub fn decode_input(data: &[u8]) -> Input {
+    let mut reader = Reader { rest: data };
+    let (columns, rows) = grid_size(reader.byte(), reader.byte());
+    let header = Header {
+        columns,
+        rows,
+        scrollback_limit: pick(&SCROLLBACK_LIMITS, reader.byte()),
+        snapshot_spacing: pick(&SNAPSHOT_SPACINGS, reader.byte()),
+    };
+    let mut ops = Vec::new();
+    while !reader.is_empty() && ops.len() < MAX_OPS {
+        ops.push(decode_op(&mut reader, header.rows));
+    }
+    Input { header, ops }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::noise;
+    use super::*;
+
+    #[test]
+    fn every_byte_string_decodes_and_the_operation_count_is_capped() {
+        assert_eq!(decode_input(&[]).ops, Vec::new());
+        for seed in 0..40 {
+            let input = decode_input(&noise(seed, 3000));
+            assert!(input.ops.len() <= MAX_OPS);
+            assert!(input.header.columns >= 1 && input.header.rows >= 1);
+            assert!(input.header.snapshot_spacing >= 1);
+            assert!(input.header.scrollback_limit >= 1);
+        }
+    }
+
+    #[test]
+    fn the_header_picks_the_grid_from_the_shared_size_tables() {
+        let input = decode_input(&[10, 7, 0, 0]);
+        assert_eq!((input.header.columns, input.header.rows), (80, 24));
+        assert_eq!(input.header.scrollback_limit, SCROLLBACK_LIMITS[0]);
+        assert_eq!(input.header.snapshot_spacing, SNAPSHOT_SPACINGS[0]);
+    }
+
+    #[test]
+    fn a_block_operand_run_picks_each_sizing_field() {
+        // Tag 0, scale 3, width index 5 (2), fraction on with 1/2, v=2, h=1,
+        // then one fragment, the CJK character.
+        let input = decode_input(&[0, 0, 0, 0, 0, 3, 5, 0x81, 2, 0b0110, 0, 4]);
+        let [Op::Block { sizing, text }] = input.ops.as_slice() else {
+            panic!("expected one block, got {:?}", input.ops);
+        };
+        assert_eq!(sizing.scale.get(), 3);
+        assert_eq!(sizing.width.get(), 2);
+        assert_eq!(
+            sizing.fractional,
+            FractionalScale::from_clamped(1, 2),
+            "the fraction"
+        );
+        assert_eq!(sizing.vertical, VerticalAlign::from_clamped(2));
+        assert_eq!(sizing.horizontal, HorizontalAlign::from_clamped(1));
+        assert_eq!(text, "\u{4e2d}");
+    }
+
+    #[test]
+    fn an_improper_fraction_is_no_fraction() {
+        // 5/3 is not proper.
+        let input = decode_input(&[0, 0, 0, 0, 0, 1, 0, 0x85, 3, 0, 0, 0]);
+        let [Op::Block { sizing, .. }] = input.ops.as_slice() else {
+            panic!("expected one block, got {:?}", input.ops);
+        };
+        assert_eq!(sizing.fractional, None);
+    }
+
+    #[test]
+    fn every_operation_tag_decodes_to_a_distinct_family() {
+        let mut families = std::collections::BTreeSet::new();
+        for tag in 0..OP_FAMILIES {
+            let input = decode_input(&[0, 0, 0, 0, tag]);
+            let [op] = input.ops.as_slice() else {
+                panic!("tag {tag} gave {:?}", input.ops);
+            };
+            let name = format!("{op:?}");
+            families.insert(name.split([' ', '(', '{']).next().unwrap_or("").to_owned());
+        }
+        // `Block` is three tags (a general sizing, a tall one and an explicit
+        // width), so the 31 tags make 29 families.
+        assert_eq!(families.len(), usize::from(OP_FAMILIES) - 2);
+    }
+}

@@ -41,7 +41,7 @@
 
 use std::path::{Path, PathBuf};
 
-use directories::BaseDirs;
+use crate::base_dirs::BaseDirs;
 use serde::{Deserialize, Serialize};
 
 /// Persisted application state.
@@ -308,5 +308,46 @@ mod tests {
         let path = dir.path().to_path_buf(); // a directory, not a file
         let loaded = AppState::load_or_default(&path);
         assert_eq!(loaded, AppState::default());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn app_state_path_follows_an_absolute_xdg_state_home_else_the_home_default() {
+        use crate::config::test_env::{XdgCase, with_xdg_base};
+        for case in XdgCase::ALL {
+            with_xdg_base("XDG_STATE_HOME", ".local/state", case, |_home, base| {
+                assert_eq!(
+                    app_state_path(),
+                    Some(base.join("freminal").join("state.toml")),
+                    "{case:?}"
+                );
+            });
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn app_state_path_is_under_application_support_in_home() {
+        crate::config::test_env::with_home(|home| {
+            assert_eq!(
+                app_state_path(),
+                Some(home.join("Library/Application Support/Freminal/state.toml"))
+            );
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn app_state_path_is_under_the_roaming_known_folder() {
+        let _lock = crate::config::test_env::ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // `dirs` asks the Known Folder API for the roaming folder, as the
+        // production path does; `%APPDATA%` can be redirected independently.
+        let roaming = dirs::data_dir().expect("the roaming known folder resolves");
+        assert_eq!(
+            app_state_path(),
+            Some(roaming.join("Freminal").join("state.toml"))
+        );
     }
 }

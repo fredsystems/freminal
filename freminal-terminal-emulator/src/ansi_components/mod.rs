@@ -12,6 +12,7 @@ pub mod dcs;
 pub mod osc;
 pub mod osc_clipboard;
 pub mod osc_colors;
+pub mod osc_file_transfer;
 pub mod osc_iterm2;
 pub mod osc_kitty_clipboard;
 pub mod osc_notify;

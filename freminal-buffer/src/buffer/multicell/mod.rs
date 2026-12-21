@@ -1220,7 +1220,9 @@ mod resize;
 mod scroll_room_tests;
 #[cfg(test)]
 mod shift_tests;
-pub(in crate::buffer) use resize::{ScreenLimit, erase_unsound_blocks, moved_block_cells};
+pub(in crate::buffer) use resize::{
+    PlacedBlockCell, ScreenLimit, erase_unsound_blocks, placed_block_cells,
+};
 
 #[cfg(test)]
 mod tests {
@@ -1672,8 +1674,8 @@ mod tests {
     #[test]
     fn a_column_scroll_of_plain_rows_leaves_them_marked_free_of_blocks() {
         let mut buf = declrmm_buffer_of_text();
-        buf.scroll_slice_up_columns(0, 3, 2, 8);
-        buf.scroll_slice_down_columns(0, 3, 2, 8);
+        buf.scroll_slice_up_columns((0, 3), (2, 8), 1);
+        buf.scroll_slice_down_columns((0, 3), (2, 8), 1);
         for row in 0..4 {
             assert_eq!(buf.rows[row].blocks(), RowBlocks::Absent, "row {row}");
         }
@@ -1684,7 +1686,7 @@ mod tests {
         let mut buf = declrmm_buffer_of_text();
         buf.set_cursor_pos(Some(3), Some(1));
         buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
-        buf.scroll_slice_up_columns(0, 3, 2, 8);
+        buf.scroll_slice_up_columns((0, 3), (2, 8), 1);
         assert_marks_cover_cells(&buf);
         assert_eq!(
             buf.rows[0].blocks(),

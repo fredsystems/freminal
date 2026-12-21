@@ -241,6 +241,41 @@ jobs:
           FREMINAL_WINDOWS_CLIPBOARD_TEST: ${{ matrix.os == 'windows-latest' && '1' || '' }}
           FREMINAL_MACOS_CLIPBOARD_TEST: ${{ matrix.os == 'macos-latest' && '1' || '' }}
 
+  # Build the Nix package, as a flake that consumes this one does. Its
+  # `doCheck` runs the test suite inside the Nix build sandbox, which differs
+  # from a runner: no setuid or setgid bits, no network, HOME is a
+  # nonexistent directory, and only the package's declared sources and inputs
+  # are present. A test that passes in `test` can still fail here, and
+  # nothing else builds the package. The two systems are the ones downstream
+  # flakes build.
+  nix-build:
+    name: Nix package ${{ matrix.os }}
+    needs: skip-if-clean
+    if: ${{ needs.skip-if-clean.outputs.skip != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # --- Install Nix via Determinate Systems ---
+      - name: Set up Determinate Nix
+        uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f # v3.25.0
+        with:
+          # fredsystems.cachix.org supplies already-built dependencies instead
+          # of compiling them on every run.
+          extra-conf: |
+            extra-substituters = https://fredsystems.cachix.org
+            extra-trusted-public-keys = fredsystems.cachix.org-1:XeBBi2vhK7BV9Wez1VIJx2uSYNRsHdjGBQbjssp+/wk=
+
+      - name: Build the package (runs the test suite in the sandbox)
+        run: nix build .#freminal --print-build-logs
+
   # Dependency audit. Blocks PRs on new RustSec advisories and on cargo-deny
   # bans, licence, or source violations. The daily `security-audit.yml`
   # workflow catches advisories published between PRs.
@@ -465,6 +500,7 @@ jobs:
       - coverage
       - check
       - test
+      - nix-build
       - deny
       - fuzz-replay
       - changelog
@@ -477,6 +513,7 @@ jobs:
           echo "coverage:        ${{ needs.coverage.result }}"
           echo "check:           ${{ needs.check.result }}"
           echo "test:            ${{ needs.test.result }}"
+          echo "nix-build:       ${{ needs.nix-build.result }}"
           echo "deny:            ${{ needs.deny.result }}"
           echo "fuzz-replay:     ${{ needs.fuzz-replay.result }}"
           echo "changelog:       ${{ needs.changelog.result }}"
@@ -505,6 +542,11 @@ jobs:
 
           if [[ "${{ needs.test.result }}" != "success" ]]; then
             echo "❌ test matrix failed"
+            exit 1
+          fi
+
+          if [[ "${{ needs.nix-build.result }}" != "success" ]]; then
+            echo "❌ nix package build failed"
             exit 1
           fi
 

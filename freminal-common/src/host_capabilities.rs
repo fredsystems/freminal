@@ -38,8 +38,26 @@ pub struct HostCapabilities {
     /// command block turns off the input-reporting modes a crashed program
     /// can leave on.
     pub command_end_mode_reset: CommandEndModeReset,
+    /// Whether the kitty file-transfer protocol (OSC 5113) may be used, and
+    /// if so that each transfer needs the user's consent.
+    pub file_transfer: FileTransferPolicy,
     /// What the kitty clipboard protocol (OSC 5522) may do on this host.
     pub kitty_clipboard: KittyClipboardSupport,
+}
+
+/// Whether the kitty file-transfer protocol (OSC 5113) is available.
+///
+/// A transfer reads or writes files chosen by whatever is writing to the
+/// terminal, including a remote party (`ssh`, `cat` of untrusted output). The
+/// default is [`Self::Refused`]; the GUI computes the value from
+/// `[security] kitty_file_transfer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FileTransferPolicy {
+    /// Every transfer is refused without asking the user.
+    #[default]
+    Refused,
+    /// A transfer is performed only after the user agrees to it.
+    Ask,
 }
 
 /// The host facts behind the kitty clipboard protocol (OSC 5522): the user's
@@ -293,6 +311,10 @@ mod tests {
         assert_eq!(
             HostCapabilities::default().command_end_mode_reset,
             CommandEndModeReset::Disabled
+        );
+        assert_eq!(
+            HostCapabilities::default().file_transfer,
+            FileTransferPolicy::Refused
         );
         assert_eq!(
             HostCapabilities::default().kitty_clipboard,

@@ -20,7 +20,7 @@ Each section links to the generated reference for the sequence, which lists the 
 | Program status (OSC 7501)          | Works             |
 | Miscellaneous extensions           | Works with limits |
 | Text sizing (OSC 66)               | Works             |
-| File transfer (OSC 5113)           | Not supported     |
+| File transfer (OSC 5113)           | Works with limits |
 | Clipboard (OSC 5522)               | Works with limits |
 | Colour control (OSC 21)            | Not supported     |
 | Multiple cursors                   | Works             |
@@ -39,7 +39,7 @@ Inline images work. Programs such as `kitten icat` can transmit, place, delete, 
 kitten icat picture.png
 ```
 
-Freminal supports the PNG format and raw 24-bit and 32-bit pixel data, relative placements, Unicode placeholders, layering above and below text, and images that scroll with their text. A placement follows its text through scrolling and window resizes. Details are on the [kitty graphics](/docs/vt/apc-kitty-graphics/) reference page, and the [APC string limits](vt/concepts/dcs-apc-limits.md) apply.
+Freminal supports the PNG format and raw 24-bit and 32-bit pixel data, relative placements, Unicode placeholders, layering above and below text, and images that scroll with their text. A placement follows its text through scrolling and window resizes. Details are on the [kitty graphics](/docs/vt/apc-kitty-graphics/) reference page, and the [APC string limits](vt/concepts/dcs-apc-limits.md) apply. When a program replaces an image by sending it in pieces, freminal usually waits for the last piece before redrawing, and only for a moment, so images a program updates many times a second do not flicker.
 
 Reading an image from a file or shared memory on your machine is off by default, because a program, including one on a remote host, could otherwise make the terminal read paths of its choosing. Images sent directly through the terminal always work, so `kitten icat --transfer-mode=stream` is unaffected. To let programs ask the terminal to read local files, set this in your config:
 
@@ -121,6 +121,66 @@ Each tab shows a badge for the most urgent status reported in its active pane: a
 A `done` or `error` badge goes away when you switch to that tab, move focus to that pane, or type in it. A `working` or `blocked` status goes away when the shell exits or a new shell prompt starts, which needs [shell integration](shell-integration.md) or another tool that marks prompts with OSC 133. Freminal does not show desktop notifications for status changes, and the separate `OSC 9;4` progress bar is unaffected by this protocol.
 
 A program can ask whether freminal supports the protocol with `OSC 7501 ; ? ST`, and freminal answers with the same sequence. The reply never contains anything a program reported, and a program cannot read its records back. A report that is too long, has invalid base64 or has control characters in its text is ignored whole. Freminal keeps up to 256 records per pane. The identifier limit is the specification's 128 bytes; kitty accepts longer ones. See [OSC 7501](/docs/vt/osc-7501/).
+
+## File transfer
+
+Programs can copy files to and from the machine freminal runs on, over the terminal connection, with kitty's file-transfer protocol. This works through `ssh` too, which is the main use: `kitten transfer` copies between the remote host and your local machine without a separate `scp`. Folders, symbolic links, hard links, compression and rsync-style deltas that send only the changed parts of a file all work.
+
+Transfers are off by default. Because the program on the other end, which may be a remote host, chooses the files, freminal asks you first. Turn the prompt on in your config:
+
+```toml
+[security]
+kitty_file_transfer = "ask"
+```
+
+With `"off"`, the default, every transfer is refused with a generic error and no prompt appears. With `"ask"`, a prompt appears for every transfer and nothing moves until you approve it. This is separate from `allow_kitty_file_transfer`, which only controls whether the graphics protocol may read image files. See the [config reference](/docs/config/).
+
+Run `kitten transfer` in a freminal pane, usually in an `ssh` session, to use it. The first command copies a file from the host the command runs on into a folder on your local machine, and the second copies a folder from your local machine to the host the command runs on:
+
+```sh
+kitten transfer report.pdf \~/Downloads/
+kitten transfer -d upload \~/project/ ./project/
+```
+
+Type the tilde as `\~` in these commands: the remote shell would otherwise expand a bare `~` to its own home directory, and freminal would be sent that path instead of yours. In a download the last path, where the files land, is on your local machine. In an upload the paths you copy from are on your local machine. `--transmit-deltas` (`-x`) sends only the changed parts of a file that already exists at the destination.
+
+### Where files may be written
+
+Files sent to your machine are written only inside your home directory. A destination outside it, or under `/proc`, `/sys` or `/dev`, is refused. A destination may be written as `~/name` or as a path relative to your home directory. Folders on the way that are symbolic links are followed only when they lead to somewhere else inside your home directory.
+
+Approving a transfer to your machine lets the program replace any file in your home directory. If a file already exists at the destination, it is replaced. The new content is written to a temporary file beside it first and moved into place when the transfer finishes, so an interrupted transfer leaves the old file alone and a program cannot write through a symbolic link or into a file that has other hard links. If you do not want that file replaced, deny the prompt.
+
+Of the permissions a program asks for, freminal keeps the read, write and execute bits and the sticky bit. It never sets the setuid or setgid bits, so a file arriving from another machine cannot become a program that runs as you. When the program names no permissions, a replaced file keeps its own, and a new file is readable and writable by you only. A folder that already exists keeps its permissions and times, whatever the program asks for; only folders the transfer creates get the permissions and times the program names.
+
+Deltas are used only for existing files of at least 64 KiB; a smaller file is replaced by sending the new one whole. An rsync-style delta that would copy far more from the existing file than the file holds fails for that one file; this only happens with a pathologically repetitive file sent with `--transmit-deltas`. Send it again without deltas and it works.
+
+### The prompt
+
+For a transfer to your machine, the prompt says that a program in a named tab and pane wants to send files to this computer. It cannot list the names, because the program has not sent them yet.
+
+For a transfer from your machine, the prompt lists every path the program asked for, written out in full: `~` is expanded to your home directory, and unusual characters such as right-to-left marks are shown as visible escapes such as `\u{202E}`, so a path cannot pretend to be another. Each path is marked: a folder is read "and everything inside it", a symbolic link is sent as a link and never followed, and a path that is missing or not allowed is skipped. Reading is not limited to your home directory, so read the list before you approve. If what a path turns out to be differs from what the prompt showed, that path is refused.
+
+### Skipping the prompt with a password
+
+To let a trusted program skip the prompt, set a password in your config:
+
+```toml
+[security]
+kitty_file_transfer = "ask"
+kitty_file_transfer_password = "choose-something-long"
+```
+
+The password is stored in plain text, so keep the file private and do not reuse a password that matters elsewhere. A program uses it by sending, as `pw`, the base64 of `sha256:` followed by the SHA-256 digest (in hex) of its session id, a semicolon and the password. A program that sends a wrong password is refused without a prompt, but after three wrong passwords every later one, even a correct one, gets the prompt until you close the pane. A session id can skip the prompt only once, so a program must choose a fresh id for each transfer. A program that sends a password when none is set, or a scheme freminal does not know, gets the prompt. The `kitten transfer` password option (`-p`) relies on kitty's own public-key scheme, which freminal does not implement: with `-p` the kitten stops with an error, so run it without `-p` and approve the prompt.
+
+### Other differences from kitty
+
+- Error replies carry fixed texts and never a path or an operating-system message.
+- A reset of the terminal does not stop a transfer in progress; closing the pane, a cancel from the program, or turning the setting off does.
+- Setting `kitty_file_transfer` to `"off"` ends sessions that are already running.
+- A listing of more than 100,000 entries, or a program that sends more than 10,000 files in one transfer, is cut off with an error.
+- Rsync deltas are never offered on Windows, and permissions map to the read-only attribute as the specification says.
+
+See [OSC 5113](/docs/vt/osc-5113/) for the sequence reference.
 
 ## Multiple cursors
 
@@ -227,10 +287,6 @@ Where only text can be reached, a program that writes another type is told the c
 ## Not supported
 
 For each protocol below, freminal does not act on the sequence: it is consumed, and nothing is shown or replied.
-
-### File transfer (OSC 5113)
-
-Sending files to or from the machine freminal runs on over the terminal connection has no effect. See [OSC 5113](/docs/vt/osc-5113/).
 
 ### Colour control (OSC 21) and the colour stack
 

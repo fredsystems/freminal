@@ -425,6 +425,23 @@ handle abstraction for other reasons, or a regression in this path. **Scope:** M
 
 ---
 
+### B.24 — Vendor `conv2` If It Is Abandoned
+
+**Severity: Low** | **Reference: Task 198 (R198.10)**
+
+Every production numeric conversion in freminal goes through `conv2`
+(`freminal-numeric-conversions`). The crate is old and gets few releases. It also keeps
+`thiserror` 1 in the dependency graph next to `thiserror` 2. Neither of those is a reason to
+replace it: it is correct, small and has no advisory. Task 198 reviewed it with the other
+long-unreleased dependencies and left it alone. If it is ever abandoned, vendoring it is
+cheap: about 1,600 lines with little lint debt. It would follow the
+`freminal-vendored-crates` procedure, which also moves it to `thiserror` 2 under the
+vendoring rule. **Trigger:** a RustSec `unmaintained` advisory for `conv2`, or its repository
+being archived. **Scope:** Small (import, lint fixes, `vendored.md`, one workspace path
+dependency).
+
+---
+
 ### A.2 — Split Panes
 
 **Status: Subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.**

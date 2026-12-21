@@ -7,18 +7,31 @@ summary = "Inserts Ps blank lines at the cursor, shifting the rows below down."
 description = '''
 New whole-row blanks use default attributes (not BCE, matching kitty).
 With DECLRMM on, the column-confined fill takes only the current
-background.
+background. With DECLRMM on, nothing happens while the cursor is outside the
+left and right margins. Otherwise the cursor moves to the left margin (the
+first column when no margins are set).
 '''
 example = 'printf "\e[2L"'
 internal_notes = '''
 COVERAGE: "Inserts n blank lines. New whole-row blanks use default
 attributes (not BCE: deliberate, kitty parity). With DECLRMM on, the
 column-confined fill takes the current background only".
+
+`Buffer::insert_lines` returns before touching placements, blocks or cells when
+the cursor column is outside the margins (VT510 IL.html: "IL has no effect
+outside the page margins"; xterm `InsertLine` returns unless the row is in the
+region and the column in the margins). When it acts the cursor goes to the left
+margin: ECMA-48 8.3.67 puts the active position on the line home position and
+xterm calls `set_cur_col(ScrnLeftMargin)`.
 '''
 
 [[reference]]
 source = "ecma-48"
 section = "8.3.67"
+
+[[reference]]
+source = "vt510"
+page = "IL.html"
 
 [[reference]]
 source = "xterm-ctlseqs"
