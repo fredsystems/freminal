@@ -19,6 +19,7 @@ use freminal_common::buffer_states::{
     },
 };
 
+use crate::cell::Cell;
 use crate::row::{Row, RowJoin, RowOrigin};
 
 use crate::buffer::{
@@ -72,6 +73,30 @@ impl Buffer {
         } else {
             MarginColumn::Outside
         }
+    }
+
+    /// `cols` of `row`, widened to whole wide glyphs: a start on a filler
+    /// moves back to its head, and an end on a filler moves on past it. ICH and
+    /// DCH blank or move a glyph they cut whole, so what they touch is the
+    /// widened range.
+    fn glyph_aligned_span(
+        &self,
+        row: usize,
+        cols: std::ops::Range<usize>,
+    ) -> std::ops::Range<usize> {
+        let Some(row) = self.rows.get(row) else {
+            return cols;
+        };
+        let is_filler = |col: usize| row.char_at(col).is_some_and(Cell::is_continuation);
+        let mut start = cols.start;
+        while start > 0 && is_filler(start) {
+            start -= 1;
+        }
+        let mut end = cols.end;
+        while end < self.width && is_filler(end) {
+            end += 1;
+        }
+        start..end.max(start)
     }
 
     /// Move the cursor to the left margin (column 0 while DECLRMM is off), as
@@ -728,7 +753,8 @@ impl Buffer {
         } else {
             self.width
         };
-        self.delete_overwritten_placements(&TouchedCells::in_rows(row..row + 1, col..right));
+        let touched = self.glyph_aligned_span(row, col..right);
+        self.delete_overwritten_placements(&TouchedCells::in_rows(row..row + 1, touched));
 
         let tag = self.erase_tag();
         // Blocks the shift would tear are erased whole first, on every row
@@ -779,7 +805,8 @@ impl Buffer {
         } else {
             col.saturating_add(n)
         };
-        self.delete_overwritten_placements(&TouchedCells::in_rows(row..row + 1, col..end_col));
+        let touched = self.glyph_aligned_span(row, col..end_col);
+        self.delete_overwritten_placements(&TouchedCells::in_rows(row..row + 1, touched));
 
         let tag = self.erase_tag();
         // Blocks the shift would tear are erased whole first, on every row

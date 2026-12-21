@@ -4364,6 +4364,7 @@ mod image_tests {
     use super::*;
     use crate::image_store::{ImageProtocol, InlineImage, next_image_id};
     use crate::placement_store::{PlacementAnchor, PlacementSelector, VirtualPolicy};
+    use freminal_common::buffer_states::cell_width::{CellWidth, WidthSource};
     use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
     use std::sync::Arc;
 
@@ -5405,6 +5406,44 @@ mod image_tests {
         );
         assert!(!buf.image_store().contains(img_id), "and its data is freed");
         assert!(buf.placements().is_empty());
+    }
+
+    /// A 20x4 buffer holding `中x` with a 1x1 sixel over the glyph's head cell.
+    /// The sixel is placed first and the glyph set in afterwards, since a
+    /// placement overwrites the cells under it.
+    fn glyph_under_a_placement() -> (Buffer, u64) {
+        let mut buf = Buffer::new(20, 4);
+        buf.insert_text(&[TChar::Ascii(b' '), TChar::Ascii(b' '), TChar::Ascii(b'x')]);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 0;
+        let id = place_sixel(&mut buf, 1, 1);
+        assert!(is_placed(&buf, id));
+        let head = Cell::new(
+            TChar::from('中'),
+            FormatTag::default(),
+            CellWidth::Double,
+            WidthSource::Natural,
+        );
+        assert!(buf.rows[0].put_cell(0, head));
+        assert!(buf.rows[0].put_cell(1, Cell::wide_continuation()));
+        buf.cursor.pos.y = 0;
+        (buf, id)
+    }
+
+    #[test]
+    fn dch_on_a_filler_deletes_a_placement_over_its_head() {
+        let (mut buf, id) = glyph_under_a_placement();
+        buf.cursor.pos.x = 1;
+        buf.delete_chars(1);
+        assert!(!is_placed(&buf, id), "the head goes with the glyph");
+    }
+
+    #[test]
+    fn ich_on_a_filler_deletes_a_placement_over_its_head() {
+        let (mut buf, id) = glyph_under_a_placement();
+        buf.cursor.pos.x = 1;
+        buf.insert_spaces(1);
+        assert!(!is_placed(&buf, id), "the glyph moves right whole");
     }
 
     #[test]

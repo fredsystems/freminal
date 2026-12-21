@@ -5,17 +5,19 @@ syntax = "CSI Pl ; Pr s"
 status = "done"
 summary = "Sets the left and right scroll margins to columns Pl and Pr."
 description = '''
-Gated by DECLRMM (`?69`); parameters are 1-based. Confines ICH, DCH,
-IL, DL, SU, SD, margin-triggered IND/RI/LF/NEL, wrap, and cursor motion to
-the margins. ECH ignores them and erases towards the screen edge. ICH, DCH, IL and DL do nothing while the cursor is outside the
-left and right margins, and IL and DL move the cursor to the left margin. Text printed with the cursor two or more columns right of the
-right margin runs to the screen edge, then wraps to the left margin, as in
-xterm. The column just after the right margin is also where a pending wrap
-waits, so text printed there still wraps at the margin. A resize revalidates
-the margins: full-width margins follow the new width, margins that no
-longer fit reset to full width, and a still-valid pair is kept. The plain `CSI s` form is ambiguous with SCOSC
-(Save Cursor Position) and is disambiguated by parameter count and by
-whether DECLRMM is enabled; see `csi-scosc.toml`.
+Gated by DECLRMM (`?69`); parameters are 1-based. Confines ICH, DCH, IL, DL,
+SU, SD, margin-triggered IND/RI/LF/NEL, wrap, and cursor motion to the
+margins. ECH ignores them and erases towards the screen edge. ICH, DCH, IL and
+DL do nothing while the cursor is outside the left and right margins, and IL
+and DL move the cursor to the left margin. Text printed with the cursor two or
+more columns right of the right margin runs to the screen edge, then wraps to
+the left margin, as in xterm. The column just after the right margin is also
+where a pending wrap waits, so text printed there still wraps at the margin. A
+resize revalidates the margins: full-width margins follow the new width,
+margins that no longer fit reset to full width, and a still-valid pair is
+kept. The plain `CSI s` form is ambiguous with SCOSC (Save Cursor Position)
+and is disambiguated by parameter count and by whether DECLRMM is enabled; see
+`csi-scosc.toml`.
 '''
 example = 'printf "\e[?69h\e[5;75s"'
 internal_notes = '''

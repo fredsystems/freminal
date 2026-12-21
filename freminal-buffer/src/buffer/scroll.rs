@@ -558,6 +558,9 @@ impl Buffer {
         if n == 0 || first >= last || last >= self.rows.len() || left_col > right_col {
             return;
         }
+        // Past the height of the region every row is blank; the clamp keeps
+        // the arithmetic below from overflowing on a huge count.
+        let n = n.min(last - first + 1);
         // Delete the sixel and iTerm2 placements that cover a cell of the
         // columns [left_col, right_col] on any of the rows [first, last]:
         // the shift overwrites those cells, and a placement cannot be torn.
@@ -595,6 +598,9 @@ impl Buffer {
         if n == 0 || first >= last || last >= self.rows.len() || left_col > right_col {
             return;
         }
+        // Past the height of the region every row is blank; the clamp keeps
+        // the arithmetic below from overflowing on a huge count.
+        let n = n.min(last - first + 1);
         self.delete_overwritten_placements(&TouchedCells::band(
             first..last + 1,
             left_col..right_col + 1,
@@ -1086,6 +1092,33 @@ mod column_scroll_equivalence_tests {
     fn the_n_line_down_shift_equals_n_one_line_shifts_on_random_grids() {
         for seed in 0..600 {
             check(seed, Way::Down);
+        }
+    }
+
+    #[test]
+    fn a_shift_by_the_largest_count_equals_a_shift_by_the_region_height() {
+        for way in [Way::Up, Way::Down] {
+            let (mut fast, mut rng) = grid(11);
+            let (mut slow, _) = grid(11);
+            let rows = fast.rows.len();
+            let first = rng.below(rows - 1);
+            let last = first + 1 + rng.below(rows - first - 1);
+            let (left, right) = (fast.scroll_region_left, fast.scroll_region_right);
+            match way {
+                Way::Up => {
+                    fast.scroll_slice_up_columns((first, last), (left, right), usize::MAX);
+                    for _ in 0..=(last - first) {
+                        slow.reference_one_line_up(first, last, left, right);
+                    }
+                }
+                Way::Down => {
+                    fast.scroll_slice_down_columns((first, last), (left, right), usize::MAX);
+                    for _ in 0..=(last - first) {
+                        slow.reference_one_line_down(first, last, left, right);
+                    }
+                }
+            }
+            assert_eq!(state(&fast), state(&slow));
         }
     }
 

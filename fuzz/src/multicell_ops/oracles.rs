@@ -130,11 +130,18 @@ enum Standing {
 }
 
 /// What a block is, for following a partial one as its rows move: its size
-/// and sizing (the geometry of its top-left cell) and its text.
+/// and sizing (the geometry of its top-left cell), its text, and the column of
+/// its left edge.
+///
+/// Rows have no identity the oracle can read, so a remnant is followed by what
+/// it is. Scrolling moves rows vertically and never changes a column, so the
+/// column tells a remnant from a fresh block of the same size and text
+/// somewhere else. Two blocks that agree in all four stay indistinguishable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct BlockSignature {
     geometry_bits: u32,
     text: TChar,
+    column: usize,
 }
 
 /// What a window row held at the last snapshot.
@@ -441,6 +448,7 @@ impl Oracles {
                 .with_offset(0, 0)
                 .map_or(0, MulticellGeometry::to_bits),
             text,
+            column: origin_col,
         };
         if let Standing::Exempt(_) =
             self.standing(screen_start, row, dy, geometry.rows(), signature)
@@ -1040,6 +1048,25 @@ mod tests {
         assert_eq!(
             oracles.check_rows(&torn, 0, &clusters),
             Err(OracleFailure::OrphanCell { row: 1, col: 3 })
+        );
+    }
+
+    #[test]
+    fn a_block_of_the_same_size_and_text_elsewhere_is_still_held_to_being_whole() {
+        let mut oracles = Oracles::new();
+        let clusters = ClusterTable::new();
+        // The remnant: the lower row of a block at column 3 whose top is gone.
+        let mut rows = whole_block_rows();
+        rows.drain(..2);
+        assert_eq!(oracles.check_rows(&rows, 0, &clusters), Ok(()));
+        // A fresh block of the same size and text at column 8, wholly on the
+        // screen, with its lower row erased.
+        let block = sizing(2, 0);
+        let text = TChar::Ascii(b'a');
+        let torn = vec![row_of(block_row(block, 1, 0, text, 8)), row_of(Vec::new())];
+        assert_eq!(
+            oracles.check_rows(&torn, 0, &clusters),
+            Err(OracleFailure::BlockCellMissing { row: 1, col: 8 })
         );
     }
 
