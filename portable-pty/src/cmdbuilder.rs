@@ -272,7 +272,8 @@ fn add_windows_registry_env(env: &mut BTreeMap<OsString, EnvEntry>) {
 /// Splits a Windows search path into its entries at every `;` outside double
 /// quotes, as `std::env::split_paths` does: a `"` toggles the quoted state and
 /// stays in the entry, so `"C:\A;X";C:\B` is two entries and the first keeps
-/// its quotes and its `;`.
+/// its quotes and its `;`. A quote that never closes runs to the end of the
+/// string.
 #[cfg(any(windows, test))]
 fn split_path_units(units: &[u16]) -> Vec<&[u16]> {
     let separator = u16::from(b';');
@@ -296,11 +297,16 @@ fn split_path_units(units: &[u16]) -> Vec<&[u16]> {
 /// search path, dropping empty entries and any entry already seen, compared
 /// case-insensitively. Entries keep the casing they were first seen with.
 /// A `;` inside double quotes does not separate entries, matching
-/// `std::env::split_paths`, which `search_path` uses. Entries are kept
-/// verbatim, quotes included, but compared with the quotes removed, so
-/// `"C:\Tools"` and `C:\Tools` are one directory; an entry that is empty once
-/// its quotes are removed is dropped. Works on UTF-16 code units, the form
-/// Windows stores paths in, so it needs no lossy conversion.
+/// `std::env::split_paths`, which `search_path` uses. Each input is split on
+/// its own, so a quote that never closes ends with its own string rather than
+/// absorbing the next input. Every entry is reduced to the directory
+/// `split_paths` reads from it (all quotes removed) and written the way
+/// `std::env::join_paths` does: bare, or in quotes only when the directory
+/// contains a `;`. So `"C:\Tools"` and `C:\Tools` are one directory, written
+/// bare, and splitting the result gives back the merged directories, in
+/// order. An entry that is empty once its quotes are removed is dropped. Works
+/// on UTF-16 code units, the form Windows stores paths in, so it needs no
+/// lossy conversion.
 #[cfg(any(windows, test))]
 fn merge_path_units(first: Option<&[u16]>, second: &[u16]) -> Vec<u16> {
     let separator = u16::from(b';');
@@ -341,7 +347,15 @@ fn merge_path_units(first: Option<&[u16]>, second: &[u16]) -> Vec<u16> {
             if !result.is_empty() {
                 result.push(separator);
             }
-            result.extend_from_slice(entry);
+            // The form `std::env::join_paths` writes: bare, or quoted when
+            // the directory itself contains the separator.
+            if unquoted.contains(&separator) {
+                result.push(quote);
+                result.extend_from_slice(&unquoted);
+                result.push(quote);
+            } else {
+                result.extend_from_slice(&unquoted);
+            }
         }
     }
     result
@@ -820,6 +834,34 @@ fn has_pathext_extension(exe: &OsStr, extensions: &[String]) -> bool {
     extensions.iter().any(|ext| ext.to_lowercase() == dotted)
 }
 
+/// The file names `search_path` tries, in order, in each `PATH` directory.
+///
+/// A name whose final extension is a `PATHEXT` entry is tried as written and
+/// never extended: `CreateProcessW` and `SearchPathW` add an extension only to
+/// a name that has none, so `tool.exe` is that file and `tool.exe.exe` is not a
+/// candidate. Any other name gets each extension appended to the whole name, in
+/// `PATHEXT` order, and then the name itself. Extensions come first because a
+/// package manager can leave an extensionless shell script next to `name.cmd`,
+/// and `CreateProcessW` cannot run the script. Appending to the whole name
+/// rather than replacing an existing extension makes `pip3.12` find
+/// `pip3.12.exe`, not `pip3.exe`.
+#[cfg(any(windows, test))]
+fn names_to_try(exe: &OsStr, extensions: &[String]) -> Vec<OsString> {
+    if has_pathext_extension(exe, extensions) {
+        return vec![exe.to_owned()];
+    }
+    let mut names: Vec<OsString> = extensions
+        .iter()
+        .map(|ext| {
+            let mut name = exe.to_owned();
+            name.push(ext);
+            name
+        })
+        .collect();
+    names.push(exe.to_owned());
+    names
+}
+
 #[cfg(windows)]
 impl CommandBuilder {
     fn search_path(&self, exe: &OsStr) -> OsString {
@@ -828,35 +870,15 @@ impl CommandBuilder {
                 self.get_env("PATHEXT")
                     .unwrap_or_else(|| OsStr::new(".EXE")),
             );
-            // CreateProcessW and SearchPathW add an extension only to a name
-            // that has none, so a name already ending in a `PATHEXT` entry is
-            // that file: `tool.exe` must not become `tool.exe.exe`.
-            let exact_first = has_pathext_extension(exe, &extensions);
+            let names = names_to_try(exe, &extensions);
             for dir in std::env::split_paths(&path) {
-                // Directories never qualify, for either form of the name.
-                let exact = dir.join(exe);
-                if exact_first && exact.is_file() {
-                    return exact.into_os_string();
-                }
-
-                // Otherwise extensions come first: a package manager can
-                // leave an extensionless shell script next to `name.cmd`, and
-                // CreateProcessW cannot run the script. Each extension is
-                // appended to the whole name rather than replacing an
-                // existing one, so `pip3.12` finds `pip3.12.exe`, not
-                // `pip3.exe`.
-                for ext in &extensions {
-                    let mut name = exe.to_owned();
-                    name.push(ext);
+                // The first candidate that is a file wins; directories never
+                // qualify. A miss moves on to the next directory.
+                for name in &names {
                     let candidate = dir.join(name);
                     if candidate.is_file() {
                         return candidate.into_os_string();
                     }
-                }
-
-                // Then exactly the user's string.
-                if !exact_first && exact.is_file() {
-                    return exact.into_os_string();
                 }
             }
         }
@@ -1150,6 +1172,50 @@ mod tests {
         cmd.search_path(OsStr::new(exe))
     }
 
+    fn tried(exe: &str, pathext: &str) -> Vec<String> {
+        names_to_try(OsStr::new(exe), &exts(pathext))
+            .into_iter()
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_name_ending_in_a_pathext_entry_is_tried_only_as_written() {
+        assert_eq!(tried("tool.exe", ".EXE"), ["tool.exe"]);
+        assert_eq!(tried("grunt.CMD", ".COM;.exe;.cmd"), ["grunt.CMD"]);
+    }
+
+    #[test]
+    fn a_name_without_one_is_tried_with_each_extension_then_as_written() {
+        assert_eq!(
+            tried("grunt", ".COM;.EXE;.BAT;.CMD"),
+            ["grunt.COM", "grunt.EXE", "grunt.BAT", "grunt.CMD", "grunt"]
+        );
+        assert_eq!(
+            tried("pip3.12", ".COM;.EXE"),
+            ["pip3.12.COM", "pip3.12.EXE", "pip3.12"]
+        );
+    }
+
+    #[cfg(windows)]
+    fn search_in_dirs(dirs: &[&Path], pathext: &str, exe: &str) -> OsString {
+        let mut cmd = CommandBuilder::new(exe);
+        cmd.env("PATH", std::env::join_paths(dirs).unwrap());
+        cmd.env("PATHEXT", pathext);
+        cmd.search_path(OsStr::new(exe))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn search_path_never_extends_a_name_that_ends_in_a_pathext_entry() {
+        let first = freminal_common::test_temp::tempdir().unwrap();
+        let second = freminal_common::test_temp::tempdir().unwrap();
+        std::fs::write(first.path().join("tool.exe.exe"), "").unwrap();
+        std::fs::write(second.path().join("tool.exe"), "").unwrap();
+        let found = search_in_dirs(&[first.path(), second.path()], ".EXE", "tool.exe");
+        assert_eq!(found, second.path().join("tool.exe").into_os_string());
+    }
+
     #[cfg(windows)]
     #[test]
     fn search_path_prefers_an_extension_over_the_bare_name() {
@@ -1304,9 +1370,12 @@ mod tests {
 
     #[test]
     fn merge_path_compares_entries_without_their_quotes() {
+        // A directory is emitted the way `std::env::join_paths` writes it:
+        // quotes only when it contains `;`. So `"C:\Tools"` comes out bare,
+        // and the first-seen casing is still the one kept.
         assert_eq!(
             merge_path_units(Some(&units(r#""C:\Tools""#)), &units(r"C:\Tools")),
-            units(r#""C:\Tools""#)
+            units(r"C:\Tools")
         );
         assert_eq!(
             merge_path_units(Some(&units(r"C:\Tools")), &units(r#""c:\tools""#)),
@@ -1319,6 +1388,90 @@ mod tests {
         assert_eq!(
             merge_path_units(Some(&units(r#"C:\A;"";""#)), &units(r"D:\B")),
             units(r"C:\A;D:\B")
+        );
+    }
+
+    /// The directories `std::env::split_paths` reads from a search path on
+    /// Windows: split with the crate's splitter, quotes removed, empty ones
+    /// dropped.
+    fn read_dirs(value: &[u16]) -> Vec<Vec<u16>> {
+        let quote = u16::from(b'"');
+        split_path_units(value)
+            .into_iter()
+            .map(|entry| {
+                entry
+                    .iter()
+                    .copied()
+                    .filter(|unit| *unit != quote)
+                    .collect::<Vec<u16>>()
+            })
+            .filter(|dir| !dir.is_empty())
+            .collect()
+    }
+
+    /// The directories of `first` then `second`, each read on its own, without
+    /// repeats. The inputs have no case-only duplicates.
+    fn expected_dirs(first: &str, second: &str) -> Vec<Vec<u16>> {
+        let mut dirs: Vec<Vec<u16>> = Vec::new();
+        for dir in read_dirs(&units(first))
+            .into_iter()
+            .chain(read_dirs(&units(second)))
+        {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+        dirs
+    }
+
+    #[test]
+    fn merged_path_reads_back_as_the_deduplicated_input_directories() {
+        let cases = [
+            // An inherited quote that never closes ends with its own string.
+            (r#""C:\Tools"#, r"D:\Apps"),
+            // A quote that opens and closes in the middle of an entry.
+            (r#"C:\ab"c;de"f"#, r"D:\Apps"),
+            (r#""C:\A;X";"C:\B;X""#, r"E:\Z"),
+            (r#""C:\A;X""#, r#""C:\B;X";"C:\A;X""#),
+            (r"C:\One;C:\Two;;C:\One", r"C:\Two;C:\Three"),
+            (r#"C:\A;"";"#, r#"D:\B;"C:\A""#),
+        ];
+        for (first, second) in cases {
+            let merged = merge_path_units(Some(&units(first)), &units(second));
+            assert_eq!(
+                read_dirs(&merged),
+                expected_dirs(first, second),
+                "merging {first:?} with {second:?} gave {:?}",
+                String::from_utf16_lossy(&merged)
+            );
+        }
+    }
+
+    #[test]
+    fn an_unterminated_quote_does_not_swallow_the_next_input() {
+        let merged = merge_path_units(Some(&units(r#""C:\Tools"#)), &units(r"D:\Apps"));
+        assert_eq!(merged, units(r"C:\Tools;D:\Apps"));
+    }
+
+    #[test]
+    fn only_a_directory_with_a_semicolon_is_quoted() {
+        let merged = merge_path_units(Some(&units(r#"C:\ab"c;de"f;"D:\Plain""#)), &[]);
+        assert_eq!(merged, units(r#""C:\abc;def";D:\Plain"#));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_unterminated_quote_stays_two_directories_for_split_paths() {
+        use std::os::windows::ffi::OsStringExt;
+        let merged = merge_path_units(Some(&units(r#""C:\Tools"#)), &units(r"D:\Apps"));
+        let value = OsString::from_wide(&merged);
+        let dirs: Vec<_> = std::env::split_paths(&value).collect();
+        assert_eq!(
+            dirs,
+            [
+                std::path::PathBuf::from(r"C:\Tools"),
+                std::path::PathBuf::from(r"D:\Apps")
+            ]
         );
     }
 

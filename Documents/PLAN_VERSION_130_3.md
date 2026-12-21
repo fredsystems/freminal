@@ -9485,3 +9485,49 @@ is fixed or becomes a `198.CN` entry.
   - R7: `portable_pty::ControllingTty` and the private `EnvSource` (`vendored.md` 29).
   - Gates green, including `check-windows`, `check-macos` and `fuzz-replay`. R1, R4 and the
     Windows half of R5 and R6 run on the Windows CI job only.
+
+#### 198.C11 — Second PR #676 review (R8–R10)
+
+- **Surface:** the CodeRabbit review of PR #676 at `e15501b0`, three threads on 198.C10's
+  changes.
+  - **R8** (`cmdbuilder.rs`, `merge_path_units`): an entry is emitted verbatim, so an
+    inherited `"C:\Tools`, whose quote never closes, absorbs the `;` before the next merged
+    entry. Windows `split_paths` then yields one directory, `C:\Tools;D:\Apps`.
+  - **R9** (`cmdbuilder.rs`, `search_path`): when the name ends in a `PATHEXT` extension, a
+    miss on the exact name still falls through to the appended extensions, so `C:\A\tool.exe.exe`
+    wins over `C:\B\tool.exe`. `CreateProcessW` and `SearchPathW` never extend such a name.
+  - **R10** (`portable-pty/vendored.md` item 21): it still describes extensions-first for every
+    name.
+- **Impact:** R8 and R9 can start the wrong program, or fail to find one, on Windows. R10 is
+  a stale record.
+- **Fix scope:**
+  - R8: emit each entry in the form `std::env::join_paths` produces on Windows. That is the
+    directory `split_paths` reads from the entry (quotes removed: a path cannot contain `"`),
+    quoted only when it contains `;`. Each input is still split on its own, so an unterminated
+    quote ends with its own input string, exactly as `split_paths` reads that string.
+  - R9: the names tried in one directory become a pure helper: only the exact name when it
+    ends in a `PATHEXT` extension, otherwise the appended extensions and then the name.
+    `search_path` walks the directories with it.
+  - R10: item 21 points to item 28.
+  - `vendored.md` items 27 and 28 are amended to match. The branch bump covers this.
+- **Verification:**
+  - A round-trip test: the directories read back from the merged value equal the
+    de-duplicated directories of the inputs, including an unterminated quote. It runs through
+    `split_paths` on Windows and through the crate's splitter everywhere.
+  - Helper tests for the per-directory names.
+  - A two-directory Windows `search_path` test.
+  - Each new test fails on `e15501b0`. Then the full gates.
+- **Scheduling:** this task, before the PR merges.
+- **Done (2026-12-21).**
+  - R8: `merge_path_units` emits the `join_paths` form. Tests:
+    `merged_path_reads_back_as_the_deduplicated_input_directories` (six cases),
+    `an_unterminated_quote_does_not_swallow_the_next_input`,
+    `only_a_directory_with_a_semicolon_is_quoted`, and on Windows
+    `an_unterminated_quote_stays_two_directories_for_split_paths`.
+  - R9: `names_to_try` gives the names tried per directory. Tests:
+    `a_name_ending_in_a_pathext_entry_is_tried_only_as_written`, and on Windows
+    `search_path_never_extends_a_name_that_ends_in_a_pathext_entry` (two directories).
+  - R10: `vendored.md` items 21, 27 and 28 rewritten. The over-long lines in both
+    `vendored.md` files were rewrapped at the same time.
+  - The Linux tests failed against the `e15501b0` function bodies; the Windows-only tests run
+    on the Windows CI job. Gates green.

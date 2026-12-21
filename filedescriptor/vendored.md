@@ -42,11 +42,11 @@ import.
    instead of truncated modulo 2^32 (or wrapped negative for the `i32` winsock calls). A short
    read or write is valid under the `Read` and `Write` contracts.
 4. `unix.rs` — `Read::read` and `Write::write` convert the `isize` result with
-   `usize::value_from` (`conv2`); a negative result is the error path (`io::Error::last_os_error()`),
-   replacing the `== -1` check and the `as usize` cast.
-5. `unix.rs` — `poll_impl`: the descriptor count is converted to `nfds_t` with `conv2`'s `value_from`; a
-   slice that does not fit is `Error::Poll` with `ErrorKind::InvalidInput` instead of a
-   truncating cast. The return count uses `value_from`; a negative result is
+   `usize::value_from` (`conv2`); a negative result is the error path
+   (`io::Error::last_os_error()`), replacing the `== -1` check and the `as usize` cast.
+5. `unix.rs` — `poll_impl`: the descriptor count is converted to `nfds_t` with `conv2`'s
+   `value_from`; a slice that does not fit is `Error::Poll` with `ErrorKind::InvalidInput`
+   instead of a truncating cast. The return count uses `value_from`; a negative result is
    `Error::Poll(last_os_error())` as before.
 6. `unix.rs` (macOS `select` path) — `check_fd` converts with `usize::value_from`, so a negative
    descriptor is `Error::IllegalFdValue` and one at or above `FD_SETSIZE` is

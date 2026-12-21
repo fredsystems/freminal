@@ -1,9 +1,11 @@
 # Vendored from WezTerm Portable PTY
 
 - **Source:** <https://github.com/wezterm/wezterm> (crate `pty/`)
-- **Version:** upstream was 0.9.1 when vendored (as declared in its `Cargo.toml`); freminal's copy is versioned independently (now 0.10.0)
+- **Version:** upstream was 0.9.1 when vendored (as declared in its `Cargo.toml`); freminal's
+  copy is versioned independently (now 0.10.0)
 - **Vendored on:** 2026-04-05
-- **Why:** Upstream `portable-pty` had outdated transitive dependencies and we wanted to bring them up to newer versions.
+- **Why:** Upstream `portable-pty` had outdated transitive dependencies and we wanted to
+  bring them up to newer versions.
 
 ## Changes from upstream
 
@@ -75,15 +77,14 @@
     (the fix for wezterm issue #7743).
 21. `cmdbuilder.rs` — the Windows `search_path` reads `PATHEXT` through a pure helper
     (`pathext_extensions`) that splits on `;`, trims whitespace, drops empty entries and a
-    lone `.`, and gives every extension one leading `.`. Within each `PATH` directory the
-    extensions are tried first, appended to the whole name, and the bare name last; only
-    regular files qualify. A caller can now observe: no panic on a `PATHEXT` with an empty
-    entry; `grunt` resolves to `grunt.cmd` rather than an extensionless script beside it;
-    `pip3.12` resolves to `pip3.12.exe` instead of `pip3.exe`; a directory is never chosen. The extensions are tried before the bare name even when the
-    name already has an extension or is a path, so `C:\tools\foo` with a `foo.exe` beside it
-    resolves to `foo.exe`, and `foo.cmd` probes `foo.cmd.COM` and the like first. Unlike
-    cmd.exe, which uses a name that already has an extension as it is, this tries the `PATHEXT`
-    extensions first even then.
+    lone `.`, and gives every extension one leading `.`. Within each `PATH` directory a name
+    whose final extension is not a `PATHEXT` entry gets the extensions tried first, appended
+    to the whole name, and the bare name last; a name that ends in a `PATHEXT` entry is
+    looked up exactly and never extended (item 28). Only regular files qualify. A caller can
+    now observe: no panic on a `PATHEXT` with an empty entry; `grunt` resolves to
+    `grunt.cmd` rather than an extensionless script beside it; `pip3.12` resolves to
+    `pip3.12.exe` instead of `pip3.exe`; a directory is never chosen; `C:\tools\foo` with a
+    `foo.exe` beside it resolves to `foo.exe`.
     Reference: wezterm PRs #8499 and #8284.
 22. `cmdbuilder.rs` — on Windows, `add_windows_registry_env` keeps the `PATH` inherited from
     the launching process instead of replacing it with the registry value. The machine and
@@ -91,7 +92,8 @@
     entries through a pure UTF-16 helper (`merge_path_units`) that drops empty entries and
     repeats, comparing case-insensitively and keeping the first spelling. A caller can now
     observe: a `PATH` set by whoever started the process survives in every spawned
-    command, takes precedence over the registry entries, and no entry appears twice (a repeat inside the inherited `PATH` itself is dropped too).
+    command, takes precedence over the registry entries, and no entry appears twice (a repeat
+    inside the inherited `PATH` itself is dropped too).
     The case-insensitive comparison lowercases with Unicode rules rather than Windows' upcase
     table, which differ for a few characters such as dotted and dotless I. With
     no inherited `PATH` the registry value is used; with no registry `Path` the inherited
@@ -152,8 +154,8 @@
       be inherited by a child another test forks, which made the exec fail with `ETXTBSY`.
 26. `unix.rs` — the `Drop` impl of the writer returned by `take_writer` no longer
     writes a newline and the `VEOF` character into the pty (0.9.4 on `main`, 2026-12-20,
-    carried into this copy's 0.10.0). A terminal drops the writer when a pane closes, and the newline completed
-    the line the user was still typing, so the shell ran it. Dropping the writer
+    carried into this copy's 0.10.0). A terminal drops the writer when a pane closes, and the
+    newline completed the line the user was still typing, so the shell ran it. Dropping the writer
     now only closes its descriptor; the `take_writer` docs say so. A caller that
     needs the program to see end of file must send `VEOF` itself on an empty
     line, and a caller whose reader still holds the pty open must end the child
@@ -162,22 +164,30 @@
     (<https://github.com/wezterm/wezterm/pull/8490>); written independently.
 27. `cmdbuilder.rs` — `merge_path_units` (item 22) splits `PATH` at a `;` only outside double
     quotes, toggling on every `"` the way `std::env::split_paths` does on Windows, which
-    `search_path` uses. Each entry is kept verbatim, quotes included, and is compared with its
-    quotes removed, so `"C:\Tools"` and `C:\Tools` are one directory (the first form seen is
-    kept); an entry empty once its quotes are removed is dropped. A caller can now observe: a
-    `PATH` of `"C:\A;X";"C:\B;X"` survives the merge with both directories, where it used to be
-    cut at the `;` inside the quotes into fragments that the dedup then partly dropped. WezTerm
-    PR #8200 splits on every `;`, so it has the same defect; this is freminal's own fix.
-28. `cmdbuilder.rs` — the Windows `search_path` (item 21) tries the exact name before the
-    appended `PATHEXT` extensions when the name's final extension (`Path::extension`) is itself
-    a `PATHEXT` entry, compared case-insensitively; otherwise the order is unchanged
-    (extensions, then the bare name), so `pip3.12` still finds `pip3.12.exe`. The decision is
-    the pure helper `has_pathext_extension`. `CreateProcessW` and `SearchPathW` add an
-    extension only to a name that has none, so `tool.exe` is that file. A caller can now
-    observe: `tool.exe` resolves to `tool.exe`, not `tool.exe.exe` when both exist, and
-    `grunt.cmd` to `grunt.cmd`, not `grunt.cmd.exe`. The reason for extensions first
-    (an extensionless script beside `name.cmd`) does not apply to such a name. WezTerm
-    PR #8284 has the extensions-first order for every name; this is freminal's own fix.
+    `search_path` uses; each input is split on its own, so a quote that never closes ends
+    with its own string. Every entry is reduced to the directory `split_paths` reads from it
+    (all quotes removed) and written the way `std::env::join_paths` does: bare, or in quotes
+    only when the directory contains a `;`. Directories are compared with the quotes removed,
+    so `"C:\Tools"` and `C:\Tools` are one directory, written bare (the first casing seen is
+    kept); an entry empty once its quotes are removed is dropped. The result splits back
+    into exactly the merged directories, in order. A caller can now observe: a `PATH` of
+    `"C:\A;X";"C:\B;X"` survives the merge with both directories, where it used to be cut at
+    the `;` inside the quotes into fragments that the dedup then partly dropped, and an
+    inherited `"C:\Tools` with no closing quote no longer swallows the registry entries that
+    follow it. WezTerm PR #8200 splits on every `;`, so it has the same defect; this is
+    freminal's own fix.
+28. `cmdbuilder.rs` — the Windows `search_path` (item 21) looks up only the exact name, never
+    extended, when the name's final extension (`Path::extension`) is itself a `PATHEXT`
+    entry, compared case-insensitively; a miss moves to the next directory. Any other name
+    keeps the order of item 21 (extensions, then the bare name), so `pip3.12` still finds
+    `pip3.12.exe`. The names tried in one directory come from the pure helper `names_to_try`,
+    which uses `has_pathext_extension`. `CreateProcessW` and `SearchPathW` add an extension
+    only to a name that has none, so `tool.exe` is that file. A caller can now observe:
+    `tool.exe` resolves to `tool.exe`, never `tool.exe.exe` (not even from an earlier `PATH`
+    directory when the later one holds `tool.exe`), and `grunt.cmd` to `grunt.cmd`, not
+    `grunt.cmd.exe`. The reason for extensions first (an extensionless script beside
+    `name.cmd`) does not apply to such a name. WezTerm PR #8284 has the extensions-first
+    order for every name; this is freminal's own fix.
 29. `cmdbuilder.rs`, `unix.rs`, `lib.rs` — public API change, carried by this copy's 0.10.0:
     `CommandBuilder::set_controlling_tty` and `get_controlling_tty` take and return the new
     exported enum `ControllingTty { Acquire, Skip }` (default `Acquire`, the old `true`)
