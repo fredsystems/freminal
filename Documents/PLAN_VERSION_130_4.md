@@ -3217,6 +3217,32 @@ stops after verification and reports. Rust code follows `rust-best-practices`,
     mode. Writer throughput is reported in MB/s with output sizes per level.
     `emit_only` must be within +2% (the brief's thresholds: over +2% needs an explanation, over
     5% stops).
+  - **Done (2026-12-22).** `BlockWriter` is a pure state machine driven by `run_writer`, which
+    waits with `recv_timeout(IDLE_CLOSE)`. The dropped-event counter is shared by every handle
+    and written to the footer.
+  - *Gate* (base `e9b13402`, alternated runs, each started at PSI avg10 < 2):
+    - `emit_only/4KiB` (the PTY thread's cost): the three quiet pairs were base 71.5 / 72.8 /
+      86.9 ns against new 68.9 / 70.4 / 77.3 ns. That is no regression. Callgrind counts on the
+      main thread were 185.227M base and 185.223M new.
+    - The `write_*` rows measure the writer thread's drain time. It grows because it now
+      compresses: `write_pty_output` went from 7.8–9.0 to 14.1 ms, `write_tui_redraw` from
+      11.1–12.1 to 20.0 ms, and `write_mixed_small` from 4.15 to 1.75 ms.
+    - Callgrind, whole program at one iteration: +120M Ir on `write_pty_output`, +131M on
+      `write_tui_redraw` and +10.7M on `write_mixed_small`, all on the writer thread.
+  - *Sizes* (bench corpora, base v2 against v3 at level 1):
+
+    | Corpus        | v2 (base) | v3, level 1 |
+    | ------------- | --------- | ----------- |
+    | `pty_output`  | 4.24 MB   | 0.99 MB     |
+    | `tui_redraw`  | 5.38 MB   | 1.42 MB     |
+    | `mixed_small` | 629 KB    | 46 KB       |
+
+  - *R210.4 level check* (quiet pass): `bench_flood_pipeline/flood_pipeline/seq_batch64` ran
+    at 53.5 MiB/s.
+    - Level 1 writer: 284 MiB/s (colour text) and 199 MiB/s (TUI).
+    - Level 6 writer: 38.3 and 29.4 MiB/s, with outputs of 0.52 and 0.92 MB.
+    - Level 6 does not reach twice the flood rate (107 MiB/s); it is slower than the flood
+      itself. **Level 1 stays.**
 - **210.5 — Flush on exit and on panic (Q210.5; fixes 210.C1).**
   - *Scope:*
     - `recording.rs`: the control channel, the registry,

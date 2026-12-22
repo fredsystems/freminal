@@ -17,7 +17,13 @@
 //! Version 2 stores event records back to back. Version 3 stores the same records inside
 //! blocks (`stored_len` u32 LE, `raw_len` u32 LE, then a zlib stream that inflates to exactly
 //! `raw_len` bytes of whole records); the header `Flags` field must equal
-//! [`FLAG_DEFLATE_BLOCKS`]. The reader accepts both versions.
+//! [`FLAG_DEFLATE_BLOCKS`]. The reader accepts both versions; the writer produces v3.
+//!
+//! The writer closes a block when its first event is a second old in recording time,
+//! when it reaches about 1 MiB of raw records, and after a second without events, and
+//! flushes every closed block. There is one seek index entry per block, pointing at the
+//! block header. Events the recorder could not queue or store are counted in the
+//! footer's `dropped_events`.
 //!
 //! ## Serialization
 //!
@@ -26,6 +32,10 @@
 //! `MessagePack` payloads. `MessagePack` was chosen over bincode for forward-compatible decoding
 //! (field names preserved) and easy consumption from Python (the `msgpack` package) in
 //! the `sequence_decoder` script.
+
+use std::io::Write;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use conv2::ValueFrom;
 use serde::{Deserialize, Serialize};
@@ -690,6 +700,9 @@ pub fn redact_input_for_echo(payload: EventPayload, echo: PtyEchoState) -> Event
 pub struct RecordingHandle {
     tx: crossbeam_channel::Sender<RecordingEvent>,
     start: std::time::Instant,
+    /// Events that could not be queued; shared with the writer, which reports the
+    /// total in the footer.
+    dropped: Arc<AtomicU64>,
 }
 
 /// Shared, hot-swappable recording handle.
@@ -715,11 +728,13 @@ pub fn empty_recording_swap() -> RecordingSwap {
 impl RecordingHandle {
     /// Send an event to the recording writer thread.
     ///
-    /// Events are silently dropped on a full channel to avoid
-    /// blocking the PTY/GUI threads (uses `try_send`).
+    /// Events are dropped on a full channel to avoid blocking the PTY/GUI threads
+    /// (uses `try_send`); each drop is counted and reported in the file's footer.
     pub fn send(&self, event: RecordingEvent) {
         // Best-effort: never block production threads.
-        let _: Result<(), _> = self.tx.try_send(event);
+        if self.tx.try_send(event).is_err() {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Compute the current timestamp in microseconds since recording start.
@@ -741,121 +756,283 @@ impl RecordingHandle {
     }
 }
 
-/// Dedicated writer thread state. Not public — created via [`start_recording`].
-struct WriterThread {
-    writer: std::io::BufWriter<std::fs::File>,
-    rx: crossbeam_channel::Receiver<RecordingEvent>,
-    seek_entries: Vec<SeekIndexEntry>,
-    last_seek_timestamp_us: u64,
-    events_written: u64,
-    last_timestamp_us: u64,
+/// Longest an open block may sit unwritten while no events arrive.
+///
+/// After this much silence the writer closes the open block, so a crash or a killed
+/// process loses at most the last second or so of a quiet session.
+const IDLE_CLOSE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Recording-time span of one block: an event whose timestamp is at least this far
+/// past the block's first event starts a new block. Each block gets one seek index
+/// entry, so this is also the seek granularity.
+const BLOCK_TIME_SPAN_US: u64 = 1_000_000;
+
+/// Raw (uncompressed) size at which the open block is closed.
+const BLOCK_TARGET_RAW_LEN: usize = 1024 * 1024;
+
+/// Compression level of every block: zlib level 1.
+///
+/// Chosen over the default level because a slower writer lets the bounded event
+/// channel fill and drops events under a flood of output, which costs more than the
+/// extra bytes on disk.
+const COMPRESSION_LEVEL: flate2::Compression = flate2::Compression::fast();
+
+/// Whether an encoded event record is too large for any block (it must fit the
+/// `raw_len` limit the reader enforces).
+const fn exceeds_block_limit(record_len: usize) -> bool {
+    record_len > MAX_BLOCK_RAW_LEN
 }
 
-/// Seek index interval: one entry per second of recording time.
-const SEEK_INDEX_INTERVAL_US: u64 = 1_000_000;
+/// Build an [`std::io::Error`] for a length that does not fit the format's `u32` field.
+fn length_overflow(what: &str) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        format!("{what} does not fit in 32 bits"),
+    )
+}
 
-impl WriterThread {
+/// Pure v3 writer: turns events into blocks on any [`Write`] sink.
+///
+/// It tracks the file offset itself (no `Seek`), keeps the open block's raw bytes, and
+/// records one seek entry per block. It owns no thread and no clock, so every
+/// block-boundary rule can be exercised deterministically; [`run_writer`] drives it
+/// from the event channel.
+struct BlockWriter<W: Write> {
+    out: W,
+    /// Bytes written to `out` so far, which is the offset of the next byte.
+    offset: u64,
+    /// Whole event records of the open block.
+    raw: Vec<u8>,
+    /// Timestamp of the first event in the open block; `None` when no block is open.
+    first_ts: Option<u64>,
+    seek_entries: Vec<SeekIndexEntry>,
+    events_written: u64,
+    last_timestamp_us: u64,
+    /// Events lost before reaching the writer (full channel) or refused by it
+    /// (oversized or unencodable); written to the footer.
+    dropped: Arc<AtomicU64>,
+}
+
+impl<W: Write> BlockWriter<W> {
+    const fn new(out: W, dropped: Arc<AtomicU64>) -> Self {
+        Self {
+            out,
+            offset: 0,
+            raw: Vec::new(),
+            first_ts: None,
+            seek_entries: Vec::new(),
+            events_written: 0,
+            last_timestamp_us: 0,
+            dropped,
+        }
+    }
+
+    /// Write `bytes` and advance the tracked offset.
+    fn write_tracked(&mut self, bytes: &[u8]) -> Result<(), RecordingError> {
+        self.out.write_all(bytes)?;
+        self.offset = self
+            .offset
+            .saturating_add(u64::value_from(bytes.len()).unwrap_or(u64::MAX));
+        Ok(())
+    }
+
     /// Write the fixed file header and serialized metadata.
     fn write_header(&mut self, metadata: &RecordingMetadata) -> Result<(), RecordingError> {
-        use std::io::Write;
-
-        // Magic
-        self.writer.write_all(FREC_MAGIC)?;
-        // Version (the writer still emits v2 records and footer).
-        self.writer.write_all(&[FREC_VERSION_V2])?;
-        // Flags (reserved, all zero)
-        self.writer.write_all(&0u32.to_le_bytes())?;
-        // Serialize metadata
         let metadata_bytes = rmp_serde::to_vec_named(metadata)?;
-        let metadata_len = u32::try_from(metadata_bytes.len()).unwrap_or(u32::MAX);
-        self.writer.write_all(&metadata_len.to_le_bytes())?;
-        self.writer.write_all(&metadata_bytes)?;
-        self.writer.flush()?;
+        let metadata_len = u32::try_from(metadata_bytes.len())
+            .map_err(|_| length_overflow("recording metadata"))?;
+
+        self.write_tracked(FREC_MAGIC)?;
+        self.write_tracked(&[FREC_VERSION])?;
+        self.write_tracked(&FLAG_DEFLATE_BLOCKS.to_le_bytes())?;
+        self.write_tracked(&metadata_len.to_le_bytes())?;
+        self.write_tracked(&metadata_bytes)?;
+        self.out.flush()?;
         Ok(())
     }
 
-    /// Write a single event record and update seek index.
-    fn write_event(&mut self, event: &RecordingEvent) -> Result<(), RecordingError> {
-        use std::io::{Seek, Write};
-
-        // Record file offset for seek index (before writing this event).
-        let file_offset = self.writer.stream_position()?;
-
-        // Check if we need a seek index entry (~1 second intervals).
-        if event.timestamp_us >= self.last_seek_timestamp_us + SEEK_INDEX_INTERVAL_US
-            || self.seek_entries.is_empty()
-        {
-            self.seek_entries.push(SeekIndexEntry {
-                timestamp_us: event.timestamp_us,
-                file_offset,
-            });
-            self.last_seek_timestamp_us = event.timestamp_us;
-        }
-
-        // Serialize payload via MessagePack.
+    /// Encode one event as a record: timestamp (8) + type (1) + payload length (4) +
+    /// `MessagePack` payload.
+    fn encode_record(event: &RecordingEvent) -> Result<Vec<u8>, RecordingError> {
         let payload_bytes = rmp_serde::to_vec_named(&event.payload)?;
-        let payload_len = u32::try_from(payload_bytes.len()).unwrap_or(u32::MAX);
+        let payload_len =
+            u32::try_from(payload_bytes.len()).map_err(|_| length_overflow("event payload"))?;
 
-        // Event header: timestamp_us (8) + event_type (1) + payload_length (4)
-        self.writer.write_all(&event.timestamp_us.to_le_bytes())?;
-        self.writer
-            .write_all(&[event.payload.event_type().to_u8()])?;
-        self.writer.write_all(&payload_len.to_le_bytes())?;
-        // Payload
-        self.writer.write_all(&payload_bytes)?;
-
-        self.events_written += 1;
-        self.last_timestamp_us = event.timestamp_us;
-
-        Ok(())
+        let mut record = Vec::with_capacity(EVENT_HEADER_SIZE + payload_bytes.len());
+        record.extend_from_slice(&event.timestamp_us.to_le_bytes());
+        record.push(event.payload.event_type().to_u8());
+        record.extend_from_slice(&payload_len.to_le_bytes());
+        record.extend_from_slice(&payload_bytes);
+        Ok(record)
     }
 
-    /// Write the seek index and footer, finalizing the file.
-    fn finalize(&mut self) -> Result<(), RecordingError> {
-        use std::io::{Seek, Write};
-
-        // Record offset of seek index.
-        let seek_index_offset = self.writer.stream_position()?;
-
-        // Seek index: entry count + entries.
-        let entry_count = u64::try_from(self.seek_entries.len()).unwrap_or(u64::MAX);
-        self.writer.write_all(&entry_count.to_le_bytes())?;
-        for entry in &self.seek_entries {
-            self.writer.write_all(&entry.timestamp_us.to_le_bytes())?;
-            self.writer.write_all(&entry.file_offset.to_le_bytes())?;
-        }
-
-        // Footer: seek_index_offset + total_duration + total_events + magic.
-        self.writer.write_all(&seek_index_offset.to_le_bytes())?;
-        self.writer
-            .write_all(&self.last_timestamp_us.to_le_bytes())?;
-        self.writer.write_all(&self.events_written.to_le_bytes())?;
-        self.writer.write_all(FREC_MAGIC)?;
-
-        self.writer.flush()?;
-        Ok(())
+    /// Count an event the writer could not store.
+    fn count_dropped(&self) {
+        self.dropped.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Run the writer loop: drain events from channel, write, finalize on close.
-    fn run(mut self, metadata: &RecordingMetadata) {
-        if let Err(e) = self.write_header(metadata) {
-            error!("FREC recording: failed to write header: {e}");
-            return;
-        }
+    /// Add an event to the open block, closing blocks at the time-span and size
+    /// boundaries.
+    ///
+    /// An event that cannot be encoded, or whose record is larger than any block may
+    /// be, is not written; it is counted as dropped and logged without its content.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a block write triggered by this event. The event itself
+    /// is still added to the next block in that case.
+    fn push_event(&mut self, event: &RecordingEvent) -> Result<(), RecordingError> {
+        let record = match Self::encode_record(event) {
+            Ok(record) if !exceeds_block_limit(record.len()) => record,
+            Ok(record) => {
+                warn!(
+                    "FREC recording: dropping {:?} event of {} bytes: larger than the block limit",
+                    event.payload.event_type(),
+                    record.len()
+                );
+                self.count_dropped();
+                return Ok(());
+            }
+            Err(e) => {
+                warn!(
+                    "FREC recording: dropping {:?} event: {e}",
+                    event.payload.event_type()
+                );
+                self.count_dropped();
+                return Ok(());
+            }
+        };
 
-        // Take rx out so we don't hold an immutable borrow on self while writing.
-        let rx = self.rx.clone();
-
-        // Drain events until all senders are dropped.
-        for event in &rx {
-            if let Err(e) = self.write_event(&event) {
-                error!("FREC recording: failed to write event: {e}");
+        let mut result = Ok(());
+        if let Some(first_ts) = self.first_ts {
+            let span_ended = event.timestamp_us >= first_ts.saturating_add(BLOCK_TIME_SPAN_US);
+            let would_overflow = self.raw.len().saturating_add(record.len()) > BLOCK_TARGET_RAW_LEN;
+            if span_ended || would_overflow {
+                result = self.close_block();
             }
         }
 
-        if let Err(e) = self.finalize() {
-            error!("FREC recording: failed to finalize: {e}");
+        self.first_ts.get_or_insert(event.timestamp_us);
+        self.raw.extend_from_slice(&record);
+        self.events_written += 1;
+        self.last_timestamp_us = event.timestamp_us;
+
+        if self.raw.len() >= BLOCK_TARGET_RAW_LEN {
+            let closed = self.close_block();
+            result = result.and(closed);
         }
+        result
+    }
+
+    /// Close the open block, if any, because no event has arrived for a while.
+    fn idle_tick(&mut self) -> Result<(), RecordingError> {
+        self.close_block()
+    }
+
+    /// Compress and write the open block and flush it, so a crash keeps every
+    /// closed block. Does nothing when no block is open.
+    ///
+    /// The block's events are discarded even when the write fails: retrying could
+    /// duplicate a partially written block.
+    fn close_block(&mut self) -> Result<(), RecordingError> {
+        let Some(first_ts) = self.first_ts.take() else {
+            return Ok(());
+        };
+        let result = self.write_block(first_ts);
+        self.raw.clear();
+        self.raw.shrink_to(BLOCK_TARGET_RAW_LEN);
+        result
+    }
+
+    fn write_block(&mut self, first_ts: u64) -> Result<(), RecordingError> {
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), COMPRESSION_LEVEL);
+        encoder.write_all(&self.raw)?;
+        let stored = encoder.finish()?;
+
+        let stored_len =
+            u32::try_from(stored.len()).map_err(|_| length_overflow("compressed block"))?;
+        let raw_len =
+            u32::try_from(self.raw.len()).map_err(|_| length_overflow("uncompressed block"))?;
+
+        let block_offset = self.offset;
+        self.write_tracked(&stored_len.to_le_bytes())?;
+        self.write_tracked(&raw_len.to_le_bytes())?;
+        self.write_tracked(&stored)?;
+        self.seek_entries.push(SeekIndexEntry {
+            timestamp_us: first_ts,
+            file_offset: block_offset,
+        });
+        self.out.flush()?;
+        Ok(())
+    }
+
+    /// Close the open block, then write the seek index and footer and flush.
+    fn finalize(&mut self) -> Result<(), RecordingError> {
+        let closed = self.close_block();
+        let tail = self.write_tail();
+        closed.and(tail)
+    }
+
+    fn write_tail(&mut self) -> Result<(), RecordingError> {
+        let seek_index_offset = self.offset;
+
+        let entry_count = u64::value_from(self.seek_entries.len()).unwrap_or(u64::MAX);
+        let mut tail = Vec::with_capacity(
+            8 + self.seek_entries.len() * SEEK_INDEX_ENTRY_SIZE + FOOTER_SIZE_V3,
+        );
+        tail.extend_from_slice(&entry_count.to_le_bytes());
+        for entry in &self.seek_entries {
+            tail.extend_from_slice(&entry.timestamp_us.to_le_bytes());
+            tail.extend_from_slice(&entry.file_offset.to_le_bytes());
+        }
+
+        // Footer: seek_index_offset + total_duration + total_events + dropped + magic.
+        // The senders are all gone before the writer finalizes, and a channel
+        // disconnect is ordered after every increment made before a sender dropped,
+        // so a relaxed read here sees the complete count.
+        tail.extend_from_slice(&seek_index_offset.to_le_bytes());
+        tail.extend_from_slice(&self.last_timestamp_us.to_le_bytes());
+        tail.extend_from_slice(&self.events_written.to_le_bytes());
+        tail.extend_from_slice(&self.dropped.load(Ordering::Relaxed).to_le_bytes());
+        tail.extend_from_slice(FREC_MAGIC);
+
+        self.write_tracked(&tail)?;
+        self.out.flush()?;
+        Ok(())
+    }
+}
+
+/// Writer thread body: header, then events until every sender is gone, then the
+/// seek index and footer. An idle channel closes the open block every
+/// [`IDLE_CLOSE`].
+fn run_writer<W: Write>(
+    mut writer: BlockWriter<W>,
+    rx: &crossbeam_channel::Receiver<RecordingEvent>,
+    metadata: &RecordingMetadata,
+) {
+    if let Err(e) = writer.write_header(metadata) {
+        error!("FREC recording: failed to write header: {e}");
+        return;
+    }
+
+    loop {
+        match rx.recv_timeout(IDLE_CLOSE) {
+            Ok(event) => {
+                if let Err(e) = writer.push_event(&event) {
+                    error!("FREC recording: failed to write block: {e}");
+                }
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                if let Err(e) = writer.idle_tick() {
+                    error!("FREC recording: failed to write block: {e}");
+                }
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    if let Err(e) = writer.finalize() {
+        error!("FREC recording: failed to finalize: {e}");
     }
 }
 
@@ -922,6 +1099,25 @@ impl RecordingJoinHandle {
     }
 }
 
+/// Create the output file and spawn the writer thread that drains `rx` into it.
+///
+/// `dropped` is the counter the senders increment for events they could not queue; the
+/// writer adds its own refusals and writes the total into the footer.
+fn spawn_writer(
+    path: &std::path::Path,
+    metadata: RecordingMetadata,
+    rx: crossbeam_channel::Receiver<RecordingEvent>,
+    dropped: Arc<AtomicU64>,
+) -> Result<std::thread::JoinHandle<()>, RecordingError> {
+    let file = create_recording_file(path)?;
+    let writer = BlockWriter::new(std::io::BufWriter::new(file), dropped);
+
+    std::thread::Builder::new()
+        .name("freminal-recording-writer".to_string())
+        .spawn(move || run_writer(writer, &rx, &metadata))
+        .map_err(|e| RecordingError::Io(std::io::Error::other(e)))
+}
+
 /// Start a recording session.
 ///
 /// Creates the output file, spawns a dedicated writer thread, and returns a
@@ -931,7 +1127,8 @@ impl RecordingJoinHandle {
 /// file and exit.
 ///
 /// The channel is bounded to `channel_capacity` events. If the channel is full,
-/// events are silently dropped (the writer is I/O-bound, not the PTY thread).
+/// events are dropped rather than blocking the sender (the writer is I/O-bound, not
+/// the PTY thread); the number dropped is recorded in the file's footer.
 ///
 /// # File permissions
 ///
@@ -951,28 +1148,15 @@ pub fn start_recording(
     metadata: RecordingMetadata,
     channel_capacity: usize,
 ) -> Result<(RecordingHandle, RecordingJoinHandle), RecordingError> {
-    let file = create_recording_file(path)?;
-    let writer = std::io::BufWriter::new(file);
     let (tx, rx) = crossbeam_channel::bounded(channel_capacity);
-
-    let thread = WriterThread {
-        writer,
-        rx,
-        seek_entries: Vec::new(),
-        last_seek_timestamp_us: 0,
-        events_written: 0,
-        last_timestamp_us: 0,
-    };
-
-    let join_handle = std::thread::Builder::new()
-        .name("freminal-recording-writer".to_string())
-        .spawn(move || thread.run(&metadata))
-        .map_err(|e| RecordingError::Io(std::io::Error::other(e)))?;
+    let dropped = Arc::new(AtomicU64::new(0));
+    let join_handle = spawn_writer(path, metadata, rx, Arc::clone(&dropped))?;
 
     Ok((
         RecordingHandle {
             tx,
             start: std::time::Instant::now(),
+            dropped,
         },
         RecordingJoinHandle {
             inner: Some(join_handle),
@@ -1518,10 +1702,10 @@ mod tests {
         round_trip(&entry);
     }
 
-    #[test]
+    /// One event of every payload type, with increasing timestamps.
     #[allow(clippy::too_many_lines)]
-    fn round_trip_all_event_payloads() {
-        let events = vec![
+    fn every_event_type_sample() -> Vec<RecordingEvent> {
+        vec![
             RecordingEvent {
                 timestamp_us: 100,
                 payload: EventPayload::PtyOutput {
@@ -1709,9 +1893,12 @@ mod tests {
                     y: 300,
                 },
             },
-        ];
+        ]
+    }
 
-        for event in &events {
+    #[test]
+    fn round_trip_all_event_payloads() {
+        for event in &every_event_type_sample() {
             round_trip(event);
         }
     }
@@ -1979,7 +2166,7 @@ mod tests {
         assert_eq!(parsed.seek_index, []);
         assert_eq!(parsed.total_duration_us, 0);
         assert_eq!(parsed.total_events, 0);
-        assert_eq!(parsed.version, FrecVersion::V2);
+        assert_eq!(parsed.version, FrecVersion::V3);
         assert_eq!(parsed.dropped_events, 0);
     }
 
@@ -2217,6 +2404,272 @@ mod tests {
 
         // Verify footer duration covers the event span.
         assert!(parsed.total_duration_us >= parsed.events.last().unwrap().timestamp_us);
+    }
+
+    // ── Block writer ────────────────────────────────────────────────────────
+
+    /// One block found in a v3 file's event region.
+    struct BlockInfo {
+        /// File offset of the block header.
+        offset: u64,
+        raw_len: usize,
+        events: Vec<RecordingEvent>,
+    }
+
+    /// Decode the block whose header starts at `offset` in `data`.
+    fn decode_block_at(data: &[u8], offset: usize) -> (BlockInfo, usize) {
+        use std::io::Read;
+
+        let stored_len = read_u32_le(data, offset).unwrap() as usize;
+        let raw_len = read_u32_le(data, offset + 4).unwrap() as usize;
+        let start = offset + BLOCK_HEADER_SIZE;
+        let stored = &data[start..start + stored_len];
+        let mut raw = Vec::new();
+        flate2::read::ZlibDecoder::new(stored)
+            .read_to_end(&mut raw)
+            .unwrap();
+        assert_eq!(raw.len(), raw_len);
+        let mut events = Vec::new();
+        parse_event_records(&raw, 0, raw.len(), &mut events).unwrap();
+        (
+            BlockInfo {
+                offset: offset as u64,
+                raw_len,
+                events,
+            },
+            start + stored_len,
+        )
+    }
+
+    /// Walk every block between the header and the seek index of a finished v3 file.
+    fn blocks_of(data: &[u8]) -> Vec<BlockInfo> {
+        let meta_len = read_u32_le(data, 9).unwrap() as usize;
+        let mut pos = HEADER_FIXED_SIZE + meta_len;
+        let footer_start = data.len() - FOOTER_SIZE_V3;
+        let seek_index_offset = read_u64_le(data, footer_start).unwrap() as usize;
+        let mut blocks = Vec::new();
+        while pos < seek_index_offset {
+            let (block, next) = decode_block_at(data, pos);
+            blocks.push(block);
+            pos = next;
+        }
+        assert_eq!(pos, seek_index_offset, "blocks must end at the seek index");
+        blocks
+    }
+
+    fn new_block_writer() -> BlockWriter<Vec<u8>> {
+        let mut writer = BlockWriter::new(Vec::new(), Arc::new(AtomicU64::new(0)));
+        writer.write_header(&test_metadata()).unwrap();
+        writer
+    }
+
+    fn output_event(timestamp_us: u64, len: usize) -> RecordingEvent {
+        RecordingEvent {
+            timestamp_us,
+            payload: EventPayload::PtyOutput {
+                pane_id: 0,
+                data: vec![7; len],
+            },
+        }
+    }
+
+    fn record_len(event: &RecordingEvent) -> usize {
+        BlockWriter::<Vec<u8>>::encode_record(event).unwrap().len()
+    }
+
+    fn timestamps(block: &BlockInfo) -> Vec<u64> {
+        block.events.iter().map(|e| e.timestamp_us).collect()
+    }
+
+    #[test]
+    fn writer_round_trips_every_event_type_as_v3() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let path = dir.path().join("all.frec");
+        let samples = every_event_type_sample();
+
+        let (handle, mut join) = start_recording(&path, test_metadata(), 64).unwrap();
+        for event in &samples {
+            handle.send(event.clone());
+        }
+        drop(handle);
+        join.join();
+
+        let parsed = read_frec_file(&path);
+        assert_eq!(parsed.version, FrecVersion::V3);
+        assert_eq!(parsed.events, samples);
+        assert_eq!(parsed.dropped_events, 0);
+        assert_eq!(parsed.total_events, samples.len() as u64);
+        assert_eq!(parsed.total_duration_us, 2300);
+    }
+
+    #[test]
+    fn block_closes_when_the_time_span_is_reached() {
+        let mut writer = new_block_writer();
+        for ts in [0, 500_000, 990_000, 1_000_000] {
+            writer.push_event(&output_event(ts, 4)).unwrap();
+        }
+        writer.finalize().unwrap();
+
+        let blocks = blocks_of(&writer.out);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(timestamps(&blocks[0]), [0, 500_000, 990_000]);
+        assert_eq!(timestamps(&blocks[1]), [1_000_000]);
+    }
+
+    #[test]
+    fn block_closes_at_the_raw_size_target() {
+        let mut writer = new_block_writer();
+        let sample = output_event(0, 100_000);
+        let len = record_len(&sample);
+        for _ in 0..25 {
+            writer.push_event(&sample).unwrap();
+        }
+        writer.finalize().unwrap();
+
+        let blocks = blocks_of(&writer.out);
+        assert!(blocks.len() > 1);
+        assert_eq!(blocks.iter().map(|b| b.events.len()).sum::<usize>(), 25);
+        for (i, block) in blocks.iter().enumerate() {
+            assert!(block.raw_len <= BLOCK_TARGET_RAW_LEN);
+            if i + 1 < blocks.len() {
+                // Closed because one more record would not have fit.
+                assert!(block.raw_len + len > BLOCK_TARGET_RAW_LEN);
+            }
+        }
+    }
+
+    #[test]
+    fn block_closes_as_soon_as_it_reaches_the_target_exactly() {
+        let mut writer = new_block_writer();
+        let overhead = record_len(&output_event(0, 100_000)) - 100_000;
+        let exact = output_event(0, BLOCK_TARGET_RAW_LEN - overhead);
+        assert_eq!(record_len(&exact), BLOCK_TARGET_RAW_LEN);
+
+        writer.push_event(&exact).unwrap();
+        assert!(writer.first_ts.is_none(), "block must already be written");
+        writer.push_event(&output_event(0, 4)).unwrap();
+        writer.finalize().unwrap();
+
+        let blocks = blocks_of(&writer.out);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].events.len(), 1);
+        assert_eq!(blocks[1].events.len(), 1);
+    }
+
+    #[test]
+    fn oversized_event_sits_alone_in_its_own_block() {
+        let mut writer = new_block_writer();
+        writer.push_event(&output_event(1, 4)).unwrap();
+        writer.push_event(&output_event(2, 4)).unwrap();
+        writer
+            .push_event(&output_event(3, 2 * 1024 * 1024))
+            .unwrap();
+        writer.push_event(&output_event(4, 4)).unwrap();
+        writer.finalize().unwrap();
+
+        let blocks = blocks_of(&writer.out);
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(timestamps(&blocks[0]), [1, 2]);
+        assert_eq!(timestamps(&blocks[1]), [3]);
+        assert!(blocks[1].raw_len > BLOCK_TARGET_RAW_LEN);
+        assert_eq!(timestamps(&blocks[2]), [4]);
+    }
+
+    #[test]
+    fn seek_entries_match_blocks_and_point_at_block_headers() {
+        let mut writer = new_block_writer();
+        for i in 0..35u64 {
+            writer.push_event(&output_event(i * 100_000, 4)).unwrap();
+        }
+        writer.finalize().unwrap();
+
+        let parsed = parse_recording_from_bytes(&writer.out).unwrap();
+        let blocks = blocks_of(&writer.out);
+        assert_eq!(blocks.len(), 4);
+        assert_eq!(parsed.seek_index.len(), blocks.len());
+        for (entry, block) in parsed.seek_index.iter().zip(&blocks) {
+            assert_eq!(entry.file_offset, block.offset);
+            assert_eq!(entry.timestamp_us, block.events[0].timestamp_us);
+            // The bytes at the offset decode as a block.
+            let offset = usize::try_from(entry.file_offset).unwrap();
+            let (decoded, _) = decode_block_at(&writer.out, offset);
+            assert_eq!(decoded.events, block.events);
+        }
+        assert_eq!(parsed.events.len(), 35);
+    }
+
+    #[test]
+    fn idle_tick_writes_the_open_block_and_is_a_no_op_otherwise() {
+        let mut writer = new_block_writer();
+        let header_len = writer.out.len();
+
+        writer.idle_tick().unwrap();
+        assert_eq!(
+            writer.out.len(),
+            header_len,
+            "no open block: nothing written"
+        );
+
+        writer.push_event(&output_event(5, 4)).unwrap();
+        assert_eq!(
+            writer.out.len(),
+            header_len,
+            "block stays open until closed"
+        );
+        writer.idle_tick().unwrap();
+        assert!(writer.out.len() > header_len);
+        assert_eq!(u64::try_from(writer.out.len()).unwrap(), writer.offset);
+        let (block, end) = decode_block_at(&writer.out, header_len);
+        assert_eq!(timestamps(&block), [5]);
+        assert_eq!(end, writer.out.len());
+
+        let after_tick = writer.out.len();
+        writer.idle_tick().unwrap();
+        assert_eq!(writer.out.len(), after_tick);
+
+        writer.finalize().unwrap();
+        let parsed = parse_recording_from_bytes(&writer.out).unwrap();
+        assert_eq!(parsed.events.len(), 1);
+        assert_eq!(parsed.seek_index.len(), 1);
+    }
+
+    #[test]
+    fn block_limit_boundary() {
+        // Building a record of this size in a unit test would allocate and serialize
+        // tens of megabytes, so the limit check is tested directly.
+        assert!(!exceeds_block_limit(MAX_BLOCK_RAW_LEN));
+        assert!(exceeds_block_limit(MAX_BLOCK_RAW_LEN + 1));
+        assert!(!exceeds_block_limit(0));
+    }
+
+    #[test]
+    fn dropped_events_are_counted_in_the_footer() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let path = dir.path().join("dropped.frec");
+
+        // A channel of two that nothing is draining yet.
+        let (tx, rx) = crossbeam_channel::bounded(2);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let handle = RecordingHandle {
+            tx,
+            start: std::time::Instant::now(),
+            dropped: Arc::clone(&dropped),
+        };
+        for i in 0..5 {
+            handle.send(output_event(i, 4));
+        }
+        assert_eq!(dropped.load(Ordering::Relaxed), 3);
+
+        let mut join = RecordingJoinHandle {
+            inner: Some(spawn_writer(&path, test_metadata(), rx, dropped).unwrap()),
+        };
+        drop(handle);
+        join.join();
+
+        let parsed = read_frec_file(&path);
+        assert_eq!(parsed.events.len(), 2);
+        assert_eq!(parsed.total_events, 2);
+        assert_eq!(parsed.dropped_events, 3);
     }
 
     // ── File permissions ────────────────────────────────────────────────────
