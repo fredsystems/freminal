@@ -73,7 +73,7 @@ re-decomposed at activation.
 | 159 | GUI Anchors Through Reflow                  | v0.13.1   | S     | Complete    | 158                                |
 | 103 | Multiple Cursors                            | v0.13.3   | L     | Complete    | 127, 128, 131, 132, 141            |
 | 141 | Misc Protocol Extensions                    | v0.13.3   | M     | Complete    | 128, 131                           |
-| 142 | Unscroll (`CSI Ps + T`)                     | v0.13.4   | M     | Planned     | 128                                |
+| 142 | Unscroll (`CSI Ps + T`)                     | v0.13.4   | M     | In progress | 128                                |
 | 143 | DECCARA / DECSACE                           | v0.13.4   | M     | Planned     | 128, 140                           |
 | 144 | Color Control (OSC 21) & Colour Stack       | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
 | 145 | Kitty Shell-Integration Compatibility       | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |

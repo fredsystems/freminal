@@ -106,7 +106,7 @@ Why each lane is ordered as it is:
 
 | #   | Task                                      | Milestone | Scope | Status      | Depends on                         |
 | --- | ----------------------------------------- | --------- | ----- | ----------- | ---------------------------------- |
-| 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | Planned     | 128                                |
+| 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | In progress | 128                                |
 | 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Planned     | 128, 140                           |
 | 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
 | 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
@@ -187,21 +187,146 @@ version and rescheduled then.
 
 ---
 
-## Task 142 — Unscroll `CSI Ps + T` (stub, v0.13.4)
+## Task 142 — Unscroll `CSI Ps + T` (v0.13.4; activated 2026-12-22)
 
 **Goal.** Pull `Ps` lines back from scrollback into the top of the screen, filling with blank
-lines when scrollback is empty or on the alternate screen.
+lines when scrollback is empty or on the alternate screen. Also owns 213.C4 (whether SU saves
+to the scrollback). Branch `task-142/unscroll`, cut from Task 194's branch (`0eb83276`).
 
-**Seams.**
+### Spec and observed kitty behaviour
 
-- `RowStore::pop` is documented as popping blank padding only.
-- Stable-`RowNumber` anchors (selection, search, command blocks, placements) shift.
-- Scrollback rows may be compressed.
-- Cursor buffer-row accounting changes.
-- `row_epochs` damage over the shifted rows.
+The spec (<https://sw.kovidgoyal.net/kitty/unscroll/>, checked 2026-12-22 against kitty
+0.51.1's docs) says only:
 
-**Open questions.** Behaviour with DECSTBM/DECLRMM margins: the spec is silent, and kitty's
-behaviour looks like a quirk. This is a maintainer decision; do not guess terminal semantics.
+- It is SD (`CSI Ps T`) with a `+` intermediate; the new top lines come from the scrollback
+  instead of being blank.
+- With an empty scrollback, or none (the alternate screen), the new lines are blank, as SD.
+- The maximum count is implementation defined but must be at least one screen.
+
+kitty's behaviour, read for behaviour only (clean room):
+
+- K1. It fills from the scrollback only on the main screen and only when the top margin is
+  the first row; any bottom margin. Otherwise it is plain SD. kitty has no DECLRMM.
+- K2. It works one line at a time: each step scrolls the region down one line, discarding
+  the region's bottom line, and puts the newest scrollback line on top (removing it from the
+  scrollback). When the scrollback runs out, later steps insert blank lines, so blanks end
+  up above the restored lines.
+- K3. The count is capped at `max(screen lines, scrollback lines)`. A count larger than the
+  region therefore pulls lines that are then scrolled off the bottom and lost.
+- K4. The cursor does not move; a scrolled-back viewport stays on the same content.
+- K5. SU, IND and LF save the line scrolled off into the scrollback whenever the screen is
+  the main one and the top margin is the first row (any bottom margin), as xterm does with
+  a scrollbar (213.C4).
+
+### Reconciliation against the code (2026-12-22)
+
+- The screen is the last `height` rows of the one `RowStore`; row `i` is `base + i`. Taking
+  the newest `m` scrollback lines into a full-screen region and discarding its bottom `m`
+  rows is exactly "remove the last `m` rows of the store": every surviving row keeps its
+  number and its content, and the pulled rows stay adjacent to the scrollback above them, so
+  no wrap join or tall block is torn at the top.
+- Removing tail rows re-issues their numbers. `reclaim_trailing_blank_padding`
+  (`resize_and_alt.rs`) already does this safely: `prune_marks_from(next_number)` for the
+  buffer's marks and `ReflowRemap::cut` through `chain_pending_remap` for the GUI's
+  anchors (`ReflowLog`, `follow_reflow`). Unscroll reuses that mechanism; the cut rows are
+  not blank, so placements on them are dropped too. This is the orchestrator's decision
+  (precedented); `RowStore::pop`'s "blank padding only" doc is widened to say so.
+- `cursor.pos.y` is a store index: it drops by `m` so the cursor keeps its screen row (K4),
+  and the pending-wrap state is kept, as SU and SD keep it (Task 194).
+- Pulled rows may be compressed: `ensure_decompressed` over the new window, as the resize
+  grow path does.
+- Row epochs follow from the merge-cache reset, as every rotation does.
+- `CSI Ps + T` is unrouted today (`csi_dispatch.rs`, `warn_unhandled`); the
+  `csi_3_plus_t_kitty_unscroll_is_not_sd` matrix test pins that.
+- SU (`scroll_region_up_n`) rotates and discards its top row; only LF, IND, NEL and autowrap
+  on a full-screen region feed the scrollback (`bottom_scroll_feeds_scrollback`).
+
+### Open questions (for the maintainer; implementation waits for them)
+
+- **Q142.1 — which regions fill from the scrollback.** (a) kitty (K1): top margin at the
+  first row, any bottom margin; (b) only a full-screen region, the predicate LF already uses
+  (`bottom_scroll_feeds_scrollback`, which also excludes partial DECLRMM margins). Partial
+  DECLRMM margins are plain SD under both: scrollback lines are whole rows.
+- **Q142.2 — count cap.** (a) kitty (K3): up to the scrollback length, the surplus lost;
+  (b) the region height (the spec's "at least one screen"), so the excess is never pulled.
+- **Q142.3 — 213.C4, SU and the scrollback.** (a) kitty (K5): SU and LF/IND in any
+  top-anchored region save to the scrollback; (b) SU on a full-screen region saves (as LF
+  already does), top-anchored partial regions keep not saving; (c) no change to SU.
+- **Q142.4 — a scrolled-back view (K4).** (a) here: the GUI keeps its view on the same
+  content across an unscroll; (b) Task 215, which owns keeping a scrolled-back view through
+  output.
+
+The subtasks below assume the recommendations (1b, 2b, 3b, 4b) and are revised when the
+rulings land.
+
+### Subtasks
+
+#### 142.1 — buffer: `Buffer::unscroll_n`
+
+- **Scope:** `freminal-buffer/src/buffer/scroll.rs`, `row_store.rs` (the `pop` doc, and a
+  `pop` variant that releases a block reference if one is needed), a new test module
+  `freminal-buffer/src/buffer/unscroll_tests.rs` registered in `buffer/mod.rs`.
+- **What:** `pub fn unscroll_n(&mut self, n: usize)`. When the region adjoins the scrollback
+  (per Q142.1) and the scrollback holds `s > 0` rows: `k = n.min(region height)` (Q142.2),
+  `m = k.min(s)`; erase tall blocks the cut tears at the region bottom
+  (`erase_blocks_torn_by_scroll(.., Down, m)`); drop placements on the cut rows; pop `m`
+  rows; `prune_marks_from(next_number)`; `chain_pending_remap(ReflowRemap::cut(..))`;
+  `cursor.pos.y -= m`; `ensure_decompressed` over the new window; dirty the window rows and
+  null the merge cache; then `scroll_region_down_n(k - m)` for the blanks. Otherwise plain
+  `scroll_region_down_n(n)`. Wrap state is kept.
+- **Tests:** restore after LF scrolling; partial scrollback (blanks on top, restored lines
+  below); empty scrollback and alternate screen equal SD; region with margins equals SD (per
+  Q142.1); count larger than the region; cursor row and pending-wrap state kept; compressed
+  scrollback rows restored readable; a soft-wrapped line across the scrollback boundary
+  keeps its join; prompt marks and command blocks on cut rows pruned and on pulled rows
+  kept; placements on pulled rows kept and on cut rows dropped; the remap reported; a tall
+  block crossing the region bottom erased; numbers re-issued after a following LF name only
+  new content.
+
+#### 142.2 — parser, dispatch and handler
+
+- **Scope:** `csi_dispatch.rs` (route `(None, Plus)` + `T`, module-doc table),
+  a new `csi_commands/unscroll.rs` (parameter rules as SD), `TerminalOutput::Unscroll(usize)`
+  and its `Display`, the handler arm (`handle_unscroll` in `scroll_ops.rs`, then
+  `record_reflow_remap`), `tests/csi_dispatch_matrix.rs` (the `+T` test now expects
+  `Unscroll(3)`; other `+` finals stay unhandled), a handler-level test that the GUI's
+  reflow log receives the cut.
+
+#### 142.3 — SU feeds the scrollback (213.C4, per Q142.3)
+
+- **Scope:** `scroll.rs` (`scroll_region_up_n`), its tests, `csi-su.toml`.
+- **What (3b):** with a full-screen region on the primary screen and no partial DECLRMM
+  margins, SU `n` pushes `n` new rows at the bottom (each scrolled-off line stays in the
+  scrollback), keeps the cursor's screen row and wrap state, and enforces the scrollback
+  limit; placements stay on their rows. Otherwise unchanged.
+- **Tests:** SU `n` then `CSI n + T` restores the screen; scrollback limit enforced;
+  placements and marks move with their text.
+
+#### 142.4 — fuzz coverage
+
+- **Scope:** `fuzz/src/multicell_ops/ops.rs` (a new op tag appended after the last, so
+  existing tags stay stable), seeds/dictionary if the target has them.
+- **What:** an `Unscroll(n)` op under the target's existing oracles; `fuzz-replay` and a
+  `multicell_ops` run. The decision is recorded in 142.7.
+
+#### 142.5 — benchmarks
+
+- **Scope:** `freminal-buffer/benches/buffer_row_bench.rs` (`unscroll` IDs in
+  `bench_region_scroll`), base built from `0eb83276` under `target/base142`.
+- **What:** callgrind before/after for `su`, `sd`, `lf_eviction_*` and the new `unscroll`;
+  +2% explained, over 5% stops the task.
+
+#### 142.6 — reference data and docs
+
+- `csi-unscroll.toml` (status, behaviour, differences), `csi-sd.toml`, `csi-su.toml`,
+  `KITTY_PROTOCOL_REFERENCE.md` (a new Unscroll section; the roadmap row's milestone to
+  v0.13.4), `docs/kitty-protocols.md`, a `changelog.d/` fragment, regenerated coverage and
+  gap tables (`cargo xtask vt`).
+
+#### 142.7 — reviews and gates
+
+- Spec-conformance review against the spec above, adversarial review, the fuzz decision,
+  every finding fixed or numbered `142.C<n>` with a home, then the full gate list.
 
 ## Task 143 — DECCARA / DECSACE (stub, v0.13.4)
 
