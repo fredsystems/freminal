@@ -33,6 +33,9 @@ and its `aid`. After that:
   block opened after it; those get no exit code. A `D` with no `aid` closes the
   innermost open block from a tool other than freminal's own integration,
   whatever its `aid`. A `D` that matches no open block changes nothing.
+- A `B`, `I` or `C` from another tool with no `aid` acts on the innermost open
+  block from another tool, whatever its `aid`, the same way. With an `aid`, and
+  for freminal's own markers, the block must have the same `aid`.
 - On a `D`, the number after it is the exit code; a missing or non-numeric one
   gives no code and an unknown status. An `err=` option takes precedence, as
   the proposal says: empty means success, and any other value means the command

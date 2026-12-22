@@ -395,7 +395,10 @@ impl TerminalHandler {
     ///   that names nothing open.
     /// - A `D` closes the innermost open block with its key and every block
     ///   opened after it.  A foreign `D` with no `aid` closes the innermost
-    ///   open foreign block, whatever its `aid`, and those after it.
+    ///   open foreign block, whatever its `aid`, and those after it.  A
+    ///   foreign `B`, `I` or `C` with no `aid` likewise acts on the innermost
+    ///   open foreign block; with an `aid`, and for freminal's own markers,
+    ///   these match by exact key.
     /// - An `A` whose key already has an open block that reached `C` closes
     ///   that block with no exit code before it opens the new one: the shell
     ///   has moved on without a `D`.  An `N` does the same whether or not the
@@ -452,25 +455,28 @@ impl TerminalHandler {
                 self.open_prompt_block(key, has_open);
             }
             FtcsMarker::CommandStart { .. } => {
-                if self.buffer.open_command_block(key).is_none() {
+                if self.buffer.open_block_for_marker(key).is_none() {
                     return;
                 }
                 self.ftcs_state = FtcsState::InCommand;
                 self.buffer.mark_command_start_row(key);
             }
             FtcsMarker::OutputStart { .. } => {
-                let Some(block) = self.buffer.open_command_block(key) else {
+                let Some(block) = self.buffer.open_block_for_marker(key) else {
                     return;
                 };
                 if block.output_start_row.is_some() {
                     // A repeated `C`: the command was already executed.
                     return;
                 }
+                // The block the marker targets, which for a foreign `C` with
+                // no `aid` is not the marker's own key.
+                let target = block.key.clone();
                 self.ftcs_state = FtcsState::InOutput;
                 self.buffer.mark_output_start_row(key);
                 // `C` means the command was executed; remember which one,
                 // since its block may be pruned before its `D` arrives.
-                self.running_command = Some(key.clone());
+                self.running_command = Some(target);
             }
             FtcsMarker::CommandFinished { status, .. } => {
                 self.last_command_block_closure = CommandBlockClosure::NotClosed;

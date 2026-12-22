@@ -44,8 +44,12 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        Self::with_scrollback(None)
+    }
+
+    fn with_scrollback(limit: Option<usize>) -> Self {
         let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
-        let mut state = TerminalState::new(tx, None);
+        let mut state = TerminalState::new(tx, limit);
         state.set_win_size(80, 24, 8, 16);
         state.handler.set_host_capabilities(HostCapabilities {
             command_end_mode_reset: CommandEndModeReset::Enabled,
@@ -354,17 +358,53 @@ fn i_marks_the_command_input_start_like_b() {
 }
 
 #[test]
-fn b_and_c_without_an_aid_do_not_match_a_block_opened_with_one() {
-    // The block is keyed by the `aid` its `A` carried, so a `B` and a `C` that
-    // name none belong to a different (nameless) key and mark nothing.  A `D`
-    // with no `aid` still closes the innermost open foreign block.
+fn an_aidless_foreign_b_and_c_act_on_the_innermost_open_foreign_block() {
+    // The block is keyed by the `aid` its `A` carried; a foreign `B` or `C`
+    // that names none acts on the innermost open foreign block.
     let mut rig = Rig::new();
-    rig.markers(&["A;aid=123", "B", "C", "D;0"]);
+    rig.markers(&["A;aid=123", "B", "C"]);
+    let block = &rig.state.handler.buffer().command_blocks()[0];
+    assert!(block.command_start_row.is_some());
+    assert!(block.output_start_row.is_some());
+
+    rig.markers(&["D;0"]);
 
     assert_eq!(rig.statuses(), vec![CommandStatus::Success]);
-    let block = &rig.state.handler.buffer().command_blocks()[0];
-    assert!(block.command_start_row.is_none());
-    assert!(block.output_start_row.is_none());
+}
+
+#[test]
+fn an_aidless_foreign_c_makes_the_targeted_block_the_running_command() {
+    let mut rig = Rig::new();
+    rig.markers(&["A;aid=123", "C"]);
+    rig.set_mouse();
+
+    rig.markers(&["D;0"]);
+
+    assert!(rig.mouse_is_reset());
+}
+
+#[test]
+fn an_aidless_foreign_c_with_freminal_active_touches_nothing() {
+    let mut rig = Rig::new();
+    rig.markers(&["A;aid=freminal-1", "B", "C"]);
+    assert_eq!(rig.presence(), ShellIntegrationPresence::Active);
+    rig.markers(&["A;aid=freminal-2"]);
+    let before = rig.state.handler.buffer().command_blocks()[1].clone();
+
+    rig.markers(&["B", "C"]);
+
+    let after = &rig.state.handler.buffer().command_blocks()[1];
+    assert_eq!(after.command_start_row, before.command_start_row);
+    assert_eq!(after.output_start_row, before.output_start_row);
+}
+
+#[test]
+fn an_aidless_foreign_c_marks_only_the_innermost_foreign_block() {
+    let mut rig = Rig::new();
+    rig.markers(&["A;aid=sh", "A;aid=py", "C"]);
+    let blocks = rig.state.handler.buffer().command_blocks();
+    assert!(blocks[0].output_start_row.is_none());
+    assert!(blocks[1].output_start_row.is_some());
 }
 
 #[test]
@@ -463,4 +503,19 @@ fn n_closing_a_nested_running_block_ends_its_running_claim_too() {
     rig.markers(&["D;0;aid=freminal-k2"]);
 
     assert!(!rig.mouse_is_reset());
+}
+
+#[test]
+fn an_aidless_foreign_c_records_the_targeted_blocks_key_as_the_running_command() {
+    // Eviction prunes the block, so only the running-command claim is left to
+    // tell that the next prompt with the block's own `aid` ends the command.
+    let mut rig = Rig::with_scrollback(Some(10));
+    rig.markers(&["A;aid=123", "C"]);
+    rig.feed(&b"output\r\n".repeat(100));
+    assert!(rig.state.handler.buffer().command_blocks().is_empty());
+    rig.set_mouse();
+
+    rig.markers(&["A;aid=123"]);
+
+    assert!(rig.mouse_is_reset());
 }

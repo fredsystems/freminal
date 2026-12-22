@@ -7,7 +7,7 @@ summary = "Marks the end of the typed command and the start of its output."
 concepts = ["osc-parsing", "osc-133-freminal"]
 description = '''
 Marks where the command's output begins in the open command block. A repeated
-`C` for the same block changes nothing. Markers from other tools are used or
+`C` for the same block changes nothing. A `C` from another tool with no `aid` acts on the innermost open block from another tool, whatever its `aid`; with an `aid`, and for freminal's own markers, the block must have the same `aid`. Markers from other tools are used or
 ignored as described on the concept page.
 '''
 

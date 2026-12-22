@@ -505,12 +505,35 @@ impl Buffer {
         self.command_blocks.get(index)
     }
 
-    /// Set `command_start_row` to the current cursor row on the innermost open
-    /// block whose key equals `key`, if its `command_start_row` is `None`.
+    /// Index of the open block a `B`, `I` or `C` marker with `key` acts on.
+    ///
+    /// The innermost open block whose key equals `key`; except that a
+    /// [`MarkerOrigin::Foreign`] marker with no `aid` acts on the innermost
+    /// open foreign block, whatever its `aid` (the rule a foreign `D` with no
+    /// `aid` already follows).  Read-only: does not advance the generation.
+    fn marker_target_index(&self, key: &MarkerKey) -> Option<usize> {
+        if key.origin == MarkerOrigin::Foreign && key.aid.is_none() {
+            self.innermost_open_index(|candidate| candidate.origin == MarkerOrigin::Foreign)
+        } else {
+            self.innermost_open_index(|candidate| candidate == key)
+        }
+    }
+
+    /// The open block a `B`, `I` or `C` marker with `key` acts on; see
+    /// [`Self::marker_target_index`].  Read-only; does not advance the
+    /// generation.
+    #[must_use]
+    pub fn open_block_for_marker(&self, key: &MarkerKey) -> Option<&CommandBlock> {
+        let index = self.marker_target_index(key)?;
+        self.command_blocks.get(index)
+    }
+
+    /// Set `command_start_row` to the current cursor row on the open block a
+    /// marker with `key` acts on (see [`Self::open_block_for_marker`]), if its `command_start_row` is `None`.
     /// No-op if no open block matches (e.g. `B` arrived before `A`, or the
     /// block was already finished); the generation does not move then.
     pub fn mark_command_start_row(&mut self, key: &MarkerKey) {
-        let Some(index) = self.innermost_open_index(|candidate| candidate == key) else {
+        let Some(index) = self.marker_target_index(key) else {
             return;
         };
         let row = self.cursor_row_number();
@@ -521,8 +544,8 @@ impl Buffer {
         });
     }
 
-    /// Set `output_start_row` to the current cursor row on the innermost open
-    /// block whose key equals `key`, if its `output_start_row` is `None`.
+    /// Set `output_start_row` to the current cursor row on the open block a
+    /// marker with `key` acts on (see [`Self::open_block_for_marker`]), if its `output_start_row` is `None`.
     /// No-op if no open block matches; the generation does not move then.
     ///
     /// Also stamps `executed_at = SystemTime::now()` — this is the moment the
@@ -530,7 +553,7 @@ impl Buffer {
     /// duration (see [`CommandBlock::duration`]).  The user's typing time at
     /// the prompt (`started_at` -> `executed_at`) is thereby excluded.
     pub fn mark_output_start_row(&mut self, key: &MarkerKey) {
-        let Some(index) = self.innermost_open_index(|candidate| candidate == key) else {
+        let Some(index) = self.marker_target_index(key) else {
             return;
         };
         let row = self.cursor_row_number();
@@ -1786,6 +1809,58 @@ mod command_block_tests {
         let keys: Vec<_> = buf.command_blocks.iter().map(|b| b.key.clone()).collect();
         assert_eq!(keys, vec![foreign(Some("closed")), fk("freminal-1")]);
         assert_eq!(buf.prompt_rows().len(), 1, "prompt rows are untouched");
+    }
+
+    #[test]
+    fn an_aidless_foreign_marker_targets_the_innermost_open_foreign_block() {
+        let mut buf = make_buf();
+        buf.start_command_block(None, foreign(Some("sh")));
+        buf.start_command_block(None, fk("freminal-1"));
+        buf.start_command_block(None, foreign(Some("py")));
+
+        let target = buf
+            .open_block_for_marker(&foreign(None))
+            .map(|b| b.key.clone());
+        assert_eq!(target, Some(foreign(Some("py"))));
+
+        buf.mark_output_start_row(&foreign(None));
+        assert!(buf.command_blocks[0].output_start_row.is_none());
+        assert!(buf.command_blocks[1].output_start_row.is_none());
+        assert!(buf.command_blocks[2].output_start_row.is_some());
+        buf.mark_command_start_row(&foreign(None));
+        assert!(buf.command_blocks[2].command_start_row.is_some());
+    }
+
+    #[test]
+    fn a_marker_with_an_aid_or_a_freminal_key_still_matches_exactly() {
+        let mut buf = make_buf();
+        buf.start_command_block(None, foreign(Some("sh")));
+        buf.start_command_block(None, foreign(Some("py")));
+        buf.start_command_block(None, fk("freminal-1"));
+
+        assert_eq!(
+            buf.open_block_for_marker(&foreign(Some("sh")))
+                .map(|b| b.id),
+            Some(buf.command_blocks[0].id)
+        );
+        assert!(buf.open_block_for_marker(&foreign(Some("nope"))).is_none());
+        assert_eq!(
+            buf.open_block_for_marker(&fk("freminal-1")).map(|b| b.id),
+            Some(buf.command_blocks[2].id)
+        );
+    }
+
+    #[test]
+    fn an_aidless_foreign_marker_with_no_open_foreign_block_is_a_no_op() {
+        let mut buf = make_buf();
+        buf.start_command_block(None, fk("freminal-1"));
+        let before = buf.command_blocks_generation();
+
+        assert!(buf.open_block_for_marker(&foreign(None)).is_none());
+        buf.mark_command_start_row(&foreign(None));
+        buf.mark_output_start_row(&foreign(None));
+
+        assert_eq!(buf.command_blocks_generation(), before);
     }
 
     #[test]

@@ -7,7 +7,7 @@ summary = "Marks the end of the prompt and the start of the user's typed command
 concepts = ["osc-parsing", "osc-133-freminal"]
 description = '''
 Marks where the prompt ends and typed input begins in the open command block.
-`I` is treated the same way. Markers from other tools are used or ignored as
+`I` is treated the same way. A `B` from another tool with no `aid` acts on the innermost open block from another tool, whatever its `aid`; with an `aid`, and for freminal's own markers, the block must have the same `aid`. Markers from other tools are used or ignored as
 described on the concept page.
 '''
 

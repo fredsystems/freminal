@@ -1058,7 +1058,11 @@ maintainer on 2026-12-21:
 - A `D` closes the innermost open block with its key and every block opened
   after it; the nested ones get no exit code. This is the rule of the DomTerm
   reference implementation the proposal was written from. A foreign `D` with
-  no `aid` closes the innermost open foreign block.
+  no `aid` closes the innermost open foreign block. A ruling of 2026-12-21
+  extends this to a foreign `B`, `I` or `C` with no `aid`: it acts on the
+  innermost open foreign block, whatever its `aid`, and a `C` records that
+  block's key as the running command. With an `aid`, and for freminal's own
+  markers, the key must match exactly.
 - An `A` or `N` after `C` with no `D` closes that block with no exit code.
   kitty's notes make `D` optional, and shells that never send one would
   otherwise leave every block open.

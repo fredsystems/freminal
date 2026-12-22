@@ -26,7 +26,8 @@ and Fold". This skill is the procedure for changing it.
    `freminal=1;fid=` one, before re-wrapping the prompt. freminal does not ignore other
    emitters' OSC 133: they drive command blocks in a pane until the first `freminal-` marker
    is seen there (a per-pane latch), after which only freminal's markers act. A `D` closes the
-   innermost open block with its `aid` and every newer one. The old `freminal=1;fid=<id>`
+   innermost open block with its `aid` and every newer one; a foreign `B`, `I`, `C` or `D` with no
+   `aid` acts on the innermost open foreign block instead. The old `freminal=1;fid=<id>`
    form is still accepted for one release and no script may emit it. `HISTFILE` is reported
    with OSC 1338 after the rc files ran. Changing any of this is a parser change too: update
    the handler, its tests and the escape-sequence docs (`freminal-escape-sequence-docs`), and

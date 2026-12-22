@@ -527,10 +527,16 @@ a later task needs it, and `freminal-state-representation` asks for the enum reg
 - **R145.10 (Q145.7), superseded by R145.11:** `err=` is parsed: a number is the exit code, empty is success, anything
   else finishes with no code.
 - **R145.11 (145.C7; maintainer, 2026-12-21; supersedes R145.10): `err=` follows the proposal.**
-  A missing or empty `err=` is success; any non-empty value, `0` and non-numeric text included,
-  is a failure; `err=` takes precedence over the positional code. A numeric value is shown as the
-  exit code; a non-numeric one finishes the block as failed with no number, a new named status
-  (`freminal-state-representation`). Without `err=`, the positional code works as before.
+  When `D` carries `err=`, it decides and overrides the positional code: an empty value is
+  success; any non-empty value, `0` and non-numeric text included, is a failure. A numeric value
+  is shown as the exit code; a non-numeric one finishes the block as failed with no number, a new
+  named status (`freminal-state-representation`). Without `err=`, the positional code decides:
+  `0` is success, another number a failure, none (or non-numeric) unknown. This is the proposal's
+  `D` command read in full (orchestrator confirmation, 2026-12-21).
+- **R145.12 (145.C8; orchestrator, under the maintainer's delegation, 2026-12-21; extends
+  R145.4): a foreign `B`, `I` or `C` with no `aid` acts on the innermost open foreign block**,
+  whatever its `aid`, as an aid-less foreign `D` does. The orchestrator's message cited R145.2;
+  the aid-less `D` rule it extends is R145.4.
 
 Decided here (no question): an `aid` longer than `MAX_FTCS_AID_LEN = 128` bytes, or not valid
 UTF-8, drops the whole marker with a payload-free debug line. The `aid` is program-supplied text
@@ -876,7 +882,7 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
   R145.4's fallback to `B` and `C`: a foreign `B`/`C` with no `aid` acts on the innermost open
   foreign block. (b) extends a ruling, so it waits for the maintainer. *Verification:* the
   pinning test `osc133_foreign_blocks` (aid on `A` only) flips under (b). *Scheduled:* Task 145,
-  after the maintainer rules; raised in the 145 lead's report.
+  after the maintainer rules; raised in the 145 lead's report. **Ruled (b), R145.12, 2026-12-21.**
 - **145.C9 — "Open" meant `end_row` unset.** *Surface:* the final review (R6):
   `drop_alternate_marks` clears `end_row` on a block finished on the alternate screen, so the
   lookups (`innermost_open_index`, `remove_open_blocks`, `open_count`) saw a finished block as
