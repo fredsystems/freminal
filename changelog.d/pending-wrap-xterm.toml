@@ -29,6 +29,8 @@ the pending wrap the way xterm does.
   as the screen clear does in xterm; `?47` leaves it alone.
 - With autowrap off, a pending wrap on an inner column writes at the cursor, not at the line end.
 - A carriage return in origin mode goes to the left margin.
+- Making a line double width or double height moves a cursor that is past half the screen width back
+  onto the line, as xterm does; a pending wrap stays pending.
 - A resize on the alternate screen settles a pending wrap after the last cell written, as on the
   primary screen.
 """

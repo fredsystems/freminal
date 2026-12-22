@@ -350,6 +350,12 @@ impl Buffer {
     /// bottom), `ESC # 5` (single-width), and `ESC # 6` (double-width).
     ///
     /// The row is marked dirty so the next snapshot rebuild re-flattens it.
+    ///
+    /// When the row's size changes to double width or double height, a cursor
+    /// past half the screen width goes to that column (xterm `repaint_line`).
+    /// A pending wrap is left as it is. A switch back to single width, a repeat
+    /// of the current size, and a screen with left and right margins leave the
+    /// cursor where it is.
     pub fn set_cursor_line_width(&mut self, lw: crate::row::LineWidth) {
         let row_idx = self.cursor.pos.y;
         if let Some(row) = self.rows.get_mut(row_idx)
@@ -357,6 +363,9 @@ impl Buffer {
         {
             row.line_width = lw;
             row.dirty = true;
+            if lw.is_double_width() && self.declrmm_enabled != Declrmm::Enabled {
+                self.cursor.pos.x = self.cursor.pos.x.min(self.width / 2);
+            }
             // A double-size row cannot hold a block scaled above one, so the
             // ones that touch it are erased, on every row they cover. Going
             // back to a normal row changes nothing.

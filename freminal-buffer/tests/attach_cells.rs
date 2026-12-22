@@ -760,6 +760,9 @@ fn a_cell_past_the_end_of_a_double_width_row_takes_the_text_and_keeps_its_width(
     write(&mut buf, "e");
     // The row halves its span afterwards, leaving the cell past its end.
     buf.set_cursor_line_width(LineWidth::DoubleWidth);
+    // The size change moved the cursor back onto the line; put it after the
+    // cell again, as addressing can.
+    buf.set_cursor_pos(Some(9), Some(0));
     let before_len = buf.rows()[0].cells().len();
     let rows_before = buf.rows().len();
 

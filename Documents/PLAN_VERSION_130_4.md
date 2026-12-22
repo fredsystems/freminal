@@ -1065,6 +1065,26 @@ and for the last column of a normal line (overwrites). N2: the read-side filter 
 record) and is removed. D1: `restore_cursor`'s doc no longer links to a private item
 (`check-docs`).
 
+#### 194.12 — Line-size controls move the cursor onto the halved line (R194.9, 194.C5)
+
+**Done (2026-12-22).** `Buffer::set_cursor_line_width`: when a row's size actually changes to
+double width or double height and DECLRMM is off, the cursor column becomes
+`min(x, width / 2)`. Source: xterm `repaint_line` (`doublechr.c`), called by `xterm_DECDHL`,
+`xterm_DECSWL` and `xterm_DECDWL`: only `if (oldChrSet != newChrSet)` and only
+`if (!IsLeftRightMode(xw))`; for a double size `width = MaxCols(screen) / 2; if (curcol > width)
+curcol = width;`, then `set_cur_col`. The wrap flag is kept: `set_cur_col` is a plain assignment
+(`xterm.h`) and `repaint_line`'s callees (`HideCursor`, `ClearCurBackground`, `ScrnUpdate`) do
+not touch `do_wrap`. On an even width the column is one past the halved last column, so a
+settled write there is dropped (194.11) and a pending wrap wraps. Single width, a repeated size,
+the saved cursor and DECLRMM (Task 220) are left alone. Four tests fail first (a settled cursor
+past the half, a pending wrap kept at the moved column, both double-height halves, an odd width
+landing on the halved last column); four guards (at or left of the half, a repeated size, single
+width, DECLRMM). `attach_cells.rs`'s
+`a_cell_past_the_end_of_a_double_width_row_takes_the_text_and_keeps_its_width` now places the
+cursor on column 9 after the size change, which it relied on before. Entries `esc-decdwl`,
+`esc-decdhl-top`, `esc-decdhl-bottom`; one changelog bullet. No vttest golden or seed changed.
+Callgrind against the 213 tip: `decdwl` +0.96%, `moves` and text modes unchanged.
+
 ### Cleanup entries (Task 194)
 
 Carried in: 175.C10–C14 (194.4, 194.5), 104.C26 (cases 1 and 2: 194.4, 194.6), 195.C9 (194.4),

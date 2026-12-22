@@ -195,6 +195,73 @@ fn a_pending_wrap_with_autowrap_off_on_the_last_normal_column_overwrites_it() {
     assert_eq!(cursor(&state), (9, 0, WrapState::Pending));
 }
 
+// ── making a line double width or double height ──────────────────────────
+
+#[test]
+fn a_double_width_line_moves_a_settled_cursor_past_the_half_back_onto_it() {
+    let state = run(b"\x1b[1;9H\x1b#6Z");
+    // Column 5 is half the width: one past the halved last column, where
+    // a settled write has no room.
+    assert_eq!(row_text(&state, 0).trim(), "");
+    assert_eq!(cursor(&state), (5, 0, WrapState::Settled));
+}
+
+#[test]
+fn a_double_width_line_keeps_a_pending_wrap_at_the_moved_column() {
+    let mut state = run(b"abcdefghij\x1b#6");
+    assert_eq!(cursor(&state), (5, 0, WrapState::Pending));
+    state.handle_incoming_data(b"Z");
+    assert_eq!(row_text(&state, 1).trim(), "Z");
+    assert_eq!(cursor(&state), (1, 1, WrapState::Settled));
+}
+
+#[test]
+fn both_double_height_halves_move_the_cursor_too() {
+    for escape in [&b"\x1b#3"[..], b"\x1b#4"] {
+        let mut stream = b"\x1b[1;9H".to_vec();
+        stream.extend_from_slice(escape);
+        let state = run(&stream);
+        assert_eq!(cursor(&state), (5, 0, WrapState::Settled), "{escape:?}");
+    }
+}
+
+#[test]
+fn a_cursor_at_or_left_of_the_half_does_not_move() {
+    let state = run(b"\x1b[1;5H\x1b#6");
+    assert_eq!(cursor(&state), (4, 0, WrapState::Settled));
+    let state = run(b"\x1b[1;6H\x1b#6");
+    assert_eq!(cursor(&state), (5, 0, WrapState::Settled));
+}
+
+#[test]
+fn repeating_the_size_does_not_move_the_cursor_again() {
+    let state = run(b"\x1b#6\x1b[1;9H\x1b#6");
+    assert_eq!(cursor(&state), (8, 0, WrapState::Settled));
+}
+
+#[test]
+fn a_single_width_line_does_not_move_the_cursor() {
+    let state = run(b"\x1b#6\x1b[1;9H\x1b#5");
+    assert_eq!(cursor(&state), (8, 0, WrapState::Settled));
+}
+
+#[test]
+fn with_margins_a_double_width_line_does_not_move_the_cursor() {
+    // xterm ignores the control altogether with left and right margins set;
+    // here the line still changes size and the cursor stays.
+    let state = run(b"\x1b[?69h\x1b[1;9H\x1b#6");
+    assert_eq!(cursor(&state), (8, 0, WrapState::Settled));
+}
+
+#[test]
+fn on_an_odd_width_the_cursor_lands_on_the_halved_last_column() {
+    let (tx, _rx) = crossbeam_channel::unbounded::<PtyWrite>();
+    let mut state = TerminalState::new(tx, None);
+    state.set_win_size(11, ROWS, 8, 16);
+    state.handle_incoming_data(b"\x1b[1;10H\x1b#6");
+    assert_eq!(cursor(&state), (5, 0, WrapState::Settled));
+}
+
 // ── CUF ──────────────────────────────────────────────────────────────────
 
 #[test]

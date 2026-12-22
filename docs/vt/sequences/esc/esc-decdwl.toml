@@ -17,6 +17,10 @@ margins moves down without scrolling. Cursor forward stops at the halved last co
 cursor addressing (`CUP`, `CHA`) still names the unhalved columns, so the cursor can be put on a
 column past the halved line end. Text printed there has no room and is dropped without wrapping;
 only a pending wrap wraps.
+
+When the line's size changes to this one, a cursor right of half the screen width moves to that
+column, so it stays near the visible part of the line; a pending wrap stays pending there. A line
+already of this size, and a line switched back to single width, leave the cursor alone.
 '''
 internal_notes = '''
 `standard.rs:211` dispatches to `TerminalOutput::DoubleWidthLine`;
@@ -33,6 +37,12 @@ row onto a double-width one (or back) is cut at the width of the row it is writt
 xterm `dotext` (`charproc.c`): `real_rmargin = rmargin / 2`, `last_col = max_col / 2`,
 `right = cur_col > real_rmargin ? last_col : real_rmargin`; the scroll test (`xtermIndex`) uses
 the unhalved margins. The left margin is not halved.
+
+xterm `repaint_line` (`doublechr.c`): when the size changes and left and right margins are off,
+`curcol` is clamped to `MaxCols / 2` for a double size (one past the halved last column on an even
+width) and `do_wrap` is untouched. With left and right margins on xterm ignores the control
+altogether, while freminal still changes the line and leaves the cursor where it is: a known
+difference.
 '''
 
 [[reference]]
