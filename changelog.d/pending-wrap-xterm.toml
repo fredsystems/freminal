@@ -7,7 +7,8 @@ column instead of one past it. The next printed character still wraps first, unl
 the pending wrap the way xterm does.
 
 - Cursor movement, carriage return, line feed, insert and delete, `ECH`, `EL 0`, `ED 0`, `ED 2` and
-  `DECALN` clear a pending wrap; tabs, `EL 1`, `EL 2`, `SU` and `SD` leave it in place. `ED 1`
+  `DECALN` clear a pending wrap (insert and delete leave it while the cursor is outside left and
+  right margins, where they do nothing); tabs, `EL 1`, `EL 2`, `SU` and `SD` leave it in place. `ED 1`
   leaves it too, except with the cursor on the bottom right cell of the screen, where it clears it
   as xterm does.
 - Tabs stop at the right margin when left and right margins are set, and a tab from right of the
@@ -32,8 +33,10 @@ the pending wrap the way xterm does.
   as the screen clear does in xterm; `?47` leaves it alone.
 - With autowrap off, a pending wrap on an inner column writes at the cursor, not at the line end.
 - A carriage return in origin mode goes to the left margin.
-- Making a line double width or double height moves a cursor that is past half the screen width back
-  onto the line, as xterm does; a pending wrap stays pending.
+- Without left and right margins, making a line double width or double height moves a cursor that is
+  past half the screen width back onto the line, as xterm does; a pending wrap stays pending. With
+  left and right margins set the line still changes size and the cursor stays where it is (xterm
+  ignores the control there).
 - A resize on the alternate screen settles a pending wrap after the last cell written, as on the
   primary screen.
 """

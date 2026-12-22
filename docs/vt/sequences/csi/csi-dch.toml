@@ -18,7 +18,7 @@ alone).
 
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
 first. While the cursor is outside the left and right margins nothing happens, and a pending wrap
-stays (xterm `DeleteChar` returns before `ResetWrap`).
+stays.
 '''
 example = 'printf "\e[2P"'
 internal_notes = '''
@@ -42,7 +42,8 @@ margin is blanked whole, as in ICH; one the left margin cuts (the cursor on its
 continuation, head left of the margin) is blanked whole too, the head outside
 the margin included.
 
-xterm `DeleteChar` (`util.c`) calls `ResetWrap`.
+xterm `DeleteChar` (`util.c`) calls `ResetWrap`, but returns before it while the cursor is outside
+the left and right margins, so a pending wrap stays there.
 '''
 
 [[reference]]

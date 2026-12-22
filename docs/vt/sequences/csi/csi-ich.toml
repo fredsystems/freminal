@@ -19,7 +19,7 @@ leaves that character alone).
 
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
 first. While the cursor is outside the left and right margins nothing happens, and a pending wrap
-stays (xterm `InsertChar` returns before `ResetWrap`).
+stays.
 '''
 example = 'printf "\e[2@"'
 internal_notes = '''
@@ -47,7 +47,8 @@ differs here: `ScrnInsertChar` (screen.c) repairs only the glyph the shift cuts
 at `last - n + 1`, so a glyph straddling the right margin is overwritten at
 `last` and its continuation outside is left orphaned.
 
-xterm `InsertChar` (`util.c`) calls `ResetWrap`.
+xterm `InsertChar` (`util.c`) calls `ResetWrap`, but returns before it while the cursor is outside
+the left and right margins, so a pending wrap stays there.
 '''
 
 [[reference]]
