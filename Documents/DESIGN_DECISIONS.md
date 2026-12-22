@@ -2373,7 +2373,10 @@ Defaults and Disclosure (Task 148)").
 - `t=t` deletes only a file under a known temporary directory whose **full path** contains
   `tty-graphics-protocol`, as the spec says (matching the file name alone was rejected). On unix
   the file is re-opened relative to a parent-directory handle, its `(dev, ino)` compared with the
-  file that was read, and removed with `unlinkat`, so the file deleted is the file read.
+  file that was read, and removed with `unlinkat` relative to the same handle. Pathname
+  resolution can no longer redirect the unlink to another directory. A residual window remains
+  between the identity check and the unlink: someone with write access to that directory can
+  replace the entry, and the replacement is then removed.
 
 ---
 
@@ -2461,8 +2464,10 @@ the owner drops it. Nothing pre-allocates from a sender-supplied size.
 
 - Caps: graphics 400 MiB (kitty's own limit), iTerm2 multipart 64 MiB, OSC 99 1 MiB per
   notification.
-- Exceeding a cap abandons the transfer with a size-only warn and **no reply**: an error reply
-  would let a sender probe the limit, and is a protocol decision, not the plumbing's.
+- Exceeding a cap abandons the transfer with a size-only warn. Whether a reply follows is the
+  protocol's decision, not the plumbing's: kitty graphics answers an addressed transfer with
+  `ChunkTransferTooLarge`, subject to `q=` like every graphics error; iTerm2 and OSC 99 have no
+  error reply and drop the transfer silently.
 - Abandoning must also discard the tail, or the remaining continuation chunks were read as a new
   transmit and the final one produced a spurious `EINVAL`. Kitty transfer state is therefore
   `Idle | Receiving | Discarding`; `Discarding` swallows only bare continuations, so a new
@@ -2522,8 +2527,11 @@ including the raw-payload ones. Consequences, all intended:
 
 ## Reverse Path and Capability Queries (Task 130)
 
-Every reply to the application is framed by the handler (S8C1T-aware), produced on the PTY
-thread in byte-stream order, and truthful about what the host delivers. The operational rules are
+Every reply to the application is framed by the handler (S8C1T-aware) and truthful about what
+the host delivers. A reply the PTY thread can answer is produced there in byte-stream order, so it
+precedes a following DA1. A report that needs GUI state (window position or state, the title,
+the icon label, a clipboard read) is deferred to the GUI and can arrive after a DA1 sent later in
+the same read. The operational rules are
 the `freminal-reply-path` skill; this section holds the reasons.
 
 ### Outputs are processed in order

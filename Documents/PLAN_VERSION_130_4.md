@@ -594,7 +594,9 @@ explicit-state change itself.
   gate, so it was dropped rather than optimised around. **Candidate design:** the explicit
   pending-wrap state above, set only by a print that leaves the cursor on the wrap column and
   cleared by every mover, which makes each mover a single store and removes the inference; it
-  also covers 175.C13. Re-run that benchmark row as this task's gate.
+  also covers 175.C13. Possible exception: xterm's HT leaves the wrap flag alone (175.C11
+  above), so whether HT clears the state is decided with the 175.C11 ruling at activation. Re-run
+  that benchmark row as this task's gate.
 
 **Open questions (decide at activation).**
 
