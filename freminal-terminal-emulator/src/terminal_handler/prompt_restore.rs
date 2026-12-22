@@ -514,7 +514,13 @@ mod tests {
     #[test]
     fn the_reopened_block_keeps_its_working_directory() {
         let mut handler = TerminalHandler::new(80, 24);
-        handler.handle_osc(&AnsiOscType::RemoteHost("file://localhost/tmp".to_string()));
+        // A local directory looks different in a `file://` URI per platform.
+        let uri = if cfg!(windows) {
+            "file://localhost/C:/Users/user"
+        } else {
+            "file://localhost/tmp"
+        };
+        handler.handle_osc(&AnsiOscType::RemoteHost(uri.to_string()));
         let before = handler.current_working_directory().map(str::to_owned);
         assert!(before.is_some(), "setup: the directory was reported");
         prompt_with_input(&mut handler, "abc");
