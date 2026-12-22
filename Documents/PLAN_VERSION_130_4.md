@@ -753,8 +753,34 @@ ramp. Bell damage is unchanged.
     opener.
   - **Fix:** multiply first (`cap * field / 0x8000`). This leaves every cap that is a multiple
     of 0x8000 unchanged.
-  - **Verification:** the affected seeds are re-measured, and `fuzz-replay` passes.
-  - **Home:** this task, before 144.12.
+  - **Status:** fixed (`test: 144.C4`).
+    - Unchanged (cap a multiple of 0x8000): APC, CSI, DCS, OSC 1337, title, 5522.
+    - Changed: OSC 52, 66, 5113 and 21.
+  - **Affected seeds:**
+    - `osc5113_spread`: 0 → 8192 (half the cap, as named).
+    - `osc52_base64_within_cap`: 1,204,224 → 1,223,565 (still 0.875 of the cap).
+    - New: `osc21_spread`.
+  - **Committed regressions (orchestrator condition):** `fuzz/regressions/string_caps/` holds
+    one, `osc52-invalid-utf8-expands-past-write-cap`. No other target uses `body_len`.
+    - Its body goes from 979,566 to 995,298 bytes. No field value re-encodes the old length,
+      because spread steps are about 42.7 bytes.
+    - It still drives OSC 52 to the same length class: within the sequence cap, about 0.7 MiB
+      decoded, under the 1 MiB decoded cap. It passes under both rules.
+    - It could not be shown to reproduce its bug under either rule, because that bug's code path
+      no longer exists (144.C5).
+- **144.C5 — the OSC 52 UTF-8 regression guards nothing.**
+  - **Found:** in 144.C4. `osc52-invalid-utf8-expands-past-write-cap` was saved for 182.C2 (the
+    write cap re-applied after UTF-8 conversion). Task 146.3 (`0e361127`) made OSC 52 writes
+    binary-safe (`Osc52Payload`), so no conversion happens and the input cannot fail. The one
+    remaining cap, decoded bytes over `MAX_OSC52_WRITE_BYTES`, is never reached by it (about
+    0.7 MiB decoded). This predates 144.C4.
+  - **Impact:** the 1 MiB decoded-size cap has no committed `string_caps` input at its edge.
+  - **Fix:** keep the regression (still a valid input), and add `string_caps` seeds at the
+    decoded-cap edge: base64 decoding to exactly 1 MiB, and to 1 MiB + 1, inside the sequence
+    cap.
+  - **Verification:** each seed measured on its side of the cap; `fuzz-replay`.
+  - **Home:** this task, before 144.12. Flagged to the orchestrator, who may instead retire or
+    replace the regression.
 
 ## Task 225 — Transparent Background Colours at Their Own Opacity (stub, v0.13.4)
 

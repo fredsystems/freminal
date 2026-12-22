@@ -200,9 +200,16 @@ impl Terminator {
 }
 
 /// The body length (opener included) a length field selects for `cap`.
+///
+/// Below `NEAR_CAP_FROM` the length is `cap * field / NEAR_CAP_FROM`, so the
+/// field spreads it evenly from nothing up to just under the cap. The product
+/// is formed before the division, otherwise a cap smaller than `NEAR_CAP_FROM`
+/// (the 16 KiB and 4 KiB OSC caps) would round the factor to zero and every
+/// such field would feed only the opener. A field at or above `NEAR_CAP_FROM`
+/// lands within `NEAR_CAP_SPAN` bytes either side of the cap.
 fn body_len(field: u16, cap: usize) -> usize {
     if field < NEAR_CAP_FROM {
-        cap / usize::from(NEAR_CAP_FROM) * usize::from(field)
+        cap.saturating_mul(usize::from(field)) / usize::from(NEAR_CAP_FROM)
     } else {
         let offset = usize::from(field - NEAR_CAP_FROM) % (2 * NEAR_CAP_SPAN + 1);
         (cap + offset).saturating_sub(NEAR_CAP_SPAN)
