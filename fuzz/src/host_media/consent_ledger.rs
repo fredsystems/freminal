@@ -40,6 +40,10 @@ pub enum Licence {
     Open,
     /// None of those: every host medium must have been refused or kept.
     Closed,
+    /// One request was allowed, this once, during the operation: only the
+    /// command that request kept may read. Any other command released in the
+    /// same operation is unlicensed.
+    Once,
 }
 
 /// What an operation did to the host media and the image store.
@@ -47,8 +51,11 @@ pub enum Licence {
 pub enum Reads {
     /// Nothing was consumed and no image was stored.
     None,
-    /// A fixture entry went away or an image was stored.
-    Some,
+    /// What one command's read leaves: an entry gone, an image stored.
+    One,
+    /// More than one command read: two entries went away, or two images were
+    /// stored.
+    Many,
 }
 
 /// How a command was issued: what its replies may say.
@@ -58,12 +65,16 @@ pub enum Sent {
     Transmission,
     /// A query (`a=q`).
     Query,
+    /// A feature query (`a=q` with `e=`), whose `OK` reply lists the host
+    /// media only when they are offered.
+    FeatureQuery,
 }
 
 /// What the harness knows of one command it sent.
 #[derive(Debug, Clone, Copy)]
 struct Issued {
     quiet: u8,
+    sent: Sent,
 }
 
 /// An oracle failed.
@@ -94,6 +105,12 @@ pub enum Failure {
     StillWaiting,
     /// A host medium was read, or an image stored, with no licence.
     ReadWithoutLicence,
+    /// An allow that covers one request was used by more than one command.
+    LicenceLeaked,
+    /// A feature query listed the host media while they were not offered.
+    HostMediaAdvertised(u32),
+    /// A feature query left the host media out while they were offered.
+    HostMediaWithheld(u32),
     /// A reply was `EBUSY`.
     Busy,
     /// A reply names an id the harness never sent.
@@ -150,7 +167,7 @@ impl Ledger {
         if sent == Sent::Transmission {
             self.transmissions += 1;
         }
-        self.issued.insert(id, Issued { quiet });
+        self.issued.insert(id, Issued { quiet, sent });
     }
 
     /// The request that waits, if any.
@@ -277,7 +294,8 @@ impl Ledger {
     /// [`Failure::ReadWithoutLicence`].
     pub const fn check_reads(licence: Licence, reads: Reads) -> Result<(), Failure> {
         match (licence, reads) {
-            (Licence::Closed, Reads::Some) => Err(Failure::ReadWithoutLicence),
+            (Licence::Closed, Reads::One | Reads::Many) => Err(Failure::ReadWithoutLicence),
+            (Licence::Once, Reads::Many) => Err(Failure::LicenceLeaked),
             _ => Ok(()),
         }
     }
@@ -291,11 +309,20 @@ impl Ledger {
         if bytes.windows(5).any(|window| window == b"EBUSY") {
             return Err(Failure::Busy);
         }
+        let mut successes = 0_u32;
         for body in graphics_replies(bytes) {
             let (id, message) = split_reply(&body)?;
             let Some(issued) = self.issued.get(&id) else {
                 return Err(Failure::UnknownReplyId(id));
             };
+            if issued.sent == Sent::FeatureQuery {
+                // A feature query reads nothing: its `OK` is judged by
+                // `check_feature_replies`, not by the licence.
+                if issued.quiet == 2 || issued.quiet == 1 {
+                    return Err(Failure::QuietBroken(id));
+                }
+                continue;
+            }
             if issued.quiet == 2 || (issued.quiet == 1 && message == "OK") {
                 return Err(Failure::QuietBroken(id));
             }
@@ -305,9 +332,54 @@ impl Ledger {
             if licence == Licence::Closed && message != FAILED_OPEN {
                 return Err(Failure::ReplyWithoutLicence(message.to_owned()));
             }
+            if message != FAILED_OPEN {
+                successes += 1;
+            }
+        }
+        if licence == Licence::Once && successes > 1 {
+            return Err(Failure::LicenceLeaked);
         }
         Ok(())
     }
+
+    /// Judge the feature-query replies in `bytes`: each lists the host media
+    /// (a `t=` key) exactly when they are `offered`.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::HostMediaAdvertised`] or [`Failure::HostMediaWithheld`].
+    pub fn check_feature_replies(&self, bytes: &[u8], offered: MediaOffer) -> Result<(), Failure> {
+        for body in graphics_replies(bytes) {
+            let (id, message) = split_reply(&body)?;
+            let is_feature = self
+                .issued
+                .get(&id)
+                .is_some_and(|issued| issued.sent == Sent::FeatureQuery);
+            if !is_feature || message != "OK" {
+                continue;
+            }
+            let listed = body
+                .split(';')
+                .next()
+                .is_some_and(|keys| keys.split(',').any(|key| key.starts_with("t=")));
+            match (offered, listed) {
+                (MediaOffer::Withheld, true) => return Err(Failure::HostMediaAdvertised(id)),
+                (MediaOffer::Offered, false) => return Err(Failure::HostMediaWithheld(id)),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether the host media are offered to the program at this moment: the
+/// policy is `allow`, or the pane holds a grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaOffer {
+    /// Offered.
+    Offered,
+    /// Withheld.
+    Withheld,
 }
 
 /// The bodies (between `ESC _ G` and `ESC \`) of every graphics reply in
@@ -334,11 +406,13 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-/// Split `i=<id>;<message>` into its id and message.
+/// Split `i=<id>[,<key=value>...];<message>` into its id and message.
 fn split_reply(body: &str) -> Result<(u32, &str), Failure> {
     let unknown = || Failure::UnknownReplyId(0);
     let rest = body.strip_prefix("i=").ok_or_else(unknown)?;
-    let (digits, message) = rest.split_once(';').ok_or_else(unknown)?;
+    let (keys, message) = rest.split_once(';').ok_or_else(unknown)?;
+    // A feature-query reply carries more keys after the id.
+    let digits = keys.split(',').next().unwrap_or_default();
     let id = digits.parse::<u32>().map_err(|_| unknown())?;
     Ok((id, message))
 }
@@ -488,11 +562,60 @@ mod tests {
     #[test]
     fn a_read_without_a_licence_fails_and_with_one_does_not() {
         assert_eq!(
-            Ledger::check_reads(Licence::Closed, Reads::Some),
+            Ledger::check_reads(Licence::Closed, Reads::One),
             Err(Failure::ReadWithoutLicence)
         );
-        assert_eq!(Ledger::check_reads(Licence::Open, Reads::Some), Ok(()));
+        assert_eq!(Ledger::check_reads(Licence::Open, Reads::One), Ok(()));
         assert_eq!(Ledger::check_reads(Licence::Closed, Reads::None), Ok(()));
+    }
+
+    #[test]
+    fn an_allow_that_is_used_by_two_commands_fails() {
+        assert_eq!(Ledger::check_reads(Licence::Once, Reads::One), Ok(()));
+        assert_eq!(
+            Ledger::check_reads(Licence::Once, Reads::Many),
+            Err(Failure::LicenceLeaked)
+        );
+        let mut ledger = ledger_with(&[]);
+        ledger.issue(1, 0, Sent::Transmission);
+        ledger.issue(2, 0, Sent::Transmission);
+        assert_eq!(
+            ledger.check_replies(b"\x1b_Gi=1;OK\x1b\\", Licence::Once),
+            Ok(())
+        );
+        assert_eq!(
+            ledger.check_replies(b"\x1b_Gi=1;OK\x1b\\\x1b_Gi=2;OK\x1b\\", Licence::Once),
+            Err(Failure::LicenceLeaked)
+        );
+        let mut both = failed_open(2);
+        both.extend(b"\x1b_Gi=1;OK\x1b\\");
+        assert_eq!(ledger.check_replies(&both, Licence::Once), Ok(()));
+    }
+
+    #[test]
+    fn a_feature_reply_lists_the_host_media_only_when_they_are_offered() {
+        let mut ledger = ledger_with(&[]);
+        ledger.issue(5, 0, Sent::FeatureQuery);
+        let listed = b"\x1b_Gi=5,e=T,t=f;OK\x1b\\";
+        let plain = b"\x1b_Gi=5,e=T;OK\x1b\\";
+        assert_eq!(
+            ledger.check_feature_replies(listed, MediaOffer::Offered),
+            Ok(())
+        );
+        assert_eq!(
+            ledger.check_feature_replies(plain, MediaOffer::Withheld),
+            Ok(())
+        );
+        assert_eq!(
+            ledger.check_feature_replies(listed, MediaOffer::Withheld),
+            Err(Failure::HostMediaAdvertised(5))
+        );
+        assert_eq!(
+            ledger.check_feature_replies(plain, MediaOffer::Offered),
+            Err(Failure::HostMediaWithheld(5))
+        );
+        // The licence check does not judge a feature query's `OK`.
+        assert_eq!(ledger.check_replies(listed, Licence::Closed), Ok(()));
     }
 
     #[test]

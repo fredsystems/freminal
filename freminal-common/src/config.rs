@@ -858,6 +858,27 @@ impl<'de> Deserialize<'de> for KittyFileTransmissionPolicy {
     }
 }
 
+/// The schema of `[security] allow_kitty_file_transfer`: the policy's three
+/// strings, or a boolean.
+///
+/// The deserialiser accepts `true` and `false` for configs written before the
+/// option had three values, so the schema must too; the derived schema alone
+/// describes only the strings. The boolean is marked deprecated, so a reader of
+/// the schema can tell it is a legacy spelling and not the option's type.
+#[cfg(feature = "schema")]
+fn kitty_file_transmission_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "anyOf": [
+            generator.subschema_for::<KittyFileTransmissionPolicy>(),
+            {
+                "type": "boolean",
+                "deprecated": true,
+                "description": "Deprecated: `true` means \"allow\" and `false` means \"deny\"."
+            }
+        ]
+    })
+}
+
 /// Security-related configuration.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -915,6 +936,10 @@ pub struct SecurityConfig {
     /// `false` are still accepted and mean `"allow"` and `"deny"`. Direct
     /// transmission (`t=d`) is never affected. On OpenBSD, `t=s` is always
     /// refused. This is separate from `kitty_file_transfer` (OSC 5113).
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "kitty_file_transmission_schema")
+    )]
     pub allow_kitty_file_transfer: KittyFileTransmissionPolicy,
 
     /// Whether programs may copy files to or from this machine with the kitty

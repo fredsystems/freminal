@@ -10,9 +10,10 @@
 //! holding the pane's output, the way a partly applied file-transfer packet
 //! does: the command is kept, a consent request goes to the GUI, and nothing
 //! after the command is parsed until the answer arrives. The command then runs
-//! at the stream position and cursor it arrived at, and the output behind it
-//! follows in order, so replies to later queries stay in order too. The PTY
-//! thread never blocks: the hold only stops the pane from reading more output.
+//! at its stream position, with the cursor as it stands after any resize that
+//! happened while it waited, and the output behind it follows in order, so
+//! replies to later queries stay in order too. The PTY thread never blocks: the
+//! hold only stops the consumer from reading further output.
 //!
 //! The state is per pane. A hold means at most one request can wait at a time,
 //! because nothing after the waiting command is parsed.
@@ -60,9 +61,19 @@ pub(super) enum PaneImageGrant {
     Unasked,
     /// "Allow for this pane": every host medium is read without asking.
     Granted,
-    /// The user denied a request, or the program has ended so nobody is left
-    /// to ask: every host medium is refused at once, without a prompt.
+    /// The user denied a request: every host medium is refused at once,
+    /// without a prompt.
     Denied,
+    /// The program has ended, so nobody is left to ask: every host medium is
+    /// refused at once, without a prompt. Nobody denied anything, so the user
+    /// is not told that images were blocked.
+    Ended,
+}
+
+/// Whether this platform can never read `medium`: shared-memory objects named
+/// by the program (`t=s`) always fail to open on OpenBSD.
+const fn platform_cannot_read(medium: ImageFileMedium) -> bool {
+    cfg!(target_os = "openbsd") && matches!(medium, ImageFileMedium::SharedMemory)
 }
 
 /// Which handler entry runs a held command again once it is allowed.
@@ -121,6 +132,11 @@ pub(super) enum ImageRefusal {
     UserDenied,
     /// The user denied an earlier request, and the pane refuses the rest.
     PaneDenied,
+    /// This platform cannot read the medium at all.
+    Platform,
+    /// The program has ended, and the pane refuses what its held output still
+    /// holds without asking.
+    ProgramEnded,
     /// Nobody was asked: the request could not be put to the user, or the
     /// prompt could not be shown.
     NotAsked,
@@ -139,6 +155,8 @@ impl ImageRefusal {
             Self::Policy => "not allowed by [security] allow_kitty_file_transfer",
             Self::UserDenied => "the user denied the request",
             Self::PaneDenied => "the user denied an earlier request from this pane",
+            Self::ProgramEnded => "the program has ended",
+            Self::Platform => "this platform cannot read that medium",
             Self::NotAsked => "the user could not be asked",
             Self::TimedOut => "the user did not answer in time",
             Self::Probe => "a query may not read a host medium without a grant",
@@ -148,16 +166,21 @@ impl ImageRefusal {
 }
 
 impl ImageRefusal {
-    /// What the user is told, or `None` for a refusal that is not a policy
-    /// outcome: a query is a capability check and an over-long path is a
-    /// malformed request.
+    /// What the user is told, or `None` for a refusal the user did not cause
+    /// and cannot act on: a query is a capability check, an over-long path is a
+    /// malformed request, a request nobody could be asked about would be
+    /// answered by a notice that points at a policy the user may already have
+    /// set to `ask`, a refusal after the program has ended was nobody's
+    /// denial, and the platform limit is not a setting the user can change.
     const fn notice(self) -> Option<ImageRefusalNotice> {
         match self {
-            Self::Policy | Self::UserDenied | Self::PaneDenied | Self::NotAsked => {
-                Some(ImageRefusalNotice::Blocked)
-            }
+            Self::Policy | Self::UserDenied | Self::PaneDenied => Some(ImageRefusalNotice::Blocked),
             Self::TimedOut => Some(ImageRefusalNotice::TimedOut),
-            Self::Probe | Self::PathTooLong => None,
+            Self::NotAsked
+            | Self::ProgramEnded
+            | Self::Platform
+            | Self::Probe
+            | Self::PathTooLong => None,
         }
     }
 }
@@ -322,14 +345,26 @@ impl TerminalHandler {
         let Some(medium) = image_file_medium(kitty_medium(&cmd.control)) else {
             return ImageGate::Proceed;
         };
-        if self.host_capabilities.kitty_file_transmission != KittyFileTransmission::Ask
-            || self.host_media_read_permitted()
-        {
+        if self.host_capabilities.kitty_file_transmission != KittyFileTransmission::Ask {
+            return ImageGate::Proceed;
+        }
+        // The read cannot succeed here, so asking would hold the pane's output
+        // for nothing. This is the platform's limit, not the user's choice, so
+        // no notice is raised.
+        if platform_cannot_read(medium) {
+            self.refuse_image_file(reply_id, cmd.control.quiet, ImageRefusal::Platform);
+            return ImageGate::Refused;
+        }
+        if self.host_media_read_permitted() {
             return ImageGate::Proceed;
         }
         match self.image_consent.grant {
             PaneImageGrant::Denied => {
                 self.refuse_image_file(reply_id, cmd.control.quiet, ImageRefusal::PaneDenied);
+                ImageGate::Refused
+            }
+            PaneImageGrant::Ended => {
+                self.refuse_image_file(reply_id, cmd.control.quiet, ImageRefusal::ProgramEnded);
                 ImageGate::Refused
             }
             // A granted pane was let through above; this arm keeps the match
@@ -472,8 +507,9 @@ impl TerminalHandler {
         if let Some(pending) = self.image_consent.pending.take() {
             self.withdraw_consent(pending.id);
         }
+        // A user's denial stays what it was: it keeps its notice behaviour.
         if self.image_consent.grant == PaneImageGrant::Unasked {
-            self.image_consent.grant = PaneImageGrant::Denied;
+            self.image_consent.grant = PaneImageGrant::Ended;
         }
     }
 
@@ -508,6 +544,24 @@ impl TerminalHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_are_readable_on_every_platform() {
+        assert!(!platform_cannot_read(ImageFileMedium::File));
+        assert!(!platform_cannot_read(ImageFileMedium::TempFile));
+    }
+
+    #[cfg(target_os = "openbsd")]
+    #[test]
+    fn shared_memory_is_refused_at_the_gate_on_openbsd() {
+        assert!(platform_cannot_read(ImageFileMedium::SharedMemory));
+    }
+
+    #[cfg(not(target_os = "openbsd"))]
+    #[test]
+    fn shared_memory_is_readable_off_openbsd() {
+        assert!(!platform_cannot_read(ImageFileMedium::SharedMemory));
+    }
 
     #[test]
     fn only_the_inline_medium_is_not_a_host_medium() {
@@ -550,6 +604,8 @@ mod tests {
             ImageRefusal::Policy,
             ImageRefusal::UserDenied,
             ImageRefusal::PaneDenied,
+            ImageRefusal::ProgramEnded,
+            ImageRefusal::Platform,
             ImageRefusal::NotAsked,
             ImageRefusal::TimedOut,
             ImageRefusal::Probe,

@@ -24,8 +24,8 @@
 //! Time is never read: a lapse moves the clock the handler is asked about
 //! (`expire_image_consent_at`), and the oracles look at state, not at timing.
 
-use super::consent_ledger::{Failure, Ledger, Licence, Reads, Sent};
-use super::{COMMAND_BYTES, Command, Fixture, MAX_FIXTURE_BYTES, Reader, Slot};
+use super::consent_ledger::{Failure, Ledger, Licence, MediaOffer, Reads, Sent};
+use super::{COMMAND_BYTES, Command, Fixture, MAX_FIXTURE_BYTES, Medium, Reader, Slot};
 use freminal_common::base64;
 use freminal_common::buffer_states::consent::{
     ConsentAnswer, ConsentDecision, ConsentId, ConsentNotAsked,
@@ -37,6 +37,11 @@ use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::terminal_handler::{InputHold, PacedProgress, PumpTrigger};
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
+
+/// How many operation tags there are. Tags 0 to 9 are the original alphabet and
+/// keep their meaning, so inputs written before the others existed decode the
+/// same.
+const OP_TAGS: u8 = 14;
 
 /// Most operations one input may carry.
 pub const MAX_OPS: usize = 24;
@@ -61,6 +66,8 @@ enum Action {
     Store,
     /// `a=q`: query.
     Query,
+    /// `a=f`: an animation frame.
+    Frame,
 }
 
 impl Action {
@@ -69,12 +76,13 @@ impl Action {
             Self::Display => 'T',
             Self::Store => 't',
             Self::Query => 'q',
+            Self::Frame => 'f',
         }
     }
 
     const fn sent(self) -> Sent {
         match self {
-            Self::Display | Self::Store => Sent::Transmission,
+            Self::Display | Self::Store | Self::Frame => Sent::Transmission,
             Self::Query => Sent::Query,
         }
     }
@@ -114,10 +122,6 @@ impl Outcome {
             Self::NotAskedReports => ConsentAnswer::NotAsked(ConsentNotAsked::ReportBudgetFull),
             Self::NotAskedQueue => ConsentAnswer::NotAsked(ConsentNotAsked::PromptQueueFull),
         }
-    }
-
-    const fn allows(self) -> bool {
-        matches!(self, Self::Allow | Self::AllowPane)
     }
 }
 
@@ -192,6 +196,24 @@ enum Op {
     Reset(Reset),
     /// The program ends.
     Exit,
+    /// A transmission whose payload arrives in chunks (`m=1` ... `m=0`).
+    Chunked {
+        command: Command,
+        action: Action,
+        quiet: u8,
+        parts: u8,
+    },
+    /// A direct image, then an animation frame (`a=f`) of it that names a
+    /// host medium.
+    Frame { command: Command, quiet: u8 },
+    /// Two transmissions inside one tmux passthrough wrapper.
+    Tmux {
+        first: Command,
+        second: Command,
+        quiet: u8,
+    },
+    /// A feature query (`a=q` with `e=`) that mentions a host medium.
+    Feature { medium: Medium, quiet: u8 },
 }
 
 /// The policy a byte picks: `ask` for half the values, since only it reaches
@@ -221,7 +243,7 @@ impl Op {
         let mut again = Reader::new(&arguments);
         let command = Command::read(&mut again);
         let quiet = command.suffix % 3;
-        match tag % 10 {
+        match tag % OP_TAGS {
             0 => Self::Send {
                 command,
                 action: Action::Display,
@@ -255,18 +277,50 @@ impl Op {
             } else {
                 Reset::Soft
             }),
-            _ => Self::Exit,
+            9 => Self::Exit,
+            10 => Self::Chunked {
+                command,
+                action: if first % 2 == 0 {
+                    Action::Display
+                } else {
+                    Action::Store
+                },
+                quiet,
+                parts: 2 + command.suffix % 2,
+            },
+            11 => Self::Frame { command, quiet },
+            12 => Self::Tmux {
+                first: command,
+                second: Command {
+                    medium: match command.medium {
+                        Medium::File => Medium::TempFile,
+                        Medium::TempFile => Medium::SharedMemory,
+                        Medium::SharedMemory => Medium::File,
+                    },
+                    slot: match command.slot {
+                        Slot::Existing => Slot::Marked,
+                        Slot::Marked => Slot::Existing,
+                        other => other,
+                    },
+                    ..command
+                },
+                quiet,
+            },
+            _ => Self::Feature {
+                medium: command.medium,
+                quiet,
+            },
         }
     }
 }
 
-/// The escape sequence of a command that names a host medium.
-fn sequence(fixture: &Fixture, command: &Command, action: Action, id: u32, quiet: u8) -> Vec<u8> {
-    let mut out = String::from("\x1b_G");
+/// The control keys of a command that names a host medium.
+fn keys(command: &Command, action: Action, id: u32, quiet: u8) -> String {
+    let mut out = String::new();
     // Writing to a `String` cannot fail.
     let _ = write!(
         out,
-        "a={},f={},s={},v={},t={},S={},O={},i={id},q={quiet};",
+        "a={},f={},s={},v={},t={},S={},O={},i={id},q={quiet}",
         action.key(),
         command.format.key(),
         command.width,
@@ -275,13 +329,90 @@ fn sequence(fixture: &Fixture, command: &Command, action: Action, id: u32, quiet
         command.size,
         command.offset,
     );
-    out.push_str(&base64::encode(&fixture.payload(
-        command.medium,
-        command.slot,
-        command.suffix,
-    )));
-    out.push_str("\x1b\\");
+    out
+}
+
+/// The base64 payload of a command: the path or object name it names.
+fn payload(fixture: &Fixture, command: &Command) -> String {
+    base64::encode(&fixture.payload(command.medium, command.slot, command.suffix))
+}
+
+/// The escape sequence of a command that names a host medium.
+fn sequence(fixture: &Fixture, command: &Command, action: Action, id: u32, quiet: u8) -> Vec<u8> {
+    format!(
+        "\x1b_G{};{}\x1b\\",
+        keys(command, action, id, quiet),
+        payload(fixture, command)
+    )
+    .into_bytes()
+}
+
+/// The same command with its payload split into `parts` chunks: the first
+/// carries the keys and `m=1`, the rest only `m`.
+fn chunked_sequence(
+    fixture: &Fixture,
+    command: &Command,
+    action: Action,
+    id: u32,
+    quiet: u8,
+    parts: u8,
+) -> Vec<u8> {
+    let data = payload(fixture, command);
+    // A chunk is a whole number of base64 quanta, so every cut is a multiple
+    // of four.
+    let step = (data.len() / usize::from(parts.max(1))) / 4 * 4;
+    let mut out = String::new();
+    let mut rest = data.as_str();
+    let mut first = true;
+    for _ in 1..parts {
+        let (head, tail) = rest.split_at(step.min(rest.len()));
+        if first {
+            let _ = write!(
+                out,
+                "\x1b_G{},m=1;{head}\x1b\\",
+                keys(command, action, id, quiet)
+            );
+            first = false;
+        } else {
+            let _ = write!(out, "\x1b_Gm=1;{head}\x1b\\");
+        }
+        rest = tail;
+    }
+    if first {
+        let _ = write!(
+            out,
+            "\x1b_G{},m=0;{rest}\x1b\\",
+            keys(command, action, id, quiet)
+        );
+    } else {
+        let _ = write!(out, "\x1b_Gm=0;{rest}\x1b\\");
+    }
     out.into_bytes()
+}
+
+/// A direct image that frames can be added to, then a frame that names a host
+/// medium.
+fn frame_sequence(fixture: &Fixture, command: &Command, id: u32, quiet: u8) -> Vec<u8> {
+    let base = base64::encode(&[1, 2, 3]);
+    format!(
+        "\x1b_Ga=t,t=d,f=24,s=1,v=1,i={id},q=2;{base}\x1b\\\x1b_G{};{}\x1b\\",
+        keys(command, Action::Frame, id, quiet),
+        payload(fixture, command)
+    )
+    .into_bytes()
+}
+
+/// `inner` as tmux wraps it: `ESC P tmux; <ESC-doubled inner> ESC \`.
+fn tmux_wrap(inner: &[u8]) -> Vec<u8> {
+    let mut out = b"\x1bPtmux;".to_vec();
+    for &byte in inner {
+        if byte == 0x1b {
+            out.push(0x1b);
+        }
+        out.push(byte);
+    }
+    out.extend_from_slice(b"\x1b\\");
+    out
 }
 
 /// What the harness believes the pane's consent state is: enough to tell
@@ -290,6 +421,19 @@ fn sequence(fixture: &Fixture, command: &Command, action: Action, id: u32, quiet
 struct Model {
     policy: KittyFileTransmission,
     granted: bool,
+}
+
+impl Model {
+    /// Whether a feature query lists the host media now.
+    fn offer(self) -> MediaOffer {
+        if self.policy == KittyFileTransmission::Allowed
+            || (self.policy == KittyFileTransmission::Ask && self.granted)
+        {
+            MediaOffer::Offered
+        } else {
+            MediaOffer::Withheld
+        }
+    }
 }
 
 /// What a read leaves visible: the fixture entries that can be consumed and
@@ -370,17 +514,22 @@ impl Session {
     }
 
     fn reads(before: &Footprint, after: &Footprint) -> Reads {
-        let consumed = (before.marked && !after.marked)
-            || before
+        let consumed = usize::from(before.marked && !after.marked)
+            + before
                 .shm
                 .iter()
                 .zip(&after.shm)
-                .any(|(was, is)| *was && !*is);
-        let stored = after.stored.iter().any(|id| !before.stored.contains(id));
-        if consumed || stored {
-            Reads::Some
-        } else {
-            Reads::None
+                .filter(|(was, is)| **was && !**is)
+                .count();
+        let stored = after
+            .stored
+            .iter()
+            .filter(|id| !before.stored.contains(id))
+            .count();
+        match (consumed, stored) {
+            (0, 0) => Reads::None,
+            (0 | 1, 0 | 1) => Reads::One,
+            _ => Reads::Many,
         }
     }
 
@@ -406,18 +555,19 @@ impl Session {
     /// Whether `op` is, or may be, licensed to read, given what the pane has
     /// been granted.
     fn licence_for(&self, op: &Op) -> Licence {
-        let allowing_answer = match op {
-            Op::Answer(outcome) => outcome.allows() && self.ledger.is_waiting(),
-            Op::Policy(KittyFileTransmission::Allowed) => true,
-            _ => false,
-        };
-        if allowing_answer
-            || self.model.policy == KittyFileTransmission::Allowed
-            || self.model.granted
-        {
-            Licence::Open
-        } else {
-            Licence::Closed
+        // The pane's grant, or a policy that allows, covers every command the
+        // step releases.
+        if self.model.policy == KittyFileTransmission::Allowed || self.model.granted {
+            return Licence::Open;
+        }
+        let waiting = self.ledger.is_waiting();
+        match op {
+            Op::Policy(KittyFileTransmission::Allowed) => Licence::Open,
+            Op::Answer(Outcome::AllowPane) if waiting => Licence::Open,
+            // One allow covers the request it answers and nothing released
+            // behind it.
+            Op::Answer(Outcome::Allow) if waiting => Licence::Once,
+            _ => Licence::Closed,
         }
     }
 
@@ -433,6 +583,8 @@ impl Session {
         let replies = self.take_replies();
         self.ledger.observe(&commands)?;
         self.ledger.check_replies(&replies, licence)?;
+        self.ledger
+            .check_feature_replies(&replies, self.model.offer())?;
         let hold = self.emulator.internal.handler.input_hold();
         let deadline = self.emulator.time_until_image_consent_expires().is_some();
         self.ledger.check_hold(hold, deadline)?;
@@ -473,6 +625,49 @@ impl Session {
                 let bytes = sequence(&self.fixture, &command, action, id, quiet);
                 self.emulator.handle_incoming_data(&bytes);
             }
+            Op::Chunked {
+                command,
+                action,
+                quiet,
+                parts,
+            } => {
+                let id = self.issue(quiet, action.sent());
+                let bytes = chunked_sequence(&self.fixture, &command, action, id, quiet, parts);
+                self.emulator.handle_incoming_data(&bytes);
+            }
+            Op::Frame { command, quiet } => {
+                let id = self.next_id;
+                self.next_id += 1;
+                // The image the frame is added to is direct, so it is not one
+                // of the ids whose storing is a read.
+                self.ledger.issue(id, quiet, Sent::Transmission);
+                let bytes = frame_sequence(&self.fixture, &command, id, quiet);
+                self.emulator.handle_incoming_data(&bytes);
+            }
+            Op::Tmux {
+                first,
+                second,
+                quiet,
+            } => {
+                let one = self.issue(quiet, Sent::Transmission);
+                let two = self.issue(quiet, Sent::Transmission);
+                let mut inner = sequence(&self.fixture, &first, Action::Display, one, quiet);
+                inner.extend(sequence(
+                    &self.fixture,
+                    &second,
+                    Action::Display,
+                    two,
+                    quiet,
+                ));
+                self.emulator.handle_incoming_data(&tmux_wrap(&inner));
+            }
+            Op::Feature { medium, quiet } => {
+                let id = self.next_id;
+                self.next_id += 1;
+                self.ledger.issue(id, quiet, Sent::FeatureQuery);
+                let bytes = format!("\x1b_Ga=q,i={id},e=T,t={},q={quiet};\x1b\\", medium.key());
+                self.emulator.handle_incoming_data(bytes.as_bytes());
+            }
             Op::Write(raw) => self.emulator.handle_incoming_data(raw.bytes()),
             Op::Reset(reset) => self.emulator.handle_incoming_data(reset.bytes()),
             Op::Answer(outcome) => {
@@ -503,6 +698,16 @@ impl Session {
             }
             Op::Exit => self.emulator.finish_deferred_output(),
         }
+    }
+
+    /// Take the next image id for a command that stores an image, and record
+    /// it as sent.
+    fn issue(&mut self, quiet: u8, sent: Sent) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.ids.push(id);
+        self.ledger.issue(id, quiet, sent);
+        id
     }
 
     /// Answer a request that is not waiting: one already settled, or one the
@@ -613,6 +818,106 @@ mod tests {
         );
         assert!(session.fixture.marked_file().exists());
         assert_eq!(session.footprint().stored, Vec::<u32>::new());
+    }
+
+    fn chunked(medium: Medium, slot: Slot) -> Op {
+        Op::Chunked {
+            command: command(medium, slot),
+            action: Action::Display,
+            quiet: 0,
+            parts: 3,
+        }
+    }
+
+    #[test]
+    fn a_chunked_transmission_asks_at_its_last_chunk_and_reads_only_when_allowed() {
+        let mut session = session(KittyFileTransmission::Ask);
+        run_ops(&mut session, &[chunked(Medium::TempFile, Slot::Marked)]);
+        assert!(session.ledger.is_waiting());
+        assert!(session.fixture.marked_file().exists());
+        run_ops(&mut session, &[Op::Answer(Outcome::Allow)]);
+        assert!(!session.fixture.marked_file().exists());
+        assert_eq!(session.footprint().stored, vec![1]);
+    }
+
+    #[test]
+    fn an_animation_frame_naming_a_host_medium_is_gated() {
+        let mut session = session(KittyFileTransmission::Ask);
+        run_ops(
+            &mut session,
+            &[Op::Frame {
+                command: command(Medium::TempFile, Slot::Marked),
+                quiet: 0,
+            }],
+        );
+        assert!(session.ledger.is_waiting());
+        assert!(session.fixture.marked_file().exists());
+        run_ops(&mut session, &[Op::Answer(Outcome::Deny)]);
+        assert!(session.fixture.marked_file().exists());
+    }
+
+    #[test]
+    fn two_commands_in_one_tmux_wrapper_are_asked_about_one_at_a_time() {
+        let mut session = session(KittyFileTransmission::Ask);
+        let tmux = Op::Tmux {
+            first: command(Medium::File, Slot::Existing),
+            second: command(Medium::TempFile, Slot::Marked),
+            quiet: 0,
+        };
+        run_ops(&mut session, &[tmux, Op::Answer(Outcome::Allow)]);
+        assert!(
+            session.fixture.marked_file().exists(),
+            "the second command did not borrow the first one's allow"
+        );
+        assert!(session.ledger.is_waiting(), "it asks for itself");
+    }
+
+    #[test]
+    fn a_feature_query_lists_the_host_media_only_once_they_are_offered() {
+        let query = Op::Feature {
+            medium: Medium::File,
+            quiet: 0,
+        };
+        let mut session = session(KittyFileTransmission::Ask);
+        run_ops(&mut session, &[query]);
+        run_ops(
+            &mut session,
+            &[
+                send(Medium::File, Slot::Existing),
+                Op::Answer(Outcome::AllowPane),
+                query,
+            ],
+        );
+        let mut refused = self::session(KittyFileTransmission::Refused);
+        run_ops(&mut refused, &[query]);
+        let mut allowed = self::session(KittyFileTransmission::Allowed);
+        run_ops(&mut allowed, &[query]);
+    }
+
+    #[test]
+    fn a_model_that_lets_one_allow_cover_a_second_command_fails() {
+        // Two commands share one answer: the licence for the step is `Once`,
+        // and a second read in it is a leak.
+        assert_eq!(
+            Ledger::check_reads(Licence::Once, Reads::Many),
+            Err(Failure::LicenceLeaked)
+        );
+        let mut session = session(KittyFileTransmission::Ask);
+        run_ops(
+            &mut session,
+            &[
+                send(Medium::File, Slot::Existing),
+                send(Medium::File, Slot::Existing),
+            ],
+        );
+        assert_eq!(
+            session.licence_for(&Op::Answer(Outcome::Allow)),
+            Licence::Once
+        );
+        assert_eq!(
+            session.licence_for(&Op::Answer(Outcome::AllowPane)),
+            Licence::Open
+        );
     }
 
     #[test]
@@ -742,15 +1047,23 @@ mod tests {
         );
         assert_eq!(
             Session::reads(&before, &footprint(false, [true, true], &[1])),
-            Reads::Some
+            Reads::One
+        );
+        assert_eq!(
+            Session::reads(&before, &footprint(false, [false, true], &[1])),
+            Reads::Many
+        );
+        assert_eq!(
+            Session::reads(&before, &footprint(true, [true, true], &[1, 2, 3])),
+            Reads::Many
         );
         assert_eq!(
             Session::reads(&before, &footprint(true, [true, false], &[1])),
-            Reads::Some
+            Reads::One
         );
         assert_eq!(
             Session::reads(&before, &footprint(true, [true, true], &[1, 2])),
-            Reads::Some
+            Reads::One
         );
         assert_eq!(
             Session::reads(&before, &footprint(true, [true, true], &[])),

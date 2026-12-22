@@ -743,6 +743,35 @@ fn a_marked_temp_file_is_deleted_only_after_the_allow() {
 }
 
 #[test]
+fn one_allow_does_not_cover_a_second_command_released_in_the_same_batch() {
+    let mut rig = Rig::asking();
+    let first = rig.png("batch-first.png");
+    let second = std::env::temp_dir().join(format!(
+        "tty-graphics-protocol-batch-{}.png",
+        std::process::id()
+    ));
+    write_png(&second);
+    let both = format!(
+        "\x1b_Ga=T,t=f,f=100,i=7;{}\x1b\\\x1b_Ga=T,t=t,f=100,i=8;{}\x1b\\",
+        base64::encode(path_text(&first).as_bytes()),
+        base64::encode(path_text(&second).as_bytes()),
+    );
+    rig.feed(both.as_bytes());
+    let id = rig.sole_request();
+
+    rig.decide(id, ConsentDecision::Allowed);
+
+    assert!(rig.stored(7), "the answered command ran");
+    assert!(!rig.stored(8), "the second one did not borrow the allow");
+    assert!(second.exists(), "its file was not read or deleted");
+    let next = rig.sole_request();
+    assert_ne!(next, id, "it asks for itself");
+    rig.decide(next, ConsentDecision::Allowed);
+    assert!(rig.stored(8));
+    assert!(!second.exists());
+}
+
+#[test]
 fn a_denied_temp_file_is_left_alone() {
     let mut rig = Rig::asking();
     let path = std::env::temp_dir().join(format!(
@@ -838,9 +867,56 @@ fn a_pane_that_ends_while_a_request_waits_takes_the_prompt_back_without_a_reply(
     assert!(!rig.stored(7));
 
     rig.feed(&transmit_file(&path, 8, ""));
-    assert!(rig.requests().is_empty(), "no one is left to ask");
+    assert_eq!(
+        rig.window_commands(),
+        vec![],
+        "no one is left to ask, and nobody denied anything, so no notice"
+    );
     assert_eq!(rig.replies(), failure(8));
     assert_eq!(rig.hold(), InputHold::Flowing);
+}
+
+#[test]
+fn a_transmit_held_behind_a_request_when_the_program_ends_is_refused_without_a_notice() {
+    let mut rig = Rig::asking();
+    let path = rig.png("exit-held.png");
+    rig.feed(&cat(&[
+        &transmit_file(&path, 7, ""),
+        &transmit_file(&path, 8, ""),
+    ]));
+    let id = rig.sole_request();
+
+    rig.emu.finish_deferred_output();
+
+    assert_eq!(
+        rig.window_commands(),
+        vec![WindowManipulation::WithdrawConsent(id)],
+        "the prompt goes, and the held command raises no notice"
+    );
+    assert_eq!(
+        rig.replies(),
+        failure(8),
+        "only the held command is answered"
+    );
+    assert!(!rig.stored(7));
+    assert!(!rig.stored(8));
+    assert_eq!(rig.hold(), InputHold::Flowing);
+}
+
+#[test]
+fn a_user_deny_before_the_program_ends_keeps_its_notice() {
+    let mut rig = Rig::asking();
+    let path = rig.png("deny-then-exit.png");
+    rig.feed(&transmit_file(&path, 7, ""));
+    let id = rig.sole_request();
+    rig.decide(id, ConsentDecision::Denied);
+    assert_eq!(rig.notices(), vec![ImageRefusalNotice::Blocked]);
+
+    rig.emu.finish_deferred_output();
+    rig.feed(&transmit_file(&path, 8, ""));
+
+    assert_eq!(rig.window_commands(), vec![], "one notice per pane");
+    assert_eq!(rig.replies(), [failure(7), failure(8)].concat());
 }
 
 #[test]
@@ -984,18 +1060,52 @@ fn the_notice_is_raised_even_when_the_program_asked_for_silence() {
 }
 
 #[test]
-fn a_not_asked_refusal_raises_the_blocked_notice() {
+fn a_refusal_nobody_was_asked_about_raises_no_notice_and_keeps_the_latch() {
+    for reason in [
+        ConsentNotAsked::PromptQueueFull,
+        ConsentNotAsked::ReportBudgetFull,
+    ] {
+        let mut rig = Rig::asking();
+        let path = rig.png("notice-not-asked.png");
+        rig.feed(&cat(&[&transmit_file(&path, 7, ""), DA1]));
+        let id = rig.sole_request();
+
+        rig.answer(id, ConsentAnswer::NotAsked(reason));
+
+        assert!(rig.replies().starts_with(&failure(7)), "{reason:?}");
+        assert_eq!(rig.notices(), vec![], "{reason:?}: the user saw no prompt");
+
+        // The latch was not used up: the first user denial still tells them.
+        rig.feed(&transmit_file(&path, 8, ""));
+        let id = rig.sole_request();
+        rig.decide(id, ConsentDecision::Denied);
+        assert_eq!(
+            rig.notices(),
+            vec![ImageRefusalNotice::Blocked],
+            "{reason:?}"
+        );
+    }
+}
+
+#[test]
+fn a_full_consent_registry_raises_no_notice() {
     let mut rig = Rig::asking();
-    let path = rig.png("notice-not-asked.png");
+    let path = rig.png("notice-full.png");
+    for n in 0..MAX_PENDING_CONSENTS {
+        let n = u64::try_from(n).unwrap_or_default();
+        let made = rig.emu.internal.handler.request_consent(
+            ConsentProtocol::file_send(),
+            SessionChoice::NotOffered,
+            ProtocolOwner::FileTransfer(SessionKey::new(n)),
+        );
+        assert!(made.is_ok());
+    }
+    let _ = rig.emu.internal.handler.take_window_commands();
+
     rig.feed(&transmit_file(&path, 7, ""));
-    let id = rig.sole_request();
 
-    rig.answer(
-        id,
-        ConsentAnswer::NotAsked(ConsentNotAsked::PromptQueueFull),
-    );
-
-    assert_eq!(rig.notices(), vec![ImageRefusalNotice::Blocked]);
+    assert_eq!(rig.replies(), failure(7));
+    assert_eq!(rig.notices(), vec![]);
 }
 
 #[test]
@@ -1076,4 +1186,69 @@ fn an_allowed_request_raises_no_notice() {
     rig.feed(&transmit_file(&path, 7, ""));
 
     assert_eq!(rig.notices(), vec![]);
+}
+
+// ---------------------------------------------------------------------------
+// tmux passthrough
+// ---------------------------------------------------------------------------
+
+/// `inner` wrapped as tmux does: `ESC P tmux; <ESC-doubled inner> ESC \`.
+fn tmux_wrap(inner: &[u8]) -> Vec<u8> {
+    let mut out = b"\x1bPtmux;".to_vec();
+    for &byte in inner {
+        if byte == 0x1b {
+            out.push(0x1b);
+        }
+        out.push(byte);
+    }
+    out.extend_from_slice(b"\x1b\\");
+    out
+}
+
+#[test]
+fn a_transmit_through_tmux_passthrough_asks_and_holds_the_output_behind_it() {
+    let mut rig = Rig::asking();
+    let path = rig.png("tmux.png");
+    rig.feed(&cat(&[&tmux_wrap(&transmit_file(&path, 7, "")), DA1]));
+
+    let requests = rig.requests();
+    assert_eq!(requests.len(), 1, "one prompt: {requests:?}");
+    assert_eq!(
+        requests[0].1,
+        ConsentProtocol::image_file(ImageFileMedium::File, path_text(&path))
+    );
+    assert_eq!(rig.replies(), Vec::<u8>::new(), "the DA1 waits too");
+    assert_eq!(rig.hold(), InputHold::Held);
+    assert!(!rig.stored(7));
+
+    rig.decide(requests[0].0, ConsentDecision::Allowed);
+
+    let replies = rig.replies();
+    assert!(replies.starts_with(&ok(7)), "{replies:?}");
+    assert!(replies[ok(7).len()..].starts_with(b"\x1b[?"), "{replies:?}");
+    assert!(rig.stored(7));
+    assert_eq!(rig.hold(), InputHold::Flowing);
+}
+
+#[test]
+fn two_commands_in_one_tmux_wrapper_are_held_one_at_a_time() {
+    let mut rig = Rig::asking();
+    let path = rig.png("tmux-two.png");
+    let both = cat(&[&transmit_file(&path, 7, ""), &transmit_file(&path, 8, "")]);
+    rig.feed(&tmux_wrap(&both));
+
+    let first = rig.sole_request();
+    assert!(!rig.stored(7));
+    assert!(!rig.stored(8));
+
+    rig.decide(first, ConsentDecision::Allowed);
+
+    assert!(rig.stored(7), "the answered command ran");
+    assert!(!rig.stored(8), "the one behind it did not borrow the allow");
+    let second = rig.sole_request();
+    assert_eq!(rig.hold(), InputHold::Held);
+
+    rig.decide(second, ConsentDecision::Denied);
+    assert!(!rig.stored(8));
+    assert_eq!(rig.hold(), InputHold::Flowing);
 }

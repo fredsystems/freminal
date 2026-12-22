@@ -1639,6 +1639,22 @@ impl WindowCommandBudget {
         CommandAdmission::Admitted
     }
 
+    /// Count the notice that image files were refused, without the cap check.
+    ///
+    /// The emulator raises it once for the pane's whole lifetime and will not
+    /// raise it again, so dropping it at the cap would silence it for good: a
+    /// program that fills the Report budget first could keep the user from
+    /// ever being told. Letting it through is bounded because the Report
+    /// counter can stand above `MAX_OUTSTANDING_REPORTS` by at most one per
+    /// pane for this. The counter is still incremented, so the GUI's
+    /// unconditional [`release`](Self::release) of the drained command stays
+    /// symmetric. The notice carries no payload bytes.
+    fn admit_latched_notice(&self) -> CommandAdmission {
+        // Counted before the send, so the GUI cannot release it before it is added.
+        self.reports.fetch_add(1, Ordering::Relaxed);
+        CommandAdmission::Admitted
+    }
+
     /// Release one outstanding command of `command`'s class and its payload
     /// bytes; the GUI calls this once per command it drains.  Saturates at zero
     /// so a mismatch can never wrap a counter.
@@ -1743,6 +1759,9 @@ enum ConsentHeld {
 /// [`WindowCommandBudget::admit_matched_withdrawal`]). Each admitted request
 /// earns one such withdrawal, so withdrawals cannot flood; any other
 /// withdrawal takes the capped path like every other command.
+///
+/// The once-per-pane refusal notice is let through the same way (see
+/// [`WindowCommandBudget::admit_latched_notice`]).
 fn admit_window_command(
     budget: &WindowCommandBudget,
     admitted: &mut AdmittedConsents,
@@ -1752,6 +1771,12 @@ fn admit_window_command(
         && admitted.take(*id) == ConsentHeld::Held
     {
         return budget.admit_matched_withdrawal();
+    }
+    if matches!(
+        wc,
+        WindowCommand::Report(WindowManipulation::KittyFileImagesRefused(_))
+    ) {
+        return budget.admit_latched_notice();
     }
     let admission = budget.admit(wc);
     if admission == CommandAdmission::Admitted
@@ -5189,6 +5214,49 @@ mod tests {
         assert_eq!(
             budget.admit(&WindowCommand::Report(consent_request(9999))),
             CommandAdmission::Admitted
+        );
+    }
+
+    #[test]
+    fn the_refusal_notice_is_admitted_over_the_report_cap_and_released_symmetrically() {
+        use freminal_common::buffer_states::window_manipulation::ImageRefusalNotice;
+        let budget = WindowCommandBudget::default();
+        let mut admitted = AdmittedConsents::default();
+        for id in 0..MAX_OUTSTANDING_REPORTS {
+            let id = u64::try_from(id).unwrap_or(0);
+            assert_eq!(
+                admit_window_command(
+                    &budget,
+                    &mut admitted,
+                    &WindowCommand::Report(consent_request(id))
+                ),
+                CommandAdmission::Admitted
+            );
+        }
+        let other = WindowCommand::Report(consent_request(9999));
+        assert_eq!(
+            admit_window_command(&budget, &mut admitted, &other),
+            CommandAdmission::Dropped,
+            "any other Report is still dropped at the cap"
+        );
+
+        let notice = WindowCommand::Report(WindowManipulation::KittyFileImagesRefused(
+            ImageRefusalNotice::Blocked,
+        ));
+        assert_eq!(
+            admit_window_command(&budget, &mut admitted, &notice),
+            CommandAdmission::Admitted,
+            "the once-per-pane notice cannot be dropped by a full budget"
+        );
+        assert_eq!(
+            budget.outstanding(CommandClass::Report),
+            MAX_OUTSTANDING_REPORTS + 1
+        );
+        budget.release(&notice);
+        assert_eq!(
+            budget.outstanding(CommandClass::Report),
+            MAX_OUTSTANDING_REPORTS,
+            "the GUI's release of the drained notice balances its admission"
         );
     }
 
