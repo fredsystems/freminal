@@ -1477,12 +1477,13 @@ impl Buffer {
             WrapLanding::Fresh
         } else if at_region_bottom {
             // The wrap-scroll (`scroll_region_up_for_wrap`) either shifts
-            // whole rows, which exposes a fresh bottom row, or is confined
-            // to columns or absent, which keeps the cursor's own row.
-            if self.region_wrap_scrolls_whole_rows() {
-                WrapLanding::Fresh
-            } else {
+            // whole rows, which exposes a fresh bottom row (a one-row region
+            // is cleared and exposes a fresh row too), or is confined to
+            // columns, which keeps the cursor's own row.
+            if self.declrmm_margins_are_partial() {
                 WrapLanding::Existing(row_idx)
+            } else {
+                WrapLanding::Fresh
             }
         } else if self.is_cursor_on_last_screen_row() {
             WrapLanding::Existing(row_idx)
@@ -10257,12 +10258,39 @@ mod coverage_gap_tests {
 
     #[test]
     fn column_scroll_up_invalid_range_is_noop() {
-        // first >= last should be a no-op (line 2325)
+        // first > last is a no-op; first == last is a one-row slice, which is
+        // cleared (see `column_scroll_of_a_one_row_slice_clears_its_margin_columns`).
         let mut buf = alt_buf(10, 5);
         buf.insert_text(&[TChar::Ascii(b'A')]);
         let rows_before = buf.rows.len();
-        buf.scroll_slice_up_columns((3, 3), (1, 7), 1); // first == last
+        buf.scroll_slice_up_columns((3, 2), (1, 7), 1); // first > last
         assert_eq!(buf.rows.len(), rows_before);
+        assert_eq!(buf.rows[0].resolve_cell(0).tchar(), &TChar::Ascii(b'A'));
+    }
+
+    #[test]
+    fn column_scroll_of_a_one_row_slice_clears_its_margin_columns() {
+        // A one-row slice scrolled by one line in either direction clears the
+        // margin columns of that row and leaves the cells outside them alone
+        // (xterm `scrollInMargins` with `amount` equal to the region height).
+        for up in [true, false] {
+            let mut buf = alt_buf(10, 5);
+            buf.set_cursor_pos(Some(0), Some(3));
+            let text: Vec<TChar> = "abcdefghij".chars().map(TChar::from).collect();
+            buf.insert_text(&text);
+            if up {
+                buf.scroll_slice_up_columns((3, 3), (2, 4), 1);
+            } else {
+                buf.scroll_slice_down_columns((3, 3), (2, 4), 1);
+            }
+            let row: String = (0..10)
+                .map(|col| match buf.rows[3].resolve_cell(col).tchar() {
+                    TChar::Ascii(byte) => char::from(*byte),
+                    _ => ' ',
+                })
+                .collect();
+            assert_eq!(row, "ab   fghij", "up: {up}");
+        }
     }
 }
 
@@ -11057,13 +11085,28 @@ mod wrap_landing_tests {
     }
 
     #[test]
-    fn single_row_region_keeps_the_cursor_row_width() {
+    fn single_row_region_wrap_clears_the_row_to_a_fresh_single_width_row() {
         // Not reachable through `set_scroll_region` (it rejects top >= bottom),
-        // but the scroll helpers do guard on it, so the prediction must too.
+        // but a one-row screen has such a region: the wrap-scroll clears its
+        // only row, which comes back single-width.
         let mut buf = alt_buffer();
         buf.scroll_region_top = HEIGHT - 1;
         buf.scroll_region_bottom = HEIGHT - 1;
         buf.set_cursor_pos(Some(0), Some(HEIGHT - 1));
+        make_cursor_row_double_width(&mut buf);
+        assert_eq!(predicted_equals_actual(&mut buf), WIDTH);
+    }
+
+    #[test]
+    fn single_row_region_confined_wrap_keeps_the_cursor_row_width() {
+        // Confined to columns, only the margin cells of the row are cleared
+        // and the row keeps its own width.
+        let mut buf = alt_buffer();
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(1, 4);
+        buf.scroll_region_top = HEIGHT - 1;
+        buf.scroll_region_bottom = HEIGHT - 1;
+        buf.set_cursor_pos(Some(1), Some(HEIGHT - 1));
         make_cursor_row_double_width(&mut buf);
         assert_eq!(predicted_equals_actual(&mut buf), WIDTH / 2);
     }

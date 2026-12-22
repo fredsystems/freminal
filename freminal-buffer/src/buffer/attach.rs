@@ -662,13 +662,10 @@ impl Buffer {
     }
 
     /// Whether a line feed from the cursor's row would move the cursor or
-    /// scroll: false below the bottom margin on the last screen row, and at the
-    /// bottom margin of a region that cannot scroll.
+    /// scroll: false below the bottom margin on the last screen row. At the
+    /// bottom margin the region always scrolls, whatever its height.
     fn can_line_feed_from_cursor_row(&self) -> bool {
-        if !self.is_cursor_at_scroll_region_bottom() {
-            return !self.is_cursor_on_last_screen_row();
-        }
-        self.bottom_scroll_feeds_scrollback() || self.scroll_region_top < self.scroll_region_bottom
+        self.is_cursor_at_scroll_region_bottom() || !self.is_cursor_on_last_screen_row()
     }
 }
 

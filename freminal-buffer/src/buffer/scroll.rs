@@ -284,7 +284,7 @@ impl Buffer {
     /// Scroll DECSTBM region UP by 1 (primary buffer)
     pub(in crate::buffer) fn scroll_region_up_primary(&mut self) {
         let (t, b) = self.scroll_region_rows();
-        if t < b {
+        if t <= b {
             self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Up, 1);
             self.scroll_slice_up_confined(t, b);
             self.scroll_placements_up(1);
@@ -294,7 +294,7 @@ impl Buffer {
     /// Scroll DECSTBM region DOWN by 1 (primary buffer)
     pub(in crate::buffer) fn scroll_region_down_primary(&mut self) {
         let (t, b) = self.scroll_region_rows();
-        if t < b {
+        if t <= b {
             self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Down, 1);
             self.scroll_slice_down_confined(t, b);
             self.scroll_placements_down(1);
@@ -339,12 +339,13 @@ impl Buffer {
 
     /// Whether an autowrap at the bottom margin shifts whole rows up (the
     /// region has more than one row and the scroll is not confined to
-    /// DECSLRM columns), as opposed to moving cells within columns or not
-    /// scrolling at all for a one-row region.
+    /// DECSLRM columns), as opposed to moving cells within columns or just
+    /// clearing the only row of a one-row region. It decides whether the row
+    /// the wrap lands on is marked as a continuation of the line that
+    /// wrapped: a cleared one-row region has no row to carry that.
     ///
     /// Both screens confine the scroll only when the margins are narrower
-    /// than the screen (xterm `xtermScroll`). The landing-row prediction and
-    /// the wrap itself both ask this one question.
+    /// than the screen (xterm `xtermScroll`).
     pub(in crate::buffer) fn region_wrap_scrolls_whole_rows(&self) -> bool {
         !self.declrmm_margins_are_partial() && self.scroll_region_top < self.scroll_region_bottom
     }
@@ -358,22 +359,17 @@ impl Buffer {
                 self.scroll_region_up_primary();
             }
             BufferType::Alternate => {
-                if self.scroll_region_top < self.scroll_region_bottom {
-                    // The shared slice scroll confines to the DECSLRM margins
-                    // only when they are narrower than the screen, as xterm
-                    // `xtermScroll` does on both screens.
-                    self.erase_blocks_torn_by_scroll(
-                        self.scroll_region_top,
-                        self.scroll_region_bottom,
-                        IndexDirection::Up,
-                        1,
-                    );
-                    self.scroll_slice_up_confined(
-                        self.scroll_region_top,
-                        self.scroll_region_bottom,
-                    );
-                    self.scroll_placements_up(1);
-                }
+                // The shared slice scroll confines to the DECSLRM margins
+                // only when they are narrower than the screen, as xterm
+                // `xtermScroll` does on both screens.
+                self.erase_blocks_torn_by_scroll(
+                    self.scroll_region_top,
+                    self.scroll_region_bottom,
+                    IndexDirection::Up,
+                    1,
+                );
+                self.scroll_slice_up_confined(self.scroll_region_top, self.scroll_region_bottom);
+                self.scroll_placements_up(1);
             }
         }
     }
@@ -383,7 +379,7 @@ impl Buffer {
     /// If no scroll region is set, operates on the whole screen.
     pub fn scroll_region_up_n(&mut self, n: usize) {
         let (t, b) = self.scroll_region_rows();
-        if t >= b {
+        if t > b {
             return;
         }
         // Region indices are inclusive, so region has (b - t + 1) rows.
@@ -401,7 +397,7 @@ impl Buffer {
     /// If no scroll region is set, operates on the whole screen.
     pub fn scroll_region_down_n(&mut self, n: usize) {
         let (t, b) = self.scroll_region_rows();
-        if t >= b {
+        if t > b {
             return;
         }
         // Region indices are inclusive, so region has (b - t + 1) rows.
@@ -442,13 +438,15 @@ impl Buffer {
     }
 
     /// Scroll a contiguous vertical slice [first, last] UP by one line.
-    /// Rows outside that range are untouched. New bottom line is blank.
+    /// Rows outside that range are untouched. New bottom line is blank. A
+    /// one-row slice (`first == last`) is just cleared, as xterm clears the
+    /// only line of a region that is one line tall.
     ///
     /// Rows move with their `join`, except the one landing in slot `first`:
     /// the row above the slice did not change, so the slot keeps the join it
     /// had. See [`Self::restore_top_slot_join`].
     pub(in crate::buffer) fn scroll_slice_up(&mut self, first: usize, last: usize) {
-        if first >= last {
+        if first > last {
             return;
         }
         if last >= self.rows.len() {
@@ -493,13 +491,14 @@ impl Buffer {
     }
 
     /// Scroll a contiguous vertical slice [first, last] DOWN by one line.
-    /// Rows outside that range are untouched. New top line is blank.
+    /// Rows outside that range are untouched. New top line is blank. A
+    /// one-row slice (`first == last`) is just cleared.
     ///
     /// The blank row in slot `first` keeps the join the slot had (the row
     /// above the slice did not change), and the row pushed down to
     /// `first + 1` now follows a blank row, so it starts a new logical line.
     pub(in crate::buffer) fn scroll_slice_down(&mut self, first: usize, last: usize) {
-        if first >= last {
+        if first > last {
             return;
         }
         if last >= self.rows.len() {
@@ -531,12 +530,14 @@ impl Buffer {
 
         // The old top row now follows the blank row, not the row above the
         // slice, so a continuation it carried no longer has anything to
-        // continue.
-        let moved = &mut self.rows[first + 1];
-        if moved.join == RowJoin::ContinueLogicalLine {
-            moved.join = RowJoin::NewLogicalLine;
-            moved.origin = RowOrigin::HardBreak;
-            self.rows.cache_mut()[first + 1] = None;
+        // continue. A one-row slice has no such row.
+        if first < last {
+            let moved = &mut self.rows[first + 1];
+            if moved.join == RowJoin::ContinueLogicalLine {
+                moved.join = RowJoin::NewLogicalLine;
+                moved.origin = RowOrigin::HardBreak;
+                self.rows.cache_mut()[first + 1] = None;
+            }
         }
 
         // Same rationale as the equivalent comment in
@@ -563,7 +564,7 @@ impl Buffer {
         (left_col, right_col): (usize, usize),
         n: usize,
     ) {
-        if n == 0 || first >= last || last >= self.rows.len() || left_col > right_col {
+        if n == 0 || first > last || last >= self.rows.len() || left_col > right_col {
             return;
         }
         // Past the height of the region every row is blank; the clamp keeps
@@ -605,7 +606,7 @@ impl Buffer {
         (left_col, right_col): (usize, usize),
         n: usize,
     ) {
-        if n == 0 || first >= last || last >= self.rows.len() || left_col > right_col {
+        if n == 0 || first > last || last >= self.rows.len() || left_col > right_col {
             return;
         }
         // Past the height of the region every row is blank; the clamp keeps
@@ -929,7 +930,7 @@ mod column_scroll_equivalence_tests {
             left_col: usize,
             right_col: usize,
         ) {
-            if first >= last || last >= self.rows.len() || left_col > right_col {
+            if first > last || last >= self.rows.len() || left_col > right_col {
                 return;
             }
             // Delete the sixel and iTerm2 placements that cover a cell of the
@@ -983,7 +984,7 @@ mod column_scroll_equivalence_tests {
             left_col: usize,
             right_col: usize,
         ) {
-            if first >= last || last >= self.rows.len() || left_col > right_col {
+            if first > last || last >= self.rows.len() || left_col > right_col {
                 return;
             }
             // Delete the sixel and iTerm2 placements that cover a cell of the

@@ -2000,6 +2000,26 @@ cost as `su_m` on base) instead of pushing a row. See 213.C3.
 
 #### 213.5 — IL and DL on the region's bottom row (207.C3)
 
+**Done (2026-12-22).** The four slice primitives clear a one-row slice (`first == last`)
+instead of skipping it, so IL and DL on the bottom row clear it with the path's fill (R213.4)
+with no change in `insert_lines` / `delete_lines`. 213.C2 checked against xterm `charproc.c`
+(`CASE_SU` → `xtermScroll`, `CASE_SD` → `RevScroll`, IND/RI/`WrapLine` → `xtermIndex`): with
+`limit == 1` the one row is cleared; freminal skipped it. Fixed here: SU/SD (`t > b`),
+`scroll_region_{up,down}_primary` (`t <= b`), the alternate wrap, `wrap_landing_row` and
+`can_line_feed_from_cursor_row`; `region_wrap_scrolls_whole_rows` keeps `top < bottom` (it
+decides only whether the landing row continues a line, and a cleared one-row region has no row
+to continue). The primary one-row LF and wrap with margins unset or full still push to
+scrollback. The cleared row keeps its slot's join (`restore_top_slot_join`): xterm keeps the
+wrap flag on the line above, which IL/DL on the bottom row do not touch. Eleven new tests (seven
+fail before, four guards) plus, in review, `column_scroll_of_a_one_row_slice_clears_its_margin_columns`
+(a comment cited it before it existed). Modified: `column_scroll_up_invalid_range_is_noop`
+(now `first > last`), `single_row_region_keeps_the_cursor_row_width` (renamed; the row is now
+cleared), and the reference helpers of the two n-line equivalence tests. Callgrind against
+`base-a7f8`: `il_bot` +3.64%, `dl_bot` +3.35%, `il_bot_m` +53.98%, `dl_bot_m` +53.93% (behaviour
+change: these used to do nothing; reported, not gated); `il`, `il_m`, `dl_m`, `sd`, `su_m`,
+`sd_m`, `ri_region`, `lf_full`, `wrap_full`, `ascii`, `cjk` within +0.29%; `dl`, `su`,
+`lf_region`, `wrap_region` lower. 213.C2 is fixed.
+
 - **Scope:** `freminal-buffer/src/buffer/lines.rs` (`insert_lines`, `delete_lines`) and, if the
   clear is cleaner there, the `first >= last` handling of `scroll_slice_up`, `scroll_slice_down`,
   `scroll_slice_up_columns` and `scroll_slice_down_columns` (`scroll.rs`); tests; the
@@ -2060,7 +2080,8 @@ cost as `su_m` on base) instead of pushing a row. See 213.C3.
     xterm, which clears (or saves) the one line.
   - **Scope of fix, approach, verification:** 213.5 checks xterm first and fixes it there if
     it differs.
-  - **Scheduling:** this task, 213.5.
+  - **Scheduling:** this task, 213.5. **Fixed in 213.5:** xterm clears the row; freminal now
+    does too.
 
 - **213.C3 — the column-confined scroll costs about 180 Ir per cell.**
   - **Surface:** `Buffer::copy_margin_columns` (`scroll.rs`), found measuring 213.4. Profile
