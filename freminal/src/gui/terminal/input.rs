@@ -1183,6 +1183,14 @@ pub(super) struct WriteInputResult {
     pub(super) deferred_actions: Vec<KeyAction>,
 }
 
+/// Whether `to` is farther than a double click tolerates from `from`, on
+/// either axis. Cells in different row namespaces have no distance and count
+/// as outside.
+fn left_double_click_radius(from: LogicalCell, to: LogicalCell) -> bool {
+    let max = crate::gui::view_state::DOUBLE_CLICK_MAX_CELL_DISTANCE;
+    from.col.abs_diff(to.col) > max || from.row_distance(to).is_none_or(|d| d > max)
+}
+
 /// Finalizes an in-progress text-selection drag on primary-button release.
 ///
 /// Shared by both the in-rect release path and the out-of-rect
@@ -1246,10 +1254,16 @@ fn finalize_selection_drag(
         // A drag is not a click: the press that started it recorded a click
         // position, and a quick click near the drag's start must not read as
         // the second click of a double click that would replace the dragged
-        // selection with a word. Only a single-click drag ends the sequence;
-        // a kept word or line selection (count 2 or 3) is the very
-        // selection the next click of its sequence replaces.
-        if view_state.click_count <= 1 {
+        // selection with a word. A wobble across a cell edge within the
+        // double-click radius is still a click, so only a single-click drag
+        // whose end left that radius ends the sequence. A kept word or line
+        // selection (count 2 or 3) is the very selection the next click of
+        // its sequence replaces.
+        if view_state.click_count <= 1
+            && view_state
+                .last_click_pos
+                .is_some_and(|start| left_double_click_radius(start, end_coord))
+        {
             view_state.last_click_time = None;
             view_state.last_click_pos = None;
         }
@@ -2045,12 +2059,16 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                             // dismissal. Other actions between clicks (a
                             // right-click copy, select-all, a key press)
                             // do not break a quick click sequence, as in
-                            // xterm.
+                            // xterm, whose click count depends only on the
+                            // time since the last button release
+                            // (`EvalSelectUnit` in xterm's button.c).
                             if click_count == 1 && view_state.selection.has_selection() {
                                 view_state.selection.clear();
-                                // A dismissal never sets `is_selecting`, so
-                                // the drag arm's `click_count >= 3` branch
-                                // is never reached with this value.
+                                // 0 means "no sequence": the next press counts
+                                // as 1, and the drag arm treats any count of
+                                // 1 or less as a single-click drag (a
+                                // dismissal never sets `is_selecting`
+                                // anyway).
                                 view_state.click_count = 0;
                                 view_state.last_click_time = None;
                                 view_state.last_click_pos = None;
@@ -4488,8 +4506,20 @@ mod multi_click_selection_tests {
         view_state: &mut ViewState,
         events: Vec<Event>,
     ) -> Vec<InputEvent> {
+        drive_with(snap, view_state, Modifiers::default(), events)
+    }
+
+    /// Like [`drive_on`], with `modifiers` held for the whole frame (the drag
+    /// arm reads the held Alt from the frame's input state).
+    fn drive_with(
+        snap: &TerminalSnapshot,
+        view_state: &mut ViewState,
+        modifiers: Modifiers,
+        events: Vec<Event>,
+    ) -> Vec<InputEvent> {
         let (input_tx, input_rx) = crossbeam_channel::unbounded();
         let mut input_state = InputState::default();
+        input_state.modifiers = modifiers;
         input_state.raw.events.extend(events);
         let binding_map = BindingMap::default();
         let _ = write_input_to_terminal(WriteInputParams {
@@ -4753,7 +4783,7 @@ mod multi_click_selection_tests {
     /// Rows for [`folded_snapshot`]: the rows read under a screen row taken
     /// as a snapshot row are decoys with different words and extents.
     fn folded_rows() -> Vec<Cells> {
-        let mut rows = vec![Cells::new(); 25];
+        let mut rows = vec![Cells::new(); 32];
         rows[14] = ascii("aa bb cc dd ee ff");
         rows[15] = ascii("aa bb cc dd ee ff gg");
         rows[16] = ascii("aa bb cc dd ee ff");
@@ -4900,16 +4930,35 @@ mod multi_click_selection_tests {
         assert_eq!(extractions(&sent), 0, "{sent:?}");
     }
 
-    /// A block selection left over from an earlier single-click drag, with a
-    /// previous click on `(2, 4)` that the next press continues.
-    fn after_a_block_selection(click_count: u8) -> ViewState {
+    /// An Alt-held press on `(2, 4)` that wobbles one cell and releases: a
+    /// two-cell block selection, still within the double-click radius, so the
+    /// click sequence stays alive.
+    fn alt_wobble_block_selection(snap: &TerminalSnapshot) -> ViewState {
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        let pointer = |pressed: bool, pos: egui::Pos2| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: alt,
+        };
+        let (at, wobble) = (cell_centre(2, 4), cell_centre(3, 4));
         let mut vs = ViewState::new();
-        vs.selection.anchor = Some(logical(1, 4));
-        vs.selection.end = Some(logical(6, 6));
-        vs.selection.shape = SelectionShape::Block;
-        vs.click_count = click_count;
-        vs.last_click_pos = Some(logical(2, 4));
-        pin_previous_click_to_now(&mut vs);
+        let _ = drive_with(
+            snap,
+            &mut vs,
+            alt,
+            vec![
+                pointer(true, at),
+                Event::PointerMoved(wobble),
+                pointer(false, wobble),
+            ],
+        );
+        assert_eq!(vs.selection.shape, SelectionShape::Block, "fixture");
+        assert!(vs.selection.has_selection(), "fixture: two cells");
+        assert_eq!(vs.click_count, 1, "fixture: the sequence is alive");
         vs
     }
 
@@ -4933,11 +4982,12 @@ mod multi_click_selection_tests {
     #[test]
     fn a_double_click_after_a_block_selection_selects_a_linear_word() {
         let snap = with_row_at(snapshot(), 4, ascii("hello world"));
-        let mut vs = after_a_block_selection(1);
+        let mut vs = alt_wobble_block_selection(&snap);
 
+        pin_previous_click_to_now(&mut vs);
         let _ = press_drag_release_across_rows(&snap, &mut vs);
 
-        assert_eq!(vs.click_count, 2, "fixture: the second click");
+        assert_eq!(vs.click_count, 2, "the second click");
         assert_eq!(vs.selection.anchor, Some(logical(0, 4)));
         assert_eq!(vs.selection.end.map(|e| e.row), Some(RowNumber::new(6)));
         assert_eq!(vs.selection.shape, SelectionShape::Linear);
@@ -4946,14 +4996,39 @@ mod multi_click_selection_tests {
     #[test]
     fn a_triple_click_after_a_block_selection_selects_a_linear_line() {
         let snap = with_row_at(snapshot(), 4, ascii("hello world"));
-        let mut vs = after_a_block_selection(2);
+        let mut vs = alt_wobble_block_selection(&snap);
 
+        pin_previous_click_to_now(&mut vs);
+        let _ = drive_on(&snap, &mut vs, click(cell_centre(2, 4)));
+        pin_previous_click_to_now(&mut vs);
         let _ = press_drag_release_across_rows(&snap, &mut vs);
 
-        assert_eq!(vs.click_count, 3, "fixture: the third click");
+        assert_eq!(vs.click_count, 3, "the third click");
         assert_eq!(vs.selection.anchor, Some(logical(0, 4)));
         assert_eq!(vs.selection.end.map(|e| e.row), Some(RowNumber::new(6)));
         assert_eq!(vs.selection.shape, SelectionShape::Linear);
+    }
+
+    #[test]
+    fn a_wobble_within_a_cell_of_the_first_click_keeps_the_double_click() {
+        let snap = with_row_at(snapshot(), 4, ascii("hello world"));
+        let at = cell_centre(2, 4);
+        let wobble = cell_centre(3, 4);
+        let mut vs = ViewState::new();
+        let _ = drive_on(
+            &snap,
+            &mut vs,
+            vec![
+                button(true, at),
+                Event::PointerMoved(wobble),
+                button(false, wobble),
+            ],
+        );
+        pin_previous_click_to_now(&mut vs);
+        let _ = drive_on(&snap, &mut vs, click(at));
+
+        assert_eq!(vs.selection.anchor, Some(logical(0, 4)), "the word");
+        assert_eq!(vs.selection.end, Some(logical(4, 4)));
     }
 
     #[test]

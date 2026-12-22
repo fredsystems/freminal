@@ -1441,7 +1441,8 @@ pub struct ViewState {
 
     /// Click multiplicity for the current multi-click sequence.
     ///
-    /// - `0` — no primary click has been recorded yet.
+    /// - `0` — no sequence: no primary click has been recorded yet, or a
+    ///   single click dismissing a selection ended the sequence.
     /// - `1` — single click (normal press-drag-release selection).
     /// - `2` — double click (expand to word boundaries).
     /// - `3` — triple click (expand to line boundaries). The count cycles:
@@ -1940,8 +1941,9 @@ impl ViewState {
     /// - If there is a previous click within `DOUBLE_CLICK_TIMEOUT` **and**
     ///   within `DOUBLE_CLICK_MAX_CELL_DISTANCE` cells on each axis, the
     ///   count is incremented, and a click after a triple click cycles back
-    ///   to 1 (xterm wraps its click-unit map the same way; kitty empties its
-    ///   click queue after a third press).
+    ///   to 1 (xterm maps the count through its `on2Clicks`..`on5Clicks`
+    ///   table modulo the number configured, `EvalSelectUnit`; kitty empties
+    ///   its click queue after a third press, `add_press` in mouse.c).
     /// - Otherwise the count resets to 1.
     ///
     /// The press handler adds one rule on top: a single click over an
