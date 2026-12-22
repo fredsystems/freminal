@@ -2871,7 +2871,8 @@ Every limit discards the whole report, before any stored record is touched.
 - Records belong to the terminal, not to a screen: switching between the primary
   and alternate screen leaves them alone. RIS removes every record; DECSTR keeps them.
 - `working` and `blocked` are dropped when the child process exits and when any
-  `OSC 133 ; A` arrives. `idle`, `done` and `error` survive both. Nothing expires on
+  primary prompt starts (an OSC 133 `A` or `N` with no `k` option or `k=i`). `idle`,
+  `done` and `error` survive both. Nothing expires on
   a timer and no program has to repeat a report.
 - `OSC 7501 ; ? ST` is answered with `OSC 7501 ; ? ST` and no lists, which the
   specification defines as exactly the five states and three kinds freminal accepts.
@@ -2891,9 +2892,11 @@ Every limit discards the whole report, before any stored record is touched.
 - **The query is exactly `?`** after whitespace removal; any other body is a report.
 - **`idle` is kept** on process exit and on a new prompt (the specification makes
   dropping it optional).
-- **A prompt start is any `OSC 133 ; A`**, with or without freminal's `freminal=1`
-  tag. It can only remove records, so it needs no trust; every other OSC 133
-  consumer keeps the tag requirement.
+- **A prompt start is a primary `OSC 133 ; A` or `N`** (no `k` option, or `k=i`),
+  from any emitter, whether or not freminal's own shell integration is active in
+  the pane. A secondary, continuation or right-hand prompt (`k=s`, `k=c`, `k=r`)
+  does not count. It can only remove records, so it needs no trust and is not
+  subject to the pane's choice of which tool's markers drive command blocks.
 - **The sequence cap is enforced in the OSC layer**, so an over-long body is
   consumed without being buffered past the cap. The handler checks it again, so a
   number padded with leading zeros cannot carry a body past it.
@@ -2933,9 +2936,9 @@ The specification leaves presentation to the terminal.
    kitty clears them when the window gains focus or a key is pressed in it.
 4. **Presentation is a tab badge and tooltip.** There is no title-template field,
    no entry in a remote-control listing and no watcher hook.
-5. **A prompt start is any `OSC 133 ; A`.** kitty needs its shell integration for
-   the same effect; freminal's own tagged markers are not required, but the sequence
-   still has to be emitted by something.
+5. **A prompt start is any primary `OSC 133 ; A` or `N`.** kitty needs its shell
+   integration for the same effect; freminal's own markers are not required, but the
+   sequence still has to be emitted by something.
 
 ### Where it lives (program status)
 
@@ -2948,8 +2951,8 @@ The specification leaves presentation to the terminal.
   Records are held on the handler, classified hard-reset-only in `reset.rs`. The
   process-exit path is `TerminalEmulator::note_child_exited`, called from the held-pane
   handling in `freminal/src/gui/pty.rs`, and the prompt-start signal is
-  `AnsiOscType::PromptStartSeen`, pushed ahead of the `freminal=1` gate in
-  `ansi_components/osc.rs`.
+  `AnsiOscType::PromptStartSeen`, pushed in `ansi_components/osc.rs` for a primary
+  `A` or `N` before the marker is parsed, so it does not depend on whose marker it is.
 - **Snapshot:** `TerminalSnapshot::program_status` is an `Arc<[ProgramStatusEntry]>`
   rebuilt only when the records' generation changes; a hidden pane's output wakes the
   GUI when that generation changes, since the badge is drawn on background tabs.

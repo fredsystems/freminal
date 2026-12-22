@@ -873,9 +873,10 @@ mod tests {
 
     #[test]
     fn display_ansi_osc_ftcs() {
-        use crate::buffer_states::ftcs::FtcsMarker;
+        use crate::buffer_states::ftcs::{FtcsMarker, MarkerKey, PromptKind};
         let s = AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
+            kind: PromptKind::Initial,
         })
         .to_string();
         assert!(s.contains("Ftcs"), "got: {s}");

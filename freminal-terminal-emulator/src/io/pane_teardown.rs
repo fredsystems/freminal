@@ -6,28 +6,32 @@
 //! Ending a pane's child process when the pane closes.
 //!
 //! A pane closes when every sender of its write channel is gone, and the PTY
-//! writer thread then drops the writer and the master. That alone does not
-//! hang the terminal up: the reader thread holds its own clone of the master
-//! descriptor and stays parked in `read()` until the child writes something
-//! or every slave descriptor closes. The writer thread therefore sends the
-//! signals a hangup leads to. On a real hangup the kernel sends `SIGHUP` and
-//! `SIGCONT` to the session leader (POSIX, "General Terminal Interface", modem
-//! disconnect; Linux `tty_signal_session_leader`), and the same pair to the
-//! terminal's foreground process group once the leader exits (Linux
-//! `disassociate_ctty`). Freminal signals the child, the session leader, and
-//! the foreground group straight away: a leader such as `su` that blocks
-//! `SIGHUP` waits for that group and would never exit. A child that ignores
-//! `SIGHUP` is killed after [`HANGUP_GRACE`]. Nothing is ever written into the
-//! terminal: a newline written on close completes the line the user was still
-//! typing, and the shell would run it.
+//! writer thread then drops the writer and the master. The reader thread holds
+//! its own copy of the master descriptor, so on Unix the writer first wakes the
+//! reader, which lets go of its copy, and the master's drop is then normally
+//! the last close: the kernel hangs the line up. A child being forked at that
+//! moment (another pane spawning) holds a copy of every descriptor until it
+//! execs, so the hangup can come that much later; that is harmless. A process
+//! still holding the terminal (a job that ignores `SIGHUP` with `trap '' HUP`
+//! or `disown -h`) then reads end of file and its writes fail with `EIO`, and
+//! the reader thread ends (see `reader_wake`).
 //!
-//! Unlike a real hangup the line stays usable: a process outside the
-//! foreground group that ignores `SIGHUP` (a `nohup` or disowned job) keeps
-//! its terminal, and the reader thread stays parked until it writes.
+//! The kernel signals on that close: `SIGHUP` to the session leader (POSIX,
+//! "General Terminal Interface", modem disconnect). Linux also sends `SIGCONT`
+//! (`tty_signal_session_leader`); XNU's `ttymodem` sends only `SIGHUP`. On
+//! Linux the same pair goes to the terminal's foreground process group once
+//! the leader exits (`disassociate_ctty`); XNU sends that group only `SIGHUP`.
+//! Freminal then repeats the signals itself, once the line is closed: the
+//! foreground group first, when it is not the child's own, then the child,
+//! which is skipped if it has already been reaped. A leader such as `su` that
+//! blocks `SIGHUP` waits for that group and would never exit. A child that
+//! ignores `SIGHUP` is killed after [`HANGUP_GRACE`]. Nothing is ever written
+//! into the terminal: a newline written on close completes the line the user
+//! was still typing, and the shell would run it.
 //!
 //! [`ChildTeardown`] is the state the reader, writer and child-watcher threads
-//! share so a child that already ended is never signalled, and so the watcher
-//! can tell an exit freminal caused from one it did not.
+//! share so a child's pid is never signalled once it has been reaped, and so
+//! the watcher can tell an exit freminal caused from one it did not.
 
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 #[cfg(unix)]
@@ -115,8 +119,9 @@ impl ChildTeardown {
         self.stage.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether the child-watcher thread has reaped the child. After its pane
-    /// closes, the reader thread keeps draining the terminal until then.
+    /// Whether the child-watcher thread has reaped the child. A reader that
+    /// cannot be woken when its pane closes keeps draining the terminal until
+    /// then.
     #[must_use]
     pub fn child_reaped(&self) -> bool {
         *self.lock() == ChildStage::Reaped
@@ -155,18 +160,19 @@ impl ChildTeardown {
     /// whether freminal had hung the child up.
     ///
     /// Where the platform can wait for an exit without reaping (`waitid` with
-    /// `WNOWAIT`: Linux, Android, FreeBSD), the child stays a zombie until
-    /// `reap` runs under the teardown lock. A zombie's pid cannot be given to
-    /// another process, and [`Self::hang_up`] signals only under that lock and
-    /// only before the reap is recorded, so it never signals a freed pid.
-    /// `exit_seen` runs between the two steps (a test hook; production passes
-    /// a no-op).
+    /// `WNOWAIT` on Linux, Android and FreeBSD; a kqueue `NOTE_EXIT` watch on
+    /// macOS), the child stays a zombie until `reap` runs under the teardown
+    /// lock. A zombie's pid cannot be given to another process, and
+    /// [`Self::hang_up`] signals only under that lock and only before the
+    /// reap is recorded, so it never signals a freed pid. `exit_seen` runs
+    /// between the two steps (a test hook; production passes a no-op).
     ///
-    /// Elsewhere (macOS, Windows) `reap` blocks until the exit and runs before
-    /// the lock is taken, so a pane closing in that instant can signal a pid
-    /// that was just freed. `reap` must not run under the lock there: on
-    /// Windows the child ends only once the writer thread, which needs the
-    /// lock, has dropped the master.
+    /// On the remaining platforms (Windows, and the BSDs other than FreeBSD)
+    /// `reap` blocks until the exit and runs before the lock is taken, so a
+    /// pane closing in that instant can signal a pid that was just freed.
+    /// `reap` must not run under the lock there: on Windows the child ends
+    /// only once the writer thread, which needs the lock, has dropped the
+    /// master.
     pub fn wait_and_reap<T>(
         &self,
         child_pid: Option<u32>,
@@ -222,9 +228,16 @@ impl ChildTeardown {
             .0
     }
 
-    /// Hang the child up because its pane closed, then wait up to `grace` for
-    /// the child-watcher thread to reap it, and kill it if it is still
-    /// running.
+    /// Close the line to the child because its pane closed, hang the child up,
+    /// then wait up to `grace` for the child-watcher thread to reap it, and
+    /// kill it if it is still running.
+    ///
+    /// The stage is marked first, so an exit during the close is recorded as
+    /// one freminal caused. `close_line` then runs outside the lock: the
+    /// reader thread's [`Self::output_ended`] takes the lock, and the close
+    /// can be what lets that thread see end of file. Signals go out only if
+    /// the child is still not reaped once the line is closed; a child that
+    /// ended while the line closed is not signalled.
     ///
     /// `child` is the pid of the process the pane spawned, the session leader
     /// of its terminal. `foreground` is the terminal's foreground process
@@ -237,33 +250,59 @@ impl ChildTeardown {
     /// Signals go out under the lock the child-watcher thread holds while it
     /// reaps and records the reap (see [`Self::wait_and_reap`]), so the child
     /// signalled is running or a zombie, never a freed pid, wherever the
-    /// platform can wait without reaping. On macOS the watcher reaps before
-    /// it takes the lock, which leaves an instant in which a just-freed pid
-    /// can be signalled.
+    /// platform can wait without reaping (Linux, Android, FreeBSD and macOS).
+    /// On the BSDs other than FreeBSD the watcher reaps before it takes the
+    /// lock, which leaves an instant in which a just-freed pid can be
+    /// signalled.
+    ///
+    /// The line close sends the kernel's own `SIGHUP` to the leader, which can
+    /// exit and be reaped before freminal's signals go out. The signals aimed
+    /// at the child's pid (and the later `SIGKILL`) are then skipped, because a
+    /// reap frees that pid. The foreground group still gets its `SIGHUP` and
+    /// `SIGCONT`: on macOS a leader's exit sends its foreground group only
+    /// `SIGHUP` (`proc_exit` in XNU), and `SIGCONT` reaches only an orphaned
+    /// group with a stopped member (`orphanpg`), whereas Linux sends both
+    /// (`disassociate_ctty`). A stopped foreground group that is not orphaned
+    /// would otherwise stay stopped. A process group id is not handed out as a
+    /// new pid while the group has members (XNU `forkproc` checks
+    /// `pghash_exists_locked`; Linux keeps the group's `struct pid`), and the
+    /// child's pid does not pin that id, so signalling the group after a reap
+    /// carries the exposure the group signal always had.
     #[cfg(unix)]
     pub fn hang_up(
         &self,
         child: Option<nix::unistd::Pid>,
         foreground: Option<nix::unistd::Pid>,
         grace: Duration,
+        close_line: impl FnOnce(),
     ) -> HangupOutcome {
-        self.hang_up_locked(self.lock(), child, foreground, grace)
+        let running = Self::close(&mut self.lock());
+        close_line();
+        if !running {
+            return HangupOutcome::NotNeeded;
+        }
+        self.signal_and_wait(self.lock(), child, foreground, grace)
     }
 
-    /// [`Self::hang_up`] with the lock already taken; the guard is held while
-    /// the signals go out and released only while waiting.
+    /// The second half of [`Self::hang_up`], with the lock already taken: the
+    /// guard is held while the signals go out and released only while
+    /// waiting. A child reaped while the line closed is not signalled, though
+    /// the foreground group still is; the wait then returns at once and
+    /// reports the child as exited.
     #[cfg(unix)]
-    fn hang_up_locked(
+    fn signal_and_wait(
         &self,
-        mut stage: MutexGuard<'_, ChildStage>,
+        stage: MutexGuard<'_, ChildStage>,
         child: Option<nix::unistd::Pid>,
         foreground: Option<nix::unistd::Pid>,
         grace: Duration,
     ) -> HangupOutcome {
-        if !Self::close(&mut stage) {
-            return HangupOutcome::NotNeeded;
+        // The group is signalled either way; the child's pid only while it is
+        // not reaped.
+        send_foreground_hangup(child, foreground);
+        if *stage != ChildStage::Reaped {
+            send_child_hangup(child);
         }
-        send_hangup(child, foreground);
         kill_unless_reaped(self.wait_for_reap(stage, grace), child, grace)
     }
 }
@@ -296,10 +335,94 @@ fn wait_for_exit_without_reaping(child_pid: Option<u32>) -> bool {
     }
 }
 
+/// Block until the child exits without reaping it, using a kqueue
+/// `EVFILT_PROC` / `NOTE_EXIT` watch on the child's pid. Returns `false` when
+/// the watch cannot be set up or fails, and the caller must reap without the
+/// guarantee.
+///
+/// Only this watcher reaps the child, so a process that has already exited is
+/// still a zombie and its pid still names it. XNU refuses to attach
+/// `EVFILT_PROC` to a process that has exited (a zombie) and answers `ESRCH`,
+/// reported either as the call's error or as an `EV_ERROR` event; the code
+/// reads that `ESRCH` as "already exited", and its correctness rests on it.
+/// A real `NOTE_EXIT` is accepted as well. Were the registration instead to
+/// succeed and never fire for a zombie, the wait would hang: the watcher would
+/// never report the exit, so the pane would neither close nor hold and the
+/// child would stay a zombie. The macOS CI test for a child that exited before
+/// the wait covers this.
+#[cfg(target_os = "macos")]
+fn wait_for_exit_without_reaping(child_pid: Option<u32>) -> bool {
+    use conv2::ValueFrom;
+    use nix::errno::Errno;
+    use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
+
+    let Some(ident) = child_pid.and_then(|pid| usize::value_from(pid).ok()) else {
+        return false;
+    };
+    let kq = match Kqueue::new() {
+        Ok(kq) => kq,
+        Err(e) => {
+            debug!("creating a kqueue to wait for the child failed: {e}");
+            return false;
+        }
+    };
+    // The error number an `EV_ERROR` event carries in `data`.
+    let data_of = |errno: nix::libc::c_int| isize::value_from(errno).ok();
+    let esrch = data_of(nix::libc::ESRCH);
+    let eintr = data_of(nix::libc::EINTR);
+    let mut events = [KEvent::new(
+        0,
+        EventFilter::EVFILT_PROC,
+        EvFlags::empty(),
+        FilterFlag::empty(),
+        0,
+        0,
+    )];
+    loop {
+        let change = KEvent::new(
+            ident,
+            EventFilter::EVFILT_PROC,
+            EvFlags::EV_ADD | EvFlags::EV_ONESHOT,
+            FilterFlag::NOTE_EXIT,
+            0,
+            0,
+        );
+        match kq.kevent(&[change], &mut events, None) {
+            Ok(0) | Err(Errno::EINTR) => {}
+            Err(Errno::ESRCH) => return true,
+            Err(e) => {
+                debug!("waiting for the child with a kqueue failed: {e}");
+                return false;
+            }
+            Ok(_) => {
+                let event = &events[0];
+                if event.flags().contains(EvFlags::EV_ERROR) {
+                    let data = Some(event.data());
+                    if data == esrch {
+                        return true;
+                    }
+                    if data == eintr {
+                        continue;
+                    }
+                    debug!(
+                        "registering the child with a kqueue failed: errno {}",
+                        event.data()
+                    );
+                    return false;
+                }
+                if event.fflags().contains(FilterFlag::NOTE_EXIT) {
+                    return true;
+                }
+            }
+        }
+    }
+}
+
 /// This platform cannot wait for an exit without reaping.
 #[cfg(not(any(
     target_os = "android",
     target_os = "freebsd",
+    target_os = "macos",
     all(target_os = "linux", not(target_env = "uclibc"))
 )))]
 const fn wait_for_exit_without_reaping(_child_pid: Option<u32>) -> bool {
@@ -307,11 +430,11 @@ const fn wait_for_exit_without_reaping(_child_pid: Option<u32>) -> bool {
 }
 
 /// Send `SIGHUP` and `SIGCONT` to the foreground process group when it is not
-/// the child's own, then to the child (see the module docs for how this
-/// differs from a real hangup). The caller holds the teardown lock.
+/// the child's own (see the module docs for how this differs from a real
+/// hangup). The caller holds the teardown lock.
 #[cfg(unix)]
-fn send_hangup(child: Option<nix::unistd::Pid>, foreground: Option<nix::unistd::Pid>) {
-    use nix::sys::signal::{Signal, kill, killpg};
+fn send_foreground_hangup(child: Option<nix::unistd::Pid>, foreground: Option<nix::unistd::Pid>) {
+    use nix::sys::signal::{Signal, killpg};
 
     if let Some(group) = foreground
         && group.as_raw() > 1
@@ -322,6 +445,14 @@ fn send_hangup(child: Option<nix::unistd::Pid>, foreground: Option<nix::unistd::
         }
         let _ = killpg(group, Signal::SIGCONT);
     }
+}
+
+/// Send `SIGHUP` and `SIGCONT` to the child. The caller holds the teardown
+/// lock and has seen that the child is not reaped, so its pid is still its own.
+#[cfg(unix)]
+fn send_child_hangup(child: Option<nix::unistd::Pid>) {
+    use nix::sys::signal::{Signal, kill};
+
     if let Some(pid) = child {
         if let Err(e) = kill(pid, Signal::SIGHUP) {
             debug!("SIGHUP to the child failed: {e}");
@@ -466,6 +597,47 @@ mod pane_close_tests {
             }
         }
 
+        /// Read output until the background job has announced `armed` (it
+        /// ignores `SIGHUP` from then on) and its pid as `job=<pid>`, and
+        /// return the pid. Panics at the deadline.
+        fn wait_for_armed_job(&mut self) -> i32 {
+            let deadline = Instant::now() + DEADLINE;
+            loop {
+                let text = String::from_utf8_lossy(&self.output).into_owned();
+                if text.contains("armed")
+                    && let Some(start) = text.find("job=")
+                {
+                    let rest = &text[start + "job=".len()..];
+                    if let Some(end) = rest.find(|c: char| !c.is_ascii_digit())
+                        && let Ok(pid) = rest[..end].parse()
+                    {
+                        return pid;
+                    }
+                }
+                let left = deadline.saturating_duration_since(Instant::now());
+                match self.read_rx.recv_timeout(left) {
+                    Ok(read) => self.output.extend_from_slice(&read.buf[..read.read_amount]),
+                    Err(e) => panic!("waiting for the job: {e}; output so far {text:?}"),
+                }
+            }
+        }
+
+        /// Wait for the child to end after the pane closed, and kill it if it
+        /// is still running at the deadline.
+        fn exit_status(result: &RunTerminalResult) -> Option<ChildExitStatus> {
+            let status = result.child_exit_rx.recv_timeout(DEADLINE).ok();
+            if status.is_none()
+                && let Some(pid) = result.child_pid.and_then(|p| i32::try_from(p).ok())
+            {
+                // Do not leave the shell behind when the assertion fails.
+                let _ = nix::sys::signal::kill(
+                    nix::unistd::Pid::from_raw(pid),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+            }
+            status
+        }
+
         /// Close the pane the way the PTY consumer thread does when the GUI
         /// drops it, and return how the child ended, or `None` if it was still
         /// running at the deadline.
@@ -481,17 +653,52 @@ mod pane_close_tests {
             drop(read_rx);
             drop(write_tx);
             drop(reply_tx);
-            let status = result.child_exit_rx.recv_timeout(DEADLINE).ok();
-            if status.is_none()
-                && let Some(pid) = result.child_pid.and_then(|p| i32::try_from(p).ok())
-            {
-                // Do not leave the shell behind when the assertion fails.
-                let _ = nix::sys::signal::kill(
-                    nix::unistd::Pid::from_raw(pid),
-                    nix::sys::signal::Signal::SIGKILL,
-                );
+            Self::exit_status(&result)
+        }
+
+        /// Close the pane as [`Self::close`] does, but keep the output
+        /// receiver, so the reader's sends keep succeeding and only its own
+        /// exit ends the channel.
+        fn close_keeping_output(self) -> (Option<ChildExitStatus>, Receiver<PtyRead>) {
+            let Self {
+                result,
+                write_tx,
+                reply_tx,
+                read_rx,
+                ..
+            } = self;
+            drop(write_tx);
+            drop(reply_tx);
+            (Self::exit_status(&result), read_rx)
+        }
+    }
+
+    /// Kills a background job a test started, when dropped armed, so a failing
+    /// test leaves nothing behind. If a test fails after the job exited by
+    /// itself and its pid was reused, the kill reaches an unrelated process;
+    /// that small risk is accepted for tests. The job's process group is
+    /// signalled as well: a job that leads a group of its own (under `set -m`)
+    /// has children that would otherwise outlive the test. For a job that is
+    /// not a group leader the group signal finds nothing.
+    struct JobGuard(Option<nix::unistd::Pid>);
+
+    impl JobGuard {
+        const fn new(pid: i32) -> Self {
+            Self(Some(nix::unistd::Pid::from_raw(pid)))
+        }
+
+        /// The job has ended on its own; its pid must not be signalled.
+        const fn disarm(&mut self) {
+            self.0 = None;
+        }
+    }
+
+    impl Drop for JobGuard {
+        fn drop(&mut self) {
+            if let Some(pid) = self.0 {
+                let _ = nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGKILL);
+                let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
             }
-            status
         }
     }
 
@@ -558,14 +765,11 @@ mod pane_close_tests {
         );
     }
 
-    // A child that writes to the terminal while it exits must be able to
-    // finish. Its writes block once the terminal's buffer is full (and on
-    // macOS a session leader's exit waits for its output to be read), so the
-    // reader has to keep draining the terminal after the pane closes, until
-    // the child is reaped; otherwise the child is still blocked when the
-    // grace period ends and is killed.
+    // A child that writes to the terminal while it exits must still be able to
+    // exit. The line is hung up when the pane closes, so its writes fail with
+    // `EIO` instead of filling the terminal's buffer and blocking it.
     #[test]
-    fn output_written_while_the_child_exits_is_drained_after_the_close() {
+    fn a_child_writing_while_it_exits_still_exits_after_the_close() {
         let mut pane = Pane::spawn(
             "/bin/sh",
             &[
@@ -580,6 +784,230 @@ mod pane_close_tests {
         let status = pane.close();
 
         assert_eq!(status, Some(ChildExitStatus::Exited(3)));
+    }
+
+    // Closing the pane must hang its terminal up for a process that ignores
+    // `SIGHUP` (`trap '' HUP`, `disown -h`) and still has the terminal open,
+    // which no signal ends: its next read returns end of file and its next
+    // write fails. The job waits on a FIFO until the pane has closed, then
+    // reads the terminal (standard output, which is the terminal's slave: a
+    // background job's standard input is `/dev/null`) and writes only after
+    // that read has returned. The read blocks until the hangup, which can
+    // come later than the pane's close when a concurrently forked child holds
+    // a copy of the master until it execs; a write first could land before the
+    // hangup. The write runs in a subshell: a shell's `printf` builtin writes
+    // through stdio, and macOS's stdio keeps bytes it failed to write in the
+    // buffer (glibc drops them), so in the job's own shell the failed `x` would
+    // be flushed into the report by the next `printf`.
+    #[test]
+    fn closing_a_pane_hangs_up_a_job_that_ignores_sighup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let go = dir.path().join("go");
+        let report = dir.path().join("report");
+        for fifo in [&go, &report] {
+            nix::unistd::mkfifo(fifo, nix::sys::stat::Mode::from_bits_truncate(0o600))
+                .expect("mkfifo");
+        }
+        let script = format!(
+            "( trap '' HUP; printf 'arm''ed\\n'; IFS= read -r _ < '{go}'; \
+               if IFS= read -r _ <&1; then r=line; else r=eof; fi; \
+               if ( printf x ) 2>/dev/null; then w=wrote; else w=failed; fi; \
+               printf '%s %s\\n' \"$r\" \"$w\" > '{report}' ) & \
+             echo job=$!; exec sleep 600",
+            go = go.display(),
+            report = report.display(),
+        );
+        let mut pane = Pane::spawn("/bin/sh", &["-c", &script], None);
+        let mut job = JobGuard::new(pane.wait_for_armed_job());
+
+        let status = pane.close();
+        assert!(status.is_some(), "the child must end when its pane closes");
+
+        let (report_tx, report_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = report_tx.send(std::fs::read_to_string(&report));
+        });
+        std::thread::spawn(move || {
+            let _ = std::fs::write(&go, "go\n");
+        });
+        let Ok(Ok(text)) = report_rx.recv_timeout(DEADLINE) else {
+            panic!("the job never reported what the terminal did after the close");
+        };
+        job.disarm();
+
+        assert_eq!(text, "eof failed\n");
+    }
+
+    // The session leader does not trap `SIGHUP`, so the kernel's hangup on the
+    // line close ends it, and it can be reaped before freminal's own signals
+    // go out. The foreground job, in a process group of its own, then has to
+    // get its `SIGHUP` either from freminal or from the kernel, which signals
+    // the terminal's old foreground group when the session leader exits.
+    // Either way the job's trap runs and reports.
+    //
+    // The report must not depend on signal timing. The `SIGHUP` that reaches
+    // the job's group also ends its `sleep`, and the `SIGCHLD` that follows
+    // can interrupt a blocking `open()` of a FIFO: busybox ash installs its
+    // handlers without `SA_RESTART` and does not retry an interrupted
+    // redirect. So the test opens the FIFO's read end first, the job opens the
+    // write end once, before it reports `armed`, and the trap only writes to
+    // that descriptor. Both signals can run the trap (the second may already
+    // be pending when it starts), so a flag makes it report once. `sleep`
+    // runs without the descriptor, so the report ends when the job does.
+    #[test]
+    fn a_foreground_job_is_hung_up_when_the_session_leader_exits_on_the_kernels_hangup() {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let report = dir.path().join("report");
+        nix::unistd::mkfifo(&report, nix::sys::stat::Mode::from_bits_truncate(0o600))
+            .expect("mkfifo");
+        // Open the read end without waiting for a writer, then make reads
+        // block, so the job's open of the write end never waits.
+        let mut reader = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NONBLOCK)
+            .open(&report)
+            .expect("open the report FIFO");
+        nix::fcntl::fcntl(
+            &reader,
+            nix::fcntl::FcntlArg::F_SETFL(nix::fcntl::OFlag::empty()),
+        )
+        .expect("make the report FIFO blocking");
+        // `set -m` gives the foreground job its own process group and makes it
+        // the terminal's foreground group. The job reports its pid as
+        // `job=<pid>` (a group leader's pid is its group id) once its trap is
+        // installed and its report descriptor is open.
+        let script = format!(
+            "set -m; /bin/sh -c \"exec 3>\\\"{report}\\\"; \
+             onhup() {{ trap '' HUP; [ -n \\\"\\$hupped\\\" ] && return; hupped=1; \
+             printf hup >&3; kill \\$!; exit 0; }}; trap onhup HUP; \
+             printf 'arm''ed job=%s\\\\n' \\$\\$; sleep 600 3>&- & wait \\$!\"; exit 0",
+            report = report.display(),
+        );
+        let mut pane = Pane::spawn("/bin/sh", &["-c", &script], None);
+        let mut job = JobGuard::new(pane.wait_for_armed_job());
+
+        // The job holds the only write end, so the read ends when it exits.
+        let (report_tx, report_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = report_tx.send(reader.read_to_string(&mut text).map(|_| text));
+        });
+        let status = pane.close();
+        assert!(status.is_some(), "the child must end when its pane closes");
+
+        let Ok(Ok(text)) = report_rx.recv_timeout(DEADLINE) else {
+            panic!("the foreground job never ended after the pane closed");
+        };
+        job.disarm();
+
+        assert_eq!(
+            text, "hup",
+            "the foreground job ended without its hangup trap"
+        );
+    }
+
+    // A background job that keeps writing after its child exited must neither
+    // block nor make the reader give up: once the consumer stops receiving
+    // (and has flagged the reader), the reader discards the output, and the
+    // job's writes only fail when the pane closes and the line is hung up.
+    #[test]
+    fn a_job_still_writing_after_its_child_exits_is_hung_up_when_the_pane_closes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let go = dir.path().join("go");
+        let report = dir.path().join("report");
+        let armed = dir.path().join("armed");
+        for fifo in [&go, &report, &armed] {
+            nix::unistd::mkfifo(fifo, nix::sys::stat::Mode::from_bits_truncate(0o600))
+                .expect("mkfifo");
+        }
+        // The child leaves only once the job has written `armed`, so the
+        // job's first line is already in the terminal when the child exits.
+        // Each write to the terminal runs in a subshell, so the `bg` that
+        // finally fails stays in that subshell's stdio buffer (macOS keeps
+        // unwritten bytes there) instead of reaching the report.
+        let script = format!(
+            "( trap '' HUP; printf 'arm''ed\\n'; printf x > '{armed}'; \
+               IFS= read -r _ < '{go}'; \
+               while ( printf bg ) 2>/dev/null; do :; done; \
+               printf 'ended\\n' > '{report}' ) & \
+             echo job=$!; IFS= read -r _ < '{armed}'; exit 0",
+            go = go.display(),
+            armed = armed.display(),
+            report = report.display(),
+        );
+        let mut pane = Pane::spawn("/bin/sh", &["-c", &script], None);
+        let mut job = JobGuard::new(pane.wait_for_armed_job());
+
+        let Pane {
+            result,
+            write_tx,
+            reply_tx,
+            read_rx,
+            ..
+        } = pane;
+        assert_eq!(
+            result.child_exit_rx.recv_timeout(DEADLINE),
+            Ok(ChildExitStatus::Exited(0)),
+            "the child must exit on its own"
+        );
+
+        // What the consumer does when it stops receiving.
+        result.reader_shutdown.store(true, Ordering::Release);
+        drop(read_rx);
+
+        let (report_tx, report_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = report_tx.send(std::fs::read_to_string(&report));
+        });
+        std::thread::spawn(move || {
+            let _ = std::fs::write(&go, "go\n");
+        });
+
+        // The pane closes: the writer wakes the reader and drops the master.
+        drop(write_tx);
+        drop(reply_tx);
+
+        let Ok(Ok(text)) = report_rx.recv_timeout(DEADLINE) else {
+            panic!("the job was never hung up after the pane closed");
+        };
+        job.disarm();
+
+        assert_eq!(text, "ended\n");
+    }
+
+    // The reader thread must end once its pane closes even when a process
+    // that ignores `SIGHUP` still holds the terminal and writes nothing:
+    // waiting for the child to write or for every slave descriptor to close
+    // would never end.
+    #[test]
+    fn the_reader_thread_ends_after_the_close_while_a_job_holds_the_terminal() {
+        let mut pane = Pane::spawn(
+            "/bin/sh",
+            &[
+                "-c",
+                "( trap '' HUP; printf 'arm''ed\\n'; exec sleep 600 ) & echo job=$!; exec sleep 600",
+            ],
+            None,
+        );
+        let _job = JobGuard::new(pane.wait_for_armed_job());
+
+        let (status, output) = pane.close_keeping_output();
+        assert!(status.is_some(), "the child must end when its pane closes");
+
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match output.recv_timeout(left) {
+                Ok(_) => {}
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                    panic!("the reader thread was still running after its pane closed");
+                }
+            }
+        }
     }
 }
 
@@ -769,7 +1197,7 @@ mod hang_up_tests {
             &mut leftovers,
         );
 
-        let outcome = teardown.hang_up(Some(pid), None, DEADLINE);
+        let outcome = teardown.hang_up(Some(pid), None, DEADLINE, || {});
 
         assert_eq!(outcome, HangupOutcome::Exited);
         let (status, hangup) = reaped.recv_timeout(DEADLINE).expect("reaped");
@@ -790,7 +1218,7 @@ mod hang_up_tests {
             &mut leftovers,
         );
 
-        let outcome = teardown.hang_up(Some(pid), None, Duration::from_millis(100));
+        let outcome = teardown.hang_up(Some(pid), None, Duration::from_millis(100), || {});
 
         assert_eq!(outcome, HangupOutcome::Killed);
         let (status, hangup) = reaped.recv_timeout(DEADLINE).expect("reaped");
@@ -811,9 +1239,155 @@ mod hang_up_tests {
         assert_eq!(hangup, Hangup::NotSent);
 
         assert_eq!(
-            teardown.hang_up(Some(pid), None, DEADLINE),
+            teardown.hang_up(Some(pid), None, DEADLINE, || {}),
             HangupOutcome::NotNeeded
         );
+    }
+
+    // The line is closed after the stage is marked and before any signal, and
+    // outside the lock: the closure takes the lock itself, as the reader
+    // thread does when it sees end of file.
+    #[test]
+    fn the_line_is_closed_before_any_signal_and_outside_the_lock() {
+        let mut leftovers = Leftovers::default();
+        let teardown = Arc::new(ChildTeardown::default());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("hup");
+        let script = format!(
+            "trap 'kill $!; touch \"{}\"; exit 3' HUP; echo ready; sleep 60 & wait $!; exit 0",
+            marker.display()
+        );
+        let (pid, reaped) = spawn_ready(&script, false, &teardown, &mut leftovers);
+
+        // On a helper thread, so a `hang_up` that blocks fails the test at the
+        // deadline instead of hanging it.
+        let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+        let closer = Arc::clone(&teardown);
+        let closer_marker = marker.clone();
+        std::thread::spawn(move || {
+            let mut observed = None;
+            let outcome = closer.hang_up(Some(pid), None, DEADLINE, || {
+                closer.output_ended();
+                observed = Some((kill(pid, None).is_ok(), closer_marker.exists()));
+            });
+            let _ = done_tx.send((outcome, observed));
+        });
+        let Ok((outcome, observed)) = done_rx.recv_timeout(DEADLINE * 2) else {
+            panic!("hang_up did not return: the line close must run outside the lock");
+        };
+
+        assert_eq!(outcome, HangupOutcome::Exited);
+        assert_eq!(
+            observed,
+            Some((true, false)),
+            "the child must be alive and unsignalled while the line closes"
+        );
+        let (status, hangup) = reaped.recv_timeout(DEADLINE).expect("reaped");
+        leftovers.disarm();
+        assert_eq!(status.code(), Some(3), "{status:?}");
+        assert!(marker.exists(), "the child must be hung up afterwards");
+        assert_eq!(hangup, Hangup::SentOnClose);
+    }
+
+    // A child that ends while the line closes needs no signal.
+    #[test]
+    fn a_child_reaped_while_the_line_closes_is_not_signalled() {
+        let mut leftovers = Leftovers::default();
+        let teardown = Arc::new(ChildTeardown::default());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("hup");
+        let script = format!(
+            "trap 'touch \"{}\"' HUP; echo ready; while :; do sleep 60 >/dev/null 2>&1 & wait $!; done",
+            marker.display()
+        );
+        // Its own group: the `sleep` outlives the shell the test ends, and the
+        // group is how the test reaches it. The own group is only for cleanup:
+        // the foreground argument is still `None`, so this checks the same
+        // thing as without it.
+        let (pid, reaped) = spawn_ready(&script, true, &teardown, &mut leftovers);
+
+        let mut reap_seen = None;
+        let outcome = teardown.hang_up(Some(pid), None, DEADLINE, || {
+            let _ = kill(pid, Signal::SIGTERM);
+            reap_seen = Some(reaped.recv_timeout(DEADLINE));
+        });
+
+        assert_eq!(outcome, HangupOutcome::Exited);
+        let Some(Ok((status, hangup))) = reap_seen else {
+            panic!("the child was not reaped while the line closed: {reap_seen:?}");
+        };
+        leftovers.disarm();
+        // The orphaned `sleep` is a member of the group, so the group id is
+        // still ours: it cannot have been reused while the `sleep` lives.
+        let _ = killpg(pid, Signal::SIGKILL);
+        assert_eq!(status.signal(), Some(nix::libc::SIGTERM));
+        assert!(!marker.exists(), "no SIGHUP may be sent to a reaped child");
+        assert_eq!(hangup, Hangup::SentOnClose);
+    }
+
+    // A foreground group still gets `SIGHUP` and `SIGCONT` when the child was
+    // reaped while the line closed: a stopped group that is not orphaned would
+    // otherwise stay stopped (macOS sends the old foreground group only
+    // `SIGHUP` when the leader exits). The group's `HUP` trap can run only if
+    // the group received both signals, so its marker proves it.
+    #[test]
+    fn a_stopped_foreground_group_is_continued_and_hung_up_even_if_the_child_is_reaped_first() {
+        use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+
+        let mut leftovers = Leftovers::default();
+        let teardown = Arc::new(ChildTeardown::default());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("hup");
+        let child_script =
+            "echo ready; while :; do sleep 60 >/dev/null 2>&1 & wait $!; done".to_owned();
+        let (child, child_reaped) = spawn_ready(&child_script, true, &teardown, &mut leftovers);
+
+        // The group is a separate process; its own teardown only records its
+        // reap, which is the event the test waits for.
+        let group_teardown = Arc::new(ChildTeardown::default());
+        let group_script = format!(
+            "trap 'touch \"{}\"; exit 0' HUP; echo ready; \
+             while :; do sleep 60 >/dev/null 2>&1 & wait $!; done",
+            marker.display()
+        );
+        let (group, group_reaped) =
+            spawn_ready(&group_script, true, &group_teardown, &mut leftovers);
+
+        killpg(group, Signal::SIGSTOP).expect("stop the group");
+        // The stop is reported to a `WUNTRACED` wait, which the watcher's plain
+        // wait neither takes nor hides.
+        let (stopped_tx, stopped_rx) = crossbeam_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = stopped_tx.send(waitpid(group, Some(WaitPidFlag::WUNTRACED)));
+        });
+        assert!(
+            matches!(
+                stopped_rx.recv_timeout(DEADLINE),
+                Ok(Ok(WaitStatus::Stopped(..)))
+            ),
+            "the group must be stopped before the pane closes"
+        );
+
+        let mut child_seen = None;
+        let outcome = teardown.hang_up(Some(child), Some(group), DEADLINE, || {
+            let _ = kill(child, Signal::SIGTERM);
+            child_seen = Some(child_reaped.recv_timeout(DEADLINE));
+        });
+
+        assert_eq!(outcome, HangupOutcome::Exited);
+        assert!(
+            matches!(child_seen, Some(Ok(_))),
+            "the child was not reaped while the line closed: {child_seen:?}"
+        );
+        let Ok((_, _)) = group_reaped.recv_timeout(DEADLINE) else {
+            panic!("the stopped group never ran its hangup trap");
+        };
+        assert!(marker.exists(), "the group's hangup trap must have run");
+        leftovers.disarm();
+        // Orphaned `sleep` processes keep both group ids alive, so the ids
+        // cannot have been reused.
+        let _ = killpg(group, Signal::SIGKILL);
+        let _ = killpg(child, Signal::SIGKILL);
     }
 
     // The watcher reaps under the teardown lock, so while a pane closing
@@ -823,6 +1397,7 @@ mod hang_up_tests {
     #[cfg(any(
         target_os = "android",
         target_os = "freebsd",
+        target_os = "macos",
         all(target_os = "linux", not(target_env = "uclibc"))
     ))]
     #[test]
@@ -878,6 +1453,47 @@ mod hang_up_tests {
         );
     }
 
+    // The kqueue wait must also see a child that exited before it started
+    // watching (kevent refuses to attach to the zombie and answers `ESRCH`),
+    // and must leave it a zombie. A wait that hung here would leave the
+    // watcher never reporting the exit. macOS only: the other platforms wait
+    // with `waitid`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_child_that_exited_before_the_wait_is_still_seen_and_left_a_zombie() {
+        let mut leftovers = Leftovers::default();
+        let Ok(mut child) = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+        else {
+            panic!("failed to spawn /bin/sh");
+        };
+        let raw = child.id();
+        let pid = pid_of(raw);
+        leftovers.pids.push(pid);
+
+        let (tx, rx) = crossbeam_channel::bounded(2);
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let _ = tx.send(super::wait_for_exit_without_reaping(Some(raw)));
+            }
+        });
+        for _ in 0..2 {
+            assert_eq!(rx.recv_timeout(DEADLINE), Ok(true), "the exit is seen");
+        }
+        assert_eq!(kill(pid, None), Ok(()), "the child must still be a zombie");
+
+        assert!(child.wait().is_ok_and(|status| status.success()));
+        leftovers.pids.clear();
+        assert_eq!(
+            kill(pid, None),
+            Err(nix::errno::Errno::ESRCH),
+            "the pid is released once the child is reaped"
+        );
+    }
+
     // A stopped foreground group must be continued as well as hung up: a
     // process with a `SIGHUP` handler only runs it once it is continued, so
     // without `SIGCONT` the signal would wait for the grace period to run out.
@@ -917,7 +1533,7 @@ mod hang_up_tests {
 
         // No child of its own: only the foreground group is signalled, and
         // nothing is killed after the grace period.
-        let outcome = teardown.hang_up(None, Some(group), DEADLINE);
+        let outcome = teardown.hang_up(None, Some(group), DEADLINE, || {});
 
         assert_eq!(outcome, HangupOutcome::Exited);
         let (status, hangup) = reaped.recv_timeout(DEADLINE).expect("reaped");
@@ -1009,8 +1625,9 @@ mod hang_up_tests {
         });
 
         let closer = Arc::clone(&teardown);
-        let closing =
-            std::thread::spawn(move || closer.hang_up(Some(child_pid), Some(foreground), DEADLINE));
+        let closing = std::thread::spawn(move || {
+            closer.hang_up(Some(child_pid), Some(foreground), DEADLINE, || {})
+        });
 
         // A child still running halfway through the grace period has failed;
         // record the processes now, before the grace period's `SIGKILL`

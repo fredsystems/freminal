@@ -10,6 +10,8 @@ use std::{collections::HashMap, io::Write, path::Path, path::PathBuf};
 
 use super::child_exit_status::ChildExitStatus;
 use super::pane_teardown::{ChildTeardown, log_child_exit};
+#[cfg(unix)]
+use super::reader_wake::{ReaderOwner, ReaderStop, ReaderWake, Readiness, reader_wake};
 use super::shell_features::{SudoTerminfo, apply_shell_features_env};
 use super::spawn_failure::{ProbeContext, SpawnFailure, SpawnedProgramKind, from_spawn_error};
 use super::term_program_env::TermProgramEnv;
@@ -442,8 +444,71 @@ pub struct RunTerminalResult {
 enum ReaderDelivery {
     /// Hand each read to the PTY consumer thread.
     Forwarding,
-    /// The pane closed: discard each read until the child has been reaped.
+    /// The pane closed: discard each read until the reader is woken (or, when
+    /// it cannot be woken, until the child has been reaped).
     Draining,
+}
+
+/// How the PTY reader thread waits for output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReaderWait {
+    /// Wait for output or for the pane's close, so the reader can let go of
+    /// its master descriptor when the pane closes (see `reader_wake`).
+    #[cfg(unix)]
+    Wakeable,
+    /// Block in `read()`: the reader cannot wait for the close, so it ends
+    /// only with the output (or, after the pane closes, with the child).
+    Blocking,
+}
+
+/// What the reader does after waiting for output.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReaderStep {
+    /// Read the output.
+    Read,
+    /// The pane closed: stop reading and end the thread.
+    Stop,
+}
+
+/// Choose how a reader waits: wakeable when its descriptor can be waited on.
+/// Otherwise it tells the writer thread not to wait for it.
+#[cfg(unix)]
+fn initial_reader_wait(wake: &ReaderWake, reader: &dyn portable_pty::PtyReader) -> ReaderWait {
+    if reader.wait_fd().is_some() {
+        ReaderWait::Wakeable
+    } else {
+        warn!("PTY reader has no descriptor to wait on; falling back to blocking reads");
+        wake.report_unwakeable();
+        ReaderWait::Blocking
+    }
+}
+
+/// Wait until the reader should read, or stop. In [`ReaderWait::Blocking`]
+/// mode there is nothing to wait for: the read itself blocks. A failed wait
+/// switches the reader to blocking reads for the rest of the pane.
+#[cfg(unix)]
+fn await_output(
+    wake: &ReaderWake,
+    reader: &dyn portable_pty::PtyReader,
+    wait: &mut ReaderWait,
+) -> ReaderStep {
+    if *wait == ReaderWait::Blocking {
+        return ReaderStep::Read;
+    }
+    let readiness = reader
+        .wait_fd()
+        .map_or(Readiness::Unwakeable, |fd| wake.wait(fd));
+    match readiness {
+        Readiness::Output => ReaderStep::Read,
+        Readiness::Woken => ReaderStep::Stop,
+        Readiness::Unwakeable => {
+            warn!("PTY reader cannot wait for its pane's close; falling back to blocking reads");
+            wake.report_unwakeable();
+            *wait = ReaderWait::Blocking;
+            ReaderStep::Read
+        }
+    }
 }
 
 /// How the PTY reader thread should treat a failed `send` of PTY output.
@@ -692,27 +757,49 @@ fn process_pty_write(
     }
 }
 
-/// The pane closed: hang its child up if it is still running, and kill it if
-/// it outlives the grace period (see `pane_teardown`).  Runs on the PTY writer
-/// thread, which still holds the master, so the foreground process group can
-/// be read from it.
+/// The pane closed: close the line (wake the reader so it lets go of its copy
+/// of the master, then drop the master, which hangs the line up), then hang
+/// the child up if it is still running, and kill it if it outlives the grace
+/// period (see `pane_teardown`).  Runs on the PTY writer thread, which owns
+/// the master, so the foreground process group is read from it before it is
+/// dropped.
 #[cfg(unix)]
-fn end_child_on_close(teardown: &ChildTeardown, master: &dyn MasterPty, child_pid: Option<u32>) {
+fn end_child_on_close(
+    teardown: &ChildTeardown,
+    master: Box<dyn MasterPty + Send>,
+    stop: ReaderStop,
+    child_pid: Option<u32>,
+) {
     use nix::unistd::Pid;
 
     let child = child_pid
         .and_then(|pid| i32::try_from(pid).ok())
         .map(Pid::from_raw);
     let foreground = master.process_group_leader().map(Pid::from_raw);
-    let _ = teardown.hang_up(child, foreground, super::pane_teardown::HANGUP_GRACE);
+    let _ = teardown.hang_up(
+        child,
+        foreground,
+        super::pane_teardown::HANGUP_GRACE,
+        move || {
+            // The reader holds a copy of the master: let it go first, so the
+            // drop below is the last close and the kernel hangs the line up.
+            stop.stop();
+            drop(master);
+        },
+    );
 }
 
-/// The pane closed: dropping the master closes the pseudoconsole, which ends
-/// the processes attached to it, so this only records that freminal ended the
-/// child.
+/// The pane closed: records that freminal ended the child, then drops the
+/// master, which closes the pseudoconsole and ends the processes attached to
+/// it.
 #[cfg(not(unix))]
-fn end_child_on_close(teardown: &ChildTeardown, _master: &dyn MasterPty, _child_pid: Option<u32>) {
+fn end_child_on_close(
+    teardown: &ChildTeardown,
+    master: Box<dyn MasterPty + Send>,
+    _child_pid: Option<u32>,
+) {
     teardown.pane_closed();
+    drop(master);
 }
 
 /// Configuration for spawning a PTY child process.
@@ -1167,10 +1254,15 @@ pub fn run_terminal(
     // after each read burst — see the `echo_off` handling below. This clone
     // is an independent fd referring to the same pty, so `get_termios()` on
     // it reports the same flags the master would.
-    let mut reader = pair
+    let reader = pair
         .master
         .try_clone_reader_termios()
         .map_err(|e| PtyInitError::Spawn(e.to_string()))?;
+
+    // How the writer thread wakes the reader when the pane closes, so the
+    // reader lets go of its copy of the master (see `reader_wake`).
+    #[cfg(unix)]
+    let (wake, stop) = reader_wake()?;
 
     // Shared atomic flag updated by the reader thread after each read burst.
     // The PTY consumer thread reads this via `FreminalPtyInputOutput::is_echo_off()`
@@ -1202,6 +1294,19 @@ pub fn run_terminal(
         .spawn(move || {
             let buf = &mut [0u8; 4096];
             let mut delivery = ReaderDelivery::Forwarding;
+            // One owner for the reader and its wake half: however this thread
+            // ends, the reader's descriptor is released before the wake half,
+            // so it is gone by the time the writer thread's `stop` returns.
+            #[cfg(not(unix))]
+            let mut reader = reader;
+            #[cfg(unix)]
+            let mut owner = ReaderOwner::new(reader, wake);
+            #[cfg(unix)]
+            let (reader, wake) = owner.parts();
+            #[cfg(unix)]
+            let mut wait = initial_reader_wait(wake, &**reader);
+            #[cfg(not(unix))]
+            let wait = ReaderWait::Blocking;
 
             // Consume the output from the child.
             //
@@ -1213,14 +1318,30 @@ pub fn run_terminal(
             // Calling `process::exit()` from a worker thread is dangerous: it
             // runs C exit handlers (`__eglFini`, etc.) while the GUI main thread
             // may be mid-`eglSwapBuffers`, causing heap corruption → SIGSEGV.
-            while let Ok(amount_read) = reader.read(buf) {
+            loop {
+                // On Unix the reader waits for output or for its pane to
+                // close. On the close the thread ends and `owner` lets go of
+                // its copy of the master before its wake half, so the writer
+                // thread's drop of the master is the last close and hangs the
+                // line up. The output did not end, so the teardown is not told
+                // it did.
+                #[cfg(unix)]
+                if await_output(wake, &**reader, &mut wait) == ReaderStep::Stop {
+                    debug!("PTY reader woken by its pane's close; reader thread exiting");
+                    return;
+                }
+                let Ok(amount_read) = reader.read(buf) else {
+                    // A read error ends the output just as end of file does.
+                    teardown_reader.output_ended();
+                    return;
+                };
                 if amount_read == 0 {
                     info!("PTY closed (read returned 0 bytes); reader thread exiting");
                     teardown_reader.output_ended();
                     return;
                 }
                 if delivery == ReaderDelivery::Draining {
-                    if teardown_reader.child_reaped() {
+                    if wait == ReaderWait::Blocking && teardown_reader.child_reaped() {
                         return;
                     }
                     continue;
@@ -1268,16 +1389,22 @@ pub fn run_terminal(
                     match classify_reader_send_failure(signalled) {
                         ReaderSendFailure::ExpectedShutdown => {
                             // The pane closed. Keep reading, and discarding,
-                            // until the child is reaped: a child blocked
-                            // writing to a full terminal, or (on macOS) a
-                            // session leader whose exit waits for its output
-                            // to be read, could otherwise not exit before
-                            // the hang-up's grace period ran out.
-                            if teardown_reader.child_reaped() {
-                                debug!("PTY read channel closed during shutdown; reader thread exiting");
+                            // until the reader is woken: a job still writing
+                            // to the terminal must not block, and the wake
+                            // is the pane's close. A reader that cannot be
+                            // woken keeps discarding until the child is
+                            // reaped instead: a child blocked writing to a
+                            // full terminal, or (on macOS) a session leader
+                            // whose exit waits for its output to be read,
+                            // could otherwise not exit before the hang-up's
+                            // grace period ran out.
+                            if wait == ReaderWait::Blocking && teardown_reader.child_reaped() {
+                                debug!(
+                                    "PTY read channel closed during shutdown; reader thread exiting"
+                                );
                                 return;
                             }
-                            debug!("PTY read channel closed during shutdown; draining until the child exits");
+                            debug!("PTY read channel closed during shutdown; discarding output");
                             delivery = ReaderDelivery::Draining;
                         }
                         ReaderSendFailure::Anomalous => {
@@ -1287,8 +1414,6 @@ pub fn run_terminal(
                     }
                 }
             }
-            // A read error ends the output just as end of file does.
-            teardown_reader.output_ended();
         })
         .map_err(|e| PtyInitError::Spawn(format!("spawn pty-read thread: {e}")))?;
 
@@ -1312,7 +1437,7 @@ pub fn run_terminal(
                             run_writer_loop(&write_rx, &replies, |msg| {
                                 process_pty_write(&mut discard, &*pair.master, msg, &mut failures);
                             });
-                            end_child_on_close(&teardown, &*pair.master, child_pid);
+                            end_child_on_close(&teardown, pair.master, stop, child_pid);
                         }
                         return;
                     }
@@ -1337,7 +1462,10 @@ pub fn run_terminal(
                 // writer writes nothing into the terminal, so a line the user
                 // was still typing is never completed and run.
                 drop(writer);
-                end_child_on_close(&teardown, &*pair.master, child_pid);
+                #[cfg(unix)]
+                end_child_on_close(&teardown, pair.master, stop, child_pid);
+                #[cfg(not(unix))]
+                end_child_on_close(&teardown, pair.master, child_pid);
             })
             .map_err(|e| PtyInitError::Spawn(format!("spawn pty-write thread: {e}")))?;
     }
