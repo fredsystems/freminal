@@ -60,6 +60,7 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("scroll_up", "ScrollUp"),
     ("tabs_and_tab_stops", "TabForward"),
     ("text", "Text"),
+    ("unscroll_after_region_saves_to_scrollback", "Unscroll"),
 ];
 
 fn family(op: &Op) -> String {
@@ -140,8 +141,8 @@ fn the_seeds_reach_every_operation_family() {
         let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
         seen.extend(decode_input(&bytes).ops.iter().map(family));
     }
-    // 39 families: `Block` is one of them whichever of its three tags makes it.
-    assert_eq!(seen.len(), 39, "{seen:?}");
+    // 40 families: `Block` is one of them whichever of its three tags makes it.
+    assert_eq!(seen.len(), 40, "{seen:?}");
 }
 
 /// What every committed input decodes to, one line each. A change to how
