@@ -2348,10 +2348,49 @@ than one character. Verification: `cargo xtask changelog check`.
 
 #### 203.6 — Reviews and full gates
 
+Reviews done 2026-12-22 (findings and dispositions under "Review findings (Task 203)"); the
+fixes are 203.7.
+
 A spec/behaviour review and an adversarial review (reviewer sub-agents) over the branch
 diff; every finding fixed or recorded as `203.C<n>`. Gates: `cargo xtask test`, clippy, fmt,
 machete, `cargo deny check`, `check-windows`, `check-macos`, `check-docs`, `lint-markdown`,
 `changelog check`, `vt check`, `nix build .#freminal`.
+
+#### 203.7 — Review fixes
+
+Done (`8341d8e2`).
+
+Scope: `freminal/src/gui/terminal/input.rs`, `freminal/src/gui/view_state.rs`,
+`changelog.d/triple-click-line-selection.toml`. What: a single-click drag that keeps a
+selection ends the click sequence (`finalize_selection_drag`), so a quick click near the
+drag's start dismisses it as before; word and line presses set the shape to linear (203.C2);
+accurate cycle documentation; one click per drive in the multi-click tests; real-fold tests;
+the handler re-implementations in `view_state.rs` replaced by handler-level tests (203.C3);
+the changelog says "wider than one cell". Each new behaviour test failed with its fix
+reverted.
+
+### Review findings (Task 203)
+
+Spec/behaviour review (S) and adversarial review (A), 2026-12-22, over `e9b13402..1b2015e0`:
+
+- **A-R1 / S-R3 — a quick click after a short drag replaced it with a word.** Fixed in 203.7:
+  a kept single-click drag ends the sequence (xterm counts from the release and would select
+  the word; freminal keeps its own dismiss rule here, as on `e9b13402`).
+- **A-R2 / S-R4 — Block shape carried into word and line selections.** Fixed in 203.7 (203.C2).
+- **A-R3 — other actions between clicks do not break a sequence.** Accepted as xterm does;
+  documented in the press handler (203.7).
+- **A-R4 — sequences in one drive relied on the wall clock.** Fixed in 203.7.
+- **A-R5 / S-R9 — the fourth-click test fails on `e9b13402` at its fixture.** Accepted: the
+  defect prevents reaching the state; the cycle is pinned by the `register_click` tests.
+- **S-R1 — fifth and sixth quick clicks differ from xterm and kitty.** Within R203.2 (which
+  rules the fourth); the shift by one follows from R203.1's dismissal. Documented on
+  `register_click` (203.7).
+- **S-R2 — stale "capped" doc on `click_count`.** Fixed in 203.7.
+- **S-R5 — view-state tests re-implement the handler.** Fixed in 203.7 (203.C3).
+- **S-R6 — fold tests had no real fold.** Fixed in 203.7.
+- **S-R7 — wrapped-row test checked twice.** Fixed in 203.7.
+- **S-R8 — changelog understated the fix.** Fixed in 203.7.
+- **S-R10 — the dismissal's `click_count = 0` and the drag arm.** Commented in 203.7.
 
 ### Cleanup entries (Task 203)
 
@@ -2361,6 +2400,16 @@ machete, `cargo deny check`, `check-windows`, `check-macos`, `check-docs`, `lint
   `PointerMoved` selection update in `input.rs`. Approach: use `snap_y`. Verification: a
   handler test with `window_extra_rows > 0`. Scheduling: this task, subtask 203.4. Fixed in
   `98e684a5`.
+- **203.C2 — A block selection's shape survives into a word or line selection.** Surface: both
+  Task 203 reviews. Impact: after an Alt+drag, a double or triple click selected a rectangle.
+  Pre-existing; reachable once the third click is counted. Scope: the count 2 and 3 press
+  branches in `input.rs`. Approach: set the shape to linear there. Verification: two handler
+  tests that fail without it. Scheduling: this task, 203.7; fixed in `8341d8e2`.
+- **203.C3 — View-state tests re-implement the press handler.** Surface: Task 203 spec review.
+  Impact: they set the selection by hand and hid 104.C33. Scope: `view_state.rs` tests.
+  Approach: delete them and the `release_end_col` mirror; add handler-level replacements for
+  word selection, word and line release, and upward word and line drags. Verification: the
+  replacements pass through `write_input_to_terminal`. Scheduling: this task, 203.7; fixed in `8341d8e2`.
 
 ---
 
