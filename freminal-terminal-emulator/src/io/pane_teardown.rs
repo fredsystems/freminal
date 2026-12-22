@@ -706,6 +706,72 @@ mod pane_close_tests {
         assert_eq!(text, "failed eof\n");
     }
 
+    // A background job that keeps writing after its child exited must neither
+    // block nor make the reader give up: once the consumer stops receiving
+    // (and has flagged the reader), the reader discards the output, and the
+    // job's writes only fail when the pane closes and the line is hung up.
+    #[test]
+    fn a_job_still_writing_after_its_child_exits_is_hung_up_when_the_pane_closes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let go = dir.path().join("go");
+        let report = dir.path().join("report");
+        let armed = dir.path().join("armed");
+        for fifo in [&go, &report, &armed] {
+            nix::unistd::mkfifo(fifo, nix::sys::stat::Mode::from_bits_truncate(0o600))
+                .expect("mkfifo");
+        }
+        // The child leaves only once the job has written `armed`, so the
+        // job's first line is already in the terminal when the child exits.
+        let script = format!(
+            "( trap '' HUP; printf 'arm''ed\\n'; printf x > '{armed}'; \
+               IFS= read -r _ < '{go}'; \
+               while printf bg 2>/dev/null; do :; done; \
+               printf 'ended\\n' > '{report}' ) & \
+             echo job=$!; IFS= read -r _ < '{armed}'; exit 0",
+            go = go.display(),
+            armed = armed.display(),
+            report = report.display(),
+        );
+        let mut pane = Pane::spawn("/bin/sh", &["-c", &script], None);
+        let mut job = JobGuard::new(pane.wait_for_armed_job());
+
+        let Pane {
+            result,
+            write_tx,
+            reply_tx,
+            read_rx,
+            ..
+        } = pane;
+        assert_eq!(
+            result.child_exit_rx.recv_timeout(DEADLINE),
+            Ok(ChildExitStatus::Exited(0)),
+            "the child must exit on its own"
+        );
+
+        // What the consumer does when it stops receiving.
+        result.reader_shutdown.store(true, Ordering::Release);
+        drop(read_rx);
+
+        let (report_tx, report_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = report_tx.send(std::fs::read_to_string(&report));
+        });
+        std::thread::spawn(move || {
+            let _ = std::fs::write(&go, "go\n");
+        });
+
+        // The pane closes: the writer wakes the reader and drops the master.
+        drop(write_tx);
+        drop(reply_tx);
+
+        let Ok(Ok(text)) = report_rx.recv_timeout(DEADLINE) else {
+            panic!("the job was never hung up after the pane closed");
+        };
+        job.disarm();
+
+        assert_eq!(text, "ended\n");
+    }
+
     // The reader thread must end once its pane closes even when a process
     // that ignores `SIGHUP` still holds the terminal and writes nothing:
     // waiting for the child to write or for every slave descriptor to close

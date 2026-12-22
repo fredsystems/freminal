@@ -2658,6 +2658,10 @@ fn spawn_pty_consumer_thread(
                                 finish_before_pane_ends(&mut emulator);
                                 match exit_policy {
                                     PaneExitPolicy::Close => {
+                                        // The read receiver is about to drop: tell the reader
+                                        // its failed sends are expected, so it discards a
+                                        // background job's output until the pane closes.
+                                        reader_shutdown.store(true, Ordering::Release);
                                         info!("PTY read channel closed; signaling tab death");
                                         post_event(&mut emulator, &window_cmd_tx, &arc_swap, &repaint_handle, RepaintRequest::Requested);
                                         let _ = pty_dead_tx.send(PaneDeath::Closed);
@@ -2667,6 +2671,10 @@ fn spawn_pty_consumer_thread(
                                         return;
                                     }
                                     PaneExitPolicy::Hold => {
+                                        // The read receiver is about to drop: tell the reader
+                                        // its failed sends are expected, so it discards a
+                                        // background job's output until the pane closes.
+                                        reader_shutdown.store(true, Ordering::Release);
                                         // A child that closed its end of the
                                         // PTY but keeps running shows as
                                         // `[process exited]` once the bounded
@@ -2709,6 +2717,10 @@ fn spawn_pty_consumer_thread(
 
                             match exit_policy {
                                 PaneExitPolicy::Close => {
+                                    // The read receiver is about to drop: tell the reader
+                                    // its failed sends are expected, so it discards a
+                                    // background job's output until the pane closes.
+                                    reader_shutdown.store(true, Ordering::Release);
                                     info!("PTY drain complete; signaling tab death");
                                     post_event(&mut emulator, &window_cmd_tx, &arc_swap, &repaint_handle, RepaintRequest::Requested);
                                     let _ = pty_dead_tx.send(PaneDeath::Closed);
@@ -2718,6 +2730,10 @@ fn spawn_pty_consumer_thread(
                                     return;
                                 }
                                 PaneExitPolicy::Hold => {
+                                    // The read receiver is about to drop: tell the reader
+                                    // its failed sends are expected, so it discards a
+                                    // background job's output until the pane closes.
+                                    reader_shutdown.store(true, Ordering::Release);
                                     info!("PTY drain complete; holding the pane");
                                     hold_pane(
                                         &mut emulator,
@@ -4000,6 +4016,7 @@ mod tests {
         pty_dead_rx: Receiver<PaneDeath>,
         write_rx: Receiver<PtyWrite>,
         visibility: PaneVisibilityHandle,
+        reader_shutdown: Arc<AtomicBool>,
     }
 
     /// Start a headless consumer thread with a fake child-exit channel.
@@ -4015,6 +4032,7 @@ mod tests {
         let (child_exit_tx, child_exit_rx) = crossbeam_channel::bounded::<ChildExitStatus>(1);
         let arc_swap = Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty()));
         let visibility = PaneVisibilityHandle::default();
+        let reader_shutdown = Arc::new(AtomicBool::new(false));
 
         spawn_pty_consumer_thread(
             terminal,
@@ -4031,7 +4049,7 @@ mod tests {
             7,
             exit_policy,
             command_event_tx,
-            Arc::new(AtomicBool::new(false)),
+            Arc::clone(&reader_shutdown),
             Arc::new(AtomicBool::new(false)),
             WindowCommandBudget::default(),
             visibility.clone(),
@@ -4045,7 +4063,60 @@ mod tests {
             pty_dead_rx,
             write_rx,
             visibility,
+            reader_shutdown,
         }
+    }
+
+    /// Wait for the pane's death signal, then check the consumer flagged the
+    /// reader before it stopped receiving.
+    fn assert_death_flagged(h: &ExitHarness, expected: PaneDeath) {
+        assert_eq!(h.pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(expected));
+        assert!(
+            h.reader_shutdown.load(Ordering::Acquire),
+            "the consumer stopped receiving without flagging the reader"
+        );
+    }
+
+    #[test]
+    fn a_child_exit_with_close_flags_the_reader_shutdown() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
+        assert_death_flagged(&h, PaneDeath::Closed);
+    }
+
+    #[test]
+    fn a_child_exit_with_hold_flags_the_reader_shutdown() {
+        let h = exit_harness(PaneExitPolicy::Hold);
+        h.child_exit_tx.send(ChildExitStatus::Exited(0)).unwrap();
+        assert_death_flagged(&h, PaneDeath::Held);
+    }
+
+    #[test]
+    fn the_read_channel_closing_with_close_flags_the_reader_shutdown() {
+        let h = exit_harness(PaneExitPolicy::Close);
+        let ExitHarness {
+            pty_read_tx,
+            pty_dead_rx,
+            reader_shutdown,
+            ..
+        } = h;
+        drop(pty_read_tx);
+        assert_eq!(pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Closed));
+        assert!(reader_shutdown.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn the_read_channel_closing_with_hold_flags_the_reader_shutdown() {
+        let h = exit_harness(PaneExitPolicy::Hold);
+        let ExitHarness {
+            pty_read_tx,
+            pty_dead_rx,
+            reader_shutdown,
+            ..
+        } = h;
+        drop(pty_read_tx);
+        assert_eq!(pty_dead_rx.recv_timeout(EXIT_WAIT), Ok(PaneDeath::Held));
+        assert!(reader_shutdown.load(Ordering::Acquire));
     }
 
     fn pty_read(text: &str) -> PtyRead {

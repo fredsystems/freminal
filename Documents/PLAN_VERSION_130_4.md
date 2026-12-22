@@ -960,6 +960,12 @@ Prohibitions: no change to the consumer's other branches or to the reader.
 
 Stop: report and await review.
 
+Done (2026-12-21). All four exit arms store the flag. The four harness tests failed before the
+change and pass after it. The real-PTY test needed a third FIFO, so that the child exits only
+after the job has written `armed`: the child could otherwise exit before the job's first line
+reached the reader. With it, 60 runs and then 10 were clean, and it passes in
+`nix build .#freminal`. 199.C1 is fixed here.
+
 #### 199.6 — macOS waits for the child's exit without reaping it (197.C3)
 
 Scope: `freminal-terminal-emulator/src/io/pane_teardown.rs`
@@ -1036,7 +1042,7 @@ Stop: report and await review.
   *Impact:* an `error!` "Failed to send data to terminal" when a background job writes after
   the child exits. The reader then stops reading, and the job blocks once the buffer fills,
   until the pane closes. *Fix:* 199.5, per Q199.4. *Verification:* the `Hold` harness test in
-  199.5. *Scheduled:* this task, 199.5.
+  199.5. *Scheduled:* this task, 199.5. *Done:* fixed in 199.5.
 
 ---
 
