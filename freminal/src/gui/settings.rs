@@ -3510,6 +3510,104 @@ fn show_theme_preview(ui: &mut Ui, theme: &themes::ThemePalette) {
 mod tests {
     use super::*;
 
+    /// The raw text of the string literal that starts right after its opening
+    /// quote in `after_quote`, and what follows its closing quote.
+    fn string_literal(after_quote: &str) -> Option<(&str, &str)> {
+        let mut escaped = false;
+        for (at, character) in after_quote.char_indices() {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                return Some((&after_quote[..at], &after_quote[at + 1..]));
+            }
+        }
+        None
+    }
+
+    /// The string literals `source` uses as a section title: the argument of a
+    /// `.heading(` call, or the text of a `RichText::new(` that is then made
+    /// `.strong()`.
+    fn literal_section_titles(source: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for (call, needs_strong) in [(".heading(", false), ("RichText::new(", true)] {
+            let mut rest = source;
+            while let Some(at) = rest.find(call) {
+                rest = &rest[at + call.len()..];
+                let Some(arguments) = rest.trim_start().strip_prefix('"') else {
+                    continue;
+                };
+                let Some((literal, after)) = string_literal(arguments) else {
+                    continue;
+                };
+                if needs_strong {
+                    let tail = after.trim_start();
+                    let strong = tail
+                        .strip_prefix(',')
+                        .unwrap_or(tail)
+                        .trim_start()
+                        .strip_prefix(')')
+                        .is_some_and(|tail| tail.trim_start().starts_with(".strong()"));
+                    if !strong {
+                        continue;
+                    }
+                }
+                found.push(literal.to_owned());
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_title_scanner_finds_literal_headings_and_strong_labels_only() {
+        let source = r#"
+            ui.heading("Literal");
+            ui.heading(
+                "Wrapped \" quote",
+            );
+            ui.heading(SettingsGroup::PasteGuard.label());
+            ui.heading(format!("Recording: {}", name));
+            ui.label(egui::RichText::new("Bold").strong());
+            ui.label(egui::RichText::new(
+                "Wrapped bold",
+            )
+            .strong());
+            ui.label(egui::RichText::new("Plain").weak());
+            ui.label(egui::RichText::new(group.label()).strong());
+        "#;
+
+        assert_eq!(
+            literal_section_titles(source),
+            ["Literal", r#"Wrapped \" quote"#, "Bold", "Wrapped bold"]
+        );
+    }
+
+    /// The headings in the Settings tabs are the labels of `SettingsGroup`, so
+    /// the configuration reference, which names the same headings, cannot
+    /// drift from the window. A literal title would not be checked against it.
+    #[test]
+    fn settings_tabs_draw_their_section_titles_from_settings_group() {
+        let source = include_str!("settings.rs");
+        let production = source
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap_or_default();
+
+        // The window's own title is the one literal heading; the dialogs for
+        // recording and assigning a shortcut build theirs with `format!`.
+        let unexpected: Vec<String> = literal_section_titles(production)
+            .into_iter()
+            .filter(|title| title != "Settings")
+            .collect();
+
+        assert!(
+            unexpected.is_empty(),
+            "headings in Settings tabs must come from `SettingsGroup`, so the configuration \
+             reference stays correct; these are string literals: {unexpected:?}"
+        );
+    }
+
     #[test]
     fn modal_starts_closed() {
         let modal = SettingsModal::new(None);

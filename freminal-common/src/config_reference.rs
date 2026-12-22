@@ -484,12 +484,6 @@ pub const OPTION_REFERENCES: &[OptionReference] = &[
     row("onboarding.first_run_complete", NOT_SHOWN, V0_8_0),
 ];
 
-/// Look up the reference row for a dotted `section.key` option path.
-#[must_use]
-pub fn option_reference(key: &str) -> Option<&'static OptionReference> {
-    OPTION_REFERENCES.iter().find(|row| row.key == key)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,7 +611,11 @@ mod tests {
         for row in OPTION_REFERENCES {
             assert!(seen.insert(row.key), "duplicate key {}", row.key);
             let parts: Vec<&str> = row.key.split('.').collect();
-            assert_eq!(parts.len(), 2, "{} is not section.key", row.key);
+            assert!(
+                parts.len() >= 2,
+                "{} is not section.key (or section.table.key for a nested table)",
+                row.key
+            );
             for part in parts {
                 assert!(!part.is_empty(), "{} has an empty part", row.key);
                 assert!(
@@ -648,21 +646,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn option_reference_lookup() {
-        let found = option_reference("font.size");
-        assert_eq!(
-            found.map(|row| row.since),
-            Some(ReleaseVersion::new(0, 1, 0))
-        );
-        assert_eq!(
-            option_reference("logging.write_to_file").map(|row| row.settings),
-            Some(SettingsControl::NotShown)
-        );
-        assert!(option_reference("font.nonexistent").is_none());
-        assert!(option_reference("").is_none());
     }
 
     #[test]

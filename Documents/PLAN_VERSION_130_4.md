@@ -3116,13 +3116,65 @@ to R209.4 are ruled.
 - **209.4 — Durable documents (IMPLEMENTATION, docs only).**
   - Scope: the Task 19 section of `DESIGN_DECISIONS.md`.
   - Contract: record where the reference data lives, and why the schema version moved to 2.
-  - Skills are maintainer-owned (R209.1), so the skill updates this task's goal names are
-    209.C2, written as proposed text rather than edited here.
+  - Skills are maintainer-owned (orchestrator, with the 2026-12-22 rulings). So the skill
+    updates this task's goal names are 209.C2, written as proposed text rather than edited
+    here.
   - Stop condition: `cargo xtask lint-markdown` is green.
   - **Done (2026-12-22).** The Task 19 section of `DESIGN_DECISIONS.md` gains the reference-data
     paragraph.
 
 **Changelog.** No freminal behaviour changes, so the PR takes `no-changelog` (ruled).
+
+**Reviews (2026-12-22).** Two reviews ran: a correctness review (C) and an adversarial review
+(A). Neither found a blocking defect. Each finding and its disposition:
+
+- **A1 — Pin the release counts.** A new option copied with an old `since` passed every check.
+  - Fixed: a test pins how many options each past release introduced.
+- **A2, A3 and C9 — Wrong Settings locations or a leak could pass the tests.**
+  - A2: a new literal heading, or a moved control, published a wrong location silently.
+  - A3: the leak test could not catch Debug-formatted values.
+  - C9: the leak test's `.rs` and `::` patterns were fragile.
+  - Fixed:
+    - A test fails on a literal heading in `settings.rs`.
+    - A structural test requires every tab, group, Home Manager path and `since` value to
+      take its known form.
+    - The leak patterns are precise.
+    - A moved control still needs its row updated by hand. R209.2 accepted that, and 209.C2's
+      proposed skill text says so.
+- **A4 and C7 — Merge order.** The website must accept schema version 2 before this merges.
+  - Fixed: `DESIGN_DECISIONS.md` now states the order as a rule.
+  - The merge order itself is the orchestrator's.
+- **A5 — Nested-table keys.** Three checks contradicted each other on `section.a.b` keys.
+  - Fixed: the key test allows nested keys. The parser rejects `inherit (s.a.b)` loudly, and
+    its doc says nested tables need parser work.
+- **A6 — Home Manager wiring.** A section's `inherit` list was not tied to what the module
+  writes.
+  - Fixed: each binding must be written into the result.
+- **A7 and C2 — Comments the parser misread.** `/* */` comments, and `#` inside strings.
+  - Fixed: one scanner reads comments and strings together.
+- **A8 and C5 — Unused public API.**
+  - Fixed: `option_reference` was removed.
+  - `SettingsGroup::ALL` is now used by the structural test.
+- **A9 — Contradiction in `DESIGN_DECISIONS.md`.**
+  - Fixed: the schema version is bumped on any shape change.
+- **A10 — Nothing forced a schema-version bump.**
+  - Fixed: a test pins each file's shape to `SCHEMA_VERSION`.
+- **A11 — `since` was checked only in tests.**
+  - Fixed: the export now rejects a `since` later than the workspace version.
+  - The changelog-membership check stays a test, because test roots have no changelog and CI
+    gates `main`.
+- **C1 — The branch conflicts with `main` in `MASTER_PLAN.md`.** The Completion Tracking rows
+  for 213 and 194 changed on `main` after the cut.
+  - The orchestrator resolves it at merge, keeping both sides. A task lead never merges.
+- **C3 — An `inherit` with no keys was accepted.**
+  - Fixed: it is now an error.
+- **C4 — Shapes the parser let through.** `with s;`, a bare `s`, `s . x`, and `cfg.settings`
+  outside its binding.
+  - Fixed: each is an error, and `DESIGN_DECISIONS.md` no longer overstates the parser.
+- **C6 — A wrong citation in the plan.**
+  - Fixed.
+- **C8 — The skill is stale.**
+  - Already 209.C1 and 209.C2, which carry the proposed text.
 
 **Cleanup entries.**
 
@@ -3145,7 +3197,8 @@ to R209.4 are ruled.
     from the failing test.
   - Scope:
     - `freminal-config-options`: a checklist step to add an `OptionReference` row with its
-      Settings location and `since`, and to keep the Home Manager `inherit` list.
+      Settings location and `since`, and to keep the Home Manager `inherit` list. Also a note
+      that moving a control to another tab or heading updates its row.
     - `freminal-site-data`: the new `config.json` fields in the table, and schema version 2.
   - Approach: the task's final report gives the proposed text.
   - Verification: the maintainer reviews it.

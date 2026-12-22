@@ -11,10 +11,26 @@
 //! section (`keybindingsSection = s.keybindings;`), so the configuration
 //! reference can name the Home Manager option for each setting.
 //!
-//! The reading is strict. The module must bind `cfg` and `s` the way this
-//! expects, and every use of `s.<name>` must be one of the two recognised forms;
-//! anything else is an error that names the line, so a change to the module's
-//! shape cannot silently drop options from the reference.
+//! The reading is strict, because a module this does not understand would
+//! silently drop options from the reference:
+//!
+//! - The module must bind `cfg = config.programs.freminal;` and
+//!   `s = cfg.settings;`, and use `cfg.settings` nowhere else.
+//! - A section's keys are passed on in one of two shapes, each assigned to a
+//!   binding: `<binding> = { inherit (s.<section>) <keys>; };`, optionally
+//!   wrapped in `lib.filterAttrs (_: v: v != null)`, or
+//!   `<binding> = s.<section>;` for a whole section.
+//! - The binding must then be written to the result as
+//!   `<section> = <binding>;`, so a section that is computed but never written
+//!   to the file is an error.
+//! - Every other mention of `s` is an error naming the line: a bare `s`
+//!   (`with s;`, `inherit (s) a;`), `s` with spaces around the dot, an
+//!   unrecognised `s.<name>` use, or a nested table such as
+//!   `inherit (s.a.b) c;`. Nested configuration tables are therefore not
+//!   supported and fail loudly.
+//! - Comments are `#` to the end of the line. A `/* */` comment is an error,
+//!   as is a `#` after a string quote on the same line, because the two cannot
+//!   be told apart from text in a string.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -93,100 +109,342 @@ fn line_text(text: &str, number: usize) -> &str {
     text.lines().nth(number - 1).unwrap_or_default().trim()
 }
 
+/// Where the scanner is in the text.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    /// Nix code, where `#` starts a comment.
+    Code,
+    /// Inside `"…"`.
+    Quoted,
+    /// Inside `''…''`.
+    Indented,
+}
+
+/// `text` with every comment and the inside of every string replaced by
+/// spaces, newlines kept so line numbers do not move; the string delimiters
+/// stay. What is left is code only, so prose in a description or a comment is
+/// never read as a statement.
+///
+/// The text is walked once, so a `#` or `/*` is a comment only in code and is
+/// ordinary text inside a string, however many lines the string spans. A
+/// `/*` in code is an error, because block comments are not read. Strings are
+/// `"…"` (with `\` escapes) and `''…''` (with the `'''`, `''$` and `''\`
+/// escapes); `${` is not treated specially.
+fn scrub(text: &str) -> Result<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut scrubbed = String::with_capacity(text.len());
+    let mut mode = Mode::Code;
+    let mut line = 1;
+    let mut at = 0;
+    while let Some(&character) = chars.get(at) {
+        let next = chars.get(at + 1).copied();
+        let after_next = chars.get(at + 2).copied();
+        // How many characters this step consumes beyond the current one.
+        let mut extra = 0;
+        match mode {
+            Mode::Code => match (character, next) {
+                ('#', _) => {
+                    // A line comment: blank it up to the end of the line.
+                    while chars.get(at + 1).is_some_and(|c| *c != '\n') {
+                        scrubbed.push(' ');
+                        at += 1;
+                    }
+                    scrubbed.push(' ');
+                }
+                ('/', Some('*')) => bail!(
+                    "the Home Manager module line {line} has a `/*` comment, which this export \
+                     does not read; use `#` comments"
+                ),
+                ('"', _) => {
+                    mode = Mode::Quoted;
+                    scrubbed.push('"');
+                }
+                ('\'', Some('\'')) => {
+                    mode = Mode::Indented;
+                    scrubbed.push_str("''");
+                    extra = 1;
+                }
+                _ => scrubbed.push(character),
+            },
+            Mode::Quoted => match character {
+                '\\' => {
+                    scrubbed.push(' ');
+                    if let Some(escaped) = next {
+                        scrubbed.push(if escaped == '\n' { '\n' } else { ' ' });
+                        if escaped == '\n' {
+                            line += 1;
+                        }
+                        extra = 1;
+                    }
+                }
+                '"' => {
+                    mode = Mode::Code;
+                    scrubbed.push('"');
+                }
+                _ => scrubbed.push(if character == '\n' { '\n' } else { ' ' }),
+            },
+            Mode::Indented => {
+                if character == '\'' && next == Some('\'') {
+                    if matches!(after_next, Some('\'' | '$' | '\\')) {
+                        // An escape (`'''`, `''$`, `''\`), not the end.
+                        scrubbed.push_str("   ");
+                        extra = 2;
+                    } else {
+                        mode = Mode::Code;
+                        scrubbed.push_str("''");
+                        extra = 1;
+                    }
+                } else {
+                    scrubbed.push(if character == '\n' { '\n' } else { ' ' });
+                }
+            }
+        }
+        if chars.get(at) == Some(&'\n') {
+            line += 1;
+        }
+        at += 1 + extra;
+    }
+    Ok(scrubbed)
+}
+
+/// Whether `byte` can be part of a Nix identifier.
+const fn is_identifier_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'\'' | b'-')
+}
+
+/// The byte offsets of every `s` in `text` that stands alone as a name: not
+/// part of a longer identifier and not an attribute after a dot.
+fn standalone_s(text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    for (at, byte) in bytes.iter().enumerate() {
+        if *byte != b's' {
+            continue;
+        }
+        let before_is_name = at
+            .checked_sub(1)
+            .and_then(|previous| bytes.get(previous))
+            .is_some_and(|previous| is_identifier_byte(*previous) || *previous == b'.');
+        let after_is_name = bytes
+            .get(at + 1)
+            .is_some_and(|next| is_identifier_byte(*next));
+        if !before_is_name && !after_is_name {
+            found.push(at);
+        }
+    }
+    found
+}
+
+/// What a section is assigned to before it is written to the result.
+struct Binding {
+    /// The name the section's value is assigned to.
+    name: String,
+    /// The line the assignment is on, for the error naming a missing write.
+    line: usize,
+}
+
+/// What reading the module found so far.
+#[derive(Default)]
+struct Reading {
+    /// Each section passed through, and how.
+    sections: BTreeMap<String, PassedThrough>,
+    /// The binding each section is assigned to.
+    bindings: BTreeMap<String, Binding>,
+    /// The parts of the text that are recognised statements.
+    understood: Vec<Range<usize>>,
+}
+
+impl Reading {
+    /// Note that `section` is passed through as `passed`, assigned to
+    /// `binding` by the statement at `statement`.
+    fn record(
+        &mut self,
+        section: &str,
+        passed: PassedThrough,
+        binding: &str,
+        text: &str,
+        statement: Range<usize>,
+    ) -> Result<()> {
+        let line = line_number(text, statement.start);
+        if self.sections.insert(section.to_owned(), passed).is_some() {
+            bail!(
+                "the Home Manager module passes section `{section}` through more than once \
+                 (line {line})"
+            );
+        }
+        self.bindings.insert(
+            section.to_owned(),
+            Binding {
+                name: binding.to_owned(),
+                line,
+            },
+        );
+        self.understood.push(statement);
+        Ok(())
+    }
+}
+
+/// The keys listed after `inherit (s.<section>)` on `line`, checked to be
+/// plain, distinct names and not empty.
+fn inherited_keys(list: &str, section: &str, line: usize) -> Result<BTreeSet<String>> {
+    let identifier = Regex::new(&format!(r"^{IDENTIFIER}$"))?;
+    let mut keys = BTreeSet::new();
+    for key in list.split_whitespace() {
+        if !identifier.is_match(key) {
+            bail!(
+                "the Home Manager module line {line} inherits `{key}` from `s.{section}`, which \
+                 is not a plain name"
+            );
+        }
+        if !keys.insert(key.to_owned()) {
+            bail!("the Home Manager module line {line} inherits `{section}.{key}` twice");
+        }
+    }
+    if keys.is_empty() {
+        bail!("the Home Manager module line {line} inherits no keys from `s.{section}`");
+    }
+    Ok(keys)
+}
+
+/// Read every `<binding> = { inherit (s.<section>) <keys>; };` and every
+/// `<binding> = s.<section>;` of `stripped` into `reading`.
+fn read_statements(stripped: &str, reading: &mut Reading) -> Result<()> {
+    let inherit = Regex::new(&format!(
+        r"({IDENTIFIER})\s*=\s*(?:lib\.filterAttrs\s*\(\s*_\s*:\s*v\s*:\s*v\s*!=\s*null\s*\)\s*)?\{{\s*inherit\s*\(\s*s\.({IDENTIFIER})\s*\)([^;]*);\s*\}}\s*;"
+    ))?;
+    let direct = Regex::new(&format!(r"({IDENTIFIER})\s*=\s*s\.({IDENTIFIER})\s*;"))?;
+
+    for found in inherit.captures_iter(stripped) {
+        let (Some(whole), Some(binding), Some(section), Some(list)) =
+            (found.get(0), found.get(1), found.get(2), found.get(3))
+        else {
+            continue;
+        };
+        let line = line_number(stripped, whole.start());
+        let keys = inherited_keys(list.as_str(), section.as_str(), line)?;
+        reading.record(
+            section.as_str(),
+            PassedThrough::Keys(keys),
+            binding.as_str(),
+            stripped,
+            whole.range(),
+        )?;
+    }
+    for found in direct.captures_iter(stripped) {
+        let (Some(whole), Some(binding), Some(section)) =
+            (found.get(0), found.get(1), found.get(2))
+        else {
+            continue;
+        };
+        reading.record(
+            section.as_str(),
+            PassedThrough::Whole,
+            binding.as_str(),
+            stripped,
+            whole.range(),
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether `offset` is inside one of `ranges`.
+fn inside(ranges: &[Range<usize>], offset: usize) -> bool {
+    ranges
+        .iter()
+        .any(|range| range.start <= offset && offset < range.end)
+}
+
+/// An error for the first `s` or `cfg.settings` outside the recognised
+/// statements and the `s = cfg.settings;` binding. `shown` is the text with
+/// strings intact, for the error to quote.
+fn reject_stray_names(
+    stripped: &str,
+    shown: &str,
+    reading: &Reading,
+    binding_spans: &[Range<usize>],
+) -> Result<()> {
+    for at in standalone_s(stripped) {
+        if inside(&reading.understood, at) || inside(binding_spans, at) {
+            continue;
+        }
+        let line = line_number(stripped, at);
+        let quoted = line_text(shown, line);
+        let attribute = stripped[at + 1..]
+            .strip_prefix('.')
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'));
+        if attribute {
+            bail!(
+                "the Home Manager module line {line} uses `s.<name>` in a way this export does \
+                 not understand: `{quoted}`; use `<binding> = {{ inherit (s.<section>) <keys>; \
+                 }};` (a table nested in a section is not supported) or `<binding> = \
+                 s.<section>;`"
+            );
+        }
+        bail!(
+            "the Home Manager module line {line} uses the name `s` other than as `s.<name>` or \
+             in its binding: `{quoted}`"
+        );
+    }
+
+    let settings_use = Regex::new(r"\bcfg\s*\.\s*settings\b")?;
+    for found in settings_use.find_iter(stripped) {
+        if !inside(binding_spans, found.start()) {
+            let line = line_number(stripped, found.start());
+            bail!(
+                "the Home Manager module line {line} uses `cfg.settings` outside the \
+                 `s = cfg.settings;` binding: `{}`",
+                line_text(shown, line)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// An error for the first section whose binding is not written to the result
+/// as `<section> = <binding>;`.
+fn check_every_binding_is_written(stripped: &str, reading: &Reading) -> Result<()> {
+    for (section, binding) in &reading.bindings {
+        let written = Regex::new(&format!(
+            r"\b{section}\s*=\s*{}\s*;",
+            regex::escape(&binding.name)
+        ))?;
+        if !written.is_match(stripped) {
+            bail!(
+                "the Home Manager module computes section `{section}` in `{name}` (line {line}) \
+                 but never writes it to the result as `{section} = {name};`",
+                name = binding.name,
+                line = binding.line
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Read what the module text `text` passes through.
 pub(super) fn parse(text: &str) -> Result<HomeManagerModule> {
-    // Comments go first, line by line, so line numbers stay those of the file.
-    let stripped = text
-        .lines()
-        .map(|line| line.find('#').map_or(line, |at| &line[..at]))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let stripped = scrub(text)?;
 
     let settings_binding = Regex::new(r"(?m)^\s*s\s*=\s*cfg\.settings\s*;")?;
     let cfg_binding = Regex::new(r"(?m)^\s*cfg\s*=\s*config\.programs\.freminal\s*;")?;
     if !cfg_binding.is_match(&stripped) {
         bail!("the Home Manager module has no `cfg = config.programs.freminal;` binding");
     }
-    if !settings_binding.is_match(&stripped) {
+    let binding_spans: Vec<Range<usize>> = settings_binding
+        .find_iter(&stripped)
+        .map(|found| found.range())
+        .collect();
+    if binding_spans.is_empty() {
         bail!("the Home Manager module has no `s = cfg.settings;` binding");
     }
 
-    let inherit = Regex::new(&format!(r"inherit\s*\(\s*s\.({IDENTIFIER})\s*\)([^;]*);"))?;
-    let direct = Regex::new(&format!(r"\b{IDENTIFIER}\s*=\s*s\.({IDENTIFIER})\s*;"))?;
-    let identifier = Regex::new(&format!(r"^{IDENTIFIER}$"))?;
-    let mention = Regex::new(&format!(r"\bs\.({IDENTIFIER})"))?;
+    let mut reading = Reading::default();
+    read_statements(&stripped, &mut reading)?;
+    reject_stray_names(&stripped, text, &reading, &binding_spans)?;
+    check_every_binding_is_written(&stripped, &reading)?;
 
-    let mut sections: BTreeMap<String, PassedThrough> = BTreeMap::new();
-    let mut understood: Vec<Range<usize>> = Vec::new();
-
-    for found in inherit.captures_iter(&stripped) {
-        let (Some(whole), Some(section), Some(list)) = (found.get(0), found.get(1), found.get(2))
-        else {
-            continue;
-        };
-        let line = line_number(&stripped, whole.start());
-        let mut keys = BTreeSet::new();
-        for key in list.as_str().split_whitespace() {
-            if !identifier.is_match(key) {
-                bail!(
-                    "the Home Manager module line {line} inherits `{key}` from `s.{}`, which is \
-                     not a plain name",
-                    section.as_str()
-                );
-            }
-            if !keys.insert(key.to_owned()) {
-                bail!(
-                    "the Home Manager module line {line} inherits `{}.{key}` twice",
-                    section.as_str()
-                );
-            }
-        }
-        if sections
-            .insert(section.as_str().to_owned(), PassedThrough::Keys(keys))
-            .is_some()
-        {
-            bail!(
-                "the Home Manager module passes section `{}` through more than once (line {line})",
-                section.as_str()
-            );
-        }
-        understood.push(whole.range());
-    }
-
-    for found in direct.captures_iter(&stripped) {
-        let (Some(whole), Some(section)) = (found.get(0), found.get(1)) else {
-            continue;
-        };
-        let line = line_number(&stripped, whole.start());
-        if sections
-            .insert(section.as_str().to_owned(), PassedThrough::Whole)
-            .is_some()
-        {
-            bail!(
-                "the Home Manager module passes section `{}` through more than once (line {line})",
-                section.as_str()
-            );
-        }
-        understood.push(whole.range());
-    }
-
-    for found in mention.find_iter(&stripped) {
-        if !understood
-            .iter()
-            .any(|range| range.start <= found.start() && found.end() <= range.end)
-        {
-            let line = line_number(&stripped, found.start());
-            bail!(
-                "the Home Manager module line {line} uses `{}` in a way this export does not \
-                 understand: `{}`; use `inherit (s.<section>) <keys>;` or `<name> = \
-                 s.<section>;`",
-                found.as_str(),
-                line_text(&stripped, line)
-            );
-        }
-    }
-
-    Ok(HomeManagerModule { sections })
+    Ok(HomeManagerModule {
+        sections: reading.sections,
+    })
 }
 
 #[cfg(test)]
@@ -207,10 +465,14 @@ mod tests {
         }
     }
 
+    fn failure(text: &str) -> String {
+        parse(text).unwrap_err().to_string()
+    }
+
     #[test]
     fn an_inherit_list_may_span_lines_and_a_single_line_list_works() {
         let parsed = parse(&module(
-            "a = f {\n  inherit (s.font)\n    family\n    size\n    ;\n};\nb = { inherit (s.shell) path term; };\n",
+            "a = lib.filterAttrs (_: v: v != null) {\n  inherit (s.font)\n    family\n    size\n    ;\n};\nb = { inherit (s.shell) path term; };\nresult = { font = a; shell = b; };\n",
         ))
         .unwrap();
 
@@ -230,7 +492,10 @@ mod tests {
 
     #[test]
     fn a_direct_assignment_passes_the_whole_section() {
-        let parsed = parse(&module("keybindingsSection = s.keybindings;\n")).unwrap();
+        let parsed = parse(&module(
+            "keybindingsSection = s.keybindings;\nr = lib.optionalAttrs (x != { }) { keybindings = keybindingsSection; };\n",
+        ))
+        .unwrap();
 
         assert_eq!(
             parsed.sections.get("keybindings"),
@@ -246,7 +511,7 @@ mod tests {
     #[test]
     fn comments_are_ignored() {
         let parsed = parse(&module(
-            "# inherit (s.ghost) boo;\nx = { inherit (s.font) size; # s.bogus here\n};\n",
+            "# inherit (s.ghost) boo;\nx = { inherit (s.font) size; }; # s.bogus here\nr = { font = x; };\n",
         ))
         .unwrap();
 
@@ -255,49 +520,127 @@ mod tests {
     }
 
     #[test]
-    fn an_unrecognised_use_of_s_fails_naming_the_line() {
-        let error = parse(&module(
-            "ok = { inherit (s.font) size; };\nbad = s.cursor.shape;\n",
-        ))
-        .unwrap_err()
-        .to_string();
+    fn a_block_comment_in_code_is_an_error_naming_the_line() {
+        let block = failure(&module("/* hidden */\nx = { inherit (s.font) size; };\n"));
 
-        assert!(error.contains("line 4"), "{error}");
-        assert!(error.contains("s.cursor"), "{error}");
+        assert!(block.contains("line 3") && block.contains("/*"), "{block}");
+    }
+
+    #[test]
+    fn a_hash_or_block_comment_marker_inside_a_string_is_ordinary_text() {
+        let parsed = parse(&module(
+            "d = ''\n  use \"#rrggbb\"\n  colour #fff and /* not a comment\n  more '';\nc = ''colour #fff '';\ne = \"a # b /* c\";\nx = { inherit (s.font) size; };\nr = { font = x; };\n",
+        ))
+        .unwrap();
+
+        assert_eq!(keys(&parsed, "font"), ["size"]);
+    }
+
+    #[test]
+    fn a_statement_after_a_multi_line_string_keeps_its_line_number() {
+        let error = failure(&module(
+            "d = ''\n  # not a comment\n  '';\nbad = s.cursor.shape;\n",
+        ));
+
+        assert!(error.contains("line 6"), "{error}");
+    }
+
+    #[test]
+    fn a_commented_out_inherit_is_ignored() {
+        let parsed = parse(&module(
+            "# inherit (s.ghost) a;\nx = { inherit (s.font) size; };\nr = { font = x; };\n",
+        ))
+        .unwrap();
+
+        assert_eq!(parsed.sections().count(), 1);
+    }
+
+    #[test]
+    fn an_inherit_without_keys_is_an_error() {
+        let error = failure(&module("x = { inherit (s.font) ; };\nr = { font = x; };\n"));
+
+        assert!(
+            error.contains("no keys") && error.contains("s.font"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn any_other_use_of_s_or_of_cfg_settings_is_an_error_naming_the_line() {
+        for (body, expected) in [
+            (
+                "ok = { inherit (s.font) size; };\nbad = s.cursor.shape;\n",
+                "line 4",
+            ),
+            ("with s;\n", "line 3"),
+            ("x = s;\n", "line 3"),
+            ("x = { inherit (s) a; };\n", "line 3"),
+            ("x = s . font;\n", "line 3"),
+            ("x = s .font;\n", "line 3"),
+            ("x = cfg.settings.font;\n", "line 3"),
+        ] {
+            let error = failure(&module(body));
+            assert!(error.contains(expected), "{body}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_table_nested_in_a_section_is_not_supported() {
+        let error = failure(&module("x = { inherit (s.a.b) c; };\nr = { a = x; };\n"));
+
+        assert!(error.contains("line 3"), "{error}");
+        assert!(error.contains("nested"), "{error}");
+    }
+
+    #[test]
+    fn an_inherit_outside_a_recognised_binding_is_an_error() {
+        let error = failure(&module("f (inherit (s.font) size;);\nr = { font = x; };\n"));
+
+        assert!(error.contains("line 3"), "{error}");
+    }
+
+    #[test]
+    fn a_binding_never_written_to_the_result_is_an_error_naming_the_section_and_binding() {
+        let error = failure(&module("fontSection = { inherit (s.font) size; };\n"));
+
+        assert!(
+            error.contains("`font`") && error.contains("`fontSection`"),
+            "{error}"
+        );
+        let whole = failure(&module("kb = s.keybindings;\nr = { other = kb; };\n"));
+        assert!(
+            whole.contains("`keybindings`") && whole.contains("`kb`"),
+            "{whole}"
+        );
     }
 
     #[test]
     fn missing_bindings_fail() {
-        let no_settings = parse("cfg = config.programs.freminal;\n").unwrap_err();
+        let no_settings = failure("cfg = config.programs.freminal;\n");
+        assert!(no_settings.contains("s = cfg.settings;"), "{no_settings}");
+        let no_cfg = failure("s = cfg.settings;\n");
         assert!(
-            no_settings.to_string().contains("s = cfg.settings;"),
-            "{no_settings}"
-        );
-        let no_cfg = parse("s = cfg.settings;\n").unwrap_err();
-        assert!(
-            no_cfg
-                .to_string()
-                .contains("cfg = config.programs.freminal;"),
+            no_cfg.contains("cfg = config.programs.freminal;"),
             "{no_cfg}"
         );
     }
 
     #[test]
     fn a_repeated_key_or_section_fails() {
-        let key = parse(&module("x = { inherit (s.font) size size; };\n")).unwrap_err();
-        assert!(key.to_string().contains("font.size"), "{key}");
+        let key = failure(&module(
+            "x = { inherit (s.font) size size; };\nr = { font = x; };\n",
+        ));
+        assert!(key.contains("font.size"), "{key}");
 
-        let section = parse(&module(
+        let section = failure(&module(
             "x = { inherit (s.font) size; };\ny = { inherit (s.font) family; };\n",
-        ))
-        .unwrap_err();
-        assert!(section.to_string().contains("`font`"), "{section}");
+        ));
+        assert!(section.contains("`font`"), "{section}");
 
-        let mixed = parse(&module(
+        let mixed = failure(&module(
             "x = { inherit (s.font) size; };\nfontSection = s.font;\n",
-        ))
-        .unwrap_err();
-        assert!(mixed.to_string().contains("`font`"), "{mixed}");
+        ));
+        assert!(mixed.contains("`font`"), "{mixed}");
     }
 
     #[test]

@@ -127,6 +127,48 @@ impl<'a> Reference<'a> {
     }
 }
 
+/// The release `workspace_version` is heading for: the version without its
+/// pre-release suffix.
+pub(super) fn release_core(workspace_version: &str) -> Result<semver::Version> {
+    let version = semver::Version::parse(workspace_version).map_err(|error| {
+        eyre!("the workspace version `{workspace_version}` is not semver: {error}")
+    })?;
+    Ok(semver::Version::new(
+        version.major,
+        version.minor,
+        version.patch,
+    ))
+}
+
+/// An error naming the first option whose `since` is later than the release
+/// `workspace_version` is heading for.
+pub(super) fn check_since_not_later(
+    file: &output::ConfigFile,
+    workspace_version: &str,
+) -> Result<()> {
+    let core = release_core(workspace_version)?;
+    for section in &file.sections {
+        for option in &section.options {
+            let since = semver::Version::parse(&option.since).map_err(|error| {
+                eyre!(
+                    "`{}.{}` has a `since` that is not a version: {error}",
+                    section.key,
+                    option.key
+                )
+            })?;
+            if since > core {
+                bail!(
+                    "`{}.{}` says it was introduced in {since}, which is later than the release \
+                     the workspace is heading for ({core})",
+                    section.key,
+                    option.key
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// An error when the Home Manager module passes through a section or key that
 /// `sections` does not have.
 fn check_module_matches(
@@ -543,7 +585,9 @@ fn link_at(text: &str) -> Option<Link<'_>> {
 mod tests {
     use std::collections::BTreeSet;
 
-    use freminal_common::config_reference::{ReleaseVersion, SettingsControl};
+    use freminal_common::config_reference::{
+        ReleaseVersion, SettingsControl, SettingsGroup, SettingsTab,
+    };
     use serde_json::json;
 
     use super::*;
@@ -953,16 +997,16 @@ mod tests {
         assert!(error.to_string().contains("`odd`"), "{error}");
     }
 
-    /// A schema with section `s` holding boolean option `a`.
+    /// A schema with section `t` holding boolean option `a`.
     fn one_option_schema() -> Value {
         json!({
             "$defs": {
-                "S": {
+                "T": {
                     "type": "object",
                     "properties": { "a": { "type": "boolean", "description": "A." } }
                 }
             },
-            "properties": { "s": { "$ref": "#/$defs/S", "description": "Section." } }
+            "properties": { "t": { "$ref": "#/$defs/T", "description": "Section." } }
         })
     }
 
@@ -971,27 +1015,27 @@ mod tests {
         let error = synthetic(&one_option_schema(), &empty_defaults(), &[]).unwrap_err();
 
         let message = error.to_string();
-        assert!(message.contains("`s.a`"), "{message}");
+        assert!(message.contains("`t.a`"), "{message}");
         assert!(message.contains("OPTION_REFERENCES"), "{message}");
     }
 
     #[test]
     fn a_reference_row_without_an_option_is_an_error_naming_the_row() {
         let error =
-            synthetic(&one_option_schema(), &empty_defaults(), &["s.a", "s.ghost"]).unwrap_err();
+            synthetic(&one_option_schema(), &empty_defaults(), &["t.a", "t.ghost"]).unwrap_err();
 
         let message = error.to_string();
-        assert!(message.contains("`s.ghost`"), "{message}");
+        assert!(message.contains("`t.ghost`"), "{message}");
         assert!(message.contains("OPTION_REFERENCES"), "{message}");
     }
 
     #[test]
     fn the_module_filling_in_synthetic_options_sets_their_home_manager_paths() {
         let module = home_manager::parse(
-            "cfg = config.programs.freminal;\ns = cfg.settings;\nx = { inherit (s.s) a; };\n",
+            "cfg = config.programs.freminal;\ns = cfg.settings;\nx = { inherit (s.t) a; };\nr = { t = x; };\n",
         )
         .unwrap();
-        let rows = rows_for(&["s.a"]);
+        let rows = rows_for(&["t.a"]);
 
         let file = sections(
             &one_option_schema(),
@@ -1002,21 +1046,21 @@ mod tests {
 
         assert_eq!(
             file.sections[0].home_manager.as_deref(),
-            Some("programs.freminal.settings.s")
+            Some("programs.freminal.settings.t")
         );
         assert_eq!(
             file.sections[0].options[0].home_manager.as_deref(),
-            Some("programs.freminal.settings.s.a")
+            Some("programs.freminal.settings.t.a")
         );
     }
 
     #[test]
     fn a_module_key_the_configuration_does_not_have_is_an_error() {
         let module = home_manager::parse(
-            "cfg = config.programs.freminal;\ns = cfg.settings;\nx = { inherit (s.s) a nope; };\n",
+            "cfg = config.programs.freminal;\ns = cfg.settings;\nx = { inherit (s.t) a nope; };\nr = { t = x; };\n",
         )
         .unwrap();
-        let rows = rows_for(&["s.a"]);
+        let rows = rows_for(&["t.a"]);
 
         let error = sections(
             &one_option_schema(),
@@ -1025,16 +1069,16 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(error.to_string().contains("`s.nope`"), "{error}");
+        assert!(error.to_string().contains("`t.nope`"), "{error}");
     }
 
     #[test]
     fn a_module_section_the_configuration_does_not_have_is_an_error() {
         let module = home_manager::parse(
-            "cfg = config.programs.freminal;\ns = cfg.settings;\nx = { inherit (s.gone) a; };\n",
+            "cfg = config.programs.freminal;\ns = cfg.settings;\nx = { inherit (s.gone) a; };\nr = { gone = x; };\n",
         )
         .unwrap();
-        let rows = rows_for(&["s.a"]);
+        let rows = rows_for(&["t.a"]);
 
         let error = sections(
             &one_option_schema(),
@@ -1164,21 +1208,132 @@ mod tests {
         let text = String::from_utf8(super::super::json_bytes(&real()).unwrap()).unwrap();
 
         for forbidden in [
-            ".rs",
-            "::",
-            "freminal-common",
-            "freminal_common",
-            "OptionReference",
+            "freminal_common::",
+            "freminal-common/",
+            "/nix/store",
+            "/build/",
+            "/home/",
+            "/Users/",
             "SettingsGroup",
             "SettingsTab",
             "NotShown",
-            "/home/",
+            "OptionReference",
         ] {
             assert!(
                 !text.contains(forbidden),
                 "config.json contains `{forbidden}`"
             );
         }
+        let source_path = Regex::new(r"[\w/-]+\.rs\b").unwrap();
+        if let Some(found) = source_path.find(&text) {
+            panic!(
+                "config.json contains a Rust source path: `{}`",
+                found.as_str()
+            );
+        }
+    }
+
+    /// How many rows of the option reference name each release as the one that
+    /// introduced the option, for every release already published. A row for a
+    /// new option declares the upcoming release, so it is not counted here.
+    /// The counts are pinned so that copying a neighbour's old `since` onto a
+    /// new option, which the changelog cannot catch, fails this test.
+    const ROWS_PER_RELEASE: [(&str, usize); 16] = [
+        ("0.1.0", 10),
+        ("0.1.1", 1),
+        ("0.2.0", 1),
+        ("0.3.0", 6),
+        ("0.4.0", 4),
+        ("0.5.0", 5),
+        ("0.7.0", 2),
+        ("0.8.0", 2),
+        ("0.9.0", 26),
+        ("0.10.0", 1),
+        ("0.11.2", 1),
+        ("0.12.0", 11),
+        ("0.13.0", 7),
+        ("0.13.1", 1),
+        ("0.13.2", 3),
+        ("0.13.3", 3),
+    ];
+
+    #[test]
+    fn the_number_of_options_introduced_in_each_release_is_pinned() {
+        let (_, core) = release_versions();
+        let mut counted: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for row in OPTION_REFERENCES {
+            let since = row.since.to_string();
+            if since != core.to_string() {
+                *counted.entry(since).or_default() += 1;
+            }
+        }
+        let pinned: std::collections::BTreeMap<String, usize> = ROWS_PER_RELEASE
+            .iter()
+            .map(|(release, count)| ((*release).to_owned(), *count))
+            .collect();
+
+        assert_eq!(
+            counted, pinned,
+            "the options introduced in each release changed. A new option declares the upcoming \
+             release ({core}, the workspace version without its pre-release suffix) as its \
+             `since`, not an older one copied from a neighbour; only a correction of a wrong \
+             `since` should change these counts"
+        );
+    }
+
+    #[test]
+    fn the_published_config_has_the_shapes_the_website_expects() {
+        let json = serde_json::to_value(real()).unwrap();
+        let tabs: BTreeSet<&str> = SettingsTab::ALL.iter().map(|tab| tab.label()).collect();
+        let home_manager = Regex::new(r"^programs\.freminal\.settings(\.[a-z0-9_]+)+$").unwrap();
+        let since = Regex::new(r"^\d+\.\d+\.\d+$").unwrap();
+
+        let mut locations = 0;
+        for section in json["sections"].as_array().unwrap() {
+            if let Some(path) = section["home_manager"].as_str() {
+                assert!(home_manager.is_match(path), "{path}");
+            }
+            for option in section["options"].as_array().unwrap() {
+                let name = format!("{}.{}", section["key"], option["key"]);
+                if let Some(path) = option["home_manager"].as_str() {
+                    assert!(home_manager.is_match(path), "{name}: {path}");
+                }
+                assert!(
+                    since.is_match(option["since"].as_str().unwrap()),
+                    "{name}: {}",
+                    option["since"]
+                );
+                for location in option["settings"].as_array().unwrap() {
+                    locations += 1;
+                    let tab = location["tab"].as_str().unwrap();
+                    assert!(tabs.contains(tab), "{name}: unknown tab {tab}");
+                    if let Some(heading) = location["group"].as_str() {
+                        let group = SettingsGroup::ALL
+                            .iter()
+                            .find(|group| group.label() == heading && group.tab().label() == tab);
+                        assert!(
+                            group.is_some(),
+                            "{name}: `{heading}` is not a heading of the {tab} tab"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(locations > 50, "{locations}");
+    }
+
+    #[test]
+    fn a_since_later_than_the_workspace_release_is_an_error_naming_the_option() {
+        let file = real();
+
+        assert!(check_since_not_later(&file, "0.13.4-beta.1").is_ok());
+        assert!(check_since_not_later(&file, "9.0.0").is_ok());
+        let error = check_since_not_later(&file, "0.1.0-beta.2").unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("later than the release"), "{message}");
+        assert!(message.contains("0.1.0"), "{message}");
+        assert!(check_since_not_later(&file, "not-a-version").is_err());
     }
 
     /// An empty set of defaults.

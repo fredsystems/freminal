@@ -318,6 +318,7 @@ fn build_bundle(root: &Path, options: &Options) -> Result<Bundle> {
         },
     )?;
     let config = config::config()?;
+    config::check_since_not_later(&config, &workspace_version(root)?)?;
     let cli = cli::cli();
     let themes = themes::themes();
     let keybindings = keybindings::keybindings()?;
@@ -644,6 +645,201 @@ mod tests {
 
     fn json(bundle: &Bundle, path: &str) -> Value {
         serde_json::from_slice(&bundle[path]).unwrap()
+    }
+
+    /// The golden shape of the bundle's JSON files and the schema version it
+    /// describes. Changing `SCHEMA_VERSION` without writing a new shape file
+    /// and pointing this at it fails `the_golden_shape_is_for_the_schema_version`.
+    const GOLDEN_SHAPE: (u32, &str) = (2, include_str!("shape_v2.txt"));
+
+    /// A JSON value's type, as the shape file writes it.
+    fn type_tag(value: &Value) -> &'static str {
+        match value {
+            Value::Null => "null",
+            Value::Bool(_) => "boolean",
+            Value::Number(_) => "number",
+            Value::String(_) => "string",
+            Value::Array(_) => "array",
+            Value::Object(_) => "object",
+        }
+    }
+
+    /// What one JSON file looks like: the types seen at each key path (objects
+    /// add `.key`, arrays `[]`), and the paths where the data was an empty
+    /// array or a null, below which other paths may be missing.
+    #[derive(Default)]
+    struct Shape {
+        types: BTreeMap<String, BTreeSet<String>>,
+        hollow: BTreeSet<String>,
+    }
+
+    fn collect_shape(value: &Value, path: &str, shape: &mut Shape) {
+        shape
+            .types
+            .entry(path.to_owned())
+            .or_default()
+            .insert(type_tag(value).to_owned());
+        match value {
+            Value::Null => {
+                shape.hollow.insert(path.to_owned());
+            }
+            Value::Array(items) => {
+                if items.is_empty() {
+                    shape.hollow.insert(path.to_owned());
+                }
+                for item in items {
+                    collect_shape(item, &format!("{path}[]"), shape);
+                }
+            }
+            Value::Object(map) => {
+                for (key, member) in map {
+                    let child = if path.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{path}.{key}")
+                    };
+                    collect_shape(member, &child, shape);
+                }
+            }
+            Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+    }
+
+    /// The path as the shape file writes it.
+    fn shown(path: &str) -> &str {
+        if path.is_empty() {
+            "$"
+        } else {
+            path
+        }
+    }
+
+    /// The shape of every JSON file of `bundle`, keyed by file name.
+    fn bundle_shape(bundle: &Bundle) -> BTreeMap<String, Shape> {
+        let mut shapes = BTreeMap::new();
+        for (name, bytes) in bundle {
+            let is_json = std::path::Path::new(name)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
+            if !is_json {
+                continue;
+            }
+            let mut shape = Shape::default();
+            collect_shape(&serde_json::from_slice(bytes).unwrap(), "", &mut shape);
+            shapes.insert(name.clone(), shape);
+        }
+        shapes
+    }
+
+    /// The shape file's lines, `file: path: type|type`, as a map from
+    /// `(file, path)` to the types.
+    fn parse_shape_file(text: &str) -> BTreeMap<(String, String), BTreeSet<String>> {
+        text.lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let mut parts = line.splitn(3, ": ");
+                let file = parts.next().unwrap().to_owned();
+                let path = parts.next().unwrap().to_owned();
+                let types = parts
+                    .next()
+                    .unwrap()
+                    .split('|')
+                    .map(str::to_owned)
+                    .collect();
+                (
+                    (file, if path == "$" { String::new() } else { path }),
+                    types,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_golden_shape_is_for_the_schema_version() {
+        assert_eq!(
+            GOLDEN_SHAPE.0, SCHEMA_VERSION,
+            "SCHEMA_VERSION changed: write xtask/src/site_data/shape_v{SCHEMA_VERSION}.txt and \
+             point GOLDEN_SHAPE at it"
+        );
+    }
+
+    /// The shape of every JSON file of the real bundle is the one in the shape
+    /// file.
+    ///
+    /// The data changes (an option is added, a changelog entry has no
+    /// `details`), the shape must not, so the comparison reads the shape file
+    /// as the declaration: a field the file marks `null|string` may be only a
+    /// string in today's data, and a path below an array that is empty today,
+    /// or below a value that is null today, may be absent from the data. A
+    /// path the file does not know, a type it does not list, or a `null` it
+    /// does not declare is a change of shape.
+    #[test]
+    fn the_bundle_has_the_shape_the_website_is_told_to_expect() {
+        let bundle = build_bundle(workspace_root().unwrap(), &options()).unwrap();
+        let shapes = bundle_shape(&bundle);
+        let golden = parse_shape_file(GOLDEN_SHAPE.1);
+
+        let mut problems = Vec::new();
+        for (file, shape) in &shapes {
+            for (path, seen) in &shape.types {
+                let Some(declared) = golden.get(&(file.clone(), path.clone())) else {
+                    problems.push(format!("{file}: {} is not in the shape file", shown(path)));
+                    continue;
+                };
+                let seen_values: BTreeSet<&String> =
+                    seen.iter().filter(|tag| *tag != "null").collect();
+                let declared_values: BTreeSet<&String> =
+                    declared.iter().filter(|tag| *tag != "null").collect();
+                if !seen_values.is_empty() && seen_values != declared_values {
+                    problems.push(format!(
+                        "{file}: {} is {seen_values:?}, the shape file says {declared_values:?}",
+                        shown(path)
+                    ));
+                }
+                if seen.contains("null") && !declared.contains("null") {
+                    problems.push(format!(
+                        "{file}: {} is null, the shape file does not allow null",
+                        shown(path)
+                    ));
+                }
+            }
+        }
+        for (file, path) in golden.keys() {
+            let Some(shape) = shapes.get(file) else {
+                problems.push(format!(
+                    "{file}: is in the shape file but not in the bundle"
+                ));
+                continue;
+            };
+            let explained = shape.types.contains_key(path)
+                || shape.hollow.iter().any(|hollow| {
+                    path.starts_with(&format!("{hollow}[]"))
+                        || path.starts_with(&format!("{hollow}."))
+                });
+            if !explained {
+                problems.push(format!(
+                    "{file}: {} is in the shape file but not in the bundle",
+                    shown(path)
+                ));
+            }
+        }
+
+        let written: String = shapes
+            .iter()
+            .flat_map(|(file, shape)| {
+                shape.types.iter().map(move |(path, seen)| {
+                    let types: Vec<&str> = seen.iter().map(String::as_str).collect();
+                    format!("{file}: {}: {}\n", shown(path), types.join("|"))
+                })
+            })
+            .collect();
+        assert!(
+            problems.is_empty(),
+            "the bundle's shape changed: bump SCHEMA_VERSION, write the new shape file, and have \
+             the website accept the new version first.\n{}\nThe shape of today's data \
+             (nullable fields may need `null` added by hand) is:\n{written}",
+            problems.join("\n")
+        );
     }
 
     #[test]
