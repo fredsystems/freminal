@@ -1,0 +1,25 @@
+family = "osc"
+mnemonic = "FTCS_COMMAND_END_ALT"
+name = "Command End (Z)"
+syntax = "OSC 133 ; Z ST"
+status = "stub"
+summary = "Named by the semantic prompts proposal as an alternative end-of-command marker, but not defined there."
+concepts = ["osc-parsing", "osc-133-freminal"]
+description = '''
+The semantic prompts proposal mentions `Z` beside `D` as an end-of-command
+marker, and says its `err=` option applies to it, but its list of commands
+does not define it. Freminal accepts the marker quietly and does nothing with
+it. A command block whose output has started is closed by the next prompt
+instead, with no exit code.
+'''
+
+[gap]
+importance = "low"
+
+[[reference]]
+source = "semantic-prompts"
+section = "Standard options"
+
+[[reference]]
+source = "semantic-prompts"
+section = "Omitted-newline sequence"

@@ -725,6 +725,14 @@ through `nix develop . --command …`. Tests are written first and shown failing
   - Run `terminal_state` for 10 minutes and record exec/s, `cov`, `ft` and findings in the Done
     note.
 - **Stop if** the oracle needs an API the snapshot does not expose.
+- **Done (2026-12-21, `1cfd5d0c`).** Nine dictionary tokens; eleven `osc133_*` / `osc7_*` seeds.
+  The oracle in `fuzz/src/command_blocks.rs` checks the cap, increasing ids, the `aid` cap and
+  "no open foreign block beside a freminal one" on every snapshot, legacy path included. The
+  planned row-order rule was dropped: markers record the cursor's row and a program may move the
+  cursor between them (fold ranges and command history already skip reversed ranges); the
+  reproducer is the seed `osc133_cursor_up_between_markers`. 10-minute `terminal_state` run:
+  83,236 execs, 138 exec/s at the end, `cov` 29,098, `ft` 133,415, no findings (local corpus,
+  not a cold start).
 
 ##### 145.8 — Reference data, user docs, config comment, changelog
 
@@ -742,6 +750,10 @@ through `nix develop . --command …`. Tests are written first and shown failing
   one-version acceptance of the old form, in users' words.
 - **Verification:** `cargo xtask vt check`, `cargo xtask site-data` (it must still generate),
   `cargo xtask changelog check`, `cargo xtask lint-markdown`.
+- **Done (2026-12-21, `36b2ab4e`).** `osc-133-a` and `osc-133-n` `partial` (fresh line), `osc-133-l`
+  and `osc-133-k` `stub`, the rest `done`; every gap `low`, none planned. No `Z` entry: the
+  proposal names no behaviour to cite. The kitty source already existed. Fragment
+  `changelog.d/osc-133-other-shells.toml`.
 
 ##### 145.9 — Durable documents and skills
 
@@ -753,6 +765,9 @@ through `nix develop . --command …`. Tests are written first and shown failing
   `assets/profiling/parity/workloads.sh` (marked workload moves to the new form).
 - **What:** record R145.1, R145.2 and the Q145 rulings as the current design, with the reasons
   (spec citations), and the old form's removal schedule (145.C2).
+- **Done (2026-12-21, `30581705`).** The `DESIGN_DECISIONS.md` section is retitled "The OSC 133
+  marker convention (`aid=freminal-<pid>`)". The parity workload, its test and `PROFILING.md`
+  use the new form; the kitty-protocol skill loses its Task 145 stop gate.
 
 ##### 145.10 — Performance gate
 
@@ -776,7 +791,7 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
   `PROMPT`, so a redraw re-emits `A` with the same `fid` and `start_command_block` opens a second
   block. *Impact:* duplicate gutters and fold entries after a redraw. *Fix:* R145.1's
   repeated-`A` no-op (145.5). *Verification:* a stream test with two `A`s and one key, then one
-  block. *Scheduled:* 145.5.
+  block. *Scheduled:* 145.5. **Done** in `e923f239` (`a_repeated_prompt_start_*` stream tests).
 - **145.C2 — Remove the old `freminal=1;fid=` form.** *Surface:* `parse_ftcs_params`'s legacy
   branch. *Impact:* none while accepted; R145.1 limits it to one version. *Fix:* delete the
   branch, its tests and its docs mention. *Verification:* the reversed tests. *Scheduled:* the
@@ -784,13 +799,14 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
   activated.
 - **145.C3 — `133;Z` warns.** *Surface:* the proposal's own fish example sends `Z` on shell exit,
   and freminal warns on it as unrecognised. *Impact:* log noise. *Fix:* consume `Z` at debug
-  level with a `stub` entry. *Scheduled:* 145.3 and 145.8.
+  level with a `stub` entry. *Scheduled:* 145.3 and 145.8. **Done:** code in `1fbdca75`; the
+  `osc-133-z` `stub` entry cites the proposal's "Standard options" and "Omitted-newline sequence",
+  where `Z` is named beside `D` but never defined, so freminal still does nothing with it.
 - **145.C4 — Fresh-line (`L`, and on `A`/`N`).** *Surface:* R145.8 defers it. *Impact:* a
   prompt after output without a final newline starts mid-line (today's behaviour). *Fix:*
   implement the proposal's fresh-line with its own tests and a visible-behaviour review.
   *Scheduled:* `FUTURE_PLANS.md` B.25; it is not in v0.13.4 because it changes the cursor at
   every prompt from every emitter and needs its own visible-behaviour pass.
-
 - **145.C5 — OSC 133 cost on the tagged workload.** *Surface:* the early callgrind read after
   145.5 (driver `/tmp/opencode/irdrv145`, base `60bc2fd2`): `osc133_tagged` (old-form markers,
   the same work on both sides) 24.48M → 27.16M Ir, +10.9%. *Cause:* `is_primary_prompt_start`
@@ -798,6 +814,28 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
   the block deque from index 0 on every close (about 0.96M). *Fix:* derive the prompt-start
   signal from the parsed marker (scan only when parsing failed), and start the close walk at the
   matched index. *Verification:* the 145.10 gate. *Scheduled:* 145.10, before its measurement.
+  **Done** in `05d1fd47`: 27.16M → 25.20M Ir (+2.9% over base; the rest is key matching).
+- **145.C6 — Open-block lookup walks every retained block.** *Surface:* the 145.10 probe
+  `evict_dense` (a prompt cycle on every line, 14,000 lines): 1,158M → 1,567M Ir, +35%, about
+  29k Ir per prompt at the 10,000-block cap. *Cause:* `innermost_open_index` scans backwards
+  over every block on each `A`, normally with nothing open. *Fix:* `CommandBlockLog` keeps an
+  exact open-block count, maintained by every mutator (closure-based mutable access so `end_row`
+  cannot change behind it), and the lookup returns at once when nothing is open. *Verification:*
+  count tests, debug recount, the probe. *Scheduled:* 145.10, before its results note.
+- **145.C7 — `err=` disagrees with the proposal.** *Surface:* `exit_status` in
+  `freminal-common/src/buffer_states/ftcs.rs`, implementing R145.10. Re-reading the proposal's
+  `D` command and "Standard options" during 145.10: an empty `err=` is success, and **any
+  non-empty value is an error, "even 0"**, need not be an integer, and takes precedence over the
+  positional code. R145.10 (recommended by the lead from an incomplete reading) maps `err=0` to
+  exit code 0, so a success, and `err=CANCEL` to no code, so status unknown. *Impact:* a program
+  using `err=` the proposal's way gets success or unknown where it meant failure: wrong gutter
+  colour, notification and status. Nothing freminal itself emits uses `err=`. *Fix options:* (a)
+  keep R145.10; (b) follow the proposal: any non-empty `err=` is a failure, a numeric one keeps
+  its number and a non-numeric one needs a "failed, no numeric code" status. `CommandBlock`
+  stores `exit_code: Option<i32>` and derives status from it, so (b) is a type change reaching the
+  GUI's status consumers. *Verification:* parser tests for `err=0`, `err=CANCEL`, `err=` and
+  precedence; a GUI status test for the new case. *Scheduled:* Task 145, after the maintainer
+  rules on (a) or (b); raised in the 145 lead's report.
 
 #### 145 — Cross-lane notes
 
