@@ -11008,12 +11008,31 @@ mod wrap_landing_tests {
 
     #[test]
     fn primary_declrmm_column_scroll_keeps_the_cursor_row_width() {
+        // Margins narrower than the screen confine the scroll to columns.
         let mut buf = Buffer::new(WIDTH, HEIGHT);
         buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(1, 4);
         buf.set_scroll_region(1, 3);
-        buf.set_cursor_pos(Some(0), Some(2));
+        buf.set_cursor_pos(Some(1), Some(2));
         make_cursor_row_double_width(&mut buf);
         assert_eq!(predicted_equals_actual(&mut buf), WIDTH / 2);
+    }
+
+    #[test]
+    fn primary_declrmm_full_width_margins_scroll_whole_rows() {
+        // DECLRMM on with the margins at the full width, set or not: the
+        // landing row is blanked (single-width), as with DECLRMM off.
+        for margins in [None, Some((1, WIDTH))] {
+            let mut buf = Buffer::new(WIDTH, HEIGHT);
+            buf.set_declrmm(Declrmm::Enabled);
+            if let Some((left, right)) = margins {
+                buf.set_left_right_margins(left, right);
+            }
+            buf.set_scroll_region(1, 3);
+            buf.set_cursor_pos(Some(0), Some(2));
+            make_cursor_row_double_width(&mut buf);
+            assert_eq!(predicted_equals_actual(&mut buf), WIDTH, "{margins:?}");
+        }
     }
 
     #[test]

@@ -1922,6 +1922,19 @@ partial margins still take the whole-screen push); `il_bot` 39.0 M, `dl_bot` 39.
 
 #### 213.3 — One confinement rule: margins narrower than the screen (177.C1)
 
+**Done (2026-12-22).** The two slice scrolls, `region_wrap_scrolls_whole_rows`,
+`shift_placements_for_lines` and `scroll_keeps_row_widths` ask `declrmm_margins_are_partial()`;
+the alternate wrap uses the shared slice scroll. New module `declrmm_confinement_tests`
+(`lines.rs`): seven tests over both screens and both full-margin forms (unset, `1;width`), all
+failing before, and three guards with partial margins. R213.1: the pinned test uses margins
+`(1, 2)` with a full-margin twin; `primary_declrmm_column_scroll_keeps_the_cursor_row_width`
+(`buffer/mod.rs`) pinned the same old rule and got margins `(1, 4)` and a twin too. Review:
+the IL/DL placement test asserted only "moved"; it now asserts the exact row. Callgrind against
+`base-a7f8`: the full-margin modes take the whole-row path (`su_mf` −97.5%, `lf_region_mf`
+−98.9%, `wrap_region_mf` −96.4%); partial-margin modes within +0.15%; DECLRMM-off modes 0% to
+−9.0% (`lf_region`, `su`, `dl`; same behaviour, deterministic Ir, from the simpler predicate);
+`ascii`, `lf_full` 0.00%. Timed runs are taken once for the branch in 213.7.
+
 - **Scope:** `freminal-buffer/src/buffer/scroll.rs` (`scroll_slice_up_confined_n`,
   `scroll_slice_down_confined_n`, `region_wrap_scrolls_whole_rows`, the alternate branch of
   `scroll_region_up_for_wrap` and the doc comments of all four), `freminal-buffer/src/buffer/lines.rs`

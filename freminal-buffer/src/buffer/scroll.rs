@@ -225,24 +225,26 @@ impl Buffer {
 
     /// Scroll rows `[first, last]` UP by one line, honouring DECLRMM.
     ///
-    /// When DECLRMM is active the scroll is confined to the DECSLRM
-    /// left/right margins (`scroll_slice_up_columns`); otherwise the whole row
-    /// is shifted (`scroll_slice_up`). Centralises the DECLRMM decision shared
-    /// by SU, the primary LF/IND/RI/NEL path, and IL/DL.
+    /// When DECLRMM is on and the left/right margins are narrower than the
+    /// screen the scroll is confined to them (`scroll_slice_up_columns`);
+    /// otherwise the whole row is shifted (`scroll_slice_up`). Centralises the
+    /// DECLRMM decision shared by SU, the LF/IND/RI/NEL paths, IL/DL and the
+    /// autowrap scroll, on both screens.
     pub(in crate::buffer) fn scroll_slice_up_confined(&mut self, first: usize, last: usize) {
         self.scroll_slice_up_confined_n(first, last, 1);
     }
 
     /// Scroll rows `[first, last]` UP by `n` lines, honouring DECLRMM. With
-    /// margins the cells move once (see [`Buffer::scroll_slice_up_columns`]);
-    /// without them the whole rows shift `n` times.
+    /// margins narrower than the screen the cells move once (see
+    /// [`Buffer::scroll_slice_up_columns`]); otherwise the whole rows shift
+    /// `n` times.
     pub(in crate::buffer) fn scroll_slice_up_confined_n(
         &mut self,
         first: usize,
         last: usize,
         n: usize,
     ) {
-        if self.declrmm_enabled == Declrmm::Enabled {
+        if self.declrmm_margins_are_partial() {
             let (left, right) = (self.scroll_region_left, self.scroll_region_right);
             self.scroll_slice_up_columns((first, last), (left, right), n);
         } else {
@@ -255,19 +257,21 @@ impl Buffer {
     /// Scroll rows `[first, last]` DOWN by one line, honouring DECLRMM.
     ///
     /// Mirror of [`scroll_slice_up_confined`] for downward scrolls (SD, the
-    /// primary RI path, IL/DL).
+    /// RI path, IL/DL).
     pub(in crate::buffer) fn scroll_slice_down_confined(&mut self, first: usize, last: usize) {
         self.scroll_slice_down_confined_n(first, last, 1);
     }
 
-    /// Scroll rows `[first, last]` DOWN by `n` lines, honouring DECLRMM.
+    /// Scroll rows `[first, last]` DOWN by `n` lines, honouring DECLRMM: confined
+    /// to the margins when they are narrower than the screen, whole rows
+    /// otherwise.
     pub(in crate::buffer) fn scroll_slice_down_confined_n(
         &mut self,
         first: usize,
         last: usize,
         n: usize,
     ) {
-        if self.declrmm_enabled == Declrmm::Enabled {
+        if self.declrmm_margins_are_partial() {
             let (left, right) = (self.scroll_region_left, self.scroll_region_right);
             self.scroll_slice_down_columns((first, last), (left, right), n);
         } else {
@@ -323,16 +327,11 @@ impl Buffer {
     /// DECSLRM columns), as opposed to moving cells within columns or not
     /// scrolling at all for a one-row region.
     ///
-    /// The confinement rule differs by screen: the primary screen confines
-    /// the scroll whenever DECLRMM is on, the alternate screen only when the
-    /// margins are narrower than the screen (xterm `xtermScroll`). The
-    /// landing-row prediction and the wrap itself both ask this one question.
+    /// Both screens confine the scroll only when the margins are narrower
+    /// than the screen (xterm `xtermScroll`). The landing-row prediction and
+    /// the wrap itself both ask this one question.
     pub(in crate::buffer) fn region_wrap_scrolls_whole_rows(&self) -> bool {
-        let confined_to_columns = match self.kind {
-            BufferType::Primary => self.declrmm_enabled == Declrmm::Enabled,
-            BufferType::Alternate => self.declrmm_margins_are_partial(),
-        };
-        !confined_to_columns && self.scroll_region_top < self.scroll_region_bottom
+        !self.declrmm_margins_are_partial() && self.scroll_region_top < self.scroll_region_bottom
     }
 
     /// Scroll the DECSTBM region up by one line during an autowrap at the
@@ -345,25 +344,19 @@ impl Buffer {
             }
             BufferType::Alternate => {
                 if self.scroll_region_top < self.scroll_region_bottom {
-                    // xterm `xtermScroll` (util.c): `scroll_full_line` is
-                    // `left == 0 && right == max_col`; otherwise
-                    // `scrollInMargins` confines the scroll to the DECSLRM
-                    // margins. This applies to both screens (WrapLine ->
-                    // xtermIndex -> xtermScroll), matching the primary path.
+                    // The shared slice scroll confines to the DECSLRM margins
+                    // only when they are narrower than the screen, as xterm
+                    // `xtermScroll` does on both screens.
                     self.erase_blocks_torn_by_scroll(
                         self.scroll_region_top,
                         self.scroll_region_bottom,
                         IndexDirection::Up,
                         1,
                     );
-                    if self.declrmm_margins_are_partial() {
-                        self.scroll_slice_up_confined(
-                            self.scroll_region_top,
-                            self.scroll_region_bottom,
-                        );
-                    } else {
-                        self.scroll_slice_up(self.scroll_region_top, self.scroll_region_bottom);
-                    }
+                    self.scroll_slice_up_confined(
+                        self.scroll_region_top,
+                        self.scroll_region_bottom,
+                    );
                     self.scroll_placements_up(1);
                 }
             }

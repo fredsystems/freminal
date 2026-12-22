@@ -501,8 +501,8 @@ impl Buffer {
                             self.cursor.pos.y += 1;
                         }
                     } else {
-                        // Confine to DECSLRM margins when DECLRMM is active
-                        // (mirrors IL/DL); full-row scroll otherwise.
+                        // Confine to DECSLRM margins when they are narrower than
+                        // the screen (mirrors IL/DL); full-row scroll otherwise.
                         self.erase_blocks_torn_by_scroll(
                             self.scroll_region_top,
                             self.scroll_region_bottom,
@@ -588,8 +588,8 @@ impl Buffer {
                     if y > self.scroll_region_top {
                         self.cursor.pos.y -= 1;
                     } else {
-                        // Confine to DECSLRM margins when DECLRMM is active
-                        // (mirrors IL/DL); full-row scroll otherwise.
+                        // Confine to DECSLRM margins when they are narrower than
+                        // the screen (mirrors IL/DL); full-row scroll otherwise.
                         self.erase_blocks_torn_by_scroll(
                             self.scroll_region_top,
                             self.scroll_region_bottom,
@@ -614,16 +614,16 @@ impl Buffer {
     /// shifted the text of the retained rows `range` by `count` rows (see
     /// [`Self::shift_placements_with_lines`]).
     ///
-    /// With DECLRMM enabled the shift was confined to the margin columns, and
-    /// the column-confined scroll has already deleted the placements over
-    /// those columns, so there is nothing left to move.
+    /// With DECLRMM margins narrower than the screen the shift was confined to
+    /// the margin columns, and the column-confined scroll has already deleted
+    /// the placements over those columns, so there is nothing left to move.
     fn shift_placements_for_lines(
         &mut self,
         range: (usize, usize),
         direction: IndexDirection,
         count: usize,
     ) {
-        if self.declrmm_enabled == Declrmm::Enabled {
+        if self.declrmm_margins_are_partial() {
             return;
         }
         self.shift_placements_with_lines(range, direction, count);
@@ -1433,5 +1433,296 @@ mod dch_wide_glyph_placement_tests {
         assert!(is_placed(&buf, id));
         assert_eq!(buf.rows[0].resolve_cell(1).tchar(), &TChar::from('中'));
         assert!(buf.rows[0].resolve_cell(2).is_continuation());
+    }
+}
+
+#[cfg(test)]
+mod declrmm_confinement_tests {
+    //! A scroll is confined to the DECSLRM columns only when the margins are
+    //! narrower than the screen (xterm `xtermScroll`: `scroll_full_line` is
+    //! `left == 0 && right == max_col`). With DECLRMM on and the margins at the
+    //! full width the scroll moves whole rows, on both screens: the rows keep
+    //! their line width and join, the placements move with them and the
+    //! exposed row has default attributes.
+    //!
+    //! The grid is ten columns by four rows with the scroll region on rows 2
+    //! and 3 (1-based), so the region bottom is screen row 2.
+
+    use std::sync::Arc;
+
+    use freminal_common::{
+        buffer_states::{
+            cursor::StateColors, format_tag::FormatTag, kitty_graphics::ImageUsageHint,
+            modes::declrmm::Declrmm, tchar::TChar,
+        },
+        colors::TerminalColor,
+    };
+
+    use crate::{
+        buffer::{Buffer, images::native_size},
+        image_store::{
+            AnimationControl, ImagePixelFormat, ImageProtocol, InlineImage, next_image_id,
+            next_placement_instance_id,
+        },
+        placement_store::PlacementAnchor,
+        row::{LineWidth, RowJoin},
+    };
+
+    const WIDTH: usize = 10;
+    const HEIGHT: usize = 4;
+
+    /// How the left and right margins are set.
+    #[derive(Clone, Copy, Debug)]
+    enum Margins {
+        /// DECLRMM on, no margins set.
+        Unset,
+        /// DECLRMM on, margins set to the whole width.
+        Full,
+        /// DECLRMM on, margins on columns 2 to 9 (1-based).
+        Partial,
+    }
+
+    /// Which screen the grid is on.
+    #[derive(Clone, Copy, Debug)]
+    enum Screen {
+        Primary,
+        Alternate,
+    }
+
+    const FULL_FORMS: [Margins; 2] = [Margins::Unset, Margins::Full];
+    const BOTH_SCREENS: [Screen; 2] = [Screen::Primary, Screen::Alternate];
+
+    /// The grid with `abcdefghij` on every row, the region on rows 2 and 3
+    /// (1-based) and the cursor at the top left.
+    fn grid(screen: Screen, margins: Margins) -> Buffer {
+        let mut buf = Buffer::new(WIDTH, HEIGHT);
+        if matches!(screen, Screen::Alternate) {
+            buf.switch_to_alternate();
+        }
+        let text: Vec<TChar> = "abcdefghij".chars().map(TChar::from).collect();
+        for row in 0..HEIGHT {
+            buf.set_cursor_pos(Some(0), Some(row));
+            buf.insert_text(&text);
+        }
+        buf.set_declrmm(Declrmm::Enabled);
+        match margins {
+            Margins::Unset => {}
+            Margins::Full => buf.set_left_right_margins(1, WIDTH),
+            Margins::Partial => buf.set_left_right_margins(2, WIDTH - 1),
+        }
+        buf.set_scroll_region(2, 3);
+        buf
+    }
+
+    /// The buffer row index of screen row `row`.
+    fn index(buf: &Buffer, row: usize) -> usize {
+        buf.rows().len() - HEIGHT + row
+    }
+
+    fn background_of(buf: &Buffer, row: usize, col: usize) -> TerminalColor {
+        let idx = index(buf, row);
+        buf.rows()[idx]
+            .resolve_cell(col)
+            .tag()
+            .colors
+            .background_color()
+    }
+
+    fn red_background() -> FormatTag {
+        FormatTag {
+            colors: StateColors::default().with_background_color(TerminalColor::Red),
+            ..FormatTag::default()
+        }
+    }
+
+    /// A one-cell sixel over `(row, col)`, with the row's text put back under it.
+    fn place_at(buf: &mut Buffer, row: usize, col: usize) -> u64 {
+        let image = InlineImage {
+            id: next_image_id(),
+            pixels: Arc::from(vec![0u8; 4]),
+            pixel_format: ImagePixelFormat::Rgba8,
+            width_px: 8,
+            height_px: 16,
+            frames: Vec::new(),
+            root_gap_ms: 0,
+            animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
+        };
+        let id = image.id;
+        buf.image_store_mut().insert(image);
+        let idx = index(buf, row);
+        buf.place_image_at(
+            id,
+            idx,
+            col,
+            native_size(1, 1),
+            ImageProtocol::Sixel,
+            None,
+            None,
+            0,
+            None,
+            next_placement_instance_id(),
+            None,
+        );
+        id
+    }
+
+    fn anchor_of(buf: &Buffer, id: u64) -> Option<PlacementAnchor> {
+        buf.placements()
+            .iter()
+            .find(|p| p.key.image_id == id)
+            .map(|p| p.anchor)
+    }
+
+    /// The anchor of a placement at column 0 of screen row `row`.
+    fn at_row(buf: &Buffer, row: usize) -> PlacementAnchor {
+        PlacementAnchor::Absolute {
+            origin_row: buf.rows.number_of(index(buf, row)),
+            origin_col: 0,
+        }
+    }
+
+    fn make_row_double_width(buf: &mut Buffer, row: usize) {
+        buf.set_cursor_pos(Some(0), Some(row));
+        buf.set_cursor_line_width(LineWidth::DoubleWidth);
+    }
+
+    #[test]
+    fn a_region_bottom_autowrap_marks_the_landing_row_as_a_continuation() {
+        for margins in FULL_FORMS {
+            let mut buf = grid(Screen::Primary, margins);
+            buf.set_cursor_pos(Some(0), Some(2));
+            let text: Vec<TChar> = "abcdefghijk".chars().map(TChar::from).collect();
+            buf.insert_text(&text);
+            let idx = index(&buf, 2);
+            assert_eq!(
+                buf.rows()[idx].join,
+                RowJoin::ContinueLogicalLine,
+                "{margins:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_feed_at_the_region_bottom_moves_a_double_width_row_up_with_its_line() {
+        for screen in BOTH_SCREENS {
+            for margins in FULL_FORMS {
+                let mut buf = grid(screen, margins);
+                make_row_double_width(&mut buf, 2);
+                buf.handle_lf();
+                let idx = index(&buf, 1);
+                assert_eq!(
+                    buf.rows()[idx].line_width,
+                    LineWidth::DoubleWidth,
+                    "{screen:?} {margins:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scroll_up_moves_a_double_width_row_up_with_its_line() {
+        for screen in BOTH_SCREENS {
+            for margins in FULL_FORMS {
+                let mut buf = grid(screen, margins);
+                make_row_double_width(&mut buf, 2);
+                buf.scroll_region_up_n(1);
+                let idx = index(&buf, 1);
+                assert_eq!(
+                    buf.rows()[idx].line_width,
+                    LineWidth::DoubleWidth,
+                    "{screen:?} {margins:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn insert_and_delete_lines_move_a_sixel_placement_with_the_rows() {
+        for screen in BOTH_SCREENS {
+            for margins in FULL_FORMS {
+                // IL on the region top pushes the placement down a row.
+                let mut buf = grid(screen, margins);
+                let id = place_at(&mut buf, 1, 0);
+                let before = anchor_of(&buf, id);
+                assert!(before.is_some());
+                buf.set_cursor_pos(Some(0), Some(1));
+                buf.insert_lines(1);
+                let after = anchor_of(&buf, id);
+                assert_eq!(
+                    after,
+                    Some(at_row(&buf, 2)),
+                    "IL {screen:?} {margins:?}: {before:?}"
+                );
+
+                // DL on the row above the placement pulls it up a row.
+                let mut buf = grid(screen, margins);
+                let id = place_at(&mut buf, 2, 0);
+                let before = anchor_of(&buf, id);
+                buf.set_cursor_pos(Some(0), Some(1));
+                buf.delete_lines(1);
+                let after = anchor_of(&buf, id);
+                assert_eq!(
+                    after,
+                    Some(at_row(&buf, 1)),
+                    "DL {screen:?} {margins:?}: {before:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scroll_up_with_full_margins_exposes_a_row_with_default_attributes() {
+        for margins in FULL_FORMS {
+            let mut buf = grid(Screen::Primary, margins);
+            buf.set_format(red_background());
+            buf.scroll_region_up_n(1);
+            assert_eq!(
+                background_of(&buf, 2, 4),
+                TerminalColor::DefaultBackground,
+                "{margins:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scroll_up_with_partial_margins_stays_confined_and_takes_the_erase_tag() {
+        for screen in BOTH_SCREENS {
+            let mut buf = grid(screen, Margins::Partial);
+            buf.set_format(red_background());
+            buf.scroll_region_up_n(1);
+            assert_eq!(background_of(&buf, 2, 4), TerminalColor::Red, "{screen:?}");
+            // The columns outside the margins keep their own cells.
+            assert_ne!(background_of(&buf, 2, 0), TerminalColor::Red, "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn partial_margins_keep_each_rows_line_width_and_join() {
+        for screen in BOTH_SCREENS {
+            let mut buf = grid(screen, Margins::Partial);
+            make_row_double_width(&mut buf, 2);
+            buf.handle_lf();
+            let idx = index(&buf, 1);
+            assert_eq!(buf.rows()[idx].line_width, LineWidth::Normal, "{screen:?}");
+
+            let mut buf = grid(Screen::Primary, Margins::Partial);
+            buf.set_cursor_pos(Some(0), Some(2));
+            let text: Vec<TChar> = "abcdefghijk".chars().map(TChar::from).collect();
+            buf.insert_text(&text);
+            let idx = index(&buf, 2);
+            assert_eq!(buf.rows()[idx].join, RowJoin::NewLogicalLine);
+        }
+    }
+
+    #[test]
+    fn partial_margins_delete_the_placement_the_confined_scroll_overwrites() {
+        for screen in BOTH_SCREENS {
+            let mut buf = grid(screen, Margins::Partial);
+            let id = place_at(&mut buf, 1, 4);
+            buf.set_cursor_pos(Some(4), Some(1));
+            buf.insert_lines(1);
+            assert!(anchor_of(&buf, id).is_none(), "{screen:?}");
+        }
     }
 }

@@ -437,13 +437,14 @@ impl Buffer {
     /// Whether the scroll that line feeds at the bottom margin make moves only
     /// the cells between the left and right margins, so every row keeps its own
     /// width (DECDWL, DECDHL) instead of moving with its cells. DECLRMM
-    /// confines the scroll; the one exception is a primary screen whose region
-    /// is the whole screen, where a line feed pushes a whole new row.
+    /// margins narrower than the screen confine the scroll; the one exception
+    /// is a primary screen whose region is the whole screen, where a line feed
+    /// pushes a whole new row.
     fn scroll_keeps_row_widths(&self) -> bool {
         let whole_screen_push = self.kind == BufferType::Primary
             && self.scroll_region_top == 0
             && self.scroll_region_bottom + 1 >= self.height;
-        self.declrmm_enabled == Declrmm::Enabled && !whole_screen_push
+        self.declrmm_margins_are_partial() && !whole_screen_push
     }
 
     /// Scroll the region the block is in up by `missing` rows, as that many line
