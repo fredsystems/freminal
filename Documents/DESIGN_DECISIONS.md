@@ -2527,8 +2527,9 @@ including the raw-payload ones. Consequences, all intended:
 
 ## Reverse Path and Capability Queries (Task 130)
 
-Every reply to the application is framed by the handler (S8C1T-aware) and truthful about what
-the host delivers. A reply the PTY thread can answer is produced there in byte-stream order, so it
+Every reply to the application is framed by the handler (S8C1T-aware), except the VT52
+`ESC / Z` identify reply (it has no C1 form) and the ENQ answerback, which are written raw. Every
+reply is truthful about what the host delivers. A reply the PTY thread can answer is produced there in byte-stream order, so it
 precedes a following DA1. A report that needs GUI state (window position or state, the title,
 the icon label, a clipboard read) is deferred to the GUI and can arrive after a DA1 sent later in
 the same read. The operational rules are
