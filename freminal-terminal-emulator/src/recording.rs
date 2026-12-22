@@ -1,4 +1,4 @@
-//! FREC v2 recording format types.
+//! FREC recording format types.
 //!
 //! This module defines the binary recording format for multi-window, multi-pane terminal
 //! sessions. The format captures PTY I/O, topology changes, user input, and window lifecycle
@@ -8,10 +8,16 @@
 //!
 //! ```text
 //! [File Header]  magic + version + flags + metadata_len + metadata (MessagePack)
-//! [Event Stream] sequential variable-length records
+//! [Event Stream] sequential variable-length records (v2) or compressed blocks (v3)
 //! [Seek Index]   entry_count + (timestamp_us, file_offset) pairs
-//! [Footer]       seek_index_offset + total_duration_us + total_events + magic
+//! [Footer]       seek_index_offset + total_duration_us + total_events
+//!                + (v3 only) dropped_events + magic
 //! ```
+//!
+//! Version 2 stores event records back to back. Version 3 stores the same records inside
+//! blocks (`stored_len` u32 LE, `raw_len` u32 LE, then a zlib stream that inflates to exactly
+//! `raw_len` bytes of whole records); the header `Flags` field must equal
+//! [`FLAG_DEFLATE_BLOCKS`]. The reader accepts both versions.
 //!
 //! ## Serialization
 //!
@@ -31,8 +37,25 @@ use serde::{Deserialize, Serialize};
 /// File magic bytes identifying FREC files.
 pub const FREC_MAGIC: &[u8; 4] = b"FREC";
 
-/// Format version for FREC v2.
-pub const FREC_VERSION: u8 = 0x02;
+/// Format version byte for FREC v2 (raw event records, 28-byte footer).
+pub const FREC_VERSION_V2: u8 = 0x02;
+
+/// Format version byte for FREC v3 (compressed event blocks, 36-byte footer): the
+/// current version.
+pub const FREC_VERSION: u8 = 0x03;
+
+/// `Flags` value of a v3 file: the event region is a sequence of zlib-compressed blocks.
+pub const FLAG_DEFLATE_BLOCKS: u32 = 1;
+
+/// Size of a v3 block header: `stored_len` (4) + `raw_len` (4) = 8 bytes.
+pub const BLOCK_HEADER_SIZE: usize = 8;
+
+/// Largest `raw_len` a v3 block may declare. One event can be a paste of up to the
+/// 64 MiB clipboard read cap, plus framing headroom.
+pub const MAX_BLOCK_RAW_LEN: usize = 80 * 1024 * 1024;
+
+/// Default limit on the summed `raw_len` of all blocks in one file.
+pub const DEFAULT_MAX_TOTAL_RAW_LEN: usize = 1024 * 1024 * 1024;
 
 /// Size of the file header before the metadata blob:
 /// magic (4) + version (1) + flags (4) + `metadata_length` (4) = 13 bytes.
@@ -41,9 +64,14 @@ pub const HEADER_FIXED_SIZE: usize = 13;
 /// Size of each seek index entry: `timestamp_us` (8) + `file_offset` (8) = 16 bytes.
 pub const SEEK_INDEX_ENTRY_SIZE: usize = 16;
 
-/// Size of the file footer:
+/// Size of the v2 file footer:
 /// `seek_index_offset` (8) + `total_duration_us` (8) + `total_events` (8) + magic (4) = 28 bytes.
-pub const FOOTER_SIZE: usize = 28;
+pub const FOOTER_SIZE_V2: usize = 28;
+
+/// Size of the v3 file footer:
+/// `seek_index_offset` (8) + `total_duration_us` (8) + `total_events` (8) +
+/// `dropped_events` (8) + magic (4) = 36 bytes.
+pub const FOOTER_SIZE_V3: usize = 36;
 
 /// Size of each event record header:
 /// `timestamp_us` (8) + `event_type` (1) + `payload_length` (4) = 13 bytes.
@@ -733,8 +761,8 @@ impl WriterThread {
 
         // Magic
         self.writer.write_all(FREC_MAGIC)?;
-        // Version
-        self.writer.write_all(&[FREC_VERSION])?;
+        // Version (the writer still emits v2 records and footer).
+        self.writer.write_all(&[FREC_VERSION_V2])?;
         // Flags (reserved, all zero)
         self.writer.write_all(&0u32.to_le_bytes())?;
         // Serialize metadata
@@ -956,9 +984,46 @@ pub fn start_recording(
 // Reader / Parser
 // ---------------------------------------------------------------------------
 
-/// Parsed contents of a FREC v2 file.
+/// Which FREC format version a parsed file used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrecVersion {
+    /// Version 2: raw event records and a 28-byte footer.
+    V2,
+    /// Version 3: zlib-compressed event blocks and a 36-byte footer.
+    V3,
+}
+
+impl FrecVersion {
+    /// Size in bytes of this version's footer.
+    const fn footer_size(self) -> usize {
+        match self {
+            Self::V2 => FOOTER_SIZE_V2,
+            Self::V3 => FOOTER_SIZE_V3,
+        }
+    }
+}
+
+/// Limits applied while parsing, to bound the work a hostile file can cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParseLimits {
+    /// Largest total number of decompressed event bytes accepted across all blocks of
+    /// a v3 file.
+    pub max_total_raw_len: usize,
+}
+
+impl Default for ParseLimits {
+    fn default() -> Self {
+        Self {
+            max_total_raw_len: DEFAULT_MAX_TOTAL_RAW_LEN,
+        }
+    }
+}
+
+/// Parsed contents of a FREC (v2 or v3) file.
 #[derive(Debug, Clone)]
 pub struct ParsedRecording {
+    /// Format version of the file.
+    pub version: FrecVersion,
     /// Metadata from the file header.
     pub metadata: RecordingMetadata,
     /// All events in order.
@@ -969,6 +1034,8 @@ pub struct ParsedRecording {
     pub total_duration_us: u64,
     /// Total event count (from footer).
     pub total_events: u64,
+    /// Number of events the recorder dropped (from the v3 footer; `0` for v2).
+    pub dropped_events: u64,
 }
 
 /// Errors that can occur while parsing a FREC file.
@@ -983,22 +1050,70 @@ pub enum ParseError {
     /// Invalid file format.
     #[error("invalid FREC file: {0}")]
     InvalidFormat(String),
+    /// A v3 file's `Flags` field is not exactly [`FLAG_DEFLATE_BLOCKS`].
+    #[error("unsupported FREC flags: {0:#010x}")]
+    UnsupportedFlags(u32),
+    /// A v3 block declares a decompressed size above [`MAX_BLOCK_RAW_LEN`].
+    #[error("block declares {raw_len} decompressed bytes, above the {max} byte limit")]
+    BlockTooLarge {
+        /// Declared decompressed size of the block.
+        raw_len: usize,
+        /// The per-block limit.
+        max: usize,
+    },
+    /// The decompressed sizes of a v3 file's blocks add up to more than the limit.
+    #[error("decompressed size of the blocks exceeds the {limit} byte limit")]
+    DecompressBudgetExceeded {
+        /// The total limit ([`ParseLimits::max_total_raw_len`]).
+        limit: usize,
+    },
+    /// A v3 block did not inflate to the size its header declared.
+    #[error("block inflated to {actual} bytes, header declared {expected}")]
+    BlockLengthMismatch {
+        /// Size declared in the block header.
+        expected: usize,
+        /// Size actually produced (at most `expected + 1`: reading stops there).
+        actual: usize,
+    },
+    /// A v3 block's zlib stream ended before its declared `stored_len`.
+    #[error("block stores {stored_len} bytes but its zlib stream used {consumed}")]
+    BlockTrailingData {
+        /// Stored size declared in the block header.
+        stored_len: usize,
+        /// Bytes the zlib stream actually consumed.
+        consumed: usize,
+    },
+    /// The zlib stream of a v3 block is corrupt or truncated.
+    #[error("block decompression failed: {0}")]
+    Decompress(std::io::Error),
 }
 
-/// Parse a FREC v2 file into memory (full load mode).
+/// Parse a FREC (v2 or v3) file into memory (full load mode).
 ///
 /// Reads the entire file and returns all metadata, events, and the seek index.
 /// Suitable for small-to-medium files and integration tests.
 ///
 /// # Errors
 ///
-/// Returns [`ParseError`] if the file is not a valid FREC v2 file.
+/// Returns [`ParseError`] if the file is not a valid FREC v2 or v3 file.
 pub fn parse_recording(path: &std::path::Path) -> Result<ParsedRecording, ParseError> {
     let data = std::fs::read(path)?;
     parse_recording_from_bytes(&data)
 }
 
-/// Parse FREC v2 from an in-memory byte slice.
+/// Parse FREC (v2 or v3) from an in-memory byte slice, with the default
+/// [`ParseLimits`].
+///
+/// See [`parse_recording_from_bytes_with_limits`].
+///
+/// # Errors
+///
+/// Returns [`ParseError`] if the data is not a valid FREC v2 or v3 file.
+pub fn parse_recording_from_bytes(data: &[u8]) -> Result<ParsedRecording, ParseError> {
+    parse_recording_from_bytes_with_limits(data, ParseLimits::default())
+}
+
+/// Parse FREC (v2 or v3) from an in-memory byte slice.
 ///
 /// Every count, length and offset in the file is attacker-controlled, so each is
 /// bounded against the bytes that are actually present *before* anything is
@@ -1012,11 +1127,20 @@ pub fn parse_recording(path: &std::path::Path) -> Result<ParsedRecording, ParseE
 /// of the slice) while serde caps the preallocation for a declared array or map
 /// length, so a hostile declared length cannot cause a large allocation.
 ///
+/// A v3 block's declared decompressed size is checked against
+/// [`MAX_BLOCK_RAW_LEN`] and against `limits` before it is inflated, and inflation
+/// stops one byte past the declared size, so a compression bomb cannot expand
+/// beyond the caps.
+///
 /// # Errors
 ///
-/// Returns [`ParseError`] if the data is not a valid FREC v2 file.
-pub fn parse_recording_from_bytes(data: &[u8]) -> Result<ParsedRecording, ParseError> {
-    if data.len() < HEADER_FIXED_SIZE + FOOTER_SIZE {
+/// Returns [`ParseError`] if the data is not a valid FREC v2 or v3 file, or if a
+/// v3 block exceeds a limit or does not inflate to its declared size.
+pub fn parse_recording_from_bytes_with_limits(
+    data: &[u8],
+    limits: ParseLimits,
+) -> Result<ParsedRecording, ParseError> {
+    if data.len() < HEADER_FIXED_SIZE + FOOTER_SIZE_V2 {
         return Err(ParseError::InvalidFormat(
             "file too small for header + footer".to_string(),
         ));
@@ -1030,16 +1154,30 @@ pub fn parse_recording_from_bytes(data: &[u8]) -> Result<ParsedRecording, ParseE
     }
     pos += 4;
 
-    if data[pos] != FREC_VERSION {
-        return Err(ParseError::InvalidFormat(format!(
-            "unsupported version: {:#04x}",
-            data[pos]
-        )));
-    }
+    let version = match data[pos] {
+        FREC_VERSION_V2 => FrecVersion::V2,
+        FREC_VERSION => FrecVersion::V3,
+        other => {
+            return Err(ParseError::InvalidFormat(format!(
+                "unsupported version: {other:#04x}"
+            )));
+        }
+    };
     pos += 1;
 
-    // Flags (reserved).
+    // Flags: reserved and ignored in v2; exactly `FLAG_DEFLATE_BLOCKS` in v3.
+    let flags = read_u32_le(data, pos)?;
+    if version == FrecVersion::V3 && flags != FLAG_DEFLATE_BLOCKS {
+        return Err(ParseError::UnsupportedFlags(flags));
+    }
     pos += 4;
+
+    let footer_size = version.footer_size();
+    if data.len() < HEADER_FIXED_SIZE + footer_size {
+        return Err(ParseError::InvalidFormat(
+            "file too small for header + footer".to_string(),
+        ));
+    }
 
     let meta_len = usize::value_from(read_u32_le(data, pos)?).unwrap_or(0);
     pos += 4;
@@ -1049,19 +1187,63 @@ pub fn parse_recording_from_bytes(data: &[u8]) -> Result<ParsedRecording, ParseE
     pos += meta_len;
 
     // --- Footer ---
-    let footer_start = data.len() - FOOTER_SIZE;
-    if &data[footer_start + 24..footer_start + 28] != FREC_MAGIC {
+    let footer_start = data.len() - footer_size;
+    let magic_start = footer_start + footer_size - FREC_MAGIC.len();
+    if &data[magic_start..] != FREC_MAGIC {
         return Err(ParseError::InvalidFormat("bad footer magic".to_string()));
     }
     let seek_index_offset = usize::value_from(read_u64_le(data, footer_start)?)
         .map_err(|_| ParseError::InvalidFormat("seek_index_offset overflows usize".to_string()))?;
     let total_duration_us = read_u64_le(data, footer_start + 8)?;
     let total_events = read_u64_le(data, footer_start + 16)?;
+    let dropped_events = match version {
+        FrecVersion::V2 => 0,
+        FrecVersion::V3 => read_u64_le(data, footer_start + 24)?,
+    };
 
     // --- Events ---
     let mut events = Vec::new();
-    let mut event_pos = pos;
-    while event_pos < seek_index_offset {
+    match version {
+        FrecVersion::V2 => parse_event_records(data, pos, seek_index_offset, &mut events)?,
+        FrecVersion::V3 => {
+            if seek_index_offset > footer_start {
+                return Err(ParseError::InvalidFormat(
+                    "seek index overlaps footer".to_string(),
+                ));
+            }
+            let region = data.get(pos..seek_index_offset).ok_or_else(|| {
+                ParseError::InvalidFormat("seek index precedes the event region".to_string())
+            })?;
+            parse_blocks(region, limits, &mut events)?;
+        }
+    }
+
+    let seek_index = parse_seek_index(data, seek_index_offset, footer_start)?;
+
+    Ok(ParsedRecording {
+        version,
+        metadata,
+        events,
+        seek_index,
+        total_duration_us,
+        total_events,
+        dropped_events,
+    })
+}
+
+/// Parse consecutive event records from `data`, starting at `start`, until the
+/// position reaches `end`, appending them to `events`.
+///
+/// A record is allowed to run past `end` (the loop only stops once the position is
+/// at or beyond it), but never past the end of `data`.
+fn parse_event_records(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    events: &mut Vec<RecordingEvent>,
+) -> Result<(), ParseError> {
+    let mut event_pos = start;
+    while event_pos < end {
         let header = slice_at(data, event_pos, EVENT_HEADER_SIZE, "truncated event header")?;
         let timestamp_us = read_u64_le(header, 0)?;
         // Skip event_type byte (we deserialize payload which includes the variant).
@@ -1076,16 +1258,81 @@ pub fn parse_recording_from_bytes(data: &[u8]) -> Result<ParsedRecording, ParseE
         });
         event_pos += payload_len;
     }
+    Ok(())
+}
 
-    let seek_index = parse_seek_index(data, seek_index_offset, footer_start)?;
+/// Parse the v3 event region: a sequence of `[stored_len][raw_len][zlib stream]`
+/// blocks, each inflating to whole event records.
+///
+/// The declared `raw_len` is checked against [`MAX_BLOCK_RAW_LEN`] and the running
+/// total against `limits` before any inflation, and inflation is capped at
+/// `raw_len + 1` bytes so an over-long stream is detected without being expanded.
+fn parse_blocks(
+    region: &[u8],
+    limits: ParseLimits,
+    events: &mut Vec<RecordingEvent>,
+) -> Result<(), ParseError> {
+    use std::io::Read;
 
-    Ok(ParsedRecording {
-        metadata,
-        events,
-        seek_index,
-        total_duration_us,
-        total_events,
-    })
+    // Initial buffer size: the declared size is capped but not yet proven, so do not
+    // reserve all of it up front.
+    const INITIAL_CAPACITY_CAP: usize = 1024 * 1024;
+
+    let mut cursor = 0;
+    let mut total_raw: usize = 0;
+    while cursor < region.len() {
+        let header = slice_at(region, cursor, BLOCK_HEADER_SIZE, "truncated block header")?;
+        let stored_len = usize::value_from(read_u32_le(header, 0)?)
+            .map_err(|_| ParseError::InvalidFormat("block stored_len overflows usize".into()))?;
+        let raw_len = usize::value_from(read_u32_le(header, 4)?)
+            .map_err(|_| ParseError::InvalidFormat("block raw_len overflows usize".into()))?;
+        cursor += BLOCK_HEADER_SIZE;
+
+        if raw_len > MAX_BLOCK_RAW_LEN {
+            return Err(ParseError::BlockTooLarge {
+                raw_len,
+                max: MAX_BLOCK_RAW_LEN,
+            });
+        }
+        total_raw = total_raw
+            .checked_add(raw_len)
+            .filter(|total| *total <= limits.max_total_raw_len)
+            .ok_or(ParseError::DecompressBudgetExceeded {
+                limit: limits.max_total_raw_len,
+            })?;
+
+        let stored = slice_at(region, cursor, stored_len, "truncated block")?;
+        cursor += stored_len;
+
+        let read_cap = u64::value_from(raw_len).map_or(u64::MAX, |n| n.saturating_add(1));
+        let mut raw = Vec::with_capacity(raw_len.min(INITIAL_CAPACITY_CAP));
+        let mut decoder = flate2::read::ZlibDecoder::new(stored);
+        // Reading to the end of the capped output also drives the decoder to the end
+        // of the zlib stream (including its checksum); a stream that stops early is an
+        // error from the decoder.
+        decoder
+            .by_ref()
+            .take(read_cap)
+            .read_to_end(&mut raw)
+            .map_err(ParseError::Decompress)?;
+        if raw.len() != raw_len {
+            return Err(ParseError::BlockLengthMismatch {
+                expected: raw_len,
+                actual: raw.len(),
+            });
+        }
+        // The stream must account for every stored byte.
+        let consumed = usize::value_from(decoder.total_in()).unwrap_or(usize::MAX);
+        if consumed != stored_len {
+            return Err(ParseError::BlockTrailingData {
+                stored_len,
+                consumed,
+            });
+        }
+
+        parse_event_records(&raw, 0, raw.len(), events)?;
+    }
+    Ok(())
 }
 
 /// Parse the seek index that starts at `seek_index_offset` and must end at or
@@ -1732,6 +1979,17 @@ mod tests {
         assert_eq!(parsed.seek_index, []);
         assert_eq!(parsed.total_duration_us, 0);
         assert_eq!(parsed.total_events, 0);
+        assert_eq!(parsed.version, FrecVersion::V2);
+        assert_eq!(parsed.dropped_events, 0);
+    }
+
+    #[test]
+    fn footer_sizes_match_their_field_layout() {
+        // seek_index_offset + total_duration + total_events (+ dropped_events) + magic
+        assert_eq!(FOOTER_SIZE_V2, 3 * 8 + FREC_MAGIC.len());
+        assert_eq!(FOOTER_SIZE_V3, 4 * 8 + FREC_MAGIC.len());
+        assert_eq!(FrecVersion::V2.footer_size(), FOOTER_SIZE_V2);
+        assert_eq!(FrecVersion::V3.footer_size(), FOOTER_SIZE_V3);
     }
 
     #[test]

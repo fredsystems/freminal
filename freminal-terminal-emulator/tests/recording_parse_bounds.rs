@@ -7,10 +7,14 @@
 
 #![allow(clippy::expect_used)]
 
+use std::io::Write;
+
 use freminal_terminal_emulator::recording::{
-    EVENT_HEADER_SIZE, EventPayload, FOOTER_SIZE, FREC_MAGIC, FREC_VERSION, HEADER_FIXED_SIZE,
-    ParseError, RecordingMetadata, SEEK_INDEX_ENTRY_SIZE, TopologySnapshot,
-    parse_recording_from_bytes,
+    BLOCK_HEADER_SIZE, EVENT_HEADER_SIZE, EventPayload, FLAG_DEFLATE_BLOCKS, FOOTER_SIZE_V2,
+    FOOTER_SIZE_V3, FREC_MAGIC, FREC_VERSION, FREC_VERSION_V2, FrecVersion, HEADER_FIXED_SIZE,
+    MAX_BLOCK_RAW_LEN, ParseError, ParseLimits, RecordingEvent, RecordingMetadata,
+    RecordingSplitDirection, SEEK_INDEX_ENTRY_SIZE, TopologySnapshot, parse_recording_from_bytes,
+    parse_recording_from_bytes_with_limits,
 };
 
 fn metadata() -> RecordingMetadata {
@@ -60,7 +64,7 @@ impl Frame {
     fn build(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(FREC_MAGIC);
-        out.push(FREC_VERSION);
+        out.push(FREC_VERSION_V2);
         out.extend_from_slice(&[0; 4]);
         out.extend_from_slice(&self.declared_meta_len.to_le_bytes());
         out.extend_from_slice(&self.metadata);
@@ -113,6 +117,8 @@ fn well_formed_file_still_parses() {
     assert_eq!(parsed.seek_index.len(), 1);
     assert_eq!(parsed.seek_index[0].timestamp_us, 3);
     assert_eq!(parsed.seek_index[0].file_offset, 9);
+    assert_eq!(parsed.version, FrecVersion::V2);
+    assert_eq!(parsed.dropped_events, 0);
 }
 
 #[test]
@@ -228,8 +234,8 @@ fn truncated_event_header_is_rejected() {
     // header with only 5 bytes left, which is fewer than EVENT_HEADER_SIZE.
     let mut frame = Frame::valid();
     let payload = pack(&EventPayload::PaneClose { pane_id: 7 });
-    // After the events come 8 bytes of entry_count and FOOTER_SIZE of footer.
-    let tail = 8 + FOOTER_SIZE;
+    // After the events come 8 bytes of entry_count and FOOTER_SIZE_V2 of footer.
+    let tail = 8 + FOOTER_SIZE_V2;
     let declared = u32::try_from(payload.len() + tail - (EVENT_HEADER_SIZE - 8)).expect("small");
     frame.events = event_record(declared, &payload);
     frame.declared_seek_offset = Some(u64::MAX);
@@ -310,4 +316,675 @@ fn committed_fuzz_regressions_do_not_panic() {
         seen += 1;
     }
     assert!(seen > 0, "no reproducers found in {}", dir.display());
+}
+
+// ---------------------------------------------------------------------------
+// v2 fixture written by the v2 writer
+// ---------------------------------------------------------------------------
+
+#[test]
+fn v2_file_written_by_the_v2_writer_parses() {
+    let bytes = include_bytes!("fixtures/frec/v2_written_by_v2_writer.frec");
+    let parsed = parse_recording_from_bytes(bytes).expect("fixture parses");
+
+    assert_eq!(parsed.version, FrecVersion::V2);
+    assert_eq!(parsed.dropped_events, 0);
+    assert_eq!(parsed.metadata, metadata());
+    assert_eq!(parsed.total_events, 6);
+    assert_eq!(parsed.total_duration_us, 600);
+    assert_eq!(parsed.seek_index.len(), 1);
+
+    let expected = vec![
+        (
+            100,
+            EventPayload::PtyOutput {
+                pane_id: 0,
+                data: b"\x1b[1;32mhello\x1b[0m\r\n".to_vec(),
+            },
+        ),
+        (
+            200,
+            EventPayload::PtyInput {
+                pane_id: 0,
+                data: b"ls\r".to_vec(),
+            },
+        ),
+        (
+            300,
+            EventPayload::PaneResize {
+                pane_id: 0,
+                cols: 120,
+                rows: 40,
+            },
+        ),
+        (
+            400,
+            EventPayload::KeyboardInput {
+                window_id: 0,
+                pane_id: 0,
+                key_name: "Ctrl+C".to_string(),
+                modifiers: 2,
+                encoded: vec![3],
+            },
+        ),
+        (
+            500,
+            EventPayload::MouseMove {
+                window_id: 0,
+                pane_id: 0,
+                x: 10,
+                y: 5,
+                coalesced_count: 3,
+            },
+        ),
+        (
+            600,
+            EventPayload::WindowCreate {
+                window_id: 1,
+                width_px: 800,
+                height_px: 600,
+                x: 50,
+                y: -50,
+            },
+        ),
+    ];
+    let actual: Vec<_> = parsed
+        .events
+        .iter()
+        .map(|e| (e.timestamp_us, e.payload.clone()))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+// ---------------------------------------------------------------------------
+// v3 builders
+// ---------------------------------------------------------------------------
+
+/// One well-formed event record for `event`, with the real type byte.
+fn record(event: &RecordingEvent) -> Vec<u8> {
+    let payload = pack(&event.payload);
+    let mut out = Vec::new();
+    out.extend_from_slice(&event.timestamp_us.to_le_bytes());
+    out.push(event.payload.event_type().to_u8());
+    out.extend_from_slice(&u32::try_from(payload.len()).expect("small").to_le_bytes());
+    out.extend_from_slice(&payload);
+    out
+}
+
+fn zlib(raw: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(raw).expect("compress");
+    encoder.finish().expect("finish")
+}
+
+/// A block header followed by `stored`, with both lengths chosen by the caller.
+fn raw_block(stored_len: u32, raw_len: u32, stored: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&stored_len.to_le_bytes());
+    out.extend_from_slice(&raw_len.to_le_bytes());
+    out.extend_from_slice(stored);
+    out
+}
+
+/// A correct block holding `records` (whole event records).
+fn block(records: &[u8]) -> Vec<u8> {
+    let stored = zlib(records);
+    raw_block(
+        u32::try_from(stored.len()).expect("small"),
+        u32::try_from(records.len()).expect("small"),
+        &stored,
+    )
+}
+
+/// A v3 file: `region` is the bytes between the metadata and the seek index.
+fn build_v3(flags: u32, region: &[u8], dropped_events: u64) -> Vec<u8> {
+    let metadata = pack(&metadata());
+    let mut out = Vec::new();
+    out.extend_from_slice(FREC_MAGIC);
+    out.push(FREC_VERSION);
+    out.extend_from_slice(&flags.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(metadata.len()).expect("small").to_le_bytes());
+    out.extend_from_slice(&metadata);
+    out.extend_from_slice(region);
+
+    let seek_offset = u64::try_from(out.len()).expect("small file");
+    out.extend_from_slice(&0_u64.to_le_bytes()); // entry_count
+    out.extend_from_slice(&seek_offset.to_le_bytes());
+    out.extend_from_slice(&0_u64.to_le_bytes());
+    out.extend_from_slice(&0_u64.to_le_bytes());
+    out.extend_from_slice(&dropped_events.to_le_bytes());
+    out.extend_from_slice(FREC_MAGIC);
+    out
+}
+
+const fn ev(timestamp_us: u64, payload: EventPayload) -> RecordingEvent {
+    RecordingEvent {
+        timestamp_us,
+        payload,
+    }
+}
+
+const fn pane_close(timestamp_us: u64, pane_id: u32) -> RecordingEvent {
+    ev(timestamp_us, EventPayload::PaneClose { pane_id })
+}
+
+fn records(events: &[RecordingEvent]) -> Vec<u8> {
+    events.iter().flat_map(record).collect()
+}
+
+fn every_event_type() -> Vec<RecordingEvent> {
+    let payloads = [first_half_payloads(), second_half_payloads()].concat();
+    payloads
+        .into_iter()
+        .zip(1_u64..)
+        .map(|(payload, n)| ev(n * 100, payload))
+        .collect()
+}
+
+fn first_half_payloads() -> Vec<EventPayload> {
+    vec![
+        EventPayload::PtyOutput {
+            pane_id: 0,
+            data: b"\x1b[31mred\x1b[0m".to_vec(),
+        },
+        EventPayload::PtyInput {
+            pane_id: 0,
+            data: b"ls\r".to_vec(),
+        },
+        EventPayload::PaneResize {
+            pane_id: 0,
+            cols: 120,
+            rows: 40,
+        },
+        EventPayload::WindowResize {
+            window_id: 0,
+            width_px: 1920,
+            height_px: 1080,
+        },
+        EventPayload::TabCreate {
+            window_id: 0,
+            tab_id: 1,
+            pane_id: 1,
+            cols: 80,
+            rows: 24,
+        },
+        EventPayload::TabClose {
+            window_id: 0,
+            tab_id: 1,
+        },
+        EventPayload::PaneSplit {
+            window_id: 0,
+            parent_pane: 0,
+            new_pane: 2,
+            direction: RecordingSplitDirection::Horizontal,
+            ratio: 0.5,
+            cols: 40,
+            rows: 24,
+        },
+        EventPayload::PaneClose { pane_id: 2 },
+    ]
+}
+
+fn second_half_payloads() -> Vec<EventPayload> {
+    vec![
+        EventPayload::FocusChange {
+            window_id: 0,
+            tab_id: 0,
+            pane_id: 0,
+        },
+        EventPayload::ZoomToggle {
+            window_id: 0,
+            tab_id: 0,
+            pane_id: 0,
+            zoomed: true,
+        },
+        EventPayload::TabSwitch {
+            window_id: 0,
+            tab_id: 1,
+        },
+        EventPayload::ThemeChange {
+            theme_name: "Catppuccin Mocha".to_string(),
+        },
+        EventPayload::KeyboardInput {
+            window_id: 0,
+            pane_id: 0,
+            key_name: "Ctrl+C".to_string(),
+            modifiers: 2,
+            encoded: vec![3],
+        },
+        EventPayload::MouseMove {
+            window_id: 0,
+            pane_id: 0,
+            x: 10,
+            y: 5,
+            coalesced_count: 3,
+        },
+        EventPayload::MouseButton {
+            window_id: 0,
+            pane_id: 0,
+            button: 0,
+            pressed: true,
+            x: 10,
+            y: 5,
+        },
+        EventPayload::MouseScroll {
+            window_id: 0,
+            pane_id: 0,
+            delta_x: 0.0,
+            delta_y: -3.0,
+        },
+        EventPayload::WindowCreate {
+            window_id: 1,
+            width_px: 800,
+            height_px: 600,
+            x: 50,
+            y: -50,
+        },
+        EventPayload::WindowClose { window_id: 1 },
+        EventPayload::WindowFocus {
+            window_id: 0,
+            focused: true,
+        },
+        EventPayload::ClipboardPaste {
+            pane_id: 0,
+            data: b"pasted".to_vec(),
+        },
+        EventPayload::BellEvent {
+            pane_id: 0,
+            bell_type: 0,
+        },
+        EventPayload::SelectionEvent {
+            pane_id: 0,
+            start_row: 0,
+            start_col: 0,
+            end_row: 0,
+            end_col: 10,
+            is_block: false,
+        },
+        EventPayload::WindowMove {
+            window_id: 0,
+            x: 200,
+            y: 300,
+        },
+    ]
+}
+
+fn assert_parse_error(
+    result: Result<impl std::fmt::Debug, ParseError>,
+    matches: impl FnOnce(&ParseError) -> bool,
+    what: &str,
+) {
+    match result {
+        Err(err) => assert!(matches(&err), "expected {what}, got {err:?}"),
+        Ok(ok) => panic!("expected {what}, got Ok({ok:?})"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// v3 round trips
+// ---------------------------------------------------------------------------
+
+#[test]
+fn v3_with_zero_blocks_parses() {
+    let parsed = parse_recording_from_bytes(&build_v3(FLAG_DEFLATE_BLOCKS, &[], 0))
+        .expect("empty v3 parses");
+    assert_eq!(parsed.version, FrecVersion::V3);
+    assert_eq!(parsed.metadata, metadata());
+    assert_eq!(parsed.events.len(), 0);
+    assert_eq!(parsed.seek_index.len(), 0);
+    assert_eq!(parsed.dropped_events, 0);
+}
+
+#[test]
+fn v3_with_one_block_round_trips() {
+    let events = vec![pane_close(1, 1), pane_close(2, 2), pane_close(3, 3)];
+    let file = build_v3(FLAG_DEFLATE_BLOCKS, &block(&records(&events)), 0);
+    let parsed = parse_recording_from_bytes(&file).expect("parses");
+    assert_eq!(parsed.events, events);
+}
+
+#[test]
+fn v3_with_several_blocks_keeps_event_order() {
+    let first = vec![pane_close(1, 1), pane_close(2, 2)];
+    let second = vec![pane_close(3, 3)];
+    let third = vec![pane_close(4, 4), pane_close(5, 5), pane_close(6, 6)];
+    let region = [
+        block(&records(&first)),
+        block(&records(&second)),
+        block(&records(&third)),
+    ]
+    .concat();
+    let parsed =
+        parse_recording_from_bytes(&build_v3(FLAG_DEFLATE_BLOCKS, &region, 0)).expect("parses");
+    let expected: Vec<_> = [first, second, third].concat();
+    assert_eq!(parsed.events, expected);
+}
+
+#[test]
+fn v3_round_trips_every_event_type() {
+    let events = every_event_type();
+    assert_eq!(events.len(), 23);
+    let file = build_v3(FLAG_DEFLATE_BLOCKS, &block(&records(&events)), 0);
+    let parsed = parse_recording_from_bytes(&file).expect("parses");
+    assert_eq!(parsed.events, events);
+}
+
+#[test]
+fn v3_reads_dropped_events_from_the_footer() {
+    let file = build_v3(FLAG_DEFLATE_BLOCKS, &[], 0x0123_4567_89ab_cdef);
+    let parsed = parse_recording_from_bytes(&file).expect("parses");
+    assert_eq!(parsed.dropped_events, 0x0123_4567_89ab_cdef);
+}
+
+// ---------------------------------------------------------------------------
+// v3 header, footer and flags
+// ---------------------------------------------------------------------------
+
+#[test]
+fn v3_flags_other_than_deflate_blocks_are_rejected() {
+    for flags in [0, 0b11, 0b10, 0x8000_0001, u32::MAX] {
+        let file = build_v3(flags, &[], 0);
+        assert_parse_error(
+            parse_recording_from_bytes(&file),
+            |e| matches!(e, ParseError::UnsupportedFlags(f) if *f == flags),
+            &format!("UnsupportedFlags({flags:#x})"),
+        );
+    }
+}
+
+#[test]
+fn v2_ignores_flags() {
+    let mut bytes = Frame::valid().build();
+    bytes[5..9].copy_from_slice(&0xffff_ffff_u32.to_le_bytes());
+    let parsed = parse_recording_from_bytes(&bytes).expect("v2 ignores flags");
+    assert_eq!(parsed.version, FrecVersion::V2);
+}
+
+#[test]
+fn unknown_version_is_rejected() {
+    let mut bytes = build_v3(FLAG_DEFLATE_BLOCKS, &[], 0);
+    bytes[4] = 0x04;
+    assert_invalid_format(parse_recording_from_bytes(&bytes), "unsupported version");
+}
+
+#[test]
+fn v3_footer_must_end_in_the_magic() {
+    let mut bytes = build_v3(FLAG_DEFLATE_BLOCKS, &[], 0);
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    assert_invalid_format(parse_recording_from_bytes(&bytes), "bad footer magic");
+}
+
+#[test]
+fn v3_file_with_room_for_a_v2_footer_only_is_rejected() {
+    // Header, empty metadata, and exactly FOOTER_SIZE_V2 bytes: fits a v2 footer,
+    // not a v3 one.
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(FREC_MAGIC);
+    bytes.push(FREC_VERSION);
+    bytes.extend_from_slice(&FLAG_DEFLATE_BLOCKS.to_le_bytes());
+    bytes.extend_from_slice(&0_u32.to_le_bytes());
+    bytes.extend_from_slice(&[0; FOOTER_SIZE_V2]);
+    assert!(bytes.len() >= HEADER_FIXED_SIZE + FOOTER_SIZE_V2);
+    assert!(bytes.len() < HEADER_FIXED_SIZE + FOOTER_SIZE_V3);
+    assert_invalid_format(
+        parse_recording_from_bytes(&bytes),
+        "file too small for header + footer",
+    );
+}
+
+#[test]
+fn v3_seek_index_offset_inside_the_footer_is_rejected() {
+    let mut bytes = build_v3(FLAG_DEFLATE_BLOCKS, &[], 0);
+    let footer_start = bytes.len() - FOOTER_SIZE_V3;
+    let bad = u64::try_from(footer_start + 1).expect("small");
+    bytes[footer_start..footer_start + 8].copy_from_slice(&bad.to_le_bytes());
+    assert_invalid_format(
+        parse_recording_from_bytes(&bytes),
+        "seek index overlaps footer",
+    );
+}
+
+#[test]
+fn v3_seek_index_offset_before_the_event_region_is_rejected() {
+    let mut bytes = build_v3(FLAG_DEFLATE_BLOCKS, &[], 0);
+    let footer_start = bytes.len() - FOOTER_SIZE_V3;
+    bytes[footer_start..footer_start + 8].copy_from_slice(&0_u64.to_le_bytes());
+    assert_invalid_format(
+        parse_recording_from_bytes(&bytes),
+        "seek index precedes the event region",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// v3 block bounds
+// ---------------------------------------------------------------------------
+
+#[test]
+fn v3_truncated_block_header_is_rejected() {
+    let region = vec![0_u8; BLOCK_HEADER_SIZE - 1];
+    assert_invalid_format(
+        parse_recording_from_bytes(&build_v3(FLAG_DEFLATE_BLOCKS, &region, 0)),
+        "truncated block header",
+    );
+}
+
+#[test]
+fn v3_stored_len_past_the_region_is_rejected() {
+    for stored_len in [100, u32::MAX] {
+        let region = raw_block(stored_len, 10, &[0; 3]);
+        assert_invalid_format(
+            parse_recording_from_bytes(&build_v3(FLAG_DEFLATE_BLOCKS, &region, 0)),
+            "truncated block",
+        );
+    }
+}
+
+#[test]
+fn v3_raw_len_above_the_block_cap_is_rejected_before_inflating() {
+    let declared = u32::try_from(MAX_BLOCK_RAW_LEN + 1).expect("fits u32");
+    for raw_len in [declared, u32::MAX] {
+        // The stored bytes are never read: the cap is checked first.
+        let region = raw_block(2, raw_len, &[0, 0]);
+        assert_parse_error(
+            parse_recording_from_bytes(&build_v3(FLAG_DEFLATE_BLOCKS, &region, 0)),
+            |e| matches!(e, ParseError::BlockTooLarge { .. }),
+            "BlockTooLarge",
+        );
+    }
+}
+
+#[test]
+fn v3_raw_len_at_the_block_cap_passes_the_cap_check() {
+    // Declares exactly the cap but inflates to nothing: it must get past the cap and
+    // fail on the length mismatch instead.
+    let stored = zlib(&[]);
+    let region = raw_block(
+        u32::try_from(stored.len()).expect("small"),
+        u32::try_from(MAX_BLOCK_RAW_LEN).expect("fits u32"),
+        &stored,
+    );
+    assert_parse_error(
+        parse_recording_from_bytes(&build_v3(FLAG_DEFLATE_BLOCKS, &region, 0)),
+        |e| {
+            matches!(e, ParseError::BlockLengthMismatch { expected, actual }
+            if *expected == MAX_BLOCK_RAW_LEN && *actual == 0)
+        },
+        "BlockLengthMismatch",
+    );
+}
+
+#[test]
+fn v3_raw_len_that_disagrees_with_the_output_is_rejected() {
+    let raw = records(&[pane_close(1, 1)]);
+    let stored = zlib(&raw);
+    let stored_len = u32::try_from(stored.len()).expect("small");
+    let actual_len = u32::try_from(raw.len()).expect("small");
+
+    // Declared larger than the output.
+    let region = raw_block(stored_len, actual_len + 1, &stored);
+    assert_parse_error(
+        parse_recording_from_bytes(&build_v3(FLAG_DEFLATE_BLOCKS, &region, 0)),
+        |e| {
+            matches!(e, ParseError::BlockLengthMismatch { expected, actual }
+            if *expected == raw.len() + 1 && *actual == raw.len())
+        },
+        "BlockLengthMismatch (declared too large)",
+    );
+
+    // Declared smaller than the output.
+    let region = raw_block(stored_len, actual_len - 1, &stored);
+    assert_parse_error(
+        parse_recording_from_bytes(&build_v3(FLAG_DEFLATE_BLOCKS, &region, 0)),
+        |e| {
+            matches!(e, ParseError::BlockLengthMismatch { expected, actual }
+            if *expected == raw.len() - 1 && *actual == raw.len())
+        },
+        "BlockLengthMismatch (declared too small)",
+    );
+}
+
+#[test]
+fn v3_corrupt_zlib_stream_is_rejected() {
+    let region = raw_block(4, 10, &[0xde, 0xad, 0xbe, 0xef]);
+    assert_parse_error(
+        parse_recording_from_bytes(&build_v3(FLAG_DEFLATE_BLOCKS, &region, 0)),
+        |e| matches!(e, ParseError::Decompress(_)),
+        "Decompress",
+    );
+}
+
+#[test]
+fn v3_record_straddling_two_blocks_is_rejected() {
+    let whole = records(&[pane_close(1, 1), pane_close(2, 2)]);
+    let first_len = record(&pane_close(1, 1)).len();
+    // Cut inside the second record's payload.
+    let cut = first_len + EVENT_HEADER_SIZE + 1;
+    let region = [block(&whole[..cut]), block(&whole[cut..])].concat();
+    assert_invalid_format(
+        parse_recording_from_bytes(&build_v3(FLAG_DEFLATE_BLOCKS, &region, 0)),
+        "truncated event payload",
+    );
+
+    // Cut inside the second record's header.
+    let cut = first_len + 3;
+    let region = [block(&whole[..cut]), block(&whole[cut..])].concat();
+    assert_invalid_format(
+        parse_recording_from_bytes(&build_v3(FLAG_DEFLATE_BLOCKS, &region, 0)),
+        "truncated event header",
+    );
+}
+
+#[test]
+fn v3_total_decompressed_size_budget_is_enforced() {
+    let first = records(&[pane_close(1, 1)]);
+    let second = records(&[pane_close(2, 2), pane_close(3, 3)]);
+    let region = [block(&first), block(&second)].concat();
+    let file = build_v3(FLAG_DEFLATE_BLOCKS, &region, 0);
+    let total = first.len() + second.len();
+
+    let at_limit = ParseLimits {
+        max_total_raw_len: total,
+    };
+    let parsed = parse_recording_from_bytes_with_limits(&file, at_limit).expect("at the limit");
+    assert_eq!(parsed.events.len(), 3);
+
+    let one_under = ParseLimits {
+        max_total_raw_len: total - 1,
+    };
+    assert_parse_error(
+        parse_recording_from_bytes_with_limits(&file, one_under),
+        |e| matches!(e, ParseError::DecompressBudgetExceeded { limit } if *limit == total - 1),
+        "DecompressBudgetExceeded",
+    );
+}
+
+#[test]
+fn default_parse_limits_use_the_documented_total() {
+    assert_eq!(
+        ParseLimits::default().max_total_raw_len,
+        freminal_terminal_emulator::recording::DEFAULT_MAX_TOTAL_RAW_LEN
+    );
+}
+
+// ---------------------------------------------------------------------------
+// v3 zlib stream framing
+// ---------------------------------------------------------------------------
+
+/// A block whose stored bytes are `stored`, declaring `raw` as the inflated size.
+fn block_with_stored(raw: &[u8], stored: &[u8]) -> Vec<u8> {
+    raw_block(
+        u32::try_from(stored.len()).expect("small"),
+        u32::try_from(raw.len()).expect("small"),
+        stored,
+    )
+}
+
+fn framing_fixture() -> (Vec<u8>, Vec<u8>) {
+    let raw = records(&[pane_close(1, 1), pane_close(2, 2)]);
+    let stored = zlib(&raw);
+    (raw, stored)
+}
+
+#[test]
+fn v3_block_with_a_valid_stream_parses_from_the_helper() {
+    let (raw, stored) = framing_fixture();
+    let region = block_with_stored(&raw, &stored);
+    let parsed =
+        parse_recording_from_bytes(&build_v3(FLAG_DEFLATE_BLOCKS, &region, 0)).expect("parses");
+    assert_eq!(parsed.events.len(), 2);
+}
+
+#[test]
+fn v3_trailing_bytes_after_the_zlib_stream_are_rejected() {
+    let (raw, mut stored) = framing_fixture();
+    let real = stored.len();
+    stored.push(0xaa);
+    let region = block_with_stored(&raw, &stored);
+    assert_parse_error(
+        parse_recording_from_bytes(&build_v3(FLAG_DEFLATE_BLOCKS, &region, 0)),
+        |e| {
+            matches!(e, ParseError::BlockTrailingData { stored_len, consumed }
+            if *stored_len == real + 1 && *consumed == real)
+        },
+        "BlockTrailingData",
+    );
+}
+
+#[test]
+fn v3_stream_missing_its_checksum_is_rejected() {
+    let (raw, stored) = framing_fixture();
+    let region = block_with_stored(&raw, &stored[..stored.len() - 4]);
+    assert_parse_error(
+        parse_recording_from_bytes(&build_v3(FLAG_DEFLATE_BLOCKS, &region, 0)),
+        |e| {
+            matches!(
+                e,
+                ParseError::Decompress(_) | ParseError::BlockTrailingData { .. }
+            )
+        },
+        "a truncated-stream error",
+    );
+}
+
+#[test]
+fn v3_stream_missing_its_last_deflate_bytes_is_rejected() {
+    let (raw, stored) = framing_fixture();
+    // Drop the 4 bytes in front of the 4-byte Adler-32 trailer.
+    let cut = [&stored[..stored.len() - 8], &stored[stored.len() - 4..]].concat();
+    let region = block_with_stored(&raw, &cut);
+    assert!(
+        parse_recording_from_bytes(&build_v3(FLAG_DEFLATE_BLOCKS, &region, 0)).is_err(),
+        "stream with missing deflate bytes must be rejected"
+    );
+}
+
+#[test]
+fn v3_zero_length_block_is_rejected() {
+    let region = raw_block(0, 0, &[]);
+    assert_parse_error(
+        parse_recording_from_bytes(&build_v3(FLAG_DEFLATE_BLOCKS, &region, 0)),
+        |e| matches!(e, ParseError::Decompress(_)),
+        "Decompress (an empty input is not a zlib stream)",
+    );
 }
