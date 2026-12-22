@@ -57,7 +57,9 @@ prefix.
   markers build the command blocks.
 - From the first freminal marker in a pane on, markers from other tools are
   ignored there, so two integrations cannot produce duplicate blocks. Blocks
-  the other tool left open are removed.
+  the other tool left open are removed. This holds for the whole pane, so a
+  shell started inside it stays ignored even when freminal's scripts are not
+  loaded in that shell.
 - A full reset (RIS, `ESC c`, or the Reset Terminal action) forgets this and
   the pane goes back to using whichever tool marks it next. A soft reset
   (DECSTR) keeps it.

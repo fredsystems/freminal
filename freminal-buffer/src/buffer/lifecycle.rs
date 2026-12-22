@@ -519,8 +519,10 @@ impl Buffer {
         }
     }
 
-    /// The open block a `B`, `I` or `C` marker with `key` acts on; see
-    /// [`Self::marker_target_index`].  Read-only; does not advance the
+    /// The open block a `B`, `I` or `C` marker with `key` acts on: the
+    /// innermost open block whose key equals `key`; except that a
+    /// [`MarkerOrigin::Foreign`] marker with no `aid` acts on the innermost
+    /// open foreign block, whatever its `aid`.  Read-only; does not advance the
     /// generation.
     #[must_use]
     pub fn open_block_for_marker(&self, key: &MarkerKey) -> Option<&CommandBlock> {

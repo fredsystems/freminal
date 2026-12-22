@@ -11,7 +11,7 @@ path must be absolute, valid UTF-8 and free of control characters; a URI that
 fails these checks clears the stored directory instead of setting it.
 
 The URI scheme may also be `kitty-shell-cwd://host/path`, which kitty's shell
-integration sends. The path is taken as written, with no percent-decoding, and
+integration is observed to send. The path is taken as written, with no percent-decoding, and
 the same host, absolute-path and control-character rules apply.
 
 New tabs, splits and saved layouts use this directory only when it still
@@ -22,7 +22,3 @@ otherwise.
 [[reference]]
 source = "wezterm-shell-integration"
 anchor = "osc-7-escape-sequence-to-set-the-working-directory"
-
-[[reference]]
-source = "kitty-shell-integration"
-section = "Notes for shell developers"

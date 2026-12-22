@@ -519,3 +519,19 @@ fn an_aidless_foreign_c_records_the_targeted_blocks_key_as_the_running_command()
 
     assert!(rig.mouse_is_reset());
 }
+
+#[test]
+fn an_aidless_foreign_d_closing_a_nested_prompt_keeps_the_outer_running_claim() {
+    // `D;0` with no `aid` finishes only the innermost block (py), so the outer
+    // command (sh) is still running.  Once eviction prunes sh's block, its own
+    // `D` has only the running-command claim to find.
+    let mut rig = Rig::with_scrollback(Some(10));
+    rig.markers(&["A;aid=sh", "C;aid=sh", "A;aid=py", "D;0"]);
+    rig.feed(&b"output\r\n".repeat(100));
+    assert!(rig.state.handler.buffer().command_blocks().is_empty());
+    rig.set_mouse();
+
+    rig.markers(&["D;0;aid=sh"]);
+
+    assert!(rig.mouse_is_reset());
+}

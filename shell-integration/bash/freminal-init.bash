@@ -248,9 +248,17 @@ fi
 __freminal_prompt_command() {
 	local __freminal_exit=$?
 
-	# D marker closes the previous command.  Freminal pairs it with the
-	# command's A by the aid.
-	printf '\033]133;D;%s;aid=%s\007' "${__freminal_exit}" "${__FREMINAL_AID}"
+	# D marker closes the previous prompt's block.  Freminal pairs it with the
+	# block's A by the aid.  `$?` is the previous command's status only when a
+	# command ran (C was emitted since the last prompt); after an empty or
+	# cancelled line it is stale, so the D carries no exit code.  The first
+	# prompt of the session closes nothing.
+	if [ "${__FREMINAL_C_EMITTED:-0}" = "1" ]; then
+		printf '\033]133;D;%s;aid=%s\007' "${__freminal_exit}" "${__FREMINAL_AID}"
+	elif [ -n "${__FREMINAL_PROMPTED:-}" ]; then
+		printf '\033]133;D;aid=%s\007' "${__FREMINAL_AID}"
+	fi
+	__FREMINAL_PROMPTED=1
 
 	# Allow the DEBUG trap to emit exactly one C for the upcoming command.
 	__FREMINAL_C_EMITTED=0
@@ -293,10 +301,42 @@ __freminal_strip_ps1_wrap() {
 	local old_a='\[\033]133;A;${__FREMINAL_FID_PAYLOAD}\007\]'
 	# shellcheck disable=SC2016
 	local old_b='\[\033]133;B;${__FREMINAL_FID_PAYLOAD}\007\]'
-	PS1="${PS1//"${__FREMINAL_MARK_A}"/}"
-	PS1="${PS1//"${__FREMINAL_MARK_B}"/}"
+	__freminal_strip_ps1_marker A
+	__freminal_strip_ps1_marker B
 	PS1="${PS1//"${old_a}"/}"
 	PS1="${PS1//"${old_b}"/}"
+}
+
+# Remove every canonical freminal marker of one kind (`A` or `B`) from PS1,
+# whatever shell's pid its aid names: a prompt exported by another freminal
+# shell (a parent that started this one) carries that shell's aid, and left in
+# place it would stack with the wrap this shell adds.  The marker is exactly
+# `\[\033]133;<kind>;aid=freminal-<digits>\007\]`; anything else, a look-alike
+# aid included, stays.  Written with plain pattern removal so it runs on
+# bash 3.2.
+__freminal_strip_ps1_marker() {
+	local head='\[\033]133;'"$1"';aid=freminal-'
+	local tail='\007\]'
+	local kept="" before rest digits after
+	local remaining="${PS1}"
+	while :; do
+		case "${remaining}" in
+		*"${head}"*) ;;
+		*) break ;;
+		esac
+		before="${remaining%%"${head}"*}"
+		rest="${remaining#*"${head}"}"
+		digits="${rest%%[!0123456789]*}"
+		after="${rest#"${digits}"}"
+		kept="${kept}${before}"
+		if [ -n "${digits}" ] && [ "${after#"${tail}"}" != "${after}" ]; then
+			remaining="${after#"${tail}"}"
+		else
+			kept="${kept}${head}"
+			remaining="${rest}"
+		fi
+	done
+	PS1="${kept}${remaining}"
 }
 
 # If PROMPT_COMMAND is an array (bash 5.1+), move our entry to the end.
@@ -347,6 +387,7 @@ fi
 # any framework's install each cycle and composes our handler in front of
 # whatever DEBUG trap currently exists.
 __freminal_emit_c() {
+	__FREMINAL_C_EMITTED=1
 	printf '\033]133;C;aid=%s\007' "${__FREMINAL_AID}"
 }
 

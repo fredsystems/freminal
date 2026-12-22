@@ -81,6 +81,8 @@ fn run_shell(shell: TestShell, before_source: &str, body: &str) -> String {
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_DATA_HOME", home.join(".local/share"))
         .env("TERM_PROGRAM", "freminal")
+        // `bash -c` reads $BASH_ENV even with --norc.
+        .env_remove("BASH_ENV")
         .env_remove("TERMINFO")
         .env_remove("FREMINAL_SHELL_FEATURES");
 
@@ -114,21 +116,31 @@ fn reported_pid(output: &str) -> String {
         .to_owned()
 }
 
-fn check_cycle(shell: TestShell, output: &str, first_prompt_has_d: bool) {
+/// Renders `$PS1` the way the prompt would be drawn, without `${PS1@P}` (bash
+/// 4.4+; macOS ships 3.2): drop the `\[` and `\]` readline markers, then expand
+/// the `\033` and `\007` escapes.
+const BASH_RENDER_PS1: &str = r#"
+__render_ps1() {
+    local lb='\[' rb='\]' s="$PS1"
+    s="${s//"$lb"/}"
+    s="${s//"$rb"/}"
+    printf '%b' "$s"
+}
+"#;
+
+/// The markers of one prompt, one command that failed with status 3, and a
+/// second prompt.  The first prompt closes no block.
+fn check_cycle(shell: TestShell, output: &str) {
     let pid = reported_pid(output);
     let aid = format!("aid=freminal-{pid}");
-    let mut expected = Vec::new();
-    if first_prompt_has_d {
-        expected.push(format!("D;0;{aid}"));
-    }
-    expected.extend([
+    let expected = vec![
         format!("A;{aid}"),
         format!("B;{aid}"),
         format!("C;{aid}"),
         format!("D;3;{aid}"),
         format!("A;{aid}"),
         format!("B;{aid}"),
-    ]);
+    ];
     assert_eq!(
         osc133_payloads(output),
         expected,
@@ -150,19 +162,91 @@ fn bash_emits_canonical_markers() {
     }
     // The DEBUG trap the script installs would emit C for the test's own
     // commands, so the test replaces the trap's handler with a no-op.
-    let body = r#"
-__freminal_debug_trap() { :; }
+    let body = format!(
+        r#"{BASH_RENDER_PS1}
+__freminal_debug_trap() {{ :; }}
 PS1='$ '
 __freminal_prompt_command
-printf '%s' "${PS1@P}"
+__render_ps1
 __freminal_emit_c
 (exit 3)
 __freminal_prompt_command
-printf '%s' "${PS1@P}"
+__render_ps1
 printf '\nPID:%s\n' "$$"
+"#
+    );
+    let output = run_shell(shell, "", &body);
+    check_cycle(shell, &output);
+}
+
+/// After an empty line no command ran, so `$?` is stale: the next prompt's `D`
+/// carries no exit code (and the very first prompt sends none at all).
+#[test]
+fn bash_prompt_without_a_command_sends_d_without_a_code() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let body = format!(
+        r#"{BASH_RENDER_PS1}
+__freminal_debug_trap() {{ :; }}
+PS1='$ '
+(exit 1)
+__freminal_prompt_command
+__render_ps1
+(exit 1)
+__freminal_prompt_command
+__render_ps1
+printf '\nPID:%s\n' "$$"
+"#
+    );
+    let output = run_shell(shell, "", &body);
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        osc133_payloads(&output),
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("D;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ],
+        "unexpected markers in {output:?}"
+    );
+}
+
+/// The zsh counterpart of the bash test above.
+#[test]
+fn zsh_prompt_without_a_command_sends_d_without_a_code() {
+    let shell = TestShell::Zsh;
+    if !shell.is_installed() {
+        eprintln!("SKIP: zsh is not installed");
+        return;
+    }
+    let body = r#"
+PROMPT='> '
+(exit 1)
+__freminal_precmd
+print -rn -- ${(%)PROMPT}
+(exit 1)
+__freminal_precmd
+print -rn -- ${(%)PROMPT}
+print "\nPID:$$"
 "#;
     let output = run_shell(shell, "", body);
-    check_cycle(shell, &output, true);
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        osc133_payloads(&output),
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("D;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ],
+        "unexpected markers in {output:?}"
+    );
 }
 
 #[test]
@@ -183,7 +267,7 @@ print -rn -- ${(%)PROMPT}
 print "\nPID:$$"
 "#;
     let output = run_shell(shell, "", body);
-    check_cycle(shell, &output, true);
+    check_cycle(shell, &output);
 }
 
 #[test]
@@ -206,7 +290,7 @@ echo
 echo PID:$fish_pid
 ";
     let output = run_shell(shell, "", body);
-    check_cycle(shell, &output, false);
+    check_cycle(shell, &output);
 }
 
 /// fish emits no pre/post-exec events for an empty or cancelled command line,
@@ -270,6 +354,30 @@ echo PID:$fish_pid
     );
 }
 
+/// After a prompt that arrived wrapped with a parent shell's aid was re-wrapped
+/// (`PARENT:<prompt>`), exactly one A and one B remain, both with this shell's
+/// aid.
+fn assert_one_current_wrap(output: &str) {
+    let aid = format!("aid=freminal-{}", reported_pid(output));
+    // The hooks' own output (OSC 7) can precede the label on its line.
+    let (_, after_label) = output
+        .split_once("PARENT:")
+        .unwrap_or_else(|| panic!("no PARENT line in {output:?}"));
+    let parent = after_label.lines().next().unwrap_or_default();
+    assert_eq!(
+        parent.matches("133;A;").count(),
+        1,
+        "A wrappers: {parent:?}"
+    );
+    assert_eq!(
+        parent.matches("133;B;").count(),
+        1,
+        "B wrappers: {parent:?}"
+    );
+    assert_eq!(parent.matches(aid.as_str()).count(), 2, "aid: {parent:?}");
+    assert!(!parent.contains("freminal-111"), "parent aid: {parent:?}");
+}
+
 /// Zsh's strip removes the current wrap and the retired-form wrap, and leaves
 /// the user's own prompt text (including a look-alike marker) alone.
 #[test]
@@ -296,8 +404,15 @@ print -r -- "NEW:$PROMPT"
 PROMPT=$'%{\033]133;A;aid=someone-else\007%}mine $ '
 __freminal_strip_prompt_wrap
 print -r -- "OTHER:$PROMPT"
+
+# A prompt inherited from a parent freminal shell carries the parent's aid.
+PROMPT=$'%{\033]133;A;aid=freminal-111\007%}parent> %{\033]133;B;aid=freminal-111\007%}'
+__freminal_precmd
+print -r -- "PARENT:$PROMPT"
+print "PID:$$"
 "#;
     let output = run_shell(shell, "", body);
+    assert_one_current_wrap(&output);
     assert!(output.contains("OLD:user %# \n"), "old wrap: {output:?}");
     assert!(output.contains("WRAPPED:yes\n"), "new wrap: {output:?}");
     assert!(output.contains("NEW:user> \n"), "new wrap: {output:?}");
@@ -334,8 +449,15 @@ printf 'NEW:%s\n' "$PS1"
 PS1='\[\033]133;A;aid=someone-else\007\]mine $ '
 __freminal_strip_ps1_wrap
 printf 'OTHER:%s\n' "$PS1"
+
+# A prompt inherited from a parent freminal shell carries the parent's aid.
+PS1='\[\033]133;A;aid=freminal-111\007\]parent> \[\033]133;B;aid=freminal-111\007\]'
+__freminal_prompt_command
+printf 'PARENT:%s\n' "$PS1"
+printf 'PID:%s\n' "$$"
 "#;
     let output = run_shell(shell, "", body);
+    assert_one_current_wrap(&output);
     assert!(output.contains("OLD:user $ \n"), "old wrap: {output:?}");
     assert!(output.contains("WRAPPED:yes\n"), "new wrap: {output:?}");
     assert!(output.contains("NEW:user> \n"), "new wrap: {output:?}");

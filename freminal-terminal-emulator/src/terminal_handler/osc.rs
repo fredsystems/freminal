@@ -14,7 +14,10 @@ use std::sync::Arc;
 use freminal_common::buffer_states::{
     command_block::CommandBlock,
     file_transfer::FtError,
-    ftcs::{FtcsMarker, FtcsState, MarkerKey, MarkerOrigin, PromptKind, ShellIntegrationPresence},
+    ftcs::{
+        FinishStatus, FtcsMarker, FtcsState, MarkerKey, MarkerOrigin, PromptKind,
+        ShellIntegrationPresence,
+    },
     kitty_graphics::{KittyParseError, parse_kitty_graphics},
     osc::{AnsiOscType, UrlResponse},
     url::Url,
@@ -43,6 +46,25 @@ pub enum CommandBlockClosure {
     Closed,
     /// The marker ended no command.
     NotClosed,
+}
+
+/// Whether the OSC 133 marker just handled ended the running command's claim
+/// (the command that reached `C` and has not yet had its `D`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunningClaim {
+    /// The marker ended the running command.
+    Ended,
+    /// The marker left the running command alone.
+    Kept,
+}
+
+/// Whether a new prompt first closes the open block with its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PriorBlock {
+    /// Close it with no exit code: the shell moved on without a `D`.
+    Close,
+    /// Leave it open: a repeat of the same prompt.
+    Keep,
 }
 
 /// A payload-free, static description of a Kitty graphics parse failure, safe
@@ -444,15 +466,24 @@ impl TerminalHandler {
                     // A repeated `A`: the prompt was redrawn.
                     return;
                 }
-                self.open_prompt_block(key, reached_output);
+                let prior = if reached_output {
+                    PriorBlock::Close
+                } else {
+                    PriorBlock::Keep
+                };
+                self.open_prompt_block(key, prior);
             }
             FtcsMarker::NewCommand { kind, .. } => {
                 self.last_command_block_closure = CommandBlockClosure::NotClosed;
                 if *kind != PromptKind::Initial {
                     return;
                 }
-                let has_open = self.buffer.open_command_block(key).is_some();
-                self.open_prompt_block(key, has_open);
+                let prior = if self.buffer.open_command_block(key).is_some() {
+                    PriorBlock::Close
+                } else {
+                    PriorBlock::Keep
+                };
+                self.open_prompt_block(key, prior);
             }
             FtcsMarker::CommandStart { .. } => {
                 if self.buffer.open_block_for_marker(key).is_none() {
@@ -480,34 +511,7 @@ impl TerminalHandler {
             }
             FtcsMarker::CommandFinished { status, .. } => {
                 self.last_command_block_closure = CommandBlockClosure::NotClosed;
-                let status = *status;
-                let names_any_foreign = key.origin == MarkerOrigin::Foreign && key.aid.is_none();
-                // A `D` closes the command it names even when scrollback
-                // eviction pruned that command's block, so a command whose
-                // output outgrew the scrollback still counts as ended.  A `D`
-                // for another key leaves the running command alone.
-                let (finished, ends_running) = if names_any_foreign {
-                    let ends = self
-                        .running_command
-                        .as_ref()
-                        .is_some_and(|running| running.origin == MarkerOrigin::Foreign);
-                    (
-                        self.buffer.finish_innermost_foreign_open_block(status),
-                        ends,
-                    )
-                } else {
-                    let ends = self.running_command.as_ref() == Some(key);
-                    (self.buffer.finish_command_block(status, key), ends)
-                };
-                if finished.is_empty() && !ends_running {
-                    // A repeated or unmatched `D`.
-                    return;
-                }
-                self.clear_running_command_for(&finished, ends_running);
-                self.last_exit_code = status.exit_code();
-                self.ftcs_state = FtcsState::None;
-                self.last_command_block_closure = CommandBlockClosure::Closed;
-                self.pending_command_events.extend(finished);
+                self.finish_prompt_block(key, *status);
             }
             // Never reached: these carry no key, so `marker_key` is `None`.
             FtcsMarker::PromptProperty(_) | FtcsMarker::FreshLine | FtcsMarker::KittyPromptMark => {
@@ -515,36 +519,87 @@ impl TerminalHandler {
         }
     }
 
+    /// Apply a `D` marker with `key` and `status`.
+    ///
+    /// A `D` closes the command it names even when scrollback eviction pruned
+    /// that command's block, so a command whose output outgrew the scrollback
+    /// still counts as ended.  A `D` for another key leaves the running
+    /// command alone.
+    fn finish_prompt_block(&mut self, key: &MarkerKey, status: FinishStatus) {
+        let names_any_foreign = key.origin == MarkerOrigin::Foreign && key.aid.is_none();
+        let (finished, claim) = if names_any_foreign {
+            let finished = self.buffer.finish_innermost_foreign_open_block(status);
+            // A `D` with no `aid` names the innermost foreign block, not
+            // necessarily the running command: it ends the claim only when it
+            // finished that command's block (handled by
+            // `clear_running_command_for`) or finished nothing, which means
+            // the running command's block was pruned.  One that closes a
+            // nested prompt leaves the outer claim alone.
+            let running_is_foreign = self
+                .running_command
+                .as_ref()
+                .is_some_and(|running| running.origin == MarkerOrigin::Foreign);
+            let claim = if finished.is_empty() && running_is_foreign {
+                RunningClaim::Ended
+            } else {
+                RunningClaim::Kept
+            };
+            (finished, claim)
+        } else {
+            (
+                self.buffer.finish_command_block(status, key),
+                self.claim_named_by(key),
+            )
+        };
+        if finished.is_empty() && claim == RunningClaim::Kept {
+            // A repeated or unmatched `D`.
+            return;
+        }
+        self.clear_running_command_for(&finished, claim);
+        self.last_exit_code = status.exit_code();
+        self.ftcs_state = FtcsState::None;
+        self.last_command_block_closure = CommandBlockClosure::Closed;
+        self.pending_command_events.extend(finished);
+    }
+
     /// Forget the running command when the marker just handled ended it:
-    /// `ends_running` says the marker named it, and a finished block with the
+    /// `claim` says whether the marker named it, and a finished block with the
     /// same key also ends it, so an outer `D` that closes nested blocks does
     /// not leave an inner command's claim behind.
-    fn clear_running_command_for(&mut self, finished: &[CommandBlock], ends_running: bool) {
+    fn clear_running_command_for(&mut self, finished: &[CommandBlock], claim: RunningClaim) {
         let finished_running = self
             .running_command
             .as_ref()
             .is_some_and(|running| finished.iter().any(|block| &block.key == running));
-        if ends_running || finished_running {
+        if claim == RunningClaim::Ended || finished_running {
             self.running_command = None;
         }
     }
 
+    /// [`RunningClaim::Ended`] when `key` is the running command's key.
+    fn claim_named_by(&self, key: &MarkerKey) -> RunningClaim {
+        if self.running_command.as_ref() == Some(key) {
+            RunningClaim::Ended
+        } else {
+            RunningClaim::Kept
+        }
+    }
+
     /// Open a command block for a new prompt, first closing the open block
-    /// with the same key when `close_open` says the new prompt ends it.
+    /// with the same key when `prior` says the new prompt ends it.
     ///
     /// The implicit close carries no exit code, finishes every block opened
     /// after it, and counts as a closure for the input-reporting reset.  A
     /// new prompt with the key of the running command also ends that command,
     /// even when scrollback eviction pruned its block.
-    fn open_prompt_block(&mut self, key: &MarkerKey, close_open: bool) {
-        let finished = if close_open {
-            self.buffer.finish_command_block(None, key)
-        } else {
-            Vec::new()
+    fn open_prompt_block(&mut self, key: &MarkerKey, prior: PriorBlock) {
+        let finished = match prior {
+            PriorBlock::Close => self.buffer.finish_command_block(None, key),
+            PriorBlock::Keep => Vec::new(),
         };
-        let ends_running = self.running_command.as_ref() == Some(key);
-        self.clear_running_command_for(&finished, ends_running);
-        if !finished.is_empty() || ends_running {
+        let claim = self.claim_named_by(key);
+        self.clear_running_command_for(&finished, claim);
+        if !finished.is_empty() || claim == RunningClaim::Ended {
             self.last_command_block_closure = CommandBlockClosure::Closed;
         }
         self.pending_command_events.extend(finished);

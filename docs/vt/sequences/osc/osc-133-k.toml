@@ -6,11 +6,13 @@ status = "stub"
 summary = "A prompt mark sent by kitty's shell integration; freminal accepts it and does nothing."
 concepts = ["osc-parsing", "osc-133-freminal"]
 description = '''
-Freminal consumes the marker so that it never shows up as text, and ignores it.
+Freminal consumes the marker so that it never shows up as text, and ignores it
+on purpose: these marks are prompt-rewriting sentinels with no terminal
+semantics.
 '''
 
 [gap]
-importance = "low"
+importance = "not-planned"
 
 [[reference]]
 source = "kitty-shell-integration"

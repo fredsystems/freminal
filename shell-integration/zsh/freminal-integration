@@ -232,18 +232,59 @@ __freminal_strip_prompt_wrap() {
 	emulate -L zsh
 	local old_a=$'%{\033]133;A;${__FREMINAL_FID_PAYLOAD}\007%}'
 	local old_b=$'%{\033]133;B;${__FREMINAL_FID_PAYLOAD}\007%}'
-	PROMPT="${PROMPT//"${__FREMINAL_MARK_A}"/}"
-	PROMPT="${PROMPT//"${__FREMINAL_MARK_B}"/}"
+	__freminal_strip_prompt_marker A
+	__freminal_strip_prompt_marker B
 	PROMPT="${PROMPT//"${old_a}"/}"
 	PROMPT="${PROMPT//"${old_b}"/}"
+}
+
+# Remove every canonical freminal marker of one kind (`A` or `B`) from PROMPT,
+# whatever shell's pid its aid names: a prompt exported by another freminal
+# shell (a parent that started this one) carries that shell's aid, and left in
+# place it would stack with the wrap this shell adds.  The marker is exactly
+# `%{\033]133;<kind>;aid=freminal-<digits>\007%}`; anything else, a look-alike
+# aid included, stays.
+__freminal_strip_prompt_marker() {
+	emulate -L zsh
+	local head=$'%{\033]133;'"$1"$';aid=freminal-'
+	local tail=$'\007%}'
+	local kept="" before rest digits after
+	local remaining="${PROMPT}"
+	while true; do
+		case "${remaining}" in
+		*"${head}"*) ;;
+		*) break ;;
+		esac
+		before="${remaining%%"${head}"*}"
+		rest="${remaining#*"${head}"}"
+		digits="${rest%%[!0123456789]*}"
+		after="${rest#"${digits}"}"
+		kept="${kept}${before}"
+		if [[ -n "${digits}" && "${after}" == "${tail}"* ]]; then
+			remaining="${after#"${tail}"}"
+		else
+			kept="${kept}${head}"
+			remaining="${rest}"
+		fi
+	done
+	PROMPT="${kept}${remaining}"
 }
 
 __freminal_precmd() {
 	local __freminal_exit=$?
 
-	# D marker closes the previous command.  Freminal pairs it with the
-	# command's A by the aid.
-	printf '\033]133;D;%s;aid=%s\007' "${__freminal_exit}" "${__FREMINAL_AID}"
+	# D marker closes the previous prompt's block.  Freminal pairs it with the
+	# block's A by the aid.  `$?` is the previous command's status only when a
+	# command ran (preexec fired since the last prompt); after an empty or
+	# cancelled line it is stale, so the D carries no exit code.  The first
+	# prompt of the session closes nothing.
+	if [[ "${__FREMINAL_COMMAND_RAN:-}" == "yes" ]]; then
+		printf '\033]133;D;%s;aid=%s\007' "${__freminal_exit}" "${__FREMINAL_AID}"
+	elif [[ -n "${__FREMINAL_PROMPTED:-}" ]]; then
+		printf '\033]133;D;aid=%s\007' "${__FREMINAL_AID}"
+	fi
+	typeset -g __FREMINAL_PROMPTED=yes
+	typeset -g __FREMINAL_COMMAND_RAN=no
 
 	# OSC 7 cwd notification.
 	local __freminal_hostname
@@ -281,6 +322,7 @@ fi
 # C marks the start of command execution; it carries the same aid as the A/B
 # markers of the prompt the user just submitted.
 __freminal_preexec() {
+	typeset -g __FREMINAL_COMMAND_RAN=yes
 	printf '\033]133;C;aid=%s\007' "${__FREMINAL_AID}"
 }
 
