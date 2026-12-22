@@ -278,16 +278,28 @@ __freminal_arm_ps0() {
 }
 __freminal_arm_ps0
 
-# ── PROMPT_COMMAND hook (D marker + OSC 7 cwd + PS1 re-wrap for A and B) ─────
-# Runs just before bash draws the next prompt.  We capture $? at the very
-# top because any subsequent command would overwrite it.
+# ── PROMPT_COMMAND hooks (D marker + OSC 7 cwd; PS1 wrap for A and B) ─────────
+# Two entries of PROMPT_COMMAND, both ours:
 #
-# We deliberately re-wrap PS1 every cycle (rather than once at startup)
-# because prompt frameworks like oh-my-posh, Starship, and Powerline-shell
-# overwrite PS1 from their own PROMPT_COMMAND entries.  By re-wrapping every
-# cycle from a hook that's appended to PROMPT_COMMAND (and re-armed to the
-# end), we guarantee our A/B wrap survives any framework that ran earlier in
-# the chain.
+#   __freminal_prompt_command  D marker, OSC 7, per-cycle state, and the hook
+#                              upkeep.  Runs just before bash draws the next
+#                              prompt.  We capture $? at the very top because
+#                              any subsequent command would overwrite it, and
+#                              hand it back on return so a hook after us sees
+#                              the status it would have seen without us.
+#   __freminal_wrap_prompt     Wraps PS1 with the A and B markers.  It must run
+#                              LAST: prompt frameworks like oh-my-posh,
+#                              Starship and Powerline-shell overwrite PS1 from
+#                              their own PROMPT_COMMAND entries, and Starship
+#                              wraps the whole existing PROMPT_COMMAND between
+#                              its own first and last entries, so a wrap that
+#                              ran earlier is replaced.  It reads and changes
+#                              nothing but PS1 and returns the status it was
+#                              given, so it is invisible to every other hook.
+#
+# We re-wrap PS1 every cycle (rather than once at startup) for the same
+# reason, and `__freminal_rearm_prompt_command` keeps both entries at the end
+# of PROMPT_COMMAND, in that order, whatever a framework did to it.
 __freminal_prompt_command() {
 	local __freminal_exit=$?
 
@@ -314,11 +326,6 @@ __freminal_prompt_command() {
 	__freminal_hostname="$(hostname 2>/dev/null || echo localhost)"
 	printf '\033]7;file://%s%s\007' "${__freminal_hostname}" "${PWD}"
 
-	# Re-wrap PS1.  Strip any prior wrap first to avoid stacking.
-	# `\[...\]` tells readline these sequences are zero-width.
-	__freminal_strip_ps1_wrap
-	PS1="${__FREMINAL_MARK_A}${PS1}${__FREMINAL_MARK_B}"
-
 	__freminal_rearm_prompt_command
 
 	# Re-arm the C hook every cycle.  bash-preexec (Starship et al.) may have
@@ -326,6 +333,19 @@ __freminal_prompt_command() {
 	# clobber our trap; re-running the installer keeps our `preexec_functions`
 	# entry / DEBUG trap in place.  Idempotent.
 	__freminal_install_c_hook
+
+	return "${__freminal_exit}"
+}
+
+# Wrap PS1 with the A and B markers.  Strip any prior wrap first to avoid
+# stacking; `\[...\]` tells readline these sequences are zero-width.  The
+# status it was entered with is returned unchanged, so a hook before or after
+# it sees the `$?` it would see without us.
+__freminal_wrap_prompt() {
+	local __freminal_status=$?
+	__freminal_strip_ps1_wrap
+	PS1="${__FREMINAL_MARK_A}${PS1}${__FREMINAL_MARK_B}"
+	return "${__freminal_status}"
 }
 
 # Strip any existing freminal A/B wrap from PS1 (defensive: avoids stacking
@@ -385,21 +405,148 @@ __freminal_strip_ps1_marker() {
 	PS1="${kept}${remaining}"
 }
 
-# If PROMPT_COMMAND is an array (bash 5.1+), move our entry to the end.
-# Otherwise it's a string; we can't reliably re-order entries inside a
-# string PROMPT_COMMAND, so we just ensure we're present.
+# Succeeds when PS1 still carries the A and B markers this shell added.
+__freminal_ps1_is_wrapped() {
+	case "${PS1}" in
+	*"${__FREMINAL_MARK_A}"*"${__FREMINAL_MARK_B}"*) return 0 ;;
+	esac
+	return 1
+}
+
+# Keep our entries in PROMPT_COMMAND in order and where they work: the main
+# hook, and the wrap after whatever sets PS1.
+#
+# Whether anything runs after the wrap and replaces PS1 is learned from PS1
+# itself: when PS1 reaches this hook without our markers, an entry after the
+# wrap (or nobody yet, on the first cycle) wrote it, so the wrap is moved to the
+# very end.  When PS1 arrives wrapped the order already works and is left
+# alone, which matters to frameworks that keep their own entry last (such as
+# bash-preexec, whose closing entry would otherwise be moved over again every
+# prompt).
+#
+# An array (bash 5.1+) has the main hook moved to its end every cycle, as it
+# always was; a string keeps the main hook where it is (a string cannot be
+# reordered reliably) and moves only the wrap.  An element of an array may hold
+# several entries (a framework that joined the old string into one), so ours are
+# cut out of the elements by __freminal_cut_entry rather than compared whole.
 __freminal_rearm_prompt_command() {
 	if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" =~ "declare -a" ]]; then
-		local i new=()
-		for i in "${PROMPT_COMMAND[@]}"; do
-			[ "$i" = "__freminal_prompt_command" ] || new+=("$i")
+		local element i new=() move_wrap=yes
+		if __freminal_ps1_is_wrapped; then
+			move_wrap=no
+			case "${PROMPT_COMMAND[*]}" in
+			*__freminal_wrap_prompt*) ;;
+			*) move_wrap=yes ;;
+			esac
+		fi
+		for element in "${PROMPT_COMMAND[@]}"; do
+			__freminal_cut_entry "${element}" __freminal_prompt_command
+			i="${__freminal_cut_result}"
+			if [ "${move_wrap}" = "yes" ]; then
+				__freminal_cut_entry "${i}" __freminal_wrap_prompt
+				i="${__freminal_cut_result}"
+			fi
+			if [ -n "${i//[[:space:];]/}" ]; then
+				new+=("${i}")
+			fi
 		done
 		new+=(__freminal_prompt_command)
+		if [ "${move_wrap}" = "yes" ]; then
+			new+=(__freminal_wrap_prompt)
+		fi
 		PROMPT_COMMAND=("${new[@]}")
+	else
+		case "${PROMPT_COMMAND-}" in
+		*__freminal_wrap_prompt*)
+			__freminal_ps1_is_wrapped || __freminal_wrap_entry_last
+			;;
+		*) __freminal_wrap_entry_last ;;
+		esac
 	fi
 }
 
-# Append our hook to PROMPT_COMMAND rather than replacing it.
+# Set `__freminal_cut_result` to the string $1 with every whole occurrence of
+# the entry $2 cut out.  Entries are separated by `;` or a newline; an
+# occurrence is whole when only blanks lie between it and the separators (or an
+# end of the string) on both sides, so `x__freminal_wrap_prompt` and
+# `__freminal_wrap_prompt_x` stay.  An occurrence goes together with one
+# neighbouring separator; no other text is touched.  Pure parameter expansion,
+# for bash 3.2.
+__freminal_cut_entry() {
+	local pc="$1" entry="$2"
+	local newline=$'\n'
+	local kept before after lead trail
+	kept=""
+	while :; do
+		case "${pc}" in
+		*"${entry}"*) ;;
+		*) break ;;
+		esac
+		before="${pc%%"${entry}"*}"
+		after="${pc#*"${entry}"}"
+		lead="${kept}${before}"
+		lead="${lead%"${lead##*[![:blank:]]}"}"
+		trail="${after#"${after%%[![:blank:]]*}"}"
+		if { [ -z "${lead}" ] || [ "${lead: -1}" = ";" ] || [ "${lead: -1}" = "${newline}" ]; } &&
+			{ [ -z "${trail}" ] || [ "${trail:0:1}" = ";" ] || [ "${trail:0:1}" = "${newline}" ]; }; then
+			before="${before%"${before##*[![:blank:]]}"}"
+			kept="${kept}${before}"
+			if [ -n "${trail}" ]; then
+				# Drop the separator that followed it.
+				after="${trail:1}"
+			else
+				# It was the last entry: drop the separator before it.
+				after=""
+				kept="${kept%[;"${newline}"]}"
+			fi
+			pc="${after}"
+		else
+			kept="${kept}${before}${entry}"
+			pc="${after}"
+		fi
+	done
+	__freminal_cut_result="${kept}${pc}"
+}
+
+# Make `__freminal_wrap_prompt` the last entry of a string PROMPT_COMMAND: if the
+# string already ends with it as a whole entry, leave it alone; otherwise cut
+# every occurrence out (see __freminal_cut_entry) and append it on a new line.
+__freminal_wrap_entry_last() {
+	local entry=__freminal_wrap_prompt
+	local pc="${PROMPT_COMMAND-}"
+	local newline=$'\n'
+	local before lead trail
+
+	# Drop trailing whitespace and `;` (they separate nothing).
+	while :; do
+		trail="${pc%[[:space:];]}"
+		[ "${trail}" = "${pc}" ] && break
+		pc="${trail}"
+	done
+
+	# Already last?  The entry must be the whole final entry.
+	if [ "${pc%"${entry}"}" != "${pc}" ]; then
+		before="${pc%"${entry}"}"
+		before="${before%"${before##*[![:blank:]]}"}"
+		lead="${before: -1}"
+		if [ -z "${before}" ] || [ "${lead}" = ";" ] || [ "${lead}" = "${newline}" ]; then
+			return 0
+		fi
+	fi
+
+	__freminal_cut_entry "${pc}" "${entry}"
+	pc="${__freminal_cut_result}"
+
+	# PROMPT_COMMAND is a string here: arrays are handled by the caller.
+	# shellcheck disable=SC2178
+	if [ -n "${pc}" ]; then
+		PROMPT_COMMAND="${pc}${newline}${entry}"
+	else
+		PROMPT_COMMAND="${entry}"
+	fi
+}
+
+# Append our hooks to PROMPT_COMMAND rather than replacing it, the wrap last.
 if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" =~ "declare -a" ]]; then
 	PROMPT_COMMAND+=(__freminal_prompt_command)
 else
@@ -409,6 +556,7 @@ else
 		PROMPT_COMMAND="__freminal_prompt_command"
 	fi
 fi
+__freminal_rearm_prompt_command
 
 # ── C marker (command execution start) ───────────────────────────────────────
 # C must fire once, just before the user's command runs, carrying the same aid
@@ -443,7 +591,8 @@ __freminal_emit_c() {
 #      finder's key binding: it runs under DEBUG but is not a submitted command.
 #   3. When $BASH_COMMAND is empty.
 #   4. When the command is one of our own internal helpers, or belongs to
-#      bash-preexec, WezTerm or Starship by name.
+#      bash-preexec, WezTerm or Starship by name, or is a `return` (bash 3.2
+#      runs DEBUG for the `return` that ends a hook function).
 #   5. Before the first prompt, and between a command's C and the next prompt:
 #      only the prompt hook arms C (it sets the flag to exactly 0), so a line of
 #      an rc file run after this script is sourced gets none, and a command
@@ -463,7 +612,7 @@ __freminal_debug_trap() {
 	[ -n "${READLINE_LINE+x}" ] && return 0
 	[ -z "${BASH_COMMAND:-}" ] && return 0
 	case "${BASH_COMMAND}" in
-	__freminal_* | __bp_* | __wezterm_* | starship_*) return 0 ;;
+	__freminal_* | __bp_* | __wezterm_* | starship_* | return | return\ *) return 0 ;;
 	esac
 	[ "${__FREMINAL_C_EMITTED:-}" = "0" ] || return 0
 	if [ "${__FREMINAL_SUBMIT_SIGNAL}" = "ps0" ]; then

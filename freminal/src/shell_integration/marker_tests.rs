@@ -311,6 +311,159 @@ fn bash_commands_after_the_source_get_no_c_and_the_first_prompt_no_d() {
     );
 }
 
+/// A stand-in for a prompt framework that wraps `PROMPT_COMMAND` the way
+/// Starship does: a first entry that saves `$?` and `PIPESTATUS`, the old
+/// entries, and a last entry that rebuilds PS1 from what the first one saved.
+/// Both entries return the status they were handed, as Starship's do.
+const FAKE_FRAMEWORK: &str = r#"
+fake_pre() { FAKE_STATUS=$? FAKE_PIPE="${PIPESTATUS[*]}"; return "$FAKE_STATUS"; }
+fake_post() { PS1="[fake:$FAKE_STATUS:$FAKE_PIPE]> "; return "$FAKE_STATUS"; }
+"#;
+
+/// Typed lines for the fake framework: a failure, an empty line, a pipeline.
+const FAKE_FRAMEWORK_INPUT: &str = "false\n\ntrue | false | true\n";
+
+/// Whether the first prompt of a fake-framework session carries the markers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FirstPrompt {
+    /// It does.
+    Wrapped,
+    /// It does not: the framework rewrote `PROMPT_COMMAND` after the
+    /// integration was sourced, and bash is already running that first prompt's
+    /// old string, in which the framework's last entry follows the wrap.
+    Unwrapped,
+}
+
+/// The markers and prompts of a session of [`FAKE_FRAMEWORK_INPUT`]: A and B
+/// around every prompt exactly once (the first prompt as `first_prompt` says),
+/// `C` then `D;1` for the failure, a code-less `D` for the empty line, `C` then
+/// `D;0` for the pipeline; and the framework's prompt shows the status and pipe
+/// status its first entry saw.
+fn assert_fake_framework_session(output: &str, first_prompt: FirstPrompt) {
+    let aid = format!("aid=freminal-{}", reported_pid(output));
+    let mut expected = Vec::new();
+    if first_prompt == FirstPrompt::Wrapped {
+        expected.extend([format!("A;{aid}"), format!("B;{aid}")]);
+    }
+    expected.extend([
+        format!("C;{aid}"),
+        format!("D;1;{aid}"),
+        format!("A;{aid}"),
+        format!("B;{aid}"),
+        format!("D;{aid}"),
+        format!("A;{aid}"),
+        format!("B;{aid}"),
+        format!("C;{aid}"),
+        format!("D;0;{aid}"),
+        format!("A;{aid}"),
+        format!("B;{aid}"),
+    ]);
+    assert_eq!(
+        collapse_redraws(osc133_payloads(output)),
+        expected,
+        "unexpected markers in {output:?}"
+    );
+    assert!(
+        output.contains("[fake:1:"),
+        "status of the failure in {output:?}"
+    );
+    assert!(
+        output.contains("[fake:0:"),
+        "status of the pipeline in {output:?}"
+    );
+    // Bash 3.2 clears PIPESTATUS whenever a DEBUG trap runs, whatever the trap
+    // is, so the pipe status cannot reach a hook there (the status can).
+    if bash_has_ps0() {
+        assert!(
+            output.contains("[fake:1:1]> "),
+            "pipe status of the failure in {output:?}"
+        );
+        assert!(
+            output.contains("[fake:0:0 1 0]> "),
+            "pipe status of the pipeline in {output:?}"
+        );
+    } else {
+        eprintln!("NOTE: bash before 4.4 clears PIPESTATUS under any DEBUG trap; not checked");
+    }
+}
+
+/// A framework that rewrites `PROMPT_COMMAND` after the integration was
+/// sourced, as Starship does, sets PS1 after the integration's hook ran.  The
+/// A and B markers must still wrap that prompt, and `$?` and `PIPESTATUS` must
+/// reach the framework's hooks unchanged.
+#[test]
+fn bash_prompt_framework_loaded_after_the_integration_keeps_its_markers() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let after = format!(
+        "{FAKE_FRAMEWORK}PS1='P> '\nPROMPT_COMMAND=$'fake_pre\\n'\"$PROMPT_COMMAND\"$'\\nfake_post'"
+    );
+    let output = run_interactive_bash("", &after, FAKE_FRAMEWORK_INPUT);
+    assert_fake_framework_session(&output, FirstPrompt::Unwrapped);
+}
+
+/// The same framework loaded before the integration.
+#[test]
+fn bash_prompt_framework_loaded_before_the_integration_keeps_its_markers() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let before = format!("{FAKE_FRAMEWORK}PS1='P> '\nPROMPT_COMMAND=$'fake_pre\\n:\\nfake_post'");
+    let output = run_interactive_bash(&before, "", FAKE_FRAMEWORK_INPUT);
+    assert_fake_framework_session(&output, FirstPrompt::Wrapped);
+}
+
+/// `__freminal_wrap_entry_last` makes the wrap the last entry of a string
+/// `PROMPT_COMMAND`, touches no other entry's text, and is idempotent.
+#[test]
+fn bash_wrap_entry_is_moved_last_without_touching_other_entries() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let body = r#"
+check() {
+    PROMPT_COMMAND="$1"
+    __freminal_wrap_entry_last
+    local once="$PROMPT_COMMAND"
+    __freminal_wrap_entry_last
+    local nl=$'\n'
+    printf 'CASE<%s>=<%s>%s\n' "${1//"$nl"/|}" "${once//"$nl"/|}" "$([ "$once" = "$PROMPT_COMMAND" ] || echo ' NOT-IDEMPOTENT')"
+}
+check ''
+check 'a'
+check 'a;__freminal_wrap_prompt'
+check '__freminal_wrap_prompt;b'
+check 'a;__freminal_wrap_prompt ;b;'
+check 'x__freminal_wrap_prompt;y'
+check 'a;__freminal_wrap_prompt_x'
+check $'a\n__freminal_wrap_prompt\nb'
+check $'a ; b ;\n'
+check 'a;__freminal_wrap_prompt;__freminal_wrap_prompt'
+"#;
+    let output = run_shell(shell, "", body);
+    let expect = [
+        "CASE<>=<__freminal_wrap_prompt>",
+        "CASE<a>=<a|__freminal_wrap_prompt>",
+        "CASE<a;__freminal_wrap_prompt>=<a;__freminal_wrap_prompt>",
+        "CASE<__freminal_wrap_prompt;b>=<b|__freminal_wrap_prompt>",
+        "CASE<a;__freminal_wrap_prompt ;b;>=<a;b|__freminal_wrap_prompt>",
+        "CASE<x__freminal_wrap_prompt;y>=<x__freminal_wrap_prompt;y|__freminal_wrap_prompt>",
+        "CASE<a;__freminal_wrap_prompt_x>=<a;__freminal_wrap_prompt_x|__freminal_wrap_prompt>",
+        "CASE<a|__freminal_wrap_prompt|b>=<a|b|__freminal_wrap_prompt>",
+        "CASE<a ; b ;|>=<a ; b|__freminal_wrap_prompt>",
+        "CASE<a;__freminal_wrap_prompt;__freminal_wrap_prompt>=<a;__freminal_wrap_prompt;__freminal_wrap_prompt>",
+    ];
+    let got: Vec<&str> = output.lines().filter(|l| l.starts_with("CASE<")).collect();
+    assert_eq!(got, expect, "in {output:?}");
+}
+
 /// Whether the bash under test has `PS0` (4.4 and later), which is how the
 /// integration learns that a command line was submitted.  Older bash (the 3.2
 /// macOS ships) falls back to comparing the command with `PROMPT_COMMAND`.
@@ -555,10 +708,12 @@ fn bash_emits_canonical_markers() {
 __freminal_debug_trap() {{ :; }}
 PS1='$ '
 __freminal_prompt_command
+__freminal_wrap_prompt
 __render_ps1
 __freminal_emit_c
 (exit 3)
 __freminal_prompt_command
+__freminal_wrap_prompt
 __render_ps1
 printf '\nPID:%s\n' "$$"
 "#
@@ -582,9 +737,11 @@ __freminal_debug_trap() {{ :; }}
 PS1='$ '
 (exit 1)
 __freminal_prompt_command
+__freminal_wrap_prompt
 __render_ps1
 (exit 1)
 __freminal_prompt_command
+__freminal_wrap_prompt
 __render_ps1
 printf '\nPID:%s\n' "$$"
 "#
@@ -827,6 +984,7 @@ printf 'OLD:%s\n' "$PS1"
 
 PS1='user> '
 __freminal_prompt_command
+__freminal_wrap_prompt
 case "$PS1" in
 *'133;A;aid=freminal-'*'133;B;aid=freminal-'*) printf 'WRAPPED:yes\n' ;;
 *) printf 'WRAPPED:no\n' ;;
@@ -841,6 +999,7 @@ printf 'OTHER:%s\n' "$PS1"
 # A prompt inherited from a parent freminal shell carries the parent's aid.
 PS1='\[\033]133;A;aid=freminal-111\007\]parent> \[\033]133;B;aid=freminal-111\007\]'
 __freminal_prompt_command
+__freminal_wrap_prompt
 printf 'PARENT:%s\n' "$PS1"
 printf 'PID:%s\n' "$$"
 "#;

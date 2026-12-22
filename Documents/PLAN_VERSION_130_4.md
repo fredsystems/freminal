@@ -947,8 +947,13 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
   command's status, so the wrap must be re-applied after `_post` while the status is still taken
   before it (for example a status capture early and a wrap-only step last). *Verification:* a
   marker test with a stand-in framework that wraps `PROMPT_COMMAND` the same way, plus a manual
-  Starship run. *Scheduled:* Task 145, a follow-up subtask after the PR #692 fix round, unless the
-  orchestrator moves it to Task 181.
+  Starship run. *Scheduled:* fixed in PR #692 (orchestrator ruling, 2026-12-22). **Done** in the
+  commit after `1bc2639e`: the wrap is a separate `__freminal_wrap_prompt` entry kept last in
+  `PROMPT_COMMAND` (string or array), moved only when PS1 reached the main hook unwrapped; the
+  main hook stays put and returns the status it read. No front entry and no Starship names.
+  Limits: the first prompt after a framework rewrites `PROMPT_COMMAND` has no A/B (bash already
+  runs the old string); bash 3.2 clears `PIPESTATUS` under any DEBUG trap. Real Starship 1.28.0
+  and bash-preexec 0.7.0 checked by hand in every order on bash 5.3.
 
 - **Final review (2026-12-21).** Whole-branch review: R1 fish empty prompts (fixed), R2 → 145.C8,
   R3–R5, R7, R9–R13, R15, R16 fixed, R6 → 145.C9 (fixed), R8 commented as defensive, R14 scope note
