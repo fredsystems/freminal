@@ -46,7 +46,14 @@ multicell_ops 4
 # Local-file parsers: slow, steady growth and low risk (their input is a file
 # the user loads, not terminal output), so a modest top-up each; trimmed to pay
 # for the session target and again for the multicell target.
-frec_parse 3
+frec_parse 1
+# The structured recording target builds a whole version 3 file around its
+# input, so it reaches the record parser inside compressed blocks and the
+# framing checks that random bytes (rarely a valid zlib stream) almost never
+# reach; frec_parse keeps one minute for the bytes-level cases, taking two of
+# its three minutes here so the total stays 90. Measured over 300 s: about
+# 1,400 exec/s here against about 36,000 for frec_parse.
+frec_blocks 2
 config_toml 2
 layout_toml 2
 # Flat until the newest code arrived, then growing again.
