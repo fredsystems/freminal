@@ -1288,7 +1288,7 @@ re-planned, keeping their numbers.
 - **Done** (commit below). The phase comes from the innermost open block, not `FtcsState`
   (one terminal-wide value with no row); the re-open reuses `mark_prompt_row`,
   `start_command_block` and `mark_command_start_row`. A pending-wrap cursor comes back on the
-  last column: 181.C1.
+  last column: 181.C1 (this task, after Task 194 merges).
 
 ##### 181.3 — Reset Terminal uses it
 
@@ -1361,8 +1361,10 @@ re-planned, keeping their numbers.
   (readline avoids that state at the right edge); the next printed character lands one column
   early. *Fix:* restore the pending-wrap state with the cursor. *Approach:* capture and restore
   it through the explicit pending-wrap cursor state Task 194 introduces. *Verification:* a
-  `prompt_restore` test with a line that exactly fills the row. *Scheduled:* Task 194. The
-  behaviour is documented on `restore_prompt_after_reset` until then.
+  `prompt_restore` test with a line that exactly fills the row. *Scheduled:* Task 181, after
+  `main` (with Task 194's pending-wrap state) is merged into this branch; until then documented
+  on `restore_prompt_after_reset`. (Orchestrator ruling 2026-12-22: 194 merges before 181, so it
+  cannot fix code only this branch has.)
 
 ---
 
