@@ -4631,6 +4631,33 @@ mod multi_click_selection_tests {
     }
 
     #[test]
+    fn a_triple_click_on_a_wrapped_row_selects_only_that_row() {
+        // Freminal selects the visual row; xterm and kitty select the whole
+        // soft-wrapped line, and this test is reversed when freminal follows
+        // them. The snapshot carries no wrap flag, so a word that fills row 4
+        // and runs on into row 5 is just two consecutive rows.
+        let mut continuation = ascii("aaaa");
+        continuation.extend(ascii(" tail"));
+        let rows = [
+            vec![Cells::new(); 4],
+            vec![ascii(&"a".repeat(80)), continuation],
+        ]
+        .concat();
+        let snap = with_rows(snapshot(), &rows);
+
+        // Row 4 spans all 80 columns; row 5 ends at its ninth column.
+        assert_triple_click_selects_row(&snap, (10, 4), 4, 4);
+        assert_triple_click_selects_row(&snap, (2, 5), 5, 5);
+
+        for (screen_row, row, last_col) in [(4_u16, 4_u64, 79_usize), (5, 5, 8)] {
+            let mut vs = ViewState::new();
+            let _ = triple_click(&snap, &mut vs, cell_centre(2, screen_row));
+            assert_eq!(vs.selection.anchor, Some(logical(0, row)));
+            assert_eq!(vs.selection.end, Some(logical(last_col, row)));
+        }
+    }
+
+    #[test]
     fn a_fourth_rapid_click_cycles_to_a_single_click_that_dismisses_the_line() {
         let snap = with_row_at(snapshot(), 4, ascii("hello world"));
         let at = cell_centre(2, 4);
