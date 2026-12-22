@@ -27,7 +27,7 @@ use std::collections::HashSet;
 
 use conv2::ValueFrom;
 use freminal_common::buffer_states::kitty_graphics::{
-    FeatureQueryTarget, ImageUsageHint, KittyAction, KittyControlData, KittyFormat,
+    FeatureQueryTarget, HostMediaOffer, ImageUsageHint, KittyAction, KittyControlData, KittyFormat,
     KittyGraphicsCommand, KittyGraphicsError, KittyResponseId, KittyTransmission, SentFlagValues,
     format_feature_query_reply_body, format_kitty_response_body,
 };
@@ -1890,9 +1890,20 @@ impl TerminalHandler {
                 id.image_id,
                 target,
                 &cmd.control,
-                self.host_capabilities.kitty_file_transmission,
+                self.host_media_offer(),
             )
         });
+    }
+
+    /// Whether a feature-query reply lists the host media (`t=f`, `t=t`,
+    /// `t=s`) as supported.
+    const fn host_media_offer(&self) -> HostMediaOffer {
+        match self.host_capabilities.kitty_file_transmission {
+            KittyFileTransmission::Allowed => HostMediaOffer::Offered,
+            // TODO(202.4): under `Ask` the media are offered once the pane
+            // holds a grant; no grant exists yet, so they are withheld.
+            KittyFileTransmission::Ask | KittyFileTransmission::Refused => HostMediaOffer::Withheld,
+        }
     }
 
     /// Start a chunked Kitty graphics transfer (first chunk, `m=1`).
@@ -2552,12 +2563,14 @@ impl TerminalHandler {
         // The consent gate: before any file or shared-memory access, and
         // before anything is removed. Refusal replies exactly as a failed open
         // does, so "disabled" is indistinguishable from "unreadable".
+        // TODO(202.4): under `Ask` this is where the prompt belongs; until it
+        // exists `Ask` refuses exactly as `Refused` does.
         if medium_reads_host(medium)
-            && self.host_capabilities.kitty_file_transmission == KittyFileTransmission::Refused
+            && self.host_capabilities.kitty_file_transmission != KittyFileTransmission::Allowed
         {
             tracing::debug!(
-                "Kitty graphics: refusing {medium:?} transmission: \
-                 [security] allow_kitty_file_transfer is off"
+                "Kitty graphics: refusing {medium:?} transmission: not allowed by \
+                 [security] allow_kitty_file_transfer"
             );
             self.send_kitty_error(id, quiet, KittyGraphicsError::HostMediumUnreadable);
             return None;
@@ -9313,6 +9326,32 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         assert_eq!(reply, reference, "refusal must look like a failed open");
+        assert!(handler.buffer().image_store().get(7).is_none());
+        assert!(!has_any_placement(&handler));
+        assert!(still_there);
+    }
+
+    #[test]
+    fn asking_t_f_does_not_read_an_existing_png_and_replies_as_a_failed_open() {
+        let (mut handler, rx) = kitty_handler();
+        let reference = missing_file_reply(&mut handler, &rx);
+        handler.set_host_capabilities(HostCapabilities {
+            kitty_file_transmission: KittyFileTransmission::Ask,
+            ..HostCapabilities::default()
+        });
+
+        let path = write_unique_png("freminal_gate_ask_f_");
+        transmit_kitty_file(
+            &mut handler,
+            KittyTransmission::File,
+            7,
+            path.to_str().expect("utf-8").as_bytes().to_vec(),
+        );
+        let reply = sole_reply(&rx);
+        let still_there = path.exists();
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(reply, reference, "Ask must look like a failed open");
         assert!(handler.buffer().image_store().get(7).is_none());
         assert!(!has_any_placement(&handler));
         assert!(still_there);

@@ -15,7 +15,6 @@
 
 use std::fmt;
 
-use crate::host_capabilities::KittyFileTransmission;
 use crate::key_value::{KeyValueError, KeyValueItem, KeyValueSeparator, tokenize};
 
 /// Maximum number of `key=value` items accepted in one kitty graphics control
@@ -979,6 +978,16 @@ fn nonzero_signed_value(value: Option<i32>) -> Option<String> {
     value.filter(|&n| n != 0).map(|n| n.to_string())
 }
 
+/// Whether a feature-query reply lists the host media (`t=f`, `t=t`, `t=s`)
+/// as supported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostMediaOffer {
+    /// The reply lists the host media the query asks about.
+    Offered,
+    /// The reply does not list the host media.
+    Withheld,
+}
+
 /// The value a feature-query reply reports for `key` when the query names
 /// `action`, or `None` when the key is not reported.
 ///
@@ -1000,7 +1009,7 @@ fn feature_query_value(
     action: KittyAction,
     key: u8,
     control: &KittyControlData,
-    files: KittyFileTransmission,
+    files: HostMediaOffer,
 ) -> Option<String> {
     use KittyAction::{AnimationCompose, AnimationControl, AnimationFrame, Delete};
 
@@ -1070,7 +1079,7 @@ fn feature_query_value(
             .src_width
             .filter(|n| (1..=3).contains(n))
             .map(|n| n.to_string()),
-        b't' if loads_image_data(action) && files == KittyFileTransmission::Allowed => {
+        b't' if loads_image_data(action) && files == HostMediaOffer::Offered => {
             match control.transmission? {
                 KittyTransmission::Direct => None,
                 KittyTransmission::File => Some("f".to_owned()),
@@ -1123,14 +1132,14 @@ fn feature_query_value(
 /// with no `e` and no other keys: the action is not supported.
 ///
 /// The reply is built only from parsed numbers and letters, never from the
-/// payload. `files` is the host's file-transmission policy, consulted by
+/// payload. `files` says whether the host media are offered, consulted by
 /// `feature_query_value` for the host-medium `t` values.
 #[must_use]
 pub fn format_feature_query_reply_body(
     image_id: u32,
     target: FeatureQueryTarget,
     control: &KittyControlData,
-    files: KittyFileTransmission,
+    files: HostMediaOffer,
 ) -> String {
     let mut keys = vec![format!("i={image_id}")];
     if let FeatureQueryTarget::Action(action) = target {
@@ -2200,7 +2209,7 @@ mod tests {
 
     /// The reply body to `a=q,i=31,<query>` from a host that `files` the
     /// file media.
-    fn feature_reply_with(query: &str, files: KittyFileTransmission) -> String {
+    fn feature_reply_with(query: &str, files: HostMediaOffer) -> String {
         let cmd = parse_kitty_graphics(&make_apc(&format!("a=q,i=31,{query}"), "AAAA")).unwrap();
         let target = cmd.control.feature_query.expect("the query names e=");
         format_feature_query_reply_body(31, target, &cmd.control, files)
@@ -2208,7 +2217,7 @@ mod tests {
 
     /// [`feature_reply_with`] for a host that refuses file media.
     fn feature_reply(query: &str) -> String {
-        feature_reply_with(query, KittyFileTransmission::Refused)
+        feature_reply_with(query, HostMediaOffer::Withheld)
     }
 
     #[test]
@@ -2252,7 +2261,7 @@ mod tests {
         assert_eq!(
             feature_reply_with(
                 "e=T,t=d,f=32,x=0,y=0,X=0,s=0,C=0,U=0,p=0,N=0,z=0",
-                KittyFileTransmission::Allowed
+                HostMediaOffer::Offered
             ),
             "Gi=31,e=T;OK"
         );
@@ -2326,7 +2335,7 @@ mod tests {
             for (medium, letter) in [("f", "f"), ("t", "t"), ("s", "s")] {
                 let query = format!("e={target},t={medium}");
                 assert_eq!(
-                    feature_reply_with(&query, KittyFileTransmission::Refused),
+                    feature_reply_with(&query, HostMediaOffer::Withheld),
                     format!("Gi=31,e={target};OK"),
                     "t={medium} is omitted while file media are refused (e={target})"
                 );
@@ -2337,7 +2346,7 @@ mod tests {
                     format!("Gi=31,e={target},t={letter};OK")
                 };
                 assert_eq!(
-                    feature_reply_with(&query, KittyFileTransmission::Allowed),
+                    feature_reply_with(&query, HostMediaOffer::Offered),
                     expected,
                     "t={medium} is reported once file media are allowed (e={target})"
                 );
@@ -2348,11 +2357,11 @@ mod tests {
     #[test]
     fn feature_query_ignores_t_for_actions_that_do_not_load() {
         assert_eq!(
-            feature_reply_with("e=p,t=f", KittyFileTransmission::Allowed),
+            feature_reply_with("e=p,t=f", HostMediaOffer::Offered),
             "Gi=31,e=p;OK"
         );
         assert_eq!(
-            feature_reply_with("e=a,t=f", KittyFileTransmission::Allowed),
+            feature_reply_with("e=a,t=f", HostMediaOffer::Offered),
             "Gi=31,e=a;OK"
         );
     }
@@ -2492,7 +2501,7 @@ mod tests {
             31,
             FeatureQueryTarget::Action(KittyAction::TransmitAndDisplay),
             &cmd.control,
-            KittyFileTransmission::Refused,
+            HostMediaOffer::Withheld,
         );
         assert_eq!(reply, "Gi=31,e=T,s=1;OK");
     }

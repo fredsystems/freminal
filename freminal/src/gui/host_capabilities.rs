@@ -156,15 +156,15 @@ fn osc99_support(config: &Config, daemon: LinuxDaemon) -> Osc99Support {
 }
 
 /// The kitty file-transmission facet of [`host_capabilities`]:
-/// [`KittyFileTransmission::Allowed`] when `[security]
-/// allow_kitty_file_transfer` is `"allow"`; both `"ask"` and `"deny"` map to
+/// `[security] allow_kitty_file_transfer` maps `"allow"` to
+/// [`KittyFileTransmission::Allowed`], `"ask"` to
+/// [`KittyFileTransmission::Ask`] and `"deny"` to
 /// [`KittyFileTransmission::Refused`].
 const fn kitty_file_transmission(config: &Config) -> KittyFileTransmission {
     match config.security.allow_kitty_file_transfer {
         KittyFileTransmissionPolicy::Allow => KittyFileTransmission::Allowed,
-        KittyFileTransmissionPolicy::Ask | KittyFileTransmissionPolicy::Deny => {
-            KittyFileTransmission::Refused
-        }
+        KittyFileTransmissionPolicy::Ask => KittyFileTransmission::Ask,
+        KittyFileTransmissionPolicy::Deny => KittyFileTransmission::Refused,
     }
 }
 
@@ -971,11 +971,13 @@ mod tests {
     /// The capabilities a default config resolves to, with `osc99` replaced.
     ///
     /// Not `HostCapabilities::default()`: that is the conservative answer, and
-    /// the config default turns the command-end mode reset on.
+    /// the config default turns the command-end mode reset on and asks before
+    /// file-backed image transmission.
     fn default_config_capabilities_with(osc99: Osc99Support) -> HostCapabilities {
         HostCapabilities {
             osc99,
             command_end_mode_reset: CommandEndModeReset::Enabled,
+            kitty_file_transmission: KittyFileTransmission::Ask,
             kitty_clipboard: KittyClipboardSupport {
                 read_policy: KittyClipboardReadPolicy::Ask,
                 ..KittyClipboardSupport::default()
@@ -1023,8 +1025,8 @@ mod tests {
     #[test]
     fn host_capabilities_default_config_is_unsupported() {
         // `notifications.enabled` defaults to false (opt-in); the command-end
-        // mode reset defaults to on, so it is the one capability that differs
-        // from the conservative `HostCapabilities::default()`.
+        // mode reset defaults to on and file media default to "ask", so those
+        // differ from the conservative `HostCapabilities::default()`.
         assert_eq!(
             host_capabilities(&Config::default(), LinuxDaemon::assumed()),
             default_config_capabilities_with(Osc99Support::Unsupported)
@@ -1032,10 +1034,10 @@ mod tests {
     }
 
     #[test]
-    fn kitty_file_transmission_is_refused_by_default() {
+    fn kitty_file_transmission_asks_by_default() {
         assert_eq!(
             host_capabilities(&Config::default(), LinuxDaemon::assumed()).kitty_file_transmission,
-            KittyFileTransmission::Refused
+            KittyFileTransmission::Ask
         );
     }
 
@@ -1048,10 +1050,7 @@ mod tests {
                     KittyFileTransmissionPolicy::Allow,
                     KittyFileTransmission::Allowed,
                 ),
-                (
-                    KittyFileTransmissionPolicy::Ask,
-                    KittyFileTransmission::Refused,
-                ),
+                (KittyFileTransmissionPolicy::Ask, KittyFileTransmission::Ask),
                 (
                     KittyFileTransmissionPolicy::Deny,
                     KittyFileTransmission::Refused,
@@ -1132,7 +1131,7 @@ mod tests {
             let caps = host_capabilities(&config, LinuxDaemon::assumed());
             assert_eq!(caps.osc99, Osc99Support::Unsupported);
             assert_eq!(caps.clipboard_read, ClipboardRead::Allowed);
-            assert_eq!(caps.kitty_file_transmission, KittyFileTransmission::Refused);
+            assert_eq!(caps.kitty_file_transmission, KittyFileTransmission::Ask);
         }
     }
 
@@ -2505,7 +2504,7 @@ mod tests {
         ask_only.security.kitty_file_transfer = KittyFileTransferPolicy::Ask;
         let caps = host_capabilities(&ask_only, daemon);
         assert_eq!(caps.file_transfer, FileTransferPolicy::Ask);
-        assert_eq!(caps.kitty_file_transmission, KittyFileTransmission::Refused);
+        assert_eq!(caps.kitty_file_transmission, KittyFileTransmission::Ask);
 
         let mut media_only = Config::default();
         media_only.security.allow_kitty_file_transfer = KittyFileTransmissionPolicy::Allow;
