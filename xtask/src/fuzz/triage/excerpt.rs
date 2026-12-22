@@ -10,6 +10,8 @@
 //! cleaned of escape sequences and control characters, cut to a bounded
 //! excerpt, and wrapped in a code fence that the text itself cannot close.
 
+use super::paths::PathRedaction;
+
 /// The most lines an excerpt keeps.
 pub(super) const MAX_EXCERPT_LINES: usize = 80;
 
@@ -53,12 +55,38 @@ pub(super) struct Excerpt {
 }
 
 /// Characters that are not control characters but still change how text is
-/// laid out or hide it: zero-width marks, and the bidirectional overrides and
-/// isolates.
+/// laid out or hide it: every Unicode format character (general category
+/// `Cf`), and the combining grapheme joiner, which is invisible too.
+///
+/// The ranges are the `Cf` entries of Unicode's `DerivedGeneralCategory.txt`
+/// (Unicode 16.0). It is written out by hand because the text is untrusted and
+/// the set is small and has been stable for years; a character added to `Cf`
+/// later would show through until the table is extended.
 const fn is_invisible_format(c: char) -> bool {
     matches!(
         c,
-        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
     )
 }
 
@@ -197,9 +225,10 @@ fn cap(region: &[&str], full_log: &str) -> String {
 /// backtrace (up to libFuzzer's own `ERROR:` line after it), the libFuzzer or
 /// sanitizer `ERROR:` block, the last lines. It is cut to
 /// [`MAX_EXCERPT_LINES`] lines and [`MAX_EXCERPT_BYTES`] bytes; `full_log`
-/// names where the whole log is, for the note that says so.
-pub(super) fn extract(log: &str, full_log: &str) -> Option<Excerpt> {
-    let clean = sanitize(log);
+/// names where the whole log is, for the note that says so. Directories that
+/// `paths` lists are replaced before anything is cut.
+pub(super) fn extract(log: &str, full_log: &str, paths: &PathRedaction) -> Option<Excerpt> {
+    let clean = paths.apply(&sanitize(log));
     let text = clean.trim_end();
     if text.trim().is_empty() {
         return None;
@@ -231,6 +260,8 @@ pub(super) fn fenced(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     const FULL: &str = "t/replay/x.log";
@@ -250,7 +281,7 @@ mod tests {
 
     #[test]
     fn a_panic_is_quoted_with_its_backtrace_up_to_the_libfuzzer_error() {
-        let excerpt = extract(PANIC_LOG, FULL).unwrap();
+        let excerpt = extract(PANIC_LOG, FULL, &PathRedaction::none()).unwrap();
         assert_eq!(excerpt.kind, ExcerptKind::Panic);
         assert_eq!(
             excerpt.text,
@@ -266,7 +297,7 @@ mod tests {
     #[test]
     fn a_panic_without_a_libfuzzer_line_runs_to_the_end() {
         let log = "noise\nthread 'main' panicked at a.rs:1:1:\nboom\nstack backtrace:\n 0: f\n";
-        let excerpt = extract(log, FULL).unwrap();
+        let excerpt = extract(log, FULL, &PathRedaction::none()).unwrap();
         assert_eq!(excerpt.kind, ExcerptKind::Panic);
         assert_eq!(
             excerpt.text,
@@ -278,7 +309,7 @@ mod tests {
     fn a_libfuzzer_error_before_a_panic_does_not_end_the_panic_early() {
         // Only an `ERROR:` line *after* the panic line ends it.
         let log = "==1== ERROR: libFuzzer: earlier\nthread 't' panicked at a.rs:1:1:\nboom\n";
-        let excerpt = extract(log, FULL).unwrap();
+        let excerpt = extract(log, FULL, &PathRedaction::none()).unwrap();
         assert_eq!(excerpt.kind, ExcerptKind::Panic);
         assert!(excerpt.text.ends_with("boom"), "{}", excerpt.text);
     }
@@ -291,7 +322,7 @@ mod tests {
             "==1==ERROR: LeakSanitizer: detected memory leaks",
         ] {
             let log = format!("INFO: x\nRunning: /a\n{marker}\n    #0 0x1 in f\nSUMMARY: x\n");
-            let excerpt = extract(&log, FULL).unwrap();
+            let excerpt = extract(&log, FULL, &PathRedaction::none()).unwrap();
             assert_eq!(excerpt.kind, ExcerptKind::ErrorBlock, "{marker}");
             assert_eq!(
                 excerpt.text,
@@ -309,22 +340,25 @@ mod tests {
             log.push('\n');
             log
         });
-        let excerpt = extract(&log, FULL).unwrap();
+        let excerpt = extract(&log, FULL, &PathRedaction::none()).unwrap();
         assert_eq!(excerpt.kind, ExcerptKind::Tail);
         let lines: Vec<&str> = excerpt.text.lines().collect();
         assert_eq!(lines.len(), 40);
         assert_eq!(lines[0], "line 61");
         assert_eq!(lines[39], "line 100");
 
-        let short = extract("one\ntwo\n\n\n", FULL).unwrap();
+        let short = extract("one\ntwo\n\n\n", FULL, &PathRedaction::none()).unwrap();
         assert_eq!(short.text, "one\ntwo");
     }
 
     #[test]
     fn a_blank_log_has_no_excerpt() {
-        assert_eq!(extract("", FULL), None);
-        assert_eq!(extract("  \n\t\n", FULL), None);
-        assert_eq!(extract("\u{1b}[0m\u{7}\u{0}", FULL), None);
+        assert_eq!(extract("", FULL, &PathRedaction::none()), None);
+        assert_eq!(extract("  \n\t\n", FULL, &PathRedaction::none()), None);
+        assert_eq!(
+            extract("\u{1b}[0m\u{7}\u{0}", FULL, &PathRedaction::none()),
+            None
+        );
     }
 
     #[test]
@@ -335,7 +369,7 @@ mod tests {
             log.push_str(&n.to_string());
             log.push('\n');
         }
-        let excerpt = extract(&log, FULL).unwrap();
+        let excerpt = extract(&log, FULL, &PathRedaction::none()).unwrap();
         let lines: Vec<&str> = excerpt.text.lines().collect();
         // 80 quoted lines plus the note.
         assert_eq!(lines.len(), MAX_EXCERPT_LINES + 1);
@@ -352,7 +386,7 @@ mod tests {
             log.push_str(&"é".repeat(100));
             log.push('\n');
         }
-        let excerpt = extract(&log, FULL).unwrap();
+        let excerpt = extract(&log, FULL, &PathRedaction::none()).unwrap();
         let (body, note) = excerpt.text.rsplit_once("\n[excerpt truncated").unwrap();
         assert!(body.len() <= MAX_EXCERPT_BYTES, "{}", body.len());
         assert!(note.contains("more line(s) not shown"), "{note}");
@@ -362,7 +396,7 @@ mod tests {
     #[test]
     fn one_huge_line_is_cut_and_the_note_says_the_line_is_cut_short() {
         let log = format!("thread 't' panicked at a.rs:1:1:\n{}\n", "x".repeat(50_000));
-        let excerpt = extract(&log, FULL).unwrap();
+        let excerpt = extract(&log, FULL, &PathRedaction::none()).unwrap();
         assert!(excerpt.text.len() < MAX_EXCERPT_BYTES + 300);
         assert!(
             excerpt.text.contains("the last line is cut short"),
@@ -373,7 +407,7 @@ mod tests {
 
     #[test]
     fn a_log_within_the_caps_has_no_note() {
-        let excerpt = extract(PANIC_LOG, FULL).unwrap();
+        let excerpt = extract(PANIC_LOG, FULL, &PathRedaction::none()).unwrap();
         assert!(!excerpt.text.contains("truncated"));
     }
 
@@ -403,9 +437,94 @@ mod tests {
     }
 
     #[test]
+    fn every_format_character_is_removed_and_its_neighbours_are_kept() {
+        // Both ends of every `Cf` range, and the combining grapheme joiner.
+        let hidden = [
+            '\u{00AD}',
+            '\u{034F}',
+            '\u{0600}',
+            '\u{0605}',
+            '\u{061C}',
+            '\u{06DD}',
+            '\u{070F}',
+            '\u{0890}',
+            '\u{0891}',
+            '\u{08E2}',
+            '\u{180E}',
+            '\u{200B}',
+            '\u{200F}',
+            '\u{202A}',
+            '\u{202E}',
+            '\u{2060}',
+            '\u{2064}',
+            '\u{2066}',
+            '\u{206F}',
+            '\u{FEFF}',
+            '\u{FFF9}',
+            '\u{FFFB}',
+            '\u{110BD}',
+            '\u{110CD}',
+            '\u{13430}',
+            '\u{1343F}',
+            '\u{1BCA0}',
+            '\u{1BCA3}',
+            '\u{1D173}',
+            '\u{1D17A}',
+            '\u{E0001}',
+            '\u{E0020}',
+            '\u{E007F}',
+        ];
+        for c in hidden {
+            assert_eq!(sanitize(&format!("a{c}b")), "ab", "U+{:04X}", u32::from(c));
+        }
+        // Just outside the ranges: ordinary text, spaces and unassigned points.
+        for c in [
+            '\u{00AC}',
+            '\u{00AE}',
+            '\u{0606}',
+            '\u{200A}',
+            '\u{2029}',
+            '\u{2065}',
+            '\u{2070}',
+            '\u{FEFE}',
+            '\u{FFF8}',
+            '\u{FFFC}',
+            '\u{E0000}',
+            '\u{E0080}',
+        ] {
+            assert_eq!(
+                sanitize(&format!("a{c}b")),
+                format!("a{c}b"),
+                "U+{:04X}",
+                u32::from(c)
+            );
+        }
+        // Tab and newline are controls, not format characters, and stay.
+        assert_eq!(sanitize("a\tb\nc"), "a\tb\nc");
+    }
+
+    #[test]
+    fn the_repository_and_home_directories_are_replaced_in_a_quoted_excerpt() {
+        let paths = PathRedaction::new(
+            Path::new("/home/runner/work/freminal"),
+            Some(Path::new("/home/runner")),
+        );
+        let log = "thread 't' panicked at /home/runner/work/freminal/src/x.rs:1:2:\n\
+                   boom\n   0: /home/runner/.cargo/registry/y.rs:3\n";
+        let excerpt = extract(log, FULL, &paths).unwrap();
+        assert_eq!(
+            excerpt.text,
+            "thread 't' panicked at <repo>/src/x.rs:1:2:\nboom\n   0: ~/.cargo/registry/y.rs:3"
+        );
+    }
+
+    #[test]
     fn escapes_do_not_hide_a_panic_marker_from_the_search() {
         let log = "x\nthread 't' \u{1b}[1mpanicked at\u{1b}[0m a.rs:1:1:\nboom\n";
-        assert_eq!(extract(log, FULL).unwrap().kind, ExcerptKind::Panic);
+        assert_eq!(
+            extract(log, FULL, &PathRedaction::none()).unwrap().kind,
+            ExcerptKind::Panic
+        );
     }
 
     #[test]

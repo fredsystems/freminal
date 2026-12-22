@@ -19,16 +19,25 @@
 #     (the "worker"); on a failed job the worker keeps the tail of the job's
 #     output under `<artifacts>/<target>/worker-logs/`. Per target, a counter
 #     in `<artifacts>/<target>/fork-worker-jobs` says how many jobs went
-#     through the worker. libFuzzer re-running argv[0] for fork jobs is not a
-#     documented behaviour, so a target whose count is 0 means the logs are no
-#     longer being kept; the fuzz step collects those targets and the run
-#     summary, an annotation and the tracking issue all carry a warning.
-#   * the `Replay findings` step replays each finding (at most 50) once, without fork
-#     (`cargo xtask fuzz-triage`), and writes `<artifacts>/<target>/replay/`
-#     `<name>.log` (full output) and `<name>.md` (a fragment: the outcome, and
-#     the panic and backtrace, or "did not reproduce"). The run summary and
-#     the tracking issue quote the fragments under a size cap; the artifact
-#     has all of them.
+#     through the worker. The file is written only for a run that completed,
+#     so a missing file means the run did not complete (an infrastructure
+#     failure, recorded separately). libFuzzer re-running argv[0] for fork jobs
+#     is not a documented behaviour, so a target whose count is 0 means the
+#     logs are no longer being kept; the fuzz step collects those targets and
+#     the run summary, an annotation and the tracking issue all carry a
+#     warning.
+#   * the `Replay findings` step replays findings (at most 50) once, without
+#     fork (`cargo xtask fuzz-triage`), and writes
+#     `<artifacts>/<target>/replay/` `<name>.log` (full output) and `<name>.md`
+#     (a fragment: the outcome, and the panic and backtrace, or "did not
+#     reproduce"). Findings the tracking issue has not been told about come
+#     first (the `Find new findings` step), and within that group and the
+#     rest the replays are shared round-robin across targets, so one noisy
+#     target cannot use every slot or already-reported findings crowd out new
+#     ones. Slow units are never replayed. A replay that outlives 60 s is
+#     killed. `cargo xtask fuzz-issue-body` then builds the text that quotes
+#     the fragments in the run summary and the tracking issue, under a size
+#     cap; the artifact has all of them.
 #
 # SECURITY: this workflow must NEVER be triggered by `pull_request` or
 # `pull_request_target`. The repository is public and the job runs on a
@@ -253,10 +262,12 @@ jobs:
       # step (`fuzz-corpus push` minimises every corpus, then commits and
       # pushes) and the replay step. Measured with a warm build cache, the
       # first three take 12-16 min: the pull under 1 min, the per-target builds
-      # about 5 min plus about 2 min of corpus load, and the push 6-9 min; the
-      # replay adds its 300 s budget plus build no-ops and margin (10 min, and
-      # the step is cut off at 15). The 35 leaves headroom over that for a cold
-      # build. Findings are additionally written after each target, so even a
+      # about 5 min plus about 2 min of corpus load, and the push 6-9 min. The
+      # replay step's 300 s budget starts only after its own per-target builds
+      # (mostly no-ops, a few minutes at most), and the last replay started
+      # inside the budget may run to its 60 s wall limit, so its worst case is
+      # about 11 min, inside the step's 15 min timeout. The 35 leaves headroom
+      # over that for a cold build. Findings are additionally written after each target, so even a
       # run that is cut short leaves partial results.
       #
       # WORKER LOGS. Under keep-going `xtask fuzz` runs fork jobs through
@@ -264,8 +275,9 @@ jobs:
       # loop below notes every target whose `fork-worker-jobs` count is 0 in
       # `worker-detector.txt` and annotates it, because that means the worker
       # is no longer being run and fork-job crash logs were not kept. A missing
-      # count file is not a hit: xtask failed before writing it, and that is
-      # already recorded as an infrastructure failure.
+      # count file is not a hit: xtask writes it only for a run that completed,
+      # so its absence means the run did not (xtask failed, or was interrupted),
+      # and that is already recorded as an infrastructure failure.
       #
       # TMPDIR. libFuzzer's fork mode writes every job's inputs and merge
       # files under TMPDIR. Left alone, `nix develop` puts it under /tmp, which
@@ -306,7 +318,8 @@ jobs:
           export TMPDIR="${RUNNER_TEMP}/tmp"
           : > "${RUNNER_TEMP}/infra-failures.txt"
           : > "${RUNNER_TEMP}/worker-detector.txt"
-          rm -f "${RUNNER_TEMP}/findings.md" "${RUNNER_TEMP}/findings-names.txt"
+          rm -f "${RUNNER_TEMP}/findings.md" "${RUNNER_TEMP}/findings-names.txt" \
+            "${RUNNER_TEMP}/findings-new.txt"
 
           # shellcheck disable=SC2016 # single quotes are intentional: the script expands in the inner bash
           nix develop .#fuzz --command bash -e -c '
@@ -416,7 +429,56 @@ jobs:
             done
           '
 
-      # Replays every finding of this run once, without fork, so the findings
+      # Lists the findings the tracking issue has not been told about (the same
+      # test as the sync step below), so the replay can spend its limited slots
+      # on them first. It is a best-effort optimisation of the replay order and
+      # nothing else: it uses only gh, jq and grep (no nix, no cargo, no fuzz
+      # code), has no other secret than the read of the issue, and a failure
+      # leaves no file, which the replay step treats as "no priority".
+      - name: Find new findings
+        if: ${{ !cancelled() && steps.window.outputs.skip != 'true' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE_TITLE: "Fuzzing: findings from nightly run"
+        run: |
+          set -euo pipefail
+
+          names="${RUNNER_TEMP}/findings-names.txt"
+          new="${RUNNER_TEMP}/findings-new.txt"
+          rm -f "${new}"
+          if [ ! -s "${names}" ]; then
+            echo "No findings."
+            exit 0
+          fi
+
+          number="$(
+            gh issue list --state open \
+              --search "in:title \"${ISSUE_TITLE}\"" \
+              --json number,title \
+              | jq -r --arg title "${ISSUE_TITLE}" \
+                '[.[] | select(.title == $title)] | first | .number // empty'
+          )"
+          known="${RUNNER_TEMP}/known-issue-text-early.txt"
+          : > "${known}"
+          if [ -n "${number}" ]; then
+            gh issue view "${number}" --json body,comments \
+              --jq '.body, (.comments[].body)' > "${known}"
+          fi
+
+          # Written whole, so a failure above never leaves a partial list.
+          partial="${new}.partial"
+          : > "${partial}"
+          while IFS= read -r line; do
+            if ! grep -qF -e "${line}" "${known}"; then
+              echo "${line}" >> "${partial}"
+            fi
+          done < "${names}"
+          mv "${partial}" "${new}"
+          echo "$(wc -l < "${new}" | tr -d ' ') new finding(s) to replay first"
+
+      # Replays findings of this run once, without fork, so the findings
       # carry a panic message and backtrace (or the note that the input did not
       # reproduce). It runs in this job because the built fuzz binaries and the
       # artifacts are already on this runner, and it runs before the upload and
@@ -427,11 +489,11 @@ jobs:
       # itself produced, so it gets the same environment as the fuzz step, which
       # has none. `--sandbox none` for the same reason as the fuzz step. The
       # command is capped at 50 findings and 300 s; the findings beyond that are
-      # listed as not replayed. A failure here is an infrastructure failure of
-      # this step only: the `always()` steps after it still run.
+      # listed as not replayed. New findings (the file the previous step wrote,
+      # when it exists) are replayed first. A failure here is an infrastructure
+      # failure of this step only: the `always()` steps after it still run.
       - name: Replay findings
-        id: triage
-        if: always() && steps.window.outputs.skip != 'true'
+        if: ${{ !cancelled() && steps.window.outputs.skip != 'true' }}
         timeout-minutes: 15
         env:
           FREMINAL_FUZZ_ARTIFACTS_DIR: ${{ runner.temp }}/fuzz-artifacts
@@ -441,11 +503,16 @@ jobs:
             echo "No findings; nothing to replay."
             exit 0
           fi
+          first=()
+          if [ -f "${RUNNER_TEMP}/findings-new.txt" ]; then
+            first=(--first "${RUNNER_TEMP}/findings-new.txt")
+          fi
           rm -rf "${RUNNER_TEMP}/tmp"
           mkdir -p "${RUNNER_TEMP}/tmp"
           export TMPDIR="${RUNNER_TEMP}/tmp"
           nix develop .#fuzz --command cargo xtask fuzz-triage \
             --names "${RUNNER_TEMP}/findings-names.txt" \
+            "${first[@]}" \
             --sandbox none \
             --max-findings 50 \
             --time-budget 300
@@ -479,14 +546,16 @@ jobs:
       # The summary lists the targets whose fork jobs did not go through the
       # worker (see CRASH DETAILS) and quotes the replay fragment of every
       # finding that has one, up to 60000 bytes in all; the artifact has the
-      # rest. Names from findings-names.txt are checked against the shape
-      # libFuzzer gives them before they are used in a path.
+      # rest. `cargo xtask fuzz-issue-body --part details` builds that text: it
+      # checks every name against the shape libFuzzer gives them before using
+      # it in a path, and never prints more than the cap. If it cannot run, the
+      # worker warning is still written (the details are not).
       - name: Publish findings summary
         if: always()
+        env:
+          FREMINAL_FUZZ_ARTIFACTS_DIR: ${{ runner.temp }}/fuzz-artifacts
         run: |
           set -euo pipefail
-          valid_re='^[a-z0-9_]+/(crash|oom|timeout|leak|slow-unit)-[A-Za-z0-9_-]+$'
-          cap=60000
           detector="${RUNNER_TEMP}/worker-detector.txt"
           names="${RUNNER_TEMP}/findings-names.txt"
 
@@ -498,47 +567,21 @@ jobs:
             } >> "${GITHUB_STEP_SUMMARY}"
           fi
 
-          if [ -s "${detector}" ]; then
-            targets="$(grep -E '^[a-z0-9_]+$' "${detector}" | paste -sd, - | sed 's/,/, /g' || true)"
-            {
-              echo
-              echo "**Warning:** no fork job ran through the xtask worker for: ${targets}. Fork-job crash logs were not kept; libFuzzer may have stopped re-running argv[0] for fork jobs."
-            } >> "${GITHUB_STEP_SUMMARY}"
-          fi
-
-          if [ -s "${names}" ]; then
+          if [ -s "${detector}" ] || [ -s "${names}" ]; then
             details="${RUNNER_TEMP}/summary-details.md"
-            : > "${details}"
-            left_out=0
-            while IFS= read -r line; do
-              if [[ ! "${line}" =~ ${valid_re} ]]; then
-                left_out=$((left_out + 1))
-                continue
-              fi
-              frag="${RUNNER_TEMP}/fuzz-artifacts/${line%%/*}/replay/${line#*/}.md"
-              if [ ! -f "${frag}" ] || [ -L "${frag}" ]; then
-                left_out=$((left_out + 1))
-                continue
-              fi
-              size=$(($(wc -c < "${details}") + $(wc -c < "${frag}") + 1))
-              if [ "${size}" -gt "${cap}" ]; then
-                left_out=$((left_out + 1))
-                continue
-              fi
+            if nix develop .#fuzz --command cargo xtask fuzz-issue-body --part details \
+              --names "${names}" --detector "${detector}" > "${details}"; then
+              cat "${details}" >> "${GITHUB_STEP_SUMMARY}"
+            elif [ -s "${detector}" ]; then
+              echo "::warning::could not render the finding details; the worker warning follows without them"
+              targets="$(grep -E '^[a-z0-9_]+$' "${detector}" | paste -sd, - | sed 's/,/, /g' || true)"
               {
                 echo
-                cat "${frag}"
-              } >> "${details}"
-            done < "${names}"
-            {
-              echo
-              echo '### Finding details'
-              cat "${details}"
-              if [ "${left_out}" -gt 0 ]; then
-                echo
-                echo "${left_out} finding(s) have no details here (not replayed, or over the size limit); see the \`replay/\` and \`worker-logs/\` directories in the \`fuzz-nightly-findings\` artifact."
-              fi
-            } >> "${GITHUB_STEP_SUMMARY}"
+                echo "**Warning:** no fork job ran through the xtask worker for: ${targets}. Fork-job crash logs were not kept; libFuzzer may have stopped re-running argv[0] for fork jobs."
+              } >> "${GITHUB_STEP_SUMMARY}"
+            else
+              echo "::warning::could not render the finding details"
+            fi
           fi
 
       - name: Upload findings
@@ -565,27 +608,36 @@ jobs:
       # run dedupes against. If the issue is closed (or does not exist) a new
       # one is created and everything is reported again.
       #
+      # This step computes the same list as `Find new findings` on its own: it
+      # must not depend on a best-effort step, and a stale or missing early list
+      # would otherwise change what is reported.
+      #
       # The listed names are capped at 200 so the body stays far below
       # GitHub's size limit. Names omitted by the cap are not in the issue text
       # and so are NOT deduped: the next run reports them (the first 200 of
       # them) as new. That is acceptable -- the cap is a safety limit, a
       # real run is expected to find a handful of names.
       #
-      # DETAILS. After the list the body gets a `### Details` section: the
-      # replay fragment of each listed finding, appended only while the body
-      # stays at or under 60000 bytes (GitHub's limit is 65536 characters, and
-      # bytes are never fewer than characters; the closing sentences add well
-      # under 1 KB). Findings without a fragment (not replayed) or past the cap
-      # are counted in a line that points at the artifact. A name is checked
-      # against the shape libFuzzer gives artifacts before it is used in a
-      # path, because it comes from a directory the fuzzed program wrote to.
+      # BODY. `cargo xtask fuzz-issue-body --part body` renders the whole body
+      # under a hard cap of 60000 bytes (GitHub's limit is 65536 characters,
+      # and bytes are never fewer than characters): the closing text is
+      # reserved before any replay fragment is added, fragments go in whole or
+      # not at all, and a finding without a fragment (not replayed, or past the
+      # cap) is counted in a line that points at the artifact. It checks every
+      # name against the shape libFuzzer gives artifacts before using it in a
+      # path, because the names come from a directory the fuzzed program wrote
+      # to. The command runs without GH_TOKEN and GITHUB_TOKEN: the token is
+      # for `gh` only and never reaches cargo or xtask. If rendering fails the
+      # step posts a minimal body (the run URL and the same block of listed
+      # names, so later runs still dedupe) and says the details were not
+      # available.
       #
       # WORKER WARNING. If some target's fork jobs did not go through the
       # worker (worker-detector.txt, see CRASH DETAILS) the body says so. When
       # that happens on a night with no new findings, the warning is posted on
       # its own (a comment, or a new issue when none is open) unless the open
-      # issue already carries the warning line, so it stays visible without a
-      # comment every night.
+      # issue already has the whole warning line as a line of its own, so it
+      # stays visible without a comment every night.
       - name: Sync tracking issue
         if: always()
         env:
@@ -593,19 +645,18 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           ISSUE_TITLE: "Fuzzing: findings from nightly run"
+          FREMINAL_FUZZ_ARTIFACTS_DIR: ${{ runner.temp }}/fuzz-artifacts
         run: |
           set -euo pipefail
 
           names="${RUNNER_TEMP}/findings-names.txt"
           detector="${RUNNER_TEMP}/worker-detector.txt"
-          valid_re='^[a-z0-9_]+/(crash|oom|timeout|leak|slow-unit)-[A-Za-z0-9_-]+$'
-          warning_prefix='Warning: no fork job ran through the xtask worker'
-          body_cap=60000
+          max_listed=200
 
           warning_line=""
           if [ -s "${detector}" ]; then
             targets="$(grep -E '^[a-z0-9_]+$' "${detector}" | paste -sd, - | sed 's/,/, /g' || true)"
-            warning_line="${warning_prefix} for: ${targets}. Fork-job crash logs were not kept; libFuzzer may have stopped re-running argv[0] for fork jobs."
+            warning_line="Warning: no fork job ran through the xtask worker for: ${targets}. Fork-job crash logs were not kept; libFuzzer may have stopped re-running argv[0] for fork jobs."
           fi
 
           if [ ! -s "${names}" ] && [ -z "${warning_line}" ]; then
@@ -629,7 +680,7 @@ jobs:
               --jq '.body, (.comments[].body)' > "${known}"
           fi
 
-          new="${RUNNER_TEMP}/findings-new.txt"
+          new="${RUNNER_TEMP}/findings-new-sync.txt"
           : > "${new}"
           total=0
           if [ -s "${names}" ]; then
@@ -643,7 +694,9 @@ jobs:
           new_total="$(wc -l < "${new}" | tr -d ' ')"
           if [ "${new_total}" -eq 0 ]; then
             echo "no new findings since last report (${total} finding(s) already reported)"
-            if [ -n "${warning_line}" ] && ! grep -qF -e "${warning_prefix}" "${known}"; then
+            # The whole warning line, as a line of its own, is what marks the
+            # warning as already posted (a different target list is a new one).
+            if [ -n "${warning_line}" ] && ! grep -qxF -e "${warning_line}" "${known}"; then
               {
                 echo "${warning_line}"
                 echo
@@ -660,71 +713,38 @@ jobs:
             exit 0
           fi
 
-          max_listed=200
-          listed="${RUNNER_TEMP}/findings-new-listed.txt"
-          head -n "${max_listed}" "${new}" > "${listed}"
-          omitted=$((new_total - $(wc -l < "${listed}" | tr -d ' ')))
-
-          {
-            echo "The nightly fuzz run found ${new_total} new finding(s) (${total} finding file(s) in total this run)."
-            echo
-            echo "Run: ${RUN_URL}"
-            echo
-            echo "| target | new findings | findings this run |"
-            echo "| --- | --- | --- |"
-            awk -F'|' 'NR > 2 { gsub(/ /, "", $2); gsub(/ /, "", $3); print $2, $3 }' \
-              "${RUNNER_TEMP}/findings.md" \
-              | while read -r t n; do
-                new_n="$(awk -F/ -v t="${t}" '$1 == t' "${new}" | wc -l | tr -d ' ')"
-                echo "| ${t} | ${new_n} | ${n} |"
-              done
-            echo
-            echo "New findings (\`<target>/<basename>\`; later runs skip names listed here):"
-            echo
-            echo '```text'
-            cat "${listed}"
-            echo '```'
-            if [ "${omitted}" -gt 0 ]; then
-              echo
-              echo "${omitted} more new finding(s) are not listed (the list is capped at ${max_listed}); they are not recorded here, so a later run will report them again."
-            fi
-            if [ -n "${warning_line}" ]; then
-              echo
-              echo "${warning_line}"
-            fi
-            echo
-            echo "### Details"
-          } > "${RUNNER_TEMP}/body.md"
-
-          left_out=0
-          while IFS= read -r line; do
-            if [[ ! "${line}" =~ ${valid_re} ]]; then
-              left_out=$((left_out + 1))
-              continue
-            fi
-            frag="${RUNNER_TEMP}/fuzz-artifacts/${line%%/*}/replay/${line#*/}.md"
-            if [ ! -f "${frag}" ] || [ -L "${frag}" ]; then
-              left_out=$((left_out + 1))
-              continue
-            fi
-            size=$(($(wc -c < "${RUNNER_TEMP}/body.md") + $(wc -c < "${frag}") + 1))
-            if [ "${size}" -gt "${body_cap}" ]; then
-              left_out=$((left_out + 1))
-              continue
-            fi
+          if ! env -u GH_TOKEN -u GITHUB_TOKEN nix develop .#fuzz --command \
+            cargo xtask fuzz-issue-body --part body \
+              --names "${names}" \
+              --new "${new}" \
+              --findings-table "${RUNNER_TEMP}/findings.md" \
+              --run-url "${RUN_URL}" \
+              --detector "${detector}" \
+              > "${RUNNER_TEMP}/body.md"; then
+            echo "::warning::could not render the issue body with xtask; posting a minimal body"
+            # Only names of the shape xtask accepts are listed, and no more
+            # than the cap, so this body stays small whatever the directory held.
+            valid_re='^[a-z0-9_]{1,64}/(crash|oom|timeout|leak|slow-unit)-[A-Za-z0-9_-]{1,128}$'
+            listed="${RUNNER_TEMP}/findings-new-listed.txt"
+            { grep -E "${valid_re}" "${new}" || true; } | head -n "${max_listed}" > "${listed}"
             {
+              echo "The nightly fuzz run found ${new_total} new finding(s) (${total} finding file(s) in total this run)."
               echo
-              cat "${frag}"
-            } >> "${RUNNER_TEMP}/body.md"
-          done < "${listed}"
-          {
-            if [ "${left_out}" -gt 0 ]; then
+              echo "Run: ${RUN_URL}"
               echo
-              echo "${left_out} finding(s) have no details here (not replayed, or over the size limit); see the \`replay/\` and \`worker-logs/\` directories in the \`fuzz-nightly-findings\` artifact."
-            fi
-            echo
-            echo "The finding inputs are attached to the run as the \`fuzz-nightly-findings\` artifact; per target, \`worker-logs/\` holds the output of fork jobs that failed and \`replay/\` the output of the replay of each finding."
-          } >> "${RUNNER_TEMP}/body.md"
+              echo "New findings (\`<target>/<basename>\`; later runs skip names listed here):"
+              echo
+              echo '```text'
+              cat "${listed}"
+              echo '```'
+              if [ -n "${warning_line}" ]; then
+                echo
+                echo "${warning_line}"
+              fi
+              echo
+              echo "The details of the findings were not available: the issue body could not be rendered. See the run and its \`fuzz-nightly-findings\` artifact."
+            } > "${RUNNER_TEMP}/body.md"
+          fi
 
           if [ -z "${number}" ]; then
             gh issue create \

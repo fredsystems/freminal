@@ -12,6 +12,9 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::ExitStatus,
+    sync::mpsc::{self, RecvTimeoutError},
+    thread,
+    time::Duration,
 };
 
 use color_eyre::{
@@ -299,6 +302,8 @@ pub(super) struct CapturedRun {
     pub(super) output: Vec<u8>,
     /// How many earlier bytes of output were discarded to stay within the limit.
     pub(super) dropped: u64,
+    /// The wall-clock limit the process was killed for exceeding, if it was.
+    pub(super) killed_after: Option<Duration>,
 }
 
 /// Run `binary` with `args` under `sandbox` and capture its combined output,
@@ -308,11 +313,17 @@ pub(super) struct CapturedRun {
 /// directory is writable inside the sandbox, which is all a replay of
 /// individual files needs. Whatever the exit status, the run is `Ok`: judging it
 /// is the caller's job.
+///
+/// libFuzzer's own `-timeout` is enforced by a watchdog inside the process, so
+/// a process that hangs where it cannot fire (or one that is stopped) would
+/// otherwise hold the caller forever. A watchdog thread kills the process once
+/// `limit` has passed and the run reports it in [`CapturedRun::killed_after`].
 pub(super) fn run_captured(
     sandbox: Sandbox,
     binary: &Path,
     args: &[OsString],
     keep: usize,
+    limit: Duration,
 ) -> Result<CapturedRun> {
     ensure!(
         binary.is_file(),
@@ -329,24 +340,46 @@ pub(super) fn run_captured(
         .unchecked()
         .reader()
         .wrap_err("failed to spawn the fuzz process")?;
-    let mut source = &reader;
-    let mut tail = TailBuffer::new(keep);
-    let mut chunk = [0_u8; 8192];
-    loop {
-        match source.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(read) => tail.push(chunk.get(..read).unwrap_or_default()),
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-            Err(err) => return Err(err).wrap_err("failed to read the fuzz process output"),
-        }
-    }
+    let (finished, finished_signal) = mpsc::channel::<()>();
+    let process = &reader;
+    let (read, killed_after) = thread::scope(|scope| {
+        let watchdog = scope.spawn(move || match finished_signal.recv_timeout(limit) {
+            Err(RecvTimeoutError::Timeout) => {
+                if let Err(err) = process.kill() {
+                    tracing::warn!("could not kill the overrunning process: {err}");
+                }
+                Some(limit)
+            }
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => None,
+        });
+        let read = read_tail(&reader, keep);
+        // Dropping the sender wakes the watchdog without it killing anything.
+        drop(finished);
+        (read, watchdog.join().unwrap_or(None))
+    });
+    let tail = read?;
     let status = finished_status(&reader)?;
     let (output, dropped) = tail.finish();
     Ok(CapturedRun {
         status,
         output,
         dropped,
+        killed_after,
     })
+}
+
+/// Read `source` to its end, keeping the last `keep` bytes.
+fn read_tail(mut source: &duct::ReaderHandle, keep: usize) -> Result<TailBuffer> {
+    let mut tail = TailBuffer::new(keep);
+    let mut chunk = [0_u8; 8192];
+    loop {
+        match source.read(&mut chunk) {
+            Ok(0) => return Ok(tail),
+            Ok(read) => tail.push(chunk.get(..read).unwrap_or_default()),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err).wrap_err("failed to read the fuzz process output"),
+        }
+    }
 }
 
 /// The command for `program` with `rest`, with the environment every fuzz
@@ -734,7 +767,14 @@ mod tests {
     fn run_captured_keeps_the_tail_and_the_status() {
         let shell = Path::new("/bin/sh");
         let sh = |script: &str, keep: usize| {
-            run_captured(Sandbox::None, shell, &os(&["-c", script]), keep).unwrap()
+            run_captured(
+                Sandbox::None,
+                shell,
+                &os(&["-c", script]),
+                keep,
+                Duration::from_secs(60),
+            )
+            .unwrap()
         };
 
         let captured = sh("echo out; echo err >&2; exit 3", 1024);
@@ -757,5 +797,39 @@ mod tests {
         let env_text = String::from_utf8_lossy(&env.output).into_owned();
         assert!(env_text.contains("exitcode=77|"), "{env_text}");
         assert!(env_text.trim_end().ends_with("|unset"), "{env_text}");
+    }
+
+    /// A process that does not exit is killed at the wall-clock limit, and what
+    /// it wrote before is kept. `exec` makes `sleep` the process itself, so no
+    /// child is left holding the output pipe open.
+    #[cfg(unix)]
+    #[test]
+    fn run_captured_kills_a_process_that_overruns_the_limit() {
+        let started = std::time::Instant::now();
+        let run = run_captured(
+            Sandbox::None,
+            Path::new("/bin/sh"),
+            &os(&["-c", "echo started; exec sleep 30"]),
+            1024,
+            Duration::from_millis(500),
+        )
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(run.killed_after, Some(Duration::from_millis(500)));
+        assert_eq!(terminating_signal(run.status), Some(9));
+        assert_eq!(String::from_utf8_lossy(&run.output), "started\n");
+
+        // A run that finishes in time is not marked, and the watchdog does not
+        // outlive it.
+        let done = run_captured(
+            Sandbox::None,
+            Path::new("/bin/sh"),
+            &os(&["-c", "exit 0"]),
+            1024,
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        assert_eq!(done.killed_after, None);
+        assert_eq!(done.status.code(), Some(0));
     }
 }

@@ -29,7 +29,8 @@
 //! * [`exit`] -- running a fuzz process and classifying how it ended;
 //! * [`worker`] -- keeping the logs of failed fork-mode jobs;
 //! * [`triage`] -- replaying a run's findings and reporting each one
-//!   (`fuzz-triage`);
+//!   (`fuzz-triage`), and building the issue body and run-summary text from
+//!   the reports (`fuzz-issue-body`);
 //! * [`artifacts`] -- finding artifacts and run summaries;
 //! * [`cmin`] -- corpus minimisation planning and the directory swap;
 //! * [`corpus_repo`] -- persisting the working corpus in a separate git
@@ -64,6 +65,8 @@ use duct::cmd;
 
 #[cfg(test)]
 pub use self::corpus_repo::{CorpusAction, DEFAULT_REPO_URL};
+#[cfg(test)]
+pub use self::triage::BodyPart;
 use self::{
     args::{
         cmin_args, collect_replay_inputs, fuzz_args, max_len_for_target, replay_args,
@@ -83,7 +86,7 @@ pub use self::{
     corpus_repo::FuzzCorpusArgs,
     report::{fuzz_report, FuzzReportArgs},
     sandbox::Sandbox,
-    triage::{fuzz_triage, FuzzTriageArgs},
+    triage::{fuzz_issue_body, fuzz_triage, FuzzIssueBodyArgs, FuzzTriageArgs},
     worker::worker_main,
 };
 

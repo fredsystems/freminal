@@ -117,12 +117,6 @@ pub(super) fn parse_findings(text: &str, targets: &[String]) -> FindingsList {
     list
 }
 
-/// Split `findings` into the first `max` and the rest.
-pub(super) fn split_cap(mut findings: Vec<Finding>, max: usize) -> (Vec<Finding>, Vec<Finding>) {
-    let over = findings.split_off(max.min(findings.len()));
-    (findings, over)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,23 +249,5 @@ mod tests {
             list.rejected[0].line.chars().count(),
             MAX_REJECTED_LINE_CHARS
         );
-    }
-
-    #[test]
-    fn the_cap_splits_the_list_at_the_limit() {
-        let many: Vec<Finding> = (0..53)
-            .map(|n| finding("ansi_parser", &format!("crash-{n}"), FindingKind::Crash))
-            .collect();
-        let (within, over) = split_cap(many.clone(), 50);
-        assert_eq!(within.len(), 50);
-        assert_eq!(over.len(), 3);
-        assert_eq!(over[0].name, "crash-50");
-
-        let (all, none) = split_cap(many.clone(), 53);
-        assert_eq!((all.len(), none.len()), (53, 0));
-        let (all, none) = split_cap(many, 1000);
-        assert_eq!((all.len(), none.len()), (53, 0));
-        let (none, all) = split_cap(Vec::new(), 5);
-        assert!(none.is_empty() && all.is_empty());
     }
 }

@@ -402,6 +402,20 @@ enum Command {
     #[command(visible_alias = "ftr")]
     FuzzTriage(fuzz::FuzzTriageArgs),
 
+    /// Build the nightly fuzz run's issue body or run-summary details
+    ///
+    /// `--part body` prints the tracking-issue body: the counts, the
+    /// per-target table, the new findings listed by name (at most 200; later
+    /// runs dedupe against those lines), the worker warning and the replay
+    /// fragments written by `fuzz-triage`. `--part details` prints what the
+    /// run summary gets after its table: the worker warning and the fragments
+    /// of every finding. The output is never longer than `--max-bytes`
+    /// (default 60000): the closing text is reserved first and a fragment is
+    /// added whole or not at all. Names are checked before they are used in a
+    /// path.
+    #[command(visible_alias = "fib")]
+    FuzzIssueBody(fuzz::FuzzIssueBodyArgs),
+
     /// Work with the structured changelog (`changelog/` and `changelog.d/`)
     ///
     /// Released versions are one TOML file each in `changelog/`; unreleased
@@ -495,6 +509,7 @@ impl Command {
             Self::FuzzAudit(args) => fuzz::fuzz_audit(&args),
             Self::FuzzReport(args) => fuzz::fuzz_report(&args),
             Self::FuzzTriage(args) => fuzz::fuzz_triage(&args),
+            Self::FuzzIssueBody(args) => fuzz::fuzz_issue_body(&args),
             Self::Changelog { action } => changelog::run(action),
             Self::Vt { action } => vt::run(&action),
             Self::SiteData(args) => site_data::run(&args),
@@ -1554,7 +1569,7 @@ mod tests {
         gl_pixel_only_clippy_args, rpm_version, rustdoc_env_denying_warnings,
         rustdoc_flags_denying_warnings, Args, Command,
     };
-    use crate::fuzz::{CrashPolicy, Sandbox};
+    use crate::fuzz::{BodyPart, CrashPolicy, Sandbox};
     use clap::{CommandFactory, Parser};
 
     #[test]
@@ -1677,6 +1692,21 @@ mod tests {
         assert_eq!(run.time_budget, 9);
         assert_eq!(run.artifacts_root, std::path::PathBuf::from("/a"));
 
+        assert_eq!(run.first, None);
+        let args = Args::try_parse_from([
+            "cargo xtask",
+            "fuzz-triage",
+            "--names",
+            "f",
+            "--first",
+            "new.txt",
+        ])
+        .unwrap();
+        let Command::FuzzTriage(run) = args.command else {
+            panic!("expected the fuzz-triage subcommand");
+        };
+        assert_eq!(run.first, Some(std::path::PathBuf::from("new.txt")));
+
         assert!(Args::try_parse_from(["cargo xtask", "fuzz-triage"]).is_err());
         for zero in ["--max-findings", "--time-budget"] {
             assert!(
@@ -1684,6 +1714,65 @@ mod tests {
                     .is_err(),
                 "{zero}"
             );
+        }
+    }
+
+    #[test]
+    fn fuzz_issue_body_arguments_parse_and_the_body_needs_its_inputs() {
+        let args = Args::try_parse_from([
+            "cargo xtask",
+            "fib",
+            "--part",
+            "body",
+            "--names",
+            "names.txt",
+            "--new",
+            "new.txt",
+            "--findings-table",
+            "findings.md",
+            "--run-url",
+            "https://example.invalid/run",
+            "--detector",
+            "det.txt",
+            "--artifacts-root",
+            "/a",
+        ])
+        .unwrap();
+        let Command::FuzzIssueBody(run) = args.command else {
+            panic!("expected the fuzz-issue-body subcommand");
+        };
+        assert_eq!(run.part, BodyPart::Body);
+        assert_eq!(run.max_bytes, 60_000);
+        assert_eq!(run.new, Some(std::path::PathBuf::from("new.txt")));
+        assert_eq!(run.artifacts_root, std::path::PathBuf::from("/a"));
+
+        // The details need only the names.
+        let args = Args::try_parse_from([
+            "cargo xtask",
+            "fuzz-issue-body",
+            "--part",
+            "details",
+            "--names",
+            "n",
+            "--max-bytes",
+            "100",
+        ])
+        .unwrap();
+        let Command::FuzzIssueBody(run) = args.command else {
+            panic!("expected the fuzz-issue-body subcommand");
+        };
+        assert_eq!((run.part, run.max_bytes), (BodyPart::Details, 100));
+
+        for missing in [
+            vec!["--part", "body", "--names", "n", "--run-url", "u"],
+            vec!["--part", "body", "--names", "n", "--new", "f"],
+            vec!["--names", "n"],
+            vec!["--part", "body", "--new", "f", "--run-url", "u"],
+            vec!["--part", "details", "--names", "n", "--max-bytes", "0"],
+        ] {
+            let mut words = vec!["cargo xtask", "fuzz-issue-body"];
+            words.extend(missing.iter().copied());
+            assert!(Args::try_parse_from(&words).is_err(), "{missing:?}");
         }
     }
 

@@ -17,6 +17,7 @@ use super::{
     excerpt::{extract, fenced, Excerpt, ExcerptKind},
     list::Finding,
     outcome::Outcome,
+    paths::PathRedaction,
 };
 
 /// The directory, inside a target's artifacts directory, holding replay results.
@@ -33,6 +34,8 @@ pub(super) struct FragmentInput<'a> {
     pub(super) replay_log: Option<&'a str>,
     /// The log of the fork job that found it, when one was kept.
     pub(super) worker_log: Option<&'a str>,
+    /// Directories to hide in everything quoted or stated.
+    pub(super) paths: &'a PathRedaction,
 }
 
 /// Where the replay log of `finding` lives, relative to the artifacts root.
@@ -59,8 +62,14 @@ fn quoted(label: &str, excerpt: &Excerpt) -> String {
 
 /// The block quoting the fork-job log, with `label` as its introduction, or
 /// `empty` when the log holds no text.
-fn worker_block(finding: &Finding, log: &str, label: &str, empty: &str) -> String {
-    extract(log, &worker_log_path(finding))
+fn worker_block(
+    finding: &Finding,
+    log: &str,
+    label: &str,
+    empty: &str,
+    paths: &PathRedaction,
+) -> String {
+    extract(log, &worker_log_path(finding), paths)
         .map_or_else(|| empty.to_owned(), |excerpt| quoted(label, &excerpt))
 }
 
@@ -70,7 +79,7 @@ fn reproduced_blocks(input: &FragmentInput<'_>) -> Vec<String> {
     let mut blocks = Vec::new();
     let replay = input
         .replay_log
-        .and_then(|log| extract(log, &replay_log_path(finding)));
+        .and_then(|log| extract(log, &replay_log_path(finding), input.paths));
     blocks.push(replay.map_or_else(
         || "The replay produced no output.".to_owned(),
         |excerpt| {
@@ -95,7 +104,10 @@ pub(super) fn render_fragment(input: &FragmentInput<'_>) -> String {
     let finding = input.finding;
     let mut blocks = vec![
         format!("#### `{}`", finding.label()),
-        format!("**Replay:** {}.", input.outcome.sentence(finding.kind)),
+        format!(
+            "**Replay:** {}.",
+            input.paths.apply(&input.outcome.sentence(finding.kind))
+        ),
     ];
     match input.outcome {
         Outcome::Reproduced { .. } => blocks.extend(reproduced_blocks(input)),
@@ -107,6 +119,7 @@ pub(super) fn render_fragment(input: &FragmentInput<'_>) -> String {
                     log,
                     "Output of the fork job that found it (the replay did not crash)",
                     "The fork-job log that was kept for this finding is empty.",
+                    input.paths,
                 )
             },
         )),
@@ -117,6 +130,7 @@ pub(super) fn render_fragment(input: &FragmentInput<'_>) -> String {
                     log,
                     "Output of the fork job that found it",
                     "The fork-job log that was kept for this finding is empty.",
+                    input.paths,
                 ));
             }
         }
@@ -158,6 +172,7 @@ mod tests {
             outcome: &crashed(),
             replay_log: Some(PANIC),
             worker_log: None,
+            paths: &PathRedaction::none(),
         });
         assert_eq!(
             out,
@@ -184,6 +199,7 @@ mod tests {
             },
             replay_log: Some("==1== ERROR: libFuzzer: out-of-memory\n"),
             worker_log: None,
+            paths: &PathRedaction::none(),
         });
         assert!(
             out.contains("Replay output:\n\n```text\n==1== ERROR: libFuzzer"),
@@ -200,6 +216,7 @@ mod tests {
             outcome: &crashed(),
             replay_log: Some(PANIC),
             worker_log: Some("job output"),
+            paths: &PathRedaction::none(),
         });
         assert!(
             out.contains("`terminal_state/worker-logs/crash-aa.log`"),
@@ -217,6 +234,7 @@ mod tests {
                 outcome: &crashed(),
                 replay_log,
                 worker_log: None,
+                paths: &PathRedaction::none(),
             });
             assert!(out.contains("The replay produced no output."), "{out}");
             assert!(!out.contains("```"), "{out}");
@@ -231,6 +249,7 @@ mod tests {
             outcome: &Outcome::NotReproduced,
             replay_log: Some("clean run\n"),
             worker_log: Some(PANIC),
+            paths: &PathRedaction::none(),
         });
         assert!(out.contains("**Replay:** did not reproduce"), "{out}");
         assert!(
@@ -251,6 +270,7 @@ mod tests {
             outcome: &Outcome::NotReproduced,
             replay_log: Some("clean run\n"),
             worker_log: None,
+            paths: &PathRedaction::none(),
         });
         assert!(
             out.contains("No fork-job log was kept for this finding."),
@@ -267,6 +287,7 @@ mod tests {
             outcome: &Outcome::NotReproduced,
             replay_log: None,
             worker_log: Some("\n"),
+            paths: &PathRedaction::none(),
         });
         assert!(out.contains("is empty"), "{out}");
         assert!(!out.contains("```"), "{out}");
@@ -289,6 +310,7 @@ mod tests {
                 outcome,
                 replay_log: Some("replay text"),
                 worker_log: None,
+                paths: &PathRedaction::none(),
             });
             assert_eq!(
                 without,
@@ -299,6 +321,7 @@ mod tests {
                 outcome,
                 replay_log: Some("replay text"),
                 worker_log: Some("job text"),
+                paths: &PathRedaction::none(),
             });
             assert!(
                 with.contains("Output of the fork job that found it:\n\n```text\njob text\n```"),
@@ -318,6 +341,7 @@ mod tests {
             outcome: &crashed(),
             replay_log: Some(hostile),
             worker_log: None,
+            paths: &PathRedaction::none(),
         });
         // Fence of five: longer than the four-backtick line in the text.
         assert!(out.contains("\n`````text\n"), "{out}");
@@ -339,6 +363,7 @@ mod tests {
             outcome: &crashed(),
             replay_log: Some(&log),
             worker_log: Some(&log),
+            paths: &PathRedaction::none(),
         });
         assert!(out.len() < 7000, "{}", out.len());
         let out = render_fragment(&FragmentInput {
@@ -346,6 +371,7 @@ mod tests {
             outcome: &Outcome::NotReproduced,
             replay_log: None,
             worker_log: Some(&log),
+            paths: &PathRedaction::none(),
         });
         assert!(out.len() < 7000, "{}", out.len());
     }
@@ -358,5 +384,32 @@ mod tests {
             worker_log_path(&f),
             "terminal_state/worker-logs/crash-aa.log"
         );
+    }
+
+    #[test]
+    fn the_runners_directories_are_hidden_in_the_outcome_and_the_quote() {
+        let f = finding(FindingKind::Crash, "crash-aa");
+        let paths = PathRedaction::new(
+            std::path::Path::new("/home/r/work/freminal"),
+            Some(std::path::Path::new("/home/r")),
+        );
+        let failed = Outcome::ReplayFailed(
+            "the replay could not be run: fuzz binary not found: \
+             /home/r/work/freminal/fuzz/target/x"
+                .to_owned(),
+        );
+        let out = render_fragment(&FragmentInput {
+            finding: &f,
+            outcome: &failed,
+            replay_log: None,
+            worker_log: Some("thread 't' panicked at /home/r/work/freminal/a.rs:1:1:\nboom\n"),
+            paths: &paths,
+        });
+        assert!(
+            out.contains("fuzz binary not found: <repo>/fuzz/target/x."),
+            "{out}"
+        );
+        assert!(out.contains("panicked at <repo>/a.rs:1:1:"), "{out}");
+        assert!(!out.contains("/home/r"), "{out}");
     }
 }

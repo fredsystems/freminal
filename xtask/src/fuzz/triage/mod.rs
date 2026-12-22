@@ -20,12 +20,19 @@
 //! * [`list`] -- parsing and validating the findings list;
 //! * [`outcome`] -- how a replay ended and how that reads;
 //! * [`excerpt`] -- cutting the useful part out of untrusted output;
-//! * [`render`] -- the markdown fragment.
+//! * [`paths`] -- hiding the runner's directories in a report;
+//! * [`render`] -- the markdown fragment;
+//! * [`select`] -- which findings get one of the limited replays;
+//! * [`issue_body`] -- the issue body and run-summary text built from the
+//!   fragments (`fuzz-issue-body`).
 
 mod excerpt;
+mod issue_body;
 mod list;
 mod outcome;
+mod paths;
 mod render;
+mod select;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -41,10 +48,15 @@ use color_eyre::{
     Result,
 };
 
+#[cfg(test)]
+pub use self::issue_body::BodyPart;
+pub use self::issue_body::{fuzz_issue_body, FuzzIssueBodyArgs};
 use self::{
-    list::{parse_findings, split_cap, Finding},
+    list::{parse_findings, Finding},
     outcome::{classify_replay, Outcome},
+    paths::PathRedaction,
     render::{render_fragment, FragmentInput, REPLAY_DIR_NAME},
+    select::select_for_replay,
 };
 use super::{
     args::replay_args,
@@ -60,6 +72,14 @@ use super::{
 /// How much of a replay's output is kept: its last bytes, where a panic is.
 const REPLAY_LOG_LIMIT: usize = 1024 * 1024;
 
+/// The longest a single replay may run before it is killed.
+///
+/// libFuzzer's own `-timeout` (25 s, `INPUT_TIMEOUT_SECS` in `args.rs`) ends a
+/// slow input from inside the process; this is the outer limit for a process
+/// that is stuck where that cannot fire. It is twice the inner one plus a
+/// margin, so it never ends a replay libFuzzer would have ended itself.
+const REPLAY_WALL_LIMIT: Duration = Duration::from_secs(60);
+
 /// The most bytes read from a fork-job log (the worker keeps at most 256 KiB).
 const WORKER_LOG_READ_LIMIT: u64 = 1024 * 1024;
 
@@ -69,6 +89,13 @@ pub struct FuzzTriageArgs {
     /// File listing the findings to replay, one `<target>/<name>` per line.
     #[arg(long, value_name = "FILE")]
     pub names: PathBuf,
+
+    /// File listing findings to replay before the others (the ones nobody has
+    /// been told about yet), one `<target>/<name>` per line. Within the
+    /// findings named here, and within the rest, replays go round-robin over
+    /// the targets.
+    #[arg(long, value_name = "FILE")]
+    pub first: Option<PathBuf>,
 
     /// Directory holding the crash artifacts (`<DIR>/<target>/<name>`); results
     /// are written beside them.
@@ -123,6 +150,10 @@ struct ReplayContext<'a> {
     time_budget: Duration,
     /// The most findings replayed, for the message about the rest.
     max_findings: usize,
+    /// A replay still running after this long is killed.
+    replay_limit: Duration,
+    /// Directories hidden in what is reported.
+    paths: &'a PathRedaction,
 }
 
 /// A replayed finding's captured output.
@@ -189,16 +220,26 @@ fn replay(
             binary,
             &replay_args(&[input.to_owned()]),
             REPLAY_LOG_LIMIT,
+            context.replay_limit,
         )
     });
     match run {
-        Ok(captured) => (
-            classify_replay(captured.status),
-            Some(ReplayLog {
+        Ok(captured) => {
+            let outcome = captured.killed_after.map_or_else(
+                || classify_replay(captured.status),
+                |limit| {
+                    Outcome::ReplayFailed(format!(
+                        "did not exit within {} s; killed",
+                        limit.as_secs()
+                    ))
+                },
+            );
+            let log = ReplayLog {
                 bytes: captured.output,
                 dropped: captured.dropped,
-            }),
-        ),
+            };
+            (outcome, Some(log))
+        }
         Err(err) => (
             Outcome::ReplayFailed(format!("the replay could not be run: {err:#}")),
             None,
@@ -271,6 +312,43 @@ fn write_results(
     fs::write(dir.join(format!("{}.md", finding.name)), fragment)
 }
 
+impl TriageRun {
+    /// Write the log and fragment of `finding` and add its result.
+    fn record(
+        &mut self,
+        context: &ReplayContext<'_>,
+        finding: &Finding,
+        outcome: Outcome,
+        log: Option<&ReplayLog>,
+    ) {
+        let worker_log = read_capped(
+            &log_dir_of(&context.artifacts_root.join(&finding.target))
+                .join(format!("{}.log", finding.name)),
+            WORKER_LOG_READ_LIMIT,
+        );
+        let replay_text = log.map(|log| String::from_utf8_lossy(&log.bytes).into_owned());
+        let fragment = render_fragment(&FragmentInput {
+            finding,
+            outcome: &outcome,
+            replay_log: replay_text.as_deref(),
+            worker_log: worker_log.as_deref(),
+            paths: context.paths,
+        });
+        if let Err(err) = write_results(context, finding, log, &fragment) {
+            tracing::error!(
+                "could not write the results for `{}`: {err}",
+                finding.label()
+            );
+            self.write_failures += 1;
+        }
+        tracing::info!("`{}`: {}", finding.label(), outcome.sentence(finding.kind));
+        self.results.push(Triaged {
+            finding: finding.clone(),
+            outcome,
+        });
+    }
+}
+
 /// Triage `within` (replayed, subject to the time budget) and `over_cap`
 /// (reported as not replayed).
 fn triage(
@@ -280,53 +358,22 @@ fn triage(
     over_cap: &[Finding],
 ) -> TriageRun {
     let started = Instant::now();
-    let mut results = Vec::new();
-    let mut write_failures = 0_usize;
-    let planned = within.iter().map(|finding| (finding, false));
-    let skipped = over_cap.iter().map(|finding| (finding, true));
-    for (finding, over) in planned.chain(skipped) {
-        let (outcome, log) = if over {
-            (
-                Outcome::NotReplayed(format!(
-                    "more than {} findings were listed",
-                    context.max_findings
-                )),
-                None,
-            )
-        } else {
-            triage_one(context, builds, started, finding)
-        };
-        let worker_log = read_capped(
-            &log_dir_of(&context.artifacts_root.join(&finding.target))
-                .join(format!("{}.log", finding.name)),
-            WORKER_LOG_READ_LIMIT,
-        );
-        let replay_text = log
-            .as_ref()
-            .map(|log| String::from_utf8_lossy(&log.bytes).into_owned());
-        let fragment = render_fragment(&FragmentInput {
-            finding,
-            outcome: &outcome,
-            replay_log: replay_text.as_deref(),
-            worker_log: worker_log.as_deref(),
-        });
-        if let Err(err) = write_results(context, finding, log.as_ref(), &fragment) {
-            tracing::error!(
-                "could not write the results for `{}`: {err}",
-                finding.label()
-            );
-            write_failures += 1;
-        }
-        tracing::info!("`{}`: {}", finding.label(), outcome.sentence(finding.kind));
-        results.push(Triaged {
-            finding: finding.clone(),
-            outcome,
-        });
+    let mut run = TriageRun {
+        results: Vec::new(),
+        write_failures: 0,
+    };
+    for finding in within {
+        let (outcome, log) = triage_one(context, builds, started, finding);
+        run.record(context, finding, outcome, log.as_ref());
     }
-    TriageRun {
-        results,
-        write_failures,
+    for finding in over_cap {
+        let outcome = Outcome::NotReplayed(format!(
+            "more than {} findings were listed",
+            context.max_findings
+        ));
+        run.record(context, finding, outcome, None);
     }
+    run
 }
 
 /// Print the `finding  outcome` table.
@@ -372,17 +419,29 @@ pub fn fuzz_triage(args: &FuzzTriageArgs) -> Result<()> {
         );
     }
     let max_findings = usize::try_from(args.max_findings).unwrap_or(usize::MAX);
-    let (within, over_cap) = split_cap(parsed.findings, max_findings);
-    if !over_cap.is_empty() {
+    let first: BTreeSet<String> = match &args.first {
+        Some(path) => {
+            let text = fs::read(path)
+                .wrap_err_with(|| format!("failed to read the list {}", path.display()))?;
+            parse_findings(&String::from_utf8_lossy(&text), &ctx.targets)
+                .findings
+                .iter()
+                .map(Finding::label)
+                .collect()
+        }
+        None => BTreeSet::new(),
+    };
+    let selection = select_for_replay(parsed.findings, &first, max_findings);
+    if !selection.over_cap.is_empty() {
         tracing::warn!(
             "{} finding(s) beyond the limit of {max_findings} will not be replayed",
-            over_cap.len()
+            selection.over_cap.len()
         );
     }
 
-    let to_replay: BTreeSet<&str> = within
+    let to_replay: BTreeSet<&str> = selection
+        .replay
         .iter()
-        .filter(|finding| finding.kind != FindingKind::SlowUnit)
         .map(|finding| finding.target.as_str())
         .collect();
     let mut builds = BTreeMap::new();
@@ -400,13 +459,19 @@ pub fn fuzz_triage(args: &FuzzTriageArgs) -> Result<()> {
         builds.insert(target.to_owned(), build);
     }
 
+    let home = std::env::var_os("HOME");
+    let paths = PathRedaction::new(&ctx.root, home.as_deref().map(Path::new));
     let context = ReplayContext {
         artifacts_root: &artifacts_root,
         sandbox: args.sandbox,
         time_budget: Duration::from_secs(args.time_budget),
         max_findings,
+        replay_limit: REPLAY_WALL_LIMIT,
+        paths: &paths,
     };
-    let run = triage(&context, &builds, &within, &over_cap);
+    // Slow units follow the replays: they cost no time, only a fragment.
+    let within: Vec<Finding> = selection.replay.into_iter().chain(selection.slow).collect();
+    let run = triage(&context, &builds, &within, &selection.over_cap);
     print_table(&run.results);
 
     let failed_builds: Vec<&str> = builds
@@ -492,6 +557,8 @@ mod tests {
             sandbox: Sandbox::None,
             time_budget: Duration::from_secs(60),
             max_findings: 7,
+            replay_limit: Duration::from_secs(60),
+            paths: &PathRedaction::none(),
         };
         let within: Vec<Finding> = [
             "crash-aaa",
@@ -668,6 +735,8 @@ mod tests {
             sandbox: Sandbox::None,
             time_budget: Duration::ZERO,
             max_findings: 50,
+            replay_limit: Duration::from_secs(60),
+            paths: &PathRedaction::none(),
         };
         let run = triage(&context, &ready(), &findings, &[]);
         assert_eq!(
@@ -703,6 +772,8 @@ mod tests {
             sandbox: Sandbox::None,
             time_budget: Duration::from_secs(60),
             max_findings: 50,
+            replay_limit: Duration::from_secs(60),
+            paths: &PathRedaction::none(),
         };
         let run = triage(&context, &ready(), &[finding("crash-aaa")], &[]);
         assert_eq!(run.write_failures, 0);
@@ -721,6 +792,8 @@ mod tests {
             sandbox: Sandbox::None,
             time_budget: Duration::from_secs(60),
             max_findings: 50,
+            replay_limit: Duration::from_secs(60),
+            paths: &PathRedaction::none(),
         };
         let within = vec![finding("crash-aaa"), finding("crash-bbb")];
         let run = triage(&context, &ready(), &within, &[]);
@@ -742,5 +815,40 @@ mod tests {
             dropped: 0,
         };
         assert_eq!(whole.file_contents(), b"all");
+    }
+
+    #[test]
+    fn a_replay_that_never_ends_is_killed_and_reported_as_failed() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("demo")).unwrap();
+        // `exec` leaves no child holding the output pipe once `sh` is killed.
+        fs::write(root.join("demo/crash-aaa"), "echo begun\nexec sleep 30\n").unwrap();
+        let context = ReplayContext {
+            artifacts_root: root,
+            sandbox: Sandbox::None,
+            time_budget: Duration::from_secs(60),
+            max_findings: 50,
+            replay_limit: Duration::from_secs(1),
+            paths: &PathRedaction::none(),
+        };
+        let run = triage(&context, &ready(), &[finding("crash-aaa")], &[]);
+        assert_eq!(
+            run.results[0].outcome,
+            Outcome::ReplayFailed("did not exit within 1 s; killed".to_owned())
+        );
+        // What it wrote before is kept.
+        assert_eq!(read(root, "demo/replay/crash-aaa.log"), "begun\n");
+        assert!(read(root, "demo/replay/crash-aaa.md").contains("did not exit within 1 s"));
+    }
+
+    #[test]
+    fn the_wall_clock_limit_is_at_least_twice_the_input_timeout() {
+        let args = replay_args(&[PathBuf::from("x")]);
+        let timeout: u64 = args
+            .iter()
+            .find_map(|arg| arg.to_str()?.strip_prefix("-timeout=")?.parse().ok())
+            .unwrap();
+        assert!(REPLAY_WALL_LIMIT.as_secs() >= 2 * timeout, "{timeout}");
     }
 }

@@ -165,13 +165,14 @@ cargo xtask fuzz sixel_parse --time 600 --on-crash keep-going --jobs 4
 cargo xtask fuzz-smoke --time 45            # every target, 45 s each (the default)
 cargo xtask fuzz-replay                     # replay seeds + regressions, no fuzzing
 cargo xtask fuzz-triage --names list.txt    # replay findings one by one, write reports
+cargo xtask fuzz-issue-body --part details --names list.txt  # text for a run summary
 cargo xtask fuzz-cmin ansi_parser           # minimise one working corpus
 cargo xtask fuzz-cmin --all                 # minimise every working corpus
 cargo xtask fuzz-corpus pull                # fetch the persistent corpus
 cargo xtask fuzz-corpus push                # minimise, commit and publish it
 ```
 
-Short aliases exist: `fz`, `fs`, `fr`, `ftr`, `fcm`, `fl`, `fau`.
+Short aliases exist: `fz`, `fs`, `fr`, `ftr`, `fib`, `fcm`, `fl`, `fau`.
 
 | Subcommand               | What it does                                                                                                                                                                                                                                                                                           |
 |--------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -179,7 +180,8 @@ Short aliases exist: `fz`, `fs`, `fr`, `ftr`, `fcm`, `fl`, `fau`.
 | `--on-crash keep-going`  | Fork mode (`-fork=<jobs>`, ignoring crashes, OOMs and timeouts): collects every finding as an artifact and keeps failed fork jobs' logs (see [Fork-job logs](#fork-job-logs)). `--jobs N` sets the workers; stop mode ignores it.                                                                      |
 | `fuzz-smoke`             | Builds and fuzzes every target briefly in stop mode, prints a summary table, exits non-zero if any target failed.                                                                                                                                                                                      |
 | `fuzz-replay`            | Lints and tests this crate, then runs every file in `seeds/<t>` and `regressions/<t>` once through its target, naming any file that fails. The CI gate.                                                                                                                                                |
-| `fuzz-triage --names F`  | Replays each `<t>/<name>` finding listed in `F` once, unforked, and writes `<artifacts>/<t>/replay/<name>.log` and a markdown report `<name>.md`: the outcome, then the panic and backtrace. The nightly run uses it.                                                                                  |
+| `fuzz-triage --names F`  | Replays the `<t>/<name>` findings listed in `F` once each, unforked, and writes `<artifacts>/<t>/replay/<name>.log` and a markdown report `<name>.md`. `--first G` replays those listed in `G` first. The nightly run uses it.                                                                         |
+| `fuzz-issue-body`        | Prints the nightly issue body (`--part body`) or run-summary details (`--part details`) from the findings lists and the reports above, in at most `--max-bytes` (60000) bytes. Alias `fib`.                                                                                                            |
 | `fuzz-cmin <t>`          | libFuzzer merge: rewrites `<corpus-root>/<t>` as a minimal corpus with the same coverage.                                                                                                                                                                                                              |
 | `fuzz-cmin --all`        | The same for every target; targets with no working corpus are skipped.                                                                                                                                                                                                                                 |
 | `fuzz-corpus pull\|push` | Syncs the working corpus with the private corpus repository; see [Persistent corpus](#persistent-corpus).                                                                                                                                                                                              |
@@ -403,14 +405,25 @@ runs through `xtask`, which runs the real binary and, when the job does not end
 cleanly, keeps the last 256 KiB of its output in `<artifacts>/<t>/worker-logs/`.
 After the run each kept log is renamed after the finding it records
 (`crash-<hash>.log`); a log that records none keeps its `worker-<pid>-<n>.log`
-name. At most 64 logs are kept per target.
+name. At most 64 logs are kept per target: the cap counts only this run's logs
+(logs left by an earlier run do not use it up), and a job that finds an artifact
+whose log was already kept is a duplicate and takes no slot. Logs left by an
+earlier run that name no artifact are removed when the run starts.
+
+The worker is the built `xtask` executable itself, started again for every fork
+job, so do not rebuild `xtask` (any `cargo xtask`, `cargo build` or a flake
+rebuild that replaces it) while a keep-going run is going: the jobs still to
+start would run the new binary.
 
 libFuzzer starting jobs through `argv[0]` is not a documented interface, so the
 run checks that it happened: every job that went through `xtask` is counted, the
 count is written to `<artifacts>/<t>/fork-worker-jobs`, and a count of `0` is
 reported as a warning (and, in the nightly run, in the run summary and the
-findings issue). If the substitution cannot be set up, the binary runs directly,
-exactly as it would without it, and the count is `0`.
+findings issue). The count file is written only for a run that completed, so a
+missing file means the run did not complete (the nightly run already records
+that as an infrastructure failure) and is never read as a count of `0`. If the
+substitution cannot be set up, the binary runs directly, exactly as it would
+without it, and the count is `0`.
 
 Every fuzz process `xtask` starts gets `RUST_BACKTRACE=1` unless you set the
 variable yourself, so a panic prints a backtrace. It never gets `GH_TOKEN`,
@@ -424,9 +437,31 @@ reproduced the finding, did not reproduce it, failed, or was not run, followed
 by the panic and backtrace (or libFuzzer's error report). **"Did not reproduce"**
 means the input ran cleanly when replayed on its own, so the cause is not in
 that input alone; the report then quotes the fork job's own log, if one was
-kept, which is the only record of the failure. `slow-unit-*` findings are not replayed. A run
-replays at most 50 findings (`--max-findings`) and starts no replay after 300 s
-(`--time-budget`); the rest are listed as not replayed.
+kept, which is the only record of the failure. `slow-unit-*` findings are not
+replayed and take no slot. A run replays at most 50 findings (`--max-findings`)
+and starts no replay after 300 s (`--time-budget`); the rest are listed as not
+replayed. Findings listed in the `--first` file are chosen before the others,
+and within each of those two groups the choice goes round-robin over the
+targets (one finding per target per pass, a target's own order kept), so one
+noisy target cannot take every slot. A replay still running after 60 s
+(twice libFuzzer's 25 s per-input timeout, plus a margin) is killed and
+reported as failed. The directories of the runner's checkout and home are
+shown as `<repo>` and `~` in the reports, and invisible Unicode format
+characters are dropped from quoted output.
+
+`cargo xtask fuzz-issue-body` builds the text the nightly run publishes from
+those reports: `--part body` is the tracking-issue body (counts, a per-target
+table, the new findings listed by name, at most 200, the worker warning and the
+replay reports), `--part details` is the worker warning and the reports of all
+findings, for the run summary. Its output is **never longer than `--max-bytes`**
+(default 60,000; GitHub's limit is 65,536 characters): the closing text is
+reserved first, a report is added whole or not at all, a finding without one
+(not replayed, invalid name, over the limit) is counted in a line that points
+at the artifact, and every name is checked before it is used in a path. If the
+body cannot hold everything, the details go first, then the closing sentence,
+the worker warning and the table; the listed names, which later runs dedupe
+against, are never shortened (if they alone do not fit, the command fails and
+prints nothing).
 
 ## Triaging a finding
 
@@ -562,11 +597,16 @@ systemd unit of the runner is the sandbox). Findings are listed in the run
 summary, uploaded as the `fuzz-nightly-findings` artifact (30 days), and
 reported in a single tracking issue titled **"Fuzzing: findings from nightly
 run"** (an existing open issue gets a comment, otherwise one is created).
-After the fuzzing, a `Replay findings` step runs `fuzz-triage` over the run's
-findings (no secrets in its environment), so the artifact carries each
-finding's replay report and fork-job log, and the issue quotes the reports of
-the new findings, up to a 60,000-byte body (the rest are counted and left to the
-artifact). A target whose fork jobs did not run through the `xtask` worker is
+After the fuzzing, a `Find new findings` step (only `gh`, `jq` and `grep`; best
+effort) lists the findings the issue has not been told about, and a
+`Replay findings` step runs `fuzz-triage` over the run's findings (no secrets in
+its environment) with those first, so the artifact carries each finding's
+replay report and fork-job log. The issue body is rendered by
+`cargo xtask fuzz-issue-body` under a hard 60,000-byte cap and quotes the
+reports of the new findings; the rest are counted and left to the artifact. The
+sync step computes the new findings itself rather than reuse the early list, so
+it does not depend on a best-effort step. A target whose fork jobs did not run
+through the `xtask` worker is
 named in a warning in the run summary and the issue.
 Infrastructure failures (build errors, missing tools, interrupted runs) fail the
 job without aborting the remaining targets.
