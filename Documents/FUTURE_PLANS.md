@@ -561,6 +561,38 @@ retried. **Scope:** Small.
 
 ---
 
+### B.40 — Move Cells in Place in the Column-Confined Scroll
+
+**Severity: Low** | **Reference: Task 213 (cleanup entry 213.C3)**
+
+A scroll confined to DECLRMM left/right margins narrower than the screen (SU, SD, IL, DL, LF/IND
+and RI at the region edge, an autowrap at the region bottom) goes through
+`Buffer::copy_margin_columns` (`freminal-buffer/src/buffer/scroll.rs`), which collects each
+row's margin cells into a new `Vec<Cell>` before writing them back: about 180 instructions per
+cell moved, a third of it building the vectors. A whole-row scroll moves row pointers instead.
+Since Task 213 a full-screen region with partial margins also takes this path, as xterm's
+`scrollInMargins` does, where it used to push a row into the scrollback (wrongly).
+
+Measured with callgrind on a 100×30 screen with margins 2–99, against `main` at `a7f8e091`
+(each figure is the mode's whole count divided by its operations, so it includes the cursor
+moves and text around them):
+
+- LF at the bottom of the full-screen region: about 2.7 k instructions per line feed before
+  (the wrong row push), about 540 k after (2,940 cells moved).
+- Autowrap at the bottom of the same region (ten characters written across it): about 12 k
+  per wrap before, about 547 k after.
+- SU by 2 in a 21-row region: about 378 k per SU, unchanged by Task 213.
+
+**Approach:** move each row's margin cells in place (a copy within the destination row from the
+source row, or a rotate for a single row) without collecting them, keeping the straddler
+blanking and the placement handling exactly as they are. **Trigger:** a program that uses
+DECLRMM with narrower margins showing scroll cost in a profile, or the next pass over the
+scroll primitives. **Scope:** Small (`copy_margin_columns` and its callers; no behaviour change,
+verified by the existing confinement tests, the `bench_region_scroll_declrmm` group and the
+callgrind modes `su_m`, `sd_m`, `il_m`, `dl_m` and `lf_full_m`).
+
+---
+
 ### A.2 — Split Panes
 
 **Status: Subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.**

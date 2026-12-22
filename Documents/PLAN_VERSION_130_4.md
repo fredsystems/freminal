@@ -2076,9 +2076,9 @@ cost as `su_m` on base) instead of pushing a row. See 213.C3.
     row) instead of collecting them, keeping the straddler and placement handling.
   - **Verification:** `su_m`, `sd_m`, `il_m`, `dl_m`, `lf_full_m` Ir and
     `bench_region_scroll_declrmm`; the existing confinement tests unchanged.
-  - **Scheduling:** a performance item outside this correctness task; proposed for
-    `FUTURE_PLANS.md` (Category B) as a later-version entry, to be added by the orchestrator,
-    since that file is outside this lane's files.
+  - **Scheduling:** a performance item outside this correctness task: `FUTURE_PLANS.md`
+    B.40 (added on this branch, 2026-12-22, at the orchestrator's direction), with the
+    measured numbers, trigger and scope.
 
 ### Cross-lane notes (Task 213)
 
