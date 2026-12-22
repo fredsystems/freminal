@@ -1013,7 +1013,7 @@ Update this section as tasks complete:
 | 216  | 2026-12-22 | 2026-12-22 | website PR #10 (`a824a598`)                                                                               |
 | 218  | 2026-12-22 | 2026-12-22 | 218.1-218.4, C1 to 219; R218.1 ruled (b), Task 219; merged via PR #694 (`04ab3c47`)                       |
 | 213  | 2026-12-22 |            | Activated 2026-12-22; 207.C3 and 213.C1 in scope                                                          |
-| 202  | 2026-12-22 |            | Activated 2026-12-22; rulings R202.1–R202.9 pending                                                       |
+| 202  | 2026-12-22 |            | Activated 2026-12-22; R202.1–R202.9 ruled (default `ask`)                                                 |
 
 ---
 

@@ -2221,7 +2221,16 @@ location and "since" data.
   "and delete it after reading". Buttons: "Allow", "Allow for this pane", "Deny". If R202.5 (a)
   is chosen, Deny's tooltip says it blocks further requests from the pane.
 
-**Subtasks (provisional, written against the recommendations; revised after the rulings).**
+**Rulings (2026-12-22).** R202.1 (a), by the orchestrator: proceed before Task 209, which adds
+its Settings location and "since" data to every option, these keys included, when it lands.
+R202.2–R202.9, by the maintainer: every recommendation (a) as written above, including the
+toast key, the once-per-pane rule and both toast wordings (R202.8), and the prompt heading,
+body, buttons and Deny tooltip (R202.9). The maintainer added that the default change is
+user-visible: it needs a changelog fragment, `config_example.toml`, the user docs, and a
+migration of the old bool through the real load path (`ConfigPartial` / `apply_partial`,
+`freminal-config-options`) with tests, so `true` and `false` keep their meaning.
+
+**Subtasks (revised after the rulings).**
 
 | #     | Subtask                                                                                     | Status  |
 | ----- | ------------------------------------------------------------------------------------------- | ------- |
@@ -2239,8 +2248,11 @@ location and "since" data.
   `KittyFileTransmissionPolicy { Allow, Ask, Deny }` (serialised lowercase), accept the old
   bool (`true` -> `Allow`, `false` -> `Deny`), and wire it through every step of
   `freminal-config-options`. Add `FreminalToastCategory::KittyFileImages` and its routing key.
-  Deliverable: round-trip, bool-compatibility and partial-apply tests. Done when the config
-  tests and clippy pass.
+  The default becomes `Ask`. Deliverable: round-trip and bool-compatibility tests, and tests
+  that load `true`, `false` and each string through `load_config`'s layered path (a later
+  layer's bool overrides an earlier string, a later layer with no `[security]` section keeps the earlier value),
+  plus the `every_config_section_survives_partial_merge` guard updated for the new type. Done
+  when the config tests and clippy pass.
 - **202.2** — Scope: `freminal-common/src/host_capabilities.rs`,
   `freminal-common/src/buffer_states/kitty_graphics.rs` (feature reply),
   `freminal/src/gui/host_capabilities.rs`, the fixtures that name the type (tests, fuzz,
