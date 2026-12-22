@@ -3306,7 +3306,35 @@ stops after verification and reports. Rust code follows `rust-best-practices`,
     - Add v3 seeds (an empty recording, a single block, multiple blocks, an oversized-event
       block) and dictionary tokens (`FREC`, `\x03`, zlib headers `x\x01` and `x\x9c`).
     - Run it for 5 minutes and record exec/s, `cov` and `ft`.
-- **210.8 — Documentation.**
+  - **Done (2026-12-22).**
+    - **`frec_parse`:** runs with a 16 MiB budget. Its oracle: a success under the small budget
+      is an identical success under the default one. Four v3 seeds written by the real writer
+      were added, and the target is mapped to the shared `frec.dict` dictionary.
+    - **New structured `frec_blocks`:** builds a valid v3 file around its input, from scripted
+      records or raw bytes, at a zlib level the input chooses. It also breaks the framing on
+      purpose: `raw_len` ±1, trailing data, a truncated stream, and bad flags.
+      - Oracle with framing intact: exactly the written records, footer and seek index, or a
+        failure when a block is not whole records.
+      - Oracle with framing broken: the file never parses.
+      - The oracle has 16 unit tests, including tests that show it fires on a hand-made
+        violation.
+    - **Nightly plan:** `frec_parse 1` and `frec_blocks 2`, taken from `frec_parse`'s 3, so
+      the total stays 90.
+    - **Runs:**
+
+      | Target        | Time  | Executions | Exec/s  | cov    | ft     | Findings |
+      | ------------- | ----- | ---------- | ------- | ------ | ------ | -------- |
+      | `frec_blocks` | 300 s | 428,546    | ~1,420  | —      | —      | none     |
+      | `frec_blocks` | 60 s  | —          | ~1,050  | 2,236  | 10,987 | none     |
+      | `frec_parse`  | 300 s | 10,971,972 | ~36,400 | —      | —      | none     |
+      | `frec_parse`  | 60 s  | —          | ~36,700 | 13,608 | 21,522 | none     |
+
+      The 300 s runs did not capture `cov` or `ft`.
+    - `fuzz-replay` passes.
+- **210.8 — Documentation.** **Done (2026-12-22):**
+  - `FREC_FORMAT.md` is rewritten for v3, `docs/recording.md` is updated, and there are two
+    fragments: `frec-compression` (changed) and `recording-finished-on-quit` (fixed).
+  - The skill edits were withdrawn (skills are maintainer-owned); their text is 210.C2.
   - *Scope:* `Documents/FREC_FORMAT.md`, `.opencode/skills/freminal-frec-decoder/SKILL.md`,
     `docs/recording.md`, a new `changelog.d/frec-compression.toml`, and the bench rows in
     `.opencode/skills/freminal-bench-table/SKILL.md`.
@@ -3336,6 +3364,41 @@ worktree.
   - *Fix:* Q210.5's exit path.
   - *Verification:* the 210.5 exit test (`finish_waits_for_the_footer_once_the_swap_is_cleared`).
   - *Status:* fixed in 210.5.
+- **210.C2 — Proposed skill text for the maintainer.**
+  - *Found:* 210.8. Skills are maintainer-owned (orchestrator ruling, 2026-12-22), so the task
+    edits no skill file.
+  - *Impact:* `freminal-frec-decoder` still describes only v1 and v2. `freminal-bench-table`
+    has no row for `recording_benches.rs`.
+  - *Fix:* the maintainer applies the text below, or edits it first.
+  - *Verification:* `cargo xtask lint-markdown`.
+  - *Status:* scheduled to the maintainer, through the orchestrator, at Task 210's review
+    before merge.
+  - **`.opencode/skills/freminal-frec-decoder/SKILL.md`:**
+    - In the frontmatter `description`, "emitted by the FREC recorder" becomes "emitted by the
+      FREC recorder, v1 to v3".
+    - The first "What the decoder does" bullet becomes "Decodes v1 (legacy), v2 (uncompressed)
+      and v3 (current, zlib-compressed blocks) FREC files. A v3 file with no footer (a crash)
+      decodes up to its last complete block."
+    - The `--summary` bullet becomes "Prints a recording summary (`--summary`, v2 and v3). For
+      v3 it also reports the block count, the stored and raw byte totals, and the number of
+      dropped events."
+    - Every usage comment "(v2 only)" becomes "(v2 and v3)".
+  - **`.opencode/skills/freminal-bench-table/SKILL.md`:** a new section before "Gate rules in
+    this repo":
+    - Title: "freminal-terminal-emulator/benches/recording_benches.rs".
+    - Intro: the bench uses only the public recording API, so it compiles against older
+      commits. Run it with `cargo bench -p freminal-terminal-emulator --bench
+      recording_benches`, group `bench_recording`.
+    - Rows:
+      - `write_pty_output/4MiB`: 1024 PTY-output events of 4096 bytes of colour text. One
+        iteration starts a recording, emits every event, drops the handle and waits for the file
+        to be finalised.
+      - `write_tui_redraw/4MiB`: the same with full-screen redraw data.
+      - `write_mixed_small/10k`: 10,000 small keyboard, PTY input, mouse and resize events.
+      - `emit_only/4KiB`: one `emit`, the PTY thread's cost.
+    - Note: the `write_*` rows are the writer thread's drain time, where compression runs. In
+      `emit_only` the writer is slower than the emitter, so most emits take the full-channel
+      (drop) path. Gate a writer change with alternated before/after runs.
 
 ---
 

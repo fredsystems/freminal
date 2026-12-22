@@ -1,62 +1,191 @@
-# FREC v2 Recording Format
+# FREC Recording Format
 
-Reference for the Freminal recording format (FREC v2), produced by
-`freminal --recording-path <file>` and consumed by `sequence_decoder.py` and any
-third-party replay/analysis tooling.
+Reference for the Freminal recording format, produced by
+`freminal --recording-path <file>` (or the `toggle_recording` action) and
+consumed by `sequence_decoder.py` and any third-party analysis tooling.
 
-FREC v1 has been removed. There is no backward compatibility layer — v2 is the
-only supported format.
+The application writes **version 3** (zlib-compressed event blocks). Version 2
+(raw event records) is still read: by the Rust parser
+(`freminal_terminal_emulator::recording::parse_recording`) and by
+`sequence_decoder.py`. Version 1 is no longer written or parsed by the
+application; `sequence_decoder.py` still decodes it.
+
+| Version | Written by the app | Rust reader | `sequence_decoder.py` |
+| ------- | ------------------ | ----------- | --------------------- |
+| 1       | no                 | no          | yes                   |
+| 2       | no                 | yes         | yes                   |
+| 3       | yes                | yes         | yes                   |
 
 Recording is always compiled into the binary (no feature gate); it is activated
-at runtime via `--recording-path`.
+at runtime via `--recording-path` or the `toggle_recording` action.
 
 ---
 
-## File Structure
+## File Structure (v3)
 
 ```text
-┌─────────────────────────────────────────────────────┐
-│ File Header                                          │
-│   Magic: b"FREC"  (4 bytes)                          │
-│   Version: 0x02   (1 byte)                           │
-│   Flags: u32 LE   (4 bytes, reserved — e.g. compression) │
-│   Metadata Length: u32 LE                             │
-│   Metadata: MessagePack / bincode blob                │
-├─────────────────────────────────────────────────────┤
-│ Event Stream (sequential, variable-length records)    │
-│   Record 0: { timestamp_us, event_type, ... }         │
-│   Record 1: ...                                       │
+┌──────────────────────────────────────────────────────┐
+│ File Header                                           │
+│   [0..4]   Magic: b"FREC"                             │
+│   [4]      Version: 0x03                              │
+│   [5..9]   Flags: u32 LE (must be 0x00000001)         │
+│   [9..13]  Metadata length: u32 LE                    │
+│   [13..]   Metadata: MessagePack (named fields)       │
+├──────────────────────────────────────────────────────┤
+│ Event Region: a sequence of blocks                    │
+│   Block 0: stored_len u32 LE, raw_len u32 LE, zlib    │
+│   Block 1: ...                                        │
 │   ...                                                 │
-│   Record N: ...                                       │
-├─────────────────────────────────────────────────────┤
+├──────────────────────────────────────────────────────┤
 │ Seek Index (written at finalization)                  │
-│   Index entry count: u64 LE                           │
-│   Per entry: { timestamp_us: u64, file_offset: u64 }  │
-│   Index interval: every ~1 second of recording time   │
-├─────────────────────────────────────────────────────┤
-│ Footer                                               │
-│   Seek index offset: u64 LE (byte offset of index)   │
-│   Total duration: u64 LE (microseconds)               │
-│   Total events: u64 LE                                │
-│   Magic: b"FREC" (4 bytes, for reverse scanning)      │
-└─────────────────────────────────────────────────────┘
+│   Entry count: u64 LE                                 │
+│   Per entry (16 bytes): timestamp_us u64, offset u64  │
+├──────────────────────────────────────────────────────┤
+│ Footer (36 bytes)                                     │
+│   [0..8]   Seek index offset: u64 LE                  │
+│   [8..16]  Total duration: u64 LE (microseconds)      │
+│   [16..24] Total events: u64 LE                       │
+│   [24..32] Dropped events: u64 LE                     │
+│   [32..36] Magic: b"FREC" (for reverse scanning)      │
+└──────────────────────────────────────────────────────┘
 ```
 
-All integers are little-endian.
+All integers are little-endian. The fixed part of the header is 13 bytes; the
+metadata follows it immediately and the event region follows the metadata.
 
-The seek index enables external replay and analysis tools to jump to arbitrary
-positions without scanning the entire file. Freminal itself does not replay
-recordings, but the index is cheap to produce and valuable for
-`sequence_decoder.py` and third-party tooling. The footer magic permits reverse
-scanning to locate the index when file length is known but contents are
-streaming.
+### Flags
+
+`Flags` is a bit set. Bit 0 (`0x00000001`) means "the event region is a
+sequence of zlib-compressed blocks". A v3 file always has exactly this value:
+readers reject a v3 file with bit 0 clear or with any other bit set. In v2 the
+field is reserved and ignored.
+
+### Blocks
+
+Each block is:
+
+```text
+[0..4]   u32 LE   stored_len   (bytes of the zlib stream that follow)
+[4..8]   u32 LE   raw_len      (bytes the stream inflates to)
+[8..]    stored_len bytes: one zlib stream (RFC 1950 wrapper around deflate)
+```
+
+The block header is 8 bytes. Rules:
+
+- A block inflates to **whole event records** (see "Event Stream"). A record
+  never straddles a block boundary.
+- `raw_len` is **exact**: the stream must inflate to exactly `raw_len` bytes.
+  A shorter or longer result is an error.
+- The zlib stream must **consume exactly `stored_len` bytes**. A stream that
+  ends before `stored_len` (trailing data) is an error, as is a corrupt or
+  truncated stream.
+- `raw_len` must not exceed **80 MiB** (83,886,080 bytes). One event can carry
+  a paste of up to 64 MiB, plus framing.
+- Blocks follow each other with no padding; the event region ends where the
+  seek index begins (footer field `seek index offset`).
+
+The writer compresses every block with zlib level 1. A faster compressor keeps
+the bounded event channel from filling under a flood of output, which would
+cost more in dropped events than the extra bytes on disk.
+
+### When the writer closes a block
+
+The writer buffers raw records and closes the open block (compress, write,
+flush) when any of these happens:
+
+- An event arrives whose timestamp is at least 1 second (1,000,000 us) past the
+  timestamp of the block's first event. That event starts the next block.
+- The open block would exceed 1 MiB of raw records with the next event, or
+  reaches 1 MiB. An event whose record is itself larger than 1 MiB gets a block
+  of its own (up to the 80 MiB limit).
+- No event has arrived for 1 second of wall time (an idle tick).
+- A flush is requested (see "Crashes, panics and normal exit").
+- The recording is finalized.
+
+Every closed block is flushed to the file, so a crash loses at most the open
+block. An event whose record is larger than 80 MiB, or that cannot be encoded,
+is not written and is counted as dropped.
+
+### Seek Index (v3)
+
+The index has one entry per block: `timestamp_us` is the timestamp of the
+block's first event (microseconds from recording start) and `file_offset` is
+the byte offset, from the start of the file, of the block **header**. The
+index starts at the footer's `seek index offset` and ends where the footer
+begins. It lets a tool jump to a block without inflating the blocks before it.
+Freminal itself does not replay recordings.
+
+### Footer (v3)
+
+36 bytes at the end of the file, laid out above. `total duration` is the
+timestamp of the last event; `total events` counts the events stored in the
+file; `dropped events` counts events that were never stored: an event the PTY
+or GUI thread could not queue because the writer's bounded channel was full,
+and an event the writer refused because it was too large or could not be
+encoded. The footer magic permits reverse scanning to locate the index.
+
+---
+
+## Version 2
+
+Version 2 differs from version 3 in three ways:
+
+- `Version` is `0x02`, and `Flags` is reserved and ignored.
+- There are no blocks: the event region is the event records back to back,
+  uncompressed.
+- The footer is 28 bytes: the first three fields above and the magic, with no
+  `dropped events` field. A v2 recording has no dropped-event count.
+
+The seek index has the same shape (an entry count, then 16-byte entries of
+`timestamp_us` and `file_offset`). Its entries point at event records: the
+first event, then each event whose timestamp is at least 1 second past the
+previous entry's, with `file_offset` the offset of that record's header. The
+metadata and the event records are identical in v2 and v3.
+
+---
+
+## Crashes, panics and normal exit
+
+The seek index and footer are written only when a recording is finalized.
+
+- **Normal exit.** The application drops its recording handles and waits up to
+  2 seconds for each writer to finalize, so a normally quit recording is
+  complete: it has the seek index and footer.
+- **Crash or kill.** Every closed block is already on disk, so the file keeps
+  everything up to the last closed block, which is at most about a second of
+  events behind (the time-span, size and idle rules above). The file has no
+  footer.
+- **Panic.** A panic hook asks each writer to close and flush its open block
+  (waiting up to 500 ms in total) before the process dies. The file keeps all
+  events recorded so far and has no footer.
+
+A footer-less v3 file is not accepted by the Rust parser, which requires the
+footer and index. `sequence_decoder.py` decodes it block by block, up to the
+last complete block, and warns about the truncation. Readers must never trust
+any length in the file before checking it against the bytes actually present.
+
+---
+
+## Reader Limits
+
+Every length, count and offset in a file is untrusted. The Rust parser
+bounds each against the bytes that are present before allocating, and for v3:
+
+- A block declaring `raw_len` above 80 MiB is rejected before it is inflated.
+- The sum of all blocks' `raw_len` is limited (default 1 GiB,
+  `DEFAULT_MAX_TOTAL_RAW_LEN`, configurable through `ParseLimits`); a file
+  above it is rejected before the offending block is inflated.
+- Inflation stops one byte past `raw_len`, so a compression bomb cannot expand
+  beyond these caps.
+
+`sequence_decoder.py` applies the same per-block and total limits.
 
 ---
 
 ## Metadata Block
 
-Serialized as a structured binary format (MessagePack via `rmp-serde` or
-bincode — chosen during implementation based on dependency weight). Present
+Serialized as MessagePack (`rmp_serde`, `to_vec_named`: structs are maps with
+field names, so readers can ignore fields they do not know). It is present
 immediately after the fixed header.
 
 ```rust
@@ -127,14 +256,15 @@ captured as events, but only `WindowCreate`, `WindowClose`, `PaneClose` and
 
 ## Event Stream
 
-Each event record has a common fixed-size header followed by a
-variable-length payload:
+Event records are the same in v2 and v3. In v2 they follow the metadata back
+to back; in v3 they are the content of the inflated blocks. Each record has a
+common fixed-size header followed by a variable-length payload:
 
 ```text
 [0..8]   u64 LE   timestamp_us (elapsed from recording start)
 [8]      u8       event_type
 [9..13]  u32 LE   payload_length
-[13..]   payload  (event_type-specific)
+[13..]   payload  (MessagePack, event_type-specific)
 ```
 
 ### Event Types
@@ -199,7 +329,7 @@ assigns its own monotonically increasing `u32` window IDs at recording time. A
 mapping from `winit::window::WindowId` → `u32` is maintained by the recording
 writer. The first window gets ID 0, subsequent windows get incrementing IDs.
 
-`TabId` and `PaneId` are `u64` internally but are recorded as `u32` in FREC v2
+`TabId` and `PaneId` are `u64` internally but are recorded as `u32`
 (sufficient for any practical session — 4 billion panes).
 
 ---
@@ -209,11 +339,18 @@ writer. The first window gets ID 0, subsequent windows get incrementing IDs.
 A recording contains everything typed in the recorded panes and everything the
 programs printed, so the file is treated as sensitive.
 
+- **Compression is not encryption.** Blocks are zlib-compressed only to save
+  space; anyone with the file can inflate them.
 - **File permissions.** On Unix the file is created with mode `0600` (owner
   read/write only). If the path already exists with wider permissions it is
   tightened to `0600` before being truncated. On Windows the file is created
   with the default security descriptor, so it inherits the ACL of its
   directory; this is documented behaviour and is not changed.
+- **Events can be dropped, and are counted.** If a pane produces events faster
+  than the writer can store them, the recorder drops events rather than block
+  the terminal. The number dropped is stored in the v3 footer
+  (`dropped events`); a recording with a non-zero count is incomplete, and a
+  reader should say so.
 - **Input is recorded verbatim, except while echo is off.** Keystrokes,
   pastes, and PTY input are recorded as typed, with one exception: while the
   pane's terminal echo is off (the same signal that drives the password lock
@@ -248,15 +385,19 @@ programs printed, so the file is treated as sensitive.
 - **Output is recorded in full.** `PtyOutput` is never redacted, so anything a
   program prints (tokens, secrets echoed by a command, and so on) appears in
   the recording.
+- **Readers are bounded.** See "Reader Limits": a hostile file cannot make the
+  Rust parser allocate or inflate past the caps.
 
 ---
 
 ## Analysis Tool
 
 `sequence_decoder.py` at the repository root is the canonical tool for
-analyzing FREC recordings. Agents working with recording files MUST use this
-tool rather than writing ad-hoc parsers. See `agents.md` under "FREC Recording
-Analysis" for usage.
+analyzing FREC recordings. It reads v1, v2 and v3. For v3, `--summary` also
+reports the block count, stored and raw byte totals, and the dropped-event
+count. Agents working with recording files MUST use this tool rather than
+writing ad-hoc parsers. See `agents.md` under "FREC Recording Analysis" for
+usage.
 
 If the decoder lacks a feature needed for the current task, extend the decoder
 rather than working around it.
