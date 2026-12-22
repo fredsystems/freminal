@@ -3934,6 +3934,60 @@ stop after verification, no commit (the task lead commits), no next subtask.
   job count on that run, and a run with the substitution disabled reports 0 and still fuzzes.
   Recorded in a Done note.
 
+### Done (Task 217)
+
+- **217.1** in `838e6eeb`. The end-to-end run (217.5) found that no log was kept: libFuzzer's
+  `>LOG` redirect is write-only, so reading the job log through a duplicate of the descriptor
+  failed with `EBADF`. Fixed in `9e3e2b57` by reopening the descriptor's path read-only
+  (`/proc/self/fd/<fd>`; pipes and terminals are never reopened), with a test that fails on the
+  old dup. Review fixes in `477f5069`: the worker never changes a job's exit code (diagnostics
+  cannot panic, log keeping runs under `catch_unwind`); the count file is written only for a
+  completed run (`WorkerRun`); logs are named at keep time, duplicates take no slot, and the
+  64-log cap counts this run's logs (`.kept`).
+- **217.2** in `cc7a0845`; review fixes in `2f4ff814`: replay selection (`--first` new findings,
+  round-robin across targets, slow units take no slot), a 60 s replay watchdog, runner paths
+  redacted to `<repo>` and `~`, every Unicode format character stripped, and
+  `cargo xtask fuzz-issue-body`, which renders the issue body and the summary details under a
+  hard 60,000-byte cap with the closing text reserved (worst-case test: 5,000 new names, 200
+  listed at maximum length, 19 detector targets, every fragment at maximum size).
+- **217.3** in `600a408d`; review fixes in `2f4ff814` (a `Find new findings` step before the
+  replay, `!cancelled()` on the replay, the body and summary rendered by xtask without the token,
+  a minimal fallback body that keeps the dedupe list, the whole warning line matched).
+- **217.4** in `d70acaac`, updated in `2f4ff814`.
+- **217.5 (end to end).** A temporary target (not committed) crashing on inputs starting `CR!`
+  and on the 30,000th input of a process, fuzzed for 60 s with `--on-crash keep-going --jobs 8
+  --sandbox none` and `TMPDIR` set: 5,111 fork jobs ran through the worker, 48 logs were kept,
+  each named after its finding, 2,780 findings. `fuzz-triage` replayed 50: the `CR!` findings
+  reproduced with the panic message and a symbolised `stack backtrace:`; the counter findings
+  were reported as not reproducing and quoted the worker log, which carries the panic and
+  backtrace. The rendered issue body is 59,905 bytes (and characters) with 200 listed names and
+  17 backtraces; the summary details 59,915. A run with the xtask binary under `/tmp` and
+  `--sandbox bwrap` (substitution refused) wrote a count of 0, warned, and still found 639
+  crashes; the workflow's detector-only path commented once and stayed quiet when the issue
+  already carried the warning line. `fuzz-replay` and `fuzz-smoke` pass on all 19 targets.
+
+### Cleanup entries (Task 217)
+
+- **217.C1 — The replay watchdog kills only the replay process (xtask).** *Surface:* review
+  round B. A child process that outlived the replay and held the output pipe would keep the
+  replay step running until its 15-minute timeout (the later steps still run). *Impact:* none
+  today: no fuzz target starts a process. *Approach, verification:* see `FUTURE_PLANS.md` B.41.
+  *Scheduled:* `FUTURE_PLANS.md` B.41, triggered by the first fuzzed code that starts a process.
+
+### Review findings (Task 217)
+
+- **Issue-body cap (orchestrator).** The 217.3 body measured 60,300 bytes: the closing lines were
+  appended after the cap check. Fixed in `2f4ff814` (`fuzz-issue-body`, worst-case tests).
+- **Correctness review.** R1 (50 replays spent on old findings or one target) and R2 (a run that
+  never started wrote a count of 0) fixed in `2f4ff814` and `477f5069`; R3 (no replay time limit)
+  fixed in `2f4ff814`, remainder 217.C1; R4 (old logs fill the cap locally) fixed in `477f5069`;
+  R5 (prefix-only warning match), R6 (`always()` replay), R7 (overhead comment), R8 (unused id),
+  R9 (bool in a tuple) fixed in `2f4ff814`.
+- **Adversarial review.** R1 (noisy target takes every replay) and R2 (a worker `eprintln!` on a
+  full tmpfs turns the run red) fixed in `2f4ff814` and `477f5069`; R3 (cap counted old logs and
+  duplicates) fixed in `477f5069`; R4 (runner paths in the public issue), R5 (format characters)
+  and R6 (rebuilding xtask during a run, documented in `fuzz/README.md`) fixed in `2f4ff814`.
+
 ---
 
 ## Task 218 — Shell Tests Isolated From the Host's /etc (v0.13.4; activated 2026-12-22)
