@@ -59,8 +59,8 @@ impl Buffer {
         let row = self.cursor.pos.y;
         let col = self.cursor.pos.x;
 
-        if row >= self.rows.len() {
-            // Row doesn't exist yet — nothing to erase.
+        if row >= self.rows.len() || n == 0 {
+            // Row doesn't exist yet, or no cell is erased.
             return;
         }
 
@@ -719,6 +719,16 @@ mod wide_glyph_edge_tests {
         cursor_at(&mut buf, 2);
         buf.erase_to_end_of_display();
         assert!(!is_placed(&buf, id));
+    }
+
+    #[test]
+    fn ech_of_zero_cells_on_a_continuation_leaves_the_placement_and_row() {
+        let (mut buf, id) = glyph_under_placement(1);
+        cursor_at(&mut buf, 2);
+        buf.erase_chars(0);
+        assert!(is_placed(&buf, id));
+        assert_eq!(roles(&buf), "nHCn");
+        assert_eq!(buf.rows()[0].resolve_cell(1).tchar(), &TChar::from('中'));
     }
 
     #[test]

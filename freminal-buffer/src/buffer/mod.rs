@@ -1189,7 +1189,10 @@ impl Buffer {
             // │ columns insert_clusters_with_limit will write.│
             // └─────────────────────────────────────────────┘
             let col_span = text_col_span(chunk, col, wrap_col);
-            self.clear_images_overwritten_by_text(row_idx, col, col_span);
+            // A wide glyph the write cuts is blanked whole, so the span is
+            // widened to the glyph's other half.
+            let touched = self.glyph_aligned_span(row_idx, col..col.saturating_add(col_span));
+            self.clear_images_overwritten_by_text(row_idx, touched.start, touched.len());
 
             // ┌─────────────────────────────────────────────┐
             // │ Try to insert into this row (up to wrap_col)│
@@ -1311,7 +1314,8 @@ impl Buffer {
             let col = limit - w;
             self.push_missing_insert_row(row_idx, col, wrap_start_col);
             let tag = self.current_tag.clone();
-            self.clear_images_overwritten_by_text(row_idx, col, w);
+            let touched = self.glyph_aligned_span(row_idx, col..col + w);
+            self.clear_images_overwritten_by_text(row_idx, touched.start, touched.len());
             self.tear_tall_blocks(row_idx, col..col + w);
             let _ = self.rows[row_idx].insert_clusters_with_limit(
                 col,
@@ -5505,6 +5509,59 @@ mod image_tests {
         buf.cursor.pos.x = 1;
         buf.insert_spaces(1);
         assert!(!is_placed(&buf, id), "the glyph is blanked, head included");
+    }
+
+    /// A 10x4 buffer whose row 0 holds `text` and whose 1x1 sixel sits over
+    /// column `placement_col`. The sixel is placed first and the text stored
+    /// afterwards, since a placement overwrites the cells under it.
+    fn text_under_a_placement(text: &str, placement_col: usize) -> (Buffer, u64) {
+        let mut buf = Buffer::new(10, 4);
+        buf.insert_text(&[TChar::Ascii(b' '); 10]);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = placement_col;
+        let id = place_sixel(&mut buf, 1, 1);
+        assert!(is_placed(&buf, id));
+        let cells: Vec<TChar> = text.chars().map(TChar::from).collect();
+        buf.rows[0].insert_text(0, &cells, &FormatTag::default());
+        (buf, id)
+    }
+
+    #[test]
+    fn a_write_ending_on_a_head_deletes_a_placement_over_its_continuation() {
+        let (mut buf, id) = text_under_a_placement("ab中c", 3);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 1;
+        buf.insert_text(&[TChar::from('文')]);
+        assert!(!is_placed(&buf, id), "the blanked continuation loses it");
+    }
+
+    #[test]
+    fn a_write_starting_on_a_continuation_deletes_a_placement_over_its_head() {
+        let (mut buf, id) = text_under_a_placement("a中b", 1);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 2;
+        buf.insert_text(&[TChar::Ascii(b'x')]);
+        assert!(!is_placed(&buf, id), "the blanked head loses it");
+    }
+
+    #[test]
+    fn a_write_that_cuts_no_glyph_leaves_a_neighbouring_placement() {
+        let (mut buf, id) = text_under_a_placement("a中b", 1);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 0;
+        buf.insert_text(&[TChar::Ascii(b'x')]);
+        assert!(is_placed(&buf, id));
+    }
+
+    #[test]
+    fn a_wide_overflow_with_autowrap_off_deletes_a_placement_over_the_cut_head() {
+        // The glyph at columns 7 and 8 is cut by the overflow drawn at 8 and 9.
+        let (mut buf, id) = text_under_a_placement("abcdefg中", 7);
+        buf.wrap_enabled = Decawm::NoAutoWrap;
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 9;
+        buf.insert_text(&[TChar::from('文')]);
+        assert!(!is_placed(&buf, id), "the blanked head loses it");
     }
 
     #[test]

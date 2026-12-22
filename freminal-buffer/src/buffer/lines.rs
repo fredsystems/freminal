@@ -741,7 +741,8 @@ impl Buffer {
         let row = self.cursor.pos.y;
         let col = self.cursor.pos.x;
 
-        if row >= self.rows.len() || self.cursor_margin_column() == MarginColumn::Outside {
+        if n == 0 || row >= self.rows.len() || self.cursor_margin_column() == MarginColumn::Outside
+        {
             return;
         }
 
@@ -792,9 +793,10 @@ impl Buffer {
         let row = self.cursor.pos.y;
         let col = self.cursor.pos.x;
 
-        if row >= self.rows.len() || self.cursor_margin_column() == MarginColumn::Outside {
-            // No such row, or the cursor is outside the margins: nothing to
-            // delete.
+        if n == 0 || row >= self.rows.len() || self.cursor_margin_column() == MarginColumn::Outside
+        {
+            // Nothing to delete: no cells asked for, no such row, or the
+            // cursor is outside the margins.
             return;
         }
 
@@ -1354,5 +1356,25 @@ mod dch_wide_glyph_placement_tests {
         buf.set_cursor_pos(Some(0), Some(0));
         buf.delete_chars(2);
         assert!(!is_placed(&buf, id));
+    }
+
+    #[test]
+    fn dch_of_zero_cells_on_a_continuation_leaves_the_placement_and_row() {
+        let (mut buf, id) = glyph_under_placement();
+        buf.set_cursor_pos(Some(2), Some(0));
+        buf.delete_chars(0);
+        assert!(is_placed(&buf, id));
+        assert_eq!(buf.rows[0].resolve_cell(1).tchar(), &TChar::from('中'));
+        assert!(buf.rows[0].resolve_cell(2).is_continuation());
+    }
+
+    #[test]
+    fn ich_of_zero_cells_leaves_the_placement_and_row() {
+        let (mut buf, id) = glyph_under_placement();
+        buf.set_cursor_pos(Some(2), Some(0));
+        buf.insert_spaces(0);
+        assert!(is_placed(&buf, id));
+        assert_eq!(buf.rows[0].resolve_cell(1).tchar(), &TChar::from('中'));
+        assert!(buf.rows[0].resolve_cell(2).is_continuation());
     }
 }

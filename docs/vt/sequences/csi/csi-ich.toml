@@ -13,8 +13,9 @@ cursor. A wide character the shift pushes past the right edge (or the right
 margin) with only its first half left is cleared. With DECLRMM on, a wide
 character the right margin cuts in two (head on the right margin, continuation
 just outside) is cleared whole before the shift, including its half outside the
-margin, and so is one the left margin cuts, including its half left of the
-margin.
+margin, and so is one the left margin cuts when the cursor is on its
+continuation, including its half left of the margin (a cursor further right
+leaves that character alone).
 '''
 example = 'printf "\e[2@"'
 internal_notes = '''

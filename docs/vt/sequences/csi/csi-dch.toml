@@ -12,7 +12,9 @@ the left and right margins. Exactly Ps columns are removed from the cursor. The
 wide character the cursor is inside, and one the deleted range ends inside, are
 cleared whole rather than left half drawn; a wide character the right margin
 would cut in two is cleared too, including its half outside the margin, and so
-is one the left margin cuts, including its half left of the margin.
+is one the left margin cuts when the cursor is on its continuation, including
+its half left of the margin (a cursor further right leaves that character
+alone).
 '''
 example = 'printf "\e[2P"'
 internal_notes = '''
