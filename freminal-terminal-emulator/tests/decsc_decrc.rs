@@ -12,6 +12,7 @@
 //! cursor at home had been saved.  Everything is driven through raw bytes,
 //! exactly as the PTY thread does.
 
+use freminal_buffer::buffer::WrapState;
 use freminal_buffer::cell::Cell;
 use freminal_common::buffer_states::{
     fonts::FontWeight, format_tag::FormatTag, modes::decom::Decom,
@@ -269,6 +270,7 @@ fn decrc_after_a_narrowing_resize_keeps_pending_wrap_on_the_reflowed_cell() {
     let row = pos(&h).1;
     assert_eq!(text_at(&h, 4, row), "j");
     assert_eq!(pos(&h).0, 4, "pending wrap at the new right edge");
+    assert_eq!(h.buffer().wrap_state(), WrapState::Pending);
 
     feed(&mut h, "K");
     assert_eq!(pos(&h).1, row + 1, "the print wrapped");

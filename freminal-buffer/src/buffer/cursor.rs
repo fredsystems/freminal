@@ -468,6 +468,32 @@ impl Buffer {
         self.debug_assert_invariants();
     }
 
+    /// The column a cursor forward (CUF) by `dx` lands on (xterm
+    /// `CursorForward`): it stops at the right margin under `DECLRMM`, unless
+    /// the cursor is already right of it, when at the last screen column;
+    /// otherwise at the last column of the cursor's line, which is half as far
+    /// on a double-width row. The row is only looked up when the move goes past
+    /// the halved last column, the one case where its width can matter.
+    fn cursor_forward_target(&self, dx: i32) -> usize {
+        let x = self.cursor.pos.x;
+        let last_col = self.width.saturating_sub(1);
+        if self.declrmm_enabled == Declrmm::Enabled {
+            let limit = if x > self.scroll_region_right {
+                last_col
+            } else {
+                self.scroll_region_right
+            };
+            return clamped_offset(x, dx, 0, limit);
+        }
+        let target = clamped_offset(x, dx, 0, last_col);
+        let half = last_col / 2;
+        if target > half && self.row_is_double_width(self.cursor.pos.y) {
+            half
+        } else {
+            target
+        }
+    }
+
     /// Move cursor relatively (CUU, CUD, CUF, CUB)
     /// Move the cursor by a relative offset `(dx, dy)` in screen coordinates.
     ///
@@ -476,7 +502,10 @@ impl Buffer {
     pub fn move_cursor_relative(&mut self, dx: i32, dy: i32) {
         // When DECLRMM is active and moving horizontally, clamp to the
         // left/right margins if the cursor is currently within the margin zone.
-        let new_x = if self.declrmm_enabled == Declrmm::Enabled && dx != 0 {
+        let new_x = if dx > 0 {
+            // CUF follows xterm's `CursorForward`.
+            self.cursor_forward_target(dx)
+        } else if self.declrmm_enabled == Declrmm::Enabled && dx != 0 {
             let cx = self.cursor.pos.x;
             if cx >= self.scroll_region_left && cx <= self.scroll_region_right {
                 // Cursor is inside the margin zone: clamp to [left, right].

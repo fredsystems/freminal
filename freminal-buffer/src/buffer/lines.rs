@@ -14,8 +14,8 @@
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
     modes::{
-        decawm::Decawm, declrmm::Declrmm, lnm::Lnm, reverse_wrap_around::ReverseWrapAround,
-        xt_rev_wrap2::XtRevWrap2,
+        decawm::Decawm, declrmm::Declrmm, decom::Decom, lnm::Lnm,
+        reverse_wrap_around::ReverseWrapAround, xt_rev_wrap2::XtRevWrap2,
     },
 };
 
@@ -382,8 +382,7 @@ impl Buffer {
             BufferType::Primary => {
                 // LNM: CR implied
                 if self.lnm_enabled == Lnm::NewLine {
-                    self.cursor.pos.x = 0;
-                    self.settle_wrap();
+                    self.handle_cr();
                 }
 
                 let sy = self.cursor_screen_y();
@@ -500,8 +499,7 @@ impl Buffer {
 
             BufferType::Alternate => {
                 if self.lnm_enabled == Lnm::NewLine {
-                    self.cursor.pos.x = 0;
-                    self.settle_wrap();
+                    self.handle_cr();
                 }
 
                 let y = self.cursor.pos.y;
@@ -535,9 +533,14 @@ impl Buffer {
         }
     }
 
-    /// Handle ANSI CR (carriage return) — move cursor to column 0.
+    /// Handle ANSI CR (carriage return): move the cursor to column 0, or to
+    /// the left margin when origin mode is on (xterm `CarriageReturn`; the left
+    /// margin is column 0 unless `DECLRMM` is set).
     pub const fn handle_cr(&mut self) {
-        self.cursor.pos.x = 0;
+        self.cursor.pos.x = match (self.decom_enabled, self.declrmm_enabled) {
+            (Decom::OriginMode, Declrmm::Enabled) => self.scroll_region_left,
+            _ => 0,
+        };
         self.settle_wrap();
     }
 

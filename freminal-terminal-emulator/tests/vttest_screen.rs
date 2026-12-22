@@ -24,6 +24,7 @@
 
 mod vttest_common;
 
+use freminal_buffer::buffer::WrapState;
 use freminal_common::buffer_states::{
     cursor::ReverseVideo,
     fonts::{BlinkState, FontDecorations, FontWeight},
@@ -310,6 +311,7 @@ fn decawm_off_overwrites_last_column_at_right_margin() {
     h.assert_row(0, &format!("{}Z", "A".repeat(79)));
     // The cursor stays on the last column with a pending wrap.
     h.assert_cursor_pos(79, 0);
+    assert_eq!(h.state.handler.buffer().wrap_state(), WrapState::Pending);
     // Row 1 must remain empty.
     h.assert_row(1, "");
 }

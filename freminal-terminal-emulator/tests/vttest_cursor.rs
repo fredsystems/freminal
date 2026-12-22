@@ -27,6 +27,7 @@
 
 mod vttest_common;
 
+use freminal_buffer::buffer::WrapState;
 use vttest_common::VtTestHelper;
 
 // ─── CUF — Cursor Forward ────────────────────────────────────────────────────
@@ -378,6 +379,7 @@ fn decawm_off_overflow_overwrites_last_column() {
     h.assert_row(0, &format!("{}X", "A".repeat(79)));
     // The cursor stays on the last column with a pending wrap.
     h.assert_cursor_pos(79, 0);
+    assert_eq!(h.state.handler.buffer().wrap_state(), WrapState::Pending);
     // Row 1 must still be empty (no wrap occurred).
     h.assert_row(1, "");
 }

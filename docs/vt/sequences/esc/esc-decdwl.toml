@@ -10,10 +10,13 @@ or half-width span) is discarded: not written, the cursor does not move,
 and there is no wrap, matching kitty and xterm. The auto-wrap column is
 halved on a double-width row.
 
-Changing a line's width does not itself clear a pending wrap. On a double-width line the cursor
+Changing a line's width does not itself clear a pending wrap. Printing on a double-width line
 stops at the halved line end, and text runs from a cursor right of the halved right margin to the
 halved last column before it wraps, as in xterm; a wrap from a column outside the left and right
-margins moves down without scrolling.
+margins moves down without scrolling. Cursor forward stops at the halved last column too, but
+cursor addressing (`CUP`, `CHA`) still names the unhalved columns, so the cursor can be put on a
+column past the halved line end. Text printed there has no room and is dropped without wrapping;
+only a pending wrap wraps.
 '''
 internal_notes = '''
 `standard.rs:211` dispatches to `TerminalOutput::DoubleWidthLine`;
@@ -21,6 +24,11 @@ internal_notes = '''
 applies 2x x-scale (Task 49). The discard-on-overflow behaviour is Task
 148.5 (before, it wrapped without progress); `insert_text` checks
 `LineWidth` to halve the wrap column (Task 117, v0.11.1).
+
+Deliberate difference from xterm: `dotext` reads the line's width once per outer pass, so the
+first segment written after a wrap onto a row of a different width uses the row it left. The
+buffer uses the landing row's own limits for that segment, so text that wraps from a single-width
+row onto a double-width one (or back) is cut at the width of the row it is written on.
 
 xterm `dotext` (`charproc.c`): `real_rmargin = rmargin / 2`, `last_col = max_col / 2`,
 `right = cur_col > real_rmargin ? last_col : real_rmargin`; the scroll test (`xtermIndex`) uses

@@ -58,9 +58,7 @@ enum Start {
 /// The cursor sits where the state says it does: the checks the buffer runs
 /// after each of its own operations.
 fn assert_consistent(buf: &Buffer) {
-    #[cfg(debug_assertions)]
-    buf.debug_assert_wrap_state();
-    let _ = buf;
+    buf.debug_assert_invariants();
 }
 
 /// The cursor holds a pending wrap on column `x` of row `y`.

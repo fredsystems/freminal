@@ -1981,6 +1981,9 @@ impl Buffer {
 
         let display_cols = usize::value_from(size.cols).unwrap_or(usize::MAX);
         let display_rows = usize::value_from(size.rows).unwrap_or(usize::MAX);
+        // Where the cursor was, wrap state included, for a placement that does
+        // not move it.
+        let cursor_before = (self.cursor.pos.x, self.wrap_state);
         // A cursor holding a pending wrap has no column left on its line.
         let start_col = self.next_write_column();
 
@@ -2072,7 +2075,12 @@ impl Buffer {
             }
             PlacementCursor::BelowImage | PlacementCursor::Unmoved => {}
             PlacementCursor::RestoreAfterPlacing => {
+                // The row follows the placement's origin (placement may have
+                // scrolled it); the column and the wrap state are exactly what
+                // they were, so a pending wrap and an inner pending column
+                // stay as they were.
                 self.restore_cursor_to_cell(origin_row, start_col);
+                (self.cursor.pos.x, self.wrap_state) = cursor_before;
             }
         }
 

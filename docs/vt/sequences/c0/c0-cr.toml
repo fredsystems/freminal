@@ -6,12 +6,15 @@ status = "done"
 summary = "Moves the cursor to column 0."
 description = '''
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
-first.
+first. With origin mode on, the cursor goes to the left margin instead (column 0 unless DECLRMM
+is on). A new line (`NEL`) and a line feed in new-line mode return the carriage the same way.
 '''
 concepts = ["c0-in-sequences"]
 
 internal_notes = '''
-xterm `CarriageReturn` (`cursor.c`) calls `ResetWrap`.
+xterm `CarriageReturn` (`cursor.c`) calls `ResetWrap`; `if (xw->flags & ORIGIN) col = left`,
+where `left` is `ScrnLeftMargin`, the left margin only under DECLRMM. Without origin mode it
+goes to column 0 (the `margin_opts` resource, off by default, is not implemented).
 '''
 
 [[reference]]

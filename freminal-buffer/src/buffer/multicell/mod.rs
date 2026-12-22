@@ -45,9 +45,7 @@ use crate::{
     row::{BlockContact, Row, RowBlocks, RowJoin, RowOrigin},
 };
 
-use super::{
-    Buffer, WrapLanding, WrapState, drawn_over_last_columns, images::IndexDirection, text_col_span,
-};
+use super::{Buffer, WrapLanding, drawn_over_last_columns, images::IndexDirection, text_col_span};
 
 /// One block of a text sizing sequence, before it has a position: its text and
 /// its width in cells (before scaling).
@@ -323,11 +321,11 @@ impl Buffer {
         let (wrap_col, wrap_start_col) = self.line_bounds(on_double_width, *line_col);
         let limit = wrap_col.min(self.width);
         // A cursor holding a pending wrap starts the block at the line's end,
-        // where it wraps.
-        let mut col = match self.wrap_state {
-            WrapState::Pending => limit.max(self.cursor.pos.x + 1),
-            WrapState::Settled => self.cursor.pos.x,
-        };
+        // where it wraps; with DECAWM off it starts at the cursor.
+        let mut col = self.first_insert_column(row_idx);
+        if self.has_no_room_at_cursor(row_idx) {
+            return None;
+        }
         if columns > self.fresh_span_of(wrap_col, wrap_start_col) {
             return None;
         }
@@ -339,23 +337,25 @@ impl Buffer {
             } else {
                 // Wrap only if the block fits the row the wrap lands on, so a
                 // block no row can hold adds no blank line.
-                let landing_span = self.landing_row_span_for_wrap(row_idx, wrap_col);
+                let source_col = self.wrap_source_column(wrap_col);
+                let landing_span = self.landing_row_span_for_wrap(row_idx, source_col);
                 if columns > landing_span {
                     self.wrap_onto_a_line_with_no_room(
                         row_idx,
                         wrap_start_col,
-                        wrap_col,
+                        source_col,
                         landing_span,
                     );
                     return None;
                 }
                 if rows > 1
-                    && let WrapLanding::Existing(landing) = self.wrap_landing_row(row_idx, wrap_col)
+                    && let WrapLanding::Existing(landing) =
+                        self.wrap_landing_row(row_idx, source_col)
                     && self.row_is_double_width(landing)
                 {
                     return None;
                 }
-                row_idx = self.advance_row_for_wrap(row_idx, wrap_start_col, wrap_col);
+                row_idx = self.advance_row_for_wrap(row_idx, wrap_start_col, source_col);
                 col = wrap_start_col;
                 *line_col = wrap_start_col;
             }
@@ -1246,6 +1246,8 @@ mod tests {
         text_sizing::{ExplicitWidth, FractionalScale, TextScale},
         unicode_cells::Attach,
     };
+
+    use crate::buffer::WrapState;
 
     use super::*;
     use crate::{buffer::AttachOutcome, cell::Cell, compact_row::CompactRow};

@@ -223,6 +223,8 @@ impl Buffer {
             self.clip_rows_to_width(new_width);
         }
 
+        self.move_cursor_past_pending_wrap();
+
         // Always clamp cursor after size change
         self.clamp_cursor_after_resize();
 
@@ -314,6 +316,10 @@ impl Buffer {
         for (row, entry) in rows.iter_mut().zip(cache.iter_mut()) {
             row.set_max_width(new_width);
             row.truncate_cells_to_width(new_width);
+            // A wrap recorded at a column the screen no longer has is stale.
+            if row.wrap_column().is_some_and(|col| col >= new_width) {
+                row.clear_wrap_column();
+            }
             row.dirty = true;
             *entry = None;
         }
@@ -875,6 +881,8 @@ impl Buffer {
         } else if self.cursor.pos.x >= self.width {
             self.cursor.pos.x = self.width.saturating_sub(1);
         }
+        // The cursor is on the column after the last cell it wrote, settled.
+        self.settle_wrap();
 
         // 5) Translate every stored row number. Reflow changed the row boundaries, so command blocks and
         //    prompt rows would otherwise point at the wrong rows (or, now that
@@ -1307,6 +1315,15 @@ impl Buffer {
         }
     }
 
+    /// For a resize that does not reflow (the alternate screen, or a change of
+    /// height only): a cursor holding a pending wrap goes to the column after
+    /// the last cell it wrote, as the reflow does. The clamp that follows keeps
+    /// it on the screen and settles the wrap. A reflow has already settled the
+    /// wrap, so for it this does nothing.
+    const fn move_cursor_past_pending_wrap(&mut self) {
+        self.cursor.pos.x = self.next_write_column();
+    }
+
     pub(in crate::buffer) const fn clamp_cursor_after_resize(&mut self) {
         // Clamp Y
         if self.cursor.pos.y >= self.rows.len() {
@@ -1562,6 +1579,12 @@ impl Buffer {
             return;
         }
 
+        // An entry that clears does so through xterm's `ClearScreen`, which
+        // resets the wrap flag; one that keeps the contents leaves it.
+        if contents == AlternateContents::Clear {
+            self.settle_wrap();
+        }
+
         let screen_y = self.cursor_screen_pos().y;
 
         let parked = self.parked_alternate.take();
@@ -1686,6 +1709,8 @@ impl Buffer {
             return;
         }
 
+        // xterm's `ClearScreen` resets the wrap flag.
+        self.settle_wrap();
         let blank_tag = self.erase_tag();
         self.rows = Self::blank_alternate_store(
             self.rows.next_number(),

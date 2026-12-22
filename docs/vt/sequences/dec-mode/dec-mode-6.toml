@@ -6,7 +6,8 @@ syntax = "CSI ? 6 h"
 status = "done"
 summary = "Makes cursor addressing relative to the scroll margins instead of the whole screen."
 description = '''
-Setting or resetting origin mode homes the cursor, which clears a pending wrap.
+Setting or resetting origin mode homes the cursor, which clears a pending wrap. With origin mode
+on, a carriage return goes to the left margin.
 '''
 internal_notes = """
 Mode stored and applied; CUP/HVP/CHA/HPA are relative to the top margin and, with DECLRMM on,

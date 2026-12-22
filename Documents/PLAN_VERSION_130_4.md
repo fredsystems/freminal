@@ -703,6 +703,17 @@ HT passes the right margin (175.C11). DECRC restores only while the column is th
   `… PQRSZ`. The saved cursor keeps its existing resize rule (`settle_saved_cursor`).
 - **R194.7 (Q194.7):** (a), the wrap column in `Row`'s padding; stop if `size_of::<Row>()` or
   `size_of::<Cell>()` would grow.
+- **R194.8 (maintainer, 2026-12-22): accepted exception to the +5% gate on
+  `bench_move_cursor_relative`.** The CUF clamp of xterm's `CursorForward` (`LineMaxCol`, halved
+  on a double-width row; 194.10 item D) needs the cursor row's line width, a row-store lookup of
+  about 13 instructions per forward move. Measured without a shortcut: timed 29.87 → 32.68 µs
+  (+9.41%, five interleaved rounds), callgrind `moves` +5.50% against `base-a7f8`; without the
+  halving `moves` was 0.5% below the 213 tip, so the lookup is the whole cost. Ruling: accept it,
+  and skip the lookup when the target column is at or below the halved last column (exact: the
+  clamp cannot change such a target). The benchmark is not changed; its moves land on column 41
+  of 80, past the half, so it still pays. With the shortcut: timed 29.88 → 31.85 µs (+6.58%),
+  callgrind `moves` +6.88% (one more compare on its path). Stop again if the timed figure passes
+  +9.4% or anything else passes +5%.
 
 **How kitty was established.** kitty 0.51.1 was run headless: `kitty +runpy` building
 `kitty.fast_data_types.Screen` (4 lines, 10 columns) and feeding bytes through its own parser
@@ -1009,6 +1020,29 @@ reverse-wrap operations this task changed: 194.C2. `vt check`, `changelog check`
 Spec-conformance review against xterm's sources and the list; adversarial review; every
 finding fixed or a numbered cleanup entry; the activation brief's full gates.
 
+#### 194.10 — Review fixes
+
+**Done (2026-12-22).** From the two 194.9 reviews (spec R1–R13, adversarial R1–R11):
+`?1049h` and `?1047l` clear a pending wrap (`ClearScreen` calls `ResetWrap`; `?1049h` saves
+first, so `?1049l` restores it), `?47`/`?1047h`/`?47l` keep it; with DECAWM off a pending wrap on
+an inner column writes at the cursor (`dotext` without `WrapLine`), for text and blocks; a
+settled cursor at or past its line's end has no room and drops the text without wrapping
+(`width_available <= 0`); CUF follows `CursorForward` (right margin under DECLRMM unless right
+of it, else `LineMaxCol`, halved on a double-width row; R194.8); CR, NEL and LNM's CR go to the
+left margin under DECOM with DECLRMM (194.C3); the wrap's source column is the cursor's while a
+wrap is pending, for the scroll test and the row record; `advance_row_for_wrap` returns the row
+the line wrapped off (`WrappedOff`), so the stay-on-row branches record nothing; a record at or
+past the width is ignored and cleared by the clip; an alternate-screen resize settles a pending
+wrap after the last cell, as the primary does (kitty, run headless, does the same for a
+height-only resize on both screens); iTerm2 `doNotMoveCursor` restores the column and wrap state
+exactly. Entries for `?47`/`?1047`/`?1049`, CUF, CUP, CR, DECOM, DECAWM and DECDWL (with the
+deliberate per-row difference from `dotext`) and the changelog updated; converted asserts carry
+the wrap state again; the dead wrap-state debug assert and stale comments removed. 26 tests in
+`pending_wrap_xterm.rs` and `wrap_state_xterm_tests.rs` plus three CUF boundary guards for the
+shortcut, each behaviour test failing first; no vttest golden changed. Spec R6 (CUB `n − 2`) was
+ruled in 175.C8; spec R13 is 194.C4. Callgrind against the 213 tip: `moves` +6.88% (R194.8),
+`tabs` +1.79%, `pend_moves` +1.45%, text and erase modes within +1.3%.
+
 ### Cleanup entries (Task 194)
 
 Carried in: 175.C10–C14 (194.4, 194.5), 104.C26 (cases 1 and 2: 194.4, 194.6), 195.C9 (194.4),
@@ -1045,6 +1079,35 @@ Carried in: 175.C10–C14 (194.4, 194.5), 104.C26 (cases 1 and 2: 194.4, 194.6),
     `byte % 31` above 30 now decodes differently: coverage only). Two seeds. The cursor oracle
     is now `x < width` (it allowed one column past the edge, the old encoding). 60 s smoke:
     108,697 runs, cov 10374, no finding.
+
+- **194.C3 — CR under origin mode goes to column 0.**
+  - **Surface:** 194.9 spec review (R7). xterm's `CarriageReturn` (`cursor.c`) sends the
+    cursor to the left margin when DECOM is set (`if (xw->flags & ORIGIN) col = left`);
+    freminal always goes to column 0. Predates this task.
+  - **Impact:** with DECLRMM margins and DECOM, text after CR (and NEL, LNM's implied CR)
+    starts left of the margin, and CPR reports a column outside the origin region.
+  - **Scope of fix:** the buffer's carriage return and every caller of it.
+  - **Approach:** use the left margin under DECOM, as `CarriageReturn` does.
+  - **Verification:** `\e[?69h\e[3;6s\e[?6h\e[1;1Habcd\rX` puts `X` on column 3 (1-based), a
+    test that fails first; NEL and LNM checked.
+  - **Status:** scheduled in this task, the review-fix round after 194.9's reviews.
+- **194.C4 — an image placed at a pending wrap gets no columns.**
+  - **Surface:** 194.9 spec review (R13). `images.rs` starts a placement at
+    `next_write_column()`, so at a pending wrap the image starts one column past the line and
+    is cut to nothing. xterm's sixel starts at `cur_col`, the last column. Unchanged by this
+    task (the old encoding put the cursor at `width`, with the same result).
+  - **Impact:** an inline image (iTerm2, kitty graphics) sent right after a full line is not
+    shown where xterm would show its first column.
+  - **Scope of fix:** the placement start column in `freminal-buffer/src/buffer/images.rs`;
+    kitty's behaviour decides for kitty graphics (headless probe), xterm's for sixel and iTerm2.
+  - **Approach:** probe kitty headless (`a=T` after a full line), then start at the cursor's
+    column or keep today's start, per the probe.
+  - **Verification:** the probe; the existing placement tests.
+  - **Status:** ruled no change (2026-12-22). kitty, run headless (10 columns, `abcdefghij`,
+    then `a=T` with a two-cell image), places the image with its left edge on column 11
+    (1-based), one past the line, as freminal does; from column 10 (1-based) it starts there.
+    freminal implements no sixel, the case xterm governs, and iTerm2's own behaviour cannot be
+    run here, so freminal keeps kitty's origin for both protocols.
 
 ### Cross-lane notes (Task 194)
 

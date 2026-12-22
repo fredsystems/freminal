@@ -558,25 +558,6 @@ impl Buffer {
         self.command_blocks.generation()
     }
 
-    /// A cursor holding a pending wrap is on a column of the screen: the
-    /// column of the last cell written, never one past it.
-    ///
-    /// The column is not compared with the line's last column: DECRC restores
-    /// the saved state unconditionally, so a pending wrap can sit on a column
-    /// that margins or the width have since made an inner one.
-    #[cfg(debug_assertions)]
-    pub(in crate::buffer) fn debug_assert_wrap_state(&self) {
-        if self.wrap_state == WrapState::Pending {
-            debug_assert!(
-                self.cursor.pos.x < self.width,
-                "pending wrap at column {} of row {} with width {}",
-                self.cursor.pos.x,
-                self.cursor.pos.y,
-                self.width
-            );
-        }
-    }
-
     /// Internal consistency checks for debug builds.
     ///
     /// This is called from most mutating entry points, including every line
@@ -616,7 +597,6 @@ impl Buffer {
                 self.cursor.pos.x,
                 self.width
             );
-            self.debug_assert_wrap_state();
         }
 
         self.debug_assert_parked_screens();

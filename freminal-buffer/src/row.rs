@@ -3,11 +3,9 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use std::num::NonZeroU16;
+use std::{cell::OnceCell, num::NonZeroU16, ops::Range};
 
 use conv2::ValueFrom;
-use std::cell::OnceCell;
-use std::ops::Range;
 
 use freminal_common::buffer_states::{
     cell_width::{CellWidth, WidthSource},

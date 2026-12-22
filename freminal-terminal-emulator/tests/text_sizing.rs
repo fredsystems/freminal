@@ -11,6 +11,7 @@
 //! the overwrite rules 2 and 3, the cursor advance and the CPR probe.
 
 use crossbeam_channel::Receiver;
+use freminal_buffer::buffer::WrapState;
 use freminal_buffer::cell::Cell;
 use freminal_buffer::row::RowOrigin;
 use freminal_common::buffer_states::cell_width::WidthSource;
@@ -800,6 +801,7 @@ fn without_autowrap_a_block_backs_up_so_it_ends_at_the_right_margin() {
     assert_eq!(block_at(&state, 0, 3), Some((0, 3)));
     assert_eq!(block_at(&state, 0, 5), Some((2, 3)));
     assert_eq!(cursor(&state), (5, 0));
+    assert_eq!(state.handler.buffer().wrap_state(), WrapState::Pending);
     assert_eq!(block_cell_count(&state, 1), 0, "nothing wrapped");
 }
 

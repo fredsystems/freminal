@@ -10,7 +10,8 @@ column Pc is relative to the left margin and clamped to the right margin.
 
 Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
 first. A column just right of a right margin is right of it, so text printed there runs to the
-screen edge before it wraps.
+screen edge before it wraps. The column is not halved on a double-width line: a column past the
+halved line end holds the cursor, and text printed there is dropped.
 '''
 example = 'printf "\e[5;10H"'
 internal_notes = '''
@@ -20,7 +21,7 @@ right margin)". Shares a handler with HVP (`CSI Pl ; Pc f`); see that entry.
 `csi_commands/cup.rs`.
 
 xterm `CursorSet` (`cursor.c`) calls `ResetWrap`. The cursor is never stored past the last column
-of its line; a pending wrap is the separate `WrapState` on `Buffer`. Printing from the column
+of the screen; a pending wrap is the separate `WrapState` on `Buffer`. Printing from the column
 after the right margin follows `dotext` (`charproc.c`): `right = cur_col > rmargin ? last_col :
 rmargin`.
 '''
