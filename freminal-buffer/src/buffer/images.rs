@@ -1303,6 +1303,27 @@ impl Buffer {
         }
     }
 
+    /// Whether a splice at row number `at` leaves every placement as it is,
+    /// so that [`Self::remap_placements`] would change nothing.
+    ///
+    /// A placement is followed through the first row it still shows, so one
+    /// whose first shown row lies above `at` (or in the other screen's
+    /// numbers) does not move whatever lies below. A relative placement has no
+    /// origin of its own. A placement whose clip covers all of its rows is
+    /// lost by any remap, so it answers `false`. Reads the placements without
+    /// allocating; the store holds at most a few thousand, and none on most
+    /// screens.
+    pub(in crate::buffer) fn splice_leaves_placements(&self, at: RowNumber) -> bool {
+        self.placements.iter().all(|placement| {
+            match (first_covered_row(placement), last_covered_row(placement)) {
+                (Some(first), Some(last)) => {
+                    first <= last && (first.is_alternate() != at.is_alternate() || first < at)
+                }
+                _ => true,
+            }
+        })
+    }
+
     /// Move the placements for a scroll of the text up by `n` rows (LF or IND
     /// at the bottom margin, SU). Call once per scroll, after the cells moved.
     pub(in crate::buffer) fn scroll_placements_up(&mut self, n: usize) {

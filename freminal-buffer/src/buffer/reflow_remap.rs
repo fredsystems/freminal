@@ -495,12 +495,8 @@ impl ReflowRemap {
     /// A remap of `removed` rows taken out of the store at row number `at`
     /// and `inserted` rows put in their place. `old_end` is the store's next
     /// row number before the splice.
-    pub(in crate::buffer) fn splice(
-        at: RowNumber,
-        removed: usize,
-        inserted: usize,
-        old_end: RowNumber,
-    ) -> Self {
+    #[must_use]
+    pub fn splice(at: RowNumber, removed: usize, inserted: usize, old_end: RowNumber) -> Self {
         Self {
             stages: vec![RemapStage::Splice(SpliceStage {
                 at,
@@ -523,9 +519,15 @@ impl ReflowRemap {
                 .all(|stage| matches!(stage, RemapStage::Splice(_)))
     }
 
-    /// Append `later`'s stages, to run after this remap's. A splice that
-    /// composes with the stage before it into one splice is merged into it.
-    pub(in crate::buffer) fn chain(&mut self, later: Self) {
+    /// Append `later`'s stages, to run after this remap's, so the result
+    /// translates a row number through this remap and then through `later`.
+    ///
+    /// A splice that composes with the stage before it into one splice is
+    /// merged into it, so chaining a run of single-line scrolls does not grow
+    /// the remap. Splices that do not compose (an insert followed by a
+    /// remove, say) each add a stage: see [`Self::stage_count_after_chain`] to
+    /// learn the size before committing to a chain.
+    pub fn chain(&mut self, later: Self) {
         for stage in later.stages {
             if let (Some(RemapStage::Splice(previous)), RemapStage::Splice(next)) =
                 (self.stages.last_mut(), &stage)
@@ -538,15 +540,6 @@ impl ReflowRemap {
         }
     }
 
-    /// Append `later` to this remap, so the result translates a row number
-    /// through this remap and then through `later`.
-    ///
-    /// A splice that composes with the stage before it into one splice is
-    /// merged into it, so chaining many splices does not grow the remap.
-    pub fn append(&mut self, later: Self) {
-        self.chain(later);
-    }
-
     /// Append `later`'s stages without merging: the reference the merge is
     /// checked against.
     #[cfg(test)]
@@ -554,10 +547,37 @@ impl ReflowRemap {
         self.stages.extend(later.stages);
     }
 
-    /// Number of stages, to observe whether a chain merged.
-    #[cfg(test)]
-    const fn stage_count(&self) -> usize {
+    /// Number of stages: the work a consumer does per anchor to translate it
+    /// through this remap, and the memory the remap holds.
+    #[must_use]
+    pub const fn stage_count(&self) -> usize {
         self.stages.len()
+    }
+
+    /// The number of stages [`Self::chain`] with `later` would leave,
+    /// computed without changing or copying either remap. Follows the same
+    /// merging rule as `chain`, so it is exact.
+    #[must_use]
+    pub fn stage_count_after_chain(&self, later: &Self) -> usize {
+        let mut count = self.stages.len();
+        let mut previous = match self.stages.last() {
+            Some(RemapStage::Splice(splice)) => Some(*splice),
+            _ => None,
+        };
+        for stage in &later.stages {
+            if let (Some(before), RemapStage::Splice(next)) = (previous, stage)
+                && let Some(merged) = before.merged_with(next)
+            {
+                previous = Some(merged);
+                continue;
+            }
+            count = count.saturating_add(1);
+            previous = match stage {
+                RemapStage::Splice(splice) => Some(*splice),
+                RemapStage::Reflow(_) | RemapStage::Cut(_) => None,
+            };
+        }
+        count
     }
 
     /// Translate a "start" row reference (anchored to the first cell of the

@@ -21,7 +21,7 @@ use freminal_common::buffer_states::{
 
 use crate::row::{Row, RowBlocks, RowJoin, RowOrigin};
 
-use super::command_block_log::CommandBlockLog;
+use super::command_block_log::{BlockRemap, CommandBlockLog};
 use super::cursor::SavedCursorPin;
 use super::multicell::{PlacedBlockCell, ScreenLimit, erase_unsound_blocks, placed_block_cells};
 use super::reflow_remap::{OldRowMeta, ReflowRemap};
@@ -953,6 +953,67 @@ impl Buffer {
         self.chain_pending_remap(remap);
     }
 
+    /// Record a splice -- `removed` rows taken out of the primary rows at row
+    /// number `at` and `inserted` put in their place, with `old_end` the next
+    /// row number before the splice -- exactly as
+    /// `record_reflow_remap(ReflowRemap::splice(..))` would, but touching only
+    /// what the splice can reach.
+    ///
+    /// A splice leaves every row number below `at` alone, and this runs on
+    /// every line feed at the bottom of a region that adjoins the scrollback,
+    /// so its cost must not grow with the history:
+    ///
+    /// - Prompt marks are kept ascending ([`Self::mark_prompt_row`]), so the
+    ///   ones from `at` on are a suffix found by binary search.
+    /// - Command blocks keep a running maximum of the rows they name
+    ///   ([`CommandBlockLog::remap_rows_from`]), which finds the first block
+    ///   that can reach `at` the same way.
+    /// - Placements are read without allocating, and are only remapped when
+    ///   one can be affected.
+    pub(in crate::buffer) fn record_splice_remap(
+        &mut self,
+        at: RowNumber,
+        removed: usize,
+        inserted: usize,
+        old_end: RowNumber,
+    ) {
+        let remap = ReflowRemap::splice(at, removed, inserted, old_end);
+
+        // A mark below `at` maps to itself, so only the suffix is visited.
+        // The survivors are compacted in place; they stay ascending because
+        // the map is monotone.
+        let first = self.prompt_rows.partition_point(|&row| row < at);
+        let mut write = first;
+        for read in first..self.prompt_rows.len() {
+            if let Some(mapped) = remap.map_start(self.prompt_rows[read]) {
+                self.prompt_rows[write] = mapped;
+                write += 1;
+            }
+        }
+        self.prompt_rows.truncate(write);
+
+        self.command_blocks.remap_rows_from(at, |block| {
+            let Some(new_prompt) = remap.map_start(block.prompt_start_row) else {
+                return BlockRemap::Drop;
+            };
+            block.prompt_start_row = new_prompt;
+            block.command_start_row = block
+                .command_start_row
+                .and_then(|row| remap.map_start_clamped(row));
+            block.output_start_row = block
+                .output_start_row
+                .and_then(|row| remap.map_start_clamped(row));
+            block.end_row = block.end_row.and_then(|row| remap.map_end(row));
+            BlockRemap::Keep
+        });
+
+        if !self.splice_leaves_placements(at) {
+            self.remap_placements(&remap);
+        }
+
+        self.chain_pending_remap(remap);
+    }
+
     /// Remember `remap` for [`Self::take_reflow_remap`], after any already
     /// pending: each stage translates the output of the one before.
     fn chain_pending_remap(&mut self, remap: ReflowRemap) {
@@ -962,18 +1023,22 @@ impl Buffer {
         }
     }
 
-    /// Take the translation produced by every reflow, and every drop of blank
-    /// rows from the bottom of the primary screen, since the last call, or
-    /// `None` if there was none.
+    /// Take the translation produced by every reflow, every drop of blank
+    /// rows from the bottom of the primary screen, and every splice (rows
+    /// removed from or inserted into the middle of the primary rows, by a
+    /// scroll that saves its top lines into the scrollback or by an unscroll)
+    /// since the last call, or `None` if there was none.
     ///
     /// The buffer applies the remap to the row numbers it owns itself (prompt
     /// marks, command blocks, placements). A consumer that keeps row numbers
     /// elsewhere -- the emulator's reflow log, and through it the GUI's
-    /// anchors -- calls this after any operation that may resize (a resize,
-    /// DECCOLM) and translates its own numbers with [`ReflowRemap::map_start`]
-    /// or [`ReflowRemap::follow_cell`]. A number the remap cannot translate
-    /// names a row that is gone: evicted, or dropped from the bottom, whose
-    /// number the next row written takes.
+    /// anchors -- calls this once per batch of input, after the batch has been
+    /// applied (not per operation: a batch of line feeds in such a region
+    /// chains into one remap), and translates its own numbers with
+    /// [`ReflowRemap::map_start`] or [`ReflowRemap::follow_cell`]. A number the
+    /// remap cannot translate names a row that is gone: evicted, removed by a
+    /// splice, or dropped from the bottom, whose number the next row written
+    /// takes.
     pub const fn take_reflow_remap(&mut self) -> Option<ReflowRemap> {
         self.pending_reflow_remap.take()
     }

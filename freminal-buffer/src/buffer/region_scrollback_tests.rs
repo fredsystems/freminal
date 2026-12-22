@@ -486,6 +486,110 @@ fn the_scrollback_limit_holds_under_su_and_line_feeds() {
     assert_eq!(buf.cursor_screen_y(), HEIGHT - 2);
 }
 
+#[test]
+fn the_scrollback_limit_holds_under_autowrap_scrolls() {
+    let mut buf = Buffer::new(WIDTH, HEIGHT).with_scrollback_limit(6);
+    for i in 0..10 {
+        line(&mut buf, &format!("line {i:02}"));
+    }
+    buf.set_cursor_pos(Some(0), Some(HEIGHT - 1));
+    buf.insert_text(&text("STATUS"));
+    buf.set_scroll_region(1, HEIGHT - 1);
+    at_region_bottom(&mut buf);
+    let base = buf.row_base();
+
+    // Eight rows of text written on the region's bottom row: every row after
+    // the first wraps, and every wrap scrolls the region and saves its top.
+    buf.insert_text(&text(&"x".repeat(WIDTH * 8)));
+
+    assert_eq!(
+        buf.rows().len(),
+        HEIGHT + 6,
+        "the scrollback never grows past its limit"
+    );
+    assert!(buf.row_base() > base, "the oldest rows were evicted");
+    assert_eq!(row_text(&buf, buf.rows().len() - 1), "STATUS");
+    assert_eq!(buf.cursor_screen_y(), HEIGHT - 2);
+}
+
+#[test]
+fn ri_sd_il_and_dl_at_the_top_of_a_scrollback_region_save_nothing() {
+    for name in ["RI", "SD", "IL", "DL"] {
+        let mut buf = with_status_line();
+        buf.set_cursor_pos(Some(0), Some(0));
+        let window = buf.rows().len() - HEIGHT;
+        let scrollback_before = all_text(&buf)[..window].to_vec();
+        let len = buf.rows().len();
+
+        match name {
+            "RI" => buf.handle_ri(),
+            "SD" => buf.scroll_region_down_n(1),
+            "IL" => buf.insert_lines(1),
+            _ => buf.delete_lines(1),
+        }
+
+        assert_eq!(buf.rows().len(), len, "{name} adds no row");
+        assert_eq!(
+            all_text(&buf)[..window],
+            scrollback_before,
+            "{name} leaves the scrollback exactly as it was"
+        );
+        assert_eq!(
+            row_text(&buf, buf.rows().len() - 1),
+            "STATUS",
+            "{name} leaves the row below the region"
+        );
+    }
+}
+
+#[test]
+fn a_full_screen_su_keeps_the_rows_cached_merge_and_epochs() {
+    // Every row says the same thing, so a scroll leaves the content at most
+    // window positions as it was, and the epochs must say so.
+    let mut buf = Buffer::new(WIDTH, HEIGHT).with_scrollback_limit(100);
+    for _ in 0..12 {
+        line(&mut buf, "same row");
+    }
+    let _ = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+    let before = buf.visible_row_epochs(0, 0);
+    assert!(buf.merge_cache.is_some(), "setup: a merge is cached");
+
+    buf.scroll_region_up_n(1);
+    assert!(
+        buf.merge_cache.is_some(),
+        "a scroll that only appends rows keeps the cached merge"
+    );
+    let _ = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+    let after = buf.visible_row_epochs(0, 0);
+
+    // Positions 0 to 2 hold "same row" before and after; position 3 held it
+    // and now holds the blank cursor row; position 4 is blank in both.
+    assert_eq!(after[..3], before[..3], "unchanged rows keep their epochs");
+    assert_ne!(
+        after[3], before[3],
+        "the row whose text changed is restamped"
+    );
+    assert_eq!(
+        after[4], before[4],
+        "a blank row that stayed blank keeps it"
+    );
+}
+
+#[test]
+fn a_region_scroll_that_moves_rows_under_their_numbers_drops_the_cached_merge() {
+    let mut buf = with_status_line();
+    let _ = buf.visible_as_tchars_and_tags_extended_arc(0, 0);
+    assert!(buf.merge_cache.is_some(), "setup: a merge is cached");
+
+    at_region_bottom(&mut buf);
+    buf.handle_lf();
+
+    assert!(
+        buf.merge_cache.is_none(),
+        "the status row moved under its number"
+    );
+}
+
 // ----- a fresh buffer holds fewer rows than the screen is tall ------------------------
 
 /// A buffer that has only the rows it was written on, a region above the last

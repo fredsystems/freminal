@@ -134,6 +134,8 @@ mod screen_switch_tests;
 mod scroll;
 #[cfg(test)]
 mod sixel_overwrite_tests;
+#[cfg(test)]
+mod splice_remap_tests;
 mod tabs;
 #[cfg(test)]
 mod unscroll_tests;
@@ -311,6 +313,14 @@ pub struct Buffer {
     ///      cross-check that backstops this case, and
     ///      `incremental_merge_tests` in `flatten.rs` for the regression
     ///      tests exercising it directly.
+    ///    - **Splices** (`splice_below_region`): rows are removed from or
+    ///      inserted into the middle of the store, so the numbers from the
+    ///      splice point on name different content. The cache is dropped
+    ///      unless the splice is a pure append (nothing removed, nothing
+    ///      below the band), which renumbers no row and only moves the
+    ///      window, which the fingerprint sees; keeping the cache there keeps
+    ///      the per-row epochs, so a full-screen scroll does not restamp
+    ///      every row.
     ///
     /// The `_columns` scroll variants (`scroll_slice_up_columns`/
     /// `_down_columns`, used when DECLRMM confines a scroll horizontally)

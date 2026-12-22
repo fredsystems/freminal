@@ -2197,6 +2197,57 @@ fn bench_saving_and_unscroll(group: &mut BenchmarkGroup<'_, WallTime>) {
     }
 }
 
+/// Prompt marks the marked-scrollback line-feed IDs hold.
+const MARKED_HISTORY: usize = 10_000;
+
+/// An 80x24 primary-screen buffer whose scrollback holds `MARKED_HISTORY`
+/// prompt marks, one per line, with the region set to the 1-based `region`
+/// rows when given (the full screen otherwise) and the cursor on the region's
+/// bottom row. Built untimed.
+fn marked_scrollback_buffer(region: Option<(usize, usize)>) -> Buffer {
+    let mut buf = Buffer::new(80, 24).with_scrollback_limit(MARKED_HISTORY * 2);
+    let line = gen_ascii_tchars(20);
+    for _ in 0..(MARKED_HISTORY + 24) {
+        buf.mark_prompt_row();
+        buf.insert_text(&line);
+        buf.handle_cr();
+        buf.handle_lf();
+    }
+    let bottom = match region {
+        Some((top, bottom)) => {
+            buf.set_scroll_region(top, bottom);
+            bottom - 1
+        }
+        None => 23,
+    };
+    buf.set_cursor_pos(Some(0), Some(bottom));
+    buf
+}
+
+/// Line feeds at the bottom of the scroll region with 10,000 prompt marks in
+/// the scrollback. A region that starts on the first row takes the splice
+/// path, which renumbers the rows below the region; the cost of that must not
+/// depend on how many marks lie above it.
+fn bench_marked_scrollback_lf(group: &mut BenchmarkGroup<'_, WallTime>) {
+    for (id, region) in [
+        ("lf_region_1_23_10k_marks", Some((1, 23))),
+        ("lf_full_screen_10k_marks", None),
+    ] {
+        group.bench_function(id, |b| {
+            b.iter_batched(
+                || marked_scrollback_buffer(region),
+                |mut buf| {
+                    for _ in 0..REGION_OPS {
+                        buf.handle_lf();
+                    }
+                    buf
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+}
+
 fn bench_region_scroll(c: &mut Criterion) {
     // Scrolls that stay inside a partial region take the whole-row shift of
     // the region's rows (`scroll_slice_up` / `scroll_slice_down`), not the
@@ -2269,6 +2320,7 @@ fn bench_region_scroll(c: &mut Criterion) {
     });
 
     bench_saving_and_unscroll(&mut group);
+    bench_marked_scrollback_lf(&mut group);
 
     // IL and DL at the region's top row move every row of the region.
     group.bench_function("il", |b| {

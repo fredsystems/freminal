@@ -1696,7 +1696,13 @@ impl TerminalHandler {
     /// that may do either (a resize, DECCOLM): left alone, the remaps of
     /// successive resizes would accumulate in the buffer. Does nothing when
     /// the operation neither reflowed nor dropped rows.
+    ///
     /// Each resize is its own generation, so the entries stay one per resize.
+    /// Scroll splices the buffer had not yet handed over (a resize inside a
+    /// batch, before its end) are part of the same remap, ahead of the
+    /// resize's own stages; that entry is not splice-only, so the log never
+    /// folds it. A remap too large for one entry invalidates the log (see
+    /// [`ReflowLog::push`]).
     fn record_reflow_remap(&mut self) {
         if let Some(remap) = self.buffer.take_reflow_remap() {
             Arc::make_mut(&mut self.reflow_log).push(remap);
@@ -1710,8 +1716,11 @@ impl TerminalHandler {
     /// that starts on the first row). The emulator takes it once after each
     /// batch of output. It is chained onto the newest entry while that entry
     /// has not reached a snapshot, so a batch that scrolled many times costs
-    /// one entry however many lines moved. Does nothing when the buffer has
-    /// no translation pending.
+    /// one entry however many lines moved, as long as the entry stays within
+    /// [`crate::reflow_log::MAX_REFLOW_ENTRY_STAGES`]; past that it starts a
+    /// new generation (or invalidates the log, if this batch alone is past
+    /// it; see [`ReflowLog::record`]). Does nothing when the buffer has no
+    /// translation pending.
     pub(crate) fn record_scroll_reflow_remap(&mut self) {
         if let Some(remap) = self.buffer.take_reflow_remap() {
             Arc::make_mut(&mut self.reflow_log).record(remap);

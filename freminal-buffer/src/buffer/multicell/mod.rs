@@ -477,9 +477,9 @@ impl Buffer {
 
     /// Scroll the region the block is in up by `missing` rows, as that many line
     /// feeds at the bottom margin would (the rows that leave a primary-screen
-    /// region whose top margin is the first row go to the scrollback), and return the buffer index the block's
-    /// top row, which was on `row_idx`, is on afterwards. The cursor column is
-    /// kept.
+    /// region whose top margin is the first row go to the scrollback), and
+    /// return the buffer index the block's top row, which was on `row_idx`, is
+    /// on afterwards. The cursor column is kept.
     fn scroll_for_block(
         &mut self,
         row_idx: usize,

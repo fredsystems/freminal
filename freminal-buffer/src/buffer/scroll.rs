@@ -26,8 +26,8 @@ use crate::{
 
 use crate::buffer::{
     Buffer,
+    compression::release_block_rows,
     images::{IndexDirection, TouchedCells},
-    reflow_remap::ReflowRemap,
 };
 
 impl Buffer {
@@ -377,11 +377,11 @@ impl Buffer {
     /// Content moves up; blank lines appear at the bottom.
     /// If no scroll region is set, operates on the whole screen.
     ///
-    /// On the primary screen, when the region adjoins the scrollback
-    /// ([`Self::region_adjoins_scrollback`]), the lines that scroll off the top
-    /// go into the scrollback whole (xterm `xtermScroll` saves them whenever
-    /// the top margin is the first row), and the rows below the region keep
-    /// their text and screen row. Otherwise the top lines are discarded.
+    /// On the primary screen, when the top margin is the first row and no
+    /// partial left/right margins confine the scroll, the lines that scroll off
+    /// the top go into the scrollback whole (xterm `xtermScroll` saves them
+    /// whenever the top margin is the first row), and the rows below the region
+    /// keep their text and screen row. Otherwise the top lines are discarded.
     pub fn scroll_region_up_n(&mut self, n: usize) {
         let (t, b) = self.scroll_region_rows();
         debug_assert!(t <= b, "the scroll region is never inverted");
@@ -511,7 +511,10 @@ impl Buffer {
         let old_end = self.rows.next_number();
         let at = self.rows.number_of(at_idx);
 
-        self.rows.remove_rows(at_idx, removed);
+        let blocks = &mut self.blocks;
+        self.rows.remove_rows(at_idx, removed, |id, count| {
+            release_block_rows(blocks, id, count);
+        });
         if let Some((count, first_join)) = inserted {
             self.rows
                 .insert_rows(at_idx, (0..count).map(|_| Row::new(self.width)));
@@ -538,17 +541,23 @@ impl Buffer {
             .saturating_sub(removed);
 
         // Rows kept their cached flat form, but every window row may have a
-        // different row above or below it, and the merge cache's fingerprint
-        // cannot see a splice that keeps the window length.
+        // different row above or below it.
         let new_start = self.visible_window_start(0);
         let (rows, _, _) = self.rows.split_mut();
         for row in &mut rows[new_start..] {
             row.dirty = true;
         }
-        self.merge_cache = None;
 
         if !pure_append {
-            self.record_reflow_remap(ReflowRemap::splice(at, removed, inserted_count, old_end));
+            // Rows moved under their numbers: the numbers from `at` on now
+            // name different content, which neither the merge cache's
+            // fingerprint nor its dirty floor can see. A pure append moves
+            // no row, only the window, and the fingerprint sees that, so the
+            // cached merge (and the per-row epochs it carries) stays usable;
+            // dropping it would restamp every row and repaint the whole pane
+            // for every full-screen scroll.
+            self.merge_cache = None;
+            self.record_splice_remap(at, removed, inserted_count, old_end);
         }
     }
 

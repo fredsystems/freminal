@@ -16,7 +16,7 @@ use freminal_common::buffer_states::{
     cell_width::WidthSource,
     ftcs::MarkerKey,
     kitty_graphics::ImageUsageHint,
-    modes::{declrmm::Declrmm, irm::Irm},
+    modes::{declrmm::Declrmm, decom::Decom, irm::Irm},
     row_number::RowNumber,
     tchar::TChar,
     text_sizing::{TextScale, TextSizing},
@@ -307,6 +307,33 @@ fn unscroll_with_partial_left_right_margins_is_sd() {
         buf
     };
     assert_unscroll_is_sd(prepare, 2);
+}
+
+#[test]
+fn unscroll_with_origin_mode_set_behaves_as_with_it_reset() {
+    // DECOM only changes how the cursor is addressed, not which rows the
+    // region scrolls, so the restore is the same either way.
+    let run = |decom: Decom, region: bool| {
+        let mut buf = written(12);
+        if region {
+            buf.set_cursor_pos(Some(0), Some(HEIGHT - 1));
+            buf.insert_text(&text("STATUS"));
+            buf.set_scroll_region(1, HEIGHT - 1);
+        }
+        buf.set_decom(decom);
+        buf.set_cursor_pos(Some(3), Some(2));
+        buf.unscroll_n(2);
+        (state(&buf), buf.take_reflow_remap().is_some())
+    };
+    for region in [false, true] {
+        let normal = run(Decom::NormalCursor, region);
+        assert!(normal.1, "setup: the unscroll restored rows");
+        assert_eq!(
+            run(Decom::OriginMode, region),
+            normal,
+            "region set: {region}"
+        );
+    }
 }
 
 // ----- a region with a row below it ---------------------------------------------
