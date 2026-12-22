@@ -4,11 +4,17 @@ name = "Horizontal Position Absolute"
 syntax = "CSI Ps `"
 status = "done"
 summary = "Moves the cursor to column Ps in the current row, as an alias for CHA."
+description = '''
+Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
+first.
+'''
 example = "printf '\\e[10`'"
 internal_notes = '''
 COVERAGE: "Alias for CHA (CSI G)". Routed to the same handler as CHA
 (`csi_dispatch.rs`: `b'G' | b'`' => ansi_parser_inner_csi_finished_cha`), so
 it inherits CHA's DECOM/DECLRMM margin-relative behaviour.
+
+xterm `CursorSet` (`cursor.c`) calls `ResetWrap`.
 '''
 
 [[reference]]

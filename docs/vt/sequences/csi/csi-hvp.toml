@@ -4,11 +4,17 @@ name = "Horizontal and Vertical Position"
 syntax = "CSI Pl ; Pc f"
 status = "done"
 summary = "Moves the cursor to row Pl, column Pc, as an alias for CUP."
+description = '''
+Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
+first.
+'''
 example = 'printf "\e[5;10f"'
 internal_notes = '''
 COVERAGE: "Same as CUP". Routed to the same handler as CUP
 (`csi_dispatch.rs`: `b'H' | b'f' => ansi_parser_inner_csi_finished_cup`), so
 it inherits CUP's DECOM/DECLRMM margin-relative behaviour.
+
+xterm `CursorSet` (`cursor.c`), as for CUP.
 '''
 
 [[reference]]

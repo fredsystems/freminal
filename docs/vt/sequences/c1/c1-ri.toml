@@ -11,7 +11,10 @@ the scroll touches. Otherwise whole lines scroll, each keeping its double-width
 setting and wrap continuation. On a one-row screen the scroll clears the only
 row. With the margins narrower than the screen, a cursor outside them only
 moves up and nothing scrolls, as in xterm. The 8-bit form (`0x8D`) acts only
-when S8C1T is active, in ANSI mode, and at a UTF-8 character boundary."""
+when S8C1T is active, in ANSI mode, and at a UTF-8 character boundary.
+
+Clears a pending wrap: the next printed character is written where the cursor is, with no wrap
+first."""
 internal_notes = """`TerminalOutput::ReverseIndex`; 7-bit dispatch
 `standard.rs:300`, 8-bit dispatch `ansi.rs:573`. ECMA-48 titles this function
 REVERSE LINE FEED.
@@ -31,7 +34,9 @@ A margin-confined scroll goes through `blank_margin_straddlers`, which blanks
 a glyph crossing a margin on every row of the region and on no row outside it.
 xterm's `scrollInMargins` repair loop (util.c) walks the rows `amount` lines
 away from every row of the region, the source rows plus up to `amount` rows
-outside it, so a row that only receives cells can keep a split character."""
+outside it, so a row that only receives cells can keep a split character.
+
+xterm `RevIndex` (`cursor.c`) moves with `CursorUp`, which calls `ResetWrap`."""
 
 [[reference]]
 source = "ecma-48"

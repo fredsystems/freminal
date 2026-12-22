@@ -14,9 +14,18 @@
 use freminal_common::buffer_states::{modes::declrmm::Declrmm, tchar::TChar};
 
 use crate::{
-    buffer::{Buffer, cursor::SavedWrapState},
+    buffer::{Buffer, WrapState},
     row::LineWidth,
 };
+
+/// The cursor holds a pending wrap on column `column`.
+fn assert_pending_at(buf: &Buffer, column: usize, message: &str) {
+    assert_eq!(
+        (buf.cursor().pos.x, buf.wrap_state()),
+        (column, WrapState::Pending),
+        "{message}"
+    );
+}
 
 fn text(s: &str) -> Vec<TChar> {
     s.chars().map(|c| TChar::Ascii(c as u8)).collect()
@@ -199,7 +208,7 @@ fn saved_cell_on_the_alternate_screen_tracks_the_rows_a_shrink_keeps() {
 fn pending_wrap_across_a_widening_resize_becomes_the_next_column() {
     let mut buf = Buffer::new(10, 4);
     buf.insert_text(&text("0123456789"));
-    assert_eq!(buf.cursor().pos.x, 10, "setup: pending wrap");
+    assert_pending_at(&buf, 9, "setup: pending wrap");
     buf.save_cursor();
     buf.set_cursor_pos(Some(0), Some(3));
 
@@ -226,7 +235,7 @@ fn pending_wrap_across_a_narrowing_resize_survives_when_still_in_the_last_column
     let _ = buf.set_size(5, 4, 0);
     buf.restore_cursor();
 
-    assert_eq!(buf.cursor().pos.x, 5, "still pending wrap");
+    assert_pending_at(&buf, 4, "still pending wrap");
     buf.insert_text(&text("A"));
     let y = buf.cursor().pos.y;
     assert_eq!(row_text(&buf, y), "A", "the next character wraps");
@@ -278,7 +287,7 @@ fn pending_wrap_on_a_dropped_row_across_a_widening_resize_becomes_the_next_colum
     // it, and leave the cursor in pending wrap at the last column.
     buf.set_cursor_pos(Some(0), Some(5));
     buf.insert_text(&text("          "));
-    assert_eq!(buf.cursor().pos.x, 10, "setup: pending wrap");
+    assert_pending_at(&buf, 9, "setup: pending wrap");
     buf.save_cursor();
     buf.set_cursor_pos(Some(0), Some(0));
 
@@ -294,7 +303,7 @@ fn pending_wrap_on_a_dropped_row_across_a_widening_resize_becomes_the_next_colum
     assert_eq!(slot.cursor.pos.y, 4, "clamped into the new height");
     assert_eq!(
         (slot.cursor.pos.x, slot.wrap),
-        (10, SavedWrapState::Settled),
+        (10, WrapState::Settled),
         "no longer at the edge, so it is the next column rather than a wrap"
     );
     buf.restore_cursor();
@@ -317,9 +326,9 @@ fn pending_wrap_on_a_dropped_row_survives_when_the_width_is_unchanged() {
     );
 
     let slot = buf.saved_cursor.as_ref().expect("a saved cursor");
-    assert_eq!(slot.wrap, SavedWrapState::Pending, "still at the edge");
+    assert_eq!(slot.wrap, WrapState::Pending, "still at the edge");
     buf.restore_cursor();
-    assert_eq!(buf.cursor().pos.x, 10, "still pending wrap");
+    assert_pending_at(&buf, 9, "still pending wrap");
 }
 
 #[test]
@@ -345,7 +354,7 @@ fn pending_wrap_at_the_right_margin() -> Buffer {
     buf.set_declrmm(Declrmm::Enabled);
     buf.set_left_right_margins(1, 10);
     buf.insert_text(&text("abcdefghij"));
-    assert_eq!(buf.cursor().pos.x, 10, "setup: pending wrap at the margin");
+    assert_pending_at(&buf, 9, "setup: pending wrap at the margin");
     buf
 }
 
@@ -357,11 +366,7 @@ fn declrmm_pending_wrap_survives_save_and_restore() {
 
     buf.restore_cursor();
 
-    assert_eq!(
-        buf.cursor().pos.x,
-        10,
-        "pending wrap restored at the margin"
-    );
+    assert_pending_at(&buf, 9, "pending wrap restored at the margin");
     buf.insert_text(&text("K"));
     assert_eq!(
         row_text(&buf, 0),
@@ -398,7 +403,7 @@ fn declrmm_pending_wrap_across_a_widening_resize_keeps_the_margin_edge() {
     buf.restore_cursor();
 
     assert_eq!(buf.left_right_margins(), (0, 9), "setup: margins kept");
-    assert_eq!(buf.cursor().pos.x, 10, "still pending at the margin");
+    assert_pending_at(&buf, 9, "still pending at the margin");
     buf.insert_text(&text("K"));
     assert_eq!(row_text(&buf, 0), "abcdefghij");
     assert_eq!(row_text(&buf, 1), "K");
@@ -425,7 +430,7 @@ fn pending_wrap_on_a_double_width_row_survives_a_narrowing_resize() {
     let mut buf = Buffer::new(20, 5);
     buf.set_cursor_line_width(LineWidth::DoubleWidth);
     buf.insert_text(&text("abcdefghij"));
-    assert_eq!(buf.cursor().pos.x, 10, "setup: pending wrap at half width");
+    assert_pending_at(&buf, 9, "setup: pending wrap at half width");
     buf.save_cursor();
     buf.set_cursor_pos(Some(0), Some(3));
 

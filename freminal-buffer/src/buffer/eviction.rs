@@ -61,7 +61,7 @@ mod tests {
     };
 
     use crate::{
-        buffer::{ImagePlacementMode, PlaceImageRequest, images::native_size},
+        buffer::{ImagePlacementMode, PlaceImageRequest, WrapState, images::native_size},
         image_store::{AnimationControl, ImageProtocol, InlineImage, next_image_id},
         placement_store::PlacementAnchor,
         row::Row,
@@ -463,7 +463,9 @@ mod tests {
     #[test]
     fn a_placement_with_no_room_does_not_leak_a_sixel() {
         let mut buf = Buffer::new(10, 3);
-        buf.cursor.pos.x = 10; // past the last column: nothing fits
+        // A pending wrap on the last column: nothing fits on the line.
+        buf.insert_text(&text("abcdefghij"));
+        assert_eq!(buf.wrap_state(), WrapState::Pending);
         let id = place(&mut buf, ImageProtocol::Sixel, 2, 1);
         assert!(buf.placements().is_empty());
         assert!(
@@ -475,7 +477,8 @@ mod tests {
     #[test]
     fn a_placement_with_no_room_keeps_kitty_data() {
         let mut buf = Buffer::new(10, 3);
-        buf.cursor.pos.x = 10;
+        buf.insert_text(&text("abcdefghij"));
+        assert_eq!(buf.wrap_state(), WrapState::Pending);
         let id = place(&mut buf, ImageProtocol::Kitty, 2, 1);
         assert!(buf.image_store().contains(id));
     }

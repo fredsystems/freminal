@@ -42,8 +42,8 @@ pub struct CursorBlockExtent {
 /// when that cell is ordinary text.
 ///
 /// `spans` is a snapshot's block slices: ascending by row, then by column, one
-/// per row a block covers. A cursor past the last column (the pending-wrap
-/// position) is on no cell and so on no block.
+/// per row a block covers. A cursor holding a pending wrap sits on the last
+/// column it wrote, so it is on that cell's block, if it has one.
 #[must_use]
 pub fn cursor_block_extent(
     spans: &[MulticellSpan],
