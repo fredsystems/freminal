@@ -772,7 +772,11 @@ win every disagreement with kitty; each kitty difference is listed as a known di
 `KITTY_PROTOCOL_REFERENCE.md` and the VT reference.
 
 - **R143.1 (spec): coordinates** as X1, including DECOM with DECLRMM margins and clamping to
-  the margins under DECOM (xterm). Differs from kitty, which has no left/right margins and does
+  the margins under DECOM (xterm). A default corner under DECOM is the corner of the origin area (VT510:
+  default line 1, column 1); xterm's `xtermParseRect` passes its default through the DECOM
+  offset a second time (a default top lands at 2 × top margin + 1), which is not copied (a
+  known difference from xterm). `Pl > Pr` changes nothing in both extents (VT510, xterm
+  `validRect`). Differs from kitty, which has no left/right margins and does
   not clamp rows to the bottom margin.
 - **R143.2 (spec): extents** as X2 and X3. The visible screen of the active buffer only (the
   alternate screen when it is active); never scrollback.
@@ -840,6 +844,22 @@ win every disagreement with kitty; each kitty difference is listed as a known di
   - **Verification:** each sequence's VT entry is `done`, and a DA1 test expects 28.
   - **Status:** scheduled to `FUTURE_PLANS.md` B.54 (orchestrator, 2026-12-22).
 
+- **143.C2 — narrowing erases a text-sizing block when its row stores blanks to the edge.**
+  - **Surface:** 143.2 review (reflow test of R143.11); reproduced without DECCARA.
+  - **Impact:** a row holding a block and stored non-default blanks out to the screen width
+    (an erase with a coloured background, or a DECCARA rectangle) is split by a narrowing
+    resize; the continuation row lands between the block's rows, and the resize rule that
+    blanks a block not kept whole erases it. Repro: 10×5, row 0 `ab` + a 2×2 block (scale 2,
+    width 1) at columns 2–3 + `cd`, row 1 `ef`; red background, cursor to column 6, ECH 4;
+    resize to 8 columns: the block's cells go blank. Without the erase the block survives.
+  - **Scope of fix:** `freminal-buffer` reflow (`multicell/resize.rs` and the row split), or
+    the treatment of trailing coloured blanks when a row is rewrapped.
+  - **Approach:** decide whether trailing blanks past the new width may be dropped (or carried
+    without splitting a block's rows) on rewrap; check kitty's rewrap of trailing coloured
+    blanks for behaviour.
+  - **Verification:** the repro keeps its block through the narrowing.
+  - **Status:** home requested from the orchestrator.
+
 ### Design (Task 143)
 
 - **Types.** `AttributeChangeExtent { Stream, Rectangle }` in
@@ -869,6 +889,12 @@ win every disagreement with kitty; each kitty difference is listed as a known di
 - **Tests:** `Display` of both variants; the enum's `from_param` (2 → rectangle, else stream).
 
 #### 143.2 — Buffer: change attributes over an extent
+
+**Done (2026-12-22).** `Row::change_tags` (`UndrawnColumns::{Skip, StoreBlanks}`),
+`Cell::tag_mut`, `Buffer::change_attributes` with a one-entry memo; 50 tests; break-checks in a
+scratch copy (continuation propagation, `dx != 0` block cells, lone continuations, the dirty
+flag). Review: `Pl > Pr` in a multi-row stream changed to a no-op (VT510, xterm `validRect`).
+Rectangle mode on a young screen adds only the rows it needs. 143.C2 found here.
 
 - **Scope:** `freminal-buffer/src/row.rs` (the tag primitive), `freminal-buffer/src/cell.rs`
   (`pub(crate) fn set_tag`), a new `freminal-buffer/src/buffer/attributes.rs` and
