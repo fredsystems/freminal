@@ -530,6 +530,23 @@ pub enum WindowManipulation {
     /// or a newer request replaced it). The GUI removes the prompt, queued or
     /// shown, without answering it and without a toast.
     WithdrawConsent(ConsentId),
+    /// A program's request to have the terminal read an image from a file or
+    /// shared-memory object was refused, and the pane has not yet told the
+    /// user so. Raised at most once per pane; the GUI shows a toast. Carries
+    /// no path or other program-supplied text.
+    KittyFileImagesRefused(ImageRefusalNotice),
+}
+
+/// Why the user is told that a pane's image-from-file requests were refused.
+///
+/// One pane raises one notice for its lifetime, whichever of these it is first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageRefusalNotice {
+    /// The policy, the user's denial, or a prompt that could not be shown
+    /// stopped the request.
+    Blocked,
+    /// The user did not answer the prompt in time.
+    TimedOut,
 }
 
 impl TryFrom<(usize, usize, usize)> for WindowManipulation {

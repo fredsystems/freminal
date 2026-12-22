@@ -34,6 +34,7 @@ use freminal_common::{
             KittyAction, KittyGraphicsCommand, KittyGraphicsError, KittyResponseId,
             KittyTransmission,
         },
+        window_manipulation::{ImageRefusalNotice, WindowManipulation},
     },
     host_capabilities::KittyFileTransmission,
 };
@@ -146,6 +147,21 @@ impl ImageRefusal {
     }
 }
 
+impl ImageRefusal {
+    /// What the user is told, or `None` for a refusal that is not a policy
+    /// outcome: a query is a capability check and an over-long path is a
+    /// malformed request.
+    const fn notice(self) -> Option<ImageRefusalNotice> {
+        match self {
+            Self::Policy | Self::UserDenied | Self::PaneDenied | Self::NotAsked => {
+                Some(ImageRefusalNotice::Blocked)
+            }
+            Self::TimedOut => Some(ImageRefusalNotice::TimedOut),
+            Self::Probe | Self::PathTooLong => None,
+        }
+    }
+}
+
 /// A command waiting for the user.
 struct PendingImageConsent {
     /// The consent request put to the GUI.
@@ -172,9 +188,24 @@ impl std::fmt::Debug for PendingImageConsent {
     }
 }
 
+/// Whether the pane has told the user that it refused image files.
+///
+/// One notice per pane for its lifetime: it survives RIS and DECSTR and is not
+/// re-armed when the policy changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum RefusalNotice {
+    /// No notice has been raised yet.
+    #[default]
+    NotShown,
+    /// The notice was raised.
+    Shown,
+}
+
 /// The per-pane state of image-file consent.
 #[derive(Debug, Default)]
 pub(super) struct ImageConsent {
+    /// Whether the user has been told about a refusal.
+    notice: RefusalNotice,
     /// What the user decided for the pane.
     grant: PaneImageGrant,
     /// The command waiting for an answer, if any.
@@ -251,12 +282,28 @@ impl TerminalHandler {
     /// The reply is the one a file that cannot be read gets, whatever the
     /// reason, honouring `q=` (`quiet`). The log line names the reason and
     /// nothing the program sent.
-    pub(super) fn refuse_image_file(&self, id: KittyResponseId, quiet: u8, reason: ImageRefusal) {
+    ///
+    /// The first refusal that is a policy outcome (not a query, not a malformed
+    /// path) also tells the user, once per pane, even under `q=2`.
+    pub(super) fn refuse_image_file(
+        &mut self,
+        id: KittyResponseId,
+        quiet: u8,
+        reason: ImageRefusal,
+    ) {
         tracing::debug!(
             "Kitty graphics: refusing a host-medium transmission: {}",
             reason.describe()
         );
         self.send_kitty_error(id, quiet, KittyGraphicsError::HostMediumUnreadable);
+        let Some(notice) = reason.notice() else {
+            return;
+        };
+        if self.image_consent.notice == RefusalNotice::NotShown {
+            self.image_consent.notice = RefusalNotice::Shown;
+            self.window_commands
+                .push(WindowManipulation::KittyFileImagesRefused(notice));
+        }
     }
 
     /// Decide whether `cmd` may go on to read the host medium it names, before
@@ -355,7 +402,7 @@ impl TerminalHandler {
     }
 
     /// Refuse a kept command, for `reason`.
-    fn refuse_kept_image_command(&self, pending: &PendingImageConsent, reason: ImageRefusal) {
+    fn refuse_kept_image_command(&mut self, pending: &PendingImageConsent, reason: ImageRefusal) {
         self.refuse_image_file(pending.reply_id, pending.command.control.quiet, reason);
     }
 

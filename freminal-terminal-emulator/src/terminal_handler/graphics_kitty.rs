@@ -1857,7 +1857,7 @@ impl TerminalHandler {
     /// The reply is `OK` or the error the transmit would have produced, echoing
     /// only `i=`. A query without `i=` loads but is never answered (`I=`
     /// alone is silent too). `q=` is applied by [`Self::send_kitty_reply`].
-    fn handle_kitty_query(&self, cmd: &KittyGraphicsCommand) {
+    fn handle_kitty_query(&mut self, cmd: &KittyGraphicsCommand) {
         let id = query_reply_id(&cmd.control);
         let quiet = cmd.control.quiet;
 
@@ -2408,7 +2408,7 @@ impl TerminalHandler {
     ///
     /// Returns `None` if decoding fails (an error response is sent to the PTY).
     fn decode_kitty_payload(
-        &self,
+        &mut self,
         cmd: &KittyGraphicsCommand,
         id: KittyResponseId,
         quiet: u8,
@@ -2509,7 +2509,7 @@ impl TerminalHandler {
     /// the same way a corrupt zlib stream is. `limits.raw_len` bounds how much
     /// of an uncompressed `t=f` / `t=t` file is read.
     fn resolve_and_decompress_kitty_payload(
-        &self,
+        &mut self,
         cmd: &KittyGraphicsCommand,
         id: KittyResponseId,
         quiet: u8,
@@ -2556,7 +2556,7 @@ impl TerminalHandler {
     /// read (`S=0` is the same as no `S=`: read to the end), and `format_cap`
     /// (when the pixel format fixes the data length) is the most that is read.
     fn resolve_kitty_transmission(
-        &self,
+        &mut self,
         cmd: &KittyGraphicsCommand,
         id: KittyResponseId,
         quiet: u8,
@@ -3317,7 +3317,7 @@ impl TerminalHandler {
     /// height of the transmitted rectangle); default to the full image
     /// dimensions when absent, per spec.
     fn decode_kitty_frame_rect(
-        &self,
+        &mut self,
         cmd: &KittyGraphicsCommand,
         stored_image: &InlineImage,
         id: KittyResponseId,
@@ -11978,7 +11978,7 @@ mod tests {
             KittyCompression, KittyFormat, KittyTransmission,
         };
 
-        let (handler, rx) = kitty_handler();
+        let (mut handler, rx) = kitty_handler();
         let cmd = KittyGraphicsCommand {
             control: KittyControlData {
                 action: Some(KittyAction::TransmitAndDisplay),

@@ -26,7 +26,7 @@ use freminal_common::buffer_states::consent::{
     ConsentAnswer, ConsentDecision, ConsentId, ConsentNotAsked, ConsentProtocol, ImageFileMedium,
     SessionChoice,
 };
-use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+use freminal_common::buffer_states::window_manipulation::{ImageRefusalNotice, WindowManipulation};
 use freminal_common::host_capabilities::{HostCapabilities, KittyFileTransmission};
 use freminal_common::pty_write::PtyWrite;
 use freminal_terminal_emulator::interface::TerminalEmulator;
@@ -130,6 +130,18 @@ impl Rig {
                     protocol,
                     session,
                 } => Some((id, protocol, session)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The refusal notices queued since the last call. Other window commands
+    /// are dropped.
+    fn notices(&mut self) -> Vec<ImageRefusalNotice> {
+        self.window_commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                WindowManipulation::KittyFileImagesRefused(notice) => Some(notice),
                 _ => None,
             })
             .collect()
@@ -594,8 +606,11 @@ fn an_unanswered_request_is_refused_for_that_request_alone_after_its_time() {
 
     assert_eq!(
         rig.window_commands(),
-        vec![WindowManipulation::WithdrawConsent(id)],
-        "the prompt is taken back"
+        vec![
+            WindowManipulation::WithdrawConsent(id),
+            WindowManipulation::KittyFileImagesRefused(ImageRefusalNotice::TimedOut),
+        ],
+        "the prompt is taken back and the user is told"
     );
     let replies = rig.replies();
     let expected = failure(7);
@@ -782,7 +797,10 @@ fn refusing_the_policy_while_a_request_waits_refuses_it_and_takes_the_prompt_bac
 
     assert_eq!(
         rig.window_commands(),
-        vec![WindowManipulation::WithdrawConsent(id)]
+        vec![
+            WindowManipulation::WithdrawConsent(id),
+            WindowManipulation::KittyFileImagesRefused(ImageRefusalNotice::Blocked),
+        ]
     );
     let replies = rig.replies();
     let expected = failure(7);
@@ -900,4 +918,162 @@ fn an_animation_frame_from_a_file_waits_and_is_added_on_an_allow() {
 
     assert_eq!(frames(&rig), before + 1, "the frame was added");
     assert_eq!(rig.hold(), InputHold::Flowing);
+}
+
+// ---------------------------------------------------------------------------
+// The refusal notice
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_deny_policy_refusal_tells_the_user_once_for_the_pane() {
+    let mut rig = Rig::with(KittyFileTransmission::Refused);
+    let path = rig.png("notice-deny.png");
+
+    rig.feed(&transmit_file(&path, 7, ""));
+    assert_eq!(rig.notices(), vec![ImageRefusalNotice::Blocked]);
+
+    for n in 8..12 {
+        rig.feed(&transmit_file(&path, n, ""));
+        let _ = rig.replies();
+        assert_eq!(rig.notices(), vec![], "no second notice for image {n}");
+    }
+}
+
+#[test]
+fn a_user_deny_and_the_sticky_refusals_after_it_raise_one_notice() {
+    let mut rig = Rig::asking();
+    let path = rig.png("notice-user.png");
+    rig.feed(&transmit_file(&path, 7, ""));
+    let id = rig.sole_request();
+
+    rig.decide(id, ConsentDecision::Denied);
+    assert_eq!(rig.notices(), vec![ImageRefusalNotice::Blocked]);
+
+    rig.feed(&transmit_file(&path, 8, ""));
+    rig.feed(&transmit_file(&path, 9, ""));
+    assert_eq!(rig.notices(), vec![]);
+}
+
+#[test]
+fn an_unanswered_first_request_raises_the_timed_out_notice_and_no_other_after_it() {
+    let mut rig = Rig::asking();
+    let path = rig.png("notice-timeout.png");
+    rig.feed(&transmit_file(&path, 7, ""));
+    let _ = rig.sole_request();
+
+    rig.emu
+        .expire_image_consent_at(Instant::now() + Duration::from_secs(31));
+    assert_eq!(rig.notices(), vec![ImageRefusalNotice::TimedOut]);
+    let _ = rig.replies();
+
+    rig.feed(&transmit_file(&path, 8, ""));
+    let id = rig.sole_request();
+    rig.decide(id, ConsentDecision::Denied);
+    assert_eq!(rig.notices(), vec![], "the pane has been told once");
+}
+
+#[test]
+fn the_notice_is_raised_even_when_the_program_asked_for_silence() {
+    let mut rig = Rig::with(KittyFileTransmission::Refused);
+    let path = rig.png("notice-quiet.png");
+
+    rig.feed(&transmit_file(&path, 7, ",q=2"));
+
+    assert_eq!(rig.replies(), Vec::<u8>::new());
+    assert_eq!(rig.notices(), vec![ImageRefusalNotice::Blocked]);
+}
+
+#[test]
+fn a_not_asked_refusal_raises_the_blocked_notice() {
+    let mut rig = Rig::asking();
+    let path = rig.png("notice-not-asked.png");
+    rig.feed(&transmit_file(&path, 7, ""));
+    let id = rig.sole_request();
+
+    rig.answer(
+        id,
+        ConsentAnswer::NotAsked(ConsentNotAsked::PromptQueueFull),
+    );
+
+    assert_eq!(rig.notices(), vec![ImageRefusalNotice::Blocked]);
+}
+
+#[test]
+fn a_refused_probe_raises_no_notice() {
+    for policy in [KittyFileTransmission::Refused, KittyFileTransmission::Ask] {
+        let mut rig = Rig::with(policy);
+        let path = rig.png("notice-probe.png");
+        let query = format!(
+            "\x1b_Ga=q,t=f,f=100,i=31;{}\x1b\\",
+            base64::encode(path_text(&path).as_bytes())
+        );
+
+        rig.feed(query.as_bytes());
+
+        assert_eq!(rig.replies(), failure(31), "{policy:?}");
+        assert_eq!(rig.notices(), vec![], "{policy:?}");
+    }
+}
+
+#[test]
+fn a_probe_does_not_use_up_the_notice() {
+    let mut rig = Rig::with(KittyFileTransmission::Refused);
+    let path = rig.png("notice-probe-first.png");
+    let query = format!(
+        "\x1b_Ga=q,t=f,f=100,i=31;{}\x1b\\",
+        base64::encode(path_text(&path).as_bytes())
+    );
+    rig.feed(query.as_bytes());
+
+    rig.feed(&transmit_file(&path, 7, ""));
+
+    assert_eq!(rig.notices(), vec![ImageRefusalNotice::Blocked]);
+}
+
+#[test]
+fn an_over_long_path_raises_no_notice() {
+    let mut rig = Rig::asking();
+    let long = "/".to_owned() + &"a".repeat(5000);
+    let command = format!(
+        "\x1b_Ga=T,t=f,f=100,i=7;{}\x1b\\",
+        base64::encode(long.as_bytes())
+    );
+
+    rig.feed(command.as_bytes());
+
+    assert_eq!(rig.replies(), failure(7));
+    assert_eq!(rig.notices(), vec![]);
+}
+
+#[test]
+fn the_notice_is_not_raised_again_after_a_reset_or_a_policy_change() {
+    let mut rig = Rig::with(KittyFileTransmission::Refused);
+    let path = rig.png("notice-latch.png");
+    rig.feed(&transmit_file(&path, 7, ""));
+    assert_eq!(rig.notices(), vec![ImageRefusalNotice::Blocked]);
+
+    for reset in [RIS, DECSTR] {
+        rig.feed(reset);
+        rig.feed(&transmit_file(&path, 8, ""));
+        assert_eq!(
+            rig.notices(),
+            vec![],
+            "{reset:?} does not re-arm the notice"
+        );
+    }
+
+    rig.set_policy(KittyFileTransmission::Ask);
+    rig.set_policy(KittyFileTransmission::Refused);
+    rig.feed(&transmit_file(&path, 9, ""));
+    assert_eq!(rig.notices(), vec![], "a policy change does not re-arm it");
+}
+
+#[test]
+fn an_allowed_request_raises_no_notice() {
+    let mut rig = Rig::with(KittyFileTransmission::Allowed);
+    let path = rig.png("notice-allowed.png");
+
+    rig.feed(&transmit_file(&path, 7, ""));
+
+    assert_eq!(rig.notices(), vec![]);
 }

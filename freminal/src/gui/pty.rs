@@ -1496,6 +1496,9 @@ const fn classify_window_command(cmd: WindowManipulation) -> WindowCommand {
         // handler answers a second `EBUSY`), so it needs no class of its own.
         | WindowManipulation::ReadClipboardContent { .. }
         | WindowManipulation::RequestConsent { .. }
+        // The notice that image files were refused is a Report too: it
+        // travels in order with the consent requests it follows.
+        | WindowManipulation::KittyFileImagesRefused(_)
         | WindowManipulation::WithdrawConsent(_) => {
             WindowCommand::Report(cmd)
         }
@@ -4873,6 +4876,19 @@ mod tests {
             consent_to_refuse(&WindowCommand::Viewport(WindowManipulation::Bell)),
             None
         );
+    }
+
+    #[test]
+    fn the_image_refusal_notice_is_a_report_with_no_payload() {
+        use freminal_common::buffer_states::window_manipulation::ImageRefusalNotice;
+        for notice in [ImageRefusalNotice::Blocked, ImageRefusalNotice::TimedOut] {
+            let command = WindowManipulation::KittyFileImagesRefused(notice);
+            assert_eq!(payload_bytes(&command), 0);
+            assert!(matches!(
+                classify_window_command(command),
+                WindowCommand::Report(_)
+            ));
+        }
     }
 
     #[test]

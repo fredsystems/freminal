@@ -288,7 +288,7 @@ impl TerminalHandler {
             file_transfers: _, // a transfer is not screen state; a reset must not abort one: survives both
             kitty_clipboard_write: clip_write,
             kitty_clipboard_reads, // a read in flight and its allow-list survive both; paste passwords do not
-            image_consent: _, // the pane's image-file grant or denial and a waiting request survive both
+            image_consent: _,      // grant, denial, waiting request and refusal notice survive both
         } = self;
 
         // ── Reset by both kinds ──────────────────────────────────────────
