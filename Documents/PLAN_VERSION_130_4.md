@@ -2369,6 +2369,14 @@ the handler re-implementations in `view_state.rs` replaced by handler-level test
 the changelog says "wider than one cell". Each new behaviour test failed with its fix
 reverted.
 
+#### 203.8 — A wobble is still a click
+
+Done (`610ad747`). A verification review of `8341d8e2` (V) found that ending the sequence after any
+kept single-click drag lost a double click whose first press wobbled across a cell edge (a
+regression from `e9b13402`). The sequence now ends only when the drag's end left the
+double-click radius; the block-shape tests drive an Alt wobble through the handler; the
+reference claims name xterm's `EvalSelectUnit` and kitty's `add_press`.
+
 ### Review findings (Task 203)
 
 Spec/behaviour review (S) and adversarial review (A), 2026-12-22, over `e9b13402..1b2015e0`:
@@ -2391,6 +2399,12 @@ Spec/behaviour review (S) and adversarial review (A), 2026-12-22, over `e9b13402
 - **S-R7 — wrapped-row test checked twice.** Fixed in 203.7.
 - **S-R8 — changelog understated the fix.** Fixed in 203.7.
 - **S-R10 — the dismissal's `click_count = 0` and the drag arm.** Commented in 203.7.
+- **V-R1 — a wobbling first click lost the double click.** Fixed in 203.8 (`610ad747`).
+- **V-R2 — block-shape fixture not reachable through the handler.** Fixed in 203.8: driven
+  through an Alt wobble.
+- **V-R3 — the `click_count = 0` comment and field doc.** Fixed in 203.8.
+- **V-R4 — unsourced reference claims in comments.** Fixed in 203.8.
+- **V-R5 — the fold fixture's row count.** Fixed in 203.8 (32 rows).
 
 ### Cleanup entries (Task 203)
 
