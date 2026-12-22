@@ -861,6 +861,20 @@ impl Buffer {
     /// Every erasure of a block goes through here.
     fn blank_tall_block(&mut self, hit: TallBlockHit, blanking: BlockBlanking) {
         let first_row = self.visible_window_start(0);
+        self.blank_tall_block_from(hit, blanking, first_row);
+    }
+
+    /// [`Self::blank_tall_block`] with the first row it may edit given: rows
+    /// above `first_row` are left as they are. A caller about to bring
+    /// scrollback rows onto the screen passes the first of them, so a block
+    /// reaching into those rows is erased there too instead of leaving a
+    /// stub of itself on the screen.
+    fn blank_tall_block_from(
+        &mut self,
+        hit: TallBlockHit,
+        blanking: BlockBlanking,
+        first_row: usize,
+    ) {
         let erase_tag = self.erase_tag();
         let tag = match blanking {
             BlockBlanking::Erase => Some(&erase_tag),
@@ -885,6 +899,56 @@ impl Buffer {
             };
             self.ensure_decompressed(row_idx..row_idx + 1);
             self.rows[row_idx].blank_block_row(hit.start_col, row_geometry, tag);
+        }
+    }
+
+    /// Erase, whole, every block more than one row tall that has a cell in
+    /// `rows`, before those rows are taken out of the grid. Rows from
+    /// `first_row` down are edited, where `first_row` is the first scrollback
+    /// row the removal brings onto the screen; a block that reaches up into
+    /// scrollback rows above it is erased there too, after those rows are
+    /// decompressed, so no stub of it is left. A row that never held a tall
+    /// block costs one comparison.
+    pub(in crate::buffer) fn erase_blocks_met_by_removed_rows(
+        &mut self,
+        rows: Range<usize>,
+        first_row: usize,
+    ) {
+        let mut topmost: Option<usize> = None;
+        for row_idx in rows.clone() {
+            for hit in self.tall_block_hits(row_idx, 0..self.width) {
+                let top = hit.at_row.saturating_sub(usize::from(hit.geometry.dy()));
+                topmost = Some(topmost.map_or(top, |found| found.min(top)));
+            }
+        }
+        let Some(topmost) = topmost else {
+            return;
+        };
+        let first_row = first_row.min(topmost);
+        self.ensure_decompressed(first_row..rows.start);
+        for row_idx in rows {
+            for hit in self.tall_block_hits(row_idx, 0..self.width) {
+                self.blank_tall_block_from(hit, BlockBlanking::Erase, first_row);
+            }
+        }
+    }
+
+    /// Erase, whole, every block more than one row tall that has rows on both
+    /// sides of the seam between the live rows `seam - 1` and `seam`, before
+    /// rows are put in at `seam`: the new rows would cut it in two.
+    pub(in crate::buffer) fn erase_blocks_crossing_seam(&mut self, seam: usize) {
+        let above_is_tall = seam
+            .checked_sub(1)
+            .and_then(|above| self.rows.get(above))
+            .is_some_and(|row| row.blocks() == RowBlocks::Tall);
+        if !above_is_tall {
+            return;
+        }
+        for hit in self.tall_block_hits(seam, 0..self.width) {
+            let top = hit.at_row.saturating_sub(usize::from(hit.geometry.dy()));
+            if top < seam {
+                self.blank_tall_block(hit, BlockBlanking::Erase);
+            }
         }
     }
 

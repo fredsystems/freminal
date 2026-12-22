@@ -134,6 +134,8 @@ mod scroll;
 mod sixel_overwrite_tests;
 mod tabs;
 #[cfg(test)]
+mod unscroll_tests;
+#[cfg(test)]
 mod wrap_progress_tests;
 #[cfg(test)]
 mod wrap_state_tests;

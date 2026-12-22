@@ -918,7 +918,7 @@ impl Buffer {
     /// cap are preserved (this only rewrites row fields and may drop whole
     /// entries; it never reorders). Only marks in the namespace the remap
     /// renumbers are affected.
-    fn record_reflow_remap(&mut self, remap: ReflowRemap) {
+    pub(in crate::buffer) fn record_reflow_remap(&mut self, remap: ReflowRemap) {
         self.prompt_rows.retain_mut(|r| {
             remap.map_start(*r).is_some_and(|new_r| {
                 *r = new_r;

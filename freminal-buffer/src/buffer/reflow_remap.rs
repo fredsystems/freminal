@@ -495,10 +495,6 @@ impl ReflowRemap {
     /// A remap of `removed` rows taken out of the store at row number `at`
     /// and `inserted` rows put in their place. `old_end` is the store's next
     /// row number before the splice.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the buffer splice operations added next")
-    )]
     pub(in crate::buffer) fn splice(
         at: RowNumber,
         removed: usize,

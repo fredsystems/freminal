@@ -27,6 +27,7 @@ use crate::{
 use crate::buffer::{
     Buffer,
     images::{IndexDirection, TouchedCells},
+    reflow_remap::ReflowRemap,
 };
 
 impl Buffer {
@@ -404,6 +405,158 @@ impl Buffer {
         self.scroll_slice_down_confined_n(t, b, clamped);
         self.scroll_placements_down(clamped);
         // SU and SD keep the cursor's wrap state (xterm `xtermScroll`, `RevScroll`).
+    }
+
+    /// Whether the rows above the scroll region are the scrollback: the
+    /// primary screen, a region whose top margin is the first row, and
+    /// left/right margins that do not confine the scroll.
+    ///
+    /// xterm `xtermScroll` saves a line into the scrollback only when
+    /// `scroll_all_lines` holds (the scroll widget exists, the screen is the
+    /// primary one, `top_marg == 0`) and the scroll is a full-line one, so a
+    /// scroll at the top of such a region trades lines with the history. kitty's
+    /// unscroll (`CSI Ps + T`) pulls lines back out of it under the same
+    /// conditions.
+    pub(in crate::buffer) fn region_adjoins_scrollback(&self) -> bool {
+        self.kind == BufferType::Primary
+            && self.scroll_region_top == 0
+            && !self.declrmm_margins_are_partial()
+    }
+
+    /// Take `removed` rows out of the bottom of the scroll region (the rows
+    /// that end just above the row after the region) and, if `inserted` is
+    /// `Some((count, first_join))`, put `count` blank rows in their place,
+    /// the first with `first_join` and the rest starting new lines. Rows
+    /// above the band stay where they are, rows below it move with the band's
+    /// net height change, and the cursor keeps its screen row. The visible
+    /// window is the last `height` rows, so the rows above the window move
+    /// into or out of it as the band's height changes.
+    ///
+    /// The region must adjoin the scrollback ([`Self::region_adjoins_scrollback`]),
+    /// the caller must have made the window's rows exist
+    /// ([`Self::scroll_region_rows`]), and the rows the removal brings into
+    /// the window must already be decompressed.
+    ///
+    /// The cursor's wrap state is not touched. Tall blocks the removed rows
+    /// meet, or that a pure insertion would cut in two, are erased whole.
+    /// The row numbers below the band change, so the change is recorded as a
+    /// remap for every holder of a row number (marks, blocks, placements, and
+    /// through [`Self::take_reflow_remap`] the GUI's anchors).
+    pub(in crate::buffer) fn splice_below_region(
+        &mut self,
+        removed: usize,
+        inserted: Option<(usize, RowJoin)>,
+    ) {
+        debug_assert!(
+            self.region_adjoins_scrollback(),
+            "the splice is for a region that adjoins the scrollback"
+        );
+        let window_start = self.visible_window_start(0);
+        let region_end = window_start + self.scroll_region_bottom + 1;
+        debug_assert!(
+            region_end <= self.rows.len(),
+            "the window's rows exist before the splice"
+        );
+        let inserted_count = inserted.map_or(0, |(count, _)| count);
+        let removed = removed.min(self.scroll_region_bottom + 1);
+        if removed == 0 && inserted_count == 0 {
+            return;
+        }
+        let at_idx = region_end - removed;
+
+        // Tall blocks first, while every row is still where it was. The
+        // removed rows' blocks go whole, including their rows in the
+        // scrollback that the removal brings onto the screen.
+        let first_entering = window_start.saturating_sub(removed.saturating_sub(inserted_count));
+        self.erase_blocks_met_by_removed_rows(at_idx..region_end, first_entering);
+        if removed == 0 {
+            self.erase_blocks_crossing_seam(at_idx);
+        }
+
+        // The row that follows the band must follow what is now above it, and
+        // the remap needs the numbers as they were.
+        let first_removed_join = self
+            .rows
+            .get(at_idx)
+            .map_or(RowJoin::NewLogicalLine, |row| row.join);
+        let old_end = self.rows.next_number();
+        let at = self.rows.number_of(at_idx);
+
+        self.rows.remove_rows(at_idx, removed);
+        if let Some((count, first_join)) = inserted {
+            self.rows
+                .insert_rows(at_idx, (0..count).map(|_| Row::new(self.width)));
+            if count > 0 {
+                self.apply_slot_join(at_idx, first_join);
+            }
+        }
+
+        let below = at_idx + inserted_count;
+        if below < self.rows.len() {
+            if inserted_count > 0 {
+                self.set_slot_join(below, RowJoin::NewLogicalLine);
+            } else {
+                self.set_slot_join(below, first_removed_join);
+            }
+        }
+
+        // The window moved over the rows, not the cursor over the screen.
+        self.cursor.pos.y = self
+            .cursor
+            .pos
+            .y
+            .saturating_add(inserted_count)
+            .saturating_sub(removed);
+
+        // Rows kept their cached flat form, but every window row may have a
+        // different row above or below it, and the merge cache's fingerprint
+        // cannot see a splice that keeps the window length.
+        let new_start = self.visible_window_start(0);
+        let (rows, _, _) = self.rows.split_mut();
+        for row in &mut rows[new_start..] {
+            row.dirty = true;
+        }
+        self.merge_cache = None;
+
+        self.record_reflow_remap(ReflowRemap::splice(at, removed, inserted_count, old_end));
+    }
+
+    /// Unscroll: kitty's `CSI Ps + T`. Scroll the scroll region DOWN by `n`
+    /// lines, filling the new top lines from the scrollback.
+    ///
+    /// On the primary screen, with the top margin on the first row and no
+    /// partial left/right margins, the
+    /// newest scrollback lines come back onto the top of the screen in order
+    /// and the same number of lines fall off the bottom of the region. Only as
+    /// many lines come back as the region is tall, and when the scrollback runs
+    /// out the remaining new lines are blank and go above the restored ones.
+    /// In every other case this is exactly SD ([`Self::scroll_region_down_n`]).
+    ///
+    /// The cursor stays on its screen row and keeps its wrap state, as it does
+    /// for SU and SD.
+    pub fn unscroll_n(&mut self, n: usize) {
+        if n == 0 {
+            return;
+        }
+        if !self.region_adjoins_scrollback() {
+            self.scroll_region_down_n(n);
+            return;
+        }
+        let (t, b) = self.scroll_region_rows();
+        let region_height = b - t + 1;
+        let wanted = n.min(region_height);
+        let window_start = self.visible_window_start(0);
+        let restored = wanted.min(window_start);
+        if restored > 0 {
+            // The rows entering the window are written to, so none may stay
+            // compressed.
+            self.ensure_decompressed(window_start - restored..window_start);
+            self.splice_below_region(restored, None);
+        }
+        if wanted > restored {
+            self.scroll_region_down_n(wanted - restored);
+        }
+        self.debug_assert_invariants();
     }
 
     /// Give the row in `slot` the `join` a whole-row scroll leaves it with:

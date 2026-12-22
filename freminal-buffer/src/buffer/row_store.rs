@@ -493,10 +493,6 @@ impl RowStore {
     ///
     /// An `at` past the end is a caller bug; it asserts in debug builds and is
     /// clamped to the end in release builds rather than panicking.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the buffer splice operations added next")
-    )]
     pub(in crate::buffer) fn insert_rows(
         &mut self,
         at: usize,
@@ -526,10 +522,6 @@ impl RowStore {
     /// and the block table's live-row counts are not adjusted here. If no live
     /// row remains afterwards the all-dead tables are discarded, as after
     /// [`Self::pop`] and eviction.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the buffer splice operations added next")
-    )]
     pub(in crate::buffer) fn remove_rows(&mut self, at: usize, count: usize) {
         let start = at.min(self.len());
         let end = start.saturating_add(count).min(self.len());
