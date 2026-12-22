@@ -408,6 +408,13 @@ tests including after eviction; `pop`'s doc widened.
 
 #### 142.3 — `Buffer::splice_below_region` and `Buffer::unscroll_n`
 
+**Done (2026-12-22, `e611dc1f`).** `region_adjoins_scrollback`, `splice_below_region(removed,
+inserted: Option<(usize, RowJoin)>)` and `unscroll_n`, 23 tests. Deviation: `prompt_rows` is
+documented as not ascending, so the splice records through the plain `record_reflow_remap`
+(every mark visited); its line-feed cost is measured in 142.8. Review fix: a tall block that
+reaches above the restored rows is erased on every row, scrollback included (decompressed
+first), not left as a stub.
+
 - **Scope:** `freminal-buffer/src/buffer/scroll.rs`, `resize_and_alt.rs` (only the marks
   part of `record_reflow_remap`, restricted to marks at or after the first affected row), a
   new `freminal-buffer/src/buffer/unscroll_tests.rs` registered in `buffer/mod.rs`.
@@ -445,6 +452,15 @@ tests including after eviction; `pop`'s doc widened.
   - a tall block across the region bottom is erased.
 
 #### 142.4 — Save to the scrollback from a top-anchored region (R142.3, 213.C4)
+
+**Done (2026-12-22, `341b816a`).** LF, IND, NEL, the autowrap and SU at the bottom of a region
+that adjoins the scrollback splice blank rows in below the region; a full-screen SU is a pure
+append (no remap). Review fix: on a store holding fewer rows than the screen, the splice pads
+the screen's rows first, or the window did not slide. Pinned tests updated to the ruling
+(text-sizing blocks in a top-anchored region go to the scrollback whole; the erase is kept and
+re-pinned for a region below the first row). Callgrind against `0eb83276`: unchanged paths
+within ±0.07%; `lf_top` −14.1%, `wrap_top` −9.5%, `su_top` −27.2%, `su_full` −33.5% (a splice
+replaces the rotation).
 
 - **Scope:** `freminal-buffer/src/buffer/scroll.rs` (`scroll_region_up_n`,
   `scroll_region_up_primary`, `scroll_region_up_for_wrap`, `bottom_scroll_feeds_scrollback`
@@ -4513,6 +4529,7 @@ the landing prediction and the advance, so the widen lands at the left margin as
   - **Verification:** per the decision; unscroll's tests.
   - **Scheduling:** Task 142 (unscroll), next-but-one in Lane A, which must settle what SU puts
     in the scrollback.
+  - **Status:** fixed in 142.4 (`341b816a`) under R142.3: kitty's and xterm's rule.
 - **213.C5 — index and reverse index scroll with the cursor outside narrower margins.**
   - **Surface:** adversarial review R2. `handle_lf` (both screens), `handle_ri` and the
     autowrap scroll do not test the cursor column.
