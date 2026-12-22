@@ -7,8 +7,10 @@
 //! release that introduced it.
 //!
 //! This table is published in the configuration reference. Every
-//! configuration option needs a row in [`OPTION_REFERENCES`]: either the place
-//! in the Settings window where it is edited, or [`SettingsControl::NotShown`]
+//! configuration option needs a row in
+//! [`OPTION_REFERENCES`](crate::config_reference::OPTION_REFERENCES): either the
+//! place in the Settings window where it is edited, or
+//! [`SettingsControl::NotShown`](crate::config_reference::SettingsControl::NotShown)
 //! when it deliberately has no control there.
 //!
 //! A new option declares the upcoming release as its `since` value: the
