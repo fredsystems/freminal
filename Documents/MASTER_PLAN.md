@@ -319,7 +319,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 213 | DECLRMM Full-Width Region Scroll            | `PLAN_VERSION_130_4.md` (Task 213)            | Stub        | Tasks 117, 177                |
 | 214 | OS Dark-Mode Preference as an Enum          | `PLAN_VERSION_130_4.md` (Task 214)            | Stub        | Tasks 52, 183                 |
 | 215 | Keep a Scrolled-Back View Through Output    | `PLAN_VERSION_130_4.md` (Task 215)            | Stub        | Tasks 159, 177                |
-| 216 | Website: Hide a Stale Nightly               | `PLAN_VERSION_130_4.md` (Task 216)            | Stub        | Task 19                       |
+| 216 | Website: Hide a Stale Nightly               | `PLAN_VERSION_130_4.md` (Task 216)            | Complete    | Task 19                       |
 | 217 | Nightly Fuzz Keeps Crash Details            | `PLAN_VERSION_130_4.md` (Task 217)            | Stub        | Tasks 165, 195                |
 | 218 | Shell Tests Isolated From the Host's /etc   | `PLAN_VERSION_130_4.md` (Task 218)            | In progress | Task 145                      |
 | 219 | Bash Reads the System Startup Files         | `PLAN_VERSION_130_4.md` (Task 219)            | Stub        | Tasks 181, 218                |
@@ -1009,6 +1009,7 @@ Update this section as tasks complete:
 | 206  | 2026-12-20 | 2026-12-21 | 206.1-206.4, from 198.C3; merged via PR #681 (`da2bfb8f`)                                                 |
 | 145  | 2026-12-21 | 2026-12-22 | 145.1-145.10, C1-C14 (C2 next minor, C4 B.39, C8 R145.12, C13 to 181); PR #692 (`a7fccad7`)               |
 | 207  | 2026-12-21 | 2026-12-22 | 207.1-207.11 (C1 to 194, C3 to 213); merged via PR #691 (`a7f8e091`)                                      |
+| 216  | 2026-12-22 | 2026-12-22 | website PR #10 (`a824a598`)                                                                               |
 | 218  | 2026-12-22 |            | Activated 2026-12-22; R218.1 ruled (b): Task 219                                                          |
 
 ---

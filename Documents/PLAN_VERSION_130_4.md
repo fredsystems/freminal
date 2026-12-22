@@ -135,7 +135,7 @@ Why each lane is ordered as it is:
 | 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Stub        | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Stub        | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
-| 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Stub        | 19; Lane F, after 208–210          |
+| 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Complete    | 19; Lane F, after 208–210          |
 | 217 | Nightly Fuzz Keeps Crash Details          | v0.13.4   | S     | Stub        | 165, 195; Lane F, first            |
 | 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | In progress | 145; Lane F, after 217             |
 | 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
@@ -2532,7 +2532,7 @@ Decomposed at activation.
 
 ---
 
-## Task 216 — Website: Hide a Nightly Older Than the Release (stub, v0.13.4)
+## Task 216 — Website: Hide a Nightly Older Than the Release (v0.13.4; complete 2026-12-22)
 
 **Goal.** The website never pairs a release with a nightly built before it. Added on 2026-12-22
 (maintainer). Lane F, after Tasks 208–210; not prioritised.
@@ -2570,7 +2570,8 @@ no `site-data` schema change.
 and for no stable data. A build with stable v0.13.3 and `nightly-20261221` shows no "Unreleased"
 section and no nightly link; with `nightly-20261222` both are present.
 
-Decomposed at activation.
+**Done (2026-12-22).** Implemented in the website repository, fredsystems/freminal-website PR #10
+(merge `a824a598`); no freminal change.
 
 ---
 
