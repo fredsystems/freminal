@@ -393,6 +393,11 @@ impl Buffer {
                 "the command-block log is unchanged since its checkpoint but holds alternate marks"
             ),
         }
+        // Prompt marks are kept in row order, which the lookups rely on.
+        debug_assert!(
+            self.prompt_rows.is_sorted(),
+            "the prompt marks are out of row order"
+        );
         // Alternate prompt marks form a suffix: none is followed by a
         // primary one.
         let first_alt = self.prompt_rows.iter().position(|row| row.is_alternate());

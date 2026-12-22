@@ -37,9 +37,7 @@ use crate::{
 const WIDTH: usize = 10;
 const HEIGHT: usize = 5;
 
-fn text(s: &str) -> Vec<TChar> {
-    s.chars().map(|c| TChar::Ascii(c as u8)).collect()
-}
+use super::test_support::ascii_text as text;
 
 /// Write `s` on the cursor row and move to the start of the next row.
 fn line(buf: &mut Buffer, s: &str) {

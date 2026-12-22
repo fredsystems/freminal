@@ -823,6 +823,9 @@ impl TerminalState {
             let raw = self.deferred.take_raw();
             self.parse_and_process(&raw);
         }
+        // The resumed output is a batch of its own: rows it renumbered must
+        // reach the reflow log before the consumer builds a snapshot.
+        self.handler.record_scroll_reflow_remap();
         self.window_commands
             .extend(self.handler.take_window_commands());
         self.deferred.note_resumed();

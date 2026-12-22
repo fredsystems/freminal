@@ -51,6 +51,24 @@ use crate::gui::tabs::TabManager;
 use crate::gui::view_state::{LogicalCell, MatchSpan, SelectionState, ViewState};
 use freminal_common::buffer_states::row_number::RowNumber;
 
+/// The most match-through-stage steps one frame spends translating search
+/// matches after a splice-only reflow; past it the matches are dropped and
+/// re-found instead.
+///
+/// Translating costs one step per match per stage, on the GUI thread, in the
+/// frame the stages arrive, and a pane that fell behind can hold up to 2048
+/// stages while a search on a common word can hold tens of thousands of
+/// matches. At a few tens of nanoseconds a step, 250 000 steps stay well under
+/// a millisecond, which sustained scrolling output can afford every frame;
+/// re-running the search costs one corpus request, paid once.
+const SEARCH_TRANSLATION_BUDGET: usize = 250_000;
+
+/// Whether translating `matches` search matches through `stages` stages fits
+/// [`SEARCH_TRANSLATION_BUDGET`].
+const fn within_search_budget(matches: usize, stages: usize) -> bool {
+    matches.saturating_mul(stages) <= SEARCH_TRANSLATION_BUDGET
+}
+
 /// What [`follow_reflow`] did to a pane's anchors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReflowFollow {
@@ -114,6 +132,13 @@ impl Translation<'_> {
         })
     }
 
+    /// How many stages a cell is carried through: the work done per anchor.
+    fn total_stages(&self) -> usize {
+        self.stages.iter().fold(0usize, |total, stage| {
+            total.saturating_add(stage.stage_count())
+        })
+    }
+
     /// Whether every stage only renumbers or removes whole rows.
     fn is_splice_only(&self) -> bool {
         self.stages.iter().all(|stage| stage.is_splice_only())
@@ -171,7 +196,9 @@ fn drop_anchors(view_state: &mut ViewState) {
 /// `input_tx`. A failed send means the pane is closing and is only logged.
 ///
 /// Search matches follow their text when every missed stage is splice-only
-/// (rows renumbered or removed, none re-wrapped): a match is a single-row span
+/// (rows renumbered or removed, none re-wrapped) and the work fits
+/// [`SEARCH_TRANSLATION_BUDGET`]; past the budget they are dropped as after a
+/// re-wrap. A match is a single-row span
 /// and keeps its columns, so each is translated, a match on a removed row is
 /// dropped, and the focused match stays focused
 /// ([`SearchState::translate_matches`]). The refresh throttle is kept, since
@@ -203,7 +230,12 @@ pub fn follow_reflow(
                 last_col: snap.term_width.saturating_sub(1),
             };
             translation.apply(view_state);
-            if translation.is_splice_only() {
+            if translation.is_splice_only()
+                && within_search_budget(
+                    view_state.search_state.matches.len(),
+                    translation.total_stages(),
+                )
+            {
                 view_state
                     .search_state
                     .translate_matches(|span| translation.match_span(span));
@@ -1329,6 +1361,56 @@ mod tests {
             row_starting_with(&world.emu, &snap, "L097"),
             Some(focused.row),
             "with no survivor after it, the focus lands on the last one"
+        );
+    }
+
+    #[test]
+    fn the_search_translation_budget_is_met_exactly_and_not_past() {
+        assert!(within_search_budget(0, usize::MAX));
+        assert!(within_search_budget(SEARCH_TRANSLATION_BUDGET, 1));
+        assert!(!within_search_budget(SEARCH_TRANSLATION_BUDGET + 1, 1));
+        assert!(within_search_budget(SEARCH_TRANSLATION_BUDGET / 4, 4));
+        assert!(!within_search_budget(SEARCH_TRANSLATION_BUDGET / 4 + 1, 4));
+        assert!(!within_search_budget(usize::MAX, usize::MAX));
+    }
+
+    #[test]
+    fn a_splice_only_follow_past_the_search_budget_drops_the_matches_for_a_fresh_search() {
+        let mut world = world_with_matches_around_a_region();
+        let span = world.view.search_state.matches[0];
+        world.view.search_state.matches = vec![span; SEARCH_TRANSLATION_BUDGET + 1];
+
+        world.emu.handle_incoming_data(b"\n\n\n");
+        let snap = world.snapshot();
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        let search = &mut world.view.search_state;
+        assert_eq!(search.matches, Vec::new(), "too many to translate");
+        assert_eq!(
+            search.last_corpus_request_at, None,
+            "a fresh search at once"
+        );
+        assert_eq!(
+            search.step_corpus(None, snap.extent(), 10.01),
+            crate::gui::view_state::CorpusRequest::Send
+        );
+    }
+
+    #[test]
+    fn a_splice_only_follow_within_the_search_budget_translates_the_matches() {
+        let mut world = world_with_matches_around_a_region();
+        let span = world.view.search_state.matches[0];
+        // One scroll batch is one stage, so this is the budget met exactly.
+        world.view.search_state.matches = vec![span; SEARCH_TRANSLATION_BUDGET];
+
+        world.emu.handle_incoming_data(b"\n\n\n");
+        let snap = world.snapshot();
+        assert_eq!(world.follow(&snap), ReflowFollow::Followed);
+
+        assert_eq!(
+            world.view.search_state.last_corpus_request_at,
+            Some(10.0),
+            "translated, so the refresh throttle is kept"
         );
     }
 

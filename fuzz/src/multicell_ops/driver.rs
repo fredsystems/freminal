@@ -105,16 +105,16 @@ impl Session {
                 let _ = self.buffer.take_reflow_remap();
                 Oracles::capture_numbered(&self.buffer)
             });
+            // Read before the operation, from the state it will act on.
+            let rotates_after_restore = match (op, numbered.as_ref()) {
+                (Op::Unscroll(n), Some(numbered)) => {
+                    self.unscroll_rotates_after_restore(*n, numbered.scrollback_rows())
+                }
+                _ => false,
+            };
             self.apply(op);
             if let Some(numbered) = numbered {
                 let remap = self.buffer.take_reflow_remap();
-                // An unscroll that asks for more lines than the scrollback
-                // holds restores them all and then scrolls the screen down
-                // for the rest, which rewrites screen rows in place while the
-                // restore's translation is pending. Rows are then not
-                // expected to hold their content at the translated number.
-                let rotates_after_restore =
-                    matches!(op, Op::Unscroll(n) if *n > numbered.scrollback_rows());
                 if !rotates_after_restore {
                     Oracles::check_moved_rows(&numbered, remap.as_ref(), &self.buffer)
                         .map_err(fail)?;
@@ -136,6 +136,26 @@ impl Session {
                 op_index: ops.len(),
                 failure,
             })
+    }
+
+    /// Whether an unscroll of `n` lines rotates the screen after restoring
+    /// scrollback, given `scrollback_rows` lines of it.
+    ///
+    /// The buffer restores `min(n, region height)` lines when the region
+    /// adjoins the scrollback (primary screen, top margin on the first row,
+    /// no partial left/right margins), at most as many as the scrollback
+    /// holds, and scrolls the screen down for what is left, which rewrites
+    /// screen rows in place while the restore's translation is pending. Rows
+    /// are then not expected to hold their content at the translation's
+    /// number. Any other unscroll is a plain scroll down, which is checked.
+    fn unscroll_rotates_after_restore(&self, n: usize, scrollback_rows: usize) -> bool {
+        let (top, bottom) = self.buffer.scroll_region();
+        let (left, right) = self.buffer.left_right_margins();
+        let partial_margins = self.buffer.is_declrmm_enabled() == Declrmm::Enabled
+            && !(left == 0 && right + 1 >= self.buffer.terminal_width());
+        let adjoins_scrollback = !self.buffer.is_alternate_screen() && top == 0 && !partial_margins;
+        let wanted = n.min(bottom.saturating_sub(top) + 1);
+        adjoins_scrollback && wanted > wanted.min(scrollback_rows)
     }
 
     /// Apply one operation.

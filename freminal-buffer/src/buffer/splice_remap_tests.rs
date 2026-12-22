@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use freminal_common::buffer_states::{
     command_block::CommandBlock, ftcs::MarkerKey, kitty_graphics::ImageUsageHint,
-    row_number::RowNumber, tchar::TChar,
+    row_number::RowNumber,
 };
 
 use crate::{
@@ -29,9 +29,7 @@ const WIDTH: usize = 10;
 const HEIGHT: usize = 5;
 const LINES: usize = 120;
 
-fn text(s: &str) -> Vec<TChar> {
-    s.chars().map(|c| TChar::Ascii(c as u8)).collect()
-}
+use super::test_support::ascii_text as text;
 
 fn line(buf: &mut Buffer, s: &str) {
     buf.insert_text(&text(s));
