@@ -21,6 +21,16 @@
 //! row), and a row past the old end keeps its distance from the new end. A cut is a single record,
 //! however many rows are kept.
 //!
+//! An operation that splices rows into or out of the *middle* of a store is
+//! recorded as a *splice* stage: `removed` rows starting at `at` are gone
+//! (a boundary of a surviving region is clamped to the row just above them),
+//! `inserted` new rows take their place, and every row from the end of the
+//! removed band on moves by `inserted - removed`. Rows above `at` are untouched.
+//! A row past the old end keeps its distance from the end, like a cut. Two
+//! adjacent splices that compose into one (consecutive inserts, or removes
+//! that continue upward) are merged, so a long run of single-line scrolls stays
+//! one record.
+//!
 //! The reflow stage is built from the bookkeeping reflow already does (which
 //! logical line each old row belonged to, its flat cell offset within that
 //! line, and where each logical line's new rows begin); it adds no pass over
@@ -220,6 +230,133 @@ impl CutStage {
     }
 }
 
+/// Where a row lies relative to a [`SpliceStage`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpliceBand {
+    /// Above the splice point (or already evicted): not moved.
+    Before,
+    /// One of the removed rows.
+    Removed,
+    /// Below the removed band and before the old end: moved.
+    Shifted,
+    /// At or past the old end: not a row the store had.
+    PastEnd,
+}
+
+/// Rows removed from and/or inserted into the middle of a store.
+#[derive(Debug, Clone, Copy)]
+struct SpliceStage {
+    /// Number of the first removed row, or of the first inserted row.
+    at: RowNumber,
+    /// Rows removed, starting at `at`.
+    removed: usize,
+    /// Rows inserted in their place.
+    inserted: usize,
+    /// The store's next row number before the splice.
+    old_end: RowNumber,
+}
+
+impl SpliceStage {
+    /// Rows from the end of the removed band on move by this many rows.
+    fn delta(&self) -> Option<i64> {
+        let inserted = i64::value_from(self.inserted).ok()?;
+        let removed = i64::value_from(self.removed).ok()?;
+        inserted.checked_sub(removed)
+    }
+
+    fn band(&self, row: RowNumber) -> SpliceBand {
+        let Some(index) = row.rows_after(self.at) else {
+            return SpliceBand::Before;
+        };
+        if index < self.removed {
+            SpliceBand::Removed
+        } else if row.rows_after(self.old_end).is_some() {
+            SpliceBand::PastEnd
+        } else {
+            SpliceBand::Shifted
+        }
+    }
+
+    /// `row` moved by the splice, `None` if the move leaves its namespace.
+    fn shifted(&self, row: RowNumber) -> Option<RowNumber> {
+        row.checked_offset(self.delta()?)
+    }
+
+    /// The row just above the removed band, `None` when `at` is the first
+    /// number of its namespace.
+    fn above(&self) -> Option<RowNumber> {
+        self.at.checked_offset(-1)
+    }
+
+    fn map_row(&self, row: RowNumber) -> Option<RowNumber> {
+        match self.band(row) {
+            SpliceBand::Before => Some(row),
+            SpliceBand::Shifted => self.shifted(row),
+            SpliceBand::Removed | SpliceBand::PastEnd => None,
+        }
+    }
+
+    /// Like [`Self::map_row`], except that a removed row moves to the row just
+    /// above the removed band, the last row of a region that still exists.
+    fn map_clamped(&self, row: RowNumber) -> Option<RowNumber> {
+        match self.band(row) {
+            SpliceBand::Removed => self.above(),
+            SpliceBand::Before | SpliceBand::Shifted | SpliceBand::PastEnd => self.map_row(row),
+        }
+    }
+
+    /// Removed rows are gone; a row past the old end keeps its distance from
+    /// the end, which moved by the same amount as the rows below the band.
+    fn follow_cell(&self, row: RowNumber, x: usize) -> MappedCell {
+        match self.band(row) {
+            SpliceBand::Before => MappedCell::At(row, x),
+            SpliceBand::Removed => MappedCell::Gone,
+            SpliceBand::Shifted | SpliceBand::PastEnd => self
+                .shifted(row)
+                .map_or(MappedCell::Gone, |moved| MappedCell::At(moved, x)),
+        }
+    }
+
+    /// The single splice equivalent to `self` followed by `later`, if there is
+    /// one: consecutive pure inserts, or pure removes that continue upward from
+    /// the earlier removal. `later` must also start where `self` ended; a
+    /// mismatch means the two do not describe one store and are kept apart.
+    fn merged_with(&self, later: &Self) -> Option<Self> {
+        if self.at.is_alternate() != later.at.is_alternate() {
+            return None;
+        }
+        if self.old_end.checked_offset(self.delta()?)? != later.old_end {
+            return None;
+        }
+        if self.removed == 0
+            && later.removed == 0
+            && self.at.checked_offset(i64::value_from(self.inserted).ok()?) == Some(later.at)
+        {
+            return Some(Self {
+                at: self.at,
+                removed: 0,
+                inserted: self.inserted.checked_add(later.inserted)?,
+                old_end: self.old_end,
+            });
+        }
+        if self.inserted == 0
+            && later.inserted == 0
+            && later
+                .at
+                .checked_offset(i64::value_from(later.removed).ok()?)
+                == Some(self.at)
+        {
+            return Some(Self {
+                at: later.at,
+                removed: self.removed.checked_add(later.removed)?,
+                inserted: 0,
+                old_end: self.old_end,
+            });
+        }
+        None
+    }
+}
+
 /// One step of a [`ReflowRemap`].
 #[derive(Debug, Clone)]
 enum RemapStage {
@@ -227,6 +364,8 @@ enum RemapStage {
     Reflow(ReflowStage),
     /// Blank rows were dropped from the bottom.
     Cut(CutStage),
+    /// Rows were removed from and/or inserted into the middle.
+    Splice(SpliceStage),
 }
 
 impl RemapStage {
@@ -234,15 +373,18 @@ impl RemapStage {
         match self {
             Self::Reflow(stage) => stage.map_start(row),
             Self::Cut(stage) => stage.map_row(row),
+            Self::Splice(stage) => stage.map_row(row),
         }
     }
 
-    /// Like [`Self::map_start`], except that a cut moves a dropped row to the
-    /// last kept row instead of losing it. A reflow stays strict.
+    /// Like [`Self::map_start`], except that a cut or splice moves a removed
+    /// row to the nearest surviving row above it instead of losing it. A
+    /// reflow stays strict.
     fn map_start_clamped(&self, row: RowNumber) -> Option<RowNumber> {
         match self {
             Self::Reflow(stage) => stage.map_start(row),
             Self::Cut(stage) => stage.map_clamped(row),
+            Self::Splice(stage) => stage.map_clamped(row),
         }
     }
 
@@ -250,6 +392,7 @@ impl RemapStage {
         match self {
             Self::Reflow(stage) => stage.map_end(row),
             Self::Cut(stage) => stage.map_clamped(row),
+            Self::Splice(stage) => stage.map_clamped(row),
         }
     }
 
@@ -257,6 +400,7 @@ impl RemapStage {
         match self {
             Self::Reflow(stage) => stage.map_cell(row, x),
             Self::Cut(stage) => stage.map_row(row).map(|row| (row, x)),
+            Self::Splice(stage) => stage.map_row(row).map(|row| (row, x)),
         }
     }
 
@@ -264,14 +408,23 @@ impl RemapStage {
         match self {
             Self::Reflow(stage) => stage.follow_cell(row, x),
             Self::Cut(stage) => stage.follow_cell(row, x),
+            Self::Splice(stage) => stage.follow_cell(row, x),
         }
     }
 
-    /// Number of the first row the stage covered.
+    /// Number of the first row the stage covered. A splice does not evict
+    /// anything, so it covers its namespace from the first number on.
     const fn old_base(&self) -> RowNumber {
         match self {
             Self::Reflow(stage) => stage.old_base,
             Self::Cut(stage) => stage.base,
+            Self::Splice(stage) => {
+                if stage.at.is_alternate() {
+                    RowNumber::ALTERNATE_BASE
+                } else {
+                    RowNumber::ZERO
+                }
+            }
         }
     }
 
@@ -339,9 +492,67 @@ impl ReflowRemap {
         }
     }
 
-    /// Append `later`'s stages, to run after this remap's.
+    /// A remap of `removed` rows taken out of the store at row number `at`
+    /// and `inserted` rows put in their place. `old_end` is the store's next
+    /// row number before the splice.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by the buffer splice operations added next")
+    )]
+    pub(in crate::buffer) fn splice(
+        at: RowNumber,
+        removed: usize,
+        inserted: usize,
+        old_end: RowNumber,
+    ) -> Self {
+        Self {
+            stages: vec![RemapStage::Splice(SpliceStage {
+                at,
+                removed,
+                inserted,
+                old_end,
+            })],
+        }
+    }
+
+    /// `true` if the remap has stages and every one is a splice: no row was
+    /// re-wrapped or cut, so rows only moved up or down and a consumer may
+    /// translate them without re-deriving any row's content.
+    #[must_use]
+    pub fn is_splice_only(&self) -> bool {
+        !self.stages.is_empty()
+            && self
+                .stages
+                .iter()
+                .all(|stage| matches!(stage, RemapStage::Splice(_)))
+    }
+
+    /// Append `later`'s stages, to run after this remap's. A splice that
+    /// composes with the stage before it into one splice is merged into it.
     pub(in crate::buffer) fn chain(&mut self, later: Self) {
+        for stage in later.stages {
+            if let (Some(RemapStage::Splice(previous)), RemapStage::Splice(next)) =
+                (self.stages.last_mut(), &stage)
+                && let Some(merged) = previous.merged_with(next)
+            {
+                *previous = merged;
+                continue;
+            }
+            self.stages.push(stage);
+        }
+    }
+
+    /// Append `later`'s stages without merging: the reference the merge is
+    /// checked against.
+    #[cfg(test)]
+    fn chain_unmerged(&mut self, later: Self) {
         self.stages.extend(later.stages);
+    }
+
+    /// Number of stages, to observe whether a chain merged.
+    #[cfg(test)]
+    const fn stage_count(&self) -> usize {
+        self.stages.len()
     }
 
     /// Translate a "start" row reference (anchored to the first cell of the
@@ -948,5 +1159,373 @@ mod tests {
             remap.follow_cell(RowNumber::new(106), 0),
             MappedCell::At(RowNumber::new(205), 0)
         );
+    }
+
+    // ---- splice stage -------------------------------------------------------
+
+    fn rn(raw: u64) -> RowNumber {
+        RowNumber::new(raw)
+    }
+
+    /// Every mapping method of `remap` for `row`, for whole-result comparison.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Mapped {
+        start: Option<RowNumber>,
+        clamped: Option<RowNumber>,
+        end: Option<RowNumber>,
+        cell: Option<(RowNumber, usize)>,
+        follow: MappedCell,
+    }
+
+    fn mapped(remap: &ReflowRemap, row: RowNumber) -> Mapped {
+        Mapped {
+            start: remap.map_start(row),
+            clamped: remap.map_start_clamped(row),
+            end: remap.map_end(row),
+            cell: remap.map_cell(row, 3),
+            follow: remap.follow_cell(row, 3),
+        }
+    }
+
+    #[test]
+    fn a_pure_insert_shifts_the_rows_below_it() {
+        // Three rows inserted at 10 into rows 0..20.
+        let remap = ReflowRemap::splice(rn(10), 0, 3, rn(20));
+        for row in [0, 5, 9] {
+            assert_eq!(
+                mapped(&remap, rn(row)),
+                Mapped {
+                    start: Some(rn(row)),
+                    clamped: Some(rn(row)),
+                    end: Some(rn(row)),
+                    cell: Some((rn(row), 3)),
+                    follow: MappedCell::At(rn(row), 3),
+                },
+                "row {row} above the splice"
+            );
+        }
+        for (row, moved) in [(10, 13), (15, 18), (19, 22)] {
+            assert_eq!(
+                mapped(&remap, rn(row)),
+                Mapped {
+                    start: Some(rn(moved)),
+                    clamped: Some(rn(moved)),
+                    end: Some(rn(moved)),
+                    cell: Some((rn(moved), 3)),
+                    follow: MappedCell::At(rn(moved), 3),
+                },
+                "row {row} below the splice"
+            );
+        }
+        // Past the old end: not a row, but a followed cell keeps its distance.
+        assert_eq!(
+            mapped(&remap, rn(20)),
+            Mapped {
+                start: None,
+                clamped: None,
+                end: None,
+                cell: None,
+                follow: MappedCell::At(rn(23), 3),
+            }
+        );
+        assert_eq!(remap.follow_cell(rn(25), 0), MappedCell::At(rn(28), 0));
+    }
+
+    #[test]
+    fn a_pure_remove_drops_a_band_and_shifts_the_rows_below_it() {
+        // Rows 10 and 11 removed from rows 0..20.
+        let remap = ReflowRemap::splice(rn(10), 2, 0, rn(20));
+        assert_eq!(remap.map_start(rn(9)), Some(rn(9)));
+        for row in [10, 11] {
+            assert_eq!(
+                mapped(&remap, rn(row)),
+                Mapped {
+                    start: None,
+                    clamped: Some(rn(9)),
+                    end: Some(rn(9)),
+                    cell: None,
+                    follow: MappedCell::Gone,
+                },
+                "removed row {row}"
+            );
+        }
+        for (row, moved) in [(12, 10), (19, 17)] {
+            assert_eq!(
+                mapped(&remap, rn(row)),
+                Mapped {
+                    start: Some(rn(moved)),
+                    clamped: Some(rn(moved)),
+                    end: Some(rn(moved)),
+                    cell: Some((rn(moved), 3)),
+                    follow: MappedCell::At(rn(moved), 3),
+                },
+                "row {row} below the band"
+            );
+        }
+        assert_eq!(
+            mapped(&remap, rn(20)),
+            Mapped {
+                start: None,
+                clamped: None,
+                end: None,
+                cell: None,
+                follow: MappedCell::At(rn(18), 3),
+            }
+        );
+    }
+
+    #[test]
+    fn a_mixed_splice_shifts_by_the_difference() {
+        // Two rows removed at 10, five inserted: rows below move by +3.
+        let remap = ReflowRemap::splice(rn(10), 2, 5, rn(20));
+        assert_eq!(remap.map_start(rn(9)), Some(rn(9)));
+        assert_eq!(remap.map_start(rn(10)), None);
+        assert_eq!(remap.map_end(rn(11)), Some(rn(9)));
+        assert_eq!(remap.map_start_clamped(rn(10)), Some(rn(9)));
+        assert_eq!(remap.map_cell(rn(11), 0), None);
+        assert_eq!(remap.follow_cell(rn(10), 0), MappedCell::Gone);
+        assert_eq!(remap.map_start(rn(12)), Some(rn(15)));
+        assert_eq!(remap.map_end(rn(19)), Some(rn(22)));
+        assert_eq!(remap.map_cell(rn(12), 4), Some((rn(15), 4)));
+        assert_eq!(remap.follow_cell(rn(19), 1), MappedCell::At(rn(22), 1));
+        assert_eq!(remap.map_start(rn(20)), None);
+        assert_eq!(remap.follow_cell(rn(21), 2), MappedCell::At(rn(24), 2));
+    }
+
+    #[test]
+    fn a_splice_leaves_rows_below_the_store_alone() {
+        // Rows well below `at` may already be evicted; they are not renumbered.
+        let remap = ReflowRemap::splice(rn(100), 2, 0, rn(120));
+        assert_eq!(remap.map_start(rn(3)), Some(rn(3)));
+        assert_eq!(remap.follow_cell(rn(3), 1), MappedCell::At(rn(3), 1));
+    }
+
+    #[test]
+    fn removing_from_the_first_row_has_nothing_above_to_clamp_to() {
+        let remap = ReflowRemap::splice(rn(0), 2, 0, rn(10));
+        assert_eq!(remap.map_end(rn(0)), None);
+        assert_eq!(remap.map_end(rn(1)), None);
+        assert_eq!(remap.map_start_clamped(rn(1)), None);
+        assert_eq!(remap.map_start(rn(0)), None);
+        assert_eq!(remap.follow_cell(rn(1), 0), MappedCell::Gone);
+        assert_eq!(remap.map_start(rn(2)), Some(rn(0)));
+
+        let alternate = RowNumber::ALTERNATE_BASE;
+        let remap = ReflowRemap::splice(alternate, 1, 0, alternate.saturating_add(5));
+        assert_eq!(remap.map_end(alternate), None);
+        assert_eq!(
+            remap.map_end(alternate.saturating_add(1)),
+            Some(alternate),
+            "the row below the band moves up onto the first number"
+        );
+    }
+
+    #[test]
+    fn a_splice_only_touches_its_own_namespace() {
+        let alternate = RowNumber::ALTERNATE_BASE.saturating_add(12);
+        let primary = ReflowRemap::splice(rn(10), 2, 5, rn(20));
+        assert_eq!(primary.map_start(alternate), Some(alternate));
+        assert_eq!(primary.map_end(alternate), Some(alternate));
+        assert_eq!(
+            primary.map_cell(alternate, 2),
+            Some((alternate, 2)),
+            "an alternate row passes through a primary splice"
+        );
+        assert_eq!(
+            primary.follow_cell(alternate, 2),
+            MappedCell::At(alternate, 2)
+        );
+
+        let base = RowNumber::ALTERNATE_BASE;
+        let alt = ReflowRemap::splice(base.saturating_add(10), 2, 0, base.saturating_add(20));
+        assert_eq!(alt.map_start(rn(12)), Some(rn(12)));
+        assert_eq!(alt.map_end(rn(12)), Some(rn(12)));
+        assert_eq!(alt.follow_cell(rn(12), 2), MappedCell::At(rn(12), 2));
+        assert_eq!(
+            alt.map_start(base.saturating_add(12)),
+            Some(base.saturating_add(10))
+        );
+    }
+
+    #[test]
+    fn a_splice_whose_shift_overflows_loses_the_row() {
+        // The last primary number.
+        let top = RowNumber::new(RowNumber::ALTERNATE_BASE.get() - 1);
+        let remap = ReflowRemap::splice(rn(top.get() - 3), 0, 5, rn(top.get() + 1));
+        assert_eq!(
+            remap.map_start(top),
+            None,
+            "would cross into the alternate namespace"
+        );
+        assert_eq!(remap.follow_cell(top, 0), MappedCell::Gone);
+    }
+
+    #[test]
+    fn consecutive_inserts_merge_into_one_stage() {
+        let mut remap = ReflowRemap::splice(rn(10), 0, 3, rn(20));
+        remap.chain(ReflowRemap::splice(rn(13), 0, 2, rn(23)));
+        assert_eq!(remap.stage_count(), 1);
+        assert!(remap.is_splice_only());
+        assert_eq!(remap.map_start(rn(9)), Some(rn(9)));
+        assert_eq!(remap.map_start(rn(10)), Some(rn(15)));
+        assert_eq!(remap.map_start(rn(19)), Some(rn(24)));
+        assert_eq!(remap.map_start(rn(20)), None);
+        assert_eq!(remap.follow_cell(rn(20), 0), MappedCell::At(rn(25), 0));
+    }
+
+    #[test]
+    fn removes_continuing_upward_merge_into_one_stage() {
+        let mut remap = ReflowRemap::splice(rn(10), 2, 0, rn(20));
+        remap.chain(ReflowRemap::splice(rn(8), 2, 0, rn(18)));
+        assert_eq!(remap.stage_count(), 1);
+        assert_eq!(remap.map_start(rn(7)), Some(rn(7)));
+        for gone in 8..12 {
+            assert_eq!(remap.map_start(rn(gone)), None, "row {gone}");
+            assert_eq!(remap.map_end(rn(gone)), Some(rn(7)), "row {gone}");
+        }
+        assert_eq!(remap.map_start(rn(12)), Some(rn(8)));
+        assert_eq!(remap.follow_cell(rn(20), 0), MappedCell::At(rn(16), 0));
+    }
+
+    #[test]
+    fn splices_that_do_not_compose_stay_separate() {
+        // A later insert somewhere else.
+        let mut remap = ReflowRemap::splice(rn(10), 0, 3, rn(20));
+        remap.chain(ReflowRemap::splice(rn(20), 0, 1, rn(23)));
+        assert_eq!(remap.stage_count(), 2);
+
+        // An insert followed by a remove.
+        let mut remap = ReflowRemap::splice(rn(10), 0, 3, rn(20));
+        remap.chain(ReflowRemap::splice(rn(13), 2, 0, rn(23)));
+        assert_eq!(remap.stage_count(), 2);
+
+        // Removes that do not touch.
+        let mut remap = ReflowRemap::splice(rn(10), 2, 0, rn(20));
+        remap.chain(ReflowRemap::splice(rn(5), 2, 0, rn(18)));
+        assert_eq!(remap.stage_count(), 2);
+
+        // Removes going downward instead of upward.
+        let mut remap = ReflowRemap::splice(rn(10), 2, 0, rn(20));
+        remap.chain(ReflowRemap::splice(rn(10), 2, 0, rn(18)));
+        assert_eq!(remap.stage_count(), 2);
+
+        // A later splice that does not start where the earlier one ended.
+        let mut remap = ReflowRemap::splice(rn(10), 0, 3, rn(20));
+        remap.chain(ReflowRemap::splice(rn(13), 0, 2, rn(40)));
+        assert_eq!(remap.stage_count(), 2);
+
+        // Different namespaces.
+        let mut remap = ReflowRemap::splice(rn(10), 0, 3, rn(20));
+        let base = RowNumber::ALTERNATE_BASE;
+        remap.chain(ReflowRemap::splice(
+            base.saturating_add(13),
+            0,
+            2,
+            base.saturating_add(23),
+        ));
+        assert_eq!(remap.stage_count(), 2);
+
+        // A cut or reflow in between is never merged into.
+        let mut remap = ReflowRemap::cut(rn(0), 20, 0);
+        remap.chain(ReflowRemap::splice(rn(10), 0, 3, rn(20)));
+        assert_eq!(remap.stage_count(), 2);
+        assert!(!remap.is_splice_only());
+    }
+
+    #[test]
+    fn is_splice_only_needs_stages_and_only_splices() {
+        assert!(!ReflowRemap::default().is_splice_only());
+        assert!(ReflowRemap::splice(rn(1), 1, 1, rn(5)).is_splice_only());
+        assert!(!stage().is_splice_only());
+        let mut remap = ReflowRemap::splice(rn(1), 1, 1, rn(5));
+        remap.chain(cut());
+        assert!(!remap.is_splice_only());
+    }
+
+    /// A small deterministic generator (the output of a 64-bit LCG).
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+
+        /// A value in `0..bound` (`bound` > 0).
+        fn below(&mut self, bound: u64) -> u64 {
+            self.next() % bound
+        }
+    }
+
+    /// Splice sequences whose merged chain must map every row exactly as the
+    /// unmerged chain does, for every method.
+    #[test]
+    fn a_merged_chain_maps_every_row_like_the_unmerged_chain() {
+        let mut merged_somewhere = false;
+        for seed in 0..400u64 {
+            let mut rng = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xDEAD_BEEF);
+            let origin = if seed % 3 == 0 { 0 } else { 50 };
+            let start_end = origin + 5 + rng.below(20);
+            let mut end = start_end;
+            let mut merged = ReflowRemap::default();
+            let mut unmerged = ReflowRemap::default();
+            // The previous splice, so some picks can be made to compose.
+            let mut previous: Option<(u64, u64, u64)> = None;
+
+            for _ in 0..(2 + rng.below(4)) {
+                let span = end - origin;
+                let (at, removed, inserted) = match (rng.below(5), previous) {
+                    // Insert right where the previous insert ended.
+                    (0 | 1, Some((at, 0, inserted))) if inserted > 0 => {
+                        (at + inserted, 0, 1 + rng.below(3))
+                    }
+                    // Remove ending where the previous removal began.
+                    (2 | 3, Some((at, removed, 0))) if removed > 0 && at > origin => {
+                        let take = 1 + rng.below(at - origin);
+                        (at - take, take.min(3), 0)
+                    }
+                    (0, _) => (origin + rng.below(span + 1), 0, 1 + rng.below(4)),
+                    (1, _) if span > 0 => {
+                        let at = origin + rng.below(span);
+                        (at, 1 + rng.below(end - at), 0)
+                    }
+                    (_, _) if span > 0 => {
+                        let at = origin + rng.below(span);
+                        (at, 1 + rng.below(end - at), 1 + rng.below(4))
+                    }
+                    _ => (origin, 0, 1),
+                };
+                let at_row = rn(at);
+                let step = || {
+                    ReflowRemap::splice(
+                        at_row,
+                        usize::try_from(removed).unwrap(),
+                        usize::try_from(inserted).unwrap(),
+                        rn(end),
+                    )
+                };
+                merged.chain(step());
+                unmerged.chain_unmerged(step());
+                end = end + inserted - removed;
+                previous = Some((at, removed, inserted));
+            }
+
+            if merged.stage_count() < unmerged.stage_count() {
+                merged_somewhere = true;
+            }
+            let alternate = RowNumber::ALTERNATE_BASE.saturating_add(7);
+            for raw in 0..(start_end + end + 12) {
+                assert_eq!(
+                    mapped(&merged, rn(raw)),
+                    mapped(&unmerged, rn(raw)),
+                    "seed {seed} row {raw}"
+                );
+            }
+            assert_eq!(mapped(&merged, alternate), mapped(&unmerged, alternate));
+        }
+        assert!(merged_somewhere, "no generated sequence exercised a merge");
     }
 }
