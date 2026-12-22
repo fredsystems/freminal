@@ -30,7 +30,7 @@
 //!   prompt and command line stay visible above the placeholder.
 //!   Shells that don't emit OSC 133 C fall back to `command_start_row`
 //!   (the pre-fix behaviour: command line is folded with the output).
-//! - Running blocks (`end_row.is_none()`) cannot be folded, matching the
+//! - Blocks with no end row (running ones, and ones finished on the alternate screen) cannot be folded, matching the
 //!   spec (`Documents/DESIGN_DECISIONS.md`, "Command Blocks,
 //!   Gutters and Fold").
 //! - Degenerate ranges where `start > end_row` are dropped.
@@ -43,7 +43,7 @@
 //!
 //! If two folded blocks somehow describe overlapping snapshot-row ranges
 //! (which OSC 133 markers should never produce — `B`/`D` pairs nest only
-//! through the `fid` correlation, not row arithmetic), the **later** range
+//! through the marker-key correlation, not row arithmetic), the **later** range
 //! (by start row) is dropped. This preserves the earlier, presumably
 //! outer, fold and avoids the alternative of merging ranges (which would
 //! create a `FoldRange` whose `command_block_id` no longer corresponds to
@@ -580,6 +580,7 @@ impl RowMap {
 mod tests {
     use super::*;
     use freminal_common::buffer_states::command_block::CommandBlock;
+    use freminal_common::buffer_states::ftcs::MarkerKey;
 
     /// A row number for an index-valued test fixture (base 0, so number ==
     /// index).
@@ -593,7 +594,7 @@ mod tests {
         cmd_start: Option<usize>,
         end: Option<usize>,
     ) -> CommandBlock {
-        let mut b = CommandBlock::new_running(rn(prompt), None, String::new());
+        let mut b = CommandBlock::new_running(rn(prompt), None, MarkerKey::freminal(""));
         b.id = CommandBlockId(id);
         b.command_start_row = cmd_start.map(rn);
         b.end_row = end.map(rn);
@@ -1302,7 +1303,7 @@ mod tests {
     fn compute_resolves_block_rows_against_the_row_base() {
         // Numbers 105..110 at base 100 are indices 5..10 (output starts at 107
         // -> index 7).
-        let mut b = CommandBlock::new_running(RowNumber::new(105), None, String::new());
+        let mut b = CommandBlock::new_running(RowNumber::new(105), None, MarkerKey::freminal(""));
         b.id = CommandBlockId(1);
         b.command_start_row = Some(RowNumber::new(106));
         b.output_start_row = Some(RowNumber::new(107));
@@ -1316,7 +1317,7 @@ mod tests {
 
     #[test]
     fn compute_skips_a_block_whose_prompt_row_was_evicted() {
-        let mut b = CommandBlock::new_running(RowNumber::new(50), None, String::new());
+        let mut b = CommandBlock::new_running(RowNumber::new(50), None, MarkerKey::freminal(""));
         b.id = CommandBlockId(1);
         b.command_start_row = Some(RowNumber::new(51));
         b.end_row = Some(RowNumber::new(60));

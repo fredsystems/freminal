@@ -350,7 +350,6 @@
           };
           extraExcludes = [
             "^speed_tests/"
-            "^Documents/reference"
             "^res/"
             "typos.toml"
             "\\.bin$"

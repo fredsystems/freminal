@@ -572,7 +572,7 @@ const fn entry_badge(kind: &EntryKind) -> &'static str {
             ..
         } => "OK",
         EntryKind::Live {
-            status: CommandStatus::Failure(_),
+            status: CommandStatus::Failure(_) | CommandStatus::FailedWithoutCode,
             ..
         } => "ER",
         EntryKind::Live {
@@ -612,6 +612,7 @@ pub fn log_submit_failure(pane_id: PaneId, len: usize) {
 
 #[cfg(test)]
 mod tests {
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
@@ -667,7 +668,7 @@ mod tests {
     ) -> CommandBlock {
         CommandBlock {
             id: CommandBlockId::next(),
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
             prompt_start_row: rn(prompt_row),
             command_start_row: cmd_start.map(rn),
             output_start_row: output_start.map(rn),
@@ -677,6 +678,7 @@ mod tests {
             started_at: SystemTime::UNIX_EPOCH,
             executed_at: Some(SystemTime::UNIX_EPOCH),
             finished_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1)),
+            verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         }
     }
 
@@ -1114,6 +1116,17 @@ mod tests {
                 status: CommandStatus::Unknown,
             }),
             "??"
+        );
+    }
+
+    #[test]
+    fn entry_badge_marks_a_failure_without_a_code_as_failed() {
+        assert_eq!(
+            entry_badge(&EntryKind::Live {
+                id: CommandBlockId::next(),
+                status: CommandStatus::FailedWithoutCode,
+            }),
+            "ER"
         );
     }
 }

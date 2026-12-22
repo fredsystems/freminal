@@ -1,0 +1,1117 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! Runs the bundled bash, zsh and fish integrations for real and checks the
+//! OSC 133 markers they emit.
+//!
+//! Each shell sources its script non-interactively, then drives one full
+//! prompt cycle by calling the hooks the shell would call itself: prompt,
+//! pre-execution, a failing command, post-execution, prompt again.  The
+//! markers must be canonical OSC 133 carrying `aid=freminal-<pid>`, with the
+//! same aid in every marker, and must not use the retired `freminal=1;fid=`
+//! payload.
+//!
+//! A shell that is not installed is skipped with a visible message.
+
+use std::process::Command;
+
+use super::sync_to_disk;
+
+#[derive(Clone, Copy, Debug)]
+enum TestShell {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+impl TestShell {
+    const fn program(self) -> &'static str {
+        match self {
+            Self::Bash => "bash",
+            Self::Zsh => "zsh",
+            Self::Fish => "fish",
+        }
+    }
+
+    const fn script(self) -> &'static str {
+        match self {
+            Self::Bash => "bash/freminal-init.bash",
+            Self::Zsh => "zsh/freminal-integration",
+            Self::Fish => "fish/vendor_conf.d/freminal.fish",
+        }
+    }
+
+    fn is_installed(self) -> bool {
+        Command::new(self.program())
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+}
+
+/// Removes what would change how a test shell starts or behaves: `bash -c`
+/// reads `$BASH_ENV` even with `--norc`, and bash in POSIX mode
+/// (`POSIXLY_CORRECT`, `SHELLOPTS=posix`) reads `$ENV` and ignores `--rcfile`.
+fn isolate_shell_env(cmd: &mut Command) -> &mut Command {
+    cmd.env_remove("BASH_ENV")
+        .env_remove("ENV")
+        .env_remove("POSIXLY_CORRECT")
+        .env_remove("SHELLOPTS")
+}
+
+fn quote(arg: &str) -> String {
+    format!("'{}'", arg.replace('\'', "'\\''"))
+}
+
+/// Source the integration under `shell`, run `body`, and return stdout.
+fn run_shell(shell: TestShell, before_source: &str, body: &str) -> String {
+    let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
+    let resources = tmp.path().join("resources");
+    assert!(!sync_to_disk(&resources).has_errors());
+
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).expect("mkdir home");
+
+    let script = quote(&resources.join(shell.script()).display().to_string());
+    let source = match shell {
+        TestShell::Bash | TestShell::Zsh => format!(". {script}"),
+        TestShell::Fish => format!("source {script}"),
+    };
+    let command = format!("{before_source}\n{source}\n{body}\n");
+
+    let mut cmd = Command::new(shell.program());
+    match shell {
+        TestShell::Bash => cmd.args(["--norc", "--noprofile", "-c", &command]),
+        TestShell::Zsh => cmd.args(["-f", "-c", &command]),
+        TestShell::Fish => cmd.args(["--no-config", "-c", &command]),
+    };
+    cmd.env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("TERM_PROGRAM", "freminal")
+        .env_remove("TERMINFO")
+        .env_remove("FREMINAL_SHELL_FEATURES");
+    isolate_shell_env(&mut cmd);
+
+    let out = cmd.output().expect("run shell");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{shell:?} failed. stdout: {stdout:?} stderr: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    stdout
+}
+
+/// The payload of every OSC 133 sequence in `output`, in order
+/// (`A;aid=...`, `D;3;aid=...`).
+fn osc133_payloads(output: &str) -> Vec<String> {
+    output
+        .split("\x1b]133;")
+        .skip(1)
+        .filter_map(|chunk| chunk.split('\x07').next().map(str::to_owned))
+        .collect()
+}
+
+/// The pid the shell reported with `PID:<n>`.
+fn reported_pid(output: &str) -> String {
+    output
+        .lines()
+        .find_map(|l| l.strip_prefix("PID:"))
+        .unwrap_or_else(|| panic!("no PID line in {output:?}"))
+        .trim()
+        .to_owned()
+}
+
+/// Renders `$PS1` the way the prompt would be drawn, without `${PS1@P}` (bash
+/// 4.4+; macOS ships 3.2): drop the `\[` and `\]` readline markers, then expand
+/// the `\033` and `\007` escapes.
+const BASH_RENDER_PS1: &str = r#"
+__render_ps1() {
+    local lb='\[' rb='\]' s="$PS1"
+    s="${s//"$lb"/}"
+    s="${s//"$rb"/}"
+    printf '%b' "$s"
+}
+"#;
+
+/// Drops a repeated `A`, `B` pair.  Bash 3.2 redraws the prompt once when it
+/// reads typed lines, repeating the pair; a repeated `A` is the redraw freminal
+/// already treats as a no-op.
+fn collapse_redraws(payloads: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for payload in payloads {
+        out.push(payload);
+        if let [.., a1, b1, a2, b2] = out.as_slice()
+            && a1.starts_with("A;")
+            && b1.starts_with("B;")
+            && a1 == a2
+            && b1 == b2
+        {
+            out.truncate(out.len() - 2);
+        }
+    }
+    out
+}
+
+/// Runs the integration's real DEBUG trap: an interactive bash reads typed
+/// lines from a pipe (no terminal needed), so the trap fires natively for each
+/// typed command and for the entries of `PROMPT_COMMAND`, exactly as at a live
+/// prompt.  `before` runs before the script is sourced and `after` runs after
+/// it, both from the rcfile; `input` is the typed lines.  A `_build` executable
+/// that exits 3 is on `PATH`.  Output is stdout and stderr merged in order, so
+/// the prompt (stderr) and the markers around it keep their order.
+fn run_interactive_bash(before: &str, after: &str, input: &str) -> String {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let tmp = freminal_common::test_temp::tempdir().expect("tempdir");
+    let resources = tmp.path().join("resources");
+    assert!(!sync_to_disk(&resources).has_errors());
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).expect("mkdir home");
+
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin).expect("mkdir bin");
+    let build = bin.join("_build");
+    // A generated fixture naming the `sh` on PATH absolutely: build sandboxes
+    // have no `/usr/bin/env`.
+    let sh = std::env::var_os("PATH")
+        .and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join("sh"))
+                .find(|candidate| candidate.is_file())
+        })
+        .expect("an `sh` on PATH");
+    std::fs::write(&build, format!("#!{}\nexit 3\n", sh.display())).expect("write _build");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&build, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    let script = quote(
+        &resources
+            .join(TestShell::Bash.script())
+            .display()
+            .to_string(),
+    );
+    let rcfile = tmp.path().join("rcfile");
+    std::fs::write(
+        &rcfile,
+        format!("exec 2>&1\n{before}\n. {script}\n{after}\nprintf '\\nPID:%s\\n' \"$$\"\n"),
+    )
+    .expect("write rcfile");
+
+    let mut path = std::ffi::OsString::from(&bin);
+    if let Some(existing) = std::env::var_os("PATH") {
+        path.push(":");
+        path.push(existing);
+    }
+    let mut command = Command::new(TestShell::Bash.program());
+    command
+        .arg("--rcfile")
+        .arg(&rcfile)
+        .arg("-i")
+        .env("HOME", &home)
+        .env("PATH", path)
+        .env("TERM_PROGRAM", "freminal")
+        .env_remove("PROMPT_COMMAND")
+        .env_remove("TERMINFO")
+        .env_remove("FREMINAL_SHELL_FEATURES")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    isolate_shell_env(&mut command);
+    let mut child = command.spawn().expect("spawn bash");
+    let mut stdin = child.stdin.take().expect("stdin");
+    stdin.write_all(input.as_bytes()).expect("write input");
+    drop(stdin);
+    let out = child.wait_with_output().expect("wait for bash");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A command whose name starts with `_` is still a user command: it gets a `C`
+/// and its exit status reaches the `D`.
+#[test]
+fn bash_underscore_command_gets_c_and_its_exit_status() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let output = run_interactive_bash("PS1='P> '", "", "_build\n");
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        collapse_redraws(osc133_payloads(&output)),
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("C;{aid}"),
+            format!("D;3;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ],
+        "unexpected markers in {output:?}"
+    );
+}
+
+/// `PROMPT_COMMAND` entries that run before the integration's hook after an
+/// empty line are prompt machinery, not a command: no `C`, and the `D` carries
+/// no exit code.
+#[test]
+fn bash_prompt_command_entries_get_no_c_after_an_empty_line() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let hooks = "PS1='P> '\n_hook_x() { :; }\nhook_y() { :; }\n";
+    // The second run uses an array where bash honours one.  The snippet only
+    // parses array syntax it does not run on older bash, so it is valid on 3.2.
+    let array_when_supported = "\
+# PROMPT_COMMAND arrays are only honoured from bash 5.1.
+if [ \"${BASH_VERSINFO[0]}\" -gt 5 ] || { [ \"${BASH_VERSINFO[0]}\" -eq 5 ] && [ \"${BASH_VERSINFO[1]}\" -ge 1 ]; }; then
+	PROMPT_COMMAND=(_hook_x \"hook_y arg\")
+else
+	PROMPT_COMMAND='_hook_x; hook_y arg'
+fi";
+    for setup in ["PROMPT_COMMAND='_hook_x; hook_y arg'", array_when_supported] {
+        let before = format!("{hooks}{setup}");
+        let output = run_interactive_bash(&before, "", "\n");
+        let aid = format!("aid=freminal-{}", reported_pid(&output));
+        assert_eq!(
+            collapse_redraws(osc133_payloads(&output)),
+            vec![
+                format!("A;{aid}"),
+                format!("B;{aid}"),
+                format!("D;{aid}"),
+                format!("A;{aid}"),
+                format!("B;{aid}"),
+            ],
+            "unexpected markers with {setup:?} in {output:?}"
+        );
+    }
+}
+
+/// Commands the rcfile runs after sourcing the integration happen before the
+/// first prompt: no `C` for them, and so no `D` before the first `A`.
+#[test]
+fn bash_commands_after_the_source_get_no_c_and_the_first_prompt_no_d() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let output = run_interactive_bash("", "alias ll=ls\nPS1='P> '", "");
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        collapse_redraws(osc133_payloads(&output)),
+        vec![format!("A;{aid}"), format!("B;{aid}")],
+        "unexpected markers in {output:?}"
+    );
+}
+
+/// A stand-in for a prompt framework that wraps `PROMPT_COMMAND` the way
+/// Starship does: a first entry that saves `$?` and `PIPESTATUS`, the old
+/// entries, and a last entry that rebuilds PS1 from what the first one saved.
+/// Both entries return the status they were handed, as Starship's do.
+const FAKE_FRAMEWORK: &str = r#"
+fake_pre() { FAKE_STATUS=$? FAKE_PIPE="${PIPESTATUS[*]}"; return "$FAKE_STATUS"; }
+fake_post() { PS1="[fake:$FAKE_STATUS:$FAKE_PIPE]> "; return "$FAKE_STATUS"; }
+"#;
+
+/// Typed lines for the fake framework: a failure, an empty line, a pipeline.
+const FAKE_FRAMEWORK_INPUT: &str = "false\n\ntrue | false | true\n";
+
+/// Whether the first prompt of a fake-framework session carries the markers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FirstPrompt {
+    /// It does.
+    Wrapped,
+    /// It does not: the framework rewrote `PROMPT_COMMAND` after the
+    /// integration was sourced, and bash is already running that first prompt's
+    /// old string, in which the framework's last entry follows the wrap.
+    Unwrapped,
+}
+
+/// The markers and prompts of a session of [`FAKE_FRAMEWORK_INPUT`]: A and B
+/// around every prompt exactly once (the first prompt as `first_prompt` says),
+/// `C` then `D;1` for the failure, a code-less `D` for the empty line, `C` then
+/// `D;0` for the pipeline; and the framework's prompt shows the status and pipe
+/// status its first entry saw.
+fn assert_fake_framework_session(output: &str, first_prompt: FirstPrompt) {
+    let aid = format!("aid=freminal-{}", reported_pid(output));
+    let mut expected = Vec::new();
+    if first_prompt == FirstPrompt::Wrapped {
+        expected.extend([format!("A;{aid}"), format!("B;{aid}")]);
+    }
+    expected.extend([
+        format!("C;{aid}"),
+        format!("D;1;{aid}"),
+        format!("A;{aid}"),
+        format!("B;{aid}"),
+        format!("D;{aid}"),
+        format!("A;{aid}"),
+        format!("B;{aid}"),
+        format!("C;{aid}"),
+        format!("D;0;{aid}"),
+        format!("A;{aid}"),
+        format!("B;{aid}"),
+    ]);
+    assert_eq!(
+        collapse_redraws(osc133_payloads(output)),
+        expected,
+        "unexpected markers in {output:?}"
+    );
+    assert!(
+        output.contains("[fake:1:"),
+        "status of the failure in {output:?}"
+    );
+    assert!(
+        output.contains("[fake:0:"),
+        "status of the pipeline in {output:?}"
+    );
+    // Bash 3.2 clears PIPESTATUS whenever a DEBUG trap runs, whatever the trap
+    // is, so the pipe status cannot reach a hook there (the status can).
+    if bash_has_ps0() {
+        assert!(
+            output.contains("[fake:1:1]> "),
+            "pipe status of the failure in {output:?}"
+        );
+        assert!(
+            output.contains("[fake:0:0 1 0]> "),
+            "pipe status of the pipeline in {output:?}"
+        );
+    } else {
+        eprintln!("NOTE: bash before 4.4 clears PIPESTATUS under any DEBUG trap; not checked");
+    }
+}
+
+/// A framework that rewrites `PROMPT_COMMAND` after the integration was
+/// sourced, as Starship does, sets PS1 after the integration's hook ran.  The
+/// A and B markers must still wrap that prompt, and `$?` and `PIPESTATUS` must
+/// reach the framework's hooks unchanged.
+#[test]
+fn bash_prompt_framework_loaded_after_the_integration_keeps_its_markers() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let after = format!(
+        "{FAKE_FRAMEWORK}PS1='P> '\nPROMPT_COMMAND=$'fake_pre\\n'\"$PROMPT_COMMAND\"$'\\nfake_post'"
+    );
+    let output = run_interactive_bash("", &after, FAKE_FRAMEWORK_INPUT);
+    assert_fake_framework_session(&output, FirstPrompt::Unwrapped);
+}
+
+/// The same framework loaded before the integration.
+#[test]
+fn bash_prompt_framework_loaded_before_the_integration_keeps_its_markers() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let before = format!("{FAKE_FRAMEWORK}PS1='P> '\nPROMPT_COMMAND=$'fake_pre\\n:\\nfake_post'");
+    let output = run_interactive_bash(&before, "", FAKE_FRAMEWORK_INPUT);
+    assert_fake_framework_session(&output, FirstPrompt::Wrapped);
+}
+
+/// `__freminal_wrap_entry_last` makes the wrap the last entry of a string
+/// `PROMPT_COMMAND`, touches no other entry's text, and is idempotent.
+#[test]
+fn bash_wrap_entry_is_moved_last_without_touching_other_entries() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let body = r#"
+check() {
+    PROMPT_COMMAND="$1"
+    __freminal_wrap_entry_last
+    local once="$PROMPT_COMMAND"
+    __freminal_wrap_entry_last
+    local nl=$'\n'
+    printf 'CASE<%s>=<%s>%s\n' "${1//"$nl"/|}" "${once//"$nl"/|}" "$([ "$once" = "$PROMPT_COMMAND" ] || echo ' NOT-IDEMPOTENT')"
+}
+check ''
+check 'a'
+check 'a;__freminal_wrap_prompt'
+check '__freminal_wrap_prompt;b'
+check 'a;__freminal_wrap_prompt ;b;'
+check 'x__freminal_wrap_prompt;y'
+check 'a;__freminal_wrap_prompt_x'
+check $'a\n__freminal_wrap_prompt\nb'
+check $'a ; b ;\n'
+check 'a;__freminal_wrap_prompt;__freminal_wrap_prompt'
+"#;
+    let output = run_shell(shell, "", body);
+    let expect = [
+        "CASE<>=<__freminal_wrap_prompt>",
+        "CASE<a>=<a|__freminal_wrap_prompt>",
+        "CASE<a;__freminal_wrap_prompt>=<a;__freminal_wrap_prompt>",
+        "CASE<__freminal_wrap_prompt;b>=<b|__freminal_wrap_prompt>",
+        "CASE<a;__freminal_wrap_prompt ;b;>=<a;b|__freminal_wrap_prompt>",
+        "CASE<x__freminal_wrap_prompt;y>=<x__freminal_wrap_prompt;y|__freminal_wrap_prompt>",
+        "CASE<a;__freminal_wrap_prompt_x>=<a;__freminal_wrap_prompt_x|__freminal_wrap_prompt>",
+        "CASE<a|__freminal_wrap_prompt|b>=<a|b|__freminal_wrap_prompt>",
+        "CASE<a ; b ;|>=<a ; b|__freminal_wrap_prompt>",
+        "CASE<a;__freminal_wrap_prompt;__freminal_wrap_prompt>=<a;__freminal_wrap_prompt;__freminal_wrap_prompt>",
+    ];
+    let got: Vec<&str> = output.lines().filter(|l| l.starts_with("CASE<")).collect();
+    assert_eq!(got, expect, "in {output:?}");
+}
+
+/// Whether the bash under test has `PS0` (4.4 and later), which is how the
+/// integration learns that a command line was submitted.  Older bash (the 3.2
+/// macOS ships) falls back to comparing the command with `PROMPT_COMMAND`.
+fn bash_has_ps0() -> bool {
+    let mut probe = Command::new(TestShell::Bash.program());
+    probe.args([
+        "-c",
+        r#"printf '%s %s' "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}""#,
+    ]);
+    isolate_shell_env(&mut probe);
+    let out = probe.output().expect("run bash");
+    assert!(
+        out.status.success(),
+        "the bash version probe failed with {}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut parts = text
+        .split_whitespace()
+        .map(|n| n.parse::<u32>().unwrap_or(0));
+    let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    (major, minor) >= (4, 4)
+}
+
+/// The `PS0` fragment the integration appends, read from the script itself.
+fn ps0_fragment() -> String {
+    run_shell(
+        TestShell::Bash,
+        "",
+        r#"printf '%s' "$__FREMINAL_PS0_FRAGMENT""#,
+    )
+}
+
+/// With `promptvars` off bash prints `PS0` as text instead of expanding it.
+/// The integration keeps its fragment out of `PS0` then and decides the C
+/// marker from the text match: a typed command gets its `C` and its status, an
+/// empty line neither.  The same on every bash (3.2 has no `PS0` and already
+/// uses the text match).
+#[test]
+fn bash_with_promptvars_off_prints_no_fragment_and_still_marks_commands() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let output = run_interactive_bash("PS1='P> '", "shopt -u promptvars", "false\n\n");
+    assert!(
+        !output.contains("__FREMINAL_PS0_ANCHOR"),
+        "PS0 fragment printed as text in {output:?}"
+    );
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        collapse_redraws(osc133_payloads(&output)),
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("C;{aid}"),
+            format!("D;1;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("D;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ],
+        "unexpected markers in {output:?}"
+    );
+}
+
+/// The copies of the fragment in each `PS0` dump, in order.
+fn dumped_fragment_copies(output: &str, fragment: &str) -> Vec<usize> {
+    output
+        .split("PS0END:")
+        .skip(1)
+        .map(|chunk| {
+            let line = chunk.lines().next().unwrap_or_default();
+            if fragment.is_empty() {
+                0
+            } else {
+                line.matches(fragment).count()
+            }
+        })
+        .collect()
+}
+
+/// The option is read at every prompt: off, the fragment is not in `PS0`; after
+/// a typed `shopt -s promptvars` it is back exactly once and the `PS0` signal
+/// marks the next command (bash before 4.4 has no `PS0`: no fragment, and the
+/// text match marks it).
+#[test]
+fn bash_promptvars_turned_on_again_restores_the_fragment_once() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let fragment = ps0_fragment();
+    // A short typed line: bash 3.2 scrolls a long one horizontally and
+    // redraws the prompt in pieces.
+    let after = format!("dump_ps0() {{ {PS0_DUMP}}}\nshopt -u promptvars");
+    let input = "dump_ps0\nshopt -s promptvars\nfalse\ndump_ps0\n";
+    let output = run_interactive_bash("PS1='P> '", &after, input);
+    let expected_copies = if bash_has_ps0() {
+        vec![0, 1]
+    } else {
+        vec![0, 0]
+    };
+    assert_eq!(
+        dumped_fragment_copies(&output, &fragment),
+        expected_copies,
+        "in {output:?}"
+    );
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    let mut expected = vec![format!("A;{aid}"), format!("B;{aid}")];
+    for status in ["0", "0", "1", "0"] {
+        expected.push(format!("C;{aid}"));
+        expected.push(format!("D;{status};{aid}"));
+        expected.push(format!("A;{aid}"));
+        expected.push(format!("B;{aid}"));
+    }
+    assert_eq!(
+        collapse_redraws(osc133_payloads(&output)),
+        expected,
+        "unexpected markers in {output:?}"
+    );
+}
+
+/// A typed command that is textually a `PROMPT_COMMAND` entry is still a
+/// command: on bash 4.4+ it gets its `C` and its exit status, and an empty line
+/// still gets neither.  Older bash cannot tell them apart and documents the
+/// limit: the typed `false` gets no `C` and the `D` carries no code.
+#[test]
+fn bash_typed_command_equal_to_a_prompt_command_entry_still_gets_c() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let output = run_interactive_bash("PS1='P> '\nPROMPT_COMMAND=false", "", "false\n\n");
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    let expected: Vec<String> = if bash_has_ps0() {
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("C;{aid}"),
+            format!("D;1;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("D;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ]
+    } else {
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("D;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("D;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ]
+    };
+    assert_eq!(
+        collapse_redraws(osc133_payloads(&output)),
+        expected,
+        "unexpected markers in {output:?}"
+    );
+}
+
+/// Rendering `${PS0@P}` from a function (a prompt framework showing or timing
+/// its prompt) is not a submission: the hook entry after an empty line gets no
+/// `C`.  Needs `${PS0@P}`, so only on bash 4.4+.
+#[test]
+fn bash_rendering_ps0_from_a_function_is_not_a_submission() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    if !bash_has_ps0() {
+        eprintln!("SKIP: this bash has no PS0 to render (before 4.4)");
+        return;
+    }
+    let before =
+        "PS1='P> '\nrender_ps0() { local rendered=\"${PS0@P}\"; }\nPROMPT_COMMAND=render_ps0";
+    let output = run_interactive_bash(before, "", "\n");
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        collapse_redraws(osc133_payloads(&output)),
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("D;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ],
+        "unexpected markers in {output:?}"
+    );
+}
+
+/// The last typed line of the PS0 tests: prints the final `PS0` value after
+/// the `PS0END:` label.  `<ps0>` has been printed once per submitted line
+/// before it, this line included.
+///
+/// The label is assembled by `printf` so that a shell which echoes typed lines
+/// (readline does, in the older bashes) does not put it in the output twice.
+const PS0_DUMP: &str = "printf 'PS0%s:%s\\n' END \"$PS0\"\n";
+
+/// `(<ps0> count before the dump, copies of the integration's fragment in the
+/// dumped PS0)`.
+fn ps0_counts(output: &str, fragment: &str) -> (usize, usize) {
+    let (before, dump) = output
+        .split_once("PS0END:")
+        .unwrap_or_else(|| panic!("no PS0END in {output:?}"));
+    let dumped = dump.lines().next().unwrap_or_default();
+    let copies = if fragment.is_empty() {
+        0
+    } else {
+        dumped.matches(fragment).count()
+    };
+    (before.matches("<ps0>").count(), copies)
+}
+
+/// A user `PS0` set before sourcing keeps printing, once per submitted line,
+/// and the fragment is appended to it once, however many prompts pass.  Bash
+/// without PS0 never expands it, and the script leaves it alone.
+#[test]
+fn bash_user_ps0_is_kept_and_the_fragment_appended_once() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let fragment = ps0_fragment();
+    let input = format!("true\n\ntrue\n{PS0_DUMP}");
+    let output = run_interactive_bash("PS1='P> '\nPS0='<ps0>'", "", &input);
+    let (printed, copies) = ps0_counts(&output, &fragment);
+    if bash_has_ps0() {
+        assert_eq!((printed, copies), (3, 1), "in {output:?}");
+        let aid = format!("aid=freminal-{}", reported_pid(&output));
+        let payloads = collapse_redraws(osc133_payloads(&output));
+        assert_eq!(
+            payloads.iter().filter(|p| p.starts_with("C;")).count(),
+            3,
+            "one C per command in {payloads:?} ({aid})"
+        );
+    } else {
+        assert_eq!((printed, copies), (0, 0), "in {output:?}");
+        assert!(
+            output.contains("PS0END:<ps0>\n"),
+            "PS0 untouched: {output:?}"
+        );
+    }
+}
+
+/// A `PS0` assigned after the script was sourced replaces ours; the prompt
+/// hook puts the fragment back, so each command still gets one `C` and the
+/// user's output is unchanged.
+#[test]
+fn bash_ps0_set_after_sourcing_is_rearmed_by_the_prompt_hook() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let fragment = ps0_fragment();
+    let input = format!("true\ntrue\n{PS0_DUMP}");
+    let output = run_interactive_bash("", "PS1='P> '\nPS0='<ps0>'", &input);
+    let (printed, copies) = ps0_counts(&output, &fragment);
+    let payloads = collapse_redraws(osc133_payloads(&output));
+    let cs = payloads.iter().filter(|p| p.starts_with("C;")).count();
+    if bash_has_ps0() {
+        assert_eq!((printed, copies, cs), (3, 1, 3), "in {output:?}");
+    } else {
+        assert_eq!((printed, copies), (0, 0), "in {output:?}");
+    }
+}
+
+/// A `PS0` inherited from a parent freminal shell already holds the fragment;
+/// it is not given a second copy.
+#[test]
+fn bash_inherited_ps0_already_holding_the_fragment_is_not_duplicated() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let fragment = ps0_fragment();
+    let before = format!(
+        "PS1='P> '\nexport PS0={}",
+        quote(&format!("<ps0>{fragment}"))
+    );
+    let input = format!("true\n\ntrue\n{PS0_DUMP}");
+    let output = run_interactive_bash(&before, "", &input);
+    let (printed, copies) = ps0_counts(&output, &fragment);
+    if bash_has_ps0() {
+        assert_eq!((printed, copies), (3, 1), "in {output:?}");
+    } else {
+        assert_eq!((printed, copies), (0, 0), "in {output:?}");
+    }
+}
+
+/// The markers of one prompt, one command that failed with status 3, and a
+/// second prompt.  The first prompt closes no block.
+fn check_cycle(shell: TestShell, output: &str) {
+    let pid = reported_pid(output);
+    let aid = format!("aid=freminal-{pid}");
+    let expected = vec![
+        format!("A;{aid}"),
+        format!("B;{aid}"),
+        format!("C;{aid}"),
+        format!("D;3;{aid}"),
+        format!("A;{aid}"),
+        format!("B;{aid}"),
+    ];
+    assert_eq!(
+        osc133_payloads(output),
+        expected,
+        "{shell:?}: unexpected markers in {output:?}"
+    );
+    assert!(!output.contains("fid="), "{shell:?}: fid in {output:?}");
+    assert!(
+        !output.contains("freminal=1"),
+        "{shell:?}: freminal=1 in {output:?}"
+    );
+}
+
+#[test]
+fn bash_emits_canonical_markers() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    // The DEBUG trap the script installs would emit C for the test's own
+    // commands, so the test replaces the trap's handler with a no-op.
+    let body = format!(
+        r#"{BASH_RENDER_PS1}
+__freminal_debug_trap() {{ :; }}
+PS1='$ '
+__freminal_prompt_command
+__freminal_wrap_prompt
+__render_ps1
+__freminal_emit_c
+(exit 3)
+__freminal_prompt_command
+__freminal_wrap_prompt
+__render_ps1
+printf '\nPID:%s\n' "$$"
+"#
+    );
+    let output = run_shell(shell, "", &body);
+    check_cycle(shell, &output);
+}
+
+/// After an empty line no command ran, so `$?` is stale: the next prompt's `D`
+/// carries no exit code (and the very first prompt sends none at all).
+#[test]
+fn bash_prompt_without_a_command_sends_d_without_a_code() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let body = format!(
+        r#"{BASH_RENDER_PS1}
+__freminal_debug_trap() {{ :; }}
+PS1='$ '
+(exit 1)
+__freminal_prompt_command
+__freminal_wrap_prompt
+__render_ps1
+(exit 1)
+__freminal_prompt_command
+__freminal_wrap_prompt
+__render_ps1
+printf '\nPID:%s\n' "$$"
+"#
+    );
+    let output = run_shell(shell, "", &body);
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        osc133_payloads(&output),
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("D;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ],
+        "unexpected markers in {output:?}"
+    );
+}
+
+/// The zsh counterpart of the bash test above.
+#[test]
+fn zsh_prompt_without_a_command_sends_d_without_a_code() {
+    let shell = TestShell::Zsh;
+    if !shell.is_installed() {
+        eprintln!("SKIP: zsh is not installed");
+        return;
+    }
+    let body = r#"
+PROMPT='> '
+(exit 1)
+__freminal_precmd
+print -rn -- ${(%)PROMPT}
+(exit 1)
+__freminal_precmd
+print -rn -- ${(%)PROMPT}
+print "\nPID:$$"
+"#;
+    let output = run_shell(shell, "", body);
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        osc133_payloads(&output),
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("D;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ],
+        "unexpected markers in {output:?}"
+    );
+}
+
+#[test]
+fn zsh_emits_canonical_markers() {
+    let shell = TestShell::Zsh;
+    if !shell.is_installed() {
+        eprintln!("SKIP: zsh is not installed");
+        return;
+    }
+    let body = r#"
+PROMPT='> '
+__freminal_precmd
+print -rn -- ${(%)PROMPT}
+__freminal_preexec
+(exit 3)
+__freminal_precmd
+print -rn -- ${(%)PROMPT}
+print "\nPID:$$"
+"#;
+    let output = run_shell(shell, "", body);
+    check_cycle(shell, &output);
+}
+
+#[test]
+fn fish_emits_canonical_markers() {
+    let shell = TestShell::Fish;
+    if !shell.is_installed() {
+        eprintln!("SKIP: fish is not installed");
+        return;
+    }
+    let body = r"
+emit fish_prompt
+emit fish_preexec
+function __freminal_test_fail
+    return 3
+end
+__freminal_test_fail
+emit fish_postexec
+emit fish_prompt
+echo
+echo PID:$fish_pid
+";
+    let output = run_shell(shell, "", body);
+    check_cycle(shell, &output);
+}
+
+/// fish emits no pre/post-exec events for an empty or cancelled command line,
+/// so the next prompt must close the open block itself (a `D` without an exit
+/// code) before it opens the next one.
+#[test]
+fn fish_empty_prompt_closes_the_open_block_without_a_code() {
+    let shell = TestShell::Fish;
+    if !shell.is_installed() {
+        eprintln!("SKIP: fish is not installed");
+        return;
+    }
+    let body = r"
+emit fish_prompt
+emit fish_prompt
+echo
+echo PID:$fish_pid
+";
+    let output = run_shell(shell, "", body);
+    let aid = format!("aid=freminal-{}", reported_pid(&output));
+    assert_eq!(
+        osc133_payloads(&output),
+        vec![
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+            format!("D;{aid}"),
+            format!("A;{aid}"),
+            format!("B;{aid}"),
+        ],
+        "unexpected markers in {output:?}"
+    );
+}
+
+/// A prompt after a command that ran must not add a second `D`: the
+/// post-exec one already closed the block.
+#[test]
+fn fish_normal_cycles_emit_exactly_one_d_per_command() {
+    let shell = TestShell::Fish;
+    if !shell.is_installed() {
+        eprintln!("SKIP: fish is not installed");
+        return;
+    }
+    let body = r"
+emit fish_prompt
+emit fish_preexec
+emit fish_postexec
+emit fish_prompt
+emit fish_preexec
+emit fish_postexec
+emit fish_prompt
+echo
+echo PID:$fish_pid
+";
+    let output = run_shell(shell, "", body);
+    let payloads = osc133_payloads(&output);
+    let ds = payloads.iter().filter(|p| p.starts_with("D;")).count();
+    assert_eq!(ds, 2, "one D per command in {payloads:?}");
+    assert!(
+        payloads.iter().all(|p| !p.starts_with("D;aid=")),
+        "no code-less D after a command that ran: {payloads:?}"
+    );
+}
+
+/// After a prompt that arrived wrapped with a parent shell's aid was re-wrapped
+/// (`PARENT:<prompt>`), exactly one A and one B remain, both with this shell's
+/// aid.  The parent aid is `freminal-0111`: no pid starts with `0`, so the
+/// current aid can never contain it.
+fn assert_one_current_wrap(output: &str) {
+    let aid = format!("aid=freminal-{}", reported_pid(output));
+    // The hooks' own output (OSC 7) can precede the label on its line.
+    let (_, after_label) = output
+        .split_once("PARENT:")
+        .unwrap_or_else(|| panic!("no PARENT line in {output:?}"));
+    let parent = after_label.lines().next().unwrap_or_default();
+    assert_eq!(
+        parent.matches("133;A;").count(),
+        1,
+        "A wrappers: {parent:?}"
+    );
+    assert_eq!(
+        parent.matches("133;B;").count(),
+        1,
+        "B wrappers: {parent:?}"
+    );
+    assert_eq!(parent.matches(aid.as_str()).count(), 2, "aid: {parent:?}");
+    assert!(!parent.contains("freminal-0111"), "parent aid: {parent:?}");
+}
+
+/// Zsh's strip removes the current wrap and the retired-form wrap, and leaves
+/// the user's own prompt text (including a look-alike marker) alone.
+#[test]
+fn zsh_strip_removes_old_and_new_wrap_only() {
+    let shell = TestShell::Zsh;
+    if !shell.is_installed() {
+        eprintln!("SKIP: zsh is not installed");
+        return;
+    }
+    let body = r#"
+PROMPT=$'%{\033]133;A;${__FREMINAL_FID_PAYLOAD}\007%}user %# %{\033]133;B;${__FREMINAL_FID_PAYLOAD}\007%}'
+__freminal_strip_prompt_wrap
+print -r -- "OLD:$PROMPT"
+
+PROMPT='user> '
+__freminal_precmd
+case "$PROMPT" in
+*'133;A;aid=freminal-'*'133;B;aid=freminal-'*) print WRAPPED:yes ;;
+*) print WRAPPED:no ;;
+esac
+__freminal_strip_prompt_wrap
+print -r -- "NEW:$PROMPT"
+
+PROMPT=$'%{\033]133;A;aid=someone-else\007%}mine $ '
+__freminal_strip_prompt_wrap
+print -r -- "OTHER:$PROMPT"
+
+# A prompt inherited from a parent freminal shell carries the parent's aid.
+PROMPT=$'%{\033]133;A;aid=freminal-0111\007%}parent> %{\033]133;B;aid=freminal-0111\007%}'
+__freminal_precmd
+print -r -- "PARENT:$PROMPT"
+print "PID:$$"
+"#;
+    let output = run_shell(shell, "", body);
+    assert_one_current_wrap(&output);
+    assert!(output.contains("OLD:user %# \n"), "old wrap: {output:?}");
+    assert!(output.contains("WRAPPED:yes\n"), "new wrap: {output:?}");
+    assert!(output.contains("NEW:user> \n"), "new wrap: {output:?}");
+    assert!(
+        output.contains("OTHER:%{\u{1b}]133;A;aid=someone-else\u{7}%}mine $ "),
+        "user text: {output:?}"
+    );
+}
+
+/// Strip must remove the current wrap and a wrap in the retired form, and
+/// leave the user's own prompt text (including a look-alike marker) alone.
+#[test]
+fn bash_strip_removes_old_and_new_wrap_only() {
+    let shell = TestShell::Bash;
+    if !shell.is_installed() {
+        eprintln!("SKIP: bash is not installed");
+        return;
+    }
+    let body = r#"
+__freminal_debug_trap() { :; }
+PS1='\[\033]133;A;${__FREMINAL_FID_PAYLOAD}\007\]user $ \[\033]133;B;${__FREMINAL_FID_PAYLOAD}\007\]'
+__freminal_strip_ps1_wrap
+printf 'OLD:%s\n' "$PS1"
+
+PS1='user> '
+__freminal_prompt_command
+__freminal_wrap_prompt
+case "$PS1" in
+*'133;A;aid=freminal-'*'133;B;aid=freminal-'*) printf 'WRAPPED:yes\n' ;;
+*) printf 'WRAPPED:no\n' ;;
+esac
+__freminal_strip_ps1_wrap
+printf 'NEW:%s\n' "$PS1"
+
+PS1='\[\033]133;A;aid=someone-else\007\]mine $ '
+__freminal_strip_ps1_wrap
+printf 'OTHER:%s\n' "$PS1"
+
+# A prompt inherited from a parent freminal shell carries the parent's aid.
+PS1='\[\033]133;A;aid=freminal-0111\007\]parent> \[\033]133;B;aid=freminal-0111\007\]'
+__freminal_prompt_command
+__freminal_wrap_prompt
+printf 'PARENT:%s\n' "$PS1"
+printf 'PID:%s\n' "$$"
+"#;
+    let output = run_shell(shell, "", body);
+    assert_one_current_wrap(&output);
+    assert!(output.contains("OLD:user $ \n"), "old wrap: {output:?}");
+    assert!(output.contains("WRAPPED:yes\n"), "new wrap: {output:?}");
+    assert!(output.contains("NEW:user> \n"), "new wrap: {output:?}");
+    assert!(
+        output.contains(r"OTHER:\[\033]133;A;aid=someone-else\007\]mine $ "),
+        "user text: {output:?}"
+    );
+}

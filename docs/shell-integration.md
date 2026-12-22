@@ -19,7 +19,7 @@ For bash, zsh and fish you do not have to set anything up. Freminal loads the sc
 - **Notifications.** See [Get notified when a command finishes](#get-notified-when-a-command-finishes).
 - **`sudo` keeps the terminfo entry.** See [Keep TERMINFO under sudo](#keep-terminfo-under-sudo).
 
-The default keys are listed on the [keybindings reference](/docs/keybindings/). The escape sequences the scripts send are documented as [OSC 133 A](/docs/vt/osc-133-a/), [OSC 133 D](/docs/vt/osc-133-d/), [OSC 7](/docs/vt/osc-7/) and [OSC 1338](/docs/vt/osc-1338/), and [how freminal treats OSC 133](vt/concepts/osc-133-freminal.md) explains why markers from other tools are ignored.
+The default keys are listed on the [keybindings reference](/docs/keybindings/). The escape sequences the scripts send are documented as [OSC 133 A](/docs/vt/osc-133-a/), [OSC 133 D](/docs/vt/osc-133-d/), [OSC 7](/docs/vt/osc-7/) and [OSC 1338](/docs/vt/osc-1338/), and [how freminal treats OSC 133](vt/concepts/osc-133-freminal.md) explains which tool's markers freminal uses.
 
 ## How it is turned on
 
@@ -75,7 +75,7 @@ reset_input_modes_on_command_end = true
 ```
 
 - `sudo_preserve_terminfo` controls the `sudo` wrapper below. It only has an effect while `set_term_program` is `true`, and applies to panes opened afterwards.
-- `reset_input_modes_on_command_end` turns off the mouse, focus-reporting, kitty keyboard, `modifyOtherKeys`, in-band resize and application-escape modes a crashed program can leave on, as soon as the shell reports that the command ended. This is what stops stray characters appearing at the prompt after a program is killed. It acts on running panes immediately, but the report that triggers it comes from freminal's own scripts, which load only while `set_term_program` is on. With the scripts off, nothing sends it and the setting does nothing.
+- `reset_input_modes_on_command_end` turns off the mouse, focus-reporting, kitty keyboard, `modifyOtherKeys`, in-band resize and application-escape modes a crashed program can leave on, as soon as the command ends, whether the shell reports its end or the next prompt starts. This is what stops stray characters appearing at the prompt after a program is killed. It acts on running panes immediately and works with any tool's OSC 133 markers that freminal is accepting.
 
 To switch command blocks off without turning off the scripts, set `enabled = false` under `[command_blocks]`; `gutter = "off"` hides only the strip. Every option is listed on the [configuration reference](/docs/config/).
 
@@ -142,11 +142,11 @@ Gutters and blocks do not appear:
 2. Run `echo $0` or `ps -p $$`. Only bash, zsh and fish are supported.
 3. In bash or zsh, run `echo $__FREMINAL_SHELL_INTEGRATION_LOADED`. It prints `1` once the script has run. In fish, run `echo $__freminal_shell_integration_loaded`.
 4. Check `[command_blocks]` is not disabled and `gutter` is not `"off"`.
-5. The scripts load automatically only in a shell freminal itself starts. A pane that runs a command instead of a shell loads none, and neither does a shell you start from inside one. Open a new pane with a shell, or [load the scripts by hand](#load-the-scripts-by-hand) in the shell you are using.
+5. The scripts load automatically only in a shell freminal itself starts. A pane that runs a command instead of a shell loads none, and neither does a shell you start from inside one. Open a new pane with a shell, or [load the scripts by hand](#load-the-scripts-by-hand) in the shell you are using. In a shell freminal did not load its scripts into, the prompt markers the shell or another tool sends natively (fish 4, for example) give you command blocks only while that pane has not seen freminal's integration. Once it has, the pane ignores native markers, even from a nested shell without freminal's scripts, until a full reset (RIS or the Reset Terminal action).
 
 Other points:
 
-- **Two tools mark the same prompt.** Freminal ignores OSC 133 markers that lack its own tag, so a Starship or terminal-wide integration cannot create duplicate blocks. Reporting your directory twice (OSC 7) is harmless.
+- **Two tools mark the same prompt.** Once a pane has seen freminal's own scripts, freminal ignores other tools' OSC 133 markers (Starship, fish's built-in ones, kitty's) in that pane, so they cannot create duplicate blocks. This holds even in a nested shell that does not run freminal's scripts, until a full reset (RIS or the Reset Terminal action). In a pane that has never seen freminal's scripts, those tools' markers drive command blocks instead. Reporting your directory twice (OSC 7) is harmless.
 - **Errors in `~/.bashrc` are hidden.** Freminal's bash loader silences the error messages of your startup files (their normal output still shows) so that a broken one cannot stop the integration from loading. Run `source ~/.bashrc` in the pane to see the messages.
 - **`sudo` refuses to run.** Turn off `sudo_preserve_terminfo`, as above.
 - **Changes have no effect.** Settings that change how a pane is started apply to new panes only.

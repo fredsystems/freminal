@@ -8,7 +8,9 @@ description = '''
 Confined to the DECSTBM top/bottom scroll region, and to the DECSLRM
 left/right margins when DECLRMM is active (mirroring IL/DL). Vacated whole
 rows take default attributes (no BCE, matching kitty); the DECLRMM
-column-confined fill takes only the current background.
+column-confined fill takes only the current background. When left and right
+margins are set, a wide character crossing a margin is cleared, both halves,
+on every line the scroll touches.
 '''
 example = 'printf "\e[2T"'
 internal_notes = '''
@@ -21,6 +23,14 @@ only (Task 140.2)". kitty's unscroll extension (`CSI Ps + T`, a trailing
 `+` intermediate on this same final byte) is a separate entry
 (`csi-unscroll.toml`); it is currently recognised and ignored
 (`csi_dispatch.rs` has no `(prefix, Plus)` route).
+
+Wide glyphs: with DECLRMM on, `blank_margin_straddlers` blanks (erase tag) a
+glyph crossing either margin on every row from the region's first to last
+line before the cells move. xterm's `scrollInMargins` repair loop (util.c)
+walks the rows `amount` lines away from every row of the region, the source
+rows plus up to `amount` rows outside it, so a row that only receives cells can
+keep a split character; freminal clears straddlers on every row of the region
+and on no row outside it.
 '''
 
 [[reference]]

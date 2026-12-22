@@ -1,23 +1,32 @@
 family = "osc"
 mnemonic = "FTCS_COMMAND_FINISHED"
 name = "Command Finished"
-syntax = "OSC 133 ; D [ ; exit-code ] ; freminal=1 ; fid=id ST"
+syntax = "OSC 133 ; D [ ; exit-code ] [ ; aid=id ] [ ; err=value ] ST"
 status = "done"
 summary = "Marks the end of a command and closes its command block."
 concepts = ["osc-parsing", "osc-133-freminal"]
 description = '''
-Freminal extends the FinalTerm/semantic-prompts `D` marker with its own
-`freminal=1 ; fid=<id>` parameters; a marker without `freminal=1` is
-silently dropped so that another shell integration running at the same
-time does not create duplicate command blocks. `fid` must match the `A`
-that opened the block; the optional exit code closes it.
+Closes the innermost open command block with the same `aid`, and every block
+opened after it; those get no exit code. A `D` with no `aid` closes the
+innermost open block from a tool other than freminal's own integration, whatever
+its `aid`. A `D` that matches no open block changes nothing.
 
-A `D` that closes an open, matching block also resets the
-input-reporting modes a crashed program may have left on (mouse
-tracking, focus reporting, both kitty keyboard stacks, modifyOtherKeys,
-in-band resize and the application escape key), governed by
-`[shell_integration] reset_input_modes_on_command_end` (default on); an
-untagged `D` or one with no matching block resets nothing.
+Without `err=`, the number after `D` decides: `0` is success, any other number is
+a failure, and a missing or non-numeric one gives no code and an unknown status.
+An `err=` option follows the semantic-prompts proposal and overrides the number
+after `D`: an empty value means success, and any non-empty value means the
+command failed, `0` and text such as `CANCEL` included. A numeric `err=` value is
+shown as the exit code (`err=0` is a failure with code 0, `err=2` a failure with
+code 2); a non-numeric one is a failure with no number.
+
+Whenever a block closes, whether by `D` or implicitly by the next `A` or `N`,
+and also when a `D` ends a running command whose block has already scrolled out
+of history, freminal turns off the input-reporting modes a crashed program may
+have left on (mouse tracking, focus reporting, both kitty keyboard stacks,
+modifyOtherKeys, in-band resize and the application escape key). This is
+governed by `[shell_integration] reset_input_modes_on_command_end` (default on)
+and applies to markers from any tool freminal is currently accepting. It only
+moves modes back toward their defaults and sends nothing to the program.
 '''
 
 [[reference]]
@@ -27,6 +36,10 @@ section = "Commands"
 [[reference]]
 source = "iterm2-escape-codes"
 section = "FTCS_COMMAND_FINISHED"
+
+[[reference]]
+source = "kitty-shell-integration"
+section = "Notes for shell developers"
 
 [[reference]]
 source = "freminal-shell-integration"

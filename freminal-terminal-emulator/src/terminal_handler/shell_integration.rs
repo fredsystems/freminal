@@ -9,7 +9,8 @@
 //! supporting utilities:
 //!
 //! - [`parse_osc7_uri`] — validate and parse `file://hostname/path` URIs
-//!   emitted by OSC 7
+//!   (and kitty's verbatim-path `kitty-shell-cwd://hostname/path`) emitted
+//!   by OSC 7
 //! - [`parse_conemu_cwd`] — validate the plain path of a `ConEmu` `OSC 9;9`
 //!   working-directory report with the same trust as OSC 7
 //! - [`Osc7Rejection`] — why an OSC 7 URI (or `OSC 9;9` path) was refused
@@ -31,8 +32,8 @@ use freminal_common::windows_path::{WindowsPathKind, classify_windows_path};
 /// rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Osc7Rejection {
-    /// The URI does not start with `file://`.
-    #[error("not a file:// URI")]
+    /// The URI starts with neither `file://` nor `kitty-shell-cwd://`.
+    #[error("not a file:// or kitty-shell-cwd:// URI")]
     NotFileScheme,
     /// The URI has no path component after the host.
     #[error("URI has no path")]
@@ -135,8 +136,19 @@ impl Osc7PathStyle {
     }
 }
 
-/// Parse an OSC 7 URI of the form `file://hostname/path` and return the path
-/// component, using the running platform's path syntax.
+/// The URI scheme of an OSC 7 report, which decides how its path is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Osc7Scheme {
+    /// `file://`: the path is percent-encoded.
+    File,
+    /// `kitty-shell-cwd://`: kitty's shell integration sends the raw path,
+    /// not percent-encoded.
+    KittyShellCwd,
+}
+
+/// Parse an OSC 7 URI of the form `file://hostname/path` (or kitty's
+/// `kitty-shell-cwd://hostname/path`) and return the path component, using
+/// the running platform's path syntax.
 ///
 /// See [`parse_osc7_uri_styled`] for the rules.
 ///
@@ -158,10 +170,15 @@ pub(super) fn parse_osc7_uri(
 /// `local_hostname` is `None` only the empty host and `localhost` are
 /// accepted. Any other host yields [`Osc7Rejection::ForeignHost`].
 ///
-/// Percent-encoded bytes (e.g. `%20` for space) are decoded so the returned
-/// path is a normal filesystem path string. The decoded path must be valid
-/// UTF-8 (no lossy replacement), absolute, and free of control characters
-/// (NUL, C0 and C1); otherwise [`Osc7Rejection::InvalidPath`] is returned.
+/// Two schemes are accepted. For `file://`, percent-encoded bytes (e.g.
+/// `%20` for space) are decoded so the returned path is a normal filesystem
+/// path string. For `kitty-shell-cwd://` the path is taken verbatim, with no
+/// decoding: kitty's shell integration sends the raw `$PWD` without URL
+/// encoding, so a literal `%41` in a directory name must stay `%41`.
+///
+/// Either way the path must be valid UTF-8 (no lossy replacement), absolute,
+/// and free of control characters (NUL, C0 and C1); otherwise
+/// [`Osc7Rejection::InvalidPath`] is returned.
 ///
 /// With [`Osc7PathStyle::Windows`] the decoded path must additionally be `/`
 /// followed by a local drive path (`/C:/Users/x`); the `/` is stripped, and
@@ -172,9 +189,13 @@ fn parse_osc7_uri_styled(
     local_hostname: Option<&str>,
     style: Osc7PathStyle,
 ) -> Result<String, Osc7Rejection> {
-    let rest = uri
-        .strip_prefix("file://")
-        .ok_or(Osc7Rejection::NotFileScheme)?;
+    let (scheme, rest) = if let Some(rest) = uri.strip_prefix("file://") {
+        (Osc7Scheme::File, rest)
+    } else if let Some(rest) = uri.strip_prefix("kitty-shell-cwd://") {
+        (Osc7Scheme::KittyShellCwd, rest)
+    } else {
+        return Err(Osc7Rejection::NotFileScheme);
+    };
 
     // The path starts at the first '/' after the hostname.
     // `file:///path` (empty hostname) → host = "",         path = "/path"
@@ -186,7 +207,10 @@ fn parse_osc7_uri_styled(
         return Err(Osc7Rejection::ForeignHost);
     }
 
-    let decoded = percent_decode(path).ok_or(Osc7Rejection::InvalidPath)?;
+    let decoded = match scheme {
+        Osc7Scheme::File => percent_decode(path).ok_or(Osc7Rejection::InvalidPath)?,
+        Osc7Scheme::KittyShellCwd => path.to_owned(),
+    };
     if !decoded.starts_with('/') || decoded.chars().any(char::is_control) {
         return Err(Osc7Rejection::InvalidPath);
     }
@@ -286,7 +310,7 @@ const fn hex_val(b: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use freminal_common::buffer_states::{
-        ftcs::{FtcsMarker, FtcsState, PromptKind},
+        ftcs::{FinishStatus, FtcsMarker, FtcsState, MarkerKey, PromptKind},
         osc::AnsiOscType,
     };
 
@@ -411,6 +435,75 @@ mod tests {
                 "uri={uri:?} host={host:?}"
             );
         }
+    }
+
+    #[test]
+    fn parse_kitty_shell_cwd_table() {
+        let cases: &[(&str, Option<&str>, Result<&str, Osc7Rejection>)] = &[
+            ("kitty-shell-cwd:///home/user", HOST, Ok("/home/user")),
+            ("kitty-shell-cwd://localhost/tmp", HOST, Ok("/tmp")),
+            ("kitty-shell-cwd://myhost/home/user", HOST, Ok("/home/user")),
+            (
+                "kitty-shell-cwd://other/tmp",
+                HOST,
+                Err(Osc7Rejection::ForeignHost),
+            ),
+            // The path is verbatim: no percent-decoding.
+            ("kitty-shell-cwd://localhost/tmp/%41", HOST, Ok("/tmp/%41")),
+            (
+                "kitty-shell-cwd:///home/user/my project",
+                HOST,
+                Ok("/home/user/my project"),
+            ),
+            (
+                "kitty-shell-cwd:///a\u{7}b",
+                HOST,
+                Err(Osc7Rejection::InvalidPath),
+            ),
+            ("kitty-shell-cwd://", HOST, Err(Osc7Rejection::NoPath)),
+            ("kitty-shell-cwd://myhost", HOST, Err(Osc7Rejection::NoPath)),
+        ];
+        for (uri, host, expected) in cases {
+            assert_eq!(
+                parse_osc7_uri_styled(uri, *host, Osc7PathStyle::Posix),
+                expected.map(str::to_owned),
+                "uri={uri:?} host={host:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_kitty_shell_cwd_windows_style_table() {
+        let cases: &[(&str, Result<&str, Osc7Rejection>)] = &[
+            ("kitty-shell-cwd://localhost/C:/Users/x", Ok("C:/Users/x")),
+            (
+                "kitty-shell-cwd://localhost//host/share",
+                Err(Osc7Rejection::InvalidPath),
+            ),
+        ];
+        for (uri, expected) in cases {
+            assert_eq!(
+                parse_osc7_uri_styled(uri, None, Osc7PathStyle::Windows),
+                expected.map(str::to_owned),
+                "uri={uri:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn handle_osc_kitty_shell_cwd_sets_cwd_without_warning() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (_, expected) = sample_osc7("/kitty");
+        let separator = if cfg!(windows) { "/" } else { "" };
+        let uri = format!("kitty-shell-cwd://localhost{separator}{expected}");
+        let events = crate::log_capture::capture(|| {
+            handler.handle_osc(&AnsiOscType::RemoteHost(uri));
+        });
+        assert_eq!(handler.current_working_directory(), Some(expected.as_str()));
+        assert!(
+            crate::log_capture::warnings(&events).is_empty(),
+            "a kitty-shell-cwd report is valid: {events:?}"
+        );
     }
 
     #[test]
@@ -619,7 +712,7 @@ mod tests {
     fn osc7_rejection_display_is_static_and_payload_free() {
         assert_eq!(
             Osc7Rejection::NotFileScheme.to_string(),
-            "not a file:// URI"
+            "not a file:// or kitty-shell-cwd:// URI"
         );
         assert_eq!(Osc7Rejection::NoPath.to_string(), "URI has no path");
         assert_eq!(
@@ -785,7 +878,8 @@ mod tests {
     fn ftcs_prompt_start_sets_in_prompt() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
+            kind: PromptKind::Initial,
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::InPrompt);
     }
@@ -793,8 +887,12 @@ mod tests {
     #[test]
     fn ftcs_command_start_sets_in_command() {
         let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
+            key: MarkerKey::freminal("test"),
+            kind: PromptKind::Initial,
+        }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandStart {
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::InCommand);
     }
@@ -802,8 +900,12 @@ mod tests {
     #[test]
     fn ftcs_output_start_sets_in_output() {
         let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
+            key: MarkerKey::freminal("test"),
+            kind: PromptKind::Initial,
+        }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::OutputStart {
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::InOutput);
     }
@@ -812,16 +914,17 @@ mod tests {
     fn ftcs_command_finished_resets_to_none() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
+            kind: PromptKind::Initial,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::OutputStart {
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::InOutput);
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-            exit_code: Some(0),
-            fid: "test".to_owned(),
+            status: FinishStatus::Code(0),
+            key: MarkerKey::freminal("test"),
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::None);
     }
@@ -830,11 +933,12 @@ mod tests {
     fn ftcs_command_finished_captures_exit_code() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
+            kind: PromptKind::Initial,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-            exit_code: Some(42),
-            fid: "test".to_owned(),
+            status: FinishStatus::Code(42),
+            key: MarkerKey::freminal("test"),
         }));
         assert_eq!(handler.last_exit_code(), Some(42));
     }
@@ -843,11 +947,12 @@ mod tests {
     fn ftcs_command_finished_no_exit_code() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
+            kind: PromptKind::Initial,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-            exit_code: None,
-            fid: "test".to_owned(),
+            status: FinishStatus::NoCode,
+            key: MarkerKey::freminal("test"),
         }));
         assert_eq!(handler.last_exit_code(), None);
     }
@@ -858,26 +963,27 @@ mod tests {
 
         // A → prompt start
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "cycle1".to_owned(),
+            key: MarkerKey::freminal("cycle1"),
+            kind: PromptKind::Initial,
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::InPrompt);
 
         // B → command start
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandStart {
-            fid: "cycle1".to_owned(),
+            key: MarkerKey::freminal("cycle1"),
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::InCommand);
 
         // C → output start
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::OutputStart {
-            fid: "cycle1".to_owned(),
+            key: MarkerKey::freminal("cycle1"),
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::InOutput);
 
         // D;0 → command finished with exit code 0
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-            exit_code: Some(0),
-            fid: "cycle1".to_owned(),
+            status: FinishStatus::Code(0),
+            key: MarkerKey::freminal("cycle1"),
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::None);
         assert_eq!(handler.last_exit_code(), Some(0));
@@ -888,29 +994,32 @@ mod tests {
         let mut handler = TerminalHandler::new(80, 24);
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "c1".to_owned(),
+            key: MarkerKey::freminal("c1"),
+            kind: PromptKind::Initial,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-            exit_code: Some(0),
-            fid: "c1".to_owned(),
+            status: FinishStatus::Code(0),
+            key: MarkerKey::freminal("c1"),
         }));
         assert_eq!(handler.last_exit_code(), Some(0));
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "c2".to_owned(),
+            key: MarkerKey::freminal("c2"),
+            kind: PromptKind::Initial,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-            exit_code: Some(127),
-            fid: "c2".to_owned(),
+            status: FinishStatus::Code(127),
+            key: MarkerKey::freminal("c2"),
         }));
         assert_eq!(handler.last_exit_code(), Some(127));
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "c3".to_owned(),
+            key: MarkerKey::freminal("c3"),
+            kind: PromptKind::Initial,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-            exit_code: None,
-            fid: "c3".to_owned(),
+            status: FinishStatus::NoCode,
+            key: MarkerKey::freminal("c3"),
         }));
         assert_eq!(handler.last_exit_code(), None);
     }
@@ -919,14 +1028,15 @@ mod tests {
     fn full_reset_clears_ftcs_state() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
+            kind: PromptKind::Initial,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::OutputStart {
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-            exit_code: Some(1),
-            fid: "test".to_owned(),
+            status: FinishStatus::Code(1),
+            key: MarkerKey::freminal("test"),
         }));
         assert_eq!(handler.last_exit_code(), Some(1));
 
@@ -1012,7 +1122,8 @@ mod tests {
     fn prompt_start_creates_command_block() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
+            kind: PromptKind::Initial,
         }));
         assert_eq!(handler.buffer().command_blocks().len(), 1);
         assert_eq!(
@@ -1028,7 +1139,8 @@ mod tests {
         let (uri, expected) = sample_osc7("");
         handler.handle_osc(&AnsiOscType::RemoteHost(uri));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
+            kind: PromptKind::Initial,
         }));
         assert_eq!(
             handler.buffer().command_blocks()[0].cwd.as_deref(),
@@ -1041,7 +1153,8 @@ mod tests {
     fn prompt_start_without_cwd() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
+            kind: PromptKind::Initial,
         }));
         assert!(handler.buffer().command_blocks()[0].cwd.is_none());
     }
@@ -1052,17 +1165,18 @@ mod tests {
         let mut handler = TerminalHandler::new(80, 24);
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "c1".to_owned(),
+            key: MarkerKey::freminal("c1"),
+            kind: PromptKind::Initial,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandStart {
-            fid: "c1".to_owned(),
+            key: MarkerKey::freminal("c1"),
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::OutputStart {
-            fid: "c1".to_owned(),
+            key: MarkerKey::freminal("c1"),
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-            exit_code: Some(0),
-            fid: "c1".to_owned(),
+            status: FinishStatus::Code(0),
+            key: MarkerKey::freminal("c1"),
         }));
 
         assert_eq!(handler.buffer().command_blocks().len(), 1);
@@ -1097,17 +1211,18 @@ mod tests {
         let mut handler = TerminalHandler::new(80, 24);
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "c1".to_owned(),
+            key: MarkerKey::freminal("c1"),
+            kind: PromptKind::Initial,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandStart {
-            fid: "c1".to_owned(),
+            key: MarkerKey::freminal("c1"),
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::OutputStart {
-            fid: "c1".to_owned(),
+            key: MarkerKey::freminal("c1"),
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-            exit_code: Some(127),
-            fid: "c1".to_owned(),
+            status: FinishStatus::Code(127),
+            key: MarkerKey::freminal("c1"),
         }));
 
         let events = handler.drain_command_events();
@@ -1125,11 +1240,12 @@ mod tests {
         let mut handler = TerminalHandler::new(80, 24);
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "c1".to_owned(),
+            key: MarkerKey::freminal("c1"),
+            kind: PromptKind::Initial,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-            exit_code: None,
-            fid: "c1".to_owned(),
+            status: FinishStatus::NoCode,
+            key: MarkerKey::freminal("c1"),
         }));
 
         let events = handler.drain_command_events();
@@ -1147,15 +1263,17 @@ mod tests {
         let mut handler = TerminalHandler::new(80, 24);
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "fid-a".to_owned(),
+            key: MarkerKey::freminal("fid-a"),
+            kind: PromptKind::Initial,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "fid-b".to_owned(),
+            key: MarkerKey::freminal("fid-b"),
+            kind: PromptKind::Initial,
         }));
         // Finish only the second block (fid-b)
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-            exit_code: Some(0),
-            fid: "fid-b".to_owned(),
+            status: FinishStatus::Code(0),
+            key: MarkerKey::freminal("fid-b"),
         }));
 
         assert_eq!(
@@ -1198,14 +1316,15 @@ mod tests {
         let mut handler = TerminalHandler::new(80, 24);
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "c1".to_owned(),
+            key: MarkerKey::freminal("c1"),
+            kind: PromptKind::Initial,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::OutputStart {
-            fid: "c1".to_owned(),
+            key: MarkerKey::freminal("c1"),
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-            exit_code: Some(0),
-            fid: "c1".to_owned(),
+            status: FinishStatus::Code(0),
+            key: MarkerKey::freminal("c1"),
         }));
 
         assert_eq!(handler.buffer().command_blocks().len(), 1);
@@ -1232,11 +1351,12 @@ mod tests {
         for code in [0i32, 1, 2] {
             let fid = format!("cycle-{code}");
             handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-                fid: fid.clone(),
+                key: MarkerKey::freminal(fid.clone()),
+                kind: PromptKind::Initial,
             }));
             handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-                exit_code: Some(code),
-                fid,
+                status: FinishStatus::Code(code),
+                key: MarkerKey::freminal(fid),
             }));
         }
 
@@ -1249,45 +1369,73 @@ mod tests {
 
     // ── New tests: foreign-marker rejection ─────────────────────────────
 
-    /// Markers without `freminal=1` must produce no state change and no blocks.
-    /// The handler only receives markers that passed [`parse_ftcs_params`], so
-    /// this tests that [`parse_ftcs_params`] correctly rejects them.
+    /// Markers from another emitter drive command blocks while freminal's own
+    /// shell integration has not been seen.
     #[test]
-    fn foreign_marker_rejection_is_handled_at_parse_layer() {
-        // WezTerm-style: A without freminal=1 → parse returns None → handler never called
-        use freminal_common::buffer_states::ftcs::parse_ftcs_params;
-        assert_eq!(parse_ftcs_params(b"A;aid=12345"), None);
-        assert_eq!(parse_ftcs_params(b"D;0;aid=12345"), None);
-        // Plain markers (old style)
-        assert_eq!(parse_ftcs_params(b"A"), None);
-        assert_eq!(parse_ftcs_params(b"D;0"), None);
+    fn foreign_markers_drive_blocks_while_freminal_is_not_seen() {
+        use freminal_common::buffer_states::ftcs::{ShellIntegrationPresence, parse_ftcs_params};
+        let mut handler = TerminalHandler::new(80, 24);
+        for body in [&b"A;aid=12345"[..], b"C;aid=12345", b"D;4;aid=12345"] {
+            let marker = parse_ftcs_params(body).expect("a foreign marker parses");
+            handler.handle_osc(&AnsiOscType::Ftcs(marker));
+        }
+        assert_eq!(handler.ftcs_state(), FtcsState::None);
+        assert_eq!(handler.last_exit_code(), Some(4));
+        assert_eq!(handler.buffer().command_blocks().len(), 1);
+        assert_eq!(
+            handler.shell_integration_presence(),
+            ShellIntegrationPresence::NotSeen
+        );
     }
 
-    /// Completing a block by fid only closes the correct block.
+    /// Once freminal's own marker has been seen, foreign markers do nothing.
     #[test]
-    fn finish_by_correct_fid_only() {
+    fn foreign_markers_are_ignored_once_freminal_is_active() {
+        use freminal_common::buffer_states::ftcs::{ShellIntegrationPresence, parse_ftcs_params};
+        let mut handler = TerminalHandler::new(80, 24);
+        let own = parse_ftcs_params(b"A;aid=freminal-1").expect("parses");
+        handler.handle_osc(&AnsiOscType::Ftcs(own));
+        assert_eq!(
+            handler.shell_integration_presence(),
+            ShellIntegrationPresence::Active
+        );
+        for body in [&b"A;aid=12345"[..], b"C", b"D;0;aid=12345", b"A", b"D;0"] {
+            let marker = parse_ftcs_params(body).expect("a foreign marker parses");
+            handler.handle_osc(&AnsiOscType::Ftcs(marker));
+        }
+        assert_eq!(handler.ftcs_state(), FtcsState::InPrompt);
+        assert_eq!(handler.last_exit_code(), None);
+        assert_eq!(handler.buffer().command_blocks().len(), 1);
+    }
+
+    /// A `D` closes the block with its key.  The second block is nested in the
+    /// first, so finishing it leaves the first running.
+    #[test]
+    fn finish_by_correct_key_only() {
         let mut handler = TerminalHandler::new(80, 24);
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "first".to_owned(),
+            key: MarkerKey::freminal("first"),
+            kind: PromptKind::Initial,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "second".to_owned(),
+            key: MarkerKey::freminal("second"),
+            kind: PromptKind::Initial,
         }));
 
-        // Finish "first" only.
+        // Finish "second" only.
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-            exit_code: Some(0),
-            fid: "first".to_owned(),
+            status: FinishStatus::Code(0),
+            key: MarkerKey::freminal("second"),
         }));
 
         let events = handler.drain_command_events();
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].fid, "first");
+        assert_eq!(events[0].key, MarkerKey::freminal("second"));
 
-        // "second" is still running.
+        // "first" is still running.
         assert_eq!(
-            handler.buffer().command_blocks()[1].status(),
+            handler.buffer().command_blocks()[0].status(),
             freminal_common::buffer_states::command_block::CommandStatus::Running
         );
     }

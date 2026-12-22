@@ -193,6 +193,42 @@ fn a_foreign_prompt_start_with_extra_parameters_drops_working_and_blocked() {
 }
 
 #[test]
+fn a_secondary_or_continuation_prompt_keeps_working_and_blocked_records() {
+    for marker in [
+        &b"\x1b]133;A;k=s\x1b\\"[..],
+        b"\x1b]133;A;k=c\x1b\\",
+        b"\x1b]133;N;k=s\x1b\\",
+    ] {
+        let mut rig = Rig::new();
+        rig.report_every_state();
+
+        rig.feed(marker);
+
+        assert_eq!(rig.count(), 5, "{marker:?}");
+    }
+}
+
+#[test]
+fn a_new_command_marker_drops_working_and_blocked_only() {
+    let mut rig = Rig::new();
+    rig.report_every_state();
+
+    rig.feed(b"\x1b]133;N\x1b\\");
+
+    rig.assert_only_resting_records_remain("OSC 133 N");
+}
+
+#[test]
+fn a_prompt_start_of_kind_initial_drops_working_and_blocked_only() {
+    let mut rig = Rig::new();
+    rig.report_every_state();
+
+    rig.feed(b"\x1b]133;A;k=i\x1b\\");
+
+    rig.assert_only_resting_records_remain("OSC 133 A with k=i");
+}
+
+#[test]
 fn other_osc_133_markers_do_not_drop_anything() {
     let mut rig = Rig::new();
     rig.report_every_state();
@@ -211,22 +247,15 @@ fn other_osc_133_markers_do_not_drop_anything() {
 }
 
 #[test]
-fn an_untagged_prompt_start_changes_nothing_else_about_osc_133() {
+fn an_untagged_prompt_start_opens_a_command_block_until_freminal_is_seen() {
     let mut rig = Rig::new();
-    let handler = &rig.emu.internal.handler;
-    let ftcs_before = handler.ftcs_state();
-    let blocks_before = handler.buffer().command_blocks().len();
-    let prompts_before = handler.buffer().prompt_rows().len();
-    let exit_before = handler.last_exit_code();
 
     rig.feed(b"\x1b]133;A\x1b\\");
-    rig.feed(b"\x1b]133;A;cl=m;aid=1\x1b\\");
 
     let handler = &rig.emu.internal.handler;
-    assert_eq!(handler.ftcs_state(), ftcs_before);
-    assert_eq!(handler.buffer().command_blocks().len(), blocks_before);
-    assert_eq!(handler.buffer().prompt_rows().len(), prompts_before);
-    assert_eq!(handler.last_exit_code(), exit_before);
+    assert_eq!(handler.ftcs_state(), FtcsState::InPrompt);
+    assert_eq!(handler.buffer().command_blocks().len(), 1);
+    assert_eq!(handler.buffer().prompt_rows().len(), 1);
 }
 
 #[test]

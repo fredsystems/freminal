@@ -3028,6 +3028,7 @@ fn spawn_pty_consumer_thread(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_common::buffer_states::program_status::ReportedState;
     use freminal_common::buffer_states::progress::ProgressUpdate;
     use freminal_common::buffer_states::row_number::RowNumber;
@@ -3043,7 +3044,7 @@ mod tests {
 
     /// Helper: build a fresh `CommandBlock` with the given fid.
     fn block_with_fid(fid: &str) -> CommandBlock {
-        CommandBlock::new_running(RowNumber::ZERO, None, fid.to_owned())
+        CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal(fid))
     }
 
     #[test]

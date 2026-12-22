@@ -3781,29 +3781,25 @@ mod tests {
     }
 
     #[test]
-    fn foreign_osc_133_markers_produce_no_command_blocks() {
+    fn foreign_osc_133_markers_with_an_aid_drive_a_command_block() {
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
-        // WezTerm-style: A;cl=m;aid=12345, D;0;aid=12345 — no freminal=1
+        // WezTerm-style: A;cl=m;aid=12345, D;0;aid=12345, no freminal marker.
         emu.handle_incoming_data(b"\x1b]133;A;cl=m;aid=12345\x07");
         emu.handle_incoming_data(b"\x1b]133;D;0;aid=12345\x07");
         let snap = emu.build_snapshot();
-        assert!(
-            snap.command_blocks.is_empty(),
-            "foreign FTCS markers (no freminal=1) must not produce command blocks"
-        );
+        assert_eq!(snap.command_blocks.len(), 1);
+        assert_eq!(snap.command_blocks[0].exit_code, Some(0));
     }
 
     #[test]
-    fn plain_osc_133_markers_without_freminal_tag_produce_no_blocks() {
+    fn plain_osc_133_markers_without_an_aid_drive_a_command_block() {
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);
-        // Plain markers (e.g. older freminal recordings, hand-written test fixtures)
+        // Plain markers: no `aid`, no freminal tag.
         emu.handle_incoming_data(b"\x1b]133;A\x07");
         emu.handle_incoming_data(b"\x1b]133;D;0\x07");
         let snap = emu.build_snapshot();
-        assert!(
-            snap.command_blocks.is_empty(),
-            "plain FTCS markers without freminal=1 must not produce command blocks"
-        );
+        assert_eq!(snap.command_blocks.len(), 1);
+        assert_eq!(snap.command_blocks[0].exit_code, Some(0));
     }
 
     /// A grapheme of 15 or 16 bytes is a `Cluster` cell; the snapshot carries

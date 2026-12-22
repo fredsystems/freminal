@@ -22,8 +22,8 @@ control character in `title` or `msg` is discarded whole. At most 256 records
 are kept; the least recently updated one is dropped to make room.
 
 `working` and `blocked` records are dropped when the shell process exits and
-when a new shell prompt starts (any `OSC 133 ; A`, whether or not it comes from
-freminal's own shell integration). `idle`, `done` and `error` records are kept.
+when a new primary shell prompt starts (`OSC 133 ; A` with no `k` or `k=i`, or
+`OSC 133 ; N` with no `k` or `k=i`, from any tool; `k=s`, `k=c` and `k=r` prompts do not count). `idle`, `done` and `error` records are kept.
 A full reset removes every record; a soft reset and switching between the
 primary and alternate screen leave them alone.
 
@@ -39,9 +39,9 @@ Parser: `ansi_components/osc_program_status.rs`; the OSC layer caps the body at
 4092 bytes (4096 less the `ESC ]` and `ESC \` framing). Records and lifetime:
 `terminal_handler/program_status.rs`; process exit arrives through
 `TerminalEmulator::note_child_exited` from the held-pane path in
-`freminal/src/gui/pty.rs`. The parser pushes a bare `PromptStartSeen` for every
-`OSC 133 ; A` ahead of the `freminal=1` gate, so a foreign shell integration
-still drops in-flight records while every other OSC 133 consumer keeps the gate.
+`freminal/src/gui/pty.rs`. The parser pushes a bare `PromptStartSeen` for every primary `A` or `N`
+regardless of which tool sent it, so a foreign shell integration still drops
+in-flight records.
 The snapshot carries `program_status` (an `Arc` rebuilt only when the record
 generation changes); the tab badge and tooltip are in
 `freminal/src/gui/program_status_badge.rs`. The `id` limit is the spec's 128

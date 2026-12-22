@@ -1,16 +1,14 @@
 family = "osc"
 mnemonic = "FTCS_COMMAND_EXECUTED"
 name = "Pre-execution"
-syntax = "OSC 133 ; C ; freminal=1 ; fid=id ST"
+syntax = "OSC 133 ; C [ ; aid=id ] ST"
 status = "done"
 summary = "Marks the end of the typed command and the start of its output."
 concepts = ["osc-parsing", "osc-133-freminal"]
 description = '''
-Freminal extends the FinalTerm/semantic-prompts `C` marker with its own
-`freminal=1 ; fid=<id>` parameters; a marker without `freminal=1` is
-silently dropped so that another shell integration running at the same
-time does not create duplicate command blocks. `fid` must match the `A`
-that opened the block.
+Marks where the command's output begins in the open command block. A repeated
+`C` for the same block changes nothing. A `C` from another tool with no `aid` acts on the innermost open block from another tool, whatever its `aid`; with an `aid`, and for freminal's own markers, the block must have the same `aid`. Markers from other tools are used or
+ignored as described on the concept page.
 '''
 
 [[reference]]
@@ -20,6 +18,10 @@ section = "Commands"
 [[reference]]
 source = "iterm2-escape-codes"
 section = "FTCS_COMMAND_EXECUTED"
+
+[[reference]]
+source = "kitty-shell-integration"
+section = "Notes for shell developers"
 
 [[reference]]
 source = "freminal-shell-integration"

@@ -87,6 +87,8 @@ mod image_tall_placement_tests;
 mod images;
 mod lifecycle;
 mod lines;
+#[cfg(test)]
+mod margin_scroll_wide_tests;
 mod multicell;
 #[cfg(test)]
 mod placeholder_runs_tests;
@@ -1187,7 +1189,9 @@ impl Buffer {
             // │ columns insert_clusters_with_limit will write.│
             // └─────────────────────────────────────────────┘
             let col_span = text_col_span(chunk, col, wrap_col);
-            self.clear_images_overwritten_by_text(row_idx, col, col_span);
+            // A wide glyph the write cuts is blanked whole, so the span is
+            // widened to the glyph's other half.
+            self.clear_images_under_text(row_idx, col, col_span);
 
             // ┌─────────────────────────────────────────────┐
             // │ Try to insert into this row (up to wrap_col)│
@@ -1309,7 +1313,8 @@ impl Buffer {
             let col = limit - w;
             self.push_missing_insert_row(row_idx, col, wrap_start_col);
             let tag = self.current_tag.clone();
-            self.clear_images_overwritten_by_text(row_idx, col, w);
+            let touched = self.glyph_aligned_span(row_idx, col..col + w);
+            self.clear_images_overwritten_by_text(row_idx, touched.start, touched.len());
             self.tear_tall_blocks(row_idx, col..col + w);
             let _ = self.rows[row_idx].insert_clusters_with_limit(
                 col,
@@ -3148,6 +3153,7 @@ mod insert_space_tests {
 #[cfg(test)]
 mod dch_tests {
     use super::*;
+    use crate::cell::CellRole;
 
     /// Construct a `TChar::Ascii` from a char for brevity.
     fn a(c: char) -> TChar {
@@ -3239,26 +3245,54 @@ mod dch_tests {
         assert_eq!(&row[..2], "AB", "stored cells must be unchanged");
     }
 
-    /// DCH on a wide (2-column) character at the cursor removes both the head
-    /// and its continuation cell.
+    /// DCH on a wide (2-column) character's head blanks the glyph and deletes
+    /// exactly one column, as xterm does.
     #[test]
-    fn dch_wide_head() {
+    fn dch_wide_head_blanks_the_glyph_and_deletes_one_column() {
         // Width 10; insert the wide char "あ" (display width 2) followed by "BC".
-        // Cursor at col 0, delete 1 → head + continuation gone, "BC" shifts left.
+        // Cursor at col 0, delete 1 -> the glyph is blanked, one column goes.
         let wide = TChar::from('あ');
         let mut buf = Buffer::new(10, 5);
         buf.insert_text(&[wide, a('B'), a('C')]);
         buf.cursor.pos.x = 0;
         buf.delete_chars(1);
 
-        // After deletion the wide glyph (2 cols) is removed; "BC" starts at col 0.
         let row = cell_str(&buf, 0);
-        assert_eq!(
-            &row[..2],
-            "BC",
-            "wide head+continuation removed, BC shifts left"
-        );
+        assert_eq!(&row[..3], " BC", "one blank, then BC one column left");
+        assert_eq!(buf.rows()[0].resolve_cell(0).role(), CellRole::Narrow);
         assert_eq!(buf.cursor.pos.x, 0, "cursor must not move");
+    }
+
+    /// DCH on a continuation blanks the glyph and deletes exactly one column.
+    #[test]
+    fn dch_wide_continuation_blanks_the_glyph_and_deletes_one_column() {
+        let mut buf = Buffer::new(10, 5);
+        buf.insert_text(&[a('a'), TChar::from('中'), a('b')]);
+        buf.cursor.pos.x = 2;
+        buf.delete_chars(1);
+
+        let row = cell_str(&buf, 0);
+        assert_eq!(&row[..3], "a b");
+        assert_eq!(buf.rows()[0].resolve_cell(1).role(), CellRole::Narrow);
+        assert_eq!(buf.cursor.pos.x, 2, "cursor must not move");
+    }
+
+    /// A range that covers the whole glyph removes it, and a range that ends
+    /// inside it blanks it and removes exactly the requested columns.
+    #[test]
+    fn dch_range_over_and_into_a_wide_glyph() {
+        let mut buf = Buffer::new(10, 5);
+        buf.insert_text(&[a('a'), TChar::from('中'), a('b')]);
+        buf.cursor.pos.x = 1;
+        buf.delete_chars(2);
+        assert_eq!(&cell_str(&buf, 0)[..2], "ab");
+
+        let mut buf = Buffer::new(10, 5);
+        buf.insert_text(&[a('a'), TChar::from('中'), a('b')]);
+        buf.cursor.pos.x = 0;
+        buf.delete_chars(2);
+        assert_eq!(&cell_str(&buf, 0)[..2], " b");
+        assert_eq!(buf.rows()[0].resolve_cell(0).role(), CellRole::Narrow);
     }
 }
 
@@ -5473,7 +5507,76 @@ mod image_tests {
         let (mut buf, id) = glyph_under_a_placement();
         buf.cursor.pos.x = 1;
         buf.insert_spaces(1);
-        assert!(!is_placed(&buf, id), "the glyph moves right whole");
+        assert!(!is_placed(&buf, id), "the glyph is blanked, head included");
+    }
+
+    /// A 10x4 buffer whose row 0 holds `text` and whose 1x1 sixel sits over
+    /// column `placement_col`. The sixel is placed first and the text stored
+    /// afterwards, since a placement overwrites the cells under it.
+    fn text_under_a_placement(text: &str, placement_col: usize) -> (Buffer, u64) {
+        let mut buf = Buffer::new(10, 4);
+        buf.insert_text(&[TChar::Ascii(b' '); 10]);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = placement_col;
+        let id = place_sixel(&mut buf, 1, 1);
+        assert!(is_placed(&buf, id));
+        let cells: Vec<TChar> = text.chars().map(TChar::from).collect();
+        buf.rows[0].insert_text(0, &cells, &FormatTag::default());
+        (buf, id)
+    }
+
+    #[test]
+    fn a_write_ending_on_a_head_deletes_a_placement_over_its_continuation() {
+        let (mut buf, id) = text_under_a_placement("ab中c", 3);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 1;
+        buf.insert_text(&[TChar::from('文')]);
+        assert!(!is_placed(&buf, id), "the blanked continuation loses it");
+    }
+
+    #[test]
+    fn a_write_starting_on_a_continuation_deletes_a_placement_over_its_head() {
+        let (mut buf, id) = text_under_a_placement("a中b", 1);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 2;
+        buf.insert_text(&[TChar::Ascii(b'x')]);
+        assert!(!is_placed(&buf, id), "the blanked head loses it");
+    }
+
+    #[test]
+    fn a_write_that_cuts_no_glyph_leaves_a_neighbouring_placement() {
+        let (mut buf, id) = text_under_a_placement("a中b", 1);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 0;
+        buf.insert_text(&[TChar::Ascii(b'x')]);
+        assert!(is_placed(&buf, id));
+    }
+
+    #[test]
+    fn a_wide_overflow_with_autowrap_off_deletes_a_placement_over_the_cut_head() {
+        // The glyph at columns 7 and 8 is cut by the overflow drawn at 8 and 9.
+        let (mut buf, id) = text_under_a_placement("abcdefg中", 7);
+        buf.wrap_enabled = Decawm::NoAutoWrap;
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 9;
+        buf.insert_text(&[TChar::from('文')]);
+        assert!(!is_placed(&buf, id), "the blanked head loses it");
+    }
+
+    #[test]
+    fn a_wide_cluster_that_wraps_unwritten_leaves_a_placement_under_the_cursor() {
+        // The glyph at columns 8 and 9 stays untouched: the cursor sits on its
+        // continuation, and the wide cluster does not fit before the wrap
+        // column, so it lands on the next row instead.
+        let (mut buf, id) = text_under_a_placement("abcdefgh中", 8);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 9;
+        buf.insert_text(&[TChar::from('文')]);
+        assert!(is_placed(&buf, id), "no cell under the placement changed");
+        assert!(buf.rows[0].resolve_cell(8).is_head());
+        assert!(buf.rows[0].resolve_cell(9).is_continuation());
+        assert!(buf.rows[1].resolve_cell(0).is_head());
+        assert!(buf.rows[1].resolve_cell(1).is_continuation());
     }
 
     #[test]
@@ -9094,6 +9197,165 @@ mod resize_and_insert_tests {
         assert_eq!(buf.cursor.pos.x, 4);
     }
 
+    // ── wide glyphs are stored whole ──
+
+    /// Write `cluster` as insert mode does: blanks as wide as the cluster
+    /// first, then the cluster itself.
+    fn insert_mode_write(buf: &mut Buffer, cluster: Cluster) {
+        buf.insert_spaces(cluster.width.columns());
+        buf.insert_clusters(std::slice::from_ref(&cluster));
+    }
+
+    #[test]
+    fn insert_mode_writes_each_wide_glyph_beside_its_continuation() {
+        let mut buf = Buffer::new(8, 3);
+        insert_mode_write(&mut buf, wide(TChar::from('中')));
+        insert_mode_write(&mut buf, wide(TChar::from('文')));
+
+        assert_eq!(row_picture(&buf, 0, 6), "#+#+..");
+        assert!(buf.rows[0].resolve_cell(0).is_head());
+        assert!(buf.rows[0].resolve_cell(1).is_continuation());
+        assert!(buf.rows[0].resolve_cell(2).is_head());
+        assert!(buf.rows[0].resolve_cell(3).is_continuation());
+        assert_eq!(buf.cursor.pos.x, 4);
+    }
+
+    #[test]
+    fn insert_mode_wide_write_on_a_continuation_blanks_the_glyph_it_cuts() {
+        let mut buf = Buffer::new(8, 3);
+        buf.insert_clusters(&[narrow(b'a'), wide(TChar::from('中')), narrow(b'b')]);
+        assert_eq!(row_picture(&buf, 0, 4), "a#+b");
+        buf.set_cursor_pos(Some(2), Some(0));
+
+        insert_mode_write(&mut buf, wide(TChar::from('文')));
+
+        // 中 is blanked on both columns, two columns open at the cursor for 文,
+        // and b moves exactly two columns.
+        assert_eq!(row_picture(&buf, 0, 6), "a.#+.b");
+        assert_eq!(buf.rows[0].resolve_cell(1).tchar(), &TChar::Space);
+    }
+
+    #[test]
+    fn insert_mode_write_pushing_a_head_into_the_last_column_blanks_it() {
+        let mut buf = Buffer::new(8, 3);
+        let mut clusters: Vec<Cluster> = b"abcdef".iter().map(|&byte| narrow(byte)).collect();
+        clusters.push(wide(TChar::from('中')));
+        buf.insert_clusters(&clusters);
+        assert_eq!(row_picture(&buf, 0, 8), "abcdef#+");
+        buf.set_cursor_pos(Some(0), Some(0));
+
+        insert_mode_write(&mut buf, narrow(b'x'));
+
+        // The head would sit in the last column with its continuation off the
+        // row.
+        assert_eq!(row_picture(&buf, 0, 8), "xabcdef.");
+    }
+
+    #[test]
+    fn insert_mode_block_pushing_a_head_into_the_last_column_blanks_it() {
+        let mut buf = Buffer::new(8, 3);
+        let mut clusters: Vec<Cluster> = b"abcdef".iter().map(|&byte| narrow(byte)).collect();
+        clusters.push(wide(TChar::from('中')));
+        buf.insert_clusters(&clusters);
+        buf.set_cursor_pos(Some(0), Some(0));
+
+        let block = MulticellBlock {
+            text: TChar::Ascii(b'm'),
+            width: 1,
+            source: WidthSource::Explicit,
+        };
+        buf.insert_multicells(
+            freminal_common::buffer_states::text_sizing::TextSizing::default(),
+            &[block],
+            freminal_common::buffer_states::modes::irm::Irm::Insert,
+        );
+
+        assert_eq!(row_picture(&buf, 0, 8), "mabcdef.");
+    }
+
+    #[test]
+    fn a_wide_overflow_without_autowrap_stores_only_whole_pairs() {
+        // `x` and `中` fill columns 0-2 of a four-column row, and a blank is
+        // inserted at the cursor in column 3. A second wide glyph does not
+        // fit in the one column left, so it is drawn over columns 2-3, which
+        // must take the first glyph's continuation and head with them.
+        let mut buf = no_wrap_buffer(4);
+        buf.insert_clusters(&[narrow(b'x'), wide(TChar::from('中'))]);
+        assert_eq!(row_picture(&buf, 0, 4), "x#+.");
+        buf.insert_spaces(1);
+        assert_eq!(row_picture(&buf, 0, 4), "x#+.");
+
+        buf.insert_clusters(&[wide(TChar::from('文'))]);
+
+        assert_eq!(row_picture(&buf, 0, 4), "x.#+");
+        assert!(buf.rows[0].resolve_cell(2).is_head());
+        assert!(buf.rows[0].resolve_cell(3).is_continuation());
+    }
+
+    #[test]
+    fn a_wide_write_whose_second_column_lands_on_a_head_leaves_only_whole_pairs() {
+        let mut buf = Buffer::new(8, 3);
+        buf.insert_clusters(&[narrow(b'a'), narrow(b'b'), wide(TChar::from('中'))]);
+        buf.insert_clusters(&[narrow(b'c')]);
+        assert_eq!(row_picture(&buf, 0, 5), "ab#+c");
+        buf.set_cursor_pos(Some(1), Some(0));
+
+        buf.insert_clusters(&[wide(TChar::from('文'))]);
+
+        // The new glyph covers columns 1-2; the glyph it cut in half is
+        // blanked whole rather than leaving a continuation at column 3.
+        assert_eq!(row_picture(&buf, 0, 5), "a#+.c");
+        assert!(buf.rows[0].resolve_cell(1).is_head());
+        assert!(buf.rows[0].resolve_cell(2).is_continuation());
+        assert!(!buf.rows[0].resolve_cell(3).is_continuation());
+        assert!(!buf.rows[0].resolve_cell(3).is_head());
+        assert_eq!(buf.cursor.pos.x, 3);
+    }
+
+    /// Widen the cell before the cursor with a VS16, as the text path does.
+    fn widen_previous_cell(buf: &mut Buffer) -> AttachOutcome {
+        let prev = buf
+            .previous_cell_for_attach()
+            .unwrap_or_else(|| panic!("expected a previous cell"));
+        let attach = freminal_common::buffer_states::unicode_cells::Attach {
+            text: TChar::from_cluster("e\u{FE0F}", buf.clusters_mut()),
+            width: CellWidth::Double,
+        };
+        buf.apply_attach(prev, attach)
+    }
+
+    #[test]
+    fn a_selector_widening_a_cell_before_a_wide_head_leaves_only_whole_pairs() {
+        let mut buf = Buffer::new(8, 3);
+        buf.insert_clusters(&[narrow(b'e'), wide(TChar::from('中')), narrow(b'z')]);
+        assert_eq!(row_picture(&buf, 0, 5), "e#+z.");
+        buf.set_cursor_pos(Some(1), Some(0));
+
+        widen_previous_cell(&mut buf);
+
+        // The widened cell takes the head's column; the glyph it overwrote
+        // does not leave a continuation behind.
+        assert_eq!(row_picture(&buf, 0, 5), "#+.z.");
+    }
+
+    #[test]
+    fn a_selector_widening_a_cell_in_the_last_column_leaves_only_whole_pairs() {
+        let mut buf = no_wrap_buffer(5);
+        buf.insert_clusters(&[
+            narrow(b'a'),
+            narrow(b'b'),
+            narrow(b'c'),
+            narrow(b'd'),
+            narrow(b'e'),
+        ]);
+
+        widen_previous_cell(&mut buf);
+
+        assert_eq!(row_picture(&buf, 0, 5), "abc#+");
+        assert!(buf.rows[0].resolve_cell(3).is_head());
+        assert!(buf.rows[0].resolve_cell(4).is_continuation());
+    }
+
     // ── `insert_text` creating new rows with SoftWrap/HardBreak ──
 
     #[test]
@@ -10024,7 +10286,7 @@ mod coverage_gap_tests {
 #[cfg(test)]
 mod resize_smoke {
     use super::*;
-    use freminal_common::buffer_states::tchar::TChar;
+    use freminal_common::buffer_states::{ftcs::MarkerKey, tchar::TChar};
 
     fn t(s: &str) -> Vec<TChar> {
         s.bytes().map(TChar::Ascii).collect()
@@ -10087,18 +10349,18 @@ mod resize_smoke {
         let mut buf = Buffer::new(20, 5);
 
         // Prompt + command on row 0, output starting on row 1.
-        let _id = buf.start_command_block(None, "fid1".to_owned());
+        let _id = buf.start_command_block(None, MarkerKey::freminal("fid1"));
         buf.mark_prompt_row();
         buf.insert_text(&t("prompt$ cmd"));
-        buf.mark_command_start_row("fid1"); // command_start_row = 0
+        buf.mark_command_start_row(&MarkerKey::freminal("fid1")); // command_start_row = 0
         buf.handle_lf(); // cursor -> row 1
-        buf.mark_output_start_row("fid1"); // output_start_row = 1
+        buf.mark_output_start_row(&MarkerKey::freminal("fid1")); // output_start_row = 1
 
         // A long output line that re-wraps differently at a new width.
         buf.insert_text(&t(
             "0123456789012345678901234567890123456789012345678901234567890",
         ));
-        let _ = buf.finish_command_block(Some(0), "fid1"); // end_row = cursor row
+        let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal("fid1")); // end_row = cursor row
 
         let last_content_row_before = buf.rows.len() - 1;
         assert_eq!(
@@ -10125,16 +10387,16 @@ mod resize_smoke {
     // is `output_len` chars wide, starting from a fresh cursor row. Returns the
     // recorded (prompt_start_row, output_start_row, end_row) for assertions.
     fn push_block(buf: &mut Buffer, fid: &str, prompt: &str, output_len: usize) {
-        let _ = buf.start_command_block(None, fid.to_owned());
+        let _ = buf.start_command_block(None, MarkerKey::freminal(fid));
         buf.mark_prompt_row();
         buf.insert_text(&t(prompt));
-        buf.mark_command_start_row(fid);
+        buf.mark_command_start_row(&MarkerKey::freminal(fid));
         buf.handle_lf();
         buf.handle_cr();
-        buf.mark_output_start_row(fid);
+        buf.mark_output_start_row(&MarkerKey::freminal(fid));
         let output: String = "0123456789".chars().cycle().take(output_len).collect();
         buf.insert_text(&t(&output));
-        let _ = buf.finish_command_block(Some(0), fid);
+        let _ = buf.finish_command_block(Some(0), &MarkerKey::freminal(fid));
         buf.handle_lf();
         buf.handle_cr();
     }
@@ -10224,6 +10486,7 @@ mod resize_smoke {
 mod scrollback_compaction_tests {
     use super::*;
     use crate::row::Row;
+    use freminal_common::buffer_states::ftcs::MarkerKey;
 
     fn ascii(c: char) -> TChar {
         TChar::from(c)
@@ -10413,11 +10676,11 @@ mod scrollback_compaction_tests {
         push_numbered_lines(&mut buf, 3);
 
         buf.mark_prompt_row();
-        let _id = buf.start_command_block(None, "fid1".to_owned());
+        let _id = buf.start_command_block(None, MarkerKey::freminal("fid1"));
         buf.insert_text(&text("cmd"));
         buf.handle_lf();
         buf.handle_cr();
-        let _finished = buf.finish_command_block(Some(0), "fid1");
+        let _finished = buf.finish_command_block(Some(0), &MarkerKey::freminal("fid1"));
 
         // Confirm compaction actually engaged before the drain below, so
         // this test exercises the real interaction between compaction and
