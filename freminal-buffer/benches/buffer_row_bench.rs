@@ -2133,6 +2133,70 @@ fn region_buffer(screen: RegionScreen) -> Buffer {
     buf
 }
 
+/// Lines pushed into the scrollback before an unscroll benchmark: more than
+/// `REGION_OPS`, so every unscroll restores a real line.
+const UNSCROLL_HISTORY: usize = 200;
+
+/// An 80x24 primary-screen buffer holding `UNSCROLL_HISTORY` lines of
+/// scrollback, with the region set to the 1-based `region` rows when given
+/// (the full screen otherwise). Built untimed.
+fn unscroll_buffer(region: Option<(usize, usize)>) -> Buffer {
+    let mut buf = Buffer::new(80, 24);
+    let line = gen_ascii_tchars(20);
+    for _ in 0..(UNSCROLL_HISTORY + 24) {
+        buf.insert_text(&line);
+        buf.handle_cr();
+        buf.handle_lf();
+    }
+    if let Some((top, bottom)) = region {
+        buf.set_scroll_region(top, bottom);
+    }
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf
+}
+
+/// The scrollback-saving SU and unscroll IDs of `bench_region_scroll`.
+fn bench_saving_and_unscroll(group: &mut BenchmarkGroup<'_, WallTime>) {
+    // SU under a status line: the region starts at the first row, so the
+    // lines scrolled off the top are saved to the scrollback.
+    group.bench_function("su_saving_region", |b| {
+        b.iter_batched(
+            || unscroll_buffer(Some((1, 23))),
+            |mut buf| {
+                for _ in 0..REGION_OPS {
+                    buf.scroll_region_up_n(1);
+                }
+                buf
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    // Unscroll restores scrollback lines when the region starts at the first
+    // row, and is plain SD when it starts lower.
+    for (id, region) in [
+        ("unscroll_full_screen", None),
+        ("unscroll_top_anchored_region", Some((1, 23))),
+        (
+            "unscroll_lower_top_region",
+            Some((REGION_TOP, REGION_BOTTOM)),
+        ),
+    ] {
+        group.bench_function(id, |b| {
+            b.iter_batched(
+                || unscroll_buffer(region),
+                |mut buf| {
+                    for _ in 0..REGION_OPS {
+                        buf.unscroll_n(1);
+                    }
+                    buf
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+}
+
 fn bench_region_scroll(c: &mut Criterion) {
     // Scrolls that stay inside a partial region take the whole-row shift of
     // the region's rows (`scroll_slice_up` / `scroll_slice_down`), not the
@@ -2203,6 +2267,8 @@ fn bench_region_scroll(c: &mut Criterion) {
             BatchSize::SmallInput,
         );
     });
+
+    bench_saving_and_unscroll(&mut group);
 
     // IL and DL at the region's top row move every row of the region.
     group.bench_function("il", |b| {
