@@ -425,11 +425,15 @@ the assigned scope is the boundary, not a step count. Finish the
 version, then report.
 
 Pre-existing bugs surfaced mid-task become numbered cleanup entries in
-the host task's plan document, numbered `NN.CM` in the task's own
-numbering space (see the `126.C1` entry in
-`Documents/PLAN_VERSION_130_0.md` for the convention -- that is the
-freminal example of the generic procedure in
-`agent-orchestration-protocol`).
+the host task's plan section, numbered `NN.CM` in the task's own
+numbering space (`145.C1`, `145.C2`, ...). Each entry records where it
+was found, its impact, the scope of the fix, the approach, how it is
+verified, and a status with a home: fixed in this task (and in which
+commit), or scheduled to a named later task or a `FUTURE_PLANS.md`
+entry. Nothing is left unscheduled. An entry keeps its number when it
+moves: Task 194's stub in `Documents/PLAN_VERSION_130_4.md` carries
+`175.C10`–`175.C14` from an earlier task. This is the freminal form of
+the generic procedure in `agent-orchestration-protocol`.
 
 ---
 

@@ -26,6 +26,10 @@ On 2026-12-21 the maintainer ruled the version's scope and lanes, ruled Task 145
 questions (R145.1, R145.2), confirmed Tasks 105 and 189 as blocked, and added Tasks 208 (Nix
 binary cache, issue #677), 209 (website configuration reference, issue #671), 210 (FREC
 compression, issue #674) and 211 (click-to-move-cursor-at-prompt, split out of Task 145).
+Also on 2026-12-21, while the v0.13.x plans were being retired, the maintainer added Tasks 212
+(macOS Option-as-Alt check, from v0.13.1 entries 152.C2 and 137.C17), 213 (DECLRMM full-width
+region scroll, from v0.13.2 entry 177.C1), 214 (OS dark-mode preference as an enum, from v0.13.2
+entry 183.C13) and 215 (keep a scrolled-back view through output, from v0.13.2 entry 177.C3).
 Every task is an enriched stub, decomposed at activation.
 
 ## Scope (maintainer, 2026-12-21)
@@ -43,15 +47,16 @@ Lanes run in parallel worktrees (`parallel-work-isolation`). Tasks within a lane
 order given, one after another. Each task is decomposed when its lane reaches it, against the
 code as it then exists.
 
-| Lane | Area               | Order                       | Note                                               |
-| ---- | ------------------ | --------------------------- | -------------------------------------------------- |
-| A    | Buffer correctness | 207 → 194 → 142 → 143 → 193 | Strictly sequential                                |
-| B    | PTY                | 199                         | Also closes 197.C3 and 102.C42                     |
-| C    | Parser and render  | 196 → 144 → 200             | 200 waits for Lane A's 194                         |
-| D    | GUI and policy     | 203 → 202 → 201 → 180       | 180 last: it rewrites the strip                    |
-| E    | Shell integration  | 145 → 181 → 211             | One editor for the shell scripts                   |
-| F    | Infrastructure     | 208, 209, 210               | 209 before Lane D reaches 202; 208 with maintainer |
-| —    | Blocked            | 105, 189                    | Windowing stack; see the stubs                     |
+| Lane | Area               | Order                             | Note                                               |
+| ---- | ------------------ | --------------------------------- | -------------------------------------------------- |
+| A    | Buffer correctness | 207 → 213 → 194 → 142 → 143 → 193 | Strictly sequential                                |
+| B    | PTY                | 199                               | Also closes 197.C3 and 102.C42                     |
+| C    | Parser and render  | 196 → 144 → 200                   | 200 waits for Lane A's 194                         |
+| D    | GUI and policy     | 203 → 202 → 201 → 214 → 215 → 180 | 180 last: it rewrites the strip                    |
+| E    | Shell integration  | 145 → 181 → 211                   | One editor for the shell scripts                   |
+| F    | Infrastructure     | 208, 209, 210                     | 209 before Lane D reaches 202; 208 with maintainer |
+| —    | Maintainer         | 212                               | macOS run by the maintainer; no lane               |
+| —    | Blocked            | 105, 189                          | Windowing stack; see the stubs                     |
 
 Why each lane is ordered as it is:
 
@@ -60,6 +65,9 @@ Why each lane is ordered as it is:
   207's ICH and DCH fixes. Tasks 142 and 143 add new buffer operations, so they should obey
   207's and 194's invariants from the start rather than be retrofitted. Task 193 sweeps every
   place a cluster id can live, including anything the earlier tasks add, so it goes last.
+  Task 213 changes the region-scroll predicate in `scroll.rs` and `lines.rs`; it follows 207
+  so its tests run under the wide-glyph check, and precedes 194, whose cursor-model change
+  touches the same scroll and wrap paths.
 - **Lane B.** Task 199 is self-contained in the PTY reader and teardown. It also closes
   197.C3 (macOS reap without `WNOWAIT`) and 102.C42 (the child-exit Close branch).
 - **Lane C.** Task 196 changes the OSC string path before Task 144 adds OSC 21 traffic to it.
@@ -71,6 +79,8 @@ Why each lane is ordered as it is:
   180 rewrites the tab strip, so 180 comes after 201. Tasks 203 and 202 are smaller and
   independent of the strip. Task 202 waits for Task 209 (Lane F), so its new config keys carry
   the Settings-location and "since" data from the start; 201 follows 202, so it does too.
+  Tasks 214 and 215 are independent of the strip and of each other; they run before 180 so
+  the strip rewrite comes last.
 - **Lane E.** Task 181's mechanism may be a shell-integration hook. Running it after Task 145
   keeps the shell scripts with one editor. Task 211 builds on the command-block model Task 145
   changes.
@@ -80,6 +90,8 @@ Why each lane is ordered as it is:
 - **Across lanes.** Tasks 203 (Lane D) and 211 (Lane E) both edit
   `freminal/src/gui/terminal/input.rs`: expect a merge conflict in the file, not in the logic.
 - **Blocked.** Tasks 105 and 189 wait on winit; neither has an approved FFI route.
+- **Maintainer.** Task 212 is a manual macOS run; any code fix it leads to is scheduled from
+  its result.
 
 ## Tasks
 
@@ -109,6 +121,10 @@ Why each lane is ordered as it is:
 | 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Stub        | 19                                 |
 | 210 | FREC Compression                          | v0.13.4   | M     | Stub        | 59                                 |
 | 211 | Click to Move the Cursor at a Prompt      | v0.13.4   | M     | Stub        | 145                                |
+| 212 | macOS Option-as-Alt Check (137.C17)       | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
+| 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Stub        | 117, 177; Lane A after 207         |
+| 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Stub        | 52, 183                            |
+| 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
 
 ---
 
@@ -233,13 +249,13 @@ DECRARA is out of scope; kitty does not implement it.
   shows through. A replace blend for the fill would fix it but needs `blend_func` in the
   frozen GL facade; decide here alongside per-colour opacity.
 
-**Absorbs 136 D4 follow-up (user ruling 2026-12-06).** Task 136.16 makes freminal follow
+**Absorbs 136 D4 follow-up (user ruling 2026-12-06).** Task 136 made freminal follow
 kitty's `background_opacity` rule: below full opacity only default-background cells are
 translucent and every other background is opaque, with the base fill drawn only under
 default-background cells and outside the grid. kitty's exception list,
 `transparent_background_colors` (each colour translucent at its own `@alpha`, settable through
-OSC 21 `transparent_background_colorN`), is added here, on top of 136.16's per-cell base fill.
-Re-check the R18 note above against 136.16's per-cell fill before deciding on `blend_func`.
+OSC 21 `transparent_background_colorN`), is added here, on top of Task 136's per-cell base fill.
+Re-check the R18 note above against Task 136's per-cell fill before deciding on `blend_func`.
 
 **Re-audit additions (2026-12-18).**
 
@@ -541,8 +557,50 @@ explicit state, ICH and DCH act on the last column and clear the pending wrap; t
 screen edge and at a DECLRMM right margin. ECH with DECLRMM and a pending wrap likewise erases
 from `right + 1` where xterm erases from the last column written.
 
+**Also (from v0.13.2, entries 175.C10–175.C14, moved here 2026-12-21).** Five xterm differences
+found in the v0.13.2 reverse-wraparound review, all pre-existing and all in the cursor and wrap
+paths this task changes. 175.C10–C12 need a ruling at activation; C13 and C14 are the
+explicit-state change itself.
+
+- **175.C10 — printing right of the DECSLRM right margin wraps at once.**
+  `Buffer::insert_clusters` (`freminal-buffer/src/buffer/mod.rs`) wraps when `col >= wrap_col`,
+  with `wrap_col` the right margin + 1 under DECLRMM. xterm's `dotext` (`charproc.c`) uses the
+  line's last column as the limit when the cursor is right of the right margin, so text prints in
+  place up to the screen edge and wraps only there. Ruling at activation (this is case 1 above,
+  seen from the print path).
+- **175.C11 — HT goes past the right margin under DECLRMM.** `Buffer::advance_to_next_tab_stop`
+  (`freminal-buffer/src/buffer/tabs.rs`) clamps to the last screen column. xterm's
+  `TabToNextStop` (`tabs.c`) limits to the right margin whenever left/right mode is on, moves a
+  cursor right of the margin back to it, and leaves the wrap flag alone. HT and CHT can land right
+  of the margin today. Ruling at activation.
+- **175.C12 — CUF from a real pending wrap at a margin leaves the margins.**
+  `Buffer::move_cursor_relative` (`cursor.rs`) sees a pending cursor at right margin + 1 as
+  outside the margins and applies the full-width clamp. xterm's `CursorForward` (`cursor.c`) has
+  the pending cursor on the margin column, inside the margins, so CUF clamps at the margin.
+  Ruling at activation.
+- **175.C13 — a vertical move from a real pending wrap keeps it pending.** VPA, CUU/CUD
+  (`move_cursor_relative` with `dx == 0`) and LF/IND/RI where a margin keeps the column do not
+  clear the pending wrap. xterm's `CursorUp`, `CursorDown` and `CursorSet` reset the wrap flag,
+  leaving the cursor on the margin's last column, so the next print overwrites it rather than
+  wrapping. The pinning test changes with the fix; the explicit state covers it.
+- **175.C14 — an addressed cursor on the wrap column reads as a pending wrap.**
+  `Buffer::pending_wrap_column` (`cursor.rs`) infers a pending wrap from the column alone. With
+  DECLRMM margins (2,5), CUP to column 6 then CUB 1 lands on column 4 where xterm lands on 5,
+  and DECSC there saves a pending wrap. **Failed attempt (2026-12-13, not merged):** a "placed
+  cursor" mark recorded by every non-printing mover and checked where a pending wrap is consumed
+  (about 40 tests). Its benchmark gate (quiet desktop, three interleaved passes) put
+  `bench_move_cursor_relative/alternating_dx_dy_80x24` at +25.1% / +25.2% / +25.3%
+  (28.9 → 36.2 µs) from the per-move check and store, every other row within ±3%; over the 5%
+  gate, so it was dropped rather than optimised around. **Candidate design:** the explicit
+  pending-wrap state above, set only by a print that leaves the cursor on the wrap column and
+  cleared by every mover, which makes each mover a single store and removes the inference; it
+  also covers 175.C13. Possible exception: xterm's HT leaves the wrap flag alone (175.C11
+  above), so whether HT clears the state is decided with the 175.C11 ruling at activation. Re-run
+  that benchmark row as this task's gate.
+
 **Open questions (decide at activation).**
 
+- Rulings on 175.C10, 175.C11 and 175.C12 above.
 - Whether saved-cursor state (DECSC) carries the pending wrap, as xterm's does.
 - Whether the reverse-wrap modes (`?45`, `?1045`) need changes once the state is explicit.
 - Benchmarks: the text insert path and the cursor ops rows (`freminal-bench-table`).
@@ -1632,6 +1690,165 @@ whose command-block model it uses to know where the prompt and its input are.
   documentation for the behaviour only, under the clean-room rule
   (`freminal-kitty-protocol-work`).
 - Which key sequences move the cursor, and how multi-line and wide-character input is handled.
+
+Decomposed at activation.
+
+---
+
+## Task 212 — macOS Option-as-Alt Check and Ctrl/Cmd+Option (stub, v0.13.4)
+
+**Goal.** Verify `[keyboard] macos_option_as_alt` on a real Mac and rule how Ctrl+Option and
+Cmd+Option encode under the kitty keyboard flags. Added on 2026-12-21 (maintainer) from v0.13.1
+entries 152.C2 and 137.C17. Not in a lane: the maintainer runs it.
+
+**Evidence.**
+
+- **152.C2 (unverified docs).** Option as Alt shipped in v0.13.1 and the coverage documents
+  describe it as shipped, but CI cannot exercise macOS key composition and the manual checklist
+  was never run. Maintainer ruling 2026-12-06: the run happens after the release, and any
+  behaviour fix it finds ships in a follow-up.
+- **137.C17 (Ctrl/Cmd+Option drops Alt).** With `macos_option_as_alt` naming the held Option
+  side, Ctrl+Option+a and Cmd+Option+b lose the Alt bit in every encoding: `CSI 97;5u` under a
+  kitty flag, not `CSI 97;7u`. The legacy half (no `ESC` prefix with Ctrl or Cmd held) is the
+  macOS Option-as-Alt rule; it is applied to the one modifier set every encoding reads. winit
+  applies the Option-as-Alt policy only with neither Control nor Command held, and then reports
+  the key with Option ignored. Documented today as a difference in `KITTY_PROTOCOL_REFERENCE.md`
+  ("macOS Option with Ctrl or Cmd held").
+
+**The checklist** (the maintainer runs it; CI cannot):
+
+- `none`, `left`, `right` and `both`, each with left and right Option + a letter;
+- Option+Shift+letter (`ESC B`) and Option+Shift+symbol on the Alt side;
+- a dead key (Option+e, then e) on the non-Alt side, and Option+e on the Alt side (`ESC e`);
+- AltGr-style Ctrl+Option, and Cmd+Option;
+- a Settings change applied without restarting.
+
+In the same session, run the macOS notification checks that v0.13.0 (Tasks 138 and 149) could
+only verify by reading the source and by the macOS CI compile: OSC 9 and the Settings "Test
+Notification" button show a system notification; an OSC 99 notification with a title, body and
+a transmitted icon (`p=icon`) shows it; and a standard icon name shows its glyph tile. The known
+platform limits (no activation or close reports on macOS) are in `docs/kitty-protocols.md`.
+
+**Ruling needed (137.C17).** Keep the shipped behaviour (documented), or keep Alt for the kitty
+encodings when the policy names that Option side, leaving legacy unchanged. Changing it changes
+the bytes users' programs see, so it is not done without the ruling. Seams:
+`freminal/src/gui/terminal/key_event_builder.rs` (`modifiers`, the macOS arm) and
+`freminal/src/gui/terminal/alt_text.rs`.
+
+**Verification.** The checklist result recorded here. If a fix follows: builder tests for the
+ruled shape, `KITTY_PROTOCOL_REFERENCE.md` and the `?1036` and keyboard rows of the
+escape-sequence data updated, and the macOS CI job green.
+
+Decomposed after the run, from its result.
+
+---
+
+## Task 213 — DECLRMM Full-Width Region Scroll on the Primary Screen (stub, v0.13.4)
+
+**Goal.** With DECLRMM on and the left/right margins at full width, scroll whole lines on the
+primary screen as xterm does, rather than confining the scroll to columns. Added on 2026-12-21
+(maintainer) from v0.13.2 entry 177.C1. Lane A, after Task 207.
+
+**Evidence.** `Buffer::region_wrap_scrolls_whole_rows` (`freminal-buffer/src/buffer/scroll.rs`)
+treats the primary screen's region scroll as column-confined whenever DECLRMM is enabled; the
+alternate screen confines only when `declrmm_margins_are_partial()`, that is, when the margins
+are narrower than the screen. xterm's `xtermScroll` scrolls whole lines whenever the margins are
+the full width (`scroll_full_line`), whatever DECLRMM is. So with DECLRMM on and full margins, a
+region-bottom autowrap on the primary screen does not mark the continuation, and row metadata
+(line width, join) stays on its row instead of moving with its line. Pre-existing.
+
+**Approach (from a 2026-12-13 attempt, not merged because it needed `lines.rs` while another PR
+changed it).** Use `declrmm_margins_are_partial()` on both screens for the wrap and for the
+region scroll it predicts: `scroll_slice_up_confined`, `scroll_slice_down_confined_n` and
+`region_wrap_scrolls_whole_rows`, which covers SU, SD, LF/IND/NEL and RI at the region edges,
+IL/DL and the wrap scroll. The attempt had 16 new tests, 9 of which failed before the change;
+vttest goldens were unchanged. Check DECDWL rows move with their line as in xterm.
+
+**Decisions to rule at activation (carried from 177.C1).**
+
+1. `primary_declrmm_column_scroll_keeps_the_double_width_row`
+   (`freminal-buffer/tests/wide_glyph_wider_than_line.rs`) asserts the old rule with full-width
+   margins. Proposed: switch it to partial margins (`set_left_right_margins(1, 2)`) so it guards
+   the confined case.
+2. `shift_placements_for_lines` (`freminal-buffer/src/buffer/lines.rs`) returns early whenever
+   DECLRMM is on. Proposed: use `declrmm_margins_are_partial()`, or IL/DL with full-width
+   margins neither move nor delete sixel and iTerm2 placements.
+3. **The exposed blank row's background.** The confined fill uses the current background (BCE,
+   as xterm always does); the whole-row path uses default attributes (freminal's documented
+   kitty-parity rule, see `DESIGN_DECISIONS.md`, "Background Color Erase (BCE)"). With DECLRMM
+   on, full margins and a non-default background, this fix changes the blank row from BCE to
+   default. Maintainer to rule: BCE or default.
+
+**Verification.** Failing tests first (DECLRMM on, full margins: a region-bottom wrap marks the
+continuation; a DECDWL row moves with its line; IL/DL move placements); vttest goldens
+unchanged; the cursor-ops and scroll rows of `freminal-bench-table`. Once done, the
+escape-sequence entries that state the confinement rule (SU, SD, IL, DL, DECSLRM, `?69`, BCE if
+it changes, `?7`, `?45`) say "margins narrower than the screen".
+
+Decomposed at activation.
+
+---
+
+## Task 214 — OS Dark-Mode Preference as a Domain Enum (stub, v0.13.4)
+
+**Goal.** Carry the OS light/dark preference as a named enum everywhere it is stored or passed,
+not as a `bool`. Added on 2026-12-21 (maintainer) from v0.13.2 entry 183.C13. Lane D.
+
+**Evidence.** `ThemeConfig::active_slug(&self, os_is_dark: bool)`
+(`freminal-common/src/config.rs`), `PerWindowState.os_dark_mode`, `SettingsModal.os_dark_mode`
+and its public methods, and `VisualPreview::from_config` carry the preference as a `bool`
+across about ten GUI files, contrary to `freminal-state-representation` (a bool parameter, and
+state crossing a crate boundary). The seams already convert to and from `ColorScheme` where the
+value meets DECRPM `?2031` reporting.
+
+**Approach.** Read the preference once as `ColorScheme` (or a dedicated enum, if `ColorScheme`'s
+meaning does not fit) from `ctx.theme()` in `app_impl.rs`, and change every stored or passed
+value and `active_slug` to take it. About 110 lines in ten GUI files plus `config.rs` and its
+tests. No behaviour change.
+
+**Verification.** Existing theme, preview and `?2031` tests pass unchanged; `active_slug` tests
+take the enum. `cargo xtask test`, clippy.
+
+Decomposed at activation.
+
+---
+
+## Task 215 — Keep a Scrolled-Back View Through Output and a Resize Redraw (stub, v0.13.4)
+
+**Goal.** A user scrolled back in the primary screen's history stays where they are when output
+arrives, including the prompt redraw a shell does after a resize. Added on 2026-12-21
+(maintainer) from v0.13.2 entry 177.C3. Lane D.
+
+**Ruling R215.1 (maintainer, 2026-12-21).** Output, including a shell's SIGWINCH redraw, does
+not move a scrolled-back view; the user stays where they are.
+
+**Evidence.** `TerminalEmulator::handle_incoming_data`
+(`freminal-terminal-emulator/src/interface.rs`) resets the scroll offset to 0 on any output
+(pinned by `handle_incoming_data_resets_scroll_offset`). bash (readline) and zsh (zle) redraw the
+prompt on SIGWINCH, so at an interactive prompt the scroll offset that reflow translates through a
+resize lasts one PTY read. The resize half of the symptom (a scrolled-back view jumping on a
+width change) was fixed in v0.13.2 only while the foreground program prints nothing after the
+resize.
+
+**Seams and questions for activation.**
+
+- Who owns the offset: the scroll offset is GUI `ViewState` sent to the PTY thread. Decide
+  whether the reset moves out of `handle_incoming_data` entirely or becomes conditional (offset
+  0 keeps following the live bottom).
+- Anchor stability: while output arrives and scrollback evicts, the view must stay on the same
+  content, so the offset is held as a logical row (`RowNumber`), not a distance from the bottom,
+  and translated through eviction and `ReflowRemap` on a resize (`freminal-row-addressing`).
+  Check the existing scroll anchors (selection, search, command-block navigation) for the same
+  rule, and what happens when the anchored row itself is evicted.
+- What returns the view to the bottom: typing, a paste, an explicit scroll to the end, the
+  `scroll_to_bottom`-style bindings; and whether the alternate screen is unaffected (it has no
+  scrollback).
+- How the user sees that new output arrived while scrolled back (an indicator, or none).
+- Interaction with Task 211 and mouse reporting (a scrolled-back view with mouse reporting on).
+
+**Verification.** Tests that a scrolled-back view stays on the same logical row through output,
+through eviction, and through a width-changing resize followed by output; a manual check in a
+real bash and zsh at a prompt (needs the desktop).
 
 Decomposed at activation.
 

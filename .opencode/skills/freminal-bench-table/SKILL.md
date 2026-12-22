@@ -364,7 +364,7 @@ following the hard way:
   `CRITERION_HOME` set), never from `cargo bench`'s baseline comparison.** Comparison mode
   reports a double-digit regression (15-21% across the gate history) that direct runs of the
   same commit do not; the cause is Criterion's baseline loading interacting with the bench
-  binary's own allocation pattern, not production code (Task 156.13 gate). Run the binary with
+  binary's own allocation pattern, not production code (Task 156 gate). Run the binary with
   `--bench`, or Criterion runs it in test mode and reports no timings:
   `CRITERION_HOME="$(mktemp -d)" target/release/deps/render_loop_bench-<hash> --bench render_terminal_text_bursty`.
   Use a fresh `CRITERION_HOME` for every run: with an earlier result in the directory, Criterion

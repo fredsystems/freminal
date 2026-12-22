@@ -36,10 +36,11 @@ disconnects, and supports detach/reattach.
 Differentiator vs. WezTerm: first-class **layout propagation** — "take my saved workspace
 with me."
 
-**Terminfo propagation lands here** (absorbed from the dropped Task 92). If freminal ever
-introduces a real `freminal` TERM entry, propagating it to remote hosts belongs to SSH
-integration — mirroring kitty's `kitten ssh` — not a standalone `+install-terminfo`
-subcommand. Local terminfo distribution remains an OS-packaging concern.
+**Terminfo propagation lands here** (absorbed from the dropped Task 92). Since Task 151 freminal
+gives children `TERM=xterm-freminal` by default (see `DESIGN_DECISIONS.md`, "TERM Strategy
+(Task 151)"), so copying that entry to remote hosts that lack it belongs to SSH integration —
+mirroring kitty's `kitten ssh` — not a standalone `+install-terminfo` subcommand. Local
+terminfo distribution remains an OS-packaging concern.
 
 Open questions (decide at activation):
 
