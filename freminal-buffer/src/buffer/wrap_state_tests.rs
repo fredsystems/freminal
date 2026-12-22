@@ -163,18 +163,18 @@ fn operations() -> Vec<Case> {
         case("IND", Buffer::handle_ind, S),
         case("NEL", Buffer::handle_nel, S),
         case("RI", Buffer::handle_ri, S),
-        case("HT", Buffer::advance_to_next_tab_stop, S),
-        case("CHT", |b| b.tab_forward(2), S),
-        case("CBT", |b| b.tab_backward(1), S),
+        case("HT", Buffer::advance_to_next_tab_stop, P),
+        case("CHT", |b| b.tab_forward(2), P),
+        case("CBT", |b| b.tab_backward(1), P),
         case("ICH", |b| b.insert_spaces(2), S),
         case("DCH", |b| b.delete_chars(2), S),
         case("ECH", |b| b.erase_chars(2), S),
-        case("EL 0", Buffer::erase_line_to_end, P),
+        case("EL 0", Buffer::erase_line_to_end, S),
         case("EL 1", Buffer::erase_line_to_beginning, P),
         case("EL 2", Buffer::erase_line, P),
-        case("ED 0", Buffer::erase_to_end_of_display, P),
+        case("ED 0", Buffer::erase_to_end_of_display, S),
         case("ED 1", Buffer::erase_to_beginning_of_display, P),
-        case("ED 2", Buffer::erase_display, P),
+        case("ED 2", Buffer::erase_display, S),
         case("IL", |b| b.insert_lines(1), S),
         case("DL", |b| b.delete_lines(1), S),
         case("SU", |b| b.scroll_region_up_n(1), P),
@@ -238,6 +238,37 @@ fn check_every_operation(screen: Screen, start: Start) {
             case.name
         );
         assert_consistent(&buf);
+        print_follows_the_state(&mut buf, case.after, case.name);
+    }
+}
+
+/// A print after an operation does what the state it left says: with a
+/// pending wrap it wraps first (or, with DECAWM off, overwrites the last
+/// column); settled, it writes at the cursor.
+fn print_follows_the_state(buf: &mut Buffer, after: WrapState, name: &str) {
+    let (x, y) = (buf.cursor().pos.x, buf.cursor().pos.y);
+    let (_, left) = buf.base_wrap_bounds();
+    buf.insert_text(&letters("Z"));
+    let written_at = |buf: &Buffer, row: usize, col: usize| {
+        buf.rows()
+            .get(row)
+            .map(|row| *row.resolve_cell(col).tchar())
+    };
+    let z = Some(TChar::Ascii(b'Z'));
+    let in_place = after == WrapState::Settled || buf.wrap_enabled == Decawm::NoAutoWrap;
+    if in_place {
+        assert_eq!(
+            written_at(buf, y, x),
+            z,
+            "{name}: Z is written at the cursor"
+        );
+    } else {
+        assert_eq!(buf.cursor().pos.y, y + 1, "{name}: the print wrapped");
+        assert_eq!(
+            written_at(buf, y + 1, left),
+            z,
+            "{name}: Z starts the next line"
+        );
     }
 }
 
@@ -558,4 +589,335 @@ fn scrolling_under_a_pending_wrap_keeps_it() {
         scroll(&mut buf, 1);
         assert_pending_at(&buf, WIDTH - 1, ROW);
     }
+}
+
+// ── tabs ─────────────────────────────────────────────────────────────────
+
+/// A 20-column buffer with DECLRMM margins on columns 5 to 14, and the cursor
+/// on column `x` of row 0.
+fn margined_for_tabs(x: usize) -> Buffer {
+    let mut buf = Buffer::new(20, HEIGHT);
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(6, 15);
+    buf.set_cursor_pos(Some(x), Some(0));
+    buf
+}
+
+#[test]
+fn ht_under_declrmm_stops_at_the_right_margin_from_left_of_inside_and_right_of_it() {
+    // Default stops are at 8 and 16; the right margin is column 14.
+    for (from, to) in [(2, 8), (9, 14), (14, 14), (17, 14), (19, 14)] {
+        let mut buf = margined_for_tabs(from);
+        buf.advance_to_next_tab_stop();
+        assert_settled_at(&buf, to, 0);
+    }
+}
+
+#[test]
+fn ht_under_declrmm_goes_to_the_right_margin_whatever_the_stops() {
+    let mut buf = margined_for_tabs(2);
+    buf.clear_all_tab_stops();
+    buf.advance_to_next_tab_stop();
+    assert_settled_at(&buf, 14, 0);
+}
+
+#[test]
+fn ht_from_a_pending_wrap_searches_from_the_cursor_column_and_keeps_the_wrap() {
+    // The cursor is on column 9 of 10; there is no stop after it but the last
+    // column, which it is already on.
+    let mut buf = pending_buffer(Screen::Primary, Start::ScreenEdge);
+    buf.advance_to_next_tab_stop();
+    assert_pending_at(&buf, WIDTH - 1, ROW);
+    // A pending wrap held on column 16 of 20, which is itself a stop: the
+    // search starts after the cursor's own column, so the stop on it is
+    // ignored and the next stop is the last column.
+    let mut buf = Buffer::new(20, HEIGHT);
+    buf.set_cursor_pos(Some(0), Some(ROW));
+    buf.insert_text(&text(20));
+    buf.cursor.pos.x = 16;
+    buf.advance_to_next_tab_stop();
+    assert_pending_at(&buf, 19, ROW);
+}
+
+#[test]
+fn ht_on_a_double_width_row_stops_at_its_last_column() {
+    let mut buf = Buffer::new(20, HEIGHT);
+    buf.set_cursor_line_width(LineWidth::DoubleWidth);
+    buf.advance_to_next_tab_stop();
+    assert_settled_at(&buf, 8, 0);
+    buf.advance_to_next_tab_stop();
+    // The row holds columns 0 to 9 (`LineMaxCol`).
+    assert_settled_at(&buf, 9, 0);
+}
+
+#[test]
+fn cht_repeats_while_the_cursor_moves_and_stops_at_the_margin() {
+    let mut buf = margined_for_tabs(0);
+    buf.tab_forward(1);
+    assert_settled_at(&buf, 8, 0);
+    buf.tab_forward(5);
+    assert_settled_at(&buf, 14, 0);
+
+    // From right of the margin the first tab moves back to it, which is not a
+    // move to the right, so the count ends there.
+    let mut buf = margined_for_tabs(17);
+    buf.tab_forward(5);
+    assert_settled_at(&buf, 14, 0);
+}
+
+#[test]
+fn cht_counts_stops_and_keeps_a_pending_wrap() {
+    let mut buf = Buffer::new(40, HEIGHT);
+    buf.tab_forward(2);
+    assert_settled_at(&buf, 16, 0);
+    buf.tab_forward(0);
+    assert_settled_at(&buf, 16, 0);
+
+    let mut buf = pending_buffer(Screen::Primary, Start::RightMargin);
+    buf.tab_forward(3);
+    assert_pending_at(&buf, RIGHT_MARGIN, ROW);
+}
+
+#[test]
+fn cbt_from_a_pending_wrap_moves_left_and_the_wrap_stays_pending() {
+    let mut buf = Buffer::new(20, HEIGHT);
+    buf.set_cursor_pos(Some(0), Some(ROW));
+    buf.insert_text(&text(20));
+    buf.tab_backward(1);
+    assert_pending_at(&buf, 16, ROW);
+    buf.insert_text(&letters("Z"));
+    assert_eq!(buf.cursor().pos.y, ROW + 1, "the next print wraps");
+}
+
+#[test]
+fn cbt_under_decom_stops_at_the_left_margin() {
+    let mut buf = margined_for_tabs(7);
+    buf.set_decom(Decom::OriginMode);
+    buf.cursor.pos.x = 7;
+    buf.tab_backward(1);
+    assert_eq!(buf.cursor().pos.x, 5, "no stop left of 7 but the margin");
+
+    let mut buf = margined_for_tabs(7);
+    buf.cursor.pos.x = 7;
+    buf.tab_backward(1);
+    assert_eq!(buf.cursor().pos.x, 0, "without DECOM it goes to column 0");
+}
+
+// ── erases ───────────────────────────────────────────────────────────────
+
+#[test]
+fn ed_1_keeps_a_pending_wrap_except_at_the_last_column_of_the_last_row() {
+    let mut buf = pending_buffer(Screen::Primary, Start::ScreenEdge);
+    buf.erase_to_beginning_of_display();
+    assert_pending_at(&buf, WIDTH - 1, ROW);
+
+    let mut buf = Buffer::new(WIDTH, HEIGHT);
+    buf.set_cursor_pos(Some(0), Some(HEIGHT - 1));
+    buf.insert_text(&text(WIDTH));
+    assert_pending_at(&buf, WIDTH - 1, HEIGHT - 1);
+    buf.erase_to_beginning_of_display();
+    assert_settled_at(&buf, WIDTH - 1, HEIGHT - 1);
+}
+
+#[test]
+fn ed_3_keeps_a_pending_wrap() {
+    let mut buf = pending_buffer(Screen::Primary, Start::ScreenEdge);
+    buf.erase_scrollback();
+    assert_eq!(buf.wrap_state(), WrapState::Pending);
+}
+
+// ── the wrap column on a double-width row ────────────────────────────────
+
+/// A 4-row alternate screen, 20 columns, DECLRMM margins on `margins`
+/// (1-based), each row holding a marker letter at column 5, the bottom row
+/// DECDWL with the cursor on its column `x`.
+fn double_width_bottom_row(margins: (usize, usize), x: usize) -> Buffer {
+    let mut buf = Buffer::new(20, 4);
+    buf.switch_to_alternate();
+    for (row, marker) in (0..4).zip("abcd".bytes()) {
+        buf.set_cursor_pos(Some(5), Some(row));
+        buf.insert_text(&[TChar::Ascii(marker)]);
+    }
+    buf.set_cursor_pos(Some(0), Some(3));
+    buf.set_cursor_line_width(LineWidth::DoubleWidth);
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(margins.0, margins.1);
+    buf.set_cursor_pos(Some(x), Some(3));
+    buf
+}
+
+fn marker(buf: &Buffer, row: usize) -> TChar {
+    *buf.rows()[row].resolve_cell(5).tchar()
+}
+
+fn bottom_row_at(buf: &Buffer, col: usize) -> TChar {
+    *buf.rows()[3].resolve_cell(col).tchar()
+}
+
+#[test]
+fn a_double_width_row_wrapping_outside_the_margins_does_not_scroll() {
+    // Margins on columns 6 to 9: the halved right margin is column 4. A cursor
+    // on column 2 is left of it, so the line ends there; the column the text
+    // stops on is left of the left margin, so the wrap is a plain cursor down,
+    // which does not scroll. The text carries on at the left margin, which is
+    // right of the halved margin, so that line runs to the halved screen edge.
+    let mut buf = double_width_bottom_row((7, 10), 2);
+    buf.insert_text(&letters("ABCxyz"));
+    for (row, expected) in (0..3).zip("abc".bytes()) {
+        assert_eq!(
+            marker(&buf, row),
+            TChar::Ascii(expected),
+            "row {row} did not move"
+        );
+    }
+    assert_eq!(buf.cursor().pos.y, 3, "the cursor stays on the bottom row");
+    assert_eq!(bottom_row_at(&buf, 4), TChar::Ascii(b'C'));
+    assert_eq!(
+        bottom_row_at(&buf, 5),
+        TChar::Ascii(b'd'),
+        "column 5 is not written"
+    );
+    assert_eq!(bottom_row_at(&buf, 6), TChar::Ascii(b'x'));
+    assert_eq!(bottom_row_at(&buf, 8), TChar::Ascii(b'z'));
+    assert_settled_at(&buf, 9, 3);
+}
+
+#[test]
+fn a_double_width_row_wrapping_inside_the_margins_scrolls() {
+    // Margins on columns 2 to 9: the halved right margin is column 4, and the
+    // text stops on it, which is inside the margins, so the wrap scrolls the
+    // margin columns.
+    let mut buf = double_width_bottom_row((3, 10), 3);
+    buf.insert_text(&letters("ABxyz"));
+    assert_eq!(
+        marker(&buf, 0),
+        TChar::Ascii(b'b'),
+        "the margin columns scrolled"
+    );
+    assert_eq!(marker(&buf, 2), TChar::Ascii(b'd'));
+    assert_eq!(buf.rows()[2].resolve_cell(4).tchar(), &TChar::Ascii(b'B'));
+    assert_eq!(bottom_row_at(&buf, 2), TChar::Ascii(b'x'));
+    assert_eq!(bottom_row_at(&buf, 4), TChar::Ascii(b'z'));
+}
+
+#[test]
+fn a_double_width_row_cursor_right_of_the_halved_margin_runs_to_the_halved_screen_edge() {
+    // Margins on columns 2 to 9, halved right margin 4: a cursor on column 5 is
+    // right of it, so the line runs to column 9, the halved screen edge.
+    let mut buf = double_width_bottom_row((3, 10), 5);
+    buf.insert_text(&letters("ABCDE"));
+    assert_eq!(bottom_row_at(&buf, 9), TChar::Ascii(b'E'));
+    assert_pending_at(&buf, 9, 3);
+}
+
+// ── a wrap onto a line with no room ──────────────────────────────────────
+
+/// A 20-column alternate screen with DECLRMM margins on columns 10 to 17. A
+/// DECDWL row's line, started at column 10 or right of the halved right
+/// margin (8), ends at column 9, so a wrap that lands on the left margin of
+/// such a row has no room.
+fn no_room_screen() -> Buffer {
+    let mut buf = Buffer::new(20, 4);
+    buf.switch_to_alternate();
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(11, 18);
+    buf
+}
+
+fn block_of(text: u8) -> crate::buffer::MulticellBlock {
+    crate::buffer::MulticellBlock {
+        text: TChar::Ascii(text),
+        width: 1,
+        source: freminal_common::buffer_states::cell_width::WidthSource::Explicit,
+    }
+}
+
+fn print_block(buf: &mut Buffer, text: u8) {
+    use freminal_common::buffer_states::{modes::irm::Irm, text_sizing::TextSizing};
+    buf.insert_multicells(TextSizing::default(), &[block_of(text)], Irm::Replace);
+}
+
+/// The cursor is on the bottom row's left margin with nothing pending, and the
+/// row below the text holds only what was there.
+fn assert_wrapped_with_the_text_dropped(buf: &Buffer, row: usize) {
+    assert_settled_at(buf, 10, row);
+    for col in 10..20 {
+        assert_eq!(
+            buf.rows()[row].resolve_cell(col).tchar(),
+            &TChar::Space,
+            "column {col} holds nothing"
+        );
+    }
+}
+
+#[test]
+fn text_wrapping_onto_a_double_width_row_with_no_room_drops_it_and_settles_at_the_margin() {
+    // The cursor row is DECDWL too, and the text stops on column 9, left of
+    // the left margin, so the wrap is a plain cursor down on the bottom row.
+    let mut buf = no_room_screen();
+    buf.set_cursor_pos(Some(0), Some(3));
+    buf.set_cursor_line_width(LineWidth::DoubleWidth);
+    buf.set_cursor_pos(Some(9), Some(3));
+    buf.insert_text(&letters("a"));
+    assert_pending_at(&buf, 9, 3);
+
+    buf.insert_text(&letters("bc"));
+
+    assert_wrapped_with_the_text_dropped(&buf, 3);
+    assert_eq!(buf.rows()[3].resolve_cell(9).tchar(), &TChar::Ascii(b'a'));
+}
+
+#[test]
+fn text_from_a_pending_wrap_onto_the_next_double_width_row_drops_it_and_settles() {
+    // A single-width row filled to the right margin, and the row below it
+    // DECDWL: the wrap moves down to that row's left margin, where its line
+    // has no room.
+    let mut buf = no_room_screen();
+    buf.set_cursor_pos(Some(0), Some(2));
+    buf.set_cursor_line_width(LineWidth::DoubleWidth);
+    buf.set_cursor_pos(Some(10), Some(1));
+    buf.insert_text(&text(8));
+    assert_pending_at(&buf, 17, 1);
+
+    buf.insert_text(&letters("x"));
+
+    assert_wrapped_with_the_text_dropped(&buf, 2);
+    assert_eq!(buf.rows().len(), 4, "nothing scrolled or was added");
+}
+
+#[test]
+fn a_block_wrapping_onto_a_line_with_no_room_is_dropped_and_the_cursor_settles() {
+    let mut buf = no_room_screen();
+    buf.set_cursor_pos(Some(0), Some(2));
+    buf.set_cursor_line_width(LineWidth::DoubleWidth);
+    buf.set_cursor_pos(Some(10), Some(1));
+    buf.insert_text(&text(8));
+    assert_pending_at(&buf, 17, 1);
+
+    print_block(&mut buf, b'x');
+
+    assert_wrapped_with_the_text_dropped(&buf, 2);
+}
+
+#[test]
+fn a_line_with_room_too_narrow_for_the_block_leaves_the_cursor_alone() {
+    // Margins on columns 2 and 3, and a block three columns wide: it can be
+    // placed on no line, so nothing is wrapped and the cursor stays.
+    let mut buf = Buffer::new(10, 4);
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(3, 4);
+    buf.set_cursor_pos(Some(2), Some(0));
+    buf.insert_text(&text(2));
+    assert_pending_at(&buf, 3, 0);
+    let wide = crate::buffer::MulticellBlock {
+        text: TChar::Ascii(b'w'),
+        width: 3,
+        source: freminal_common::buffer_states::cell_width::WidthSource::Explicit,
+    };
+    buf.insert_multicells(
+        freminal_common::buffer_states::text_sizing::TextSizing::default(),
+        &[wide],
+        freminal_common::buffer_states::modes::irm::Irm::Replace,
+    );
+    assert_pending_at(&buf, 3, 0);
 }

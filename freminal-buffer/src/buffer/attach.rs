@@ -34,7 +34,7 @@ use freminal_common::buffer_states::{
 
 use crate::row::RowJoin;
 
-use super::{Buffer, WrapLanding, WrapState, row_wrap_bounds};
+use super::{Buffer, WrapLanding, WrapState};
 
 /// The cell a code point arriving next would attach to, as found by
 /// [`Buffer::previous_cell_for_attach`].
@@ -110,9 +110,9 @@ pub enum AttachOutcome {
 }
 
 impl Buffer {
-    /// The margin-derived `(wrap_col, wrap_start_col)` before any per-row
-    /// DECDWL/DECDHL halving: the right margin plus one and the left margin
-    /// under DECLRMM, otherwise the screen width and zero.
+    /// The margin-derived `(wrap_col, wrap_start_col)` of an ordinary row: the
+    /// right margin plus one and the left margin under DECLRMM, otherwise the
+    /// screen width and zero. A wrap lands on the left margin of this line.
     pub(in crate::buffer) const fn base_wrap_bounds(&self) -> (usize, usize) {
         if matches!(self.declrmm_enabled, Declrmm::Enabled) {
             (self.scroll_region_right + 1, self.scroll_region_left)
@@ -121,38 +121,48 @@ impl Buffer {
         }
     }
 
-    /// The `(wrap_col, wrap_start_col)` of the line a print or block at column
-    /// `x` lands on, before any per-row DECDWL/DECDHL halving.
+    /// The `(wrap_col, wrap_start_col)` of the line text starting at column
+    /// `col` of a row lands on: where it wraps (exclusive) and the column a
+    /// wrap returns to.
     ///
-    /// With DECLRMM active the line ends at the right margin, and a wrap
-    /// returns to the left margin. This follows xterm's `dotext` and
-    /// `WrapLine`: the right margin applies wherever the cursor is, left of the
-    /// left margin included, except that a cursor right of it (a cursor on the
-    /// right margin itself holding a pending wrap is not) has no right margin
-    /// until the text wraps, so the line runs to the screen edge. Without
-    /// DECLRMM the line is the whole width. Text and blocks both take their
+    /// This is xterm's `dotext`. The right margin is `rmargin`: the DECLRMM
+    /// right margin, else the last screen column. On a DECDWL/DECDHL row it is
+    /// halved (`real_rmargin = rmargin / 2`), as is the screen's last column
+    /// (`LineMaxCol`). The line ends at `real_rmargin` when `col` is at or left
+    /// of it, and at the last column when `col` is right of it (the right
+    /// margin has no effect until the text wraps). A wrap returns to the left
+    /// margin, which is not halved (`WrapLine`). Text and blocks both take their
     /// line from here so they cannot disagree.
-    pub(in crate::buffer) const fn wrap_bounds_at(&self, x: usize) -> (usize, usize) {
-        if matches!(self.declrmm_enabled, Declrmm::Enabled) {
-            let (left, right) = (self.scroll_region_left, self.scroll_region_right);
-            if x > right {
-                return (self.width, left);
-            }
-            return (right + 1, left);
-        }
-        (self.width, 0)
+    pub(in crate::buffer) const fn line_bounds(
+        &self,
+        double_width: bool,
+        col: usize,
+    ) -> (usize, usize) {
+        let last_col = self.width.saturating_sub(1);
+        let (right, left) = if matches!(self.declrmm_enabled, Declrmm::Enabled) {
+            (self.scroll_region_right, self.scroll_region_left)
+        } else {
+            (last_col, 0)
+        };
+        let (real_right, line_max) = if double_width {
+            (right / 2, last_col / 2)
+        } else {
+            (right, last_col)
+        };
+        let end = if col > real_right {
+            line_max
+        } else {
+            real_right
+        };
+        (end + 1, left)
     }
 
     /// Where the line a write at column `col` of row `row_idx` lands on ends: its
-    /// wrap column, halved on a DECDWL/DECDHL row, and never past the width.
+    /// wrap column (see [`Self::line_bounds`]), never past the width.
     pub(in crate::buffer) fn line_end_at(&self, row_idx: usize, col: usize) -> usize {
-        let (base_wrap_col, base_wrap_start_col) = self.wrap_bounds_at(col);
-        let (wrap_col, _) = row_wrap_bounds(
-            self.row_is_double_width(row_idx),
-            base_wrap_col,
-            base_wrap_start_col,
-        );
-        wrap_col.min(self.width)
+        self.line_bounds(self.row_is_double_width(row_idx), col)
+            .0
+            .min(self.width)
     }
 
     /// The cell a code point arriving now would attach to, or `None` when it
@@ -183,12 +193,7 @@ impl Buffer {
     #[must_use]
     pub fn previous_cell_for_attach(&self) -> Option<PrevCellRef> {
         let (x, y) = (self.cursor.pos.x, self.cursor.pos.y);
-        let (base_wrap_col, base_wrap_start_col) = self.base_wrap_bounds();
-        let (_, wrap_start_col) = row_wrap_bounds(
-            self.row_is_double_width(y),
-            base_wrap_col,
-            base_wrap_start_col,
-        );
+        let (_, wrap_start_col) = self.base_wrap_bounds();
         let (row_idx, col) = if self.wrap_state == WrapState::Pending {
             (y, x)
         } else if x == wrap_start_col {
@@ -255,13 +260,8 @@ impl Buffer {
     /// (halved on a DECDWL/DECDHL row, bounded by the right margin under
     /// DECLRMM) minus one. `None` for a row with no columns.
     fn last_wrap_column(&self, row_idx: usize) -> Option<usize> {
-        let (base_wrap_col, base_wrap_start_col) = self.base_wrap_bounds();
-        let (wrap_col, _) = row_wrap_bounds(
-            self.row_is_double_width(row_idx),
-            base_wrap_col,
-            base_wrap_start_col,
-        );
-        wrap_col.min(self.width).checked_sub(1)
+        let (_, left) = self.base_wrap_bounds();
+        self.line_end_at(row_idx, left).checked_sub(1)
     }
 
     /// Apply the effect of code points that attached to the cell `prev`
@@ -534,13 +534,8 @@ impl Buffer {
         // column the write started at decided it for text (see
         // `wrap_bounds_at`). Anything that wraps lands inside the margins, so
         // the landing row uses the margin span.
-        let (base_wrap_col, base_wrap_start_col) = self.base_wrap_bounds();
-        let (own_wrap_col, own_start_col) = self.wrap_bounds_at(col);
-        let (wrap_col, wrap_start_col) = row_wrap_bounds(
-            self.row_is_double_width(row_idx),
-            own_wrap_col,
-            own_start_col,
-        );
+        let (_, base_wrap_start_col) = self.base_wrap_bounds();
+        let (wrap_col, wrap_start_col) = self.line_bounds(self.row_is_double_width(row_idx), col);
         let limit = wrap_col.min(self.width);
         let Some(target) = self.rows[row_idx].char_at(col) else {
             return AttachOutcome::Ignored;
@@ -580,14 +575,9 @@ impl Buffer {
 
         let cursor_row = self.cursor.pos.y;
         let landing_span = if row_idx == cursor_row {
-            self.landing_row_span_for_wrap(
-                row_idx,
-                base_wrap_col,
-                base_wrap_start_col,
-                own_wrap_col,
-            )
+            self.landing_row_span_for_wrap(row_idx, wrap_col)
         } else {
-            self.row_fresh_span(cursor_row, base_wrap_col, base_wrap_start_col)
+            self.row_fresh_span(cursor_row)
         };
         let wraps = self.wrap_enabled == Decawm::AutoWrap
             && landing_span >= 2
@@ -598,7 +588,7 @@ impl Buffer {
             // blanked, a row is pushed or scrolled, or a placement is deleted:
             // a pair that cannot be written must leave everything as it was.
             let landing_fits = if row_idx == cursor_row {
-                match self.wrap_landing_row(row_idx, own_wrap_col) {
+                match self.wrap_landing_row(row_idx, wrap_col) {
                     WrapLanding::Fresh => true,
                     WrapLanding::Existing(landing) => {
                         self.row_fits_wide_pair(landing, base_wrap_start_col)
@@ -616,7 +606,7 @@ impl Buffer {
             // scrolls if required.
             self.rows[row_idx].blank_cell(col);
             let target_row = if row_idx == cursor_row {
-                self.advance_row_for_wrap(row_idx, base_wrap_start_col, own_wrap_col)
+                self.advance_row_for_wrap(row_idx, base_wrap_start_col, wrap_col)
             } else {
                 cursor_row
             };

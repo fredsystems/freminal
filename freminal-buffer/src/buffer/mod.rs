@@ -721,29 +721,10 @@ enum WrapOutcome {
     Stalled,
     /// Wrapped; the cursor is on this row.
     Landed(usize),
-}
-
-/// The `(wrap_col, wrap_start_col)` of a row, given the margin-derived base
-/// span.
-///
-/// On a double-width or double-height row (DECDWL/DECDHL) each cell renders at
-/// 2x the normal width, so only half as many columns fit. The *span*
-/// (`base_wrap_col - base_wrap_start_col`) is halved rather than the screen
-/// width so this composes with a DECLRMM-restricted scroll region, and clamped
-/// to at least 1 so a 1-column margin never collapses to a zero-width,
-/// unwrappable row.
-const fn row_wrap_bounds(
-    is_double_width: bool,
-    base_wrap_col: usize,
-    base_wrap_start_col: usize,
-) -> (usize, usize) {
-    if is_double_width {
-        let span = base_wrap_col - base_wrap_start_col;
-        let half_span = if span / 2 > 1 { span / 2 } else { 1 };
-        (base_wrap_start_col + half_span, base_wrap_start_col)
-    } else {
-        (base_wrap_col, base_wrap_start_col)
-    }
+    /// The landing line has no room at all (its end is not right of its start
+    /// column): the wrap was taken, the text is dropped, and the cursor is on
+    /// the landing row at the wrap start column.
+    Dropped,
 }
 
 /// Compute the number of screen columns that `text` will occupy when
@@ -1069,16 +1050,11 @@ impl Buffer {
 
     /// The column text starts at on `row_idx`: the cursor's column, or, when
     /// the cursor holds a pending wrap on the last column written, the line's
-    /// end, which wraps the text first. `bounds` is the line's
-    /// `(wrap_col, wrap_start_col)` before any double-width halving.
-    fn first_insert_column(&self, row_idx: usize, bounds: (usize, usize)) -> usize {
+    /// end, which wraps the text first.
+    fn first_insert_column(&self, row_idx: usize) -> usize {
         let x = self.cursor.pos.x;
         match self.wrap_state {
-            WrapState::Pending => {
-                let (wrap_col, _) =
-                    row_wrap_bounds(self.row_is_double_width(row_idx), bounds.0, bounds.1);
-                wrap_col.max(x + 1)
-            }
+            WrapState::Pending => self.line_end_at(row_idx, x).max(x + 1),
             WrapState::Settled => x,
         }
     }
@@ -1110,48 +1086,37 @@ impl Buffer {
         // `Forced` only right after text moved past a block with no room left.
         let mut wrap_rule = WrapRule::Decawm;
 
-        // The line the text starts on: the margin span under DECLRMM, or the
-        // whole width when the cursor is right of the right margin (see
-        // `wrap_bounds_at`). A wrap lands on the left margin, inside the
-        // margins, so every later line is the margin span. The base is fixed
-        // between wraps; the per-row double-width halving below is applied on
-        // top of it each iteration.
-        let margin_base = self.base_wrap_bounds();
-        let (mut base_wrap_col, mut base_wrap_start_col) = self.wrap_bounds_at(x);
-        let mut col = self.first_insert_column(row_idx, (base_wrap_col, base_wrap_start_col));
+        // The column the current line started at: the cursor's, then the left
+        // margin after each wrap. It decides where the line ends (see
+        // `line_bounds`) and is fixed between wraps.
+        let (_, margin_left) = self.base_wrap_bounds();
+        let mut line_col = x;
+        let mut col = self.first_insert_column(row_idx);
 
         self.open_first_row();
 
         loop {
             // On a double-width or double-height row (DECDWL/DECDHL) each cell
-            // renders at 2x the normal cell width, so a real VT100 only fits
-            // half as many columns before wrapping. Halve the *span*
-            // (`base_wrap_col - base_wrap_start_col`) rather than `self.width`
-            // directly so this composes correctly with a DECLRMM-restricted
-            // scroll region: the halving applies to the margin-derived width,
-            // not the full screen width. Clamp to a minimum span of 1 so a
-            // 1-column-wide margin never collapses to a zero-width,
-            // unwrappable row. This is recomputed each iteration keyed off the
-            // *current* `row_idx`, because a single `insert_text` call can wrap
-            // across rows with differing `line_width` (e.g. a DoubleWidth row
-            // followed by Normal soft-wrap continuations) and each row must
-            // wrap at its own width.
-            let current_row_is_double_width = self
-                .rows
-                .get(row_idx)
-                .is_some_and(|row| row.line_width.is_double_width());
-            let (wrap_col, wrap_start_col) = row_wrap_bounds(
-                current_row_is_double_width,
-                base_wrap_col,
-                base_wrap_start_col,
-            );
+            // renders at 2x the normal cell width, so only half as many columns
+            // fit before wrapping (see `line_bounds`). This is recomputed each
+            // iteration keyed off the *current* `row_idx`, because a single
+            // `insert_text` call can wrap across rows with differing
+            // `line_width` (e.g. a DoubleWidth row followed by Normal soft-wrap
+            // continuations) and each row must wrap at its own width.
+            let (wrap_col, wrap_start_col) =
+                self.line_bounds(self.row_is_double_width(row_idx), line_col);
 
             // Drop glyphs wider than a fresh row can ever hold; see
             // `skip_unplaceable_glyphs`. `start > 0` here means a discard (or
             // a stalled wrap below) consumed the tail of the text: nothing is
             // left to write and the cursor stays where the last real write or
             // wrap left it.
-            let fresh_span = self.fresh_span_of(wrap_col, wrap_start_col);
+            // A line that starts left of the left margin (a cursor left of the
+            // halved right margin on a DECDWL row) has room from its own
+            // start, which the margin-based span does not count.
+            let fresh_span = self
+                .fresh_span_of(wrap_col, wrap_start_col)
+                .max(wrap_col.min(self.width).saturating_sub(line_col));
             start = skip_unplaceable_glyphs(text, start, fresh_span);
             if start > 0 && start >= text.len() {
                 let _ = self.enforce_scrollback_limit(0);
@@ -1182,15 +1147,14 @@ impl Buffer {
                 let Some((next_row, next_col)) = self.take_wrap(
                     text,
                     (&mut start, &mut last_wrap_start),
-                    (row_idx, wrap_start_col, base_wrap_col),
-                    margin_base,
+                    (row_idx, wrap_start_col, wrap_col),
                     col,
                 ) else {
                     return;
                 };
                 row_idx = next_row;
                 col = next_col;
-                (base_wrap_col, base_wrap_start_col) = margin_base;
+                line_col = margin_left;
                 continue;
             }
 
@@ -1272,15 +1236,14 @@ impl Buffer {
                     let Some((next_row, next_col)) = self.take_wrap(
                         text,
                         (&mut start, &mut last_wrap_start),
-                        (row_idx, wrap_start_col, base_wrap_col),
-                        margin_base,
+                        (row_idx, wrap_start_col, wrap_col),
                         final_col,
                     ) else {
                         return;
                     };
                     row_idx = next_row;
                     col = next_col;
-                    (base_wrap_col, base_wrap_start_col) = margin_base;
+                    line_col = margin_left;
                 }
             }
         }
@@ -1362,6 +1325,10 @@ impl Buffer {
     /// - `NothingPlaceable`: nothing remaining fits the landing row, so the
     ///   rest is discarded without wrapping (the scrollback limit is still
     ///   enforced) and `None` is returned.
+    /// - `Dropped`: the landing line has no room at all, so the wrap is taken
+    ///   (xterm's `dotext` consumes the pending wrap before it finds no room),
+    ///   the rest is discarded, and `None` is returned with the cursor on the
+    ///   landing row at the wrap start column.
     /// - `Stalled`: the previous wrap placed nothing, so the head glyph is
     ///   dropped and writing continues at `stall_col` on the same row.
     /// - `Landed`: continue at the wrap start column of the new row.
@@ -1372,12 +1339,11 @@ impl Buffer {
         text: &[Cluster],
         progress: (&mut usize, &mut Option<usize>),
         row: (usize, usize, usize),
-        base: (usize, usize),
         stall_col: usize,
     ) -> Option<(usize, usize)> {
         let (start, last_wrap_start) = progress;
-        match self.wrap_if_placeable(text, *start, row, base, last_wrap_start) {
-            WrapOutcome::NothingPlaceable => {
+        match self.wrap_if_placeable(text, *start, row, last_wrap_start) {
+            WrapOutcome::NothingPlaceable | WrapOutcome::Dropped => {
                 let _ = self.enforce_scrollback_limit(0);
                 None
             }
@@ -1397,27 +1363,35 @@ impl Buffer {
     /// land on (see [`Self::landing_row_span_for_wrap`]); otherwise wraps via
     /// [`Self::wrap_unless_stalled`]. `row` is `(row_idx, wrap_start_col,
     /// source_wrap_col)` of the row that just filled (`source_wrap_col` is the
-    /// wrap column its text ran to) and `base` the margin-derived
-    /// `(base_wrap_col, base_wrap_start_col)` of the row it wraps onto.
+    /// wrap column its text ran to).
     fn wrap_if_placeable(
         &mut self,
         text: &[Cluster],
         start: usize,
         row: (usize, usize, usize),
-        base: (usize, usize),
         last_wrap_start: &mut Option<usize>,
     ) -> WrapOutcome {
         let (row_idx, wrap_start_col, source_wrap_col) = row;
-        let (base_wrap_col, base_wrap_start_col) = base;
-        if self.nothing_placeable_on_landing_row(text, start, row_idx, base, source_wrap_col) {
+        let landing_span = self.landing_row_span_for_wrap(row_idx, source_wrap_col);
+        if self.nothing_placeable_on_landing_row(text, start, row_idx, source_wrap_col) {
+            // With no room on the landing line at all (xterm `dotext`:
+            // `width_available <= 0`) the wrap has already been taken: the
+            // text is dropped from the landing row's left margin.
+            if landing_span == 0
+                && *last_wrap_start != Some(start)
+                && self
+                    .wrap_unless_stalled(
+                        row_idx,
+                        (wrap_start_col, source_wrap_col),
+                        start,
+                        last_wrap_start,
+                    )
+                    .is_some()
+            {
+                return WrapOutcome::Dropped;
+            }
             return WrapOutcome::NothingPlaceable;
         }
-        let landing_span = self.landing_row_span_for_wrap(
-            row_idx,
-            base_wrap_col,
-            base_wrap_start_col,
-            source_wrap_col,
-        );
         let Some(landed) = self.wrap_unless_stalled(
             row_idx,
             (wrap_start_col, source_wrap_col),
@@ -1430,7 +1404,7 @@ impl Buffer {
         // the wrap really landed on.
         debug_assert_eq!(
             landing_span,
-            self.row_fresh_span(landed, base_wrap_col, base_wrap_start_col),
+            self.row_fresh_span(landed),
             "landing_row_span_for_wrap diverged from advance_row_for_wrap"
         );
         WrapOutcome::Landed(landed)
@@ -1440,23 +1414,15 @@ impl Buffer {
     /// `row_idx` would land on, so wrapping would only add a spurious row.
     ///
     /// Shared by both wrap sites of `insert_text` (PRE-WRAP and after a row
-    /// filled with text left over). `base` is the margin-derived
-    /// `(base_wrap_col, base_wrap_start_col)`.
+    /// filled with text left over).
     fn nothing_placeable_on_landing_row(
         &self,
         text: &[Cluster],
         start: usize,
         row_idx: usize,
-        base: (usize, usize),
         source_wrap_col: usize,
     ) -> bool {
-        let (base_wrap_col, base_wrap_start_col) = base;
-        let landing_span = self.landing_row_span_for_wrap(
-            row_idx,
-            base_wrap_col,
-            base_wrap_start_col,
-            source_wrap_col,
-        );
+        let landing_span = self.landing_row_span_for_wrap(row_idx, source_wrap_col);
         skip_unplaceable_glyphs(text, start, landing_span) >= text.len()
     }
 
@@ -1489,20 +1455,15 @@ impl Buffer {
     ///
     /// Keep this in step with `advance_row_for_wrap`; `insert_text` checks the
     /// two agree in debug builds.
-    fn landing_row_span_for_wrap(
-        &self,
-        row_idx: usize,
-        base_wrap_col: usize,
-        base_wrap_start_col: usize,
-        source_wrap_col: usize,
-    ) -> usize {
+    fn landing_row_span_for_wrap(&self, row_idx: usize, source_wrap_col: usize) -> usize {
         let landing_is_double_width = match self.wrap_landing_row(row_idx, source_wrap_col) {
             WrapLanding::Fresh => false,
             WrapLanding::Existing(landing) => self.row_is_double_width(landing),
         };
 
-        let (wrap_col, wrap_start_col) =
-            row_wrap_bounds(landing_is_double_width, base_wrap_col, base_wrap_start_col);
+        // A wrap lands on the left margin.
+        let (_, left) = self.base_wrap_bounds();
+        let (wrap_col, wrap_start_col) = self.line_bounds(landing_is_double_width, left);
         self.fresh_span_of(wrap_col, wrap_start_col)
     }
 
@@ -1540,17 +1501,9 @@ impl Buffer {
 
     /// The fresh-row span `insert_text` computes for the existing row
     /// `row_idx`: the margin-derived span, halved on a DECDWL/DECDHL row.
-    fn row_fresh_span(
-        &self,
-        row_idx: usize,
-        base_wrap_col: usize,
-        base_wrap_start_col: usize,
-    ) -> usize {
-        let (wrap_col, wrap_start_col) = row_wrap_bounds(
-            self.row_is_double_width(row_idx),
-            base_wrap_col,
-            base_wrap_start_col,
-        );
+    fn row_fresh_span(&self, row_idx: usize) -> usize {
+        let (_, left) = self.base_wrap_bounds();
+        let (wrap_col, wrap_start_col) = self.line_bounds(self.row_is_double_width(row_idx), left);
         self.fresh_span_of(wrap_col, wrap_start_col)
     }
 
@@ -11113,6 +11066,11 @@ mod wrap_landing_tests {
     const WIDTH: usize = 6;
     const HEIGHT: usize = 4;
 
+    /// Margins 1 to 4 are columns 0 to 3; a DECDWL row halves the right margin
+    /// to column 1 (xterm `real_rmargin = rmargin / 2`), so its line holds two
+    /// columns.
+    const HALVED_MARGIN_SPAN: usize = 2;
+
     /// Mark the row under the cursor DECDWL (span halves from 6 to 3).
     fn make_cursor_row_double_width(buf: &mut Buffer) {
         buf.set_cursor_line_width(LineWidth::DoubleWidth);
@@ -11121,9 +11079,9 @@ mod wrap_landing_tests {
     /// Predict, wrap for real, and compare. Returns the agreed span.
     fn predicted_equals_actual(buf: &mut Buffer) -> usize {
         let row_idx = buf.cursor.pos.y;
-        let predicted = buf.landing_row_span_for_wrap(row_idx, WIDTH, 0, WIDTH);
+        let predicted = buf.landing_row_span_for_wrap(row_idx, WIDTH);
         let landed = buf.advance_row_for_wrap(row_idx, 0, WIDTH);
-        let actual = buf.row_fresh_span(landed, WIDTH, 0);
+        let actual = buf.row_fresh_span(landed);
         assert_eq!(predicted, actual, "prediction diverged from the real wrap");
         actual
     }
@@ -11168,7 +11126,7 @@ mod wrap_landing_tests {
         buf.set_scroll_region(1, 3);
         buf.set_cursor_pos(Some(1), Some(2));
         make_cursor_row_double_width(&mut buf);
-        assert_eq!(predicted_equals_actual(&mut buf), WIDTH / 2);
+        assert_eq!(predicted_equals_actual(&mut buf), HALVED_MARGIN_SPAN);
     }
 
     #[test]
@@ -11210,7 +11168,7 @@ mod wrap_landing_tests {
         buf.set_left_right_margins(1, 4);
         buf.set_cursor_pos(Some(1), Some(HEIGHT - 1));
         make_cursor_row_double_width(&mut buf);
-        assert_eq!(predicted_equals_actual(&mut buf), WIDTH / 2);
+        assert_eq!(predicted_equals_actual(&mut buf), HALVED_MARGIN_SPAN);
     }
 
     #[test]
@@ -11237,7 +11195,7 @@ mod wrap_landing_tests {
         buf.scroll_region_bottom = HEIGHT - 1;
         buf.set_cursor_pos(Some(1), Some(HEIGHT - 1));
         make_cursor_row_double_width(&mut buf);
-        assert_eq!(predicted_equals_actual(&mut buf), WIDTH / 2);
+        assert_eq!(predicted_equals_actual(&mut buf), HALVED_MARGIN_SPAN);
     }
 
     #[test]

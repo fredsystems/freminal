@@ -104,24 +104,13 @@ pub(in crate::buffer) enum SavedCursorPin {
 }
 
 impl Buffer {
-    /// The column at which a print on buffer row `row_idx` wraps, as
-    /// `insert_text` computes it: `scroll_region_right + 1` while DECLRMM is
-    /// enabled, otherwise the screen width, with the span halved on a
-    /// double-width row (`row_wrap_bounds`). A cursor sitting at this column
-    /// has a pending wrap.
+    /// The column at which a print on buffer row `row_idx` wraps when it
+    /// starts at the left margin, as `insert_text` computes it (see
+    /// [`Buffer::line_bounds`]). A cursor on the column before this holds a
+    /// pending wrap.
     pub(in crate::buffer) fn wrap_column_for_row(&self, row_idx: usize) -> usize {
-        let (base_wrap_col, base_wrap_start_col) =
-            if matches!(self.declrmm_enabled, Declrmm::Enabled) {
-                (self.scroll_region_right + 1, self.scroll_region_left)
-            } else {
-                (self.width, 0)
-            };
-        super::row_wrap_bounds(
-            self.row_is_double_width(row_idx),
-            base_wrap_col,
-            base_wrap_start_col,
-        )
-        .0
+        let (_, left) = self.base_wrap_bounds();
+        self.line_bounds(self.row_is_double_width(row_idx), left).0
     }
 
     /// Whether the cursor holds a pending wrap: a print reached the last
@@ -129,6 +118,14 @@ impl Buffer {
     #[must_use]
     pub const fn wrap_state(&self) -> WrapState {
         self.wrap_state
+    }
+
+    /// Put back a wrap state read earlier with [`Buffer::wrap_state`], after an
+    /// operation that places the cursor again (which settles it) but must not
+    /// change it, as xterm's soft reset leaves the live wrap flag alone. The
+    /// caller restores the column the state was read at.
+    pub const fn set_wrap_state(&mut self, state: WrapState) {
+        self.wrap_state = state;
     }
 
     /// Record that the cursor was placed on a column: nothing is pending.

@@ -59,13 +59,15 @@ impl Buffer {
         let row = self.cursor.pos.y;
         let col = self.cursor.pos.x;
 
+        // A cursor holding a pending wrap is on the last column, which is
+        // erased like any other, and with the right part cleared the line
+        // cannot be wrapping (xterm `ClearRight` ends in `ResetWrap`).
+        self.settle_wrap();
+
         if row >= self.rows.len() || n == 0 {
             // Row doesn't exist yet, or no cell is erased.
             return;
         }
-        // A cursor holding a pending wrap is on the last column, which is
-        // erased like any other (xterm `ClearRight` clears the wrap flag).
-        self.settle_wrap();
 
         // Delete the sixel and iTerm2 placements over the cells about to be
         // erased.
@@ -167,8 +169,10 @@ impl Buffer {
         (self.scroll_region_left, self.scroll_region_right)
     }
 
-    /// Erase from cursor to end of display (ED 0)
+    /// Erase from cursor to end of display (ED 0). Settles a pending wrap (xterm
+    /// `ClearBelow` starts with `ClearRight`).
     pub fn erase_to_end_of_display(&mut self) {
+        self.settle_wrap();
         let cursor_y = self.cursor.pos.y;
         let cursor_x = self.cursor.pos.x;
 
@@ -204,10 +208,18 @@ impl Buffer {
         self.debug_assert_invariants();
     }
 
-    /// Erase from beginning of display to cursor (ED 1)
+    /// Erase from beginning of display to cursor (ED 1).
+    ///
+    /// Keeps a pending wrap (xterm `ClearAbove` calls only `ClearLeft`), except
+    /// with the cursor on the screen's last column of its last row, where
+    /// xterm's `do_erase_display` turns ED 1 into ED 2 (`ClearScreen`), which
+    /// settles it.
     pub fn erase_to_beginning_of_display(&mut self) {
         let cursor_y = self.cursor.pos.y;
         let cursor_x = self.cursor.pos.x;
+        if self.is_cursor_on_last_screen_row() && cursor_x + 1 >= self.width {
+            self.settle_wrap();
+        }
 
         // PTY always operates at live bottom (scroll_offset = 0)
         let visible_start = self.visible_window_start(0);
@@ -237,8 +249,10 @@ impl Buffer {
         self.debug_assert_invariants();
     }
 
-    /// Erase entire display (ED 2)
+    /// Erase entire display (ED 2). Settles a pending wrap (xterm
+    /// `ClearScreen` calls `ResetWrap`).
     pub fn erase_display(&mut self) {
+        self.settle_wrap();
         // PTY always operates at live bottom (scroll_offset = 0)
         let visible_start = self.visible_window_start(0);
         let visible_end = visible_start + self.height;
@@ -289,6 +303,7 @@ impl Buffer {
     /// row index moves down with the screen. On the alternate screen, which
     /// has no scrollback, this is ED 2.
     pub fn erase_display_to_scrollback(&mut self) {
+        self.settle_wrap();
         if self.kind == BufferType::Alternate || self.height == 0 {
             self.erase_display();
             return;
@@ -329,8 +344,10 @@ impl Buffer {
         self.debug_assert_invariants();
     }
 
-    /// Erase from cursor to end of line (EL 0)
+    /// Erase from cursor to end of line (EL 0). Settles a pending wrap (xterm
+    /// `ClearRight` ends in `ResetWrap`).
     pub fn erase_line_to_end(&mut self) {
+        self.settle_wrap();
         let cursor_y = self.cursor.pos.y;
         let cursor_x = self.cursor.pos.x;
 
@@ -349,7 +366,8 @@ impl Buffer {
         self.debug_assert_invariants();
     }
 
-    /// Erase from beginning of line to cursor (EL 1)
+    /// Erase from beginning of line to cursor (EL 1). Keeps a pending wrap
+    /// (xterm `ClearLeft` does not call `ResetWrap`).
     pub fn erase_line_to_beginning(&mut self) {
         let cursor_y = self.cursor.pos.y;
         let cursor_x = self.cursor.pos.x;
@@ -365,7 +383,8 @@ impl Buffer {
         self.debug_assert_invariants();
     }
 
-    /// Erase entire line (EL 2)
+    /// Erase entire line (EL 2). Keeps a pending wrap (xterm `ClearLine` does not
+    /// call `ResetWrap`).
     pub fn erase_line(&mut self) {
         let cursor_y = self.cursor.pos.y;
 

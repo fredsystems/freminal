@@ -12,9 +12,11 @@
 //! allocator gave up.
 //!
 //! The decided behaviour matches kitty (`screen_draw_text`: "discard too wide
-//! character") and xterm (`dotext`: "give up - it is too big"): the glyph is
-//! discarded -- not written, cursor not moved, no wrap -- and the rest of the
-//! text carries on.
+//! character"): the glyph is discarded -- not written, cursor not moved, no
+//! wrap -- and the rest of the text carries on. xterm (`dotext`: "give up - it
+//! is too big") agrees from a settled cursor; from a pending wrap xterm takes
+//! the wrap before it gives up, where kitty, and freminal, keep the cursor
+//! where it is.
 //!
 //! Every test that exercises a glyph wider than the fresh-row span hangs (and
 //! exhausts memory) on the code before the fix, so none of them can be
@@ -152,9 +154,10 @@ fn one_column_with_declrmm_enabled_wide_glyph_is_discarded() {
 // ── Shape 2: DECDWL / DECDHL rows halve the span ────────────────────────
 
 #[test]
-fn double_width_row_of_three_columns_discards_a_wide_glyph() {
-    // Span (3 / 2).max(1) == 1, so a width-2 glyph can never fit.
-    let mut buf = Buffer::new(3, 3);
+fn double_width_row_of_two_columns_discards_a_wide_glyph() {
+    // The line ends at column `(2 - 1) / 2 == 0` (xterm `LineMaxCol`), a span
+    // of 1, so a width-2 glyph can never fit.
+    let mut buf = Buffer::new(2, 3);
     buf.set_cursor_line_width(LineWidth::DoubleWidth);
     let rows_before = buf.rows().len();
     buf.insert_text(&[wide(), narrow('a')]);
@@ -166,7 +169,7 @@ fn double_width_row_of_three_columns_discards_a_wide_glyph() {
 #[test]
 fn double_height_rows_discard_a_wide_glyph_too() {
     for lw in [LineWidth::DoubleHeightTop, LineWidth::DoubleHeightBottom] {
-        let mut buf = Buffer::new(3, 3);
+        let mut buf = Buffer::new(2, 3);
         buf.set_cursor_line_width(lw);
         let rows_before = buf.rows().len();
         buf.insert_text(&[wide(), narrow('a')]);
@@ -220,17 +223,35 @@ fn assert_blank_row_outside_margins(buf: &Buffer, row: usize) {
 
 #[test]
 fn two_column_margins_on_a_double_width_row_discard_a_wide_glyph() {
-    // The margin span is 2; DECDWL halves it to 1, so the glyph cannot fit.
+    // Margins on columns 0 and 1; DECDWL halves the right margin to column 0
+    // (xterm `real_rmargin = rmargin / 2`), and the cursor is at or left of it,
+    // so the line is one column and the glyph cannot fit.
     let mut buf = Buffer::new(10, 3);
     buf.set_declrmm(Declrmm::Enabled);
-    buf.set_left_right_margins(3, 4);
-    buf.set_cursor_pos(Some(2), Some(0));
+    buf.set_left_right_margins(1, 2);
+    buf.set_cursor_pos(Some(0), Some(0));
     buf.set_cursor_line_width(LineWidth::DoubleWidth);
     let rows_before = buf.rows().len();
     buf.insert_text(&[wide(), narrow('a')]);
 
     assert_eq!(buf.rows().len(), rows_before);
-    assert_eq!(glyph_at(&buf, 0, 2), narrow('a'));
+    assert_eq!(glyph_at(&buf, 0, 0), narrow('a'));
+}
+
+#[test]
+fn a_double_width_row_cursor_right_of_the_halved_margin_runs_to_the_halved_edge() {
+    // Margins on columns 2 and 3: the halved right margin is column 1, and a
+    // cursor right of it is on a line that runs to the halved screen edge,
+    // column 4 of a ten-column screen, so the glyph fits at columns 2 and 3.
+    let mut buf = Buffer::new(10, 3);
+    buf.set_declrmm(Declrmm::Enabled);
+    buf.set_left_right_margins(3, 4);
+    buf.set_cursor_pos(Some(2), Some(0));
+    buf.set_cursor_line_width(LineWidth::DoubleWidth);
+    buf.insert_text(&[wide(), narrow('a')]);
+
+    assert_eq!(glyph_at(&buf, 0, 2), wide());
+    assert_eq!(glyph_at(&buf, 0, 4), narrow('a'));
 }
 
 // ── Unchanged behaviour ─────────────────────────────────────────────────
@@ -354,8 +375,8 @@ fn double_width_span_one_bottom_row_discard_after_full_row_does_not_wrap() {
 // ── Shape 5: the landing row decides the span ──────────────────
 //
 // A wide glyph that is a leftover on a full row. A normal row would hold it,
-// but the row the wrap lands on is DECDWL (span `3 / 2 == 1` on a 3-column
-// buffer), so it can never be placed there. The wrap must not happen at all:
+// but the row the wrap lands on is DECDWL (span `(2 - 1) / 2 + 1 == 1` on a
+// 2-column buffer), so it can never be placed there. The wrap must not happen at all:
 // the cursor and row count must be those of writing the prefix alone.
 
 fn assert_wide_after_prefix_changes_nothing(
@@ -389,9 +410,9 @@ fn assert_wide_after_prefix_changes_nothing(
     }
 }
 
-/// A 3-wide primary buffer whose row 1 is DECDWL, cursor at the start of row 0.
+/// A 2-wide primary buffer whose row 1 is DECDWL, cursor at the start of row 0.
 fn dwl_next_row() -> Buffer {
-    let mut buf = Buffer::new(3, 4);
+    let mut buf = Buffer::new(2, 4);
     buf.set_cursor_pos(Some(0), Some(1));
     buf.set_cursor_line_width(LineWidth::DoubleWidth);
     buf.set_cursor_pos(Some(0), Some(0));
@@ -402,18 +423,14 @@ fn dwl_next_row() -> Buffer {
 fn wrap_onto_an_existing_double_width_row_is_not_taken() {
     // `reuse_row_as_softwrap` keeps the row's `line_width`, so row 1 stays
     // DECDWL when the wrap reuses it.
-    assert_wide_after_prefix_changes_nothing(
-        dwl_next_row(),
-        dwl_next_row(),
-        &[narrow('a'), narrow('b')],
-    );
+    assert_wide_after_prefix_changes_nothing(dwl_next_row(), dwl_next_row(), &[narrow('a')]);
 }
 
 #[test]
 fn wrap_onto_an_existing_double_width_row_still_wraps_what_fits() {
     // A narrow glyph fits the one-column DECDWL span, so the wrap is taken.
     let mut buf = dwl_next_row();
-    buf.insert_text(&[narrow('a'), narrow('b'), wide(), narrow('c')]);
+    buf.insert_text(&[narrow('a'), wide(), narrow('c')]);
 
     assert_eq!(glyph_at(&buf, 1, 0), narrow('c'));
     assert_eq!(buf.cursor().pos.y, 1);
@@ -422,7 +439,12 @@ fn wrap_onto_an_existing_double_width_row_still_wraps_what_fits() {
 /// A 3x3 alternate screen whose last row (the cursor's) is DECDWL, with the
 /// scroll region `[top1, bottom1]` (1-based).
 fn alt_last_row_dwl(top1: usize, bottom1: usize) -> Buffer {
-    let mut buf = Buffer::new(3, 3);
+    alt_last_row_dwl_of(3, top1, bottom1)
+}
+
+/// [`alt_last_row_dwl`] on a screen `width` columns wide.
+fn alt_last_row_dwl_of(width: usize, top1: usize, bottom1: usize) -> Buffer {
+    let mut buf = Buffer::new(width, 3);
     buf.switch_to_alternate();
     buf.set_scroll_region(top1, bottom1);
     buf.set_cursor_pos(Some(0), Some(2));
@@ -436,8 +458,8 @@ fn stay_on_last_row_below_margin_double_width_row_is_not_wrapped() {
     // Cursor below the bottom margin on the last screen row: a wrap stays on
     // this DECDWL row, so the glyph (span 1) can never be placed.
     assert_wide_after_prefix_changes_nothing(
-        alt_last_row_dwl(1, 2),
-        alt_last_row_dwl(1, 2),
+        alt_last_row_dwl_of(2, 1, 2),
+        alt_last_row_dwl_of(2, 1, 2),
         &[narrow('a')],
     );
 }
@@ -518,11 +540,11 @@ fn wrap_pushing_a_new_row_lands_on_a_single_width_row() {
 #[test]
 fn pre_wrap_onto_an_existing_double_width_row_is_not_taken() {
     let mut buf = dwl_next_row();
-    buf.insert_text(&[narrow('a'), narrow('b'), narrow('c')]);
+    buf.insert_text(&[narrow('a'), narrow('b')]);
     let cursor = buf.cursor().pos;
     assert_eq!(
         (cursor.x, buf.wrap_state()),
-        (2, WrapState::Pending),
+        (1, WrapState::Pending),
         "sanity: the cursor is in pending-wrap"
     );
     assert_eq!(cursor.y, 0);
@@ -552,7 +574,7 @@ fn pre_wrap_onto_a_double_width_row_still_wraps_what_fits() {
     // A narrow glyph after the unplaceable one fits the one-column DECDWL
     // span, so the wrap is taken and the wide glyph alone is dropped.
     let mut buf = dwl_next_row();
-    buf.insert_text(&[narrow('a'), narrow('b'), narrow('c')]);
+    buf.insert_text(&[narrow('a'), narrow('b')]);
 
     buf.insert_text(&[wide(), narrow('d')]);
 

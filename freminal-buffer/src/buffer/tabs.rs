@@ -10,32 +10,48 @@
 //! stops are stored as a `Vec<bool>` indexed by column; default stops are at
 //! every 8 columns.
 
+use freminal_common::buffer_states::modes::{declrmm::Declrmm, decom::Decom};
+
 use crate::buffer::Buffer;
 
 impl Buffer {
     /// Advance the cursor to the next tab stop (HT / 0x09).
     ///
-    /// If the cursor is already at or past the last tab stop, it moves to
-    /// the rightmost column.  HT never wraps to the next line.  A stale
-    /// column beyond the table is handled the same way (the search finds no
-    /// stop, so the cursor lands on the rightmost column).  A cursor holding a
-    /// pending wrap searches from the column after the one it is on, and a
-    /// tab leaves it settled.
+    /// This is xterm's `TabToNextStop`. The search starts after the cursor's
+    /// own column (a cursor holding a pending wrap is on the last column
+    /// written, so the search starts there, not after it). The limit is the
+    /// line's last column (halved on a DECDWL/DECDHL row), or under DECLRMM
+    /// the right margin, always: a cursor right of it is moved back to it. A
+    /// column with no stop ahead of it goes to the limit. HT never wraps to the
+    /// next line, and it does not change a pending wrap.
     pub fn advance_to_next_tab_stop(&mut self) {
-        let col = self.next_write_column();
-        let max_col = self.width.saturating_sub(1);
+        let col = self.cursor.pos.x;
+        let limit = self.tab_limit_column();
 
-        // Search for the next tab stop after the current column
         let next = self
             .tab_stops
             .iter()
             .enumerate()
             .skip(col + 1)
             .find(|&(_, &is_stop)| is_stop)
-            .map(|(i, _)| i);
+            .map_or(limit, |(stop, _)| stop.min(limit));
 
-        self.cursor.pos.x = next.map_or(max_col, |stop| stop.min(max_col));
-        self.settle_wrap();
+        self.cursor.pos.x = next;
+    }
+
+    /// The last column a forward tab can reach: the right margin under DECLRMM
+    /// (xterm `TabToNextStop` uses it whatever the row), otherwise the line's
+    /// last column, which a DECDWL/DECDHL row halves (`LineMaxCol`).
+    fn tab_limit_column(&self) -> usize {
+        if self.declrmm_enabled == Declrmm::Enabled {
+            return self.scroll_region_right;
+        }
+        let last = self.width.saturating_sub(1);
+        if self.row_is_double_width(self.cursor.pos.y) {
+            last / 2
+        } else {
+            last
+        }
     }
 
     /// Set a tab stop at the current cursor column (HTS — ESC H).
@@ -69,60 +85,63 @@ impl Buffer {
 
     /// Move cursor backward to the Ps-th previous tab stop (CBT — CSI Z).
     ///
-    /// If there is no previous tab stop, moves to column 0.
-    /// CBT never wraps to the previous line.
+    /// This is xterm's `TabToPrevStop`, repeated while the cursor moves. The
+    /// search starts before the cursor's own column, so a cursor holding a
+    /// pending wrap (it is on the last column written) moves left and keeps
+    /// the wrap pending. If there is no previous stop the cursor goes to column
+    /// 0, or under DECOM to the left margin, which a stop left of it is clamped
+    /// to. CBT never wraps to the previous line.
     ///
-    /// The starting column is clamped to the tab-stop table's length before
-    /// the table is sliced. A cursor holding a pending wrap starts from the
-    /// column after the one it is on, which is at most `width`, and
-    /// `tab_stops.len() == width`, so for a consistent buffer this changes
-    /// nothing; it only stops a stale column (e.g. one stranded by a
-    /// resize) from indexing past the table, which used to panic. A clamped
-    /// start behaves as "from the right margin": the previous stop is found
-    /// at or before the last column.
+    /// The starting column is clamped to the tab-stop table's length before the
+    /// table is sliced, so a stale column (e.g. one stranded by a resize) can
+    /// not index past the table.
     ///
-    /// `count` is attacker-controlled, but the loop always makes progress or
-    /// ends: every iteration either breaks at column 0 or moves `col` to a
-    /// strictly smaller column (`rposition` over `..col` yields an index
-    /// below `col`) or to 0 when no earlier stop exists, after which the next
-    /// iteration breaks. It therefore runs at most `width + 1` times
-    /// whatever `count` is.
+    /// `count` is attacker-controlled, but the loop ends as soon as the cursor
+    /// stops moving, and every iteration that moves it moves it strictly left,
+    /// so it runs at most `width + 1` times whatever `count` is.
     pub fn tab_backward(&mut self, count: usize) {
-        let mut col = self.next_write_column().min(self.tab_stops.len());
+        let left = if self.decom_enabled == Decom::OriginMode
+            && self.declrmm_enabled == Declrmm::Enabled
+        {
+            self.scroll_region_left
+        } else {
+            0
+        };
+        // A stale column past the last one (nothing produces one now) is
+        // brought back before it is searched from.
+        self.cursor.pos.x = self.cursor.pos.x.min(self.width.saturating_sub(1));
         for _ in 0..count {
-            // Search backward from current column
-            if col == 0 {
-                break;
-            }
+            let col = self.cursor.pos.x;
+            let from = col.min(self.tab_stops.len());
             let prev = self
                 .tab_stops
-                .get(..col)
-                .and_then(|stops| stops.iter().rposition(|&is_stop| is_stop));
-            col = prev.unwrap_or(0);
+                .get(..from)
+                .and_then(|stops| stops.iter().rposition(|&is_stop| is_stop))
+                .unwrap_or(0)
+                .max(left);
+            self.cursor.pos.x = prev;
+            if prev >= col {
+                break;
+            }
         }
-        self.cursor.pos.x = col;
-        self.settle_wrap();
     }
 
     /// Move cursor forward by `count` tab stops (CHT — CSI I).
     ///
-    /// If there are fewer than `count` tab stops remaining, moves to the
-    /// rightmost column.  CHT never wraps to the next line.
+    /// This is xterm's `CASE_CHT`: [`Buffer::advance_to_next_tab_stop`] is
+    /// repeated while the cursor moves. If there are fewer than `count` tab
+    /// stops remaining, the cursor ends on the limit column. CHT never wraps to
+    /// the next line, and does not change a pending wrap.
     ///
-    /// `count` comes straight from the escape sequence and can be as large
-    /// as `usize::MAX`, so the loop must not run `count` times
-    /// unconditionally. [`Buffer::advance_to_next_tab_stop`] is a pure
-    /// function of the cursor column, the tab-stop table and the width, and
-    /// its only effect is to move the cursor column: once a step leaves the
-    /// column unchanged, every further step would too, so the loop stops
-    /// there. Each productive step strictly increases the column (or, for a
-    /// stale column past the table, drops it to the last column once), so the
-    /// loop runs at most `width + 1` times.
+    /// `count` comes straight from the escape sequence and can be as large as
+    /// `usize::MAX`, so the loop ends as soon as a step does not move the
+    /// cursor right; every step that does moves it strictly right, so the loop
+    /// runs at most `width + 1` times.
     pub fn tab_forward(&mut self, count: usize) {
         for _ in 0..count {
             let before = self.cursor.pos.x;
             self.advance_to_next_tab_stop();
-            if self.cursor.pos.x == before {
+            if self.cursor.pos.x <= before {
                 break;
             }
         }
@@ -182,8 +201,8 @@ mod tests {
         let mut buf = stranded(20);
         buf.tab_backward(1);
         assert_eq!(buf.cursor.pos.x, 16);
-        // Pending-wrap position (x == width) is a legitimate start.
-        buf.cursor.pos.x = buf.width;
+        // The last column is a legitimate start, as it is for a pending wrap.
+        buf.cursor.pos.x = buf.width - 1;
         buf.tab_backward(1);
         assert_eq!(buf.cursor.pos.x, 24);
     }

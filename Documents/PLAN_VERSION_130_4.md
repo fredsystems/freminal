@@ -899,6 +899,29 @@ with this branch's benchmark file): `bench_move_cursor_relative/alternating_dx_d
 
 #### 194.5 — The xterm differences in the list (Q194.2, Q194.5; 175.C11, 213.C6)
 
+**Done (2026-12-22).** HT and CHT (`TabToNextStop`, `TabNext`, `CASE_CHT`): the next stop is
+searched after the cursor's own column, the limit is the DECLRMM right margin always (a cursor
+right of it moves back) or the line's last column (halved on a DECDWL/DECDHL row), and the wrap
+state is untouched; CHT repeats only while the cursor moves (175.C11). CBT (`TabToPrevStop`):
+searched before the cursor's column, clamped to the left margin under DECOM with DECLRMM
+(`ScrnLeftMargin`), state untouched. Erases: ECH, EL 0, ED 0, ED 2 settle; EL 1, EL 2, ED 1 and
+ED 3 keep the state, except that ED 1 at the bottom-right corner settles because
+`do_erase_display` turns it into `ClearScreen`. ED 22 (kitty's, no xterm counterpart) settles
+like ED 2. DECSED/DECSEL have no handler in freminal. DECSTR keeps the live position and wrap
+state; the saved slot is home, settled (R194.5). 213.C6: `line_bounds` replaces `wrap_bounds_at`
+and `row_wrap_bounds` with `dotext`'s formula (`real_rmargin = rmargin / 2`, `last_col =
+max_col / 2` on a double-width row, the line ending at `last_col` when the cursor is right of
+`real_rmargin`), and the scroll test at the wrap compares the halved column with the unhalved
+margins (`xtermIndex`); a 3-column DECDWL row now holds 2 cells, as `LineMaxCol` gives. Review
+found that a wrap onto a line with no room (`width_available <= 0`, a DECDWL row whose halved
+edge is left of the left margin) left the cursor pending; xterm takes the wrap, drops the text
+and leaves the cursor on the landing row's left margin, settled; fixed for text and blocks,
+three tests that fail first. Each new behaviour test fails on the old code; guards noted in the
+tests. No vttest golden changed. Callgrind against `base-a7f8` (213 tip in brackets): `tabs`
++1.25% (+1.18%, the limit and margin tests `TabToNextStop` adds), `wrap_full` +0.69% (+0.50%),
+`lf_full` +0.47% (+0.12%), `moves` +0.92%, text modes within +0.30%, erase modes within +0.15%,
+`decdwl` +0.01%.
+
 - **Scope:** `tabs.rs`, `erase.rs`, `scroll.rs`, `reset.rs`, the DECDWL wrap column in
   `attach.rs`/`mod.rs`; tests.
 - **What:** HT and CHT stop at the right margin under DECLRMM and keep the state; CBT keeps it;
@@ -947,6 +970,21 @@ finding fixed or a numbered cleanup entry; the activation brief's full gates.
 
 Carried in: 175.C10–C14 (194.4, 194.5), 104.C26 (cases 1 and 2: 194.4, 194.6), 195.C9 (194.4),
 207.C1 (194.7), 213.C6 (194.5), 213.C7 (194.1). New entries are numbered from 194.C1.
+
+- **194.C1 — a glyph wider than the line, arriving on a pending wrap.**
+  - **Surface:** 194.5 review. `Buffer::insert_clusters` discards a double-width glyph that no
+    line can hold without moving the cursor or wrapping, the rule
+    `freminal-buffer/tests/wide_glyph_wider_than_line.rs` records.
+  - **Impact:** from a pending wrap, xterm's `dotext` takes the wrap (`WrapLine`) before it gives
+    up on the glyph ("give up - it is too big"), so the cursor ends on the next line; kitty keeps
+    the cursor where it is (run headless: one column, `a`, then `中`: the cursor stays at
+    (1, 0) and the next `b` wraps). freminal does what kitty does.
+  - **Scope of fix:** none: the recorded rule follows kitty, which breaks ties where the two
+    disagree and the case concerns kitty's own width model; xterm agrees from a settled cursor.
+  - **Approach:** the comment in that test file claimed xterm agreed outright; it now states the
+    pending-wrap difference.
+  - **Verification:** the existing tests in that file.
+  - **Status:** fixed in 194.5 (comment corrected); no behaviour change.
 
 ### Cross-lane notes (Task 194)
 

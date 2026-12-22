@@ -78,8 +78,12 @@ impl Buffer {
     /// written right of the right margin, so it ran to the screen edge. xterm
     /// indexes with `CursorDown` then (`xtermIndex`), which never scrolls.
     pub(super) const fn wrap_starts_outside_margins(&self, source_wrap_col: usize) -> bool {
+        // The cursor sits on the last column the line held (in the row's own,
+        // possibly halved, coordinates) and is compared with the unhalved
+        // margins (`ScrnIsColInMargins`).
+        let col = source_wrap_col.saturating_sub(1);
         matches!(self.declrmm_enabled, Declrmm::Enabled)
-            && source_wrap_col > self.scroll_region_right + 1
+            && (col < self.scroll_region_left || col > self.scroll_region_right)
     }
 
     /// `cols` of `row`, widened to whole wide glyphs: a start on a filler
