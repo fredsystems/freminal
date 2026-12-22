@@ -1,6 +1,6 @@
 kind = "fixed"
 area = "selection"
-summary = "Triple-clicking on a word longer than one character now selects the line instead of only clearing the word."
+summary = "Triple-clicking on a word wider than one cell now selects the line instead of only clearing the word."
 details = """
 This covers ordinary words, CJK text, emoji, combined characters and text-sizing blocks, in
 scrollback as well as on screen. A fourth quick click clears the line, as in xterm and kitty.
