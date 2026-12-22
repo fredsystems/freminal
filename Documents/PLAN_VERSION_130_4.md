@@ -3131,8 +3131,15 @@ recommendations and are rewritten if a ruling differs.
   - 210.C1 is fixed in this task.
 - **R210.6 (Q210.6): option (a).** The v3 footer gains `dropped_events: u64`. A test fills
   the channel, drops events, and finds the count in the footer.
-- **Q210.3 and Q210.4 go to the maintainer.** Work continues on the recommendations. Nothing
-  that depends on them is committed until they are confirmed.
+- **R210.3 (Q210.3; maintainer, 2026-12-22):**
+  - The version becomes `0x03`, and `Flags` bit 0 means deflate blocks.
+  - Readers reject v3 with that bit clear, and reject any unknown bit.
+  - Rust keeps reading v2, and Python keeps reading v1 and v2.
+- **R210.4 (Q210.4; maintainer, 2026-12-22):**
+  - Compression is always on, with no CLI or config option, at level 1.
+  - Switch to level 6 only if the 210.4 bench shows its writer throughput is at least twice
+    the `bench_flood_pipeline` byte rate.
+  - Record the numbers either way.
 
 ### Subtasks (Task 210)
 
