@@ -667,6 +667,11 @@ through `nix develop . --command …`. Tests are written first and shown failing
   - each R145.2 reset case, including through tmux passthrough.
 - **Stop if** any GUI consumer (close guard, notifications, fold) needs a change to keep its
   tests green: that is outside this scope and goes back to the lead.
+- **Done (2026-12-21, `e923f239`).** As specified; the reset also runs after `A` and `N`.
+  `foreign_marker_rejection_is_handled_at_parse_layer` had already gone in 145.2. An `A` or `N`
+  with the running command's key ends it even when eviction pruned its block, so no stale claim
+  survives; a different-key `A` no longer clears it. New `tests/osc133_foreign_blocks.rs`
+  (19 stream tests); no GUI change was needed.
 
 ##### 145.6 — Shell scripts move to the canonical form (all three shells)
 
@@ -697,6 +702,10 @@ through `nix develop . --command …`. Tests are written first and shown failing
 - **Tests:** each shell's emitted bytes under a fake terminal (the existing
   `sudo_wrapper_tests.rs` pattern): the `aid` is present and constant across prompts, `D` is
   sent before the next `A`, and nothing contains `fid=`. Missing `zsh` or `fish` skips visibly.
+- **Done (2026-12-21, `ed69f1cf`).** As specified, with the 19.C9 comments fixed. `__FREMINAL_MARK_A`
+  and `__FREMINAL_MARK_B` hold the prompt wrap and `__freminal_mark_prompt_start` prints `A`. The
+  bash and zsh strip functions remove both the old and the new wrap. `zsh/.zshenv` got only its
+  version marker, which the version test requires. `marker_tests.rs` runs all three shells.
 
 ##### 145.7 — Fuzz coverage
 
@@ -780,6 +789,14 @@ scripts' new form must be accepted end to end before the scripts emit it. Then 1
   implement the proposal's fresh-line with its own tests and a visible-behaviour review.
   *Scheduled:* `FUTURE_PLANS.md` B.25; it is not in v0.13.4 because it changes the cursor at
   every prompt from every emitter and needs its own visible-behaviour pass.
+
+- **145.C5 — OSC 133 cost on the tagged workload.** *Surface:* the early callgrind read after
+  145.5 (driver `/tmp/opencode/irdrv145`, base `60bc2fd2`): `osc133_tagged` (old-form markers,
+  the same work on both sides) 24.48M → 27.16M Ir, +10.9%. *Cause:* `is_primary_prompt_start`
+  re-scans every OSC 133 body (B, C and D too, about 1.2M), and `finish_open_blocks_from` walks
+  the block deque from index 0 on every close (about 0.96M). *Fix:* derive the prompt-start
+  signal from the parsed marker (scan only when parsing failed), and start the close walk at the
+  matched index. *Verification:* the 145.10 gate. *Scheduled:* 145.10, before its measurement.
 
 #### 145 — Cross-lane notes
 
