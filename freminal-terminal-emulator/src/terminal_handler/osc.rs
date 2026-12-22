@@ -343,11 +343,11 @@ impl TerminalHandler {
             // OSC 66 — kitty text sizing.
             AnsiOscType::TextSizing(sizing, text) => self.handle_text_sizing(*sizing, text),
 
-            // TODO(144): applied by the colour-control handler and the colour stack
-            AnsiOscType::ColorControl(_)
-            | AnsiOscType::PushColors
-            | AnsiOscType::PopColors
-            | AnsiOscType::NoOp => {}
+            // OSC 21 — kitty colour control.
+            AnsiOscType::ColorControl(items) => self.handle_osc_color_control(items),
+
+            // TODO(144): applied by the colour stack
+            AnsiOscType::PushColors | AnsiOscType::PopColors | AnsiOscType::NoOp => {}
         }
     }
 

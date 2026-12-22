@@ -536,6 +536,17 @@ fields, shared by `ResolvedColors::resolve` and `ColorState`'s invalidation so a
 
 #### 144.4 — OSC 21 in the handler
 
+**Done (2026-12-22).**
+
+- `foreground=` and `background=` (empty value) are ignored: the spec's table marks dynamic
+  "Not applicable" for both.
+- DECSCNM, which only `TerminalState` holds, is handed to the handler before each OSC output.
+  It is stored in `ColorState`, because the exhaustive reset table already treats that struct as
+  one unit.
+- The dynamic cursor's OSC 12 reply comes from one helper, `cursor_cell_foreground`. It reads
+  the head cell of a wide glyph, composes SGR 7 with DECSCNM, and treats an unwritten position
+  as the default colours.
+
 - **Scope:** `terminal_handler/color_state.rs`, `terminal_handler/osc_colors.rs`, a new
   `terminal_handler/color_control.rs`, `terminal_handler/osc.rs`.
 - **What:**
@@ -643,6 +654,20 @@ fields, shared by `ResolvedColors::resolve` and `ColorState`'s invalidation so a
 
 - **What:** A spec-conformance review and an adversarial review by reviewer sub-agents. Each
   finding is fixed or recorded as a `144.C<n>` entry with a home.
+
+### Cleanup entries (Task 144)
+
+- **144.C1 — the cursor cell after Task 194.**
+  - **Found:** in 144.4. This branch is cut from `97e2b0dd`, which predates Task 194 (the
+    pending-wrap cursor, now on `main`). `cursor_cell_foreground` and its pending-wrap test pin
+    the old model: the cursor at `x == width`, with no cell under it.
+  - **Impact:** after `main` is merged in, a dynamic cursor's OSC 12 reply, and the 144.7
+    renderer's dynamic cursor and cursor-text colour, may read a different cell from the one
+    the cursor is drawn on.
+  - **Fix:** take the cell from the same cursor position the renderer draws at under Task 194.
+  - **Verification:** the pending-wrap tests in `color_control.rs`, re-pinned against Task 194.
+  - **Home:** this task's merge of `main` (by the orchestrator), before the PR. Flagged in the
+    final report.
 
 ## Task 225 — Transparent Background Colours at Their Own Opacity (stub, v0.13.4)
 

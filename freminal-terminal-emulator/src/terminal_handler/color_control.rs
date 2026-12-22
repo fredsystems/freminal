@@ -1,0 +1,625 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! Kitty's colour-control sequence, `OSC 21`, for [`TerminalHandler`].
+//!
+//! One sequence carries any number of `key[=value]` items. They are applied in
+//! wire order, and every query is answered from the state as it stands at that
+//! item, so `foreground=white;foreground=?` reports white. The replies to the
+//! whole sequence travel in one `OSC 21 ; ... ST` reply, in item order; a
+//! sequence with no query and no unknown key sends nothing.
+//!
+//! The same module owns the colour a dynamic cursor takes
+//! ([`TerminalHandler::cursor_cell_foreground`]): the colour of the text on the
+//! cell the cursor is drawn over.
+//!
+//! See <https://sw.kovidgoyal.net/kitty/color-stack/>, "Setting and querying
+//! colors".
+
+use freminal_buffer::cell::Cell;
+use freminal_common::{
+    base64,
+    buffer_states::{
+        cursor::StateColors,
+        modes::decscnm::ScreenInversion,
+        osc_color_control::{ColorControlItem, ColorControlKey, ColorControlOp},
+    },
+    colors::{ColorSetting, DynamicColorSlot},
+};
+
+use super::{TerminalHandler, osc_colors::rgb_spec_8bit};
+
+/// The name `OSC 21` uses for `slot`.
+const fn slot_name(slot: DynamicColorSlot) -> &'static str {
+    match slot {
+        DynamicColorSlot::Foreground => "foreground",
+        DynamicColorSlot::Background => "background",
+        DynamicColorSlot::Cursor => "cursor",
+        DynamicColorSlot::SelectionBackground => "selection_background",
+        DynamicColorSlot::SelectionForeground => "selection_foreground",
+        DynamicColorSlot::CursorText => "cursor_text",
+        DynamicColorSlot::VisualBell => "visual_bell",
+    }
+}
+
+/// The key text of a reply field: the canonical name, or the palette index in
+/// plain decimal.
+fn key_text(key: ColorControlKey) -> String {
+    match key {
+        ColorControlKey::Slot(slot) => slot_name(slot).to_owned(),
+        ColorControlKey::Palette(index) => index.to_string(),
+    }
+}
+
+impl TerminalHandler {
+    /// Apply the items of an `OSC 21` sequence and answer its queries.
+    ///
+    /// - `key=<colour>` sets the colour; `key` alone restores its default.
+    /// - `key=` (empty) makes a slot dynamic. `foreground` and `background`
+    ///   have no dynamic form, so the field is ignored there, as it is for a
+    ///   palette entry.
+    /// - `key=?` adds `key=<rgb:rr/gg/bb>` to the reply. A slot with no single
+    ///   colour to report (dynamic, or `cursor_text` and `visual_bell` at
+    ///   their defaults) adds `key=` with nothing after it.
+    /// - An unrecognised key adds `unknown=<base64 of the key>`; the key is
+    ///   never echoed raw.
+    pub(super) fn handle_osc_color_control(&mut self, items: &[ColorControlItem]) {
+        let mut fields: Vec<String> = Vec::new();
+        for item in items {
+            match item {
+                ColorControlItem::Known { key, op } => {
+                    self.apply_color_control(*key, *op, &mut fields);
+                }
+                ColorControlItem::Unknown(name) => {
+                    fields.push(format!("unknown={}", base64::encode_unpadded(name)));
+                }
+            }
+        }
+        if !fields.is_empty() {
+            self.write_osc_response(&format!("21;{}", fields.join(";")));
+        }
+    }
+
+    /// Apply one known item; a query appends its reply field to `fields`.
+    fn apply_color_control(
+        &mut self,
+        key: ColorControlKey,
+        op: ColorControlOp,
+        fields: &mut Vec<String>,
+    ) {
+        match (key, op) {
+            (ColorControlKey::Slot(slot), ColorControlOp::Set(rgb)) => {
+                self.color_state.set_setting(slot, ColorSetting::Fixed(rgb));
+            }
+            (
+                ColorControlKey::Slot(DynamicColorSlot::Foreground | DynamicColorSlot::Background),
+                ColorControlOp::Dynamic,
+            ) => {
+                tracing::debug!("OSC 21: a dynamic default colour is not applicable, ignored");
+            }
+            (ColorControlKey::Slot(slot), ColorControlOp::Dynamic) => {
+                self.color_state.set_setting(slot, ColorSetting::Dynamic);
+            }
+            (ColorControlKey::Slot(slot), ColorControlOp::Reset) => {
+                self.color_state.reset_dynamic(slot);
+            }
+            (ColorControlKey::Palette(index), ColorControlOp::Set(rgb)) => {
+                self.color_state.set_palette(index, rgb);
+            }
+            (ColorControlKey::Palette(index), ColorControlOp::Reset) => {
+                self.color_state.reset_palette(index);
+            }
+            // The parser drops a dynamic palette entry; nothing to do if one arrives.
+            (ColorControlKey::Palette(_), ColorControlOp::Dynamic) => {}
+            (key, ColorControlOp::Query) => {
+                let value = self
+                    .color_control_value(key)
+                    .map_or_else(String::new, rgb_spec_8bit);
+                fields.push(format!("{}={value}", key_text(key)));
+            }
+        }
+    }
+
+    /// The colour `OSC 21` reports for `key`, or `None` when it has no single
+    /// colour: a dynamic slot, or `cursor_text` / `visual_bell` at their defaults.
+    fn color_control_value(&self, key: ColorControlKey) -> Option<(u8, u8, u8)> {
+        match key {
+            ColorControlKey::Palette(index) => Some(self.color_state.palette_rgb(index)),
+            ColorControlKey::Slot(slot) => self.color_state.effective_dynamic(slot),
+        }
+    }
+
+    /// The colours of the cell the cursor is drawn over.
+    ///
+    /// The cursor is drawn at the snapshot cursor position. A wide glyph's text
+    /// belongs to its head cell, so a cursor on a continuation cell reads the
+    /// head. A position with no stored cell (a sparse row, or the pending-wrap
+    /// position just past the last column) reads as the default colours, which
+    /// is what the renderer shows there.
+    fn cursor_cell_colors(&self) -> StateColors {
+        let pos = self.buffer.cursor_screen_pos();
+        let Some(row) = self
+            .buffer
+            .screen_row_index(pos.y)
+            .and_then(|index| self.buffer.rows().get(index))
+        else {
+            return StateColors::default();
+        };
+        let cells = row.cells();
+        let mut col = pos.x;
+        while col > 0 && cells.get(col).is_some_and(Cell::is_continuation) {
+            col -= 1;
+        }
+        cells
+            .get(col)
+            .map_or_else(StateColors::default, |cell| cell.tag().colors)
+    }
+
+    /// The colour the text under the cursor is drawn in, as RGB.
+    ///
+    /// This is the cell's foreground with its own reverse video (SGR 7)
+    /// composed with the whole-screen reverse video (DECSCNM) by XOR, exactly
+    /// as the renderer composes them: with DECSCNM on, the opposite accessor of
+    /// [`StateColors`] gives the swapped colour, and a cell that is also
+    /// reversed swaps back. The result is resolved against the current palette
+    /// and default colours.
+    pub(super) fn cursor_cell_foreground(&mut self) -> (u8, u8, u8) {
+        let colors = self.cursor_cell_colors();
+        let color = match self.color_state.screen_inversion() {
+            ScreenInversion::Reversed => colors.background_color(),
+            ScreenInversion::Normal => colors.color(),
+        };
+        self.color_state.resolved().rgb(color)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use freminal_common::{
+        buffer_states::modes::{decscnm::ScreenInversion, s8c1t::S8c1t},
+        pty_write::PtyWrite,
+        themes::CATPPUCCIN_MOCHA,
+    };
+
+    use super::super::{TerminalHandler, osc_colors::rgb_spec_16bit};
+    use super::rgb_spec_8bit;
+    use crate::ansi::FreminalAnsiParser;
+    use crate::state::internal::TerminalState;
+
+    type Rx = crossbeam_channel::Receiver<PtyWrite>;
+
+    fn handler_with_rx() -> (TerminalHandler, Rx) {
+        let mut handler = TerminalHandler::new(80, 24);
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        handler.set_write_tx(tx);
+        (handler, rx)
+    }
+
+    fn state_with_rx() -> (TerminalState, Rx) {
+        let (tx, rx) = crossbeam_channel::unbounded::<PtyWrite>();
+        (TerminalState::new(tx, None), rx)
+    }
+
+    fn feed(handler: &mut TerminalHandler, bytes: &[u8]) {
+        let outputs = FreminalAnsiParser::new().push(bytes);
+        handler.process_outputs(&outputs);
+    }
+
+    fn replies(rx: &Rx) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        while let Ok(PtyWrite::Write(bytes)) = rx.try_recv() {
+            out.push(bytes);
+        }
+        out
+    }
+
+    /// The exact 7-bit reply for `body`: `ESC ] body ESC \`.
+    fn reply(body: &str) -> Vec<u8> {
+        let mut v = b"\x1b]".to_vec();
+        v.extend_from_slice(body.as_bytes());
+        v.extend_from_slice(b"\x1b\\");
+        v
+    }
+
+    fn spec(rgb: (u8, u8, u8)) -> String {
+        rgb_spec_8bit(rgb)
+    }
+
+    // ------------------------------------------------------------------
+    // Reply framing and content
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn rgb_spec_8bit_is_two_lowercase_hex_digits_per_channel() {
+        assert_eq!(rgb_spec_8bit((0, 0, 0)), "rgb:00/00/00");
+        assert_eq!(rgb_spec_8bit((255, 255, 255)), "rgb:ff/ff/ff");
+        assert_eq!(rgb_spec_8bit((0x0a, 0xb0, 0x5c)), "rgb:0a/b0/5c");
+    }
+
+    #[test]
+    fn reply_is_exact_seven_bit_bytes() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(&mut handler, b"\x1b]21;foreground=red;foreground=?\x1b\\");
+        assert_eq!(
+            replies(&rx),
+            vec![b"\x1b]21;foreground=rgb:ff/00/00\x1b\\".to_vec()]
+        );
+    }
+
+    #[test]
+    fn reply_is_exact_eight_bit_bytes_under_s8c1t() {
+        let (mut handler, rx) = handler_with_rx();
+        handler.set_s8c1t_mode(S8c1t::EightBit);
+        feed(&mut handler, b"\x1b]21;foreground=red;foreground=?\x07");
+        assert_eq!(
+            replies(&rx),
+            vec![b"\x9d21;foreground=rgb:ff/00/00\x9c".to_vec()]
+        );
+    }
+
+    #[test]
+    fn defaults_report_the_theme_and_empty_for_slots_without_a_colour() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(
+            &mut handler,
+            b"\x1b]21;foreground=?;cursor_text=?;visual_bell=?\x1b\\",
+        );
+        let body = format!(
+            "21;foreground={};cursor_text=;visual_bell=",
+            spec(CATPPUCCIN_MOCHA.foreground)
+        );
+        assert_eq!(replies(&rx), vec![reply(&body)]);
+    }
+
+    #[test]
+    fn every_named_slot_reports_its_theme_default() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(
+            &mut handler,
+            b"\x1b]21;background=?;cursor=?;selection_background=?;selection_foreground=?\x1b\\",
+        );
+        let body = format!(
+            "21;background={};cursor={};selection_background={};selection_foreground={}",
+            spec(CATPPUCCIN_MOCHA.background),
+            spec(CATPPUCCIN_MOCHA.cursor),
+            spec(CATPPUCCIN_MOCHA.selection_bg),
+            spec(CATPPUCCIN_MOCHA.selection_fg),
+        );
+        assert_eq!(replies(&rx), vec![reply(&body)]);
+    }
+
+    #[test]
+    fn a_query_sees_a_set_earlier_in_the_same_sequence() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(&mut handler, b"\x1b]21;foreground=white;foreground=?\x1b\\");
+        assert_eq!(replies(&rx), vec![reply("21;foreground=rgb:ff/ff/ff")]);
+    }
+
+    #[test]
+    fn sets_and_resets_alone_send_nothing() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(
+            &mut handler,
+            b"\x1b]21;foreground=red;cursor=;background;1=blue;2\x1b\\",
+        );
+        assert_eq!(replies(&rx), Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn a_dynamic_slot_queries_as_empty_and_osc_17_answers_the_theme() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(
+            &mut handler,
+            b"\x1b]21;selection_background=;selection_background=?\x1b\\",
+        );
+        feed(&mut handler, b"\x1b]17;?\x1b\\");
+        assert_eq!(
+            replies(&rx),
+            vec![
+                reply("21;selection_background="),
+                reply(&format!(
+                    "17;{}",
+                    rgb_spec_16bit(CATPPUCCIN_MOCHA.selection_bg)
+                )),
+            ]
+        );
+    }
+
+    #[test]
+    fn osc_19_on_a_dynamic_selection_foreground_answers_the_theme() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(&mut handler, b"\x1b]21;selection_foreground=\x1b\\");
+        feed(&mut handler, b"\x1b]19;?\x1b\\");
+        assert_eq!(
+            replies(&rx),
+            vec![reply(&format!(
+                "19;{}",
+                rgb_spec_16bit(CATPPUCCIN_MOCHA.selection_fg)
+            ))]
+        );
+    }
+
+    #[test]
+    fn dynamic_foreground_and_background_are_ignored() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(
+            &mut handler,
+            b"\x1b]21;foreground=red;background=blue;foreground=;background=\x1b\\",
+        );
+        feed(&mut handler, b"\x1b]21;foreground=?;background=?\x1b\\");
+        assert_eq!(
+            replies(&rx),
+            vec![reply("21;foreground=rgb:ff/00/00;background=rgb:00/00/ff")]
+        );
+    }
+
+    #[test]
+    fn resetting_a_slot_restores_the_theme() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(
+            &mut handler,
+            b"\x1b]21;foreground=red;foreground;foreground=?\x1b\\",
+        );
+        let body = format!("21;foreground={}", spec(CATPPUCCIN_MOCHA.foreground));
+        assert_eq!(replies(&rx), vec![reply(&body)]);
+    }
+
+    // ------------------------------------------------------------------
+    // Palette
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn palette_set_query_and_reset_echo_the_index_in_plain_decimal() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(&mut handler, b"\x1b]21;1=red;1=?;001=?\x1b\\");
+        assert_eq!(
+            replies(&rx),
+            vec![reply("21;1=rgb:ff/00/00;1=rgb:ff/00/00")]
+        );
+
+        feed(&mut handler, b"\x1b]21;1;1=?\x1b\\");
+        let body = format!("21;1={}", spec(CATPPUCCIN_MOCHA.ansi[1]));
+        assert_eq!(replies(&rx), vec![reply(&body)]);
+    }
+
+    #[test]
+    fn a_palette_set_shares_state_with_osc_4() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(&mut handler, b"\x1b]4;5;#102030\x1b\\");
+        feed(&mut handler, b"\x1b]21;5=?\x1b\\");
+        assert_eq!(replies(&rx), vec![reply("21;5=rgb:10/20/30")]);
+    }
+
+    // ------------------------------------------------------------------
+    // Unknown keys
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn an_unknown_key_is_reported_as_unpadded_base64_in_order() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(
+            &mut handler,
+            b"\x1b]21;foreground=red;nonsense=?;foreground=?\x1b\\",
+        );
+        assert_eq!(
+            replies(&rx),
+            vec![reply("21;unknown=bm9uc2Vuc2U;foreground=rgb:ff/00/00")]
+        );
+    }
+
+    #[test]
+    fn an_unknown_key_with_control_bytes_never_reaches_the_reply_raw() {
+        let (mut handler, rx) = handler_with_rx();
+        // The key holds BEL, a C1 byte and DEL; ESC is the sequence terminator's
+        // own byte, so it reaches the handler through a directly built item.
+        let key: &[u8] = b"a\x07b\x9bc\x7fd\x1be";
+        handler.handle_osc_color_control(&[
+            freminal_common::buffer_states::osc_color_control::ColorControlItem::Unknown(
+                Box::from(key),
+            ),
+        ]);
+        let sent = replies(&rx);
+        assert_eq!(sent.len(), 1);
+        let body = &sent[0][2..sent[0].len() - 2];
+        let text = std::str::from_utf8(body).expect("reply body is ASCII");
+        assert_eq!(
+            text,
+            format!(
+                "21;unknown={}",
+                freminal_common::base64::encode_unpadded(key)
+            )
+        );
+        assert!(
+            body.iter().all(|b| (0x20..0x7f).contains(b)),
+            "reply body must be printable ASCII: {body:?}"
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Shared state with OSC 10 / 11
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn osc_10_and_osc_21_share_the_foreground_both_ways() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(&mut handler, b"\x1b]10;#102030\x1b\\");
+        feed(&mut handler, b"\x1b]21;foreground=?\x1b\\");
+        feed(&mut handler, b"\x1b]21;foreground=red\x1b\\");
+        feed(&mut handler, b"\x1b]10;?\x1b\\");
+        assert_eq!(
+            replies(&rx),
+            vec![
+                reply("21;foreground=rgb:10/20/30"),
+                reply("10;rgb:ffff/0000/0000"),
+            ]
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Cache invalidation
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn cursor_text_and_visual_bell_do_not_rebuild_the_resolved_colours() {
+        let (mut handler, _rx) = handler_with_rx();
+        let before = handler.resolved_colors();
+        feed(
+            &mut handler,
+            b"\x1b]21;cursor_text=red;visual_bell=blue;cursor_text;visual_bell=;cursor=\x1b\\",
+        );
+        assert!(Arc::ptr_eq(&before, &handler.resolved_colors()));
+    }
+
+    #[test]
+    fn a_selection_set_rebuilds_the_resolved_colours() {
+        let (mut handler, _rx) = handler_with_rx();
+        let before = handler.resolved_colors();
+        feed(&mut handler, b"\x1b]21;selection_background=red\x1b\\");
+        assert!(!Arc::ptr_eq(&before, &handler.resolved_colors()));
+    }
+
+    // ------------------------------------------------------------------
+    // A dynamic cursor: OSC 12 answers the cursor cell's foreground
+    // ------------------------------------------------------------------
+
+    /// The 16-bit OSC 12 reply body for `rgb`.
+    fn osc12(rgb: (u8, u8, u8)) -> Vec<u8> {
+        reply(&format!("12;{}", rgb_spec_16bit(rgb)))
+    }
+
+    /// Make the cursor dynamic, draw `drawn` and leave the cursor on its first
+    /// cell, then query OSC 12.
+    fn osc12_over(handler: &mut TerminalHandler, rx: &Rx, drawn: &[u8]) -> Vec<Vec<u8>> {
+        feed(handler, b"\x1b]21;cursor=\x1b\\");
+        feed(handler, drawn);
+        feed(handler, b"\x1b]12;?\x1b\\");
+        replies(rx)
+    }
+
+    #[test]
+    fn a_dynamic_cursor_over_coloured_text_answers_that_colour() {
+        let (mut handler, rx) = handler_with_rx();
+        let red = CATPPUCCIN_MOCHA.ansi[1];
+        assert_eq!(
+            osc12_over(&mut handler, &rx, b"\x1b[31mX\x1b[D"),
+            vec![osc12(red)]
+        );
+    }
+
+    #[test]
+    fn a_dynamic_cursor_over_reverse_video_text_answers_the_cell_background() {
+        let (mut handler, rx) = handler_with_rx();
+        assert_eq!(
+            osc12_over(&mut handler, &rx, b"\x1b[7mX\x1b[D"),
+            vec![osc12(CATPPUCCIN_MOCHA.background)]
+        );
+    }
+
+    #[test]
+    fn a_dynamic_cursor_under_decscnm_swaps_and_sgr_7_swaps_back() {
+        let (mut handler, rx) = handler_with_rx();
+        handler.set_screen_inversion(ScreenInversion::Reversed);
+        let plain = osc12_over(&mut handler, &rx, b"\x1b[31mX\x1b[D");
+        assert_eq!(plain, vec![osc12(CATPPUCCIN_MOCHA.background)]);
+
+        let both = osc12_over(&mut handler, &rx, b"\x1b[31;7mX\x1b[D");
+        assert_eq!(both, vec![osc12(CATPPUCCIN_MOCHA.ansi[1])]);
+    }
+
+    #[test]
+    fn a_dynamic_cursor_on_a_wide_continuation_reads_the_head_cell() {
+        let (mut handler, rx) = handler_with_rx();
+        assert_eq!(
+            osc12_over(&mut handler, &rx, "\x1b[31m日\x1b[D".as_bytes()),
+            vec![osc12(CATPPUCCIN_MOCHA.ansi[1])]
+        );
+    }
+
+    #[test]
+    fn a_dynamic_cursor_over_an_unwritten_cell_answers_the_default_foreground() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(&mut handler, b"\x1b]21;cursor=\x1b\\\x1b]12;?\x1b\\");
+        assert_eq!(replies(&rx), vec![osc12(CATPPUCCIN_MOCHA.foreground)]);
+    }
+
+    #[test]
+    fn a_dynamic_cursor_in_a_pending_wrap_has_no_cell_and_answers_the_default() {
+        let (mut handler, rx) = handler_with_rx();
+        let mut drawn = b"\x1b[31m".to_vec();
+        drawn.extend(std::iter::repeat_n(b'x', 80));
+        feed(&mut handler, b"\x1b]21;cursor=\x1b\\");
+        feed(&mut handler, &drawn);
+        feed(&mut handler, b"\x1b]12;?\x1b\\");
+        assert_eq!(replies(&rx), vec![osc12(CATPPUCCIN_MOCHA.foreground)]);
+    }
+
+    #[test]
+    fn a_dynamic_cursor_follows_a_changed_default_foreground() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(&mut handler, b"\x1b]10;#102030\x1b\\");
+        feed(&mut handler, b"\x1b]21;cursor=\x1b\\\x1b]12;?\x1b\\");
+        assert_eq!(replies(&rx), vec![osc12((0x10, 0x20, 0x30))]);
+    }
+
+    #[test]
+    fn osc_21_cursor_query_stays_empty_even_over_coloured_text() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(&mut handler, b"\x1b]21;cursor=\x1b\\\x1b[31mX\x1b[D");
+        feed(&mut handler, b"\x1b]21;cursor=?\x1b\\");
+        assert_eq!(replies(&rx), vec![reply("21;cursor=")]);
+    }
+
+    #[test]
+    fn a_fixed_cursor_still_answers_its_colour_over_any_text() {
+        let (mut handler, rx) = handler_with_rx();
+        feed(&mut handler, b"\x1b]21;cursor=#010203\x1b\\\x1b[31mX\x1b[D");
+        feed(&mut handler, b"\x1b]12;?\x1b\\");
+        assert_eq!(replies(&rx), vec![osc12((1, 2, 3))]);
+    }
+
+    // ------------------------------------------------------------------
+    // Through the real TerminalState
+    // ------------------------------------------------------------------
+
+    fn state_feed(state: &mut TerminalState, rx: &Rx, bytes: &[u8]) -> Vec<Vec<u8>> {
+        state.handle_incoming_data(bytes);
+        replies(rx)
+    }
+
+    #[test]
+    fn decscnm_reaches_the_handler_before_each_osc_output() {
+        let (mut state, rx) = state_with_rx();
+        state_feed(&mut state, &rx, b"\x1b]21;cursor=\x1b\\");
+
+        // Text, then DECSCNM on, then the query: all in one read.
+        let on = state_feed(&mut state, &rx, b"\x1b[31mX\x1b[D\x1b[?5h\x1b]12;?\x1b\\");
+        assert_eq!(on, vec![osc12(CATPPUCCIN_MOCHA.background)]);
+
+        // Off again in the same read as the query.
+        let off = state_feed(&mut state, &rx, b"\x1b[?5l\x1b]12;?\x1b\\");
+        assert_eq!(off, vec![osc12(CATPPUCCIN_MOCHA.ansi[1])]);
+    }
+
+    #[test]
+    fn an_osc_21_reply_precedes_a_following_da1_reply() {
+        let (mut state, rx) = state_with_rx();
+        let sent = state_feed(&mut state, &rx, b"\x1b]21;foreground=?\x1b\\\x1b[c");
+        assert!(sent.len() >= 2, "expected an OSC reply then a DA1 reply");
+        assert_eq!(
+            sent[0],
+            reply(&format!(
+                "21;foreground={}",
+                spec(CATPPUCCIN_MOCHA.foreground)
+            ))
+        );
+        assert!(
+            sent[1].starts_with(b"\x1b[?"),
+            "second reply is DA1: {:?}",
+            sent[1]
+        );
+    }
+}

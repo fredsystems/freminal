@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use freminal_common::{
+    buffer_states::modes::decscnm::ScreenInversion,
     colors::{
         ColorPalette, ColorSetting, DynamicColorOverrides, DynamicColorSlot, DynamicContent,
         ResolvedColors, default_palette_rgb,
@@ -50,6 +51,12 @@ pub(super) struct ColorState {
     dynamic: DynamicColorOverrides,
     /// Cached resolution of the above; `None` means stale.
     resolved: Option<Arc<ResolvedColors>>,
+    /// The screen-wide reverse-video (DECSCNM) state as of the OSC output
+    /// being processed, used only to answer colour queries that depend on
+    /// what is drawn. `TerminalState` owns the mode; this is a copy it
+    /// refreshes before each OSC output, and it never affects
+    /// [`ResolvedColors`].
+    screen_inversion: ScreenInversion,
 }
 
 impl ColorState {
@@ -60,7 +67,19 @@ impl ColorState {
             palette: ColorPalette::default(),
             dynamic: DynamicColorOverrides::default(),
             resolved: None,
+            screen_inversion: ScreenInversion::Normal,
         }
+    }
+
+    /// The screen-wide reverse-video state last recorded for a colour query.
+    pub(super) const fn screen_inversion(&self) -> ScreenInversion {
+        self.screen_inversion
+    }
+
+    /// Record the screen-wide reverse-video state. Never invalidates the
+    /// resolved colours.
+    pub(super) const fn set_screen_inversion(&mut self, inversion: ScreenInversion) {
+        self.screen_inversion = inversion;
     }
 
     /// The active theme.
@@ -145,7 +164,7 @@ impl ColorState {
     /// `None` for the slots whose default is not one fixed colour: the text
     /// under the cursor keeps its own colour, and the visual bell uses the
     /// automatic flash.
-    const fn theme_dynamic(&self, slot: DynamicColorSlot) -> Option<(u8, u8, u8)> {
+    pub(super) const fn theme_dynamic(&self, slot: DynamicColorSlot) -> Option<(u8, u8, u8)> {
         match slot {
             DynamicColorSlot::Foreground => Some(self.theme.foreground),
             DynamicColorSlot::Background => Some(self.theme.background),
@@ -172,9 +191,21 @@ impl ColorState {
     /// The setting is always stored; the cache is invalidated only if the
     /// resolved content colours change.
     pub(super) fn set_dynamic(&mut self, slot: DynamicColorSlot, rgb: (u8, u8, u8)) {
-        self.apply_dynamic(slot, |dynamic| {
-            dynamic.set(slot, ColorSetting::Fixed(rgb));
-        });
+        self.set_setting(slot, ColorSetting::Fixed(rgb));
+    }
+
+    /// The current setting of `slot`.
+    pub(super) const fn setting(&self, slot: DynamicColorSlot) -> ColorSetting {
+        self.dynamic.get(slot)
+    }
+
+    /// Store `setting` for `slot` (OSC 21 accepts all three states).
+    ///
+    /// The setting is always stored; the cache is invalidated only if the
+    /// resolved content colours change, and never for the cursor, cursor-text
+    /// and visual-bell slots.
+    pub(super) fn set_setting(&mut self, slot: DynamicColorSlot, setting: ColorSetting) {
+        self.apply_dynamic(slot, |dynamic| dynamic.set(slot, setting));
     }
 
     /// Return `slot` to its default (OSC 110/111/112/117/119).
@@ -524,6 +555,68 @@ mod tests {
         assert!(!changed_by(&mut s, ColorState::reset_dynamic_all));
         assert_eq!(s.dynamic(DynamicColorSlot::CursorText), None);
         assert_eq!(s.dynamic(DynamicColorSlot::VisualBell), None);
+    }
+
+    #[test]
+    fn set_setting_dynamic_on_content_slots_changes_the_resolved_colours() {
+        let mut s = state();
+        s.set_dynamic(DynamicColorSlot::SelectionBackground, (1, 2, 3));
+        assert!(changed_by(&mut s, |s| {
+            s.set_setting(DynamicColorSlot::SelectionBackground, ColorSetting::Dynamic);
+        }));
+        assert_eq!(
+            s.setting(DynamicColorSlot::SelectionBackground),
+            ColorSetting::Dynamic
+        );
+        assert_eq!(
+            s.effective_dynamic(DynamicColorSlot::SelectionBackground),
+            None
+        );
+        assert_eq!(
+            s.theme_dynamic(DynamicColorSlot::SelectionBackground),
+            Some(CATPPUCCIN_MOCHA.selection_bg)
+        );
+    }
+
+    #[test]
+    fn set_setting_same_setting_keeps_the_arc() {
+        let mut s = state();
+        s.set_setting(DynamicColorSlot::SelectionForeground, ColorSetting::Dynamic);
+        assert!(!changed_by(&mut s, |s| {
+            s.set_setting(DynamicColorSlot::SelectionForeground, ColorSetting::Dynamic);
+        }));
+    }
+
+    #[test]
+    fn set_setting_never_invalidates_for_non_content_slots() {
+        for slot in [
+            DynamicColorSlot::Cursor,
+            DynamicColorSlot::CursorText,
+            DynamicColorSlot::VisualBell,
+        ] {
+            let mut s = state();
+            for setting in [
+                ColorSetting::Dynamic,
+                ColorSetting::Fixed((1, 2, 3)),
+                ColorSetting::Default,
+            ] {
+                assert!(
+                    !changed_by(&mut s, |s| s.set_setting(slot, setting)),
+                    "{slot:?} {setting:?}"
+                );
+                assert_eq!(s.setting(slot), setting);
+            }
+        }
+    }
+
+    #[test]
+    fn screen_inversion_is_recorded_without_invalidating() {
+        let mut s = state();
+        assert_eq!(s.screen_inversion(), ScreenInversion::Normal);
+        assert!(!changed_by(&mut s, |s| {
+            s.set_screen_inversion(ScreenInversion::Reversed);
+        }));
+        assert_eq!(s.screen_inversion(), ScreenInversion::Reversed);
     }
 
     #[test]

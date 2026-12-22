@@ -34,6 +34,7 @@ use freminal_common::{
         modes::decnrcm::Decnrcm,
         modes::decom::Decom,
         modes::decsclm::Decsclm,
+        modes::decscnm::ScreenInversion,
         modes::decsdm::Decsdm,
         modes::dectcem::Dectcem,
         modes::grapheme::GraphemeClustering,
@@ -86,6 +87,7 @@ mod batch_attention;
 pub use batch_attention::BatchAttention;
 mod chunk_assembler;
 use chunk_assembler::BoundedChunkAssembler;
+mod color_control;
 mod color_state;
 use color_state::ColorState;
 mod consent_requests;
@@ -872,6 +874,15 @@ impl TerminalHandler {
     #[must_use]
     pub const fn cursor_color_override(&self) -> Option<(u8, u8, u8)> {
         self.color_state.dynamic(DynamicColorSlot::Cursor)
+    }
+
+    /// Record the current DECSCNM state, as of the OSC output about to be
+    /// processed, so a colour query that depends on what is drawn can answer.
+    ///
+    /// `TerminalState` owns the mode; the handler keeps this copy only for
+    /// those queries.
+    pub(crate) const fn set_screen_inversion(&mut self, inversion: ScreenInversion) {
+        self.color_state.set_screen_inversion(inversion);
     }
 
     /// The fully resolved content colours (theme + OSC 4 + OSC 10/11/17/19).

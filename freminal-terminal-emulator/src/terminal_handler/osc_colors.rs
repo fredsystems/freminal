@@ -17,9 +17,12 @@
 //! Every colour reply carries 16 bits per channel (`rgb:RRRR/GGGG/BBBB`, each
 //! 8-bit value scaled by 257), as xterm, kitty and Ghostty do.
 
-use freminal_common::buffer_states::{
-    osc::AnsiOscType,
-    osc_color::{ColorRequest, PaletteReset},
+use freminal_common::{
+    buffer_states::{
+        osc::AnsiOscType,
+        osc_color::{ColorRequest, PaletteReset},
+    },
+    colors::{ColorSetting, DynamicColorSlot},
 };
 
 use super::TerminalHandler;
@@ -27,7 +30,7 @@ use super::TerminalHandler;
 /// Format an 8-bit colour as the 16-bit-per-channel `rgb:RRRR/GGGG/BBBB` spec
 /// used in OSC colour replies. Each channel is the 8-bit value times 257, so
 /// `0xff` becomes `0xffff`.
-fn rgb_spec_16bit((r, g, b): (u8, u8, u8)) -> String {
+pub(super) fn rgb_spec_16bit((r, g, b): (u8, u8, u8)) -> String {
     format!(
         "rgb:{:04x}/{:04x}/{:04x}",
         u16::from(r) * 257,
@@ -36,7 +39,32 @@ fn rgb_spec_16bit((r, g, b): (u8, u8, u8)) -> String {
     )
 }
 
+/// Format an 8-bit colour as the 8-bit-per-channel `rgb:rr/gg/bb` spec that
+/// kitty's `OSC 21` replies use (lowercase hex, two digits per channel).
+pub(super) fn rgb_spec_8bit((r, g, b): (u8, u8, u8)) -> String {
+    format!("rgb:{r:02x}/{g:02x}/{b:02x}")
+}
+
 impl TerminalHandler {
+    /// The colour an OSC 10-19 query reports for `slot`.
+    ///
+    /// A fixed or default slot reports its colour. A slot made dynamic by
+    /// OSC 21 has no colour of its own, so the query reports what the slot's
+    /// dynamic form shows: the cursor shows the text under it
+    /// ([`Self::cursor_cell_foreground`]), and the selection colours fall back
+    /// to the theme's.
+    fn dynamic_query_rgb(&mut self, slot: DynamicColorSlot) -> Option<(u8, u8, u8)> {
+        match (slot, self.color_state.setting(slot)) {
+            (DynamicColorSlot::Cursor, ColorSetting::Dynamic) => {
+                Some(self.cursor_cell_foreground())
+            }
+            (_, ColorSetting::Dynamic) => self.color_state.theme_dynamic(slot),
+            (_, ColorSetting::Fixed(_) | ColorSetting::Default) => {
+                self.color_state.effective_dynamic(slot)
+            }
+        }
+    }
+
     /// Apply an OSC colour-control request and answer its queries.
     ///
     /// Operations are applied in wire order, and each query is answered at the
@@ -81,10 +109,9 @@ impl TerminalHandler {
                     match op.request {
                         ColorRequest::Set(rgb) => self.color_state.set_dynamic(op.slot, rgb),
                         ColorRequest::Query => {
-                            if let (Some(code), Some(rgb)) = (
-                                op.slot.osc_code(),
-                                self.color_state.effective_dynamic(op.slot),
-                            ) {
+                            if let (Some(code), Some(rgb)) =
+                                (op.slot.osc_code(), self.dynamic_query_rgb(op.slot))
+                            {
                                 self.write_osc_response(&format!("{code};{}", rgb_spec_16bit(rgb)));
                             }
                         }
