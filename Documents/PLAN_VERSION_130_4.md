@@ -3040,6 +3040,17 @@ regression from `e9b13402`). The sequence now ends only when the drag's end left
 double-click radius; the block-shape tests drive an Alt wobble through the handler; the
 reference claims name xterm's `EvalSelectUnit` and kitty's `add_press`.
 
+#### 203.9 — A word or line drag keeps the clicked unit whole (203.C4)
+
+Done (`0de33de4`).
+
+From the PR #697 review. Scope: `freminal/src/gui/view_state.rs` (`SelectionUnit`, the
+`SelectionState::unit` field), `freminal/src/gui/terminal/input.rs` (press branches, the drag
+arm, tests), `freminal/src/gui/panes/reflow_anchors.rs` (the unit is translated with the
+selection). A double or triple click records the word or line it selected; a drag sets both
+endpoints so that unit stays whole on whichever side the pointer is, as xterm
+(`ComputeSelect`) and kitty (the selection's `initial_extent`) do.
+
 ### Review findings (Task 203)
 
 Spec/behaviour review (S) and adversarial review (A), 2026-12-22, over `e9b13402..1b2015e0`:
@@ -3087,6 +3098,13 @@ Spec/behaviour review (S) and adversarial review (A), 2026-12-22, over `e9b13402
   Approach: delete them and the `release_end_col` mirror; add handler-level replacements for
   word selection, word and line release, and upward word and line drags. Verification: the
   replacements pass through `write_input_to_terminal`. Scheduling: this task, 203.7; fixed in `8341d8e2`.
+- **203.C4 — A word or line drag drops part of the clicked unit when it goes backwards.**
+  Surface: PR #697 review (CodeRabbit). Impact: double-click `qux` and drag up, and `ux` is
+  not selected; triple-click a row and drag up, and all of that row but its first column is
+  lost. Pre-existing: the drag arm only ever moved the far endpoint, and the deleted
+  view-state test `triple_click_drag_upward_preserves_anchor_line` pinned the same range.
+  xterm and kitty both keep the whole unit. Scope, approach and verification: subtask
+  203.9. Scheduling: this task, 203.9; fixed in `0de33de4`.
 
 ---
 
