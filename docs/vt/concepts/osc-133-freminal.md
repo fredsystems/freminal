@@ -83,10 +83,11 @@ nothing is sent to the program: the shell's line editor still believes its
 prompt is on screen, and it is.
 
 Nothing is restored while a command runs, on the alternate screen, when a
-scroll region or left/right margins are set, when the prompt has scrolled into
-scrollback, when the screen's width changed during the reset, when output is
+scroll region or left/right margins are set, when the cursor is above the
+prompt, when the prompt has scrolled into scrollback, when the screen's width changed during the reset, when output is
 held behind a partly applied file transfer, or when no integration has marked a
 prompt.
+
 The modes the shell had set stay reset until its next prompt, so a paste is not
 bracketed until then. An `ESC c` sent by a program does none of this.
 

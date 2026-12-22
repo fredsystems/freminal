@@ -58,8 +58,9 @@ pub enum PromptPhase {
 /// same thing wherever the rows are put back.
 #[derive(Debug, Clone)]
 pub struct PromptRestore {
-    /// The rows from the prompt's first row through the last row of the
-    /// logical line the cursor was on.
+    /// The prompt's first row and everything the shell drew below it: through
+    /// the furthest of the cursor's logical line, the row `B` was seen on, and
+    /// the last row below the cursor that shows anything.
     rows: CapturedRows,
     /// The cursor's row, counted from the prompt's first row.
     cursor_row: usize,
@@ -719,15 +720,16 @@ mod tests {
         marker(&mut handler, format!("A;aid={KEY}").as_bytes());
         handler.handle_data(b"P>");
         newline(&mut handler);
+        // `B` with nothing typed after it: its row stays blank, so only the
+        // `B` row itself can bring it back.
         marker(&mut handler, format!("B;aid={KEY}").as_bytes());
-        handler.handle_data(b"$ ");
         handler.handle_cursor_pos(Some(1), Some(1));
 
         let (handler, restore) = round_trip(handler);
 
         assert_eq!(restore.row_count(), 2);
         assert_eq!(restore.command_start_row, Some(1));
-        assert_eq!(row_text(&handler, 1), "$");
+        assert_eq!(row_text(&handler, 1), "");
         let block = &handler.buffer().command_blocks()[0];
         assert_eq!(
             block

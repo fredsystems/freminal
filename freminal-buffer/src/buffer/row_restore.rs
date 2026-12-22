@@ -19,12 +19,10 @@
 //! refers to a table: a hyperlink is an `Arc<Url>` and travels with the
 //! cell's format tag.
 
-use freminal_common::buffer_states::{
-    cluster_table::ClusterTable, format_tag::FormatTag, tchar::TChar,
-};
+use freminal_common::buffer_states::{cluster_table::ClusterTable, tchar::TChar};
 
 use crate::{
-    cell::Cell,
+    cell::{Cell, CellRole},
     row::{LineWidth, RowJoin, RowOrigin},
 };
 
@@ -124,6 +122,15 @@ fn rebuilt_cell(captured: &CapturedCell, table: &mut ClusterTable) -> Cell {
     Cell::from_parts(value, cell.tag().clone(), cell.role(), cell.width_source())
 }
 
+/// Whether `cell` shows nothing: a space in a plain one-column cell whose
+/// format is visually default. The format's `start` and `end` positions are
+/// not part of what is drawn, so they do not count.
+fn is_default_blank(cell: &Cell) -> bool {
+    matches!(cell.tchar(), TChar::Space | TChar::Ascii(b' '))
+        && cell.role() == CellRole::Narrow
+        && cell.tag().is_visually_default()
+}
+
 impl Buffer {
     /// The lowest screen row at or below `first` that holds a cell other than
     /// a default blank (a space with the default format), or `None` when every
@@ -133,11 +140,10 @@ impl Buffer {
     /// shows on screen.
     #[must_use]
     pub fn last_non_blank_screen_row(&self, first: usize) -> Option<usize> {
-        let blank = Cell::blank_with_tag(FormatTag::default());
         (first..self.height).rev().find(|&screen_row| {
             self.screen_row_index(screen_row)
                 .and_then(|index| self.rows.get(index))
-                .is_some_and(|row| row.cells().iter().any(|cell| *cell != blank))
+                .is_some_and(|row| row.cells().iter().any(|cell| !is_default_blank(cell)))
         })
     }
 

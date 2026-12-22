@@ -497,3 +497,37 @@ fn the_last_non_blank_row_skips_default_blanks() {
     assert_eq!(buf.last_non_blank_screen_row(2), Some(2));
     assert_eq!(buf.last_non_blank_screen_row(3), None);
 }
+
+#[test]
+fn a_blank_whose_format_has_other_positions_is_still_blank() {
+    let mut buf = Buffer::new(10, 6);
+    write(&mut buf, "a");
+    next_line(&mut buf);
+    next_line(&mut buf);
+    write(&mut buf, "x");
+    // Row 2 holds only a blank whose tag spans other positions than a fresh
+    // blank's, which is not a visual difference.
+    let tag = FormatTag {
+        start: 3,
+        end: 9,
+        ..FormatTag::default()
+    };
+    buf.rows[2].clear();
+    buf.rows[2].cells_mut_push(Cell::blank_with_tag(tag));
+
+    assert_eq!(buf.last_non_blank_screen_row(1), None);
+    assert_eq!(buf.last_non_blank_screen_row(0), Some(0));
+}
+
+#[test]
+fn a_blank_with_a_background_colour_is_content() {
+    let mut buf = Buffer::new(10, 6);
+    write(&mut buf, "a");
+    next_line(&mut buf);
+    let mut tag = FormatTag::default();
+    tag.colors.background_color = TerminalColor::Red;
+    buf.rows[1].clear();
+    buf.rows[1].cells_mut_push(Cell::blank_with_tag(tag));
+
+    assert_eq!(buf.last_non_blank_screen_row(1), Some(1));
+}

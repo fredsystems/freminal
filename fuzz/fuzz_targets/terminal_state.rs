@@ -59,11 +59,14 @@
 //!
 //! The Reset Terminal action runs on some inputs, the way the PTY thread runs it:
 //! the open shell prompt is captured, the reset bytes are fed, and the prompt is
-//! put back when there was one. The low two bits of the seed byte choose
-//! whether it runs (not at 0), and where: after the chunk at index
-//! `chunks.len() / 2` (at 1) or after the last chunk (at 2 and 3). The snapshot
-//! checks that follow are the oracle. A stream with an open prompt block (an
-//! OSC 133 `A`, the prompt text, `B`, typed text) is what reaches the restore.
+//! put back when there was one. The selector shares the seed byte with the
+//! chunk splitting: the low two bits choose whether it runs and where. They
+//! select it at 2 (after the chunk at index `chunks.len() / 2`) and 3 (after the
+//! last chunk), and nothing at 0 and 1. No committed seed or regression has
+//! those bits at 2 or 3 except the seed written for this step, so every other
+//! input behaves as it did before the reset existed. The snapshot checks that
+//! follow are the oracle. A stream with an open prompt block (an OSC 133 `A`,
+//! the prompt text, `B`, typed text) is what reaches the restore.
 //!
 //! Every `IDLE_TICK_EVERY` chunks the idle tick the PTY thread runs is
 //! repeated: compact scrollback rows, and compress them into blocks once
@@ -270,9 +273,9 @@ fuzz_target!(|data: &[u8]| {
     let last = chunks.len().saturating_sub(1);
     let resize_at = chunks.len() / 2;
     let reset_at = match seed & 3 {
-        0 => None,
-        1 => Some(chunks.len() / 2),
-        _ => Some(last),
+        2 => Some(chunks.len() / 2),
+        3 => Some(last),
+        _ => None,
     };
     let spacing = snapshot_spacing(chunks.len(), MAX_SNAPSHOTS);
     let mut snapshots_built = 0usize;

@@ -1371,8 +1371,9 @@ re-planned, keeping their numbers.
   but everything the restore copies is shaped by output bytes, so `terminal_state` runs the
   Reset Terminal sequence (capture, reset bytes, restore) on seeds whose seed byte selects it,
   with its existing snapshot and command-block checks as the oracle; the new seed
-  `osc133_open_prompt_then_reset_terminal` is shown to reach the restore. 300 s run: 64,869
-  executions, no finding.
+  `osc133_open_prompt_then_reset_terminal` is shown to reach the restore. The selector (low two
+  bits of the seed byte at 2 or 3) is set by no other committed seed or regression, so existing
+  inputs keep their behaviour. 300 s run: 50,785 executions (cov 29913, ft 139078), no finding.
 
 #### 181 — Cross-lane notes
 

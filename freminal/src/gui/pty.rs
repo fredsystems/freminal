@@ -7927,6 +7927,7 @@ mod tests {
             "row 0 reports a content change"
         );
     }
+
     #[cfg(unix)]
     #[test]
     fn a_reset_that_is_held_back_restores_no_prompt() {
