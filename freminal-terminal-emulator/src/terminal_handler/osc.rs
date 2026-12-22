@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use freminal_common::buffer_states::{
     file_transfer::FtError,
-    ftcs::{FtcsMarker, FtcsState},
+    ftcs::{FinishStatus, FtcsMarker, FtcsState, MarkerKey, MarkerOrigin},
     kitty_graphics::{KittyParseError, parse_kitty_graphics},
     osc::{AnsiOscType, UrlResponse},
     url::Url,
@@ -58,14 +58,37 @@ const fn kitty_parse_error_kind(err: &KittyParseError) -> &'static str {
     }
 }
 
-/// The single-letter name of an OSC 133 marker, without its `fid`.
+/// The single-letter name of an OSC 133 marker, without its identifier.
 const fn ftcs_marker_letter(marker: &FtcsMarker) -> char {
     match marker {
         FtcsMarker::PromptStart { .. } => 'A',
+        FtcsMarker::NewCommand { .. } => 'N',
         FtcsMarker::CommandStart { .. } => 'B',
         FtcsMarker::OutputStart { .. } => 'C',
         FtcsMarker::CommandFinished { .. } => 'D',
         FtcsMarker::PromptProperty(_) => 'P',
+        FtcsMarker::FreshLine => 'L',
+        FtcsMarker::KittyPromptMark => 'k',
+    }
+}
+
+/// The marker's key when freminal's own shell integration emitted it.
+///
+/// `None` for foreign markers, and for the markers that carry no key.
+const fn freminal_key(marker: &FtcsMarker) -> Option<&MarkerKey> {
+    let key = match marker {
+        FtcsMarker::PromptStart { key, .. }
+        | FtcsMarker::NewCommand { key, .. }
+        | FtcsMarker::CommandStart { key }
+        | FtcsMarker::OutputStart { key }
+        | FtcsMarker::CommandFinished { key, .. } => key,
+        FtcsMarker::PromptProperty(_) | FtcsMarker::FreshLine | FtcsMarker::KittyPromptMark => {
+            return None;
+        }
+    };
+    match key.origin {
+        MarkerOrigin::Freminal => Some(key),
+        MarkerOrigin::Foreign => None,
     }
 }
 
@@ -355,20 +378,22 @@ impl TerminalHandler {
 
     /// Handle an OSC 133 (FTCS) shell integration marker.
     ///
-    /// The `A`/`B`/`C`/`D` markers reach this function only when they carry
-    /// `freminal=1` and a `fid` (parsed upstream by [`parse_ftcs_params`]);
-    /// foreign `A`/`B`/`C`/`D` markers (`WezTerm`, Starship, `iTerm2`) are
-    /// filtered out at the parse layer and never arrive here.  The `P`
-    /// (`PromptProperty`) marker is the exception: it is freminal-independent
-    /// (accepted from any emitter, no `freminal=1`/`fid` required), so it
-    /// *does* reach this function — where it is handled as an informational
-    /// no-op (see the `PromptProperty` arm below).
+    /// Every parsed marker reaches this function, whoever emitted it.  Only
+    /// markers whose key says freminal's own shell integration emitted them
+    /// act on the buffer; foreign markers are ignored here so that several
+    /// shell integrations running at once do not produce duplicate command
+    /// blocks.  `P`, `L` and `k` are informational and never act.  A `N`
+    /// from freminal is handled like an `A`.
     pub(super) fn handle_osc_ftcs(&mut self, marker: &FtcsMarker) {
-        // The marker's `fid` is program-supplied text, so only the marker
-        // letter is logged.
+        // The marker's identifier is program-supplied text, so only the
+        // marker letter is logged.
         tracing::debug!("OSC 133 FTCS marker: {}", ftcs_marker_letter(marker));
+        let Some(key) = freminal_key(marker) else {
+            return;
+        };
+        let fid = key.aid.as_deref().unwrap_or_default();
         match marker {
-            FtcsMarker::PromptStart { fid } => {
+            FtcsMarker::PromptStart { .. } | FtcsMarker::NewCommand { .. } => {
                 self.ftcs_state = FtcsState::InPrompt;
                 // A new prompt means whatever ran before has ended.
                 self.running_command_fid = None;
@@ -377,32 +402,35 @@ impl TerminalHandler {
                 // opens the new CommandBlock storage.
                 self.buffer.mark_prompt_row();
                 let cwd = self.current_working_directory().map(str::to_owned);
-                let _id = self.buffer.start_command_block(cwd, fid.clone());
+                let _id = self.buffer.start_command_block(cwd, fid.to_owned());
             }
-            FtcsMarker::CommandStart { fid } => {
+            FtcsMarker::CommandStart { .. } => {
                 self.ftcs_state = FtcsState::InCommand;
                 self.buffer.mark_command_start_row(fid);
             }
-            FtcsMarker::OutputStart { fid } => {
+            FtcsMarker::OutputStart { .. } => {
                 self.ftcs_state = FtcsState::InOutput;
                 self.buffer.mark_output_start_row(fid);
                 // `C` means the command was executed; remember which one,
                 // since its block may be pruned before its `D` arrives.
-                self.running_command_fid = Some(fid.clone());
+                self.running_command_fid = Some(fid.to_owned());
             }
-            FtcsMarker::CommandFinished { exit_code, fid } => {
-                self.last_exit_code = *exit_code;
+            FtcsMarker::CommandFinished { status, .. } => {
+                let exit_code = match status {
+                    FinishStatus::Code(code) => Some(*code),
+                    FinishStatus::NoCode => None,
+                };
+                self.last_exit_code = exit_code;
                 self.ftcs_state = FtcsState::None;
                 // A `D` closes the command it names even when scrollback
                 // eviction pruned that command's block, so a command whose
                 // output outgrew the scrollback still counts as ended.  A `D`
                 // for another `fid` leaves the running command alone.
-                let ends_running_command =
-                    self.running_command_fid.as_deref() == Some(fid.as_str());
+                let ends_running_command = self.running_command_fid.as_deref() == Some(fid);
                 if ends_running_command {
                     self.running_command_fid = None;
                 }
-                let finished = self.buffer.finish_command_block(*exit_code, fid);
+                let finished = self.buffer.finish_command_block(exit_code, fid);
                 self.last_command_block_closure = if finished.is_some() || ends_running_command {
                     CommandBlockClosure::Closed
                 } else {
@@ -412,10 +440,8 @@ impl TerminalHandler {
                     self.pending_command_events.push(block);
                 }
             }
-            FtcsMarker::PromptProperty(_kind) => {
-                // Prompt property is informational metadata — it annotates
-                // the type of the next prompt (initial, continuation, right)
-                // but does not change the FTCS state machine.
+            // Never reached: these carry no key, so `freminal_key` is `None`.
+            FtcsMarker::PromptProperty(_) | FtcsMarker::FreshLine | FtcsMarker::KittyPromptMark => {
             }
         }
     }
@@ -426,7 +452,9 @@ mod tests {
     use super::{CommandBlockClosure, TerminalHandler};
     use crate::log_capture::{Captured, capture, warnings};
     use crate::state::internal::TerminalState;
-    use freminal_common::buffer_states::ftcs::FtcsMarker;
+    use freminal_common::buffer_states::ftcs::{
+        FinishStatus, FtcsMarker, FtcsState, MarkerKey, PromptKind,
+    };
     use freminal_common::buffer_states::osc::{AnsiOscType, OscNotifySource};
     use freminal_common::buffer_states::osc_notify_99::{
         Osc99Action, Osc99ActionEdit, Osc99ChunkState, Osc99Command, Osc99PayloadEncoding,
@@ -455,16 +483,40 @@ mod tests {
 
     fn finished(fid: &str) -> AnsiOscType {
         ftcs(FtcsMarker::CommandFinished {
-            exit_code: Some(0),
-            fid: fid.to_owned(),
+            key: MarkerKey::freminal(fid),
+            status: FinishStatus::Code(0),
         })
+    }
+
+    #[test]
+    fn foreign_markers_have_no_effect() {
+        let mut handler = TerminalHandler::new(80, 24);
+        let foreign = || MarkerKey::foreign(Some("other".to_owned()));
+        handler.handle_osc(&ftcs(FtcsMarker::PromptStart {
+            key: foreign(),
+            kind: PromptKind::Initial,
+        }));
+        handler.handle_osc(&ftcs(FtcsMarker::OutputStart { key: foreign() }));
+        handler.handle_osc(&ftcs(FtcsMarker::CommandFinished {
+            key: foreign(),
+            status: FinishStatus::Code(3),
+        }));
+
+        assert_eq!(handler.ftcs_state, FtcsState::None);
+        assert_eq!(handler.last_exit_code, None);
+        assert!(handler.buffer.command_blocks().is_empty());
+        assert_eq!(
+            handler.take_command_block_closure(),
+            CommandBlockClosure::NotClosed
+        );
     }
 
     #[test]
     fn a_d_for_an_open_block_reports_closed_once() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&ftcs(FtcsMarker::PromptStart {
-            fid: "a".to_owned(),
+            key: MarkerKey::freminal("a"),
+            kind: PromptKind::Initial,
         }));
 
         handler.handle_osc(&finished("a"));
@@ -484,7 +536,8 @@ mod tests {
     fn a_d_matching_no_open_block_reports_not_closed_and_replaces_an_older_answer() {
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&ftcs(FtcsMarker::PromptStart {
-            fid: "a".to_owned(),
+            key: MarkerKey::freminal("a"),
+            kind: PromptKind::Initial,
         }));
         handler.handle_osc(&finished("a"));
         // The first answer is never read; the next `D` must overwrite it.

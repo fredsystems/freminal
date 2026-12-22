@@ -4490,29 +4490,32 @@ mod tests {
 
     #[test]
     fn ftcs_state_machine() {
-        use freminal_common::buffer_states::ftcs::{FtcsMarker, FtcsState};
+        use freminal_common::buffer_states::ftcs::{
+            FinishStatus, FtcsMarker, FtcsState, MarkerKey, PromptKind,
+        };
 
         let mut handler = TerminalHandler::new(80, 24);
         assert_eq!(handler.ftcs_state(), FtcsState::None);
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "sm1".to_owned(),
+            key: MarkerKey::freminal("sm1"),
+            kind: PromptKind::Initial,
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::InPrompt);
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandStart {
-            fid: "sm1".to_owned(),
+            key: MarkerKey::freminal("sm1"),
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::InCommand);
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::OutputStart {
-            fid: "sm1".to_owned(),
+            key: MarkerKey::freminal("sm1"),
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::InOutput);
 
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-            exit_code: Some(0),
-            fid: "sm1".to_owned(),
+            status: FinishStatus::Code(0),
+            key: MarkerKey::freminal("sm1"),
         }));
         assert_eq!(handler.ftcs_state(), FtcsState::None);
         assert_eq!(handler.last_exit_code(), Some(0));
@@ -4520,26 +4523,30 @@ mod tests {
 
     #[test]
     fn ftcs_command_finished_no_exit_code() {
-        use freminal_common::buffer_states::ftcs::FtcsMarker;
+        use freminal_common::buffer_states::ftcs::{
+            FinishStatus, FtcsMarker, MarkerKey, PromptKind,
+        };
 
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
+            kind: PromptKind::Initial,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::CommandFinished {
-            exit_code: None,
-            fid: "test".to_owned(),
+            status: FinishStatus::NoCode,
+            key: MarkerKey::freminal("test"),
         }));
         assert_eq!(handler.last_exit_code(), None);
     }
 
     #[test]
     fn ftcs_prompt_property_is_no_op() {
-        use freminal_common::buffer_states::ftcs::{FtcsMarker, FtcsState, PromptKind};
+        use freminal_common::buffer_states::ftcs::{FtcsMarker, FtcsState, MarkerKey, PromptKind};
 
         let mut handler = TerminalHandler::new(80, 24);
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptStart {
-            fid: "test".to_owned(),
+            key: MarkerKey::freminal("test"),
+            kind: PromptKind::Initial,
         }));
         handler.handle_osc(&AnsiOscType::Ftcs(FtcsMarker::PromptProperty(
             PromptKind::Initial,
