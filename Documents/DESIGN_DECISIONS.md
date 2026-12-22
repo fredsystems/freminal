@@ -376,9 +376,12 @@ frame.
 ## OSC 52 Clipboard Security (Task 43)
 
 OSC 52 allows the terminal application to programmatically set and read the
-system clipboard. Clipboard **writes** from OSC 52 are accepted by default
-(matching user expectation when piping through tmux or SSH). Clipboard
-**reads** are gated behind `allow_clipboard_read`, defaulting to `false`.
+system clipboard. Clipboard **writes** are accepted by default from the active
+pane of the focused window only (`allow_clipboard_write = "active_pane"`,
+matching user expectation when piping through tmux or SSH, while a background
+program cannot replace what the user pastes next; see "Security Defaults and
+Disclosure (Task 148)"). Clipboard **reads** are gated behind
+`allow_clipboard_read`, defaulting to `false`.
 
 Untrusted programs running inside the terminal could otherwise exfiltrate
 clipboard contents silently. The default-off read gate is the conservative
@@ -1414,7 +1417,7 @@ re-prompted. The dialog shows the pane title, because `CommandBlock` carries no 
 
 ## Notification Defaults and Detection (Task 76)
 
-Delivery is in "Desktop Notification Backends (Task 150)". Notifications are opt-in
+Delivery is in "Desktop Notification Backends (Tasks 149, 150)". Notifications are opt-in
 (`[notifications] enabled = false`) because they are noisy and platform-dependent, while the paste guard
 is on by default because it prevents real foot-guns. OSC 9 and OSC 777 have no capability query, so
 clients detect freminal through `TERM_PROGRAM=freminal`. The Settings "Test Notification" button
@@ -2301,7 +2304,804 @@ placeholder test per cell in `flatten_row`, kept to a first-variant check.
 
 ---
 
-## Desktop Notification Backends (Task 150)
+## CSI Dispatch and the Pre-Kitty Safety Gate (Tasks 126, 128)
+
+### The sequence is the key, not the final byte
+
+The parser used to dispatch on the final byte alone. A private marker (`?`, `>`, `<`, `=`) sat
+inside the parameter bytes and intermediates were consulted for two finals, so a sequence that
+merely shared a final byte ran as the wrong command: kitty's unscroll `CSI Ps + T` scrolled,
+XTPUSHCOLORS `CSI Ps # P` deleted characters, DECSACE `CSI Ps * x` wrote an unsolicited
+DECREQTPARM reply, DECRARA `CSI … $ t` could resize the window, and kitty's multiple-cursors
+clear `CSI > 0;4 SP q` wrote an XTVERSION reply into the application's input. Every kitty
+extension added later would have collided the same way, so routing was fixed once, ahead of
+them, rather than per protocol.
+
+`CsiKey` (prefix, intermediate, final byte) is the identity of a sequence. Classification is
+pure and total: a private marker anywhere but the first parameter byte is an error, and two or
+more intermediates are one `Multiple` shape that no route accepts. `dispatch_csi` selects a
+small group function on `(prefix, intermediate)`, then a handler on the final byte.
+
+- **Strict, never falling through.** A key with valid grammar and no route is recognised and
+  unhandled: one warn-level log, no output. It never runs the handler of a sequence that shares
+  its final byte. `TerminalOutput::Invalid` is reserved for a routed key whose handler rejects
+  its parameters. The warn level is a maintainer decision: a probing application can make the
+  log noisy, and that was accepted so that an unsupported sequence is visible.
+- **Handlers keep their signatures** and still receive the prefix byte in `params`; the router
+  only routes. A new protocol adds an arm in one group plus a handler.
+- **Bare `CSI Ps q` is not DECSCUSR.** DECSCUSR requires the SP intermediate; the bare form is
+  xterm's DECLL, which freminal does not implement. XTVERSION accepts exactly `CSI > q` and
+  `CSI > 0 q`.
+- The routing table in `csi_dispatch.rs` is the single list of what freminal accepts. The
+  exhaustive matrix test (`tests/csi_dispatch_matrix.rs`: every prefix, intermediate shape and
+  final byte, plus the exact output of every routed key) keeps it honest: a swapped handler or a
+  newly reachable key fails it.
+- tmux passthrough payloads go through the same router (see "Reverse Path and Capability
+  Queries (Task 130)"), so there is no second CSI dispatcher.
+
+### Sub-parsers carry no trace buffer
+
+Every escape sequence built a fresh sub-parser that embedded an 8 KB `SequenceTracer` ring,
+about 16 KB of memory traffic for a 15-byte SGR; `perf` put memmove and memset at 26–36% of
+`bench_parse_sgr_heavy`. The tracer duplicated bytes the parser already holds, so sub-parsers
+render diagnostics from what they have, with sequence bytes in logs bounded to 256 (head, tail
+and an omitted count). `ParserInner` fell from about 8.3 KB to about 80 bytes; a size test keeps it
+under 128. Measured: SGR-heavy parsing about 25% faster, plain text about 15%, a full parse-and-handle
+frame about 5%. The CSI parser also reuses its buffers across sequences.
+
+An apparent +7% on the SGR benchmark after the router landed was investigated rather than
+accepted or dismissed: interleaved A/B runs gave the same median and the CSI parser's share of
+samples fell. A one-off regression reading is not a verdict until interleaved runs agree.
+
+### Kitty file transmission is a trust boundary (Task 126)
+
+`t=f` and `t=t` read a path the program names, so the path is never used as given. The rules
+follow kitty's own and live in `terminal_handler/host_fs.rs`, shared with file transfer (see
+"Kitty File Transfer (Task 102)"); wire behaviour is in `KITTY_PROTOCOL_REFERENCE.md`. Whether
+transmission is allowed at all is a `[security]` policy, off by default (see "Security
+Defaults and Disclosure (Task 148)").
+
+- Canonicalise and refuse `/proc`, `/sys` and `/dev` (component-wise) before opening: opening a
+  device node has side effects, and a failed open reveals whether a file exists. `/dev/shm` is
+  exempt because clients legitimately use it.
+- Open with `O_NONBLOCK | O_NOFOLLOW`, so a FIFO cannot block the PTY thread and a swapped-in
+  symlink fails, then require the opened handle to be a regular file (`fstat`, not a path test).
+  Read at most the protocol's data cap.
+- Every failure answers one reply, `EBADF:Failed to read image file`. Distinct errors would let
+  a program probe which files exist and are readable; the reason goes to a debug log with no
+  contents.
+- `t=t` deletes only a file under a known temporary directory whose **full path** contains
+  `tty-graphics-protocol`, as the spec says (matching the file name alone was rejected). On unix
+  the file is re-opened relative to a parent-directory handle, its `(dev, ino)` compared with the
+  file that was read, and removed with `unlinkat` relative to the same handle. Pathname
+  resolution can no longer redirect the unlink to another directory. A residual window remains
+  between the identity check and the unlink: someone with write access to that directory can
+  replace the entry, and the replacement is then removed.
+
+---
+
+## Unfocused Cursor (Task 127)
+
+A pane without keyboard focus draws a steady hollow block: an inactive pane in a focused window,
+or any pane in an unfocused window (the model kitty, Alacritty, Ghostty and WezTerm share).
+Before this, inactive panes drew no cursor and the active pane of an unfocused window kept a
+solid, blinking one.
+
+### One pure decision
+
+`cursor_appearance.rs` holds the whole decision. `cursor_focus(PaneFocus, WindowFocus)` yields
+`Focused`, `InactivePane` or `UnfocusedWindow` (an unfocused window wins, because blink gating
+needs that variant), and `resolve_cursor_appearance` yields `Hidden`, `Solid(style)` or
+`Hollow`. Focus is GUI state and never reaches the snapshot or the PTY thread.
+
+- **Hidden stays hidden.** DECTCEM off and password echo-off hide the cursor in every focus
+  state.
+- **Every style becomes the same hollow block** when unfocused, so the "not focused" signal does
+  not depend on the application's DECSCUSR.
+- **Steady, no trail, normal colour.** An unfocused cursor never blinks, so it schedules no
+  500 ms wake; its trail snaps rather than animates; it uses the OSC 12 or theme colour.
+- **`[cursor] unfocused_style`** (`hollow`, `unchanged`, `hidden`; default `hollow`). It previews
+  live in Settings through `VisualPreview`.
+
+### Geometry and patching
+
+- One helper builds the cursor quads for the full rebuild and for the cursor-only patch, so the
+  two cannot disagree. A hollow cursor is four non-overlapping inset quads (side edges span only
+  the interior height, so corners are not double-blended), thickness
+  `max(drawn_width * 0.1, 1)` in whole pixels, degrading to one filled quad when the cell has no
+  interior.
+- The background builder returns the exact range of the cursor's vertices (`CursorVertRange`).
+  The cursor-only patch truncates to its start and appends, so a cursor that changes length
+  (solid, hollow, hidden) cannot corrupt the offsets.
+- **`cursor_vert_range` is `Option`, and `None` means "never built".** A first version used an
+  empty decoration buffer as that signal; a cursor that was the only decoration and hid on
+  blink-off made every blink-on frame a full rebuild and a `Full` present. Never use an empty
+  vector as a "not built" signal.
+- Focus is part of cursor change detection, because a focus switch changes the shape while
+  visibility stays constant. A non-focused cursor pins its blink phase. Baselines advance only on
+  frames that were drawn, or a move during a skipped frame leaves the old cursor on screen. The
+  blink re-anchors when focus returns, so a refocused cursor does not open on its off half.
+- A new window seeds egui's focus from the window's real focus, because egui-winit starts
+  unfocused (assumption A14 in `EGUI_UPGRADE_ASSUMPTIONS.md`); otherwise its first frames would
+  show a hollow cursor.
+
+---
+
+## Kitty Wire Infrastructure (Task 129)
+
+Every kitty OSC, APC and DCS protocol had re-implemented the same plumbing (a `key=value`
+splitter, a base64 decoder, a chunk accumulator), each with its own rules and no limits: four
+splitters with four rule sets, an unbounded accumulator, and a `Vec::with_capacity` taken from a
+sender-chosen size. The plumbing was built once; protocol modules keep their own typed models
+and error enums.
+
+### One tokenizer that reports; consumers decide
+
+`freminal-common/src/key_value.rs` yields `Pair { key, value }` (split at the first `=`, so a
+value may contain `=`) or `Bare(segment)`, skips empty segments, and past the item cap yields
+one `TooManyItems` and stops. It does not decide what a bare item, an empty key or an empty value
+means: each consumer keeps its own rule, which is why four protocols with incompatible rules
+could migrate without a behaviour change. The cap is 64 items for every consumer; OSC 99,
+graphics, OSC 5522 and OSC 7501 treat overflow as an error, the others ignore the excess.
+
+### base64: typed, lenient by default, streaming
+
+- `decode` is lenient (padding optional) but returns a typed error, and rejects a dangling single
+  character (`len % 4 == 1`) and padding beyond the final quantum. Both are invalid under
+  RFC 4648 and previously decoded silently to wrong bytes.
+- `decode_strict` requires padded, multiple-of-4 input. Protocols choose strict or lenient
+  deliberately (OSC 5522 strict, OSC 52 lenient).
+- `StreamDecoder` accepts a chunk that ends mid-quantum or with its own padding. OSC 99 needs
+  it: its spec permits both encode-then-chunk and chunk-then-encode, and decoding each chunk
+  alone corrupted the first style. Graphics requires non-final chunks to be a multiple of 4, so
+  per-chunk decoding there is conformant.
+
+### Bounded chunk assembly
+
+`BoundedChunkAssembler` is the one accumulator for a chunked payload. Chunk length is checked as
+received (encoded), the total on decoded bytes. An error poisons the assembler; abandonment means
+the owner drops it. Nothing pre-allocates from a sender-supplied size.
+
+- Caps: graphics 400 MiB (kitty's own limit), iTerm2 multipart 64 MiB, OSC 99 1 MiB per
+  notification.
+- Exceeding a cap abandons the transfer with a size-only warn. Whether a reply follows is the
+  protocol's decision, not the plumbing's: kitty graphics answers an addressed transfer with
+  `ChunkTransferTooLarge`, subject to `q=` like every graphics error; iTerm2 and OSC 99 have no
+  error reply and drop the transfer silently.
+- Abandoning must also discard the tail, or the remaining continuation chunks were read as a new
+  transmit and the final one produced a spurious `EINVAL`. Kitty transfer state is therefore
+  `Idle | Receiving | Discarding`; `Discarding` swallows only bare continuations, so a new
+  command after an abandonment whose final chunk never came is still processed.
+- OSC 99: a dropped id leaves a tombstone, or a later chunk for it started a fresh notification
+  and a `d=1` tail displayed a truncated one.
+- `o=z` inflation is read through a limit; over the limit takes the corrupt-stream reply. A
+  1 MiB compressed payload otherwise inflated to about 1 GiB and made the assembly cap cosmetic.
+
+### Parser byte caps
+
+OSC, APC and DCS accumulation is capped per target, default 1 MiB. DCS (sixel, tmux passthrough)
+and OSC 1337 get 64 MiB, because one large sequence is legitimate there; other OSC numbers that
+carry payloads (52, 66, 5113, 5522, 7501) have their own caps. kitty's cap is 256 KiB; freminal
+is more generous because it also implements iTerm2 images and sixel.
+
+- Over the cap the buffer is released at once and only terminator-detection state is kept
+  (length, previous-ESC, and for tmux DCS the run of consecutive ESC bytes so the odd/even rule
+  holds). The sequence is consumed through its real terminator, nothing is emitted, and one warn
+  names the introducer, cap and length. Text after it prints normally.
+- The cap counts stored bytes before the terminator. A trailing ESC is not counted until the next
+  byte shows it is not the start of ST; counting it made the real limit `cap - 2`.
+- The OSC number is examined only once the body passes the smallest per-number cap (OSC 7501's,
+  about 4 KiB), so the common path is one length comparison.
+- **C0 inside an OSC follows xterm and the VT500 parser:** CAN and SUB cancel the string, other
+  C0 bytes and DEL are ignored without disturbing ST detection. Before, LF inside an OSC returned
+  to ground and printed the rest of the payload as text, letting a program inject visible text.
+  kitty never aborts; xterm/VT500 was the maintainer's choice. (A bare ESC is a separate rule:
+  see "Escape-Sequence Tie-Breaks (Task 147)".)
+
+### OSC dispatch takes raw bytes
+
+The dispatcher parses only the OSC number and hands each target its raw body. The old design
+split every OSC on `;` and required UTF-8 fields, so one non-UTF-8 byte invalidated every OSC,
+including the raw-payload ones. Consequences, all intended:
+
+- Targets that need tokens tokenise for themselves; raw targets validate their own input.
+- The terminator strip removes exactly the terminator. Stripping every trailing `\`, BEL or ESC
+  made `OSC 0;C:\ BEL` set the title `C:`.
+- OSC 0/1/2/7 take the whole remainder after the first `;`, as xterm and kitty do, so a title
+  containing `;` is not truncated and a title `?` is a title, not a query.
+- OSC 8 is `params ; URI` split at the first `;`, so `http://a;b` survives; an empty URI ends
+  the link.
+
+### Logs and tests
+
+- Warn-level logs carry no payload bytes or strings derived from them: the introducer, the OSC
+  number, a sub-command name freminal defines, and lengths. Payload detail goes to `debug!`,
+  bounded. The rule is in `freminal-trust-boundary` and `freminal-kitty-protocol-work`.
+- Log-capture tests install one process-global, always-interested subscriber that routes events
+  to a thread-local sink. With a per-thread default dispatcher, `tracing-core` caches a
+  callsite's interest process-wide from whichever thread reaches it first, so a parallel test
+  thread with no subscriber made the callsite permanently silent (7 failures in 200 runs before,
+  none in 300 after).
+
+---
+
+## Reverse Path and Capability Queries (Task 130)
+
+Every reply to the application is framed by the handler (S8C1T-aware), except the VT52
+`ESC / Z` identify reply (it has no C1 form) and the ENQ answerback, which are written raw. Every
+reply is truthful about what the host delivers. A reply the PTY thread can answer is produced there in byte-stream order, so it
+precedes a following DA1. A report that needs GUI state (window position or state, the title,
+the icon label, a clipboard read) is deferred to the GUI and can arrive after a DA1 sent later in
+the same read. The operational rules are
+the `freminal-reply-path` skill; this section holds the reasons.
+
+### Outputs are processed in order
+
+`TerminalState` processes parsed outputs one at a time: handler, its own mode sync, its own RIS
+reset. Previously a whole batch went through the handler, then mode sync, then a post-hoc RIS
+scan, so a DECRQM reply for a `TerminalState`-owned mode landed after a DA1 that followed it in
+the same read (breaking the query-then-DA1 detection recipe), and `ESC c` followed by `CSI ?1h`
+in one read lost the `?1h`. Batch benchmarks moved within ±5%.
+
+### tmux passthrough goes through the real parser
+
+- The handler un-doubles the ESC bytes and queues the inner payload, whatever its introducer.
+  `TerminalState` parses each payload right after the output that produced it, with a fresh
+  parser seeded with the outer VT52 and S8C1T modes, recursively to a depth of 4.
+- A fresh parser per payload cannot splice into the outer parser's partial sequence (the old
+  queue was fed into the main parser at the end of the batch), and an incomplete inner sequence
+  is discarded, not leaked.
+- Rejected: a second CSI dispatcher for passthrough. It covered cursor and erase only and
+  predated prefix-aware dispatch.
+- **Replies are never tmux-wrapped.** tmux reads the outer terminal's replies as key input and
+  never unwraps `ESC P tmux;`, so wrapped replies arrived as garbage keystrokes. kitty, WezTerm
+  and Ghostty reply unwrapped.
+
+### Reply framing and GUI replies
+
+- DECRPM bodies are formatted without the introducer; every DECRPM, `CSI ? u` and the `?2031`
+  reply goes through the handler's framing. The only raw writes left are the VT52 `ESC / Z`
+  reply (no C1 form) and ENQ.
+- The GUI never formats reply bytes. It sends `InputEvent::Reply(GuiReply::…)` with structured
+  fields and the handler frames and sanitises. Replies are not recorded to FREC.
+- A reply that echoes application-supplied text (title, icon label, OSC 52 selection, OSC 99 ids,
+  XTGETTCAP names) is sanitised in the one serialiser every GUI reply passes through: an
+  application can set a title containing `ESC [6n` and have `CSI 21 t` type it into its own
+  input (the title-report injection class, CVE-2003-0063). XTGETTCAP answers a bare
+  `DCS 0 + r ST` for a non-hex name, as xterm specifies.
+- A closed pane's shell must not stay alive while a notification is shown. The pane owns an
+  `Arc` of its reply sender and long-lived helpers hold a `Weak`; a reply for a closed pane is
+  dropped.
+
+### Host capabilities
+
+Facts the PTY thread cannot know (configuration, platform) are typed in `HostCapabilities`
+(`freminal-common`), seeded at spawn and re-sent as an input event when the config changes.
+Rejected: an `ArcSwap` for config, which would put shared mutable state across the thread
+boundary the architecture avoids.
+
+- The registry holds only host-dependent facts. Answers intrinsic to the handler's own
+  implementation (DA1, XTGETTCAP, kitty `a=q`, `CSI ? u`, DECRQSS) stay in the code that
+  implements them, because that code is their source of truth. The default answers nothing as
+  supported.
+- OSC 99 `p=?` is answered by the handler in stream order and only with what the host delivers.
+  While notifications are disabled or routed nowhere, the terminal does not speak the protocol:
+  `p=?` gets no reply and every OSC 99 request is dropped before reassembly. Dropping only the
+  query would leave a terminal that ignores a notification yet caches its icon.
+
+### Reply-content bugs found on the way
+
+- DECRQM for ANSI modes must not use the DEC-private form (LNM is `20;Ps$y`, IRM `4;Ps$y`), and a
+  DECRQM for LNM or IRM must not write `Query` into the stored state (it flipped Enter encoding
+  and insert mode).
+- DECSCLM is recognised but never settable, so DECRQM reports it permanently reset.
+
+---
+
+## Screen-Scoped State and the Reset Lifecycle (Task 131)
+
+Wire behaviour is in `KITTY_PROTOCOL_REFERENCE.md` (the per-screen kitty stacks) and the
+escape-sequence data under `docs/vt/`. This section records the model. The rule for every choice
+below: follow the reference terminals' consensus; on a split, follow xterm and Ghostty (xterm
+defines the modes and Ghostty matches it deliberately); kitty wins for kitty-protocol state.
+
+### The three alternate-screen modes
+
+- `?47` switches screens only: no save, no clear; cursor position and attributes are kept.
+- `?1047` enters as `?47`; leaving from the alternate screen clears it, then switches.
+- `?1049` enter: DECSC on the current screen, switch (a no-op if already there), then clear. A
+  second `?1049h` re-saves into the alternate slot and clears, leaving the main screen's save
+  untouched. `?1049` leave: switch (a no-op if already there), then DECRC unconditionally, so
+  `?1049l` on the primary screen restores the cursor (xterm).
+- Alternate contents persist; only `?1049` enter and `?1047` leave clear them. The clear uses
+  the current background (BCE), as xterm and Ghostty do (kitty and WezTerm use the default).
+- Before this, all three modes shared one save-clear-home path, which is what let a second
+  `?1049h` move the alternate keyboard stack over the parked main one.
+
+### Per-screen state is a type, not a convention
+
+`ScreenScoped<T> { primary, alternate }` has no "active" notion; it is indexed by the buffer's
+kind, so enter and leave are idempotent by construction. Per screen: the kitty keyboard stacks
+(the alternate stack persists between sessions, as kitty's does), the OSC 22 pointer-shape stacks,
+the DECSC slot, and the kitty placement maps (`d=a` and `d=A` act on the active screen only, as
+kitty's per-screen graphics manager does). Global on purpose: scroll margins (shared in xterm,
+Ghostty, WezTerm and kitty; a switch does not touch them) and in-flight transfer state, which is
+stream state.
+
+### Parked screens
+
+- The `Buffer` parks exactly the inactive screen (the alternate may also be absent). The cursor
+  keeps its screen coordinates across a switch; it is not restored from the parked screen.
+- A parked screen keeps a reflow anchor used only to anchor reflow and shrink trimming while it
+  is resized; it is never restored. Without it a home cursor made a shrink trim the wrong rows.
+- A parked alternate is resized eagerly, so every store matches the buffer's dimensions. Its
+  images and placements persist under repeated `?47` use; kitty keeps its alternate graphics
+  manager across toggles too.
+- Clearing installs a fresh `RowStore` at the old next row number, so no mark, placement or
+  horizon aliases the blank rows; RIS keeps both row-number namespaces monotonic. Alternate
+  marks and blocks are dropped on every leave, because the GUI never shows gutters there. The
+  selection is cleared on a switch, because alternate rows are a different namespace
+  (`freminal-row-addressing`).
+- A real switch also ends the live OSC 8 hyperlink (kitty and Ghostty do) and removes the extra
+  cursors; an idempotent request does none of this.
+- Accepted costs: a first-ever alternate entry builds two row stores, and a parked primary's
+  popped padding rows can hold no marks (marks sit on the cursor row, which a padding pop never
+  removes).
+
+### The reset table is exhaustive destructuring
+
+`TerminalHandler::reset(ResetKind::{Hard, Soft})` destructures `self` with no `..`: every field
+is reset per kind or bound to `_` with the reason it survives, so an unclassified new field is a
+compile error. This replaced two hand-maintained lists that had drifted. `full_reset` adds the
+DECCOLM width restore; `TerminalState` resets the state it owns (its modes, DECCKM, DECNKM).
+Mode changes caused by a RIS govern the next byte of the same read (see "Escape-Sequence
+Tie-Breaks (Task 147)").
+
+| State                                   | RIS                                 | DECSTR                                           | Why                                                          |
+| --------------------------------------- | ----------------------------------- | ------------------------------------------------ | ------------------------------------------------------------ |
+| DECCOLM width                           | restored only if DECCOLM changed it | unchanged                                        | xterm resets column mode only if 132-column mode is on       |
+| Cursor style (DECSCUSR)                 | configured style                    | configured style                                 | xterm, Ghostty; `CSI 0 SP q` also means the configured style |
+| DECTCEM, IRM, DECNRCM, SGR, G0–G3       | default                             | default                                          | VT510 Table 5-9                                              |
+| `?45`, `?1045`                          | off                                 | off                                              | xterm, Ghostty, WezTerm (`?45` defaults off)                 |
+| `modifyOtherKeys`                       | 0                                   | 0                                                | xterm, Ghostty, WezTerm                                      |
+| OSC 4 palette                           | reset                               | reset                                            | xterm, Ghostty, kitty                                        |
+| Dynamic colours (OSC 10–19)             | reset                               | kept                                             | kitty, Ghostty, WezTerm reset on RIS; xterm keeps on DECSTR  |
+| DECAWM                                  | on                                  | on                                               | xterm, Ghostty, WezTerm, kitty (VT510 says off)              |
+| DECLRMM and margins                     | off, full width                     | off, full width                                  | consistency with the DECSTBM reset                           |
+| Kitty keyboard stacks, both screens     | cleared                             | cleared                                          | kitty `do_screen_reset`                                      |
+| OSC 22 pointer stacks, both screens     | cleared                             | cleared                                          | kitty `do_screen_reset`                                      |
+| Extra cursors and their colours         | removed                             | removed                                          | kitty multiple-cursors spec                                  |
+| Paste events and paste tokens           | off, tokens dropped                 | off, tokens dropped                              | tokens go with the mode that issued them                     |
+| Bare-form XTSAVE keys                   | cleared                             | cleared                                          | see "Saved Modes and Extra Cursors"                          |
+| OSC 9;4 progress                        | reset                               | reset                                            | freminal-private                                             |
+| DECCKM, DECNKM, `?1036`, `?1039`        | default                             | default                                          | VT510 Table 5-9 (`TerminalState` modes)                      |
+| DECSC slot, per screen                  | both emptied                        | active slot set to home, default SGR and charset | xterm, Ghostty                                               |
+| Sixel display mode and colour registers | default                             | kept                                             | xterm                                                        |
+| S8C1T, DECANM, VT52 saved state         | 7-bit, ANSI                         | kept                                             | xterm                                                        |
+| Escape-key and in-band-resize modes     | off                                 | kept                                             | convention                                                   |
+| Graphics, iTerm2, OSC 99, 5522 writes   | idle, dropped unanswered            | kept                                             | stream state, not screen state                               |
+| OSC 5113, paced replies, prompts        | kept                                | kept                                             | a reset must not abort or orphan them                        |
+| Program-status records (OSC 7501)       | removed                             | kept                                             | they describe hosted programs, not modes                     |
+| FTCS state, last exit code, REP char    | reset                               | kept                                             | the shell has not changed                                    |
+| Placements, images, blocks              | emptied                             | untouched                                        | buffer reset                                                 |
+| Transport, OSC 7 cwd, host facts        | kept                                | kept                                             | they describe the host or process, not the terminal          |
+| Parser in-flight sequence               | kept                                | kept                                             | bytes after the reset still belong to it                     |
+
+Deviations from the literal VT510 DECSTR table: DECAWM goes on (as every reference terminal
+does; xterm records the deviation in its own source); DECLRMM goes off with full-width margins,
+for consistency with the DECSTBM reset; and kitty state (both keyboard stacks, the pointer
+stacks, extra cursors) is cleared.
+
+### DECSC saved state (per screen)
+
+- Buffer half: the position, held as the cell's row number and column so it follows its text
+  through reflow, height change and eviction (Ghostty's saved-cursor pin; an evicted or
+  off-screen cell restores to the top-left); DECOM; the pending-wrap flag (xterm, Ghostty,
+  WezTerm; kitty loses it).
+- Handler half: the charset state (G0–G3, GL, GR and a pending single shift) and the SGR
+  rendition. An open OSC 8 hyperlink is deliberately not saved (xterm, kitty, Ghostty).
+- DECRC with an empty slot homes the cursor and resets SGR and charset (xterm, Ghostty); this is
+  reachable on every first alternate session. DECRC under DECOM clamps to the screen only
+  (kitty, Ghostty, WezTerm; xterm alone clamps to the margins).
+- xterm also saves the selective-erase attribute; freminal has no DECSCA.
+
+### Measured: screen switching
+
+`enter_alternate` about 1.0 µs, `leave_alternate` and re-entry about 0.16 µs, an end-to-end
+transition 16–18 µs. The earlier alternate-switch benchmark dropped the buffer inside the timed
+closure and measured deallocation (about 37 µs), so there is no valid before/after comparison.
+
+---
+
+## Colour Foundation (Task 132)
+
+### Cells store the palette index; the renderer resolves
+
+Before this, SGR baked every 0–255 index to an RGB value, so OSC 4 and theme changes did not
+recolour `38;5;1`, unicode-placeholder ids decoded wrong, and DECRQSS could not report
+`38;5;n`. Now `38;5;n`, `48;5;n` and `58;5;n` store the index (the compact and LZ4 row formats
+already round-tripped it), and named colours 30–37 and 90–97 resolve through the same first 16
+palette slots, so OSC 4 affects them too.
+
+- The snapshot carries `Arc<ResolvedColors>` (256-entry palette plus foreground, background and
+  selection colours). The handler caches it and invalidates only on an effective change: palette
+  sets compare effective RGB, and equal themes count as unchanged.
+- **The cursor colour is deliberately not in `ResolvedColors`.** OSC 12 stays on the
+  cursor-only damage path, so a cursor-colour change does not force a pane rebuild. A new
+  cursor-adjacent colour (OSC 21 `cursor_text`, Task 144) should do the same unless it must
+  recolour cells.
+- A resolved-colours change is pane-bounded damage, the same shape as a theme change: every
+  vertex of the pane is stale. Row epochs do not move, so the bounded path would reuse stale
+  vertices; the `Arc` identity check vetoes it (`freminal-damage-model`).
+- Index 16 is `(0,0,0)`, as in xterm and kitty; there is one default-table function.
+- SGR 7 on default colours swaps the stored colours verbatim, so OSC 10/11 apply to the
+  inverted cell. The renderer handles all four SGR 7 × DECSCNM combinations.
+- DECSCNM is transported as the enum `ScreenInversion`, and a toggle is content damage. Before,
+  `?5` with no other output did not repaint.
+
+### OSC 11 draws a pane base fill
+
+Default-background cells are skipped by the renderer, so an override had nothing to draw. One
+quad covers the whole terminal rectangle, sub-cell remainder included, drawn first and only when
+the resolved background differs from the theme's, so with no override no GL call is made. Known
+limit: at `background_opacity` below 1 the fill is blended over the theme panel fill, so a
+`(1 − opacity)` share of the theme background shows through. A replace blend would fix it, but
+blend state is outside the GL facade's surface; it is decided with OSC 21's per-colour opacity
+(Task 144).
+
+### Colour-spec parser
+
+- Accepted forms: `#RGB` through `#RRRRGGGGBBBB`, `rgb:`, `rgbi:`, X11 names (the full `rgb.txt`,
+  782 entries, MIT/X11, listed in `ATTRIBUTIONS.md`; lookup ASCII-lowercase, spaces significant),
+  `oklch()` and `lab()`. `@alpha` is not parsed; a spec with `@` is rejected.
+- `#RGB` is nibble-doubled (`#3a7` is `0x33aa77`), matching kitty's code and Ghostty rather than
+  kitty's spec prose and XParseColor.
+- `oklch()` and `lab()` follow CSS Color 4, not kitty, which differs in four ways: its
+  achromatic shortcut feeds L straight into the sRGB transfer function; it treats `lab()` as D65
+  (CSS: D50 with Bradford adaptation); its gamut mapping clips before testing, so never runs; and
+  its percentage scales differ. Clean room: CSS Color 4 and Ottosson's OKLab notes, not kitty's
+  code (GPLv3).
+- The gamut search runs in OKLCh with a JND of 0.02 and is capped, so one OSC 4 body with
+  thousands of entries cannot stall the PTY thread; huge finite chroma is handled by halvings
+  bit-exact with the uncapped search.
+
+### SGR and OSC colour edge cases
+
+- SGR follows kitty: indices and components are masked with `& 0xFF`; an incomplete colour
+  changes nothing; an unknown colour type drops the rest of that SGR; in the colon form four or
+  more values after `2` mean the first is a colourspace id; a bare `38`/`48`/`58` no longer
+  resets the colour.
+- OSC 4: an odd field count drops the sequence; a bad pair is skipped and the rest apply. OSC 104
+  with no parameters resets the whole table.
+- OSC 10–19 chain as xterm and kitty do (`OSC 10;a;b` sets 10 then 11; slots 13–16 and 18
+  consume a value and are ignored); 110–119 reset one slot each. OSC 17/19 set the selection
+  colours.
+- Colour replies are 16-bit (`rgb:rrrr/gggg/bbbb`) with the handler's framing, as kitty and xterm
+  do. There is no per-sequence query cap: the body is already bounded by the OSC cap, and DA/DSR
+  have the same amplification shape.
+
+### Measured: colour resolution
+
+Against the pre-change commit in isolated runs: SGR parse −11% to −13%, indexed SGR handling −18%,
+dirty `build_snapshot` −11%, clean +1%, instanced draws 0 to +4%. A first pass showing
+`build_snapshot` +28% did not reproduce in isolation; it was machine contention.
+
+---
+
+## OSC 99 Notification Lifecycle (Task 138)
+
+Wire detail and every deliberate difference from kitty are in `KITTY_PROTOCOL_REFERENCE.md`;
+delivery is in "Desktop Notification Backends (Tasks 149, 150)". kitty was read for observable
+behaviour only (clean room), and is the tie-breaker where the spec is silent.
+
+### Parsing: ignore the key, not the sequence
+
+An invalid value for a known key ignores that key; the rest of the sequence applies. Dropping
+the whole sequence silently truncated a chunked transfer whenever a middle chunk had one bad key.
+For the same reason a chunk the parser rejects tombstones its id. `i=` and `g=` are sanitised
+(characters outside `[A-Za-z0-9_+.-]` removed, 512 bytes), not rejected.
+
+`a=` tokens are edits applied in arrival order from the default `{focus}`. kitty merges chunks by
+union, which lets a later chunk without `a=` bring back a removed `focus`. Across chunks, scalars
+take the latest value, lists concatenate, and defaults are applied once at finalisation, which is
+why the parser fills an unset-aware command (options, not defaults).
+
+### Reassembly is bounded, linear and never refuses
+
+- Control payloads (`p=?`, `p=close`, `p=alive`) act at once and never enter the pending map.
+- The pending map evicts its least-recently-touched entry at 128 entries, tombstones included.
+  The first design refused new notifications when full, so a hostile sender could silence OSC 99
+  by filling it.
+- One handler-wide budget of 8 MiB covers every entry; text accumulators are capped at 64 KiB
+  (finalisation cuts them to 1024 characters, buttons to 8 × 256 anyway); `n=`, `t=` and `a=`
+  hold at most 64 entries with a running count, because summing per chunk was quadratic.
+- Control characters are stripped before the length limit (kitty limits first), so a title that
+  strips to nothing falls back to the body. The cut is hard, as kitty's. A button that strips to
+  nothing becomes U+FFFD so later button numbers do not shift.
+
+### One registry, per-pane scope
+
+The GUI owns a pure state machine (`gui/osc99/registry.rs`) that returns effects for a thin
+executor to apply; keeping decisions out of `app_impl.rs` made the glue unit-testable.
+
+- Instances are keyed by pane and id. Update, close and `p=alive` see only the requesting pane's
+  instances (kitty's map is global), so one pane cannot close or enumerate another's. A pane
+  holds at most 32 and evicts its own oldest first; 128 is a global backstop. Without the quota
+  one pane's flood evicted other panes' notifications.
+- A closed pane's instances are pruned every frame and their open legs closed, so a `w=` toast
+  does not outlive its pane.
+- A frame's requests are one ordered list, so a close cannot overtake the display it followed.
+- An activation closes the other legs. With `c=1` the instance stays until its last tracked leg
+  closes and exactly one close report is sent.
+- A display on an untracked leg alone is not kept; with `c=1` it answers `p=close;untracked`.
+  Windows and macOS cannot observe a notification, and freminal advertises only what the route
+  can honour rather than add a best-effort lifecycle there.
+- A positive `w=` is enforced by the registry on every leg. Toasts for `w=` never time
+  themselves out, because hover-pause would otherwise defeat `w=`.
+- `o=` is pane-aware (focused: window focused, tab active, pane active). The routing choice
+  between toast and system leg deliberately stays on OS-window focus: that is freminal routing,
+  not protocol.
+- Activation focus switches tab, unzooms, activates the pane and raises the window; a
+  compositor may refuse the raise, which is platform policy, so the D-Bus activation token is not
+  consumed.
+
+### `p=?` tells the truth, per leg and per routing
+
+Each leg has a capability set. `Both` advertises a feature either leg has, but a
+per-notification guarantee (close events, expiry) only if both do; `SystemWhenUnfocused` needs
+both for everything; with the bus down the system leg is unsupported and the mixed routings fall
+back to the toast leg. The tables are pure functions with no wildcard arms, so a new capability
+does not compile until every leg answers it.
+
+### Linux/BSD service
+
+`notify-rust` was replaced on this leg because its action wait is one-shot and consuming and it
+opens a connection per notification, so update in place, programmatic close and
+close-after-activation were impossible. One dispatcher thread owns the connection and the id
+map; the signal pump forwards into the dispatcher's own input, not the GUI, so a signal that
+arrives during `Notify` is processed after the call recorded its id.
+
+- **Signals are believed only from the current owner of `org.freedesktop.Notifications`**,
+  followed through `NameOwnerChanged` (itself accepted only from the bus). Without this a
+  session-bus peer that guesses a live id can forge an activation, and freminal sends the report
+  and may raise the window. zbus's client-side match does not resolve well-known names, so the
+  filter is in the dispatcher.
+- Probes carry `NO_AUTO_START`, so starting freminal never D-Bus-activates a daemon.
+- A hung daemon is a resource problem: calls time out at 25 s, then a 30 s breaker fails queued
+  shows at once; the command queue is bounded (256, `try_send`, the GUI never blocks); an
+  unavailable service reconnects every 30 s.
+- A successful `CloseNotification` is the close (kitty waits for the daemon's signal). Waiting
+  hung forever on a daemon that treats an expiry of 0 as already expired and drops the
+  notification silently.
+- A named icon also travels as `image-path` (some daemons ignore `app_icon`). `image-data` is
+  downscaled past 256 px, because the D-Bus byte array is one value per byte (a 1024 px icon
+  cost about 100 MB in transit). Decoding is bounded (4096 × 4096, 64 MiB) because the bytes are
+  untrusted. The XDG icon scan is lazy and bounded (depth, entries, names, `.desktop` files).
+- Named sounds use the freedesktop `sound-name` hint; freminal has no sound library.
+- Tests use a hand-written fake daemon on a socket pair, which must subscribe before the service
+  starts (a rig that did not lost a call 1 run in 6).
+
+### macOS and Windows delivery
+
+One long-lived worker with a bounded queue does image preparation and `show()`; the GUI thread
+only builds a request (the macOS call blocks up to 2 s on delivery). Transmitted icons are
+decoded by the bounded decoder and re-encoded as PNG before the OS sees them, in a per-process
+`0700` directory pruned by age and count. Standard icon names are rasterised from the bundled
+Nerd Font onto a mid-grey tile, because a dark glyph was invisible on dark notification
+backgrounds.
+
+### Toast leg and filters
+
+- The toast stack has a keyed lifecycle and emits events only for keyed toasts, so freminal's
+  own toasts are unchanged. Eviction prefers the oldest toast that does not wait for dismissal,
+  and never the one just pushed.
+- `[notifications] osc99_filters` is a `location:regex` list with kitty's semantics: any match
+  drops the notification silently, after the `o=` check. There is no boolean expression
+  language; kitty's list semantics were enough. Regexes compile with a 1 MiB size limit.
+- Every transported OSC 99 flag is a named enum, and the title is guaranteed non-empty.
+
+---
+
+## Pointer Shapes (OSC 22) (Task 139)
+
+Wire format, name table and the differences from kitty are in `KITTY_PROTOCOL_REFERENCE.md`.
+
+- **Parsing is kitty's exactly:** the first byte selects the operation only if it is `=`, `>`,
+  `<` or `?`; names split on `,` with no trimming, match case-sensitively, and unknown names are
+  ignored one at a time. The body is the raw OSC body, not `;`-tokenised, because an empty name
+  is meaningful: a set with an empty name stores an "unset" entry that shows the default.
+- **Per-screen stacks of 16** (the same template as the kitty keyboard stack); a push onto a full
+  stack evicts the bottom. A switch touches neither stack; RIS and DECSTR clear both. The
+  snapshot carries one resolved shape, so the GUI needed no change.
+- **64 names per request** (kitty has no limit) bounds a query's reply, which is one item per
+  name. Answering `0` past the cap would make the reply unbounded again, so names past 64 are
+  dropped by design.
+- **The support query answers `1` for every accepted name, aliases included** (kitty answers `0`
+  for most aliases): a name that can be set is supported.
+- **Only spec names are accepted.** freminal's extras (`none`, `context-menu`, `all-scroll`)
+  were removed: `__current__` must answer a spec name, and `none` let a program hide the pointer
+  until the next reset.
+
+---
+
+## Underline and SGR Parity (Task 140)
+
+The erase half is in "Background Color Erase (BCE) (Task 48, refined by Task 140)"; wire
+behaviour and the differences from kitty are in `KITTY_PROTOCOL_REFERENCE.md`.
+
+- **SGR 21 is double underline**, as in all four reference terminals (it was bold-off). `221`
+  is bold off only and `222` faint off only; `22` still clears both.
+- **`4:N` follows kitty:** N above 5 clamps to dashed, an empty `4:` is single, `4:0` is none.
+  The clamp lives in the SGR handler; the style type's own conversion stays strict.
+- **Decorations are laid out per cell, anchored to the grid and clamped to the cell box.** The
+  rejected design drew one pattern per text run: dotted and dashed restarted their phase at
+  every run boundary and double and curly could leave the cell. Per-cell layout makes the result
+  independent of how a row was split into runs. Curly is one period per cell so neighbours join;
+  dashed is two dashes per cell, and a cell too narrow for two is one solid dash (as kitty).
+  Thickness and position come from the font. The geometry is a pure function in
+  `renderer/decorations.rs`, out of line so the undecorated path stays tight.
+- **DECDHL rows lay the decoration out in the doubled box** and clip each quad to the row's own
+  half, so the underline appears once.
+- **DCH, ICH and ECH on DECDWL/DECDHL rows act across the full stored row.** A review asked for
+  the halved width; declined because xterm does the same (only text writes use the halved
+  limit), and kitty and Ghostty do not implement DECDWL.
+- **Terminfo:** `Su`, `Smulx` and `Setulc` use exactly the strings XTGETTCAP returns, tied by a
+  test (`freminal-terminfo`). `tic` must run with `-x`, or user-defined capabilities are dropped
+  with only a warning.
+- Count-driven DCH/ICH/ECH arithmetic saturates (`CSI <huge> P` overflowed in debug builds).
+- No benchmark corpus contained decorations, so decorated instanced-draw benches were added.
+  An earlier "−20%" was a load artefact: a baseline taken under load makes an improvement look
+  real.
+
+---
+
+## Escape-Sequence Tie-Breaks (Task 147)
+
+When the reference terminals disagree, freminal follows xterm and Ghostty and records the choice
+in the sequence's entry under `docs/vt/`. Decisions made in the v0.13.0 cleanup:
+
+- **A bare ESC inside an OSC, DCS or APC ends the string** (Ghostty, WezTerm, the VT500 state
+  machine): the body so far is dispatched and the ESC starts a new escape. xterm drops the
+  string; kitty keeps the ESC in the body. Inside `DCS tmux;` a doubled `ESC ESC` is data. Under
+  S8C1T, C1 ST ends a string only at a UTF-8 character boundary, or a UTF-8 continuation byte
+  would end an OSC.
+- **Mode changes (S8C1T/S7C1T, DECANM, RIS) govern the next byte of the same read**, and a
+  `DCS tmux;` wrapper stops the outer parse so its payload's mode changes apply to the rest of
+  the read.
+- **`CSI Ps u` with any parameter is ignored** (xterm, kitty, WezTerm; Ghostty restores).
+- **Application keypad (DECKPAM) sends SS3** (xterm, Ghostty).
+- **Every generated CSI or SS3 introducer honours S8C1T**, including kitty-keyboard and
+  `modifyOtherKeys` forms and bracketed-paste markers (`Introducer`, `freminal-reply-path`).
+  UTF-8 title and icon replies under S8C1T stay raw UTF-8 (xterm).
+- **Mouse reports are raw bytes, not key events.** Routing them through the key encoder made
+  kitty flag 8 turn every byte into its own `CSI u`.
+- **XTSMTITLE / XTRMTITLE are recognised and ignored** (kitty, Ghostty, WezTerm).
+- **Sixel under DECSDM draws at the screen origin and never scrolls** (xterm).
+- **VT52 mode follows xterm's VT52 escape table** byte for byte.
+- **Layout startup commands go through the pane's input channel**, so a recording captures them
+  in order with all other input.
+- **Test-only helpers shared between crates sit behind the `test-utils` feature**, because
+  `cfg(test)` cannot span crates (the `freminal-notify` and `freminal-windowing` pattern).
+
+### Reviewed and decided: not defects
+
+Raised in v0.13.0 reviews and deliberately left as they are; do not re-raise without new
+evidence:
+
+- A parked alternate screen keeps its images and placements (kitty does too).
+- The selection is cleared on a screen switch (the alternate is another row namespace).
+- `ResetKind` and the kitty keyboard stack type are `pub` inside private modules, because the
+  denied `clippy::redundant_pub_crate` rejects `pub(crate)` there.
+- `?1049l` on the primary screen restores the cursor (xterm).
+- XTGETTCAP answers per name, as kitty does.
+- A kitty graphics continuation chunk that repeats `i=`/`f=` is accepted, as in kitty.
+
+---
+
+## Security Defaults and Disclosure (Task 148)
+
+Terminal output is untrusted input: `cat` of a file or `ssh` output is enough to feed freminal
+arbitrary bytes. The rules this produced (caps, policies, uniform replies, path and URL rules,
+payload-free logs, reproducer-with-the-fix) are the `freminal-trust-boundary` skill; tooling is
+in "Security Tooling: Dependency Advisories and Fuzzing (issue 553)". This section records the
+decisions behind them.
+
+### Disclosure: advisories published before their fixes ship
+
+All thirteen advisories from the fuzzing and trust-boundary audit (issue 553) were published
+before the fixes shipped (maintainer, 2026-10-18). Waiting kept nothing confidential: the public
+`sixel_parse` and `terminal_state` fuzz targets rediscover several findings within seconds, and
+public CI uploads fuzz artifacts. Three were high severity and triggered by benign command
+output, so the fixes shipped in v0.13.0, ahead of the protocol work that adds parser surface.
+`.github/SECURITY.md` states the general policy. Editing a published advisory and requesting a
+CVE are the maintainer's actions, never an agent's.
+
+A fuzz reproducer is committed only together with its fix: `fuzz-replay` is a required gate, so
+a reproducer without its fix turns `main` red.
+
+### Defaults for what terminal output can drive
+
+Each is a `[security]` policy checked before any side effect, off or narrowest by default.
+
+- **Kitty graphics file and shared-memory transmission** (`t=f`, `t=t`, `t=s`;
+  `allow_kitty_file_transfer`, off). It reads, and for `t=t`/`t=s` deletes, a path the sender
+  chooses, and replies would let a remote party probe the disk. Off means nothing is opened,
+  read or deleted and the reply is the same failed-open `EBADF` as an unreadable file; when on,
+  every failure on a file-backed medium collapses to that one reply. A consent prompt instead
+  of the boolean is Task 202. A Windows UNC or device path is refused before any filesystem
+  call, because resolving it contacts the host and leaks an NTLMv2 challenge-response.
+- **OSC 52 write** (`allow_clipboard_write`, `active_pane`). Only the active pane of the focused
+  window may write; a write from a background tab, an unfocused split or an unfocused window is
+  dropped with no toast, because a background program could otherwise replace what the user
+  pastes next. The decoded payload is capped at 1 MiB whatever the policy, and the parser's
+  accumulation limit follows it, so an oversize sequence no longer buffers 64 MiB. OSC 5522
+  writes follow the same policy. Reads are separate policies (see "OSC 52 Clipboard Security"
+  and "Kitty Clipboard (OSC 5522) (Task 146)").
+- **XTWINOPS move, resize, minimise and raise** (`allow_window_ops`, off), as xterm's
+  `allowWindowOps`. Reports, title set and the title stack stay on. The classifier is an
+  exhaustive `const fn`, so a new window operation does not compile until it is classified.
+  When allowed, targets are clamped to the monitor (or 16384 px when it is unknown).
+- **Recordings** are created mode 0600, and an existing file is tightened before it is
+  truncated. While the pane's echo is off, input events keep their timing, pane and modifiers
+  but lose their content (the FREC format is unchanged). Output is still recorded in full, so a
+  program that echoes a secret is captured; `FREC_FORMAT.md` lists the limits.
+- **Layouts are trusted input.** `command`, `shell` and `env` run without confirmation, because
+  terminal output cannot write the layout library, `--layout` or `[startup] layout`. A
+  confirm-before-run prompt was rejected: layouts are the user's own files, so it would only
+  train dismissal. Restore still validates what output can influence: the saved working
+  directory (no control characters, a deadline-bounded `is_dir`, a fallback). See
+  `LAYOUT_FORMAT.md`.
+
+### Caps follow xterm or kitty where one exists
+
+- REP is clamped to 65535 (xterm's maximum parameter), not to the visible cell count, which would
+  change the cursor column and scrollback for counts past one screen.
+- The title stack holds 10 entries and drops the oldest (xterm and kitty). Titles are cut to
+  4096 bytes at parse time, a freminal cap, because neither reference bounds them below the OSC
+  buffer.
+- Sixel is capped at 10000 px per axis (kitty) and 4096 × 4096 pixels in total; an oversize
+  raster declaration is ignored and over-cap data clipped, as xterm does.
+- XTGETTCAP answers at most 64 names a request (freminal policy; xterm answers every name).
+
+### Replies never delay keystrokes
+
+The PTY writer reads two channels, user input first: unbounded user input, and a reply channel
+bounded at 1024 messages and a 4 MiB byte budget (an atomic counter shared by handler and
+writer; one oversize legitimate reply is admitted into an empty queue). A reply that does not
+fit is dropped and counted. Report-class window commands are capped at 256 outstanding per pane.
+A DECCOLM resize is not a reply and travels the user channel, coalesced.
+
+### Paths and URLs
+
+- **OSC 7 is checked, not trusted:** the host must be empty, `localhost` or the local host name;
+  the path absolute, valid UTF-8 and free of control characters. The spawn directory is used only
+  if it is a directory, checked on a helper thread under a 250 ms deadline so a hung network
+  mount cannot stall the GUI. A rejected URI clears the stored directory.
+- **OSC 8 links and detected URLs share one rule:** `http`, `https`, `ftp`, `mailto` and local
+  `file` (no remote authority, no UNC, no backslash); everything else is refused with a warn
+  naming only the reason. There is no confirm dialog, because refusing is a strict subset of
+  what a prompt would allow. Known residual: a local `file:` link to a launcher (`.desktop`,
+  `.command`) still reaches the OS opener.
+- **`HISTFILE` (OSC 1338)** is opened without following symlinks, must be a regular file, is read
+  through a cap and must pass the basename allow-list.
+- **Bracketed paste strips both markers**, 7-bit and 8-bit, including markers reassembled around
+  a removed one, in one linear pass. kitty strips the end marker; stripping the start marker too
+  is freminal's extension. Other C0 controls are not stripped, because terminals disagree and the
+  paste guard already flags them.
+- **Kitty `t=s` is read with `pread`, not `mmap`, on Linux and the BSDs:** another process can
+  truncate the object, and touching the removed pages raises SIGBUS. macOS must use `mmap`
+  (its shared-memory objects reject `read`, and an object's size is fixed at its first
+  `ftruncate`); Windows keeps `MapViewOfFile`, since a section cannot shrink while mapped. The
+  non-blocking open is under "Graphics `t=s` opens" (Tasks 185–188).
+
+Windows-only behaviour (the UNC refusal; the `t=s` read through `MapViewOfFile`, which requires
+`S=` and is capped at 400 MiB) compiles and passes
+`check-windows` but has never been run on Windows; it is on the manual list in
+`FUTURE_PLANS.md` B.28.
+
+---
+
+## Desktop Notification Backends (Tasks 149, 150)
 
 ### What `freminal-notify` owns, and what stays a caller
 
@@ -2322,6 +3122,35 @@ These stay outside it, as callers:
   the service is wanted (`plain_notification_demand`).
 - `gui/notify_wake.rs`: the repaint wake. It uses `freminal_windowing`, so it is
   the GUI's adapter. The service only takes a `Box<dyn Fn() + Send>` waker.
+
+### One native backend per platform (Task 149)
+
+Every notification source (OSC 9, OSC 777, OSC 133 `D`, the Settings "Test Notification"
+button, OSC 99) ends in one backend per platform: freminal's own D-Bus service on Linux and the
+BSDs (zbus 6), `tauri-winrt-notification` on Windows, and `notify-rust` on macOS only.
+
+The driver was a set of RustSec advisories against crates zbus 6 folded into `zbus::wire`. Two
+crates pulled zbus 5: freminal's own OSC 99 service and `notify-rust`. Dropping `notify-rust`
+alone would not have cleared them, so the port did not wait for its upstream bump: `notify-rust`
+is a macOS-only dependency with default features off, its zbus never enters the graph, and
+`deny.toml` has no `ignore` entries.
+
+- **Legacy notifications ride the OSC 99 dispatcher** as a fire-and-forget command, reusing its
+  connection, breaker, reconnect loop and daemon capabilities. A separate one-shot path was
+  rejected: it would duplicate the breaker and open a connection per notification, as
+  `notify-rust` did. They are untracked, and a legacy notification sent while the service is
+  reconnecting is dropped with a debug log.
+- **Plain notifications have their own in-flight budget (16)** inside the shared queue, so a loop
+  on OSC 9 cannot starve OSC 99 shows and closes.
+- **The Linux wire content matches OSC 99's:** the `desktop-entry` hint, the icon through
+  `image-data`, and summary and body escaped only when the daemon advertises `body-markup`.
+- **The Windows toast matches OSC 99's** (title, body, silent, short, no reminder scenario),
+  so it has no urgency levels: a reminder needs buttons freminal cannot report.
+- **zbus 6 has no blocking API.** The dispatcher and pump threads stay, and each call is
+  `zbus::block_on`. That is safe because each thread gets its own runtime, and the pumps only
+  send on unbounded channels, so no thread blocks inside a `block_on`. Collapsing everything
+  into one async loop would have been a redesign and was not taken. zbus's `tracing` feature is
+  on, because zbus 6 logs only through `tracing`.
 
 ### Two request kinds
 

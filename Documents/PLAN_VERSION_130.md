@@ -24,11 +24,11 @@ span milestones. Each milestone's tasks live in their own document:
 
 | Milestone | Codename                                   | Tasks                                                   | Plan document                                         | Status      |
 | --------- | ------------------------------------------ | ------------------------------------------------------- | ----------------------------------------------------- | ----------- |
-| v0.13.0   | Foundations, Safety & Small Conformance    | 126–132, 138–140, 147–151                               | `PLAN_VERSION_130_0.md` and `PLAN_VERSION_130_0_b.md` | Complete    |
+| v0.13.0   | Foundations, Safety & Small Conformance    | 126–132, 138–140, 147–151                               | (retired — see DESIGN_DECISIONS.md)                   | Complete    |
 | v0.13.1   | Shipped-Protocol Conformance (heavy)       | 134–137, 152–159                                        | `PLAN_VERSION_130_1.md`                               | Complete    |
 | v0.13.2   | Clipboard, Changelog & Website             | 19, 97, 160–179, 182–184                                | `PLAN_VERSION_130_2.md`                               | Complete    |
 | v0.13.3   | New Protocols: Text Sizing, Transfer, Clip | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206 | (retired — see DESIGN_DECISIONS.md)                   | Complete    |
-| v0.13.4   | Drag & Drop                                | 105, 142–145, 180, 181, 189–194, 196, 199–203, 207–211  | `PLAN_VERSION_130_4.md`                               | Planned     |
+| v0.13.4   | Drag & Drop                                | 105, 142–145, 180, 181, 189–194, 196, 199–203, 207–215  | `PLAN_VERSION_130_4.md`                               | Planned     |
 
 **Tiered decomposition.** Per `plan-decomposition`, a task carries a full subtask breakdown
 only once its milestone is activated. Every v0.13.0 task was decomposed and is complete.
@@ -111,6 +111,10 @@ re-decomposed at activation.
 | 209 | Website Config Reference (freminal side)    | v0.13.4   | M     | Stub        | 19                                 |
 | 210 | FREC Compression                            | v0.13.4   | M     | Stub        | 59                                 |
 | 211 | Click to Move the Cursor at a Prompt        | v0.13.4   | M     | Stub        | 145                                |
+| 212 | macOS Option-as-Alt Check (137.C17)         | v0.13.4   | S     | Stub        | 137, 152; maintainer macOS run     |
+| 213 | DECLRMM Full-Width Region Scroll            | v0.13.4   | M     | Stub        | 117, 177; Lane A after 207         |
+| 214 | OS Dark-Mode Preference as an Enum          | v0.13.4   | S     | Stub        | 52, 183                            |
+| 215 | Keep a Scrolled-Back View Through Output    | v0.13.4   | M     | Stub        | 159, 177; R215.1 ruled             |
 
 **Numbering.** Task numbers here are **allocation order, not execution order**, following the
 freminal convention recorded in `MASTER_PLAN.md`. Milestones carry execution order. Tasks
@@ -265,8 +269,8 @@ Two seams were considered and **not** made separate tasks:
 - v0.13.1 onward is activated per milestone, against the code as it then exists. Activation
   re-reads the stub, resolves its open questions with the maintainer, and decomposes it in the
   milestone's own plan document.
-- The v0.13.0 execution order (foundations first, then parallel worktrees) is recorded in
-  `PLAN_VERSION_130_0.md`.
+- v0.13.0 ran foundations first (Task 126, the safety gate), then Tasks 127 and 128 and the
+  later foundation tasks in parallel worktrees.
 
 Every implementation subtask leaves `cargo xtask test` and
 `cargo clippy --all-targets --all-features -- -D warnings` green. Every PR runs
