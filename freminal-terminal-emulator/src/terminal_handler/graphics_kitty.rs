@@ -43,10 +43,9 @@ use freminal_buffer::placement_store::{
     RemovedPlacements, RowClip, VirtualPolicy,
 };
 
-use freminal_common::host_capabilities::KittyFileTransmission;
-
 use super::TerminalHandler;
 use super::chunk_assembler::{BoundedChunkAssembler, ChunkEncoding, ChunkLimits};
+use super::graphics_consent::{ImageEntry, ImageGate, ImageRefusal};
 #[cfg(unix)]
 use super::host_fs::FileIdentity;
 use super::host_fs::{HostFileError, is_refused_kitty_path, open_regular_kitty_file};
@@ -227,7 +226,7 @@ const fn medium_error_reply(
 }
 
 /// The transmission medium `control` selects (`t=`, default direct).
-fn kitty_medium(control: &KittyControlData) -> KittyTransmission {
+pub(super) fn kitty_medium(control: &KittyControlData) -> KittyTransmission {
     control.transmission.unwrap_or(KittyTransmission::Direct)
 }
 
@@ -1897,12 +1896,11 @@ impl TerminalHandler {
 
     /// Whether a feature-query reply lists the host media (`t=f`, `t=t`,
     /// `t=s`) as supported.
-    const fn host_media_offer(&self) -> HostMediaOffer {
-        match self.host_capabilities.kitty_file_transmission {
-            KittyFileTransmission::Allowed => HostMediaOffer::Offered,
-            // TODO(202.4): under `Ask` the media are offered once the pane
-            // holds a grant; no grant exists yet, so they are withheld.
-            KittyFileTransmission::Ask | KittyFileTransmission::Refused => HostMediaOffer::Withheld,
+    fn host_media_offer(&self) -> HostMediaOffer {
+        if self.host_media_offered() {
+            HostMediaOffer::Offered
+        } else {
+            HostMediaOffer::Withheld
         }
     }
 
@@ -2088,7 +2086,7 @@ impl TerminalHandler {
     /// Decodes the image payload according to the format (`f=24` RGB, `f=32`
     /// RGBA, `f=100` PNG), computes display dimensions, stores as an
     /// `InlineImage`, and places into the buffer.
-    fn handle_kitty_single(&mut self, cmd: &KittyGraphicsCommand, action: KittyAction) {
+    pub(super) fn handle_kitty_single(&mut self, cmd: &KittyGraphicsCommand, action: KittyAction) {
         let image_id_hint = cmd.control.image_id.unwrap_or(0);
         let quiet = cmd.control.quiet;
 
@@ -2110,6 +2108,13 @@ impl TerminalHandler {
             tracing::warn!("Kitty graphics: empty payload for a={action:?}; ignoring");
             self.send_kitty_error(id, quiet, KittyGraphicsError::NoPayload);
             return;
+        }
+
+        // A host medium under `ask` waits for the user here, before anything is
+        // opened; the command runs again from the top once it is allowed.
+        match self.image_consent_gate(cmd, ImageEntry::Single(action), id) {
+            ImageGate::Proceed => {}
+            ImageGate::Waiting | ImageGate::Refused => return,
         }
 
         // Decode payload into pixels + dimensions (RGBA, or palette indices for
@@ -2562,17 +2567,17 @@ impl TerminalHandler {
 
         // The consent gate: before any file or shared-memory access, and
         // before anything is removed. Refusal replies exactly as a failed open
-        // does, so "disabled" is indistinguishable from "unreadable".
-        // TODO(202.4): under `Ask` this is where the prompt belongs; until it
-        // exists `Ask` refuses exactly as `Refused` does.
-        if medium_reads_host(medium)
-            && self.host_capabilities.kitty_file_transmission != KittyFileTransmission::Allowed
-        {
-            tracing::debug!(
-                "Kitty graphics: refusing {medium:?} transmission: not allowed by \
-                 [security] allow_kitty_file_transfer"
-            );
-            self.send_kitty_error(id, quiet, KittyGraphicsError::HostMediumUnreadable);
+        // does, so "disabled" is indistinguishable from "unreadable". A
+        // transmit that reaches here under `ask` was allowed (once, or for the
+        // pane) before it ran again; a query is never asked about, so it is
+        // refused unless the pane holds a grant.
+        if medium_reads_host(medium) && !self.host_media_read_permitted() {
+            let reason = if cmd.control.action == Some(KittyAction::Query) {
+                ImageRefusal::Probe
+            } else {
+                ImageRefusal::Policy
+            };
+            self.refuse_image_file(id, quiet, reason);
             return None;
         }
 
@@ -3445,7 +3450,7 @@ impl TerminalHandler {
     /// The animation-frame pool is a budget, not an eviction target: a frame
     /// that would grow it past the budget is refused with `ENOSPC` and nothing
     /// is stored or evicted.
-    fn handle_kitty_animation_frame(&mut self, cmd: &KittyGraphicsCommand) {
+    pub(super) fn handle_kitty_animation_frame(&mut self, cmd: &KittyGraphicsCommand) {
         let image_id_hint = cmd.control.image_id.unwrap_or(0);
         let miss_id = KittyResponseId::for_command(&cmd.control, image_id_hint);
         let quiet = cmd.control.quiet;
@@ -3476,6 +3481,13 @@ impl TerminalHandler {
         if cmd.payload.is_empty() {
             self.send_kitty_error(id, quiet, KittyGraphicsError::NoPayload);
             return;
+        }
+
+        // A host medium under `ask` waits for the user here, before anything is
+        // opened; the command runs again from the top once it is allowed.
+        match self.image_consent_gate(cmd, ImageEntry::AnimationFrame, id) {
+            ImageGate::Proceed => {}
+            ImageGate::Waiting | ImageGate::Refused => return,
         }
 
         let Some(rect) = self.decode_kitty_frame_rect(cmd, &stored_image, id, quiet) else {
@@ -3777,7 +3789,12 @@ impl TerminalHandler {
     }
 
     /// Send a Kitty graphics error response, respecting quiet mode.
-    fn send_kitty_error(&self, id: KittyResponseId, quiet: u8, error: KittyGraphicsError) {
+    pub(super) fn send_kitty_error(
+        &self,
+        id: KittyResponseId,
+        quiet: u8,
+        error: KittyGraphicsError,
+    ) {
         self.send_kitty_reply(id, quiet, Err(error));
     }
 
@@ -9332,7 +9349,7 @@ mod tests {
     }
 
     #[test]
-    fn asking_t_f_does_not_read_an_existing_png_and_replies_as_a_failed_open() {
+    fn asking_t_f_keeps_the_command_and_does_not_read_until_it_is_answered() {
         let (mut handler, rx) = kitty_handler();
         let reference = missing_file_reply(&mut handler, &rx);
         handler.set_host_capabilities(HostCapabilities {
@@ -9347,11 +9364,31 @@ mod tests {
             7,
             path.to_str().expect("utf-8").as_bytes().to_vec(),
         );
-        let reply = sole_reply(&rx);
+        let replies = drain_pty_text(&rx);
         let still_there = path.exists();
+        let waiting = handler.input_hold();
+
+        // A refusal of the kept command is exactly a failed open.
+        let id = handler
+            .take_window_commands()
+            .into_iter()
+            .find_map(|command| match command {
+                freminal_common::buffer_states::window_manipulation::WindowManipulation::RequestConsent { id, .. } => Some(id),
+                _ => None,
+            })
+            .expect("a consent request was queued");
+        let _ = handler.deliver_consent(
+            id,
+            freminal_common::buffer_states::consent::ConsentAnswer::Decided(
+                freminal_common::buffer_states::consent::ConsentDecision::Denied,
+            ),
+        );
+        let refusal = sole_reply(&rx);
         let _ = std::fs::remove_file(&path);
 
-        assert_eq!(reply, reference, "Ask must look like a failed open");
+        assert!(replies.is_empty(), "no reply while the user is asked");
+        assert_eq!(waiting, crate::terminal_handler::InputHold::Held);
+        assert_eq!(refusal, reference, "a denial must look like a failed open");
         assert!(handler.buffer().image_store().get(7).is_none());
         assert!(!has_any_placement(&handler));
         assert!(still_there);

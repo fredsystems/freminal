@@ -99,6 +99,7 @@ pub use file_transfer::{InputHold, MAX_FT_RECEIVE_SPECS, MAX_FT_SESSIONS_PER_DIR
 // The rsync core is pure; the fuzz harness drives it directly.
 #[cfg(any(test, feature = "test-utils"))]
 pub use file_transfer::rsync;
+mod graphics_consent;
 mod graphics_iterm2;
 mod graphics_kitty;
 mod graphics_sixel;
@@ -622,6 +623,15 @@ pub struct TerminalHandler {
     /// they leave the consent request and paced stream it rests on, and the
     /// allow-list is never cleared by a reset or persisted.
     kitty_clipboard_reads: KittyClipboardReads,
+    /// What the user decided about kitty graphics commands that read a host
+    /// file or shared-memory object, and the one such command waiting for an
+    /// answer, if any.
+    ///
+    /// Terminal-scoped and not reset: the pane's grant or denial survives RIS
+    /// and DECSTR, and so does a waiting request (a reset in the output cannot
+    /// run while one waits, because that output is held behind it; one the
+    /// user asks for from the GUI leaves the prompt up).
+    image_consent: graphics_consent::ImageConsent,
 }
 
 impl TerminalHandler {
@@ -673,6 +683,14 @@ impl TerminalHandler {
                 owner: ProtocolOwner::KittyClipboard(key),
                 reason,
             } => self.settle_kitty_clipboard_consent(key, ConsentAnswer::NotAsked(reason)),
+            ConsentReceipt::Delivered {
+                owner: ProtocolOwner::KittyGraphicsFile,
+                decision,
+            } => self.settle_image_consent(id, ConsentAnswer::Decided(decision)),
+            ConsentReceipt::NotAsked {
+                owner: ProtocolOwner::KittyGraphicsFile,
+                reason,
+            } => self.settle_image_consent(id, ConsentAnswer::NotAsked(reason)),
             ConsentReceipt::Delivered { .. }
             | ConsentReceipt::NotAsked { .. }
             | ConsentReceipt::Ignored => {}
@@ -751,6 +769,7 @@ impl TerminalHandler {
             file_transfers: FileTransfers::default(),
             kitty_clipboard_write: KittyClipboardWrite::default(),
             kitty_clipboard_reads: KittyClipboardReads::default(),
+            image_consent: graphics_consent::ImageConsent::default(),
         }
     }
 
@@ -817,12 +836,16 @@ impl TerminalHandler {
         if matches!(host_capabilities.osc99, Osc99Support::Unsupported) {
             self.pending_osc99.clear();
         }
+        let image_policy_was = self.host_capabilities.kitty_file_transmission;
         self.host_capabilities = host_capabilities;
         // Turning the policy off ends transfers already running, not only
         // those not yet started.
         if matches!(host_capabilities.file_transfer, FileTransferPolicy::Refused) {
             self.end_file_transfers_disabled();
         }
+        // A change of the image-file policy clears the pane's grant and denial
+        // and settles a request that is waiting.
+        self.image_consent_policy_changed(image_policy_was);
     }
 
     /// Set the file-transfer bypass password (`None` clears it).

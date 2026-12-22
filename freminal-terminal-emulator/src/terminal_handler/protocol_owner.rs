@@ -59,4 +59,7 @@ pub enum ProtocolOwner {
     KittyClipboard(RequestKey),
     /// The statuses of the kitty clipboard protocol: one source per pane.
     KittyClipboardStatus,
+    /// The one kitty graphics command, per pane, waiting for the user to allow
+    /// it to read a file or shared-memory object.
+    KittyGraphicsFile,
 }

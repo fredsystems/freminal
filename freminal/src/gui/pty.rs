@@ -600,8 +600,9 @@ enum CompactionBacklog {
 ///
 /// The wake is the earliest of the compaction cadence (only while a backlog
 /// remains) and the exact remaining time of each pending time-driven deadline:
-/// OSC 9;4 progress staleness, the `?2026` synchronized-update timeout and the
-/// chunked graphics transfer hold's limit. `None` for a deadline means "nothing
+/// OSC 9;4 progress staleness, the `?2026` synchronized-update timeout, the
+/// chunked graphics transfer hold's limit and the time a waiting image-file
+/// request has left to be answered. `None` for a deadline means "nothing
 /// pending", never "fire now".
 fn idle_wake_delay(
     backlog: CompactionBacklog,
@@ -609,11 +610,17 @@ fn idle_wake_delay(
     progress_deadline: Option<std::time::Duration>,
     sync_deadline: Option<std::time::Duration>,
     graphics_deadline: Option<std::time::Duration>,
+    image_consent_deadline: Option<std::time::Duration>,
 ) -> Option<std::time::Duration> {
-    let time_driven = [progress_deadline, sync_deadline, graphics_deadline]
-        .into_iter()
-        .flatten()
-        .min();
+    let time_driven = [
+        progress_deadline,
+        sync_deadline,
+        graphics_deadline,
+        image_consent_deadline,
+    ]
+    .into_iter()
+    .flatten()
+    .min();
     match backlog {
         CompactionBacklog::Pending => Some(time_driven.map_or(compaction_interval, |deadline| {
             deadline.min(compaction_interval)
@@ -623,8 +630,8 @@ fn idle_wake_delay(
 }
 
 /// The idle-arm timer for the emulator's current state: [`idle_wake_delay`]
-/// applied to the live progress, synchronized-update and graphics-hold
-/// deadlines.
+/// applied to the live progress, synchronized-update, graphics-hold and
+/// image-consent deadlines.
 fn idle_deadline_for(
     emulator: &TerminalEmulator,
     backlog: CompactionBacklog,
@@ -636,6 +643,7 @@ fn idle_deadline_for(
         emulator.internal.handler.time_until_progress_stale(),
         emulator.time_until_sync_updates_timeout(),
         emulator.time_until_graphics_hold_expires(),
+        emulator.time_until_image_consent_expires(),
     )
     .map_or_else(crossbeam_channel::never, crossbeam_channel::after)
 }
@@ -692,15 +700,16 @@ fn run_paced_retry(
 
 /// The receiver the PTY-read arm of the consumer loop waits on.
 ///
-/// While a file-transfer packet is partly applied the loop does not read the
-/// program's output (it would only be kept back), so the pump's next step and
-/// the GUI's input are served first; `idle` is a receiver that never yields.
+/// While a file-transfer packet is partly applied, or an image-file request
+/// waits for the user, the loop does not read the program's output (it would
+/// only be kept back), so the pump's next step and the GUI's input are served
+/// first; `idle` is a receiver that never yields.
 fn read_arm_for<'a>(
     emulator: &TerminalEmulator,
     reads: &'a Receiver<PtyRead>,
     idle: &'a Receiver<PtyRead>,
 ) -> &'a Receiver<PtyRead> {
-    match emulator.internal.handler.file_transfer_hold() {
+    match emulator.internal.handler.input_hold() {
         InputHold::Held => idle,
         InputHold::Flowing => reads,
     }
@@ -2824,10 +2833,11 @@ fn spawn_pty_consumer_thread(
                             // idle/battery goal. `continue` at the bottom still
                             // skips the trailing unconditional `post_event` call.
                             //
-                            // Three further, independent reasons for this arm to
+                            // Four further, independent reasons for this arm to
                             // fire: OSC 9;4 progress staleness expiry, the
-                            // `?2026` synchronized-update timeout and the
-                            // chunked graphics transfer hold's limit (all
+                            // `?2026` synchronized-update timeout, the
+                            // chunked graphics transfer hold's limit and an
+                            // unanswered image-file request (all
                             // below), which — unlike compaction/compression —
                             // CAN change what the GUI renders (the progress bar
                             // disappearing, drawing resuming), so they are
@@ -2882,7 +2892,22 @@ fn spawn_pty_consumer_thread(
                             let graphics_hold_due = emulator.time_until_graphics_hold_expires()
                                 == Some(std::time::Duration::ZERO);
 
-                            if progress_became_inactive || sync_timeout_due || graphics_hold_due {
+                            // An image-file request nobody answered in time:
+                            // refused like a denial of that request alone, its
+                            // prompt taken back and the output held behind it
+                            // applied. Both change what the GUI shows, so this
+                            // publishes too.
+                            let image_consent_due = emulator.time_until_image_consent_expires()
+                                == Some(std::time::Duration::ZERO);
+                            if image_consent_due {
+                                emulator.expire_image_consent();
+                            }
+
+                            if progress_became_inactive
+                                || sync_timeout_due
+                                || graphics_hold_due
+                                || image_consent_due
+                            {
                                 // The cases this arm publishes: staleness expiry,
                                 // the synchronized-update timeout or the
                                 // graphics hold's limit actually
@@ -5801,7 +5826,7 @@ mod tests {
     #[test]
     fn idle_wake_delay_disarms_with_nothing_pending() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, None, None),
+            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, None, None, None),
             None,
             "no backlog and no deadline must keep the idle arm disarmed"
         );
@@ -5810,7 +5835,7 @@ mod tests {
     #[test]
     fn idle_wake_delay_uses_the_compaction_cadence_while_a_backlog_remains() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Pending, MS_100, None, None, None),
+            idle_wake_delay(CompactionBacklog::Pending, MS_100, None, None, None, None),
             Some(MS_100)
         );
         // Deadlines farther out than the next slice do not delay the drain.
@@ -5820,7 +5845,8 @@ mod tests {
                 MS_100,
                 Some(SEC_15),
                 Some(MS_200),
-                Some(MS_200)
+                Some(MS_200),
+                None
             ),
             Some(MS_100)
         );
@@ -5829,7 +5855,14 @@ mod tests {
     #[test]
     fn idle_wake_delay_arms_for_the_sync_deadline_alone() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, Some(MS_50), None),
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                None,
+                Some(MS_50),
+                None,
+                None
+            ),
             Some(MS_50)
         );
     }
@@ -5837,7 +5870,14 @@ mod tests {
     #[test]
     fn idle_wake_delay_arms_for_the_progress_deadline_alone() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, Some(SEC_15), None, None),
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                Some(SEC_15),
+                None,
+                None,
+                None
+            ),
             Some(SEC_15)
         );
     }
@@ -5850,6 +5890,7 @@ mod tests {
                 MS_100,
                 Some(SEC_15),
                 Some(MS_200),
+                None,
                 None
             ),
             Some(MS_200),
@@ -5861,6 +5902,7 @@ mod tests {
                 MS_100,
                 Some(MS_50),
                 Some(MS_200),
+                None,
                 None
             ),
             Some(MS_50),
@@ -5872,6 +5914,7 @@ mod tests {
                 MS_100,
                 Some(MS_200),
                 Some(MS_50),
+                None,
                 None
             ),
             Some(MS_50),
@@ -5882,7 +5925,14 @@ mod tests {
     #[test]
     fn idle_wake_delay_arms_for_the_graphics_deadline_alone() {
         assert_eq!(
-            idle_wake_delay(CompactionBacklog::Drained, MS_100, None, None, Some(MS_50)),
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                None,
+                None,
+                Some(MS_50),
+                None
+            ),
             Some(MS_50)
         );
     }
@@ -5895,7 +5945,8 @@ mod tests {
                 MS_100,
                 Some(SEC_15),
                 Some(MS_200),
-                Some(MS_50)
+                Some(MS_50),
+                None
             ),
             Some(MS_50),
             "the graphics limit is sooner than both other deadlines"
@@ -5906,7 +5957,8 @@ mod tests {
                 MS_100,
                 Some(SEC_15),
                 Some(MS_50),
-                Some(MS_200)
+                Some(MS_200),
+                None
             ),
             Some(MS_50),
             "a later graphics limit does not delay an earlier deadline"
@@ -5917,6 +5969,7 @@ mod tests {
                 MS_100,
                 Some(SEC_15),
                 Some(MS_200),
+                None,
                 None
             ),
             Some(MS_200),
@@ -5932,6 +5985,7 @@ mod tests {
                 MS_100,
                 None,
                 Some(std::time::Duration::ZERO),
+                None,
                 None
             ),
             Some(std::time::Duration::ZERO),
@@ -7140,6 +7194,7 @@ mod tests {
                 MS_100,
                 progress,
                 Some(aged),
+                None,
                 None
             ),
             Some(aged)
@@ -7239,6 +7294,154 @@ mod tests {
             deadline.try_recv().is_ok(),
             "a due limit arms the idle timer for an immediate wake, not the 15 s cadence"
         );
+    }
+
+    #[test]
+    fn idle_wake_delay_arms_for_the_image_consent_deadline_alone() {
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                None,
+                None,
+                None,
+                Some(MS_50)
+            ),
+            Some(MS_50)
+        );
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                Some(SEC_15),
+                Some(MS_200),
+                Some(MS_200),
+                Some(MS_50)
+            ),
+            Some(MS_50),
+            "the image request's limit is sooner than every other deadline"
+        );
+        assert_eq!(
+            idle_wake_delay(
+                CompactionBacklog::Drained,
+                MS_100,
+                None,
+                Some(MS_50),
+                None,
+                Some(MS_200)
+            ),
+            Some(MS_50),
+            "a later image deadline does not delay an earlier one"
+        );
+    }
+
+    /// An emulator under the `ask` policy that has been sent a `t=f` image
+    /// command, followed by `Z`, so a request waits and `Z` is held behind it.
+    fn emulator_with_a_waiting_image_request() -> (
+        TerminalEmulator,
+        ConsentId,
+        crossbeam_channel::Receiver<PtyWrite>,
+    ) {
+        use freminal_common::host_capabilities::{HostCapabilities, KittyFileTransmission};
+
+        let (mut emu, write_rx) = TerminalEmulator::new_headless(None);
+        emu.internal
+            .handler
+            .set_host_capabilities(HostCapabilities {
+                kitty_file_transmission: KittyFileTransmission::Ask,
+                ..HostCapabilities::default()
+            });
+        let path = freminal_common::base64::encode(b"/nonexistent/image.png");
+        emu.handle_incoming_data(format!("\x1b_Ga=T,t=f,f=100,i=7,q=2;{path}\x1b\\Z").as_bytes());
+        let id = std::mem::take(&mut emu.internal.window_commands)
+            .into_iter()
+            .find_map(|command| match command {
+                WindowManipulation::RequestConsent { id, .. } => Some(id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the command did not ask the user"));
+        (emu, id, write_rx)
+    }
+
+    #[test]
+    fn a_waiting_image_request_stops_the_read_arm_and_arms_the_idle_deadline() {
+        let (mut emu, id, _write_rx) = emulator_with_a_waiting_image_request();
+        let reads = unbounded::<PtyRead>().1;
+        let idle = crossbeam_channel::never::<PtyRead>();
+        assert_eq!(emu.internal.handler.input_hold(), InputHold::Held);
+        assert_eq!(
+            emu.internal.handler.file_transfer_hold(),
+            InputHold::Flowing,
+            "the hold is the image request's, not a transfer's"
+        );
+        assert!(
+            std::ptr::eq(read_arm_for(&emu, &reads, &idle), &raw const idle),
+            "while the user is asked, the output is not read"
+        );
+        assert_eq!(
+            emu.time_until_paced_retry(),
+            None,
+            "the paced retry timer must not spin on the image hold"
+        );
+        let remaining = emu
+            .time_until_image_consent_expires()
+            .unwrap_or_else(|| panic!("a waiting request has a deadline"));
+        assert!(remaining > SEC_15, "about thirty seconds remain");
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, MS_100).capacity(),
+            Some(1),
+            "a pane with nothing else to do must still wake for the timeout"
+        );
+
+        let _receipt = apply_consent_answer(
+            &mut emu,
+            id,
+            ConsentAnswer::Decided(
+                freminal_common::buffer_states::consent::ConsentDecision::Denied,
+            ),
+        );
+        let _ = emu.pump_paced_replies(PumpTrigger::Activity);
+
+        assert!(
+            std::ptr::eq(read_arm_for(&emu, &reads, &idle), &raw const reads),
+            "once answered, the output is read again"
+        );
+        assert_eq!(emu.time_until_image_consent_expires(), None);
+        assert_eq!(
+            idle_deadline_for(&emu, CompactionBacklog::Drained, MS_100).capacity(),
+            Some(0),
+            "nothing left to wake for"
+        );
+    }
+
+    #[test]
+    fn the_end_of_the_program_drops_a_waiting_image_request_and_applies_the_output_behind_it() {
+        let (mut emu, _id, _write_rx) = emulator_with_a_waiting_image_request();
+        assert_eq!(emu.internal.handler.cursor_pos().x, 0, "Z is held back");
+
+        finish_before_pane_ends(&mut emu);
+
+        assert_eq!(emu.internal.handler.input_hold(), InputHold::Flowing);
+        assert_eq!(emu.internal.handler.cursor_pos().x, 1, "Z was applied");
+        assert_eq!(emu.time_until_image_consent_expires(), None);
+        assert!(
+            emu.internal
+                .window_commands
+                .iter()
+                .any(|command| matches!(command, WindowManipulation::WithdrawConsent(_))),
+            "the prompt is taken back"
+        );
+    }
+
+    #[test]
+    fn an_expired_image_request_makes_the_idle_deadline_fire_and_frees_the_output() {
+        let (mut emu, _id, _write_rx) = emulator_with_a_waiting_image_request();
+
+        emu.expire_image_consent_at(std::time::Instant::now() + std::time::Duration::from_secs(31));
+
+        assert_eq!(emu.internal.handler.input_hold(), InputHold::Flowing);
+        assert_eq!(emu.internal.handler.cursor_pos().x, 1, "Z was applied");
+        assert_eq!(emu.time_until_image_consent_expires(), None);
     }
 
     #[test]

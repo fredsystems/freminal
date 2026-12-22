@@ -1033,6 +1033,42 @@ impl TerminalEmulator {
         }
     }
 
+    /// Time until the image request waiting for the user, if any, is refused
+    /// for want of an answer, so the PTY consumer can arm its idle deadline for
+    /// exactly that instant.
+    ///
+    /// `None` when no request waits; `Some(Duration::ZERO)` once its time is
+    /// up and [`Self::expire_image_consent`] has not run yet.
+    #[must_use]
+    pub fn time_until_image_consent_expires(&self) -> Option<Duration> {
+        self.internal
+            .handler
+            .time_until_image_consent_expires_at(Instant::now())
+    }
+
+    /// Refuse the waiting image request if its time is up: its prompt is taken
+    /// back, the program is answered as for any refusal, and the output that
+    /// waited behind it is applied. Does nothing otherwise.
+    pub fn expire_image_consent(&mut self) {
+        self.settle_expired_image_consent(Instant::now());
+    }
+
+    /// [`Self::expire_image_consent`] as of `now`, so a test can age a request
+    /// without waiting. Compiled only for this crate's tests and the
+    /// `test-utils` feature.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn expire_image_consent_at(&mut self, now: Instant) {
+        self.settle_expired_image_consent(now);
+    }
+
+    fn settle_expired_image_consent(&mut self, now: Instant) {
+        self.internal.handler.expire_image_consent_at(now);
+        self.internal.resume_deferred_outputs();
+        if self.internal.handler.has_window_commands() {
+            self.move_handler_window_commands();
+        }
+    }
+
     /// Whether output that had waited for a file-transfer packet was acted on
     /// since this was last called. The consumer publishes a new snapshot when
     /// it was: the screen changed without any input having been handed in.
