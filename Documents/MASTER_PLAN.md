@@ -299,7 +299,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 191 | Kitty 1.0 Text & Rendering (TENTATIVE)      | `PLAN_VERSION_130_4.md` (Task 191)            | Tentative   | kitty 1.0; Task 104           |
 | 192 | Kitty 1.0 Small Additions (TENTATIVE)       | `PLAN_VERSION_130_4.md` (Task 192)            | Tentative   | kitty 1.0; Tasks 105, 135     |
 | 193 | Cluster and Block-Text Table Reclamation    | `PLAN_VERSION_130_4.md` (Task 193)            | Stub        | Task 104                      |
-| 194 | Pending-Wrap Cursor State                   | `PLAN_VERSION_130_4.md` (Task 194)            | Stub        | Task 104                      |
+| 194 | Pending-Wrap Cursor State                   | `PLAN_VERSION_130_4.md` (Task 194)            | In progress | Task 104                      |
 | 195 | v0.13.3 Fuzz Coverage                       | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102, 104, 146           |
 | 196 | OSC Parser Bulk Terminator Scan             | `PLAN_VERSION_130_4.md` (Task 196)            | Stub        | Task 102                      |
 | 197 | Pane Close Submits Typed Input              | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
@@ -1004,6 +1004,7 @@ Update this section as tasks complete:
 | 206  | 2026-12-20 | 2026-12-21 | 206.1-206.4, from 198.C3; merged via PR #681 (`da2bfb8f`)                                                 |
 | 207  | 2026-12-21 | 2026-12-22 | 207.1-207.11, C2 (C1 to 194, C3 to 213); merged via PR #691 (`a7f8e091`)                                  |
 | 213  | 2026-12-22 |            | Activated 2026-12-22; 207.C3 and 213.C1 in scope                                                          |
+| 194  | 2026-12-22 |            | Activated 2026-12-22 from 213 tip; Q194.1-Q194.7 open                                                     |
 
 ---
 

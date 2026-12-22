@@ -115,7 +115,7 @@ Why each lane is ordered as it is:
 | 191 | Kitty 1.0 Text and Rendering              | v0.13.4   | XL    | Tentative   | kitty 1.0; 104                     |
 | 192 | Kitty 1.0 Small Additions                 | v0.13.4   | M     | Tentative   | kitty 1.0; 105, 135                |
 | 193 | Cluster and Block-Text Reclamation        | v0.13.4   | L     | Stub        | 104                                |
-| 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | Stub        | 104                                |
+| 194 | Pending-Wrap Cursor State                 | v0.13.4   | M     | In progress | 104                                |
 | 196 | OSC Parser Bulk Terminator Scan           | v0.13.4   | M     | Stub        | 102                                |
 | 208 | Nix Binary Cache (Cachix)                 | v0.13.4   | S     | Stub        | None                               |
 | 209 | Website Config Reference (freminal side)  | v0.13.4   | M     | Stub        | 19                                 |
@@ -496,7 +496,7 @@ long session never runs out of room for grapheme clusters or text sizing block t
 
 ---
 
-## Task 194 — Pending-Wrap Cursor State (stub, v0.13.4)
+## Task 194 — Pending-Wrap Cursor State (v0.13.4; activated 2026-12-22)
 
 **Goal.** Keep "a wrap is pending" as cursor state of its own, separate from the cursor column,
 as xterm does, so freminal can tell a pending wrap at the right margin from a cursor moved to
@@ -604,6 +604,259 @@ explicit-state change itself.
 - Whether saved-cursor state (DECSC) carries the pending wrap, as xterm's does.
 - Whether the reverse-wrap modes (`?45`, `?1045`) need changes once the state is explicit.
 - Benchmarks: the text insert path and the cursor ops rows (`freminal-bench-table`).
+
+### Task 194 — activation findings (2026-12-22, against `b796084d`)
+
+The stub's premises hold against the code. What the recon adds:
+
+- **Three encodings, not two.** `Buffer::pending_wrap_column` (`buffer/cursor.rs`) infers a
+  pending wrap from `x >= width`, or from `x` equal to the row's wrap column (`right + 1`
+  under DECLRMM, halved on a DECDWL/DECDHL row). A cursor at `x > right + 1` under DECLRMM is
+  a third state, "no right margin until the text wraps" (`wrap_bounds_at`,
+  `wrap_starts_outside_margins`). The column `right + 1` is shared by a pending wrap and by a
+  cursor addressed there; that is cases 1, 175.C10 and 175.C14.
+- **The only explicit form today is the saved cursor.** `SavedCursor { cursor, decom, wrap:
+  SavedWrapState }` stores the last real column plus `Settled | Pending`. DECRC re-creates the
+  pending wrap only while that column is still the line's last one (documented deviation in
+  the `restore_cursor` doc; xterm restores the flag unconditionally).
+- **Clearing is inconsistent.** LF, IND, RI and CUU/CUD clamp `x >= width` back to
+  `width − 1`, which clears a pending wrap at the screen edge but keeps one at a DECLRMM
+  `right + 1` (175.C13). Turning DECLRMM off, or `restore_left_right_margins`, leaves
+  `x == right + 1` as a plain column. DECSTR clears it through `set_cursor_pos`'s clamp. CUF
+  and CUB from `right + 1` compute from `right + 1` (175.C12).
+- **CPR and DECXCPR report column `width + 1`** at a pending wrap
+  (`terminal_handler/cursor_ops.rs`, `handle_cursor_report`). xterm's cursor never leaves the
+  last column, so it reports `width`. No test pins this.
+- **The GUI draws the cursor one cell past the grid** at a pending wrap
+  (`gui/terminal/frame_dirty.rs`, `vertex.rs`), where the viewport clips it, so it is
+  invisible. xterm draws it on the last column. `cursor_block_extent`
+  (`gui/renderer/vertex/cursor_block.rs`) documents and relies on `x == width`.
+- **Resize loses a live pending wrap** (`resize_and_alt.rs`, `clamp_cursor_after_resize` and
+  the reflow clamp). The reflow's `cursor_flat_offset = row_start + x` treats `x == width` as
+  the cell after the last one, which on a soft-wrapped row may be the next row's first cell
+  (inferred, not run).
+- **Case 2** needs `last_wrap_column` to know where a wrapped row's write ended. It assumes the
+  right margin; a line that started right of the margin ran to the screen edge. `Row` is under
+  its 128-byte test bound (`compact_row.rs`); whether a column fits in its padding is measured
+  in 194.6.
+- **No snapshot change is needed.** The snapshot carries `CursorPos` only. With the cursor kept
+  on the last column (Q194.1), a pending wrap changes nothing drawn, so neither the snapshot nor
+  frame damage needs the state.
+- **Entries carried in, checked:**
+  - **207.C1:** kitty's overwrite path (`nuke_in_line`, `screen.c`) replaces the displaced
+    cell's character and clears its multicell flag; the attributes are untouched, as in
+    xterm's `ScrnWriteText`. kitty agrees with xterm, so the entry's approach stands with no
+    question.
+  - **195.C9:** follows from Q194.1. xterm's `InsertChar`, `DeleteChar` and `ClearRight` (ECH,
+    EL 0) act at `cur_col`, the last column, and call `ResetWrap` (`util.c`).
+  - **213.C6:** xterm's `dotext` (`charproc.c`) halves the right margin on a double-width line
+    (`real_rmargin = rmargin / 2`) and runs text to `last_col = LineMaxCol(...)` when the
+    cursor is right of it.
+  - **213.C7:** a benchmark defect; root-caused in 194.1 before any timed gate uses the ID.
+- **Bench and callgrind coverage.** `bench_move_cursor_relative/alternating_dx_dy_80x24` is the
+  gate the 2026-12-13 attempt failed (+25%). `bench_cursor_ops`, `softwrap_heavy`,
+  `buffer_insert_chunks` and `bench_parse_cursor_back` cover the other movers and the print
+  path. The 213 callgrind driver has no mode for cursor movement; 194.2 adds them.
+
+### xterm's wrap flag, per operation (`cursor.c`, `tabs.c`, `util.c`, `charproc.c`)
+
+xterm keeps the cursor on the last column written and a separate `do_wrap` flag. `ResetWrap`
+clears it. What the task implements (Q194.2):
+
+- **Clear it:** CUP, HVP, CHA, HPA, HPR, VPA, VPR (`CursorSet`); CUU, CUD (`CursorUp`,
+  `CursorDown`); CUF (`CursorForward`); CUB and BS (`CursorBack`); CR (`CarriageReturn`); LF,
+  IND, NEL, RI (`xtermIndex`, `RevIndex`); ICH, DCH, IL, DL; ECH and EL 0 (`ClearRight`), ED 0
+  (`ClearBelow`), ED 2 (`ClearScreen`); DECALN; RIS.
+- **Keep it:** HT and CHT (`TabToNextStop`, which under DECLRMM stops at the right margin, and
+  moves a cursor right of it back to it), CBT (`TabToPrevStop`); EL 1 (`ClearLeft`), EL 2
+  (`ClearLine`), ED 1 (`ClearAbove`); SU (`xtermScroll`), SD (`RevScroll`); DECSTR (the soft
+  `ReallyReset`), which then saves the home position with the live flag.
+- **Save and restore it:** DECSC saves it; DECRC restores it unconditionally, after
+  positioning.
+- **Set it:** a print that reaches the line's last column, with DECAWM on or off. With DECAWM
+  off the next print clears it and overwrites the last column.
+
+freminal today, at the screen edge: CUP and friends, CUU/CUD, CUF, CUB, CR, LF/IND/RI, IL/DL,
+HT, CHT, CBT, DECSTR clear it (by clamping); ICH, DCH, ECH do nothing; erases and scrolls keep
+it. At a DECLRMM `right + 1`: VPA, VPR, CUU, CUD, LF, IND, RI keep it; CUF leaves the margins;
+HT passes the right margin (175.C11). DECRC restores only while the column is the line end.
+
+### Questions for the maintainer (Task 194)
+
+- **Q194.1 — Representation.** (a) xterm's model: the cursor column never passes the line's
+  last column; a separate named state (`WrapState::{Settled, Pending}`, one enum shared with
+  the saved cursor) says a wrap is pending. (b) Keep `x` one past the end and add the state only
+  to tell `right + 1` apart. **Recommend (a).** It removes the inference and the third
+  encoding, fixes CPR (`width + 1`) and the invisible cursor for free (xterm draws it on the
+  last column), and makes every mover one store. (b) keeps two sources of truth that can
+  disagree and leaves CPR and the cursor to fix separately. Settled by xterm; not a maintainer
+  choice unless the visible cursor position is one.
+- **Q194.2 — Which operations clear the state.** Follow xterm's list above exactly, including
+  that HT, CHT, CBT, EL 1, EL 2, ED 1, SU and SD keep it, and that HT and CHT stop at the right
+  margin under DECLRMM (175.C11). **Recommend: the list as written.** Settled by xterm's source;
+  kitty has no margins and no separate flag.
+- **Q194.3 — 175.C10 and 175.C12.** With (a), a cursor addressed to `right + 1` is right of the
+  margin, so text runs to the screen edge (`dotext`: `right = cur_col > rmargin ? last_col :
+  rmargin`), and CUF from a pending wrap at the margin starts on the margin column and clamps
+  there (`CursorForward`). **Recommend: as xterm**; the three pinning tests are reversed.
+- **Q194.4 — DECRC.** xterm restores the saved flag unconditionally (`CursorRestoreFlags`: "after
+  CursorSet/ResetWrap"), even when the margins changed so the column is no longer the last.
+  **Recommend: as xterm**, dropping freminal's documented deviation.
+- **Q194.5 — DECSTR.** xterm keeps the live flag, and the saved slot gets the home position with
+  the live flag (`CursorSave` then `sc.row = sc.col = 0`), so DECRC after DECSTR from a pending
+  wrap would make the next print wrap from home. **Recommend:** keep the live flag (xterm), and
+  save the home slot as `Settled`, recording the difference in the DECSTR entry: a pending wrap
+  at column 0 is an artefact of xterm's ordering, and DEC STD 070 resets the saved cursor to
+  home with no mention of the flag. Orchestrator's call.
+- **Q194.6 — Resize and reflow. MAINTAINER.** xterm does not reflow; it clamps the cursor and
+  keeps the flag. freminal reflows and clears a live pending wrap today. Options: (a) keep the
+  state only while the cursor's cell is still the last column of its line after the resize,
+  otherwise clear it (the rule `settle_saved_cursor` already applies to the saved cursor);
+  (b) always clear (today's behaviour); (c) always keep, as xterm. **Recommend (a):** it keeps
+  the live and saved cursors under one rule, and after a widening reflow the next print
+  continues on the same line instead of wrapping early. (c) would wrap from mid-line after a
+  widen.
+- **Q194.7 — Case 2, the end of a wrapped row.** The kitty text-sizing spec has no margins, so
+  this is freminal's rule (Task 104). (a) Record on a row the column its write wrapped at, kept
+  in `Row`'s padding; (b) derive it from content (unreliable: cells right of the margin may hold
+  older text); (c) document the limitation. **Recommend (a)** if `size_of::<Row>()` does not
+  grow; if it would, (c), and 194.6 stops for a ruling. The stub already commits to a fix.
+
+### Execution model (Task 194)
+
+One implementer session per subtask in plan order; each commit leaves the suite green.
+194.3 adds the state with no behaviour change so the inventory of writers and movers is
+reviewed on its own; 194.4 switches the representation in one commit, because tests in three
+crates assert `x == width`. Callgrind against the orchestrator's base (`base-a7f8` until 213
+merges, then a fresh `main`): above +2% explain, above +5% stop. Timed runs with
+`taskset -c 10`, `setarch -R`, CPU PSI `avg10` below 2, interleaved base/HEAD rounds.
+
+### Subtasks (Task 194)
+
+#### 194.1 — `bench_lf_heavy` is bimodal (213.C7)
+
+- **Scope:** `freminal-buffer/benches/buffer_row_bench.rs` (`bench_lf_heavy`), and the code it
+  exercises only if the cause is there.
+- **What:** find why a run lands at about 0.82 ms or about 3.4 ms on unchanged code while
+  `bench_lf_heavy_bce` is stable. Measure first (`perf stat` page faults, THP state, allocator
+  growth of the row store across `iter_batched` setups; compare with the BCE twin). Fix the
+  cause: a benchmark setup defect is fixed in the benchmark; a real cost difference in the code
+  (for example a growth path the default-colour rows take) is a code fix or a cleanup entry.
+- **Tests:** none new unless the cause is in code (then a test of the fixed behaviour).
+- **Verification:** ten alternating runs land in one mode, on base and HEAD; the finding and
+  numbers go in the Done note.
+- **Stop:** the cause is in code outside `freminal-buffer`, or needs a design change.
+
+#### 194.2 — Callgrind modes for cursor movement and pending wraps (driver only)
+
+- **Scope:** the out-of-tree driver (`/tmp/opencode/irdrv213`, copied to a 194 driver).
+- **What:** modes `moves` (the `alternating_dx_dy` pattern), `cup_print` (CUP then text, 80×24),
+  `pend_moves` (fill a row, then each mover of the list, then print), `tabs`, `bs_rev`
+  (BS from pending with `?45`), `cup_rm1` (DECLRMM, CUP to `right + 1`, print), `attach_wrap`
+  (VS16 at the start of a wrapped row). Record base Ir for them and for the text and line modes
+  already there.
+- **Verification:** base and the unchanged worktree agree exactly.
+
+#### 194.3 — The state, set and cleared, with no behaviour change
+
+- **Scope:** `freminal-buffer/src/buffer/{cursor,lines,tabs,erase,scroll,attach,mod,resize_and_alt,lifecycle,images}.rs`,
+  `multicell/mod.rs`; tests there.
+- **What:** add `WrapState::{Settled, Pending}` (rename and reuse `SavedWrapState`; one enum)
+  as a `Buffer` field next to `cursor`, per screen like the cursor. Every writer that leaves the
+  cursor on the wrap column sets `Pending`; every mover sets the value the list gives. Nothing
+  reads it yet except a debug consistency check: `Pending` iff `pending_wrap_column()` says so,
+  for the cases where the old inference is right (it is wrong at `right + 1` after a CUP, which
+  the check excludes).
+- **Tests:** for each operation in the list, the state after the operation from a pending wrap at the
+  screen edge and at a right margin (list-driven, both screens).
+- **Verification:** suite green with no test changed; callgrind `moves`, `cup_print`, `ascii`
+  within the gate (this is the per-move store the 2026-12-13 attempt paid for twice).
+- **Stop:** a mover the list does not cover (add it to the list first, with xterm's source).
+
+#### 194.4 — Switch the representation (Q194.1 (a); 175.C10, C12–C14, 195.C9, case 1)
+
+- **Scope:** the 194.3 files; `freminal-terminal-emulator/src/terminal_handler/{cursor_ops,reset}.rs`;
+  `freminal/src/gui/renderer/vertex/cursor_block.rs` (doc and test only); tests in all three
+  crates, including the pinning tests the stub names.
+- **What:** the cursor column stays on the last column; consumers read `WrapState`: the
+  pre-wrap test in `insert_clusters`, `overwrite_last_columns`, `widen_attached`,
+  `narrow_attached_cell`, `attach_to_block`, `previous_cell_for_attach` (the cell at `x` when
+  pending), `draw_block`/`fit_block_top`/`resume_past_block`, `cursor_back` (reverse wrap
+  consumes the pending state as xterm's `CursorBack` does), ICH/DCH/ECH (act on the last
+  column, then clear), `cursor_margin_column`, `wrap_bounds_at` (`x > right` is right of the
+  margin), DECSC/DECRC (Q194.4), resize (Q194.6). `pending_wrap_column` is deleted. CPR follows.
+  The `lifecycle.rs` invariant tightens to `x < width`.
+- **Tests:** reverse `text_written_in_the_column_after_the_right_margin_…`,
+  `a_block_written_in_the_column_after_the_right_margin_…`,
+  `rep_after_a_text_only_widen_repeats_a_narrow_cell` to xterm's result; CPR at a pending wrap
+  reports `width` (and the margin-relative column under DECOM); ICH, DCH, ECH at a pending wrap
+  on the screen edge and at a right margin act on the last column and clear it (195.C9); CUB 1
+  from a CUP to `right + 1` lands on `right` (175.C14); CUF from a pending wrap at the margin
+  stays on it (175.C12); a vertical move from a pending wrap then a print overwrites the last
+  column (175.C13). Every `x == width` assertion becomes column plus state, not deleted.
+- **Verification:** suite; vttest goldens unchanged (or each change explained against xterm);
+  callgrind all text, line and 194.2 modes; timed `bench_move_cursor_relative`,
+  `bench_cursor_ops`, `softwrap_heavy`, `buffer_insert_chunks`, `bench_lf_heavy`,
+  `bench_parse_cursor_back`.
+- **Stop:** a golden changes in a way xterm's source does not explain; the gate trips.
+
+#### 194.5 — The xterm differences in the list (Q194.2, Q194.5; 175.C11, 213.C6)
+
+- **Scope:** `tabs.rs`, `erase.rs`, `scroll.rs`, `reset.rs`, the DECDWL wrap column in
+  `attach.rs`/`mod.rs`; tests.
+- **What:** HT and CHT stop at the right margin under DECLRMM and keep the state; CBT keeps it;
+  EL 1, EL 2, ED 1, SU, SD keep it, ECH, EL 0, ED 0, ED 2 clear it; DECSTR per Q194.5; on a
+  double-width row the margin test uses the halved right margin and a cursor right of it runs to
+  the halved line end (213.C6).
+- **Tests:** each operation, from a pending wrap, then a print: wraps or overwrites as xterm; the
+  213.C6 DECDWL bottom-row case.
+- **Verification:** suite; callgrind `tabs`, `decdwl`, `pend_moves`.
+
+#### 194.6 — The end of a wrapped row (case 2, Q194.7)
+
+- **Scope:** `row.rs`, `buffer/attach.rs`, the writers that wrap (`advance_row_for_wrap`),
+  reflow if the record must survive it; tests.
+- **What:** per Q194.7. A one-write against two-write test for VS16 and SARA AM arriving at the
+  start of a row whose line started right of the margin.
+- **Verification:** `size_of::<Row>()` unchanged (stop otherwise); callgrind `attach_wrap`,
+  `wrap_full`, `ascii`.
+
+#### 194.7 — Displaced glyph halves keep their attributes (207.C1)
+
+- **Scope:** `Row::cleanup_wide_overwrite_in` (`row.rs`); tests.
+- **What:** the displaced half becomes a narrow space and keeps its own tag (xterm
+  `ScrnWriteText`, kitty `nuke_in_line`).
+- **Tests:** on a coloured row, narrow and wide writes over either half; each fails first.
+- **Verification:** callgrind `ascii`, `cjk`, `cjk_over`, `emoji`, `combining`.
+
+#### 194.8 — Reference entries, changelog, fuzzing
+
+- **Scope:** `docs/vt/sequences/` entries for CUP, CHA, HPA, VPA, CUU, CUD, CUF, CUB, BS, HT,
+  CHT, CBT, LF, IND, NEL, RI, ICH, DCH, ECH, EL, ED, SU, SD, DECSC, DECRC, DECSTR, CPR, DECAWM,
+  `?45`, `?1045`; a `changelog.d/` fragment; the fuzz decision.
+- **What:** each entry states whether the operation clears a pending wrap. The fuzz decision:
+  the parser and `multicell_ops` targets reach every changed path; add the `x < width` and
+  state consistency check to the oracle if the targets' checks do not already call it; seeds
+  for a pending wrap followed by each mover.
+- **Verification:** `vt check`, `changelog check`, `lint-markdown`; 300 s `multicell_ops`;
+  `fuzz-replay`.
+
+#### 194.9 — Reviews and full gates
+
+Spec-conformance review against xterm's sources and the list; adversarial review; every
+finding fixed or a numbered cleanup entry; the activation brief's full gates.
+
+### Cleanup entries (Task 194)
+
+Carried in: 175.C10–C14 (194.4, 194.5), 104.C26 (cases 1 and 2: 194.4, 194.6), 195.C9 (194.4),
+207.C1 (194.7), 213.C6 (194.5), 213.C7 (194.1). New entries are numbered from 194.C1.
+
+### Cross-lane notes (Task 194)
+
+- **Task 142 (Lane A, next):** unscroll moves no cursor in kitty; it starts from this task's
+  cursor model and keeps the state as SU does.
+- **Other lanes:** the GUI change is a doc comment and a test in `cursor_block.rs`. `row.rs`
+  (194.6, 194.7) is shared with any lane touching row storage; none is active there now.
 
 ---
 
