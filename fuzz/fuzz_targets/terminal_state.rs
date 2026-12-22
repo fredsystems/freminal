@@ -85,8 +85,18 @@
 //! segments. Run it inside a sandbox (private `/tmp`, `/dev/shm`, no network),
 //! as `cargo xtask fuzz` does by default.
 //!
-//! Invariant asserted: every reply passes `check_reply_bytes`, and the target
-//! does not panic, hang or run out of memory.
+//! Every snapshot's OSC 133 command blocks pass
+//! `freminal_fuzz::command_blocks::check_command_blocks`: there are at most as
+//! many blocks as the scrollback limit, no open block from another emitter
+//! sits beside a block from freminal's own integration (the presence latch),
+//! no `aid` exceeds `MAX_FTCS_AID_LEN`, and block ids strictly increase. Row
+//! order within a block is not checked: a program may move the cursor between
+//! markers. The legacy path checks them too: the check only reads the
+//! snapshot, so it changes nothing that path does.
+//!
+//! Invariants asserted: every reply passes `check_reply_bytes`, every
+//! snapshot's command blocks pass `check_command_blocks`, and the target does
+//! not panic, hang or run out of memory.
 
 #![no_main]
 
@@ -98,6 +108,7 @@ use freminal_common::host_capabilities::{
     Osc99IconSupport, Osc99SoundNames, Osc99Support, Osc99UrgencySupport, PrimarySelection,
 };
 use freminal_common::pty_write::PtyWrite;
+use freminal_fuzz::command_blocks::check_command_blocks;
 use freminal_fuzz::{
     check_reply_bytes, grid_size, legacy_grid_size, snapshot_spacing, split_chunks,
 };
@@ -175,6 +186,18 @@ fn check_replies(writes: impl Iterator<Item = PtyWrite>) {
     }
 }
 
+/// Build a snapshot and assert the command-block invariants on it.
+fn snapshot_and_check(emulator: &mut TerminalEmulator) {
+    let cap = emulator.internal.handler.buffer().scrollback_limit();
+    let snapshot = emulator.build_snapshot();
+    assert_eq!(
+        check_command_blocks(&snapshot.command_blocks, cap),
+        Ok(()),
+        "command blocks violate their invariants: {:?}",
+        snapshot.command_blocks
+    );
+}
+
 /// Replay a legacy input the way it was committed: the old size mapping, the
 /// default host capabilities, no resize, no idle tick, no scroll window, and a
 /// snapshot after every fourth chunk and the last.
@@ -194,7 +217,7 @@ fn run_legacy(seed: u8, cols_byte: u8, rows_byte: u8, stream: &[u8]) {
         emulator.internal.window_commands.clear();
         check_replies(write_rx.try_iter());
         if index % 4 == 3 || index == last {
-            drop(emulator.build_snapshot());
+            snapshot_and_check(&mut emulator);
         }
     }
 }
@@ -267,7 +290,7 @@ fuzz_target!(|data: &[u8]| {
                 (0, 0)
             };
             emulator.set_requested_scroll_window(offset, extra_rows);
-            drop(emulator.build_snapshot());
+            snapshot_and_check(&mut emulator);
             snapshots_built += 1;
         }
     }
