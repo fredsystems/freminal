@@ -107,7 +107,7 @@ Why each lane is ordered as it is:
 | #   | Task                                      | Milestone | Scope | Status      | Depends on                         |
 | --- | ----------------------------------------- | --------- | ----- | ----------- | ---------------------------------- |
 | 142 | Unscroll (`CSI Ps + T`)                   | v0.13.4   | M     | In progress | 128                                |
-| 143 | DECCARA / DECSACE                         | v0.13.4   | M     | Planned     | 128, 140                           |
+| 143 | DECCARA / DECSACE                         | v0.13.4   | M     | In progress | 128, 140                           |
 | 144 | Color Control (OSC 21) & Colour Stack     | v0.13.4   | L     | Planned     | 128, 129, 130, 132                 |
 | 145 | Kitty Shell-Integration Compatibility     | v0.13.4   | M     | Complete    | 129; R145.1, R145.2 ruled          |
 | 180 | Tab Groups and Tab Bar Revamp             | v0.13.4   | L     | Stub        | 97                                 |
@@ -682,9 +682,11 @@ numbered:
 - Every finding is fixed or numbered `142.C<n>` with a home.
 - Then the full gate list.
 
-## Task 143 — DECCARA / DECSACE (stub, v0.13.4)
+## Task 143 — DECCARA / DECSACE (v0.13.4; activated 2026-12-22)
 
-**Goal.** Kitty's extended DECCARA.
+**Goal.** Kitty's extended DECCARA. Branch `task-143/deccara-decsace`, cut from Task 142's
+branch (`ffcef167`). The original stub follows; the activation sections after it supersede it
+where they differ (DA1 28: R143.9).
 
 - `CSI Pt;Pl;Pb;Pr;<SGR…> $ r` applies **any** SGR (colours, underline styles, colon forms) to
   a rectangle or stream extent.
@@ -702,6 +704,222 @@ numbered:
 - Advertise DA1 feature 28 once implemented.
 
 DECRARA is out of scope; kitty does not implement it.
+
+### Sources and observed behaviour (Task 143, 2026-12-22)
+
+DECCARA, DECSACE and DECRQSS for DECSACE are DEC sequences: VT510 (`DECCARA.html`,
+`DECSACE.html`, `DECSTR.html`), DEC STD 070 as quoted in xterm, and xterm 415 (`screen.c`
+`xtermParseRect`, `validRect`, `ScrnMarkRectangle`; `charproc.c` `CASE_DECCARA`,
+`CASE_DECSACE`, `ReallyReset`; `misc.c` DECRQSS) break every tie. kitty's page
+(<https://sw.kovidgoyal.net/kitty/deccara/>) adds only that every SGR attribute works; kitty
+0.51.1 was read for behaviour only (clean room).
+
+- X1. Pt;Pl;Pb;Pr are 1-based; absent or 0 means the default (1, 1, last row, last column).
+  Values past the page are clamped to it (VT510). Under DECOM rows are relative to the top
+  margin and clamped to the top/bottom margins, and columns to the left/right margins (xterm
+  `limitedParseRow` / `limitedParseCol`). After clamping, `Pt > Pb` or `Pl > Pr` does nothing.
+- X2. Rectangle (DECSACE 2): rows Pt..Pb, columns Pl..Pr on each. Cells where nothing was
+  drawn are first made blanks, then changed.
+- X3. Stream (DECSACE 0, 1, default): the first row from Pl to the last column of the screen,
+  middle rows whole, the last row from column 1 to Pr; one row is Pl..Pr. Margins do not
+  limit the wrap. Only cells where a character was drawn change (DEC STD 070, quoted in xterm).
+- X4. The attributes apply in order, cumulatively. VT510: absent Pm means 0 (kitty agrees;
+  xterm applies nothing). xterm accepts 0 1 4 5 7 8 22 24 25 27 28 and leaves colours alone;
+  kitty accepts every SGR it supports, colours and colon forms included. SGR 0 leaves the
+  hyperlink alone in both.
+- X5. The cursor and the current SGR rendition do not change (VT510).
+- X6. DECSACE: only 2 selects the rectangle. RIS resets it to stream; DECSTR does not (VT510
+  Table 5-9 does not list it; xterm resets it only in the RIS branch). kitty also resets it on
+  DECSTR.
+- X7. DECRQSS `*x`: xterm replies with the stored value (`1$r2*x` for rectangle); kitty replies
+  `1` for rectangle and `0` for stream.
+- X8. xterm keeps at most `NPARAM` = 30 parameters (`ptyx.h`). Past that, `;` and `:` add none
+  (`CASE_ESC_SEMI`, `CASE_ESC_COLON`), later digits are folded into the 30th value (clamped to
+  `MAX_I_PARAM` = 65535), and the sequence still runs. kitty ignores a CSI with more than 256
+  parameters whole.
+- X9. DA1: xterm's 28 means "rectangular editing", the VT420 set (DECCRA, DECERA, DECFRA,
+  DECSERA, DECCARA, DECRARA, DECSACE). kitty replies `?62;c` (no 28).
+
+### Reconciliation against the code (Task 143, audit 143.0)
+
+- `CSI … $ r` and `CSI … * x` are unrouted (`csi_dispatch.rs`; `dollar()` routes only `p`,
+  `Star` has no group). Pinned by `csi_deccara_dollar_r_is_not_decstbm` and
+  `csi_1_star_x_decsace_is_not_decreqtparm` (`tests/csi_dispatch_matrix.rs`).
+- Rows are sparse: "trailing default-blank cells are not allocated" (`row.rs`); visible rows
+  are always `Live`; mutators go through `ensure_live` and set `row.dirty`, which re-flattens
+  the row, and the epoch follows from the merge (no explicit bump). No in-place tag mutator
+  exists; `Cell` fields are private.
+- A wide glyph draws with its head's tag (flatten skips continuations, which carry the default
+  tag). A text-sizing block draws each of its rows with that row's `dx == 0` cell's tag, and
+  every row of a block draws its own slice (`block_glyphs.rs`). No invariant requires one tag
+  per glyph or per block.
+- DECOM, DECLRMM and the margins are `Buffer` fields (`decom_enabled`, `declrmm_enabled`,
+  `scroll_region_*`); `set_cursor_pos` is the model mapping. The pending-wrap state is kept by
+  not calling `settle_wrap` / `set_cursor_pos`.
+- `apply_sgr` (`terminal_handler/sgr.rs:163`) maps one SGR onto a `FormatTag`; its `Reset` is
+  `FormatTag::default()`, which also clears `url` (OSC 8). SGR 8/28 are parsed and ignored
+  (`sgr-8` is a not-planned stub).
+- The CSI parser's only cap is the 64 KiB body (`MAX_CSI_BYTES`, `csi.rs`); there is no
+  parameter-count cap, so one sequence can carry about 32,000 SGR values.
+- DECRQSS answers `m`, `r`, `SP q`, `"p` (`dcs.rs`), else `0$r`. DA1 is the literal
+  `?65;1;2;4;6;17;18;22c` (`reports.rs`); no other VT420 rectangle operation exists.
+- `TerminalHandler::reset` destructures every field, so the new field must be classified.
+
+### Rulings (Task 143, 2026-12-22)
+
+Standing rule (orchestrator): these are DEC/xterm sequences, so xterm, VT510 and DEC STD 070
+win every disagreement with kitty; each kitty difference is listed as a known divergence in
+`KITTY_PROTOCOL_REFERENCE.md` and the VT reference.
+
+- **R143.1 (spec): coordinates** as X1, including DECOM with DECLRMM margins and clamping to
+  the margins under DECOM (xterm). Differs from kitty, which has no left/right margins and does
+  not clamp rows to the bottom margin.
+- **R143.2 (spec): extents** as X2 and X3. The visible screen of the active buffer only (the
+  alternate screen when it is active); never scrollback.
+- **R143.3 (orchestrator, standing rule): "nothing drawn".** A column at or past the row's
+  stored cell count is "nothing drawn" (rows store no trailing default blanks). Stream mode
+  skips those columns; rectangle mode first stores default blanks up to the rectangle's right
+  edge, then changes them. A stored blank that came from padding (a write after a cursor jump)
+  counts as drawn, where xterm would count it as not drawn: listed as a known approximation.
+  Differs from kitty, which changes every cell in stream mode.
+- **R143.4 (spec + kitty page): attributes.** Every SGR that `CSI m` accepts, with the same
+  meaning, applied in order (X4); absent Pm and `CSI $ r` mean SGR 0 over the whole screen
+  (VT510). SGR 0 resets every SGR-controlled field and keeps the OSC 8 hyperlink (xterm and
+  kitty agree). SGR 8/28 do nothing, as for `CSI m`. Differs from xterm (which changes only
+  bold, underline, blink, inverse and invisible) by the kitty extension, which is the point of
+  the task.
+- **R143.5 (spec): DECSACE.** 2 selects the rectangle; every other value, and the default,
+  selects stream. One value per terminal (not per screen), kept across screen switches. RIS
+  resets it to stream; DECSTR keeps it (VT510 Table 5-9, xterm). Differs from kitty (resets on
+  DECSTR). Not part of XTSAVE (it is not a DEC private mode).
+- **R143.6 (spec): DECRQSS `*x`** replies `1$r0*x` (stream) or `1$r2*x` (rectangle). A stored
+  enum cannot tell 0 from 1; both restore stream. Differs from kitty (`1` for rectangle).
+- **R143.7 (spec): no side effects.** The cursor, its pending-wrap state, the current SGR,
+  text, images and placements are unchanged. The fg colour of kitty Unicode placeholder cells
+  encodes an image id; DECCARA changes it like any other cell, as kitty does.
+- **R143.8 (orchestrator, xterm X8): parameter cap.** `MAX_DECCARA_PARAMS` = 256 values in
+  total (rectangle and attributes; `;` and `:` values counted alike). Values past the 256th
+  are dropped and the sequence runs with the first 256, as xterm runs its truncated list. The
+  cap is larger than xterm's 30 because the kitty extension's colon colours (`38:2::r:g:b`)
+  would overrun 26 attribute values with a few colours. Freminal does not fold later digits
+  into the last kept value: that is xterm parser state, not specified behaviour, and would make
+  the kept value depend on bytes past the cap (listed as a known difference). Work per sequence
+  is at most 256 SGR steps per cell over at most the screen's cells; the buffer remembers the
+  last tag's result, so a run of equal tags costs one step per cell. Boundary tests at 256 and
+  257 values and with a 64 KiB body.
+- **R143.9 (orchestrator): DA1 28 is not advertised.** 28 means the whole VT420 rectangular
+  set (X9); freminal implements DECCARA and DECSACE only, DECRARA is not planned, and a
+  capability answer must be truthful. kitty does not advertise it either. This supersedes the
+  stub's "advertise DA1 feature 28". What would make it true is 143.C1.
+- **R143.10 (orchestrator): wide glyphs.** The head decides: a glyph changes, head and
+  continuation alike, exactly when its head's column is in the extent (xterm changes per column
+  and draws a wide glyph with its head's attributes; kitty also draws a wide glyph's text with
+  its first cell's attributes). Keeps one tag per glyph.
+
+### Open questions (Task 143)
+
+- **Q143.1 — text-sizing blocks.** A block draws each row with that row's `dx == 0` cell's
+  tag. (a) Per row: a block's row changes, all its cells alike, exactly when that row's
+  `dx == 0` cell is in the extent; rows of the block outside the extent keep their attributes.
+  This is R143.10 applied per row, closest to kitty (per cell), and never touches a row outside
+  the extent. (b) The whole block changes when its top-left cell is in the extent, rows outside
+  the extent included. (c) The whole block changes only when it lies wholly inside. Recommended:
+  (a).
+- **Q143.2 — a FUTURE_PLANS number** (B.54 onward) for 143.C1.
+
+### Cleanup entries (Task 143)
+
+- **143.C1 — what would make DA1 28 true.**
+  - **Surface:** activation (R143.9).
+  - **Impact:** programs that test DA1 28 do not use DECCARA; nothing breaks today.
+  - **Scope of fix:** DECCRA (`CSI … $ v`), DECERA (`$ z`), DECFRA (`$ x`), DECSERA (`$ {`)
+    and DECRARA (`$ t`, not planned today) in the buffer, parser, docs and fuzzing; then 28 in
+    the DA1 reply and its pinned tests.
+  - **Approach:** reuse this task's rectangle resolution (R143.1) and extent walker; DECFRA and
+    DECERA follow xterm's `ScrnFillRectangle` / `ScrnWipeRectangle`, including the wide-glyph
+    repair at the edges.
+  - **Verification:** each sequence's VT entry is `done`, and a DA1 test expects 28.
+  - **Status:** scheduled to `FUTURE_PLANS.md` (number requested, Q143.2).
+
+### Design (Task 143)
+
+- **Types.** `AttributeChangeExtent { Stream, Rectangle }` in
+  `freminal-common/src/buffer_states/` (crosses the parser, handler and buffer). New
+  `TerminalOutput` variants: `ChangeAttributesInRectangle { area: RectangleParams, attributes:
+  Vec<SelectGraphicRendition> }` (raw 1-based values, `None` for absent or 0) and
+  `SelectAttributeChangeExtent(AttributeChangeExtent)`.
+- **Buffer.** `Buffer::change_attributes(area, extent, &mut dyn FnMut(&mut FormatTag))`
+  resolves the area (R143.1), walks the extent (R143.2, R143.3), applies R143.10 and Q143.1,
+  remembers the last tag's result, and marks only changed rows dirty. `Row` gains one in-place
+  tag primitive over a column range (`pub(crate)`), with an enum choosing whether undrawn
+  columns are stored first.
+- **Handler.** A `attribute_change_extent` field (reset table: RIS only), the DECRQSS arm, and
+  a DECCARA attribute function that is `apply_sgr` except that SGR 0 keeps `url`.
+- **Damage.** Row-bounded through the existing row epochs (BOUNDABLE-NOW; no new trigger).
+
+### Subtasks (Task 143)
+
+#### 143.0 — Audit (READ-ONLY)
+
+**Done (2026-12-22).** Folded into the reconciliation above.
+
+#### 143.1 — Types
+
+- **Scope:** `freminal-common/src/buffer_states/` (new `attribute_change_extent.rs`, its
+  `mod` line), `terminal_output.rs` (two variants and `Display`).
+- **Tests:** `Display` of both variants; the enum's `from_param` (2 → rectangle, else stream).
+
+#### 143.2 — Buffer: change attributes over an extent
+
+- **Scope:** `freminal-buffer/src/row.rs` (the tag primitive), `freminal-buffer/src/cell.rs`
+  (`pub(crate) fn set_tag`), a new `freminal-buffer/src/buffer/attributes.rs` and
+  `attributes_tests.rs`, registered in `buffer/mod.rs`.
+- **Tests:** defaults; clamping past the page; DECOM with and without DECLRMM; invalid
+  rectangles; rectangle and stream shapes (one row, two rows, many rows, Pl > Pr on different
+  rows in stream); stream skips undrawn columns, rectangle stores them; wide glyphs cut at each
+  edge (R143.10); blocks cut horizontally and vertically (Q143.1); cursor, pending wrap, text
+  and placements unchanged; the alternate screen; with scrollback present (window rows only);
+  only touched rows re-flatten (epochs of other rows unchanged); the memo gives the same result
+  as no memo.
+
+#### 143.3 — Emulator: parse, dispatch, handler, DECRQSS, reset
+
+- **Scope:** new `csi_commands/deccara.rs` and `csi_commands/decsace.rs`, `csi_commands/mod.rs`,
+  `csi_dispatch.rs` (routes and doc table), `terminal_handler/mod.rs` (field and output arms),
+  `terminal_handler/sgr.rs` (the DECCARA attribute function), `terminal_handler/reset.rs`,
+  `terminal_handler/dcs.rs` (`*x`, and `*` in the selector log allow-list),
+  `tests/csi_dispatch_matrix.rs`.
+- **Tests:** parse (defaults, colon forms, 38/48/58 both forms, empty Pm, `CSI $ r`); the cap
+  at 256 and 257 values and a 64 KiB body; DECSACE values 0, 1, 2, 3, absent; matrix rows;
+  handler end to end (bg over a rectangle and a stream; SGR 0 keeps a hyperlink; current SGR
+  and cursor unchanged); DECRQSS both values; RIS resets, DECSTR keeps; DA1 unchanged.
+
+#### 143.4 — Fuzz coverage
+
+- **Scope:** `fuzz/src/multicell_ops/` (extended op 2, `ChangeAttributes`, with an oracle that
+  cells outside the extent and all text are unchanged), seeds, `fuzz/dict/ansi.dict`
+  (`$r`, `*x`), a `terminal_state` seed. A new seed adds one golden line; no committed input
+  may change what it decodes to (R142.6).
+- **Runs:** `fuzz-replay`; `multicell_ops` 300 s; `terminal_state` 300 s sandboxed.
+
+#### 143.5 — Benchmarks
+
+- New IDs in a `bench_change_attributes` group (`buffer_row_bench.rs`): rectangle full screen,
+  stream full screen, one row, and 256 attributes. Parser IDs `bench_parse_sgr_heavy` and
+  `bench_parse_cup_writes` (new dispatch arms). Callgrind Ir for the maintainer to run against
+  `main`. `Cell` and `Row` sizes unchanged.
+
+#### 143.6 — Reference data and docs
+
+- `csi-deccara`, `csi-decsace` to `done` (divergences in the description and internal notes),
+  `dcs-decrqss` (the `*x` selector), coverage and gaps regenerated;
+  `KITTY_PROTOCOL_REFERENCE.md` DECCARA section with the differences (R143.1, R143.3, R143.5,
+  R143.6, R143.8) and its roadmap row; `docs/kitty-protocols.md`; a `changelog.d/` fragment.
+
+#### 143.7 — Reviews and gates
+
+- A spec-conformance review and an adversarial review; every finding fixed or numbered.
+- The full gate list.
 
 ## Task 144 — Color Control (OSC 21) & Colour Stack (stub, v0.13.4)
 
