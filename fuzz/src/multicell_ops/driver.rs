@@ -6,8 +6,9 @@
 //! The driver: applies operations to a `Buffer` the way the terminal handler
 //! does, and runs the oracles around them.
 //!
-//! Only the handler's own state is shadowed here: insert mode, which the
-//! buffer takes as an argument. Every other mode is read back from the buffer.
+//! Only the handler's own state is shadowed here: insert mode and the two
+//! reverse-wrap modes, which the buffer takes as arguments. Every other mode is
+//! read back from the buffer.
 
 use freminal_buffer::{
     buffer::{AttachOutcome, Buffer, MulticellBlock, PrevCellRef},
@@ -15,7 +16,10 @@ use freminal_buffer::{
 };
 use freminal_common::buffer_states::{
     cell_width::WidthSource,
-    modes::{declrmm::Declrmm, irm::Irm},
+    modes::{
+        declrmm::Declrmm, irm::Irm, reverse_wrap_around::ReverseWrapAround,
+        xt_rev_wrap2::XtRevWrap2,
+    },
     tchar::TChar,
     text_sizing::{TextScale, TextSizing},
     unicode_cells::{self, Cluster, PrevCell, Segmented, Segmenter},
@@ -40,6 +44,8 @@ pub struct RunFailure {
 pub struct Session {
     buffer: Buffer,
     insert_mode: Irm,
+    reverse_wrap: ReverseWrapAround,
+    xt_rev_wrap2: XtRevWrap2,
     oracles: Oracles,
 }
 
@@ -51,6 +57,8 @@ impl Session {
             buffer: Buffer::new(header.columns, header.rows)
                 .with_scrollback_limit(header.scrollback_limit),
             insert_mode: Irm::Replace,
+            reverse_wrap: ReverseWrapAround::DontWrap,
+            xt_rev_wrap2: XtRevWrap2::Disabled,
             oracles: Oracles::new(),
         }
     }
@@ -157,8 +165,23 @@ impl Session {
             Op::FullReset => {
                 self.buffer.full_reset();
                 self.insert_mode = Irm::Replace;
+                self.reverse_wrap = ReverseWrapAround::DontWrap;
+                self.xt_rev_wrap2 = XtRevWrap2::Disabled;
                 self.oracles.forget_rows();
             }
+            Op::TabForwardOne => self.buffer.advance_to_next_tab_stop(),
+            Op::TabForward(n) => self.buffer.tab_forward(*n),
+            Op::TabBackward(n) => self.buffer.tab_backward(*n),
+            Op::TabSet => self.buffer.set_tab_stop(),
+            Op::TabClear => self.buffer.clear_tab_stop_at_cursor(),
+            Op::TabClearAll => self.buffer.clear_all_tab_stops(),
+            Op::CursorBack(n) => {
+                self.buffer
+                    .cursor_back(*n, self.reverse_wrap, self.xt_rev_wrap2);
+            }
+            Op::ReverseWrap(mode) => self.reverse_wrap = *mode,
+            Op::ExtendedReverseWrap(mode) => self.xt_rev_wrap2 = *mode,
+            Op::OriginMode(mode) => self.buffer.set_decom(*mode),
         }
     }
 

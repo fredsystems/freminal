@@ -52,7 +52,8 @@ pub enum FlattenVector {
 pub enum OracleFailure {
     /// The cursor is below the last row.
     CursorBelowRows { y: usize, rows: usize },
-    /// The cursor is more than one column past the right edge.
+    /// The cursor is past the last column: a pending wrap keeps it on the last
+    /// column, so nothing leaves it beyond.
     CursorPastWidth { x: usize, width: usize },
     /// A row's block mark is lower than its cells need.
     RowMarkBelowCells {
@@ -325,7 +326,7 @@ impl Oracles {
                 rows: rows.len(),
             });
         }
-        if cursor.x > width {
+        if width > 0 && cursor.x >= width {
             return Err(OracleFailure::CursorPastWidth { x: cursor.x, width });
         }
         let screen_start = rows.len().saturating_sub(buffer.terminal_height());

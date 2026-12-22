@@ -1039,6 +1039,12 @@ Carried in: 175.C10–C14 (194.4, 194.5), 104.C26 (cases 1 and 2: 194.4, 194.6),
   - **Approach:** add the operations with bounded counts, as the existing ops are.
   - **Verification:** `cargo test --lib` in `fuzz/`, `fuzz-replay`, a 300 s run.
   - **Scheduling:** this task, before 194.9's fuzz runs.
+  - **Status:** fixed (2026-12-22). Ten operations (HT, CHT, CBT, tab set, clear at cursor,
+    clear all, CUB with `?45` and `?1045` shadowed in the session, DECOM) appended as op tags
+    31–40, so tags 0–30 and the committed seeds keep their meaning (a corpus input relying on
+    `byte % 31` above 30 now decodes differently: coverage only). Two seeds. The cursor oracle
+    is now `x < width` (it allowed one column past the edge, the old encoding). 60 s smoke:
+    108,697 runs, cov 10374, no finding.
 
 ### Cross-lane notes (Task 194)
 

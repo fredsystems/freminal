@@ -32,6 +32,7 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("block_vs16_widens", "Text"),
     ("carriage_return", "CarriageReturn"),
     ("compact_idle", "CompactIdle"),
+    ("cursor_back_with_reverse_wrap", "CursorBack"),
     ("cursor_move", "CursorMove"),
     ("cursor_position", "CursorPosition"),
     ("decdwl_over_block", "LineWidth"),
@@ -56,6 +57,7 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("scroll_down", "ScrollDown"),
     ("scroll_region", "ScrollRegion"),
     ("scroll_up", "ScrollUp"),
+    ("tabs_and_tab_stops", "TabForward"),
     ("text", "Text"),
 ];
 
@@ -112,8 +114,8 @@ fn the_seeds_reach_every_operation_family() {
         let bytes = crate::corpus_files::read(&corpus_dir("seeds").join(name));
         seen.extend(decode_input(&bytes).ops.iter().map(family));
     }
-    // 29 families: `Block` is one of them whichever of its three tags makes it.
-    assert_eq!(seen.len(), 29, "{seen:?}");
+    // 39 families: `Block` is one of them whichever of its three tags makes it.
+    assert_eq!(seen.len(), 39, "{seen:?}");
 }
 
 #[test]
