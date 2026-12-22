@@ -5093,22 +5093,64 @@ reached; the blank-trim rule; the `build_snapshot` benchmark impact (`freminal-b
   `row_offsets` (including `window_extra_rows`), each the row's own `join`. `RowJoin` is
   already a named two-state domain enum in `freminal-buffer` and the snapshot already carries
   `freminal_buffer::row::LineWidth`, so no new type or crate edge is needed.
-- **R221.2 (task lead, at activation): off-window rows are resolved on the PTY side at
-  snapshot time.** The snapshot carries `wrapped_line_above: Option<LineEdge>` (the first
-  cell of the logical line the window's top row belongs to, when that line starts above the
-  window) and `wrapped_line_below: Option<LineEdge>` (its last cell, when the window's bottom
-  row's line continues below the window). `LineEdge { row: RowNumber, col: usize }` is a new
-  snapshot type in `freminal-terminal-emulator/src/snapshot.rs`. Both are `None` on the
-  alternate screen (no scrollback there, as kitty). Rejected: a request/reply round trip (a
+- **R221.2 (task lead, at activation; refined 2026-12-22 for R221.3 and R221.4): off-window
+  rows are resolved on the PTY thread at snapshot time, never by the GUI.** The snapshot
+  carries one `WrapEdges` value (`Copy`, in `freminal-terminal-emulator/src/snapshot.rs`) with
+  four fields, each `None` on the alternate screen (no scrollback there, as kitty) and
+  whenever the window's edge row is not joined to the row beyond it:
+  - `line_start_above: Option<RowNumber>` — the first row of the logical line that the
+    window's top row continues (walking `join` upward; the oldest retained row if the line's
+    head was evicted). The column is 0 by R221.3.
+  - `line_end_below: Option<LineEdge>` — the last non-blank cell of the rows below the window
+    that continue the window's bottom row's line; `None` when they are all blank (the end
+    then lies inside the window).
+  - `word_start_above: Option<LineEdge>` — the first cell of the run of word characters that
+    ends at the last flattened cell of the row directly above the window and continues
+    upward over wraps; `None` unless that cell is a word character.
+  - `word_end_below: Option<LineEdge>` — the last cell of the run of word characters that
+    starts at the first cell of the row directly below the window and continues downward
+    over wraps; `None` unless that cell is a word character.
+
+  `LineEdge { row: RowNumber, col: usize }` is the cell's first column for a start and its
+  last column (a wide glyph's right half) for an end. Rejected: a request/reply round trip (a
   click would wait a frame and the highlight would lag), and a symbolic "to line start"
   endpoint resolved at extraction (it would change `ExtractSelection`, PRIMARY and the
   highlight renderer, and the GUI still could not draw the off-window rows when scrolled to).
-- **R221.3 (maintainer, open): the blank-trim rule** — see "Questions for the maintainer
-  (Task 221)". 221.2 and 221.3 implement whichever is ruled; the edge columns in R221.2 follow
-  it.
-- **R221.4 (maintainer, open): word selection across a soft wrap** — see the questions.
+- **R221.3 (orchestrator, 2026-12-22): (a).** The selection starts at column 0 of the
+  logical line's first row (xterm: `button.c` `ComputeSelect` `Select_LINE` with
+  `cutToBeginningOfLine`, default `True` in `charproc.c`), so indentation is kept and a
+  copied indented line pastes correctly. It ends at the last non-blank cell of the line
+  (kitty: `screen.c` `screen_selection_range_for_line_`, blank = empty cell or space), and
+  the copy carries no trailing newline (kitty; freminal's current copy), so a paste into a
+  shell does not run the line. The walk follows kitty into scrollback in both directions
+  (`continue_line_upwards_scrollback`, `continue_line_downwards_offscreen`); xterm stops at
+  the top screen row only because of its own storage (`isPrevWrapped` requires `row > 0`).
+  Edge cases, each tested:
+  - **An all-blank logical line.** The orchestrator asked for the full width "as today",
+    but today a triple-click on an empty row selects `(0, 0)` (`line_boundaries`) and the
+    release collapses that to no selection (`finalize_selection_drag`: anchor equal to end);
+    a row holding written spaces selects column 0 to the last stored space. Following
+    today's empty-row behaviour, as ruled: a logical line with no non-blank cell selects
+    column 0 to column 0 of its first row, which collapses on release. The written-spaces
+    row changes from "selects the spaces" to the same collapse, which is what "last
+    non-blank cell" means; reported to the orchestrator.
+  - **A trailing wide glyph** ends the selection at its right half, and a wide glyph that
+    did not fit and wrapped leaves no stored cell behind (`wrapped_row_padding`), so the
+    line continues past that column (Task 203's whole-unit rule).
+- **R221.4 (orchestrator, 2026-12-22): yes, in this task (221.4).** A double-clicked word
+  continues over a soft wrap in both directions and into scrollback, with the 221.2 data;
+  the 203.C4 drag rule keeps the clicked word whole; a reflow test covers a word spanning
+  the wrap. A word continues over a wrap when the two rows are joined, the upper row's last
+  flattened cell and the lower row's first cell are both word characters (xterm
+  `Select_WORD` with `LineTstWrapped` / `isPrevWrapped`; kitty
+  `continue_word_upwards_scrollback` and its siblings).
+- **R221.5 (task lead, 2026-12-22): one word-character predicate, in `freminal-common`.**
+  The PTY thread must compute `word_start_above` / `word_end_below` with the same predicate
+  the GUI uses (`is_word_char` in `freminal/src/gui/view_state.rs`, a pure function of
+  `TChar`). It moves to `freminal-common` next to `TChar` and the GUI calls it there, so the
+  two sides cannot drift. No new dependency edge.
 
-### Questions for the maintainer (Task 221)
+### Questions for the maintainer (Task 221, ruled)
 
 - **R221.3 — Blank cells at the logical line's ends.** Options:
   - (a) xterm's start, kitty's end: start at column 0 of the first row (leading
@@ -5134,8 +5176,8 @@ reached; the blank-trim rule; the `build_snapshot` benchmark impact (`freminal-b
 
 ### Execution model (Task 221)
 
-Sequential, one implementer at a time, in `/home/fred/GitHub/freminal-221`. 221.2 waits for
-R221.3 only for its edge columns; 221.3 and 221.4 wait for the rulings.
+Sequential, one implementer at a time, in `/home/fred/GitHub/freminal-221` (R221.3 and
+R221.4 ruled 2026-12-22).
 
 ### Subtasks (Task 221)
 
@@ -5143,24 +5185,26 @@ R221.3 only for its edge columns; 221.3 and 221.4 wait for the rulings.
 
 Done at activation: the findings above.
 
-#### 221.2 — Publish the soft wrap in the snapshot (R221.1, R221.2)
+#### 221.2 — Publish the soft wrap in the snapshot (R221.1, R221.2, R221.5)
 
-Scope: `freminal-buffer/src/buffer/` (an O(1) `join` accessor by retained index if none
-fits, and the logical-line walk helpers, next to `visible_line_widths_extended` in
-`scroll.rs`, with tests), `freminal-terminal-emulator/src/snapshot.rs` (`row_joins`,
-`wrapped_line_above`, `wrapped_line_below`, `LineEdge`), `freminal-terminal-emulator/src/
-interface.rs` (`build_snapshot`), every `TerminalSnapshot` literal in tests and benches that
-needs the new fields, `freminal-terminal-emulator/benches/buffer_benches.rs` (the worst-case
-bench).
+Scope: `freminal-common/src/buffer_states/tchar.rs` (the word-character predicate, moved
+from the GUI with its tests), `freminal/src/gui/view_state.rs` (call it there; delete the
+local copy), `freminal-buffer/src/buffer/` (a new module for the logical-line and word walks
+over retained rows, with tests), `freminal-terminal-emulator/src/snapshot.rs` (`row_joins`,
+`wrap_edges: WrapEdges`, `LineEdge`), `freminal-terminal-emulator/src/interface.rs`
+(`build_snapshot`), every `TerminalSnapshot` literal in tests and benches that needs the new
+fields, `freminal-terminal-emulator/benches/buffer_benches.rs` (the worst-case bench).
 
-What: per R221.1 and R221.2, with the edge columns per R221.3. The walk reads `join` only
-and never decompresses; the trimmed column reads one row's cells.
+What: per R221.1, R221.2 and R221.5, with the columns per R221.3. The line walks read `join`
+only and never decompress; only the rows whose cells decide a column (the last non-blank
+cell, a word's run) are read.
 
 Tests: `row_joins` matches each window row's `join` with and without `window_extra_rows`;
-the edges for a line that starts in compressed scrollback above the window, for a line
-running below a scrolled-back viewport, for a line wholly inside the window (`None`), on the
-alternate screen (`None`), after eviction trims the line's first rows (the edge is the oldest
-retained row), and after ED 3.
+each edge for a line or word that starts in compressed scrollback above the window, for one
+running below a scrolled-back viewport, for one wholly inside the window (`None`), on the
+alternate screen (`None`), after eviction trims the line's first rows (the oldest retained
+row), and after ED 3; a blank continuation below the window (`line_end_below` is `None`); a
+word broken by a space at the wrap (`None`); a wide glyph that did not fit at the wrap.
 
 Verification: `cargo xtask test`; clippy `-D warnings`; the new bench compiles and runs.
 
@@ -5188,12 +5232,22 @@ the blank-trim cases ruled in R221.3.
 
 Verification: `cargo xtask test`; clippy `-D warnings`.
 
-#### 221.4 — Double-click words continue over a soft wrap (R221.4, if ruled (a))
+#### 221.4 — Double-click words continue over a soft wrap (R221.4)
 
-Scope: `freminal/src/gui/view_state.rs` (`word_boundaries` callers) or the new
-`logical_line.rs`, `input.rs` (count-2 press and the `Word` drag arm), tests.
+Scope: `freminal/src/gui/logical_line.rs` (the word extent across wraps),
+`freminal/src/gui/terminal/input.rs` (the count-2 press branch, `unit_drag_endpoints`'s
+`Word` arm and the unit-less fallback, tests).
 
-What and tests: decided by R221.4.
+What: a double-click selects the word extent continued over joined rows per R221.4, inside
+the window from `row_joins` and `visible_chars`, beyond it from `word_start_above` /
+`word_end_below`; the word drag snaps the moving edge to the pointer's continued word and
+keeps the clicked word whole (203.C4).
+
+Tests (handler-level, real headless emulator): a word split across a wrap selects whole from
+either half; a word continuing into scrollback above the window and below a scrolled-back
+viewport; a space at the wrap stops it; a wide glyph that did not fit; a drag back across the
+word restores it; a narrowing and a widening reflow that move the wrap keep the selection on
+the same word; the copied text is the word with no newline.
 
 #### 221.5 — Changelog fragment
 
