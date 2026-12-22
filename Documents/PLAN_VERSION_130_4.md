@@ -2921,8 +2921,8 @@ values (`freminal-site-data`).
 - The Settings window location of each option (tab and group), or that it has none.
 - The Home Manager and NixOS module equivalents of each option (`nix/home-manager-module.nix`,
   `nix/nixos-module.nix`).
-- A "since" version: the first nightly that carried a pre-release option, and the release for
-  one that has shipped.
+- A "since" version: the release that first carried the option. An option that has not shipped
+  yet declares the upcoming release, and the site shows it as unreleased (R209.3).
 - The `freminal-config-options` and `freminal-site-data` skills updated so a new option carries
   the new data from the start.
 
@@ -2930,7 +2930,8 @@ values (`freminal-site-data`).
 
 - Rendering the reference is website-repository work, outside this repository's scope.
 - Exported types stay separate from internal ones, and internal fields are never exported
-  (`freminal-site-data`); new fields bump the bundle's schema version.
+  (`freminal-site-data`). The new fields bump the bundle's schema version to 2, because the
+  website validates the bundle strictly and rejects any key it does not know (R209.1).
 
 **Open questions (decide at activation).**
 
@@ -2968,9 +2969,25 @@ Branch `task-209/website-config-reference`, cut from `main` at `e9b13402`.
   Nightlies are tagged `nightly-YYYYMMDD` only after the commit merges, so a pull request cannot
   name the first nightly that carries its option.
 - **Contradiction.** The durable decision above says new fields bump the schema version. The
-  `freminal-site-data` skill says adding a field is not breaking. R209.1 settles which applies.
+  `freminal-site-data` skill says adding a field is not breaking. R209.1 settled it: the version
+  bumps, and the skill's wording is 209.C1.
 
-**Rulings needed (orchestrator or maintainer).** Each lists options and the recommendation.
+**Ruled (orchestrator, 2026-12-22).**
+
+- **R209.1.** The shape below is accepted, and `schema_version` goes to **2**. The website's
+  schemas are `z.strictObject` and its sync accepts only `schema_version` 1, so an added field
+  breaks that consumer. The website lands first, accepting versions 1 and 2, and freminal's bump
+  follows. The skill's "adding a field is not breaking" wording is 209.C1.
+- **R209.2: (b).** `freminal-common` gains no egui or GUI dependency; only plain enums and
+  labels move. A test fails when a non-deprecated option has no table entry; an option with
+  no control is marked so deliberately.
+- **R209.3: (a).** A declared release version, backfilled from the tags. A new option declares
+  the workspace version without its pre-release suffix.
+- **R209.4: (a).** The module stays hand-written. The export parses its `inherit` lists and
+  fails on any shape it does not know. A test fails when a non-deprecated option is missing
+  from the module.
+
+**Rulings as they were put (options and recommendation).**
 
 - **R209.1 — Schema shape and version.** Recommended: per option, add three fields:
   - `settings`: a list of `{tab, group}`, empty when the option has no control. It is a list
@@ -3044,7 +3061,7 @@ to R209.4 are ruled.
     - New `Serialize`-only output types for `settings`, `home_manager` and `since` per option,
       and `home_manager` per section, filled field by field from the reference data.
     - A strict Home Manager parser.
-    - `SCHEMA_VERSION` per R209.1.
+    - `SCHEMA_VERSION` raised to 2 (R209.1).
   - Tests, against the real data:
     - Every exported option has exactly one reference row, and no row names a missing option.
     - Every non-deprecated option has a Home Manager path.
@@ -3053,15 +3070,41 @@ to R209.4 are ruled.
     - The output is deterministic.
     - No internal field reaches `config.json` (no source paths, no Rust identifiers).
   - Stop condition: tests, clippy and `site-data --out target/sd` are green.
-- **209.4 — Skills and durable documents (IMPLEMENTATION, docs only).**
-  - Scope: `.opencode/skills/freminal-config-options/SKILL.md`,
-    `.opencode/skills/freminal-site-data/SKILL.md` (the `config.json` row and a new-option
-    step) and the Task 19 section of `DESIGN_DECISIONS.md`.
-  - Contract: a new option carries its reference row from the start.
+- **209.4 — Durable documents (IMPLEMENTATION, docs only).**
+  - Scope: the Task 19 section of `DESIGN_DECISIONS.md`.
+  - Contract: record where the reference data lives, and why the schema version moved to 2.
+  - Skills are maintainer-owned (R209.1), so the skill updates this task's goal names are
+    209.C2, written as proposed text rather than edited here.
   - Stop condition: `cargo xtask lint-markdown` is green.
 
-**Changelog.** No freminal behaviour changes, so the PR takes `no-changelog`, unless a ruling
-adds user-visible behaviour.
+**Changelog.** No freminal behaviour changes, so the PR takes `no-changelog` (ruled).
+
+**Cleanup entries.**
+
+- **209.C1 — Skill wording on schema-version bumps.**
+  - Found at activation (R209.1).
+  - Impact: `freminal-site-data` says adding a field or file is not breaking, so needs no
+    `SCHEMA_VERSION` bump. The website validates with `z.strictObject` and accepts only the
+    versions it knows, so any added key breaks its build.
+  - Scope: the skill's "Adding a new exported kind" step 5 and its "When to stop and ask"
+    section.
+  - Approach: the skill should say that any shape change bumps the version, and that the
+    website lands first, accepting both versions.
+  - Verification: the maintainer reviews the skill edit.
+  - Status: skills are maintainer-owned. The orchestrator brings this to the maintainer, and
+    the edit is not made in this task.
+- **209.C2 — Skills do not yet name the reference data.**
+  - Found at activation: the task's goal includes updating the skills, which R209.1 says are
+    maintainer-owned.
+  - Impact: until the skills change, an agent adding an option learns the reference row only
+    from the failing test.
+  - Scope:
+    - `freminal-config-options`: a checklist step to add an `OptionReference` row with its
+      Settings location and `since`, and to keep the Home Manager `inherit` list.
+    - `freminal-site-data`: the new `config.json` fields in the table, and schema version 2.
+  - Approach: the task's final report gives the proposed text.
+  - Verification: the maintainer reviews it.
+  - Status: the orchestrator takes it to the maintainer with 209.C1.
 
 ---
 
