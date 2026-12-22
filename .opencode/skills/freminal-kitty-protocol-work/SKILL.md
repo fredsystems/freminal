@@ -79,6 +79,6 @@ These were built once in v0.13.0 so protocol tasks do not re-implement them:
 
 - The spec and kitty disagree and the task's decisions do not already settle it.
 - The change needs an architecture decision recorded as a gate in the stub (Task 137 keyboard
-  key identity, Task 105 winit drag and drop, Task 145 untagged OSC 133).
+  key identity, Task 105 winit drag and drop).
 - You are about to read a GPL implementation's source for anything beyond behaviour.
 - A capability would have to be advertised that the platform or config cannot deliver.

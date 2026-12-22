@@ -270,7 +270,8 @@ reverses a recorded design decision, so it waited on the maintainer.
 
 - **R145.1: foreign and untagged OSC 133 markers drive command blocks** in panes where
   freminal's own shell integration is not active. This reverses the `DESIGN_DECISIONS.md`
-  section "The `freminal=1; fid=<id>` marker convention".
+  section "The `freminal=1; fid=<id>` marker convention" (retitled "The OSC 133 marker
+  convention (`aid=freminal-<pid>`)" in 145.9).
   - freminal's scripts move to canonical OSC 133 carrying the semantic-prompts spec's `aid=`
     parameter. `aid`'s semantics are recalled, not yet re-read: verify them against the
     semantic-prompts spec at activation before relying on them.
@@ -291,8 +292,8 @@ reverses a recorded design decision, so it waited on the maintainer.
 
 **Activation checklist (what changes when this lands).**
 
-- Rewrite the `DESIGN_DECISIONS.md` section "The `freminal=1; fid=<id>` marker convention" to
-  the R145.1 rule. It is deliberately left unchanged until then.
+- Rewrite the `DESIGN_DECISIONS.md` section "The `freminal=1; fid=<id>` marker convention" (now
+  "The OSC 133 marker convention (`aid=freminal-<pid>`)") to the R145.1 rule. It is deliberately left unchanged until then.
 - The `freminal-shell-integration` skill: the `freminal=1;fid=` gate, the marker format, and
   the one-version acceptance of the old form.
 - The `docs/vt` OSC 133 entries (`docs/vt/sequences/osc/osc-133-*.toml`) and the
