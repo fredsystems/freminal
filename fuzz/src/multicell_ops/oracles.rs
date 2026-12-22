@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use freminal_buffer::{
-    buffer::Buffer,
+    buffer::{Buffer, MappedCell, ReflowRemap},
     cell::Cell,
     row::{LineWidth, Row, RowBlocks},
 };
@@ -110,6 +110,16 @@ pub enum OracleFailure {
     RowIndexRoundTrip { index: usize },
     /// The next row number is not the first number plus the retained rows.
     NextRowNumberWrong,
+    /// A row that an operation moved without editing holds other content at
+    /// the number the remap sends it to (or has no row there).
+    MovedRowContentChanged { old_number: u64 },
+    /// A scrollback row an operation leaves alone changed, or went missing
+    /// without having been evicted.
+    ScrollbackRowChanged { old_number: u64 },
+    /// The prompt marks after an operation are not the old marks translated
+    /// by the remap the operation recorded, or a surviving mark's row holds
+    /// other content than its old row did.
+    PromptMarksDiffer,
     /// The scrollback extent disagrees with the retained rows: it must start
     /// at the first row's number and end at the first visible row's number,
     /// and the alternate screen has none.
@@ -160,6 +170,53 @@ struct BlockSignature {
     geometry_bits: u32,
     text: TChar,
     column: usize,
+}
+
+/// What a retained row holds, as far as a whole-row move must preserve: its
+/// cells and its line width. `None` for an evicted row, which has no content.
+type RowContent = Option<(Vec<Cell>, LineWidth)>;
+
+/// Every retained row with its logical number and content, taken before an
+/// operation that moves rows without rewriting them.
+pub struct NumberedRows {
+    /// Index of the first screen row among the retained rows.
+    screen_start: usize,
+    rows: Vec<NumberedRow>,
+    /// The prompt marks of the active screen.
+    marks: Vec<RowNumber>,
+}
+
+/// A retained row as captured: its logical number, content and block mark.
+type NumberedRow = (RowNumber, RowContent, RowBlocks);
+
+impl NumberedRows {
+    /// How many retained rows were scrollback when the rows were captured.
+    #[must_use]
+    pub const fn scrollback_rows(&self) -> usize {
+        self.screen_start
+    }
+
+    /// The row numbered `number` and its index, `None` when it was not
+    /// captured.
+    fn row_numbered(&self, number: RowNumber) -> Option<(usize, &NumberedRow)> {
+        let first = self.rows.first()?.0;
+        let index = number.rows_after(first)?;
+        self.rows.get(index).map(|row| (index, row))
+    }
+}
+
+/// The prompt marks in the namespace of the active screen.
+fn active_marks(buffer: &Buffer) -> Vec<RowNumber> {
+    buffer
+        .prompt_rows()
+        .iter()
+        .copied()
+        .filter(|mark| mark.is_alternate() == buffer.is_alternate_screen())
+        .collect()
+}
+
+fn content_of(row: &Row) -> RowContent {
+    (!row.is_evicted()).then(|| (row.cells().to_vec(), row.line_width))
 }
 
 /// What a window row held at the last snapshot.
@@ -527,6 +584,151 @@ impl Oracles {
             .collect()
     }
 
+    /// Record every retained row under its logical number, before an operation
+    /// that moves rows.
+    #[must_use]
+    pub fn capture_numbered(buffer: &Buffer) -> NumberedRows {
+        let rows = buffer.rows();
+        NumberedRows {
+            screen_start: rows.len().saturating_sub(buffer.terminal_height()),
+            rows: rows
+                .iter()
+                .enumerate()
+                .map(|(index, row)| (buffer.row_number_at(index), content_of(row), row.blocks()))
+                .collect(),
+            marks: active_marks(buffer),
+        }
+    }
+
+    /// The differential oracle for row numbering: after an operation that
+    /// moves rows (scrolling, line insertion and deletion, unscroll, line
+    /// feeds and reverse index) the rows must be where the translation the
+    /// buffer recorded says they are, holding what they held.
+    ///
+    /// `before` was captured after the pending translation was drained, and
+    /// `remap` is what the operation recorded, `None` when it recorded none.
+    ///
+    /// With a translation, every row that has one maps to a row holding the
+    /// same content; a row the translation has no start for is exempt, since
+    /// the operation took it out (a line pushed off the bottom of the region
+    /// by an unscroll), and so is a row of a tall block, which the splice
+    /// erases whole when it cuts it. No other row is exempt as "edited",
+    /// because a splice moves rows by renumbering and leaves every old row's
+    /// content alone; the rows it adds are new and have no old number.
+    ///
+    /// Without one, rows are renumbered by nothing, so a scrollback row (the
+    /// operation edits only the screen, by rotating rows in place, which
+    /// changes what a screen row's number holds) must still hold its content
+    /// at its number unless eviction took it.
+    ///
+    /// # Errors
+    /// Returns the first old row whose content did not follow.
+    pub fn check_moved_rows(
+        before: &NumberedRows,
+        remap: Option<&ReflowRemap>,
+        buffer: &Buffer,
+    ) -> Result<(), OracleFailure> {
+        let rows = buffer.rows();
+        let first = buffer.row_number_at(0);
+        for (index, (number, content, blocks)) in before.rows.iter().enumerate() {
+            let Some(content) = content else { continue };
+            // A splice erases every tall block it cuts or removes rows of,
+            // all the block's rows included, and those are edited rows: a row
+            // that held part of a tall block is not expected to keep its
+            // content.
+            if *blocks == RowBlocks::Tall {
+                continue;
+            }
+            let in_scrollback = index < before.screen_start;
+            let target = match remap {
+                // A row the translation has no start for was taken out (a line
+                // an unscroll pushes off the bottom of the region, or one a
+                // scroll removes), so no row holds it any more.
+                Some(remap) if remap.map_start(*number).is_none() => continue,
+                Some(remap) => match remap.follow_cell(*number, 0) {
+                    MappedCell::At(new, _) => Some(new),
+                    MappedCell::Gone => continue,
+                },
+                None if in_scrollback => Some(*number),
+                None => continue,
+            };
+            let found = target
+                .and_then(|new| buffer.row_index_of(new))
+                .and_then(|at| content_of(&rows[at]));
+            if found.as_ref() == Some(content) {
+                continue;
+            }
+            // A row at the top of the store may have been evicted by the
+            // scrollback limit, which renumbers nothing.
+            if target.is_some_and(|new| new < first) {
+                continue;
+            }
+            return Err(if remap.is_some() {
+                OracleFailure::MovedRowContentChanged {
+                    old_number: number.get(),
+                }
+            } else {
+                OracleFailure::ScrollbackRowChanged {
+                    old_number: number.get(),
+                }
+            });
+        }
+        Self::check_moved_marks(before, remap, buffer, first)
+    }
+
+    /// The prompt marks follow the same translation as the rows: the marks
+    /// after the operation are exactly the old ones the translation keeps (at
+    /// their translated numbers, those below the new first row having been
+    /// evicted), and each sits on a row holding what its old row held, where
+    /// rows are expected to keep their content.
+    fn check_moved_marks(
+        before: &NumberedRows,
+        remap: Option<&ReflowRemap>,
+        buffer: &Buffer,
+        first: RowNumber,
+    ) -> Result<(), OracleFailure> {
+        let rows = buffer.rows();
+        let mut expected = Vec::new();
+        for old in &before.marks {
+            let new = match remap {
+                Some(remap) => match remap.map_start(*old) {
+                    Some(new) => new,
+                    None => continue,
+                },
+                None => *old,
+            };
+            if new < first {
+                continue;
+            }
+            expected.push(new);
+            let Some((index, (_, Some(content), blocks))) = before.row_numbered(*old) else {
+                continue;
+            };
+            let in_scrollback = index < before.screen_start;
+            if *blocks == RowBlocks::Tall || (remap.is_none() && !in_scrollback) {
+                continue;
+            }
+            let found = buffer
+                .row_index_of(new)
+                .and_then(|at| content_of(&rows[at]));
+            if found.as_ref() != Some(content) {
+                return Err(OracleFailure::PromptMarksDiffer);
+            }
+        }
+        // A mark below the first row is stale: the buffer's own contract is
+        // that such a number is no longer a row, so a consumer filters it with
+        // `row_index_of`, and the alternate screen shrinking leaves some.
+        let kept: Vec<RowNumber> = active_marks(buffer)
+            .into_iter()
+            .filter(|mark| *mark >= first)
+            .collect();
+        if expected == kept {
+            Ok(())
+        } else {
+            Err(OracleFailure::PromptMarksDiffer)
+        }
+    }
+
     /// Compaction only changes how rows are stored: every row holds exactly
     /// what it held before.
     ///
@@ -604,15 +806,10 @@ impl Oracles {
     }
 }
 
-/// The wide glyph rule for one row: every filler cell directly follows a head,
-/// and every head is directly followed by its filler, with no exception: a
-/// head that is the last stored cell fails too. What is drawn must match what
-/// is stored, so a head never stands without the filler that gives it its
-/// second column.
 /// The retained rows are numbered consecutively and the screen is the last
-/// `height` of them (or all of them, while there are fewer), which a splice of rows into the middle of the store (the
-/// scrollback save of a region at the top of the screen) must preserve by
-/// renumbering the rows below it.
+/// `height` of them (or all of them, while there are fewer), which a splice of
+/// rows into the middle of the store (the scrollback save of a region at the
+/// top of the screen) must preserve by renumbering the rows below it.
 fn check_row_numbering(buffer: &Buffer) -> Result<(), OracleFailure> {
     let rows = buffer.rows();
     let height = buffer.terminal_height();
@@ -651,6 +848,11 @@ fn check_row_numbering(buffer: &Buffer) -> Result<(), OracleFailure> {
     }
 }
 
+/// The wide glyph rule for one row: every filler cell directly follows a head,
+/// and every head is directly followed by its filler, with no exception: a
+/// head that is the last stored cell fails too. What is drawn must match what
+/// is stored, so a head never stands without the filler that gives it its
+/// second column.
 fn check_wide_glyphs(index: usize, row: &Row) -> Result<(), OracleFailure> {
     let cells = row.cells();
     for (col, cell) in cells.iter().enumerate() {

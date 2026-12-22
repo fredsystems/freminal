@@ -49,6 +49,22 @@ pub struct Session {
     oracles: Oracles,
 }
 
+/// Operations that move whole rows without rewriting them, which the
+/// differential row oracle follows. Text is left out: it writes into the rows
+/// it passes over, so which old rows it edits depends on the text.
+const fn moves_rows(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::LineFeed
+            | Op::ReverseIndex
+            | Op::ScrollUp(_)
+            | Op::ScrollDown(_)
+            | Op::Unscroll(_)
+            | Op::InsertLines(_)
+            | Op::DeleteLines(_)
+    )
+}
+
 impl Session {
     /// A buffer the size the header asks for.
     #[must_use]
@@ -83,7 +99,27 @@ impl Session {
             };
             let compacting = matches!(op, Op::CompactIdle(_));
             let before = compacting.then(|| Oracles::capture_rows(&self.buffer));
+            let numbered = moves_rows(op).then(|| {
+                // Drop what earlier operations recorded, so the translation
+                // read afterwards is this operation's alone.
+                let _ = self.buffer.take_reflow_remap();
+                Oracles::capture_numbered(&self.buffer)
+            });
             self.apply(op);
+            if let Some(numbered) = numbered {
+                let remap = self.buffer.take_reflow_remap();
+                // An unscroll that asks for more lines than the scrollback
+                // holds restores them all and then scrolls the screen down
+                // for the rest, which rewrites screen rows in place while the
+                // restore's translation is pending. Rows are then not
+                // expected to hold their content at the translated number.
+                let rotates_after_restore =
+                    matches!(op, Op::Unscroll(n) if *n > numbered.scrollback_rows());
+                if !rotates_after_restore {
+                    Oracles::check_moved_rows(&numbered, remap.as_ref(), &self.buffer)
+                        .map_err(fail)?;
+                }
+            }
             if let Some(before) = before {
                 Oracles::check_rows_unchanged(&before, &self.buffer).map_err(fail)?;
             }
@@ -183,6 +219,7 @@ impl Session {
             Op::ExtendedReverseWrap(mode) => self.xt_rev_wrap2 = *mode,
             Op::OriginMode(mode) => self.buffer.set_decom(*mode),
             Op::Unscroll(n) => self.buffer.unscroll_n(*n),
+            Op::PromptMark => self.buffer.mark_prompt_row(),
         }
     }
 
