@@ -579,13 +579,15 @@ fn il_and_dl_move_the_cells_but_not_the_placements() {
 // ----- no margins ------------------------------------------------------------------------
 
 #[test]
-fn su_on_a_full_screen_moves_a_touching_placement_up() {
+fn su_on_a_full_screen_keeps_a_touching_placement_on_its_text() {
     let mut buf = screen(10, 8);
     put(&mut buf, 1, (3, 0), 2, 2);
 
     buf.scroll_region_up_n(2);
 
-    assert_eq!(rect(&buf, 1), Some((1, 0, NO_CLIP)));
+    // The row numbers did not move; the window did.
+    assert_eq!(rect(&buf, 1), Some((3, 0, NO_CLIP)));
+    assert_eq!(buf.visible_window_start(0), 2);
 }
 
 #[test]
@@ -716,20 +718,24 @@ fn none_covers_scrollback(buf: &Buffer) -> bool {
 }
 
 #[test]
-fn full_screen_su_with_scrollback_removes_a_one_row_placement_on_the_top_line() {
+fn full_screen_su_with_scrollback_keeps_a_one_row_placement_on_the_top_line() {
     let mut buf = scrolled_screen();
     put(&mut buf, 1, (8, 0), 2, 1); // the top visible row
     put(&mut buf, 2, (10, 4), 2, 1); // a lower row
 
     buf.scroll_region_up_n(1);
 
-    assert!(rect(&buf, 1).is_none(), "the line it was on is discarded");
-    assert_eq!(rect(&buf, 2), Some((9, 4, NO_CLIP)));
-    assert!(none_covers_scrollback(&buf));
+    assert_eq!(
+        rect(&buf, 1),
+        Some((8, 0, NO_CLIP)),
+        "the line it was on is scrollback now and the placement stays on it"
+    );
+    assert_eq!(rect(&buf, 2), Some((10, 4, NO_CLIP)));
+    assert_eq!(buf.visible_window_start(0), 9);
 }
 
 #[test]
-fn full_screen_su_with_scrollback_clips_a_two_row_placement_on_the_top_line() {
+fn full_screen_su_with_scrollback_keeps_a_two_row_placement_on_the_top_line() {
     let mut buf = scrolled_screen();
     put(&mut buf, 1, (8, 0), 2, 2); // rows 8..=9
 
@@ -737,15 +743,14 @@ fn full_screen_su_with_scrollback_clips_a_two_row_placement_on_the_top_line() {
 
     assert_eq!(
         rect(&buf, 1),
-        Some((7, 0, RowClip { top: 1, bottom: 0 })),
-        "the row over the discarded line is cut, the other stays on screen"
+        Some((8, 0, NO_CLIP)),
+        "the first row is scrollback, the other is still on screen, neither is cut"
     );
-    assert!(none_covers_scrollback(&buf));
 
-    // A further scroll takes the rest.
+    // A further scroll takes the rest into the scrollback.
     buf.scroll_region_up_n(1);
-    assert!(rect(&buf, 1).is_none());
-    assert!(none_covers_scrollback(&buf));
+    assert_eq!(rect(&buf, 1), Some((8, 0, NO_CLIP)));
+    assert!(!none_covers_scrollback(&buf));
 }
 
 #[test]

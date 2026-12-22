@@ -321,19 +321,19 @@ impl Buffer {
             && !(self.scroll_region_left == 0 && self.scroll_region_right + 1 >= self.width)
     }
 
-    /// Whether a scroll at the bottom of the scroll region pushes the top row
-    /// into the scrollback: the primary screen, a region that is the whole
-    /// screen, and left/right margins that do not confine the scroll.
+    /// Whether a scroll at the bottom of the scroll region saves the top row
+    /// by pushing a new row at the end of the store: the region adjoins the
+    /// scrollback ([`Self::region_adjoins_scrollback`]) and also reaches the
+    /// last row, so nothing lies below it and the save is a plain push. A
+    /// region that stops short of the last row saves its top line too, but by
+    /// splicing a row in below the region ([`Self::splice_below_region`]).
     ///
     /// xterm `xtermScroll` (util.c) saves the line that scrolls off only on the
     /// `scroll_full_line` path (`left == 0 && right == max_col`); with narrower
     /// margins it calls `scrollInMargins`, which moves only the margin columns
     /// and saves nothing, whatever the top and bottom margins are.
     pub(in crate::buffer) fn bottom_scroll_feeds_scrollback(&self) -> bool {
-        self.kind == BufferType::Primary
-            && self.scroll_region_top == 0
-            && self.scroll_region_bottom + 1 >= self.height
-            && !self.declrmm_margins_are_partial()
+        self.region_adjoins_scrollback() && self.scroll_region_bottom + 1 >= self.height
     }
 
     /// Whether an autowrap at the bottom margin shifts whole rows up (the
@@ -376,12 +376,26 @@ impl Buffer {
     /// SU — Scroll the scroll region UP by `n` lines.
     /// Content moves up; blank lines appear at the bottom.
     /// If no scroll region is set, operates on the whole screen.
+    ///
+    /// On the primary screen, when the region adjoins the scrollback
+    /// ([`Self::region_adjoins_scrollback`]), the lines that scroll off the top
+    /// go into the scrollback whole (xterm `xtermScroll` saves them whenever
+    /// the top margin is the first row), and the rows below the region keep
+    /// their text and screen row. Otherwise the top lines are discarded.
     pub fn scroll_region_up_n(&mut self, n: usize) {
         let (t, b) = self.scroll_region_rows();
         debug_assert!(t <= b, "the scroll region is never inverted");
         // Region indices are inclusive, so region has (b - t + 1) rows.
         let region_size = b - t + 1;
         let clamped = n.min(region_size);
+        if self.region_adjoins_scrollback() {
+            // The window slides down over the region's top lines, which stay
+            // where they are and become scrollback.
+            self.splice_below_region(0, Some((clamped, RowJoin::NewLogicalLine)));
+            let _ = self.enforce_scrollback_limit(0);
+            self.debug_assert_invariants();
+            return;
+        }
         if clamped > 0 {
             self.erase_blocks_torn_by_scroll(t, b, IndexDirection::Up, clamped);
         }
@@ -433,15 +447,18 @@ impl Buffer {
     /// into or out of it as the band's height changes.
     ///
     /// The region must adjoin the scrollback ([`Self::region_adjoins_scrollback`]),
-    /// the caller must have made the window's rows exist
-    /// ([`Self::scroll_region_rows`]), and the rows the removal brings into
-    /// the window must already be decompressed.
+    /// the caller must have made the region's rows exist
+    /// ([`Self::scroll_region_rows`]) and the rows the removal brings into
+    /// the window must already be decompressed. Rows of the screen below the
+    /// region that do not exist yet are made here.
     ///
     /// The cursor's wrap state is not touched. Tall blocks the removed rows
     /// meet, or that a pure insertion would cut in two, are erased whole.
     /// The row numbers below the band change, so the change is recorded as a
     /// remap for every holder of a row number (marks, blocks, placements, and
-    /// through [`Self::take_reflow_remap`] the GUI's anchors).
+    /// through [`Self::take_reflow_remap`] the GUI's anchors). A pure append
+    /// (nothing removed, nothing below the band) renumbers nothing and records
+    /// no remap.
     pub(in crate::buffer) fn splice_below_region(
         &mut self,
         removed: usize,
@@ -451,6 +468,15 @@ impl Buffer {
             self.region_adjoins_scrollback(),
             "the splice is for a region that adjoins the scrollback"
         );
+        // A fresh buffer holds fewer rows than the screen is tall, and
+        // `scroll_region_rows` pads only down to the region's bottom. Rows
+        // below the region must exist, or inserting one there would not slide
+        // the window over the region's top lines. For a region that reaches
+        // the last row `scroll_region_rows` already made every row, so this
+        // costs one comparison.
+        while self.rows.len() < self.height {
+            self.push_row(RowOrigin::ScrollFill, RowJoin::NewLogicalLine);
+        }
         let window_start = self.visible_window_start(0);
         let region_end = window_start + self.scroll_region_bottom + 1;
         debug_assert!(
@@ -463,6 +489,9 @@ impl Buffer {
             return;
         }
         let at_idx = region_end - removed;
+        // Nothing below the band and nothing removed: the rows are appended,
+        // which renumbers no row, exactly as a line feed pushing a row.
+        let pure_append = removed == 0 && at_idx == self.rows.len();
 
         // Tall blocks first, while every row is still where it was. The
         // removed rows' blocks go whole, including their rows in the
@@ -518,7 +547,9 @@ impl Buffer {
         }
         self.merge_cache = None;
 
-        self.record_reflow_remap(ReflowRemap::splice(at, removed, inserted_count, old_end));
+        if !pure_append {
+            self.record_reflow_remap(ReflowRemap::splice(at, removed, inserted_count, old_end));
+        }
     }
 
     /// Unscroll: kitty's `CSI Ps + T`. Scroll the scroll region DOWN by `n`
@@ -1447,9 +1478,12 @@ mod blank_row_join_tests {
     fn scroll_up_leaves_the_row_below_the_exposed_blank_a_new_line() {
         let mut buf = wrapped_pair_below_region();
         buf.scroll_region_up_n(1);
+        // The region's top line went into the scrollback and a blank row took
+        // its place at the region's bottom, above the row below the region.
         assert_eq!(buf.rows()[3].join, RowJoin::NewLogicalLine);
+        assert_eq!(buf.rows()[4].join, RowJoin::NewLogicalLine);
         buf.set_size(20, 4, 0);
-        assert_eq!(texts(&buf), ["mid", "0123456789", "", "ABCDE"]);
+        assert_eq!(texts(&buf), ["top", "mid", "0123456789", "", "ABCDE"]);
     }
 
     #[test]

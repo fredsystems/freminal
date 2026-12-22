@@ -476,8 +476,8 @@ impl Buffer {
     }
 
     /// Scroll the region the block is in up by `missing` rows, as that many line
-    /// feeds at the bottom margin would (the rows that leave a full-screen
-    /// region go to the scrollback), and return the buffer index the block's
+    /// feeds at the bottom margin would (the rows that leave a primary-screen
+    /// region whose top margin is the first row go to the scrollback), and return the buffer index the block's
     /// top row, which was on `row_idx`, is on afterwards. The cursor column is
     /// kept.
     fn scroll_for_block(
@@ -980,14 +980,15 @@ impl Buffer {
 
     /// Erase the blocks a scroll of the rows `first..=last` by `count` lines
     /// would tear, before the scroll (SU, SD, LF, IND, RI, a wrap at the
-    /// bottom margin). A scroll up of the whole screen is left alone, and the
-    /// two ways it happens differ: on the primary screen LF, IND and a wrap at
-    /// the bottom push the top row into the scrollback, so a block that reaches
-    /// it is kept whole (its top rows in the scrollback, the rest on the
-    /// screen). SU drops the top row without keeping it, so a block that
-    /// reaches it keeps only its lower rows, as it does when scrollback
-    /// eviction removes its top row. The alternate screen has no scrollback, so
-    /// there LF drops the top row as SU does.
+    /// bottom margin). A scroll up of the whole screen is left alone: on the
+    /// primary screen the top row goes into the scrollback, so a block that
+    /// reaches it is kept whole (its top rows in the scrollback, the rest on
+    /// the screen). A primary-screen region that adjoins the scrollback saves
+    /// its top lines the same way without coming through here (they stay
+    /// where they are, and the rows below the region are spliced). Everywhere
+    /// else the top rows are dropped, and a block that reaches them keeps only
+    /// its lower rows, as it does when scrollback eviction removes its top
+    /// row; the alternate screen has no scrollback at all.
     #[inline]
     pub(in crate::buffer) fn erase_blocks_torn_by_scroll(
         &mut self,
@@ -1774,13 +1775,20 @@ mod tests {
     }
 
     #[test]
-    fn scroll_up_on_the_whole_screen_drops_the_top_row_and_keeps_only_the_lower_rows_of_a_block() {
+    fn scroll_up_on_the_whole_screen_keeps_a_block_whole_with_its_top_row_in_the_scrollback() {
         let mut buf = buffer_with_block_on_the_top_rows();
         buf.scroll_region_up_n(1);
-        let kept = geometries(&buf);
-        assert_eq!(kept.len(), 2, "only the lower row of the block is left");
-        assert!(kept.iter().all(|geometry| geometry.dy() == 1));
-        assert_eq!(buf.rows.len(), 4, "nothing went into the scrollback");
+        assert_eq!(geometries(&buf).len(), 4, "both rows of the block remain");
+        assert_eq!(buf.rows[0].blocks(), RowBlocks::Tall);
+        assert!(
+            buf.rows[0]
+                .cells()
+                .iter()
+                .filter_map(Cell::multicell)
+                .all(|geometry| geometry.dy() == 0),
+            "the top row went into the scrollback"
+        );
+        assert_eq!(buf.rows.len(), 5, "the top line went into the scrollback");
     }
 
     #[test]
