@@ -767,7 +767,7 @@ impl Buffer {
                 col,
                 n,
                 &tag,
-                (self.scroll_region_left, self.scroll_region_right + 1),
+                self.scroll_region_right + 1,
             );
         } else {
             self.rows[row].insert_spaces_at(col, n, &tag);
@@ -926,7 +926,10 @@ mod line_feed_row_reuse_tests {
 mod declrmm_wide_glyph_tests {
     //! ICH and DCH with left/right margins set keep wide glyphs whole.
 
-    use freminal_common::buffer_states::{modes::declrmm::Declrmm, tchar::TChar};
+    use freminal_common::{
+        buffer_states::{cursor::StateColors, modes::declrmm::Declrmm, tchar::TChar},
+        colors::TerminalColor,
+    };
 
     use crate::{
         buffer::Buffer,
@@ -967,23 +970,56 @@ mod declrmm_wide_glyph_tests {
     }
 
     #[test]
-    fn ich_on_a_continuation_with_margins_keeps_the_glyph_whole() {
+    fn ich_on_a_continuation_with_margins_blanks_the_glyph_and_inserts_at_the_cursor() {
         let mut buf = buffer_with_margins();
         buf.set_cursor_pos(Some(2), Some(0));
         buf.insert_spaces(1);
-        // The blank goes in before 中, which moves right with its filler.
+        // 中 is blanked on both its columns, the inserted blank is a third, and
+        // 文 moves exactly one column.
         assert_eq!(
             roles(&buf),
             [
                 CellRole::Narrow,
                 CellRole::Narrow,
-                CellRole::WideHead,
-                CellRole::WideContinuation,
+                CellRole::Narrow,
+                CellRole::Narrow,
                 CellRole::WideHead,
                 CellRole::WideContinuation,
                 CellRole::Narrow
             ]
         );
+    }
+
+    #[test]
+    fn ich_pushing_a_head_into_the_last_margin_column_blanks_it() {
+        // 中 on columns 3 and 4, the margins on columns 0 to 4: one blank in
+        // front of it pushes the head onto the last margin column and its
+        // filler off it.
+        let mut buf = Buffer::new(10, 3);
+        let text: Vec<TChar> = "abc中xy".chars().map(TChar::from).collect();
+        buf.insert_text(&text);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(1, 5);
+        buf.set_cursor_pos(Some(0), Some(0));
+        buf.insert_spaces(1);
+        assert!(roles(&buf).iter().all(|role| *role == CellRole::Narrow));
+    }
+
+    #[test]
+    fn ich_on_a_continuation_with_margins_blanks_with_the_erase_tag() {
+        let mut buf = buffer_with_margins();
+        buf.set_cursor_pos(Some(2), Some(0));
+        buf.current_tag.colors = StateColors::default().with_background_color(TerminalColor::Red);
+        buf.insert_spaces(1);
+        for col in 1..=3 {
+            let cell = &buf.rows()[0].cells()[col];
+            assert_eq!(roles(&buf)[col], CellRole::Narrow, "column {col}");
+            assert_eq!(
+                cell.tag().colors.background_color,
+                TerminalColor::Red,
+                "column {col}"
+            );
+        }
     }
 }
 

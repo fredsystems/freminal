@@ -1203,6 +1203,14 @@ erase mode within +0.8%.
 
 #### 207.6 — ICH at a glyph it cuts
 
+**Done (2026-12-21).** Both ICH paths share `blank_glyphs_cut_before_insert` (the glyph the
+cursor is inside and the limit straddler) and `blank_head_cut_off_at_limit` (a head the shift
+leaves in the last column); the blanks go in at the cursor column. The limited path no longer
+reads a left limit, so its parameter is removed. Three tests reversed, eleven new (two guards),
+reproducers `ich_on_wide_continuation` and `ich_pushes_wide_head_to_last_column`. 400-input
+count: **4** (only the margin-scroll class). Callgrind: `ich` +0.59%, `ich_m` +0.08%, `ich_w`
++1.16%.
+
 - **Scope:** `freminal-buffer/src/row.rs` (`insert_spaces_at`,
   `insert_spaces_at_with_right_limit`, the shared helpers `glyph_start_within_margin`,
   `blank_glyph_split_at` and `head_of_continuation`, tests),

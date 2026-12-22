@@ -224,3 +224,21 @@ fn the_wide_glyph_rule_holds_after_ech_starts_on_a_continuation() {
     );
     assert_eq!(result, Ok(()));
 }
+
+#[test]
+fn the_wide_glyph_rule_holds_after_ich_on_a_continuation() {
+    let result = run_checked_regression(
+        "ich_on_wide_continuation",
+        &["Text", "CursorPosition", "InsertChars"],
+    );
+    assert_eq!(result, Ok(()));
+}
+
+#[test]
+fn the_wide_glyph_rule_holds_after_ich_pushes_a_head_into_the_last_column() {
+    let result = run_checked_regression(
+        "ich_pushes_wide_head_to_last_column",
+        &["Text", "Text", "Text", "CursorPosition", "InsertChars"],
+    );
+    assert_eq!(result, Ok(()));
+}

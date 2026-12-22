@@ -5473,7 +5473,7 @@ mod image_tests {
         let (mut buf, id) = glyph_under_a_placement();
         buf.cursor.pos.x = 1;
         buf.insert_spaces(1);
-        assert!(!is_placed(&buf, id), "the glyph moves right whole");
+        assert!(!is_placed(&buf, id), "the glyph is blanked, head included");
     }
 
     #[test]
@@ -9115,6 +9115,59 @@ mod resize_and_insert_tests {
         assert!(buf.rows[0].resolve_cell(2).is_head());
         assert!(buf.rows[0].resolve_cell(3).is_continuation());
         assert_eq!(buf.cursor.pos.x, 4);
+    }
+
+    #[test]
+    fn insert_mode_wide_write_on_a_continuation_blanks_the_glyph_it_cuts() {
+        let mut buf = Buffer::new(8, 3);
+        buf.insert_clusters(&[narrow(b'a'), wide(TChar::from('中')), narrow(b'b')]);
+        assert_eq!(row_picture(&buf, 0, 4), "a#+b");
+        buf.set_cursor_pos(Some(2), Some(0));
+
+        insert_mode_write(&mut buf, wide(TChar::from('文')));
+
+        // 中 is blanked on both columns, two columns open at the cursor for 文,
+        // and b moves exactly two columns.
+        assert_eq!(row_picture(&buf, 0, 6), "a.#+.b");
+        assert_eq!(buf.rows[0].resolve_cell(1).tchar(), &TChar::Space);
+    }
+
+    #[test]
+    fn insert_mode_write_pushing_a_head_into_the_last_column_blanks_it() {
+        let mut buf = Buffer::new(8, 3);
+        let mut clusters: Vec<Cluster> = b"abcdef".iter().map(|&byte| narrow(byte)).collect();
+        clusters.push(wide(TChar::from('中')));
+        buf.insert_clusters(&clusters);
+        assert_eq!(row_picture(&buf, 0, 8), "abcdef#+");
+        buf.set_cursor_pos(Some(0), Some(0));
+
+        insert_mode_write(&mut buf, narrow(b'x'));
+
+        // The head would sit in the last column with its continuation off the
+        // row.
+        assert_eq!(row_picture(&buf, 0, 8), "xabcdef.");
+    }
+
+    #[test]
+    fn insert_mode_block_pushing_a_head_into_the_last_column_blanks_it() {
+        let mut buf = Buffer::new(8, 3);
+        let mut clusters: Vec<Cluster> = b"abcdef".iter().map(|&byte| narrow(byte)).collect();
+        clusters.push(wide(TChar::from('中')));
+        buf.insert_clusters(&clusters);
+        buf.set_cursor_pos(Some(0), Some(0));
+
+        let block = MulticellBlock {
+            text: TChar::Ascii(b'm'),
+            width: 1,
+            source: WidthSource::Explicit,
+        };
+        buf.insert_multicells(
+            freminal_common::buffer_states::text_sizing::TextSizing::default(),
+            &[block],
+            freminal_common::buffer_states::modes::irm::Irm::Insert,
+        );
+
+        assert_eq!(row_picture(&buf, 0, 8), "mabcdef.");
     }
 
     #[test]
