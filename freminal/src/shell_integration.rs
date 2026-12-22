@@ -34,7 +34,7 @@ use std::path::Path;
 /// (e.g. payload format, marker semantics) so downstream tooling can
 /// detect mismatched on-disk copies.
 #[cfg(test)]
-const FREMINAL_SHELL_INTEGRATION_VERSION: u32 = 5;
+const FREMINAL_SHELL_INTEGRATION_VERSION: u32 = 6;
 
 /// The bundled bash init script (loaded via `ENV=`).
 pub const FREMINAL_BASH_INIT: &str =
@@ -141,6 +141,10 @@ pub fn sync_to_disk(dir: &Path) -> InstallResult {
 
     result
 }
+
+#[cfg(test)]
+#[cfg(unix)]
+mod marker_tests;
 
 #[cfg(test)]
 #[cfg(unix)]

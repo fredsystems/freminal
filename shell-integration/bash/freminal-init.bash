@@ -1,4 +1,4 @@
-# freminal-shell-integration v5
+# freminal-shell-integration v6
 # shellcheck shell=bash
 #
 # Freminal bash integration — loaded automatically when Freminal spawns bash.
@@ -11,8 +11,9 @@
 #
 # Emits OSC 133 (FinalTerm/FTCS) prompt + command markers and OSC 7 cwd
 # updates so Freminal can render command blocks, exit-status gutters, and
-# command-aware navigation.  Every emitted marker carries
-# `freminal=1;fid=$$-<N>` where N is a per-prompt counter.
+# command-aware navigation.  The markers are canonical OSC 133 and each one
+# carries the option `aid=freminal-<pid>` (`<pid>` is this shell's `$$`),
+# which is how Freminal recognises them as its own.
 #
 # This file is overwritten on every freminal launch — do NOT edit it.
 # To opt out of shell-integration injection, set
@@ -28,11 +29,18 @@ set +o posix
 # spawn (when [shell_integration] set_term_program = true, which is the
 # default).  If this script is ever sourced under a different terminal
 # (ghostty, wezterm, kitty, iTerm, etc.) — for example because a user
-# manually sourced the persisted copy in ~/.local/share/freminal — we must
+# manually sourced a copy from the shell-integration directory — we must
 # not install hooks or emit OSC 133 sequences, since those terminals'
 # parsers may treat unrecognised tokens as errors.  Under normal use this
 # file is only sourced by freminal's own bash spawn (via `bash --posix`
 # + `ENV=`), so this guard is purely defensive.
+#
+# Freminal syncs the scripts to the shell-integration directory it resolves at
+# startup: `$FREMINAL_RESOURCES_DIR/shell-integration` if set, else a packaged
+# `<XDG_DATA_DIRS entry>/freminal/shell-integration`, else the per-user default
+# (`$XDG_CONFIG_HOME/freminal/shell-integration`, normally
+# `~/.config/freminal/shell-integration`, on Linux and the BSDs;
+# `~/Library/Application Support/Freminal/shell-integration` on macOS).
 if [ "${TERM_PROGRAM:-}" != "freminal" ]; then
 	# `return` works when this file is sourced (the normal path) and fails
 	# (silenced via redirect) if it was ever exec'd directly; `exit` is the
@@ -73,6 +81,23 @@ if [ -n "${__FREMINAL_SHELL_INTEGRATION_LOADED:-}" ]; then
 	return 0 2>/dev/null || true
 fi
 __FREMINAL_SHELL_INTEGRATION_LOADED=1
+
+# The identity every marker carries.  A subshell's `$$` is its parent's, which
+# is what we want: the aid names the shell session, not the subshell.
+__FREMINAL_AID="freminal-$$"
+
+# The prompt-start and prompt-end markers as they are stored in PS1: the
+# literal characters `\[`, `\033`, `\007`, `\]` that bash interprets when it
+# draws the prompt.  They are built once here and embedded in PS1 (a `$(...)`
+# in PS1 would fork on every prompt).
+__FREMINAL_MARK_A='\[\033]133;A;aid='"${__FREMINAL_AID}"'\007\]'
+__FREMINAL_MARK_B='\[\033]133;B;aid='"${__FREMINAL_AID}"'\007\]'
+
+# Print the prompt-start marker.  For a caller that has to announce a prompt
+# start outside the PS1 wrap.
+__freminal_mark_prompt_start() {
+	printf '\033]133;A;aid=%s\007' "${__FREMINAL_AID}"
+}
 
 # ── OSC 1338 HISTFILE report ────────────────────────────────────
 # Report the shell-evaluated $HISTFILE so freminal can seed the Quick
@@ -207,32 +232,6 @@ if [[ ",${FREMINAL_SHELL_FEATURES:-}," == *",sudo,"* && -n "${TERMINFO:-}" ]]; t
 	}
 fi
 
-# Per-command counter used to give each command lifecycle a unique `fid`
-# (A→B→C→D all share one fid; the next command gets a fresh one).
-#
-# Why split into `next` + a stored payload, rather than echoing from a
-# function?  The natural `$(__freminal_fid_payload)` invocation runs in a
-# subshell and cannot mutate parent state — so the counter would reset to
-# 0 on every call.  Instead, the parent shell calls `__freminal_fid_next`
-# as a plain command (no subshell) to roll the counter forward at command
-# boundaries, and any consumer reads `${__FREMINAL_FID_PAYLOAD}` directly.
-#
-# The fid identifies a *command lifecycle*, not an individual marker
-# emission.  All four FTCS markers for the same command (A from PS1
-# start, B from PS1 end, C from the DEBUG trap, D from the next
-# PROMPT_COMMAND) carry the same fid; the buffer keys the start/output/end
-# rows on that fid to stitch the block back together.  Nested or
-# concurrent shells get unique fids via the `$$` prefix (different PIDs).
-__FREMINAL_FID_COUNTER=0
-__FREMINAL_FID_PAYLOAD="freminal=1;fid=$$-0"
-
-# Roll the counter forward and refresh __FREMINAL_FID_PAYLOAD.  Must be
-# called as a plain command (not inside `$(…)`) so the assignments stick.
-__freminal_fid_next() {
-	__FREMINAL_FID_COUNTER=$((__FREMINAL_FID_COUNTER + 1))
-	__FREMINAL_FID_PAYLOAD="freminal=1;fid=$$-${__FREMINAL_FID_COUNTER}"
-}
-
 # ── PROMPT_COMMAND hook (D marker + OSC 7 cwd + PS1 re-wrap for A and B) ─────
 # Runs just before bash draws the next prompt.  We capture $? at the very
 # top because any subsequent command would overwrite it.
@@ -246,14 +245,9 @@ __freminal_fid_next() {
 __freminal_prompt_command() {
 	local __freminal_exit=$?
 
-	# D marker closes the *previous* command, so it uses the current
-	# (about-to-be-replaced) fid payload.
-	printf '\033]133;D;%s;%s\007' "${__freminal_exit}" "${__FREMINAL_FID_PAYLOAD}"
-
-	# Roll the fid forward for the upcoming command lifecycle.  The new
-	# fid is shared by A (prompt start), B (prompt end), C (DEBUG trap
-	# when the user runs a command), and the next prompt_command's D.
-	__freminal_fid_next
+	# D marker closes the previous command.  Freminal pairs it with the
+	# command's A by the aid.
+	printf '\033]133;D;%s;aid=%s\007' "${__freminal_exit}" "${__FREMINAL_AID}"
 
 	# Allow the DEBUG trap to emit exactly one C for the upcoming command.
 	__FREMINAL_C_EMITTED=0
@@ -265,12 +259,8 @@ __freminal_prompt_command() {
 
 	# Re-wrap PS1.  Strip any prior wrap first to avoid stacking.
 	# `\[...\]` tells readline these sequences are zero-width.
-	# `${__FREMINAL_FID_PAYLOAD}` is re-expanded by bash at every prompt
-	# redraw (promptvars shopt is on by default), picking up the value
-	# set just above (and any subsequent rolls — but no further rolls
-	# happen until the next prompt_command).
 	__freminal_strip_ps1_wrap
-	PS1='\[\033]133;A;${__FREMINAL_FID_PAYLOAD}\007\]'"${PS1}"'\[\033]133;B;${__FREMINAL_FID_PAYLOAD}\007\]'
+	PS1="${__FREMINAL_MARK_A}${PS1}${__FREMINAL_MARK_B}"
 
 	__freminal_rearm_prompt_command
 
@@ -286,28 +276,22 @@ __freminal_prompt_command() {
 #
 # PS1 stores the markers as a literal string containing the four-character
 # sequences `\[`, `\033`, `\007`, `\]` (bash does NOT mutate PS1 — those
-# escapes are only interpreted at draw time by readline / promptvars).  We
-# therefore need to match those literal characters as a glob pattern in
-# `${var//pat/repl}`.
+# escapes are only interpreted at draw time by readline / promptvars).  The
+# patterns are quoted so every character, including `[` and `]`, matches
+# literally; only the exact marker text is removed, never the user's own text.
 #
-# Glob escaping:
-#   `\\` matches a single literal `\`
-#   `\[` matches a single literal `[`
-#   `\]` matches a single literal `]`
-# So the pair of characters `\[` in PS1 is matched by the four-char glob
-# `\\\[` (literal-backslash + literal-`[`).
+# A wrap in the earlier payload form (`freminal=1;fid=...`, stored with a
+# literal `${__FREMINAL_FID_PAYLOAD}` reference) is stripped too, so a shell
+# that re-sources this file after an upgrade does not keep the old wrap.
 __freminal_strip_ps1_wrap() {
-	# Single quotes are required: `${__FREMINAL_FID_PAYLOAD}` must be stored
-	# as a literal pattern (it appears verbatim in PS1, since PS1 is itself
-	# stored with the unexpanded `${…}` reference — bash only expands it at
-	# prompt-draw time via promptvars).  Double quotes would interpolate the
-	# variable here and break the match.
 	# shellcheck disable=SC2016
-	local marker_a='\\\[\\033]133;A;${__FREMINAL_FID_PAYLOAD}\\007\\\]'
+	local old_a='\[\033]133;A;${__FREMINAL_FID_PAYLOAD}\007\]'
 	# shellcheck disable=SC2016
-	local marker_b='\\\[\\033]133;B;${__FREMINAL_FID_PAYLOAD}\\007\\\]'
-	PS1="${PS1//${marker_a}/}"
-	PS1="${PS1//${marker_b}/}"
+	local old_b='\[\033]133;B;${__FREMINAL_FID_PAYLOAD}\007\]'
+	PS1="${PS1//"${__FREMINAL_MARK_A}"/}"
+	PS1="${PS1//"${__FREMINAL_MARK_B}"/}"
+	PS1="${PS1//"${old_a}"/}"
+	PS1="${PS1//"${old_b}"/}"
 }
 
 # If PROMPT_COMMAND is an array (bash 5.1+), move our entry to the end.
@@ -336,9 +320,8 @@ else
 fi
 
 # ── C marker (command execution start) ───────────────────────────────────────
-# C must fire once, just before the user's command runs, carrying the fid
-# established at the most recent PROMPT_COMMAND (the same fid embedded in the
-# A/B markers of the prompt the user just submitted).  freminal computes the
+# C must fire once, just before the user's command runs, carrying the same aid
+# as the A/B markers of the prompt the user just submitted.  freminal computes the
 # command's duration from C->D, so a missing C makes the duration fall back
 # to the prompt-start time (A->D) — which over-reports by however long the
 # user sat at the prompt.
@@ -359,7 +342,7 @@ fi
 # any framework's install each cycle and composes our handler in front of
 # whatever DEBUG trap currently exists.
 __freminal_emit_c() {
-	printf '\033]133;C;%s\007' "${__FREMINAL_FID_PAYLOAD}"
+	printf '\033]133;C;aid=%s\007' "${__FREMINAL_AID}"
 }
 
 # The DEBUG trap fires before every simple command, so it needs guards:
