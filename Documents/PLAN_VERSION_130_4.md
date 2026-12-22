@@ -817,6 +817,11 @@ Prohibitions: no other `portable-pty` change, no `#[allow]`, no `unsafe`.
 
 Stop: report and await review.
 
+Done (2026-12-21). `portable-pty` is now 0.11.0, with `vendored.md` item 30. The test
+`the_reader_descriptor_polls_readable_when_the_slave_writes` fails when `as_fd` returns `None`.
+`nix build .#freminal` passes. The sandbox runs the tests of the package's own crates, and
+`portable-pty`'s tests run under `cargo xtask test`.
+
 #### 199.3 — `ChildTeardown::hang_up` closes the line before it signals
 
 Scope: `freminal-terminal-emulator/src/io/pane_teardown.rs`,
