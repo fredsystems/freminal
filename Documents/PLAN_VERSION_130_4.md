@@ -139,7 +139,7 @@ Why each lane is ordered as it is:
 | 218 | Shell Tests Isolated From the Host's /etc | v0.13.4   | S     | Complete    | 145; Lane F, after 217             |
 | 219 | Bash Reads the System Startup Files       | v0.13.4   | M     | Stub        | 218; Lane E, after 181             |
 | 220 | Line-Size Controls With L/R Margins       | v0.13.4   | M     | Stub        | 194; Lane A after 193              |
-| 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | Stub        | 203; Lane D, after 203             |
+| 221 | Triple-Click Selects the Logical Line     | v0.13.4   | M     | In progress | 203; Lane D, after 203             |
 
 ---
 
@@ -4989,7 +4989,7 @@ Decomposed at activation.
 
 ---
 
-## Task 221 — Triple-Click Selects the Logical Line (stub, v0.13.4)
+## Task 221 — Triple-Click Selects the Logical Line (v0.13.4; activated 2026-12-22)
 
 **Goal.** A triple-click selects the whole logical line: every row joined to the clicked one
 by a soft wrap, above and below, including rows in scrollback and below the viewport, as
@@ -5020,6 +5020,195 @@ variants) both extend over soft-wrapped rows.
 
 **Decide at activation.** The enum's name and where it lives; how off-window rows are
 reached; the blank-trim rule; the `build_snapshot` benchmark impact (`freminal-bench-table`).
+
+### Task 221 — activation findings (2026-12-22, against `42a40761`)
+
+- **The buffer already records the soft wrap, for every row.** `Row::join`
+  (`freminal-buffer/src/row.rs`, `RowJoin::ContinueLogicalLine` / `NewLogicalLine`) is the
+  authoritative flag: reflow groups rows on it alone (`resize_and_alt.rs`), and
+  `extract_text`, URL grouping and the wrap walk read it. `Row::origin` is copied alongside and
+  is not consulted. A compacted or LZ4-compressed scrollback row keeps `join` on its
+  placeholder `Row`, so reading it is O(1) with no decompression (`row.rs`, the
+  `evicted_to_block` doc; `flatten.rs`).
+- **Copying already treats a soft wrap as one line.** `Buffer::extract_text`
+  (`flatten.rs`) emits no `\n` between rows joined by `ContinueLogicalLine`, pads a wrapping
+  row to its wrap column, and trims trailing blanks only at a hard line end or the range end.
+  So once the selection's endpoints span the logical line, the copied text is already right;
+  the work is the extent, not the extraction.
+- **The GUI cannot see the wrap.** `TerminalSnapshot` publishes no per-row join; it has
+  `row_offsets`, `row_epochs` and `visible_line_widths` per window row. A per-row vector
+  built like `visible_line_widths_extended` (`scroll.rs`) is the natural model.
+- **Rows outside the flattened window are reachable only through the emulator.** The window
+  is `visible_window_bounds` (including `window_extra_rows`); rows above it and rows below a
+  scrolled-back viewport are not flattened. The selection stores `LogicalCell`s (stable
+  `RowNumber`s) and extraction resolves them on the PTY side, so an endpoint off the window is
+  already legal; only its position has to be published.
+- **A join-only change does not bump a row's epoch** (`row_renders_identically` ignores
+  `join`), so a published join vector cannot ride the clean-path `Arc` reuse keyed on epochs;
+  it is rebuilt per snapshot, as `visible_line_widths` is.
+- **Reflow.** A logical line's first cell and last cell map to the same line's first and last
+  cell under `ReflowRemap::follow_cell`, so the existing `follow_reflow` translation of
+  `SelectionState` (endpoints and `unit`) keeps a line selection whole. Tests pin it.
+- **Reference behaviour (from the sources, fetched 2026-12-22).**
+  - xterm (`button.c`, `ComputeSelect` `case Select_LINE`, `trimLastLine`; defaults in
+    `charproc.c`): the end walks down while `LineTstWrapped`; with `cutToBeginningOfLine`
+    (default `True`) the start is column 0 and walks up while `isPrevWrapped`;
+    `trimLastLine` with `cutNewline` (default `True`) puts the end at column 0 of the next
+    row, so the copy carries the line's newline; without it the end is `LastTextCol + 1`
+    (after the last drawn cell). `isPrevWrapped` requires `row > 0`, so xterm's upward walk
+    stops at the top screen row and does not enter scrollback; R203.3 already ruled that
+    freminal follows kitty here.
+  - kitty (`screen.c`, `screen_selection_range_for_line_`, `continue_line_upwards`,
+    `continue_line_downwards`, `continue_line_upwards_scrollback`,
+    `continue_line_downwards_offscreen`, the `EXTEND_LINE` arm of `screen_update_selection`):
+    the start is the first non-blank cell of the line's first row and the end the last
+    non-blank cell of its last row (a blank is an empty cell or a space); the line extends
+    over continued rows, into scrollback above and below the viewport, on the main screen
+    only. A blank row gives `0..0`. While extending, a pointer left of the top row's first
+    text re-includes that row's leading whitespace.
+  - **They disagree on leading blanks** (xterm keeps them, kitty drops them) **and on the
+    newline** (xterm's default copies it, kitty's does not). They agree on the wrapped
+    extent within the screen. This is R221.3, for the maintainer.
+- **Word selection across a wrap is the same gap.** Both references extend a double-click word
+  over a soft wrap (xterm `Select_WORD` with `isPrevWrapped` / `LineTstWrapped`; kitty
+  `continue_word_upwards_scrollback` and its siblings). freminal's `word_boundaries` stops at
+  the row edge. Outside the stub's scope; R221.4.
+- **Performance.** `build_snapshot` gains a per-window-row join vector (O(window rows), like
+  `visible_line_widths`) and, only when the window's top or bottom row belongs to a line that
+  crosses the window edge, a walk over `join` flags to that line's end (O(rows of that line),
+  no decompression), plus one row's cells for the trimmed column. Gate:
+  `freminal-terminal-emulator/benches/buffer_benches.rs` `build_snapshot_80x24_dirty`,
+  `build_snapshot_80x24_clean`, `build_snapshot_80x24_partial_dirty`,
+  `bench_build_snapshot_with_scrollback`, and a new worst-case ID (a window inside one long
+  wrapped line at full scrollback) added in 221.2. The maintainer runs callgrind against
+  `main`.
+- **Fuzzing.** Mouse clicks are the user's input; the snapshot additions are derived from
+  buffer state the fuzz targets already drive. No target change; the `terminal_state` target
+  builds snapshots, so a panic in the new walk would surface there.
+
+### Rulings (Task 221)
+
+- **R221.1 (task lead, at activation): the snapshot publishes the wrap, reusing `RowJoin`.**
+  `TerminalSnapshot::row_joins: Arc<[RowJoin]>`, one entry per window row parallel to
+  `row_offsets` (including `window_extra_rows`), each the row's own `join`. `RowJoin` is
+  already a named two-state domain enum in `freminal-buffer` and the snapshot already carries
+  `freminal_buffer::row::LineWidth`, so no new type or crate edge is needed.
+- **R221.2 (task lead, at activation): off-window rows are resolved on the PTY side at
+  snapshot time.** The snapshot carries `wrapped_line_above: Option<LineEdge>` (the first
+  cell of the logical line the window's top row belongs to, when that line starts above the
+  window) and `wrapped_line_below: Option<LineEdge>` (its last cell, when the window's bottom
+  row's line continues below the window). `LineEdge { row: RowNumber, col: usize }` is a new
+  snapshot type in `freminal-terminal-emulator/src/snapshot.rs`. Both are `None` on the
+  alternate screen (no scrollback there, as kitty). Rejected: a request/reply round trip (a
+  click would wait a frame and the highlight would lag), and a symbolic "to line start"
+  endpoint resolved at extraction (it would change `ExtractSelection`, PRIMARY and the
+  highlight renderer, and the GUI still could not draw the off-window rows when scrolled to).
+- **R221.3 (maintainer, open): the blank-trim rule** — see "Questions for the maintainer
+  (Task 221)". 221.2 and 221.3 implement whichever is ruled; the edge columns in R221.2 follow
+  it.
+- **R221.4 (maintainer, open): word selection across a soft wrap** — see the questions.
+
+### Questions for the maintainer (Task 221)
+
+- **R221.3 — Blank cells at the logical line's ends.** Options:
+  - (a) xterm's start, kitty's end: start at column 0 of the first row (leading
+    indentation kept), end at the last non-blank cell of the last row, no newline in the
+    copy. Today's start rule, today's copy (the extraction already trims), and the highlight
+    stops at the text instead of at a written trailing space.
+  - (b) kitty: first non-blank cell of the first row to the last non-blank cell of the last
+    row. Indentation is dropped from the copy.
+  - (c) xterm defaults: column 0 to column 0 of the next row, so the copy ends with the
+    line's newline.
+
+  Recommendation: (a). Keeping leading blanks preserves indentation when a user copies a
+  line of indented code or output, which is the common reason to triple-click; xterm
+  agrees. Dropping the newline keeps freminal's current copy, kitty agrees, and it keeps a
+  triple-click paste into a shell from executing the line. The blank row stays `0..0`.
+- **R221.4 — Does a double-click word also continue over a soft wrap?** Options: (a) yes, in
+  this task: `word_boundaries` continues into the previous or next row when the word touches
+  the row edge and the rows are joined, using the same `row_joins` and edge data (a word
+  longer than the window is bounded by the edge data the same way); (b) no; record it as a
+  cleanup entry and schedule it to a new task (needs a number from the maintainer).
+  Recommendation: (a). It is the same gap, both references do it, and the snapshot data
+  221.2 adds is all it needs; it is one more subtask (221.4).
+
+### Execution model (Task 221)
+
+Sequential, one implementer at a time, in `/home/fred/GitHub/freminal-221`. 221.2 waits for
+R221.3 only for its edge columns; 221.3 and 221.4 wait for the rulings.
+
+### Subtasks (Task 221)
+
+#### 221.1 — Audit (READ-ONLY)
+
+Done at activation: the findings above.
+
+#### 221.2 — Publish the soft wrap in the snapshot (R221.1, R221.2)
+
+Scope: `freminal-buffer/src/buffer/` (an O(1) `join` accessor by retained index if none
+fits, and the logical-line walk helpers, next to `visible_line_widths_extended` in
+`scroll.rs`, with tests), `freminal-terminal-emulator/src/snapshot.rs` (`row_joins`,
+`wrapped_line_above`, `wrapped_line_below`, `LineEdge`), `freminal-terminal-emulator/src/
+interface.rs` (`build_snapshot`), every `TerminalSnapshot` literal in tests and benches that
+needs the new fields, `freminal-terminal-emulator/benches/buffer_benches.rs` (the worst-case
+bench).
+
+What: per R221.1 and R221.2, with the edge columns per R221.3. The walk reads `join` only
+and never decompresses; the trimmed column reads one row's cells.
+
+Tests: `row_joins` matches each window row's `join` with and without `window_extra_rows`;
+the edges for a line that starts in compressed scrollback above the window, for a line
+running below a scrolled-back viewport, for a line wholly inside the window (`None`), on the
+alternate screen (`None`), after eviction trims the line's first rows (the edge is the oldest
+retained row), and after ED 3.
+
+Verification: `cargo xtask test`; clippy `-D warnings`; the new bench compiles and runs.
+
+#### 221.3 — Triple-click and its drag select the logical line (R203.3, R221.3, 203.C4)
+
+Scope: a new module `freminal/src/gui/logical_line.rs` (the logical-line extent of a snapshot
+row from `row_joins`, `visible_chars` and the edges, returning `(LogicalCell, LogicalCell)`),
+`freminal/src/gui/terminal/input.rs` (the count-3 press branch, `unit_drag_endpoints`'s
+`Line` arm and the drag arm's unit-less fallback, tests), `freminal/src/gui/mod.rs` (module
+declaration).
+
+What: the press selects the extent of the clicked row's logical line and records it as the
+`SelectionUnit`; a line drag snaps the moving edge to the pointer row's logical line, keeping
+the unit whole. Reverse `a_triple_click_on_a_wrapped_row_selects_only_that_row` into
+`a_triple_click_on_a_wrapped_row_selects_the_whole_logical_line`.
+
+Tests (handler-level through `write_input_to_terminal`, built from a real headless emulator
+where wraps and scrollback matter): every row of a three-row wrapped line selects the whole
+line; a line starting in scrollback above the window; a line continuing below a scrolled-back
+viewport; with a fold's extra rows in the window; a hard break ends the line; the copied text
+is the logical line with no inner newline; dragging up and down from a wrapped line keeps it
+whole and snaps the far rows to their logical lines; a narrowing and a widening reflow keep a
+held line selection on the same text (`follow_reflow`); eviction of the line's first rows;
+the blank-trim cases ruled in R221.3.
+
+Verification: `cargo xtask test`; clippy `-D warnings`.
+
+#### 221.4 — Double-click words continue over a soft wrap (R221.4, if ruled (a))
+
+Scope: `freminal/src/gui/view_state.rs` (`word_boundaries` callers) or the new
+`logical_line.rs`, `input.rs` (count-2 press and the `Word` drag arm), tests.
+
+What and tests: decided by R221.4.
+
+#### 221.5 — Changelog fragment
+
+`changelog.d/triple-click-logical-line.toml`, `kind = "changed"`, `area = "selection"`.
+Verification: `cargo xtask changelog check`.
+
+#### 221.6 — Reviews and full gates
+
+A spec-conformance review and an adversarial review; every finding fixed or recorded as
+`221.C<n>` with a home. Gates: `cargo xtask test`, clippy, fmt, machete, `check-docs`,
+`check-windows`, `check-macos`, `lint-markdown`, `changelog check`.
+
+### Cleanup entries (Task 221)
+
+None yet.
 
 ---
 
