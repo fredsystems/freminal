@@ -385,6 +385,23 @@ enum Command {
     #[command(visible_alias = "frp")]
     FuzzReport(fuzz::FuzzReportArgs),
 
+    /// Replay the findings of a fuzz run and write what each one shows
+    ///
+    /// Takes a list of `<target>/<name>` lines (`--names`), each naming a
+    /// finding artifact in `<artifacts-root>/<target>/`. Replays each once, on
+    /// its own and with the limits `fuzz-replay` uses, and writes
+    /// `<target>/replay/<name>.log` (the output, capped) and
+    /// `<target>/replay/<name>.md` (a markdown fragment: whether it
+    /// reproduced, and the panic and backtrace). A finding that does not
+    /// reproduce quotes the log of the fork job that found it, when one was
+    /// kept. Lines that are not valid are skipped. At most `--max-findings`
+    /// are replayed and no replay starts after `--time-budget` seconds. One
+    /// finding failing never stops the others; the command fails only when the
+    /// list cannot be read, a target does not build or a result cannot be
+    /// written. Needs `nix develop .#fuzz`.
+    #[command(visible_alias = "ftr")]
+    FuzzTriage(fuzz::FuzzTriageArgs),
+
     /// Work with the structured changelog (`changelog/` and `changelog.d/`)
     ///
     /// Released versions are one TOML file each in `changelog/`; unreleased
@@ -477,6 +494,7 @@ impl Command {
             Self::FuzzCorpus(args) => fuzz::fuzz_corpus(&args),
             Self::FuzzAudit(args) => fuzz::fuzz_audit(&args),
             Self::FuzzReport(args) => fuzz::fuzz_report(&args),
+            Self::FuzzTriage(args) => fuzz::fuzz_triage(&args),
             Self::Changelog { action } => changelog::run(action),
             Self::Vt { action } => vt::run(&action),
             Self::SiteData(args) => site_data::run(&args),
@@ -1622,6 +1640,51 @@ mod tests {
         assert_eq!(run.env.sandbox, Sandbox::Bwrap);
         assert_eq!(run.on_crash, CrashPolicy::Stop);
         assert_eq!(run.jobs, 1);
+    }
+
+    #[test]
+    fn fuzz_triage_defaults_and_limits_parse() {
+        let args = Args::try_parse_from(["cargo xtask", "fuzz-triage", "--names", "findings.txt"])
+            .unwrap();
+        let Command::FuzzTriage(run) = args.command else {
+            panic!("expected the fuzz-triage subcommand");
+        };
+        assert_eq!(run.names, std::path::PathBuf::from("findings.txt"));
+        assert_eq!(run.sandbox, Sandbox::Bwrap);
+        assert_eq!(run.max_findings, 50);
+        assert_eq!(run.time_budget, 300);
+
+        let args = Args::try_parse_from([
+            "cargo xtask",
+            "ftr",
+            "--names",
+            "f",
+            "--sandbox",
+            "none",
+            "--max-findings",
+            "3",
+            "--time-budget",
+            "9",
+            "--artifacts-root",
+            "/a",
+        ])
+        .unwrap();
+        let Command::FuzzTriage(run) = args.command else {
+            panic!("expected the fuzz-triage subcommand");
+        };
+        assert_eq!(run.sandbox, Sandbox::None);
+        assert_eq!(run.max_findings, 3);
+        assert_eq!(run.time_budget, 9);
+        assert_eq!(run.artifacts_root, std::path::PathBuf::from("/a"));
+
+        assert!(Args::try_parse_from(["cargo xtask", "fuzz-triage"]).is_err());
+        for zero in ["--max-findings", "--time-budget"] {
+            assert!(
+                Args::try_parse_from(["cargo xtask", "fuzz-triage", "--names", "f", zero, "0"])
+                    .is_err(),
+                "{zero}"
+            );
+        }
     }
 
     #[test]

@@ -28,6 +28,8 @@
 //! * [`dictionary`] -- which target uses which `fuzz/dict/*.dict` file;
 //! * [`exit`] -- running a fuzz process and classifying how it ended;
 //! * [`worker`] -- keeping the logs of failed fork-mode jobs;
+//! * [`triage`] -- replaying a run's findings and reporting each one
+//!   (`fuzz-triage`);
 //! * [`artifacts`] -- finding artifacts and run summaries;
 //! * [`cmin`] -- corpus minimisation planning and the directory swap;
 //! * [`corpus_repo`] -- persisting the working corpus in a separate git
@@ -43,6 +45,7 @@ mod dictionary;
 mod exit;
 mod report;
 mod sandbox;
+mod triage;
 mod worker;
 
 use std::{
@@ -80,6 +83,7 @@ pub use self::{
     corpus_repo::FuzzCorpusArgs,
     report::{fuzz_report, FuzzReportArgs},
     sandbox::Sandbox,
+    triage::{fuzz_triage, FuzzTriageArgs},
     worker::worker_main,
 };
 

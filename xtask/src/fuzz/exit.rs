@@ -9,7 +9,7 @@
 
 use std::{
     ffi::{OsStr, OsString},
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::ExitStatus,
 };
@@ -33,7 +33,7 @@ use super::{
 pub(super) const LIBFUZZER_TIMEOUT_EXIT: i32 = 70;
 /// libFuzzer's `OOMExitCode` (`FuzzerOptions.h`): a child exceeded
 /// `-rss_limit_mb` or `-malloc_limit_mb`. Not configurable by a flag.
-const LIBFUZZER_OOM_EXIT: i32 = 71;
+pub(super) const LIBFUZZER_OOM_EXIT: i32 = 71;
 /// libFuzzer's `InterruptExitCode` (`FuzzerOptions.h`): the process was
 /// interrupted (SIGINT). That is an operator action, not a finding.
 const LIBFUZZER_INTERRUPT_EXIT: i32 = 72;
@@ -89,7 +89,7 @@ const fn backtrace_setting(existing: Option<&OsStr>) -> Option<&'static str> {
 
 /// How a finished fuzz process ended, as judged by [`classify_exit`].
 #[derive(Debug, PartialEq, Eq)]
-enum RunEnd {
+pub(super) enum RunEnd {
     /// Exit code 0: nothing was found.
     Clean,
     /// The (last) process reported a crash, OOM or timeout with this exit
@@ -109,7 +109,7 @@ enum RunEnd {
 /// infrastructure failure. The crash policy is deliberately not an input: the
 /// call site decides what a [`RunEnd::Findings`] means per [`CrashPolicy`]
 /// (see [`run_fuzz_binary`]).
-fn classify_exit(code: Option<i32>) -> RunEnd {
+pub(super) fn classify_exit(code: Option<i32>) -> RunEnd {
     match code {
         Some(0) => RunEnd::Clean,
         Some(code @ (LIBFUZZER_TIMEOUT_EXIT | LIBFUZZER_OOM_EXIT | LIBFUZZER_ERROR_EXIT)) => {
@@ -127,7 +127,7 @@ fn classify_exit(code: Option<i32>) -> RunEnd {
 }
 
 /// What a libFuzzer finding exit code means, for messages.
-const fn finding_description(code: i32) -> &'static str {
+pub(super) const fn finding_description(code: i32) -> &'static str {
     match code {
         LIBFUZZER_TIMEOUT_EXIT => "timeout",
         LIBFUZZER_OOM_EXIT => "out-of-memory",
@@ -194,6 +194,171 @@ fn run_streaming(
     arg0: Option<&Path>,
     extra_env: &[(&str, OsString)],
 ) -> Result<ProcessEnd> {
+    let reader = fuzz_expression(program, rest, arg0, extra_env)
+        .stderr_to_stdout()
+        .unchecked()
+        .reader()
+        .wrap_err("failed to spawn the fuzz process")?;
+    let mut lines = BufReader::new(&reader);
+    let mut stderr = io::stderr();
+    let mut last_input = None;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = lines
+            .read_until(b'\n', &mut line)
+            .wrap_err("failed to read the fuzz process output")?;
+        if read == 0 {
+            break;
+        }
+        // Mirroring is best-effort: a closed stderr must not fail the run.
+        let _ = stderr.write_all(&line);
+        if let Some(path) = running_input(&String::from_utf8_lossy(&line)) {
+            last_input = Some(path.to_owned());
+        }
+    }
+    let status = finished_status(&reader)?;
+    Ok(ProcessEnd { status, last_input })
+}
+
+/// The exit status of the process behind `reader`, once its output has reached
+/// EOF (see [`run_streaming`] for why that is enough to wait).
+fn finished_status(reader: &duct::ReaderHandle) -> Result<ExitStatus> {
+    let output = reader
+        .try_wait()
+        .wrap_err("failed to wait for the fuzz process")?
+        .ok_or_else(|| {
+            eyre!("duct returned no exit status after the output pipe reached EOF (a duct bug)")
+        })?;
+    Ok(output.status)
+}
+
+/// The signal that ended a process, or `None` when it exited on its own (or the
+/// platform has no signals).
+#[cfg(unix)]
+pub(super) fn terminating_signal(status: ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal()
+}
+
+/// The signal that ended a process; there are none to report here.
+#[cfg(not(unix))]
+pub(super) const fn terminating_signal(_status: ExitStatus) -> Option<i32> {
+    None
+}
+
+/// The last `keep` bytes of a stream, and how many bytes came before them.
+///
+/// Memory stays under twice `keep` however much the process writes.
+struct TailBuffer {
+    /// How many trailing bytes to keep.
+    keep: usize,
+    /// The newest bytes, at most about twice `keep` until [`Self::finish`].
+    bytes: Vec<u8>,
+    /// How many older bytes were discarded.
+    dropped: u64,
+}
+
+impl TailBuffer {
+    const fn new(keep: usize) -> Self {
+        Self {
+            keep,
+            bytes: Vec::new(),
+            dropped: 0,
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) {
+        self.bytes.extend_from_slice(chunk);
+        if self.bytes.len() > self.keep.saturating_mul(2) {
+            self.trim();
+        }
+    }
+
+    fn trim(&mut self) {
+        let excess = self.bytes.len().saturating_sub(self.keep);
+        if excess > 0 {
+            self.bytes.drain(..excess);
+            self.dropped = self
+                .dropped
+                .saturating_add(u64::try_from(excess).unwrap_or(u64::MAX));
+        }
+    }
+
+    fn finish(mut self) -> (Vec<u8>, u64) {
+        self.trim();
+        (self.bytes, self.dropped)
+    }
+}
+
+/// A finished fuzz process whose combined output was captured.
+pub(super) struct CapturedRun {
+    /// The exit status.
+    pub(super) status: ExitStatus,
+    /// The last bytes of the combined stdout and stderr.
+    pub(super) output: Vec<u8>,
+    /// How many earlier bytes of output were discarded to stay within the limit.
+    pub(super) dropped: u64,
+}
+
+/// Run `binary` with `args` under `sandbox` and capture its combined output,
+/// keeping only the last `keep` bytes. Nothing is written to our stderr.
+///
+/// The process gets the same environment as [`run_fuzz_binary`] gives it. No
+/// directory is writable inside the sandbox, which is all a replay of
+/// individual files needs. Whatever the exit status, the run is `Ok`: judging it
+/// is the caller's job.
+pub(super) fn run_captured(
+    sandbox: Sandbox,
+    binary: &Path,
+    args: &[OsString],
+    keep: usize,
+) -> Result<CapturedRun> {
+    ensure!(
+        binary.is_file(),
+        "fuzz binary not found: {} (did `cargo fuzz build` succeed?)",
+        binary.display()
+    );
+    let cmdline = sandboxed_argv(sandbox, binary, args, &[], None)?;
+    let (program, rest) = cmdline
+        .split_first()
+        .ok_or_else(|| eyre!("empty fuzz command line"))?;
+    tracing::info!("running command: {cmdline:?}");
+    let reader = fuzz_expression(program, rest, None, &[])
+        .stderr_to_stdout()
+        .unchecked()
+        .reader()
+        .wrap_err("failed to spawn the fuzz process")?;
+    let mut source = &reader;
+    let mut tail = TailBuffer::new(keep);
+    let mut chunk = [0_u8; 8192];
+    loop {
+        match source.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => tail.push(chunk.get(..read).unwrap_or_default()),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err).wrap_err("failed to read the fuzz process output"),
+        }
+    }
+    let status = finished_status(&reader)?;
+    let (output, dropped) = tail.finish();
+    Ok(CapturedRun {
+        status,
+        output,
+        dropped,
+    })
+}
+
+/// The command for `program` with `rest`, with the environment every fuzz
+/// process gets: `ASAN_OPTIONS`, `RUST_BACKTRACE` unless the caller set one,
+/// the credentials in [`SCRUBBED_ENV`] removed, then `extra_env`, and `arg0` as
+/// its `argv[0]` when given.
+fn fuzz_expression(
+    program: &OsString,
+    rest: &[OsString],
+    arg0: Option<&Path>,
+    extra_env: &[(&str, OsString)],
+) -> duct::Expression {
     let mut expression = cmd(program.clone(), rest.iter().cloned()).env(
         "ASAN_OPTIONS",
         asan_options(std::env::var_os("ASAN_OPTIONS").as_deref()),
@@ -218,39 +383,7 @@ fn run_streaming(
     }
     #[cfg(not(unix))]
     let _ = arg0;
-    let reader = expression
-        .stderr_to_stdout()
-        .unchecked()
-        .reader()
-        .wrap_err("failed to spawn the fuzz process")?;
-    let mut lines = BufReader::new(&reader);
-    let mut stderr = io::stderr();
-    let mut last_input = None;
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        let read = lines
-            .read_until(b'\n', &mut line)
-            .wrap_err("failed to read the fuzz process output")?;
-        if read == 0 {
-            break;
-        }
-        // Mirroring is best-effort: a closed stderr must not fail the run.
-        let _ = stderr.write_all(&line);
-        if let Some(path) = running_input(&String::from_utf8_lossy(&line)) {
-            last_input = Some(path.to_owned());
-        }
-    }
-    let output = reader
-        .try_wait()
-        .wrap_err("failed to wait for the fuzz process")?
-        .ok_or_else(|| {
-            eyre!("duct returned no exit status after the output pipe reached EOF (a duct bug)")
-        })?;
-    Ok(ProcessEnd {
-        status: output.status,
-        last_input,
-    })
+    expression
 }
 
 /// Run `binary` with `args` under `sandbox` and judge how it ended.
@@ -420,6 +553,29 @@ mod tests {
     }
 
     #[test]
+    fn tail_buffer_keeps_the_last_bytes_and_counts_the_rest() {
+        let mut tail = TailBuffer::new(4);
+        for chunk in [&b"abc"[..], b"defgh", b"ij"] {
+            tail.push(chunk);
+        }
+        assert_eq!(tail.finish(), (b"ghij".to_vec(), 6));
+
+        let mut small = TailBuffer::new(100);
+        small.push(b"short");
+        assert_eq!(small.finish(), (b"short".to_vec(), 0));
+
+        // Memory stays bounded while the stream is much longer than the limit.
+        let mut long = TailBuffer::new(8);
+        for _ in 0..1000 {
+            long.push(b"0123456789");
+            assert!(long.bytes.len() <= 2 * 8 + 10);
+        }
+        let (kept, dropped) = long.finish();
+        assert_eq!(kept.len(), 8);
+        assert_eq!(dropped, 10_000 - 8);
+    }
+
+    #[test]
     fn finding_description_names_each_code() {
         assert_eq!(finding_description(70), "timeout");
         assert_eq!(finding_description(71), "out-of-memory");
@@ -568,5 +724,38 @@ mod tests {
         // A missing binary is reported before anything is spawned.
         let err = run_stub(&d.join("missing"), Stop).unwrap_err().to_string();
         assert!(err.contains("not found"), "{err}");
+    }
+
+    /// A captured run reports the status whatever it is, keeps both output
+    /// streams and, over the limit, only the tail. It runs `/bin/sh` itself, so
+    /// no freshly written script is executed.
+    #[cfg(unix)]
+    #[test]
+    fn run_captured_keeps_the_tail_and_the_status() {
+        let shell = Path::new("/bin/sh");
+        let sh = |script: &str, keep: usize| {
+            run_captured(Sandbox::None, shell, &os(&["-c", script]), keep).unwrap()
+        };
+
+        let captured = sh("echo out; echo err >&2; exit 3", 1024);
+        assert_eq!(captured.status.code(), Some(3));
+        let text = String::from_utf8_lossy(&captured.output).into_owned();
+        assert!(text.contains("out") && text.contains("err"), "{text}");
+        assert_eq!(captured.dropped, 0);
+
+        let limited = sh("printf 0123456789", 4);
+        assert_eq!(limited.output, b"6789");
+        assert_eq!(limited.dropped, 6);
+
+        let killed = sh("kill -9 $$", 64);
+        assert_eq!(terminating_signal(killed.status), Some(9));
+
+        // The process gets the same environment as `run_fuzz_binary` gives it:
+        // our `exitcode`, a backtrace request unless the caller has one, and
+        // no GitHub token.
+        let env = sh("echo \"$ASAN_OPTIONS|${GH_TOKEN-unset}\"", 256);
+        let env_text = String::from_utf8_lossy(&env.output).into_owned();
+        assert!(env_text.contains("exitcode=77|"), "{env_text}");
+        assert!(env_text.trim_end().ends_with("|unset"), "{env_text}");
     }
 }

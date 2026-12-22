@@ -118,7 +118,7 @@ impl WorkerSetup {
 }
 
 /// The log directory of the target whose artifacts directory is `artifacts`.
-fn log_dir_of(artifacts: &Path) -> PathBuf {
+pub(super) fn log_dir_of(artifacts: &Path) -> PathBuf {
     artifacts.join(LOG_DIR_NAME)
 }
 
