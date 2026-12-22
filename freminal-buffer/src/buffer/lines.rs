@@ -99,6 +99,18 @@ impl Buffer {
         start..end.max(start)
     }
 
+    /// Delete the sixel and iTerm2 placements over `col_span` columns of text
+    /// written at `col`, widened to whole wide glyphs. An empty span writes
+    /// nothing on the row (a wide cluster that wraps instead), so it touches
+    /// no placement.
+    pub(super) fn clear_images_under_text(&mut self, row: usize, col: usize, col_span: usize) {
+        if col_span == 0 {
+            return;
+        }
+        let touched = self.glyph_aligned_span(row, col..col.saturating_add(col_span));
+        self.clear_images_overwritten_by_text(row, touched.start, touched.len());
+    }
+
     /// Move the cursor to the left margin (column 0 while DECLRMM is off), as
     /// IL and DL do: ECMA-48 puts the active position on the line home
     /// position, and xterm sets the column to the left margin.
@@ -754,6 +766,10 @@ impl Buffer {
         } else {
             self.width
         };
+        // At or past the right margin (a pending wrap) nothing shifts.
+        if col >= right {
+            return;
+        }
         let touched = self.glyph_aligned_span(row, col..right);
         self.delete_overwritten_placements(&TouchedCells::in_rows(row..row + 1, touched));
 
@@ -800,21 +816,22 @@ impl Buffer {
             return;
         }
 
-        // Delete the sixel and iTerm2 placements over the cells being
-        // deleted.
-        let end_col = if self.declrmm_enabled == Declrmm::Enabled {
-            col.saturating_add(n).min(self.scroll_region_right + 1)
-        } else {
-            col.saturating_add(n)
-        };
-        let touched = self.glyph_aligned_span(row, col..end_col);
-        self.delete_overwritten_placements(&TouchedCells::in_rows(row..row + 1, touched));
-
         let right = if self.declrmm_enabled == Declrmm::Enabled {
             self.scroll_region_right + 1
         } else {
             self.width
         };
+        // At or past the right margin (a pending wrap) nothing shifts.
+        if col >= right {
+            return;
+        }
+
+        // Delete the sixel and iTerm2 placements over the cells being
+        // deleted.
+        let end_col = col.saturating_add(n).min(right);
+        let touched = self.glyph_aligned_span(row, col..end_col);
+        self.delete_overwritten_placements(&TouchedCells::in_rows(row..row + 1, touched));
+
         // A glyph that straddles the right margin is blanked whole, the half
         // outside the margin too, so the placements over it go as well.
         if self.declrmm_enabled == Declrmm::Enabled
@@ -1291,7 +1308,8 @@ mod dch_wide_glyph_placement_tests {
     use std::sync::Arc;
 
     use freminal_common::buffer_states::{
-        format_tag::FormatTag, kitty_graphics::ImageUsageHint, tchar::TChar,
+        format_tag::FormatTag, kitty_graphics::ImageUsageHint, modes::declrmm::Declrmm,
+        tchar::TChar,
     };
 
     use crate::{
@@ -1305,6 +1323,13 @@ mod dch_wide_glyph_placement_tests {
     /// A one-cell sixel image over column 1 of row 0, with `a中b` stored in the
     /// row beneath it (the glyph's head is column 1, its continuation column 2).
     fn glyph_under_placement() -> (Buffer, u64) {
+        text_under_placement("a中b", 1)
+    }
+
+    /// A one-cell sixel image over column `placement_col` of row 0, with `text`
+    /// stored in the row beneath it. The image is placed first, as a placement
+    /// overwrites the cells under it.
+    fn text_under_placement(text: &str, placement_col: usize) -> (Buffer, u64) {
         let mut buf = Buffer::new(10, 4);
         let image = InlineImage {
             id: next_image_id(),
@@ -1322,7 +1347,7 @@ mod dch_wide_glyph_placement_tests {
         buf.place_image_at(
             id,
             0,
-            1,
+            placement_col,
             native_size(1, 1),
             ImageProtocol::Sixel,
             None,
@@ -1332,10 +1357,42 @@ mod dch_wide_glyph_placement_tests {
             next_placement_instance_id(),
             None,
         );
-        let cells: Vec<TChar> = "a中b".chars().map(TChar::from).collect();
+        let cells: Vec<TChar> = text.chars().map(TChar::from).collect();
         buf.rows[0].insert_text(0, &cells, &FormatTag::default());
         assert!(is_placed(&buf, id));
         (buf, id)
+    }
+
+    /// Row 0 holds `abcdefg中` under a placement over the glyph's head at
+    /// column 7, with the right margin at column 7 so the glyph straddles it
+    /// (its continuation is column 8). The cursor is the pending-wrap position
+    /// one past the margin, column 8.
+    fn glyph_across_the_right_margin_with_a_pending_wrap() -> (Buffer, u64) {
+        let (mut buf, id) = text_under_placement("abcdefg中", 7);
+        buf.set_declrmm(Declrmm::Enabled);
+        buf.set_left_right_margins(1, 8);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 8;
+        assert_eq!(buf.pending_wrap_column(0, 8), Some(7));
+        (buf, id)
+    }
+
+    #[test]
+    fn ich_at_a_pending_wrap_leaves_a_placement_over_a_glyph_across_the_margin() {
+        let (mut buf, id) = glyph_across_the_right_margin_with_a_pending_wrap();
+        buf.insert_spaces(1);
+        assert!(is_placed(&buf, id), "no cell changed");
+        assert_eq!(buf.rows[0].resolve_cell(7).tchar(), &TChar::from('中'));
+        assert!(buf.rows[0].resolve_cell(8).is_continuation());
+    }
+
+    #[test]
+    fn dch_at_a_pending_wrap_leaves_a_placement_over_a_glyph_across_the_margin() {
+        let (mut buf, id) = glyph_across_the_right_margin_with_a_pending_wrap();
+        buf.delete_chars(1);
+        assert!(is_placed(&buf, id), "no cell changed");
+        assert_eq!(buf.rows[0].resolve_cell(7).tchar(), &TChar::from('中'));
+        assert!(buf.rows[0].resolve_cell(8).is_continuation());
     }
 
     fn is_placed(buf: &Buffer, id: u64) -> bool {

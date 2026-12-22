@@ -1191,8 +1191,7 @@ impl Buffer {
             let col_span = text_col_span(chunk, col, wrap_col);
             // A wide glyph the write cuts is blanked whole, so the span is
             // widened to the glyph's other half.
-            let touched = self.glyph_aligned_span(row_idx, col..col.saturating_add(col_span));
-            self.clear_images_overwritten_by_text(row_idx, touched.start, touched.len());
+            self.clear_images_under_text(row_idx, col, col_span);
 
             // ┌─────────────────────────────────────────────┐
             // │ Try to insert into this row (up to wrap_col)│
@@ -5562,6 +5561,22 @@ mod image_tests {
         buf.cursor.pos.x = 9;
         buf.insert_text(&[TChar::from('文')]);
         assert!(!is_placed(&buf, id), "the blanked head loses it");
+    }
+
+    #[test]
+    fn a_wide_cluster_that_wraps_unwritten_leaves_a_placement_under_the_cursor() {
+        // The glyph at columns 8 and 9 stays untouched: the cursor sits on its
+        // continuation, and the wide cluster does not fit before the wrap
+        // column, so it lands on the next row instead.
+        let (mut buf, id) = text_under_a_placement("abcdefgh中", 8);
+        buf.cursor.pos.y = 0;
+        buf.cursor.pos.x = 9;
+        buf.insert_text(&[TChar::from('文')]);
+        assert!(is_placed(&buf, id), "no cell under the placement changed");
+        assert!(buf.rows[0].resolve_cell(8).is_head());
+        assert!(buf.rows[0].resolve_cell(9).is_continuation());
+        assert!(buf.rows[1].resolve_cell(0).is_head());
+        assert!(buf.rows[1].resolve_cell(1).is_continuation());
     }
 
     #[test]
