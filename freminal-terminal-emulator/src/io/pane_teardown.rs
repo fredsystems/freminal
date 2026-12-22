@@ -222,9 +222,16 @@ impl ChildTeardown {
             .0
     }
 
-    /// Hang the child up because its pane closed, then wait up to `grace` for
-    /// the child-watcher thread to reap it, and kill it if it is still
-    /// running.
+    /// Close the line to the child because its pane closed, hang the child up,
+    /// then wait up to `grace` for the child-watcher thread to reap it, and
+    /// kill it if it is still running.
+    ///
+    /// The stage is marked first, so an exit during the close is recorded as
+    /// one freminal caused. `close_line` then runs outside the lock: the
+    /// reader thread's [`Self::output_ended`] takes the lock, and the close
+    /// can be what lets that thread see end of file. Signals go out only if
+    /// the child is still not reaped once the line is closed; a child that
+    /// ended while the line closed is not signalled.
     ///
     /// `child` is the pid of the process the pane spawned, the session leader
     /// of its terminal. `foreground` is the terminal's foreground process
@@ -246,24 +253,31 @@ impl ChildTeardown {
         child: Option<nix::unistd::Pid>,
         foreground: Option<nix::unistd::Pid>,
         grace: Duration,
+        close_line: impl FnOnce(),
     ) -> HangupOutcome {
-        self.hang_up_locked(self.lock(), child, foreground, grace)
+        let running = Self::close(&mut self.lock());
+        close_line();
+        if !running {
+            return HangupOutcome::NotNeeded;
+        }
+        self.signal_and_wait(self.lock(), child, foreground, grace)
     }
 
-    /// [`Self::hang_up`] with the lock already taken; the guard is held while
-    /// the signals go out and released only while waiting.
+    /// The second half of [`Self::hang_up`], with the lock already taken: the
+    /// guard is held while the signals go out and released only while
+    /// waiting. A child reaped while the line closed is not signalled; the
+    /// wait then returns at once and reports it as exited.
     #[cfg(unix)]
-    fn hang_up_locked(
+    fn signal_and_wait(
         &self,
-        mut stage: MutexGuard<'_, ChildStage>,
+        stage: MutexGuard<'_, ChildStage>,
         child: Option<nix::unistd::Pid>,
         foreground: Option<nix::unistd::Pid>,
         grace: Duration,
     ) -> HangupOutcome {
-        if !Self::close(&mut stage) {
-            return HangupOutcome::NotNeeded;
+        if *stage != ChildStage::Reaped {
+            send_hangup(child, foreground);
         }
-        send_hangup(child, foreground);
         kill_unless_reaped(self.wait_for_reap(stage, grace), child, grace)
     }
 }
@@ -769,7 +783,7 @@ mod hang_up_tests {
             &mut leftovers,
         );
 
-        let outcome = teardown.hang_up(Some(pid), None, DEADLINE);
+        let outcome = teardown.hang_up(Some(pid), None, DEADLINE, || {});
 
         assert_eq!(outcome, HangupOutcome::Exited);
         let (status, hangup) = reaped.recv_timeout(DEADLINE).expect("reaped");
@@ -790,7 +804,7 @@ mod hang_up_tests {
             &mut leftovers,
         );
 
-        let outcome = teardown.hang_up(Some(pid), None, Duration::from_millis(100));
+        let outcome = teardown.hang_up(Some(pid), None, Duration::from_millis(100), || {});
 
         assert_eq!(outcome, HangupOutcome::Killed);
         let (status, hangup) = reaped.recv_timeout(DEADLINE).expect("reaped");
@@ -811,9 +825,72 @@ mod hang_up_tests {
         assert_eq!(hangup, Hangup::NotSent);
 
         assert_eq!(
-            teardown.hang_up(Some(pid), None, DEADLINE),
+            teardown.hang_up(Some(pid), None, DEADLINE, || {}),
             HangupOutcome::NotNeeded
         );
+    }
+
+    // The line is closed after the stage is marked and before any signal, and
+    // outside the lock: the closure takes the lock itself, as the reader
+    // thread does when it sees end of file.
+    #[test]
+    fn the_line_is_closed_before_any_signal_and_outside_the_lock() {
+        let mut leftovers = Leftovers::default();
+        let teardown = Arc::new(ChildTeardown::default());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("hup");
+        let script = format!(
+            "trap 'kill $!; touch {}; exit 3' HUP; echo ready; sleep 60 & wait $!; exit 0",
+            marker.display()
+        );
+        let (pid, reaped) = spawn_ready(&script, false, &teardown, &mut leftovers);
+
+        let mut observed = None;
+        let outcome = teardown.hang_up(Some(pid), None, DEADLINE, || {
+            teardown.output_ended();
+            observed = Some((kill(pid, None).is_ok(), marker.exists()));
+        });
+
+        assert_eq!(outcome, HangupOutcome::Exited);
+        assert_eq!(
+            observed,
+            Some((true, false)),
+            "the child must be alive and unsignalled while the line closes"
+        );
+        let (status, hangup) = reaped.recv_timeout(DEADLINE).expect("reaped");
+        leftovers.disarm();
+        assert_eq!(status.code(), Some(3), "{status:?}");
+        assert!(marker.exists(), "the child must be hung up afterwards");
+        assert_eq!(hangup, Hangup::SentOnClose);
+    }
+
+    // A child that ends while the line closes needs no signal.
+    #[test]
+    fn a_child_reaped_while_the_line_closes_is_not_signalled() {
+        let mut leftovers = Leftovers::default();
+        let teardown = Arc::new(ChildTeardown::default());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("hup");
+        let script = format!(
+            "trap 'touch {}' HUP; echo ready; while :; do sleep 60 >/dev/null 2>&1 & wait $!; done",
+            marker.display()
+        );
+        let (pid, reaped) = spawn_ready(&script, false, &teardown, &mut leftovers);
+
+        let mut reap_seen = None;
+        let outcome = teardown.hang_up(Some(pid), None, DEADLINE, || {
+            let _ = kill(pid, Signal::SIGTERM);
+            reap_seen = Some(reaped.recv_timeout(DEADLINE));
+        });
+
+        assert_eq!(outcome, HangupOutcome::Exited);
+        let Some(Ok((status, hangup))) = reap_seen else {
+            panic!("the child was not reaped while the line closed: {reap_seen:?}");
+        };
+        leftovers.disarm();
+        assert_eq!(status.signal(), Some(nix::libc::SIGTERM));
+        assert!(!marker.exists(), "no SIGHUP may be sent to a reaped child");
+        assert_eq!(hangup, Hangup::SentOnClose);
     }
 
     // The watcher reaps under the teardown lock, so while a pane closing
@@ -917,7 +994,7 @@ mod hang_up_tests {
 
         // No child of its own: only the foreground group is signalled, and
         // nothing is killed after the grace period.
-        let outcome = teardown.hang_up(None, Some(group), DEADLINE);
+        let outcome = teardown.hang_up(None, Some(group), DEADLINE, || {});
 
         assert_eq!(outcome, HangupOutcome::Exited);
         let (status, hangup) = reaped.recv_timeout(DEADLINE).expect("reaped");
@@ -1009,8 +1086,9 @@ mod hang_up_tests {
         });
 
         let closer = Arc::clone(&teardown);
-        let closing =
-            std::thread::spawn(move || closer.hang_up(Some(child_pid), Some(foreground), DEADLINE));
+        let closing = std::thread::spawn(move || {
+            closer.hang_up(Some(child_pid), Some(foreground), DEADLINE, || {})
+        });
 
         // A child still running halfway through the grace period has failed;
         // record the processes now, before the grace period's `SIGKILL`

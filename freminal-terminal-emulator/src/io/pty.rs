@@ -692,27 +692,41 @@ fn process_pty_write(
     }
 }
 
-/// The pane closed: hang its child up if it is still running, and kill it if
-/// it outlives the grace period (see `pane_teardown`).  Runs on the PTY writer
-/// thread, which still holds the master, so the foreground process group can
-/// be read from it.
+/// The pane closed: close the line by dropping the master, then hang the child
+/// up if it is still running, and kill it if it outlives the grace period (see
+/// `pane_teardown`).  Runs on the PTY writer thread, which owns the master, so
+/// the foreground process group is read from it before it is dropped.
 #[cfg(unix)]
-fn end_child_on_close(teardown: &ChildTeardown, master: &dyn MasterPty, child_pid: Option<u32>) {
+fn end_child_on_close(
+    teardown: &ChildTeardown,
+    master: Box<dyn MasterPty + Send>,
+    child_pid: Option<u32>,
+) {
     use nix::unistd::Pid;
 
     let child = child_pid
         .and_then(|pid| i32::try_from(pid).ok())
         .map(Pid::from_raw);
     let foreground = master.process_group_leader().map(Pid::from_raw);
-    let _ = teardown.hang_up(child, foreground, super::pane_teardown::HANGUP_GRACE);
+    let _ = teardown.hang_up(
+        child,
+        foreground,
+        super::pane_teardown::HANGUP_GRACE,
+        move || drop(master),
+    );
 }
 
-/// The pane closed: dropping the master closes the pseudoconsole, which ends
-/// the processes attached to it, so this only records that freminal ended the
-/// child.
+/// The pane closed: records that freminal ended the child, then drops the
+/// master, which closes the pseudoconsole and ends the processes attached to
+/// it.
 #[cfg(not(unix))]
-fn end_child_on_close(teardown: &ChildTeardown, _master: &dyn MasterPty, _child_pid: Option<u32>) {
+fn end_child_on_close(
+    teardown: &ChildTeardown,
+    master: Box<dyn MasterPty + Send>,
+    _child_pid: Option<u32>,
+) {
     teardown.pane_closed();
+    drop(master);
 }
 
 /// Configuration for spawning a PTY child process.
@@ -1312,7 +1326,7 @@ pub fn run_terminal(
                             run_writer_loop(&write_rx, &replies, |msg| {
                                 process_pty_write(&mut discard, &*pair.master, msg, &mut failures);
                             });
-                            end_child_on_close(&teardown, &*pair.master, child_pid);
+                            end_child_on_close(&teardown, pair.master, child_pid);
                         }
                         return;
                     }
@@ -1337,7 +1351,7 @@ pub fn run_terminal(
                 // writer writes nothing into the terminal, so a line the user
                 // was still typing is never completed and run.
                 drop(writer);
-                end_child_on_close(&teardown, &*pair.master, child_pid);
+                end_child_on_close(&teardown, pair.master, child_pid);
             })
             .map_err(|e| PtyInitError::Spawn(format!("spawn pty-write thread: {e}")))?;
     }

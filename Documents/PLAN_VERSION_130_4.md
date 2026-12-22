@@ -854,6 +854,11 @@ Prohibitions: no reader change, no wake, no change to the signal set (Q199.1).
 
 Stop: report and await review.
 
+Done (2026-12-21). `hang_up` takes `close_line`, and the second half is `signal_and_wait`
+(clippy's `significant_drop_tightening` ruled out holding the guard across the closure).
+`end_child_on_close` takes the master by value on both platforms. Both new tests failed with
+the old order, ran 10 times clean, and pass in `nix build .#freminal`.
+
 #### 199.4 — The reader is woken on close, and the line hangs up
 
 Scope: new `freminal-terminal-emulator/src/io/reader_wake.rs` (`cfg(unix)`), `io/mod.rs`
