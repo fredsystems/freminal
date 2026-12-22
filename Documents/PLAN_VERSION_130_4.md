@@ -30,6 +30,8 @@ Also on 2026-12-21, while the v0.13.x plans were being retired, the maintainer a
 (macOS Option-as-Alt check, from v0.13.1 entries 152.C2 and 137.C17), 213 (DECLRMM full-width
 region scroll, from v0.13.2 entry 177.C1), 214 (OS dark-mode preference as an enum, from v0.13.2
 entry 183.C13) and 215 (keep a scrolled-back view through output, from v0.13.2 entry 177.C3).
+On 2026-12-22 the maintainer added Task 216 (hide a nightly older than the release on the
+website), after the v0.13.3 release showed v0.13.3's entries as unreleased.
 Every task is an enriched stub, decomposed at activation.
 
 ## Scope (maintainer, 2026-12-21)
@@ -54,7 +56,7 @@ code as it then exists.
 | C    | Parser and render  | 196 → 144 → 200                   | 200 waits for Lane A's 194                         |
 | D    | GUI and policy     | 203 → 202 → 201 → 214 → 215 → 180 | 180 last: it rewrites the strip                    |
 | E    | Shell integration  | 145 → 181 → 211                   | One editor for the shell scripts                   |
-| F    | Infrastructure     | 208, 209, 210                     | 209 before Lane D reaches 202; 208 with maintainer |
+| F    | Infrastructure     | 208, 209, 210, 216                | 209 before Lane D reaches 202; 208 with maintainer |
 | —    | Maintainer         | 212                               | macOS run by the maintainer; no lane               |
 | —    | Blocked            | 105, 189                          | Windowing stack; see the stubs                     |
 
@@ -84,8 +86,9 @@ Why each lane is ordered as it is:
 - **Lane E.** Task 181's mechanism may be a shell-integration hook. Running it after Task 145
   keeps the shell scripts with one editor. Task 211 builds on the command-block model Task 145
   changes.
-- **Lane F.** The three tasks share no code and may run in any order, except that Task 209
-  lands before Lane D reaches Task 202. Task 208 runs in a dedicated session with the
+- **Lane F.** The tasks share no code and may run in any order, except that Task 209
+  lands before Lane D reaches Task 202. Task 216 is not prioritised; it runs after the
+  other three. Task 208 runs in a dedicated session with the
   maintainer, who owns the cache and its secret.
 - **Across lanes.** Tasks 203 (Lane D) and 211 (Lane E) both edit
   `freminal/src/gui/terminal/input.rs`: expect a merge conflict in the file, not in the logic.
@@ -125,6 +128,7 @@ Why each lane is ordered as it is:
 | 213 | DECLRMM Full-Width Region Scroll          | v0.13.4   | M     | Stub      | 117, 177; Lane A after 207         |
 | 214 | OS Dark-Mode Preference as an Enum        | v0.13.4   | S     | Stub      | 52, 183                            |
 | 215 | Keep a Scrolled-Back View Through Output  | v0.13.4   | M     | Stub      | 159, 177; R215.1 ruled             |
+| 216 | Website: Hide a Stale Nightly             | v0.13.4   | S     | Stub      | 19; Lane F, after 208–210          |
 
 ---
 
@@ -1222,6 +1226,48 @@ resize.
 **Verification.** Tests that a scrolled-back view stays on the same logical row through output,
 through eviction, and through a width-changing resize followed by output; a manual check in a
 real bash and zsh at a prompt (needs the desktop).
+
+Decomposed at activation.
+
+---
+
+## Task 216 — Website: Hide a Nightly Older Than the Release (stub, v0.13.4)
+
+**Goal.** The website never pairs a release with a nightly built before it. Added on 2026-12-22
+(maintainer). Lane F, after Tasks 208–210; not prioritised.
+
+**Evidence.** The v0.13.3 release notified the website at 23:08 UTC on 2026-12-21. The image
+built from that sync paired stable v0.13.3 with `nightly-20261221` (version `0.13.3-beta.1`),
+which was built before the release:
+
+- the changelog page's "Unreleased" section, rendered from the nightly's `changelog.json`
+  `unreleased` list (`src/data/changelog.ts` in the website), listed every entry v0.13.3 had
+  just shipped;
+- the nightly download section (`ChannelDownloads.astro`) linked a build older than the release.
+
+The data from both channels is correct; the website's pairing of them is wrong. It stays wrong
+until the next nightly sync, and it happens on every release.
+
+**Proposed approach.** In the website's data loader, treat the nightly channel as absent when
+its manifest `version` is not newer than the stable manifest's under semver precedence
+(`0.13.3-beta.1` < `0.13.3`; `0.13.4-beta.1` > `0.13.3`). The site already renders correctly
+with no nightly data (it ran that way before the first nightly), so the "Unreleased" section,
+the nightly download link and the `/nightly/` pages disappear together. They return with the
+first nightly after the post-release beta bump (`freminal-release`).
+
+**Scope.** The website repository (`fredsystems/freminal-website`) only: no freminal change and
+no `site-data` schema change.
+
+**Open questions (decide at activation).**
+
+- Whether `/nightly/` URLs redirect to their stable pages while the nightly is hidden, rather
+  than returning 404.
+- Whether the changelog shows a line such as "No changes since v0.13.3" instead of omitting
+  the section.
+
+**Verification.** Tests in the website for a nightly older than, equal to and newer than stable,
+and for no stable data. A build with stable v0.13.3 and `nightly-20261221` shows no "Unreleased"
+section and no nightly link; with `nightly-20261222` both are present.
 
 Decomposed at activation.
 
