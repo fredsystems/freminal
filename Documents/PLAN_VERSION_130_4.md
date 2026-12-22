@@ -3068,6 +3068,8 @@ recommendations and are rewritten if a ruling differs.
     every second of recording time, and more often under a flood. The index and footer layouts
     are unchanged.
   - **Per-block cap.** `MAX_BLOCK_RAW_LEN` = 80 MiB: the 64 MiB paste cap plus framing headroom.
+    *Superseded in 210.9: 144 MiB. A `Vec<u8>` is a `MessagePack` array of integers, so a
+    64 MiB high-byte paste encodes to about 128 MiB.*
     A reader rejects a larger `raw_len`. It decompresses through a reader limited to `raw_len`
     bytes, and fails when the output is longer or shorter.
   - **Total cap.** `parse_recording_from_bytes` keeps every event in memory, so it also gets a
@@ -3174,7 +3176,7 @@ stops after verification and reports. Rust code follows `rust-best-practices`,
     `freminal-terminal-emulator/tests/fixtures/frec/`.
   - *What:*
     - Add `FREC_VERSION_V2 = 0x02`, `FREC_VERSION = 0x03`, `FLAG_DEFLATE_BLOCKS = 1`,
-      `BLOCK_HEADER_SIZE = 8`, `MAX_BLOCK_RAW_LEN` (80 MiB, documented), and
+      `BLOCK_HEADER_SIZE = 8`, `MAX_BLOCK_RAW_LEN` (80 MiB, documented; 144 MiB from 210.9), and
       `ParseLimits`/`DEFAULT_MAX_TOTAL_RAW_LEN` (1 GiB).
     - Add `parse_recording_from_bytes_with_limits`.
     - `ParsedRecording` gains `version: FrecVersion`, an enum `V2`/`V3`.
@@ -3397,6 +3399,18 @@ stops after verification and reports. Rust code follows `rust-best-practices`,
       are rejected. v2 is unchanged.
     - **Stale v2 wording in the decoder (F10):** fixed. The v1 message is kept byte-identical
       for v1 parity.
+  - **Re-review of the fix commit `314179c0` (2026-12-22):** nothing blocking.
+    - **R1 (should-fix):** `frec_blocks` promised success past the 16 MiB budget. Fixed:
+      `must_parse` requires the file to fit the budget and the block cap.
+    - **R3:** an over-cap record kept its buffer capacity. Fixed: the buffer shrinks on
+      discard.
+    - **R4:** a declared total of 0 was unreachable. Fixed: 255 is the "true count" sentinel.
+    - **R8:** the seed `clean_seek_count` is renamed `inconsistent_seek_count`.
+    - **R2, R6, R7:** wording fixes: a torn tail after a write failure, the superseded 80 MiB
+      figures, and the decoder's offset message.
+    - **R5:** the `MASTER_PLAN.md` v0.13.4 roadmap row omits 234. Adding it needs the whole
+      table's column widened, which conflicts with `main`'s 220/221 change to that row. Left
+      to the orchestrator at merge.
 
 Sequencing: strictly 210.2 → 210.3 → 210.4 → 210.5 → 210.6 → 210.7 → 210.8 → 210.9, in one
 worktree.

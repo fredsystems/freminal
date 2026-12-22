@@ -582,7 +582,7 @@ if raw_pty_out is not None:
     truncated = scan.truncated_at is not None or unfinished
     if unfinished:
         where = (
-            f" (last complete block ends before offset {scan.truncated_at})"
+            f" (last complete block ends at offset {scan.truncated_at})"
             if scan.truncated_at is not None
             else ""
         )

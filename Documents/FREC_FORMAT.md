@@ -115,8 +115,9 @@ is not written and is counted as dropped.
 If writing to the file fails (a full disk, for example), the writer stops
 writing. It counts the events of the block that was open, and every event that
 arrives afterwards, as dropped, and it writes no seek index or footer. The file
-is then a footer-less recording that ends at the last block written before the
-failure.
+is then a footer-less recording that ends with the last complete block,
+possibly followed by part of the block that was being written when the failure
+happened.
 
 ### Seek Index (v3)
 

@@ -933,6 +933,23 @@ impl<W: Write> BlockWriter<W> {
         Ok(self.raw.len() - start)
     }
 
+    /// Remove the record serialized at `start`, and give back the memory it grew the
+    /// buffer to: a record over the block limit can be very large, and with no block
+    /// open nothing else would shrink the buffer.
+    fn discard_record(&mut self, start: usize) {
+        self.raw.truncate(start);
+        self.shrink_oversized_buffer();
+    }
+
+    /// Shrink the block buffer back to its normal size if one large record grew it
+    /// far past that.
+    fn shrink_oversized_buffer(&mut self) {
+        if self.raw.capacity() > BLOCK_BUFFER_SHRINK_ABOVE {
+            self.raw
+                .shrink_to(BLOCK_TARGET_RAW_LEN + BLOCK_BUFFER_SLACK);
+        }
+    }
+
     /// Count an event the writer could not store.
     fn count_dropped(&self) {
         self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -965,7 +982,7 @@ impl<W: Write> BlockWriter<W> {
                     event.payload.event_type(),
                     len
                 );
-                self.raw.truncate(record_start);
+                self.discard_record(record_start);
                 self.count_dropped();
                 return Ok(());
             }
@@ -1040,10 +1057,7 @@ impl<W: Write> BlockWriter<W> {
         let total = self.raw.len();
         self.raw.copy_within(block_len..total, 0);
         self.raw.truncate(total - block_len);
-        if self.raw.capacity() > BLOCK_BUFFER_SHRINK_ABOVE {
-            self.raw
-                .shrink_to(BLOCK_TARGET_RAW_LEN + BLOCK_BUFFER_SLACK);
-        }
+        self.shrink_oversized_buffer();
         result
     }
 
@@ -3671,6 +3685,22 @@ mod tests {
             writer.first_ts.is_none(),
             "the large block is already closed"
         );
+    }
+
+    #[test]
+    fn discarding_a_large_record_gives_the_memory_back_with_no_block_open() {
+        let mut writer = new_block_writer();
+        // A record several times the shrink threshold, appended as an over-limit
+        // record would be (building one past the real limit would need over 144 MiB).
+        writer
+            .append_record(&output_event(0, 5 * BLOCK_TARGET_RAW_LEN))
+            .unwrap();
+        assert!(writer.raw.capacity() > BLOCK_BUFFER_SHRINK_ABOVE);
+        assert!(writer.first_ts.is_none(), "no block is open");
+
+        writer.discard_record(0);
+        assert_eq!(writer.raw.len(), 0);
+        assert!(writer.raw.capacity() <= BLOCK_BUFFER_SHRINK_ABOVE);
     }
 
     // ── Write failures ──────────────────────────────────────────────────────

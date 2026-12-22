@@ -20,7 +20,7 @@
 //!      off; else b4 arbitrary entries); high nibble 0xF: the header's flags
 //!      field is not 1
 //! b1   total duration in seconds       (footer)
-//! b2   total events (footer); 0 writes the number of events the blocks hold
+//! b2   total events (footer); 255 writes the number of events the blocks hold
 //! b3   dropped events                  (footer)
 //! b4   seek index entry count          (arbitrary-entry modes)
 //! then blocks, at most [`MAX_BLOCKS`], each:
@@ -56,7 +56,7 @@
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use freminal_terminal_emulator::recording::{
-    FrecVersion, ParseError, ParseLimits, ParsedRecording, SeekIndexEntry,
+    FrecVersion, MAX_BLOCK_RAW_LEN, ParseError, ParseLimits, ParsedRecording, SeekIndexEntry,
     parse_recording_from_bytes, parse_recording_from_bytes_with_limits,
 };
 use std::io::Write;
@@ -66,6 +66,9 @@ pub const BUDGET: usize = 16 * 1024 * 1024;
 
 /// Most blocks one input builds; each costs a zlib encoder.
 pub const MAX_BLOCKS: usize = 32;
+
+/// The footer-total byte that asks for the true number of events.
+const TRUE_COUNT: u8 = 255;
 
 /// The size of an event record header: timestamp, type byte, payload length.
 const RECORD_HEADER: usize = 13;
@@ -290,14 +293,21 @@ fn seek_index(
     (written, valid)
 }
 
-/// Build the file an input describes.
+/// Build the file an input describes, for a parse under [`BUDGET`].
 #[must_use]
 pub fn build(data: &[u8]) -> BuiltFile {
+    build_for_budget(data, BUDGET)
+}
+
+/// Build the file an input describes, for a parse that may inflate at most `budget`
+/// bytes in total: a file over it is not promised to parse.
+#[must_use]
+pub fn build_for_budget(data: &[u8], budget: usize) -> BuiltFile {
     let byte = |index: usize| data.get(index).copied().unwrap_or(0);
     let seek_mode = byte(0) & 0x0f;
     let bad_flags = byte(0) >> 4 == 0x0f;
     let total_duration_us = u64::from(byte(1)) * 1_000_000;
-    let declared_total_events = u64::from(byte(2));
+    let declared_total_events = byte(2);
     let dropped_events = u64::from(byte(3));
     let seek_count = byte(4);
 
@@ -315,6 +325,8 @@ pub fn build(data: &[u8]) -> BuiltFile {
     // records (empty, or not records at all).
     let mut block_firsts: Vec<Option<u64>> = Vec::new();
     let mut every_block_scripted = true;
+    let mut total_raw: usize = 0;
+    let mut largest_block: usize = 0;
     let mut rest = data.get(5..).unwrap_or(&[]);
     for _ in 0..MAX_BLOCKS {
         let [ctl, level, len_lo, len_hi, tail @ ..] = rest else {
@@ -338,6 +350,8 @@ pub fn build(data: &[u8]) -> BuiltFile {
         let perturbation = Perturbation::from_control(*ctl);
         perturbed |= perturbation != Perturbation::None;
         every_block_scripted &= ctl & 0x80 == 0;
+        total_raw = total_raw.saturating_add(raw.len());
+        largest_block = largest_block.max(raw.len());
         let walked = walk_records(&raw);
         block_firsts.push(walked.as_ref().and_then(|ts| ts.first().copied()));
         timestamps = timestamps.and_then(|mut all| {
@@ -353,10 +367,10 @@ pub fn build(data: &[u8]) -> BuiltFile {
     let true_events = timestamps
         .as_ref()
         .map_or(0, |all| u64::try_from(all.len()).unwrap_or(0));
-    let total_events = if declared_total_events == 0 {
+    let total_events = if declared_total_events == TRUE_COUNT {
         true_events
     } else {
-        declared_total_events
+        u64::from(declared_total_events)
     };
     let consistent = timestamps.is_some()
         && total_events == true_events
@@ -380,7 +394,11 @@ pub fn build(data: &[u8]) -> BuiltFile {
         bytes: file,
         perturbed,
         consistent,
-        must_parse: !perturbed && consistent && every_block_scripted,
+        must_parse: !perturbed
+            && consistent
+            && every_block_scripted
+            && total_raw <= budget
+            && largest_block <= MAX_BLOCK_RAW_LEN,
         expected_timestamps: timestamps,
         expected_seek,
         total_duration_us,
@@ -523,10 +541,10 @@ mod tests {
     }
 
     /// Two blocks of scripted records: three and one. The footer total is the true
-    /// count (byte 2 is 0), and seek mode 1 is the consistent one.
+    /// count (byte 2 is 255), and seek mode 1 is the consistent one.
     fn clean_input(seek_mode: u8) -> Vec<u8> {
         input(
-            [seek_mode, 2, 0, 1, 4],
+            [seek_mode, 2, 255, 1, 4],
             &[(0, 1, &[0, 1, 1, 2, 2, 3]), (0, 9, &[5, 6])],
         )
     }
@@ -578,7 +596,7 @@ mod tests {
     #[test]
     fn a_footer_total_that_is_not_the_event_count_is_rejected() {
         // Byte 2 is the declared total; the blocks hold four events.
-        for declared in [1u8, 3, 5, 255] {
+        for declared in [0u8, 1, 3, 5, 254] {
             let data = input(
                 [1, 2, declared, 1, 4],
                 &[(0, 1, &[0, 1, 1, 2, 2, 3]), (0, 9, &[5, 6])],
@@ -594,6 +612,65 @@ mod tests {
         );
         assert!(build(&exact).must_parse);
         assert_eq!(parsed(&build(&exact)).total_events, 4);
+    }
+
+    #[test]
+    fn a_declared_total_of_zero_with_events_is_a_reachable_inconsistency() {
+        let data = input([1, 2, 0, 1, 4], &[(0, 1, &[0, 1])]);
+        let built = build(&data);
+        assert!(!built.consistent);
+        assert_eq!(built.total_events, 0);
+        assert!(parse(&built).is_err());
+        assert_eq!(run(&data), Ok(()));
+    }
+
+    #[test]
+    fn a_consistent_scripted_file_over_the_budget_is_not_promised_to_parse() {
+        let data = clean_input(1);
+        let built = build(&data);
+        assert!(built.must_parse);
+        // The same file against a budget of one byte: still consistent, but the
+        // reader may refuse it, so the oracle must not demand a parse.
+        let small = build_for_budget(&data, 1);
+        assert!(small.consistent);
+        assert!(!small.must_parse);
+        let refused = parse_recording_from_bytes_with_limits(
+            &small.bytes,
+            ParseLimits {
+                max_total_raw_len: 1,
+            },
+        );
+        assert!(matches!(
+            refused,
+            Err(ParseError::DecompressBudgetExceeded { .. })
+        ));
+        assert_eq!(check(&small, &refused), Ok(()));
+        // At exactly the total, a parse is required again.
+        let total = scripted_total(&data);
+        assert!(total > 0);
+        assert!(build_for_budget(&data, total).must_parse);
+        assert!(!build_for_budget(&data, total - 1).must_parse);
+    }
+
+    /// Bytes the blocks of a clean scripted input inflate to.
+    fn scripted_total(data: &[u8]) -> usize {
+        // Header is five bytes; each block is ctl, level, u16 length, then the script
+        // of two-byte steps, each one record.
+        let mut rest = &data[5..];
+        let mut total = 0;
+        while let [_, _, lo, hi, tail @ ..] = rest {
+            let len = usize::from(u16::from_le_bytes([*lo, *hi]));
+            let (segment, after) = tail.split_at(len);
+            total += segment
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .enumerate()
+                .map(|(i, pair)| scripted_record(*pair, i).len())
+                .sum::<usize>();
+            rest = after;
+        }
+        total
     }
 
     #[test]
@@ -619,7 +696,7 @@ mod tests {
     #[test]
     fn every_compression_level_parses() {
         for level in 0..=9 {
-            let data = input([1, 0, 0, 0, 0], &[(0, level, &[1, 2, 3, 4])]);
+            let data = input([1, 0, 255, 0, 0], &[(0, level, &[1, 2, 3, 4])]);
             assert_eq!(parsed(&build(&data)).events.len(), 2);
         }
     }
@@ -627,11 +704,11 @@ mod tests {
     #[test]
     fn a_raw_block_of_whole_records_parses_and_a_torn_one_is_rejected() {
         let record = scripted_record([0, 9], 0);
-        let whole = input([1, 0, 0, 0, 0], &[(0x80, 1, &record)]);
+        let whole = input([1, 0, 255, 0, 0], &[(0x80, 1, &record)]);
         let whole_built = build(&whole);
         assert!(whole_built.consistent && !whole_built.must_parse);
         assert_eq!(parsed(&whole_built).events.len(), 1);
-        let torn = input([1, 0, 0, 0, 0], &[(0x80, 1, &record[..record.len() - 1])]);
+        let torn = input([1, 0, 255, 0, 0], &[(0x80, 1, &record[..record.len() - 1])]);
         let built = build(&torn);
         assert!(built.expected_timestamps.is_none());
         assert!(parse(&built).is_err());
